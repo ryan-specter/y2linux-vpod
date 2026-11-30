@@ -1,0 +1,171 @@
+#!/bin/sh
+# Start the temporary podium conduit instead of the music-player GUI.
+#
+# Y2Linux finishes its platform services before this script runs. The conduit
+# is deliberately last for the same reason: the panel, input, USB network and
+# SSH already work when it takes over, so a failure in the conduit leaves a
+# reachable system. The stock interface and its early splash are stopped first; both hold
+# DRM master, and the conduit cannot draw while either one is alive.
+case "$1" in
+start)
+    [ ! -e /data/system/platform/maintenance-pending ] || exit 1
+    mountpoint -q /data || exit 1
+    [ "$(cat /data/.y2data-schema 2>/dev/null)" = 1 ] || exit 1
+
+    mkdir -p /data/podium/logs
+    chmod 700 /data/podium /data/podium/logs || exit 1
+
+    # A flashed system image carries the vPod's files in /usr/share/podium/
+    # seed (make-flash-package.py), because /data is not flashed by every
+    # package (the "preserve data" one keeps it). They are copied to
+    # /data/podium once per image: STAMP names the build that is there.
+    SEED=/usr/share/podium/seed
+    if [ -f "$SEED/STAMP" ] && ! cmp -s "$SEED/STAMP" /data/podium/.seed-stamp; then
+        if cp -a "$SEED/podium/." /data/podium/; then
+            cp "$SEED/STAMP" /data/podium/.seed-stamp
+            echo "podium: installed the vPod files of $(cat "$SEED/STAMP")" > /dev/kmsg
+        fi
+    fi
+
+    # The MTP responder creates the shared USB gadget asynchronously. S20 can
+    # run before its ECM interface exists, which leaves usb0 down and makes
+    # the host's ARP requests time out. This script runs after every platform
+    # service, so retry the shared-network setup here as a bounded fallback.
+    # The conduit does not depend on the network; a failure must not block it.
+    # Owner key: this Y2Linux starts its SSH server only when root has an
+    # authorized key, and /root/.ssh is a link to /data/ssh/authorized_keys.d.
+    # A system image flashed over an older data partition has none there, so
+    # SSH never starts. The vPod build carries the owner's public key; it is
+    # installed only when no key exists (a key the owner set is never replaced).
+    OWNER_KEY=/usr/share/podium/owner_key.pub
+    KEYS=/data/ssh/authorized_keys.d
+    if [ -s "$OWNER_KEY" ] && ! [ -s "$KEYS/authorized_keys" ]; then
+        mkdir -p "$KEYS" && chmod 700 /data/ssh "$KEYS" &&
+            cp "$OWNER_KEY" "$KEYS/authorized_keys" && chmod 600 "$KEYS/authorized_keys" &&
+            chown -R 0:0 /data/ssh &&
+            echo "podium: installed the owner's SSH key" > /dev/kmsg
+    fi
+
+    # Keep the USB controller out of runtime suspend. When it suspends, a
+    # cable plugged in after boot enumerates and MTP works, but the network
+    # function's data endpoint never runs (the host sees only transmit
+    # timeouts). The release applies this only to one kernel build; the
+    # flashed kernel needs it as well.
+    for udc in /sys/class/udc/*; do
+        echo on > "$udc/device/power/control" 2>/dev/null || :
+    done
+
+    n=0
+    while [ "$n" -lt 10 ]; do
+        ip link show usb0 >/dev/null 2>&1 && break
+        n=$((n+1))
+        sleep 1
+    done
+    if ip link show usb0 >/dev/null 2>&1; then
+        ip link set usb0 up
+        ip address replace 10.42.0.1/24 dev usb0 2>/dev/null || \
+            ip address add 10.42.0.1/24 dev usb0 2>/dev/null || :
+        # Dropbear binds its listening address at startup, so restart it after
+        # the address exists; otherwise it can remain unbound after the race.
+        /etc/init.d/S50dropbear restart >/dev/null 2>&1 || :
+        {
+            echo "late usb setup uptime $(cat /proc/uptime)"
+            ip -br link show usb0
+            ip -br addr show usb0
+            cat /sys/class/udc/*/state 2>/dev/null
+        } > /data/podium/logs/usb-late.txt 2>&1
+        # Mirror the result to the removable card: it stays readable over MTP
+        # even when the USB network itself is the thing that failed.
+        cp /data/podium/logs/usb-late.txt /media/sd/usb-late.txt 2>/dev/null || :
+        echo 'Y2NET: S90conduit configured usb0 10.42.0.1/24' > /dev/kmsg
+    else
+        echo 'Y2NET: S90conduit found no usb0' > /dev/kmsg
+    fi
+
+    # An update package on the microSD card (podium-update) is installed
+    # before the selector starts. It may replace this script, so the
+    # selector is then started by the new copy.
+    # The platform mounts the microSD card in the background, so at this
+    # point it may not be there yet: with a card inserted (mmcblk1), wait up
+    # to 15 s for the mount before looking for a package.
+    n=0
+    while [ -b /dev/mmcblk1 ] && ! mountpoint -q /media/sd && [ "$n" -lt 15 ]; do
+        n=$((n+1))
+        sleep 1
+    done
+    if [ -f /media/sd/vpod-update.tar ] && [ -z "${PODIUM_UPDATED:-}" ]; then
+        /usr/bin/podium-update && PODIUM_UPDATED=1 exec /etc/init.d/S90conduit start
+    fi
+
+    # Radio firmware. Wi-Fi, Bluetooth and FM need files from the owner's
+    # stock firmware; the stock GUI used to hand them to Y2Linux's installer.
+    # A vPod package built with --radio-firmware carries them (checked) in
+    # /data/podium/radiofw; install them once per set, with that installer,
+    # then restart the connectivity service, which brings the radios up
+    # only when their firmware is there. The kernel reads the firmware from
+    # /data/firmware/mt6582 (/lib/firmware/mediatek/mt6582 links there): if
+    # the installer refuses the folder, the files go there directly.
+    RADIO=/data/podium/radiofw
+    if [ -f "$RADIO/SHA256SUMS" ] && ! cmp -s "$RADIO/SHA256SUMS" "$RADIO/.installed" &&
+       (cd "$RADIO" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then
+        log=/data/podium/logs/radiofw.txt
+        /usr/sbin/y2-platform firmware install "$RADIO" > "$log" 2>&1
+        if grep -q '"state": *"\(Ready\|Installed\)"' "$log" || /usr/sbin/y2-platform firmware status | grep -q '"state": *"Ready"'; then
+            echo "podium: radio firmware installed by y2-platform" > /dev/kmsg
+        else
+            mkdir -p /data/firmware/mt6582/mt6627
+            for f in WIFI_RAM_CODE_MT6582 WMT_SOC.cfg mt6572_82_patch_e1_0_hdr.bin mt6572_82_patch_e1_1_hdr.bin; do
+                cp "$RADIO/$f" "/data/firmware/mt6582/$f"
+            done
+            for f in mt6627_fm_v1_patch.bin mt6627_fm_v1_coeff.bin; do
+                cp "$RADIO/$f" "/data/firmware/mt6582/mt6627/$f"
+            done
+            chmod -R a+rX /data/firmware
+            echo "podium: radio firmware copied to /data/firmware/mt6582 (installer said: $(tail -n1 "$log"))" > /dev/kmsg
+        fi
+        cp "$RADIO/SHA256SUMS" "$RADIO/.installed"
+        cp "$log" /media/sd/vpod-radiofw.txt 2>/dev/null || :
+        ( /etc/init.d/S41y2-connectivity restart > /dev/null 2>&1 & )
+    fi
+
+    start-stop-daemon -K -p /run/reborn/supervisor.pid 2>/dev/null || :
+    start-stop-daemon -K -x /usr/libexec/reborn-supervise 2>/dev/null || :
+    start-stop-daemon -K -x /sbin/reborn-splash 2>/dev/null || :
+    start-stop-daemon -K -x /usr/libexec/reborn-splash 2>/dev/null || :
+
+    # The vPod drive's path for the front end (the card's vPod partition or
+    # the drive file); absent without a drive.
+    podium-drive path > /run/podium-drive 2>/dev/null || rm -f /run/podium-drive
+
+    # The Bluetooth notes' text for the iPod's Notes reader (podium-radio-ctl).
+    /usr/bin/podium-radio-ctl notes-render > /dev/null 2>&1 &
+
+    # USB disk mode by itself (iTunes sync, Rockbox drag and drop). It is not
+    # stopped with the conduit: it is what stops and restarts the conduit.
+    if [ -x /usr/bin/podium-usbd ]; then
+        # podium-usbd keeps one copy itself (its pid file).
+        /usr/bin/podium-usbd > /dev/null 2>&1 &
+    fi
+    # One conduit only: a second start while one runs would add another
+    # copy, and the copies fight over the screen, the keys and the guest.
+    if pidof podium-conduit >/dev/null; then
+        echo "podium-conduit already running"
+        exit 0
+    fi
+    start-stop-daemon -S -b -m -p /run/podium-conduit.pid \
+        -x /usr/bin/podium-conduit || exit 1
+    ;;
+stop)
+    # Every copy, not just the one in the pid file (see start).
+    start-stop-daemon -K -p /run/podium-conduit.pid 2>/dev/null || :
+    for p in $(pidof podium-conduit); do kill "$p"; done
+    ;;
+restart)
+    "$0" stop
+    sleep 1
+    "$0" start
+    ;;
+*)
+    exit 2
+    ;;
+esac

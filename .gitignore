@@ -1,0 +1,11 @@
+# Build outputs and inputs that are not source: blobs live in release assets.
+__pycache__/
+*.pyc
+out/
+firmware/.cache/
+firmware/out/
+*.img
+*.ipsw
+*.zip
+*.ko
+runner-y2
