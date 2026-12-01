@@ -135,6 +135,11 @@ running binary in place. Note what you deployed in the log below.
   the old `podium-emulator` from `/data/iridium/overlay` after the first
   deploy; run `iridium-repair snapshot` after deploying, or the repair
   baseline will undo it.
+  **Source vs player:** the Gemini companion changes in `dd02500`
+  (boot-started voice daemon, two-tab setup page) are committed but **not
+deployed**; the player still runs the r2 `S90conduit` (`fe20a48d`),
+  `iridium-desktop` (`1fdbca78`), `podium-conduit` (`9b661a78`) and
+  `iridium-voice` (`c96ea56b`) builds.
   **Not done:** no r3 flash/OTA package was built, so r2's artifacts predate
   this fix; the physical buttons were not pressed by hand, and the retail OS
   library currently lists no songs, so its Now Playing screen was not driven.
