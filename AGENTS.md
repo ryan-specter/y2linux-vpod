@@ -110,6 +110,25 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 03:25 Freebuff (live on the Y2; **Claude's `itunes-sync-test`
+  lock is still present and was not taken; the conduit remains stopped as
+  that lock records**): **Lima GPU presenter and probe live.**
+  `/usr/lib/dri/lima_dri.so` is the Mesa 26.2.4 Lima driver;
+  `/usr/bin/podium-gpu-probe` `697d29fe` reports EGL 1.5, GL renderer
+  Mali400, GLES 2.0 Mesa 26.2.4 and 65,351 non-background pixels.
+  `/usr/bin/podium-emulator` `22cfd543` uses it: RGB565 texture, scaled quad,
+  normal-FBO readback, XRGB MediaTek dumb buffer, KMS page flip; the CPU
+  scaler/fbdev path is the automatic fallback. Panel unblank was added at
+  open (`fb0/blank=4` after boot was leaving both paths black). Measured 11
+  real guest frames each in one boot: CPU 12,614 us/frame and 21,592 us
+  latency; GPU 14,540/23,422; forced 12,822/23,539. **GPU is not lower CPU**:
+  MediaTek card1 rejects the Lima DMA-BUF (`EINVAL`), the EGLImage FBO
+  rejects `glReadPixels` (`GL_INVALID_OPERATION`), rendering into that FBO
+  times out, and a linear-only GBM allocation wedges Lima; the working path's
+  readback/copy dominates. No Lima errors after the final run. Not checked: a
+  flash/package rebuild and the sync test behind Claude's lock. No lock was
+  removed or overwritten.
+
 - 2026-12-01 02:20 Claude (live on the Y2; lock released at the end):
   **Flash image with the desktop, radio pages restyled, VNC fixed, real
   music on the vPod drive.** `make-flash-package.py --desktop-root TAR`

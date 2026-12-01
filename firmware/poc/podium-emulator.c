@@ -54,6 +54,7 @@
 #include <unistd.h>
 #include "iridium-brightness.h"
 #include "iridium-click.h"
+#include "iridium-gpu.h"
 
 #define SOURCE_WIDTH 320
 #define SOURCE_HEIGHT 240
@@ -189,6 +190,11 @@ struct panel {
     int height;
     int stride;
     struct fb_var_screeninfo var;
+    struct iridium_gpu *gpu;   /* optional Lima/KMS presenter; NULL means fbdev */
+    uint64_t present_frames;
+    uint64_t present_gpu_frames;
+    uint64_t present_latency_ns;
+    uint64_t present_cpu_ns;
 };
 
 /* The guest's frame buffers, in the panel's pixel format. */
@@ -446,6 +452,11 @@ static int panel_open(struct panel *panel, const char *path)
         logline("panel: open %s failed: %s", path, strerror(errno));
         return -1;
     }
+    /* The console can leave the panel powered down after boot.  The guest
+     * path owns the panel while it runs, so clear that power state here; the
+     * GPU/KMS page flip and the CPU/fbdev pan then both reach a lit panel. */
+    if (ioctl(panel->fd, FBIOBLANK, FB_BLANK_UNBLANK) < 0)
+        logline("panel: unblank failed: %s", strerror(errno));
     if (ioctl(panel->fd, FBIOGET_VSCREENINFO, &panel->var) < 0 ||
         ioctl(panel->fd, FBIOGET_FSCREENINFO, &fix) < 0) {
         logline("panel: fb ioctl failed: %s", strerror(errno));
@@ -496,9 +507,92 @@ static void panel_present(struct panel *panel)
         logline("panel: pan failed: %s", strerror(errno));
 }
 
+/* Present a fully composed XRGB surface.  The GPU path is used when it is
+ * available; otherwise this is exactly the old CPU scaler plus fbdev pan. */
+static void panel_present_surface(struct panel *panel, struct surface *surface)
+{
+    if (panel->gpu &&
+        iridium_gpu_present_xrgb(panel->gpu, surface->source,
+                                 SOURCE_WIDTH, SOURCE_HEIGHT) == 0)
+        return;
+    if (panel->gpu) {
+        logline("gpu: present failed; reverting to CPU scaler");
+        iridium_gpu_close(panel->gpu);
+        panel->gpu = NULL;
+    }
+    scale_frame(panel, surface);
+    panel_present(panel);
+}
+
+static uint64_t panel_clock_ns(clockid_t id)
+{
+    struct timespec ts;
+
+    if (clock_gettime(id, &ts) != 0)
+        return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* Present a guest RGB565 frame.  Uploading the guest's native 16-bit frame
+ * avoids expanding it before the GPU samples it.  The timing covers the whole
+ * presentation (upload/draw/page-flip or scale/pan), so the same counters
+ * compare the CPU and GPU paths on the player. */
+static void panel_present_guest(struct panel *panel, struct surface *surface,
+                                const uint16_t *rgb)
+{
+    uint64_t wall0 = panel_clock_ns(CLOCK_MONOTONIC);
+    uint64_t cpu0 = panel_clock_ns(CLOCK_PROCESS_CPUTIME_ID);
+    int gpu_used = 0;
+
+    if (panel->gpu &&
+        iridium_gpu_present_565(panel->gpu, rgb,
+                                SOURCE_WIDTH, SOURCE_HEIGHT) == 0) {
+        gpu_used = 1;
+    } else {
+        if (panel->gpu) {
+            logline("gpu: guest present failed; reverting to CPU scaler");
+            iridium_gpu_close(panel->gpu);
+            panel->gpu = NULL;
+        }
+        scale_frame(panel, surface);
+        panel_present(panel);
+    }
+
+    if (wall0 != 0) {
+        uint64_t wall1 = panel_clock_ns(CLOCK_MONOTONIC);
+        uint64_t cpu1 = panel_clock_ns(CLOCK_PROCESS_CPUTIME_ID);
+
+        panel->present_frames++;
+        if (gpu_used)
+            panel->present_gpu_frames++;
+        panel->present_latency_ns += wall1 - wall0;
+        panel->present_cpu_ns += cpu1 - cpu0;
+        if (panel->present_frames % 120 == 0) {
+            logline("present: frames=%llu gpu=%llu avg_latency_us=%llu avg_cpu_us=%llu",
+                    (unsigned long long)panel->present_frames,
+                    (unsigned long long)panel->present_gpu_frames,
+                    (unsigned long long)(panel->present_latency_ns /
+                                         panel->present_frames / 1000),
+                    (unsigned long long)(panel->present_cpu_ns /
+                                         panel->present_frames / 1000));
+        }
+    }
+}
+
 /* Close the panel mapping; safe on a partially opened panel. */
 static void panel_close(struct panel *panel)
 {
+    if (panel->present_frames) {
+        logline("present: totals frames=%llu gpu=%llu avg_latency_us=%llu avg_cpu_us=%llu",
+                (unsigned long long)panel->present_frames,
+                (unsigned long long)panel->present_gpu_frames,
+                (unsigned long long)(panel->present_latency_ns /
+                                     panel->present_frames / 1000),
+                (unsigned long long)(panel->present_cpu_ns /
+                                     panel->present_frames / 1000));
+    }
+    if (panel->gpu)
+        iridium_gpu_close(panel->gpu);
     if (panel->mapping)
         munmap(panel->mapping, panel->mapping_bytes);
     if (panel->fd >= 0)
@@ -546,8 +640,7 @@ static void splash_render(struct panel *panel, struct surface *surface,
             source_fill(surface, 20, 160, filled, 12, rgb(120, 200, 140));
         draw_text(surface, 20, 188, "RETAILOS", 2, rgb(120, 200, 140));
     }
-    scale_frame(panel, surface);
-    panel_present(panel);
+    panel_present_surface(panel, surface);
 }
 
 /* ---- Output HAL: routing, volume and backlight for the guest ----
@@ -1301,8 +1394,7 @@ static int fifo_message(struct panel *panel, struct surface *surface,
         surface->source[i] = rgb565_to_xrgb(rgb[i]);
     if (radio.pid > 0)          /* the menu owns the panel; this frame is drawn when it closes */
         return 1;
-    scale_frame(panel, surface);
-    panel_present(panel);
+    panel_present_guest(panel, surface, rgb);
     runtime->frame_seen = 1;
     return 1;
 }
@@ -1766,10 +1858,8 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
          * guest's next request (its next key or timeout) takes over again. */
         hal.wake_until_ms = now_ms() + HOLD_WAKE_MS;
         backlight_write(hal.guest_level ? hal.guest_level : 32);
-        if (runtime->frame_seen && !hal_panel_dark()) {
-            scale_frame(panel, surface);
-            panel_present(panel);
-        }
+        if (runtime->frame_seen && !hal_panel_dark())
+            panel_present_surface(panel, surface);
         audio_route_apply(runtime, 1);
         return;
     }
@@ -1876,6 +1966,24 @@ int main(int argc, char **argv)
                 panel.height);
         panel_close(&panel);
         return 1;
+    }
+
+    /* The display path is the only thing that changes.  If any part of the
+     * Lima/EGL/GBM/KMS setup fails, panel.gpu stays NULL and every present
+     * call takes the old scale_frame()/FBIOPAN_DISPLAY route. */
+    if (getenv("PODIUM_GPU") && strcmp(getenv("PODIUM_GPU"), "0") == 0) {
+        logline("gpu: disabled by PODIUM_GPU=0; using CPU scaler");
+    } else if (getenv("PODIUM_GPU_FAIL")) {
+        logline("gpu: forced failure for fallback test; using CPU scaler");
+    } else {
+        char gpu_why[160];
+        panel.gpu = iridium_gpu_open(panel.width, panel.height,
+                                     gpu_why, sizeof(gpu_why));
+        if (panel.gpu)
+            logline("gpu: active (Lima render node + EGL/GBM + MediaTek KMS)");
+        else
+            logline("gpu: unavailable (%s); using CPU scaler",
+                    gpu_why[0] ? gpu_why : "unknown");
     }
 
     surface = calloc(1, sizeof(*surface));

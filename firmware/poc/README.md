@@ -25,6 +25,10 @@ draws or reads input.
 - `podium-conduit` — compiled binary, produced from the source above.
 - `podium-emulator.c` — the runtime front end. It starts the guest, presents
   its 320x240 frames at 480x360, and forwards the wheel and buttons.
+- `iridium-gpu.c`, `iridium-gpu.h` — the optional Lima/EGL presenter used by
+  the front end, with the CPU/fbdev fallback kept in `podium-emulator.c`.
+- `podium-gpu-probe.c` — the surfaceless EGL/GLES readback probe used to prove
+  the Mali-400 driver on the player.
 - `podium-emulator` — compiled front end, installed at
   `/usr/bin/podium-emulator` and started by the conduit.
 - `podium-emulator-test.c` — the synthetic 320x240 panel/input harness; a
@@ -135,10 +139,12 @@ the child. Remove that file when done: the real runtime will occupy the path.
 `podium-emulator` is the process the conduit starts at
 `/usr/bin/podium-emulator`. It owns the panel and the input devices, starts
 the guest runtime as a child, reads the runtime's 320x240 RGB565 frame pipe,
-and presents each frame at 480x360 with the same two-pass 1.5x bilinear scale
-used by the development harness. Wheel detents become `q`/`e`, the five
-buttons become the runtime's press/release bytes, and the Y2 battery state is
-forwarded as the runtime's power message.
+and presents each frame at 480x360. The default path uploads the guest's
+native RGB565 frame as a GLES texture and draws a scaled quad on the Mali-400
+through Lima; when EGL/GBM/KMS setup fails (or `PODIUM_GPU=0`) the old
+two-pass 1.5x CPU bilinear scale and `/dev/fb0` pan remain the fallback. Wheel
+detents become `q`/`e`, the five buttons become the runtime's press/release
+bytes, and the Y2 battery state is forwarded as the runtime's power message.
 
 The guest runtime is a separate program supplied locally at
 `/data/podium/guest/runner-y2`; its OS image, firmware partition and virtual
@@ -159,12 +165,68 @@ for a larger library.
 
 ```sh
 CC=firmware/.cache/tools/arm-gnu-toolchain-*/bin/arm-none-linux-gnueabihf-gcc
-$CC -O2 -marm -march=armv7-a -static -Wall -Wextra \
-    -o firmware/poc/podium-emulator firmware/poc/podium-emulator.c
+$CC -O2 -marm -march=armv7-a -Wall -Wextra -Wno-unused-parameter \
+    -I/tmp/y2-gpu-include -I/usr/include/libdrm \
+    -o firmware/poc/podium-emulator \
+    firmware/poc/podium-emulator.c firmware/poc/iridium-gpu.c \
+    -L/tmp/y2-gpu-libs -Wl,-rpath-link,/tmp/y2-gpu-libs \
+    -Wl,-rpath,/usr/lib -Wl,--allow-shlib-undefined \
+    -lEGL -lGLESv2 -lgbm -ldrm -lstdc++ -lm -ldl -pthread -lrt
 scp firmware/poc/podium-emulator root@10.42.0.1:/usr/bin/podium-emulator
 ssh root@10.42.0.1 'chmod 0755 /usr/bin/podium-emulator; \
     /etc/init.d/S90conduit restart'
 ```
+
+### Lima GPU presenter
+
+The player's Mali-400 MP2 uses Mesa's Lima driver. The image does not ship
+`lima_dri.so`, so the matching Mesa 26.2.4 build is installed at
+`/usr/lib/dri/lima_dri.so`; the base image already provides EGL, GLES2, GBM
+and libdrm. Build the probe and the front end with the same cross toolchain;
+the host needs the device's `libz.so.1` and `libexpat.so.1` beside the link
+(`/tmp/y2-gpu-libs`), and `expat_external.h`/`libsync.h` in
+`/tmp/y2-gpu-include`.
+
+```sh
+$CC -O2 -Wall -Wextra -Wno-unused-parameter \
+    -I/tmp/y2-gpu-include -I/usr/include/libdrm \
+    -o /tmp/podium-gpu-probe firmware/poc/podium-gpu-probe.c \
+    -L/tmp/y2-gpu-libs -Wl,-rpath-link,/tmp/y2-gpu-libs \
+    -Wl,-rpath,/usr/lib -Wl,--allow-shlib-undefined \
+    -lEGL -lGLESv2 -lgbm -ldrm -lstdc++ -lm -ldl -pthread -lrt
+MESA_LOADER_DRIVER_OVERRIDE=lima LD_LIBRARY_PATH=/usr/lib \
+    /tmp/podium-gpu-probe /data/podium/gpu-probe.ppm
+```
+
+The probe reports `EGL 1.5`, `GL renderer: Mali400`,
+`OpenGL ES 2.0 Mesa 26.2.4` and a non-trivial readback (65,351
+non-background pixels on the Y2). The front end's GPU path uploads the guest
+RGB565 surface, draws the scaled quad, reads the result back and copies it
+into a 480x360 XRGB KMS dumb buffer; the presenter then page-flips that buffer
+through the MediaTek DRM controller. On failure it closes the presenter and
+falls back to `scale_frame()` plus the fbdev pan. `PODIUM_GPU=0` disables the
+GPU path and `PODIUM_GPU_FAIL=1` forces the fallback for a test.
+
+The page-flip path is real, but on this kernel the display import of the Lima
+buffer is not: `card1` rejects the DMA-BUF with `EINVAL`, and the EGLImage FBO
+rejects `glReadPixels` with `GL_INVALID_OPERATION`. Rendering to the EGLImage
+FBO then times out, and a linear-only GBM allocation wedges Lima. The working
+path therefore renders to an ordinary RGBA FBO, reads it back, and copies to
+the MediaTek dumb scanout buffer. That copy makes the GPU path **higher**
+overhead than the CPU scaler here; the measured 2026-12-01 result over 11 real
+guest frames in one boot is:
+
+| Path | CPU/frame | Frame latency |
+| --- | ---: | ---: |
+| CPU scaler (`PODIUM_GPU=0`) | 12,614 us | 21,592 us |
+| GPU presenter (default) | 14,540 us | 23,422 us |
+| Forced fallback (`PODIUM_GPU_FAIL=1`) | 12,822 us | 23,539 us |
+
+The GPU path is therefore not a lower-CPU result on this hardware; it is a
+working accelerated presentation path with a mandatory MediaTek copy. The
+probe, the GPU-presented frames and the fallback were all checked on the live
+Y2. A future kernel that accepts the Lima DMA-BUF on `card1`, or a MediaTek
+buffer the GPU can render into directly, would remove the copy.
 
 The runtime log is `/data/podium/run/runner.log`; the front end log is
 `/data/podium/logs/emulator.log`. The front end draws `RETAILOS BOOTING` while
