@@ -1,4 +1,4 @@
-# Design: Podium home screen
+# Design: the Iridium menu
 
 The Y2's own screens (the home screen, the Linux radio menus) look like part
 of the iPod: an iPod-style menu, owned by no system and carrying no Apple

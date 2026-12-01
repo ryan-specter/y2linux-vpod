@@ -11,7 +11,7 @@ Menu (Back), Left, Right and Play buttons, and Power. No touch, no pointer.
 
 ## Users
 
-Enthusiasts who flash the Podium package to test iPod systems on the Y2:
+Enthusiasts who flash Iridium to use and test iPod systems on the Y2:
 the iPod's own software (retailOS), stock Rockbox and Rockbox forks
 (PodBox, RockPod, more over time), and Y2Linux itself. They switch between
 systems often, try new builds, and need the device's tools (Wi-Fi,
@@ -29,7 +29,7 @@ the owner needs to recover the device is more than two presses away.
 
 ## Positioning
 
-One player, several iPod experiences, all sharing one vPod drive and one
+One player, several iPod experiences, all sharing one iPod drive and one
 music library, with Linux's radios and services reachable from inside them.
 A click-wheel game and Rockbox preservation platform as well as a player.
 
@@ -43,9 +43,11 @@ A click-wheel game and Rockbox preservation platform as well as a player.
 
 ## Content
 
-- Systems: IPOD (retailOS), ROCKBOX (stock 4.0), installed Rockbox builds,
-  LINUX. A Mac-formatted (HFS+) vPod drive shows only the iPod software and
-  Linux: Rockbox cannot use HFS+.
-- Tools: Wi-Fi, Bluetooth, format the vPod drive (Windows FAT32 / Mac HFS+),
-  update Rockbox builds over Wi-Fi, auto-start.
+- Systems: iPod (retailOS), Rockbox (stock 4.0), installed Rockbox builds,
+  Reborn (the Y2's own player) and Desktop (LXDE-style, with a login). A
+  Mac-formatted (HFS+) iPod drive shows only the iPod software and the Linux
+  experiences: Rockbox cannot use HFS+.
+- Tools: Wi-Fi, Bluetooth, wireless audio, format the iPod drive (Windows
+  FAT32 / Mac HFS+), update Rockbox builds over Wi-Fi.
+- Settings: brightness, click, auto-start, SSH, remote desktop, passwords.
 - Help: button combinations, rescue, what each system is.
