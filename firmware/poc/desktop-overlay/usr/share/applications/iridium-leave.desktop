@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Iridium
+Name=Leave desktop
 Comment=Leave the desktop and return to the Iridium menu
 Exec=/usr/bin/iridium-leave
-Icon=user-home
+Icon=system-log-out
 Terminal=false

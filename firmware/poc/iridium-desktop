@@ -99,10 +99,11 @@ unbind_host() {
     done
 }
 
-# The X server's configuration for this session: the panel and the pointer
-# device made by iridium-pointer (its node changes between starts).
+# The X server's configuration for this session: the panel, and the mouse
+# and keyboard devices made by iridium-pointer (their nodes change between
+# starts).
 write_xorg_conf() {
-    node=$1
+    node=$1 knode=$2
     mkdir -p "$ROOT/etc/X11/xorg.conf.d"
     cat > "$ROOT/etc/X11/xorg.conf.d/10-iridium.conf" <<EOF
 # Written by iridium-desktop at every start; edits are replaced.
@@ -132,10 +133,18 @@ Section "InputDevice"
     Option "Device" "$node"
     Option "CorePointer" "true"
 EndSection
+Section "InputDevice"
+    Identifier "keys"
+    Driver "evdev"
+    Option "Device" "$knode"
+    Option "CoreKeyboard" "true"
+    Option "XkbLayout" "us"
+EndSection
 Section "ServerLayout"
     Identifier "iridium"
     Screen "screen"
     InputDevice "wheel" "CorePointer"
+    InputDevice "keys" "CoreKeyboard"
 EndSection
 EOF
 }
@@ -189,14 +198,15 @@ run_session() {
     rm -f "$fifo"
     "$POINTER" > "$fifo" 2>>"$LOG" &
     echo $! > "$RUN/pointer.pid"
-    node=""
+    node="" knode=""
     for i in 1 2 3 4 5 6 7 8 9 10; do
-        node=$(head -n1 "$fifo" 2>/dev/null)
-        [ -n "$node" ] && break
+        node=$(sed -n 1p "$fifo" 2>/dev/null)
+        knode=$(sed -n 2p "$fifo" 2>/dev/null)
+        [ -n "$node" ] && [ -n "$knode" ] && break
         sleep 0.2
     done
     [ -n "$node" ] || { log "the wheel pointer did not start"; kill_session; umount_vpod; unbind_host; return 1; }
-    write_xorg_conf "$node"
+    write_xorg_conf "$node" "$knode"
 
     in_root /usr/bin/Xorg ":$DISPLAY_NUM" -nolisten tcp -novtswitch -sharevts -keeptty \
         -logfile /tmp/Xorg.log >/dev/null 2>&1 &

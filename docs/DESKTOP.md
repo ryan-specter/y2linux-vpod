@@ -33,9 +33,10 @@ the desktop's own accounts. The first account is `iridium` with the password
 
 The desktop ends, and the Iridium menu comes back, when the user
 
-- holds Menu for 2 seconds (as in every Iridium experience),
-- chooses the Iridium icon on the desktop or in the panel, or
-- chooses Return to Iridium in the desktop menu (Play on the desktop).
+- holds Menu and Play together for 2 seconds,
+- chooses Leave desktop (the desktop icon, the panel's last launcher, or the
+  menu that holding Center opens), or
+- logs out from the desktop menu.
 
 `/usr/bin/iridium-desktop run USER` does the work: it binds `/proc`, `/sys`,
 `/dev` and the SD card into the root, starts a system bus for the desktop,
@@ -43,18 +44,28 @@ mounts the vPod drive, starts the wheel pointer, Xorg, x11vnc (unless
 `/data/iridium/vnc-off` exists) and the session, waits for the session to
 end, and then stops every desktop process and releases every mount.
 
-## The wheel as a mouse
+## The wheel and buttons as mouse and keyboard
 
-`iridium-pointer` reads the Y2's buttons and drives a virtual mouse (uinput):
+`iridium-pointer` reads the Y2's buttons and drives a virtual mouse and a
+virtual keyboard (uinput):
 
 | Control | Action |
 |---|---|
-| Wheel | pointer up and down; faster turns move further |
-| Left / Right | pointer sideways; holding speeds up |
-| Center | left button (hold and turn to drag) |
-| Play | right button (menus) |
-| Menu, short | the wheel scrolls instead of pointing, and back |
-| Menu, 2 s | leave the desktop |
+| Menu / Play | pointer up / down |
+| Left / Right | pointer left / right (the four buttons are a D-pad; holding speeds up) |
+| Wheel | scroll; a fast turn scrolls three steps |
+| Center | left click; hold Center and move with the D-pad to drag |
+| Center held | a menu by the pointer: Secondary click, Type here, Leave desktop |
+| Menu + Play held 2 s | leave the desktop |
+
+**Type here** shows the wheel keyboard by the pointer: the wheel picks a
+character, Center types it into the focused window, Left deletes, Right is a
+space, Play switches abc / ABC / 123 / symbols / keys (Enter, Tab, Esc, the
+arrows), Menu closes it. The menu and keyboard are drawn by the pointer
+program itself over the X server's socket, in the Iridium menu's style.
+
+The panel's first launcher is **Applications** (every installed app); the
+last one, and the desktop icon, is **Leave desktop**.
 
 Each step clicks (the Y2's vibration motor), as in the menu and the guests.
 
