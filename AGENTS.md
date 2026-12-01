@@ -110,6 +110,38 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 16:50 Freebuff (live on the Y2; lock `freebuff rockbox-rt`
+  removed at the end; player back in `desktop` at the selector on runner
+  `e7ee316c`; **the player rebooted a third time, on the cost-reduced runner**):
+  **Input injection repaired, cause found.** `S90conduit stop` does not stop
+  the conduit reliably, and a live `podium-conduit` holds the input devices:
+  a second front end then opens `/dev/input/event*` and never sees an event.
+  Kill the process itself — `comm` is `podium-conduit`, matched in the same
+  `/proc` loop as the other guests — and the virtual keypad works again;
+  verified with `PODIUM_KEY_TRACE=1` printing `key: code 108 value 1` /
+  `value 0` for a `down` written to a held-open `/run/iridium/keys`.
+  **The cost-reduced check is wrong and was reverted.** Keeping the
+  64-instruction stride and `deliver_irq` on every check but running the clock
+  read, `timers_tick` and `cop_slice` on one check in eight (built as
+  `c35f718c`) removed the clock cost completely — `chk: 6653 | clock 0 us
+  timers 7899 cop 0 irq 7775 | per check 2356 ns` — but the guest wedged the
+  moment a track was started and the platform rebooted. The timer tick is not
+  bookkeeping: it is what advances the DMA deadlines that make the guest's
+  audio interrupts arrive, so it cannot be deferred. **Do not defer
+  `timers_tick`.**
+  **A Rockbox track did start on that build** (screen: "Playlist finished.
+  Play again?", i.e. the guest played a 17 s track and offered to repeat), but
+  the reboot killed the measurement, so there are still no playback numbers
+  for it.
+  **Next:** keep `timers_tick` on every check and make *it* cheap — profile
+  inside `timers_tick`/`dma_tick` (it walks two banks times all channels on
+  every call) and make the common case (no deadline due) a single comparison.
+  **Route files:** all four read `speaker` and stayed so through this run,
+  including Rockbox across a guest restart; the earlier revert was not
+  reproduced.
+  **Unchanged:** retail-OS playback was not re-measured (each attempt ended in
+  a reboot before the retail run), and pause latency is still unmeasured.
+
 - 2026-12-01 16:45 Freebuff (live on the Y2; lock `freebuff rockbox-rt`
   removed at the end; player back in `desktop` at the selector on runner
   `e7ee316c`; **the player rebooted twice in this pass**, both times after a
