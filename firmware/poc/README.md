@@ -397,21 +397,29 @@ the receiver ended `RECEIVER_AUDIO_OK`; local `aplay` returned 0 during and
 after sending. AirPlay to the test RAOP receiver published `sending AirPlay`
 and arrived as 246,400 frames (985,600 bytes), peak 5999, RMS 4167, ~439 Hz.
 The Living Room TV previously reported `CurrentTransportState=PLAYING`,
-`Status=OK` and `Speed=1`. Cast has no target on this LAN, so its audio path
-remains unverified. The sender deliberately refuses encrypted RAOP (`et`
-without 0) and receivers that do not advertise PCM (`cn` without 0) rather
-than guessing a codec or key.
+`Status=OK` and `Speed=1`. Cast was then proven against a host receiver:
+CASTV2 TLS, `LAUNCH`, `LOAD`, `PLAY` and heartbeats completed, and the
+receiver measured 436,224 frames (1,744,896 bytes), peak 5999, RMS 4240,
+~439 Hz from the test tone. On the live Y2 the actual Wireless page selected
+the Cast row while Reborn played track 333; the receiver measured 950,272
+frames (3,801,088 bytes), peak 368, RMS 159.2 from Reborn's `S16_LE` audio,
+and Reborn kept playing after the sender stopped. The sender deliberately
+refuses encrypted RAOP (`et` without 0) and receivers that do not advertise
+PCM (`cn` without 0) rather than guessing a codec or key.
 
 The host-side end-to-end proof is `tools/wireless-test-receiver.py`: it
 answers SSDP, serves a MediaRenderer description and AVTransport control,
 fetches the sender's live WAV, and reports received frames, peak, RMS and the
 test tone's frequency. It also answers the RAOP RTSP handshake and measures
 the L16 RTP stream. `RECEIVER_AUDIO_OK` and `RECEIVER_RAOP_AUDIO_OK` mean
-non-silent PCM arrived. Run it on a computer on the same LAN, select
-**Iridium Test Renderer** in the menu, and watch its log; `--http-port` changes
+non-silent PCM arrived. `tools/cast-test-receiver.py` is the Cast v2 TLS
+receiver; it answers `LAUNCH`/`LOAD`/`PLAY` and heartbeats, fetches the WAV
+and ends `RECEIVER_CAST_AUDIO_OK`. Run them on a computer on the same LAN,
+select the matching row in the menu, and watch the logs; `--http-port` changes
 the HTTP port if 8080 is occupied. For AirPlay, publish the service with
-`avahi-publish-service "Iridium Test RAOP" _raop._tcp 5000 cn=0 et=0`. The
-receiver is a test tool and is not installed on the player.
+`avahi-publish-service "Iridium Test RAOP" _raop._tcp 5000 cn=0 et=0`; for
+Cast, publish `_googlecast._tcp` or enter `cast:HOST:PORT` directly. The
+receivers are test tools and are not installed on the player.
 
 ## Deliberately not done
 

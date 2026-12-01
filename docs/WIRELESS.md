@@ -73,8 +73,11 @@ dlna:http://HOST:PORT/description.xml
 This is the reliable path for a receiver that answers HTTP but not multicast.
 AirPlay needs the receiver to advertise PCM (`cn=0`) and to accept an
 unencrypted stream (`et=0`); the sender reports a clear error instead of
-guessing a codec or key. Cast uses TLS and the default media receiver. There is
-no Cast target on the development LAN, so Cast has not been proven end to end.
+guessing a codec or key. Cast uses TLS on port 8009, the default media
+receiver (`CC1AD845`), and the same live WAV URL. The sender sends a Cast
+heartbeat every three seconds while a media session is open; a receiver that
+closes the control channel after `PLAY` would otherwise look healthy while
+the HTTP stream is still running.
 
 ## Commands
 
@@ -97,8 +100,16 @@ handshake and measures the L16 RTP stream. The final line is
 `RECEIVER_AUDIO_OK` (DLNA) or `RECEIVER_RAOP_AUDIO_OK` (AirPlay) only when
 non-silent samples arrived.
 
+`tools/cast-test-receiver.py` is the Cast v2 counterpart. It terminates TLS
+on port 8009, decodes the CASTV2 protobuf framing, answers `LAUNCH` with a
+`RECEIVER_STATUS` and `transportId`, answers `LOAD`/`PLAY` with a
+`MEDIA_STATUS`, fetches the sender's WAV URL, answers heartbeats, and reports
+`RECEIVER_CAST_AUDIO_OK`. It generates a temporary self-signed certificate
+with `openssl` unless `--cert` and `--key` name one.
+
 ```sh
 python3 tools/wireless-test-receiver.py --http-port 18080 --raop-port 5000
+python3 tools/cast-test-receiver.py --port 8009
 ```
 
 Use port 18080 if 8080 is already occupied. The receiver advertises its host
@@ -108,6 +119,14 @@ publish the RAOP service on the same host:
 ```sh
 avahi-publish-service --no-reverse "Iridium Test RAOP" _raop._tcp 5000 \
     "cn=0" "et=0" "tp=UDP"
+```
+
+For Cast, publish the `_googlecast._tcp` service (the sender also accepts
+`cast:HOST:PORT` directly):
+
+```sh
+avahi-publish-service --no-reverse "Iridium Test Cast" _googlecast._tcp \
+    8009 "id=iridium-test-cast" "fn=Iridium Test Cast" "md=Chromecast" "ve=05"
 ```
 
 The receiver's log shows one line per received second (frames, bytes, peak,
@@ -157,17 +176,36 @@ Live Y2 AirPlay to the RAOP receiver: the sender published `sending AirPlay
 192.168.1.253` and the receiver measured **246,400 frames (985,600 bytes),
 peak 5999, RMS 4167, ~439 Hz** while local `aplay` returned 0. The previous
 Living Room TV test reported `CurrentTransportState=PLAYING`, `Status=OK` and
-`Speed=1`. Cast still has no receiver on this LAN, so its audio path remains
-unverified; the manual address path is tested for AirPlay.
+`Speed=1`.
+
+Cast was tested against a receiver run on the host. The sender and receiver
+completed TLS, `CONNECT`, `LAUNCH`, `LOAD`, `PLAY` and the heartbeat exchange.
+The host test-tone run measured **436,224 frames (1,744,896 bytes), peak 5999,
+RMS 4240, ~439 Hz** and ended `RECEIVER_CAST_AUDIO_OK`.
+
+Live Y2, through the actual Wireless page, selected the Cast row while Reborn
+was playing the real track `B.I.G` (track 333 of the test library). Reborn
+reported `state=playing`, `output_format=S16_LE` and advanced from 29,299 ms
+to 50,987 ms while the page showed `sending Cast Iridium Test Cast`. The
+first run measured **809,984 frames (3,239,936 bytes), peak 368, RMS 114.3,
+~1,486 Hz zero-crossing estimate**, but the receiver's idle TLS control read
+timed out after 18 seconds. After adding the heartbeat and restarting the
+sender with playback already running, the clean run measured **950,272 frames
+(3,801,088 bytes), peak 368, RMS 159.2, ~3,510 Hz zero-crossing estimate** and
+ended `RECEIVER_CAST_AUDIO_OK`; the varying frequency is the music, not a
+test tone. Reborn continued playing at 183,076 ms after `podium-wireless
+--stop`, and heartbeats kept the control channel open through the clean run.
+Local `aplay` was not used for this run; the local path was Reborn's own
+`S16_LE` ALSA output, which continued during and after the send.
 
 ## Not done
 
-- No Cast receiver was available on the network.
-- The receiver's own local playback cannot be verified by the sender; it is
-  proven by the receiver-side measurements above.
-- Reborn's own interactive music playback was not driven during this run;
-  its helper was checked for fork selection, and the tap is preloaded by
-  `podium-reborn`.
-- Cast has no receiver on the development LAN.
+- No physical Cast speaker was available on this LAN. The Cast receiver above
+  is the protocol/audio proof; real-hardware quirks (vendor certificate or
+  codec policy) are not exercised.
+- The receiver's own local playback is not audible to the sender; it is
+  proven by the receiver-side measurements and Reborn's own playback status.
+- The local speaker was not listened to remotely; Reborn's ALSA sink kept
+  reporting `S16_LE` and advancing after the sender stopped.
 - The menu draws on `/dev/fb0`; the GPU presenter remains selectable through
   `PODIUM_GPU=1`, with the CPU scaler as the default.

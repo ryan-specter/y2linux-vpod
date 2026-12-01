@@ -135,7 +135,7 @@ static long long now_ms(void)
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-/ * Append one line to stderr. The menu starts the daemon with stderr redirected
+/* Append one line to stderr. The menu starts the daemon with stderr redirected
  * to the active fork's wireless/log, so no separate log file is needed here. */
 static void logmsg(const char *fmt, ...)
 {
@@ -1737,8 +1737,19 @@ static int cast_send_dev(const struct dev *d)
              "{\"type\":\"PLAY\",\"requestId\":3,\"mediaSessionId\":%ld}", media);
     cast_send(ssl, "sender-0", transport, "urn:x-cast:com.google.cast.media", json);
     state_write("sending\tCast\t%s", d->name);
-    while (!g_stop)
+    /* Cast receivers expect a heartbeat while the media session is open.
+     * Without it a real receiver may close the control channel even though
+     * the HTTP stream is healthy. */
+    long long beat = now_ms();
+    while (!g_stop) {
+        if (now_ms() - beat >= 3000) {
+            cast_send(ssl, "sender-0", transport,
+                      "urn:x-cast:com.google.cast.tp.heartbeat",
+                      "{\"type\":\"PING\"}");
+            beat = now_ms();
+        }
         sleep_ms(200);
+    }
     snprintf(json, sizeof(json),
              "{\"type\":\"STOP\",\"requestId\":4,\"mediaSessionId\":%ld}", media);
     cast_send(ssl, "sender-0", transport, "urn:x-cast:com.google.cast.media", json);
@@ -1881,7 +1892,7 @@ int main(int argc, char **argv)
         unlink(TAP_SOCKET);
         return 0;
     }
-    if (!send_id) {
+    if (!send_id && !renderer && !raop && !cast) {
         int n = do_discover(discover_ms);
         logmsg("wireless: %d receiver(s)", n);
         return 0;
@@ -1889,7 +1900,7 @@ int main(int argc, char **argv)
 
     struct dev d;
     memset(&d, 0, sizeof(d));
-    if (dev_from_spec(send_id, &d) < 0 && dev_load(send_id, &d) < 0) {
+    if (send_id && dev_from_spec(send_id, &d) < 0 && dev_load(send_id, &d) < 0) {
         do_discover(2500);
         if (dev_load(send_id, &d) < 0) {
             state_write("error\treceiver is no longer available");
