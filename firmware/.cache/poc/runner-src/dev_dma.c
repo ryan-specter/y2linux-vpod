@@ -107,6 +107,18 @@ static uint64_t audio_lead_us(void) {
     return (uint64_t)lead;
 }
 
+/* How late a buffer may start and still continue the stream, in
+ * microseconds: AUDIO_LATE_US, default 30 ms (see audio_start). */
+static uint64_t audio_late_us(void) {
+    static long late = -1;
+    if (late < 0) {
+        const char *e = getenv("AUDIO_LATE_US");
+        late = e ? atol(e) : 30000;
+        if (late < 0) late = 0;
+    }
+    return (uint64_t)late;
+}
+
 static void audio_start(int b, int n, uint32_t count) {
     struct dma_chan *c = &dma[b].chan[n];
     static uint8_t buf[0x10000];
@@ -133,7 +145,16 @@ static void audio_start(int b, int n, uint32_t count) {
                     (unsigned long long)(now / 1000), (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
         }
     }
-    if (g_audio_free_at && now < g_audio_free_at + play) start = g_audio_free_at;
+    /* A start that comes a little late still continues the stream: the
+     * samples of the previous buffer are already in the host's output
+     * buffer (about 370 ms), so nothing is missing, and the timeline must
+     * not lose the late time. Rockbox plays in 2-4 ms pieces and its next
+     * start came 5-8 ms after the end every ~50 ms: with the old rule (late
+     * by less than one buffer) each of those restarted the stream and the
+     * output ran at 93% of real time. Later than AUDIO_LATE_US (30 ms) it
+     * is a new start, as before. */
+    if (g_audio_free_at && now < g_audio_free_at + (play > audio_late_us() ? play : audio_late_us()))
+        start = g_audio_free_at;
     else g_audio_frac = 0;                              /* the stream stopped: a new start */
     g_audio_frac = ((uint64_t)count * 1000000u + g_audio_frac) % I2S_BYTES_PER_SEC;
     if (mach_ram_read(c->ram_addr, buf, count)) memset(buf, 0, count);

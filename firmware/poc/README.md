@@ -197,9 +197,17 @@ rebuild changes only the source edits:
 
 ```sh
 CC=firmware/.cache/tools/arm-gnu-toolchain-*/bin/arm-none-linux-gnueabihf-gcc
-$CC -O2 -g -mthumb -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard \
-    -static -Wall -Wextra -Wl,-Ttext-segment=0x20000000 \
+$CC -std=gnu99 -O2 -marm -march=armv7-a -static -D_FILE_OFFSET_BITS=64 \
+    -I firmware/.cache/poc/runner-src -Wall \
+    -Wl,-Ttext-segment=0x20000000 -Wl,-z,noseparate-code \
     -o firmware/.cache/poc/runner-y2 firmware/.cache/poc/runner-src/*.c
+```
+
+ARM mode is required: a Thumb build (`-mthumb`) crashes with SIGSEGV right
+after "cpu: JIT on" (2026-12-01), and without `-D_FILE_OFFSET_BITS=64` the
+vPod partition's offsets past 2 GiB wrap.
+
+```sh
 ```
 
 The link address is part of the contract, not a tuning choice. When the kernel
