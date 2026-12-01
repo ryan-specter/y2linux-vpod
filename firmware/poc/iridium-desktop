@@ -210,8 +210,9 @@ run_session() {
         pw=$(vnc_password)
         in_root sh -c "mkdir -p /root/.vnc && x11vnc -storepasswd '$pw' /root/.vnc/passwd >/dev/null 2>&1"
         in_root x11vnc -display ":$DISPLAY_NUM" -rfbauth /root/.vnc/passwd -forever -shared \
-            -noxdamage -quiet -bg -o /tmp/x11vnc.log >/dev/null 2>&1
-        log "VNC on port 5900"
+            -noxdamage -noshm -no6 -quiet -bg -o /tmp/x11vnc.log >/dev/null 2>&1
+        # -noshm: this kernel has no System V shared memory; -no6: no IPv6.
+        pidof x11vnc >/dev/null && log "VNC on port 5900" || log "VNC did not start (see /tmp/x11vnc.log in the desktop)"
     fi
 
     # The session; it ends when the user logs out or chooses Iridium.
