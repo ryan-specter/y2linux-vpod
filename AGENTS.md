@@ -110,6 +110,49 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 17:25 Freebuff (live on the Y2; lock `freebuff vpod-persist`
+  released; player in `desktop` at the selector, conduit running, emulator
+  `e02e6c72`; **retail OS cold-boot verified to its own menu**):
+  **why retailOS lost its settings and library on every restart — found and
+  fixed.** The runtime resumes `snap.bin` at start, and a guest's memory
+  holds its own view of the disk: the library index it has cached and the
+  settings it last read. If something writes the drive while the guest is not
+  running (a sync from the desktop, USB disk mode), a resume makes the guest
+  write that older index back over the newer one, which the user sees as a
+  lost library and lost settings after a reboot. `drop_stale_snapshot()` in
+  `podium-emulator.c` now keeps a snapshot only while it is newer than the
+  drive it describes: an older one is deleted, the log says `the drive is
+  newer than the saved snapshot: cold boot`, and the guest boots from what is
+  actually on the disk. Verified on the player by ageing the snapshot with
+  `touch -d` (the exact state after an external sync): the runner logged
+  `runner: cold boot at 10000000`, `snap.bin` was gone, and retail OS reached
+  its own menu from the cold boot. A snapshot written after the guest's own
+  last write still resumes, so sleep/resume is unchanged. `PODIUM_RESUME=1`
+  forces a resume.
+  **Two related facts found while chasing it:** the folder disk is read only
+  by design (`vdisk.c`: the IDE model keeps guest writes in a RAM overlay), so
+  a guest booted from the folder disk can never keep settings — only an image
+  drive with `DISK_WRITE` does, which is what `/data/podium/drive-in-use` and
+  `podium-drive path` provide (`/dev/mmcblk1p2` here). And the LXDE desktop can
+  be left drawing on `fb0`, which hides the guest behind it: `iridium-desktop
+  stop` (check `pidof Xorg`) before judging a guest screenshot.
+  **GitHub:** the local tree was pushed to `ryan-specter/y2linux-vpod` as the
+  new branch `iridium` (201 tracked files, reference trees excluded by
+  `.git/info/exclude`, the reference-name scan clean). It is a new branch, not
+  `main`: the published `main` is a squashed snapshot with unrelated history,
+  so replacing it needs a history decision; a PR link came back in the push
+  output (`.../pull/new/iridium`). `gh` on this computer still has an invalid
+  keyring token, so `gh pr create` cannot run, but the `git push` itself
+  authenticated.
+  **Still open: iTunes/Finder syncing over USB.** Not reproduced here (no Mac
+  on this desk). The shape of it is known: the Mac's Finder queries go through
+  the USB bridge to the guest's own USB task, and the earlier sessions showed
+  the host's `apple_mfi_fastcharge` driver resetting the port while
+  enumeration was in progress. The reboot loop is the guest's USB task not
+  answering, then the platform's watchdog. It needs a session with the
+  owner's Mac attached and the bridge log (`/var/log/podium-usb.log`,
+  `usb_bridge` at 1) captured from the moment Finder touches the device.
+
 - 2026-12-01 17:05 Freebuff (survey only; **nothing was deployed or
   restarted**, no lock taken; player untouched on runner `e7ee316c`,
   `desktop`): **what the desktop actually has, and the two blockers.** The
