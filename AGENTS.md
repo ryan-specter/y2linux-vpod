@@ -110,6 +110,35 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 06:35 Claude (**SSH IS OFF ON THE PLAYER, by my mistake: a
+  scripted key sequence started from Rockbox instead of iPod and toggled
+  Settings > SSH. Recovery needs one press of Center on the player (the
+  Settings screen is open with the SSH row selected) — nothing remote can
+  undo it. My lock `claude rockbox-usb-test` is on the player; remove it
+  after recovery.** Live before that: runner `aa2f3b8a` (ARM-mode build;
+  the Thumb build in the README segfaulted after "cpu: JIT on"; deployed
+  with deploy-and-measure.sh, `DRAM_BACKING_OK memfd`, card writes 27,360 ->
+  9,360 sectors) with dev_dma.c's late-start tolerance (AUDIO_LATE_US 30 ms):
+  **Rockbox plays in real time** (174 KB/s vs 172 needed; was 160),
+  retailOS unchanged (60 s, 0 KB lost, ~100 ms gap). **iPod sync verified**
+  (retailOS running, Linux disk mode with the iPod identity, libgpod via
+  tools/ipod-sync added a track, eject, retailOS lists the artist).
+  **Rockbox USB mode verified** (plain "File-Stor Gadget" drive, a file
+  dragged into /Music, eject, Rockbox lists it). podium-usbd: Linux disk
+  mode is the default (the guest bridge is opt-in with
+  /data/podium/usb-guest-bridge); after an eject the port returns to the
+  guest at once. The vPod drive over MTP is NOT possible yet (umtprd adds
+  storages only at start; its -cmd needs SysV IPC; see docs/MODES.md).
+  iridium-vpod umount releases propagated mounts. New (built, not yet on
+  the player because SSH is off): `iridium-ipsw` + `iridium-ipsw-install` +
+  Tools > Install iPod software (IPSW on the SD card -> osos.bin and
+  firmware.bin, byte-identical to install-vpod.py, .prev kept, restore row);
+  conduit 37c6fe8e (SSH off now asks first and writes /media/sd/ssh_no, so a
+  computer can delete it over MTP); iridium-testkeys loads uinput.ko itself.
+  The test IPSW is at /media/sd/iPod Software/. usb-auto-off was restored.
+  Theme support (POV overlays) is confirmed gone from runtime and front end;
+  a themed firmware is now an edited IPSW installed with the new tool.
+
 - 2026-12-01 04:32 Freebuff (live on the Y2; own lock
   `freebuff known-tone-cast 1796098612`, removed at the end): **Deterministic
   Cast proof, automated suite green.** `tools/cast-test-receiver.py` now

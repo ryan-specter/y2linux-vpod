@@ -50,7 +50,16 @@
 #define DESKTOP_ROOT "/data/iridium/desktop"        /* its own Alpine root */
 #define IRIDIUM_STATE "/data/iridium"               /* Iridium's settings */
 #define BACKLIGHT_PATH "/sys/class/backlight/y2-backlight/brightness"
-#define SSH_OFF_FLAG "/data/podium/flags/manual/ssh_no"  /* SSH off on both paths (podium-flags) */
+/* SSH off on both paths (podium-flags reads both). The menu writes the copy
+ * on the SD card, which MTP shows: deleting it from a computer turns SSH on
+ * again without the player's buttons. The /data copy is the release
+ * default and is removed when SSH is turned on here. */
+#define SSH_OFF_FLAG "/media/sd/ssh_no"
+#define SSH_OFF_FLAG_DATA "/data/podium/flags/manual/ssh_no"
+static int ssh_is_off(void)
+{
+    return access(SSH_OFF_FLAG, F_OK) == 0 || access(SSH_OFF_FLAG_DATA, F_OK) == 0;
+}
 static int click_enabled(void);
 #define LOG_PATH "/data/podium/logs/conduit.log"
 /* The selector writes the chosen guest here; the emulator reads it. */
@@ -773,7 +782,7 @@ enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_HELP, SCREEN_SETTINGS };
 enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_SSH_SHOW, TOOL_SSH_NEW,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_UPDATE,
                TOOL_BRIGHTNESS, TOOL_CLICK, TOOL_SSH_TOGGLE, TOOL_VNC, TOOL_VNC_SHOW,
-               TOOL_DESKTOP_PASSWORD, TOOL_ABOUT };
+               TOOL_DESKTOP_PASSWORD, TOOL_ABOUT, TOOL_IPSW };
 
 struct row {
     char label[40];
@@ -874,6 +883,7 @@ static void menu_build(struct menu *m, int id, int mac)
         menu_add(m, "Wi-Fi", NULL, ROW_TOOL, TOOL_WIFI);
         menu_add(m, "Bluetooth", NULL, ROW_TOOL, TOOL_BLUETOOTH);
         menu_add(m, "Wireless audio", "AirPlay/DLNA", ROW_TOOL, TOOL_WIRELESS);
+        menu_add(m, "Install iPod software", "IPSW", ROW_TOOL, TOOL_IPSW);
         struct row *r = menu_add(m, "Format drive for Windows", "Not yet", ROW_TOOL, TOOL_FORMAT_WIN);
         r->enabled = 0;
         r->reason = NO_DRIVE_TOOLS;
@@ -891,7 +901,7 @@ static void menu_build(struct menu *m, int id, int mac)
         menu_add(m, "Click", click_enabled() ? "Vibrate" : "Off", ROW_TOOL, TOOL_CLICK);
         menu_add(m, "Start last system at power-on", access(AUTOBOOT_FILE, F_OK) == 0 ? "On" : "Off",
                  ROW_TOOL, TOOL_AUTOSTART);
-        menu_add(m, "SSH", access(SSH_OFF_FLAG, F_OK) == 0 ? "Off" : "On", ROW_TOOL, TOOL_SSH_TOGGLE);
+        menu_add(m, "SSH", ssh_is_off() ? "Off" : "On", ROW_TOOL, TOOL_SSH_TOGGLE);
         menu_add(m, "SSH login", "Show", ROW_TOOL, TOOL_SSH_SHOW);
         menu_add(m, "New SSH password", NULL, ROW_TOOL, TOOL_SSH_NEW);
         if (access(DESKTOP_TOOL, X_OK) == 0) {
@@ -1525,6 +1535,78 @@ static void about_page(struct panel *p, struct inputs *in)
     page_wait(in);
 }
 
+/* Settings > SSH. Turning it on removes both flags. Turning it off asks
+ * first, says how to undo it, and writes the flag on the SD card. */
+static void ssh_toggle(struct panel *p, struct inputs *in)
+{
+    if (ssh_is_off()) {
+        flag_set(SSH_OFF_FLAG, 0);
+        flag_set(SSH_OFF_FLAG_DATA, 0);
+        logline("conduit: SSH on");
+        return;
+    }
+    message_render(p, "Turn SSH off?",
+                   "Center turns SSH off on Wi-Fi and USB. To turn it on again, use this "
+                   "row, or delete the file ssh_no from the SD card over USB. Menu keeps it on.");
+    if (page_wait(in) != KEY_ENTER)
+        return;
+    flag_set(SSH_OFF_FLAG, 1);
+    logline("conduit: SSH off (%s)", SSH_OFF_FLAG);
+}
+
+/* Tools > Install iPod software: the IPSW files on the SD card (copied there
+ * over MTP), and the previous software when one is kept. Choosing one runs
+ * iridium-ipsw-install and shows its one-line result. */
+static void ipsw_page(struct panel *p, struct inputs *in)
+{
+    char list[2048], files[16][160];
+    struct menu m;
+    int n = 0, sel = 0;
+    run_capture("/usr/bin/iridium-ipsw-install --list 2>/dev/null | tr '\\n' '|'", list, sizeof(list));
+    m.n = 0;
+    m.title = "Install iPod software";
+    for (char *t = strtok(list, "|"); t && n < 16; t = strtok(NULL, "|")) {
+        if (!*t || strchr(t, '\'') || strlen(t) >= sizeof(files[0]))
+            continue;                               /* no quotes: the name goes on a command line */
+        snprintf(files[n], sizeof(files[n]), "%s", t);
+        const char *base = strrchr(t, '/') ? strrchr(t, '/') + 1 : t;
+        menu_add(&m, base, NULL, ROW_TOOL, n++);
+    }
+    int prev = access("/data/podium/guest/osos.bin.prev", R_OK) == 0;
+    if (prev)
+        menu_add(&m, "Previous iPod software", "Restore", ROW_TOOL, -1);
+    if (m.n == 0) {
+        message_render(p, "Install iPod software",
+                       "Copy an iPod Video IPSW to the SD card (its top folder, or a folder named "
+                       "iPod Software) over USB, then come back here.");
+        page_wait(in);
+        return;
+    }
+    for (;;) {
+        menu_render(p, &m, sel, -1, 0);
+        int key = key_press(in, 1000);
+        if (key < 0 || key == KEY_BACK)
+            return;
+        if (key == KEY_UP || key == KEY_PAGEUP)
+            sel = menu_step(&m, sel, -1);
+        else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
+            sel = menu_step(&m, sel, 1);
+        else if (key == KEY_ENTER)
+            break;
+    }
+    char cmd[256], result[256];
+    int arg = m.rows[sel].arg;
+    if (arg < 0)
+        snprintf(cmd, sizeof(cmd), "/usr/bin/iridium-ipsw-install --restore 2>&1");
+    else
+        snprintf(cmd, sizeof(cmd), "/usr/bin/iridium-ipsw-install '%s' 2>&1", files[arg]);
+    message_render(p, "Install iPod software", "Installing. This takes about half a minute.");
+    run_capture(cmd, result, sizeof(result));
+    logline("conduit: ipsw: %s", result);
+    message_render(p, "Install iPod software", result[0] ? result : "The installer did not answer.");
+    page_wait(in);
+}
+
 /* Hand the panel to the desktop for user and wait for the way back (log
  * out, the Iridium icon, or Menu held 2 s). Same contract as run_reborn:
  * 1 when the menu should show again, 0 when the conduit is stopping. */
@@ -1697,7 +1779,7 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout)
                 else if (r->arg == TOOL_CLICK)
                     write_setting(CLICK_SETTING, click_enabled() ? "off\n" : "haptic\n");
                 else if (r->arg == TOOL_SSH_TOGGLE)
-                    flag_set(SSH_OFF_FLAG, access(SSH_OFF_FLAG, F_OK) != 0);
+                    ssh_toggle(p, in);
                 else if (r->arg == TOOL_VNC)
                     flag_set(IRIDIUM_STATE "/vnc-off", access(IRIDIUM_STATE "/vnc-off", F_OK) != 0);
                 else if (r->arg == TOOL_VNC_SHOW)
@@ -1706,6 +1788,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout)
                     desktop_password_page(p, in);
                 else if (r->arg == TOOL_ABOUT)
                     about_page(p, in);
+                else if (r->arg == TOOL_IPSW)
+                    ipsw_page(p, in);
                 menu_build(&m, screen, mac);    /* values may have changed */
                 sel = at;
             }

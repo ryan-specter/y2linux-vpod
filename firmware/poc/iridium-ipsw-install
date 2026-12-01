@@ -1,0 +1,78 @@
+#!/bin/sh
+# iridium-ipsw-install: install the iPod software from an IPSW on the player.
+#
+# Copy an iPod Video IPSW (from Apple, or one edited on a computer, e.g. with
+# a theme) to the SD card over MTP, then choose it in Iridium > Tools >
+# Install iPod software. This script does the work:
+#
+#   iridium-ipsw-install --list        the IPSW files on the SD card (its root
+#                                      and its "iPod Software" folder)
+#   iridium-ipsw-install FILE          install FILE
+#   iridium-ipsw-install --restore     put the previous iPod software back
+#
+# Installing unpacks the firmware partition from the IPSW (unzip), makes the
+# guest images with iridium-ipsw (refusing an encrypted Classic 6G/7G
+# image), keeps the installed ones as *.prev, moves the new ones into
+# /data/podium/guest, and drops the guest's resume snapshot (it belongs to
+# the old software). The image patches stay: the runtime applies them only
+# when they match the image, so another version simply runs unpatched. The
+# vPod drive and its music are not touched.
+#
+# Refuses while an iPod system runs. Output: one line for the menu
+# ("Installed iPod software 1.3 (5.5G layout)." or the reason).
+# Log: /data/podium/logs/ipsw.log.
+set -u
+umask 022
+
+GUEST=/data/podium/guest
+WORK=/data/podium/tmp/ipsw.$$
+LOG=/data/podium/logs/ipsw.log
+TOOL=${IRIDIUM_IPSW_TOOL:-/usr/bin/iridium-ipsw}
+
+# One line to the log with the time.
+log() { echo "$(date '+%F %T') ipsw: $*" >> "$LOG"; }
+
+# Print the menu's line, log it, and exit with $1.
+finish() { rc=$1; shift; echo "$*"; log "$*"; rm -rf "$WORK"; exit "$rc"; }
+
+case "${1:-}" in
+--list)
+    for d in /media/sd "/media/sd/iPod Software"; do
+        [ -d "$d" ] || continue
+        for f in "$d"/*.ipsw "$d"/*.IPSW; do [ -f "$f" ] && echo "$f"; done
+    done
+    exit 0
+    ;;
+--restore)
+    pidof runner-y2 >/dev/null && finish 1 "Stop the iPod system first."
+    [ -f "$GUEST/osos.bin.prev" ] && [ -f "$GUEST/firmware.bin.prev" ] || finish 1 "There is no previous iPod software."
+    for f in osos.bin firmware.bin; do
+        mv "$GUEST/$f" "$GUEST/$f.swap" && mv "$GUEST/$f.prev" "$GUEST/$f" && mv "$GUEST/$f.swap" "$GUEST/$f.prev"
+    done
+    rm -f /data/podium/run/snap.bin
+    finish 0 "The previous iPod software is back."
+    ;;
+""|-*)
+    sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac
+
+ipsw=$1
+[ -f "$ipsw" ] || finish 1 "No file at $ipsw."
+pidof runner-y2 >/dev/null && finish 1 "Stop the iPod system first."
+mkdir -p "$WORK/out" "$(dirname "$LOG")" || finish 1 "No room for the work files."
+log "installing $ipsw"
+unzip -o -j -q "$ipsw" 'Firmware-*' -d "$WORK" 2>>"$LOG" || finish 1 "That file is not an iPod IPSW (no firmware inside)."
+fw=$(ls "$WORK"/Firmware-* 2>/dev/null | head -n 1)
+[ -n "$fw" ] || finish 1 "That file is not an iPod IPSW (no firmware inside)."
+version=${fw##*/Firmware-}
+out=$("$TOOL" "$fw" "$WORK/out" 2>&1) || finish 1 "$(echo "$out" | tail -n 1 | sed 's/^iridium-ipsw: //')"
+layout=$(echo "$out" | sed -n 's/^layout //p')
+for f in osos.bin firmware.bin; do
+    [ -f "$GUEST/$f" ] && cp "$GUEST/$f" "$GUEST/$f.prev"
+    mv "$WORK/out/$f" "$GUEST/$f.new" && mv "$GUEST/$f.new" "$GUEST/$f" || finish 1 "Could not write $f."
+done
+rm -f /data/podium/run/snap.bin
+sync
+finish 0 "Installed iPod software $version ($layout layout)."

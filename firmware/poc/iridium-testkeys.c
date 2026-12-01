@@ -104,6 +104,12 @@ int main(int argc, char **argv)
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
     int fd = open("/dev/uinput", O_WRONLY | O_CLOEXEC);
+    if (fd < 0) {
+        /* The Y2Linux kernel has uinput only as Iridium's module, which is
+         * loaded on demand: load it once and try again. */
+        if (system("insmod /data/podium/kmod/uinput.ko 2>/dev/null") != 0) { /* already loaded or missing */ }
+        fd = open("/dev/uinput", O_WRONLY | O_CLOEXEC);
+    }
     if (fd < 0) { perror("iridium-testkeys: /dev/uinput"); return 1; }
     ioctl(fd, UI_SET_EVBIT, EV_KEY);
     for (int i = 0; i < N_KEYS; i++)
