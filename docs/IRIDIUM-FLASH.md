@@ -9,12 +9,15 @@ Iridium selector, Reborn, Rockbox and the wireless sender.
 - Folder: `firmware/out/iridium-desktop-build/Iridium-1.0.0-beta.9.3.42-first-flash/`
 - Archive: `firmware/out/iridium-desktop-build/Iridium-1.0.0-beta.9.3.42-first-flash.zip`
   (287 MB)
-- SHA-256: `80a2d11d4e59661937d67e70c5de2ebdcb0cdef4420962d0bb79174f16681a53`
+- SHA-256: `6de37e72af2792690a5814ebae0b72a2222a9638b36533cad0625d6479a7cbd4`
 - Everything in the build below, plus: the Iridium desktop in `Y2DATA.img`
   at `/data/iridium/desktop` (ready at the first boot; see
   [DESKTOP.md](DESKTOP.md)), Reborn reading the iPod drive, the USB port
   following the experience, the restyled Wi-Fi/Bluetooth/wireless pages, the
-  radio firmware, `loop.ko`/`uinput.ko`, and the test keypad.
+  radio firmware, `loop.ko`/`uinput.ko`, the test keypad, the real-time
+  runtime (`aa2f3b8a`: Rockbox audio at full rate), Linux disk mode as the
+  default USB sync path, and Tools > Install iPod software (IPSW from the
+  SD card).
 - Built with `--no-owner-key --radio-firmware system.img --desktop-root
   firmware/.cache/iridium/desktop-root.tar` and the PodBox/RockPod builds.
   Same four partitions; `SHA256SUMS` checks clean; both ext4 images check
