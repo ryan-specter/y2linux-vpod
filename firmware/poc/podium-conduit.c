@@ -1577,8 +1577,9 @@ static void ipsw_page(struct panel *p, struct inputs *in)
         menu_add(&m, "Previous iPod software", "Restore", ROW_TOOL, -1);
     if (m.n == 0) {
         message_render(p, "Install iPod software",
-                       "Copy an iPod Video IPSW to the SD card (its top folder, or a folder named "
-                       "iPod Software) over USB, then come back here.");
+                       "Copy an iPod Video IPSW, or a firmware file edited on a computer, to the "
+                       "SD card (its top folder, or a folder named iPod Software) over USB, then "
+                       "come back here.");
         page_wait(in);
         return;
     }

@@ -1,13 +1,18 @@
 #!/bin/sh
 # iridium-ipsw-install: install the iPod software from an IPSW on the player.
 #
-# Copy an iPod Video IPSW (from Apple, or one edited on a computer, e.g. with
-# a theme) to the SD card over MTP, then choose it in Iridium > Tools >
-# Install iPod software. This script does the work:
+# Copy an iPod Video IPSW to the SD card over MTP (from Apple, or one edited
+# on a computer: new themes, fonts, icons or text made with an iPod firmware
+# editor), or the bare firmware file such an editor saves (Firmware-<version>
+# or a .bin), then choose it in Iridium > Tools > Install iPod software.
+# This script does the work:
 #
-#   iridium-ipsw-install --list        the IPSW files on the SD card (its root
-#                                      and its "iPod Software" folder)
-#   iridium-ipsw-install FILE          install FILE
+#   iridium-ipsw-install --list        the IPSW and firmware files on the SD
+#                                      card (its root and its "iPod Software"
+#                                      folder)
+#   iridium-ipsw-install FILE          install FILE (an IPSW, i.e. a zip, or a
+#                                      bare firmware partition; told apart by
+#                                      their contents, not their names)
 #   iridium-ipsw-install --restore     put the previous iPod software back
 #
 # Installing unpacks the firmware partition from the IPSW (unzip), makes the
@@ -39,7 +44,7 @@ case "${1:-}" in
 --list)
     for d in /media/sd "/media/sd/iPod Software"; do
         [ -d "$d" ] || continue
-        for f in "$d"/*.ipsw "$d"/*.IPSW; do [ -f "$f" ] && echo "$f"; done
+        for f in "$d"/*.ipsw "$d"/*.IPSW "$d"/Firmware-* "$d"/*.bin; do [ -f "$f" ] && echo "$f"; done
     done
     exit 0
     ;;
@@ -63,10 +68,18 @@ ipsw=$1
 pidof runner-y2 >/dev/null && finish 1 "Stop the iPod system first."
 mkdir -p "$WORK/out" "$(dirname "$LOG")" || finish 1 "No room for the work files."
 log "installing $ipsw"
-unzip -o -j -q "$ipsw" 'Firmware-*' -d "$WORK" 2>>"$LOG" || finish 1 "That file is not an iPod IPSW (no firmware inside)."
-fw=$(ls "$WORK"/Firmware-* 2>/dev/null | head -n 1)
-[ -n "$fw" ] || finish 1 "That file is not an iPod IPSW (no firmware inside)."
-version=${fw##*/Firmware-}
+if [ "$(head -c 2 "$ipsw")" = "PK" ]; then
+    # an IPSW: the firmware partition is the zip's Firmware-* member
+    unzip -o -j -q "$ipsw" 'Firmware-*' -d "$WORK" 2>>"$LOG" || finish 1 "That file is not an iPod IPSW (no firmware inside)."
+    fw=$(ls "$WORK"/Firmware-* 2>/dev/null | head -n 1)
+    [ -n "$fw" ] || finish 1 "That file is not an iPod IPSW (no firmware inside)."
+    version=${fw##*/Firmware-}
+else
+    # a bare firmware partition, as a firmware editor saves it
+    fw=$ipsw
+    version=$(basename "$ipsw")
+    version=${version#Firmware-}
+fi
 out=$("$TOOL" "$fw" "$WORK/out" 2>&1) || finish 1 "$(echo "$out" | tail -n 1 | sed 's/^iridium-ipsw: //')"
 layout=$(echo "$out" | sed -n 's/^layout //p')
 for f in osos.bin firmware.bin; do

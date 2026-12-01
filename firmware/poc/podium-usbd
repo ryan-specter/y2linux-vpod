@@ -157,11 +157,14 @@ guest_port() {
     # A share left mounted from an earlier build is taken away when a guest
     # runs. See docs/MODES.md ("The vPod drive and MTP").
     guest_running && iridium-vpod unshare >/dev/null 2>&1
+    port_changed=0
     if guest_running && [ ! -e "$GUEST_OFF" ]; then
         [ -f /run/podium-usb.guest ] && return 0
         podium-usb guest on >> "$LOG" 2>&1 && log "the port is the iPod system's"
+        port_changed=1
     elif [ -f /run/podium-usb.guest ] && ! guest_running; then
         podium-usb guest off >> "$LOG" 2>&1 && log "the port is Linux's again"
+        port_changed=1
     fi
 }
 
@@ -211,6 +214,10 @@ while :; do
         # The guest that started again after an eject owns the port at once:
         # the computer must not see MTP while the iPod system runs.
         guest_port
+        # Our own re-bind reads as "not attached" for a moment: it is not the
+        # cable coming out, so wait for the gadget to be bound again (without
+        # this the player went back into disk mode ~50 s after every eject).
+        if [ "$port_changed" = 1 ]; then bound_seen=0; out_polls=0; continue; fi
         if [ "$state" != "not attached" ]; then
             bound_seen=1; out_polls=0; continue
         fi

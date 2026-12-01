@@ -94,19 +94,19 @@ int main(int argc, char **argv)
     size_t first = 0;
     for (size_t i = DIRECTORY_FROM; i + 4 <= len && i < DIRECTORY_FROM + 0x10000; i++)
         if (!memcmp(p + i, "!ATA", 4)) { first = i; break; }
-    if (!first) { fprintf(stderr, "iridium-ipsw: no image directory: not an iPod firmware partition\n"); return 1; }
+    if (!first) { fprintf(stderr, "iridium-ipsw: This file is not an iPod firmware.\n"); return 1; }
     size_t osos = 0, n = 0;
     for (size_t e = first; e + ENTRY <= len && !memcmp(p + e, "!ATA", 4); e += ENTRY, n++)
         if (!memcmp(p + e + 4, "soso", 4)) osos = e;
-    if (!osos) { fprintf(stderr, "iridium-ipsw: the firmware has no iPod software image\n"); return 1; }
+    if (!osos) { fprintf(stderr, "iridium-ipsw: This firmware has no iPod software in it.\n"); return 1; }
 
     uint32_t off = le32(p, osos + 12), size = le32(p, osos + 16);
     uint32_t header;
     if (has_vectors(p, len, (size_t)off + HEADER_55G)) header = HEADER_55G;
     else if (has_vectors(p, len, (size_t)off + HEADER_5G)) header = HEADER_5G;
     else {
-        fprintf(stderr, "iridium-ipsw: the iPod software image is encrypted or not ARM code "
-                        "(Classic 6G/7G firmware cannot run on the vPod)\n");
+        fprintf(stderr, "iridium-ipsw: This iPod software is encrypted (an iPod classic 6G/7G "
+                        "firmware), so it cannot run here. Use an iPod Video (5G/5.5G) one.\n");
         return 1;
     }
     if ((size_t)off + header + size > len) { fprintf(stderr, "iridium-ipsw: the image runs past the partition\n"); return 1; }
