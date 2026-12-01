@@ -143,6 +143,34 @@ static void mode_read(void)
 #define VPOD_DRIVE_IN_USE "/data/podium/drive-in-use"
 /* Image patches for the installed iPod firmware (runtime IMAGE_PATCHES). */
 #define DEFAULT_PATCHES "/data/podium/guest/osos.patches"
+/* A snapshot (snap.bin, guest-dram.bin in the runtime's temporary folder)
+ * resumes the guest's memory at the point it was stopped, and that memory
+ * holds the guest's own idea of the disk: its cached library index and its
+ * settings. If something else wrote the drive while the guest was not
+ * running — a sync from the desktop or from USB disk mode — resuming that
+ * memory makes the guest save the older index back over the newer one, which
+ * looks to the user like a lost library and lost settings after a restart.
+ * The fix is to keep the snapshot only while it is newer than the drive: a
+ * snapshot saved after the guest's own last write is a real resume, one
+ * older than the drive is stale and is thrown away so the guest cold boots
+ * and reads what is actually there. Returns 1 when a snapshot was dropped. */
+static int drop_stale_snapshot(const char *tmp, const char *drive) {
+    char snap[4096];
+    struct stat st_snap, st_drive;
+    int dropped = 0;
+
+    if (!tmp || !drive || getenv("PODIUM_RESUME")) return 0;
+    snprintf(snap, sizeof snap, "%s/snap.bin", tmp);
+    if (stat(snap, &st_snap) != 0 || stat(drive, &st_drive) != 0) return 0;
+    if (st_drive.st_mtime <= st_snap.st_mtime) return 0;
+    unlink(snap);
+    snprintf(snap, sizeof snap, "%s/guest-dram.bin", tmp);
+    if (unlink(snap) == 0) dropped = 1;
+    snprintf(snap, sizeof snap, "%s/snap.bin.tmp", tmp);
+    unlink(snap);
+    return dropped;
+}
+
 /* Read the vPod drive's path from VPOD_DRIVE_FILE into out. Returns 1 when
  * there is a drive. */
 static int drive_path(char *out, size_t size)
@@ -1744,6 +1772,11 @@ static int runner_start(struct runtime *runtime)
                            : g_mode == MODE_ROCKBOX ? g_rockbox_image : DEFAULT_OSOS;
         const char *runner = getenv("PODIUM_RUNNER") ? getenv("PODIUM_RUNNER") : DEFAULT_RUNNER;
         setenv("RUNNER_TMP", runtime->tmp, 1);
+        /* Resume only a snapshot that is newer than the drive it describes
+         * (see drop_stale_snapshot): a stale one loses synced music and
+         * settings. */
+        if (image && drop_stale_snapshot(runtime->tmp, image))
+            fprintf(stderr, "emulator: the drive is newer than the saved snapshot: cold boot\n");
         setenv("FRAMES_FIFO", runtime->fifo_path, 1);
         if (!image) {
             const char *disk = getenv("PODIUM_DISK") ? getenv("PODIUM_DISK") : DEFAULT_DISK;
