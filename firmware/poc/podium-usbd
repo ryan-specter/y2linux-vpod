@@ -42,7 +42,14 @@ guest_running() {
 GADGET=/sys/kernel/config/usb_gadget/y2
 BRIDGE=/run/podium-usb-bridge
 RAW_MODULE=/data/podium/kmod/raw_gadget.ko
-LINUX_DISK=/data/podium/usb-linux-disk     # present: Linux's disk mode instead of the guest's own USB
+# The guest's own USB (the runtime's bridge) is opt-in while it is being
+# finished: present, a connected computer talks to the iPod software's own
+# USB stack first (Linux's disk mode after 45 s without an answer). Absent
+# (the default), the computer gets Linux's disk mode with the iPod's identity
+# at once, which iTunes and libgpod sync like an iPod. The older switch
+# usb-linux-disk still forces Linux's disk mode.
+GUEST_BRIDGE=/data/podium/usb-guest-bridge
+LINUX_DISK=/data/podium/usb-linux-disk
 
 BRIDGE_LOG=/data/podium/logs/usb-bridge.log
 VBUS=/sys/class/power_supply/y2-usb-presence/online
@@ -64,6 +71,7 @@ vbus() { [ "$(cat "$VBUS" 2>/dev/null)" = 1 ]; }
 # the guest shows its own connected and syncing screens. Returns 1 when the
 # bridge cannot be used (then Linux's disk mode is used instead).
 enter_guest() {
+    [ -e "$GUEST_BRIDGE" ] || return 1
     [ -e "$LINUX_DISK" ] && return 1
     [ -e /dev/raw-gadget ] || insmod "$RAW_MODULE" 2>/dev/null
     [ -e /dev/raw-gadget ] || return 1
@@ -143,6 +151,12 @@ leave() {
 # port while a guest runs (development).
 GUEST_OFF=/data/podium/usb-guest-off
 guest_port() {
+    # The vPod drive over MTP is not offered yet: the MTP responder takes its
+    # storages only when it starts (its runtime commands need System V IPC,
+    # which this kernel lacks), and restarting it takes the USB gadget down.
+    # A share left mounted from an earlier build is taken away when a guest
+    # runs. See docs/MODES.md ("The vPod drive and MTP").
+    guest_running && iridium-vpod unshare >/dev/null 2>&1
     if guest_running && [ ! -e "$GUEST_OFF" ]; then
         [ -f /run/podium-usb.guest ] && return 0
         podium-usb guest on >> "$LOG" 2>&1 && log "the port is the iPod system's"
@@ -194,6 +208,9 @@ while :; do
     # re-entered disk mode immediately, stopping the guest it had just started
     # (a computer that keeps the drive mounted saw the vPod restart in a loop).
     if [ "$wait_unplug" = 1 ]; then
+        # The guest that started again after an eject owns the port at once:
+        # the computer must not see MTP while the iPod system runs.
+        guest_port
         if [ "$state" != "not attached" ]; then
             bound_seen=1; out_polls=0; continue
         fi

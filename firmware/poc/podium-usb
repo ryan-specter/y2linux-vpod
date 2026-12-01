@@ -221,6 +221,7 @@ case "${1:-} ${2:-}" in
     [ -f "$image" ] || [ -b "$image" ] || die "no disk image at $image"
     [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
     /etc/init.d/S90conduit stop >/dev/null 2>&1    # the iPod system lets go of the disk
+    iridium-vpod unshare >/dev/null 2>&1            # and so does MTP's folder
     sync
     if [ "$1" = ipod ]; then
         rebind attach_ipod "$image" || die "could not add the disk"

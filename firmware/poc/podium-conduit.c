@@ -1772,6 +1772,9 @@ static int run_emulator(void)
     if (access(EMULATOR_PATH, X_OK) != 0)
         return 0;
 
+    /* The guest's disk must have no other writer: MTP's view of it goes. */
+    if (system("/usr/bin/iridium-vpod unshare >/dev/null 2>&1") != 0)
+        logline("conduit: the vPod drive's MTP folder did not unmount");
     logline("conduit: starting %s", EMULATOR_PATH);
     pid = fork();
     if (pid < 0) {
