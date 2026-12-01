@@ -341,6 +341,19 @@ static void *ctrl_main(void *arg) {
             int set_config = (r->bRequestType & USB_TYPE_MASK) == USB_TYPE_STANDARD &&
                              r->bRequest == USB_REQ_SET_CONFIGURATION && r->wValue;
             if (set_config) configure();
+            /* Apple's vendor power request (OUT, vendor, device, request
+             * 0x40, wValue = the charge current in mA): computers send it to
+             * every Apple device (Linux's fast-charge driver, iTunes). A real
+             * iPod accepts it. The Y2 charges from USB by itself, so the
+             * bridge accepts it here instead of making the guest's USB stack
+             * answer a request it may not know (an unanswered control
+             * request makes the computer reset the device). */
+            if (r->bRequestType == (USB_DIR_OUT | USB_TYPE_VENDOR | USB_RECIP_DEVICE) &&
+                r->bRequest == 0x40 && wlen == 0) {
+                usb_bridge_log("  bridge: power request %u mA accepted", r->wValue);
+                ep_io(USB_RAW_IOCTL_EP0_READ, 0, NULL, 0);   /* the status stage */
+                break;
+            }
             if (!in && wlen) {                      /* OUT with data: read it first */
                 s.data = malloc(wlen);
                 int rc = s.data ? ep_io(USB_RAW_IOCTL_EP0_READ, 0, s.data, wlen) : -1;

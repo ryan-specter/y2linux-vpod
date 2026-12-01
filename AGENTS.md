@@ -110,6 +110,17 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 10:00 Claude (player NOT reachable): the player rebooted at
+  ~09:50 (off USB and Wi-Fi for a while). Wi-Fi is back but SSH is still off
+  (`ssh_no` in /data/podium/flags/manual survives reboots) and USB does not
+  enumerate. Recovery needs the owner's hands: Iridium menu > Settings > SSH,
+  Center (the current conduit toggles without asking). My lock may still be
+  on the player; remove it after recovery. Host-side since: the USB bridge
+  accepts Apple's vendor power request (0x40) itself (runner 53d1cdef, not
+  deployed); the host fast-charge driver sends it only on a charge-type
+  change, so the earlier resets were more likely usb-storage timeouts on
+  SCSI commands the guest did not answer (needs a device session).
+
 - 2026-12-01 06:35 Claude (**SSH IS OFF ON THE PLAYER, by my mistake: a
   scripted key sequence started from Rockbox instead of iPod and toggled
   Settings > SSH. Recovery needs one press of Center on the player (the
