@@ -110,6 +110,30 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 02:20 Claude (live on the Y2; lock released at the end):
+  **Flash image with the desktop, radio pages restyled, VNC fixed, real
+  music on the vPod drive.** `make-flash-package.py --desktop-root TAR`
+  rebuilds Y2DATA.img with `firmware/iridium_data.py` (release entries + the
+  desktop root, system files root-owned, mke2fs -d, e2fsck clean); packages
+  are now named `Iridium-<version>-first-flash`. Current artifact:
+  `firmware/out/iridium-desktop-build/...first-flash.zip` SHA-256 80a2d11d...
+  (see docs/IRIDIUM-FLASH.md). `podium-radio` d054728b: the Wi-Fi,
+  Bluetooth and wireless pages draw in the Iridium menu's style (AA font,
+  gradient bar and selection, same wheel text entry) and lists start on the
+  first choosable row. `iridium-desktop`: x11vnc needs `-noshm -no6` on this
+  kernel; a VNC client over Wi-Fi now gets RFB 3.8 with password security.
+  The vPod drive now holds the SD card's 27 tracks (imported with
+  podium-library through `iridium-vpod mount ... rw`); retailOS played one
+  at real time (RUNNING, ~175 KB/s, 106 KB lost at start, ~100 ms gaps;
+  Master left at 8%). Brightness 50% gave backlight 16 in the menu and in
+  the running retailOS. Git: commits da1b852, 06a833e, ea6120a and the VNC
+  fix use the owner's no-reply address; the runtime source
+  (firmware/.cache/poc/runner-src) is tracked now; the reference-folder
+  ignore rules moved to .git/info/exclude (AGENTS section 1). **Not pushed:**
+  `gh` on this computer fails its keyring login; the owner needs
+  `gh auth login` before a push. `podium-usbd` was not killed by me (the
+  rule stands); it restarted through podium-reborn's own stop/start.
+
 - 2026-12-01 02:02 Claude (live on the Y2; lock "claude iridium-desktop"
   held): **Iridium menu, desktop login, USB follows the experience.**
   `podium-conduit` 9352b027: Home = systems, then **Reborn** ("linux" mode
@@ -510,7 +534,7 @@ running binary in place. Note what you deployed in the log below.
 |---|---|
 | Guest USB bridge: first enumeration, iTunes/Finder seeing the firmware's own iPod | Claude |
 | Bluetooth native menu, pairing, Bluetooth audio stutter | Claude |
-| Release repo ryan-specter/y2linux-vpod + rom_y2.zip | Claude |
+| Release repo ryan-specter/y2linux-vpod + rom_y2.zip (push waits for the owner's `gh auth login`) | Claude |
 | Runner performance (profiling, clock, hot paths) | Freebuff |
 | retailOS audio on the folder disk / library import into the vPod drive | Freebuff |
 | Rockbox native Wi-Fi/Bluetooth menus (a real plugin: Rockbox's own lists and keyboard, data from Linux by hypercall; per-build plugin API) | Claude |

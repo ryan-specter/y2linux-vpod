@@ -4,7 +4,23 @@ This is the build that a player can be taken to from a single flash. It is a
 Y2Linux first-install release whose system image also carries the vPod, the
 Iridium selector, Reborn, Rockbox and the wireless sender.
 
-## Artifact
+## Artifact with the desktop (current)
+
+- Folder: `firmware/out/iridium-desktop-build/Iridium-1.0.0-beta.9.3.42-first-flash/`
+- Archive: `firmware/out/iridium-desktop-build/Iridium-1.0.0-beta.9.3.42-first-flash.zip`
+  (287 MB)
+- SHA-256: `80a2d11d4e59661937d67e70c5de2ebdcb0cdef4420962d0bb79174f16681a53`
+- Everything in the build below, plus: the Iridium desktop in `Y2DATA.img`
+  at `/data/iridium/desktop` (ready at the first boot; see
+  [DESKTOP.md](DESKTOP.md)), Reborn reading the iPod drive, the USB port
+  following the experience, the restyled Wi-Fi/Bluetooth/wireless pages, the
+  radio firmware, `loop.ko`/`uinput.ko`, and the test keypad.
+- Built with `--no-owner-key --radio-firmware system.img --desktop-root
+  firmware/.cache/iridium/desktop-root.tar` and the PodBox/RockPod builds.
+  Same four partitions; `SHA256SUMS` checks clean; both ext4 images check
+  clean. Not flashed yet: flashing needs the owner's go-ahead.
+
+## Earlier artifact (no desktop)
 
 - Folder: `firmware/out/iridium-flash/Iridium-1.0.0-beta.9.3.42-first-flash/`
 - Archive: `firmware/out/Iridium-first-flash.zip`
