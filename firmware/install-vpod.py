@@ -89,6 +89,9 @@ BUILT = [
     # Tools > Install iPod software: an IPSW copied to the SD card
     (POC / "iridium-ipsw", "usr/bin/iridium-ipsw", 0o755),
     (POC / "iridium-ipsw-install", "usr/bin/iridium-ipsw-install", 0o755),
+    (POC / "iridium-fatmove", "usr/bin/iridium-fatmove", 0o755),
+    (POC / "iridium-split", "usr/bin/iridium-split", 0o755),
+    (POC / "S02iridium-split", "etc/init.d/S02iridium-split", 0o755),
     (POC / "S90conduit", "etc/init.d/S90conduit", 0o755),
     (POC / "S51podium-flags", "etc/init.d/S51podium-flags", 0o755),
     (POC / "S85user-debug", "etc/init.d/S85user-debug", 0o755),

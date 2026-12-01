@@ -1,0 +1,50 @@
+#!/bin/sh
+# S02iridium-split: change the microSD card's split between Y2Linux and the
+# vPod drive at start, before the card is mounted (S02y2-media runs after
+# this script; nothing else uses the card yet).
+#
+# Settings > Storage writes the vPod share (percent) to REQUEST and restarts
+# the player. The request is removed before the work starts, so a failure
+# never repeats at every start; iridium-split keeps undo data in
+# /data/podium/split, and the one-line RESULT is shown by the Iridium menu.
+REQUEST=/data/podium/split-request
+RESULT=/data/podium/split-result
+LOG=/data/podium/logs/split.log
+
+case "$1" in
+start)
+    [ -f "$REQUEST" ] || exit 0
+    pct=$(cat "$REQUEST")
+    rm -f "$REQUEST"
+    sync
+    mkdir -p "$(dirname "$LOG")"
+    # the card's partitions must not be mounted (a card mounted by fstab is
+    # released first)
+    for p in /dev/mmcblk1p1 /dev/mmcblk1p2; do
+        grep -q "^$p " /proc/mounts && umount "$p" 2>>"$LOG"
+    done
+    echo "$(date '+%F %T') split: vPod $pct%" >> "$LOG"
+    if out=$(/usr/bin/iridium-split apply "$pct" 2>&1); then
+        echo "$out" >> "$LOG"
+        echo "The card is changed: $(echo "$out" | tail -n 1 | sed 's/^done: //')." > "$RESULT"
+    else
+        echo "$out" >> "$LOG"
+        why=$(echo "$out" | tail -n 1 | sed 's/^iridium-split: //')
+        # a step that failed after others were done: put them back
+        if [ -s /data/podium/split/journal ]; then
+            /usr/bin/iridium-split undo >> "$LOG" 2>&1 &&
+                echo "The card was not changed (it was put back): $why." > "$RESULT" ||
+                echo "The card change failed and could not be put back: $why. See $LOG." > "$RESULT"
+        else
+            echo "The card was not changed: $why." > "$RESULT"
+        fi
+    fi
+    sync
+    ;;
+stop|restart)
+    ;;
+*)
+    exit 2
+    ;;
+esac
+exit 0

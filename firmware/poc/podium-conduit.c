@@ -71,6 +71,12 @@ static int click_enabled(void);
  * power-on. Absent (the default): the selector waits for a choice. The
  * Play/Pause on the selector turns it on and off. */
 #define AUTOBOOT_FILE "/data/podium/autoboot"
+/* The storage split's files: the request the next start applies (the vPod
+ * share in percent) and the result it leaves (one line, shown once). */
+#define SPLIT_TOOL "/usr/bin/iridium-split"
+#define SPLIT_REQUEST "/data/podium/split-request"
+#define SPLIT_RESULT "/data/podium/split-result"
+
 /* Present: the next start goes straight into the remembered system, once
  * (written by podium-usbd when USB disk mode ends). */
 #define RESUME_FILE "/run/podium-resume"
@@ -807,7 +813,7 @@ enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_HELP, SCREEN_SETTINGS };
 enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_SSH_SHOW, TOOL_SSH_NEW,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_UPDATE,
                TOOL_BRIGHTNESS, TOOL_CLICK, TOOL_SSH_TOGGLE, TOOL_VNC, TOOL_VNC_SHOW,
-               TOOL_DESKTOP_PASSWORD, TOOL_ABOUT, TOOL_IPSW };
+               TOOL_DESKTOP_PASSWORD, TOOL_ABOUT, TOOL_IPSW, TOOL_STORAGE };
 
 struct row {
     char label[40];
@@ -935,6 +941,8 @@ static void menu_build(struct menu *m, int id, int mac)
             menu_add(m, "VNC password", "Show", ROW_TOOL, TOOL_VNC_SHOW);
             menu_add(m, "Desktop password", "Change", ROW_TOOL, TOOL_DESKTOP_PASSWORD);
         }
+        if (access(SPLIT_TOOL, X_OK) == 0)
+            menu_add(m, "Storage", "Card split", ROW_TOOL, TOOL_STORAGE);
         menu_add(m, "About this player", NULL, ROW_TOOL, TOOL_ABOUT);
     }
 }
@@ -1579,6 +1587,118 @@ static void ssh_toggle(struct panel *p, struct inputs *in)
     logline("conduit: SSH off (%s)", SSH_OFF_FLAG);
 }
 
+/* Settings > Storage: how the microSD card is shared between Y2Linux (its
+ * files, Reborn's music, the desktop's apps) and the vPod drive. Two bars
+ * show each side's size and use; the wheel moves the vPod share in 5% steps;
+ * Center checks the plan (iridium-split plan: do the files fit?) and asks to
+ * confirm. The change needs the card unmounted, so it is recorded in
+ * SPLIT_REQUEST and the player restarts: S02iridium-split applies it before
+ * the card is mounted, keeping every file. */
+static void storage_page(struct panel *p, struct inputs *in)
+{
+    char out[512];
+    long card = 0, lin = 0, lin_used = -1, vp = 0, vp_used = -1;
+    int pct = 0;
+    message_render(p, "Storage", "Reading the card...");
+    if (run_capture(SPLIT_TOOL " status 2>&1", out, sizeof(out)) != 0 ||
+        sscanf(out, "card %ld linux %ld %ld vpod %ld %ld vpod_percent %d",
+               &card, &lin, &lin_used, &vp, &vp_used, &pct) < 6) {
+        message_render(p, "Storage", out[0] ? out : "The card could not be read.");
+        page_wait(in);
+        return;
+    }
+    int want = (pct + 2) / 5 * 5;
+    for (;;) {
+        char line[96];
+        long total = lin + vp, nvp = total * want / 100, nlin = total - nvp;
+        ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
+        ui_title_bar("Storage");
+        /* the card as one bar: Y2Linux's part plain, the vPod's selected */
+        int x = UI_PAD, w = ui.w - 2 * UI_PAD, y = UI_TITLE_H + 52, h = 30;
+        int split = w * (100 - want) / 100;
+        ui_fill(x, y, w, h, UI_BAR_RULE);
+        ui_fill(x + 1, y + 1, split - 1, h - 2, UI_FOOT);
+        ui_vgrad(x + split, y + 1, w - split - 1, h - 2, UI_SEL_TOP, UI_SEL_BOTTOM);
+        snprintf(line, sizeof(line), "vPod drive: %d%% of the card", want);
+        ui_text(&UI_ROW, x, y - 14, line, UI_INK, w);
+        snprintf(line, sizeof(line), "Y2Linux  %.1f GB  (now %.1f GB, %.1f GB used)",
+                 nlin / 1024.0, lin / 1024.0, lin_used / 1024.0);
+        ui_text(&UI_SMALL, x, y + h + 26, line, UI_INK, w);
+        snprintf(line, sizeof(line), "vPod  %.1f GB  (now %.1f GB, %.1f GB used)",
+                 nvp / 1024.0, vp / 1024.0, vp_used / 1024.0);
+        ui_text(&UI_SMALL, x, y + h + 50, line, UI_INK, w);
+        ui_text(&UI_SMALL, UI_PAD, ui.h - 16, "Wheel: change. Center: apply. Menu: back.",
+                UI_INK_SOFT, ui.w - 2 * UI_PAD);
+        ui_present(p);
+        int key = key_press(in, 1000);
+        if (key < 0 || key == KEY_BACK)
+            return;
+        if (key == KEY_UP || key == KEY_PAGEUP || key == KEY_LEFT)
+            want -= 5;
+        else if (key == KEY_DOWN || key == KEY_PAGEDOWN || key == KEY_RIGHT)
+            want += 5;
+        else if (key == KEY_ENTER)
+            break;
+        want = want < 10 ? 10 : want > 90 ? 90 : want;
+    }
+    if (want == (pct + 2) / 5 * 5)
+        return;
+    char cmd[96], plan[512], text[600];
+    message_render(p, "Storage", "Checking that the files fit...");
+    snprintf(cmd, sizeof(cmd), SPLIT_TOOL " plan %d 2>&1", want);
+    long plin = 0, pvp = 0, move = 0;
+    if (run_capture(cmd, plan, sizeof(plan)) != 0 ||
+        sscanf(plan, "linux %ld vpod %ld move_mb %ld", &plin, &pvp, &move) != 3) {
+        snprintf(text, sizeof(text), "This split does not fit: %s",
+                 strncmp(plan, "iridium-split: ", 15) ? plan : plan + 15);
+        message_render(p, "Storage", text);
+        page_wait(in);
+        return;
+    }
+    snprintf(text, sizeof(text),
+             "Y2Linux gets %.1f GB and the vPod drive %.1f GB. Every file stays. The player "
+             "restarts and changes the card before it starts; %s Keep it charging. "
+             "Center: restart and change. Menu: cancel.",
+             plin / 1024.0, pvp / 1024.0,
+             move > 256 ? "files must move, so this can take several minutes." : "this takes about a minute.");
+    message_render(p, "Change the split?", text);
+    if (page_wait(in) != KEY_ENTER)
+        return;
+    int fd = open(SPLIT_REQUEST, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    int n = snprintf(cmd, sizeof(cmd), "%d\n", want);
+    if (fd < 0 || write(fd, cmd, (size_t)n) != n) {
+        message_render(p, "Storage", "The request could not be saved; nothing was changed.");
+        if (fd >= 0)
+            close(fd);
+        page_wait(in);
+        return;
+    }
+    fsync(fd);
+    close(fd);
+    logline("conduit: storage split to vPod %d%% requested; restarting", want);
+    message_render(p, "Storage", "Restarting to change the card...");
+    sync();
+    if (system("/sbin/reboot") != 0)
+        logline("conduit: reboot failed");
+}
+
+/* After a start that changed the storage split: show its result once. */
+static void storage_result(struct panel *p, struct inputs *in)
+{
+    char text[300] = {0};
+    int fd = open(SPLIT_RESULT, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return;
+    ssize_t n = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    if (n > 0) {
+        text[strcspn(text, "\n")] = 0;
+        message_render(p, "Storage", text);
+        page_wait(in);
+    }
+    rename(SPLIT_RESULT, SPLIT_RESULT ".seen");
+}
+
 /* Tools > Install iPod software: the IPSW files on the SD card (copied there
  * over MTP), and the previous software when one is kept. Choosing one runs
  * iridium-ipsw-install and shows its one-line result. */
@@ -1814,6 +1934,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout)
                     desktop_password_page(p, in);
                 else if (r->arg == TOOL_ABOUT)
                     about_page(p, in);
+                else if (r->arg == TOOL_STORAGE)
+                    storage_page(p, in);
                 else if (r->arg == TOOL_IPSW)
                     ipsw_page(p, in);
                 menu_build(&m, screen, mac);    /* values may have changed */
@@ -1955,6 +2077,8 @@ int main(void)
          * and comes back as a real iPod does after a sync, without the
          * selector. */
         int resume = first && unlink(RESUME_FILE) == 0;
+        if (first && panel.fd >= 0 && ui_open(&panel) == 0)
+            storage_result(&panel, &in);
         int confirm = first && update_pending() ? system_index("linux") : -1;
         if (confirm >= 0)
             logline("conduit: a system update waits for Reborn to confirm it");

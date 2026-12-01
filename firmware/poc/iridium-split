@@ -1,0 +1,232 @@
+#!/bin/sh
+# iridium-split: share the microSD card between Y2Linux and the vPod drive.
+#
+# The card has two partitions: Y2Linux's FAT32 volume (music for Reborn, the
+# desktop's apps volume, files shared over MTP) and the vPod drive, a whole
+# iPod disk (its partition table, the firmware partition, and the FAT32
+# volume iTunes and Rockbox use, 16 MB in). The boundary between them moves
+# without erasing either: iridium-fatmove shrinks or grows Y2Linux's volume
+# at its end and the vPod volume at its front, keeping every file where it is.
+#
+#   iridium-split status            the card, each side's size and use (MB)
+#   iridium-split plan PERCENT      what giving the vPod drive PERCENT of the
+#                                   card means, and whether the files fit
+#   iridium-split apply PERCENT     do it (both sides unmounted, nothing
+#                                   using them); about a minute, longer when
+#                                   many files must move
+#   iridium-split undo              put the card back as it was before the
+#                                   last apply (after a failure)
+#
+# Order (vPod grows): 1. Y2Linux's volume ends earlier; 2. the iPod disk's
+# first 16 MB (partition table, firmware) is copied to the new boundary;
+# 3. the vPod volume starts earlier; 4. the card's partition table. (vPod
+# shrinks: 3, 2, 1, 4.) Before each step its undo data goes to $STATE, and
+# the journal there says which steps are done.
+#
+# Environment (for tests): IRIDIUM_SPLIT_CARD (the card's disk, or an image),
+# IRIDIUM_FATMOVE, IRIDIUM_SPLIT_STATE.
+set -u
+
+CARD=${IRIDIUM_SPLIT_CARD:-/dev/mmcblk1}
+FATMOVE=${IRIDIUM_FATMOVE:-/usr/bin/iridium-fatmove}
+STATE=${IRIDIUM_SPLIT_STATE:-/data/podium/split}
+ALIGN=8192              # 4 MiB: the card's erase blocks stay aligned
+HEAD=32768              # the iPod disk's FAT32 volume starts 16 MB in
+MIN_SIDE=1048576        # 512 MB: the least either side may keep (sectors)
+
+die() { echo "iridium-split: $*" >&2; exit 1; }
+say() { echo "$*"; { echo "iridium-split: $*" > /dev/kmsg; } 2>/dev/null; return 0; }
+
+# The card's size in sectors.
+card_sectors() {
+    if [ -b "$CARD" ]; then
+        cat "/sys/block/$(basename "$CARD")/size"
+    else
+        echo $(( $(wc -c < "$CARD") / 512 ))
+    fi
+}
+
+# "START SIZE TYPE" of partition N from the card's table.
+part() {
+    sfdisk -d "$CARD" 2>/dev/null | sed -n "s/^[^:]*$1 *: *start= *\([0-9]*\), *size= *\([0-9]*\), *type= *\([0-9a-fA-F]*\).*/\1 \2 \3/p" | head -n 1
+}
+
+# The current layout: L_START L_SIZE B (the boundary: vPod start) END.
+layout() {
+    set -- $(part 1)
+    [ $# = 3 ] || die "the card has no first partition"
+    L_START=$1 L_SIZE=$2
+    set -- $(part 2)
+    [ $# = 3 ] || die "the card has no vPod partition"
+    B=$1 END=$(($1 + $2))
+    [ "$B" = $((L_START + L_SIZE)) ] || die "the partitions are not side by side"
+}
+
+# Used megabytes of the FAT32 volume at sector $1 (from its FAT).
+used_mb() {
+    out=$("$FATMOVE" "$CARD" "$1" "$1" "$2" --dry-run 2>/dev/null) || { echo "?"; return; }
+    used=$(echo "$out" | sed -n 's/^used \([0-9]*\) clusters.*/\1/p')
+    kb=$(echo "$out" | sed -n 's/.* clusters of \([0-9]*\) KB.*/\1/p')
+    echo $(( used * kb / 1024 ))
+}
+
+# The boundary for a vPod share of PERCENT (aligned, both sides at least
+# MIN_SIDE).
+boundary() {
+    pct=$1
+    case $pct in ''|*[!0-9]*) die "PERCENT must be a number";; esac
+    [ "$pct" -ge 5 ] && [ "$pct" -le 95 ] || die "PERCENT must be 5-95"
+    # awk: sectors times percent can pass 2^31
+    nb=$(awk -v e="$END" -v s="$L_START" -v p="$pct" -v a=$ALIGN \
+        'BEGIN { n = e - (e - s) * p / 100; printf "%d", int(n / a) * a }')
+    [ $((nb - L_START)) -ge $MIN_SIDE ] || nb=$(( (L_START + MIN_SIDE + ALIGN - 1) / ALIGN * ALIGN ))
+    [ $((END - nb)) -ge $MIN_SIDE ] || nb=$(( (END - MIN_SIDE) / ALIGN * ALIGN ))
+    echo "$nb"
+}
+
+# Write a 32-bit little-endian number at byte offset $2 of file $1.
+put32() {
+    v=$3
+    printf "$(printf '\\%03o\\%03o\\%03o\\%03o' $((v & 255)) $((v >> 8 & 255)) $((v >> 16 & 255)) $((v >> 24 & 255)))" |
+        dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+}
+
+# Megabytes a planned move copies, from a dry run's output file.
+moved_mb() {
+    n=$(sed -n 's/.*; \([0-9]*\) move$/\1/p' "$1")
+    kb=$(sed -n 's/.* clusters of \([0-9]*\) KB.*/\1/p' "$1")
+    echo $(( ${n:-0} * ${kb:-0} / 1024 ))
+}
+
+# Check (dry runs) that both volumes can take the new boundary NB.
+check() {
+    nb=$1
+    "$FATMOVE" "$CARD" "$L_START" "$L_START" $((nb - L_START)) --dry-run > "$STATE/plan-linux" 2>&1 ||
+        die "Y2Linux's side: $(tail -n 1 "$STATE/plan-linux" | sed 's/^iridium-fatmove: //')"
+    "$FATMOVE" "$CARD" $((B + HEAD)) $((nb + HEAD)) $((END - nb - HEAD)) --dry-run > "$STATE/plan-vpod" 2>&1 ||
+        die "the vPod side: $(tail -n 1 "$STATE/plan-vpod" | sed 's/^iridium-fatmove: //')"
+}
+
+# Mark step $1 done in the journal.
+done_step() { echo "$1" >> "$STATE/journal"; sync; }
+
+# Step: Y2Linux's volume ends at NB.
+step_linux() {
+    say "Y2Linux's side: $((L_SIZE / 2048)) MB -> $(( ($1 - L_START) / 2048 )) MB"
+    "$FATMOVE" "$CARD" "$L_START" "$L_START" $(($1 - L_START)) --hidden "$L_START" \
+        --backup "$STATE/linux.undo" > "$STATE/linux.log" 2>&1 || die "Y2Linux's side: $(tail -n 1 "$STATE/linux.log")"
+    done_step linux
+}
+
+# Step: the iPod disk's head (partition table, firmware) moves to NB, its
+# second partition sized to the new volume.
+step_head() {
+    nb=$1
+    say "the iPod disk's partition table and firmware -> sector $nb"
+    dd if="$CARD" of="$STATE/head-to.bin" bs=512 skip="$nb" count=$HEAD 2>/dev/null &&
+        dd if="$CARD" of="$STATE/head.bin" bs=512 skip="$B" count=$HEAD 2>/dev/null ||
+        die "reading the iPod disk's head failed"
+    cp "$STATE/head.bin" "$STATE/head.new" &&
+        put32 "$STATE/head.new" $((446 + 16 + 12)) $((END - nb - HEAD)) &&
+        dd if="$STATE/head.new" of="$CARD" bs=512 seek="$nb" conv=notrunc,fsync 2>/dev/null ||
+        die "writing the iPod disk's head failed"
+    rm -f "$STATE/head.new"
+    done_step head
+}
+
+# Step: the vPod volume starts at NB + HEAD.
+step_vpod() {
+    nb=$1
+    say "the vPod side: $(( (END - B) / 2048 )) MB -> $(( (END - nb) / 2048 )) MB"
+    "$FATMOVE" "$CARD" $((B + HEAD)) $((nb + HEAD)) $((END - nb - HEAD)) --hidden $HEAD \
+        --backup "$STATE/vpod.undo" > "$STATE/vpod.log" 2>&1 || die "the vPod side: $(tail -n 1 "$STATE/vpod.log")"
+    done_step vpod
+}
+
+# Step: the card's partition table.
+step_table() {
+    nb=$1
+    sfdisk -d "$CARD" > "$STATE/table.old" || die "reading the partition table failed"
+    awk -v ls="$L_START" -v nb="$nb" -v end="$END" '
+        /start=/ && n == 0 { sub(/size= *[0-9]+/, "size=" (nb - ls)); n++; print; next }
+        /start=/ && n == 1 { sub(/start= *[0-9]+/, "start=" nb); sub(/size= *[0-9]+/, "size=" (end - nb)); n++; print; next }
+        { print }' "$STATE/table.old" > "$STATE/table.new"
+    sfdisk --no-reread -q "$CARD" < "$STATE/table.new" > "$STATE/table.log" 2>&1 ||
+        die "writing the partition table failed: $(tail -n 1 "$STATE/table.log")"
+    done_step table
+    [ -b "$CARD" ] && { blockdev --rereadpt "$CARD" 2>/dev/null || partx -u "$CARD" 2>/dev/null; }
+    sync
+}
+
+# Refuse while either side is mounted.
+not_mounted() {
+    [ -b "$CARD" ] || return 0
+    if grep -q "^${CARD}p[12] " /proc/mounts; then
+        die "the card is in use (mounted)"
+    fi
+    for l in /sys/block/loop*/loop/backing_file; do
+        [ -f "$l" ] && grep -q "^${CARD}p2$" "$l" && die "the vPod drive is in use (a loop device)"
+    done
+    return 0
+}
+
+case "${1:-}" in
+status)
+    layout
+    echo "card $(( $(card_sectors) / 2048 ))"
+    echo "linux $((L_SIZE / 2048)) $(used_mb "$L_START" "$L_SIZE")"
+    echo "vpod $(( (END - B) / 2048 )) $(used_mb $((B + HEAD)) $((END - B - HEAD)))"
+    echo "vpod_percent $(( (END - B) * 100 / (END - L_START) ))"
+    ;;
+plan)
+    layout
+    mkdir -p "$STATE"
+    nb=$(boundary "${2:-}") || exit 1
+    check "$nb"
+    echo "linux $(( (nb - L_START) / 2048 ))"
+    echo "vpod $(( (END - nb) / 2048 ))"
+    echo "move_mb $(( $(moved_mb "$STATE/plan-linux") + $(moved_mb "$STATE/plan-vpod") ))"
+    ;;
+apply)
+    layout
+    not_mounted
+    nb=$(boundary "${2:-}") || exit 1
+    [ "$nb" != "$B" ] || { echo "nothing to change"; exit 0; }
+    rm -rf "$STATE" && mkdir -p "$STATE" || die "no room for $STATE"
+    check "$nb"
+    sfdisk -d "$CARD" > "$STATE/table.orig"
+    echo "$B $nb $END $L_START $L_SIZE" > "$STATE/plan"
+    if [ "$nb" -lt "$B" ]; then
+        step_linux "$nb"; step_head "$nb"; step_vpod "$nb"
+    else
+        step_vpod "$nb"; step_head "$nb"; step_linux "$nb"
+    fi
+    step_table "$nb"
+    say "done: Y2Linux $(( (nb - L_START) / 2048 )) MB, vPod $(( (END - nb) / 2048 )) MB"
+    ;;
+undo)
+    [ -f "$STATE/plan" ] || die "nothing to undo"
+    read -r B nb END L_START L_SIZE < "$STATE/plan"
+    not_mounted
+    # steps in reverse order of the journal
+    for s in $(sed '1!G;h;$!d' "$STATE/journal" 2>/dev/null); do
+        case $s in
+        table) sfdisk --no-reread -q "$CARD" < "$STATE/table.orig" || die "restoring the table failed" ;;
+        vpod) "$FATMOVE" --undo "$STATE/vpod.undo" "$CARD" > /dev/null || die "restoring the vPod side failed" ;;
+        linux) "$FATMOVE" --undo "$STATE/linux.undo" "$CARD" > /dev/null || die "restoring Y2Linux's side failed" ;;
+        head) dd if="$STATE/head-to.bin" of="$CARD" bs=512 seek="$nb" conv=notrunc,fsync 2>/dev/null &&
+                  dd if="$STATE/head.bin" of="$CARD" bs=512 seek="$B" conv=notrunc,fsync 2>/dev/null ||
+                  die "restoring the iPod disk's head failed" ;;
+        esac
+        say "undone: $s"
+    done
+    [ -b "$CARD" ] && { blockdev --rereadpt "$CARD" 2>/dev/null || partx -u "$CARD" 2>/dev/null; }
+    rm -f "$STATE/journal" "$STATE/plan"
+    sync
+    echo "the card is as it was"
+    ;;
+*)
+    sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac
