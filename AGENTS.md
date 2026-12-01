@@ -110,6 +110,46 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 17:05 Freebuff (survey only; **nothing was deployed or
+  restarted**, no lock taken; player untouched on runner `e7ee316c`,
+  `desktop`): **what the desktop actually has, and the two blockers.** The
+  desktop root is Alpine 3.24.4 (musl) at `/data/iridium/desktop`; `/data` is
+  753 MB with **4.0 MB free (99 %)**. Installed: Xorg, x11vnc, openbox,
+  lxsession, pcmanfm, tint2, Rhythmbox, dbus; **missing**: `apt` (impossible
+  on musl), `synaptic`/any GUI package tool, `Xvfb`, `xrandr`, `wpa_cli`,
+  NetworkManager/connman, `lxappearance`, `zenity`/`yad`/`gtkdialog`/`python3`.
+  Package names that do exist in the Alpine index: `xvfb` 21.1.26 (the package
+  is `xvfb`, **not** `xorg-server-xvfb`), `xrandr`, `wpa_supplicant`.
+  **Blocker 1, space.** Nothing of this mission's payload fits in 4 MB: the
+  VNC work needs `xvfb` + `xrandr` (~2-3 MB, which would leave the partition
+  at ~0), and a package-manager story needs tens to hundreds of MB. The repo
+  already has the right mechanism for it: `/media/sd/.iridium/apps.img`
+  (ext4, loop-mounted via `loop.ko` at `/opt/apps`, `.binds` overlays
+  `/usr/lib/<dir>`; `install-firefox` builds it). Growing that into a real
+  package area (its own `apk --root`, or an overlay for `/usr` and
+  `/var/cache/apk`) is a storage-layout decision on the owner's device, so it
+  was not taken unilaterally.
+  **Blocker 2, apt means a different base.** `apt` needs glibc and dpkg; on an
+  Alpine root the equivalent is `apk`, and Alpine has no official GUI package
+  manager. Either the desktop becomes a Debian/Devuan armhf rootfs (~600 MB+,
+  also the space decision above) or it keeps `apk` with a small GUI front-end
+  written for it.
+  **VNC, what is already true:** `iridium-desktop` runs Xorg on `fb0` and
+  `x11vnc` with `-rfbauth` (password in `/data/iridium/vnc.pass`), toggle
+  `/data/iridium/vnc-off`, password row in the Iridium menu. The screen is the
+  panel's fixed 480x360, so a remote client today sees exactly the panel and
+  cannot choose its own resolution: that needs a resizable X server, i.e.
+  `Xvfb` + `xrandr` (RandR 1.2 on Xvfb, `x11vnc -xrandr`), which is Blocker 1.
+  Panel sleep while a client is connected needs no package at all (`fb0/blank`
+  is writable, currently 0) and an on-panel message needs a small framebuffer
+  text tool; both are queued behind the same decision.
+  **Recommendation for the owner:** approve the SD-card apps image as the
+  package/desktop-growth area (it already exists for Firefox), and choose
+  between keeping Alpine + `apk` + a GUI front-end, and moving the desktop to
+  a Debian rootfs that gives real `apt` + `synaptic`. The VNC behaviour
+  (client-sized remote session, panel sleep, wake message, menu toggle) is
+  independent of that choice except for the ~2 MB `xvfb` install.
+
 - 2026-12-01 16:58 Freebuff (live on the Y2; lock removed at the end; player
   restored to `desktop` on runner `e7ee316c`; **the player rebooted a fourth
   time**, during this runner): **the per-check cost is not in
