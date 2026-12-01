@@ -121,7 +121,14 @@ install_firefox() {
     grep -qx firefox-esr "$ROOT/opt/apps/.binds" 2>/dev/null || echo firefox-esr >> "$ROOT/opt/apps/.binds"
     mkdir -p "$ROOT/opt/apps/firefox-esr"
     mount_apps
-    in_root apk add firefox-esr >> "$LOG" 2>&1 && echo "Firefox is installed." || echo "Firefox could not be installed (Wi-Fi?)."
+    if in_root apk add firefox-esr >> "$LOG" 2>&1; then
+        touch "$STATE/firefox-installed"
+        echo "Firefox is installed. Open it from the desktop."
+    else
+        echo "Firefox could not be installed. Is Wi-Fi on?"
+    fi
+    # outside a session, leave nothing mounted
+    pidof Xorg >/dev/null || unbind_host
 }
 
 # Mount the vPod drive read-write at /media/iPod for USER (uid/gid from the

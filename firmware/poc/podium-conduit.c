@@ -813,7 +813,7 @@ enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_HELP, SCREEN_SETTINGS };
 enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_SSH_SHOW, TOOL_SSH_NEW,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_UPDATE,
                TOOL_BRIGHTNESS, TOOL_CLICK, TOOL_SSH_TOGGLE, TOOL_VNC, TOOL_VNC_SHOW,
-               TOOL_DESKTOP_PASSWORD, TOOL_ABOUT, TOOL_IPSW, TOOL_STORAGE };
+               TOOL_DESKTOP_PASSWORD, TOOL_ABOUT, TOOL_IPSW, TOOL_STORAGE, TOOL_FIREFOX };
 
 struct row {
     char label[40];
@@ -915,6 +915,9 @@ static void menu_build(struct menu *m, int id, int mac)
         menu_add(m, "Bluetooth", NULL, ROW_TOOL, TOOL_BLUETOOTH);
         menu_add(m, "Wireless audio", "AirPlay/DLNA", ROW_TOOL, TOOL_WIRELESS);
         menu_add(m, "Install iPod software", "IPSW", ROW_TOOL, TOOL_IPSW);
+        if (access(DESKTOP_TOOL, X_OK) == 0)
+            menu_add(m, "Install Firefox", access(IRIDIUM_STATE "/firefox-installed", F_OK) == 0
+                     ? "Installed" : "Wi-Fi", ROW_TOOL, TOOL_FIREFOX);
         struct row *r = menu_add(m, "Format drive for Windows", "Not yet", ROW_TOOL, TOOL_FORMAT_WIN);
         r->enabled = 0;
         r->reason = NO_DRIVE_TOOLS;
@@ -1682,6 +1685,25 @@ static void storage_page(struct panel *p, struct inputs *in)
         logline("conduit: reboot failed");
 }
 
+/* Tools > Install Firefox: the full web browser for the desktop, put on the
+ * SD card's apps volume by iridium-desktop install-firefox over Wi-Fi (it is
+ * too big for the internal storage; NetSurf, the desktop's light browser,
+ * is always there). Shows the installer's last line. */
+static void firefox_page(struct panel *p, struct inputs *in)
+{
+    char out[1024];
+    message_render(p, "Install Firefox",
+                   "Firefox needs Wi-Fi and about 300 MB on the SD card. It goes on the card's "
+                   "Y2Linux side and opens from the desktop. Center: install. Menu: back.");
+    if (page_wait(in) != KEY_ENTER)
+        return;
+    message_render(p, "Install Firefox", "Installing. This takes a few minutes...");
+    run_capture(DESKTOP_TOOL " install-firefox 2>&1 | tail -n 1", out, sizeof(out));
+    logline("conduit: firefox: %s", out);
+    message_render(p, "Install Firefox", out[0] ? out : "The installer did not answer.");
+    page_wait(in);
+}
+
 /* After a start that changed the storage split: show its result once. */
 static void storage_result(struct panel *p, struct inputs *in)
 {
@@ -1934,6 +1956,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout)
                     desktop_password_page(p, in);
                 else if (r->arg == TOOL_ABOUT)
                     about_page(p, in);
+                else if (r->arg == TOOL_FIREFOX)
+                    firefox_page(p, in);
                 else if (r->arg == TOOL_STORAGE)
                     storage_page(p, in);
                 else if (r->arg == TOOL_IPSW)

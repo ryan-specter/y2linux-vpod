@@ -2,6 +2,6 @@
 Type=Application
 Name=Firefox
 Comment=The full web browser (installed on the SD card)
-Exec=firefox-esr
+Exec=iridium-firefox
 Icon=firefox-esr
 Terminal=false

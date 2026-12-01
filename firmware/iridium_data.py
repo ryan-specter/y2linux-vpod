@@ -101,8 +101,26 @@ def release_entries(image: Path, tar: tarfile.TarFile) -> int:
     return n
 
 
+# Programs that live on the SD card's apps volume (iridium-desktop's
+# /opt/apps, bound over /usr/lib/<dir>), not in the desktop root: their files
+# are left out of the image (the folders stay, empty, as mount points) and
+# their package records too, so a new player's package manager does not
+# believe them installed. Iridium > Tools > Install Firefox puts them back.
+SD_PROGRAMS = {"firefox-esr": "usr/lib/firefox-esr/"}
+
+
+def without_packages(db: bytes, names) -> bytes:
+    """An apk installed database (blank-line separated records) without the
+    records of the named packages."""
+    keep = [r for r in db.decode().split("\n\n")
+            if not any(line == f"P:{n}" for line in r.splitlines() for n in names)]
+    return "\n\n".join(keep).encode()
+
+
 def desktop_entries(src: Path, tar: tarfile.TarFile) -> int:
-    """Copy the desktop tar ("./desktop/...") into tar under iridium/."""
+    """Copy the desktop tar ("./desktop/...") into tar under iridium/,
+    leaving out the SD card's programs (SD_PROGRAMS, /opt/apps)."""
+    import io
     n = 0
     top = tarfile.TarInfo("iridium")
     top.type, top.mode = tarfile.DIRTYPE, 0o755
@@ -117,7 +135,18 @@ def desktop_entries(src: Path, tar: tarfile.TarFile) -> int:
             if not inner.startswith(DESKTOP_HOME):
                 m.uid = m.gid = 0           # system files belong to root
             m.uname = m.gname = ""
-            if m.isreg():
+            skip = ("opt/apps/",) + tuple(SD_PROGRAMS.values())
+            if any(inner.startswith(d) for d in skip):
+                continue                    # on the SD card, not in the image
+            if m.isreg() and inner in ("lib/apk/db/installed", "etc/apk/world"):
+                data = t.extractfile(m).read()
+                if inner.endswith("installed"):
+                    data = without_packages(data, SD_PROGRAMS)
+                else:
+                    data = b"".join(l + b"\n" for l in data.splitlines() if l.decode() not in SD_PROGRAMS)
+                m.size = len(data)
+                tar.addfile(m, io.BytesIO(data))
+            elif m.isreg():
                 tar.addfile(m, t.extractfile(m))
             else:
                 tar.addfile(m)

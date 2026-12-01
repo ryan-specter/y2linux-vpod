@@ -102,10 +102,24 @@ Wi-Fi address, port 5900, while the desktop runs. The password is shown in
 Settings > VNC password (made at random the first time, stored in
 `/data/iridium/vnc.pass`).
 
+## Web browsers
+
+- **NetSurf** (the panel's globe, and **Web** on the desktop): a few MB,
+  quick on this ARMv7 player, in the desktop's root.
+- **Firefox ESR** (**Firefox** on the desktop): the full browser, about
+  250 MB, so it lives on the SD card's apps volume (see
+  [STORAGE.md](STORAGE.md)). Install it with Iridium **Tools → Install
+  Firefox** (Wi-Fi needed; `iridium-desktop install-firefox` makes the
+  volume when it is missing). It uses about 280 MB of RAM. The flash image
+  never carries it; until it is installed, the Firefox icon says how.
+
 ## Changing the desktop
 
 The root is a normal Alpine system: `chroot /data/iridium/desktop apk add
-PACKAGE` installs software (the root has about 180 MB free on `/data`).
+PACKAGE` installs software (the root has about 160 MB free on `/data`). A
+large program can go on the apps volume instead: add its `/usr/lib` folder
+name to `/opt/apps/.binds` and the launcher binds `/opt/apps/<name>` over
+`/usr/lib/<name>` at every session.
 Iridium's own settings for the session are in the root's `/etc/xdg`
 (Openbox autostart and menu, tint2, PCManFM, libfm); the sources are in
 `firmware/poc/desktop-overlay/`. The flash image's copy of the root comes
