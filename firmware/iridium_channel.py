@@ -25,6 +25,7 @@ make-flash-package.py --update-key.
 import gzip
 import importlib.util
 import json
+import os
 import struct
 import subprocess
 import tempfile
@@ -35,7 +36,10 @@ CHANNEL_URL = "https://github.com/ryan-specter/y2linux-vpod/releases/latest/down
 REDIRECT_HOSTS = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"]
 KEY_ID = "iridium-release-20261201"
 PUBLIC_KEY_FILE = HERE / "iridium-release.pub"
-UPDATE_TOOLS = HERE.parent / "Y2Linux-main" / "tools"
+# The platform's own build tools (the boot image writer and the update
+# packager), copied into the build cache: tools/build/bootimage.py and
+# tools/update/package.py of the platform source the release was built from.
+UPDATE_TOOLS = Path(os.environ.get("IRIDIUM_Y2LINUX_TOOLS", HERE / ".cache" / "y2linux" / "tools"))
 TRUST = "etc/y2linux/update-trust.json"
 COMPAT = "etc/y2linux/update-compat.json"
 VERSIONS = "etc/y2linux/versions.json"

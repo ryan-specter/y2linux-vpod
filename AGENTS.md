@@ -573,8 +573,8 @@ running binary in place. Note what you deployed in the log below.
   podium-conduit 09f536d8: selector lists /data/podium/rb/<id>/ builds
   (label file), scrolls, exact mode match. podium-emulator c6c3d17b: mode
   "rockbox:<id>" + backlight fix. Installer: --rockbox-build ID=ZIP=LABEL.
-  Builds fetched: PodBox (anthonyfletcher, latest) and RockPod v5.5
-  (nuxcodes), both ipodvideo 64 MB, in firmware/.cache/rockbox/forks/.
+  Builds fetched: PodBox (latest) and RockPod v5.5, both ipodvideo 64 MB,
+  in firmware/.cache/rockbox/forks/.
 
 - 2026-11-30 21:40 Claude: FIRST REAL ENUMERATION through the USB bridge: the
   computer read "Rockbox media player / Rockbox.org" descriptors from the
