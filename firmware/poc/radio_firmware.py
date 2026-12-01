@@ -37,6 +37,33 @@ EXPECTED = {
                                "d32f4a16b35f950ed1a57f2ae88f77ac4b5674d5c4210b65f6fe7912901fd8db"),
 }
 
+# The two board defaults Y2Linux's installer also requires: records of the
+# stock Wi-Fi/Bluetooth NVRAM reader library, with the default addresses
+# cleared. They are derived here exactly as the installer derives them from a
+# system.img, so a folder install accepts them.
+CUSTOM_LIBRARY = ("/lib/libcustom_nvram.so",
+                  "c6460e9649f539b56449dc19f8d20771402f539be9e73340a74a9ccf45287397")
+DEFAULTS = {
+    "WIFI.defaults": "eb5e87224e3a493e825179f547fc13924f564a42730ea821b4359b5b36f4defe",
+    "BT.defaults": "f224ff4abfb45a612ef03249e87e4ecfa44b7c1f9f19ee3cc78ae354764d9472",
+}
+
+
+def board_defaults(custom: bytes) -> dict:
+    """WIFI.defaults and BT.defaults from the stock reader library: the Wi-Fi
+    record at 0x5a8e (512 bytes; header 0x104/0, byte 196 = 1) with its MAC
+    (bytes 4-9) cleared, and the Bluetooth record at 0x3a18 (64 bytes) with its
+    address (bytes 0-5) cleared. Raises SystemExit on another layout."""
+    wifi = bytearray(custom[0x5a8e:0x5c8e])
+    bt = bytearray(custom[0x3a18:0x3a58])
+    if (not custom.startswith(b"\x7fELF\x01\x01\x01") or len(wifi) < 198 or
+            struct.unpack_from("<HH", wifi, 0) != (0x104, 0) or wifi[196:198] != b"\x01\x00"):
+        raise SystemExit("the stock NVRAM reader library has another layout")
+    wifi[4:10] = bytes(6)
+    bt[0:6] = bytes(6)
+    return {"WIFI.defaults": bytes(wifi), "BT.defaults": bytes(bt)}
+
+
 SPARSE_MAGIC = 0xED26FF3A
 CHUNK_RAW, CHUNK_FILL, CHUNK_DONT_CARE, CHUNK_CRC = 0xCAC1, 0xCAC2, 0xCAC3, 0xCAC4
 
@@ -98,8 +125,19 @@ def extract(system_img: Path, dest: Path) -> list:
                 out.unlink()
                 raise SystemExit(f"{system_img}: {path} is not the reviewed file (sha256 {got})")
             sums.append(f"{digest}  {name}\n")
+        lib = Path(tmp) / "libcustom_nvram.so"
+        subprocess.run(["debugfs", "-R", f"dump {CUSTOM_LIBRARY[0]} {lib}", str(image)],
+                       capture_output=True, check=False)
+        if not lib.exists() or hashlib.sha256(lib.read_bytes()).hexdigest() != CUSTOM_LIBRARY[1]:
+            raise SystemExit(f"{system_img}: {CUSTOM_LIBRARY[0]} is missing or not the reviewed file")
+        for name, data in board_defaults(lib.read_bytes()).items():
+            got = hashlib.sha256(data).hexdigest()
+            if got != DEFAULTS[name]:
+                raise SystemExit(f"{system_img}: derived {name} is not the reviewed one (sha256 {got})")
+            (dest / name).write_bytes(data)
+            sums.append(f"{got}  {name}\n")
         (dest / "SHA256SUMS").write_text("".join(sums))
-    return list(EXPECTED)
+    return list(EXPECTED) + list(DEFAULTS)
 
 
 if __name__ == "__main__":
