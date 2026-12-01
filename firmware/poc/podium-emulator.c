@@ -55,6 +55,7 @@
 #include "iridium-brightness.h"
 #include "iridium-click.h"
 #include "iridium-gpu.h"
+#include "podium-config.h"
 
 #define SOURCE_WIDTH 320
 #define SOURCE_HEIGHT 240
@@ -1441,7 +1442,8 @@ static void library_update(const char *disk)
 }
 
 /* The file that names the ALSA PCM the guest plays to (written by the radio
- * menu: a Bluetooth device's BlueALSA PCM); absent means the Y2's output. */
+ * menu: a Bluetooth device's BlueALSA PCM); absent means the Y2's output.
+ * PODIUM_AUDIO_ROUTE points at the active fork's file (podium-config.h). */
 #define AUDIO_ROUTE_FILE "/data/podium/audio-route"
 /* The ALSA tap is preloaded into aplay, not into the front end: every PCM
  * write the sink makes is copied to the wireless sender's socket. */
@@ -1452,7 +1454,8 @@ static void library_update(const char *disk)
 static void audio_route_wanted(char *out, size_t size)
 {
     const char *env = getenv("PODIUM_AUDIO_DEVICE");
-    FILE *f = fopen(AUDIO_ROUTE_FILE, "re");
+    const char *route = getenv("PODIUM_AUDIO_ROUTE");
+    FILE *f = fopen(route && *route ? route : AUDIO_ROUTE_FILE, "re");
 
     snprintf(out, size, "%s", env ? env : "default");
     if (f) {
@@ -1936,6 +1939,11 @@ int main(int argc, char **argv)
     runtime.fifo_fd = -1;
     runtime.audio_read_fd = -1;
     mode_read();
+    /* Give the active guest its own extension state and audio route. The
+     * guest's own settings stay on its disk; this covers our wireless list
+     * and the ALSA route the sink follows. */
+    podium_config_activate(NULL);
+    logline("config: %s", getenv("PODIUM_CONFIG_DIR"));
     /* The wheel is sent in quarter-click units (dev_soc.c): the stock iPod
      * software reads eight units as one item, while Rockbox's clickwheel
      * driver divides by four, so eight units moved two rows there. One key
@@ -1968,14 +1976,16 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    /* The display path is the only thing that changes.  If any part of the
-     * Lima/EGL/GBM/KMS setup fails, panel.gpu stays NULL and every present
-     * call takes the old scale_frame()/FBIOPAN_DISPLAY route. */
-    if (getenv("PODIUM_GPU") && strcmp(getenv("PODIUM_GPU"), "0") == 0) {
-        logline("gpu: disabled by PODIUM_GPU=0; using CPU scaler");
-    } else if (getenv("PODIUM_GPU_FAIL")) {
-        logline("gpu: forced failure for fallback test; using CPU scaler");
-    } else {
+    /* The CPU scaler is the default because it measured lower on this
+     * hardware: 12,614 us CPU and 21,592 us latency per frame against 14,540
+     * and 23,422 for the GPU path (11 real frames each, 2026-12-01). The GPU
+     * path still presents real frames through KMS and stays selectable with
+     * PODIUM_GPU=1; any setup failure leaves panel.gpu NULL, so every present
+     * call then takes the scale_frame()/FBIOPAN_DISPLAY route. */
+    const char *gpu_env = getenv("PODIUM_GPU");
+    if (!gpu_env || !strcmp(gpu_env, "0")) {
+        logline("gpu: CPU scaler default; PODIUM_GPU=1 selects the Lima presenter");
+    } else if (!strcmp(gpu_env, "1") && !getenv("PODIUM_GPU_FAIL")) {
         char gpu_why[160];
         panel.gpu = iridium_gpu_open(panel.width, panel.height,
                                      gpu_why, sizeof(gpu_why));
@@ -1984,6 +1994,11 @@ int main(int argc, char **argv)
         else
             logline("gpu: unavailable (%s); using CPU scaler",
                     gpu_why[0] ? gpu_why : "unknown");
+    } else if (getenv("PODIUM_GPU_FAIL")) {
+        logline("gpu: forced failure for fallback test; using CPU scaler");
+    } else {
+        logline("gpu: ignoring PODIUM_GPU=%s (only 1 selects it); using CPU scaler",
+                gpu_env);
     }
 
     surface = calloc(1, sizeof(*surface));

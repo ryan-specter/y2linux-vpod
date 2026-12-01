@@ -47,6 +47,7 @@
 #include <unistd.h>
 
 #include "iridium-click.h"
+#include "podium-config.h"
 
 #define DEFAULT_INPUT_DIR  "/dev/input"
 #define DEFAULT_START      "/etc/init.d/reborn.disabled"
@@ -448,6 +449,13 @@ int main(void)
         script = DEFAULT_START;
     if (quiesce && strcmp(quiesce, "0") == 0)
         vpod_quiesce = 0;
+
+    /* Reborn gets its own extension state and audio route. Its own settings
+     * remain in the stock /data/reborn layout; this only selects the folder
+     * the Wireless page and the ALSA tap use while Reborn is the foreground
+     * system. The stock start script is not changed. */
+    podium_config_activate("reborn");
+    logline("podium-reborn: config %s", getenv("PODIUM_CONFIG_DIR"));
 
     /* The conduit is the parent. If it dies (a crash, a forced stop), this
      * watcher must not leave Reborn running on a panel nobody can reach. */

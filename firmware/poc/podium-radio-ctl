@@ -33,11 +33,43 @@
 #   wireless-start ID        start the sender; "ok" when it is streaming;
 #                            also airplay:HOST:PORT, cast:HOST:PORT, dlna:URL
 #   wireless-stop            stop the sender
+#
+# Per-fork extension state. The guest firmware, Reborn and Rockbox still keep
+# their own settings where they always have; this script only puts our added
+# wireless list and audio route under one folder per foreground system:
+#   /data/podium/config/{ipod,rockbox,rockbox-<id>,reborn}
+# The mode file is written by the boot selector, and PODIUM_CONFIG_DIR (set by
+# the front end or Reborn watcher) wins when present. The layout is documented
+# in docs/WIRELESS.md. A Bluetooth route is per fork too.
 set -u
 
-ROUTE=/data/podium/audio-route
-WPA="wpa_cli -i wlan0"
 export LC_ALL=C
+if [ -z "${PODIUM_CONFIG_DIR:-}" ]; then
+    mode=${PODIUM_MODE:-$(cat /data/podium/mode 2>/dev/null | tr -d '\r\n')}
+    case "$mode" in
+    linux|reborn|'') name=reborn;;
+    ipod) name=ipod;;
+    rockbox) name=rockbox;;
+    rockbox:*)
+        suffix=${mode#rockbox:}
+        case "$suffix" in
+        ''|*[!abcdefghijklmnopqrstuvwxyz0123456789-]*) name=rockbox;;
+        *) name="rockbox-$suffix";;
+        esac;;
+    *) name=$(printf '%s' "$mode" | tr -c 'abcdefghijklmnopqrstuvwxyz0123456789-' '-');;
+    esac
+    [ -n "$name" ] || name=default
+    PODIUM_CONFIG_DIR="/data/podium/config/$name"
+fi
+case "$PODIUM_CONFIG_DIR" in
+/*) ;;
+*) PODIUM_CONFIG_DIR="/data/podium/config/$PODIUM_CONFIG_DIR";;
+esac
+mkdir -p "$PODIUM_CONFIG_DIR"
+PODIUM_WIRELESS_DIR=${PODIUM_WIRELESS_DIR:-"$PODIUM_CONFIG_DIR/wireless"}
+export PODIUM_CONFIG_DIR PODIUM_WIRELESS_DIR
+ROUTE="$PODIUM_CONFIG_DIR/audio-route"
+WPA="wpa_cli -i wlan0"
 
 ok() { echo ok; exit 0; }
 fail() { printf 'error\t%s\n' "$*"; exit 1; }
@@ -204,14 +236,14 @@ wifi-forget)
     $WPA save_config >/dev/null 2>&1 || :
     ok;;
 wireless-list)
-    mkdir -p /data/podium/wireless
+    mkdir -p "$PODIUM_WIRELESS_DIR"
     # Discovery is passive and bounded: SSDP and mDNS each get their window.
     timeout 15 /usr/bin/podium-wireless --discover --timeout 2500 \
-        2>>/data/podium/wireless/log || fail "the discovery helper is missing or failed"
+        2>>"$PODIUM_WIRELESS_DIR/log" || fail "the discovery helper is missing or failed"
     ;;
 wireless-state)
-    if [ -s /data/podium/wireless/state ]; then
-        cat /data/podium/wireless/state
+    if [ -s "$PODIUM_WIRELESS_DIR/state" ]; then
+        cat "$PODIUM_WIRELESS_DIR/state"
     else
         echo idle
     fi;;
@@ -221,11 +253,11 @@ wireless-start)
     # One sender at a time; --stop is idempotent. setsid keeps it alive after
     # this short-lived menu action returns.
     /usr/bin/podium-wireless --stop >/dev/null 2>&1 || :
-    mkdir -p /data/podium/wireless
+    mkdir -p "$PODIUM_WIRELESS_DIR"
     setsid /usr/bin/podium-wireless --send "$id" \
-        >/data/podium/wireless/start.log 2>&1 </dev/null &
+        >"$PODIUM_WIRELESS_DIR/start.log" 2>&1 </dev/null &
     for _ in $(seq 1 40); do
-        state=$(cat /data/podium/wireless/state 2>/dev/null)
+        state=$(cat "$PODIUM_WIRELESS_DIR/state" 2>/dev/null)
         case "$state" in
         sending*) ok;;
         error*) fail "$(printf '%s' "$state" | cut -f2-)";;

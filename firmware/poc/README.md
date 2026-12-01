@@ -139,10 +139,12 @@ the child. Remove that file when done: the real runtime will occupy the path.
 `podium-emulator` is the process the conduit starts at
 `/usr/bin/podium-emulator`. It owns the panel and the input devices, starts
 the guest runtime as a child, reads the runtime's 320x240 RGB565 frame pipe,
-and presents each frame at 480x360. The default path uploads the guest's
-native RGB565 frame as a GLES texture and draws a scaled quad on the Mali-400
-through Lima; when EGL/GBM/KMS setup fails (or `PODIUM_GPU=0`) the old
-two-pass 1.5x CPU bilinear scale and `/dev/fb0` pan remain the fallback. Wheel
+and presents each frame at 480x360. The default is the two-pass 1.5x CPU
+bilinear scale and `/dev/fb0` pan: it measured lower CPU and latency than the
+GPU path on this hardware. `PODIUM_GPU=1` selects the Lima presenter (guest
+RGB565 texture, scaled quad, readback, MediaTek KMS page flip); any EGL/GBM/KMS
+setup failure falls back to the CPU path, and `PODIUM_GPU_FAIL=1` forces that
+fallback for a test. Wheel
 detents become `q`/`e`, the five buttons become the runtime's press/release
 bytes, and the Y2 battery state is forwarded as the runtime's power message.
 
@@ -218,15 +220,16 @@ guest frames in one boot is:
 
 | Path | CPU/frame | Frame latency |
 | --- | ---: | ---: |
-| CPU scaler (`PODIUM_GPU=0`) | 12,614 us | 21,592 us |
-| GPU presenter (default) | 14,540 us | 23,422 us |
+| CPU scaler (default) | 12,614 us | 21,592 us |
+| GPU presenter (`PODIUM_GPU=1`) | 14,540 us | 23,422 us |
 | Forced fallback (`PODIUM_GPU_FAIL=1`) | 12,822 us | 23,539 us |
 
 The GPU path is therefore not a lower-CPU result on this hardware; it is a
-working accelerated presentation path with a mandatory MediaTek copy. The
-probe, the GPU-presented frames and the fallback were all checked on the live
-Y2. A future kernel that accepts the Lima DMA-BUF on `card1`, or a MediaTek
-buffer the GPU can render into directly, would remove the copy.
+working accelerated presentation path with a mandatory MediaTek copy. It is
+kept selectable, but the measured faster CPU scaler is the default. The probe,
+the GPU-presented frames and the fallback were all checked on the live Y2. A
+future kernel that accepts the Lima DMA-BUF on `card1`, or a MediaTek buffer
+the GPU can render into directly, would remove the copy.
 
 The runtime log is `/data/podium/run/runner.log`; the front end log is
 `/data/podium/logs/emulator.log`. The front end draws `RETAILOS BOOTING` while
@@ -349,6 +352,28 @@ shows the protocol, and stops it. A receiver can also be entered directly as
 `airplay:HOST:PORT`, `cast:HOST:PORT` or `dlna:URL`; this is the reliable path
 when a receiver answers HTTP but not multicast discovery.
 
+### Per-fork configuration
+
+The guest firmware, Reborn and each Rockbox build keep their own settings:
+retailOS on its virtual disk, Reborn in `/data/reborn`, stock Rockbox in
+`.rockbox` and a fork in `.rockbox-<id>` on the vPod drive. The state this
+project adds is separate and selected from `/data/podium/mode` (or
+`PODIUM_MODE`):
+
+| Foreground system | Mode value | Extension directory |
+| --- | --- | --- |
+| vPod OS (retailOS) | `ipod` | `/data/podium/config/ipod` |
+| stock Rockbox | `rockbox` | `/data/podium/config/rockbox` |
+| Rockbox fork `id` | `rockbox:id` | `/data/podium/config/rockbox-id` |
+| Reborn | `linux` | `/data/podium/config/reborn` |
+
+Each directory holds `audio-route`, `wireless/` (receiver list, state and
+logs), `home/` (`HOME`) and the XDG `state`, `cache` and `share` directories.
+`PODIUM_CONFIG_DIR` overrides the selection. The front end, Reborn watcher and
+wireless sender export the same contract, so a Bluetooth route or receiver
+list selected in one system cannot leak into another. The stock firmware, its
+UI, Reborn's start script and the Rockbox images are not modified.
+
 ```sh
 CC=firmware/.cache/tools/arm-gnu-toolchain-*/bin/arm-none-linux-gnueabihf-gcc
 $CC -O2 -Wall -Wextra -D_GNU_SOURCE -pthread -idirafter /usr/include \
@@ -363,15 +388,30 @@ copy those two libraries from the player beside the build for the ARM link,
 as this project does not carry them. The installer ships the binaries and the
 tap at `/usr/bin/podium-wireless` and `/usr/lib/podium-wireless-tap.so`.
 
-Tested live on the Y2: DLNA to the Living Room TV (TV `PLAYING`, `OK`, speed
-1); a preloaded `aplay -D null` WAV through the same sender (TV still
-`PLAYING`); and AirPlay against a controlled RAOP receiver (OPTIONS,
-ANNOUNCE, SETUP, RECORD, then 1,420-byte RTP packets). AirPlay discovery from
-the Y2 has not found the MacBook's receiver and Cast has no target on this
-LAN, so those two discovery paths remain unverified; the manual address path
-is tested for AirPlay. The sender deliberately refuses encrypted RAOP
-(`et` without 0) and receivers that do not advertise PCM (`cn` without 0)
-rather than guessing a codec or key.
+Tested live on the Y2, through the actual Wireless menu page with scripted
+keys: SSDP and mDNS listed the test DLNA renderer, the XBOX and a test RAOP
+service; selecting the DLNA renderer published `sending DLNA Iridium Test
+Renderer`. A WAV through the player's default ALSA sink with the tap arrived
+at the receiver as 575,488 frames (2,301,952 bytes), peak 5999, RMS 3014, and
+the receiver ended `RECEIVER_AUDIO_OK`; local `aplay` returned 0 during and
+after sending. AirPlay to the test RAOP receiver published `sending AirPlay`
+and arrived as 246,400 frames (985,600 bytes), peak 5999, RMS 4167, ~439 Hz.
+The Living Room TV previously reported `CurrentTransportState=PLAYING`,
+`Status=OK` and `Speed=1`. Cast has no target on this LAN, so its audio path
+remains unverified. The sender deliberately refuses encrypted RAOP (`et`
+without 0) and receivers that do not advertise PCM (`cn` without 0) rather
+than guessing a codec or key.
+
+The host-side end-to-end proof is `tools/wireless-test-receiver.py`: it
+answers SSDP, serves a MediaRenderer description and AVTransport control,
+fetches the sender's live WAV, and reports received frames, peak, RMS and the
+test tone's frequency. It also answers the RAOP RTSP handshake and measures
+the L16 RTP stream. `RECEIVER_AUDIO_OK` and `RECEIVER_RAOP_AUDIO_OK` mean
+non-silent PCM arrived. Run it on a computer on the same LAN, select
+**Iridium Test Renderer** in the menu, and watch its log; `--http-port` changes
+the HTTP port if 8080 is occupied. For AirPlay, publish the service with
+`avahi-publish-service "Iridium Test RAOP" _raop._tcp 5000 cn=0 et=0`. The
+receiver is a test tool and is not installed on the player.
 
 ## Deliberately not done
 

@@ -110,6 +110,40 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 03:45 Freebuff (live on the Y2; **Claude's stale
+  `itunes-sync-test` lock was 37 minutes old, so the project's 30-minute rule
+  allowed takeover; its exact text was `claude itunes-sync-test (Freebuff:
+  conduit was stopped at ~02:51 under this lock) 1796093539`; the lock was
+  removed after this work**): **Wireless audio is end to end, per-fork state
+  exists, and the faster CPU presenter is the default.** Deployed
+  `podium-wireless` `7a4aee08`, `podium-emulator` `8bf48288`,
+  `podium-reborn` `8a18b07b` and `podium-radio-ctl` `b06f622f`
+  (`.new`/md5/`mv`; old binaries kept as `.prev`). The real Wireless menu
+  page was driven with `PODIUM_RADIO_TEST=/tmp/radio-ui
+  PODIUM_RADIO_KEYS=s`; it discovered the test DLNA renderer, XBOX and a
+  test RAOP service over SSDP/mDNS, wrote four frames and published `sending
+  DLNA Iridium Test Renderer`. A WAV through the player's default ALSA sink
+  with `/usr/lib/podium-wireless-tap.so` arrived at the test receiver as
+  **575,488 frames (2,301,952 bytes), peak 5999, RMS 3014**, final
+  `RECEIVER_AUDIO_OK`; local `aplay` returned 0 during and after. AirPlay to
+  the RAOP test receiver published `sending AirPlay 192.168.1.253` and
+  delivered **246,400 frames (985,600 bytes), peak 5999, RMS 4167**, while
+  local `aplay` returned 0. Host DLNA measured 436,224 frames/1,744,896
+  bytes; host AirPlay 392,480/1,569,920 at ~439 Hz. **Per-fork state:** the
+  auto mode `linux` created only `/data/podium/config/reborn`; tests with
+  `PODIUM_MODE=ipod`, `rockbox`, `rockbox:podbox` created `ipod`, `rockbox`
+  and `rockbox-podbox`, each with its own `audio-route`; the stock `.rockbox`
+  and `.rockbox-<id>` drive folders are unchanged. **Display:** default log
+  is `gpu: CPU scaler default; PODIUM_GPU=1 selects the Lima presenter`;
+  `PODIUM_GPU=1` opened the real GPU path and `PODIUM_GPU_FAIL=1` logged
+  forced CPU fallback. Checks: all three ARM binaries compile, `sh -n` on
+  `podium-radio-ctl`/`S90conduit`, Python compile of the test receiver and
+  installer scripts. Not checked: interactive Reborn music playback (its
+  helper was run with `PODIUM_REBORN_START=none` and logged
+  `/data/podium/config/reborn`), Cast (no receiver on this LAN), and a flash
+  package rebuild/flash. No fork firmware or UI was modified; no flash and no
+  push. The player is back in `linux` mode with no conduit/emulator.
+
 - 2026-12-01 03:25 Freebuff (live on the Y2; **Claude's `itunes-sync-test`
   lock is still present and was not taken; the conduit remains stopped as
   that lock records**): **Lima GPU presenter and probe live.**
@@ -578,7 +612,7 @@ running binary in place. Note what you deployed in the log below.
 | Iridium menu settings (brightness, click sound, auto-start, USB role, SSH toggles shown from podium-ssh) | Claude (SSH page itself: Freebuff) |
 | Guest brightness and piezo click (all guests) | Claude |
 | Flash images (SP Flash Tool scatter + mtkclient) with Iridium, guests, Rockbox forks, desktop and Reborn ready on first boot; repo tracking | Claude |
-| Wireless audio sender podium-wireless (AirPlay/RAOP, DLNA, Cast) and its tap | Freebuff (in progress 01:28) |
+| Wireless audio sender podium-wireless (AirPlay/RAOP, DLNA, Cast) and its tap | Freebuff (AirPlay and DLNA tested 03:45; Cast receiver still needed) |
 | SSH credentials page and default-off SSH with a file/UI enable | Freebuff (podium-ssh); Claude wires the menu row |
 | Debug/performance file switches beyond `ssh_no`/`ssh_usb_no` (consumers in the front end/runtime; the watcher is the extension point) | unassigned |
 

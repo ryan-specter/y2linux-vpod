@@ -1,0 +1,173 @@
+# Wireless audio
+
+The player can send the audio it is already playing to a network receiver over
+Wi-Fi. The guest firmware, Reborn and the Rockbox builds keep their own UIs,
+audio paths and settings; the sender is a Linux-side extension around them.
+
+## What runs
+
+- `podium-wireless` discovers and drives receivers. It speaks AirPlay 1 /
+  RAOP (PCM `L16`), DLNA/UPnP AVTransport and Google Cast.
+- `podium-wireless-tap.so` is preloaded into the `aplay` sink used by the guest
+  front end and into Reborn. It copies each ALSA `snd_pcm_writei` block to
+  `/run/podium/wireless.sock` without ever blocking the player. The sender
+  binds that socket only while a target is selected.
+- `podium-radio` draws the extension menu; `podium-radio-ctl` performs every
+  action. The menu entries are **Tools > Wireless audio** in Iridium and
+  **Wireless audio** on the vPod radio top page. The page lists the discovered
+  protocol and name; Center sends to the receiver, Menu stops and returns.
+
+The sender keeps running after the menu closes, so local playback and the
+network stream continue together. Stopping the sender leaves local playback
+untouched.
+
+## Per-fork configuration
+
+The active foreground system is read from `/data/podium/mode` (or
+`PODIUM_MODE`) and selects an extension-state directory. This status is
+separate from each system's own settings, which are not changed.
+
+| Foreground system | Mode value | Extension directory |
+| --- | --- | --- |
+| vPod OS (retailOS) | `ipod` | `/data/podium/config/ipod` |
+| stock Rockbox | `rockbox` | `/data/podium/config/rockbox` |
+| Rockbox fork `id` | `rockbox:id` | `/data/podium/config/rockbox-id` |
+| Reborn | `linux` | `/data/podium/config/reborn` |
+
+Each directory contains:
+
+```text
+audio-route          ALSA PCM for this fork (Bluetooth receiver, etc.)
+wireless/
+  devices.tsv        discovered receivers
+  state              idle, connecting, sending or error
+  log                discovery log
+  start.log          sender log
+home/                HOME for extension tools
+state/ cache/ share/ XDG_STATE_HOME, XDG_CACHE_HOME, XDG_DATA_HOME
+```
+
+`PODIUM_CONFIG_DIR` overrides the selection. The front end, `podium-reborn`
+and `podium-wireless` all export the same contract, and `podium-radio-ctl`
+applies the same mode mapping. A receiver list or route selected in one fork is
+therefore invisible to another.
+
+The systems' own configuration stays where it was: retailOS on its virtual
+disk, Reborn in `/data/reborn`, stock Rockbox in `.rockbox` and forks in
+`.rockbox-<id>` on the vPod drive. The stock start scripts and the images are
+not modified.
+
+## Discovery and manual addresses
+
+The sender answers both SSDP and mDNS. DLNA/UPnP devices are found over SSDP;
+AirPlay/RAOP and Cast devices over mDNS (`_raop._tcp` and
+`_googlecast._tcp`). Discovery is passive and bounded. A receiver can also be
+entered directly in the Wireless page:
+
+```text
+airplay:HOST:PORT
+cast:HOST:PORT
+dlna:http://HOST:PORT/description.xml
+```
+
+This is the reliable path for a receiver that answers HTTP but not multicast.
+AirPlay needs the receiver to advertise PCM (`cn=0`) and to accept an
+unencrypted stream (`et=0`); the sender reports a clear error instead of
+guessing a codec or key. Cast uses TLS and the default media receiver. There is
+no Cast target on the development LAN, so Cast has not been proven end to end.
+
+## Commands
+
+```sh
+podium-wireless --discover [--timeout MS]
+podium-wireless --send ID [--test-tone] [--renderer URL] [--raop HOST:PORT] [--cast HOST:PORT]
+podium-wireless --stop
+```
+
+The menu uses the same daemon through `podium-radio-ctl wireless-list`,
+`wireless-state`, `wireless-start ID` and `wireless-stop`.
+
+## Test receiver
+
+`tools/wireless-test-receiver.py` is a dependency-free host-side DLNA
+renderer and AirPlay/RAOP receiver with an audio probe. It answers SSDP,
+serves a MediaRenderer description and AVTransport control, fetches the
+sender's live WAV, and measures the PCM. It also answers the RAOP RTSP
+handshake and measures the L16 RTP stream. The final line is
+`RECEIVER_AUDIO_OK` (DLNA) or `RECEIVER_RAOP_AUDIO_OK` (AirPlay) only when
+non-silent samples arrived.
+
+```sh
+python3 tools/wireless-test-receiver.py --http-port 18080 --raop-port 5000
+```
+
+Use port 18080 if 8080 is already occupied. The receiver advertises its host
+address, so choose **Iridium Test Renderer** on the player. For AirPlay,
+publish the RAOP service on the same host:
+
+```sh
+avahi-publish-service --no-reverse "Iridium Test RAOP" _raop._tcp 5000 \
+    "cn=0" "et=0" "tp=UDP"
+```
+
+The receiver's log shows one line per received second (frames, bytes, peak,
+RMS and test-tone frequency).
+
+On the player, with the host receiver running, the page can be exercised
+without touching the panel by giving it scripted keys and a picture folder:
+
+```sh
+PODIUM_RADIO_TEST=/tmp/radio-ui PODIUM_RADIO_KEYS=s \
+    /usr/bin/podium-radio wireless
+LD_PRELOAD=/usr/lib/podium-wireless-tap.so \
+    /usr/bin/aplay -q -D default /tmp/wireless-tone.wav
+```
+
+For AirPlay, use the receiver address directly (the page's **Add by
+address** does the same through `podium-radio-ctl`):
+
+```sh
+/usr/bin/podium-radio-ctl wireless-start airplay:192.168.1.253:5000
+LD_PRELOAD=/usr/lib/podium-wireless-tap.so \
+    /usr/bin/aplay -q -D default /tmp/wireless-tone.wav
+/usr/bin/podium-radio-ctl wireless-stop
+```
+
+The receiver is a development tool and is not installed in the flashable
+package.
+
+## Verified
+
+Host sender to the test receiver: SSDP found `Iridium Test Renderer`; the
+receiver fetched `/stream.wav` and measured **436,224 frames (1,744,896
+bytes), peak 5999, RMS about 4242**, ending `RECEIVER_AUDIO_OK`. The same
+discovery listed the real Living Room TV and XBOX. Host AirPlay to the RAOP
+receiver completed OPTIONS, ANNOUNCE, SETUP and RECORD and measured
+**392,480 frames (1,569,920 bytes), peak 5999, RMS 4240, ~439 Hz**.
+
+Live Y2, through the actual Wireless menu page with scripted keys: discovery
+listed **Iridium Test Renderer**, XBOX and **Iridium Test RAOP** (SSDP and
+mDNS), the page wrote four menu frames, and selecting the renderer published
+`sending DLNA Iridium Test Renderer`. A WAV played through the player's
+default ALSA sink with the tap; the receiver measured **575,488 frames
+(2,301,952 bytes), peak 5999, RMS 3014**, ending `RECEIVER_AUDIO_OK`; local
+`aplay` returned 0 during and after sending.
+
+Live Y2 AirPlay to the RAOP receiver: the sender published `sending AirPlay
+192.168.1.253` and the receiver measured **246,400 frames (985,600 bytes),
+peak 5999, RMS 4167, ~439 Hz** while local `aplay` returned 0. The previous
+Living Room TV test reported `CurrentTransportState=PLAYING`, `Status=OK` and
+`Speed=1`. Cast still has no receiver on this LAN, so its audio path remains
+unverified; the manual address path is tested for AirPlay.
+
+## Not done
+
+- No Cast receiver was available on the network.
+- The receiver's own local playback cannot be verified by the sender; it is
+  proven by the receiver-side measurements above.
+- Reborn's own interactive music playback was not driven during this run;
+  its helper was checked for fork selection, and the tap is preloaded by
+  `podium-reborn`.
+- Cast has no receiver on the development LAN.
+- The menu draws on `/dev/fb0`; the GPU presenter remains selectable through
+  `PODIUM_GPU=1`, with the CPU scaler as the default.

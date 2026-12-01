@@ -23,8 +23,8 @@
  *   podium-wireless --send ID [--test-tone] [--renderer URL] [--raop HOST:PORT]
  *   podium-wireless --stop
  *
- * State for the menu is /data/podium/wireless/{devices.tsv,state}. The tap
- * socket is /run/podium/wireless.sock.
+ * State for the menu is /data/podium/config/<fork>/wireless/{devices.tsv,state}
+ * (see podium-config.h); the tap socket is /run/podium/wireless.sock.
  *
  * Build (device): see firmware/poc/README.md. The daemon links libssl and
  * libcrypto for Cast's TLS; the rest is libc and pthreads.
@@ -56,12 +56,14 @@
 #include <time.h>
 #include <unistd.h>
 
-#define WIRELESS_DIR "/data/podium/wireless"
-#define DEVICES_TSV   WIRELESS_DIR "/devices.tsv"
-#define STATE_FILE    WIRELESS_DIR "/state"
+#include "podium-config.h"
+
+#define WIRELESS_DIR_DEFAULT "/data/podium/wireless"
 #define PID_FILE      "/run/podium/wireless.pid"
 #define TAP_SOCKET    "/run/podium/wireless.sock"
-#define LOG_PATH      WIRELESS_DIR "/log"
+static char g_wireless_dir[256] = WIRELESS_DIR_DEFAULT;
+static char g_devices_tsv[320] = WIRELESS_DIR_DEFAULT "/devices.tsv";
+static char g_state_file[320] = WIRELESS_DIR_DEFAULT "/state";
 
 #define TAP_MAGIC     0x31545057u       /* "WPT1" */
 #define MAX_DEVICES   32
@@ -133,8 +135,8 @@ static long long now_ms(void)
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-/* Append one line to stderr. The menu starts the daemon with stderr redirected
- * to /data/podium/wireless/log, so no separate log file is needed here. */
+/ * Append one line to stderr. The menu starts the daemon with stderr redirected
+ * to the active fork's wireless/log, so no separate log file is needed here. */
 static void logmsg(const char *fmt, ...)
 {
     va_list ap;
@@ -143,6 +145,20 @@ static void logmsg(const char *fmt, ...)
     va_end(ap);
     fputc('\n', stderr);
     fflush(stderr);
+}
+
+/* Resolve the per-fork wireless directory once. The menu starts the daemon
+ * with PODIUM_WIRELESS_DIR set; a manual start derives it from the active
+ * mode through podium-config.h. */
+static void paths_init(void)
+{
+    const char *dir = getenv("PODIUM_WIRELESS_DIR");
+
+    if (!dir || !*dir)
+        dir = WIRELESS_DIR_DEFAULT;
+    snprintf(g_wireless_dir, sizeof(g_wireless_dir), "%s", dir);
+    snprintf(g_devices_tsv, sizeof(g_devices_tsv), "%s/devices.tsv", dir);
+    snprintf(g_state_file, sizeof(g_state_file), "%s/state", dir);
 }
 
 /* Create every missing directory in path, mode 0755. Existing components are
@@ -221,7 +237,7 @@ static void state_write(const char *fmt, ...)
      * and reasons before formatting, so the body's tabs must survive. */
     pthread_mutex_lock(&g_state_lock);
     snprintf(g_state_reason, sizeof(g_state_reason), "%s", body);
-    write_atomic(STATE_FILE, body, strlen(body));
+    write_atomic(g_state_file, body, strlen(body));
     pthread_mutex_unlock(&g_state_lock);
 }
 
@@ -1018,13 +1034,13 @@ static int devs_save(const struct dev *devs, int n)
                               devs[i].id, devs[i].proto, devs[i].name, devs[i].host,
                               devs[i].port, devs[i].path, devs[i].meta);
     }
-    return write_atomic(DEVICES_TSV, buf, o);
+    return write_atomic(g_devices_tsv, buf, o);
 }
 
 /* Load one device by id from the TSV. Returns 0 when found. */
 static int dev_load(const char *id, struct dev *d)
 {
-    FILE *f = fopen(DEVICES_TSV, "re");
+    FILE *f = fopen(g_devices_tsv, "re");
     char line[2048];
     if (!f)
         return -1;
@@ -1779,7 +1795,7 @@ static int do_discover(int timeout_ms)
 {
     struct dev devs[MAX_DEVICES];
     int n = 0;
-    mkdir_p(WIRELESS_DIR);
+    mkdir_p(g_wireless_dir);
     n += ssdp_discover(timeout_ms, devs + n, MAX_DEVICES - n);
     n += mdns_discover(timeout_ms, devs + n, MAX_DEVICES - n);
     devs_save(devs, n);
@@ -1847,7 +1863,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--cast") && i + 1 < argc) cast = argv[++i];
         else if (!strcmp(argv[i], "--timeout") && i + 1 < argc) discover_ms = atoi(argv[++i]);
     }
-    mkdir_p(WIRELESS_DIR);
+    podium_config_activate(NULL);
+    paths_init();
+    mkdir_p(g_wireless_dir);
     mkdir_p("/run/podium");
 
     if (stop) {
@@ -1858,7 +1876,7 @@ int main(int argc, char **argv)
                 kill(pid, SIGTERM);
             fclose(f);
         }
-        unlink(STATE_FILE);
+        unlink(g_state_file);
         unlink(PID_FILE);
         unlink(TAP_SOCKET);
         return 0;
