@@ -1,0 +1,225 @@
+#!/bin/sh
+# podium-usb: present the vPod drive to a computer over USB (disk mode).
+#
+# Usage:
+#   podium-usb disk on [IMAGE]   export IMAGE (default: the vPod drive) as a
+#                                USB mass-storage disk, beside the existing
+#                                USB network (SSH) and MTP functions
+#   podium-usb ipod on [IMAGE]   as "disk on", but the computer sees an iPod
+#                                Video (USB and SCSI identity) so iTunes
+#                                offers to sync it
+#   podium-usb disk off          remove the disk and resume the iPod system
+#   podium-usb status            show the gadget's functions and the disk
+#
+# How it works. Y2Linux runs one composite USB gadget (configfs, gadget "y2")
+# whose configuration c.1 carries the USB network link (ecm.usb0, used for
+# SSH) and MTP (ffs.mtp). The kernel has the mass-storage function built in;
+# "disk on" adds an instance named mass_storage.vpod to the same
+# configuration.
+#
+# The disk and the running iPod system must never use the image at the same
+# time: two writers on one FAT file system corrupt it. "disk on" therefore
+# stops the iPod system first (as a real iPod does in disk mode, where the
+# computer owns the disk), and "disk off" detaches the disk before the iPod
+# system starts again.
+#
+# Changing the functions of a bound gadget is not allowed, so both commands
+# unbind the controller, change the configuration and bind it again. The
+# computer sees the device disconnect and reconnect (about two seconds); the
+# SSH session over the USB network drops and must be reopened.
+#
+# In disk mode the computer sees only the disk, as with a real iPod: MTP is
+# taken out (it shows the same microSD card, and two writers corrupt it), and
+# so is the USB network unless /data/podium/usb-keep-network exists. "disk
+# off" puts them back. podium-usbd switches modes by itself when a computer
+# is connected or disconnected.
+set -u
+
+GADGET=/sys/kernel/config/usb_gadget/y2
+CONFIG=$GADGET/configs/c.1
+FUNC=$GADGET/functions/mass_storage.vpod
+DEFAULT_IMAGE=/media/sd/.vpod/iPod.img     # the vPod drive (podium-drive)
+SAVED_LINKS=/run/podium-usb.links   # the functions taken out for disk mode
+# Present (empty file): keep the USB network (SSH) beside the disk, for
+# development. Absent (the default): the computer sees only the disk, as with
+# a real iPod; MTP is always taken out, because it shows the same card.
+KEEP_NETWORK=/data/podium/usb-keep-network
+STATE=/run/podium-usb.disk          # holds the exported image while on
+SAVED_ID=/run/podium-usb.id         # the gadget's own vendor/product while
+                                    # it shows the iPod identity
+# The identity of an iPod Video (5G/5.5G) in disk mode: Apple's vendor id
+# and the product id that model reports, and the SCSI inquiry string of its
+# disk (8 bytes vendor, 16 bytes product, 4 bytes revision). iTunes looks
+# for these before it reads /iPod_Control/Device/SysInfo on the disk.
+IPOD_VENDOR=0x05ac
+IPOD_PRODUCT=0x1209
+IPOD_INQUIRY="Apple   iPod            1.62"
+
+# Print a message and exit with status 1.
+die() { echo "podium-usb: $*" >&2; exit 1; }
+
+# The controller the gadget is bound to (needed to bind it again).
+udc_name() { cat "$GADGET/UDC" 2>/dev/null; }
+
+# Unbind, run the given command, bind again to the same controller.
+#
+# Two things the first version treated as fatal are normal here:
+# - the host's SCSI layer can keep the controller busy until the disk's
+#   backing file is closed, so the file is cleared before the unbind;
+# - Y2Linux's platform service daemon rebinds its gadget as soon as the
+#   controller is free, which raced the bind and left the whole USB port
+#   unbound (a replug was the only way back). It is paused for the change,
+#   not killed: the device rule forbids killing it.
+rebind() {
+    udc=$(udc_name)
+    [ -n "$udc" ] || udc=$(ls /sys/class/udc | head -1)
+    paused=
+    for p in /proc/[0-9]*; do
+        case "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" in
+        *"y2-platform service-daemon"*|*umtprd*)
+            kill -STOP "${p#/proc/}" 2>/dev/null && paused="$paused ${p#/proc/}"
+            ;;
+        esac
+    done
+    [ -d "$FUNC" ] && echo "" > "$FUNC/lun.0/file" 2>/dev/null
+    echo "" > "$GADGET/UDC" 2>/dev/null
+    "$@"
+    rc=$?
+    i=0
+    while [ "$(udc_name)" != "$udc" ] && [ "$i" -lt 30 ]; do
+        echo "$udc" > "$GADGET/UDC" 2>/dev/null
+        [ "$(udc_name)" = "$udc" ] && break
+        sleep 1
+        i=$((i + 1))
+    done
+    for p in $paused; do kill -CONT "$p" 2>/dev/null; done
+    [ "$(udc_name)" = "$udc" ] || die "could not bind the gadget to $udc"
+    return $rc
+}
+
+# Take the other functions out of the configuration (remembering them), so
+# that the computer sees only the disk: MTP always, the network unless
+# KEEP_NETWORK exists.
+solo() {
+    : > "$SAVED_LINKS"
+    for link in "$CONFIG"/*; do
+        [ -L "$link" ] || continue
+        name=${link##*/}
+        case "$name" in
+        mass_storage.vpod) continue;;
+        ecm.*|rndis.*|ncm.*) [ -e "$KEEP_NETWORK" ] && continue;;
+        esac
+        # the function by its absolute path: the link itself is relative
+        printf '%s %s\n' "$name" "$GADGET/functions/$name" >> "$SAVED_LINKS"
+        rm -f "$link"
+    done
+}
+
+# Put the functions that solo() took out back into the configuration.
+unsolo() {
+    [ -f "$SAVED_LINKS" ] || return 0
+    while read -r name target; do
+        [ -e "$CONFIG/$name" ] || ln -s "$target" "$CONFIG/$name"
+    done < "$SAVED_LINKS"
+    rm -f "$SAVED_LINKS"
+}
+
+# Add the mass-storage function for $1 to the configuration.
+attach() {
+    solo
+    mkdir -p "$FUNC" || return 1
+    echo 1 > "$FUNC/lun.0/removable"        # shown as a removable disk
+    echo 0 > "$FUNC/lun.0/ro"
+    echo 0 > "$FUNC/lun.0/cdrom"
+    echo "$1" > "$FUNC/lun.0/file" || return 1
+    [ -e "$CONFIG/mass_storage.vpod" ] || ln -s "$FUNC" "$CONFIG/mass_storage.vpod"
+}
+
+# Give the gadget the iPod identity (saving its own first), or put its own
+# identity back. Only while unbound: the computer reads it at enumeration.
+STRINGS=$GADGET/strings/0x409
+
+# The vPod's FireWire GUID: a real iPod reports it as its USB serial number
+# (16 hex digits, Apple's OUI 000A27 first), and sync software (iTunes,
+# libgpod) uses it to tell iPods apart. Made once from the eMMC's identity,
+# so it stays the same for this player, and kept in /data/podium.
+firewire_guid() {
+    f=/data/podium/firewire-guid
+    if [ ! -s "$f" ]; then
+        id=$(cat /sys/block/mmcblk0/device/cid 2>/dev/null || cat /proc/sys/kernel/random/boot_id)
+        printf '000A27%s\n' "$(printf '%s' "$id" | sha256sum | cut -c1-10 | tr a-f A-F)" > "$f"
+    fi
+    cat "$f"
+}
+
+ipod_identity() {
+    {
+        cat "$GADGET/idVendor" "$GADGET/idProduct"
+        cat "$STRINGS/manufacturer" "$STRINGS/product" "$STRINGS/serialnumber"
+    } > "$SAVED_ID"
+    echo $IPOD_VENDOR > "$GADGET/idVendor"
+    echo $IPOD_PRODUCT > "$GADGET/idProduct"
+    # The strings of a real iPod in disk mode.
+    echo "Apple Inc." > "$STRINGS/manufacturer"
+    echo "iPod" > "$STRINGS/product"
+    firewire_guid > "$STRINGS/serialnumber"
+    echo "$IPOD_INQUIRY" > "$FUNC/lun.0/inquiry_string"
+}
+own_identity() {
+    [ -f "$SAVED_ID" ] || return 0
+    { read -r v; read -r p; read -r m; read -r pr; read -r sn; } < "$SAVED_ID"
+    echo "$v" > "$GADGET/idVendor"; echo "$p" > "$GADGET/idProduct"
+    [ -n "${m:-}" ] && echo "$m" > "$STRINGS/manufacturer"
+    [ -n "${pr:-}" ] && echo "$pr" > "$STRINGS/product"
+    [ -n "${sn:-}" ] && echo "$sn" > "$STRINGS/serialnumber"
+    rm -f "$SAVED_ID"
+}
+
+# Attach the disk for $1 and show the iPod identity.
+attach_ipod() { attach "$1" && ipod_identity; }
+
+# Remove the mass-storage function from the configuration.
+detach() {
+    rm -f "$CONFIG/mass_storage.vpod"
+    [ -d "$FUNC" ] && echo "" > "$FUNC/lun.0/file" 2>/dev/null
+    rmdir "$FUNC" 2>/dev/null
+    own_identity
+    unsolo
+    return 0
+}
+
+case "${1:-} ${2:-}" in
+"disk on"|"ipod on")
+    image=${3:-$(podium-drive path 2>/dev/null || echo "$DEFAULT_IMAGE")}
+    [ -f "$image" ] || [ -b "$image" ] || die "no disk image at $image"
+    [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
+    /etc/init.d/S90conduit stop >/dev/null 2>&1    # the iPod system lets go of the disk
+    sync
+    if [ "$1" = ipod ]; then
+        rebind attach_ipod "$image" || die "could not add the disk"
+    else
+        rebind attach "$image" || die "could not add the disk"
+    fi
+    echo "$image" > "$STATE"
+    echo "podium-usb: $image is on USB as a disk"
+    ;;
+"disk off")
+    rebind detach
+    rm -f "$STATE"
+    # The iPod disk may carry ssh_no/ssh_usb_no at its root. The mass-storage
+    # function is detached and the guest is not running, so this is the safe
+    # moment to read its FAT32 root and apply the flags before the conduit
+    # (and its USB SSH supervisor) starts again.
+    [ -x /usr/bin/podium-flags ] && /usr/bin/podium-flags import-disk >/dev/null 2>&1 || :
+    /etc/init.d/S90conduit start >/dev/null 2>&1
+    echo "podium-usb: disk removed; the iPod system is starting"
+    ;;
+"status "*)
+    echo "functions in use:"; ls "$CONFIG" | grep -v strings
+    [ -f "$STATE" ] && echo "disk: $(cat "$STATE")" || echo "disk: off"
+    ;;
+*)
+    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

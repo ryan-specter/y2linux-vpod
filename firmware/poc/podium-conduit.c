@@ -1,0 +1,1916 @@
+/*
+ * podium-conduit — temporary Y2 user interface.
+ *
+ * This program replaces the music-player GUI on the player while the Apple
+ * firmware runtime is being brought up. It owns the panel, reads the wheel and
+ * buttons, and shows what the device sees, so the display and input paths can
+ * be exercised over SSH before the runtime exists.
+ *
+ * If /usr/bin/podium-emulator is present it is started instead of the
+ * self-test screen. The conduit then only supervises it: the emulator receives
+ * the framebuffer device as its first argument and is expected to draw the
+ * panel itself. That is the seam where the real runtime will land.
+ *
+ * The program deliberately does not touch audio, power management, storage or
+ * the network. Y2Linux starts those services before this one, and keeping the
+ * conduit out of them means a failure here cannot take the platform down.
+ */
+#define _GNU_SOURCE
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/fb.h>
+#include <linux/input.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "podium-ui-font.h"
+#include "iridium-brightness.h"
+#include "iridium-click.h"
+
+#define PANEL_PATH "/dev/fb0"
+#define EMULATOR_PATH "/usr/bin/podium-emulator"
+/* The stock player and the watcher that brings the panel back on a Menu hold. */
+#define REBORN_BIN "/usr/bin/reborn"
+#define REBORN_HELPER "/usr/bin/podium-reborn"
+#define DESKTOP_TOOL "/usr/bin/iridium-desktop"     /* the desktop's launcher */
+#define DESKTOP_ROOT "/data/iridium/desktop"        /* its own Alpine root */
+#define IRIDIUM_STATE "/data/iridium"               /* Iridium's settings */
+#define BACKLIGHT_PATH "/sys/class/backlight/y2-backlight/brightness"
+#define SSH_OFF_FLAG "/data/podium/flags/manual/ssh_no"  /* SSH off on both paths (podium-flags) */
+static int click_enabled(void);
+#define LOG_PATH "/data/podium/logs/conduit.log"
+/* The selector writes the chosen guest here; the emulator reads it. */
+#define MODE_FILE "/data/podium/mode"
+#define POWER_STATE_PATH "/run/y2/power.json"
+/* With a remembered mode and no input, the selector continues after this. */
+#define SELECT_TIMEOUT_MS 3000
+/* Present (empty file): continue into the remembered system by itself at
+ * power-on. Absent (the default): the selector waits for a choice. The
+ * Play/Pause on the selector turns it on and off. */
+#define AUTOBOOT_FILE "/data/podium/autoboot"
+/* Present: the next start goes straight into the remembered system, once
+ * (written by podium-usbd when USB disk mode ends). */
+#define RESUME_FILE "/run/podium-resume"
+#define SELECT_FAILSAFE_MS 15000   /* start anyway this long after the selector appeared */
+#define SELECT_SETTLE_MS   600     /* ignore keys this long: devices report a press on open */
+#define MAX_INPUTS 32
+
+/* One 5x7 glyph: seven rows, five pixels each, bit 4 is the leftmost pixel. */
+struct glyph {
+    char ch;
+    uint8_t rows[7];
+};
+
+/*
+ * Only the characters the status screen needs are included. Keeping the table
+ * small avoids pulling a font library into a static binary whose only job is
+ * to prove that pixels and key events reach the panel.
+ */
+static const struct glyph FONT[] = {
+    {' ', {0, 0, 0, 0, 0, 0, 0}},
+    {'-', {0, 0, 0, 0x1F, 0, 0, 0}},
+    {'%', {0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03}},
+    {'.', {0, 0, 0, 0, 0, 0x0C, 0x0C}},
+    {':', {0, 0x0C, 0x0C, 0, 0x0C, 0x0C, 0}},
+    {'/', {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10}},
+    {'0', {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}},
+    {'1', {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}},
+    {'2', {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}},
+    {'3', {0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E}},
+    {'4', {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}},
+    {'5', {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}},
+    {'6', {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}},
+    {'7', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}},
+    {'8', {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}},
+    {'9', {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}},
+    {'A', {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
+    {'B', {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E}},
+    {'C', {0x0F, 0x10, 0x10, 0x10, 0x10, 0x10, 0x0F}},
+    {'D', {0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E}},
+    {'E', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F}},
+    {'F', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}},
+    {'G', {0x0F, 0x10, 0x10, 0x17, 0x11, 0x11, 0x0F}},
+    {'H', {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
+    {'I', {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x1F}},
+    {'J', {0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C}},
+    {'K', {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}},
+    {'L', {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F}},
+    {'M', {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11}},
+    {'N', {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11}},
+    {'O', {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},
+    {'P', {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10}},
+    {'Q', {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D}},
+    {'R', {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11}},
+    {'S', {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E}},
+    {'T', {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
+    {'U', {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},
+    {'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04}},
+    {'W', {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11}},
+    {'X', {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}},
+    {'Y', {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}},
+    {'Z', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}},
+};
+
+/* Framebuffer state shared by the drawing helpers. */
+struct panel {
+    int fd;
+    uint8_t *mem;
+    size_t size;
+    int width;
+    int height;
+    int bpp;
+    int stride;
+};
+
+/* Input devices discovered under /dev/input, plus the last event seen. */
+struct inputs {
+    int fd[MAX_INPUTS];
+    char name[MAX_INPUTS][64];
+    int count;
+    unsigned long events;
+    char last[48];
+    int marker_x;
+    int marker_y;
+};
+
+/* Set when SIGTERM/SIGINT arrives; the main loop checks it at safe points. */
+static volatile sig_atomic_t stop_requested;
+
+/* Record a stop request without doing work in the signal handler. */
+static void on_stop(int signo)
+{
+    (void)signo;
+    stop_requested = 1;
+}
+
+/* Write a line to the conduit log and to stderr; never blocks the panel. */
+static void logline(const char *fmt, ...)
+{
+    va_list ap;
+    FILE *file = fopen(LOG_PATH, "ae");
+
+    va_start(ap, fmt);
+    if (file) {
+        vfprintf(file, fmt, ap);
+        fputc('\n', file);
+    }
+    va_end(ap);
+    if (file)
+        fclose(file);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+}
+
+/* Pack one pixel in the panel's native format. */
+static uint32_t pixel_value(const struct panel *p, uint32_t rgb)
+{
+    uint8_t r = (rgb >> 16) & 0xff;
+    uint8_t g = (rgb >> 8) & 0xff;
+    uint8_t b = rgb & 0xff;
+
+    if (p->bpp == 16)
+        return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+    return rgb;
+}
+
+/* Store one pixel, clipping anything outside the panel. */
+static void put_pixel(const struct panel *p, int x, int y, uint32_t rgb)
+{
+    if (x < 0 || y < 0 || x >= p->width || y >= p->height)
+        return;
+    if (p->bpp == 16) {
+        uint16_t *row = (uint16_t *)(p->mem + (size_t)y * p->stride);
+        row[x] = (uint16_t)pixel_value(p, rgb);
+    } else if (p->bpp == 32) {
+        uint32_t *row = (uint32_t *)(p->mem + (size_t)y * p->stride);
+        row[x] = pixel_value(p, rgb);
+    }
+}
+
+/* Fill an axis-aligned rectangle; used for the background and status bars. */
+static void fill_rect(const struct panel *p, int x, int y, int w, int h, uint32_t rgb)
+{
+    for (int row = y; row < y + h; row++)
+        for (int col = x; col < x + w; col++)
+            put_pixel(p, col, row, rgb);
+}
+
+/* Return the glyph for a character, or the '?' shape for unsupported input. */
+static const struct glyph *glyph_for(char ch)
+{
+    if (ch >= 'a' && ch <= 'z')
+        ch = (char)(ch - 'a' + 'A');
+    for (size_t i = 0; i < sizeof(FONT) / sizeof(FONT[0]); i++)
+        if (FONT[i].ch == ch)
+            return &FONT[i];
+    return NULL;
+}
+
+/* Draw one character at an integer scale; scale keeps the screen legible. */
+static void draw_char(const struct panel *p, int x, int y, char ch, int scale, uint32_t rgb)
+{
+    const struct glyph *g = glyph_for(ch);
+
+    if (!g)
+        return;
+    for (int row = 0; row < 7; row++)
+        for (int col = 0; col < 5; col++)
+            if (g->rows[row] & (1 << (4 - col)))
+                fill_rect(p, x + col * scale, y + row * scale, scale, scale, rgb);
+}
+
+/* Draw a NUL-terminated string and return the x position after it. */
+static int draw_text(const struct panel *p, int x, int y, const char *text,
+                     int scale, uint32_t rgb)
+{
+    for (const char *c = text; *c; c++) {
+        draw_char(p, x, y, *c, scale, rgb);
+        x += 6 * scale;
+    }
+    return x;
+}
+
+/* Open the framebuffer, mapping one screen worth of pixels. */
+static int panel_open(struct panel *p)
+{
+    struct fb_var_screeninfo var;
+    struct fb_fix_screeninfo fix;
+
+    memset(p, 0, sizeof(*p));
+    p->fd = open(PANEL_PATH, O_RDWR | O_CLOEXEC);
+    if (p->fd < 0)
+        return -1;
+    if (ioctl(p->fd, FBIOGET_VSCREENINFO, &var) < 0 ||
+        ioctl(p->fd, FBIOGET_FSCREENINFO, &fix) < 0) {
+        close(p->fd);
+        p->fd = -1;
+        return -1;
+    }
+    p->width = (int)var.xres;
+    p->height = (int)var.yres;
+    p->bpp = (int)var.bits_per_pixel;
+    p->stride = (int)fix.line_length;
+    p->size = (size_t)fix.smem_len;
+    p->mem = mmap(NULL, p->size, PROT_READ | PROT_WRITE, MAP_SHARED, p->fd, 0);
+    if (p->mem == MAP_FAILED) {
+        close(p->fd);
+        p->fd = -1;
+        p->mem = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+/* Release the framebuffer mapping. The next panel_open takes a fresh one,
+ * which is what makes the handoff back from Reborn's DRM modeset safe. */
+static void panel_close(struct panel *p)
+{
+    if (p->mem)
+        munmap(p->mem, p->size);
+    if (p->fd >= 0)
+        close(p->fd);
+    p->fd = -1;
+    p->mem = NULL;
+}
+
+/* Ask fbdev to present the pixels; some DRM emulations need this nudge. */
+static void panel_present(struct panel *p)
+{
+    struct fb_var_screeninfo var;
+
+    if (p->fd < 0)
+        return;
+    if (ioctl(p->fd, FBIOGET_VSCREENINFO, &var) == 0) {
+        var.activate = FB_ACTIVATE_NOW;
+        ioctl(p->fd, FBIOPAN_DISPLAY, &var);
+    }
+}
+
+/* Draw the complete self-test screen from current state. */
+static void render(struct panel *p, struct inputs *in)
+{
+    char line[64];
+    int x;
+
+    if (p->fd < 0 || !p->mem)
+        return;
+
+    fill_rect(p, 0, 0, p->width, p->height, 0x0B1020);
+
+    /* Three vertical bars prove the full width and the RGB order at a glance. */
+    fill_rect(p, 0, 0, p->width / 3, 40, 0xD03030);
+    fill_rect(p, p->width / 3, 0, p->width / 3, 40, 0x30B050);
+    fill_rect(p, (p->width / 3) * 2, 0, p->width - (p->width / 3) * 2, 40, 0x3060D0);
+
+    draw_text(p, 16, 16, "PODIUM CONDUIT", 2, 0xFFFFFF);
+    draw_text(p, 16, 64, "Y2LINUX BASE", 3, 0xFFFFFF);
+    draw_text(p, 16, 100, "STOCK UI DISABLED", 2, 0x9FB3C8);
+
+    x = draw_text(p, 16, 140, "SSH 10.42.0.1", 2, 0x7EE787);
+    (void)x;
+
+    snprintf(line, sizeof(line), "INPUTS %d EVENTS %lu", in->count, in->events);
+    draw_text(p, 16, 176, line, 2, 0xFFFFFF);
+
+    snprintf(line, sizeof(line), "LAST %s", in->last[0] ? in->last : "NONE");
+    draw_text(p, 16, 200, line, 2, 0x9FB3C8);
+
+    draw_text(p, 16, 240, "WHEEL AND KEYS MOVE THE MARKER", 2, 0x9FB3C8);
+    fill_rect(p, in->marker_x, in->marker_y, 24, 24, 0xFFFFFF);
+
+    if (access(EMULATOR_PATH, X_OK) == 0)
+        draw_text(p, 16, 320, "EMULATOR PRESENT", 2, 0x7EE787);
+    else
+        draw_text(p, 16, 320, "WAITING FOR EMULATOR", 2, 0xF0B429);
+
+    panel_present(p);
+}
+
+/* Record one evdev event in the on-screen status and move the marker. */
+static void note_event(struct inputs *in, const struct input_event *ev)
+{
+    const char *type = "EV";
+
+    if (ev->type == EV_KEY)
+        type = "KEY";
+    else if (ev->type == EV_REL)
+        type = "REL";
+    else if (ev->type == EV_ABS)
+        type = "ABS";
+    else if (ev->type == EV_SYN)
+        return;
+
+    in->events++;
+    snprintf(in->last, sizeof(in->last), "%s %u %d", type, ev->code, ev->value);
+
+    /* Any wheel step or key press nudges the marker, which is enough to prove
+     * that the event reached userspace and that the redraw is visible. */
+    if (ev->type == EV_KEY && ev->value)
+        in->marker_x = (in->marker_x + 24) % (480 - 24);
+    if (ev->type == EV_REL)
+        in->marker_x = (in->marker_x + (ev->value > 0 ? 12 : -12) + 480) % (480 - 24);
+    if (in->marker_x < 0)
+        in->marker_x = 0;
+}
+
+/* Open every evdev node so the conduit does not depend on a fixed event number. */
+static void inputs_open(struct inputs *in)
+{
+    char path[64];
+    char name[64];
+
+    memset(in->fd, -1, sizeof(in->fd));
+    in->count = 0;
+    in->marker_x = 228;
+    in->marker_y = 280;
+
+    for (int i = 0; i < MAX_INPUTS; i++) {
+        snprintf(path, sizeof(path), "/dev/input/event%d", i);
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        memset(name, 0, sizeof(name));
+        ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name);
+        in->fd[in->count] = fd;
+        snprintf(in->name[in->count], sizeof(in->name[in->count]), "%s", name);
+        logline("input %s: %s", path, name);
+        in->count++;
+    }
+    logline("conduit: %d input device(s)", in->count);
+}
+
+/* ---- Boot selector ----
+ *
+ * The first screen after Y2Linux is up. It lists the systems the device can
+ * run in the foreground and remembers the last choice in MODE_FILE. With a
+ * remembered choice it continues by itself after SELECT_TIMEOUT_MS unless a
+ * key is touched; holding Menu while it appears, or returning from a guest,
+ * keeps it on screen. A guest returns here when it exits (Menu + Center held
+ * for two seconds in the emulator). */
+
+/* One selectable system: its label, a one-line description, and the word
+ * written to MODE_FILE ("linux" stays in the conduit). */
+struct system { char label[24], detail[24], mode[48]; };
+
+/* The list: the iPod software, stock Rockbox, every other Rockbox build
+ * installed in ROCKBOX_BUILDS (a folder <id> with rockbox.bin; its "label"
+ * file gives the label on the first line and the description on the
+ * second), then Linux. Built once by systems_scan(). */
+#define ROCKBOX_BUILDS "/data/podium/rb"
+#define MAX_SYSTEMS 12
+static struct system SYSTEMS[MAX_SYSTEMS];
+static int N_SYSTEMS;
+/* The account the desktop login accepted (set by the selector). */
+static char desktop_user[32];
+
+/* Add one entry to the list (ignored when the list is full). */
+static void system_add(const char *label, const char *detail, const char *mode)
+{
+    if (N_SYSTEMS >= MAX_SYSTEMS)
+        return;
+    struct system *s = &SYSTEMS[N_SYSTEMS++];
+    snprintf(s->label, sizeof(s->label), "%s", label);
+    snprintf(s->detail, sizeof(s->detail), "%s", detail);
+    snprintf(s->mode, sizeof(s->mode), "%s", mode);
+}
+
+/* Build the list. Builds are listed in name order; a folder whose name is
+ * not a plain id (letters, digits, '-') or that has no rockbox.bin is
+ * skipped. */
+static void systems_scan(void)
+{
+    struct dirent **names = NULL;
+    int n;
+
+    N_SYSTEMS = 0;
+    system_add("iPod", "", "ipod");
+    system_add("Rockbox", "4.0", "rockbox");
+    n = scandir(ROCKBOX_BUILDS, &names, NULL, alphasort);
+    for (int i = 0; i < n; i++) {
+        const char *id = names[i]->d_name;
+        char path[160], text[96] = {0}, mode[48];
+        if (id[0] != '.' && strlen(id) <= 32 &&
+            strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == strlen(id)) {
+            snprintf(path, sizeof(path), ROCKBOX_BUILDS "/%s/rockbox.bin", id);
+            if (access(path, R_OK) == 0) {
+                char *label = (char *)id, *detail = "";
+                snprintf(path, sizeof(path), ROCKBOX_BUILDS "/%s/label", id);
+                int fd = open(path, O_RDONLY | O_CLOEXEC);
+                if (fd >= 0) {
+                    ssize_t got = read(fd, text, sizeof(text) - 1);
+                    close(fd);
+                    if (got > 0) {
+                        text[got] = 0;
+                        char *nl = strchr(text, '\n');
+                        if (nl) {
+                            *nl = 0;
+                            detail = nl + 1;
+                            detail[strcspn(detail, "\r\n")] = 0;
+                        }
+                        if (text[0])
+                            label = text;
+                    }
+                }
+                snprintf(mode, sizeof(mode), "rockbox:%s", id);
+                system_add(label, detail, mode);
+            }
+        }
+        free(names[i]);
+    }
+    free(names);
+    /* "linux" stays the stored mode of Reborn, so a remembered choice from
+     * an older menu still starts it. */
+    system_add("Reborn", "Music player", "linux");
+    if (access(DESKTOP_TOOL, X_OK) == 0 && access(DESKTOP_ROOT "/usr/bin/Xorg", X_OK) == 0)
+        system_add("Desktop", "LXDE", "desktop");
+}
+
+/* Milliseconds on the monotonic clock. */
+static long long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Index of the remembered system, or -1 when none is stored. */
+static int mode_remembered(void)
+{
+    char text[64] = {0};
+    int fd = open(MODE_FILE, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    ssize_t n = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    text[strcspn(text, "\r\n")] = 0;      /* exact: "rockbox" is not "rockbox:<id>" */
+    for (int i = 0; n > 0 && i < N_SYSTEMS; i++)
+        if (strcmp(text, SYSTEMS[i].mode) == 0)
+            return i;
+    return -1;
+}
+
+/* Store the chosen system so the emulator and the next start use it. */
+static void mode_store(int index)
+{
+    int fd = open(MODE_FILE, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return;
+    if (write(fd, SYSTEMS[index].mode, strlen(SYSTEMS[index].mode)) < 0)
+        logline("conduit: cannot store mode: %s", strerror(errno));
+    close(fd);
+}
+
+/* The battery line from the platform's power service, e.g. "BATTERY 91% CHARGING".
+ * Empty when the service has not published a state yet. */
+static void battery_text(char *out, size_t len)
+{
+    char text[4096];
+    int fd = open(POWER_STATE_PATH, O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd >= 0 ? read(fd, text, sizeof(text) - 1) : -1;
+    out[0] = 0;
+    if (fd >= 0)
+        close(fd);
+    if (n <= 0)
+        return;
+    text[n] = 0;
+    char *b = strstr(text, "\"battery\":{");
+    char *pct = b ? strstr(b, "\"percent\":") : NULL;
+    if (!pct)
+        return;
+    snprintf(out, len, "BATTERY %d%%%s", atoi(pct + strlen("\"percent\":")),
+             strstr(b, "\"charging\":true") ? " CHARGING" : "");
+}
+
+/* Discard queued events: keys pressed in a guest must not drive the selector. */
+static void inputs_drain(struct inputs *in)
+{
+    struct input_event events[16];
+    for (int i = 0; i < in->count; i++)
+        while (read(in->fd[i], events, sizeof(events)) > 0)
+            ;
+}
+
+/* 1 if Menu (KEY_BACK) is held on any input device right now. */
+static int menu_held(struct inputs *in)
+{
+    for (int i = 0; i < in->count; i++) {
+        unsigned long keys[KEY_MAX / (8 * sizeof(long)) + 1] = {0};
+        if (ioctl(in->fd[i], EVIOCGKEY(sizeof(keys)), keys) >= 0 &&
+            (keys[KEY_BACK / (8 * sizeof(long))] >> (KEY_BACK % (8 * sizeof(long)))) & 1)
+            return 1;
+    }
+    return 0;
+}
+
+/* Turn power-on auto-start on or off: create or remove AUTOBOOT_FILE. */
+static void autoboot_toggle(void)
+{
+    if (access(AUTOBOOT_FILE, F_OK) == 0) {
+        unlink(AUTOBOOT_FILE);
+        logline("conduit: auto-start off");
+    } else {
+        int fd = open(AUTOBOOT_FILE, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+        if (fd >= 0)
+            close(fd);
+        logline("conduit: auto-start on");
+    }
+}
+
+/* ---- Home screen ----
+ *
+ * An iPod-style menu: a title bar with the battery, full-width rows, a blue
+ * bar on the selected row, a chevron on rows that open another screen. The
+ * wheel moves, Center opens, Menu goes back. Screens:
+ *
+ *   Home   the systems (iPod, Rockbox, installed Rockbox builds, Linux),
+ *          then Tools and Help
+ *   Tools  Wi-Fi, Bluetooth, auto-start, and the drive tools
+ *   Help   button combinations and rescue
+ *
+ * Everything is drawn into an off-screen picture (ui.back) and copied to
+ * the panel in one step, so a redraw never flickers. Text uses the
+ * anti-aliased Source Sans 3 tables of podium-ui-font.h. */
+
+/* Colours (0xRRGGBB). Light ground and dark text, as on the iPod's own
+ * menus; the selection is the one saturated colour on the screen. */
+#define UI_GROUND        0xF4F5F7u
+#define UI_INK           0x16181Cu
+#define UI_INK_SOFT      0x5D636Cu      /* values on the right, help text */
+#define UI_INK_OFF       0xA3A8B0u      /* rows that cannot be chosen now */
+#define UI_BAR_TOP       0xF1F2F4u      /* the title bar, a soft vertical gradient */
+#define UI_BAR_BOTTOM    0xD6D9DEu
+#define UI_BAR_RULE      0x9EA3AAu
+#define UI_SEL_TOP       0x4C95FFu      /* the selected row's bar */
+#define UI_SEL_BOTTOM    0x1764DCu
+#define UI_ON_SEL        0xFFFFFFu
+#define UI_FOOT          0xE6E8EBu
+
+#define UI_TITLE_H       40             /* title bar height, px */
+#define UI_ROW_H         42             /* list row height */
+#define UI_PAD           18             /* left and right text inset */
+#define UI_FOOT_H        34             /* the countdown strip */
+
+static struct {
+    uint32_t *back;                     /* width x height, 0xRRGGBB */
+    int w, h;
+} ui;
+
+/* Make the off-screen picture for panel p. 0 on success. */
+static int ui_open(const struct panel *p)
+{
+    if (ui.back && ui.w == p->width && ui.h == p->height)
+        return 0;
+    free(ui.back);
+    ui.w = p->width;
+    ui.h = p->height;
+    ui.back = calloc((size_t)ui.w * (size_t)ui.h, sizeof(uint32_t));
+    return ui.back ? 0 : -1;
+}
+
+/* Copy the picture to the panel (32 or 16 bits per pixel). */
+static void ui_present(const struct panel *p)
+{
+    for (int y = 0; y < ui.h; y++) {
+        const uint32_t *src = ui.back + (size_t)y * ui.w;
+        if (p->bpp == 32) {
+            memcpy(p->mem + (size_t)y * p->stride, src, (size_t)ui.w * 4);
+        } else if (p->bpp == 16) {
+            uint16_t *row = (uint16_t *)(p->mem + (size_t)y * p->stride);
+            for (int x = 0; x < ui.w; x++)
+                row[x] = (uint16_t)pixel_value(p, src[x]);
+        }
+    }
+}
+
+/* Fill a rectangle, clipped. */
+static void ui_fill(int x, int y, int w, int h, uint32_t rgb)
+{
+    for (int r = y < 0 ? 0 : y; r < y + h && r < ui.h; r++)
+        for (int c = x < 0 ? 0 : x; c < x + w && c < ui.w; c++)
+            ui.back[(size_t)r * ui.w + c] = rgb;
+}
+
+/* Mix colour b into a by alpha (0-255). */
+static uint32_t ui_mix(uint32_t a, uint32_t b, unsigned alpha)
+{
+    uint32_t out = 0;
+    for (int shift = 0; shift <= 16; shift += 8) {
+        unsigned ca = (a >> shift) & 0xff, cb = (b >> shift) & 0xff;
+        out |= ((ca * (255 - alpha) + cb * alpha + 127) / 255) << shift;
+    }
+    return out;
+}
+
+/* Fill a rectangle with a vertical gradient from top to bottom colour. */
+static void ui_vgrad(int x, int y, int w, int h, uint32_t top, uint32_t bottom)
+{
+    for (int r = 0; r < h; r++)
+        ui_fill(x, y + r, w, 1, ui_mix(top, bottom, h > 1 ? (unsigned)(r * 255 / (h - 1)) : 0));
+}
+
+/* Blend one pixel of colour rgb at coverage alpha. */
+static void ui_blend(int x, int y, uint32_t rgb, unsigned alpha)
+{
+    if (x < 0 || y < 0 || x >= ui.w || y >= ui.h || !alpha)
+        return;
+    uint32_t *px = &ui.back[(size_t)y * ui.w + x];
+    *px = ui_mix(*px, rgb, alpha);
+}
+
+/* The width of text in font f, px. */
+static int ui_text_width(const struct ui_font *f, const char *text)
+{
+    int w = 0;
+    for (const unsigned char *c = (const unsigned char *)text; *c; c++)
+        if (*c >= 32 && *c <= 126)
+            w += f->glyphs[*c - 32].advance;
+    return w;
+}
+
+/* Draw text with its baseline at y, from x; at most max_w px wide (text
+ * that is longer ends in "..."). Returns the x after it. */
+static int ui_text(const struct ui_font *f, int x, int y, const char *text, uint32_t rgb, int max_w)
+{
+    int end = x + max_w;
+    int cut = ui_text_width(f, text) > max_w ? end - ui_text_width(f, "...") : end;
+    for (const unsigned char *c = (const unsigned char *)text; *c; c++) {
+        if (*c < 32 || *c > 126)
+            continue;
+        const struct ui_glyph *g = &f->glyphs[*c - 32];
+        if (x + g->advance > cut) {
+            if (cut < end)                  /* the rest does not fit: an ellipsis */
+                return ui_text(f, x, y, "...", rgb, end - x);
+            break;
+        }
+        const uint8_t *cov = f->data + g->offset;
+        for (int r = 0; r < g->h; r++)
+            for (int col = 0; col < g->w; col++)
+                ui_blend(x + g->left + col, y + g->top + r, rgb, cov[r * g->w + col]);
+        x += g->advance;
+    }
+    return x;
+}
+
+/* A chevron (">") centred on (x, cy), the sign of a row that opens a
+ * screen: two 2 px strokes meeting at the right. */
+static void ui_chevron(int x, int cy, uint32_t rgb)
+{
+    for (int i = 0; i <= 6; i++) {
+        ui_fill(x + i, cy - 6 + i, 2, 2, rgb);
+        ui_fill(x + i, cy + 6 - i, 2, 2, rgb);
+    }
+}
+
+/* The battery in the title bar: an outlined cell with its charge filled,
+ * and a small bolt shape (a filled tip) while charging. pct < 0: unknown. */
+static void ui_battery(int x, int y, int pct, int charging)
+{
+    const int w = 26, h = 13;
+    ui_fill(x, y, w, 1, UI_INK);
+    ui_fill(x, y + h - 1, w, 1, UI_INK);
+    ui_fill(x, y, 1, h, UI_INK);
+    ui_fill(x + w - 1, y, 1, h, UI_INK);
+    ui_fill(x + w, y + 4, 2, h - 8, UI_INK);                     /* the terminal */
+    if (pct < 0)
+        return;
+    int fill = (w - 4) * (pct > 100 ? 100 : pct) / 100;
+    uint32_t colour = pct <= 15 && !charging ? 0xD93A2Bu : charging ? 0x2E9D4Bu : UI_INK;
+    ui_fill(x + 2, y + 2, fill, h - 4, colour);
+}
+
+/* The battery state from the platform's power service: percent (-1 when
+ * not known yet) and charging. */
+static void battery_state(int *pct, int *charging)
+{
+    char line[64];
+    battery_text(line, sizeof(line));
+    *pct = -1;
+    *charging = 0;
+    const char *n = strpbrk(line, "0123456789");
+    if (n) {
+        *pct = atoi(n);
+        *charging = strstr(line, "CHARGING") != NULL;
+    }
+}
+
+/* The title bar: title centred, battery at the right. */
+static void ui_title_bar(const char *title)
+{
+    int pct, charging;
+    ui_vgrad(0, 0, ui.w, UI_TITLE_H - 1, UI_BAR_TOP, UI_BAR_BOTTOM);
+    ui_fill(0, UI_TITLE_H - 1, ui.w, 1, UI_BAR_RULE);
+    int tw = ui_text_width(&UI_TITLE, title);
+    ui_text(&UI_TITLE, (ui.w - tw) / 2, 27, title, UI_INK, ui.w - 120);
+    battery_state(&pct, &charging);
+    ui_battery(ui.w - UI_PAD - 28, 14, pct, charging);
+}
+
+/* ---- the menu model ---- */
+
+enum row_kind {
+    ROW_SYSTEM,         /* starts SYSTEMS[arg] */
+    ROW_OPEN,           /* opens screen arg */
+    ROW_TOOL,           /* runs tool arg */
+    ROW_NOTE,           /* text only: never selectable */
+};
+enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_HELP, SCREEN_SETTINGS };
+enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_SSH_SHOW, TOOL_SSH_NEW,
+               TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_UPDATE,
+               TOOL_BRIGHTNESS, TOOL_CLICK, TOOL_SSH_TOGGLE, TOOL_VNC, TOOL_VNC_SHOW,
+               TOOL_DESKTOP_PASSWORD, TOOL_ABOUT };
+
+struct row {
+    char label[40];
+    char value[24];     /* right-hand text, may be empty */
+    int kind, arg;
+    int enabled;        /* 0: drawn dim; choosing it shows why (reason) */
+    const char *reason;
+};
+
+#define MAX_ROWS 24
+struct menu {
+    struct row rows[MAX_ROWS];
+    int n;
+    const char *title;
+};
+
+/* Append a row; returns it (or a scratch row when the menu is full). */
+static struct row *menu_add(struct menu *m, const char *label, const char *value, int kind, int arg)
+{
+    static struct row scratch;
+    struct row *r = m->n < MAX_ROWS ? &m->rows[m->n++] : &scratch;
+    memset(r, 0, sizeof(*r));
+    snprintf(r->label, sizeof(r->label), "%s", label);
+    snprintf(r->value, sizeof(r->value), "%s", value ? value : "");
+    r->kind = kind;
+    r->arg = arg;
+    r->enabled = kind != ROW_NOTE;
+    return r;
+}
+
+/* 1 when the vPod drive is Mac-formatted (Apple partition map, a GPT with
+ * an HFS+ partition, or an MBR partition of type 0xAF). Rockbox cannot use
+ * such a drive; the iPod software can. */
+static int drive_is_mac(void)
+{
+    char path[128] = {0};
+    uint8_t s[1024];
+    int fd = open("/run/podium-drive", O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    ssize_t n = read(fd, path, sizeof(path) - 1);
+    close(fd);
+    if (n <= 0)
+        return 0;
+    path[strcspn(path, "\r\n")] = 0;
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    n = pread(fd, s, sizeof(s), 0);
+    int mac = 0;
+    if (n == (ssize_t)sizeof(s)) {
+        if (s[512] == 'P' && s[513] == 'M')                     /* Apple partition map entry */
+            mac = 1;
+        else if (s[0] == 'E' && s[1] == 'R')                    /* Apple driver descriptor */
+            mac = 1;
+        else if (!memcmp(s + 512, "EFI PART", 8)) {             /* GPT: look for HFS+ */
+            static const uint8_t hfs[16] = { 0x00, 0x53, 0x46, 0x48, 0x00, 0x00, 0xAA, 0x11,
+                                             0xAA, 0x11, 0x00, 0x30, 0x65, 0x43, 0xEC, 0xAC };
+            uint8_t e[128 * 4];
+            if (pread(fd, e, sizeof(e), 1024) == (ssize_t)sizeof(e))
+                for (int i = 0; i < 4; i++)
+                    if (!memcmp(e + i * 128, hfs, 16))
+                        mac = 1;
+        } else if (s[510] == 0x55 && s[511] == 0xAA) {
+            for (int i = 0; i < 4; i++)
+                if (s[446 + i * 16 + 4] == 0xAF)
+                    mac = 1;
+        }
+    }
+    close(fd);
+    return mac;
+}
+
+/* Why the drive tools are not on this player yet. */
+static const char *const NO_DRIVE_TOOLS =
+    "This needs the drive tools, which are not on this player yet. "
+    "For now, format or update from a computer while the player is in disk mode.";
+
+/* Build screen id into m. mac: the drive is Mac-formatted. */
+static void menu_build(struct menu *m, int id, int mac)
+{
+    m->n = 0;
+    if (id == SCREEN_HOME) {
+        m->title = "Iridium";
+        for (int i = 0; i < N_SYSTEMS; i++) {
+            int rockbox = !strncmp(SYSTEMS[i].mode, "rockbox", 7);
+            if (rockbox && mac)
+                continue;
+            menu_add(m, SYSTEMS[i].label, SYSTEMS[i].detail, ROW_SYSTEM, i);
+        }
+        if (mac)
+            menu_add(m, "Rockbox needs a Windows-formatted drive", NULL, ROW_NOTE, 0);
+        menu_add(m, "Tools", NULL, ROW_OPEN, SCREEN_TOOLS);
+        menu_add(m, "Settings", NULL, ROW_OPEN, SCREEN_SETTINGS);
+        menu_add(m, "Help", NULL, ROW_OPEN, SCREEN_HELP);
+    } else if (id == SCREEN_TOOLS) {
+        m->title = "Tools";
+        menu_add(m, "Wi-Fi", NULL, ROW_TOOL, TOOL_WIFI);
+        menu_add(m, "Bluetooth", NULL, ROW_TOOL, TOOL_BLUETOOTH);
+        menu_add(m, "Wireless audio", "AirPlay/DLNA", ROW_TOOL, TOOL_WIRELESS);
+        struct row *r = menu_add(m, "Format drive for Windows", "Not yet", ROW_TOOL, TOOL_FORMAT_WIN);
+        r->enabled = 0;
+        r->reason = NO_DRIVE_TOOLS;
+        r = menu_add(m, "Format drive for Mac", "Not yet", ROW_TOOL, TOOL_FORMAT_MAC);
+        r->enabled = 0;
+        r->reason = NO_DRIVE_TOOLS;
+        r = menu_add(m, "Update Rockbox builds", "Not yet", ROW_TOOL, TOOL_UPDATE);
+        r->enabled = 0;
+        r->reason = NO_DRIVE_TOOLS;
+    } else if (id == SCREEN_SETTINGS) {
+        char value[24];
+        m->title = "Settings";
+        snprintf(value, sizeof(value), "%d%%", (brightness_setting() * 100 + 16) / 32);
+        menu_add(m, "Brightness", value, ROW_TOOL, TOOL_BRIGHTNESS);
+        menu_add(m, "Click", click_enabled() ? "Vibrate" : "Off", ROW_TOOL, TOOL_CLICK);
+        menu_add(m, "Start last system at power-on", access(AUTOBOOT_FILE, F_OK) == 0 ? "On" : "Off",
+                 ROW_TOOL, TOOL_AUTOSTART);
+        menu_add(m, "SSH", access(SSH_OFF_FLAG, F_OK) == 0 ? "Off" : "On", ROW_TOOL, TOOL_SSH_TOGGLE);
+        menu_add(m, "SSH login", "Show", ROW_TOOL, TOOL_SSH_SHOW);
+        menu_add(m, "New SSH password", NULL, ROW_TOOL, TOOL_SSH_NEW);
+        if (access(DESKTOP_TOOL, X_OK) == 0) {
+            menu_add(m, "Remote desktop (VNC)", access(IRIDIUM_STATE "/vnc-off", F_OK) == 0 ? "Off" : "On",
+                     ROW_TOOL, TOOL_VNC);
+            menu_add(m, "VNC password", "Show", ROW_TOOL, TOOL_VNC_SHOW);
+            menu_add(m, "Desktop password", "Change", ROW_TOOL, TOOL_DESKTOP_PASSWORD);
+        }
+        menu_add(m, "About this player", NULL, ROW_TOOL, TOOL_ABOUT);
+    }
+}
+
+/* The help page's lines. A line starting with '#' is a heading. */
+static const char *const HELP[] = {
+    "#Buttons",
+    "Wheel: move. Center: open or start.",
+    "Menu: back. Power: hold switch.",
+    "#Back to this screen",
+    "Inside any system, hold Menu for 2 s.",
+    "Reborn is the Y2's own music player.",
+    "Desktop: log out, or choose the Iridium",
+    "icon, or hold Menu for 2 s.",
+    "#Desktop",
+    "Wheel: pointer up and down. Left, Right:",
+    "sideways. Center: click. Play: menu.",
+    "Menu: wheel scrolls instead.",
+    "#Settings",
+    "Brightness, click, SSH, remote desktop",
+    "and passwords. A file named ssh_no on",
+    "the SD card also turns SSH off.",
+    "#Wireless",
+    "Press Left and Right together inside a",
+    "system for Wi-Fi, Bluetooth and audio.",
+    "#Computer",
+    "Plug in USB: the vPod drive appears as",
+    "an iPod. Eject it on the computer first.",
+    "#Rescue",
+    "Hold Menu while this screen appears to",
+    "stop auto-start. Hold Power 10 s to",
+    "restart the player.",
+    "#Rockbox builds",
+    "Each build keeps its own settings and",
+    "themes; music is shared by all of them.",
+};
+#define N_HELP (int)(sizeof(HELP) / sizeof(HELP[0]))
+
+/* Draw the help page from line first. */
+static void help_render(struct panel *p, int first)
+{
+    ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
+    ui_title_bar("Help");
+    int y = UI_TITLE_H + 26;
+    for (int i = first; i < N_HELP && y < ui.h - 6; i++) {
+        if (HELP[i][0] == '#') {
+            if (i != first)
+                y += 8;                                 /* more space above a heading than below */
+            ui_text(&UI_ROW, UI_PAD, y, HELP[i] + 1, UI_INK, ui.w - 2 * UI_PAD);
+            y += 28;
+        } else {
+            ui_text(&UI_SMALL, UI_PAD, y, HELP[i], UI_INK_SOFT, ui.w - 2 * UI_PAD);
+            y += 24;
+        }
+    }
+    ui_present(p);
+}
+
+/* Draw a message page (a reason, a result): title and wrapped text. */
+static void message_render(struct panel *p, const char *title, const char *text)
+{
+    char line[96];
+    ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
+    ui_title_bar(title);
+    int y = UI_TITLE_H + 34, max = ui.w - 2 * UI_PAD;
+    const char *t = text;
+    while (*t && y < ui.h - 40) {
+        /* take whole words while they fit */
+        int len = 0, last_space = 0;
+        while (t[len] && len < (int)sizeof(line) - 1) {
+            memcpy(line, t, (size_t)len + 1);
+            line[len + 1] = 0;
+            if (ui_text_width(&UI_ROW, line) > max)
+                break;
+            if (t[len] == ' ')
+                last_space = len;
+            len++;
+        }
+        if (t[len] && last_space)
+            len = last_space;
+        memcpy(line, t, (size_t)len);
+        line[len] = 0;
+        ui_text(&UI_ROW, UI_PAD, y, line, UI_INK, max);
+        y += 32;
+        t += len;
+        while (*t == ' ')
+            t++;
+    }
+    ui_text(&UI_SMALL, UI_PAD, ui.h - 16, "Menu: back", UI_INK_SOFT, max);
+    ui_present(p);
+}
+
+/* Draw menu m with row sel selected; countdown (s) when >= 0 shows the
+ * auto-start strip, frac its remaining part (0-1000). */
+static void menu_render(struct panel *p, const struct menu *m, int sel, int countdown, int frac)
+{
+    int list_h = ui.h - UI_TITLE_H - (countdown >= 0 ? UI_FOOT_H : 0);
+    int rows = list_h / UI_ROW_H;
+    int first = sel - rows / 2;
+    if (first > m->n - rows)
+        first = m->n - rows;
+    if (first < 0)
+        first = 0;
+
+    ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
+    ui_title_bar(m->title);
+    for (int i = first; i < m->n && i < first + rows; i++) {
+        const struct row *r = &m->rows[i];
+        int y = UI_TITLE_H + (i - first) * UI_ROW_H;
+        int on = i == sel;
+        uint32_t ink = on ? UI_ON_SEL : r->enabled ? UI_INK : UI_INK_OFF;
+        if (on)
+            ui_vgrad(0, y, ui.w, UI_ROW_H, UI_SEL_TOP, UI_SEL_BOTTOM);
+        int right = ui.w - UI_PAD;
+        if (r->kind == ROW_OPEN) {
+            ui_chevron(right - 8, y + UI_ROW_H / 2, on ? UI_ON_SEL : UI_INK_SOFT);
+            right -= 20;
+        }
+        if (r->value[0]) {
+            int vw = ui_text_width(&UI_SMALL, r->value);
+            ui_text(&UI_SMALL, right - vw, y + 27, r->value, on ? UI_ON_SEL : UI_INK_SOFT, vw + 1);
+            right -= vw + 14;
+        }
+        const struct ui_font *f = r->kind == ROW_NOTE ? &UI_SMALL : &UI_ROW;
+        ui_text(f, UI_PAD, y + 29, r->label, r->kind == ROW_NOTE ? UI_INK_SOFT : ink, right - UI_PAD);
+    }
+    if (first + rows < m->n)                    /* more below: a fade at the list's foot */
+        for (int k = 0; k < 10; k++)
+            for (int x = 0; x < ui.w; x++)
+                ui_blend(x, UI_TITLE_H + rows * UI_ROW_H - 10 + k, UI_GROUND, (unsigned)(k * 22));
+    if (countdown >= 0) {
+        char line[96];
+        const struct row *r = &m->rows[sel];
+        int top = ui.h - UI_FOOT_H;
+        ui_fill(0, top, ui.w, UI_FOOT_H, UI_FOOT);
+        ui_fill(0, top, ui.w * frac / 1000, 3, UI_SEL_BOTTOM);     /* the time left */
+        snprintf(line, sizeof(line), "Starting %s in %d s. Any button stays here.", r->label, countdown);
+        ui_text(&UI_SMALL, UI_PAD, top + 24, line, UI_INK_SOFT, ui.w - 2 * UI_PAD);
+    }
+    ui_present(p);
+}
+
+/* The next selectable row from sel in direction dir (+1/-1); sel if none. */
+static int menu_step(const struct menu *m, int sel, int dir)
+{
+    for (int k = 1; k <= m->n; k++) {
+        int i = ((sel + dir * k) % m->n + m->n) % m->n;
+        if (m->rows[i].kind != ROW_NOTE)
+            return i;
+    }
+    return sel;
+}
+
+/* Run one of the Linux menus (the radio menu's page) on the panel and come
+ * back. The menu draws and reads the keys itself. */
+static void run_radio_page(struct inputs *in, const char *page)
+{
+    pid_t pid = fork();
+    if (pid == 0) {
+        execl("/usr/bin/podium-radio", "podium-radio", page, (char *)NULL);
+        _exit(127);
+    }
+    if (pid > 0)
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR && !stop_requested)
+            ;
+    inputs_drain(in);
+}
+
+/* Wait for one key press that follows a release of the same key (see
+ * selector()). Returns the key code, 0 on timeout, -1 on stop. */
+static int key_press(struct inputs *in, int timeout_ms)
+{
+    static unsigned char released[KEY_MAX / 8 + 1];
+    struct pollfd fds[MAX_INPUTS];
+    for (int i = 0; i < in->count; i++) {
+        fds[i].fd = in->fd[i];
+        fds[i].events = POLLIN;
+        fds[i].revents = 0;
+    }
+    if (poll(fds, (nfds_t)in->count, timeout_ms) < 0 && stop_requested)
+        return -1;
+    if (stop_requested)
+        return -1;
+    for (int i = 0; i < in->count; i++) {
+        struct input_event ev[16];
+        if (!(fds[i].revents & POLLIN))
+            continue;
+        ssize_t bytes = read(in->fd[i], ev, sizeof(ev));
+        for (ssize_t k = 0; k + (ssize_t)sizeof(*ev) <= bytes; k += (ssize_t)sizeof(*ev)) {
+            const struct input_event *e = &ev[k / (ssize_t)sizeof(*ev)];
+            if (e->type != EV_KEY || e->code >= KEY_MAX)
+                continue;
+            if (e->value == 0) {
+                released[e->code / 8] |= (unsigned char)(1u << (e->code % 8));
+                continue;
+            }
+            /* The click-wheel controller reports a press when its device is
+             * opened, with no release before it: such a press is ignored.
+             * Wheel detents repeat (value 2) as well as press. */
+            if (e->code == KEY_UP || e->code == KEY_DOWN || e->code == KEY_PAGEUP || e->code == KEY_PAGEDOWN) {
+                click();                        /* the wheel's click (iridium-click.h) */
+                return e->code;
+            }
+            if (e->value == 1 && (released[e->code / 8] & (1u << (e->code % 8)))) {
+                if (e->code != KEY_POWER)
+                    click();
+                return e->code;
+            }
+        }
+    }
+    return 0;
+}
+
+/* Show the SSH login in a message page; rotate makes a new password first.
+ * The tool's lines are joined for the wrapper, and the panel's font is
+ * upper-case, which is why the default password is upper-case too. */
+static void ssh_page(struct panel *p, struct inputs *in, int rotate)
+{
+    char text[640] = {0};
+    FILE *tool;
+
+    if (access("/usr/bin/podium-ssh", X_OK) != 0) {
+        snprintf(text, sizeof(text), "The SSH tool is not installed on this player.");
+    } else {
+        tool = popen(rotate ? "/usr/bin/podium-ssh randomise 2>&1"
+                            : "/usr/bin/podium-ssh menu 2>&1", "r");
+        if (tool) {
+            size_t n = fread(text, 1, sizeof(text) - 1, tool);
+            text[n] = 0;
+            pclose(tool);
+        }
+        if (text[0] == 0)
+            snprintf(text, sizeof(text),
+                     "The SSH tool did not answer. See /data/podium/logs/ssh.log.");
+        for (char *c = text; *c; c++)
+            if (*c == '\n')
+                *c = ' ';
+    }
+    message_render(p, rotate ? "New SSH password" : "SSH access", text);
+    for (;;) {
+        int key = key_press(in, 1000);
+        if (key < 0 || stop_requested)
+            return;
+        if (key == 0 || key == KEY_UP || key == KEY_DOWN ||
+            key == KEY_PAGEUP || key == KEY_PAGEDOWN)
+            continue;
+        return;
+    }
+}
+
+/* ---- Settings, the desktop login and the desktop handoff ---- */
+
+/* 1 when the click (a vibration pulse) is on; see iridium-click.h. */
+static int click_enabled(void)
+{
+    click_state.checked_ms = 0;          /* read the file now, not from the cache */
+    click_setting();
+    return click_state.on;
+}
+
+/* Write a small text file atomically (path.new, then rename). */
+static void write_setting(const char *path, const char *text)
+{
+    char tmp[160];
+    snprintf(tmp, sizeof(tmp), "%s.new", path);
+    mkdir(IRIDIUM_STATE, 0755);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0)
+        return;
+    if (write(fd, text, strlen(text)) < 0 || rename(tmp, path) < 0)
+        logline("conduit: cannot store %s: %s", path, strerror(errno));
+    close(fd);
+}
+
+/* Create or remove a flag file; on is 1 to create. */
+static void flag_set(const char *path, int on)
+{
+    if (!on) {
+        unlink(path);
+        return;
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+    if (fd >= 0)
+        close(fd);
+}
+
+/* Light the panel for the menu: full level, scaled by the owner's setting. */
+static void backlight_menu(void)
+{
+    char text[8];
+    int fd = open(BACKLIGHT_PATH, O_WRONLY | O_CLOEXEC);
+    if (fd < 0)
+        return;
+    int n = snprintf(text, sizeof(text), "%u\n", brightness_scale(32));
+    if (write(fd, text, (size_t)n) != n)
+        logline("conduit: backlight write failed: %s", strerror(errno));
+    close(fd);
+}
+
+/* Wait for a key that leaves a page (anything but the wheel); -1 on stop. */
+static int page_wait(struct inputs *in)
+{
+    for (;;) {
+        int key = key_press(in, 1000);
+        if (key < 0 || stop_requested)
+            return -1;
+        if (key == 0 || key == KEY_UP || key == KEY_DOWN || key == KEY_PAGEUP || key == KEY_PAGEDOWN)
+            continue;
+        return key;
+    }
+}
+
+/* Run a command and put the first len-1 bytes of its output in out (newlines
+ * become spaces). Returns the command's exit status, -1 if it did not run. */
+static int run_capture(const char *cmd, char *out, size_t len)
+{
+    FILE *f = popen(cmd, "r");
+    out[0] = 0;
+    if (!f)
+        return -1;
+    size_t n = fread(out, 1, len - 1, f);
+    out[n] = 0;
+    while (n && (out[n - 1] == '\n' || out[n - 1] == ' '))
+        out[--n] = 0;
+    for (char *c = out; *c; c++)
+        if (*c == '\n')
+            *c = ' ';
+    int st = pclose(f);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+/* The Brightness page: a bar the wheel moves (1-32), applied live. Center
+ * or Menu keeps the level. */
+static void brightness_page(struct panel *p, struct inputs *in)
+{
+    int level = brightness_setting();
+    for (;;) {
+        char pct[16];
+        ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
+        ui_title_bar("Brightness");
+        int x = UI_PAD + 6, w = ui.w - 2 * (UI_PAD + 6), y = ui.h / 2 - 14, h = 22;
+        ui_fill(x, y, w, h, UI_BAR_RULE);
+        ui_fill(x + 1, y + 1, w - 2, h - 2, UI_FOOT);
+        ui_vgrad(x + 1, y + 1, (w - 2) * level / 32, h - 2, UI_SEL_TOP, UI_SEL_BOTTOM);
+        snprintf(pct, sizeof(pct), "%d%%", (level * 100 + 16) / 32);
+        int tw = ui_text_width(&UI_ROW, pct);
+        ui_text(&UI_ROW, (ui.w - tw) / 2, y - 22, pct, UI_INK, ui.w);
+        ui_text(&UI_SMALL, UI_PAD, ui.h - 16, "Wheel: adjust. Center or Menu: done.", UI_INK_SOFT, ui.w - 2 * UI_PAD);
+        ui_present(p);
+        int key = key_press(in, 1000);
+        if (key < 0)
+            return;
+        if (key == KEY_UP || key == KEY_PAGEUP || key == KEY_LEFT)
+            level -= key == KEY_PAGEUP ? 4 : 1;
+        else if (key == KEY_DOWN || key == KEY_PAGEDOWN || key == KEY_RIGHT)
+            level += key == KEY_PAGEDOWN ? 4 : 1;
+        else if (key == KEY_ENTER || key == KEY_BACK)
+            return;
+        else
+            continue;
+        level = level < 1 ? 1 : level > 32 ? 32 : level;
+        brightness_set(level);
+        backlight_menu();
+    }
+}
+
+/* The character sets of the text entry, switched with Play. */
+static const char *const ENTRY_SETS[] = {
+    "abcdefghijklmnopqrstuvwxyz",
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "0123456789",
+    "!@#$%^&*()-_=+.,:;?/'\"[]{}<>|\\`~ ",
+};
+static const char *const ENTRY_SET_NAMES[] = { "abc", "ABC", "123", "#+=" };
+
+/* Type a line of text with the wheel. The wheel picks a character from the
+ * strip, Center adds it, Left removes the last one, Play changes the set
+ * (abc, ABC, 123, symbols), Right accepts and Menu cancels. secret: show
+ * dots instead of the text (the character being chosen is always shown).
+ * hint: one line of small print under the field, may be NULL.
+ * Returns 1 when accepted (out holds the text), 0 when cancelled, -1 on stop. */
+static int text_entry(struct panel *p, struct inputs *in, const char *title, const char *hint,
+                      char *out, size_t len, int secret)
+{
+    int set = 0, pos = 0;
+    size_t n = 0;
+    out[0] = 0;
+    for (;;) {
+        const char *chars = ENTRY_SETS[set];
+        int count = (int)strlen(chars);
+        char shown[80];
+        ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
+        ui_title_bar(title);
+
+        /* the field */
+        int fy = UI_TITLE_H + 22;
+        ui_fill(UI_PAD, fy, ui.w - 2 * UI_PAD, 44, UI_BAR_RULE);
+        ui_fill(UI_PAD + 1, fy + 1, ui.w - 2 * UI_PAD - 2, 42, 0xFFFFFFu);
+        size_t k;
+        for (k = 0; k < n && k < sizeof(shown) - 1; k++)
+            shown[k] = secret ? '*' : out[k];
+        shown[k] = 0;
+        int tw = ui_text_width(&UI_ROW, shown);
+        int maxw = ui.w - 2 * UI_PAD - 30;
+        const char *visible = shown;
+        while (tw > maxw && *visible)                      /* keep the end in view */
+            tw = ui_text_width(&UI_ROW, ++visible);
+        ui_text(&UI_ROW, UI_PAD + 12, fy + 31, visible, UI_INK, maxw);
+        ui_fill(UI_PAD + 13 + tw, fy + 10, 2, 26, UI_SEL_BOTTOM);   /* the caret */
+        if (hint)
+            ui_text(&UI_SMALL, UI_PAD, fy + 68, hint, UI_INK_SOFT, ui.w - 2 * UI_PAD);
+
+        /* the strip: the chosen character large in the middle */
+        int sy = fy + 86, cell = 40;
+        ui_vgrad(ui.w / 2 - cell / 2, sy, cell, 52, UI_SEL_TOP, UI_SEL_BOTTOM);
+        for (int d = -5; d <= 5; d++) {
+            char c[2] = { chars[((pos + d) % count + count) % count], 0 };
+            const char *label = c[0] == ' ' ? "_" : c;
+            int cw = ui_text_width(&UI_ROW, label);
+            uint32_t ink = d == 0 ? UI_ON_SEL : (d == -1 || d == 1) ? UI_INK : UI_INK_SOFT;
+            ui_text(&UI_ROW, ui.w / 2 + d * cell - cw / 2, sy + 35, label, ink, cell);
+        }
+        char sets[64];
+        snprintf(sets, sizeof(sets), "Play: %s", ENTRY_SET_NAMES[(set + 1) % 4]);
+        ui_text(&UI_SMALL, UI_PAD, ui.h - 40, "Center: add   Left: delete   Right: done", UI_INK_SOFT, ui.w - 2 * UI_PAD);
+        ui_text(&UI_SMALL, UI_PAD, ui.h - 14, sets, UI_INK_SOFT, ui.w / 2);
+        int mw = ui_text_width(&UI_SMALL, "Menu: cancel");
+        ui_text(&UI_SMALL, ui.w - UI_PAD - mw, ui.h - 14, "Menu: cancel", UI_INK_SOFT, mw + 1);
+        ui_present(p);
+
+        int key = key_press(in, 1000);
+        if (key < 0)
+            return -1;
+        if (key == KEY_UP)
+            pos = (pos - 1 + count) % count;
+        else if (key == KEY_DOWN)
+            pos = (pos + 1) % count;
+        else if (key == KEY_PAGEUP)
+            pos = (pos - 4 + count * 4) % count;
+        else if (key == KEY_PAGEDOWN)
+            pos = (pos + 4) % count;
+        else if (key == KEY_ENTER && n + 1 < len) {
+            out[n++] = chars[pos];
+            out[n] = 0;
+        } else if (key == KEY_LEFT && n) {
+            out[--n] = 0;
+        } else if (key == KEY_PLAYPAUSE) {
+            set = (set + 1) % 4;
+            pos = 0;
+        } else if (key == KEY_RIGHT) {
+            return 1;
+        } else if (key == KEY_BACK) {
+            out[0] = 0;
+            return 0;
+        }
+    }
+}
+
+/* Feed text to a command's standard input; returns its exit status (-1 if
+ * it did not run). Used for passwords, which never appear on a command line. */
+static int run_with_input(const char *cmd, const char *text)
+{
+    FILE *f = popen(cmd, "w");
+    if (!f)
+        return -1;
+    fprintf(f, "%s\n", text);
+    int st = pclose(f);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+/* 1 if name is a plain account name (safe on a command line). */
+static int plain_name(const char *name)
+{
+    return name[0] && strlen(name) < 32 &&
+           strspn(name, "abcdefghijklmnopqrstuvwxyz0123456789_-") == strlen(name);
+}
+
+/* The desktop's accounts (iridium-desktop users), up to max; returns how
+ * many. */
+static int desktop_users(char users[][32], int max)
+{
+    char text[512];
+    int n = 0;
+    if (run_capture(DESKTOP_TOOL " users 2>/dev/null", text, sizeof(text)) != 0)
+        return 0;
+    for (char *t = strtok(text, " "); t && n < max; t = strtok(NULL, " "))
+        if (plain_name(t))
+            snprintf(users[n++], 32, "%s", t);
+    return n;
+}
+
+/* The desktop login: choose the account (when there is more than one), then
+ * type its password, checked against the desktop's own accounts. Returns 1
+ * with user filled in when the password is right, 0 when cancelled, -1 on
+ * stop. While the first account still has its first password a hint says so. */
+static int desktop_login(struct panel *p, struct inputs *in, char *user, size_t len)
+{
+    char users[8][32], pw[64], title[64];
+    int n = desktop_users(users, 8), pick = 0;
+    if (n == 0) {
+        message_render(p, "Desktop", "The desktop has no accounts. Reinstall Iridium's desktop.");
+        return page_wait(in) < 0 ? -1 : 0;
+    }
+    if (n > 1) {
+        struct menu m;
+        m.n = 0;
+        m.title = "Who is this?";
+        for (int i = 0; i < n; i++)
+            menu_add(&m, users[i], NULL, ROW_TOOL, i);
+        for (;;) {
+            menu_render(p, &m, pick, -1, 0);
+            int key = key_press(in, 1000);
+            if (key < 0)
+                return -1;
+            if (key == KEY_UP || key == KEY_PAGEUP)
+                pick = menu_step(&m, pick, -1);
+            else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
+                pick = menu_step(&m, pick, 1);
+            else if (key == KEY_BACK)
+                return 0;
+            else if (key == KEY_ENTER)
+                break;
+        }
+    }
+    snprintf(title, sizeof(title), "Password for %.31s", users[pick]);
+    const char *hint = access(IRIDIUM_STATE "/desktop-password-set", F_OK) == 0 ? NULL
+                     : "First time: the password is iridium. Change it in Settings.";
+    for (;;) {
+        int got = text_entry(p, in, title, hint, pw, sizeof(pw), 1);
+        if (got <= 0)
+            return got;
+        char cmd[128];
+        snprintf(cmd, sizeof(cmd), DESKTOP_TOOL " check %.31s", users[pick]);
+        message_render(p, "Desktop", "Checking...");
+        int ok = run_with_input(cmd, pw) == 0;
+        memset(pw, 0, sizeof(pw));
+        if (ok) {
+            snprintf(user, len, "%.31s", users[pick]);
+            return 1;
+        }
+        logline("conduit: desktop login for %s refused", users[pick]);
+        message_render(p, "Desktop", "That password is not right. Try again, or press Menu to go back.");
+        if (page_wait(in) < 0)
+            return -1;
+    }
+}
+
+/* Settings > Desktop password: the account's current password, then the new
+ * one twice. */
+static void desktop_password_page(struct panel *p, struct inputs *in)
+{
+    char user[32], pw[64], again[64], cmd[128];
+    if (desktop_login(p, in, user, sizeof(user)) <= 0)
+        return;
+    if (text_entry(p, in, "New password", NULL, pw, sizeof(pw), 1) <= 0 || !pw[0])
+        return;
+    if (text_entry(p, in, "Type it again", NULL, again, sizeof(again), 1) <= 0)
+        return;
+    if (strcmp(pw, again) != 0) {
+        message_render(p, "Desktop password", "The two passwords were different. Nothing was changed.");
+    } else {
+        snprintf(cmd, sizeof(cmd), DESKTOP_TOOL " passwd %s", user);
+        if (run_with_input(cmd, pw) == 0) {
+            flag_set(IRIDIUM_STATE "/desktop-password-set", 1);
+            message_render(p, "Desktop password", "Changed. Use it next time you start the desktop.");
+        } else {
+            message_render(p, "Desktop password", "The password could not be changed. See /data/podium/logs/desktop.log.");
+        }
+    }
+    memset(pw, 0, sizeof(pw));
+    memset(again, 0, sizeof(again));
+    page_wait(in);
+}
+
+/* Settings > VNC password: shows it with the addresses to connect to. */
+static void vnc_page(struct panel *p, struct inputs *in)
+{
+    char pw[32], ip[96], text[256];
+    run_capture(DESKTOP_TOOL " vnc-password 2>/dev/null", pw, sizeof(pw));
+    run_capture("ip -4 -o addr show 2>/dev/null | awk '$2 != \"lo\" {sub(\"/.*\", \"\", $4); printf \"%s \", $4}'",
+                ip, sizeof(ip));
+    snprintf(text, sizeof(text), "Password: %s. While the desktop runs, connect a VNC viewer to %s port 5900.",
+             pw[0] ? pw : "(none)", ip[0] ? ip : "this player");
+    message_render(p, "VNC password", text);
+    page_wait(in);
+}
+
+/* Settings > About this player: the addresses and what is installed. */
+static void about_page(struct panel *p, struct inputs *in)
+{
+    char ip[96], text[320], kernel[64];
+    run_capture("ip -4 -o addr show 2>/dev/null | awk '$2 != \"lo\" {sub(\"/.*\", \"\", $4); printf \"%s \", $4}'",
+                ip, sizeof(ip));
+    run_capture("uname -r", kernel, sizeof(kernel));
+    snprintf(text, sizeof(text), "Iridium on Y2Linux %s. Addresses: %s. Systems: %d. Desktop: %s.",
+             kernel, ip[0] ? ip : "none", N_SYSTEMS,
+             access(DESKTOP_ROOT "/usr/bin/Xorg", X_OK) == 0 ? "installed" : "not installed");
+    message_render(p, "About this player", text);
+    page_wait(in);
+}
+
+/* Hand the panel to the desktop for user and wait for the way back (log
+ * out, the Iridium icon, or Menu held 2 s). Same contract as run_reborn:
+ * 1 when the menu should show again, 0 when the conduit is stopping. */
+static int run_desktop(struct panel *p, const char *user)
+{
+    pid_t pid;
+    int status = 0;
+
+    panel_close(p);
+    logline("conduit: handing the panel to the desktop for %s", user);
+    pid = fork();
+    if (pid < 0) {
+        logline("conduit: fork failed: %s", strerror(errno));
+        panel_open(p);
+        return 1;
+    }
+    if (pid == 0) {
+        execl(DESKTOP_TOOL, DESKTOP_TOOL, "run", user, (char *)NULL);
+        _exit(127);
+    }
+    for (;;) {
+        pid_t done = waitpid(pid, &status, 0);
+        if (done == pid)
+            break;
+        if (done < 0 && errno == EINTR) {
+            if (stop_requested) {
+                pid_t stopper = fork();
+                if (stopper == 0) {
+                    execl(DESKTOP_TOOL, DESKTOP_TOOL, "stop", (char *)NULL);
+                    _exit(127);
+                }
+                while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+                    ;
+                break;
+            }
+            continue;
+        }
+        break;
+    }
+    logline("conduit: desktop returned (status 0x%x)", status);
+    if (panel_open(p) < 0)
+        logline("conduit: panel did not come back: %s", strerror(errno));
+    backlight_menu();
+    return !stop_requested;
+}
+
+/* Run the home screen until a system is chosen; returns its index in
+ * SYSTEMS, or -1 when a stop was requested. allow_timeout: continue into
+ * the remembered system by itself (only at power-on, never after returning
+ * from a guest). */
+static int selector(struct panel *p, struct inputs *in, int allow_timeout)
+{
+    struct menu m;
+    int screen = SCREEN_HOME, home_sel = 0;
+    int mac = drive_is_mac();
+    int remembered = mode_remembered();
+    long long started_ms = now_ms();
+    int touched = 0;
+
+    if (ui_open(p) < 0)
+        return remembered >= 0 ? remembered : 0;
+    backlight_menu();
+    allow_timeout = allow_timeout && access(AUTOBOOT_FILE, F_OK) == 0;
+    menu_build(&m, SCREEN_HOME, mac);
+    int sel = menu_step(&m, -1, 1);
+    for (int i = 0; i < m.n; i++)
+        if (m.rows[i].kind == ROW_SYSTEM && m.rows[i].arg == remembered)
+            sel = i;
+    /* The remembered system may be hidden (Rockbox on a Mac drive): then
+     * nothing starts by itself. */
+    int counting = allow_timeout && remembered >= 0 && m.rows[sel].kind == ROW_SYSTEM &&
+                   m.rows[sel].arg == remembered && !menu_held(in);
+    long long deadline = started_ms + SELECT_TIMEOUT_MS;
+
+    inputs_drain(in);
+    for (;;) {
+        long long left = deadline - now_ms();
+        if (counting && left <= 0)
+            return m.rows[sel].arg;
+        /* With auto-start on, a key that reports stuck (no press was ever
+         * seen) must not stop the boot; once the user touches anything,
+         * the screen waits for them. */
+        if (!counting && !touched && allow_timeout && remembered >= 0 &&
+            now_ms() - started_ms >= SELECT_FAILSAFE_MS)
+            return remembered;
+        if (screen == SCREEN_HELP)
+            help_render(p, sel);
+        else
+            menu_render(p, &m, sel, counting ? (int)((left + 999) / 1000) : -1,
+                        counting ? (int)(left * 1000 / SELECT_TIMEOUT_MS) : 0);
+
+        int key = key_press(in, counting ? 50 : 1000);
+        if (key < 0)
+            return -1;
+        if (key == 0)
+            continue;                           /* a redraw: battery, countdown */
+        counting = 0;                           /* any key stops the countdown */
+        touched = 1;
+
+        if (screen == SCREEN_HELP) {
+            if (key == KEY_UP || key == KEY_PAGEUP)
+                sel = sel > 0 ? sel - 1 : 0;
+            else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
+                sel = sel < N_HELP - 1 ? sel + 1 : sel;
+            else if (key == KEY_BACK || key == KEY_ENTER) {
+                screen = SCREEN_HOME;
+                menu_build(&m, screen, mac);
+                sel = home_sel;
+            }
+            continue;
+        }
+        if (key == KEY_UP || key == KEY_PAGEUP) {
+            sel = menu_step(&m, sel, -1);
+        } else if (key == KEY_DOWN || key == KEY_PAGEDOWN) {
+            sel = menu_step(&m, sel, 1);
+        } else if (key == KEY_BACK) {
+            if (screen != SCREEN_HOME) {
+                screen = SCREEN_HOME;
+                menu_build(&m, screen, mac);
+                sel = home_sel;
+            }
+        } else if (key == KEY_ENTER) {
+            struct row *r = &m.rows[sel];
+            if (!r->enabled) {
+                message_render(p, r->label, r->reason ? r->reason : "Not available.");
+                while ((key = key_press(in, 1000)) == 0 || key == KEY_UP || key == KEY_DOWN ||
+                       key == KEY_PAGEUP || key == KEY_PAGEDOWN)
+                    ;
+                if (key < 0)
+                    return -1;
+                continue;
+            }
+            if (r->kind == ROW_SYSTEM) {
+                /* The desktop asks who is using it before it starts. */
+                if (!strcmp(SYSTEMS[r->arg].mode, "desktop")) {
+                    int ok = desktop_login(p, in, desktop_user, sizeof(desktop_user));
+                    if (ok < 0)
+                        return -1;
+                    if (!ok)
+                        continue;
+                }
+                return r->arg;
+            }
+            if (r->kind == ROW_OPEN) {
+                if (screen == SCREEN_HOME)
+                    home_sel = sel;
+                screen = r->arg;
+                if (screen == SCREEN_HELP) {
+                    sel = 0;
+                } else {
+                    menu_build(&m, screen, mac);
+                    sel = menu_step(&m, -1, 1);
+                }
+            } else if (r->kind == ROW_TOOL) {
+                int at = sel;
+                if (r->arg == TOOL_WIFI)
+                    run_radio_page(in, "wifi");
+                else if (r->arg == TOOL_BLUETOOTH)
+                    run_radio_page(in, "bluetooth");
+                else if (r->arg == TOOL_WIRELESS)
+                    run_radio_page(in, "wireless");
+                else if (r->arg == TOOL_SSH_SHOW)
+                    ssh_page(p, in, 0);
+                else if (r->arg == TOOL_SSH_NEW)
+                    ssh_page(p, in, 1);
+                else if (r->arg == TOOL_AUTOSTART)
+                    autoboot_toggle();
+                else if (r->arg == TOOL_BRIGHTNESS)
+                    brightness_page(p, in);
+                else if (r->arg == TOOL_CLICK)
+                    write_setting(CLICK_SETTING, click_enabled() ? "off\n" : "haptic\n");
+                else if (r->arg == TOOL_SSH_TOGGLE)
+                    flag_set(SSH_OFF_FLAG, access(SSH_OFF_FLAG, F_OK) != 0);
+                else if (r->arg == TOOL_VNC)
+                    flag_set(IRIDIUM_STATE "/vnc-off", access(IRIDIUM_STATE "/vnc-off", F_OK) != 0);
+                else if (r->arg == TOOL_VNC_SHOW)
+                    vnc_page(p, in);
+                else if (r->arg == TOOL_DESKTOP_PASSWORD)
+                    desktop_password_page(p, in);
+                else if (r->arg == TOOL_ABOUT)
+                    about_page(p, in);
+                menu_build(&m, screen, mac);    /* values may have changed */
+                sel = at;
+            }
+        }
+    }
+}
+
+/* Hand the panel to the stock Reborn player and wait for the way back.
+ *
+ * Returns 1 when the player ran and the user came back, so the caller shows
+ * the selector again. Returns 0 when Reborn or its watcher is not installed,
+ * or the conduit is stopping; the caller then keeps the Linux status screen
+ * (or exits). The framebuffer is unmapped first because Reborn owns the
+ * display through DRM; it is reopened before returning so the menu always
+ * draws into the current scanout buffer. */
+static int run_reborn(struct panel *p)
+{
+    pid_t pid;
+    int status = 0;
+
+    if (access(REBORN_HELPER, X_OK) != 0 || access(REBORN_BIN, X_OK) != 0) {
+        logline("conduit: Reborn is not installed; keeping the status screen");
+        return 0;
+    }
+    panel_close(p);
+    logline("conduit: handing the panel to Reborn");
+    pid = fork();
+    if (pid < 0) {
+        logline("conduit: fork failed: %s", strerror(errno));
+        panel_open(p);
+        return 0;
+    }
+    if (pid == 0) {
+        execl(REBORN_HELPER, REBORN_HELPER, (char *)NULL);
+        _exit(127);
+    }
+    for (;;) {
+        pid_t done = waitpid(pid, &status, 0);
+        if (done == pid)
+            break;
+        if (done < 0 && errno == EINTR) {
+            if (stop_requested) {
+                kill(pid, SIGTERM);
+                while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+                    ;
+                break;
+            }
+            continue;
+        }
+        break;
+    }
+    logline("conduit: Reborn returned (status 0x%x)", status);
+    if (panel_open(p) < 0)
+        logline("conduit: panel did not come back: %s", strerror(errno));
+    return !stop_requested;
+}
+
+/* Start the emulator if it is installed; the conduit stays as supervisor. */
+static int run_emulator(void)
+{
+    pid_t pid;
+    int status;
+
+    if (access(EMULATOR_PATH, X_OK) != 0)
+        return 0;
+
+    logline("conduit: starting %s", EMULATOR_PATH);
+    pid = fork();
+    if (pid < 0) {
+        logline("conduit: fork failed: %s", strerror(errno));
+        return -1;
+    }
+    if (pid == 0) {
+        execl(EMULATOR_PATH, EMULATOR_PATH, PANEL_PATH, (char *)NULL);
+        _exit(127);
+    }
+    if (waitpid(pid, &status, 0) < 0) {
+        if (errno == EINTR && stop_requested) {
+            kill(pid, SIGTERM);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+                ;
+            logline("conduit: emulator stopped on request");
+        } else {
+            logline("conduit: wait failed: %s", strerror(errno));
+        }
+    } else {
+        logline("conduit: emulator exited status 0x%x", status);
+    }
+    return 0;
+}
+
+/* Entry point: prepare state, draw, then serve input until terminated. */
+int main(void)
+{
+    struct panel panel;
+    struct inputs in;
+    struct pollfd fds[MAX_INPUTS];
+    struct sigaction action;
+
+    mkdir("/data/podium", 0700);
+    mkdir("/data/podium/logs", 0700);
+    signal(SIGPIPE, SIG_IGN);
+
+    /* Install a flag-only handler. poll() returns EINTR and the loop stops at
+     * a safe point; run_emulator forwards the request to its child. */
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = on_stop;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGINT, &action, NULL);
+
+    memset(&in, 0, sizeof(in));
+    logline("conduit: starting on %s", PANEL_PATH);
+
+    if (panel_open(&panel) < 0)
+        logline("conduit: %s unavailable: %s", PANEL_PATH, strerror(errno));
+    else
+        logline("conduit: panel %dx%d %dbpp stride %d", panel.width, panel.height,
+                panel.bpp, panel.stride);
+
+    inputs_open(&in);
+
+    /* Selector, then the chosen guest; a guest that exits returns here. */
+    for (int first = 1; !stop_requested; first = 0) {
+        /* Auto-start on and a remembered system: go straight there. The
+         * selector is for choosing; with a choice already stored there is
+         * nothing to ask. A key the hardware reports on its own, without a
+         * press, would otherwise pick a different system on every boot. */
+        systems_scan();                     /* builds installed since the last time appear */
+        int remembered = mode_remembered();
+        /* Only at power-on: after leaving a guest the user wants the
+         * selector, not the same guest again. */
+        /* RESUME_FILE (one start only): the guest stopped for USB disk mode
+         * and comes back as a real iPod does after a sync, without the
+         * selector. */
+        int resume = first && unlink(RESUME_FILE) == 0;
+        int choice = (first && (resume || access(AUTOBOOT_FILE, F_OK) == 0) && remembered >= 0)
+                         ? remembered
+                         : selector(&panel, &in, first);
+        if (choice < 0)
+            break;
+        mode_store(choice);
+        logline("conduit: selected %s", SYSTEMS[choice].mode);
+        if (strcmp(SYSTEMS[choice].mode, "linux") == 0) {
+            /* The stock player, not a status screen. It returns when Menu is
+             * held; the next pass then shows the selector (first = 0). */
+            if (!run_reborn(&panel))
+                break;
+            inputs_drain(&in);
+            continue;
+        }
+        if (strcmp(SYSTEMS[choice].mode, "desktop") == 0) {
+            /* Auto-start never skips the login: without a user from the
+             * selector, ask now. */
+            if (!desktop_user[0] && (ui_open(&panel) < 0 ||
+                desktop_login(&panel, &in, desktop_user, sizeof(desktop_user)) <= 0)) {
+                if (stop_requested)
+                    break;
+                continue;
+            }
+            if (!run_desktop(&panel, desktop_user))
+                break;
+            desktop_user[0] = 0;
+            inputs_drain(&in);
+            continue;
+        }
+        if (run_emulator() < 0) {
+            logline("conduit: emulator handoff failed; staying in self-test");
+            break;
+        }
+        inputs_drain(&in);
+    }
+    if (stop_requested)
+        goto out;
+
+    render(&panel, &in);
+
+    for (;;) {
+        int ready;
+
+        if (panel.fd < 0 && panel_open(&panel) == 0) {
+            logline("conduit: panel appeared %dx%d %dbpp", panel.width,
+                    panel.height, panel.bpp);
+            render(&panel, &in);
+        }
+
+        for (int i = 0; i < in.count; i++) {
+            fds[i].fd = in.fd[i];
+            fds[i].events = POLLIN;
+            fds[i].revents = 0;
+        }
+
+        if (stop_requested) {
+            logline("conduit: stop requested");
+            break;
+        }
+        ready = poll(fds, (nfds_t)in.count, 2000);
+
+        if (ready < 0 && errno != EINTR) {
+            logline("conduit: poll failed: %s", strerror(errno));
+            break;
+        }
+        if (ready < 0) {
+            if (stop_requested) {
+                logline("conduit: stop requested");
+                break;
+            }
+            continue;
+        }
+
+        for (int i = 0; i < in.count; i++) {
+            struct input_event events[16];
+            ssize_t bytes;
+
+            if (!(fds[i].revents & POLLIN))
+                continue;
+            bytes = read(in.fd[i], events, sizeof(events));
+            for (ssize_t n = 0; n + (ssize_t)sizeof(*events) <= bytes;
+                 n += (ssize_t)sizeof(*events)) {
+                note_event(&in, &events[n / sizeof(*events)]);
+            }
+        }
+        render(&panel, &in);
+    }
+
+out:
+    for (int i = 0; i < in.count; i++)
+        close(in.fd[i]);
+    panel_close(&panel);
+    logline("conduit: stopped");
+    return 0;
+}

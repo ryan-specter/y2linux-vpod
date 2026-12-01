@@ -1,0 +1,169 @@
+#!/bin/sh
+# podium-drive: the vPod's hard drive, kept on the microSD card.
+#
+# A real iPod has one disk: a partition table, a firmware partition and a
+# FAT32 volume that iTunes syncs to (music, videos, podcasts, games) and that
+# Rockbox reads and writes. The vPod keeps the same disk as one file in a
+# reserved place on the card, DRIVE below. The iPod software and Rockbox run
+# on it directly (the runtime writes through to it), and in USB disk mode the
+# computer gets the very same bytes, so iTunes or a file manager sees an
+# iPod drive, not the card.
+#
+# Layout (512-byte sectors, as the runtime's disk model expects):
+#   sector 0      partition table: 1 = firmware (type 0) at 63,
+#                 2 = FAT32 (type 0x0b) from 32768 to the end
+#   63 ...        the firmware partition (/data/podium/guest/firmware.bin)
+#   32768 ...     the FAT32 volume "IPOD": iPod_Control/{iTunes,Music,Device},
+#                 and Rockbox's .rockbox folder
+#
+# Usage:
+#   podium-drive create [SIZE_MB]  make the drive (default: half of the card's
+#                                  free space, at most 4095 MB on a FAT32 card
+#                                  whose files cannot be larger, at most
+#                                  65536 MB otherwise); refuses if one exists
+#   podium-drive check             repair the FAT volume after an unclean stop
+#   podium-drive mount DIR | umount DIR
+#                                  look inside from Linux (nothing else may use
+#                                  the drive meanwhile)
+#   podium-drive path              print the drive's path if it exists: the
+#                                  card's vPod partition (made on a computer
+#                                  with make-vpod-drive.py) or the drive file
+set -u
+
+CARD=/media/sd
+DRIVE=$CARD/.vpod/iPod.img
+PARTITION=/dev/mmcblk1p2     # the card's vPod partition, when it has one
+FIRMWARE=/data/podium/guest/firmware.bin
+ROCKBOX_SRC=/data/podium/disk/.rockbox
+FW_LBA=63
+PART_LBA=32768           # 16 MB: room for the firmware partition, aligned
+
+die() { echo "podium-drive: $*" >&2; exit 1; }
+
+# The drive's path: the card's vPod partition when the card is laid out that
+# way (its second partition is type 0xda), else the drive file inside the
+# card's FAT. Prints the path and fails when there is no drive.
+drive_path() {
+    if [ -b "$PARTITION" ] && sfdisk -d /dev/mmcblk1 2>/dev/null | grep -q "^$PARTITION .*type=da"; then
+        echo "$PARTITION"
+    elif [ -f "$DRIVE" ]; then
+        echo "$DRIVE"
+    else
+        return 1
+    fi
+}
+
+# Attach $1 from byte offset $2 to a free loop device and print it (BusyBox
+# losetup: -f alone names the next free device, it has no --show).
+loop_attach() {
+    dev=$(losetup -f) || return 1
+    losetup -o "$2" "$dev" "$1" || return 1
+    echo "$dev"
+}
+
+# The loop device of the FAT volume inside the drive (made on demand). The
+# volume runs to the end of the file, so no size limit is needed.
+volume_loop() {
+    loop_attach "$DRIVE" $((PART_LBA * 512))
+}
+
+case "${1:-}" in
+create)
+    "$0" path > /dev/null && die "the vPod has a drive already: $("$0" path)"
+    mountpoint -q "$CARD" || die "no microSD card at $CARD"
+    [ -e "$DRIVE" ] && die "$DRIVE exists already"
+    free_mb=$(df -m "$CARD" | awk 'NR==2 {print $4}')
+    fstype=$(awk -v m="$CARD" '$2 == m {print $3}' /proc/mounts)
+    size=${2:-$((free_mb / 2))}
+    case "$fstype" in vfat|msdos) [ "$size" -gt 4095 ] && size=4095;; *) [ "$size" -gt 65536 ] && size=65536;; esac
+    # FAT32 needs at least 65525 clusters; with 4 KB clusters that is 256 MB.
+    [ "$size" -ge 300 ] || die "too little space on the card (${size} MB for the drive)"
+    [ "$size" -lt "$free_mb" ] || die "the card has only $free_mb MB free"
+    mkdir -p "${DRIVE%/*}"
+    echo "podium-drive: making a $size MB drive at $DRIVE ($fstype card)"
+    # The drive is built under another name and renamed when complete: a
+    # drive that exists is always whole (podium-usbd and the front end start
+    # using it as soon as it is there).
+    part=$DRIVE.part
+    rm -f "$part"
+    # Space is reserved now, so the drive cannot run out under the iPod later.
+    fallocate -l "${size}M" "$part" 2>/dev/null || truncate -s "${size}M" "$part" || die "cannot make $part"
+    "$0" format "$part" || die "formatting failed"
+    mv "$part" "$DRIVE" || die "cannot rename $part"
+    echo "podium-drive: done; the vPod starts on it from now on"
+    ;;
+format)
+    # Partition FILE and make its FAT32 volume. This kernel has no loop
+    # devices, so the volume cannot be formatted in place: mkdosfs makes it
+    # in a sparse scratch file of the same size (it writes only the boot
+    # sectors, the FATs and the root folder), and that metadata region is
+    # copied into FILE at the volume's offset. Folders (iPod_Control,
+    # .rockbox) are made by the computer in USB disk mode, or by the guest.
+    f=${2:-}; [ -f "$f" ] || die "usage: podium-drive format FILE"
+    [ -s "$FIRMWARE" ] || die "no firmware partition at $FIRMWARE"
+    fw_sectors=$(( ($(wc -c < "$FIRMWARE") + 511) / 512 ))
+    [ $((FW_LBA + fw_sectors)) -le $PART_LBA ] || die "the firmware does not fit before sector $PART_LBA"
+    total=$(( $(wc -c < "$f") / 512 ))
+    vol=$((total - PART_LBA))
+    printf 'label: dos\nstart=%d, size=%d, type=0\nstart=%d, size=%d, type=b\n' \
+        $FW_LBA $((PART_LBA - FW_LBA)) $PART_LBA $vol | sfdisk -q "$f" || die "partitioning failed"
+    dd if="$FIRMWARE" of="$f" bs=512 seek=$FW_LBA conv=notrunc 2>/dev/null || die "writing the firmware failed"
+    scratch=${f%/*}/.fat.tmp
+    rm -f "$scratch"
+    truncate -s $((vol * 512)) "$scratch" || die "no room for the scratch volume"
+    # BusyBox mkdosfs takes only a label and a size in KB (FAT32, 512-byte
+    # sectors).
+    mkdosfs -n IPOD "$scratch" $((vol / 2)) > /dev/null || { rm -f "$scratch"; die "mkdosfs failed"; }
+    # Hidden sectors (BPB offset 28): the sectors before the volume, as on a
+    # partitioned disk; in the boot sector and its backup (sector 6).
+    le32() { printf "$(printf '\\%03o\\%03o\\%03o\\%03o' $(($1 & 255)) $(($1 >> 8 & 255)) $(($1 >> 16 & 255)) $(($1 >> 24 & 255)))"; }
+    le32 $PART_LBA | dd of="$scratch" bs=1 seek=28 conv=notrunc 2>/dev/null
+    le32 $PART_LBA | dd of="$scratch" bs=1 seek=$((6 * 512 + 28)) conv=notrunc 2>/dev/null
+    # The metadata: reserved sectors + the FATs + the root folder's cluster,
+    # from the boot sector (BPB offsets 13, 14, 16 and 36).
+    bpb() { od -An -tu"$2" -j "$1" -N "$2" "$scratch" | tr -d ' '; }
+    spc=$(bpb 13 1); rsv=$(bpb 14 2); nfat=$(bpb 16 1); fatsz=$(bpb 36 4)
+    meta=$((rsv + nfat * fatsz + spc))
+    dd if="$scratch" of="$f" bs=512 count=$meta seek=$PART_LBA conv=notrunc 2>/dev/null || { rm -f "$scratch"; die "copying the volume failed"; }
+    rm -f "$scratch"
+    echo "podium-drive: $f formatted ($meta metadata sectors)"
+    ;;
+check)
+    # The drive is a partition of the card when the card was laid out that way
+    # (make-vpod-drive.py), and a file inside the card's FAT otherwise. A
+    # partition is checked directly; a file needs a loop device, which this
+    # kernel does not have. A missing drive is a failure either way, but the
+    # check never reports a problem for a drive it simply cannot examine.
+    drive=$(drive_path) || die "no drive"
+    if [ -b "$drive" ]; then
+        command -v fsck.vfat > /dev/null || { echo "podium-drive: no fsck.vfat; check skipped"; exit 0; }
+        fsck.vfat -a "$drive" > /dev/null 2>&1
+        rc=$?
+        exit $((rc > 1 ? rc : 0))
+    fi
+    [ -e /dev/loop0 ] || { echo "podium-drive: no loop devices; check skipped"; exit 0; }
+    loop=$(volume_loop) || die "no loop device"
+    fsck.vfat -a "$loop" > /dev/null 2>&1
+    rc=$?
+    losetup -d "$loop"
+    exit $((rc > 1 ? rc : 0))
+    ;;
+mount)
+    [ -f "$DRIVE" ] || die "no drive"
+    [ -n "${2:-}" ] || die "usage: podium-drive mount DIR"
+    loop=$(volume_loop) || die "no loop device"
+    mount -t vfat "$loop" "$2" || { losetup -d "$loop"; die "mount failed"; }
+    ;;
+umount)
+    [ -n "${2:-}" ] || die "usage: podium-drive umount DIR"
+    loop=$(awk -v d="$2" '$2 == d {print $1}' /proc/mounts)
+    umount "$2" && [ -n "$loop" ] && losetup -d "$loop"
+    ;;
+path)
+    drive_path || die "no drive"
+    ;;
+*)
+    sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

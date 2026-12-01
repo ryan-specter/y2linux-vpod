@@ -1,0 +1,315 @@
+# Podium conduit PoC
+
+Temporary user interface for the player while the Apple-firmware runtime is
+being built. It replaces the music-player GUI as the thing that owns the panel,
+without changing the Y2Linux platform underneath.
+
+## What it does
+
+`podium-conduit` maps `/dev/fb0`, draws a self-test screen, and reads every
+`/dev/input/event*` node. Wheel steps and key presses are counted, the last
+event is shown, and a marker moves so the display and input paths can be
+confirmed over SSH.
+
+If `/usr/bin/podium-emulator` exists and is executable, the conduit starts it
+with `/dev/fb0` as its argument and supervises it. That is the hand-off point
+for the real runtime; the conduit deliberately does not know how the emulator
+draws or reads input.
+
+## Files
+
+- `podium-conduit.c` — the conduit. Static ARM binary, no runtime libraries.
+- `S90conduit` — init script installed as `/etc/init.d/S90conduit`. It stops
+  the stock interface's supervisor and both early splash processes, then starts the
+  conduit.
+- `podium-conduit` — compiled binary, produced from the source above.
+- `podium-emulator.c` — the runtime front end. It starts the guest, presents
+  its 320x240 frames at 480x360, and forwards the wheel and buttons.
+- `podium-emulator` — compiled front end, installed at
+  `/usr/bin/podium-emulator` and started by the conduit.
+- `podium-emulator-test.c` — the synthetic 320x240 panel/input harness; a
+  development tool, not the runtime.
+
+## Build
+
+The cross compiler is expected outside git, in
+`firmware/.cache/tools/arm-gnu-toolchain-*/bin/arm-none-linux-gnueabihf-gcc`.
+
+```sh
+arm-none-linux-gnueabihf-gcc -O2 -static -Wall -Wextra \
+    -o firmware/poc/podium-conduit firmware/poc/podium-conduit.c
+arm-none-linux-gnueabihf-strip firmware/poc/podium-conduit
+arm-none-linux-gnueabihf-gcc -O2 -static -Wall -Wextra \
+    -o firmware/poc/podium-flagdisk firmware/poc/podium-flagdisk.c
+arm-none-linux-gnueabihf-strip firmware/poc/podium-flagdisk
+```
+
+## File flags (SSH and future switches)
+
+The player watches a few empty files at the root of the volumes the owner can
+already reach. A file present means the switch is on; its contents are ignored.
+The watcher (`podium-flags`, started by `S51podium-flags`) looks every two
+seconds, so no reboot is needed.
+
+Where to put a flag:
+
+- `/media/sd/<name>` — the microSD card's FAT32 partition, the volume MTP
+  shows. In the KDE client it is the `Y2 -> SD Card` storage; its root is the
+  card root, not the device root. This source is live, so a file added or
+  removed over MTP applies at once.
+- The iPod disk's data-volume root — the FAT32 volume visible in iPod/Rockbox
+  USB disk mode. The player kernel has no loop device, so the flag is imported
+  by `podium-flagdisk` when `podium-usb disk off` releases the disk at the end
+  of disk mode; it applies before the guest and the conduit start again.
+- `/data/podium/flags/manual/<name>` — for a shell, no card needed.
+
+`ssh_no` wins over `ssh_usb_no`:
+
+| File | Effect |
+| --- | --- |
+| `ssh_no` | SSH off over USB and Wi-Fi |
+| `ssh_usb_no` | SSH on Wi-Fi, off over USB |
+| neither | SSH on both |
+
+The Wi-Fi listener is a second Dropbear bound to the current `wlan0` IPv4
+address (`-p <address>:22`), so the USB listener (`10.42.0.1:22`, the platform's
+`S50dropbear` supervisor) is independent and can be stopped without a
+firewall. The watcher rebinds the Wi-Fi listener if DHCP changes the address.
+The stock USB supervisor is restarted by `S90conduit` after a conduit restart;
+`S90conduit` checks `podium-flags allow usb` before restarting it, and the
+watcher re-applies the flags, so a flag is not undone.
+
+The watcher is single-instance: it takes `/run/podium-flags.lock` with an
+atomic `mkdir` (and cleans a stale lock once its pid is dead).
+`S51podium-flags` starts only the watcher, whose first pass applies the flags;
+`S90conduit` may start it too at boot. The lock lets exactly one win, so a
+cold boot cannot start two Wi-Fi Dropbears or clobber
+`/run/podium-ssh-wifi.pid`. The boot's Wi-Fi interface appears at about 21 s;
+the watcher retries until `wlan0` has its IPv4 address, then binds the Wi-Fi
+listener without a hand-started service.
+
+Removing the file restores the listeners within about two seconds. `ssh_no`
+removes the network path used to change it: recover with MTP (the card root) or
+USB disk mode (the iPod disk root), which do not depend on SSH. The watcher and
+MTP keep running while SSH is off.
+
+`podium-flags status` prints the flag sources, the Wi-Fi address, both
+listeners and the watcher; `podium-flags apply` applies a change immediately.
+The same watcher is the place to add a debug or performance switch: add a
+`present <name>` check in `apply` and the action it controls. Name debug
+switches so the no-file default is the fast path (for example `trace_no`); the
+watcher only wires the two SSH names today. Existing debug knobs in the front
+end and runtime remain environment variables until a consumer is added.
+
+## Development runtime test
+
+`podium-emulator-test` is a temporary on-device harness, not the Apple runtime.
+It renders a 320x240 frame, bilinearly upscales it 1.5x to the panel's 480x360,
+reads the wheel and buttons, and can capture the exact panel buffer. It is a
+development tool and is not installed in the flashable package.
+
+```sh
+CC=firmware/.cache/tools/arm-gnu-toolchain-*/bin/arm-none-linux-gnueabihf-gcc
+$CC -O3 -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -static \
+    -Wall -Wextra -o firmware/poc/podium-emulator-test \
+    firmware/poc/podium-emulator-test.c
+firmware/.cache/tools/arm-gnu-toolchain-*/bin/arm-none-linux-gnueabihf-strip \
+    firmware/poc/podium-emulator-test
+scp firmware/poc/podium-emulator-test root@10.42.0.1:/data/dev/
+```
+
+Stop the conduit, run the harness for a fixed time, and capture a frame:
+
+```sh
+y2 ssh 'kill -TERM $(pidof podium-conduit); sleep 1; \
+  /data/dev/podium-emulator-test --seconds 5 --capture /data/dev/frame.raw /dev/fb0'
+```
+
+The captured frame is raw 480x360 XRGB8888 with 1920-byte rows. To exercise the
+conduit hand-off, place an executable at `/usr/bin/podium-emulator` that runs
+this harness; the conduit passes `/dev/fb0` as its first argument and supervises
+the child. Remove that file when done: the real runtime will occupy the path.
+
+## Runtime front end
+
+`podium-emulator` is the process the conduit starts at
+`/usr/bin/podium-emulator`. It owns the panel and the input devices, starts
+the guest runtime as a child, reads the runtime's 320x240 RGB565 frame pipe,
+and presents each frame at 480x360 with the same two-pass 1.5x bilinear scale
+used by the development harness. Wheel detents become `q`/`e`, the five
+buttons become the runtime's press/release bytes, and the Y2 battery state is
+forwarded as the runtime's power message.
+
+The guest runtime is a separate program supplied locally at
+`/data/podium/guest/runner-y2`; its OS image, firmware partition and virtual
+disk live beside it. The front end does not contain Apple code and does not
+run guest instructions itself. Audio is deliberately not routed yet: the
+runtime's PCM output is discarded so playback cannot block the boot.
+
+The front end stops the guest if it has not presented a frame within ten
+minutes of running time (`PODIUM_BOOT_TIMEOUT`; 0 disables it) and leaves
+`GUEST DID NOT START` on the panel, so an early-boot loop cannot pin a core
+forever. During that boot it pauses the guest at 66 °C and resumes it at
+56 °C (`PODIUM_THERMAL_HIGH` / `PODIUM_THERMAL_LOW`, millidegrees), which
+keeps a multi-minute first boot below the handheld's thermal limit. It keeps
+the runtime snapshot between starts so a long first boot can resume;
+`PODIUM_COLD_BOOT=1` discards the snapshot. The generated volume defaults to
+32 MB with 32 MB free; `PODIUM_DISK_MB` and `PODIUM_FREE_MB` override that
+for a larger library.
+
+```sh
+CC=firmware/.cache/tools/arm-gnu-toolchain-*/bin/arm-none-linux-gnueabihf-gcc
+$CC -O2 -marm -march=armv7-a -static -Wall -Wextra \
+    -o firmware/poc/podium-emulator firmware/poc/podium-emulator.c
+scp firmware/poc/podium-emulator root@10.42.0.1:/usr/bin/podium-emulator
+ssh root@10.42.0.1 'chmod 0755 /usr/bin/podium-emulator; \
+    /etc/init.d/S90conduit restart'
+```
+
+The runtime log is `/data/podium/run/runner.log`; the front end log is
+`/data/podium/logs/emulator.log`. The front end draws `RETAILOS BOOTING` while
+the guest has not produced a frame, switches to the guest's frame when one
+arrives, and draws `GUEST STOPPED` if the runtime exits without one.
+
+### Current guest state
+
+The locally available 5.5G RetailOS image boots, creates its task set, and
+reads the virtual volume, but it has not presented a frame yet. An earlier
+interpreter run eventually jumped to the boot-ROM address `0x0f000100`; the
+JIT run is still in the task and driver startup at the tested twelve seconds
+of wall time, which is only about 1.8 seconds of guest time. The main
+remaining blocker is therefore first-boot time, not an immediate fault: the
+32 MB volume and the firmware partition are read during this pass at the
+emulated CPU's speed.
+
+The JIT now runs on this kernel. The guest cannot map the lowest 8 KiB, so
+the generated code checks every guest load/store against `0x2000` and takes
+the bus path for page 0; the interpreter remains available with
+`PODIUM_INTERP=1`. The frame pipe, scaler and input path are verified with a
+synthetic 320x240 frame.
+
+### Guest runtime build
+
+The guest runtime is built from `firmware/.cache/poc/runner-src`; it is the
+program deployed at `/data/podium/guest/runner-y2`, not part of the flashable
+package. These flags are the ones the deployment image was built with, so a
+rebuild changes only the source edits:
+
+```sh
+CC=firmware/.cache/tools/arm-gnu-toolchain-*/bin/arm-none-linux-gnueabihf-gcc
+$CC -O2 -g -mthumb -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard \
+    -static -Wall -Wextra -Wl,-Ttext-segment=0x20000000 \
+    -o firmware/.cache/poc/runner-y2 firmware/.cache/poc/runner-src/*.c
+```
+
+The link address is part of the contract, not a tuning choice. When the kernel
+allows it, the runner maps the guest's low 64 MB window (page 0 included) at
+address 0, so the runner's own text must not live there. `0x20000000` is clear
+of every fixed guest range (the low window, DRAM and its aliases, IRAM). If a
+rebuild omits `-Wl,-Ttext-segment`, the ARM toolchain links at `0x00010000`,
+inside the page-0 window: `main()` notices the overlap, restarts itself for a
+new layout up to 30 times, and exits with `a host mapping uses a guest address
+range after 30 starts`. The runtime then never starts; the deploy gate detects
+it and rolls back.
+
+At start the runtime names its guest-DRAM backing. The expected line is
+`DRAM_BACKING_OK memfd` (followed by `loader: guest DRAM is 64 MB of RAM
+(memfd)`): the player's Linux 6.18 kernel has `memfd_create`. The runtime tries
+`/dev/ashmem` only if a memfd cannot be created, and it refuses to start if
+neither RAM mechanism works; it never falls back to the flash-backed file
+except with `DRAM_FILE=1`, which exists for A/B measurement and says so in the
+log. `DRAM_BACKING=memfd|ashmem|anon|none|file` forces one path for diagnosis
+(`anon` is refused because an anonymous mapping cannot be aliased). The host
+proof of every path is `firmware/.cache/poc/test/run-dram-backing-tests.sh`;
+this host has no `/dev/ashmem`, so that branch runs against a labelled memfd
+shim there. Deploying and measuring on the player is
+`firmware/poc/deploy-and-measure.sh`; it also refreshes the trap-tax module
+(`S85user-debug`, `y2_udebug.ko`) and records the trap cost, microSD sectors,
+guest traps and audio gaps alongside the scroll and audio numbers. Add
+`MODE=rockbox:<id> PLAYBACK=0` to measure a Rockbox build from the same command
+(its playback route is different, so leave the audio navigation off).
+
+## Root filesystem patch
+
+Work on a copy of the release, never on the release itself. With the conduit
+binary and `S90conduit` in the same directory as `Y2ROOT.img`, one debugfs
+session applies every change:
+
+```
+rm /etc/init.d/S90reborn
+write podium-conduit /usr/bin/podium-conduit
+write S90conduit /etc/init.d/S90conduit
+sif /usr/bin/podium-conduit mode 0100755
+sif /usr/bin/podium-conduit uid 0
+sif /usr/bin/podium-conduit gid 0
+sif /etc/init.d/S90conduit mode 0100755
+sif /etc/init.d/S90conduit uid 0
+sif /etc/init.d/S90conduit gid 0
+```
+
+Then update the `ANDROID` payload's `raw.size_bytes` and `raw.sha256` in
+`manifest.json` and run `firmware/build-package.py` against the patched release.
+The builder injects the owner key into `Y2DATA.img` and writes the manifest,
+sums and flash scripts.
+
+## Flash and test
+
+The package writes only BOOTIMG, RECOVERY, ANDROID and USRDATA. Put the player
+in boot-ROM mode (power off, hold both volume buttons, connect USB) and run
+`flash-mtkclient.sh` from the package with `MTK` pointing at the local
+mtkclient.
+
+After boot, the panel shows the conduit screen. SSH is `root@10.42.0.1` over
+USB with the key embedded in `Y2DATA.img`; the conduit log is at
+`/data/podium/logs/conduit.log`.
+
+## Wireless audio
+
+`podium-wireless` sends the player's 44.1 kHz stereo PCM to a network
+receiver over AirPlay 1 (RAOP), DLNA/UPnP AVTransport, or CastV2. The source
+is the ALSA tap, so Reborn and the vPod guest keep their own UIs and audio
+paths unchanged. The tap is a small `LD_PRELOAD` library (`podium-wireless-tap.c`)
+loaded into the `aplay` sink and into Reborn; it copies each `snd_pcm_writei`
+to `/run/podium/wireless.sock` without ever blocking the player. The sender
+binds that socket only while a receiver is selected.
+
+The menu entry is **Tools > Wireless audio** in Iridium, and **Wireless audio**
+on the vPod radio top page. It discovers SSDP/mDNS receivers, starts one,
+shows the protocol, and stops it. A receiver can also be entered directly as
+`airplay:HOST:PORT`, `cast:HOST:PORT` or `dlna:URL`; this is the reliable path
+when a receiver answers HTTP but not multicast discovery.
+
+```sh
+CC=firmware/.cache/tools/arm-gnu-toolchain-*/bin/arm-none-linux-gnueabihf-gcc
+$CC -O2 -Wall -Wextra -D_GNU_SOURCE -pthread -idirafter /usr/include \
+    -L/tmp/y2libs -Wl,-rpath,/usr/lib -o firmware/poc/podium-wireless \
+    firmware/poc/podium-wireless.c -lssl -lcrypto -lm
+$CC -O2 -Wall -Wextra -D_GNU_SOURCE -shared -fPIC \
+    -o firmware/poc/podium-wireless-tap.so firmware/poc/podium-wireless-tap.c -ldl
+```
+
+The sender links the device's OpenSSL 4 (`libssl.so.4`, `libcrypto.so.4`);
+copy those two libraries from the player beside the build for the ARM link,
+as this project does not carry them. The installer ships the binaries and the
+tap at `/usr/bin/podium-wireless` and `/usr/lib/podium-wireless-tap.so`.
+
+Tested live on the Y2: DLNA to the Living Room TV (TV `PLAYING`, `OK`, speed
+1); a preloaded `aplay -D null` WAV through the same sender (TV still
+`PLAYING`); and AirPlay against a controlled RAOP receiver (OPTIONS,
+ANNOUNCE, SETUP, RECORD, then 1,420-byte RTP packets). AirPlay discovery from
+the Y2 has not found the MacBook's receiver and Cast has no target on this
+LAN, so those two discovery paths remain unverified; the manual address path
+is tested for AirPlay. The sender deliberately refuses encrypted RAOP
+(`et` without 0) and receivers that do not advertise PCM (`cn` without 0)
+rather than guessing a codec or key.
+
+## Deliberately not done
+
+- The conduit does not handle audio, power, storage or networking. Y2Linux
+  starts those services first.
+- The emulator front end does not decode audio. The guest runtime and vPod
+  seed are part of the flashable package; `podium-emulator-test` remains only a
+  development harness for the panel/input seam.
+- The guest has not yet reached its first frame; it is still in early boot.
+  The observed bad-pc stop at `0x50503530` and the JIT's low-memory assumption
+  are tracked as the next runtime work.

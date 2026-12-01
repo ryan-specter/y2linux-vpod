@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""Build a flashable Y2Linux + vPod package for SP Flash Tool, Innioasis
+Updater CE and mtkclient.
+
+The package is a Y2Linux release (the "first-install" folder) whose system
+image (Y2ROOT.img, the ANDROID partition) also carries the vPod:
+
+    /usr/bin/podium-*                    the selector, front end and tools
+    /etc/init.d/S90conduit, S85user-debug
+    /etc/init.d/reborn.disabled          the stock interface's start script, renamed so the
+                                         selector owns the display at boot
+    /usr/share/podium/seed/podium/...    the guest runtime, the iPod software
+                                         and Rockbox, copied to /data/podium
+                                         at the first start (S90conduit)
+
+Every other image is the release's own, byte for byte. Only the partitions
+the release itself writes are in the package: BOOTIMG, RECOVERY, ANDROID and
+USRDATA. Preloader, LK, partition tables, NVRAM, calibration, PROTECT and
+SECCFG are never part of it.
+
+The package is made from files the owner supplies (the Y2Linux release, an
+iPod Video IPSW and the Rockbox zip) and contains software made from that
+IPSW: it is for the owner's own player and is not for redistribution.
+
+Usage:
+    python3 firmware/make-flash-package.py \\
+        --release .cache/Y2Linux-...-first-install-unpacked/Y2Linux-...-first-install \\
+        --ipsw iPod_25.1.3.ipsw --rockbox rockbox-ipodvideo-4.0.zip --out DIR
+
+Writes DIR/<release>-vpod/ (the folder to load in SP Flash Tool, with
+flash-mtkclient.py and VPOD-FLASH.md) and DIR/<release>-vpod.zip (the same
+folder, for Updater CE). Needs debugfs and e2fsck (e2fsprogs).
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import importlib.util
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+# The partitions this package may write, and nothing else. A release whose
+# scatter file downloads any other partition is refused.
+ALLOWED = {"BOOTIMG", "RECOVERY", "ANDROID", "USRDATA"}
+
+# Release files the package must contain.
+IMAGES = {"BOOTIMG": "BOOTIMG.img", "RECOVERY": "RECOVERY.img",
+          "ANDROID": "Y2ROOT.img", "USRDATA": "Y2DATA.img"}
+
+# On this board the DA's "legacy" addresses (the scatter file's
+# linear_start_addr) lie 8912896 bytes above the native EMMC_USER addresses
+# that mtkclient writes (metadata/storage-addressing.json: legacy_da
+# non_user_prefix_bytes).
+LEGACY_TO_NATIVE = 8912896
+
+
+def load_installer():
+    """Import install-vpod.py, which knows how to stage the vPod files."""
+    spec = importlib.util.spec_from_file_location("install_vpod", HERE / "install-vpod.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def sha256(p: Path) -> str:
+    """SHA-256 of a file, as hex, read in 1 MB pieces."""
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def scatter_rows(path: Path) -> list[dict]:
+    """The rows of a scatter file that SP Flash Tool downloads."""
+    rows, cur = [], {}
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line.startswith("- partition_index"):
+            if cur:
+                rows.append(cur)
+            cur = {}
+        elif ":" in line:
+            k, v = line.split(":", 1)
+            cur[k.strip()] = v.strip()
+    if cur:
+        rows.append(cur)
+    return [r for r in rows if r.get("is_download") == "true"]
+
+
+def check_release(release: Path) -> dict[str, int]:
+    """Refuse a release that writes partitions outside ALLOWED, and return
+    the native EMMC_USER start of each image's partition."""
+    starts = {}
+    for name in ("MT6582_Android_scatter.txt", "MT6582_preserve_data_scatter.txt"):
+        for row in scatter_rows(release / name):
+            part = row["partition_name"]
+            if part not in ALLOWED:
+                raise SystemExit(f"{name}: downloads {part}, which this package never writes")
+            if row.get("file_name") != IMAGES[part]:
+                raise SystemExit(f"{name}: {part} points at {row.get('file_name')}")
+            starts[part] = int(row["linear_start_addr"], 16) - LEGACY_TO_NATIVE
+    for f in IMAGES.values():
+        if not (release / f).is_file():
+            raise SystemExit(f"{release}: {f} missing")
+    return starts
+
+
+def debugfs(image: Path, script: str) -> None:
+    """Run a debugfs command script on an ext4 image (read-write)."""
+    with tempfile.NamedTemporaryFile("w", suffix=".debugfs", delete=False) as f:
+        f.write(script)
+    r = subprocess.run(["debugfs", "-w", "-f", f.name, str(image)], capture_output=True, text=True)
+    Path(f.name).unlink()
+    # debugfs reports a failed command on stderr but still exits 0.
+    errors = [l for l in r.stderr.splitlines()
+              if l and not l.startswith("debugfs ") and "Allocated inode" not in l]
+    if r.returncode != 0 or errors:
+        raise SystemExit("debugfs failed:\n" + "\n".join(errors[:20]))
+
+
+def inject(image: Path, stage: Path, stamp: str) -> int:
+    """Put the staged vPod files into the system image. Returns the count."""
+    cmds, dirs, n = [], set(), 0
+
+    def exists(path: str) -> bool:
+        """True when path is already in the image (its own folders keep
+        their owners and modes)."""
+        r = subprocess.run(["debugfs", "-R", f'stat "{path}"', str(image)], capture_output=True, text=True)
+        return "Inode:" in r.stdout
+
+    def mkdirs(path: str) -> None:
+        """mkdir every missing parent of path, root-owned, mode 755."""
+        parts = path.strip("/").split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            d = "/" + "/".join(parts[:i])
+            if d not in dirs:
+                dirs.add(d)
+                if exists(d):
+                    continue
+                cmds.append(f'mkdir "{d}"')
+                cmds.append(f'sif "{d}" mode 040755')
+                cmds.append(f'sif "{d}" uid 0')
+                cmds.append(f'sif "{d}" gid 0')
+
+    for src in sorted(p for p in stage.rglob("*") if p.is_file()):
+        rel = src.relative_to(stage).as_posix()
+        # The system parts go to their places; /data parts go to the seed.
+        dst = "/" + rel if not rel.startswith("data/") else "/usr/share/podium/seed/" + rel[len("data/"):]
+        mkdirs(dst)
+        mode = 0o100755 if src.stat().st_mode & 0o111 else 0o100644
+        cmds += [f'rm "{dst}"', f'write "{src}" "{dst}"', f'sif "{dst}" mode 0{mode:o}',
+                 f'sif "{dst}" uid 0', f'sif "{dst}" gid 0']
+        n += 1
+    stamp_file = stage.parent / "STAMP"
+    stamp_file.write_text(stamp + "\n")
+    cmds += [f'write "{stamp_file}" /usr/share/podium/seed/STAMP',
+             'sif /usr/share/podium/seed/STAMP uid 0', 'sif /usr/share/podium/seed/STAMP gid 0',
+             # The stock interface would start after the selector (S90reborn sorts after
+             # S90conduit) and take the display: keep it, but not as a start
+             # script.
+             'ln /etc/init.d/S90reborn /etc/init.d/reborn.disabled',
+             'unlink /etc/init.d/S90reborn']
+    # "rm" of a file that is not there yet is reported but harmless: run the
+    # removals on their own, ignoring their errors, then the rest.
+    removals = "\n".join(c for c in cmds if c.startswith("rm ")) + "\n"
+    subprocess.run(["debugfs", "-w", "-f", "/dev/stdin", str(image)], input=removals,
+                   capture_output=True, text=True)
+    debugfs(image, "\n".join(c for c in cmds if not c.startswith("rm ")) + "\n")
+    return n
+
+
+MTKCLIENT = r'''#!/usr/bin/env python3
+"""Flash this package with mtkclient in one connection (Linux/macOS).
+
+    python3 flash-mtkclient.py /path/to/mtkclient [--keep-data] [--check-only]
+
+Run it, then connect the switched-off Y2 by USB. It writes BOOTIMG,
+RECOVERY, ANDROID (Y2ROOT.img) and, unless --keep-data, USRDATA (Y2DATA.img)
+at their native EMMC_USER offsets, and nothing else.
+
+Before anything is written, every target is read and must hold what that
+partition holds: an Android boot image, or an ext4 file system with the same
+volume label as the image going there. A wrong offset, or a player with a
+different layout, stops it with nothing written. After each write, the
+first 4 MB are read back and compared.
+"""
+import hashlib
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROWS = """%ROWS%"""
+CHECK = 0x1000                  # bytes read from each target before writing
+VERIFY = 4 << 20                # bytes read back after each write
+
+
+def label(head: bytes) -> bytes:
+    """The ext4 volume label, or None when head holds no ext4 superblock."""
+    sb = head[1024:2048]
+    if sb[0x38:0x3a] != b"\x53\xef":
+        return None
+    return sb[0x78:0x88].rstrip(b"\0")
+
+
+def main() -> int:
+    """Check every target, then write and verify each image."""
+    if len(sys.argv) < 2:
+        print(__doc__)
+        return 2
+    sys.path.insert(0, sys.argv[1])
+    keep = "--keep-data" in sys.argv
+    check_only = "--check-only" in sys.argv
+    rows = []
+    for line in ROWS.strip().splitlines():
+        name, file, off, size, kind = line.split()
+        if name == "USRDATA" and keep:
+            continue
+        rows.append((name, HERE / file, int(off, 16), int(size, 16), kind))
+    sums = dict(l.split("  ", 1)[::-1] for l in (HERE / "SHA256SUMS").read_text().splitlines())
+    for name, file, off, size, kind in rows:
+        h = hashlib.sha256(file.read_bytes()).hexdigest()
+        if sums.get(file.name) != h:
+            print(f"{file.name}: checksum does not match SHA256SUMS: stopping")
+            return 1
+
+    import logging
+    from mtkclient.Library.DA.mtk_da_handler import DaHandler
+    from mtkclient.Library.mtk_class import Mtk
+    from mtkclient.config.mtk_config import MtkConfig
+    config = MtkConfig(loglevel=logging.INFO, gui=None, guiprogress=None)
+    mtk = Mtk(config=config, loglevel=logging.INFO)
+    da = DaHandler(mtk, logging.INFO)
+    print("waiting for the Y2: connect it switched off")
+    mtk = da.connect(mtk, ".")
+    if mtk is None:
+        print("no connection")
+        return 1
+    mtk = da.configure_da(mtk)
+    tmp = HERE / ".readback"
+
+    def read(off: int, n: int) -> bytes:
+        """Read n bytes at off. The DA reads whole 1 MB packets (another
+        length is refused), and mtkclient's in-memory read stops after the
+        first packet, so read whole packets through a file and cut."""
+        whole = (n + 0xFFFFF) & ~0xFFFFF
+        ok = mtk.daloader.readflash(addr=off, length=whole, filename=str(tmp), parttype="user", display=False)
+        data = tmp.read_bytes()[:n] if ok and tmp.exists() else b""
+        tmp.unlink(missing_ok=True)
+        return data
+
+    for name, file, off, size, kind in rows:
+        head = read(off, CHECK)
+        if len(head) < CHECK:
+            print(f"{name}: cannot read {hex(off)}: stopping, nothing written")
+            return 1
+        if kind == "boot":
+            ok = head[:8] == b"ANDROID!"
+            what = "an Android boot image"
+        else:
+            want = label(file.read_bytes()[:CHECK])
+            ok = label(head) == want
+            what = f"ext4 labelled {want!r} (found {label(head)!r})"
+        print(f"{name} at {hex(off)}: {'ok' if ok else 'NOT'} {what}")
+        if not ok:
+            # Show what lies at the scatter file's (legacy) address too, so a
+            # DA that counts addresses the other way is recognised.
+            alt = read(off + 8912896, CHECK)
+            print(f"  at the scatter address {hex(off + 8912896)}: starts {alt[:8]!r},"
+                  f" ext4 label {label(alt)!r}")
+            print("stopping, nothing written")
+            return 1
+    if check_only:
+        print("check only: nothing written")
+        return 0
+
+    for name, file, off, size, kind in rows:
+        print(f"writing {file.name} to {name} ({hex(off)}, {size} bytes)")
+        if not mtk.daloader.writeflash(addr=off, length=size, filename=str(file), parttype="user"):
+            print(f"{name}: write failed")
+            return 1
+        back = read(off, VERIFY)
+        if back != file.read_bytes()[:VERIFY]:
+            print(f"{name}: read-back differs")
+            return 1
+        print(f"{name}: written and verified")
+    print("done: unplug the Y2 and press Power")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+GUIDE = """# Y2Linux with the vPod: flashing
+
+This folder is a Y2Linux {version} release whose system image also carries
+the vPod (the iPod software, Rockbox and the selector), built {date} from
+your own IPSW and Rockbox zip. It is for your own player only.
+
+What is written: BOOTIMG, RECOVERY, ANDROID (Y2ROOT.img) and USRDATA
+(Y2DATA.img), the same partitions as the plain Y2Linux release. Preloader,
+LK, the partition tables, NVRAM, calibration, PROTECT and SECCFG are never
+written. Read the release's install.md first: the steps are the same.
+
+## SP Flash Tool (Windows/Linux)
+
+Download tab, **Download Only** (never Format All, Firmware Upgrade or Write
+Memory). Load one of:
+
+* `MT6582_preserve_data_scatter.txt`: BOOTIMG and ANDROID only. Keeps /data
+  (settings, Wi-Fi, the radio firmware). Use this on a player that already
+  runs Y2Linux.
+* `MT6582_Android_scatter.txt`: the first install; also writes RECOVERY and
+  a fresh USRDATA (erases /data).
+
+Click Download, then connect the switched-off Y2.
+
+## Innioasis Updater CE
+
+Use the zip next to this folder the way you would use a Y2Linux release zip.
+
+## mtkclient
+
+    python3 flash-mtkclient.py /path/to/mtkclient --keep-data
+
+(--keep-data skips USRDATA, like the preserve-data scatter; --check-only
+reads and checks the targets without writing.) It works in one connection:
+it reads each target first and stops, with nothing written, unless it holds
+what that partition holds; every write is read back and compared.
+
+## First start
+
+The selector appears (iPod / Rockbox / Linux). The first start copies the
+vPod's files to /data/podium (about 50 MB, a few seconds). A Y2Linux
+update over Wi-Fi replaces the system image and removes the vPod again:
+flash this package (or a newer one) afterwards.
+"""
+
+
+def main() -> int:
+    """Build the package folder and zip; see the module docstring."""
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--release", required=True, type=Path, help="unpacked Y2Linux first-install folder")
+    ap.add_argument("--ipsw", required=True, type=Path)
+    ap.add_argument("--rockbox", required=True, type=Path)
+    ap.add_argument("--rockbox-build", action="append", metavar="ID=ZIP[=LABEL|DESCRIPTION]",
+                    help="another Rockbox build for the selector (repeatable)")
+    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--no-zip", action="store_true")
+    ap.add_argument("--key", default="~/.ssh/y2_ed25519",
+                    help="the owner's SSH key; its .pub is installed when the player has none")
+    ap.add_argument("--no-owner-key", action="store_true",
+                    help="public release: install no SSH key (owners add their own later)")
+    ap.add_argument("--ssh-on", action="store_true",
+                    help="keep SSH enabled on first boot (default: off, with the removable ssh_no flag)")
+    ap.add_argument("--keep-usb-network", action="store_true",
+                    help="development: keep the USB network (SSH) beside the drive in disk mode")
+    ap.add_argument("--radio-firmware", type=Path, metavar="SYSTEM_IMG",
+                    help="the stock Innioasis system.img: adds Wi-Fi/Bluetooth/FM firmware from it")
+    args = ap.parse_args()
+
+    release = args.release.resolve()
+    starts = check_release(release)
+    manifest = json.loads((release / "manifest.json").read_text())
+    version = manifest.get("release_version", "unknown")
+    name = release.name + "-vpod"
+    out = args.out.resolve() / name
+    if out.exists():
+        raise SystemExit(f"{out} exists: remove it first")
+
+    inst = load_installer()
+    missing = [str(src) for src, _, _ in inst.BUILT if not src.exists()]
+    if missing:
+        raise SystemExit("not built yet: " + ", ".join(missing))
+
+    shutil.copytree(release, out)
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp) / "stage"
+        osos, firmware = inst.from_ipsw(args.ipsw)
+        inst.put(stage, "data/podium/guest/osos.bin", osos, 0o644)
+        inst.put(stage, "data/podium/guest/firmware.bin", firmware, 0o644)
+        inst.put(stage, "data/podium/rb/rockbox.bin", inst.from_rockbox(args.rockbox, stage), 0o644)
+        inst.stage_rockbox_builds(stage, args.rockbox_build)
+        for src, rel, mode in inst.BUILT:
+            inst.put(stage, rel, src.read_bytes(), mode)
+        if not args.no_owner_key:       # a public package carries nobody's key
+            inst.stage_owner_key(stage, args.key)
+        # SSH is off by default. The flag is a normal file on the card/disk, so
+        # it can be removed over MTP or disk mode when a developer needs SSH.
+        if not args.ssh_on:
+            inst.put(stage, "data/podium/flags/manual/ssh_no", b"", 0o644)
+        inst.stage_radio_firmware(stage, args.radio_firmware)
+        if args.keep_usb_network:
+            inst.put(stage, "data/podium/usb-keep-network", b"", 0o644)
+        h = hashlib.sha256()
+        for p in sorted(stage.rglob("*")):
+            if p.is_file():
+                h.update(p.relative_to(stage).as_posix().encode() + p.read_bytes())
+        stamp = f"vpod-{h.hexdigest()[:16]}"
+        n = inject(out / "Y2ROOT.img", stage, stamp)
+
+    r = subprocess.run(["e2fsck", "-fn", str(out / "Y2ROOT.img")], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("the system image does not check clean:\n" + r.stdout[-2000:])
+
+    # The release's checksums and manifest describe the images; bring the
+    # changed one up to date so the release's own checks still pass.
+    root_sha = sha256(out / "Y2ROOT.img")
+    old_sha = None
+    for p in manifest["payloads"]:
+        if p["raw"]["file"] == "Y2ROOT.img":
+            old_sha = p["raw"]["sha256"]
+    text = (out / "manifest.json").read_text()
+    if old_sha:
+        text = text.replace(old_sha, root_sha)
+    m = json.loads(text)
+    m["vpod"] = {"stamp": stamp, "files": n, "built": datetime.date.today().isoformat(),
+                 "note": "system image carries the vPod; for the owner's own player"}
+    (out / "manifest.json").write_text(json.dumps(m, indent=2) + "\n")
+
+    rows = []
+    for part, f in IMAGES.items():
+        kind = "boot" if part in ("BOOTIMG", "RECOVERY") else "ext4"
+        size = (out / f).stat().st_size
+        rows.append(f"{part} {f} {hex(starts[part])} {hex(size)} {kind}")
+    (out / "flash-mtkclient.py").write_text(MTKCLIENT.replace("%ROWS%", "\n".join(rows)))
+    (out / "VPOD-FLASH.md").write_text(GUIDE.format(version=version, date=datetime.date.today()))
+
+    files = sorted(p for p in out.rglob("*") if p.is_file() and p.name != "SHA256SUMS")
+    (out / "SHA256SUMS").write_text("".join(f"{sha256(p)}  {p.relative_to(out).as_posix()}\n" for p in files))
+    print(f"{out}: {n} vPod files in Y2ROOT.img ({stamp}), checks clean")
+    if not args.no_zip:
+        z = out.parent / (name + ".zip")
+        with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
+            for p in sorted(out.rglob("*")):
+                if p.is_file():
+                    zf.write(p, f"{name}/{p.relative_to(out).as_posix()}")
+        print(f"{z}: {z.stat().st_size / 1e6:.0f} MB")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

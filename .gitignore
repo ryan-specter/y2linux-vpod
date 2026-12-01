@@ -1,0 +1,43 @@
+# Firmware images and downloads are large and, for the stock image, not ours to
+# redistribute. They stay on disk and out of version control.
+firmware/.cache/
+firmware/out/
+*.img
+*.ipsw
+*.zip
+
+# Kept: the builder, docs and host tools.
+!firmware/build-package.py
+!tools/y2
+
+# Local reference trees, unpacked inputs and generated notes. They are inputs
+# to the engineering, not part of the product repository.
+/*-main/
+/iPod_*/
+/iPodClickWheel*/
+/ipod-*/
+/qemu-*/
+/rom*/
+/PodEmu-master/
+/clicky-master/
+/wifi-enabled-system-rom-for-y2/
+/320-fm*/
+/*.html
+/.gemini/
+/iPodLinux-SVN-master/
+/podzilla2-master/
+/firmware/poc/__pycache__/
+/firmware/__pycache__/
+/__pycache__/
+*.ko
+
+# Compiled proof binaries: the sources and release packages are the artifacts.
+firmware/poc/podium-conduit
+firmware/poc/podium-emulator
+firmware/poc/podium-emulator-test
+firmware/poc/podium-library
+firmware/poc/podium-radio
+firmware/poc/podium-reborn
+firmware/poc/podium-flagdisk
+firmware/poc/podium-wireless
+firmware/poc/podium-wireless-tap.so

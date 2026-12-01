@@ -1,0 +1,57 @@
+#!/bin/sh
+# podium-update: install a vPod update package from the microSD card.
+#
+# The package is the tar archive that "install-vpod.py --bundle" writes. The
+# owner copies it to the card as vpod-update.tar (over MTP, which shows the
+# card to the computer, or with a card reader); no SSH and no computer-side
+# tool is needed. S90conduit runs this at every start, before the selector.
+#
+# Steps: unpack into a staging folder on /data, check every file against the
+# SHA256SUMS list inside the package, and only then copy the tree over /.
+# A package that fails the check changes nothing. Afterwards the package is
+# renamed vpod-update.done or vpod-update.failed, so it runs once, and the
+# result is written beside it as vpod-update.log (readable over MTP).
+#
+# Exit status: 0 when nothing was to do or the update was installed, 1 when a
+# package was found and rejected.
+set -u
+
+PACKAGE=/media/sd/vpod-update.tar
+STAGE=/data/podium/update.stage
+LOG=/media/sd/vpod-update.log
+
+[ -f "$PACKAGE" ] || exit 0
+
+# Write a line to the log on the card and to the kernel log.
+note() { echo "$*" >> "$LOG"; echo "podium-update: $*" > /dev/kmsg 2>/dev/null; }
+
+# Reject the package: keep it for inspection under another name.
+fail() { note "rejected: $*"; mv -f "$PACKAGE" "${PACKAGE%.tar}.failed"; rm -rf "$STAGE"; exit 1; }
+
+: > "$LOG"
+note "found $PACKAGE ($(wc -c < "$PACKAGE") bytes) at uptime $(cut -d' ' -f1 /proc/uptime)"
+rm -rf "$STAGE" && mkdir -p "$STAGE" || fail "cannot create $STAGE"
+tar -C "$STAGE" -xf "$PACKAGE" || fail "the archive does not unpack (full /data or a damaged copy)"
+[ -f "$STAGE/SHA256SUMS" ] || fail "no SHA256SUMS in the package"
+
+# The list names files by their final path (/usr/bin/...); check them in
+# the staging tree instead.
+sed 's#  /#  ./#' "$STAGE/SHA256SUMS" > "$STAGE/.sums"
+(cd "$STAGE" && sha256sum -c .sums > .check 2>&1) || {
+    grep -v ': OK$' "$STAGE/.check" >> "$LOG"
+    fail "files do not match their checksums"
+}
+rm -f "$STAGE/.sums" "$STAGE/.check" "$STAGE/SHA256SUMS"
+
+# Nothing of the vPod may run while its files are replaced.
+for p in /proc/[0-9]*; do
+    case "$(cat "$p/comm" 2>/dev/null)" in
+    podium-conduit|podium-emulator|runner-y2) kill -9 "${p#/proc/}" 2>/dev/null;;
+    esac
+done
+tar -C "$STAGE" -cf - . | tar -C / -xf - || fail "copy to / failed (the system may be partly updated; copy the package again)"
+sync
+rm -rf "$STAGE"
+mv -f "$PACKAGE" "${PACKAGE%.tar}.done"
+note "installed"
+exit 0

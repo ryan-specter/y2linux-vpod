@@ -1,0 +1,35 @@
+#!/bin/sh
+# Lower the kernel's user_debug level at boot, before the iPod runtime starts.
+#
+# The boot image's command line sets user_debug=31: the kernel then writes a
+# full report for every fault or undefined instruction a program takes. The
+# iPod runtime enters itself through exactly such signals, thousands of
+# times a second, and each report made one entry cost about 155 us instead
+# of about 4 us (measured on the Y2). y2_udebug.ko finds user_debug through
+# two kernel functions that read it and sets it to 0 until the next boot; it
+# never stays loaded and writes nothing unless both functions agree on the
+# address and it holds the expected value (see its source).
+#
+# Installed as /etc/init.d/S85user-debug; the module lives in /data/podium.
+# Failure is harmless: the runtime works, only slower.
+MODULE=/data/podium/y2_udebug.ko
+
+case "$1" in
+start)
+    [ -r "$MODULE" ] || exit 0
+    # Addresses of two kernel functions that test user_debug.
+    a=$(grep ' __do_user_fault$' /proc/kallsyms | cut -d' ' -f1)
+    b=$(grep ' do_undefinstr$' /proc/kallsyms | cut -d' ' -f1)
+    [ -n "$a" ] && [ -n "$b" ] || exit 0
+    # The module reports its result in the kernel log and always declines to
+    # stay loaded, so insmod's "Operation canceled" is the normal outcome.
+    insmod "$MODULE" fn_a=0x"$a" fn_b=0x"$b" apply=1 level=0 2>/dev/null
+    dmesg | grep 'y2_udebug:' | tail -1
+    ;;
+stop|restart)
+    ;;
+*)
+    exit 2
+    ;;
+esac
+exit 0

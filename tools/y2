@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# y2 — host-side control of a Y2 running our Linux system over the USB cable.
+#
+# The player exposes a USB Ethernet interface when it is running and plugged in.
+# This tool configures the host end of that link, waits for it, and then drives
+# the player over key-only SSH. It never flashes anything; flashing is a separate,
+# explicit action (see firmware/).
+#
+# Configuration (environment):
+#   Y2_HOST   player address           default 10.42.0.1
+#   Y2_HOST_IP host end of the link    default 10.42.0.2/24
+#   Y2_KEY    private key               default ~/.ssh/y2_ed25519
+#   Y2_USER   login user                default root
+#   Y2_IFACE  USB interface name        autodetected
+#   Y2_ELEVATE command prefix for ip    default sudo
+#
+# The tool is deliberately dependency-free: bash, iproute2 and openssh.
+set -euo pipefail
+
+Y2_HOST="${Y2_HOST:-10.42.0.1}"
+Y2_HOST_IP="${Y2_HOST_IP:-10.42.0.2/24}"
+Y2_KEY="${Y2_KEY:-$HOME/.ssh/y2_ed25519}"
+Y2_USER="${Y2_USER:-root}"
+Y2_ELEVATE="${Y2_ELEVATE:-sudo}"
+SSH_OPTS=(-i "$Y2_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
+          -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5)
+
+usage() {
+    cat <<'USAGE'
+y2 <command> [args]
+
+  iface                 print the USB interface name (autodetect)
+  net up                give the host end of the USB link its address
+  net down              remove that address
+  wait [seconds]        wait until SSH answers (default 60)
+  ssh [command...]      run a command on the player (default: interactive shell)
+  push <local> <remote> copy a file to the player
+  pull <remote> <local> copy a file from the player
+  radio <system.img>    install Wi-Fi/Bluetooth/FM firmware from a stock image
+  diag                  identity, platform and radio status, kernel, mounts
+  logs [lines]          recent kernel and service log lines
+  status                one-line summary
+USAGE
+}
+
+# Find the USB network interface the player creates. The gadget's host-side name
+# is not stable across kernels, so we look for an interface whose driver is
+# cdc_ether/rndis_host or whose name looks like a USB gadget (enp*u*, usb*).
+iface() {
+    if [ -n "${Y2_IFACE:-}" ]; then printf '%s\n' "$Y2_IFACE"; return; fi
+    local name resolved
+    for path in /sys/class/net/*; do
+        name="${path##*/}"
+        [ "$name" = "lo" ] && continue
+        [ -e "$path/device" ] || continue
+        resolved="$(readlink -f "$path/device")"
+        case "$resolved" in
+            */usb*) printf '%s\n' "$name"; return 0 ;;
+        esac
+    done
+    return 1
+}
+
+net_up() {
+    local dev; dev="$(iface)" || { echo "no USB interface found; is the player on?" >&2; return 1; }
+    if ip -4 addr show dev "$dev" | grep -q "inet ${Y2_HOST_IP%%/*}"; then
+        echo "already configured on $dev"
+    else
+        # No gateway: the link is point-to-point and must not steal default routes.
+        $Y2_ELEVATE ip address add "$Y2_HOST_IP" dev "$dev"
+        echo "configured $dev with $Y2_HOST_IP"
+    fi
+}
+
+net_down() {
+    local dev; dev="$(iface)" || return 0
+    $Y2_ELEVATE ip address del "$Y2_HOST_IP" dev "$dev" 2>/dev/null || true
+}
+
+ssh_run() {
+    ssh "${SSH_OPTS[@]}" "$Y2_USER@$Y2_HOST" "$@"
+}
+
+wait_for_ssh() {
+    local deadline=$((SECONDS + ${1:-60}))
+    while [ $SECONDS -lt $deadline ]; do
+        if ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$Y2_USER@$Y2_HOST" true 2>/dev/null; then
+            echo "player reachable at $Y2_HOST"
+            return 0
+        fi
+        sleep 2
+    done
+    echo "no SSH answer from $Y2_HOST" >&2
+    return 1
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+    iface) iface ;;
+    net) case "${1:-}" in
+            up) net_up ;;
+            down) net_down ;;
+            *) usage; exit 2 ;;
+         esac ;;
+    wait) wait_for_ssh "${1:-60}" ;;
+    ssh)
+        if [ $# -eq 0 ]; then exec ssh "${SSH_OPTS[@]}" "$Y2_USER@$Y2_HOST"; fi
+        ssh_run "$@" ;;
+    push)
+        [ $# -eq 2 ] || { usage; exit 2; }
+        scp -q "${SSH_OPTS[@]}" "$1" "$Y2_USER@$Y2_HOST:$2" ;;
+    pull)
+        [ $# -eq 2 ] || { usage; exit 2; }
+        scp -q "${SSH_OPTS[@]}" "$Y2_USER@$Y2_HOST:$1" "$2" ;;
+    radio)
+        [ $# -eq 1 ] || { usage; exit 2; }
+        # The platform verifies each radio file against its known hashes and keeps
+        # only the ones it needs. Copy under a name it recognises, then invoke the
+        # documented installer.
+        echo "copying $(basename "$1") to the player (this is ~820 MB)"
+        scp -q "${SSH_OPTS[@]}" "$1" "$Y2_USER@$Y2_HOST:/data/firmware/system.img"
+        ssh_run "y2-platform firmware install /data/firmware/system.img" ;;
+    diag)
+        ssh_run 'set -e
+echo "== identity =="; cat /etc/y2linux/versions.json 2>/dev/null || true
+echo "== kernel =="; uname -a
+echo "== platform =="; y2-platform status || true
+echo "== radio =="; y2-platform firmware status || true
+echo "== storage =="; df -h / /data /media/internal 2>/dev/null || true
+echo "== battery =="; y2-status system --json 2>/dev/null || true' ;;
+    logs)
+        ssh_run "dmesg | tail -n ${1:-120}; echo; journalctl -n ${1:-120} --no-pager 2>/dev/null || true" ;;
+    status)
+        ssh_run 'printf "%s | " "$(y2-platform status 2>/dev/null | head -1)"; y2-platform firmware status 2>/dev/null | head -1' ;;
+    *) usage; exit 2 ;;
+esac

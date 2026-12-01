@@ -1,0 +1,272 @@
+#!/bin/sh
+# podium-ssh: SSH logins for the Podium vPod, without an owner key.
+#
+# Y2Linux's stock USB SSH daemon accepts only a public key and does not even
+# start without one, so a pre-built firmware image used to be personal to the
+# computer that made it. This tool gives the player its own account instead:
+# a random password (and a working username) made on the device, shown in
+# Podium > Tools > SSH access, or a username and password set later over SSH.
+# Public-key logins keep working; password logins are served by the Podium
+# listeners that podium-flags runs over Wi-Fi and USB.
+#
+# Usage:
+#   podium-ssh ensure             first boot: make a random password when the
+#                                 image has no owner key; reapply the stored
+#                                 password after a rootfs update
+#   podium-ssh randomise [USER]   make a random password (12 characters)
+#   podium-ssh set USER PASSWORD  set a chosen username and password
+#   podium-ssh show               print the stored username and password
+#   podium-ssh menu               the Podium page's text (makes one if absent)
+#   podium-ssh status             credential and listener state
+#   podium-ssh enable|disable     allow or refuse password logins
+#
+# The password is kept in /data/ssh/podium-credentials (root only, 0600) so
+# Podium can show it again after a reboot. A rootfs update replaces
+# /etc/shadow; "ensure" writes the stored password back at every start.
+#
+# The panel's font is upper-case only, so the random password is upper-case
+# letters and digits; it is shown exactly as it must be typed. The default
+# username is root; a ROOT alias with the same uid is kept as well, so the
+# panel's "ROOT" is a valid login too.
+set -u
+
+DATA=${PODIUM_SSH_DATA:-/data/ssh}
+CRED=$DATA/podium-credentials
+AUTH=$DATA/password-auth
+SHADOW=${PODIUM_SHADOW:-/etc/shadow}
+PASSWD=${PODIUM_PASSWD:-/etc/passwd}
+FLAGS=${PODIUM_FLAGS_TOOL:-/usr/bin/podium-flags}
+RUN=${PODIUM_RUN:-/run}
+LOG=${PODIUM_SSH_LOG:-/data/podium/logs/ssh.log}
+
+umask 077
+
+log()
+{
+    mkdir -p "${LOG%/*}" 2>/dev/null || :
+    if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 65536 ]; then
+        tail -n 100 "$LOG" > "$LOG.new" 2>/dev/null && mv -f "$LOG.new" "$LOG"
+    fi
+    printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG" 2>/dev/null || :
+}
+
+stored_user() { sed -n 's/^user=//p' "$CRED" 2>/dev/null | head -n1; }
+stored_pass() { sed -n 's/^password=//p' "$CRED" 2>/dev/null | head -n1; }
+stored_hash() { sed -n 's/^hash=//p' "$CRED" 2>/dev/null | head -n1; }
+
+# A password the panel can show exactly and that is long enough to survive a
+# local network: 12 upper-case letters/digits, without I, O, 0 or 1.
+random_password()
+{
+    pw=$(tr -dc 'A-HJ-NP-Z2-9' < /dev/urandom 2>/dev/null | head -c 12)
+    [ "${#pw}" -eq 12 ] || return 1
+    printf '%s' "$pw"
+}
+
+# A SHA-512 crypt hash for shadow(5).
+hash_password()
+{
+    hash=$(mkpasswd -m sha-512 "$1" 2>/dev/null) || hash=
+    case "$hash" in
+    '$6$'*) printf '%s' "$hash"; return 0 ;;
+    esac
+    hash=$(openssl passwd -6 "$1" 2>/dev/null) || hash=
+    case "$hash" in
+    '$6$'*) printf '%s' "$hash"; return 0 ;;
+    esac
+    return 1
+}
+
+# Replace the password field of USER in shadow, keeping every other field.
+shadow_set()
+{
+    tmp=$SHADOW.podium.$$
+    awk -F: -v u="$1" -v h="$2" '
+        BEGIN { OFS = ":"; found = 0 }
+        $1 == u { $2 = h; found = 1 }
+        { print }
+        END { if (!found) exit 3 }
+    ' "$SHADOW" > "$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 600 "$tmp" && chown 0:0 "$tmp" && mv -f "$tmp" "$SHADOW"
+}
+
+# Add a passwd/shadow line when the account is missing (a rootfs update, or
+# the ROOT alias for the panel's display).
+account_add()
+{
+    user=$1
+    hash=$2
+    shell=${3:-/bin/sh}
+    home=${4:-/root}
+    uid=${5:-0}
+    gid=${6:-0}
+    grep -q "^$user:" "$PASSWD" 2>/dev/null && return 0
+    printf '%s:x:%s:%s:%s:%s:%s\n' "$user" "$uid" "$gid" "$user" "$home" "$shell" >> "$PASSWD" || return 1
+    printf '%s:%s:0:0:99999:7:::\n' "$user" "$hash" >> "$SHADOW"
+    log "added account $user (uid $uid)"
+}
+
+ensure_account()
+{
+    user=$1
+    hash=$2
+    if [ "$user" = root ]; then
+        account_add root "$hash" /bin/sh /root 0 0
+        # The panel cannot draw lower case; keep ROOT as the same uid so the
+        # text it shows is a login that works.
+        account_add ROOT "$hash" /bin/sh /root 0 0
+        return 0
+    fi
+    if ! id -u "$user" >/dev/null 2>&1; then
+        adduser -D -s /bin/sh -h "/home/$user" "$user" >/dev/null 2>&1 || return 1
+        log "created account $user"
+    fi
+    shadow_set "$user" "$hash" || return 1
+    mkdir -p "/home/$user" 2>/dev/null
+    chown -R "$user": "/home/$user" 2>/dev/null || :
+}
+
+# Store the credential, enable password logins and reload the listeners.
+apply_credential()
+{
+    user=$1
+    pass=$2
+    hash=$(hash_password "$pass") || { log "cannot hash a password"; return 1; }
+    ensure_account "$user" "$hash" || { log "cannot prepare account $user"; return 1; }
+    if [ "$user" = root ]; then
+        shadow_set ROOT "$hash" || log "cannot set the ROOT alias password"
+    fi
+    mkdir -p "$DATA" 2>/dev/null
+    chmod 700 "$DATA" 2>/dev/null
+    printf 'user=%s\npassword=%s\nhash=%s\n' "$user" "$pass" "$hash" > "$CRED.new" &&
+        chmod 600 "$CRED.new" && mv -f "$CRED.new" "$CRED" || return 1
+    : > "$AUTH"
+    chmod 600 "$AUTH" 2>/dev/null || :
+    if [ -x "$FLAGS" ]; then
+        "$FLAGS" apply >/dev/null 2>&1 || log "podium-flags apply failed"
+    fi
+    log "SSH password set for $user"
+}
+
+randomise()
+{
+    user=${1:-$(stored_user)}
+    [ -n "$user" ] || user=root
+    pass=$(random_password) || { echo "Cannot read random bytes." >&2; return 1; }
+    if ! apply_credential "$user" "$pass"; then
+        echo "The SSH password could not be set. See $LOG." >&2
+        return 1
+    fi
+    printf 'User: %s\nPassword: %s\n' "$user" "$pass"
+}
+
+set_credential()
+{
+    user=${1:-}
+    pass=${2:-}
+    case "$user" in
+    ''|*[!A-Za-z0-9._-]*) echo "A username may use letters, digits, dot, dash and underscore." >&2; return 1 ;;
+    esac
+    [ "${#pass}" -ge 8 ] || { echo "The password must be at least 8 characters." >&2; return 1; }
+    if ! apply_credential "$user" "$pass"; then
+        echo "The SSH password could not be set. See $LOG." >&2
+        return 1
+    fi
+    printf 'User: %s\nPassword: %s\n' "$user" "$pass"
+}
+
+show()
+{
+    user=$(stored_user)
+    pass=$(stored_pass)
+    if [ -z "$user" ] || [ -z "$pass" ]; then
+        echo "No SSH password yet. Open Tools and New SSH password."
+        return 1
+    fi
+    printf 'User: %s\nPassword: %s\n' "$user" "$pass"
+}
+
+wifi_ip()
+{
+    ip -4 addr show dev wlan0 2>/dev/null |
+        sed -n 's/.*inet \([0-9][0-9.]*\).*/\1/p' | head -n1
+}
+
+menu()
+{
+    if [ -z "$(stored_user)" ]; then
+        # A freshly flashed image with no owner key: make the first password.
+        randomise >/dev/null 2>&1 || :
+    fi
+    user=$(stored_user)
+    pass=$(stored_pass)
+    if [ -z "$user" ] || [ -z "$pass" ]; then
+        echo "No SSH password yet. Press Center on New SSH password, then try again."
+        return 1
+    fi
+    ip=$(wifi_ip)
+    printf 'User: %s\nPassword: %s\n' "$user" "$pass"
+    if [ -n "$ip" ]; then
+        printf 'Wi-Fi: %s\n' "$ip"
+    fi
+    printf 'USB: 10.42.0.1\n'
+}
+
+status()
+{
+    user=$(stored_user)
+    printf 'user=%s\n' "${user:-none}"
+    printf 'password=%s\n' "$([ -n "$(stored_pass)" ] && echo set || echo none)"
+    printf 'password_auth=%s\n' "$([ -e "$AUTH" ] && echo yes || echo no)"
+    printf 'wifi_ip=%s\n' "$(wifi_ip)"
+    if [ -x "$FLAGS" ]; then
+        "$FLAGS" status 2>/dev/null | sed 's/^/  /'
+    fi
+}
+
+ensure()
+{
+    mkdir -p "$DATA" 2>/dev/null
+    chmod 700 "$DATA" 2>/dev/null
+    if [ -s "$CRED" ]; then
+        user=$(stored_user)
+        hash=$(stored_hash)
+        [ -n "$user" ] && [ -n "$hash" ] || { log "stored credential is incomplete"; return 1; }
+        ensure_account "$user" "$hash" || { log "cannot reapply $user"; return 1; }
+        if [ "$user" = root ]; then
+            shadow_set ROOT "$hash" || log "cannot reapply the ROOT alias"
+        fi
+        : > "$AUTH"
+        log "reapplied the stored SSH password for $user"
+        return 0
+    fi
+    # No stored password: only a package without the owner's key needs one.
+    if [ -s /root/.ssh/authorized_keys ]; then
+        return 0
+    fi
+    randomise >/dev/null 2>&1 || { log "first-boot password failed"; return 1; }
+    log "first boot: made a random SSH password"
+}
+
+case "${1:-}" in
+ensure) ensure ;;
+randomise) shift; randomise "${1:-}" ;;
+set) shift; set_credential "${1:-}" "${2:-}" ;;
+show) show ;;
+menu) menu ;;
+status) status ;;
+enable)
+    : > "$AUTH"
+    [ -x "$FLAGS" ] && "$FLAGS" apply >/dev/null 2>&1 || :
+    echo "Password logins enabled."
+    ;;
+disable)
+    rm -f "$AUTH"
+    [ -x "$FLAGS" ] && "$FLAGS" apply >/dev/null 2>&1 || :
+    echo "Password logins disabled; public keys still work."
+    ;;
+*)
+    sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

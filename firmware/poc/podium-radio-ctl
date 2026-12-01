@@ -1,0 +1,241 @@
+#!/bin/sh
+# podium-radio-ctl: the Bluetooth, Wi-Fi and audio-route actions behind the
+# vPod's radio menu (podium-radio). Each verb prints tab-separated lines for
+# the menu to parse, and the last line of an action is "ok" or "error<TAB>why".
+#
+# The menu calls this script, not the radio tools, so the action layer can be
+# corrected on the device without rebuilding the menu. Y2Linux owns the radios:
+# y2-radio switches them, its daemon keeps headphones reconnected, BlueZ pairs,
+# BlueALSA plays, and wpa_supplicant (wlan0, /data/network/wpa_supplicant.conf)
+# joins networks while the platform runs DHCP. Nothing here duplicates that.
+#
+# Verbs:
+#   bt-state                 power<TAB>on|off
+#   bt-power on|off
+#   bt-scan SECONDS          discover devices for that long
+#   bt-list                  ADDR<TAB>FLAGS<TAB>KIND<TAB>NAME per device;
+#                            FLAGS: P paired, C connected, T trusted;
+#                            KIND: audio when it plays music, other otherwise
+#   bt-connect ADDR          pair if needed, trust, connect, route audio to it
+#   bt-disconnect ADDR       disconnect; audio goes back to the Y2
+#   bt-forget ADDR           remove the pairing
+#   route [PCM]              print or set the ALSA PCM the vPod plays to
+#   wifi-state               state<TAB>ssid<TAB>ip
+#   wifi-power on|off
+#   wifi-scan                BSSID<TAB>SIGNAL<TAB>SECURE(0|1)<TAB>SSID, strongest
+#                            entry per network name, strongest first
+#   wifi-saved               ID<TAB>SSID<TAB>FLAGS
+#   wifi-join SSID           joins; a passphrase, if any, is read from stdin so
+#                            it never appears in the process list
+#   wifi-forget ID
+#   wireless-list            ID<TAB>PROTO<TAB>NAME<TAB>HOST<TAB>PORT
+#   wireless-state           state<TAB>[protocol<TAB>receiver]
+#   wireless-start ID        start the sender; "ok" when it is streaming;
+#                            also airplay:HOST:PORT, cast:HOST:PORT, dlna:URL
+#   wireless-stop            stop the sender
+set -u
+
+ROUTE=/data/podium/audio-route
+WPA="wpa_cli -i wlan0"
+export LC_ALL=C
+
+ok() { echo ok; exit 0; }
+fail() { printf 'error\t%s\n' "$*"; exit 1; }
+
+# Run bluetoothctl for one command; it ends by itself in non-interactive use.
+# A headset that is off or out of range must not hold the menu for a minute:
+# each command is bounded, and bt-connect gives up after two attempts.
+btctl() { timeout 10 bluetoothctl "$@" 2>/dev/null; }
+
+# Device facts from "bluetoothctl info": the value of one "Key: value" line.
+info_field() { printf '%s\n' "$1" | sed -n "s/^[[:space:]]*$2: //p" | head -n1; }
+
+# Set the vPod's audio output and tell the running front end (it watches the
+# file). An empty PCM means the Y2's own output.
+route_set() {
+    mkdir -p "${ROUTE%/*}"
+    if [ -n "$1" ]; then printf '%s\n' "$1" > "$ROUTE.new" && mv -f "$ROUTE.new" "$ROUTE"
+    else rm -f "$ROUTE"; fi
+}
+
+case "${1:-}" in
+bt-state)
+    case "$(btctl show | sed -n 's/^[[:space:]]*Powered: //p' | head -n1)" in
+    yes) printf 'power\ton\n';;
+    *) printf 'power\toff\n';;
+    esac;;
+bt-power)
+    case "${2:-}" in on|off) y2-radio bluetooth "$2" >/dev/null 2>&1 || fail "the radio did not switch";; *) fail usage;; esac
+    ok;;
+bt-scan)
+    secs=${2:-8}
+    # "scan on" stops when bluetoothctl exits, so it runs for the whole window.
+    timeout "$((secs + 2))" bluetoothctl --timeout "$secs" scan on >/dev/null 2>&1 ||
+        timeout "$secs" bluetoothctl scan on >/dev/null 2>&1
+    ok;;
+bt-list)
+    btctl devices | while read -r _ addr name; do
+        case "$addr" in ??:??:??:??:??:??) ;; *) continue;; esac
+        info=$(btctl info "$addr")
+        flags=
+        [ "$(info_field "$info" Paired)" = yes ] && flags="${flags}P"
+        [ "$(info_field "$info" Connected)" = yes ] && flags="${flags}C"
+        [ "$(info_field "$info" Trusted)" = yes ] && flags="${flags}T"
+        kind=other
+        # Audio Sink (A2DP) is the profile headphones and speakers play through.
+        case "$info" in *0000110b-0000-1000-8000-00805f9b34fb*|*"Audio Sink"*) kind=audio;; esac
+        case "$(info_field "$info" Icon)" in audio-*) kind=audio;; esac
+        alias=$(info_field "$info" Alias)
+        printf '%s\t%s\t%s\t%s\n' "$addr" "${flags:--}" "$kind" "${alias:-$name}"
+    done;;
+bt-connect)
+    addr=${2:-}; [ -n "$addr" ] || fail usage
+    btctl power on >/dev/null
+    # BlueZ pairs without bonding (no key is kept, so the pairing is gone
+    # after a restart) while the adapter is not pairable: make it pairable.
+    btctl pairable on >/dev/null
+    info=$(btctl info "$addr")
+    # Already connected: the menu may be re-entered after the radio daemon or
+    # the headphones reconnected by themselves. Do not wait on connect again.
+    if [ "$(info_field "$info" Connected)" = yes ]; then
+        mkdir -p /data/bluetooth && printf '%s\n' "$addr" > /data/bluetooth/preferred-audio
+        route_set "bluealsa:DEV=$addr,PROFILE=a2dp"
+        ok
+    fi
+    # Paired but not bonded is such a pairing without a key: pair again.
+    if [ "$(info_field "$info" Paired)" = yes ] && [ "$(info_field "$info" Bonded)" = no ]; then
+        btctl remove "$addr" >/dev/null
+        info=
+    fi
+    if [ "$(info_field "$info" Paired)" != yes ]; then
+        btctl pair "$addr" | grep -q -iE 'pairing successful|already' || {
+            # The device may need a moment after discovery; one retry.
+            sleep 2
+            btctl pair "$addr" | grep -q -iE 'pairing successful|already' ||
+                fail "pairing failed: put the headphones in pairing mode and try again"
+        }
+    fi
+    btctl trust "$addr" >/dev/null
+    connected=
+    for _ in 1 2; do
+        btctl connect "$addr" | grep -q -iE 'connection successful|already connected' && { connected=1; break; }
+        # Some controllers connect the audio link but report the attempt as
+        # failed. Ask BlueZ for the state before retrying or giving up.
+        info=$(btctl info "$addr")
+        [ "$(info_field "$info" Connected)" = yes ] && { connected=1; break; }
+        sleep 1
+    done
+    [ -n "$connected" ] ||
+        fail "the headphones did not connect. Turn them on, keep them near the player, and check they are not connected to a phone."
+    # Y2Linux's radio daemon reconnects the preferred audio device at power-on.
+    # Y2Linux's radio daemon reconnects the preferred audio device at power-on.
+    mkdir -p /data/bluetooth && printf '%s\n' "$addr" > /data/bluetooth/preferred-audio
+    route_set "bluealsa:DEV=$addr,PROFILE=a2dp"
+    ok;;
+bt-disconnect)
+    addr=${2:-}; [ -n "$addr" ] || fail usage
+    btctl disconnect "$addr" >/dev/null
+    case "$(cat "$ROUTE" 2>/dev/null)" in *"$addr"*) route_set "";; esac
+    ok;;
+bt-forget)
+    addr=${2:-}; [ -n "$addr" ] || fail usage
+    btctl remove "$addr" >/dev/null
+    case "$(cat "$ROUTE" 2>/dev/null)" in *"$addr"*) route_set "";; esac
+    [ "$(cat /data/bluetooth/preferred-audio 2>/dev/null)" = "$addr" ] && rm -f /data/bluetooth/preferred-audio
+    ok;;
+route)
+    if [ $# -ge 2 ]; then route_set "$2"; ok; fi
+    cat "$ROUTE" 2>/dev/null || echo default;;
+wifi-state)
+    st=$($WPA status 2>/dev/null)
+    state=$(printf '%s\n' "$st" | sed -n 's/^wpa_state=//p')
+    ssid=$(printf '%s\n' "$st" | sed -n 's/^ssid=//p')
+    ip=$(printf '%s\n' "$st" | sed -n 's/^ip_address=//p')
+    printf '%s\t%s\t%s\n' "${state:-OFF}" "$ssid" "$ip";;
+wifi-power)
+    case "${2:-}" in on|off) y2-radio wifi "$2" >/dev/null 2>&1 || fail "the radio did not switch";; *) fail usage;; esac
+    ok;;
+wifi-scan)
+    $WPA scan >/dev/null 2>&1 || fail "Wi-Fi is off"
+    sleep 4
+    # scan_results: bssid / frequency / signal level / flags / ssid
+    $WPA scan_results 2>/dev/null | tail -n +2 |
+        awk -F'\t' '$5 != "" {
+            secure = ($4 ~ /WPA|WEP|RSN|SAE/) ? 1 : 0
+            if (!($5 in best) || $3 > best[$5]) { best[$5] = $3; line[$5] = $1 "\t" $3 "\t" secure "\t" $5 }
+        } END { for (s in line) print line[s] }' | sort -t"$(printf '\t')" -k2,2nr;;
+wifi-saved)
+    $WPA list_networks 2>/dev/null | tail -n +2 | awk -F'\t' '{ print $1 "\t" $2 "\t" $4 }';;
+wifi-join)
+    ssid=${2:-}; [ -n "$ssid" ] || fail usage
+    psk=; IFS= read -r psk || :
+    id=$($WPA add_network 2>/dev/null | tail -n1)
+    case "$id" in ''|*[!0-9]*) fail "Wi-Fi is off";; esac
+    # The name goes in hex, so quotes and other characters in it stay exact.
+    hex=$(printf '%s' "$ssid" | od -An -tx1 | tr -d ' \n')
+    $WPA set_network "$id" ssid "$hex" >/dev/null
+    if [ -n "$psk" ]; then
+        [ ${#psk} -ge 8 ] || { $WPA remove_network "$id" >/dev/null; fail "the password needs at least 8 characters"; }
+        # The 256-bit key is derived here (the password goes in on stdin) and
+        # set as hex: a password with quotes in it cannot break the quoting.
+        key=$(printf '%s\n' "$psk" | wpa_passphrase "$ssid" 2>/dev/null | sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p')
+        [ -n "$key" ] || { $WPA remove_network "$id" >/dev/null; fail "the password was not accepted"; }
+        $WPA set_network "$id" psk "$key" | grep -q OK || { $WPA remove_network "$id" >/dev/null; fail "the password was not accepted"; }
+    else
+        $WPA set_network "$id" key_mgmt NONE >/dev/null
+    fi
+    $WPA select_network "$id" >/dev/null
+    $WPA save_config >/dev/null 2>&1 || :
+    for _ in $(seq 1 20); do
+        st=$($WPA status 2>/dev/null)
+        case "$st" in *wpa_state=COMPLETED*)
+            case "$st" in *ip_address=*) ok;; esac;;
+        esac
+        sleep 1
+    done
+    case "$($WPA status 2>/dev/null)" in
+    *wpa_state=COMPLETED*) fail "joined, but no address yet; it may still arrive";;
+    *) $WPA remove_network "$id" >/dev/null; $WPA save_config >/dev/null 2>&1; $WPA reconnect >/dev/null 2>&1
+       fail "could not join: check the password";;
+    esac;;
+wifi-forget)
+    id=${2:-}; [ -n "$id" ] || fail usage
+    $WPA remove_network "$id" | grep -q OK || fail "no such network"
+    $WPA save_config >/dev/null 2>&1 || :
+    ok;;
+wireless-list)
+    mkdir -p /data/podium/wireless
+    # Discovery is passive and bounded: SSDP and mDNS each get their window.
+    timeout 15 /usr/bin/podium-wireless --discover --timeout 2500 \
+        2>>/data/podium/wireless/log || fail "the discovery helper is missing or failed"
+    ;;
+wireless-state)
+    if [ -s /data/podium/wireless/state ]; then
+        cat /data/podium/wireless/state
+    else
+        echo idle
+    fi;;
+wireless-start)
+    id=${2:-}; [ -n "$id" ] || fail usage
+    [ -x /usr/bin/podium-wireless ] || fail "the wireless sender is not installed"
+    # One sender at a time; --stop is idempotent. setsid keeps it alive after
+    # this short-lived menu action returns.
+    /usr/bin/podium-wireless --stop >/dev/null 2>&1 || :
+    mkdir -p /data/podium/wireless
+    setsid /usr/bin/podium-wireless --send "$id" \
+        >/data/podium/wireless/start.log 2>&1 </dev/null &
+    for _ in $(seq 1 40); do
+        state=$(cat /data/podium/wireless/state 2>/dev/null)
+        case "$state" in
+        sending*) ok;;
+        error*) fail "$(printf '%s' "$state" | cut -f2-)";;
+        esac
+        sleep 0.25
+    done
+    fail "the receiver did not start";;
+wireless-stop)
+    /usr/bin/podium-wireless --stop >/dev/null 2>&1 || :
+    ok;;
+*)
+    sed -n '2,32p' "$0" >&2; exit 2;;
+esac

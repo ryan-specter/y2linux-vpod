@@ -1,0 +1,257 @@
+#!/bin/sh
+# podium-usbd: USB disk mode by itself, as on a real iPod.
+#
+# When a computer connects (the USB controller reaches "configured") while
+# the iPod software or Rockbox runs on the vPod drive, the guest stops and
+# the computer gets the drive: as an iPod (Apple's USB and SCSI identity, so
+# iTunes syncs music, videos, podcasts and games) for the iPod software, or
+# as a plain USB disk for Rockbox (drag and drop). The panel shows that the
+# player is connected. When the computer ejects the drive or the cable is
+# pulled, the drive is checked, the guest starts again from a cold boot (its
+# library changed) and goes straight back to where it was, without the
+# selector.
+#
+# It also makes the drive (podium-drive create) the first time a card is in.
+#
+# /data/podium/usb-auto-off (an empty file) turns disk mode off; podium-usb still
+# works by hand. Log: /data/podium/logs/usbd.log.
+set -u
+
+AUTO_OFF=/data/podium/usb-auto-off
+MODE_FILE=/data/podium/mode
+STATE=/run/podium-usb.disk
+RESUME=/run/podium-resume
+LOG=/data/podium/logs/usbd.log
+FUNC=/sys/kernel/config/usb_gadget/y2/functions/mass_storage.vpod
+POLL=1
+
+log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+
+# The USB controller's state: "configured" when a computer uses the device,
+# "not attached" without a cable.
+udc_state() { cat /sys/class/udc/*/state 2>/dev/null | head -n1; }
+
+# 1 while a guest runs (the runtime exists).
+guest_running() {
+    for p in /proc/[0-9]*; do
+        [ "$(cat "$p/comm" 2>/dev/null)" = runner-y2 ] && return 0
+    done
+    return 1
+}
+
+GADGET=/sys/kernel/config/usb_gadget/y2
+BRIDGE=/run/podium-usb-bridge
+RAW_MODULE=/data/podium/kmod/raw_gadget.ko
+LINUX_DISK=/data/podium/usb-linux-disk     # present: Linux's disk mode instead of the guest's own USB
+
+BRIDGE_LOG=/data/podium/logs/usb-bridge.log
+VBUS=/sys/class/power_supply/y2-usb-presence/online
+
+# The bridge log since the last enter_guest (its mark).
+since_enter() {
+    awk '/^-- enter/ { buf = "" } { buf = buf $0 "\n" } END { printf "%s", buf }' "$BRIDGE_LOG" 2>/dev/null
+}
+
+# 1 when the bridge has taken the controller since enter_guest began (its
+# log outlives the runtime's).
+bridge_up() { since_enter | grep -q "controller is on"; }
+
+# 1 while USB power is present (a computer or a charger on the cable).
+vbus() { [ "$(cat "$VBUS" 2>/dev/null)" = 1 ]; }
+
+# The guest's own USB: give the USB controller to the runtime's bridge, so
+# the computer talks to the iPod software's (or Rockbox's) own USB stack and
+# the guest shows its own connected and syncing screens. Returns 1 when the
+# bridge cannot be used (then Linux's disk mode is used instead).
+enter_guest() {
+    [ -e "$LINUX_DISK" ] && return 1
+    [ -e /dev/raw-gadget ] || insmod "$RAW_MODULE" 2>/dev/null
+    [ -e /dev/raw-gadget ] || return 1
+    log "computer connected: the guest's own USB ($1)"
+    echo "-- enter $(date +%s)" >> "$BRIDGE_LOG"
+    cat "$GADGET/UDC" > /run/podium-usb.udc
+    # Y2Linux's service daemon restores its own gadget (MTP and the network)
+    # as soon as the controller is free, and its MTP responder serves the
+    # card: both pause while the guest has the port, which also leaves the
+    # guest the CPU. They go on when the guest's USB ends.
+    platform_pause STOP
+    echo "" > "$GADGET/UDC"                 # Linux lets go of the controller
+    : > "$BRIDGE"
+    # The bridge must take the controller within 20 s, or Linux gets it back.
+    for _ in $(seq 1 20); do
+        sleep 1
+        bridge_up && return 0
+    done
+    log "the bridge did not start; Linux takes the controller back"
+    leave_guest
+    return 1
+}
+
+# Send $1 (STOP or CONT) to Y2Linux's USB services: the service daemon
+# (it rebinds its gadget) and the MTP responder.
+platform_pause() {
+    for p in /proc/[0-9]*; do
+        case "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" in
+        *"y2-platform service-daemon"*|*umtprd*) kill -"$1" "${p#/proc/}" 2>/dev/null;;
+        esac
+    done
+}
+
+# The bridge stopped (the cable came out, or the guest stopped): give the
+# controller back to Linux's gadget.
+leave_guest() {
+    rm -f "$BRIDGE"
+    sleep 1
+    udc=$(cat /run/podium-usb.udc 2>/dev/null)
+    [ -n "$udc" ] || udc=$(ls /sys/class/udc | head -1)
+    echo "$udc" > "$GADGET/UDC" 2>/dev/null
+    platform_pause CONT
+    log "the guest's USB ended; Linux has the controller again"
+}
+
+# Enter disk mode for the guest of $1 (ipod or rockbox).
+enter() {
+    drive=$(podium-drive path) || return 1
+    log "computer connected: disk mode ($1) on $drive"
+    if [ "$1" = ipod ]; then podium-usb ipod on "$drive" >> "$LOG" 2>&1
+    else podium-usb disk on "$drive" >> "$LOG" 2>&1; fi || { log "disk mode failed"; return 1; }
+    podium-radio --usb "$1" > /dev/null 2>&1 &
+    screen=$!
+    return 0
+}
+
+# Leave disk mode: drive check, cold boot, back into the guest.
+leave() {
+    log "leaving disk mode ($1)"
+    [ -n "${screen:-}" ] && kill "$screen" 2>/dev/null
+    screen=
+    # The computer may leave the FAT volume marked dirty (a pulled cable).
+    echo "" > "$FUNC/lun.0/file" 2>/dev/null
+    podium-drive check >> "$LOG" 2>&1 || log "drive check reported problems"
+    # The library changed under the guest: no resume from the snapshot.
+    rm -f /data/podium/run/snap.bin /data/podium/run/rockbox/snap.bin
+    # From now on the guest runs on the drive (the computer has filled it).
+    : > /data/podium/drive-in-use
+    : > "$RESUME"
+    podium-usb disk off >> "$LOG" 2>&1
+}
+
+# One copy only: S90conduit starts this at every start of the conduit, and
+# start-stop-daemon cannot tell a running shell script by its executable.
+PIDFILE=/run/podium-usbd.pid
+if [ -f "$PIDFILE" ] && [ "$(cat "$PIDFILE")" != "$$" ] &&
+   grep -q podium-usbd "/proc/$(cat "$PIDFILE")/cmdline" 2>/dev/null; then
+    exit 0
+fi
+echo $$ > "$PIDFILE"
+
+mkdir -p "${LOG%/*}"
+log "started"
+
+# The drive is made once, here in the background, the first time a card is
+# in: half of the card's free space, or the size in MB written in
+# vpod-drive-size.txt on the card. The guest uses it from its next start.
+if ! podium-drive path > /dev/null 2>&1; then
+    # The card is mounted read-only first and made writable later.
+    writable() { grep -q ' /media/sd [a-z0-9]* rw[, ]' /proc/mounts; }
+    for _ in $(seq 1 60); do writable && break; sleep 1; done
+    if writable; then
+        size=$(tr -dc 0-9 < /media/sd/vpod-drive-size.txt 2>/dev/null)
+        podium-drive create ${size:+"$size"} >> "$LOG" 2>&1 || log "no drive made"
+    fi
+fi
+in_disk=0          # 1 while the computer has the drive
+seen_config=0      # disk mode: the computer has used the disk at least once
+gone=0             # polls without a computer
+wait_unplug=0      # after an eject: no disk mode again until the cable is out
+configured=0       # polls in "configured" outside disk mode
+bound_seen=0       # after an eject: the gadget has been bound again at least once
+out_polls=0        # after an eject: polls with the gadget bound and no computer
+screen=
+while :; do
+    sleep "$POLL"
+    state=$(udc_state)
+    # After an eject the cable stays in and the guest starts again. Leaving
+    # disk mode rebinds the gadget, which reports "not attached" for a moment,
+    # so that state alone does not mean the cable is out: wait until the
+    # gadget has been bound again (any other state seen once), and only then
+    # count "not attached" as the cable being pulled. Without this the player
+    # re-entered disk mode immediately, stopping the guest it had just started
+    # (a computer that keeps the drive mounted saw the vPod restart in a loop).
+    if [ "$wait_unplug" = 1 ]; then
+        if [ "$state" != "not attached" ]; then
+            bound_seen=1; out_polls=0; continue
+        fi
+        [ "$bound_seen" = 1 ] || continue
+        out_polls=$((out_polls + 1))
+        [ "$out_polls" -ge 3 ] && { wait_unplug=0; bound_seen=0; out_polls=0; configured=0; }
+        continue
+    fi
+    bound_seen=0
+    if [ "$in_disk" = 0 ]; then
+        case "$state" in
+        "not attached") configured=0; continue;;
+        configured) configured=$((configured + 1));;
+        *) configured=0; continue;;
+        esac
+        [ -e "$AUTO_OFF" ] && continue
+        # Two polls in a row: a real computer, not a charger's brief probe.
+        [ "$configured" -ge 2 ] || continue
+        mode=$(cat "$MODE_FILE" 2>/dev/null)
+        case "$mode" in ipod|rockbox) ;; *) continue;; esac
+        podium-drive path > /dev/null && guest_running || continue
+        if enter_guest "$mode"; then
+            # Until the bridge ends (cable out: the runtime removes the file)
+            # or the guest stops; then Linux gets the controller back, and the
+            # cable must come out before the next time.
+            # USB power absent for 2 s is the cable out.
+            off=0; waited=0; answered=0
+            while [ -e "$BRIDGE" ] && guest_running && [ "$off" -lt 2 ]; do
+                sleep 1
+                if vbus; then off=0; else off=$((off + 1)); fi
+                # The guest must answer the computer within 45 s, or Linux's
+                # disk mode takes over (a guest whose USB stack did not start).
+                # The retailOS needs 12 s or more from the cable to its
+                # driver's RUN, and the computer only then sees the device.
+                if [ "$answered" = 0 ]; then
+                    waited=$((waited + 1))
+                    since_enter | grep -q "guest: data" && answered=1
+                    if [ "$waited" -ge 45 ] && [ "$answered" = 0 ]; then
+                        log "the guest did not answer the computer; Linux's disk mode instead"
+                        leave_guest
+                        enter "$mode" && { in_disk=1; seen_config=0; gone=0; guest=$mode; }
+                        continue 2
+                    fi
+                fi
+            done
+            leave_guest
+            configured=0; wait_unplug=1; bound_seen=0; out_polls=0
+            continue
+        fi
+        if enter "$mode"; then
+            in_disk=1; seen_config=0; gone=0; guest=$mode
+        else
+            wait_unplug=1; bound_seen=0; out_polls=0
+        fi
+        continue
+    fi
+    # In disk mode. The device re-enumerated with the disk only.
+    case "$state" in
+    configured) seen_config=1; gone=0;;
+    *) gone=$((gone + 1));;
+    esac
+    ejected=0
+    if [ "$seen_config" = 1 ] && [ -d "$FUNC" ] && [ -z "$(cat "$FUNC/lun.0/file" 2>/dev/null)" ]; then
+        ejected=1               # the computer ejected the drive
+    fi
+    # Gone: 3 s after the computer used the disk, or 20 s when it never came
+    # back after the switch (the cable was pulled during it).
+    if [ "$ejected" = 1 ] || { [ "$seen_config" = 1 ] && [ "$gone" -ge 3 ]; } || [ "$gone" -ge 20 ]; then
+        leave "$guest"
+        in_disk=0; configured=0; bound_seen=0; out_polls=0
+        # No disk mode again before the cable has been out: after an eject
+        # the cable is still in, and the guest that starts again must not be
+        # stopped at once (a real iPod stays usable while it charges).
+        wait_unplug=1
+    fi
+done

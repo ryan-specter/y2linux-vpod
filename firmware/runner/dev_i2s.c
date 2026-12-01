@@ -1,0 +1,277 @@
+/* The I2S unit of the PP502x (0x70002800) and the audio output of the runner.
+ *
+ * Without an I2S unit the firmware's playback never starts. The register
+ * names are the usual PP5020 ones.
+ *
+ * What the firmware does to play a song (trace of "All That", pc in the
+ * firmware):
+ *   1. IISCONFIG: FIFO format 0x70 (two 16-bit samples in one 32-bit word),
+ *      then TX FIFO enable (bit 29), each as a read-modify-write.
+ *   2. DMA block B, channel 1: RAM address, peripheral address IISFIFO_WR,
+ *      32-bit port, CMD 0xcd0211fc = START, INTR, RAM_TO_PER, WAIT_REQ for
+ *      request 2 (the I2S TX FIFO), 4608 bytes.
+ *   3. The DMA interrupt (line 26) is an FIQ (CPU_INT_PRIORITY bit 26). The
+ *      handler gives the channel the next buffer.
+ *
+ * The model: the TX FIFO always has room. A DMA transfer for request 2
+ * takes the time that its samples play at 44.1 kHz, 16 bit, stereo
+ * (dev_dma.c). The samples go to the audio output when the transfer starts.
+ *
+ * Audio output: AUDIO_OUT=<path> writes raw PCM (signed 16 bit, little
+ * endian, stereo, 44100 Hz) to the file, AUDIO_OUT=- to stdout. stdout is
+ * non-blocking: if the reader is slow, samples are lost, but the guest does
+ * not stop. Without AUDIO_OUT the samples are counted only.
+ */
+#include "dev.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define IIS_CONFIG      0x00
+#define IIS_CLK         0x08
+#define IIS_FIFO_CFG    0x0c
+#define IIS_FIFO_WR     0x40
+#define IIS_FIFO_RD     0x80
+#define IIS_REGS        0x100
+
+#define IIS_FIFO_CFG_TXCLR  (1u << 8)       /* self-clearing */
+#define IIS_FIFO_CFG_RXCLR  (1u << 12)
+#define IIS_TX_FREE_SHIFT   16
+#define IIS_TX_FIFO_DEPTH   16u             /* 32-bit entries */
+
+#define DIRECT_BUF          4096u           /* samples that the CPU writes to the FIFO itself */
+
+static struct {
+    uint32_t regs[IIS_REGS / 4];
+} i2s;
+
+/* Largest single write to the audio output: PIPE_BUF, so pipe writes are atomic. */
+#define PCM_CHUNK 4096u
+static int g_out_fd = -2;                   /* -2: AUDIO_OUT not read yet, -1: no output */
+static uint64_t g_bytes_out, g_bytes_lost;
+static uint64_t g_last_out_ns, g_max_gap_ns;    /* host time between two outputs: the largest in a status period */
+static uint8_t g_direct[DIRECT_BUF];
+static uint32_t g_direct_n;
+
+static void out_open(void) {
+    const char *e = getenv("AUDIO_OUT");
+    g_out_fd = -1;
+    if (!e || !*e) return;
+    if (!strcmp(e, "-")) {
+        g_out_fd = 1;
+        fcntl(1, F_SETFL, fcntl(1, F_GETFL) | O_NONBLOCK);
+        return;
+    }
+    g_out_fd = open(e, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (g_out_fd < 0) fprintf(stderr, "audio: cannot open %s: %s\n", e, strerror(errno));
+}
+
+/* AUDIO_TEE=<file>: also write the first AUDIO_TEE_MAX bytes of PCM to a
+ * file, exactly as they leave the guest, so the stream can be checked
+ * sample by sample against the source track. Off by default. */
+#define AUDIO_TEE_MAX (8u << 20)
+static void tee_out(const void *pcm, uint32_t len) {
+    static int fd = -2;
+    static uint32_t written;
+    if (fd == -2) {
+        const char *e = getenv("AUDIO_TEE");
+        fd = e && *e ? open(e, O_WRONLY | O_CREAT | O_TRUNC, 0644) : -1;
+    }
+    if (fd < 0 || written >= AUDIO_TEE_MAX) return;
+    if (len > AUDIO_TEE_MAX - written) len = AUDIO_TEE_MAX - written;
+    if (write(fd, pcm, len) > 0) written += len;
+}
+
+/* ---- The clicker ----
+ * The iPod's clicker is a piezo beside the wheel; the firmware pulses it
+ * through a GPO (dev_soc.c, PIEZO_ON) and never sends it as audio. The Y2 has
+ * no piezo, so the click is a sound: a short decaying tick, CLICK_FRAMES
+ * long (the 11.4 ms the firmware's own audio click lasts), mixed into the
+ * outgoing PCM while music plays, or written on its own when nothing plays.
+ * Either way it goes to wherever the music goes (the speaker, the
+ * headphones, Bluetooth). CLICKER=0 turns it off; CLICKER_LEVEL sets the
+ * peak (default 6000 of 32767: about -15 dBFS, a soft tick). */
+#define CLICK_FRAMES 502u
+#define CLICK_IDLE_NS 50000000u         /* no PCM for this long: the output is idle */
+static int16_t g_click[CLICK_FRAMES];
+static uint32_t g_click_pos = CLICK_FRAMES;     /* next frame to mix; CLICK_FRAMES: none */
+static uint64_t g_last_music_ns;                /* host time of the guest's last PCM */
+static int g_click_on = -1;
+
+static void pcm_write(const void *pcm, uint32_t len);
+
+/* Build the tick once: a 3 kHz square wave whose level halves every 1.5 ms.
+ * A square wave sounds like a contact click rather than a beep. */
+static void click_build(void) {
+    const char *lv = getenv("CLICKER_LEVEL");
+    double peak = lv ? atof(lv) : 6000.0, level = peak;
+    for (uint32_t i = 0; i < CLICK_FRAMES; i++) {
+        g_click[i] = (int16_t)(((i / 7u) & 1u) ? -level : level);   /* 44100 / 14 = 3.15 kHz */
+        level *= 0.98962;                                           /* 0.5 per 66 frames (1.5 ms) */
+    }
+}
+
+/* The firmware pulsed the piezo: start a click. */
+void i2s_click(void) {
+    if (g_dev_replay) return;
+    if (g_click_on < 0) {
+        const char *e = getenv("CLICKER");
+        g_click_on = !(e && !atoi(e));
+        if (g_click_on) click_build();
+    }
+    if (!g_click_on) return;
+    if (g_out_fd == -2) out_open();
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+    if (g_last_music_ns && now - g_last_music_ns < CLICK_IDLE_NS) {
+        g_click_pos = 0;                /* music plays: the next PCM carries it */
+        return;
+    }
+    int16_t buf[CLICK_FRAMES * 2];      /* idle: the click alone, both channels */
+    for (uint32_t i = 0; i < CLICK_FRAMES; i++) buf[2 * i] = buf[2 * i + 1] = g_click[i];
+    pcm_write(buf, sizeof buf);
+}
+
+/* Add the rest of a pending click to stereo 16-bit PCM, with clipping. */
+static void click_mix(int16_t *pcm, uint32_t frames) {
+    for (uint32_t i = 0; i < frames && g_click_pos < CLICK_FRAMES; i++, g_click_pos++)
+        for (int ch = 0; ch < 2; ch++) {
+            int32_t v = pcm[2 * i + ch] + g_click[g_click_pos];
+            pcm[2 * i + ch] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+        }
+}
+
+void i2s_out(const void *pcm, uint32_t len) {
+    if (g_dev_replay || !len) return;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    g_last_music_ns = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+    if (g_click_pos < CLICK_FRAMES) {   /* mix a pending click into a copy */
+        static int16_t mixed[PCM_CHUNK / 2];
+        const uint8_t *src = pcm;
+        while (len) {
+            uint32_t n = len < sizeof mixed ? len : (uint32_t)sizeof mixed;
+            memcpy(mixed, src, n);
+            click_mix(mixed, n / 4);
+            pcm_write(mixed, n);
+            src += n; len -= n;
+        }
+        return;
+    }
+    pcm_write(pcm, len);
+}
+
+/* Samples to the audio output as they are, and to the tee file. */
+static void pcm_write(const void *pcm, uint32_t len) {
+    tee_out(pcm, len);
+    if (g_out_fd == -2) out_open();
+    g_bytes_out += len;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+    if (g_last_out_ns && now - g_last_out_ns > g_max_gap_ns) g_max_gap_ns = now - g_last_out_ns;
+    g_last_out_ns = now;
+    if (g_out_fd < 0) return;
+    /* Write in chunks of at most PCM_CHUNK bytes. A pipe write of up to
+     * PIPE_BUF (4096) bytes is atomic: it is taken whole or refused with
+     * EAGAIN, never split. A split write would leave the reader one, two or
+     * three bytes into a 4-byte stereo frame, and every later sample would be
+     * heard as static. So a slow reader loses whole chunks (a short skip),
+     * never alignment. Buffers are multiples of 4 bytes, so chunks are too. */
+    const uint8_t *p = pcm;
+    while (len) {
+        uint32_t chunk = len < PCM_CHUNK ? len : PCM_CHUNK;
+        ssize_t n = write(g_out_fd, p, chunk);
+        if (n == (ssize_t)chunk) { p += n; len -= chunk; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        if (n > 0) {                            /* a non-pipe output took part of it */
+            p += n; len -= (uint32_t)n;
+            continue;
+        }
+        g_bytes_lost += chunk;                  /* EAGAIN: the reader is slow; skip one chunk */
+        p += chunk; len -= chunk;
+    }
+}
+
+static void direct_flush(void) {
+    i2s_out(g_direct, g_direct_n);
+    g_direct_n = 0;
+}
+
+void i2s_reset(void) {
+    memset(&i2s, 0, sizeof i2s);
+    g_direct_n = 0;
+}
+
+/* I2S_TRACE=1: per status period, count accesses to each I2S register
+ * (reads and writes separately) and the bytes the CPU wrote to the FIFO,
+ * and print them with the status line. Shows how a guest feeds the FIFO.
+ * Off by default. */
+static int g_trace = -1;
+static uint32_t g_reads[IIS_REGS / 4], g_writes[IIS_REGS / 4], g_last_read[IIS_REGS / 4];
+
+void i2s_access(uint32_t off, int is_write, uint32_t *value, int size) {
+    if (g_trace < 0) g_trace = getenv("I2S_TRACE") != NULL;
+    if (g_trace && off < IIS_REGS) {
+        if (is_write) g_writes[off / 4]++;
+        else g_reads[off / 4]++;
+    }
+    if (off >= IIS_REGS) {
+        if (!is_write) *value = 0;
+        return;
+    }
+    if (is_write) {
+        switch (off) {
+        case IIS_FIFO_WR:                       /* the CPU feeds the FIFO itself */
+            memcpy(g_direct + g_direct_n, value, (size_t)size);
+            g_direct_n += (uint32_t)size;
+            if (g_direct_n + 4 > DIRECT_BUF) direct_flush();
+            break;
+        case IIS_FIFO_CFG:
+            i2s.regs[off / 4] = *value & ~(IIS_FIFO_CFG_TXCLR | IIS_FIFO_CFG_RXCLR);
+            if (*value & IIS_FIFO_CFG_TXCLR) g_direct_n = 0;
+            break;
+        default:
+            i2s.regs[off / 4] = *value;
+            break;
+        }
+        return;
+    }
+    if (g_trace) g_last_read[off / 4] = 0xffffffffu;    /* marks "read"; value filled below */
+    switch (off) {
+    case IIS_FIFO_CFG:                          /* the TX FIFO is always empty */
+        *value = (i2s.regs[off / 4] & ~(0x3fu << IIS_TX_FREE_SHIFT)) | IIS_TX_FIFO_DEPTH << IIS_TX_FREE_SHIFT;
+        break;
+    case IIS_FIFO_WR: case IIS_FIFO_RD:
+        *value = 0;
+        break;
+    default:
+        *value = i2s.regs[off / 4];
+        break;
+    }
+}
+
+void i2s_status(char *buf, int len) {
+    if (g_direct_n) direct_flush();
+    if (g_trace > 0) {
+        fprintf(stderr, "i2s:");
+        for (unsigned i = 0; i < IIS_REGS / 4; i++)
+            if (g_reads[i] || g_writes[i])
+                fprintf(stderr, " %02x r%u w%u=%08x", i * 4, g_reads[i], g_writes[i], i2s.regs[i]);
+        fprintf(stderr, "\n");
+        memset(g_reads, 0, sizeof g_reads);
+        memset(g_writes, 0, sizeof g_writes);
+    }
+    snprintf(buf, (size_t)len, "audio %llu KB (%llu KB lost, gap %u ms)", (unsigned long long)(g_bytes_out >> 10),
+             (unsigned long long)(g_bytes_lost >> 10), (unsigned)(g_max_gap_ns / 1000000u));
+    g_max_gap_ns = 0;
+}
+
+int i2s_snapshot(FILE *f, int save) {
+    return snap_rw(f, &i2s, sizeof i2s, save);
+}

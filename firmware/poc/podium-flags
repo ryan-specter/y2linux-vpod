@@ -1,0 +1,389 @@
+#!/bin/sh
+# podium-flags: file-controlled switches for SSH and future debug flags.
+#
+# The owner can put an empty file at the root of the microSD card (visible over
+# MTP) or at the root of the iPod disk (visible in iPod/Rockbox USB disk mode).
+# A small watcher applies the switches without a reboot:
+#
+#   ssh_no       SSH off over both Wi-Fi and USB
+#   ssh_usb_no   SSH on Wi-Fi, off over USB
+#   (none)       SSH on Wi-Fi and USB
+#
+# ssh_no wins over ssh_usb_no. Files in /data/podium/flags/manual work as well
+# for a shell without a card. The iPod disk's files are imported when USB disk
+# mode releases the disk (podium-usb disk off), because the player kernel has
+# no loop device to mount that partition.
+#
+# The watcher only manages Dropbear: the platform's USB supervisor
+# (S50dropbear) and a separate Wi-Fi listener bound to wlan0's address. It
+# never touches the USB gadget, MTP or the guest. With
+# /data/ssh/password-auth (podium-ssh), both listeners accept passwords and
+# keys; without it they keep the platform's key-only policy.
+#
+# Usage: podium-flags apply|watch|status|allow usb|allow wifi|import-disk [DEV]
+# Exit: apply/status/allow 0 on success, 1 when the queried interface is off;
+# import-disk 1 when the disk cannot be read.
+set -u
+
+CARD=${PODIUM_CARD:-/media/sd}
+FLAGS=${PODIUM_FLAGS:-/data/podium/flags}
+DISK=$FLAGS/disk
+MANUAL=$FLAGS/manual
+LOG=${PODIUM_FLAGS_LOG:-/data/podium/logs/flags.log}
+RUN=${PODIUM_RUN:-/run}
+WIFI_PID=$RUN/podium-ssh-wifi.pid
+WIFI_IP_FILE=$RUN/podium-ssh-wifi.ip
+WATCH_PID=$RUN/podium-flags.pid
+WATCH_LOCK=$RUN/podium-flags.lock
+MODE_FILE=$RUN/podium-flags.mode
+SSH_INIT=${PODIUM_SSH_INIT:-/etc/init.d/S50dropbear}
+DROPBEAR=${PODIUM_DROPBEAR:-/usr/sbin/dropbear}
+WIFI_LOG=${PODIUM_WIFI_LOG:-/data/podium/logs/ssh-wifi.log}
+FLAGDISK=${PODIUM_FLAGDISK:-/usr/bin/podium-flagdisk}
+DRIVE=${PODIUM_DRIVE:-/usr/bin/podium-drive}
+SUPERVISOR_PID=${PODIUM_SUPERVISOR_PID:-/run/y2/ssh-supervisor.pid}
+USB_PID=$RUN/podium-ssh-usb.pid
+USB_IP_FILE=$RUN/podium-ssh-usb.ip
+WIFI_POLICY_FILE=$RUN/podium-ssh-wifi.policy
+USB_LOG=${PODIUM_SSH_USB_LOG:-/data/podium/logs/ssh-usb.log}
+PASSWORD_AUTH=${PODIUM_PASSWORD_AUTH:-/data/ssh/password-auth}
+
+log()
+{
+    mkdir -p "${LOG%/*}" 2>/dev/null || :
+    if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 131072 ]; then
+        tail -n 200 "$LOG" > "$LOG.new" 2>/dev/null && mv -f "$LOG.new" "$LOG"
+    fi
+    printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG" 2>/dev/null || :
+}
+
+# An empty flag file at the card root, imported from the iPod disk, or placed
+# by hand. The card is checked live, so MTP changes apply without a reboot.
+present()
+{
+    [ -e "$CARD/$1" ] || [ -e "$DISK/$1" ] || [ -e "$MANUAL/$1" ]
+}
+
+wifi_ip()
+{
+    ip -4 addr show dev wlan0 2>/dev/null |
+        sed -n 's/.*inet \([0-9][0-9.]*\).*/\1/p' | head -n1
+}
+
+# Password logins are opt-in (podium-ssh writes this file); public keys are
+# accepted either way.
+password_auth() { [ -e "$PASSWORD_AUTH" ]; }
+
+wifi_alive()
+{
+    [ -s "$WIFI_PID" ] || return 1
+    pid=$(cat "$WIFI_PID" 2>/dev/null) || return 1
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+# Stop only the Wi-Fi listener we started. The pid file is the authority; the
+# process name is checked so a reused pid cannot kill something else.
+stop_wifi()
+{
+    if wifi_alive; then
+        pid=$(cat "$WIFI_PID")
+        name=$(cat "/proc/$pid/comm" 2>/dev/null || :)
+        if [ "$name" = dropbear ]; then
+            kill "$pid" 2>/dev/null || :
+            i=0
+            while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 10 ]; do
+                sleep 0.2
+                i=$((i + 1))
+            done
+            kill -9 "$pid" 2>/dev/null || :
+        fi
+    fi
+    rm -f "$WIFI_PID" "$WIFI_IP_FILE" "$WIFI_POLICY_FILE"
+}
+
+# Bind the second Dropbear to the current Wi-Fi address, not 0.0.0.0: this is
+# what keeps the USB address served only by the platform's supervisor, so
+# ssh_usb_no can turn USB SSH off without a firewall.
+start_wifi()
+{
+    ip=$(wifi_ip)
+    if [ -z "$ip" ]; then
+        stop_wifi
+        return 1
+    fi
+    want=key
+    password_auth && want=password
+    if wifi_alive && [ "$(cat "$WIFI_IP_FILE" 2>/dev/null || :)" = "$ip" ] &&
+       [ "$(cat "$WIFI_POLICY_FILE" 2>/dev/null || :)" = "$want" ]; then
+        return 0
+    fi
+    stop_wifi
+    mkdir -p "${WIFI_LOG%/*}" 2>/dev/null || :
+    if password_auth; then
+        setsid "$DROPBEAR" -F -E -R -j -k -p "$ip:22" -K 10 -I 600 \
+            -P "$WIFI_PID" </dev/null >"$WIFI_LOG" 2>&1 &
+    else
+        setsid "$DROPBEAR" -F -E -R -s -g -j -k -p "$ip:22" -K 10 -I 600 \
+            -P "$WIFI_PID" </dev/null >"$WIFI_LOG" 2>&1 &
+    fi
+    i=0
+    while [ ! -s "$WIFI_PID" ] && [ "$i" -lt 25 ]; do
+        sleep 0.2
+        i=$((i + 1))
+    done
+    if wifi_alive; then
+        printf '%s\n' "$ip" > "$WIFI_IP_FILE"
+        printf '%s\n' "$want" > "$WIFI_POLICY_FILE"
+        log "wifi: SSH on $ip:22 ($want)"
+        return 0
+    fi
+    log "wifi: could not bind $ip:22 (see $WIFI_LOG)"
+    return 1
+}
+
+# The platform's USB daemon is key-only and refuses to start without an
+# owner key. With a password configured, the Podium listener replaces it on
+# 10.42.0.1; without one, the platform daemon keeps USB.
+our_usb_alive()
+{
+    [ -s "$USB_PID" ] || return 1
+    pid=$(cat "$USB_PID" 2>/dev/null) || return 1
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null &&
+        [ "$(cat "/proc/$pid/comm" 2>/dev/null || :)" = dropbear ]
+}
+
+stop_our_usb()
+{
+    if our_usb_alive; then
+        pid=$(cat "$USB_PID")
+        kill "$pid" 2>/dev/null || :
+        i=0
+        while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 10 ]; do
+            sleep 0.2
+            i=$((i + 1))
+        done
+        kill -9 "$pid" 2>/dev/null || :
+    fi
+    rm -f "$USB_PID" "$USB_IP_FILE"
+}
+
+usb_ip()
+{
+    ip -4 addr show dev usb0 2>/dev/null |
+        sed -n 's/.*inet \([0-9][0-9.]*\).*/\1/p' | head -n1
+}
+
+start_our_usb()
+{
+    ip=$(usb_ip)
+    if [ "$ip" != 10.42.0.1 ]; then
+        stop_our_usb
+        return 1
+    fi
+    if our_usb_alive && [ "$(cat "$USB_IP_FILE" 2>/dev/null || :)" = "$ip" ]; then
+        return 0
+    fi
+    stop_our_usb
+    mkdir -p "${USB_LOG%/*}" 2>/dev/null || :
+    setsid "$DROPBEAR" -F -E -R -j -k -p "$ip:22" -K 10 -I 600 \
+        -P "$USB_PID" </dev/null >"$USB_LOG" 2>&1 &
+    i=0
+    while [ ! -s "$USB_PID" ] && [ "$i" -lt 25 ]; do
+        sleep 0.2
+        i=$((i + 1))
+    done
+    if our_usb_alive; then
+        printf '%s\n' "$ip" > "$USB_IP_FILE"
+        log "usb: SSH on $ip:22 (password and key)"
+        return 0
+    fi
+    log "usb: could not bind $ip:22 (see $USB_LOG)"
+    return 1
+}
+
+supervisor_alive()
+{
+    [ -s "$SUPERVISOR_PID" ] || return 1
+    pid=$(cat "$SUPERVISOR_PID" 2>/dev/null) || return 1
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+stop_supervisor()
+{
+    supervisor_alive || return 0
+    "$SSH_INIT" stop >/dev/null 2>&1 || :
+    log "usb: SSH supervisor stopped"
+}
+
+start_supervisor()
+{
+    supervisor_alive && return 0
+    "$SSH_INIT" start >/dev/null 2>&1 || :
+}
+
+usb_any_alive() { supervisor_alive || our_usb_alive; }
+
+stop_usb()
+{
+    stop_our_usb
+    stop_supervisor
+}
+
+start_usb()
+{
+    if password_auth; then
+        stop_supervisor
+        start_our_usb
+    else
+        stop_our_usb
+        start_supervisor
+    fi
+}
+
+apply()
+{
+    no=0
+    usb_no=0
+    present ssh_no && no=1
+    present ssh_usb_no && usb_no=1
+
+    if [ "$no" = 1 ]; then
+        stop_wifi
+        stop_usb
+        mode=none
+    elif [ "$usb_no" = 1 ]; then
+        stop_usb
+        start_wifi
+        mode=wifi
+    else
+        start_usb
+        start_wifi
+        mode=both
+    fi
+
+    old=$(cat "$MODE_FILE" 2>/dev/null || echo unknown)
+    if [ "$old" != "$mode" ]; then
+        log "mode $old -> $mode (ssh_no=$no ssh_usb_no=$usb_no)"
+        printf '%s\n' "$mode" > "$MODE_FILE" 2>/dev/null || :
+    fi
+}
+
+status()
+{
+    printf 'card=%s\n' "$CARD"
+    printf 'ssh_no=%s\n' "$(present ssh_no && echo yes || echo no)"
+    printf 'ssh_usb_no=%s\n' "$(present ssh_usb_no && echo yes || echo no)"
+    printf 'wifi_ip=%s\n' "$(wifi_ip)"
+    printf 'password_auth=%s\n' "$(password_auth && echo yes || echo no)"
+    printf 'wifi_ssh=%s\n' "$(wifi_alive && echo running || echo stopped)"
+    printf 'usb_ssh=%s\n' "$(usb_any_alive && echo running || echo stopped)"
+    if our_usb_alive; then
+        printf 'usb_listener=password\n'
+    elif supervisor_alive; then
+        printf 'usb_listener=platform-key\n'
+    else
+        printf 'usb_listener=none\n'
+    fi
+    printf 'watcher=%s\n' "$([ -s "$WATCH_PID" ] && kill -0 "$(cat "$WATCH_PID")" 2>/dev/null && echo running || echo stopped)"
+    printf 'mode=%s\n' "$(cat "$MODE_FILE" 2>/dev/null || echo unknown)"
+}
+
+# Read flags from the iPod disk's FAT32 root. Called after USB disk mode has
+# detached the mass-storage function and before the guest starts again.
+import_disk()
+{
+    dev=${1:-$("$DRIVE" path 2>/dev/null || :)}
+    [ -n "$dev" ] || { log "disk: no vPod drive"; return 1; }
+    out=$("$FLAGDISK" "$dev" 2>/dev/null)
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        log "disk: cannot read $dev; keeping the previous import"
+        return 1
+    fi
+    mkdir -p "$DISK" 2>/dev/null || return 1
+    rm -f "$DISK/ssh_no" "$DISK/ssh_usb_no"
+    for f in $out; do
+        case "$f" in
+        ssh_no|ssh_usb_no) : > "$DISK/$f" ;;
+        esac
+    done
+    log "disk: imported ${out:-no flags} from $dev"
+    apply
+}
+
+watch()
+{
+    if [ -s "$WATCH_PID" ]; then
+        pid=$(cat "$WATCH_PID" 2>/dev/null || :)
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            echo "podium-flags: already running as $pid" >&2
+            return 0
+        fi
+        rm -f "$WATCH_PID"       # a pid file left by an unclean stop
+    fi
+    # S51 and S90conduit both start the watcher at boot. mkdir is the atomic
+    # single-instance gate; the pid file alone has a check-then-write race.
+    if ! mkdir "$WATCH_LOCK" 2>/dev/null; then
+        # A competing start may have the lock but not yet its pid file.
+        sleep 0.3
+        if [ -s "$WATCH_PID" ] &&
+           kill -0 "$(cat "$WATCH_PID" 2>/dev/null || :)" 2>/dev/null; then
+            echo "podium-flags: already running as $(cat "$WATCH_PID")" >&2
+            return 0
+        fi
+        # A lock left by an unclean stop. Taking it over is safe once the
+        # pid file is absent or its process is dead.
+        rmdir "$WATCH_LOCK" 2>/dev/null || {
+            echo "podium-flags: watcher lock is held" >&2
+            return 0
+        }
+        mkdir "$WATCH_LOCK" 2>/dev/null || return 0
+    fi
+    mkdir -p "${LOG%/*}" 2>/dev/null || :
+    printf '%s\n' "$$" > "$WATCH_PID"
+    # The trap must exit, not only remove the file: a TERM that returns to
+    # the loop would leave a watcher running after S51 stop. Remove the lock
+    # too so the next boot/start is not refused by a cleanly stopped watcher.
+    trap 'rm -f "$WATCH_PID"; rmdir "$WATCH_LOCK" 2>/dev/null || :; exit 0' EXIT INT TERM
+    while :; do
+        apply
+        sleep 2
+    done
+}
+
+case "${1:-}" in
+apply)
+    apply
+    ;;
+watch)
+    watch
+    ;;
+status)
+    status
+    ;;
+allow)
+    case "${2:-}" in
+    usb)
+        present ssh_no && exit 1
+        present ssh_usb_no && exit 1
+        exit 0
+        ;;
+    wifi)
+        present ssh_no && exit 1
+        exit 0
+        ;;
+    *)
+        echo "usage: podium-flags allow usb|wifi" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+import-disk)
+    shift
+    import_disk "$@"
+    ;;
+*)
+    sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac
