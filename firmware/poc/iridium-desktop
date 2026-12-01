@@ -190,6 +190,10 @@ run_session() {
     log "starting for $user"
     [ -e /dev/uinput ] || insmod "$KMOD/uinput.ko" 2>/dev/null
     bind_host
+    # Sound: the device nodes are root's only; for the session they belong
+    # to the desktop's audio group (restored when it ends).
+    agid=$(awk -F: '$1 == "audio" { print $3 }' "$ROOT/etc/group")
+    [ -n "$agid" ] && chgrp "$agid" /dev/snd/* 2>/dev/null && chmod 660 /dev/snd/* 2>/dev/null
     mount_vpod "$user"
     backlight_on
 
@@ -240,6 +244,7 @@ run_session() {
     done
     log "session ended; tidying up"
     kill_session
+    chgrp 0 /dev/snd/* 2>/dev/null; chmod 600 /dev/snd/* 2>/dev/null
     umount_vpod
     unbind_host
     log "stopped"

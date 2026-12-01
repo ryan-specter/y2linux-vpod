@@ -17,6 +17,11 @@
  *                      closes.
  *   Menu + Play, 2 s   leave the desktop (the program exits with status 0)
  *
+ * It also routes the desktop's sound, as the iPod front end does for the
+ * guests: the speaker, or the headphones while a plug is in the jack (or the
+ * output chosen in Music plays on: "speaker" or "headphones" in
+ * /data/podium/audio-route), at a level suited to each.
+ *
  * Type here shows the wheel keyboard of the Iridium menu by the pointer: the
  * wheel picks a character, Center types it into the focused window, Left is
  * Backspace, Right a space, Play switches the set (abc, ABC, 123, symbols,
@@ -223,6 +228,62 @@ static int open_inputs(int *fds)
     }
     closedir(d);
     return n;
+}
+
+/* ---- sound: the speaker or the headphones ---- */
+
+#define AUDIO_ROUTE "/data/podium/audio-route"
+/* Master for each output, in dB: the speaker's comfortable top and a quiet
+ * headphone level (the headphone amplifier is loud at full scale); apps set
+ * their own volume below these. */
+#define SPEAKER_DB    "-12dB"
+#define HEADPHONE_DB  "-30dB"
+
+/* Run amixer on card 0 with sset NAME VALUE (output discarded). */
+static void amixer(const char *name, const char *value)
+{
+    char cmd[128];
+    snprintf(cmd, sizeof cmd, "amixer -q -c 0 sset '%s' '%s' >/dev/null 2>&1", name, value);
+    if (system(cmd) != 0) { /* a missing control is not fatal */ }
+}
+
+/* Route the sound: headphones when plugged is 1, else the speaker; a choice
+ * in the route file wins over the jack. */
+static void audio_route(int plugged)
+{
+    char line[64] = "";
+    FILE *f = fopen(AUDIO_ROUTE, "re");
+    if (f) { if (!fgets(line, sizeof line, f)) line[0] = 0; fclose(f); }
+    if (!strncmp(line, "speaker", 7)) plugged = 0;
+    else if (!strncmp(line, "headphones", 10)) plugged = 1;
+    amixer("Speaker", plugged ? "off" : "on");
+    amixer("Headphone", plugged ? "on" : "off");
+    amixer("Master", plugged ? HEADPHONE_DB : SPEAKER_DB);
+}
+
+/* The headphone jack's input device (a switch), or -1; the route is set
+ * from its state now. */
+static int open_jack(void)
+{
+    DIR *d = opendir("/dev/input");
+    struct dirent *e;
+    int fd = -1;
+    while (d && (e = readdir(d)) && fd < 0) {
+        char path[300], name[128] = "";
+        if (strncmp(e->d_name, "event", 5)) continue;
+        snprintf(path, sizeof path, "/dev/input/%s", e->d_name);
+        int k = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (k < 0) continue;
+        ioctl(k, EVIOCGNAME(sizeof name - 1), name);
+        if (strstr(name, "Headphone")) fd = k; else close(k);
+    }
+    if (d) closedir(d);
+    unsigned long sw[SW_MAX / (8 * sizeof(long)) + 1];
+    memset(sw, 0, sizeof sw);
+    if (fd >= 0) ioctl(fd, EVIOCGSW(sizeof sw), sw);
+    audio_route(fd >= 0 && ((sw[SW_HEADPHONE_INSERT / (8 * sizeof(long))] >>
+                             (SW_HEADPHONE_INSERT % (8 * sizeof(long)))) & 1));
+    return fd;
 }
 
 /* ---- a minimal X11 client: one floating window drawn with PutImage ---- */
@@ -481,7 +542,6 @@ static const char *const SETS[] = {
     "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789",
     "!@#$%^&*()-_=+.,:;?/'\"[]{}<>|\\`~",
 };
-static const char *const SET_NAMES[] = { "abc", "ABC", "123", "#+=", "keys" };
 static const struct { const char *label; int key; } KEYS[] = {
     { "Enter", KEY_ENTER }, { "Tab", KEY_TAB }, { "Esc", KEY_ESC }, { "Del", KEY_BACKSPACE },
     { "Left", KEY_LEFT }, { "Right", KEY_RIGHT }, { "Up", KEY_UP }, { "Down", KEY_DOWN },
@@ -489,24 +549,28 @@ static const struct { const char *label; int key; } KEYS[] = {
 #define N_SETS 5
 #define N_KEYS (int)(sizeof KEYS / sizeof KEYS[0])
 
-/* How many choices set s has. */
-static int set_size(int s) { return s == 4 ? N_KEYS : (int)strlen(SETS[s]); }
+/* How many choices set s has: in the character sets, Enter comes first (one
+ * turn back from the first character, as the strip wraps), then the
+ * characters; the keys set is its own list. */
+static int set_size(int s) { return s == 4 ? N_KEYS : (int)strlen(SETS[s]) + 1; }
 
 /* Label of choice i of set s (into buf). */
 static const char *choice(int s, int i, char *buf)
 {
     if (s == 4) return KEYS[i].label;
-    buf[0] = SETS[s][i]; buf[1] = 0;
+    if (i == 0) return "Enter";
+    buf[0] = SETS[s][i - 1]; buf[1] = 0;
     return buf;
 }
 
-/* Draw the keyboard: what was typed since it opened, the strip with the
- * chosen character large, and the hints; show it by the pointer. */
+/* Draw the keyboard: what was typed since it opened, the sets as tabs (the
+ * current one marked), the strip with the chosen character large, and the
+ * hints; show it by the pointer. */
 static void draw_osk(int set, int pos, const char *typed)
 {
-    char hint[64], buf[2];
-    int n = set_size(set), cell = set == 4 ? 70 : 36;
-    g_w = 440; g_h = 150;
+    char buf[2];
+    int n = set_size(set);
+    g_w = 440; g_h = 178;
     fill(0, 0, g_w, g_h, C_RULE);
     fill(1, 1, g_w - 2, g_h - 2, C_GROUND);
     /* the typed text, its end in view */
@@ -516,21 +580,41 @@ static void draw_osk(int set, int pos, const char *typed)
     fill(13, 11, g_w - 26, 28, 0xFFFFFFu);
     text(&UI_SMALL, 20, 31, shown, C_INK);
     fill(21 + text_w(&UI_SMALL, shown), 15, 2, 20, C_SEL_BOT);
-    /* the strip */
-    int sy = 50;
-    vgrad(g_w / 2 - cell / 2, sy, cell, 46, C_SEL_TOP, C_SEL_BOT);
-    int span = set == 4 ? 2 : 5;
-    for (int d = -span; d <= span; d++) {
-        const char *l = choice(set, ((pos + d) % n + n) % n, buf);
-        if (!strcmp(l, " ")) l = "_";
-        const struct ui_font *f = set == 4 ? &UI_SMALL : &UI_ROW;
-        int lw = text_w(f, l);
-        text(f, g_w / 2 + d * cell - lw / 2, sy + 31, l,
-             d == 0 ? C_ON_SEL : (d == -1 || d == 1) ? C_INK : C_SOFT);
+    /* the sets, as tabs: Play moves to the next one */
+    static const char *const TAB[] = { "abc", "ABC", "123", "#+=", "Enter, Tab, arrows" };
+    int tx = 12;
+    for (int i = 0; i < N_SETS; i++) {
+        int tw = text_w(&UI_SMALL, TAB[i]) + 16;
+        if (i == set) vgrad(tx, 46, tw, 24, C_SEL_TOP, C_SEL_BOT);
+        else fill(tx, 46, tw, 24, 0xE6E8EBu);
+        text(&UI_SMALL, tx + 8, 64, TAB[i], i == set ? C_ON_SEL : C_INK);
+        tx += tw + 6;
     }
-    text(&UI_SMALL, 12, 120, "Center: type   Left: delete   Right: space", C_SOFT);
-    snprintf(hint, sizeof hint, "Play: %s   Menu: close", SET_NAMES[(set + 1) % N_SETS]);
-    text(&UI_SMALL, 12, 142, hint, C_SOFT);
+    /* the strip: a word (Enter, Tab...) takes a wider cell */
+    int sy = 78, mid = g_w / 2;
+    const char *cur = choice(set, pos, buf);
+    int cw = strlen(cur) > 1 ? text_w(&UI_SMALL, cur) + 24 : 40;
+    vgrad(mid - cw / 2, sy, cw, 46, C_SEL_TOP, C_SEL_BOT);
+    for (int side = -1; side <= 1; side += 2) {
+        int x = side < 0 ? mid - cw / 2 : mid + cw / 2;
+        for (int d = 1; d <= 8; d++) {
+            char b2[2];
+            const char *l = choice(set, ((pos + side * d) % n + n) % n, b2);
+            int word = strlen(l) > 1;
+            const struct ui_font *f = word ? &UI_SMALL : &UI_ROW;
+            int w = word ? text_w(f, l) + 16 : 36;
+            if (side < 0) x -= w;
+            if (x < 4 || x + w > g_w - 4) break;
+            text(f, x + (w - text_w(f, l)) / 2, sy + 31, l, d == 1 ? C_INK : C_SOFT);
+            if (side > 0) x += w;
+        }
+    }
+    {
+        const struct ui_font *f = strlen(cur) > 1 ? &UI_SMALL : &UI_ROW;
+        text(f, mid - text_w(f, cur) / 2, sy + 31, cur, C_ON_SEL);
+    }
+    text(&UI_SMALL, 12, 148, "Center: type   Left: delete   Right: space", C_SOFT);
+    text(&UI_SMALL, 12, 170, "Play: next set   Menu: close", C_SOFT);
     show_near_pointer();
 }
 
@@ -589,6 +673,10 @@ static void osk_type(int kfd)
         if (KEYS[s.pos].key == KEY_BACKSPACE && s.typed[0]) s.typed[strlen(s.typed) - 1] = 0;
         return;
     }
+    if (s.pos == 0) {                           /* Enter, first in every set */
+        tap(kfd, KEY_ENTER, 0);
+        return;
+    }
     const char *c = choice(s.set, s.pos, buf);
     int shift, key = ascii_key((unsigned char)c[0], &shift);
     if (key < 0) return;
@@ -613,7 +701,7 @@ static void key_popup(int mfd, int kfd, const struct input_event *ev)
                 emit(mfd, EV_KEY, BTN_RIGHT, 1); syn(mfd);
                 emit(mfd, EV_KEY, BTN_RIGHT, 0); syn(mfd);
             } else if (s.sel == 1) {            /* Type here */
-                s.mode = OSK; s.set = 0; s.pos = 0; s.typed[0] = 0;
+                s.mode = OSK; s.set = 0; s.pos = 1; s.typed[0] = 0;
                 draw_osk(s.set, s.pos, s.typed);
             } else {
                 g_stop = 2;                     /* Leave desktop */
@@ -641,7 +729,7 @@ static void key_popup(int mfd, int kfd, const struct input_event *ev)
         if (k + 1 < sizeof s.typed) { s.typed[k] = ' '; s.typed[k + 1] = 0; }
         break;
     }
-    case KEY_PLAYPAUSE: s.set = (s.set + 1) % N_SETS; s.pos = 0; break;
+    case KEY_PLAYPAUSE: s.set = (s.set + 1) % N_SETS; s.pos = s.set == 4 ? 0 : 1; break;
     case KEY_BACK: x_hide(); s.mode = POINT; return;
     default: return;
     }
@@ -706,10 +794,20 @@ int main(int argc, char **argv)
     fclose(stdout);
 
     memset(&s, 0, sizeof s);
+    int jack = open_jack();
     while (!g_stop) {
-        struct pollfd p[MAX_INPUTS];
+        struct pollfd p[MAX_INPUTS + 1];
         for (int i = 0; i < n; i++) { p[i].fd = fds[i]; p[i].events = POLLIN; p[i].revents = 0; }
-        if (poll(p, (nfds_t)n, TICK_MS) < 0 && errno != EINTR) break;
+        p[n].fd = jack; p[n].events = POLLIN; p[n].revents = 0;
+        if (poll(p, (nfds_t)(n + 1), TICK_MS) < 0 && errno != EINTR) break;
+        if (jack >= 0 && (p[n].revents & POLLIN)) {     /* a plug went in or out */
+            struct input_event je[16];
+            ssize_t got = read(jack, je, sizeof je);
+            for (ssize_t k = 0; k + (ssize_t)sizeof *je <= got; k += (ssize_t)sizeof *je) {
+                const struct input_event *e = &je[k / (ssize_t)sizeof *je];
+                if (e->type == EV_SW && e->code == SW_HEADPHONE_INSERT) audio_route(e->value != 0);
+            }
+        }
         for (int i = 0; i < n; i++) {
             struct input_event ev[32];
             ssize_t got;

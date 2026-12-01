@@ -58,11 +58,19 @@ virtual keyboard (uinput):
 | Center held | a menu by the pointer: Secondary click, Type here, Leave desktop |
 | Menu + Play held 2 s | leave the desktop |
 
-**Type here** shows the wheel keyboard by the pointer: the wheel picks a
-character, Center types it into the focused window, Left deletes, Right is a
-space, Play switches abc / ABC / 123 / symbols / keys (Enter, Tab, Esc, the
-arrows), Menu closes it. The menu and keyboard are drawn by the pointer
-program itself over the X server's socket, in the Iridium menu's style.
+**Type here** shows the wheel keyboard by the pointer. Its tabs show the
+sets: abc, ABC, 123, symbols, and Enter, Tab, arrows; Play moves to the next
+set. The wheel picks from the strip (Enter is one turn back from the first
+character in every set), Center types it into the focused window, Left
+deletes, Right is a space, Menu closes the keyboard. The menu and keyboard
+are drawn by the pointer program itself over the X server's socket, in the
+Iridium menu's style.
+
+**Sound**: apps play through the Y2's own output (ALSA; Rhythmbox, for
+example, plays the iPod drive's music). The speaker plays, or the
+headphones while a plug is in the jack, or the output chosen in Music plays
+on; the launcher opens the sound devices to the desktop's audio group for
+the session.
 
 The panel's first launcher is **Applications** (every installed app); the
 last one, and the desktop icon, is **Leave desktop**.
