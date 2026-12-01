@@ -959,6 +959,19 @@ static void hal_held_key(void)
 
 static long long menu_down_ms;   /* when Menu went down, 0 when it is up */
 static int key_trace = -1;       /* PODIUM_KEY_TRACE: log every key event */
+static int vol_invert = -1;      /* /data/podium/vol-invert or PODIUM_VOL_INVERT=1 */
+
+/*
+ * Return 1 when volume button wheel polarity is inverted so Vol+ scrolls up
+ * instead of clockwise (Volume Up on Now Playing). Cached on first check.
+ */
+static int vol_wheel_inverted(void)
+{
+    if (vol_invert < 0)
+        vol_invert = (getenv("PODIUM_VOL_INVERT") != NULL ||
+                      access("/data/podium/vol-invert", F_OK) == 0) ? 1 : 0;
+    return vol_invert;
+}
 
 /* Leave the guest once Menu has been held long enough. Called from the main
  * loop, which polls input every 50 ms. */
@@ -1095,7 +1108,8 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     /* Any button (not the wheel) lights a locked, dark panel, as a real
      * iPod shows its hold screen; the device stays locked. */
     if (event->value == 1 && (event->code == KEY_ENTER || event->code == KEY_BACK || event->code == KEY_LEFT ||
-                              event->code == KEY_RIGHT || event->code == KEY_PLAYPAUSE))
+                              event->code == KEY_RIGHT || event->code == KEY_PLAYPAUSE ||
+                              event->code == KEY_VOLUMEUP || event->code == KEY_VOLUMEDOWN))
         hal_held_key();
 
     /* Page-up/down are the wheel's accelerated detents; send several steps so
@@ -1105,8 +1119,23 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
      * hold switch is on, as on the iPod. */
     if (event->value != 0 && !hal.held &&
         (event->code == KEY_UP || event->code == KEY_DOWN || event->code == KEY_PAGEUP ||
-         event->code == KEY_PAGEDOWN || (event->value == 1 && event->code != KEY_POWER)))
+         event->code == KEY_PAGEDOWN || event->code == KEY_VOLUMEUP || event->code == KEY_VOLUMEDOWN ||
+         (event->value == 1 && event->code != KEY_POWER)))
         click();
+
+    /* Hardware volume buttons act as click-wheel steps in vPod mode so users
+     * can adjust guest volume from the Now Playing screen or scroll menus.
+     * Default polarity: Vol+ -> clockwise ('e', volume up / list down) and
+     * Vol- -> anticlockwise ('q', volume down / list up); vol-invert swaps. */
+    if (event->code == KEY_VOLUMEUP || event->code == KEY_VOLUMEDOWN) {
+        if (event->value == 0)
+            return;
+        int up = (event->code == KEY_VOLUMEUP);
+        if (vol_wheel_inverted())
+            up = !up;
+        runner_key(runtime, up ? 'e' : 'q');
+        return;
+    }
 
     if (event->code == KEY_PAGEUP || event->code == KEY_PAGEDOWN) {
         char key = event->code == KEY_PAGEUP ? 'q' : 'e';

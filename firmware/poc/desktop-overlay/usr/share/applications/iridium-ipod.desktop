@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=iPod software
+Comment=Start the retail iPod software (vPod session)
+Exec=/usr/bin/iridium-switch ipod
+Icon=multimedia-player
+Terminal=false
+Categories=AudioVideo;Player;

@@ -40,3 +40,6 @@ tools/ipod-sync/ipod-sync
 firmware/poc/iridium-ipsw
 firmware/poc/podium-conduit.test
 firmware/poc/iridium-fatmove
+firmware/poc/iridium-panel
+firmware/poc/iridium-splash
+firmware/poc/iridium-voice

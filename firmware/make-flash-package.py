@@ -179,6 +179,17 @@ def inject(image: Path, stage: Path, stamp: str) -> int:
              # script.
              'ln /etc/init.d/S90reborn /etc/init.d/reborn.disabled',
              'unlink /etc/init.d/S90reborn']
+    # Preserve upstream /usr/libexec/reborn-splash before replacing with Iridium splash.
+    # Copy via host temp file rather than debugfs "ln" because debugfs "rm" frees the inode.
+    if (stage / "usr/libexec/reborn-splash").is_file() and exists("/usr/libexec/reborn-splash") and not exists("/usr/libexec/reborn-splash.y2linux"):
+        orig_splash = stage.parent / "reborn-splash.y2linux"
+        subprocess.run(["debugfs", "-R", f'dump "/usr/libexec/reborn-splash" "{orig_splash}"', str(image)],
+                       capture_output=True, check=True)
+        cmds += [f'write "{orig_splash}" "/usr/libexec/reborn-splash.y2linux"',
+                 'sif "/usr/libexec/reborn-splash.y2linux" mode 0100755',
+                 'sif "/usr/libexec/reborn-splash.y2linux" uid 0',
+                 'sif "/usr/libexec/reborn-splash.y2linux" gid 0']
+
     # "rm" of a file that is not there yet is reported but harmless: run the
     # removals on their own, ignoring their errors, then the rest.
     removals = "\n".join(c for c in cmds if c.startswith("rm ")) + "\n"
@@ -310,11 +321,13 @@ if __name__ == "__main__":
     sys.exit(main())
 '''
 
-GUIDE = """# Y2Linux with the vPod: flashing
+GUIDE = """# Iridium for Innioasis Y2 (built on Y2Linux & Reborn): flashing
 
-This folder is a Y2Linux {version} release whose system image also carries
-the vPod (the iPod software, Rockbox and the selector), built {date} from
-your own IPSW and Rockbox zip. It is for your own player only.
+This folder is an Iridium release (built on Y2Linux {version} and including
+Reborn, with credits in Settings -> About this player and on the boot splash)
+whose system image carries the vPod compatibility layer (iPod software and
+Rockbox), Gemini Voice/AI desktop tools, and modular self-repair (`iridium-repair`),
+built {date} from your own IPSW and Rockbox zip. It is for your own player only.
 
 What is written: BOOTIMG, RECOVERY, ANDROID (Y2ROOT.img) and USRDATA
 (Y2DATA.img), the same partitions as the plain Y2Linux release. Preloader,
@@ -347,12 +360,15 @@ reads and checks the targets without writing.) It works in one connection:
 it reads each target first and stops, with nothing written, unless it holds
 what that partition holds; every write is read back and compared.
 
-## First start
+## First start & updates
 
-The selector appears (iPod / Rockbox / Linux). The first start copies the
-vPod's files to /data/podium (about 50 MB, a few seconds). A Y2Linux
-update over Wi-Fi replaces the system image and removes the vPod again:
-flash this package (or a newer one) afterwards.
+The Iridium boot splash crediting Y2Linux & Reborn gives way to the selector
+(iPod / Rockbox / Desktop / Reborn). The first start copies vPod runtime
+files to /data/podium and snapshots Iridium's modular overlay into
+/data/iridium/overlay via `iridium-repair`. If an upstream Y2Linux/Reborn OTA
+overwrites rootfs components while retaining /data, `iridium-repair` restores
+Iridium's layer automatically without deleting upstream Reborn tools or new
+trust keys.
 """
 
 
@@ -417,6 +433,12 @@ def main() -> int:
         inst.stage_rockbox_builds(stage, args.rockbox_build)
         for src, rel, mode in inst.BUILT:
             inst.put(stage, rel, src.read_bytes(), mode)
+        splash_bin = Path(__file__).resolve().parent / "poc" / "iridium-splash"
+        if splash_bin.is_file():
+            inst.put(stage, "usr/libexec/reborn-splash", splash_bin.read_bytes(), 0o755)
+        pub_key = Path(__file__).resolve().parent / "iridium-release.pub"
+        if pub_key.is_file():
+            inst.put(stage, "usr/share/podium/iridium-release.pub", pub_key.read_bytes(), 0o644)
         if not args.no_owner_key:       # a public package carries nobody's key
             inst.stage_owner_key(stage, args.key)
         # SSH is off by default. The flag is a normal file on the card/disk, so

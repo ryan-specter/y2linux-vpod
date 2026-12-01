@@ -110,6 +110,61 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 18:22 Antigravity (live on the Y2; took over stale
+  `freebuff desktop-install 1796146082` >42 min old with zero active Freebuff
+  processes; lock `antigravity gemini-vnc-iridium` released; player on Iridium
+  selector with `/data/iridium/vnc-mode` = `mirror`, `/data/podium/autoboot`
+  absent, `podium-conduit`, `podium-usbd`, and `podium-flags` running):
+  **Fixed the Remote VNC screen trap and delivered the Gemini/Node/Splash/Repair
+  platform (`iridium-r2`).**
+  **Remote VNC screen & escape fix (`iridium-panel.c`, `iridium-desktop`,
+  `podium-conduit.c`):** in `remote` (`Xvfb` + `x11vnc`) mode, `iridium-desktop`
+  no longer starts `iridium-pointer` (which previously grabbed navigation keys
+  away from the panel), and defaults `vnc-mode` to `mirror` (480x360 on-device
+  panel). `iridium-panel` (`d7429e56e09558cf387a4867cac68d70`) renders directly
+  on `/dev/fb0` (zero `fork()` zombies), shows live TCP `:5900` state, IP, VNC
+  password, AI Companion URL, and 4 interactive actions (`Switch to local
+  screen`, `Return to Iridium menu`, `Stop & disable VNC`, `Sleep display`),
+  with 1 s hotplug input scan, `Menu` (`KEY_BACK`/`KEY_MENU`/`KEY_ESC`) direct
+  exit, hardware Volume+/-, and forced unblank (`fb0/blank=0`) on every exit.
+  Verified live on Y2: `Remote VNC` screen captured cleanly, `Menu` returned
+  straight to selector (`status 0x0`, zero zombies, `BLANK=0`), and row 0
+  (`Switch to local screen`) transitioned seamlessly into `Xorg :0` `mirror`
+  mode.
+  **Gemini Voice & AI (`iridium-voice.c` -> `c96ea56b9b7a1d67ef1d4720e071dad4`):**
+  static 434K daemon using current Gemini Interactions API (`POST /v1beta/interactions`,
+  `Api-Revision: 2026-05-20`), API key + OAuth 2.0 PKCE setup, X11 focus
+  inspection + X11 XTEST typing (`XTestFakeInput`, fallback `/run/iridium/type.fifo`),
+  token-boundary shell safety guardrails, and `:7420` Companion Web UI (needed
+  locally because card 0 only has `FM Capture` dummy DAI). Verified live on Y2:
+  `VmRSS: 428 kB`, `/api/status` `"x11_connected":true`, `/setup` HTTP 200, and
+  `/api/type` XTEST typing `{"ok":true}` into both `Xvfb` and `Xorg`; live Gemini
+  cloud inference awaits user credentials.
+  **Node.js, npm & AI shell:** installed Alpine `nodejs v24.22.3` and
+  `npm 11.12.1` inside `/data/iridium/desktop` (after clearing desktop caches;
+  `.config` kept, `17.0M` free on `/data`), `@google/gemini-cli 0.71.1`
+  (`gemini`) onto `/media/sd/.iridium/apps.img` (`/opt/apps/npm-global`), plus
+  `iridium-ai` and `/usr/local/bin/freebuff` wrapper (upstream `freebuff` npm is
+  `x64`/`arm64` native only).
+  **Boot splash, volume buttons & modular self-repair:** `iridium-splash`
+  (`ae99fe77a8c47ec0dde8e6e24ac02bfc`) replaces the Reborn logo in `BOOTIMG`,
+  `RECOVERY`, and `/usr/libexec/reborn-splash` (`.y2linux` backup preserved)
+  while crediting Y2Linux & Reborn on the splash and in `Settings > About this
+  player`. `iridium-repair` (`05c180ae0feea7f6fe3cf44a2391423c`, snapshot at
+  `/data/iridium/overlay`, `/data/iridium/repair.sh`) verified offline and live
+  (18 files); `S90conduit` (`fe20a48d4f33a361cd4d18e3b164f169`) guards rootfs
+  without overwriting Reborn core or new upstream trust keys. Hardware volume
+  buttons wired in `podium-conduit` (`9b661a7867ae9692d3f37a4b0230beb0`),
+  `iridium-pointer` (`2e6cb5ac4683a21cc25889935febfae2`), `iridium-panel`, and
+  `podium-emulator` (`cb20421984e2927f6f27d1891008b8e8`, smoke-launched cleanly
+  to `runner-y2`). Not tested live: rebooting into patched `BOOTIMG` splash and
+  pressing physical Volume+/- keys by hand.
+  **Release `iridium-r2` (`1.0.0-beta.9.3.42-iridium.2`, seq `19902`):** built
+  with `--no-owner-key`, sanitized `desktop-root.tar`, cached IPSW/Rockbox/radio,
+  and signed OTA update (`e2fsck -fn` clean on `Y2ROOT.img` & `Y2DATA.img`, 28
+  `SHA256SUMS` ok, `BOOTIMG`/`RECOVERY` splash verified, `Iridium-1.0.0-beta.9.3.42-r2-first-flash.zip`
+  329 MB), pushed to `origin/iridium` and published on GitHub Releases.
+
 - 2026-12-01 17:25 Freebuff (live on the Y2; lock `freebuff vpod-persist`
   released; player in `desktop` at the selector, conduit running, emulator
   `e02e6c72`; **retail OS cold-boot verified to its own menu**):

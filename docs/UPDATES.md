@@ -77,6 +77,16 @@ committed, copied into an image, or uploaded. Losing it means a new key,
 which only a new flash (or an update signed with the old key that adds the
 new one) can bring to players.
 
+## Boot Splash Credits and Modular Self-Repair (`iridium-repair`)
+
+Iridium replaces the stock boot splash in `BOOTIMG`, `RECOVERY` (`sbin/reborn-splash`), and rootfs (`/usr/libexec/reborn-splash`, keeping `.y2linux` alongside it) with the static DRM KMS `iridium-splash` showing the Iridium wordmark while explicitly crediting **Y2Linux** and **Reborn**. Credits also appear in **Settings > About this player**.
+
+To keep Iridium cleanly modular over upstream Y2Linux/Reborn changes without overwriting Reborn's core tools (`/usr/bin/reborn`, `/usr/sbin/y2-*`):
+
+- `iridium-repair snapshot` mirrors Iridium's userspace binaries, `S90conduit`, splash binary, update channel, and trust key entry into `/data/iridium/overlay/` (plus a self-contained copy at `/data/iridium/repair.sh` on `/data`, which OTA updates preserve).
+- On boot (`S90conduit`), `/data/iridium/repair.sh check --quiet` verifies SHA-256 sums, confirms `S90reborn` remains `reborn.disabled`, and confirms `iridium-release-20261201` stays in `/etc/y2linux/update-trust.json`.
+- If an upstream update overwrote rootfs files while leaving `/data` intact, `iridium-repair repair` restores Iridium's overlay atomically, backs up any updated upstream `/usr/libexec/reborn-splash` to `.y2linux`, and appends `iridium-release-20261201` back into `update-trust.json` **without removing newly added upstream Y2Linux keys**. You can also run **Tools > System self-repair** from the player's menu.
+
 ## Checked
 
 The packages were checked with Y2Linux's own update core, built in its test

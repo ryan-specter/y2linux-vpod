@@ -58,6 +58,17 @@ start)
         fi
     fi
 
+    # Modular overlay guard: snapshot Iridium files on first boot, or check
+    # and restore Iridium additions if an upstream Y2Linux/Reborn update
+    # replaced rootfs components while keeping /data.
+    REPAIR=/data/iridium/repair.sh
+    [ -x /usr/bin/iridium-repair ] && [ ! -x "$REPAIR" ] && REPAIR=/usr/bin/iridium-repair
+    if [ -x /usr/bin/iridium-repair ] && [ ! -f /data/iridium/overlay/MANIFEST ]; then
+        /usr/bin/iridium-repair snapshot >/dev/null 2>&1 || :
+    elif [ -x "$REPAIR" ] && [ -f /data/iridium/overlay/MANIFEST ]; then
+        "$REPAIR" check --quiet || "$REPAIR" repair >/dev/null 2>&1 || :
+    fi
+
     # The MTP responder creates the shared USB gadget asynchronously. S20 can
     # run before its ECM interface exists, which leaves usb0 down and makes
     # the host's ARP requests time out. This script runs after every platform
@@ -179,6 +190,7 @@ start)
     start-stop-daemon -K -x /usr/libexec/reborn-supervise 2>/dev/null || :
     start-stop-daemon -K -x /sbin/reborn-splash 2>/dev/null || :
     start-stop-daemon -K -x /usr/libexec/reborn-splash 2>/dev/null || :
+    start-stop-daemon -K -x /usr/bin/iridium-splash 2>/dev/null || :
 
     # The vPod drive's path for the front end (the card's vPod partition or
     # the drive file); absent without a drive.

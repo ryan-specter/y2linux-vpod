@@ -26,10 +26,12 @@
 #   iridium-desktop vnc-password  print the VNC password (made when absent)
 #   iridium-desktop install-firefox  put Firefox ESR on the apps volume (SD
 #                                 card); needs Wi-Fi
+#   iridium-desktop install-gemini-cli  put @google/gemini-cli onto the apps
+#                                 volume (/opt/apps/npm-global); needs Wi-Fi
 #
 # Files: /data/iridium/desktop (the root), /data/iridium/vnc.pass (0600),
-# /data/iridium/vnc-off (VNC disabled when present), log
-# /data/podium/logs/desktop.log.
+# /data/iridium/vnc-off (VNC disabled when present), /data/iridium/gemini-off
+# (Gemini Voice daemon disabled when present), log /data/podium/logs/desktop.log.
 set -u
 umask 022
 
@@ -37,6 +39,7 @@ ROOT=${IRIDIUM_DESKTOP_ROOT:-/data/iridium/desktop}
 STATE=${IRIDIUM_STATE:-/data/iridium}
 LOG=${IRIDIUM_DESKTOP_LOG:-/data/podium/logs/desktop.log}
 POINTER=${IRIDIUM_POINTER:-/usr/bin/iridium-pointer}
+VOICE=${IRIDIUM_VOICE:-/usr/bin/iridium-voice}
 KMOD=${IRIDIUM_KMOD:-/data/podium/kmod}
 RUN=/run/iridium
 DISPLAY_NUM=0
@@ -77,13 +80,36 @@ bind_host() {
 # "DIR" of /opt/apps/.binds puts /opt/apps/DIR over the desktop's /usr/lib/DIR
 # (Firefox: firefox-esr). Missing volume: nothing happens.
 APPS_IMG=${IRIDIUM_APPS_IMG:-/media/sd/.iridium/apps.img}
+
+# A request to switch to another Iridium experience from inside the desktop
+# (the menu and the panel write /run/iridium/next-mode through
+# iridium-switch). The session ends and the mode is handed to the conduit,
+# which starts it after the desktop is gone. This is how the desktop's own
+# applications menu starts Reborn or the iPod session.
+hand_next_mode() {
+    if [ -f "$RUN/panel-action" ]; then
+        act=$(cat "$RUN/panel-action" 2>/dev/null)
+        rm -f "$RUN/panel-action"
+        if [ "$act" = "mirror" ]; then
+            printf '%s' "desktop" > /data/podium/next-mode
+            log "switching back to local 480x360 desktop panel"
+            return 0
+        fi
+    fi
+    [ -f "$RUN/next-mode" ] || return 0
+    mode=$(cat "$RUN/next-mode" 2>/dev/null)
+    rm -f "$RUN/next-mode"
+    [ -n "$mode" ] || return 0
+    printf '%s' "$mode" > /data/podium/next-mode
+    log "switching to $mode after the desktop"
+}
 mount_apps() {
     [ -f "$APPS_IMG" ] || return 0
     mkdir -p "$ROOT/opt/apps"
     if ! mountpoint -q "$ROOT/opt/apps"; then
         [ -e /dev/loop-control ] || insmod "$KMOD/loop.ko" max_loop=8 2>/dev/null
         loop=$(losetup -f) && losetup "$loop" "$APPS_IMG" &&
-            mount -t ext4 -o noatime "$loop" "$ROOT/opt/apps" || { log "the apps volume did not mount"; return 0; }
+            mount -t ext4 -o rw,noatime "$loop" "$ROOT/opt/apps" || { log "the apps volume did not mount"; return 0; }
         echo "$loop" > "$RUN/apps.loop"
     fi
     [ -f "$ROOT/opt/apps/.binds" ] || return 0
@@ -128,7 +154,41 @@ install_firefox() {
         echo "Firefox could not be installed. Is Wi-Fi on?"
     fi
     # outside a session, leave nothing mounted
-    pidof Xorg >/dev/null || unbind_host
+    pidof Xorg Xvfb >/dev/null || unbind_host
+}
+
+# Install Google Gemini CLI (@google/gemini-cli) onto the SD apps volume
+# (/opt/apps/npm-global) so internal /data storage stays uncluttered.
+install_gemini_cli() {
+    bind_host
+    if [ ! -f "$APPS_IMG" ]; then
+        mkdir -p "$(dirname "$APPS_IMG")"
+        dd if=/dev/zero of="$APPS_IMG" bs=1M count=1536 2>/dev/null || { echo "No room on the SD card."; return 1; }
+        in_root apk add -q e2fsprogs >/dev/null 2>&1
+        in_root mkfs.ext4 -q -F -L IRIDIUM-APPS -m 0 "/media/sd/.iridium/apps.img" || { echo "Could not make the apps volume."; return 1; }
+    fi
+    mount_apps
+    # Ensure apps.img is writable (repair cleanly if prior ungraceful reboot left it ro).
+    if ! mkdir -p "$ROOT/opt/apps/npm-global" 2>/dev/null; then
+        umount_apps
+        mount -o remount,rw "$ROOT/media/sd" 2>/dev/null || :
+        in_root apk add -q e2fsprogs >/dev/null 2>&1
+        in_root e2fsck -fy /media/sd/.iridium/apps.img >>"$LOG" 2>&1 || :
+        mount_apps
+        mkdir -p "$ROOT/opt/apps/npm-global"
+    fi
+    if ! in_root sh -c "command -v npm >/dev/null 2>&1 || apk add --no-cache nodejs npm" >>"$LOG" 2>&1; then
+        echo "Node.js/npm install failed. Check Wi-Fi and /data space."
+        pidof Xorg Xvfb >/dev/null || unbind_host
+        return 1
+    fi
+    if in_root env NPM_CONFIG_PREFIX=/opt/apps/npm-global NODE_OPTIONS="--max-old-space-size=384" \
+            npm install -g --omit=optional @google/gemini-cli >>"$LOG" 2>&1; then
+        echo "Gemini CLI is installed in /opt/apps/npm-global."
+    else
+        echo "Gemini CLI install failed. See $LOG."
+    fi
+    pidof Xorg Xvfb >/dev/null || unbind_host
 }
 
 # Mount the vPod drive read-write at /media/iPod for USER (uid/gid from the
@@ -221,9 +281,11 @@ vnc_password() {
     cat "$STATE/vnc.pass"
 }
 
-# Stop every desktop process (inside the root) and the pointer.
+# Stop every desktop process (inside the root), voice daemon, panel, and pointer.
 kill_session() {
-    for name in x11vnc openbox tint2 pcmanfm lxterminal rhythmbox dbus-daemon Xorg; do
+    [ -f "$RUN/voice.pid" ] && kill "$(cat "$RUN/voice.pid")" 2>/dev/null && rm -f "$RUN/voice.pid"
+    [ -f "$RUN/panel.pid" ] && kill "$(cat "$RUN/panel.pid")" 2>/dev/null && rm -f "$RUN/panel.pid"
+    for name in x11vnc openbox tint2 pcmanfm lxterminal rhythmbox dbus-daemon Xvfb Xorg; do
         for p in $(pidof "$name"); do
             # Only processes whose root is the desktop's root.
             [ "$(readlink /proc/$p/root 2>/dev/null)" = "$ROOT" ] && kill "$p" 2>/dev/null
@@ -231,10 +293,11 @@ kill_session() {
     done
     [ -f "$RUN/pointer.pid" ] && kill "$(cat "$RUN/pointer.pid")" 2>/dev/null
     sleep 1
-    for p in $(pidof Xorg); do
+    for p in $(pidof Xorg Xvfb); do
         [ "$(readlink /proc/$p/root 2>/dev/null)" = "$ROOT" ] && kill -9 "$p" 2>/dev/null
     done
-    rm -f "$RUN/pointer.pid" "$RUN/session.pid"
+    rm -f "$RUN/pointer.pid" "$RUN/session.pid" "$RUN/panel.pid" "$RUN/voice.pid"
+    echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null || :
 }
 
 # Light the panel for the desktop (the menu restores its own level).
@@ -261,52 +324,98 @@ run_session() {
     mount_vpod "$user"
     backlight_on
 
-    # The pointer first: X needs its event node in the configuration.
-    fifo=$RUN/pointer.node
-    rm -f "$fifo"
-    "$POINTER" > "$fifo" 2>>"$LOG" &
-    echo $! > "$RUN/pointer.pid"
-    node="" knode=""
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-        node=$(sed -n 1p "$fifo" 2>/dev/null)
-        knode=$(sed -n 2p "$fifo" 2>/dev/null)
-        [ -n "$node" ] && [ -n "$knode" ] && break
-        sleep 0.2
-    done
-    [ -n "$node" ] || { log "the wheel pointer did not start"; kill_session; umount_vpod; unbind_host; return 1; }
-    write_xorg_conf "$node" "$knode"
+    # Which screen the session draws on. "mirror" (the default) runs Xorg on
+    # the Y2's 480x360 panel with iridium-pointer driving the mouse/keyboard.
+    # "remote" runs Xvfb + x11vnc so clients pick their own resolution, while
+    # iridium-panel takes uncontested control of hardware keys so the user can
+    # always switch back to the local screen or exit to the Iridium menu.
+    vnc_mode=$(cat "$STATE/vnc-mode" 2>/dev/null)
+    [ -n "$vnc_mode" ] || vnc_mode=mirror
+    [ -e "$STATE/vnc-off" ] && vnc_mode=mirror
+    vnc_size=$(cat "$STATE/vnc-size" 2>/dev/null)
+    [ -n "$vnc_size" ] || vnc_size=1024x768
 
-    in_root /usr/bin/Xorg ":$DISPLAY_NUM" -nolisten tcp -novtswitch -sharevts -keeptty \
-        -logfile /tmp/Xorg.log >/dev/null 2>&1 &
+    rm -f "$RUN/panel-action" "$RUN/next-mode"
+    pointer=""
+    panel=""
+
+    if [ "$vnc_mode" = mirror ]; then
+        # The pointer first: Xorg needs its uinput event nodes in xorg.conf.
+        fifo=$RUN/pointer.node
+        rm -f "$fifo"
+        "$POINTER" > "$fifo" 2>>"$LOG" &
+        pointer=$!
+        echo "$pointer" > "$RUN/pointer.pid"
+        node="" knode=""
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            node=$(sed -n 1p "$fifo" 2>/dev/null)
+            knode=$(sed -n 2p "$fifo" 2>/dev/null)
+            [ -n "$node" ] && [ -n "$knode" ] && break
+            sleep 0.2
+        done
+        [ -n "$node" ] || { log "the wheel pointer did not start"; kill_session; umount_vpod; unbind_host; return 1; }
+        write_xorg_conf "$node" "$knode"
+        in_root /usr/bin/Xorg ":$DISPLAY_NUM" -nolisten tcp -novtswitch -sharevts -keeptty \
+            -logfile /tmp/Xorg.log >/dev/null 2>&1 &
+    else
+        # Xvfb has RandR 1.2, so x11vnc -xrandr follows client resize requests.
+        # Do NOT start iridium-pointer here so iridium-panel owns hardware keys.
+        in_root /usr/bin/Xvfb ":$DISPLAY_NUM" -screen 0 "${vnc_size}x24" -nolisten tcp \
+            +extension RANDR >/dev/null 2>&1 &
+    fi
     for i in $(seq 1 50); do
         [ -S "$ROOT/tmp/.X11-unix/X$DISPLAY_NUM" ] && break
         sleep 0.2
     done
-    [ -S "$ROOT/tmp/.X11-unix/X$DISPLAY_NUM" ] || { log "Xorg did not start"; kill_session; umount_vpod; unbind_host; return 1; }
+    [ -S "$ROOT/tmp/.X11-unix/X$DISPLAY_NUM" ] || { log "the X server did not start"; kill_session; umount_vpod; unbind_host; return 1; }
+    log "session on ${vnc_mode} ${vnc_size}"
 
     if [ ! -e "$STATE/vnc-off" ]; then
         pw=$(vnc_password)
         in_root sh -c "mkdir -p /root/.vnc && x11vnc -storepasswd '$pw' /root/.vnc/passwd >/dev/null 2>&1"
+        xrandr=""; [ "$vnc_mode" = mirror ] || xrandr=-xrandr
         in_root x11vnc -display ":$DISPLAY_NUM" -rfbauth /root/.vnc/passwd -forever -shared \
-            -noxdamage -noshm -no6 -quiet -bg -o /tmp/x11vnc.log >/dev/null 2>&1
+            -noxdamage -noshm -no6 -quiet -bg $xrandr -o /tmp/x11vnc.log >/dev/null 2>&1
         # -noshm: this kernel has no System V shared memory; -no6: no IPv6.
+        # -xrandr: follow a client's desktop-size request (Xvfb only).
         pidof x11vnc >/dev/null && log "VNC on port 5900" || log "VNC did not start (see /tmp/x11vnc.log in the desktop)"
     fi
 
+    # Interactive Remote VNC control screen on the hardware panel (unblanks cleanly
+    # and allows switching back to mirror mode or returning to Iridium menu).
+    if [ "$vnc_mode" != mirror ] && [ -x /usr/bin/iridium-panel ]; then
+        /usr/bin/iridium-panel watch >>"$LOG" 2>&1 &
+        panel=$!
+        echo "$panel" > "$RUN/panel.pid"
+    fi
+
+    # Gemini Voice & Companion Web service (both mirror and remote modes).
+    if [ -x "$VOICE" ] && [ ! -e "$STATE/gemini-off" ]; then
+        "$VOICE" daemon --port 7420 --x-socket "$ROOT/tmp/.X11-unix/X$DISPLAY_NUM" >>"$LOG" 2>&1 &
+        echo $! > "$RUN/voice.pid"
+    fi
+
     # The session; it ends when the user logs out or chooses Iridium.
-    in_root su - "$user" -c "export DISPLAY=:$DISPLAY_NUM XDG_RUNTIME_DIR=/tmp/xdg-$user; \
+    in_root su - "$user" -c "export DISPLAY=:$DISPLAY_NUM XDG_RUNTIME_DIR=/tmp/xdg-$user \
+        ENV=/etc/profile.d/iridium-node.sh NODE_OPTIONS='--max-old-space-size=384' \
+        PATH=\"/opt/apps/npm-global/bin:/usr/local/bin:\$PATH\"; \
         mkdir -p -m 700 /tmp/xdg-$user; export XDG_CURRENT_DESKTOP=LXDE DESKTOP_SESSION=Iridium; \
         exec dbus-launch --exit-with-session openbox-session" \
         >>"$LOG" 2>&1 &
     session=$!
     echo "$session" > "$RUN/session.pid"
-    pointer=$(cat "$RUN/pointer.pid")
 
-    # Wait for either end: the session (log out) or the pointer (Menu hold).
-    while kill -0 "$session" 2>/dev/null && kill -0 "$pointer" 2>/dev/null; do
+    # Wait for session exit, pointer exit (mirror), panel exit (remote), or a
+    # switch request from the desktop or Remote VNC hardware panel.
+    while kill -0 "$session" 2>/dev/null; do
+        [ -n "$pointer" ] && ! kill -0 "$pointer" 2>/dev/null && break
+        [ -n "$panel" ] && ! kill -0 "$panel" 2>/dev/null && break
+        [ -f "$RUN/next-mode" ] && break
+        [ -f "$RUN/panel-action" ] && break
         sleep 0.5
     done
     log "session ended; tidying up"
+    hand_next_mode
     kill_session
     chgrp 0 /dev/snd/* 2>/dev/null; chmod 600 /dev/snd/* 2>/dev/null
     umount_vpod
@@ -354,6 +463,9 @@ passwd)
     ;;
 install-firefox)
     install_firefox
+    ;;
+install-gemini-cli)
+    install_gemini_cli
     ;;
 vnc-password)
     mkdir -p "$STATE"

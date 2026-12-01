@@ -55,18 +55,26 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 #include "iridium-click.h"
+#include "iridium-volume.h"
 #include "podium-ui-font.h"
 
 #define MAX_INPUTS      16
 #define LEAVE_MS        2000    /* Menu + Play held: leave the desktop */
 #define MENU_HOLD_MS    600     /* Center held this long: the menu */
+#define HUD_TIMEOUT_MS  1400    /* Auto-hide transient Volume / status HUD */
+#define VOICE_HUD_MS    4000    /* Default auto-hide for transient voice banner */
 #define TICK_MS         16      /* movement and holds run at ~60 Hz */
 #define BIT(a, n)       ((a)[(n) / 8] & (1u << ((n) % 8)))
 #define DEFAULT_SOCKET  "/data/iridium/desktop/tmp/.X11-unix/X0"
+#define RUN_DIR         "/run/iridium"
+#define TYPE_FIFO       RUN_DIR "/type.fifo"
+#define HUD_FIFO        RUN_DIR "/hud.fifo"
+#define VOICE_CMD_FIFO  RUN_DIR "/voice.cmd"
 
 static volatile sig_atomic_t g_stop;
 
@@ -219,7 +227,8 @@ static int open_inputs(int *fds)
         char name[128] = "";
         ioctl(fd, EVIOCGNAME(sizeof name - 1), name);
         if (strstr(name, "Iridium") || ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) < 0 ||
-            !(BIT(keys, KEY_ENTER) || BIT(keys, KEY_UP) || BIT(keys, KEY_PLAYPAUSE))) {
+            !(BIT(keys, KEY_ENTER) || BIT(keys, KEY_UP) || BIT(keys, KEY_PLAYPAUSE) ||
+              BIT(keys, KEY_VOLUMEUP) || BIT(keys, KEY_VOLUMEDOWN))) {
             close(fd);
             continue;
         }
@@ -248,7 +257,10 @@ static void amixer(const char *name, const char *value)
 }
 
 /* Route the sound: headphones when plugged is 1, else the speaker; a choice
- * in the route file wins over the jack. */
+ * in the route file wins over the jack. Track state in s.headphones and apply
+ * the owner's persisted volume level (iridium-volume.h) safely per output. */
+static int g_headphones;
+
 static void audio_route(int plugged)
 {
     char line[64] = "";
@@ -256,9 +268,10 @@ static void audio_route(int plugged)
     if (f) { if (!fgets(line, sizeof line, f)) line[0] = 0; fclose(f); }
     if (!strncmp(line, "speaker", 7)) plugged = 0;
     else if (!strncmp(line, "headphones", 10)) plugged = 1;
-    amixer("Speaker", plugged ? "off" : "on");
-    amixer("Headphone", plugged ? "on" : "off");
-    amixer("Master", plugged ? HEADPHONE_DB : SPEAKER_DB);
+    g_headphones = plugged ? 1 : 0;
+    amixer("Speaker", g_headphones ? "off" : "on");
+    amixer("Headphone", g_headphones ? "on" : "off");
+    iridium_vol_apply(iridium_vol_load(), g_headphones);
 }
 
 /* The headphone jack's input device (a switch), or -1; the route is set
@@ -519,9 +532,53 @@ static void show_near_pointer(void)
     x_image(g_px, g_w, g_h);
 }
 
+/* Show the picture centred near the top edge (used by transient HUDs). */
+static void show_top_centre(void)
+{
+    int x = (X.width - g_w) / 2, y = 12;
+    if (x < 0) x = 0;
+    if (!X.shown || X.wx != x || X.wy != y || X.ww != g_w || X.wh != g_h)
+        x_place(x, y, g_w, g_h);
+    x_image(g_px, g_w, g_h);
+}
+
 /* The Center-hold menu. */
-static const char *const MENU_ITEMS[] = { "Secondary click", "Type here", "Leave desktop" };
-#define N_MENU 3
+static const char *const MENU_ITEMS[] = { "Secondary click", "Type here", "Voice input", "Leave desktop" };
+#define N_MENU 4
+
+/* Draw a floating top-center volume bar HUD (pct 0-100) without stealing focus. */
+static void draw_vol_hud(int pct)
+{
+    char lbl[32];
+    if (x_connect() < 0) return;
+    g_w = 240; g_h = 56;
+    fill(0, 0, g_w, g_h, C_RULE);
+    fill(1, 1, g_w - 2, g_h - 2, C_GROUND);
+    snprintf(lbl, sizeof lbl, "%s volume: %d%%", g_headphones ? "Headphone" : "Speaker", pct);
+    text(&UI_SMALL, 12, 23, lbl, C_INK);
+    fill(12, 34, g_w - 24, 10, 0xDCE0E6u);
+    int fw = ((g_w - 24) * pct) / 100;
+    if (fw > 0) vgrad(12, 34, fw, 10, C_SEL_TOP, C_SEL_BOT);
+    show_top_centre();
+}
+
+/* Draw a two-line top-center voice/assistant notification HUD banner. */
+static void draw_text_hud(const char *title, const char *sub)
+{
+    char tbuf[48], sbuf[64];
+    if (x_connect() < 0) return;
+    snprintf(tbuf, sizeof tbuf, "%s", title);
+    snprintf(sbuf, sizeof sbuf, "%s", sub);
+    while (*tbuf && text_w(&UI_SMALL, tbuf) > 336) tbuf[strlen(tbuf) - 1] = 0;
+    while (*sbuf && text_w(&UI_SMALL, sbuf) > 336) sbuf[strlen(sbuf) - 1] = 0;
+    g_w = 360; g_h = sbuf[0] ? 58 : 36;
+    fill(0, 0, g_w, g_h, C_RULE);
+    fill(1, 1, g_w - 2, g_h - 2, C_GROUND);
+    vgrad(1, 1, 5, g_h - 2, C_SEL_TOP, C_SEL_BOT);
+    text(&UI_SMALL, 14, 24, tbuf, C_INK);
+    if (sbuf[0]) text(&UI_SMALL, 14, 46, sbuf, C_SOFT);
+    show_top_centre();
+}
 
 /* Draw the menu with row sel selected and show it by the pointer. */
 static void draw_menu(int sel)
@@ -635,6 +692,7 @@ static struct {
     int set, pos;                   /* keyboard set and choice */
     char typed[96];                 /* typed since the keyboard opened */
     long long leave_since;          /* Menu + Play down since */
+    long long hud_until;            /* monotonic ms when transient HUD auto-hides */
 } s;
 
 /* Move the pointer while D-pad keys are held: 80 px/s at first, rising to
@@ -685,6 +743,76 @@ static void osk_type(int kfd)
     if (n + 1 < sizeof s.typed) { s.typed[n] = c[0]; s.typed[n + 1] = 0; }
 }
 
+/* Send a control command ("toggle\n") to iridium-voice via VOICE_CMD_FIFO.
+ * Non-blocking: if iridium-voice is not open on the FIFO, nothing blocks. */
+static void trigger_voice_toggle(void)
+{
+    int fd = open(VOICE_CMD_FIFO, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd >= 0) {
+        if (write(fd, "toggle\n", 7) < 0) { /* daemon not ready */ }
+        close(fd);
+    }
+}
+
+/* Type a string received from TYPE_FIFO through the virtual uinput keyboard.
+ * Translates '\n'->Enter, '\t'->Tab, '\b'->Backspace, and normalizes common
+ * UTF-8 smart quotes/dashes to ASCII so X11/LXTerminal receives clean input. */
+static void inject_fifo_bytes(int kfd, const uint8_t *buf, ssize_t len)
+{
+    for (ssize_t i = 0; i < len; i++) {
+        uint8_t b = buf[i];
+        if (b == '\r') continue;
+        if (b == '\n') { tap(kfd, KEY_ENTER, 0); usleep(1500); continue; }
+        if (b == '\t') { tap(kfd, KEY_TAB, 0); usleep(1500); continue; }
+        if (b == '\b' || b == 0x7f) { tap(kfd, KEY_BACKSPACE, 0); usleep(1500); continue; }
+        /* Map common UTF-8 typographic punctuation (E2 80 98..9D, 93..94) to ASCII. */
+        if (b == 0xe2 && i + 2 < len && buf[i + 1] == 0x80) {
+            uint8_t c2 = buf[i + 2];
+            char mapped = (c2 == 0x98 || c2 == 0x99) ? '\'' :
+                          (c2 == 0x9c || c2 == 0x9d) ? '"' :
+                          (c2 == 0x93 || c2 == 0x94) ? '-' : 0;
+            i += 2;
+            if (mapped) {
+                int sh = 0, k = ascii_key((unsigned char)mapped, &sh);
+                if (k >= 0) { tap(kfd, k, sh); usleep(1500); }
+            }
+            continue;
+        }
+        if (b >= 32 && b <= 126) {
+            int sh = 0, k = ascii_key((int)b, &sh);
+            if (k >= 0) { tap(kfd, k, sh); usleep(1500); }
+        }
+    }
+}
+
+/* Parse a HUD control line ("HIDE" or "SHOW title|subtitle") from HUD_FIFO. */
+static void handle_hud_line(const char *line)
+{
+    if (!strncmp(line, "HIDE", 4)) {
+        if (s.mode == POINT && s.hud_until) { x_hide(); s.hud_until = 0; }
+        return;
+    }
+    if (!strncmp(line, "SHOW ", 5)) {
+        const char *p = line + 5;
+        const char *sep = strchr(p, '|');
+        char title[48] = "", sub[64] = "";
+        int stay = 0;
+        if (sep) {
+            size_t tl = (size_t)(sep - p);
+            if (tl >= sizeof title) tl = sizeof title - 1;
+            memcpy(title, p, tl); title[tl] = 0;
+            snprintf(sub, sizeof sub, "%s", sep + 1);
+        } else {
+            snprintf(title, sizeof title, "%s", p);
+        }
+        if (strstr(title, "Listening") || strstr(title, "Thinking")) stay = 1;
+        if (s.mode == POINT) {
+            draw_text_hud(title, sub);
+            s.hud_until = now_ms() + (stay ? 20000 : VOICE_HUD_MS);
+        }
+    }
+}
+
 /* A key event in the menu or keyboard mode. */
 static void key_popup(int mfd, int kfd, const struct input_event *ev)
 {
@@ -703,6 +831,8 @@ static void key_popup(int mfd, int kfd, const struct input_event *ev)
             } else if (s.sel == 1) {            /* Type here */
                 s.mode = OSK; s.set = 0; s.pos = 1; s.typed[0] = 0;
                 draw_osk(s.set, s.pos, s.typed);
+            } else if (s.sel == 2) {            /* Voice input (iridium-voice) */
+                trigger_voice_toggle();
             } else {
                 g_stop = 2;                     /* Leave desktop */
             }
@@ -794,18 +924,43 @@ int main(int argc, char **argv)
     fclose(stdout);
 
     memset(&s, 0, sizeof s);
+    mkdir(RUN_DIR, 0755);
+    chmod(RUN_DIR, 0755);
+    mkfifo(TYPE_FIFO, 0660); chmod(TYPE_FIFO, 0660);
+    mkfifo(HUD_FIFO, 0660);  chmod(HUD_FIFO, 0660);
+    int type_fd = open(TYPE_FIFO, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    int hud_fd  = open(HUD_FIFO,  O_RDWR | O_NONBLOCK | O_CLOEXEC);
+
     int jack = open_jack();
     while (!g_stop) {
-        struct pollfd p[MAX_INPUTS + 1];
+        struct pollfd p[MAX_INPUTS + 3];
+        int nf = n;
         for (int i = 0; i < n; i++) { p[i].fd = fds[i]; p[i].events = POLLIN; p[i].revents = 0; }
-        p[n].fd = jack; p[n].events = POLLIN; p[n].revents = 0;
-        if (poll(p, (nfds_t)(n + 1), TICK_MS) < 0 && errno != EINTR) break;
-        if (jack >= 0 && (p[n].revents & POLLIN)) {     /* a plug went in or out */
+        int jack_idx = nf++; p[jack_idx].fd = jack;    p[jack_idx].events = POLLIN; p[jack_idx].revents = 0;
+        int type_idx = nf++; p[type_idx].fd = type_fd; p[type_idx].events = POLLIN; p[type_idx].revents = 0;
+        int hud_idx  = nf++; p[hud_idx].fd  = hud_fd;  p[hud_idx].events  = POLLIN; p[hud_idx].revents  = 0;
+        if (poll(p, (nfds_t)nf, TICK_MS) < 0 && errno != EINTR) break;
+        if (jack >= 0 && (p[jack_idx].revents & POLLIN)) { /* a plug went in or out */
             struct input_event je[16];
             ssize_t got = read(jack, je, sizeof je);
             for (ssize_t k = 0; k + (ssize_t)sizeof *je <= got; k += (ssize_t)sizeof *je) {
                 const struct input_event *e = &je[k / (ssize_t)sizeof *je];
                 if (e->type == EV_SW && e->code == SW_HEADPHONE_INSERT) audio_route(e->value != 0);
+            }
+        }
+        if (type_fd >= 0 && (p[type_idx].revents & POLLIN)) {
+            uint8_t tbuf[256];
+            ssize_t got;
+            while ((got = read(type_fd, tbuf, sizeof tbuf)) > 0)
+                inject_fifo_bytes(kfd, tbuf, got);
+        }
+        if (hud_fd >= 0 && (p[hud_idx].revents & POLLIN)) {
+            char hbuf[256];
+            ssize_t got = read(hud_fd, hbuf, sizeof hbuf - 1);
+            if (got > 0) {
+                hbuf[got] = 0;
+                char *sp = NULL, *ln = strtok_r(hbuf, "\r\n", &sp);
+                while (ln) { handle_hud_line(ln); ln = strtok_r(NULL, "\r\n", &sp); }
             }
         }
         for (int i = 0; i < n; i++) {
@@ -817,15 +972,29 @@ int main(int argc, char **argv)
                 const struct input_event *e = &ev[k / (ssize_t)sizeof *ev];
                 if (e->type != EV_KEY) continue;
                 if (e->value == 1 && e->code != KEY_POWER) click();   /* the wheel's click */
+                /* Hardware volume buttons control device Master volume across all
+                 * desktop modes and show a transient HUD when in pointer mode. */
+                if (e->code == KEY_VOLUMEUP || e->code == KEY_VOLUMEDOWN) {
+                    if (e->value != 0) {
+                        int pct = iridium_vol_step(e->code == KEY_VOLUMEUP ? +1 : -1, g_headphones);
+                        if (s.mode == POINT) {
+                            draw_vol_hud(pct);
+                            s.hud_until = now_ms() + HUD_TIMEOUT_MS;
+                        }
+                    }
+                    continue;
+                }
                 if (s.mode == POINT) key_point(mfd, e);
                 else key_popup(mfd, kfd, e);
             }
         }
         if (s.mode == POINT) {
+            if (s.hud_until && now_ms() >= s.hud_until) { x_hide(); s.hud_until = 0; }
             move_tick(mfd);
             /* Center held still: the menu */
             if (s.center_at && !s.dragging && !s.menu_shown && now_ms() - s.center_at >= MENU_HOLD_MS) {
                 s.menu_shown = 1;
+                s.hud_until = 0;
                 /* Center's release comes while the menu is open: forget the
                  * press now, or the next move would start a drag. */
                 s.center_at = 0;
@@ -835,6 +1004,9 @@ int main(int argc, char **argv)
         }
     }
     x_hide();
+    if (type_fd >= 0) close(type_fd);
+    if (hud_fd >= 0) close(hud_fd);
+    if (jack >= 0) close(jack);
     for (int i = 0; i < n; i++) { ioctl(fds[i], EVIOCGRAB, 0); close(fds[i]); }
     ioctl(mfd, UI_DEV_DESTROY); close(mfd);
     ioctl(kfd, UI_DEV_DESTROY); close(kfd);

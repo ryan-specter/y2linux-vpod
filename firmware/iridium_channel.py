@@ -187,17 +187,21 @@ def patch_boot(path: Path, seq: int, limit: int) -> None:
         name_end = pos + 110 + f[11]
         name = cpio[pos + 110:name_end - 1].decode()
         data_at = (name_end + 3) & ~3
-        if name in (TRUST, COMPAT):
+        if name in (TRUST, COMPAT, "sbin/reborn-splash"):
             names[name] = cpio[data_at:data_at + f[6]]
         pos = (data_at + f[6] + 3) & ~3
         if name == "TRAILER!!!":
             break
     compat = json.loads(names[COMPAT])
     compat["sequence"] = seq
-    new = _cpio_replace(cpio, {
+    replacements = {
         TRUST: dump(trust(json.loads(names[TRUST]))),
         COMPAT: json.dumps(compat, separators=(",", ":")).encode(),
-    })
+    }
+    splash_bin = HERE / "poc" / "iridium-splash"
+    if "sbin/reborn-splash" in names and splash_bin.is_file():
+        replacements["sbin/reborn-splash"] = splash_bin.read_bytes()
+    new = _cpio_replace(cpio, replacements)
     out = pack(kernel, gzip.compress(new, 9, mtime=0), recovery)
     if len(out) > limit:
         raise RuntimeError(f"{path.name}: {len(out)} bytes do not fit its {limit}-byte partition")

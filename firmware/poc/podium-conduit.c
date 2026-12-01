@@ -40,6 +40,7 @@
 #include "podium-ui-font.h"
 #include "iridium-brightness.h"
 #include "iridium-click.h"
+#include "iridium-volume.h"
 
 #define PANEL_PATH "/dev/fb0"
 #define EMULATOR_PATH "/usr/bin/podium-emulator"
@@ -71,6 +72,14 @@ static int click_enabled(void);
  * power-on. Absent (the default): the selector waits for a choice. The
  * Play/Pause on the selector turns it on and off. */
 #define AUTOBOOT_FILE "/data/podium/autoboot"
+/* Written by the desktop (its menu, its panel launchers, iridium-switch) to
+ * ask for another experience when the session ends. One start only. */
+#define NEXT_MODE_FILE "/data/podium/next-mode"
+/* Present: the desktop starts at power-on with its first account instead of
+ * asking for a password. The player is a personal device and the desktop is
+ * its own account database; the Settings row that turns this off is the
+ * same one that sets the desktop password. */
+#define AUTOLOGIN_FILE IRIDIUM_STATE "/autologin"
 /* The storage split's files: the request the next start applies (the vPod
  * share in percent) and the result it leaves (one line, shown once). */
 #define SPLIT_TOOL "/usr/bin/iridium-split"
@@ -812,8 +821,9 @@ enum row_kind {
 enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_HELP, SCREEN_SETTINGS };
 enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_SSH_SHOW, TOOL_SSH_NEW,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_UPDATE,
-               TOOL_BRIGHTNESS, TOOL_CLICK, TOOL_SSH_TOGGLE, TOOL_VNC, TOOL_VNC_SHOW,
-               TOOL_DESKTOP_PASSWORD, TOOL_ABOUT, TOOL_IPSW, TOOL_STORAGE, TOOL_FIREFOX };
+               TOOL_BRIGHTNESS, TOOL_CLICK, TOOL_SSH_TOGGLE, TOOL_VNC, TOOL_VNC_MODE,
+               TOOL_VNC_SHOW, TOOL_DESKTOP_PASSWORD, TOOL_GEMINI, TOOL_REPAIR,
+               TOOL_ABOUT, TOOL_IPSW, TOOL_STORAGE, TOOL_FIREFOX };
 
 struct row {
     char label[40];
@@ -892,6 +902,29 @@ static const char *const NO_DRIVE_TOOLS =
     "This needs the drive tools, which are not on this player yet. "
     "For now, format or update from a computer while the player is in disk mode.";
 
+static int desktop_vnc_mode_is_remote(void)
+{
+    char b[32] = {0};
+    int fd = open(IRIDIUM_STATE "/vnc-mode", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, b, sizeof b - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    b[strcspn(b, "\r\n ")] = 0;
+    return strcmp(b, "remote") == 0;
+}
+
+static void toggle_desktop_vnc_mode(void)
+{
+    mkdir(IRIDIUM_STATE, 0755);
+    const char *next = desktop_vnc_mode_is_remote() ? "mirror\n" : "remote\n";
+    int fd = open(IRIDIUM_STATE "/vnc-mode", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd >= 0) {
+        if (write(fd, next, strlen(next)) < 0) { /* best effort */ }
+        close(fd);
+    }
+}
+
 /* Build screen id into m. mac: the drive is Mac-formatted. */
 static void menu_build(struct menu *m, int id, int mac)
 {
@@ -918,6 +951,8 @@ static void menu_build(struct menu *m, int id, int mac)
         if (access(DESKTOP_TOOL, X_OK) == 0)
             menu_add(m, "Install Firefox", access(IRIDIUM_STATE "/firefox-installed", F_OK) == 0
                      ? "Installed" : "Wi-Fi", ROW_TOOL, TOOL_FIREFOX);
+        if (access("/usr/bin/iridium-repair", X_OK) == 0 || access(IRIDIUM_STATE "/repair.sh", X_OK) == 0)
+            menu_add(m, "System self-repair", "Overlay", ROW_TOOL, TOOL_REPAIR);
         struct row *r = menu_add(m, "Format drive for Windows", "Not yet", ROW_TOOL, TOOL_FORMAT_WIN);
         r->enabled = 0;
         r->reason = NO_DRIVE_TOOLS;
@@ -939,10 +974,15 @@ static void menu_build(struct menu *m, int id, int mac)
         menu_add(m, "SSH login", "Show", ROW_TOOL, TOOL_SSH_SHOW);
         menu_add(m, "New SSH password", NULL, ROW_TOOL, TOOL_SSH_NEW);
         if (access(DESKTOP_TOOL, X_OK) == 0) {
+            menu_add(m, "Desktop display", desktop_vnc_mode_is_remote() ? "Remote VNC" : "On-device",
+                     ROW_TOOL, TOOL_VNC_MODE);
             menu_add(m, "Remote desktop (VNC)", access(IRIDIUM_STATE "/vnc-off", F_OK) == 0 ? "Off" : "On",
                      ROW_TOOL, TOOL_VNC);
             menu_add(m, "VNC password", "Show", ROW_TOOL, TOOL_VNC_SHOW);
             menu_add(m, "Desktop password", "Change", ROW_TOOL, TOOL_DESKTOP_PASSWORD);
+            if (access("/usr/bin/iridium-voice", X_OK) == 0)
+                menu_add(m, "Gemini AI", access(IRIDIUM_STATE "/gemini-off", F_OK) == 0 ? "Off" : "On",
+                         ROW_TOOL, TOOL_GEMINI);
         }
         if (access(SPLIT_TOOL, X_OK) == 0)
             menu_add(m, "Storage", "Card split", ROW_TOOL, TOOL_STORAGE);
@@ -1114,6 +1154,30 @@ static void run_radio_page(struct inputs *in, const char *page)
     inputs_drain(in);
 }
 
+/* 1 if headphones are currently routed (audio-route override or EV_SW jack). */
+static int headphones_plugged(const struct inputs *in)
+{
+    char line[64] = {0};
+    FILE *rf = fopen("/data/podium/audio-route", "re");
+    if (rf) {
+        if (fgets(line, sizeof line, rf)) {
+            line[strcspn(line, "\r\n ")] = 0;
+            if (strcmp(line, "speaker") == 0) { fclose(rf); return 0; }
+            if (strcmp(line, "headphones") == 0) { fclose(rf); return 1; }
+        }
+        fclose(rf);
+    }
+    unsigned long sw[SW_MAX / (8 * sizeof(long)) + 1];
+    for (int i = 0; i < in->count; i++) {
+        memset(sw, 0, sizeof sw);
+        if (ioctl(in->fd[i], EVIOCGSW(sizeof sw), sw) >= 0 &&
+            ((sw[SW_HEADPHONE_INSERT / (8 * sizeof(long))] >>
+              (SW_HEADPHONE_INSERT % (8 * sizeof(long)))) & 1UL))
+            return 1;
+    }
+    return 0;
+}
+
 /* Wait for one key press that follows a release of the same key (see
  * selector()). Returns the key code, 0 on timeout, -1 on stop. */
 static int key_press(struct inputs *in, int timeout_ms)
@@ -1166,6 +1230,11 @@ static int key_press(struct inputs *in, int timeout_ms)
                 take = 1;                       /* a test keypad has no stuck keys */
             if (!take)
                 continue;
+            if (e->code == KEY_VOLUMEUP || e->code == KEY_VOLUMEDOWN) {
+                if (e->value == 1 || e->value == 2)
+                    iridium_vol_step(e->code == KEY_VOLUMEUP ? 1 : -1, headphones_plugged(in));
+                continue;
+            }
             if (e->code != KEY_POWER)
                 click();                        /* the wheel's click (iridium-click.h) */
             if (q_count < 64) {
@@ -1557,17 +1626,66 @@ static void vnc_page(struct panel *p, struct inputs *in)
     page_wait(in);
 }
 
-/* Settings > About this player: the addresses and what is installed. */
+/* Settings > About this player: credits, addresses, and installed components. */
 static void about_page(struct panel *p, struct inputs *in)
 {
-    char ip[96], text[320], kernel[64];
+    char ip[96], text[384], kernel[64];
     run_capture("ip -4 -o addr show 2>/dev/null | awk '$2 != \"lo\" {sub(\"/.*\", \"\", $4); printf \"%s \", $4}'",
                 ip, sizeof(ip));
     run_capture("uname -r", kernel, sizeof(kernel));
-    snprintf(text, sizeof(text), "Iridium on Y2Linux %s. Addresses: %s. Systems: %d. Desktop: %s.",
+    snprintf(text, sizeof(text),
+             "Iridium — built on Y2Linux %s, includes Reborn. Addresses: %s. Systems: %d. Desktop: %s.",
              kernel, ip[0] ? ip : "none", N_SYSTEMS,
              access(DESKTOP_ROOT "/usr/bin/Xorg", X_OK) == 0 ? "installed" : "not installed");
     message_render(p, "About this player", text);
+    page_wait(in);
+}
+
+/* Settings > Gemini AI: shows status/Companion URL and toggles enable flag. */
+static void gemini_page(struct panel *p, struct inputs *in)
+{
+    char ip[96], st[256], text[512];
+    int off = access(IRIDIUM_STATE "/gemini-off", F_OK) == 0;
+    run_capture("ip -4 -o addr show 2>/dev/null | awk '$2 != \"lo\" {sub(\"/.*\", \"\", $4); print $4; exit}'",
+                ip, sizeof(ip));
+    run_capture("/usr/bin/iridium-voice status 2>&1 | tr '\\n' ' '", st, sizeof(st));
+    snprintf(text, sizeof(text),
+             "Gemini Voice & AI: %s. Companion web setup: http://%s:7420/setup while desktop runs. %s "
+             "Center: turn %s. Menu: back.",
+             off ? "Off" : "On",
+             ip[0] ? ip : "player-ip",
+             st[0] ? st : "",
+             off ? "On" : "Off");
+    message_render(p, "Gemini AI", text);
+    if (page_wait(in) == KEY_ENTER)
+        flag_set(IRIDIUM_STATE "/gemini-off", !off);
+}
+
+/* Tools > System self-repair: verifies modular overlay and repairs OTA drift. */
+static void repair_page(struct panel *p, struct inputs *in)
+{
+    char out[512] = "", text[640];
+    const char *tool = access(IRIDIUM_STATE "/repair.sh", X_OK) == 0
+                     ? IRIDIUM_STATE "/repair.sh" : "/usr/bin/iridium-repair";
+    char cmd[128];
+    snprintf(cmd, sizeof cmd, "%s check 2>&1", tool);
+    int rc = run_capture(cmd, out, sizeof(out));
+    if (rc == 0) {
+        snprintf(text, sizeof(text), "%s Modular overlay is intact. Menu: back.",
+                 out[0] ? out : "Iridium overlay verified.");
+        message_render(p, "System self-repair", text);
+        page_wait(in);
+        return;
+    }
+    snprintf(text, sizeof(text),
+             "%s Center: run self-repair now (preserves Reborn updates and new trust keys). Menu: back.",
+             out[0] ? out : "Overlay drift detected.");
+    message_render(p, "System self-repair", text);
+    if (page_wait(in) != KEY_ENTER)
+        return;
+    snprintf(cmd, sizeof cmd, "%s repair 2>&1 | tail -n 3", tool);
+    run_capture(cmd, out, sizeof(out));
+    message_render(p, "System self-repair", out[0] ? out : "Self-repair finished. Menu: back.");
     page_wait(in);
 }
 
@@ -1815,6 +1933,11 @@ static int run_desktop(struct panel *p, const char *user)
         break;
     }
     logline("conduit: desktop returned (status 0x%x)", status);
+    int bfd = open("/sys/class/graphics/fb0/blank", O_WRONLY | O_CLOEXEC);
+    if (bfd >= 0) {
+        if (write(bfd, "0\n", 2) < 0) { /* best effort */ }
+        close(bfd);
+    }
     if (panel_open(p) < 0)
         logline("conduit: panel did not come back: %s", strerror(errno));
     backlight_menu();
@@ -1950,10 +2073,16 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout)
                     ssh_toggle(p, in);
                 else if (r->arg == TOOL_VNC)
                     flag_set(IRIDIUM_STATE "/vnc-off", access(IRIDIUM_STATE "/vnc-off", F_OK) != 0);
+                else if (r->arg == TOOL_VNC_MODE)
+                    toggle_desktop_vnc_mode();
                 else if (r->arg == TOOL_VNC_SHOW)
                     vnc_page(p, in);
                 else if (r->arg == TOOL_DESKTOP_PASSWORD)
                     desktop_password_page(p, in);
+                else if (r->arg == TOOL_GEMINI)
+                    gemini_page(p, in);
+                else if (r->arg == TOOL_REPAIR)
+                    repair_page(p, in);
                 else if (r->arg == TOOL_ABOUT)
                     about_page(p, in);
                 else if (r->arg == TOOL_FIREFOX)
@@ -2106,7 +2235,27 @@ int main(void)
         int confirm = first && update_pending() ? system_index("linux") : -1;
         if (confirm >= 0)
             logline("conduit: a system update waits for Reborn to confirm it");
-        int choice = confirm >= 0 ? confirm
+        /* A switch asked for from inside the desktop travels as a mode file
+         * (see NEXT_MODE_FILE): that experience starts next, without the
+         * selector. Ignored on the first pass, where the file could only be
+         * a leftover from a session that ended badly. */
+        int next = -1;
+        if (!first) {
+            FILE *nf = fopen(NEXT_MODE_FILE, "re");
+            if (nf) {
+                char m[48] = {0};
+                if (fgets(m, sizeof m, nf)) {
+                    m[strcspn(m, "\r\n")] = 0;
+                    next = system_index(m);
+                }
+                fclose(nf);
+            }
+            unlink(NEXT_MODE_FILE);
+            if (next >= 0)
+                logline("conduit: next %s (asked for by the desktop)", SYSTEMS[next].mode);
+        }
+        int choice = next >= 0 ? next
+                     : confirm >= 0 ? confirm
                      : (first && (resume || access(AUTOBOOT_FILE, F_OK) == 0) && remembered >= 0)
                          ? remembered
                          : selector(&panel, &in, first);
@@ -2125,6 +2274,14 @@ int main(void)
         if (strcmp(SYSTEMS[choice].mode, "desktop") == 0) {
             /* Auto-start never skips the login: without a user from the
              * selector, ask now. */
+            if (!desktop_user[0] && access(AUTOLOGIN_FILE, F_OK) == 0) {
+                /* Power-on straight into the desktop: the first account, no
+                 * password prompt. The selector still asks when this file is
+                 * absent, so a shared device keeps its login. */
+                char users[8][32];
+                if (desktop_users(users, 8) > 0)
+                    snprintf(desktop_user, sizeof desktop_user, "%s", users[0]);
+            }
             if (!desktop_user[0] && (ui_open(&panel) < 0 ||
                 desktop_login(&panel, &in, desktop_user, sizeof(desktop_user)) <= 0)) {
                 if (stop_requested)

@@ -80,17 +80,21 @@ BUILT = [
     (POC / "podium-usbd", "usr/bin/podium-usbd", 0o755),
     (POC / "podium-flags", "usr/bin/podium-flags", 0o755),
     (POC / "podium-flagdisk", "usr/bin/podium-flagdisk", 0o755),
-    # Iridium: the desktop launcher, its wheel pointer, the vPod drive for
-    # Linux experiences and the scripted keypad for automated tests
+    # Iridium: the desktop launcher, its wheel pointer, Gemini voice/AI
+    # daemon, boot splash, self-repair, vPod drive and scripted test keypad
     (POC / "iridium-desktop", "usr/bin/iridium-desktop", 0o755),
     (POC / "iridium-pointer", "usr/bin/iridium-pointer", 0o755),
+    (POC / "iridium-voice", "usr/bin/iridium-voice", 0o755),
     (POC / "iridium-vpod", "usr/bin/iridium-vpod", 0o755),
+    (POC / "iridium-splash", "usr/bin/iridium-splash", 0o755),
+    (POC / "iridium-repair", "usr/bin/iridium-repair", 0o755),
     (POC / "iridium-testkeys", "usr/bin/iridium-testkeys", 0o755),
     # Tools > Install iPod software: an IPSW copied to the SD card
     (POC / "iridium-ipsw", "usr/bin/iridium-ipsw", 0o755),
     (POC / "iridium-ipsw-install", "usr/bin/iridium-ipsw-install", 0o755),
     (POC / "iridium-fatmove", "usr/bin/iridium-fatmove", 0o755),
     (POC / "iridium-split", "usr/bin/iridium-split", 0o755),
+    (POC / "bridge-session.sh", "usr/share/podium/bridge-session.sh", 0o755),
     (POC / "S02iridium-split", "etc/init.d/S02iridium-split", 0o755),
     (POC / "S90conduit", "etc/init.d/S90conduit", 0o755),
     (POC / "S51podium-flags", "etc/init.d/S51podium-flags", 0o755),
@@ -107,6 +111,8 @@ BUILT = [
     (CACHE / "kmod" / "loop.ko", "data/podium/kmod/loop.ko", 0o644),
     (CACHE / "kmod" / "uinput.ko", "data/podium/kmod/uinput.ko", 0o644),
 ]
+if (POC / "iridium-panel").exists():
+    BUILT.append((POC / "iridium-panel", "usr/bin/iridium-panel", 0o755))
 
 OSOS_HEADER = {0x800: "5.5G (2048-byte sectors)", 0x200: "5G (512-byte sectors)"}
 ROCKBOX_HEADER = 8          # rockbox.ipod: 4-byte checksum + 4-byte model tag
