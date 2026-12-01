@@ -41,8 +41,19 @@
 #define RING_SIZE           64
 #define RUNAHEAD_IDLE       1024    /* stop after this many instructions that would run natively */
 #define RUNAHEAD_MAX        200000  /* most instructions in one handler */
-#define TIMER_CHECK_INSNS   64      /* timer and IRQ check interval in the handler. With 256 the
-                                     * cold boot got an IRQ storm on timer line 0 (run cb4). */
+#define TIMER_CHECK_INSNS   64      /* guest instructions between two checks inside a handler.
+                                     * Interrupt delivery cannot wait longer: it is what
+                                     * lets a guest's DMA complete. Measured: at 512 and
+                                     * 1024 the guest stopped answering and the platform
+                                     * rebooted, so this stride stays. */
+#define TIMER_TICK_EVERY    8       /* checks between the expensive part of a check: the
+                                     * guest-clock read, the timer tick and the COP
+                                     * slice. Their deadlines are milliseconds away, so
+                                     * 8 x 64 instructions of slack (about 2 us of guest
+                                     * time) is invisible to them. At 64 instructions a
+                                     * check this part dominated: about 2.6 us of the
+                                     * 3.3 us that one check cost, capping the guest at
+                                     * roughly 20 M instructions/s. */
 #define NS_PER_INSN         4       /* guest time of one interpreted instruction: 4 ns */
 #define CALIBRATE_TRAPS     2000
 #define PAGE0_END           0x2000u /* the host cannot map guest page 0 */
@@ -76,6 +87,9 @@ static void task_check(void) {
 }
 static int g_jit_on;
 static uint32_t g_idle_limit = RUNAHEAD_IDLE;
+/* Which check inside a handler this is, for TIMER_TICK_EVERY: the clock read,
+ * the timer tick and the COP slice run on one check in every group. */
+static uint32_t g_check_phase;
 
 static struct { uint32_t pc, addr; int sig; } g_ring[RING_SIZE];
 static unsigned g_ring_i;
@@ -141,6 +155,12 @@ enum { PV_ENTER, PV_TIMERS, PV_COP, PV_IRQ, PV_SCHED, PV_HOUSE, PV_EXIT, PV_TOTA
 static uint64_t g_pv_ns[PV_SECTIONS];
 static uint64_t g_pv_fns[PV_SECTIONS];                /* the same sections of a trap handler */
 static uint64_t g_pv_ticks, g_pv_faults;
+/* The cost of one timer/IRQ check inside a handler: the guest-clock read, the
+ * timer tick, the COP slice and the IRQ delivery, in ns per status period,
+ * with the number of checks. This is the unit in which a guest runs, so its
+ * cost is the throughput ceiling. */
+enum { CHK_CLOCK, CHK_TIMERS, CHK_COP, CHK_IRQ, CHK_PARTS };
+static uint64_t g_chk_ns[CHK_PARTS], g_chk_n;
 static int tick_prof_on(void) {
     static int on = -1;
     if (on < 0) on = getenv("TICK_PROF") != NULL;
@@ -467,6 +487,14 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
             g_pv_ticks = g_pv_faults = 0;
         }
         if (tick_prof_on()) {
+            fprintf(stderr, "chk: %llu | clock %llu us timers %llu cop %llu irq %llu | per check %llu ns\n",
+                    (unsigned long long)g_chk_n, (unsigned long long)(g_chk_ns[CHK_CLOCK] / 1000u),
+                    (unsigned long long)(g_chk_ns[CHK_TIMERS] / 1000u), (unsigned long long)(g_chk_ns[CHK_COP] / 1000u),
+                    (unsigned long long)(g_chk_ns[CHK_IRQ] / 1000u),
+                    (unsigned long long)(g_chk_n ? (g_chk_ns[CHK_CLOCK] + g_chk_ns[CHK_TIMERS] + g_chk_ns[CHK_COP] +
+                        g_chk_ns[CHK_IRQ]) / g_chk_n : 0));
+            memset(g_chk_ns, 0, sizeof g_chk_ns);
+            g_chk_n = 0;
             fprintf(stderr, "fprof: faults %llu | enter %llu us run %llu sched %llu rest %llu exit %llu | per fault %llu us\n",
                     (unsigned long long)g_pv_faults,
                     (unsigned long long)(g_pv_fns[PV_ENTER] / 1000u), (unsigned long long)(g_pv_fns[PV_IRQ] / 1000u),
@@ -663,7 +691,6 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
     /* Never return to native code in page 0 unless it is mapped: then its code
      * compiles like any other and no interpreted stretch is needed. */
     while (n < RUNAHEAD_MAX || (c->r[15] < PAGE0_END && !mach_page0())) {
-        cpu_refresh_guest_time();
         run.budget = TIMER_CHECK_INSNS - since_check;
         int rc = g_jit_on ? jit_run(v, c, env, &run) : interp_run(v, c, env, &run);
         n += run.n;
@@ -709,9 +736,17 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
         } else if (since_check >= TIMER_CHECK_INSNS) {
             credit(n - credited);
             credited = n;
-            timers_tick(cpu_guest_time_us_cached());
-            cop_slice(COP_SLICE_CHECK);
+            const int cprof = tick_prof_on();
+            uint64_t cnow = cprof ? host_now_ns() : 0;
+            if (++g_check_phase >= TIMER_TICK_EVERY) {
+                g_check_phase = 0;
+                cpu_refresh_guest_time();
+                timers_tick(cpu_guest_time_us_cached());
+                cop_slice(COP_SLICE_CHECK);
+            }
+            if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_TIMERS] += x - cnow; cnow = x; }
             deliver_irq(c);
+            if (cprof) { g_chk_ns[CHK_IRQ] += host_now_ns() - cnow; g_chk_n++; }
             since_check = 0;
         } else if (run.stop) {
             /* An MSR or a device write can let an IRQ in. The guest's idle

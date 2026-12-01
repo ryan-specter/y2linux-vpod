@@ -110,6 +110,39 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 16:45 Freebuff (live on the Y2; lock `freebuff rockbox-rt`
+  removed at the end; player back in `desktop` at the selector on runner
+  `e7ee316c`; **the player rebooted twice in this pass**, both times after a
+  runner change, and both builds were reverted): **the per-trap cost is the
+  64-instruction check, measured part by part.** With `chk: 67620 | clock
+  34525 us timers 49690 cop 51869 irq 37915 | per check 2573 ns` per 2 s, one
+  check costs 2.57 us split roughly evenly across the guest-clock read, the
+  timer tick, the COP slice and the IRQ delivery (the measurement itself
+  inflates it). The arithmetic closes on the earlier numbers: 37 M guest
+  instructions per 2 s at 64 instructions per check is 578 k checks, and
+  578 k x 3.3 us is the whole 1.93 s spent in `run_ahead`; the guest is capped
+  at about 20 M instructions/s by the check, not by the translator. **The JIT
+  is not the problem**: `jit_n_step` counts instructions interpreted *inside*
+  compiled blocks, so 0.6 M against a 37 M total is healthy, and the status
+  line's `interp` counter is really "instructions run inside a handler".
+  **Two stride experiments failed the same way.** `TIMER_CHECK_INSNS=512` with
+  an immediate check on every batch that contained a slow instruction, and
+  `1024` alone, each stopped the guest answering and the platform rebooted
+  (second time: `exec` fetch faults to 11889, `p0=0`). Those checks are also
+  what deliver interrupts, so a longer stride loses DMA interrupts and hangs
+  the guest. **Do not lengthen the stride again.**
+  Built but **not deployed**: a build that keeps the 64-instruction stride and
+  IRQ delivery, and runs only the clock read, timer tick and COP slice on one
+  check in eight (`TIMER_TICK_EVERY`). It compiles clean
+  (`firmware/.cache/poc/runner-y2.chk4`, md5 `4f2fbcb5`), but the pass ran out
+  of device time before a playback measurement: after the second reboot the
+  virtual keypad stopped reaching the guest, and the four attempts only got as
+  far as the Rockbox main menu. That build is the next thing to measure.
+  **Also seen:** something rewrote `/data/podium/config/rockbox/audio-route`
+  back to the JVC `bluealsa` value during the test runs (desktop, ipod and
+  reborn stayed `speaker`); it was set to `speaker` again at the end. Worth
+  finding out why before trusting that file.
+
 - 2026-12-01 17:10 Freebuff (live on the Y2; lock `freebuff rockbox-audio`
   removed at the end; player back in `desktop` with the conduit at the
   selector; **the player rebooted once during this pass**, see below):
