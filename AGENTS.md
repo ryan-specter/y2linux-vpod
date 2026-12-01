@@ -110,6 +110,29 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 10:55 Claude (**the player was FLASHED with the owner's
+  go-ahead**: firmware/out/iridium-owner-build/...first-flash, mtkclient,
+  all four partitions written and verified, /data rewritten — Wi-Fi must be
+  joined again; built with --ssh-on and the owner key, so USB SSH works with
+  the key; no lock is held). In this image, beyond the 06:35 entry:
+  **Rockbox brightness** (runner times GPIO D7 low pulses: Rockbox's
+  driver bit-bangs 10 us = brighter, 200 us = darker; the CPU clock does not
+  jump while a pulse is timed; BL_TRACE=1 logs each pulse; traced on the
+  player), **Music plays on** (radio menu) lists Automatic, Speaker, Wired
+  headphones (route file values `speaker`/`headphones`, applied to the pins
+  by the front end), paired Bluetooth devices and AirPlay/DLNA/Cast
+  receivers; receiver lists read the cached discovery at once
+  (`wireless-cached`) and refresh in the background (`wireless-refresh`,
+  skipped only while another discovery runs). **Desktop input**:
+  Menu/Play/Left/Right D-pad, wheel scroll, Center click/drag, Center-hold
+  menu (Secondary click, Type here = wheel keyboard typing through a
+  virtual US keyboard, Leave desktop) drawn by iridium-pointer over a
+  minimal X11 client; Menu+Play 2 s leaves; panel's first launcher is now
+  Applications (the old first launcher was Leave and dropped users out).
+  Emulator now builds dynamically with the Lima presenter (README command;
+  /tmp/y2-gpu-* inputs). Note: busybox `pkill podium-radio` is blocked by the
+  safety check (AGENTS rule) even when nothing runs; check pidof first.
+
 - 2026-12-01 10:00 Claude (player NOT reachable): the player rebooted at
   ~09:50 (off USB and Wi-Fi for a while). Wi-Fi is back but SSH is still off
   (`ssh_no` in /data/podium/flags/manual survives reboots) and USB does not
