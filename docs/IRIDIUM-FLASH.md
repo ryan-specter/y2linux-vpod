@@ -8,9 +8,10 @@ Iridium selector, Reborn, Rockbox and the wireless sender.
 
 - Folder: `firmware/out/iridium-flash/Iridium-1.0.0-beta.9.3.42-first-flash/`
 - Archive: `firmware/out/Iridium-first-flash.zip`
-- SHA-256: `b3eb76f27c49338cad6369a64021249b9d5c1912e205da6b83422a663987e779`
-- Inside the folder: `SHA256SUMS` over every file, including the four images
-  and `stock/system.img`.
+- SHA-256: `c321fc512c2439e0b2e0c2dccd36bfcf8dc32a84274a8973fcbe11c630e40818`
+- Inside the folder: `SHA256SUMS` over every file, including the four images.
+  The stock radio image is **not** in this archive; the builder records
+  `radio_firmware: not included` (see below).
 
 The folder and archive are build outputs, not source; they are not committed.
 The source, the package builder and this manifest are committed.
@@ -23,8 +24,10 @@ Preloader, LK, the partition table, NVRAM, calibration, `PROTECT_*` and
 `SECCFG` are never written. `MT6582_preserve_data_scatter.txt` writes only
 `BOOTIMG` and `ANDROID` for later updates.
 
-The stock radio image is included under `stock/system.img`; the first start
-installs the reviewed Wi-Fi/Bluetooth/FM files from it.
+The archive was built with the stock system image as an input, but this
+builder's manifest records `radio_firmware: not included`. The owner must copy
+`system.img` from the Innioasis Y2 package to the Firmware drive once; Wi-Fi,
+Bluetooth and FM are not preinstalled by this archive.
 
 ## What is inside
 
@@ -38,6 +41,11 @@ installs the reviewed Wi-Fi/Bluetooth/FM files from it.
   `/.rockbox`. Music is shared.
 - `podium-wireless` (AirPlay 1 RAOP with unencrypted L16, DLNA
   AVTransport, CastV2), the ALSA tap, and the Wireless audio pages.
+- Iridium Settings: **Brightness** (1-32) and **Click** (Vibrate/Off). The
+  settings are `/data/iridium/brightness` and `/data/iridium/click`; the
+  selector scales the panel and every guest level, and the click is a 20 ms
+  `FF_RUMBLE` pulse on the `regulator-haptic` motor in the selector, the guest
+  front end, the radio overlay, the Reborn watcher and the desktop pointer.
 - SSH **off** by default through `/data/podium/flags/manual/ssh_no`.
   Remove that file over MTP or USB disk mode to enable the Wi-Fi listener.
   No owner key is included.
@@ -56,9 +64,25 @@ installs the reviewed Wi-Fi/Bluetooth/FM files from it.
   the same path, and the TV still reported `PLAYING`.
 - AirPlay: against a controlled RAOP receiver, OPTIONS, ANNOUNCE, SETUP,
   RECORD and SET_PARAMETER completed and 1,420-byte RTP packets arrived.
+- Host, this rebuild: the changed static ARM binaries build warning-free. The
+  brightness header test checked default 32, a write of 16 read back in the
+  same second, 16 of 32 scaling to 8, and a later write of 4 persisting. The
+  click header test uploaded an `FF_RUMBLE` effect and wrote a pulse to the
+  host's real FF device (same code path, only the device name changed for the
+  host; the Y2 haptic exposes `FF_RUMBLE`).
+- Package: `sha256sum -c SHA256SUMS` is clean; the builder's `e2fsck` passed;
+  `Y2ROOT.img` carries the new binaries (`podium-conduit` 414872 bytes,
+  `podium-emulator` 357856, `podium-radio` 349360, `podium-reborn` 341144).
 
 ## Not verified, and not claimed
 
+- **The live player was not updated in this rebuild.** Claude's
+  `claude iridium-desktop-test 1796088649` lock was still present and the
+  player was in `linux` mode; no restart or redeploy was made. The live vPod
+  brightness levels, click, audio with the tap and Iridium-menu toggles,
+  including reboot persistence, are therefore **not** verified for these
+  binaries. The archive is a host-built candidate, not a flashed or validated
+  image.
 - The archive was **not flashed** and was not booted from the images in this
   session. The live player was updated independently.
 - The only unencrypted firmware available is the 5.5G 1.3 IPSW. The Classic

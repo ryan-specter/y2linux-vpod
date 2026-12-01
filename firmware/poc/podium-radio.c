@@ -36,6 +36,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "iridium-click.h"
+
 #define PANEL_PATH "/dev/fb0"
 #define CTL "/usr/bin/podium-radio-ctl"
 #define CTL_TIMEOUT_MS 45000            /* no action may hold the panel forever */
@@ -213,18 +215,25 @@ static void inputs_open(void)
  * up/down (and page up/down for a fast turn); buttons act on the press. */
 static enum key translate(const struct input_event *ev)
 {
+    enum key key;
+
     if (ev->type != EV_KEY || ev->value == 0)
         return K_NONE;
     switch (ev->code) {
-    case KEY_UP: case KEY_PAGEUP: return K_UP;
-    case KEY_DOWN: case KEY_PAGEDOWN: return K_DOWN;
-    case KEY_ENTER: return ev->value == 1 ? K_SELECT : K_NONE;
-    case KEY_BACK: return ev->value == 1 ? K_BACK : K_NONE;
-    case KEY_LEFT: return K_LEFT;
-    case KEY_RIGHT: return K_RIGHT;
-    case KEY_PLAYPAUSE: return ev->value == 1 ? K_PLAY : K_NONE;
-    default: return K_NONE;
+    case KEY_UP: case KEY_PAGEUP: key = K_UP; break;
+    case KEY_DOWN: case KEY_PAGEDOWN: key = K_DOWN; break;
+    case KEY_ENTER: key = ev->value == 1 ? K_SELECT : K_NONE; break;
+    case KEY_BACK: key = ev->value == 1 ? K_BACK : K_NONE; break;
+    case KEY_LEFT: key = K_LEFT; break;
+    case KEY_RIGHT: key = K_RIGHT; break;
+    case KEY_PLAYPAUSE: key = ev->value == 1 ? K_PLAY : K_NONE; break;
+    default: key = K_NONE; break;
     }
+    /* The radio overlay is an Iridium screen too: the same wheel click as
+     * the selector, the guest and the desktop. */
+    if (key != K_NONE && ev->code != KEY_POWER)
+        click();
+    return key;
 }
 
 /* Wait up to timeout_ms (-1: no limit) for the next menu key. */

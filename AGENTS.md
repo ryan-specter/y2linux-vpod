@@ -110,6 +110,65 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 02:02 Claude (live on the Y2; lock "claude iridium-desktop"
+  held): **Iridium menu, desktop login, USB follows the experience.**
+  `podium-conduit` 9352b027: Home = systems, then **Reborn** ("linux" mode
+  kept), **Desktop** (LXDE; only when /usr/bin/iridium-desktop and the root
+  exist), Tools, **Settings**, Help. Settings: Brightness (slider, live),
+  Click (vibrate/off), auto-start, SSH on/off (writes
+  /data/podium/flags/manual/ssh_no), SSH login/new password (podium-ssh,
+  unchanged), Remote desktop (VNC) on/off, VNC password, Desktop password,
+  About. Desktop asks for the account and password (a wheel text entry:
+  wheel picks, Center adds, Left deletes, Play abc/ABC/123/#+=, Right done,
+  Menu cancel), checked by `iridium-desktop check` against the desktop's
+  shadow. key_press now queues every key in a read (presses during a
+  redraw were dropped). **`iridium-click.h`**: the iPod click as a 20 ms
+  pulse of the Y2's vibration motor (regulator-haptic) on each wheel step
+  and button, in the menu, the guests (`podium-emulator` 96c5e582, not while
+  held) and the desktop pointer; /data/iridium/click = off disables.
+  **`iridium-brightness.h`**: /data/iridium/brightness (1-32) scales every
+  backlight level a guest asks for (its own slider keeps working) and the
+  menu's. **USB:** `podium-usb guest on|off` (4cad3668) + `podium-usbd`
+  (1d9a0d56, `guest_port` each poll; also accepts rockbox:<id> modes): while
+  a guest runs the computer sees the iPod (05ac:1209 "iPod Video", no medium
+  until disk mode) and **no MTP**; the USB network stays only with
+  usb-keep-network; Wi-Fi SSH untouched; /data/podium/usb-guest-off opts
+  out. Verified: lsusb showed 05ac:1209 while retailOS ran and 0525:a4aa
+  (MTP+ECM) after Menu-hold. `attach`/`ipod_identity` no longer overwrite
+  their saved state when called twice. **Reborn** (`podium-reborn` 39ee369f)
+  mounts the vPod data volume read-only at /data/music/iPod while it runs
+  (`iridium-vpod`, shared with the desktop); Reborn's scan ran clean (the
+  drive has no tracks yet). **Testing aid:** `iridium-testkeys` (uinput
+  keypad "y2-testkeys"; write words to /run/iridium/keys: `down*5 enter
+  hold:menu:2600 wait:500`). Start it before the conduit; the conduit,
+  emulator and pointer all read it. Not verified by touch: the motor pulse
+  strength (the effect uploads and plays; feel it).
+
+- 2026-12-01 02:00 Freebuff (**host-only; no player restart or redeploy**):
+  Claude's lock `claude iridium-desktop-test 1796088649` was still present
+  (about 29 minutes old) and the player was in `linux` mode; I did not
+  overwrite it or touch the running guest. I finished the vPod settings work
+  in source on top of Claude's headers: fixed the brightness cache so a new
+  level applies in the same second, and added the click to the radio overlay
+  and the Reborn watcher (the selector, guest front end and desktop pointer
+  already had it). Host checks: all changed static ARM binaries build
+  warning-free; brightness header test passed default 32, same-second 16,
+  scale 16/32 -> 8 and persistence of 4; click header test uploaded an
+  `FF_RUMBLE` effect and wrote a pulse to the host's real FF device (the Y2
+  haptic exposes `FF_RUMBLE` too). Candidate artifact built and checksummed:
+  `firmware/out/Iridium-first-flash.zip`, SHA-256
+  `c321fc512c2439e0b2e0c2dccd36bfcf8dc32a84274a8973fcbe11c630e40818`; it
+  carries the new selector/emulator/radio/Reborn binaries and the existing
+  wireless sender/tap. **Still open:** live vPod brightness/click/audio/menu
+  and reboot persistence, because the lock is held; the candidate   has not
+  been flashed or booted. The next agent should take the lock only after it
+  is free (or the owner releases it), deploy the four binaries, and run the
+  device checks before publishing this artifact. The source commit includes
+  Claude's brightness/click headers, pointer/test-key sources, the desktop
+  launcher/overlay and the vPod settings integration. Claude's in-progress
+  `podium-usb` and `podium-usbd` edits are left uncommitted in the working
+  tree; they were not part of this feature.
+
 - 2026-12-01 01:40 Freebuff (live on the Y2; **coordination incident**: I
   read a lock that had been replaced by Claude's `claude iridium-desktop-test
   1796088649` only ~8.5 minutes earlier, overwrote it, restarted the conduit

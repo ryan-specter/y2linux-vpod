@@ -1073,7 +1073,19 @@ static void run_radio_page(struct inputs *in, const char *page)
 static int key_press(struct inputs *in, int timeout_ms)
 {
     static unsigned char released[KEY_MAX / 8 + 1];
+    /* Keys read but not yet returned: one read can carry several presses
+     * (a fast wheel turn, or presses that arrived while a screen was being
+     * drawn), and each must count once, in order. */
+    static int queue[64];
+    static int q_head, q_count;
     struct pollfd fds[MAX_INPUTS];
+
+    if (q_count) {
+        int key = queue[q_head];
+        q_head = (q_head + 1) % 64;
+        q_count--;
+        return key;
+    }
     for (int i = 0; i < in->count; i++) {
         fds[i].fd = in->fd[i];
         fds[i].events = POLLIN;
@@ -1084,12 +1096,13 @@ static int key_press(struct inputs *in, int timeout_ms)
     if (stop_requested)
         return -1;
     for (int i = 0; i < in->count; i++) {
-        struct input_event ev[16];
+        struct input_event ev[64];
         if (!(fds[i].revents & POLLIN))
             continue;
         ssize_t bytes = read(in->fd[i], ev, sizeof(ev));
         for (ssize_t k = 0; k + (ssize_t)sizeof(*ev) <= bytes; k += (ssize_t)sizeof(*ev)) {
             const struct input_event *e = &ev[k / (ssize_t)sizeof(*ev)];
+            int take = 0;
             if (e->type != EV_KEY || e->code >= KEY_MAX)
                 continue;
             if (e->value == 0) {
@@ -1099,16 +1112,27 @@ static int key_press(struct inputs *in, int timeout_ms)
             /* The click-wheel controller reports a press when its device is
              * opened, with no release before it: such a press is ignored.
              * Wheel detents repeat (value 2) as well as press. */
-            if (e->code == KEY_UP || e->code == KEY_DOWN || e->code == KEY_PAGEUP || e->code == KEY_PAGEDOWN) {
+            if (e->code == KEY_UP || e->code == KEY_DOWN || e->code == KEY_PAGEUP || e->code == KEY_PAGEDOWN)
+                take = 1;
+            else if (e->value == 1 && (released[e->code / 8] & (1u << (e->code % 8))))
+                take = 1;
+            else if (e->value == 1 && !strcmp(in->name[i], "y2-testkeys"))
+                take = 1;                       /* a test keypad has no stuck keys */
+            if (!take)
+                continue;
+            if (e->code != KEY_POWER)
                 click();                        /* the wheel's click (iridium-click.h) */
-                return e->code;
-            }
-            if (e->value == 1 && (released[e->code / 8] & (1u << (e->code % 8)))) {
-                if (e->code != KEY_POWER)
-                    click();
-                return e->code;
+            if (q_count < 64) {
+                queue[(q_head + q_count) % 64] = e->code;
+                q_count++;
             }
         }
+    }
+    if (q_count) {
+        int key = queue[q_head];
+        q_head = (q_head + 1) % 64;
+        q_count--;
+        return key;
     }
     return 0;
 }

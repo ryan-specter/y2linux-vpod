@@ -1,0 +1,283 @@
+#!/bin/sh
+# iridium-desktop: the Iridium desktop (an LXDE-style X session) on the Y2.
+#
+# The desktop is its own small Alpine Linux (armv7, musl) in
+# /data/iridium/desktop, run in a chroot so it never touches Y2Linux's own
+# files: Xorg on the panel's framebuffer, Openbox (and its session runner), PCManFM's
+# desktop, LXTerminal, tint2 as the panel, Rhythmbox (with libgpod, so it
+# syncs the vPod drive as an iPod) and x11vnc for remote use.
+#
+# Only one Iridium experience runs at a time: the menu stops the iPod guest
+# (or Reborn) before it calls "run", and nothing of the desktop is left
+# running after "run" returns. The vPod drive (partition 2 inside
+# /dev/mmcblk1p2, the same volume the iPod software uses) is mounted in the
+# desktop at /media/iPod while the session runs and is unmounted (flushed)
+# before the menu comes back.
+#
+# Usage:
+#   iridium-desktop run USER      start the session as USER and wait for it
+#                                 to end (log out, the Iridium desktop icon,
+#                                 or Menu held 2 s); then tidy up
+#   iridium-desktop stop          end a running session from elsewhere
+#   iridium-desktop status        print what runs
+#   iridium-desktop users         desktop accounts (uid >= 1000), one a line
+#   iridium-desktop check USER    read a password on stdin; exit 0 if right
+#   iridium-desktop passwd USER   read a new password on stdin and set it
+#   iridium-desktop vnc-password  print the VNC password (made when absent)
+#
+# Files: /data/iridium/desktop (the root), /data/iridium/vnc.pass (0600),
+# /data/iridium/vnc-off (VNC disabled when present), log
+# /data/podium/logs/desktop.log.
+set -u
+umask 022
+
+ROOT=${IRIDIUM_DESKTOP_ROOT:-/data/iridium/desktop}
+STATE=${IRIDIUM_STATE:-/data/iridium}
+LOG=${IRIDIUM_DESKTOP_LOG:-/data/podium/logs/desktop.log}
+POINTER=${IRIDIUM_POINTER:-/usr/bin/iridium-pointer}
+KMOD=${IRIDIUM_KMOD:-/data/podium/kmod}
+RUN=/run/iridium
+DISPLAY_NUM=0
+
+# One line to the log with the time.
+log() { echo "$(date '+%F %T') desktop: $*" >> "$LOG"; }
+
+# Run a command inside the desktop root.
+in_root() { chroot "$ROOT" "$@"; }
+
+# Mount what the desktop needs from the host: kernel filesystems, the
+# microSD card, shared memory and a private /tmp.
+bind_host() {
+    mkdir -p "$RUN" "$ROOT/media/sd" "$ROOT/media/iPod" "$ROOT/dev" "$ROOT/proc" "$ROOT/sys"
+    mountpoint -q "$ROOT/proc" || mount -t proc proc "$ROOT/proc"
+    mountpoint -q "$ROOT/sys" || mount --rbind /sys "$ROOT/sys"
+    mountpoint -q "$ROOT/dev" || mount --rbind /dev "$ROOT/dev"
+    mkdir -p "$ROOT/dev/shm"
+    mountpoint -q "$ROOT/dev/shm" || mount -t tmpfs -o mode=1777,size=64m shm "$ROOT/dev/shm"
+    mountpoint -q "$ROOT/tmp" || mount -t tmpfs -o mode=1777,size=96m tmp "$ROOT/tmp"
+    mountpoint -q "$ROOT/run" || mount -t tmpfs -o mode=755,size=8m run "$ROOT/run"
+    # The desktop's own system bus: the player's bus does not know the
+    # desktop's accounts and closes their connections, so the session
+    # manager gets a bus of its own inside the desktop's root.
+    mkdir -p "$ROOT/run/dbus" && chmod 755 "$ROOT/run/dbus"
+    in_root dbus-uuidgen --ensure 2>/dev/null
+    [ -S "$ROOT/run/dbus/system_bus_socket" ] || in_root dbus-daemon --system --fork 2>>"$LOG"
+    if mountpoint -q /media/sd && ! mountpoint -q "$ROOT/media/sd"; then
+        mount --bind /media/sd "$ROOT/media/sd"
+    fi
+    cp /etc/resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null
+}
+
+# Mount the vPod drive read-write at /media/iPod for USER (uid/gid from the
+# desktop's own passwd), so Rhythmbox and the file manager see an iPod.
+mount_vpod() {
+    user=$1
+    uid=$(in_root id -u "$user" 2>/dev/null || echo 1000)
+    gid=$(in_root id -g "$user" 2>/dev/null || echo 100)
+    if /usr/bin/iridium-vpod mount "$ROOT/media/iPod" rw "$uid" "$gid"; then
+        # A user-mountable fstab line gives the mount a volume in GIO, and
+        # music managers (Rhythmbox's iPod support, through libgpod) only
+        # adopt mounts that have one.
+        loop=$(awk -v d="$ROOT/media/iPod" '$2 == d { print $1 }' /proc/mounts)
+        echo "$loop /media/iPod vfat rw,noauto,user 0 0" > "$ROOT/etc/fstab"
+        log "vPod drive at /media/iPod ($loop)"
+    else
+        log "the vPod drive is not shown (see vpod-mount.log)"
+    fi
+}
+
+# Flush and release the vPod drive.
+umount_vpod() {
+    /usr/bin/iridium-vpod umount "$ROOT/media/iPod"
+    : > "$ROOT/etc/fstab"
+}
+
+# Undo bind_host (lazily for anything still busy).
+unbind_host() {
+    for m in media/sd run tmp dev/shm dev sys proc; do
+        mountpoint -q "$ROOT/$m" && { umount "$ROOT/$m" 2>/dev/null || umount -l "$ROOT/$m"; }
+    done
+}
+
+# The X server's configuration for this session: the panel and the pointer
+# device made by iridium-pointer (its node changes between starts).
+write_xorg_conf() {
+    node=$1
+    mkdir -p "$ROOT/etc/X11/xorg.conf.d"
+    cat > "$ROOT/etc/X11/xorg.conf.d/10-iridium.conf" <<EOF
+# Written by iridium-desktop at every start; edits are replaced.
+Section "ServerFlags"
+    Option "AutoAddDevices" "false"
+    Option "AutoEnableDevices" "false"
+    Option "DontVTSwitch" "true"
+    Option "BlankTime" "0"
+    Option "StandbyTime" "0"
+    Option "SuspendTime" "0"
+    Option "OffTime" "0"
+EndSection
+Section "Device"
+    Identifier "panel"
+    Driver "fbdev"
+    Option "fbdev" "/dev/fb0"
+    Option "ShadowFB" "true"
+EndSection
+Section "Screen"
+    Identifier "screen"
+    Device "panel"
+    DefaultDepth 24
+EndSection
+Section "InputDevice"
+    Identifier "wheel"
+    Driver "evdev"
+    Option "Device" "$node"
+    Option "CorePointer" "true"
+EndSection
+Section "ServerLayout"
+    Identifier "iridium"
+    Screen "screen"
+    InputDevice "wheel" "CorePointer"
+EndSection
+EOF
+}
+
+# The VNC password, made (8 letters and digits) the first time.
+vnc_password() {
+    if [ ! -s "$STATE/vnc.pass" ]; then
+        (umask 077; tr -dc 'A-HJ-NP-Za-km-z2-9' < /dev/urandom | head -c 8 > "$STATE/vnc.pass")
+    fi
+    cat "$STATE/vnc.pass"
+}
+
+# Stop every desktop process (inside the root) and the pointer.
+kill_session() {
+    for name in x11vnc openbox tint2 pcmanfm lxterminal rhythmbox dbus-daemon Xorg; do
+        for p in $(pidof "$name"); do
+            # Only processes whose root is the desktop's root.
+            [ "$(readlink /proc/$p/root 2>/dev/null)" = "$ROOT" ] && kill "$p" 2>/dev/null
+        done
+    done
+    [ -f "$RUN/pointer.pid" ] && kill "$(cat "$RUN/pointer.pid")" 2>/dev/null
+    sleep 1
+    for p in $(pidof Xorg); do
+        [ "$(readlink /proc/$p/root 2>/dev/null)" = "$ROOT" ] && kill -9 "$p" 2>/dev/null
+    done
+    rm -f "$RUN/pointer.pid" "$RUN/session.pid"
+}
+
+# Light the panel for the desktop (the menu restores its own level).
+backlight_on() {
+    for b in /sys/class/backlight/*/brightness; do
+        [ -w "$b" ] && cat "${b%brightness}max_brightness" > "$b" 2>/dev/null
+    done
+}
+
+run_session() {
+    user=$1
+    [ "$(id -u)" = 0 ] || { echo "iridium-desktop: run as root" >&2; return 1; }
+    [ -x "$ROOT/usr/bin/Xorg" ] || { log "the desktop is not installed at $ROOT"; return 1; }
+    in_root id "$user" >/dev/null 2>&1 || { log "no desktop user $user"; return 1; }
+    if pidof runner-y2 >/dev/null; then log "an iPod system is running; not starting"; return 1; fi
+    mkdir -p "$RUN" "$(dirname "$LOG")"
+    log "starting for $user"
+    [ -e /dev/uinput ] || insmod "$KMOD/uinput.ko" 2>/dev/null
+    bind_host
+    mount_vpod "$user"
+    backlight_on
+
+    # The pointer first: X needs its event node in the configuration.
+    fifo=$RUN/pointer.node
+    rm -f "$fifo"
+    "$POINTER" > "$fifo" 2>>"$LOG" &
+    echo $! > "$RUN/pointer.pid"
+    node=""
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        node=$(head -n1 "$fifo" 2>/dev/null)
+        [ -n "$node" ] && break
+        sleep 0.2
+    done
+    [ -n "$node" ] || { log "the wheel pointer did not start"; kill_session; umount_vpod; unbind_host; return 1; }
+    write_xorg_conf "$node"
+
+    in_root /usr/bin/Xorg ":$DISPLAY_NUM" -nolisten tcp -novtswitch -sharevts -keeptty \
+        -logfile /tmp/Xorg.log >/dev/null 2>&1 &
+    for i in $(seq 1 50); do
+        [ -S "$ROOT/tmp/.X11-unix/X$DISPLAY_NUM" ] && break
+        sleep 0.2
+    done
+    [ -S "$ROOT/tmp/.X11-unix/X$DISPLAY_NUM" ] || { log "Xorg did not start"; kill_session; umount_vpod; unbind_host; return 1; }
+
+    if [ ! -e "$STATE/vnc-off" ]; then
+        pw=$(vnc_password)
+        in_root sh -c "mkdir -p /root/.vnc && x11vnc -storepasswd '$pw' /root/.vnc/passwd >/dev/null 2>&1"
+        in_root x11vnc -display ":$DISPLAY_NUM" -rfbauth /root/.vnc/passwd -forever -shared \
+            -noxdamage -quiet -bg -o /tmp/x11vnc.log >/dev/null 2>&1
+        log "VNC on port 5900"
+    fi
+
+    # The session; it ends when the user logs out or chooses Iridium.
+    in_root su - "$user" -c "export DISPLAY=:$DISPLAY_NUM XDG_RUNTIME_DIR=/tmp/xdg-$user; \
+        mkdir -p -m 700 /tmp/xdg-$user; export XDG_CURRENT_DESKTOP=LXDE DESKTOP_SESSION=Iridium; \
+        exec dbus-launch --exit-with-session openbox-session" \
+        >>"$LOG" 2>&1 &
+    session=$!
+    echo "$session" > "$RUN/session.pid"
+    pointer=$(cat "$RUN/pointer.pid")
+
+    # Wait for either end: the session (log out) or the pointer (Menu hold).
+    while kill -0 "$session" 2>/dev/null && kill -0 "$pointer" 2>/dev/null; do
+        sleep 0.5
+    done
+    log "session ended; tidying up"
+    kill_session
+    umount_vpod
+    unbind_host
+    log "stopped"
+    return 0
+}
+
+case "${1:-}" in
+run)
+    run_session "${2:-iridium}"
+    ;;
+stop)
+    [ -f "$RUN/session.pid" ] && kill "$(cat "$RUN/session.pid")" 2>/dev/null
+    [ -f "$RUN/pointer.pid" ] && kill "$(cat "$RUN/pointer.pid")" 2>/dev/null
+    ;;
+status)
+    if [ -f "$RUN/session.pid" ] && kill -0 "$(cat "$RUN/session.pid")" 2>/dev/null; then
+        echo "desktop=running"
+    else
+        echo "desktop=stopped"
+    fi
+    [ -x "$ROOT/usr/bin/Xorg" ] && echo "installed=yes" || echo "installed=no"
+    [ -e "$STATE/vnc-off" ] && echo "vnc=off" || echo "vnc=on"
+    ;;
+users)
+    awk -F: '$3 >= 1000 && $3 < 60000 && $7 !~ /nologin|false/ { print $1 }' "$ROOT/etc/passwd"
+    ;;
+check)
+    # The password on stdin against the desktop's own shadow file.
+    IFS= read -r pw || pw=""
+    hash=$(awk -F: -v u="${2:-}" '$1 == u { print $2 }' "$ROOT/etc/shadow")
+    [ -n "$hash" ] || exit 1
+    case "$hash" in '!'*|'*'*) exit 1 ;; esac
+    salt=${hash%\$*}
+    # mkpasswd from the desktop root computes the same crypt(3) hash.
+    got=$(printf '%s' "$pw" | in_root mkpasswd -m "$(echo "$salt" | cut -d\$ -f2 | sed 's/^6$/sha512/;s/^5$/sha256/;s/^y$/yescrypt/')" \
+        -S "$(echo "$salt" | cut -d\$ -f3-)" -P 0 2>/dev/null)
+    [ "$got" = "$hash" ]
+    ;;
+passwd)
+    IFS= read -r pw || exit 1
+    [ -n "$pw" ] || exit 1
+    printf '%s:%s\n' "${2:-}" "$pw" | in_root chpasswd -c SHA512
+    ;;
+vnc-password)
+    mkdir -p "$STATE"
+    vnc_password; echo
+    ;;
+*)
+    sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

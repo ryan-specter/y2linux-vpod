@@ -41,3 +41,8 @@ firmware/poc/podium-reborn
 firmware/poc/podium-flagdisk
 firmware/poc/podium-wireless
 firmware/poc/podium-wireless-tap.so
+firmware/poc/podium-conduit.next
+firmware/poc/podium-emulator.next
+firmware/poc/podium-reborn.next
+firmware/poc/iridium-pointer
+firmware/poc/iridium-testkeys

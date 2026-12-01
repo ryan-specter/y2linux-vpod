@@ -46,6 +46,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "iridium-click.h"
+
 #define DEFAULT_INPUT_DIR  "/dev/input"
 #define DEFAULT_START      "/etc/init.d/reborn.disabled"
 #define SUPERVISE_PATH     "/usr/libexec/reborn-supervise"
@@ -53,6 +55,8 @@
 #define USBD_BIN           "/usr/bin/podium-usbd"
 #define USBD_PID           "/run/podium-usbd.pid"
 #define LOG_PATH           "/data/podium/logs/reborn.log"
+#define VPOD_MOUNT_TOOL    "/usr/bin/iridium-vpod"     /* shows the vPod drive to Linux */
+#define VPOD_MUSIC_DIR     "/data/music/iPod"          /* inside Reborn's internal music folder */
 /* Preload the ALSA tap so Reborn's music can be sent to a Wi-Fi receiver.
  * The stock start script and the binary both inherit this environment. */
 #define WIRELESS_TAP       "/usr/lib/podium-wireless-tap.so"
@@ -408,6 +412,10 @@ static void watch_hold(int *fds, int count)
                 const struct input_event *key = &ev[n / (ssize_t)sizeof(*ev)];
                 if (key->type != EV_KEY)
                     continue;
+                /* Reborn reads the same keys; this watcher only adds the
+                 * Iridium click, so the player itself stays unmodified. */
+                if (key->value != 0 && key->code != KEY_POWER)
+                    click();
                 if (key->code == KEY_BACK) {
                     if (key->value == 1)
                         down_ms = now_ms();
@@ -459,9 +467,18 @@ int main(void)
     }
     logline("podium-reborn: watching %d event device(s) in %s", count, dir);
     stop_vpod();
+    /* Reborn plays the vPod drive's music as well: its data volume appears
+     * read-only in Reborn's internal music folder while Reborn runs (no
+     * iPod system runs then, so nothing else writes it). */
+    if (access(VPOD_MOUNT_TOOL, X_OK) == 0 &&
+        system(VPOD_MOUNT_TOOL " mount " VPOD_MUSIC_DIR " ro >/dev/null 2>&1") == 0)
+        logline("podium-reborn: the vPod drive is in %s", VPOD_MUSIC_DIR);
     start_reborn(script);
     watch_hold(fds, count);
     stop_reborn(script);
+    if (access(VPOD_MOUNT_TOOL, X_OK) == 0 &&
+        system(VPOD_MOUNT_TOOL " umount " VPOD_MUSIC_DIR " >/dev/null 2>&1") != 0)
+        logline("podium-reborn: the vPod drive did not unmount cleanly");
     start_vpod();
     for (int i = 0; i < count; i++)
         close(fds[i]);

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Music
+Comment=Play music and sync the iPod drive
+Exec=rhythmbox
+Icon=org.gnome.Rhythmbox3
+Terminal=false
