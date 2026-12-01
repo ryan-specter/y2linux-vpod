@@ -421,6 +421,14 @@ the HTTP port if 8080 is occupied. For AirPlay, publish the service with
 Cast, publish `_googlecast._tcp` or enter `cast:HOST:PORT` directly. The
 receivers are test tools and are not installed on the player.
 
+The deterministic live Cast run used a 440 Hz MP3 in Reborn's own queue, not
+`aplay`: the receiver measured 693,248 frames (2,772,992 bytes), peak 177,
+RMS 124.6 and 438.4 Hz (expected 440 Hz, 5 Hz tolerance), ending
+`RECEIVER_CAST_AUDIO_OK`. Reborn advanced from 6,896 ms to 17,950 ms across
+the stop. The only shipped automated suite,
+`firmware/.cache/poc/test/run-dram-backing-tests.sh`, exited 0 with
+`ALL PASS`; the live Reborn library was 220 tracks before and after.
+
 ## Deliberately not done
 
 - The conduit does not handle audio, power, storage or networking. Y2Linux

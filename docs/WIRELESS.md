@@ -109,7 +109,7 @@ with `openssl` unless `--cert` and `--key` name one.
 
 ```sh
 python3 tools/wireless-test-receiver.py --http-port 18080 --raop-port 5000
-python3 tools/cast-test-receiver.py --port 8009
+python3 tools/cast-test-receiver.py --port 8009 --expect-hz 440 --tolerance-hz 5
 ```
 
 Use port 18080 if 8080 is already occupied. The receiver advertises its host
@@ -130,7 +130,11 @@ avahi-publish-service --no-reverse "Iridium Test Cast" _googlecast._tcp \
 ```
 
 The receiver's log shows one line per received second (frames, bytes, peak,
-RMS and test-tone frequency).
+RMS and test-tone frequency). The final Cast measurement uses normalized
+autocorrelation over the captured left channel: raw zero crossings are not
+reliable on a quiet, quantized tone because near-zero samples add crossings.
+Pass `--expect-hz` and `--tolerance-hz` to make that a pass/fail check (the
+Cast test receiver defaults to no expected tone).
 
 On the player, with the host receiver running, the page can be exercised
 without touching the panel by giving it scripted keys and a picture folder:
@@ -197,6 +201,28 @@ test tone. Reborn continued playing at 183,076 ms after `podium-wireless
 --stop`, and heartbeats kept the control channel open through the clean run.
 Local `aplay` was not used for this run; the local path was Reborn's own
 `S16_LE` ALSA output, which continued during and after the send.
+
+The final deterministic Cast run used a 60 s, 44.1 kHz stereo MP3 containing
+a 440 Hz tone, played through Reborn's own queue (track 221), not through
+`aplay` into the default sink. The receiver measured **693,248 frames
+(2,772,992 bytes), peak 177, RMS 124.6, 438.4 Hz**; the autocorrelation check
+against the expected 440 Hz with 5 Hz tolerance reported `result=OK` and the
+receiver ended `RECEIVER_CAST_AUDIO_OK`. Reborn reported `S16_LE` ALSA output
+with no resampling and advanced from 6,896 ms to 14,942 ms during the send and
+to 17,950 ms after `podium-wireless --stop`; the sender ended `idle`. The
+Reborn library held 220 tracks immediately before and after the run, with
+SHA-256 `a2e213861778b7e258ca3c5a6323d21503dfe3c82e722fa87b43b8375669f7e9`.
+The 220-row manifest (id, source, path, filename, size, mtime, deleted) was
+byte-for-byte unchanged too, SHA-256
+`82a17c54a450aed4f3d0ddbbc4645320185dcc9ae7a2579a974867eaf2ee5aea`.
+The older backup with 332 rows is a pre-existing stale snapshot, 112 tracks
+larger; it was not used to restore the live library.
+
+The only shipped pass/fail automated suite is the host DRAM-backing test:
+`bash firmware/.cache/poc/test/run-dram-backing-tests.sh` exited 0 with
+`ALL PASS` (memfd, ashmem/anon/none refusal, file A/B and anon probe cases).
+There is no project `make check`/`make test` target and no project Python test
+suite.
 
 ## Not done
 

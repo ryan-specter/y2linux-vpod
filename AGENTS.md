@@ -110,6 +110,30 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 04:32 Freebuff (live on the Y2; own lock
+  `freebuff known-tone-cast 1796098612`, removed at the end): **Deterministic
+  Cast proof, automated suite green.** `tools/cast-test-receiver.py` now
+  measures the final Cast frequency by normalized autocorrelation over the
+  captured left channel; zero crossings were inflated by quantization noise.
+  The only shipped pass/fail suite,
+  `firmware/.cache/poc/test/run-dram-backing-tests.sh`, exited 0 with
+  `ALL PASS`. A 60 s 440 Hz MP3 played through Reborn's own queue (track 221,
+  no `aplay`) reached the Cast receiver as **693,248 frames (2,772,992
+  bytes), peak 177, RMS 124.6, 438.4 Hz**; the 440 Hz ±5 Hz check reported
+  `result=OK`, ending `RECEIVER_CAST_AUDIO_OK`. Reborn reported `S16_LE` and
+  advanced 6,896 -> 14,942 -> 17,950 ms, the last status after
+  `podium-wireless --stop`; the sender ended `idle`. The Reborn library was
+  220 tracks with database SHA-256
+  `a2e213861778b7e258ca3c5a6323d21503dfe3c82e722fa87b43b8375669f7e9` and
+  row-manifest SHA-256
+  `82a17c54a450aed4f3d0ddbbc4645320185dcc9ae7a2579a974867eaf2ee5aea`
+  before and after; the older 332-row backup is a pre-existing snapshot 112
+  tracks larger and was not restored. All four per-fork config directories
+  remain, the CPU-default display is unchanged, and no receiver, sender,
+  guest, daemon or lock is left. Not checked: a physical Cast speaker,
+  audible listening to the local speaker, and a flash/package rebuild. No
+  push and no flash.
+
 - 2026-12-01 04:15 Freebuff (live on the Y2; own lock
   `freebuff cast-realplayer-1796097193`, removed at the end): **Cast and the
   real Reborn player path proven.** `tools/cast-test-receiver.py` is a
@@ -619,7 +643,7 @@ running binary in place. Note what you deployed in the log below.
 | RAM-backed DRAM: deploy the memfd runner and record trap cost, scroll, microSD I/O and audio before/after | Freebuff (waiting for the power cycle) |
 | LXDE/desktop rootfs, Xorg fbdev, libgpod/gtkpod integration | Claude |
 | Piezo clicker, brightness and audio settings in the Iridium/vPod menus | Freebuff |
-| Cast end-to-end on real Cast hardware (test receiver proven 04:15) | unassigned |
+| Cast end-to-end on real Cast hardware (test receiver and deterministic Reborn tone path proven 04:32) | unassigned |
 | Flash image with the desktop included | Freebuff |
 | Mic: Classic 6G/7G guests get a Mikey model (I2C 0x72, 8 regs; bias reg0=7, remote mode 0x2f, buttons reg4/reg5) fed by the Y2 microphone; iPod Video guests record through an iAP voice-recorder accessory | unassigned |
 | iTunes library in Rockbox, drag-and-drop sync folder, YouTube downloader framework with tagging | unassigned |
@@ -634,7 +658,7 @@ running binary in place. Note what you deployed in the log below.
 | Iridium menu settings (brightness, click sound, auto-start, USB role, SSH toggles shown from podium-ssh) | Claude (SSH page itself: Freebuff) |
 | Guest brightness and piezo click (all guests) | Claude |
 | Flash images (SP Flash Tool scatter + mtkclient) with Iridium, guests, Rockbox forks, desktop and Reborn ready on first boot; repo tracking | Claude |
-| Wireless audio sender podium-wireless (AirPlay/RAOP, DLNA, Cast) and its tap | Freebuff (AirPlay/DLNA tested 03:45; Cast receiver and real Reborn path tested 04:15; real Cast hardware remains) |
+| Wireless audio sender podium-wireless (AirPlay/RAOP, DLNA, Cast) and its tap | Freebuff (AirPlay/DLNA tested 03:45; Cast receiver and deterministic Reborn tone path tested 04:32; real Cast hardware remains) |
 | SSH credentials page and default-off SSH with a file/UI enable | Freebuff (podium-ssh); Claude wires the menu row |
 | Debug/performance file switches beyond `ssh_no`/`ssh_usb_no` (consumers in the front end/runtime; the watcher is the extension point) | unassigned |
 
