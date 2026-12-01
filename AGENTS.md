@@ -110,6 +110,43 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 16:58 Freebuff (live on the Y2; lock removed at the end; player
+  restored to `desktop` on runner `e7ee316c`; **the player rebooted a fourth
+  time**, during this runner): **the per-check cost is not in
+  `timers_tick`/`dma_tick`.** Every sub-tick already short-circuits on one
+  comparison (`ide_tick` `!done_pending || now < done_at`, `dma_tick`
+  `!g_audio_next || now < g_audio_next`, `power_tick`, `wheel_tick`,
+  `button_try_release`), so there is nothing to make cheap there. Measured with
+  a profiler whose own clock costs nothing: `chk: 4381 | clock 945 us timers
+  2452 cop 4009 irq 1308 | per check 1989 ns` — the largest item is
+  `cop_slice` (0.9 us/check, it runs on every check), then `timers_tick`
+  (0.56), then `deliver_irq` (0.3) and the guest-clock read (0.2). The
+  earlier 2.57 us figure was inflated by the profiler itself: `clock_gettime`
+  costs 582 ns per call on this kernel (measured with a static test binary;
+  the "about 7 us" comment in `cpu.c` is stale), and the per-bucket timing did
+  two of those per check.
+  **The guest-clock syscall can be replaced but not this way.** ARM's generic
+  timer counter (CNTVCT, 13 MHz) is readable from user mode here and gives a
+  correct clock at idle (`time: handlers 0 ... asleep 1979 ms` of a 2000 ms
+  window), but the conversion overflowed first (no 128-bit type on this
+  target; the absolute counter is ~1.2e19 ticks, so only a delta works), and
+  with the delta working the guest's time went to `asleep 1.37e13 ms` as soon
+  as a track started and the platform rebooted. Not shippable as it stands.
+  **What is left, and why it is not a stride problem:** the guest is limited
+  by checks per second (64 instructions per check) times the check cost; at
+  ~2 us that is ~32 M instructions/s. Getting to 60 M needs ~1 us per check,
+  which is `cop_slice` and `timers_tick` being made cheaper *internally*
+  (the COP slice is the obvious target: it runs every check even when the COP
+  has no work, and the audio path never uses the COP), not the stride, the
+  tick frequency or the clock source. Both of the builds tried this pass are
+  reverted; the fault in each case is recorded above.
+  **Input:** the conduit fix from the previous entry holds — with
+  `podium-conduit` killed by comm, the virtual keypad reaches the guest.
+  **Deploy note:** a runner copied with `cat > x.new && mv` arrives mode 644
+  and the front end answers "runner: not installed; showing status only";
+  `chmod 755` the `.new` before the `mv`.
+  **Routes:** all four `audio-route` files read `speaker` at the end.
+
 - 2026-12-01 16:50 Freebuff (live on the Y2; lock `freebuff rockbox-rt`
   removed at the end; player back in `desktop` at the selector on runner
   `e7ee316c`; **the player rebooted a third time, on the cost-reduced runner**):

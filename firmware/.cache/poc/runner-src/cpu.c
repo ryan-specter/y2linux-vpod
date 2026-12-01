@@ -46,14 +46,6 @@
                                      * lets a guest's DMA complete. Measured: at 512 and
                                      * 1024 the guest stopped answering and the platform
                                      * rebooted, so this stride stays. */
-#define TIMER_TICK_EVERY    8       /* checks between the expensive part of a check: the
-                                     * guest-clock read, the timer tick and the COP
-                                     * slice. Their deadlines are milliseconds away, so
-                                     * 8 x 64 instructions of slack (about 2 us of guest
-                                     * time) is invisible to them. At 64 instructions a
-                                     * check this part dominated: about 2.6 us of the
-                                     * 3.3 us that one check cost, capping the guest at
-                                     * roughly 20 M instructions/s. */
 #define NS_PER_INSN         4       /* guest time of one interpreted instruction: 4 ns */
 #define CALIBRATE_TRAPS     2000
 #define PAGE0_END           0x2000u /* the host cannot map guest page 0 */
@@ -87,9 +79,6 @@ static void task_check(void) {
 }
 static int g_jit_on;
 static uint32_t g_idle_limit = RUNAHEAD_IDLE;
-/* Which check inside a handler this is, for TIMER_TICK_EVERY: the clock read,
- * the timer tick and the COP slice run on one check in every group. */
-static uint32_t g_check_phase;
 
 static struct { uint32_t pc, addr; int sig; } g_ring[RING_SIZE];
 static unsigned g_ring_i;
@@ -99,10 +88,68 @@ static unsigned g_ring_i;
 static uint32_t g_prof[PROF_BINS];
 static int g_prof_on;
 
-static uint64_t host_now_ns(void) {
+/* The guest clock and the profiler read this once or more per check, so it
+ * must not be a system call: clock_gettime() costs about 580 ns on this
+ * kernel, which was the largest single item in a check. The ARM generic
+ * timer's 64-bit count register (CNTVCT, 13 MHz here) is a few instructions
+ * and monotonic across suspend, so a difference of two readings is the same
+ * kind of interval. CNTFRQ_EL0 gives its frequency; the conversion uses a
+ * fixed-point reciprocal so the per-call cost stays a multiply and a shift.
+ *
+ * Reads of CNTVCT from user mode are only legal when the kernel enables
+ * EL0 access; if they are not, the register reads back as a constant. That is
+ * detected on the first use by sampling the counter twice and falls back to
+ * clock_gettime() for the life of the process, so an unusual host kernel
+ * cannot make guest time stand still. */
+static uint64_t g_cnt_base_ticks;        /* counter value at the first use */
+static uint64_t g_cnt_base_ns;           /* wall time at the first use */
+static uint32_t g_cnt_mul_us;            /* us = (delta * mul) >> 32 */
+static int g_cnt_state;                  /* 0 unset, 1 counter, -1 system call */
+
+static uint64_t cnt_read(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("mrrc p15, 1, %0, %1, c14" : "=r"(lo), "=r"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+static uint64_t clock_now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+unsigned long long g_cnt_checks;         /* status line: counter reads used */
+
+/* One machine cycle's worth of hits on the counter is enough to prove it
+ * moves: at 13 MHz a pass through this loop spans thousands of ticks. */
+static int cnt_usable(void) {
+    uint32_t freq = 0;
+    __asm__ volatile("mrc p15, 0, %0, c14, c0, 0" : "=r"(freq));
+    if (freq < 1000000u || freq > 1000000000u) return 0;
+    uint64_t a = cnt_read();
+    for (int i = 0; i < 1000 && cnt_read() == a; i++) { }
+    if (cnt_read() == a) return 0;
+    /* Microseconds are the finest unit this counter can honestly give (77 ns
+     * a tick) and the granularity the guest clock works in, so the scale
+     * converts to us and stays inside 32 bits: a scale for nanoseconds would
+     * not fit there and the split multiply below would overflow. */
+    g_cnt_mul_us = (uint32_t)((((uint64_t)1000000u) << 32) / freq);
+    g_cnt_base_ns = clock_now_ns();
+    g_cnt_base_ticks = cnt_read();
+    return 1;
+}
+
+static uint64_t host_now_ns(void) {
+    if (!g_cnt_state) g_cnt_state = cnt_usable() ? 1 : -1;
+    if (g_cnt_state < 0) return clock_now_ns();
+    g_cnt_checks++;
+    /* The counter starts at an arbitrary large value, so only the delta from
+     * the base is converted, and without a 128-bit type (this target has
+     * none) the multiply is split into halves. */
+    uint64_t d = cnt_read() - g_cnt_base_ticks;
+    uint64_t hi = d >> 32, lo = d & 0xffffffffu;
+    uint64_t us = hi * g_cnt_mul_us + ((lo * g_cnt_mul_us) >> 32);
+    return g_cnt_base_ns + us * 1000u;
 }
 
 /* After a snapshot load: guest time continues at the time of the snapshot.
@@ -487,14 +534,16 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
             g_pv_ticks = g_pv_faults = 0;
         }
         if (tick_prof_on()) {
-            fprintf(stderr, "chk: %llu | clock %llu us timers %llu cop %llu irq %llu | per check %llu ns\n",
+            fprintf(stderr, "chk: %llu | clock %llu us timers %llu cop %llu irq %llu | per check %llu ns | clock source %s, %llu reads\n",
                     (unsigned long long)g_chk_n, (unsigned long long)(g_chk_ns[CHK_CLOCK] / 1000u),
                     (unsigned long long)(g_chk_ns[CHK_TIMERS] / 1000u), (unsigned long long)(g_chk_ns[CHK_COP] / 1000u),
                     (unsigned long long)(g_chk_ns[CHK_IRQ] / 1000u),
                     (unsigned long long)(g_chk_n ? (g_chk_ns[CHK_CLOCK] + g_chk_ns[CHK_TIMERS] + g_chk_ns[CHK_COP] +
-                        g_chk_ns[CHK_IRQ]) / g_chk_n : 0));
+                        g_chk_ns[CHK_IRQ]) / g_chk_n : 0),
+                    g_cnt_state > 0 ? "generic timer" : "clock_gettime", g_cnt_checks);
             memset(g_chk_ns, 0, sizeof g_chk_ns);
             g_chk_n = 0;
+            g_cnt_checks = 0;
             fprintf(stderr, "fprof: faults %llu | enter %llu us run %llu sched %llu rest %llu exit %llu | per fault %llu us\n",
                     (unsigned long long)g_pv_faults,
                     (unsigned long long)(g_pv_fns[PV_ENTER] / 1000u), (unsigned long long)(g_pv_fns[PV_IRQ] / 1000u),
@@ -738,13 +787,12 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
             credited = n;
             const int cprof = tick_prof_on();
             uint64_t cnow = cprof ? host_now_ns() : 0;
-            if (++g_check_phase >= TIMER_TICK_EVERY) {
-                g_check_phase = 0;
-                cpu_refresh_guest_time();
-                timers_tick(cpu_guest_time_us_cached());
-                cop_slice(COP_SLICE_CHECK);
-            }
+            cpu_refresh_guest_time();
+            if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_CLOCK] += x - cnow; cnow = x; }
+            timers_tick(cpu_guest_time_us_cached());
             if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_TIMERS] += x - cnow; cnow = x; }
+            cop_slice(COP_SLICE_CHECK);
+            if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_COP] += x - cnow; cnow = x; }
             deliver_irq(c);
             if (cprof) { g_chk_ns[CHK_IRQ] += host_now_ns() - cnow; g_chk_n++; }
             since_check = 0;
