@@ -110,6 +110,39 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 16:40 Freebuff (live on the Y2; own lock
+  `freebuff rockbox-audio`, removed at the end; player back in `desktop` with
+  the conduit running; **no binary was deployed and no setting was changed**):
+  **why retail OS audio is clean and Rockbox's is not.** Retail OS moves 26 ms
+  of audio per interrupt (about 38 IRQs/s); Rockbox moves 1024 bytes, 5.8 ms
+  (172 IRQs/s) — 4.5x more interrupts, and in this runtime every one of those
+  DMA interrupts is a device-register trap. `TICK_PROF=1` measured 332 traps
+  per 2 s with 1.93 s of the 2 s inside the trap handler's `run_ahead`
+  (5.8 ms per trap), so Rockbox spends the whole host CPU on its own audio
+  interrupt stream while retail OS spends about a fifth. Related: the status
+  line's `jit:` step counter stays around 0.6 M per 2 s while `interp` grows by
+  37 M, so Rockbox's hot code is being interpreted at roughly 18-20 M
+  instructions/s (about a 20 MHz ARM) — that is the 43% playback rate, not the
+  clock, which tracks wall time. Next: find why the JIT does not take Rockbox's
+  code (self-modifying code? `mach_probe_hit` flushing? IRAM addressing?).
+  **Audio delay:** the sink path is `AUDIO_PIPE_BYTES` pipe + aplay's default
+  ALSA buffer for the speaker, and explicitly a 1 MB pipe (about 6 s) plus a
+  500 ms buffer for a `bluealsa` route. `/data/podium/config/rockbox/audio-route`
+  still names the JVC headset (`bluealsa:DEV=4C:FE:2E:5D:0A:40`), which is off,
+  so a Rockbox boot logs `aplay: audio open error: No such device` and falls
+  back — worth clearing while the headset is away.
+  **Getting into Rockbox with the virtual keypad:** start `iridium-testkeys`
+  once, hold the key FIFO open with `exec 9>/run/iridium/keys` (a plain
+  `echo > fifo` races the reader and is lost), then `printf "down*2 " >&9`.
+  Watch for `radio: menu open` in the front end's log: the Iridium wireless
+  page then owns the keys and the guest never sees them.
+  **Shuffle on retail OS:** not reproduced on the device in this pass. The PMU
+  RTC is host-time based (BCD seconds/minutes/hours, `0x0a`-`0x10`), so it is
+  not the constant; the candidates are the guest's zero-filled DRAM (memfd) and
+  the microsecond timer starting at 0 every boot, both of which make a boot-time
+  seed identical from one boot to the next. Check by shuffling twice across two
+  boots and comparing the order before changing anything.
+
 - 2026-12-01 16:05 Freebuff (live on the Y2; own lock
   `freebuff audio-clock`, removed at the end; **the player is back on the
   runner it was found with**, md5 `e7ee316c`, mode `desktop`, conduit
