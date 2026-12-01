@@ -1487,14 +1487,18 @@ static void audio_route_wanted(char *out, size_t size)
 
 /* Start an aplay on the kept read end of the guest's PCM pipe, playing to
  * device. Returns the pid, or -1. */
-/* Bluetooth takes audio in bursts with pauses between them (the radio sends
- * packets, BlueALSA encodes ahead). The runtime never waits for its sink, so
- * a pipe that fills during a pause drops samples: about 14% with the
- * speaker-sized pipe, heard as stutter. A Bluetooth sink therefore gets a
- * 1 MB pipe (about 6 s of audio at most) and a 500 ms player buffer; the
- * speaker keeps the small ones, so volume and pause stay immediate there. */
-#define BT_PIPE_BYTES (1024 * 1024)
-#define BT_BUFFER_US "500000"
+/* A Bluetooth sink takes audio in bursts with pauses between them (the radio
+ * sends packets, BlueALSA encodes ahead), so it gets a larger pipe than the
+ * speaker's 64 KB. It must not be much larger: whatever sits in the pipe and
+ * the player's buffer is played after the guest has stopped, which is heard
+ * as audio that keeps going for seconds after a pause. 128 KB is 0.7 s of
+ * audio at most; with the 120 ms player buffer the sink is empty well inside
+ * a quarter of a second of the guest going quiet. */
+#define BT_PIPE_BYTES (128 * 1024)
+#define BT_BUFFER_US "120000"
+/* The player buffer of every route. The kernel default is about 500 ms, which
+ * is audible as a pause that takes half a second to go quiet. */
+#define PLAYER_BUFFER_US "120000"
 
 static pid_t audio_spawn(struct runtime *runtime, const char *device)
 {
@@ -1506,12 +1510,9 @@ static pid_t audio_spawn(struct runtime *runtime, const char *device)
         dup2(runtime->audio_read_fd, STDIN_FILENO);
         if (access(WIRELESS_TAP, R_OK) == 0)
             setenv("LD_PRELOAD", WIRELESS_TAP, 1);
-        if (bt)
-            execl(AUDIO_PLAYER, "aplay", "-q", "-t", "raw", "-f", "S16_LE",
-                  "-r", "44100", "-c", "2", "-B", BT_BUFFER_US, "-D", device, (char *)NULL);
-        else
-            execl(AUDIO_PLAYER, "aplay", "-q", "-t", "raw", "-f", "S16_LE",
-                  "-r", "44100", "-c", "2", "-D", device, (char *)NULL);
+        execl(AUDIO_PLAYER, "aplay", "-q", "-t", "raw", "-f", "S16_LE",
+              "-r", "44100", "-c", "2", "-B", bt ? BT_BUFFER_US : PLAYER_BUFFER_US,
+              "-D", device, (char *)NULL);
         _exit(127);
     }
     if (pid < 0)

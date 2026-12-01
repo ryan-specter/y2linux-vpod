@@ -110,6 +110,32 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 17:10 Freebuff (live on the Y2; lock `freebuff rockbox-audio`
+  removed at the end; player back in `desktop` with the conduit at the
+  selector; **the player rebooted once during this pass**, see below):
+  **sink latency and the stale routes are fixed and live.** `podium-emulator`
+  `2b35cd1c` starts every sink with `-B 120000` (the kernel default was about
+  500 ms) and a `bluealsa` route now gets a 128 KB pipe and a 120 ms buffer
+  instead of 1 MB and 500 ms; verified on the player with
+  `aplay -q -t raw -f S16_LE -r 44100 -c 2 -B 120000 -D default`. The stale
+  JVC route was removed from **all** of `config/{desktop,ipod,reborn,rockbox}`;
+  every one named `bluealsa:DEV=4C:FE:2E:5D:0A:40`, not just the Rockbox one,
+  and each is now `speaker`. Runner left at `e7ee316c`.
+  **Rockbox throughput is still open, and the 64-instruction timer check is the
+  measured unit of cost.** Run with `TICK_PROF=1`, stock Rockbox: 332 traps per
+  2 s with 1.93 s of the 2 s inside the trap handler (`run_ahead`), 5.8 ms per
+  trap; `interp` grows 37 M per 2 s, i.e. about 18.5 M guest instructions/s,
+  and the audio stream is 74-79 KB/s against 176.4 needed. Raising the check
+  interval is **not** a safe knob: `CHECK_INSNS=1024` wedged the guest
+  (`exec` fetch faults climbing to 11889, `p0=0`) and the platform rebooted
+  about 20 s into the run. The next attempt has to cut the cost of one check
+  (guest-clock read, `timers_tick`, `cop_slice`, `deliver_irq`) rather than its
+  frequency, or amortise the clock read over several batches.
+  **Not verified in this pass:** audible pause latency (the buffer arithmetic is
+  64 KB pipe + 120 ms player buffer for the speaker, 128 KB + 120 ms for
+  Bluetooth), Rockbox dropouts with the new sink, and retail-OS shuffle across
+  two boots.
+
 - 2026-12-01 16:40 Freebuff (live on the Y2; own lock
   `freebuff rockbox-audio`, removed at the end; player back in `desktop` with
   the conduit running; **no binary was deployed and no setting was changed**):
