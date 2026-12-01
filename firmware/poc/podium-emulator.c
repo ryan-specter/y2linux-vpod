@@ -698,17 +698,25 @@ static struct {
     long long wake_until_ms; /* while held, light the panel until this time */
     unsigned guest_level;    /* the guest's last backlight level (0-32) */
     int headphones;          /* 1 if a plug is in the headphone jack */
+    int force_route;         /* Music plays on: 0 the jack decides, 1 speaker, 2 headphones */
     int route_dirty;         /* the pin switches must be rewritten */
     uint32_t attenuation;    /* the guest's codec attenuation in cB, or HAL_MUTE */
     int volume_dirty;        /* Master must be rewritten */
     long long volume_at_ms;  /* when Master was last written */
     unsigned bl_pending;     /* a rising level waiting to settle, 0 if none */
     long long bl_since_ms;   /* when that level arrived */
-} hal = { 0, 0, 0, 32, 0, 1, 0, 1, 0, 0, 0 };
+} hal = { 0, 0, 0, 32, 0, 0, 1, 0, 1, 0, 0, 0 };
 
 /* How long the panel stays lit after Power toggles hold on, or after Center
  * is pressed while held, before the backlight turns off to save power. */
 #define HOLD_WAKE_MS 5000
+
+/* 1 when the music goes to the headphone pin: the choice in Music plays on
+ * when one was made, else the jack. */
+static int hal_on_headphones(void)
+{
+    return hal.force_route ? hal.force_route == 2 : hal.headphones;
+}
 
 /* Write a backlight level (0 = off, 1-32) to the panel. */
 static void backlight_write(unsigned level)
@@ -781,9 +789,10 @@ static void hal_poll(void)
 audio:
     if (hal.route_dirty) {
         hal.route_dirty = 0;
-        amixer3("Speaker", hal.headphones ? "off" : "on", NULL);
-        amixer3("Headphone", hal.headphones ? "on" : "off", NULL);
-        logline("audio: output %s", hal.headphones ? "headphones" : "speaker");
+        amixer3("Speaker", hal_on_headphones() ? "off" : "on", NULL);
+        amixer3("Headphone", hal_on_headphones() ? "on" : "off", NULL);
+        logline("audio: output %s%s", hal_on_headphones() ? "headphones" : "speaker",
+                hal.force_route ? " (chosen in Music plays on)" : "");
         hal.volume_dirty = 1;
         hal.volume_at_ms = 0;
     }
@@ -795,7 +804,7 @@ audio:
             amixer3("Master", "0", NULL);
             return;
         }
-        int ceiling = hal.headphones ? HAL_HEADPHONE_CEILING_CDB : HAL_SPEAKER_CEILING_CDB;
+        int ceiling = hal_on_headphones() ? HAL_HEADPHONE_CEILING_CDB : HAL_SPEAKER_CEILING_CDB;
         int cdb = ceiling - (int)hal.attenuation;
         /* centibels to "[-]D.DdB"; the sign is written separately so values
          * between -1 and 0 dB keep it. */
@@ -1462,7 +1471,14 @@ static void audio_route_wanted(char *out, size_t size)
         char line[160];
         if (fgets(line, sizeof(line), f)) {
             line[strcspn(line, "\r\n")] = 0;
-            if (line[0])
+            /* "speaker" and "headphones" choose the Y2's own pin (Music
+             * plays on); the PCM is still the Y2's output. */
+            int force = !strcmp(line, "speaker") ? 1 : !strcmp(line, "headphones") ? 2 : 0;
+            if (force != hal.force_route) {
+                hal.force_route = force;
+                hal.route_dirty = 1;
+            }
+            if (line[0] && !force)
                 snprintf(out, size, "%s", line);
         }
         fclose(f);

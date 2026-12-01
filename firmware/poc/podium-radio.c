@@ -856,6 +856,13 @@ static void wireless_page(void)
 {
     int sel = 0;
     char ids[16][64], names[16][64], protos[16][16];
+    char kick[64];
+
+    /* The page shows the last discovery's receivers at once and starts a
+     * new discovery in the background; returning to the list (after an
+     * action) reads the refreshed cache. "Search for receivers" waits for a
+     * full discovery. */
+    ctl(kick, sizeof(kick), NULL, "wireless-refresh", NULL, NULL);
 
     for (;;) {
         char list[8192], state[512], pretty[512];
@@ -870,7 +877,7 @@ static void wireless_page(void)
                 *p = ' ';
         add(it, &n, 0, 0, NULL, "Status: %s", pretty);
 
-        ctl(list, sizeof(list), NULL, "wireless-list", NULL, NULL);
+        ctl(list, sizeof(list), NULL, "wireless-cached", NULL, NULL);
         for (char *line = strtok(list, "\n"); line && devices < 16;
              line = strtok(NULL, "\n")) {
             char *f[5];
@@ -915,6 +922,129 @@ static void wireless_page(void)
     }
 }
 
+/* What the route file and the wireless sender say about where music plays:
+ * a short name for the top page ("Speaker", "JVC HA-S36W", "Living Room").
+ * Network receivers win (the sender takes the player's PCM wherever the
+ * local route points). */
+static void output_now(char *out, size_t size)
+{
+    char route[256], state[512];
+    ctl(state, sizeof(state), NULL, "wireless-state", NULL, NULL);
+    if (!strncmp(state, "sending", 7)) {
+        state[strcspn(state, "\r\n")] = 0;
+        char *name = strrchr(state, '\t') ? strrchr(state, '\t') + 1 : state + 7;   /* sending<TAB>protocol<TAB>name */
+        while (*name == ' ') name++;
+        snprintf(out, size, "%s", *name ? name : "Network");
+        return;
+    }
+    ctl(route, sizeof(route), NULL, "route", NULL, NULL);
+    route[strcspn(route, "\r\n")] = 0;
+    if (!strncmp(route, "bluealsa", 8))
+        snprintf(out, size, "Bluetooth");
+    else if (!strcmp(route, "speaker"))
+        snprintf(out, size, "Speaker");
+    else if (!strcmp(route, "headphones"))
+        snprintf(out, size, "Wired headphones");
+    else
+        snprintf(out, size, "This player");
+}
+
+/* Music plays on: every output in one list, the current one marked.
+ *   Automatic        the Y2: headphones when plugged in, else the speaker
+ *   Speaker          the Y2's speaker, even with headphones plugged in
+ *   Wired headphones the headphone jack, even with nothing plugged in
+ *   Bluetooth        paired and connected audio devices (choosing one
+ *                    connects it and sends the music there)
+ *   Network          AirPlay, DLNA and Cast receivers from the last search
+ *                    (shown at once; a new search runs in the background)
+ * Choosing a local output stops a network sender; choosing a receiver
+ * starts one. */
+static void output_page(void)
+{
+    static char keys[MAX_ITEMS][64], labels[MAX_ITEMS][64];
+    int sel = 0;
+    char kick[64];
+
+    ctl(kick, sizeof(kick), NULL, "wireless-refresh", NULL, NULL);
+    for (;;) {
+        char route[256], state[512], bt[8192], net[8192];
+        struct item it[MAX_ITEMS];
+        int n = 0, sending;
+
+        ctl(route, sizeof(route), NULL, "route", NULL, NULL);
+        route[strcspn(route, "\r\n")] = 0;
+        ctl(state, sizeof(state), NULL, "wireless-state", NULL, NULL);
+        sending = !strncmp(state, "sending", 7);
+        int automatic = !route[0] || !strcmp(route, "default");
+        const char *mark = "Playing";
+
+        int i = add(it, &n, 1, 'A', !sending && automatic ? mark : NULL, "Automatic");
+        if (i >= 0) snprintf(keys[i], sizeof(keys[i]), "%s", "");
+        i = add(it, &n, 1, 'L', !sending && !strcmp(route, "speaker") ? mark : NULL, "Speaker");
+        if (i >= 0) snprintf(keys[i], sizeof(keys[i]), "speaker");
+        i = add(it, &n, 1, 'L', !sending && !strcmp(route, "headphones") ? mark : NULL, "Wired headphones");
+        if (i >= 0) snprintf(keys[i], sizeof(keys[i]), "headphones");
+
+        /* Bluetooth: connected and paired audio devices */
+        ctl(bt, sizeof(bt), NULL, "bt-list", NULL, NULL);
+        for (char *line = bt; *line; line += strcspn(line, "\n") + (line[strcspn(line, "\n")] != 0)) {
+            char buf[160], *f[4];
+            snprintf(buf, sizeof(buf), "%.*s", (int)strcspn(line, "\n"), line);
+            if (fields(buf, f, 4) != 4 || strcmp(f[2], "audio") || !strpbrk(f[1], "PC"))
+                continue;
+            int on = !sending && strstr(route, f[0]) != NULL;
+            i = add(it, &n, 1, 'B', on ? mark : "Bluetooth", "%s", f[3]);
+            if (i < 0) break;
+            snprintf(keys[i], sizeof(keys[i]), "%s", f[0]);
+            snprintf(labels[i], sizeof(labels[i]), "%s", f[3]);
+        }
+
+        /* Network receivers from the last discovery */
+        ctl(net, sizeof(net), NULL, "wireless-cached", NULL, NULL);
+        for (char *line = strtok(net, "\n"); line; line = strtok(NULL, "\n")) {
+            char *f[5];
+            if (fields(line, f, 5) < 3 || !f[0][0])
+                continue;
+            int on = sending && strstr(state, f[2]) != NULL;
+            char proto[24];
+            snprintf(proto, sizeof(proto), "%s", !strcmp(f[1], "airplay") ? "AirPlay" :
+                     !strcmp(f[1], "dlna") ? "DLNA" : !strcmp(f[1], "cast") ? "Cast" : f[1]);
+            i = add(it, &n, 1, 'N', on ? mark : proto, "%s", f[2]);
+            if (i < 0) break;
+            snprintf(keys[i], sizeof(keys[i]), "%s", f[0]);
+            snprintf(labels[i], sizeof(labels[i]), "%s", f[2]);
+        }
+        add(it, &n, 1, 'S', NULL, "Search for receivers");
+        add(it, &n, 1, 'Q', NULL, "Done");
+
+        int k = choose("Music plays on", it, n, &sel);
+        if (k < 0 || it[k].tag == 'Q')
+            return;
+        if (it[k].tag == 'S') {
+            message("Searching", "Looking for AirPlay, DLNA and Cast receivers...", 0);
+            ctl(net, sizeof(net), NULL, "wireless-list", NULL, NULL);
+            continue;
+        }
+        if (it[k].tag == 'A' || it[k].tag == 'L') {
+            if (sending)
+                ctl(kick, sizeof(kick), NULL, "wireless-stop", NULL, NULL);
+            act("Music", "Switching...", NULL, "route", keys[k][0] ? keys[k] : "", NULL);
+            continue;
+        }
+        if (it[k].tag == 'B') {
+            if (sending)
+                ctl(kick, sizeof(kick), NULL, "wireless-stop", NULL, NULL);
+            if (act("Connecting", "Keep the headphones on and near the player.", NULL,
+                    "bt-connect", keys[k], NULL))
+                message("Music plays on", labels[k], 1500);
+            continue;
+        }
+        if (it[k].tag == 'N' &&
+            act("Wireless", "Connecting...", NULL, "wireless-start", keys[k], NULL))
+            message("Music plays on", labels[k], 1500);
+    }
+}
+
 /* The top page: the two radios and where the music plays. */
 static void top_page(void)
 {
@@ -924,12 +1054,11 @@ static void top_page(void)
         struct item it[8];
         int n = 0;
 
-        ctl(route, sizeof(route), NULL, "route", NULL, NULL);
-        route[strcspn(route, "\n")] = 0;
+        output_now(route, sizeof(route));
         add(it, &n, 1, 'b', NULL, "Bluetooth");
         add(it, &n, 1, 'w', NULL, "Wi-Fi");
         add(it, &n, 1, 's', NULL, "Wireless audio");
-        add(it, &n, 1, 'a', strstr(route, "bluealsa") ? "Bluetooth" : "This player", "Music plays on");
+        add(it, &n, 1, 'a', route, "Music plays on");
         add(it, &n, 1, 'q', NULL, "Done");
         int k = choose("Wireless", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
@@ -940,12 +1069,8 @@ static void top_page(void)
             wifi_page();
         if (it[k].tag == 's')
             wireless_page();
-        if (it[k].tag == 'a') {
-            if (strstr(route, "bluealsa"))
-                act("Music", "Back to this player...", NULL, "route", "", NULL);
-            else
-                bluetooth_page();   /* choosing headphones is done on their page */
-        }
+        if (it[k].tag == 'a')
+            output_page();
     }
 }
 

@@ -241,6 +241,19 @@ wireless-list)
     timeout 15 /usr/bin/podium-wireless --discover --timeout 2500 \
         2>>"$PODIUM_WIRELESS_DIR/log" || fail "the discovery helper is missing or failed"
     ;;
+wireless-cached)
+    # The receivers of the last discovery, at once (the menu shows these
+    # first and refreshes in the background).
+    cat "$PODIUM_WIRELESS_DIR/devices.tsv" 2>/dev/null || :;;
+wireless-refresh)
+    # A new discovery in the background; it rewrites devices.tsv when done.
+    mkdir -p "$PODIUM_WIRELESS_DIR"
+    # Not while another discovery runs (a sender may run: it does not count).
+    if [ -x /usr/bin/podium-wireless ] && ! ps -o args 2>/dev/null | grep -q "[p]odium-wireless --discover"; then
+        setsid timeout 15 /usr/bin/podium-wireless --discover --timeout 2500 \
+            >/dev/null 2>>"$PODIUM_WIRELESS_DIR/log" </dev/null &
+    fi
+    ok;;
 wireless-state)
     if [ -s "$PODIUM_WIRELESS_DIR/state" ]; then
         cat "$PODIUM_WIRELESS_DIR/state"

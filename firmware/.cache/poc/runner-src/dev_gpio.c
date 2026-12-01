@@ -49,6 +49,10 @@ static uint8_t input(unsigned port) { return (uint8_t)~gpio.low[port]; }
 #define BACKLIGHT_EN_BIT    3u
 #define BACKLIGHT_LED_PORT  11u
 #define BACKLIGHT_LED_BIT   7u
+/* D7 steps the LED driver's level when the firmware drives it as a plain
+ * GPIO (Rockbox) instead of through the pulse unit (retailOS) */
+#define BACKLIGHT_DIM_PORT  3u
+#define BACKLIGHT_DIM_BIT   7u
 
 /* the interrupt line of the group of port */
 static void update_line(unsigned port) {
@@ -124,6 +128,8 @@ void gpio_write(uint32_t reg, uint32_t v) {
         *p = (uint8_t)v;
     }
     if (r == R_INT_EN || r == R_INT_LEV || r == R_INT_STAT) check(port);
+    if (r == R_OUTPUT_VAL && port == BACKLIGHT_DIM_PORT)
+        backlight_dim_pin((gpio.output_val[BACKLIGHT_DIM_PORT] >> BACKLIGHT_DIM_BIT) & 1);
     if (r == R_OUTPUT_VAL && (port == BACKLIGHT_EN_PORT || port == BACKLIGHT_LED_PORT))
         backlight_pins((gpio.output_val[BACKLIGHT_EN_PORT] >> BACKLIGHT_EN_BIT) & 1,
                        (gpio.output_val[BACKLIGHT_LED_PORT] >> BACKLIGHT_LED_BIT) & 1);

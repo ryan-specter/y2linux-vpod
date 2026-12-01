@@ -483,6 +483,7 @@ void cpu_clock_poll(void) {
     static int on = -1;
     if (on < 0) on = !(getenv("CLOCK_POLL") && !atoi(getenv("CLOCK_POLL")));
     if (!on || !g_frozen_at) return;                    /* off, or not in a handler */
+    if (backlight_dim_active()) return;                 /* a backlight step is being timed */
     uint64_t now = host_now_ns();
     if (last && now - last < CLOCK_POLL_NS) {
         /* at most to the next deadline: a jump past the end of an audio
