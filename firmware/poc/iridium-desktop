@@ -281,9 +281,10 @@ vnc_password() {
     cat "$STATE/vnc.pass"
 }
 
-# Stop every desktop process (inside the root), voice daemon, panel, and pointer.
+# Stop every desktop process (inside the root), panel, pointer, and any
+# desktop-scoped voice daemon (leaving boot-started :7420 setup daemon alive).
 kill_session() {
-    [ -f "$RUN/voice.pid" ] && kill "$(cat "$RUN/voice.pid")" 2>/dev/null && rm -f "$RUN/voice.pid"
+    [ -f "$RUN/voice-desktop.pid" ] && kill "$(cat "$RUN/voice-desktop.pid")" 2>/dev/null && rm -f "$RUN/voice-desktop.pid"
     [ -f "$RUN/panel.pid" ] && kill "$(cat "$RUN/panel.pid")" 2>/dev/null && rm -f "$RUN/panel.pid"
     for name in x11vnc openbox tint2 pcmanfm lxterminal rhythmbox dbus-daemon Xvfb Xorg; do
         for p in $(pidof "$name"); do
@@ -296,7 +297,7 @@ kill_session() {
     for p in $(pidof Xorg Xvfb); do
         [ "$(readlink /proc/$p/root 2>/dev/null)" = "$ROOT" ] && kill -9 "$p" 2>/dev/null
     done
-    rm -f "$RUN/pointer.pid" "$RUN/session.pid" "$RUN/panel.pid" "$RUN/voice.pid"
+    rm -f "$RUN/pointer.pid" "$RUN/session.pid" "$RUN/panel.pid" "$RUN/voice-desktop.pid"
     echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null || :
 }
 
@@ -389,10 +390,10 @@ run_session() {
         echo "$panel" > "$RUN/panel.pid"
     fi
 
-    # Gemini Voice & Companion Web service (both mirror and remote modes).
-    if [ -x "$VOICE" ] && [ ! -e "$STATE/gemini-off" ]; then
+    # Gemini Voice & Companion Web service (start only if boot daemon is not running).
+    if [ -x "$VOICE" ] && [ ! -e "$STATE/gemini-off" ] && ! pidof iridium-voice >/dev/null; then
         "$VOICE" daemon --port 7420 --x-socket "$ROOT/tmp/.X11-unix/X$DISPLAY_NUM" >>"$LOG" 2>&1 &
-        echo $! > "$RUN/voice.pid"
+        echo $! > "$RUN/voice-desktop.pid"
     fi
 
     # The session; it ends when the user logs out or chooses Iridium.

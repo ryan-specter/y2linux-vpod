@@ -210,6 +210,12 @@ start)
     if [ -x /usr/bin/podium-flags ]; then
         setsid /usr/bin/podium-flags watch </dev/null >/dev/null 2>&1 &
     fi
+    # Persistent Gemini Companion (:7420/setup & voice service) runs cleanly in
+    # ~430 kB RAM regardless of whether the selector, vPod, or Desktop is active.
+    if [ -x /usr/bin/iridium-voice ] && [ ! -e /data/iridium/gemini-off ] && ! pidof iridium-voice >/dev/null; then
+        mkdir -p /run/iridium /data/podium/logs
+        setsid /usr/bin/iridium-voice daemon --port 7420 </dev/null >>/data/podium/logs/voice.log 2>&1 &
+    fi
     # One conduit only: a second start while one runs would add another
     # copy, and the copies fight over the screen, the keys and the guest.
     if pidof podium-conduit >/dev/null; then

@@ -1650,15 +1650,26 @@ static void gemini_page(struct panel *p, struct inputs *in)
                 ip, sizeof(ip));
     run_capture("/usr/bin/iridium-voice status 2>&1 | tr '\\n' ' '", st, sizeof(st));
     snprintf(text, sizeof(text),
-             "Gemini Voice & AI: %s. Companion web setup: http://%s:7420/setup while desktop runs. %s "
+             "Gemini Voice & AI: %s. Companion web setup: http://%s:7420/setup. %s "
              "Center: turn %s. Menu: back.",
              off ? "Off" : "On",
              ip[0] ? ip : "player-ip",
              st[0] ? st : "",
              off ? "On" : "Off");
     message_render(p, "Gemini AI", text);
-    if (page_wait(in) == KEY_ENTER)
-        flag_set(IRIDIUM_STATE "/gemini-off", !off);
+    if (page_wait(in) == KEY_ENTER) {
+        int next_off = !off;
+        flag_set(IRIDIUM_STATE "/gemini-off", next_off);
+        if (next_off) {
+            if (system("killall -TERM iridium-voice >/dev/null 2>&1") != 0) { /* ignore */ }
+        } else {
+            if (system("mkdir -p /run/iridium /data/podium/logs && "
+                       "(pidof iridium-voice >/dev/null || "
+                       "setsid /usr/bin/iridium-voice daemon --port 7420 </dev/null >>/data/podium/logs/voice.log 2>&1 &)") != 0) {
+                /* best effort */
+            }
+        }
+    }
 }
 
 /* Tools > System self-repair: verifies modular overlay and repairs OTA drift. */
