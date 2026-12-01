@@ -122,6 +122,7 @@ static uint64_t audio_late_us(void) {
 static void audio_start(int b, int n, uint32_t count) {
     struct dma_chan *c = &dma[b].chan[n];
     static uint8_t buf[0x10000];
+    if (count > sizeof buf) count = sizeof buf;
     uint64_t now = cpu_guest_time_us();
     uint64_t play = ((uint64_t)count * 1000000u + g_audio_frac) / I2S_BYTES_PER_SEC;
     /* The I2S clock runs on: a buffer that the firmware starts up to one
@@ -202,6 +203,22 @@ static void audio_stop(int b, int n) {
     audio_update_next();
 }
 
+/* Bytes a transfer moves. An audio chunk is the whole 16-bit size field,
+ * not the word-aligned part of it: the guest's FIQ advances its buffer
+ * pointer by ((CMD & 0xffff) + 4) and its chunk need not be a multiple of
+ * 4 (Rockbox asks for 44100>>6 = 689 bytes, then 333). Reading the masked
+ * count leaves one byte behind on every chunk, so each later chunk starts
+ * one byte further from the sample grid and the stereo pairs after it are
+ * misaligned: that is the static Rockbox and its forks played while the
+ * Apple firmware (4608-byte chunks, a multiple of 4) was clean. Other
+ * peripherals move whole words, as before. */
+static uint32_t dma_bytes(const struct dma_chan *c) {
+    if ((c->cmd & DMA_CMD_WAIT_REQ) &&
+        ((c->cmd & DMA_CMD_REQ_MASK) >> DMA_CMD_REQ_SHIFT) == DMA_REQ_I2S)
+        return (c->cmd & 0xffffu) + 4;
+    return (c->cmd & DMA_CMD_SIZE) + 4;
+}
+
 void dma_tick(uint64_t now_us) {
     if (!g_audio_next || now_us < g_audio_next) return;
     for (int b = 0; b < 2; b++)
@@ -218,7 +235,7 @@ void dma_tick(uint64_t now_us) {
                 static uint8_t endbuf[0x10000];
                 if (dump < 0) dump = getenv("AUDIO_DUMP") != NULL;
                 if (dump && lines < 400) {
-                    uint32_t count = (c->cmd & DMA_CMD_SIZE) + 4;
+                    uint32_t count = dma_bytes(c);
                     if (count <= sizeof endbuf && !mach_ram_read(c->ram_addr, endbuf, count)) {
                         unsigned nz = 0;
                         for (uint32_t i = 0; i < count; i++) nz += endbuf[i] != 0;
@@ -241,7 +258,7 @@ uint64_t dma_next_deadline_us(void) {
 
 static void dma_run(int b, int n) {
     struct dma_chan *c = &dma[b].chan[n];
-    uint32_t count = (c->cmd & DMA_CMD_SIZE) + 4;
+    uint32_t count = dma_bytes(c);
     unsigned width = dma_width(c->per_desc);
     static uint8_t buf[0x10000];
 

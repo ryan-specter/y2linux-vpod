@@ -429,6 +429,35 @@ the stop. The only shipped automated suite,
 `firmware/.cache/poc/test/run-dram-backing-tests.sh`, exited 0 with
 `ALL PASS`; the live Reborn library was 220 tracks before and after.
 
+## Guest audio: chunk size and the guest clock
+
+Rockbox and its forks (PodBox, RockPod) played loud static while the Apple
+firmware was clean. The capture (`AUDIO_TEE`, raw S16_LE stereo from the
+guest's DMA) showed what the guest emitted was already noise, and
+`AUDIO_DUMP=1` showed why: the PP502x audio DMA takes its size from the whole
+16-bit field of `DMA0_CMD`, and Rockbox's FIQ advances its buffer pointer by
+`(cmd & 0xffff) + 4`, while the model masked the field with `0xfffc`. Rockbox
+asks for `44100 >> 6` = **689** bytes and then the remaining 335 of its 1 KiB
+buffer, so every chunk lost one byte: after the first chunk each stereo pair
+straddled two samples, which is the static. The Apple firmware moves 4608-byte
+chunks, a multiple of 4, so the mask never showed there.
+
+`dma_bytes()` in `dev_dma.c` now returns the whole field for the I2S channel
+and the word-aligned count for every other peripheral. Measured on the player
+(after redeploy): the same track's capture went from peak 32768 / RMS 12470 /
+spectral flatness 0.78 (noise) to flatness 0.12 (music), the DMA log shows
+689 + 335 = 1024 contiguous bytes at 0x4f20 -> 0x51d1 -> 0x5320, and jumps at
+the 1024-byte boundaries match the overall median (no splices).
+
+**Open: real time.** The guest clock itself runs at ~43% of wall time on this
+box. Rockbox's own position advanced 13 s in 30 s of wall time, `aplay`
+underruns, and `AUDIO_TEE` grows at 76-80 KB/s instead of 176.4 KB/s. It is not
+the PCM path (paused Rockbox shows the same 45% guest-time rate); the
+emulator's per-interrupt host cost is charged as non-guest time, and Rockbox's
+5.8 ms audio chunks take many more interrupts than the Apple firmware's 26 ms
+ones. Making the guest clock keep pace is runtime work, not an audio-format
+fix.
+
 ## Deliberately not done
 
 - The conduit does not handle audio, power, storage or networking. Y2Linux
