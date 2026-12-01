@@ -468,3 +468,36 @@ fix.
 - The guest has not yet reached its first frame; it is still in early boot.
   The observed bad-pc stop at `0x50503530` and the JIT's low-memory assumption
   are tracked as the next runtime work.
+
+### Where a tick and a trap go: `TICK_PROF=1`
+
+`TICK_PROF=1` in the runner's environment times each SIGALRM tick and each
+guest trap by section (handler entry, timer check, COP slice, IRQ entry and
+`run_ahead`, `schedule`, housekeeping, handler exit) and prints two extra
+status lines every two seconds:
+
+```
+prof:  ticks 241 faults 330 | enter 543 us timers 1092 cop 8897 irq 2666 sched 9 house 6045 exit 843
+fprof: faults 332 | enter 609 us run 1930822 sched 1422 rest 6738 exit 878
+```
+
+Measured on the player, stock Rockbox playing a 320 kbit/s track, finished
+before the investigation below:
+
+- Idle at the main menu: 4 ticks and 4 traps per 2 s, guest time 1999 ms of
+  2000 ms wall, housekeeping 10.9 ms. The clock model is right when the guest
+  sleeps.
+- Playing: guest time still 1980-1990 ms of 2000 ms wall, so the *clock* keeps
+  pace; 241 ticks and 332 traps per 2 s; a tick costs 0.08-0.13 ms, and the
+  guest trap costs **1.93 s of every 2 s** in `run_ahead`.
+- The trap cost is the interpreted stretch: a guest that mixes device polls
+  with its work (the audio decoder reading the DMA registers) never takes
+  `RUNAHEAD_IDLE` fast instructions in a row, so each trap runs to
+  `RUNAHEAD_MAX` (200000 instructions, about 5.8 ms) before control returns to
+  the JIT. Guest audio arrives at 74-79 KB/s where S16_LE 44.1 kHz stereo
+  needs 176.4 KB/s, and `aplay` reports underruns.
+- Bounding that stretch by host time (250 us, checked every 4096 instructions,
+  never while the pc is in page 0) raises guest JIT steps from 18.6 M to 39 M
+  per 2 s but leaves the audio rate at 74-75 KB/s: the remaining limit is guest
+  decode throughput, not handler overhead. That change was measured and then
+  backed out; the profiling stays.

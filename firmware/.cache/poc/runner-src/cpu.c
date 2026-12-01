@@ -131,6 +131,22 @@ static uint64_t g_ns_handler, g_ns_sleep, g_n_handler;    /* for the status line
 static uint64_t g_ns_catchup;                               /* guest time that catch_up() added */
 static uint64_t g_ns_cop;                                   /* host time in cop_slice() */
 
+/* TICK_PROF=1: where a SIGALRM tick's host time goes, in ns per status
+ * period, with the number of ticks and traps in it. A tick that costs more
+ * host time than its period starves the guest: the guest clock is wall
+ * clock minus the handler time, so the sections below are the reason a
+ * guest runs slower than real time. Off by default (each timed section
+ * costs a clock_gettime() call, about 7 us on this kernel). */
+enum { PV_ENTER, PV_TIMERS, PV_COP, PV_IRQ, PV_SCHED, PV_HOUSE, PV_EXIT, PV_TOTAL, PV_SECTIONS };
+static uint64_t g_pv_ns[PV_SECTIONS];
+static uint64_t g_pv_fns[PV_SECTIONS];                /* the same sections of a trap handler */
+static uint64_t g_pv_ticks, g_pv_faults;
+static int tick_prof_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("TICK_PROF") != NULL;
+    return on;
+}
+
 static void thaw(void) {
     uint64_t d = host_now_ns() - g_frozen_at;
     g_stolen_ns += d;
@@ -406,7 +422,10 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
     if (now - last_housekeep >= HOUSEKEEP_PERIOD_US) {
         last_housekeep = now;
         g_cop_now = cop;
+        const int prof = tick_prof_on();
+        uint64_t t0 = prof ? host_now_ns() : 0;
         mach_housekeeping(c, &g_vcpu);
+        if (prof) g_pv_ns[PV_HOUSE] += host_now_ns() - t0;
         g_cop_now = NULL;
     }
     if (now - last_status >= STATUS_PERIOD_US) {
@@ -432,6 +451,30 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
                 (unsigned long long)jit_n_priv, (unsigned long long)g_n_cop, cop->r[15],
                 proc_cop_sleeping() ? " (asleep)" : "", (unsigned long long)g_n_native_cop,
                 (unsigned long long)bcm_presents());
+        if (tick_prof_on()) {
+            fprintf(stderr, "prof: ticks %llu faults %llu | enter %llu us timers %llu cop %llu irq %llu sched %llu house %llu exit %llu other %llu"
+                    " | per tick %llu us | guest %llu ms of %llu ms wall\n",
+                    (unsigned long long)g_pv_ticks, (unsigned long long)g_pv_faults,
+                    (unsigned long long)(g_pv_ns[PV_ENTER] / 1000u), (unsigned long long)(g_pv_ns[PV_TIMERS] / 1000u),
+                    (unsigned long long)(g_pv_ns[PV_COP] / 1000u), (unsigned long long)(g_pv_ns[PV_IRQ] / 1000u),
+                    (unsigned long long)(g_pv_ns[PV_SCHED] / 1000u), (unsigned long long)(g_pv_ns[PV_HOUSE] / 1000u),
+                    (unsigned long long)(g_pv_ns[PV_EXIT] / 1000u),
+                    (unsigned long long)((g_pv_ns[PV_TOTAL] - g_pv_ns[PV_ENTER] - g_pv_ns[PV_TIMERS] - g_pv_ns[PV_COP] -
+                        g_pv_ns[PV_IRQ] - g_pv_ns[PV_SCHED] - g_pv_ns[PV_HOUSE] - g_pv_ns[PV_EXIT]) / 1000u),
+                    (unsigned long long)(g_pv_ticks ? g_pv_ns[PV_TOTAL] / g_pv_ticks / 1000u : 0),
+                    (unsigned long long)(g_ns_handler / 1000000u), (unsigned long long)STATUS_PERIOD_US / 1000u);
+            memset(g_pv_ns, 0, sizeof g_pv_ns);
+            g_pv_ticks = g_pv_faults = 0;
+        }
+        if (tick_prof_on()) {
+            fprintf(stderr, "fprof: faults %llu | enter %llu us run %llu sched %llu rest %llu exit %llu | per fault %llu us\n",
+                    (unsigned long long)g_pv_faults,
+                    (unsigned long long)(g_pv_fns[PV_ENTER] / 1000u), (unsigned long long)(g_pv_fns[PV_IRQ] / 1000u),
+                    (unsigned long long)(g_pv_fns[PV_SCHED] / 1000u), (unsigned long long)(g_pv_fns[PV_HOUSE] / 1000u),
+                    (unsigned long long)(g_pv_fns[PV_EXIT] / 1000u),
+                    (unsigned long long)(g_pv_faults ? g_pv_fns[PV_TOTAL] / g_pv_faults / 1000u : 0));
+            memset(g_pv_fns, 0, sizeof g_pv_fns);
+        }
         g_ns_handler = g_ns_sleep = g_n_handler = g_ns_catchup = g_ns_cop = 0;
         if (g_cop_live) {                               /* debug: where the COP is */
             uint32_t w[12];
@@ -822,6 +865,9 @@ static void on_fault(int sig, siginfo_t *si, void *vctx) {
         _exit(3);
     }
     g_in_handler = 1;
+    g_pv_faults++;
+    const int fprof = tick_prof_on();
+    uint64_t ft0 = fprof ? host_now_ns() : 0, ft = ft0;
     freeze();
     pv_sync_in(native_vcpu());
     g_n_trap++;
@@ -830,13 +876,17 @@ static void on_fault(int sig, siginfo_t *si, void *vctx) {
     g_ring[g_ring_i].sig = sig;
     g_ring_i = (g_ring_i + 1) % RING_SIZE;
     if (g_prof_on) prof_sample(c.r[15]);
+    if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_ENTER] += n - ft; ft = n; }
 
     if (sig == SIGILL && pv_trap(native_vcpu(), &c, &g_bus)) {
         /* a stub of pv.c: another mode, or an interrupt that it enabled */
+        if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_IRQ] += n - ft; ft = n; }
         timers_tick(cpu_guest_time_us());
         schedule(&c);
+        if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_SCHED] += n - ft; ft = n; }
         fix_native_pc(&c);
         periodic(&c, 0);
+        if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_HOUSE] += n - ft; ft = n; }
     } else if (sig != SIGILL && addr == c.r[15] && !(c.r[15] < PAGE0_END && dev_remapped())) {
         /* an instruction fetch fault outside page 0: a pc outside guest
          * memory, or low code before the remap (it runs at the DRAM base) */
@@ -851,14 +901,22 @@ static void on_fault(int sig, siginfo_t *si, void *vctx) {
         if (sig != SIGILL && addr == c.r[15]) g_n_exec++;
         if (g_native_cop) g_n_cop += run_ahead(&c, 1, sig, addr);
         else g_n_interp += run_ahead(&c, 0, sig, addr);
+        if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_IRQ] += n - ft; ft = n; }
         timers_tick(cpu_guest_time_us());
         schedule(&c);
+        if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_SCHED] += n - ft; ft = n; }
         fix_native_pc(&c);
         periodic(&c, 0);
+        if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_HOUSE] += n - ft; ft = n; }
     }
     pv_out();
     cpu_to_uc(&c, uc);
     thaw();
+    if (fprof) {
+        uint64_t n = host_now_ns();
+        g_pv_fns[PV_EXIT] += n - ft;
+        g_pv_fns[PV_TOTAL] += n - ft0;
+    }
     g_in_handler = 0;
 }
 
@@ -868,31 +926,46 @@ static void on_tick(int sig, siginfo_t *si, void *vctx) {
     (void)si;
     if (g_ww_nopen) ww_rearm();
     if (g_in_handler) return;
+    const int prof = tick_prof_on();
+    uint64_t t0 = prof ? host_now_ns() : 0, t = t0;
     g_in_handler = 1;
+    g_pv_ticks++;
     freeze();
     pv_sync_in(native_vcpu());
     uc_to_cpu(uc, &c);
     if (g_prof_on) prof_sample(c.r[15]);
+    if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_ENTER] += n - t; t = n; }
     timers_tick(cpu_guest_time_us());
+    if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_TIMERS] += n - t; t = n; }
     if (g_native_cop) {                                 /* a CPU line, the COP's sleep or its interrupt */
         schedule(&c);
+        if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_SCHED] += n - t; t = n; }
         fix_native_pc(&c);
         cpu_to_uc(&c, uc);
     } else {
         cop_slice(COP_SLICE_TICK);
+        if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_COP] += n - t; t = n; }
         if (cpu_int_ready()) {
             /* the guest leaves its native code: interpret the IRQ entry */
             deliver_irq(&c);
             g_n_interp += run_ahead(&c, 0, sig, 0);
             timers_tick(cpu_guest_time_us());
+            if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_IRQ] += n - t; t = n; }
             schedule(&c);
             fix_native_pc(&c);
             cpu_to_uc(&c, uc);
+            if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_SCHED] += n - t; t = n; }
         }
     }
     periodic(&c, 0);
+    if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_EXIT] += n - t; t = n; }
     pv_out();
     thaw();
+    if (prof) {
+        uint64_t n = host_now_ns();
+        g_pv_ns[PV_EXIT] += n - t;
+        g_pv_ns[PV_TOTAL] += n - t0;
+    }
     g_in_handler = 0;
 }
 

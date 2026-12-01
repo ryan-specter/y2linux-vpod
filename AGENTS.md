@@ -110,6 +110,29 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 16:05 Freebuff (live on the Y2; own lock
+  `freebuff audio-clock`, removed at the end; **the player is back on the
+  runner it was found with**, md5 `e7ee316c`, mode `desktop`, conduit
+  running): **the per-interrupt cost is measured, not guessed.** Added
+  `TICK_PROF=1` to the runner (`firmware/.cache/poc/runner-src/cpu.c`): it
+  times each tick and each trap by section and prints a `prof:` and a `fprof:`
+  line with the existing status block (no effect unless the variable is set;
+  the deployed runner is unchanged). On the player, stock Rockbox playing a
+  320 kbit/s track: guest time 1980-1990 ms of 2000 ms wall (the clock keeps
+  pace), 241 ticks and 332 traps per 2 s, a tick costs 0.08-0.13 ms, and
+  **1.93 s of every 2 s is one `run_ahead` stretch inside the trap handler** —
+  the guest mixes device polls with its work, never takes RUNAHEAD_IDLE fast
+  instructions in a row, and so runs to RUNAHEAD_MAX (200000 instructions,
+  5.8 ms) per trap. Audio: 74-79 KB/s against the 176.4 KB/s that S16_LE
+  44.1 kHz stereo needs, 22 `aplay` underruns in a 40 s window. Bounding the
+  stretch at 250 us of host time doubled guest JIT steps (18.6 M -> 39 M per
+  2 s) and left the audio rate unchanged, so the remaining gap is guest decode
+  throughput; that change was backed out and only the profiling kept. PodBox,
+  RockPod, retailOS, Reborn, brightness/haptic and USB sync were **not** re-run
+  in this pass. Bluetooth stayed open (the JVC HA-S36W is off:
+  `br-connection-page-timeout`). Details in `firmware/poc/README.md`
+  ("Where a tick and a trap go").
+
 - 2026-12-01 10:55 Claude (**the player was FLASHED with the owner's
   go-ahead**: firmware/out/iridium-owner-build/...first-flash, mtkclient,
   all four partitions written and verified, /data rewritten — Wi-Fi must be
