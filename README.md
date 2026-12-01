@@ -33,7 +33,9 @@ Left and Right held together inside an iPod system open the Wi-Fi, Bluetooth
 and audio menu over it. In **Desktop** and the Iridium menu, Volume+/Volume-
 adjust ALSA `Master` volume cleanly; inside **iPod / Rockbox (vPod)** mode,
 Volume+/Volume- act as click-wheel steps so Now Playing volume and menus work
-directly from the side buttons.
+directly from the side buttons. The guest's own volume is the player's volume:
+full volume is unity at ALSA `Master` (the guest's PCM is not scaled) and its
+bottom step is silent, so retail OS, Rockbox and the Linux side never disagree.
 
 ## Gemini Voice, AI, and Developer Shell
 

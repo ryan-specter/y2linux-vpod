@@ -688,12 +688,12 @@ static void splash_render(struct panel *panel, struct surface *surface,
 #define AMIXER "/usr/bin/amixer"
 #define BACKLIGHT_PATH "/sys/class/backlight/y2-backlight/brightness"
 #define HEADPHONE_INPUT_NAME "Y2Audio Headphone"
-/* Ceiling of Master at the iPod's full volume, in centibels. The speaker's
- * stock top step is -3 dB; the headphone ceiling stays at -24 dB because the
- * headphone full-scale level is not known here, and -24 dB is quiet at any of
- * the amplifier's full-scale settings. */
-#define HAL_SPEAKER_CEILING_CDB (-30)
-#define HAL_HEADPHONE_CEILING_CDB (-240)
+/* The guest's codec attenuation is the player's volume. Master on this codec
+ * is linear in dB (0-255 maps to -127.5..0 dB), so guest full volume (0 cB)
+ * maps to Master 0 dB and the guest's PCM reaches the codec unattenuated, and
+ * the codec's bottom step (-57 dB) maps to Master 0 (silent). Nothing scales
+ * the samples in this path. */
+#define HAL_VOLUME_FLOOR_CDB 5700u  /* WM8758 OUT1 bottom step, -57 dB */
 #define HAL_VOLUME_PERIOD_MS 60
 #define HAL_MUTE 0xffffu            /* the runtime's "muted" attenuation */
 #define FRAMEOUT_EVENT_VOLUME 2      /* value: left | right << 16, attenuation in cB */
@@ -828,17 +828,20 @@ audio:
         char db[32];
         hal.volume_dirty = 0;
         hal.volume_at_ms = now_ms();
-        if (hal.attenuation == HAL_MUTE) {
+        if (hal.attenuation == HAL_MUTE || hal.attenuation >= HAL_VOLUME_FLOOR_CDB) {
             amixer3("Master", "0", NULL);
+            logline("audio: guest volume at the bottom step; Master muted");
             return;
         }
-        int ceiling = hal_on_headphones() ? HAL_HEADPHONE_CEILING_CDB : HAL_SPEAKER_CEILING_CDB;
-        int cdb = ceiling - (int)hal.attenuation;
-        /* centibels to "[-]D.DdB"; the sign is written separately so values
-         * between -1 and 0 dB keep it. */
-        snprintf(db, sizeof(db), "%s%d.%ddB", cdb < 0 ? "-" : "", abs(cdb) / 10, abs(cdb) % 10);
+        int cdb = -(int)hal.attenuation;
+        /* Centibels to "[-]D.DdB": 100 cB is 1 dB, so the value is first
+         * reduced to tenths of a decibel. The sign is written separately so
+         * values between -1 and 0 dB keep it. */
+        int db10 = abs(cdb) / 10;
+        snprintf(db, sizeof(db), "%s%d.%ddB", cdb < 0 ? "-" : "", db10 / 10, db10 % 10);
         /* "--" keeps amixer from reading a negative level as an option. */
         amixer3("Master", "--", db);
+        logline("audio: guest volume %u cB -> Master %s", hal.attenuation, db);
     }
 }
 

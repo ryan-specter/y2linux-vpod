@@ -110,6 +110,35 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-01 19:10 Freebuff (live on the Y2; lock `freebuff guest-volume`
+  released; player on the Iridium selector with `podium-conduit` only,
+  `/data/podium/mode` = `desktop`, no autoboot and no lock; `/data` had
+  reached 100% and 13.8 MB of desktop caches were pruned to deploy):
+  **The vPod guest's own volume is now the Linux volume.** The codec model
+  reported each 1 dB WM8758 step as 10 cB instead of 100, and the output HAL
+  then capped full guest volume at -3 dB (speaker) or -24 dB (headphones), so
+  a guest at 100% could never reach the mixer's unity or stay bit-perfect.
+  `dev_i2c.c` now reports true centibels; `podium-emulator.c` maps the guest
+  attenuation directly onto Master (`-attenuation cB`), with 0 cB = 0.0 dB
+  (unity, samples untouched) and the bottom step (-57 dB) = Master 0 (mute).
+  The cB-to-dB formatter was also dividing by 10 instead of 100, which turned
+  -25 dB into -250 dB and clamped it to silence; it now emits tenths.
+  Verified live through real guest codec writes: retail OS boot logged
+  `guest volume 0 cB -> Master 0.0dB` then `bottom step; Master muted`;
+  Rockbox's saved volume logged `2500 cB -> Master -25.0dB`, and `amixer`
+  read 205/255 (80%, -25.00 dB). Hardware Volume+/- in vPod still send the
+  wheel steps `e`/`q`; the guest's resulting codec writes take this path.
+  Runner deployed `efef94c6` (`/data/podium/guest/runner-y2`), emulator
+  `a69bd8c8` (unstripped on the player; the shipped tree copy is the same
+  build stripped, `0e41be22`).
+  **Deploy trap:** `S90conduit` runs `iridium-repair check`, which restored
+  the old `podium-emulator` from `/data/iridium/overlay` after the first
+  deploy; run `iridium-repair snapshot` after deploying, or the repair
+  baseline will undo it.
+  **Not done:** no r3 flash/OTA package was built, so r2's artifacts predate
+  this fix; the physical buttons were not pressed by hand, and the retail OS
+  library currently lists no songs, so its Now Playing screen was not driven.
+
 - 2026-12-01 18:22 Antigravity (live on the Y2; took over stale
   `freebuff desktop-install 1796146082` >42 min old with zero active Freebuff
   processes; lock `antigravity gemini-vnc-iridium` released; player on Iridium

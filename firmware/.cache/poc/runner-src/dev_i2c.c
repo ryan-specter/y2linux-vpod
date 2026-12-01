@@ -370,9 +370,13 @@ static void pmu_write_reg(uint8_t reg, uint8_t value) {
  * A write is two bytes: (register << 1) | bit 8 of the value, then bits 7-0.
  * The codec cannot be read. The model keeps the 9-bit registers and gives
  * the headphone volume (OUT1) to mach_volume(): level in bits 5-0 (0x39 =
- * 0 dB, 1 dB per step), bit 6 mutes, and bit 8 (VU) of a write to either
- * channel makes both values take effect. The samples do not change: the
- * app applies the volume to its audio track. */
+ * 0 dB, 1 dB per step down to -57 dB at level 0), bit 6 mutes, and bit 8 (VU)
+ * of a write to either channel makes both values take effect. The samples do
+ * not change: the app applies the volume to its audio track.
+ *
+ * The event carries centibels, so one codec step is 100 cB. Levels above
+ * 0x39 are the codec's +1..+6 dB gain; they report 0 cB because a Linux mixer
+ * at full scale cannot apply positive gain without clipping. */
 #define CODEC_I2C_ADDR  0x1a
 #define CODEC_REGS      64
 #define CODEC_LOUT1VOL  0x34
@@ -392,7 +396,7 @@ static struct {
 static uint32_t codec_cb(uint16_t v) {
     if (v & CODEC_MUTE) return VOLUME_MUTE;
     unsigned level = v & CODEC_LEVEL;
-    return level >= CODEC_0DB ? 0 : (CODEC_0DB - level) * 10u;
+    return level >= CODEC_0DB ? 0 : (CODEC_0DB - level) * 100u;
 }
 
 static void codec_write_reg(unsigned reg, uint16_t value) {

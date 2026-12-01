@@ -138,7 +138,7 @@ point and do the job with Linux:
 | Disk (ATA) | Already a virtual disk; can become a direct sector-copy hypercall |
 | LCD/video chip frame updates | Already captured as whole frames and scaled 1.5× to 480×360 |
 | Audio DAC (I2S/DMA) | Guest PCM is already produced (44.1 kHz stereo, continuous); route it to ALSA |
-| Codec volume (I2C) | Map the guest's volume register to the Y2 mixer |
+| Codec volume (I2C) | The guest's OUT1 attenuation is the Y2's Master level: full volume is unity (0 dB, no sample scaling) and the bottom step mutes it, so the guest's volume is the player's volume |
 | Power chip (battery, charger) | Already fed from `/sys/class/power_supply`; the battery icon and the charging screen work |
 | Piezo clicker | The runtime already emits a click event per wheel step; play it through the haptic motor or as a short sample |
 | Click wheel and buttons | Already mapped from the Y2 evdev devices; one detent moves one item |
