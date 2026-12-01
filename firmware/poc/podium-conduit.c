@@ -498,6 +498,31 @@ static long long now_ms(void)
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+/* Whether a system update waits for its first start to confirm it: the
+ * update journal (/data/updates/state.json) says PendingHealth. The updater
+ * confirms an update only when Reborn draws and reports itself healthy, and
+ * restores the previous system when it never does, so that start goes to
+ * Reborn instead of the menu (leaving Reborn then shows the menu). */
+static int update_pending(void)
+{
+    char text[4096] = {0};
+    int fd = open("/data/updates/state.json", O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    ssize_t n = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    return n > 0 && strstr(text, "\"PendingHealth\"") != NULL;
+}
+
+/* Index of the system whose mode is name, or -1. */
+static int system_index(const char *name)
+{
+    for (int i = 0; i < N_SYSTEMS; i++)
+        if (strcmp(SYSTEMS[i].mode, name) == 0)
+            return i;
+    return -1;
+}
+
 /* Index of the remembered system, or -1 when none is stored. */
 static int mode_remembered(void)
 {
@@ -1930,7 +1955,11 @@ int main(void)
          * and comes back as a real iPod does after a sync, without the
          * selector. */
         int resume = first && unlink(RESUME_FILE) == 0;
-        int choice = (first && (resume || access(AUTOBOOT_FILE, F_OK) == 0) && remembered >= 0)
+        int confirm = first && update_pending() ? system_index("linux") : -1;
+        if (confirm >= 0)
+            logline("conduit: a system update waits for Reborn to confirm it");
+        int choice = confirm >= 0 ? confirm
+                     : (first && (resume || access(AUTOBOOT_FILE, F_OK) == 0) && remembered >= 0)
                          ? remembered
                          : selector(&panel, &in, first);
         if (choice < 0)

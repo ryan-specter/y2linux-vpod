@@ -15,13 +15,44 @@ start)
     mkdir -p /data/podium/logs
     chmod 700 /data/podium /data/podium/logs || exit 1
 
-    # A flashed system image carries the vPod's files in /usr/share/podium/
-    # seed (make-flash-package.py), because /data is not flashed by every
-    # package (the "preserve data" one keeps it). They are copied to
-    # /data/podium once per image: STAMP names the build that is there.
+    # A flashed or updated system image carries the vPod's files in
+    # /usr/share/podium/seed (make-flash-package.py), because /data is not
+    # written by every flash and never by an update. They are installed once
+    # per image (STAMP names the build that is there), like a package
+    # manager's configuration files: SUMS lists each file's checksum, and the
+    # previous image's list (.seed-sums) tells a default the owner left alone
+    # (replaced by the new one) from one they changed (an iPod software they
+    # installed) or removed (the ssh_no flag, to keep SSH on), which stays as
+    # it is. Flags are first-boot defaults only. Without a previous list (a
+    # first boot, or a player from before the lists), a file is replaced unless
+    # the owner kept a .prev beside it (their own iPod software).
     SEED=/usr/share/podium/seed
     if [ -f "$SEED/STAMP" ] && ! cmp -s "$SEED/STAMP" /data/podium/.seed-stamp; then
-        if cp -a "$SEED/podium/." /data/podium/; then
+        if [ -f "$SEED/SUMS" ]; then
+            first=; [ -f /data/podium/.seed-stamp ] || first=1
+            old=/data/podium/.seed-sums; [ -f "$old" ] || old=/dev/null
+            kept=0
+            while read -r sum rel; do
+                dst=/data/podium/$rel
+                was=$(awk -v r="$rel" '$2 == r { print $1; exit }' "$old")
+                case $rel in
+                flags/*) [ -n "$first" ] || continue ;;
+                esac
+                if [ -e "$dst" ]; then
+                    if [ -n "$was" ]; then
+                        [ "$(sha256sum "$dst" | cut -d' ' -f1)" = "$was" ] || { kept=$((kept + 1)); continue; }
+                    elif [ -e "$dst.prev" ]; then
+                        kept=$((kept + 1)); continue
+                    fi
+                elif [ -n "$was" ]; then
+                    kept=$((kept + 1)); continue           # the owner removed it
+                fi
+                mkdir -p "$(dirname "$dst")" && cp -a "$SEED/podium/$rel" "$dst.seed" && mv "$dst.seed" "$dst"
+            done < "$SEED/SUMS"
+            cp "$SEED/SUMS" /data/podium/.seed-sums
+            cp "$SEED/STAMP" /data/podium/.seed-stamp
+            echo "podium: installed the vPod files of $(cat "$SEED/STAMP") (kept $kept of the owner's)" > /dev/kmsg
+        elif cp -a "$SEED/podium/." /data/podium/; then
             cp "$SEED/STAMP" /data/podium/.seed-stamp
             echo "podium: installed the vPod files of $(cat "$SEED/STAMP")" > /dev/kmsg
         fi

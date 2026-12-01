@@ -162,7 +162,17 @@ def inject(image: Path, stage: Path, stamp: str) -> int:
         n += 1
     stamp_file = stage.parent / "STAMP"
     stamp_file.write_text(stamp + "\n")
-    cmds += [f'write "{stamp_file}" /usr/share/podium/seed/STAMP',
+    # SUMS: each seeded /data/podium file's SHA-256, so S90conduit can tell a
+    # default the owner left alone (updated) from one they changed or removed
+    # (kept as it is).
+    sums = stage.parent / "SUMS"
+    seed = stage / "data" / "podium"
+    sums.write_text("".join(
+        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(seed).as_posix()}\n"
+        for p in sorted(seed.rglob("*")) if p.is_file()) if seed.is_dir() else "")
+    cmds += [f'rm /usr/share/podium/seed/SUMS', f'write "{sums}" /usr/share/podium/seed/SUMS',
+             'sif /usr/share/podium/seed/SUMS uid 0', 'sif /usr/share/podium/seed/SUMS gid 0',
+             f'write "{stamp_file}" /usr/share/podium/seed/STAMP',
              'sif /usr/share/podium/seed/STAMP uid 0', 'sif /usr/share/podium/seed/STAMP gid 0',
              # The stock interface would start after the selector (S90reborn sorts after
              # S90conduit) and take the display: keep it, but not as a start
@@ -369,6 +379,14 @@ def main() -> int:
     ap.add_argument("--desktop-root", type=Path, metavar="TAR",
                     help="the Iridium desktop's root (a tar of ./desktop with numeric owners): "
                          "the data image (Y2DATA.img) then carries it at /data/iridium/desktop")
+    ap.add_argument("--iridium-revision", type=int, default=1, metavar="N",
+                    help="Iridium's revision on this Y2Linux release (1-99): the update "
+                         "sequence is the release's plus N, so raise it for every build "
+                         "published on the same Y2Linux release")
+    ap.add_argument("--update-key", type=Path, metavar="PRIVATE_KEY",
+                    help="also sign the over-the-air package (beside the folder, -update) "
+                         "with Iridium's release key, for Reborn's Check for Updates")
+    ap.add_argument("--update-notes", default="", help="short notes shown with the update")
     args = ap.parse_args()
 
     release = args.release.resolve()
@@ -376,9 +394,10 @@ def main() -> int:
     manifest = json.loads((release / "manifest.json").read_text())
     version = manifest.get("release_version", "unknown")
     # Iridium-<version>-first-flash: the release's name with the product's.
-    name = release.name.replace("Y2Linux-", "Iridium-").replace("-first-install", "-first-flash")
+    name = release.name.replace("Y2Linux-", "Iridium-").replace(
+        "-first-install", f"-r{args.iridium_revision}-first-flash")
     if name == release.name:
-        name += "-iridium"
+        name += f"-iridium-r{args.iridium_revision}"
     out = args.out.resolve() / name
     if out.exists():
         raise SystemExit(f"{out} exists: remove it first")
@@ -414,6 +433,19 @@ def main() -> int:
         stamp = f"vpod-{h.hexdigest()[:16]}"
         n = inject(out / "Y2ROOT.img", stage, stamp)
 
+    # Iridium's update channel, trust list and sequence, in the system image
+    # and in the boot and recovery images' initramfs (iridium_channel.py).
+    import iridium_channel
+    base = json.loads(iridium_channel.debugfs_cat(out / "Y2ROOT.img", iridium_channel.VERSIONS))
+    seq = iridium_channel.sequence(base["update_sequence"], args.iridium_revision)
+    iversion = f"{version}-iridium.{args.iridium_revision}"
+    versions = iridium_channel.apply_root(out / "Y2ROOT.img", seq, iversion)
+    sizes = {r["partition_name"]: int(r["partition_size"], 16)
+             for r in scatter_rows(release / "MT6582_Android_scatter.txt")}
+    for part in ("BOOTIMG", "RECOVERY"):
+        iridium_channel.patch_boot(out / IMAGES[part], seq, sizes[part])
+    print(f"update channel: {iversion}, sequence {seq}")
+
     r = subprocess.run(["e2fsck", "-fn", str(out / "Y2ROOT.img")], capture_output=True, text=True)
     if r.returncode != 0:
         raise SystemExit("the system image does not check clean:\n" + r.stdout[-2000:])
@@ -428,23 +460,20 @@ def main() -> int:
 
     # The release's checksums and manifest describe the images; bring the
     # changed one up to date so the release's own checks still pass.
-    root_sha = sha256(out / "Y2ROOT.img")
-    old_sha = None
-    for p in manifest["payloads"]:
-        if p["raw"]["file"] == "Y2ROOT.img":
-            old_sha = p["raw"]["sha256"]
-    text = (out / "manifest.json").read_text()
-    if old_sha:
-        text = text.replace(old_sha, root_sha)
+    changed = {IMAGES[part] for part in ("ANDROID", "BOOTIMG", "RECOVERY")}
     if data_note:
-        for p in manifest["payloads"]:
-            if p["raw"]["file"] == "Y2DATA.img":
-                text = text.replace(p["raw"]["sha256"], sha256(out / "Y2DATA.img"))
+        changed.add("Y2DATA.img")
+    text = (out / "manifest.json").read_text()
+    for p in manifest["payloads"]:
+        if p["raw"]["file"] in changed:
+            text = text.replace(p["raw"]["sha256"], sha256(out / p["raw"]["file"]))
     m = json.loads(text)
     m["vpod"] = {"stamp": stamp, "files": n, "built": datetime.date.today().isoformat(),
                  "note": "system image carries the vPod; for the owner's own player"}
+    m["iridium"] = {"release_version": iversion, "update_sequence": seq,
+                    "update_channel": iridium_channel.CHANNEL_URL}
     if data_note:
-        m["iridium"] = {"desktop": data_note}
+        m["iridium"]["desktop"] = data_note
     (out / "manifest.json").write_text(json.dumps(m, indent=2) + "\n")
 
     rows = []
@@ -465,6 +494,11 @@ def main() -> int:
                 if p.is_file():
                     zf.write(p, f"{name}/{p.relative_to(out).as_posix()}")
         print(f"{z}: {z.stat().st_size / 1e6:.0f} MB")
+    if args.update_key:
+        # The same three images, signed for the update channel.
+        upd = out.parent / name.replace("-first-flash", "-update")
+        iridium_channel.package(out, versions, upd, args.update_key.expanduser(), args.update_notes)
+        print(f"{upd}: signed over-the-air package ({iversion}, sequence {seq})")
     return 0
 
 
