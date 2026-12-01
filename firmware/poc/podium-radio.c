@@ -17,7 +17,6 @@
  * Exit status 0. The chosen audio output is left in /data/podium/audio-route.
  */
 #define _GNU_SOURCE
-#include "podium-font.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fb.h>
@@ -37,26 +36,31 @@
 #include <unistd.h>
 
 #include "iridium-click.h"
+#include "podium-ui-font.h"
 
 #define PANEL_PATH "/dev/fb0"
 #define CTL "/usr/bin/podium-radio-ctl"
 #define CTL_TIMEOUT_MS 45000            /* no action may hold the panel forever */
 #define MAX_INPUTS 32
 #define MAX_ITEMS 64
-#define SCALE 2                         /* the font at 16x32: legible at arm's length */
-#define CHAR_W (PODIUM_FONT_W * SCALE)
-#define ROW_H (PODIUM_FONT_H * SCALE + 8)
-#define TITLE_H (PODIUM_FONT_H * SCALE + 16)
-#define MARGIN 12
+#define TITLE_H 40                      /* the Iridium menu's title bar, px */
+#define ROW_H 42                        /* its list rows */
+#define MARGIN 18                       /* its left and right text inset */
 #define SETTLE_MS 400                   /* keys still down from the press that opened the menu */
 
-/* Colours (XRGB8888), close to the iPod's own list style. */
-#define C_BACK   0xF4F4F4u
-#define C_TEXT   0x101010u
-#define C_DIM    0x707070u
-#define C_TITLE  0xD8DEE6u
-#define C_SELECT 0x2F7BE0u
-#define C_ONSEL  0xFFFFFFu
+/* Colours (XRGB8888): the Iridium menu's (see DESIGN.md), so these pages
+ * read as part of it. */
+#define C_BACK      0xF4F5F7u           /* the light ground */
+#define C_TEXT      0x16181Cu
+#define C_DIM       0x5D636Cu           /* notes on the right, hints */
+#define C_OFF       0xA3A8B0u           /* rows that cannot be chosen */
+#define C_BAR_TOP   0xF1F2F4u           /* the title bar's gradient */
+#define C_BAR_BOT   0xD6D9DEu
+#define C_BAR_RULE  0x9EA3AAu
+#define C_SEL_TOP   0x4C95FFu           /* the selected row's gradient */
+#define C_SEL_BOT   0x1764DCu
+#define C_ONSEL     0xFFFFFFu
+#define C_FIELD     0xFFFFFFu
 
 /* The panel: the mapped framebuffer and an off-screen copy that is drawn
  * into and copied over in one go, so a menu never flickers. */
@@ -160,42 +164,92 @@ static void fill(int x, int y, int w, int h, uint32_t rgb)
             panel.back[(size_t)r * panel.width + c] = rgb;
 }
 
-/* Draw text at SCALE, at most max_chars characters (an ellipsis marks a cut).
- * Characters outside printable ASCII show as '?'. Returns the x after it. */
-static int text(int x, int y, const char *s, int max_chars, uint32_t rgb)
+/* Blend rgb into the pixel at (x, y) with coverage alpha (0-255). */
+static void blend(int x, int y, uint32_t rgb, unsigned alpha)
 {
-    int n = (int)strlen(s), cut = max_chars > 0 && n > max_chars;
+    if (x < 0 || y < 0 || x >= panel.width || y >= panel.height || !alpha)
+        return;
+    uint32_t *p = &panel.back[(size_t)y * panel.width + x], d = *p, o = 0;
+    for (int sh = 0; sh <= 16; sh += 8) {
+        unsigned a = (d >> sh) & 0xff, b = (rgb >> sh) & 0xff;
+        o |= ((a * (255 - alpha) + b * alpha + 127) / 255) << sh;
+    }
+    *p = o;
+}
 
-    for (int i = 0; i < n && (!max_chars || i < max_chars); i++) {
-        int ch = (unsigned char)s[i];
-        if (cut && i == max_chars - 1)
-            ch = '~';               /* the font has no ellipsis; a tilde reads as one here */
-        if (ch < PODIUM_FONT_FIRST || ch > PODIUM_FONT_LAST)
+/* A vertical gradient from top to bottom colour over a rectangle. */
+static void vgrad(int x, int y, int w, int h, uint32_t top, uint32_t bottom)
+{
+    for (int r = 0; r < h; r++) {
+        unsigned t = h > 1 ? (unsigned)(r * 255 / (h - 1)) : 0;
+        uint32_t c = 0;
+        for (int sh = 0; sh <= 16; sh += 8) {
+            unsigned a = (top >> sh) & 0xff, b = (bottom >> sh) & 0xff;
+            c |= ((a * (255 - t) + b * t + 127) / 255) << sh;
+        }
+        fill(x, y + r, w, 1, c);
+    }
+}
+
+/* Width in pixels of s in font f (characters outside ASCII count as '?'). */
+static int text_width(const struct ui_font *f, const char *s)
+{
+    int w = 0;
+    for (; *s; s++) {
+        int ch = (unsigned char)*s;
+        if (ch < 32 || ch > 126)
             ch = '?';
-        const uint8_t *g = PODIUM_FONT[ch - PODIUM_FONT_FIRST];
-        for (int r = 0; r < PODIUM_FONT_H; r++)
-            for (int c = 0; c < PODIUM_FONT_W; c++)
-                if (g[r] & (0x80 >> c))
-                    fill(x + c * SCALE, y + r * SCALE, SCALE, SCALE, rgb);
-        x += CHAR_W;
+        w += f->glyphs[ch - 32].advance;
+    }
+    return w;
+}
+
+/* Draw s in font f with its baseline at y, anti-aliased. When it is wider
+ * than max_w pixels it is cut and ends in "...". Returns the x after it. */
+static int text_f(const struct ui_font *f, int x, int y, const char *s, uint32_t rgb, int max_w)
+{
+    char buf[160];
+    snprintf(buf, sizeof(buf), "%s", s);
+    if (max_w > 0 && text_width(f, buf) > max_w) {
+        int n = (int)strlen(buf);
+        while (n > 0) {
+            buf[--n] = 0;
+            char tmp[160];
+            snprintf(tmp, sizeof(tmp), "%.150s...", buf);
+            if (text_width(f, tmp) <= max_w) {
+                snprintf(buf, sizeof(buf), "%s", tmp);
+                break;
+            }
+        }
+    }
+    for (const char *c = buf; *c; c++) {
+        int ch = (unsigned char)*c;
+        if (ch < 32 || ch > 126)
+            ch = '?';
+        const struct ui_glyph *g = &f->glyphs[ch - 32];
+        const uint8_t *cov = f->data + g->offset;
+        for (int r = 0; r < g->h; r++)
+            for (int k = 0; k < g->w; k++)
+                blend(x + g->left + k, y + g->top + r, rgb, cov[r * g->w + k]);
+        x += g->advance;
     }
     return x;
 }
 
-/* Characters that fit across the panel between the margins. */
-static int columns(void)
+/* The row text (the list rows' size) at baseline y; see text_f. */
+static int text(int x, int y, const char *s, int max_w, uint32_t rgb)
 {
-    return (panel.width - 2 * MARGIN) / CHAR_W;
+    return text_f(&UI_ROW, x, y, s, rgb, max_w);
 }
 
-/* Clear the picture and draw the title bar. */
+/* Clear the picture and draw the Iridium title bar with the title centred. */
 static void frame(const char *title)
 {
     fill(0, 0, panel.width, panel.height, C_BACK);
-    fill(0, 0, panel.width, TITLE_H, C_TITLE);
-    int len = (int)strlen(title), cols = columns();
-    int x = (panel.width - (len < cols ? len : cols) * CHAR_W) / 2;
-    text(x, 8, title, cols, C_TEXT);
+    vgrad(0, 0, panel.width, TITLE_H - 1, C_BAR_TOP, C_BAR_BOT);
+    fill(0, TITLE_H - 1, panel.width, 1, C_BAR_RULE);
+    int w = text_width(&UI_TITLE, title), max = panel.width - 2 * MARGIN;
+    text_f(&UI_TITLE, (panel.width - (w < max ? w : max)) / 2, 27, title, C_TEXT, max);
 }
 
 /* Open every evdev node: the wheel and the keys are separate devices. */
@@ -390,27 +444,37 @@ static const char *ctl_error(char *out)
  * it waits that long or for a key; 0 only draws (a "please wait" screen). */
 static void message(const char *title, const char *body, int wait_ms)
 {
-    int cols = columns(), y = TITLE_H + 24;
+    int max = panel.width - 2 * MARGIN, y = TITLE_H + 34;
     const char *p = body;
 
     frame(title);
-    while (*p && y + ROW_H <= panel.height) {
-        int n = (int)strcspn(p, "\n"), take = n;
-        if (take > cols) {                      /* break at the last space that fits */
-            take = cols;
-            while (take > 0 && p[take] != ' ')
-                take--;
-            if (take == 0)
-                take = cols;
+    while (*p && y < panel.height - 30) {
+        /* take whole words while they fit; a new line always breaks */
+        char line[160];
+        int len = 0, last_space = 0;
+        while (p[len] && p[len] != '\n' && len < (int)sizeof(line) - 1) {
+            memcpy(line, p, (size_t)len + 1);
+            line[len + 1] = 0;
+            if (text_width(&UI_ROW, line) > max)
+                break;
+            if (p[len] == ' ')
+                last_space = len;
+            len++;
         }
-        char line[128];
-        snprintf(line, sizeof(line), "%.*s", take, p);
-        text((panel.width - (int)strlen(line) * CHAR_W) / 2, y, line, cols, C_TEXT);
-        y += ROW_H;
-        p += take;
+        if (p[len] && p[len] != '\n' && last_space)
+            len = last_space;
+        if (len == 0 && *p && *p != '\n')
+            len = 1;
+        memcpy(line, p, (size_t)len);
+        line[len] = 0;
+        text(MARGIN, y, line, max, C_TEXT);
+        y += 32;
+        p += len;
         while (*p == ' ' || *p == '\n')
             p++;
     }
+    if (wait_ms > 0)
+        text_f(&UI_SMALL, MARGIN, panel.height - 16, "Menu: back", C_DIM, max);
     panel_present();
     if (wait_ms > 0)
         key_wait(wait_ms);
@@ -446,30 +510,45 @@ struct item {
  * -1 for Back. *selected keeps the cursor between calls. */
 static int choose(const char *title, const struct item *items, int n, int *selected)
 {
-    int visible = (panel.height - TITLE_H) / ROW_H, top = 0, cols = columns();
+    int visible = (panel.height - TITLE_H) / ROW_H, top = 0;
 
     if (*selected >= n)
         *selected = n - 1;
     while (*selected > 0 && !items[*selected].selectable)
         (*selected)--;
+    /* information rows at the top: start on the first row that can be chosen */
+    for (int i = *selected; i < n && n > 0 && !items[*selected].selectable; i++)
+        if (items[i].selectable)
+            *selected = i;
     for (;;) {
-        if (*selected < top)
-            top = *selected;
-        if (*selected >= top + visible)
-            top = *selected - visible + 1;
+        /* keep the selection near the middle, as the Iridium menu does */
+        top = *selected - visible / 2;
+        if (top > n - visible)
+            top = n - visible;
+        if (top < 0)
+            top = 0;
         frame(title);
         for (int i = top; i < n && i < top + visible; i++) {
             int y = TITLE_H + (i - top) * ROW_H;
             int sel = i == *selected && items[i].selectable;
-            int note_len = (int)strlen(items[i].note);
+            int right = panel.width - MARGIN;
             if (sel)
-                fill(0, y, panel.width, ROW_H, C_SELECT);
+                vgrad(0, y, panel.width, ROW_H, C_SEL_TOP, C_SEL_BOT);
+            if (items[i].note[0]) {
+                int w = text_width(&UI_SMALL, items[i].note);
+                text_f(&UI_SMALL, right - w, y + 27, items[i].note, sel ? C_ONSEL : C_DIM, w + 1);
+                right -= w + 14;
+            }
             uint32_t ink = sel ? C_ONSEL : items[i].selectable ? C_TEXT : C_DIM;
-            text(MARGIN, y + 4, items[i].label, cols - (note_len ? note_len + 1 : 0), ink);
-            if (note_len)
-                text(panel.width - MARGIN - note_len * CHAR_W, y + 4, items[i].note, 0,
-                     sel ? C_ONSEL : C_DIM);
+            if (items[i].selectable)
+                text(MARGIN, y + 29, items[i].label, right - MARGIN, ink);
+            else                        /* an information row: small print */
+                text_f(&UI_SMALL, MARGIN, y + 27, items[i].label, ink, right - MARGIN);
         }
+        if (top + visible < n)          /* more below: a fade at the list's foot */
+            for (int k = 0; k < 10; k++)
+                for (int x = 0; x < panel.width; x++)
+                    blend(x, TITLE_H + visible * ROW_H - 10 + k, C_BACK, (unsigned)(k * 22));
         panel_present();
         switch (key_wait(-1)) {
         case K_UP:
@@ -509,42 +588,57 @@ static int add(struct item *items, int *n, int selectable, int tag, const char *
     return (*n)++;
 }
 
-/* Enter text with the wheel: the wheel picks a character, Select adds it,
- * Left deletes the last one, Play finishes, Back cancels. Returns 1 with the
- * text in out, 0 when cancelled. */
+/* Enter text with the wheel, as in the Iridium menu's password field: the
+ * wheel picks a character from the strip, Select adds it, Left deletes the
+ * last one, Play switches the set (abc, ABC, 123, symbols), Right finishes
+ * and Menu cancels. Returns 1 with the text in out, 0 when cancelled. */
 static int enter_text(const char *title, char *out, size_t size)
 {
-    static const char set[] =
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-        " !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
-    int n = (int)sizeof(set) - 1, pick = 0, cols = columns();
+    static const char *const sets[] = {
+        "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789",
+        "!@#$%^&*()-_=+.,:;?/'\"[]{}<>|\\`~ ",
+    };
+    static const char *const names[] = { "abc", "ABC", "123", "#+=" };
+    int set = 0, pick = 0, max = panel.width - 2 * MARGIN;
     size_t len = 0;
 
     out[0] = 0;
     for (;;) {
+        const char *chars = sets[set];
+        int n = (int)strlen(chars);
         frame(title);
-        /* the text so far, its end visible, with a cursor block */
-        int shown = (int)len > cols - 1 ? cols - 1 : (int)len;
-        int x = text(MARGIN, TITLE_H + 16, out + len - (size_t)shown, 0, C_TEXT);
-        fill(x, TITLE_H + 16 + PODIUM_FONT_H * SCALE - 4, CHAR_W, 4, C_SELECT);
-        /* the character wheel: the picked one in the middle, neighbours beside */
-        int mid = panel.height / 2 + 10, half = cols / 2;
-        fill(panel.width / 2 - CHAR_W / 2 - 6, mid - 6, CHAR_W + 12, PODIUM_FONT_H * SCALE + 12, C_SELECT);
-        for (int d = -half; d <= half; d++) {
-            char ch[2] = { set[((pick + d) % n + n) % n], 0 };
-            text(panel.width / 2 - CHAR_W / 2 + d * (CHAR_W + 4), mid, ch[0] == ' ' ? "_" : ch, 0,
-                 d == 0 ? C_ONSEL : C_DIM);
+        /* the field, its end in view, with a caret */
+        int fy = TITLE_H + 22;
+        fill(MARGIN, fy, max, 44, C_BAR_RULE);
+        fill(MARGIN + 1, fy + 1, max - 2, 42, C_FIELD);
+        const char *shown = out;
+        while (text_width(&UI_ROW, shown) > max - 30 && *shown)
+            shown++;
+        int x = text(MARGIN + 12, fy + 31, shown, max - 30, C_TEXT);
+        fill(x + 1, fy + 10, 2, 26, C_SEL_BOT);
+        /* the strip: the picked character large in the middle */
+        int sy = fy + 86, cell = 40;
+        vgrad(panel.width / 2 - cell / 2, sy, cell, 52, C_SEL_TOP, C_SEL_BOT);
+        for (int d = -5; d <= 5; d++) {
+            char ch[2] = { chars[((pick + d) % n + n) % n], 0 };
+            const char *label = ch[0] == ' ' ? "_" : ch;
+            int w = text_width(&UI_ROW, label);
+            uint32_t ink = d == 0 ? C_ONSEL : (d == -1 || d == 1) ? C_TEXT : C_DIM;
+            text(panel.width / 2 + d * cell - w / 2, sy + 35, label, cell, ink);
         }
-        text(MARGIN, panel.height - 2 * ROW_H, "Select: add  Left: delete", cols, C_DIM);
-        text(MARGIN, panel.height - ROW_H, "Play: done  Menu: cancel", cols, C_DIM);
+        char hint[32];
+        snprintf(hint, sizeof(hint), "Play: %s", names[(set + 1) % 4]);
+        text_f(&UI_SMALL, MARGIN, panel.height - 40, "Select: add   Left: delete   Right: done", C_DIM, max);
+        text_f(&UI_SMALL, MARGIN, panel.height - 14, hint, C_DIM, max / 2);
+        int mw = text_width(&UI_SMALL, "Menu: cancel");
+        text_f(&UI_SMALL, panel.width - MARGIN - mw, panel.height - 14, "Menu: cancel", C_DIM, mw + 1);
         panel_present();
         switch (key_wait(-1)) {
         case K_UP: pick = (pick + n - 1) % n; break;
         case K_DOWN: pick = (pick + 1) % n; break;
-        case K_RIGHT: pick = (pick + 26) % n; break;    /* jump a block: lower, upper, digits */
         case K_SELECT:
             if (len + 1 < size) {
-                out[len++] = set[pick];
+                out[len++] = chars[pick];
                 out[len] = 0;
             }
             break;
@@ -552,7 +646,8 @@ static int enter_text(const char *title, char *out, size_t size)
             if (len)
                 out[--len] = 0;
             break;
-        case K_PLAY: return 1;
+        case K_PLAY: set = (set + 1) % 4; pick = 0; break;
+        case K_RIGHT: return 1;
         case K_BACK: return 0;
         default: break;
         }
@@ -858,15 +953,15 @@ static void top_page(void)
  * signal): what a real iPod shows while a computer has its disk. */
 static void usb_screen(const char *guest)
 {
-    int rockbox = guest && !strcmp(guest, "rockbox");
-    fill(0, 0, panel.width, panel.height, C_BACK);
-    fill(0, 0, panel.width, TITLE_H, C_TITLE);
+    int rockbox = guest && !strncmp(guest, "rockbox", 7);
     const char *title = rockbox ? "USB mode" : "Connected";
-    text((panel.width - (int)strlen(title) * CHAR_W) / 2, 8, title, 0, C_TEXT);
     const char *big = rockbox ? "Drive on computer" : "Do not disconnect.";
-    text((panel.width - (int)strlen(big) * CHAR_W) / 2, panel.height / 2 - ROW_H, big, 0, C_TEXT);
     const char *hint = rockbox ? "Eject it to go back." : "Eject before disconnecting.";
-    text((panel.width - (int)strlen(hint) * CHAR_W) / 2, panel.height / 2 + 8, hint, 0, C_DIM);
+    frame(title);
+    int w = text_width(&UI_ROW, big);
+    text((panel.width - w) / 2, panel.height / 2, big, panel.width, C_TEXT);
+    w = text_width(&UI_SMALL, hint);
+    text_f(&UI_SMALL, (panel.width - w) / 2, panel.height / 2 + 34, hint, C_DIM, panel.width);
     panel_present();
     if (!test_dir)
         for (;;)
