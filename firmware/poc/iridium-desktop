@@ -24,6 +24,8 @@
 #   iridium-desktop check USER    read a password on stdin; exit 0 if right
 #   iridium-desktop passwd USER   read a new password on stdin and set it
 #   iridium-desktop vnc-password  print the VNC password (made when absent)
+#   iridium-desktop install-firefox  put Firefox ESR on the apps volume (SD
+#                                 card); needs Wi-Fi
 #
 # Files: /data/iridium/desktop (the root), /data/iridium/vnc.pass (0600),
 # /data/iridium/vnc-off (VNC disabled when present), log
@@ -66,6 +68,60 @@ bind_host() {
         mount --bind /media/sd "$ROOT/media/sd"
     fi
     cp /etc/resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null
+    mount_apps
+}
+
+# The apps volume: an ext4 file on the SD card's Y2Linux partition
+# (/media/sd/.iridium/apps.img) for programs too big for the internal
+# storage. It is mounted at /opt/apps in the desktop, and each line
+# "DIR" of /opt/apps/.binds puts /opt/apps/DIR over the desktop's /usr/lib/DIR
+# (Firefox: firefox-esr). Missing volume: nothing happens.
+APPS_IMG=${IRIDIUM_APPS_IMG:-/media/sd/.iridium/apps.img}
+mount_apps() {
+    [ -f "$APPS_IMG" ] || return 0
+    mkdir -p "$ROOT/opt/apps"
+    if ! mountpoint -q "$ROOT/opt/apps"; then
+        [ -e /dev/loop-control ] || insmod "$KMOD/loop.ko" max_loop=8 2>/dev/null
+        loop=$(losetup -f) && losetup "$loop" "$APPS_IMG" &&
+            mount -t ext4 -o noatime "$loop" "$ROOT/opt/apps" || { log "the apps volume did not mount"; return 0; }
+        echo "$loop" > "$RUN/apps.loop"
+    fi
+    [ -f "$ROOT/opt/apps/.binds" ] || return 0
+    while read -r dir; do
+        [ -n "$dir" ] && [ -d "$ROOT/opt/apps/$dir" ] || continue
+        mkdir -p "$ROOT/usr/lib/$dir"
+        mountpoint -q "$ROOT/usr/lib/$dir" || mount --bind "$ROOT/opt/apps/$dir" "$ROOT/usr/lib/$dir"
+    done < "$ROOT/opt/apps/.binds"
+}
+
+# Release the apps volume.
+umount_apps() {
+    if [ -f "$ROOT/opt/apps/.binds" ]; then
+        while read -r dir; do
+            [ -n "$dir" ] && mountpoint -q "$ROOT/usr/lib/$dir" && { umount "$ROOT/usr/lib/$dir" 2>/dev/null || umount -l "$ROOT/usr/lib/$dir"; }
+        done < "$ROOT/opt/apps/.binds"
+    fi
+    mountpoint -q "$ROOT/opt/apps" && { umount "$ROOT/opt/apps" 2>/dev/null || umount -l "$ROOT/opt/apps"; }
+    [ -f "$RUN/apps.loop" ] && losetup -d "$(cat "$RUN/apps.loop")" 2>/dev/null
+    rm -f "$RUN/apps.loop"
+}
+
+# Install Firefox ESR onto the apps volume (made on the SD card when it is
+# missing, 1.5 GB), from the internet through the desktop's package
+# manager. Needs Wi-Fi.
+install_firefox() {
+    bind_host
+    if [ ! -f "$APPS_IMG" ]; then
+        mkdir -p "$(dirname "$APPS_IMG")"
+        dd if=/dev/zero of="$APPS_IMG" bs=1M count=1536 2>/dev/null || { echo "No room on the SD card."; return 1; }
+        in_root apk add -q e2fsprogs >/dev/null 2>&1
+        in_root mkfs.ext4 -q -F -L IRIDIUM-APPS -m 0 "/media/sd/.iridium/apps.img" || { echo "Could not make the apps volume."; return 1; }
+    fi
+    mount_apps
+    grep -qx firefox-esr "$ROOT/opt/apps/.binds" 2>/dev/null || echo firefox-esr >> "$ROOT/opt/apps/.binds"
+    mkdir -p "$ROOT/opt/apps/firefox-esr"
+    mount_apps
+    in_root apk add firefox-esr >> "$LOG" 2>&1 && echo "Firefox is installed." || echo "Firefox could not be installed (Wi-Fi?)."
 }
 
 # Mount the vPod drive read-write at /media/iPod for USER (uid/gid from the
@@ -94,6 +150,7 @@ umount_vpod() {
 
 # Undo bind_host (lazily for anything still busy).
 unbind_host() {
+    umount_apps
     for m in media/sd run tmp dev/shm dev sys proc; do
         mountpoint -q "$ROOT/$m" && { umount "$ROOT/$m" 2>/dev/null || umount -l "$ROOT/$m"; }
     done
@@ -287,6 +344,9 @@ passwd)
     IFS= read -r pw || exit 1
     [ -n "$pw" ] || exit 1
     printf '%s:%s\n' "${2:-}" "$pw" | in_root chpasswd -c SHA512
+    ;;
+install-firefox)
+    install_firefox
     ;;
 vnc-password)
     mkdir -p "$STATE"

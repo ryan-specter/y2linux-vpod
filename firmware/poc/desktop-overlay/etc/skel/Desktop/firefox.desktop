@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Firefox
+Comment=The full web browser (installed on the SD card)
+Exec=firefox-esr
+Icon=firefox-esr
+Terminal=false
