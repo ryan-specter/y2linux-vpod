@@ -1,58 +1,95 @@
-# Desktop integration
+# The Iridium desktop
 
-The flash image does not contain a desktop. This documents the measured
-constraint so the next change starts from facts rather than from a guess.
+Iridium offers three experiences on the Y2, one at a time: the iPod systems
+(the iPod software and the Rockbox builds, run by the vPod runtime), Reborn
+(the Y2's own music player) and the desktop described here. The Iridium menu
+starts each one and comes back when it ends. Only one runs, so none of them
+costs the others any CPU, memory or audio.
 
-## What the player has
+## What it is
 
-- `/` is a 487.6 MB ext4 root filesystem with about 285 MB free. It is a
-  Buildroot image with glibc 2.44, but no Xorg, Wayland, LXDE, GTK, libgpod,
-  music manager or display manager.
-- `/data` is a 770.6 MB ext4 filesystem with about 186 MB free. It holds the
-  vPod seed, the guest snapshot and logs; it is not large enough for a full
-  Debian root filesystem.
-- The microSD card has a 20 GB FAT32 data partition (the owner's media) and
-  a 202 MB whole-iPod-disk partition (the vPod drive). FAT32 cannot hold a
-  root filesystem's symlinks, ownership or execute bits.
-- The kernel has no loop driver and the image has no `debootstrap`, `apt`,
-  `qemu-user-static` or `rsync`. A chroot is possible (`chroot`, `mount` and
-  the ARM toolchain exist), but the rootfs has to live on an ext4 filesystem.
+A small LXDE-style desktop on the player's 480x360 panel:
 
-## The two viable integrations
+- Xorg with the framebuffer driver on `/dev/fb0`, input through evdev;
+- Openbox (window manager and session), PCManFM's desktop and file manager,
+  LXTerminal, tint2 as the panel (launchers, windows, the time);
+- Rhythmbox with libgpod, so the vPod drive is a syncable iPod;
+- x11vnc, so the desktop can be used from a computer over Wi-Fi.
 
-1. **Ext4 partition on the microSD.** Add a third partition in unallocated
-   card space, format it ext4, and put a Debian armhf rootfs there. This is
-   the only option with enough space for Xorg + LXDE + gtkpod + x11vnc. It
-   needs a partition change, so it needs the device lock and a deliberate
-   owner-approved step; the flash image cannot create it.
-2. **A minimal X bundle in the system root.** Add only Xorg's fbdev server,
-   a small window manager, gtkpod/libgpod and their libraries to the 285 MB
-   free root. This avoids a partition change but leaves less headroom and is
-   not a complete LXDE desktop. The system image is 512 MB and the package
-   can carry the files, but this path has not been built or tested.
+It is its own Alpine Linux (armv7, musl) root at `/data/iridium/desktop`, run
+in a chroot. It shares nothing with Y2Linux's root except the kernel, so it
+cannot break the player's own system, and it takes about 340 MB of the
+internal storage (fast, and not the owner's SD card). The flash image carries
+it inside the data image (`Y2DATA.img`), so it works at the first boot.
 
-## Required behaviour, once installed
+## Starting and leaving
 
-- Starting the desktop stops Reborn or the vPod first; only one experience
-  owns the panel, audio and USB at a time.
-- The desktop gets `/dev/fb0`, `/dev/input/event*` and `/dev/snd` from the
-  host. Xorg must use the fbdev driver, 480x360, and the Y2's evdev keys.
-- The vPod folder disk `/data/podium/disk` is the libgpod-syncable device.
-  It is a complete iPod data volume with `iPod_Control`; gtkpod or a similar
-  libgpod client can open it directly. The 202 MB card partition is a whole
-  iPod disk, not a filesystem, so it is not a libgpod mountpoint without an
-  inner-offset mount that this kernel cannot provide.
-- Exiting the desktop returns to the Iridium selector. A desktop launcher on
-  the panel can run `pkill` for the X session; the selector then reopens.
-- A display manager (for example SLiM) provides the password prompt. Do not
-  start X as root without a login step.
-- Disable MTP while the vPod guest owns USB, as the existing USB supervisor
-  already does; the desktop does not need MTP.
+Choose **Desktop** in the Iridium menu. The menu asks which account (when
+there is more than one) and its password, typed with the wheel: the wheel
+picks a character, Center adds it, Left deletes, Play switches abc / ABC /
+123 / symbols, Right logs in, Menu cancels. The password is checked against
+the desktop's own accounts. The first account is `iridium` with the password
+`iridium` until it is changed in **Settings > Desktop password**.
 
-## Current status
+The desktop ends, and the Iridium menu comes back, when the user
 
-Not implemented in this build. The Iridium selector, Reborn, vPod, Rockbox
-and the wireless sender are present and tested; the desktop is the remaining
-packaging dependency. The lock owner for the desktop test was Claude's
-`iridium-desktop-test`; the Freebuff restart in the handoff log briefly
-overwrote it and has restored the lock text.
+- holds Menu for 2 seconds (as in every Iridium experience),
+- chooses the Iridium icon on the desktop or in the panel, or
+- chooses Return to Iridium in the desktop menu (Play on the desktop).
+
+`/usr/bin/iridium-desktop run USER` does the work: it binds `/proc`, `/sys`,
+`/dev` and the SD card into the root, starts a system bus for the desktop,
+mounts the vPod drive, starts the wheel pointer, Xorg, x11vnc (unless
+`/data/iridium/vnc-off` exists) and the session, waits for the session to
+end, and then stops every desktop process and releases every mount.
+
+## The wheel as a mouse
+
+`iridium-pointer` reads the Y2's buttons and drives a virtual mouse (uinput):
+
+| Control | Action |
+|---|---|
+| Wheel | pointer up and down; faster turns move further |
+| Left / Right | pointer sideways; holding speeds up |
+| Center | left button (hold and turn to drag) |
+| Play | right button (menus) |
+| Menu, short | the wheel scrolls instead of pointing, and back |
+| Menu, 2 s | leave the desktop |
+
+Each step clicks (the Y2's vibration motor), as in the menu and the guests.
+
+## The vPod drive as an iPod
+
+The vPod drive is a whole iPod disk inside the SD card's second partition: its
+own partition table, the firmware partition, and the FAT32 data volume
+(partition 2, 16 MiB in) with `iPod_Control`. `iridium-vpod` mounts that
+volume through a loop device (the module `loop.ko`, built for this kernel by
+`firmware/poc/kmod/kernel/build-modules.sh`):
+
+- in the desktop, read-write at `/media/iPod`, owned by the user, with a
+  user-mountable fstab line so GIO gives it a volume. Rhythmbox's iPod
+  support then lists it under Devices as an iPod and syncs it through
+  libgpod; PCManFM shows it under Places with an eject button.
+- in Reborn, read-only at `/data/music/iPod`, so Reborn's library includes
+  the iPod's music.
+
+No iPod system runs while either is mounted, and the volume is flushed and
+released before the menu comes back, so it never has two writers.
+
+## Remote use
+
+With VNC on (Settings > Remote desktop), connect a VNC viewer to the player's
+Wi-Fi address, port 5900, while the desktop runs. The password is shown in
+Settings > VNC password (made at random the first time, stored in
+`/data/iridium/vnc.pass`).
+
+## Changing the desktop
+
+The root is a normal Alpine system: `chroot /data/iridium/desktop apk add
+PACKAGE` installs software (the root has about 180 MB free on `/data`).
+Iridium's own settings for the session are in the root's `/etc/xdg`
+(Openbox autostart and menu, tint2, PCManFM, libfm); the sources are in
+`firmware/poc/desktop-overlay/`. The flash image's copy of the root comes
+from a working player (`tar --numeric-owner` of `/data/iridium/desktop`,
+then `firmware/make-flash-package.py --desktop-root TAR`); the build makes
+every file outside the home folder owned by root.

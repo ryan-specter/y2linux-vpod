@@ -80,8 +80,12 @@ BUILT = [
     (POC / "podium-usbd", "usr/bin/podium-usbd", 0o755),
     (POC / "podium-flags", "usr/bin/podium-flags", 0o755),
     (POC / "podium-flagdisk", "usr/bin/podium-flagdisk", 0o755),
-    # Extras > Notes > Bluetooth & Wi-Fi: reading it opens the radio menu
-    (POC / "notes" / "Bluetooth & Wi-Fi.txt", "data/podium/disk/Notes/Bluetooth & Wi-Fi.txt", 0o644),
+    # Iridium: the desktop launcher, its wheel pointer, the vPod drive for
+    # Linux experiences and the scripted keypad for automated tests
+    (POC / "iridium-desktop", "usr/bin/iridium-desktop", 0o755),
+    (POC / "iridium-pointer", "usr/bin/iridium-pointer", 0o755),
+    (POC / "iridium-vpod", "usr/bin/iridium-vpod", 0o755),
+    (POC / "iridium-testkeys", "usr/bin/iridium-testkeys", 0o755),
     (POC / "S90conduit", "etc/init.d/S90conduit", 0o755),
     (POC / "S51podium-flags", "etc/init.d/S51podium-flags", 0o755),
     (POC / "S85user-debug", "etc/init.d/S85user-debug", 0o755),
@@ -92,6 +96,10 @@ BUILT = [
     (CACHE / "kmod" / "usb_f_uac1.ko", "data/podium/kmod/usb_f_uac1.ko", 0o644),
     # raw gadget: the guest's own USB controller on the real port (usb_bridge.c)
     (CACHE / "kmod" / "raw_gadget.ko", "data/podium/kmod/raw_gadget.ko", 0o644),
+    # loop: the vPod drive's music volume for Reborn and the desktop; uinput:
+    # the desktop's wheel pointer (both built for this kernel, see docs)
+    (CACHE / "kmod" / "loop.ko", "data/podium/kmod/loop.ko", 0o644),
+    (CACHE / "kmod" / "uinput.ko", "data/podium/kmod/uinput.ko", 0o644),
 ]
 
 OSOS_HEADER = {0x800: "5.5G (2048-byte sectors)", 0x200: "5G (512-byte sectors)"}

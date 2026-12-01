@@ -9,6 +9,17 @@
 #                                Video (USB and SCSI identity) so iTunes
 #                                offers to sync it
 #   podium-usb disk off          remove the disk and resume the iPod system
+#   podium-usb guest on [MODE]   an iPod system is starting: the port belongs
+#                                to it. The computer sees the iPod (Apple's
+#                                identity for the iPod software, a plain
+#                                disk for Rockbox) with no medium yet, and
+#                                no MTP or USB network (the network stays
+#                                only with usb-keep-network). When the
+#                                computer uses it, podium-usbd inserts the
+#                                drive (disk mode) or hands the port to the
+#                                guest's own USB.
+#   podium-usb guest off         the iPod system stopped: MTP and the
+#                                network come back
 #   podium-usb status            show the gadget's functions and the disk
 #
 # How it works. Y2Linux runs one composite USB gadget (configfs, gadget "y2")
@@ -45,6 +56,7 @@ SAVED_LINKS=/run/podium-usb.links   # the functions taken out for disk mode
 # a real iPod; MTP is always taken out, because it shows the same card.
 KEEP_NETWORK=/data/podium/usb-keep-network
 STATE=/run/podium-usb.disk          # holds the exported image while on
+GUEST=/run/podium-usb.guest         # holds the guest's mode while the port is the guest's
 SAVED_ID=/run/podium-usb.id         # the gadget's own vendor/product while
                                     # it shows the iPod identity
 # The identity of an iPod Video (5G/5.5G) in disk mode: Apple's vendor id
@@ -75,7 +87,7 @@ rebind() {
     [ -n "$udc" ] || udc=$(ls /sys/class/udc | head -1)
     paused=
     for p in /proc/[0-9]*; do
-        case "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" in
+        case "$(tr '\0' ' ' 2>/dev/null < "$p/cmdline")" in
         *"y2-platform service-daemon"*|*umtprd*)
             kill -STOP "${p#/proc/}" 2>/dev/null && paused="$paused ${p#/proc/}"
             ;;
@@ -101,6 +113,7 @@ rebind() {
 # that the computer sees only the disk: MTP always, the network unless
 # KEEP_NETWORK exists.
 solo() {
+    [ -f "$SAVED_LINKS" ] && return 0     # already taken out (guest mode); keep the first record
     : > "$SAVED_LINKS"
     for link in "$CONFIG"/*; do
         [ -L "$link" ] || continue
@@ -153,10 +166,14 @@ firewire_guid() {
 }
 
 ipod_identity() {
-    {
-        cat "$GADGET/idVendor" "$GADGET/idProduct"
-        cat "$STRINGS/manufacturer" "$STRINGS/product" "$STRINGS/serialnumber"
-    } > "$SAVED_ID"
+    # Save the gadget's own identity once (guest mode may have set the
+    # iPod's already; saving again would record the iPod as "our own").
+    if [ ! -f "$SAVED_ID" ]; then
+        {
+            cat "$GADGET/idVendor" "$GADGET/idProduct"
+            cat "$STRINGS/manufacturer" "$STRINGS/product" "$STRINGS/serialnumber"
+        } > "$SAVED_ID"
+    fi
     echo $IPOD_VENDOR > "$GADGET/idVendor"
     echo $IPOD_PRODUCT > "$GADGET/idProduct"
     # The strings of a real iPod in disk mode.
@@ -185,6 +202,16 @@ detach() {
     rmdir "$FUNC" 2>/dev/null
     own_identity
     unsolo
+    rm -f "$GUEST"
+    return 0
+}
+
+# Guest mode: the mass-storage function with no medium (the drive is still
+# the guest's), the iPod identity for the iPod software, and the other
+# functions out. $1 is the guest's mode.
+attach_guest() {
+    attach "" || return 1
+    case "$1" in ipod) ipod_identity;; esac
     return 0
 }
 
@@ -214,12 +241,28 @@ case "${1:-} ${2:-}" in
     /etc/init.d/S90conduit start >/dev/null 2>&1
     echo "podium-usb: disk removed; the iPod system is starting"
     ;;
+"guest on")
+    [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
+    [ -f "$STATE" ] && die "the drive is on USB (disk mode); not changing"
+    [ -f "$GUEST" ] && exit 0
+    mode=${3:-$(cat /data/podium/mode 2>/dev/null)}
+    rebind attach_guest "$mode" || die "could not prepare the port for the iPod system"
+    echo "$mode" > "$GUEST"
+    echo "podium-usb: the port belongs to the iPod system ($mode)"
+    ;;
+"guest off")
+    [ -f "$STATE" ] && die "the drive is on USB (disk mode); not changing"
+    [ -f "$GUEST" ] || exit 0
+    rebind detach
+    echo "podium-usb: MTP and the USB network are back"
+    ;;
 "status "*)
     echo "functions in use:"; ls "$CONFIG" | grep -v strings
     [ -f "$STATE" ] && echo "disk: $(cat "$STATE")" || echo "disk: off"
+    [ -f "$GUEST" ] && echo "port: the iPod system's ($(cat "$GUEST"))" || echo "port: Linux's (MTP, network)"
     ;;
 *)
-    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

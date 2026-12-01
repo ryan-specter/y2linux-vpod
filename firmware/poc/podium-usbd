@@ -91,7 +91,7 @@ enter_guest() {
 # (it rebinds its gadget) and the MTP responder.
 platform_pause() {
     for p in /proc/[0-9]*; do
-        case "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" in
+        case "$(tr '\0' ' ' 2>/dev/null < "$p/cmdline")" in
         *"y2-platform service-daemon"*|*umtprd*) kill -"$1" "${p#/proc/}" 2>/dev/null;;
         esac
     done
@@ -134,6 +134,21 @@ leave() {
     : > /data/podium/drive-in-use
     : > "$RESUME"
     podium-usb disk off >> "$LOG" 2>&1
+}
+
+# The port follows the experience: while an iPod system runs, the computer
+# sees that iPod and nothing of Linux (no MTP; the USB network only with
+# usb-keep-network); when it stops, MTP and the network come back. Wi-Fi SSH
+# is not affected. /data/podium/usb-guest-off keeps Linux's functions on the
+# port while a guest runs (development).
+GUEST_OFF=/data/podium/usb-guest-off
+guest_port() {
+    if guest_running && [ ! -e "$GUEST_OFF" ]; then
+        [ -f /run/podium-usb.guest ] && return 0
+        podium-usb guest on >> "$LOG" 2>&1 && log "the port is the iPod system's"
+    elif [ -f /run/podium-usb.guest ] && ! guest_running; then
+        podium-usb guest off >> "$LOG" 2>&1 && log "the port is Linux's again"
+    fi
 }
 
 # One copy only: S90conduit starts this at every start of the conduit, and
@@ -189,6 +204,7 @@ while :; do
     fi
     bound_seen=0
     if [ "$in_disk" = 0 ]; then
+        guest_port
         case "$state" in
         "not attached") configured=0; continue;;
         configured) configured=$((configured + 1));;
@@ -198,7 +214,7 @@ while :; do
         # Two polls in a row: a real computer, not a charger's brief probe.
         [ "$configured" -ge 2 ] || continue
         mode=$(cat "$MODE_FILE" 2>/dev/null)
-        case "$mode" in ipod|rockbox) ;; *) continue;; esac
+        case "$mode" in ipod|rockbox|rockbox:*) ;; *) continue;; esac
         podium-drive path > /dev/null && guest_running || continue
         if enter_guest "$mode"; then
             # Until the bridge ends (cable out: the runtime removes the file)

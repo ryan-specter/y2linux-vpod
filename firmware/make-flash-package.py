@@ -366,13 +366,19 @@ def main() -> int:
                     help="development: keep the USB network (SSH) beside the drive in disk mode")
     ap.add_argument("--radio-firmware", type=Path, metavar="SYSTEM_IMG",
                     help="the stock Innioasis system.img: adds Wi-Fi/Bluetooth/FM firmware from it")
+    ap.add_argument("--desktop-root", type=Path, metavar="TAR",
+                    help="the Iridium desktop's root (a tar of ./desktop with numeric owners): "
+                         "the data image (Y2DATA.img) then carries it at /data/iridium/desktop")
     args = ap.parse_args()
 
     release = args.release.resolve()
     starts = check_release(release)
     manifest = json.loads((release / "manifest.json").read_text())
     version = manifest.get("release_version", "unknown")
-    name = release.name + "-vpod"
+    # Iridium-<version>-first-flash: the release's name with the product's.
+    name = release.name.replace("Y2Linux-", "Iridium-").replace("-first-install", "-first-flash")
+    if name == release.name:
+        name += "-iridium"
     out = args.out.resolve() / name
     if out.exists():
         raise SystemExit(f"{out} exists: remove it first")
@@ -412,6 +418,14 @@ def main() -> int:
     if r.returncode != 0:
         raise SystemExit("the system image does not check clean:\n" + r.stdout[-2000:])
 
+    # The desktop goes into the data image, so it is there at the first boot.
+    data_note = None
+    if args.desktop_root:
+        import iridium_data
+        a, b = iridium_data.build(release / "Y2DATA.img", args.desktop_root.resolve(), out / "Y2DATA.img")
+        data_note = f"{b} desktop entries at /data/iridium/desktop"
+        print(f"Y2DATA.img: {a} release entries + {data_note}")
+
     # The release's checksums and manifest describe the images; bring the
     # changed one up to date so the release's own checks still pass.
     root_sha = sha256(out / "Y2ROOT.img")
@@ -422,9 +436,15 @@ def main() -> int:
     text = (out / "manifest.json").read_text()
     if old_sha:
         text = text.replace(old_sha, root_sha)
+    if data_note:
+        for p in manifest["payloads"]:
+            if p["raw"]["file"] == "Y2DATA.img":
+                text = text.replace(p["raw"]["sha256"], sha256(out / "Y2DATA.img"))
     m = json.loads(text)
     m["vpod"] = {"stamp": stamp, "files": n, "built": datetime.date.today().isoformat(),
                  "note": "system image carries the vPod; for the owner's own player"}
+    if data_note:
+        m["iridium"] = {"desktop": data_note}
     (out / "manifest.json").write_text(json.dumps(m, indent=2) + "\n")
 
     rows = []
