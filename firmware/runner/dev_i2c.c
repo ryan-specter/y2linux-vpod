@@ -132,17 +132,35 @@ static uint16_t pmu_adc_sample(unsigned mux) {
     }
 }
 
-/* External power: GPIO L3 low, the FireWire power input. GPIO L4 high is
- * USB power: the firmware then took 12 s or more to show a plug-in (it
- * probably waits for a computer on USB first), and once it missed an
- * unplug. With L3 it showed the plug-in after 1 s. So L4 is low (no USB)
- * except while the USB bridge holds the port (usb_bridge_vbus); otherwise
- * there is no risk of the firmware's disk mode. Charging: GPIO B0 low. Without
- * power the firmware ignores B0. Rockbox reads the same pins (L3 low = main
- * charger, B0 low = charging). */
+/* External power and the cable, as the 30-pin connector reports them.
+ *
+ * The connector carries two separate power inputs, USB (VBUS, pins 1 and 2)
+ * and FireWire (pins 19 and 20). They are not interchangeable to a guest:
+ * USB carries data as well, FireWire on these iPods only ever charged. The
+ * Y2 has no FireWire path at all, so this layer must never report FireWire
+ * power. When it did (the charger pin was driven low on every external
+ * power change, to make the plug-in show sooner), the retail firmware read
+ * a computer on the cable as a FireWire connection and answered with its
+ * "FireWire syncing is no longer supported" notice instead of mounting as
+ * an iPod. That is the screen seen with a Mac attached.
+ *
+ * Pins on the iPod Video:
+ *   L5 low   USB power present. The retail firmware's USBPowerSense task
+ *            (0x284a54) reads pin 101 (port L, bit 5) and takes low as a
+ *            cable. Low for any external power: a USB cable is the only
+ *            thing that can be plugged into this board.
+ *   L4 high  a USB host is attached. Rockbox reads this as its detect line;
+ *            the bridge holds it while it owns the port, and only then.
+ *   L3 low   FireWire power. Never asserted: there is no FireWire input.
+ *   B0 low   charging. Without power the firmware ignores it.
+ *
+ * A charger alone therefore looks like USB power with no host: the guest
+ * shows charging and does not enter disk mode, which is what a real iPod
+ * does with a wall charger. */
 #define POWER_PORT      11u             /* L */
 #define FIREWIRE_BIT    3u
 #define USB_BIT         4u
+#define USB_POWER_BIT   5u
 #define CHARGING_PORT   1u              /* B */
 #define CHARGING_BIT    0u
 
@@ -184,8 +202,16 @@ static void usb_pin_init(void) {
 void power_set(unsigned percent, char state) {
     usb_pin_init();
     pmu.percent = (uint8_t)(percent > 100 ? 100 : percent);
-    gpio_set_input(POWER_PORT, USB_BIT, usb_bridge_vbus());  /* L4 high only while the USB bridge holds the port */
-    gpio_set_input(POWER_PORT, FIREWIRE_BIT, state == 'u');
+    /* L4 high only while the USB bridge holds the port: a host is attached
+     * exactly then. */
+    gpio_set_input(POWER_PORT, USB_BIT, usb_bridge_vbus());
+    /* L5 low while there is external power, including while the bridge holds
+     * the port (USB power is present either way). */
+    gpio_set_input(POWER_PORT, USB_POWER_BIT,
+                   state == 'u' && !usb_bridge_vbus());
+    /* L3 is the FireWire power input. This board has none, and asserting it
+     * makes the retail firmware treat the cable as FireWire. */
+    gpio_set_input(POWER_PORT, FIREWIRE_BIT, 1);
     gpio_set_input(CHARGING_PORT, CHARGING_BIT, state != 'c');
     if (usb_pin_low)
         gpio_set_input((unsigned)usb_pin_port, (unsigned)usb_pin_bit, 1);

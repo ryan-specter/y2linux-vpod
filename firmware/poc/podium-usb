@@ -10,6 +10,9 @@
 #                                offers to sync it
 #   podium-usb disk off          remove the disk and resume the iPod system
 #   podium-usb status            show the gadget's functions and the disk
+#   podium-usb identity list     the iPod models a computer can be shown
+#   podium-usb identity show     the model currently selected
+#   podium-usb identity set NAME remember a model for the next disk mode
 #
 # How it works. Y2Linux runs one composite USB gadget (configfs, gadget "y2")
 # whose configuration c.1 carries the USB network link (ecm.usb0, used for
@@ -47,11 +50,22 @@ KEEP_NETWORK=/data/podium/usb-keep-network
 STATE=/run/podium-usb.disk          # holds the exported image while on
 SAVED_ID=/run/podium-usb.id         # the gadget's own vendor/product while
                                     # it shows the iPod identity
-# The identity of an iPod Video (5G/5.5G) in disk mode: Apple's vendor id
-# and the product id that model reports, and the SCSI inquiry string of its
-# disk (8 bytes vendor, 16 bytes product, 4 bytes revision). iTunes looks
-# for these before it reads /iPod_Control/Device/SysInfo on the disk.
+# The iPod the computer is shown.
+#
+# A computer recognises an iPod by three things: Apple's USB vendor id, the
+# product id of the model, and the disk's SCSI INQUIRY answer (8 bytes
+# vendor, 16 bytes product, 4 bytes revision). iTunes and Finder read
+# /iPod_Control/Device/SysInfo afterwards for the exact model and capacity,
+# so the identity has to agree with the library on the drive or they offer
+# to restore the player.
+#
+# IDENTITY_FILE remembers the profile; a firmware install writes it. The
+# profiles, and why the 5G/5.5G and 6G/7G pairs share a product id, are in
+# docs/USB-SYNC.md.
+IDENTITY_FILE=/data/podium/usb-identity
 IPOD_VENDOR=0x05ac
+IDENTITY=video
+IDENTITY_NAME="iPod Video (5G)"
 IPOD_PRODUCT=0x1209
 IPOD_INQUIRY="Apple   iPod            1.62"
 
@@ -127,7 +141,39 @@ firewire_guid() {
     cat "$f"
 }
 
+# Fill the identity variables for the profile in $1. An unknown name falls
+# back to video, which is the player this tree boots by default.
+identity_profile() {
+    IDENTITY=${1:-video}
+    IDENTITY_NAME="iPod Video (5G)"
+    IPOD_PRODUCT=0x1209
+    IPOD_INQUIRY="Apple   iPod            1.62"
+    case "$IDENTITY" in
+    video)   ;;
+    video55) IDENTITY_NAME="iPod Video (5.5G)"; IPOD_INQUIRY="Apple   iPod            1.71" ;;
+    photo)   IDENTITY_NAME="iPod Photo";    IPOD_PRODUCT=0x1204; IPOD_INQUIRY="Apple   iPod            1.20" ;;
+    classic6) IDENTITY_NAME="iPod Classic (6G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            1.00" ;;
+    classic7) IDENTITY_NAME="iPod Classic (7G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            2.05" ;;
+    nano3)   IDENTITY_NAME="iPod nano (3G)"; IPOD_PRODUCT=0x1262; IPOD_INQUIRY="Apple   iPod            1.00" ;;
+    nano4)   IDENTITY_NAME="iPod nano (4G)"; IPOD_PRODUCT=0x1263; IPOD_INQUIRY="Apple   iPod            1.00" ;;
+    nano5)   IDENTITY_NAME="iPod nano (5G)"; IPOD_PRODUCT=0x1265; IPOD_INQUIRY="Apple   iPod            1.00" ;;
+    *)       IDENTITY=video ;;
+    esac
+}
+
+# Load the profile this player remembers (video when none is set).
+load_identity() { identity_profile "$(cat "$IDENTITY_FILE" 2>/dev/null || echo video)"; }
+
+# Remember $1 after checking it is one of the profiles.
+save_identity() {
+    identity_profile "$1"
+    [ "$IDENTITY" = "$1" ] || die "no such identity: $1 (podium-usb identity list)"
+    mkdir -p "${IDENTITY_FILE%/*}"
+    echo "$IDENTITY" > "$IDENTITY_FILE"
+}
+
 ipod_identity() {
+    load_identity
     {
         cat "$GADGET/idVendor" "$GADGET/idProduct"
         cat "$STRINGS/manufacturer" "$STRINGS/product" "$STRINGS/serialnumber"
@@ -139,6 +185,7 @@ ipod_identity() {
     echo "iPod" > "$STRINGS/product"
     firewire_guid > "$STRINGS/serialnumber"
     echo "$IPOD_INQUIRY" > "$FUNC/lun.0/inquiry_string"
+    echo "podium-usb: the computer sees $IDENTITY_NAME ($IPOD_VENDOR:$IPOD_PRODUCT)" >&2
 }
 own_identity() {
     [ -f "$SAVED_ID" ] || return 0
@@ -187,9 +234,32 @@ case "${1:-} ${2:-}" in
 "status "*)
     echo "functions in use:"; ls "$CONFIG" | grep -v strings
     [ -f "$STATE" ] && echo "disk: $(cat "$STATE")" || echo "disk: off"
+    load_identity
+    echo "identity: $IDENTITY ($IDENTITY_NAME)"
+    ;;
+"identity list")
+    load_identity
+    selected=$IDENTITY
+    for p in video video55 photo classic6 classic7 nano3 nano4 nano5; do
+        identity_profile "$p"
+        mark=
+        [ "$p" = "$selected" ] && mark="  (selected)"
+        printf '%-9s %-20s %s%s\n' "$p" "$IDENTITY_NAME" "$IPOD_PRODUCT" "$mark"
+    done
+    ;;
+"identity set")
+    [ -n "${3:-}" ] || die "usage: podium-usb identity set NAME"
+    save_identity "$3"
+    echo "podium-usb: $IDENTITY ($IDENTITY_NAME) from the next disk mode"
+    ;;
+"identity show"|"identity ")
+    load_identity
+    echo "identity: $IDENTITY ($IDENTITY_NAME)"
+    echo "usb:      $IPOD_VENDOR:$IPOD_PRODUCT"
+    echo "inquiry:  $IPOD_INQUIRY"
     ;;
 *)
-    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

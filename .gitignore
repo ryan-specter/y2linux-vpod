@@ -9,3 +9,6 @@ firmware/out/
 *.zip
 *.ko
 runner-y2
+
+# Chat attachment copies, kept out of the tree.
+.cloud-attachments/

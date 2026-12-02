@@ -152,6 +152,9 @@ modes add or remove functions instead of replacing the link:
   modules from the same kernel version and configuration
   (`firmware/poc/kmod/gadget/`), which this kernel accepts because module
   versioning and signing are off.
+- The disk presents the model its firmware belongs to (Video, Photo, Classic,
+  nano) from the profile in `/data/podium/usb-identity`; the table and the
+  host-by-host behaviour are in `USB-SYNC.md`.
 - While the drive is exported the iPod system is stopped: the computer and the
   guest must never write the same FAT file system at once.
 - Adding or removing a function needs the gadget unbound and bound again, so

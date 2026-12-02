@@ -24,7 +24,20 @@
  * modification times) matches the one stored by the last build, so a normal
  * start costs one directory walk.
  *
- * Usage: podium-library [--force] DISK_DIR MANIFEST ROOT...
+ * Two options build the other views of the same files, so a player never
+ * keeps a second copy of its music:
+ *
+ *   --ingest DIR   move the media files dropped in DIR into the first ROOT
+ *                  (a rename when both are on the card, a copy and delete
+ *                  across file systems), then scan as usual
+ *   --views DIR    after a rebuild, write a tag tree of symlinks:
+ *                  DIR/Artists/<artist>/<album>/<nn title.ext> and
+ *                  DIR/Genres/<genre>/<nn title.ext>. The library is
+ *                  rebuilt when the tree is missing, so a start that
+ *                  changes nothing leaves the last tree alone.
+ *
+ * Usage: podium-library [--force] [--ingest DIR] [--views DIR]
+ *            DISK_DIR MANIFEST ROOT...
  * Exit status: 0 built or unchanged, 1 on an error writing the outputs.
  */
 #define _GNU_SOURCE
@@ -513,6 +526,139 @@ static void ipod_name(int i, const struct track *t, char *colon, size_t cn, char
     snprintf(slash, sn, "iPod_Control/Music/F%02d/POD%04d.%s", i % MUSIC_FOLDERS, i + 1, t->ext);
 }
 
+/* ------------------------------------------------------------------ */
+/* Views                                                               */
+/* ------------------------------------------------------------------ */
+
+/* Copy one path component into dst, replacing the characters a FAT volume
+ * or a shell cannot carry, and dropping trailing dots and spaces (Windows
+ * removes those). Falls back to `fallback` when nothing is left. */
+static void path_component(char *dst, size_t n, const char *src, const char *fallback)
+{
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)src; *p && o + 1 < n; p++) {
+        unsigned char c = *p;
+        if (c < 0x20 || c == '/' || c == '\\' || c == ':' || c == '*' ||
+            c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+            c = '-';
+        dst[o++] = (char)c;
+    }
+    while (o && (dst[o - 1] == ' ' || dst[o - 1] == '.')) o--;
+    dst[o] = 0;
+    if (!o) snprintf(dst, n, "%s", fallback);
+}
+
+/* mkdir -p: create every missing component of path. Returns 0 when the
+ * directory exists at the end, -1 when it cannot be made. */
+static int make_dirs(const char *path)
+{
+    char tmp[1200];
+    if (snprintf(tmp, sizeof tmp, "%s", path) >= (int)sizeof tmp) return -1;
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = 0;
+        if (mkdir(tmp, 0755) && errno != EEXIST) return -1;
+        *p = '/';
+    }
+    return mkdir(tmp, 0755) && errno != EEXIST ? -1 : 0;
+}
+
+/* Put a symlink at link pointing at target, replacing an older one. The
+ * tree lives on an ext4 file system; a FAT card cannot hold symlinks, and a
+ * copy would double the library, so a link that cannot be made is an error
+ * the caller counts. */
+static int link_file(const char *target, const char *link)
+{
+    unlink(link);
+    return symlink(target, link) ? -1 : 0;
+}
+
+/* Build the tag view under dir. Each track becomes one absolute symlink per
+ * tree, so the view costs no space and follows every rebuild. Returns the
+ * number of links made, -1 when a directory cannot be created. */
+static int write_views(const char *dir)
+{
+    int made = 0;
+    for (int i = 0; i < n_tracks; i++) {
+        const struct track *t = &tracks[i];
+        char artist[128], album[128], genre[128], title[128];
+        char target[1200], path[1300], link[1400];
+        unsigned nn = t->number ? t->number : (unsigned)i + 1;
+        path_component(artist, sizeof artist, t->artist[0] ? t->artist : "Unknown Artist", "Unknown Artist");
+        path_component(album, sizeof album, t->album[0] ? t->album : "Unknown Album", "Unknown Album");
+        path_component(genre, sizeof genre, t->genre[0] ? t->genre : "Unknown Genre", "Unknown Genre");
+        path_component(title, sizeof title, t->title, "Track");
+        if (!realpath(t->path, target)) continue;
+        snprintf(path, sizeof path, "%s/Artists/%s/%s", dir, artist, album);
+        if (make_dirs(path)) return -1;
+        snprintf(link, sizeof link, "%s/%02u %s.%s", path, nn, title, t->ext);
+        /* Two files can carry the same tags: keep both, the track id tells
+         * them apart. */
+        if (access(link, F_OK) == 0) snprintf(link, sizeof link, "%s/%02u %s (%04d).%s", path, nn, title, i + 1, t->ext);
+        if (!link_file(target, link)) made++;
+        snprintf(path, sizeof path, "%s/Genres/%s", dir, genre);
+        if (make_dirs(path)) return -1;
+        snprintf(link, sizeof link, "%s/%02u %s.%s", path, nn, title, t->ext);
+        if (access(link, F_OK) == 0) snprintf(link, sizeof link, "%s/%02u %s (%04d).%s", path, nn, title, i + 1, t->ext);
+        if (!link_file(target, link)) made++;
+    }
+    return made;
+}
+
+/* ------------------------------------------------------------------ */
+/* Ingest                                                              */
+/* ------------------------------------------------------------------ */
+
+/* True for the file extensions the scan can read. */
+static int supported(const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    return dot && (!strcasecmp(dot, ".mp3") || !strcasecmp(dot, ".m4a") ||
+                   !strcasecmp(dot, ".m4b") || !strcasecmp(dot, ".wav"));
+}
+
+/* Copy src to dst in 64 KiB blocks. Returns 0 on success, -1 when either
+ * file cannot be opened or the copy fails (a partial dst is removed). */
+static int copy_file(const char *src, const char *dst)
+{
+    FILE *in = fopen(src, "rb"), *out;
+    char buf[65536];
+    size_t n;
+    if (!in) return -1;
+    out = fopen(dst, "wb");
+    if (!out) { fclose(in); return -1; }
+    while ((n = fread(buf, 1, sizeof buf, in)) > 0)
+        if (fwrite(buf, 1, n, out) != n) { fclose(in); fclose(out); unlink(dst); return -1; }
+    if (fclose(in) || fclose(out)) { unlink(dst); return -1; }
+    return 0;
+}
+
+/* Move every supported file from dir into dest, the library root. A rename
+ * is used when both are on one file system, so the library never holds two
+ * copies; across file systems the file is copied and the source removed.
+ * A name already in the library keeps both files. Returns the number moved,
+ * or -1 when dir cannot be read. */
+static int ingest(const char *dir, const char *dest)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    int moved = 0, clash = 0;
+    if (!d) return -1;
+    while ((e = readdir(d))) {
+        char src[1200], dst[1300];
+        if (e->d_name[0] == '.' || !supported(e->d_name)) continue;
+        if (snprintf(src, sizeof src, "%s/%s", dir, e->d_name) >= (int)sizeof src) continue;
+        if (snprintf(dst, sizeof dst, "%s/%s", dest, e->d_name) >= (int)sizeof dst) continue;
+        if (access(dst, F_OK) == 0)
+            snprintf(dst, sizeof dst, "%s/%u-%s", dest, (unsigned)++clash, e->d_name);
+        if (rename(src, dst) == 0 ||
+            (errno == EXDEV && copy_file(src, dst) == 0 && unlink(src) == 0))
+            moved++;
+    }
+    closedir(d);
+    return moved;
+}
+
 /* Write the database and the manifest atomically (temporary file + rename). */
 static int write_outputs(const char *disk, const char *manifest)
 {
@@ -614,32 +760,51 @@ static void sig_walk(const char *dir, int depth)
     closedir(d);
 }
 
-/* Entry point: see the file comment for arguments. */
+/* Entry point: see the file comment for arguments and options. */
 int main(int argc, char **argv)
 {
-    int force = argc > 1 && !strcmp(argv[1], "--force");
-    if (argc - force < 4) {
-        fprintf(stderr, "usage: %s [--force] DISK_DIR MANIFEST ROOT...\n", argv[0]);
+    int force = 0, i = 1;
+    const char *views = NULL, *drop = NULL;
+    for (; i < argc && argv[i][0] == '-'; i++) {
+        if (!strcmp(argv[i], "--force")) force = 1;
+        else if (!strcmp(argv[i], "--views") && i + 1 < argc) views = argv[++i];
+        else if (!strcmp(argv[i], "--ingest") && i + 1 < argc) drop = argv[++i];
+        else { fprintf(stderr, "podium-library: unknown option %s\n", argv[i]); return 2; }
+    }
+    if (argc - i < 3) {
+        fprintf(stderr, "usage: %s [--force] [--ingest DIR] [--views DIR] DISK_DIR MANIFEST ROOT...\n", argv[0]);
         return 2;
     }
-    const char *disk = argv[1 + force], *manifest = argv[2 + force];
+    const char *disk = argv[i], *manifest = argv[i + 1];
+    int first_root = i + 2;
     char sigpath[1100], old[32] = { 0 }, now[32];
 
-    for (int i = 3 + force; i < argc; i++) sig_walk(argv[i], 0);
+    /* Drops join the library before anything is read, so this run already
+     * lists them. */
+    if (drop) {
+        int moved = ingest(drop, argv[first_root]);
+        if (moved < 0) fprintf(stderr, "podium-library: cannot read %s\n", drop);
+        else if (moved) printf("podium-library: %d files added from %s\n", moved, drop);
+    }
+
+    for (i = first_root; i < argc; i++) sig_walk(argv[i], 0);
     sig_mix(argv[0], 1);                              /* format version marker */
     snprintf(now, sizeof(now), "%016llx", (unsigned long long)sig_hash);
     snprintf(sigpath, sizeof(sigpath), "%s.sig", manifest);
     FILE *s = fopen(sigpath, "r");
     if (s) { if (!fgets(old, sizeof(old), s)) old[0] = 0; fclose(s); }
     old[strcspn(old, "\n")] = 0;
-    if (!force && !strcmp(old, now) && access(manifest, R_OK) == 0) {
+    /* A requested view that is not there yet needs the tracks, so it forces a
+     * rebuild; an existing one is still valid for the same library. */
+    int views_missing = views && access(views, F_OK) != 0;
+    if (!force && !views_missing && !strcmp(old, now) && access(manifest, R_OK) == 0) {
         printf("podium-library: unchanged (%s)\n", now);
         return 0;
     }
 
     tracks = calloc(MAX_TRACKS, sizeof(*tracks));
     if (!tracks) { perror("podium-library: memory"); return 1; }
-    for (int i = 3 + force; i < argc; i++) {
+    for (i = first_root; i < argc; i++) {
         /* An Audiobooks folder lists its MP3s as audiobooks too. */
         const char *base = strrchr(argv[i], '/');
         uint32_t media = (base && !strcasecmp(base + 1, "Audiobooks")) ? MEDIA_AUDIOBOOK : MEDIA_MUSIC;
@@ -647,6 +812,14 @@ int main(int argc, char **argv)
     }
     qsort(tracks, (size_t)n_tracks, sizeof(*tracks), by_path);
     if (write_outputs(disk, manifest)) return 1;
+    if (views) {
+        int made = write_views(views);
+        if (made < 0) {
+            fprintf(stderr, "podium-library: cannot write the view at %s\n", views);
+            return 1;
+        }
+        printf("podium-library: %d links under %s\n", made, views);
+    }
     if ((s = fopen(sigpath, "w"))) { fprintf(s, "%s\n", now); fclose(s); }
     printf("podium-library: %d tracks\n", n_tracks);
     return 0;

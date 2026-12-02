@@ -110,6 +110,25 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-02 Freebuff (**nothing deployed**: `10.42.0.1` times out from this
+  workstation, so no lock was taken and the player state is unchanged as far
+  as I know — the 2026-11-30 "fell off the bus" entry still needs its cleanup).
+  Repository work, all in this tree, not on the player: (1) the power model
+  asserted GPIO L3 (FireWire power) on every external power change, which is
+  why the retail firmware answered a Mac with its FireWire-syncing notice
+  instead of mounting as an iPod; L3 is now never asserted and L5 (USB power,
+  active low) follows external power. (2) The bridge raised the guest's
+  connect status only after `USBCMD.RUN`, which the guest only sets after it
+  sees a host — a deadlock; the cable now raises `PORTSC` at once, and a
+  missing RUN is logged after 20 s. (3) `podium-usb` has per-model identities
+  (`video`, `video55`, `photo`, `classic6`, `classic7`, `nano3/4/5`) in
+  `/data/podium/usb-identity`, with `podium-usb identity list|show|set`.
+  (4) `podium-library --ingest DIR --views DIR` adds a drop folder and a tag
+  tree of symlinks over the one library. `docs/USB-SYNC.md` records all of it.
+  Next on the player: deploy `runner-y2`, then check `usb-bridge.log` for
+  `guest: USBCMD.RUN` and whether the retail software reaches its Connected
+  screen; check with the Mac that no FireWire notice appears.
+
 - 2026-11-30 Freebuff (SECOND audio pass — **the player fell off the USB bus and
   is unreachable; the lock may still be held by me**): took the lock at 21:04
   (`freebuff file-disk stall fix 1796072642`). Narrowed the file-disk stall: an

@@ -342,6 +342,13 @@ static void bridge_start(void) {
     g_config_len = 0;
     g_bus = 0;
     cable(1);                                   /* the cable is in */
+    /* A cable in a live host shows up in the controller's port status at
+     * once: VBUS is present and the host's pull-downs are on the lines. The
+     * guest learns of the connection from PORTSC, not from its own pull-up.
+     * Raising it only after the guest's USBCMD.RUN deadlocked both sides:
+     * RUN is what the driver issues once it sees a host, and the host cannot
+     * enumerate before RUN. */
+    arc_connect(1);
     usb_bridge_log("the guest's USB controller is on %s; cable in, waiting for the guest's driver", UDC_DEVICE);
     if (g_guest_run) bridge_connect();          /* the driver already runs (a second session) */
 }
@@ -379,13 +386,19 @@ static void bridge_stop(void) {
 }
 
 void usb_bridge_poll(void) {
-    static time_t last;
+    static time_t last, opened;
     time_t now = time(NULL);
     if (now != last) {
         last = now;
         int want = access(BRIDGE_REQUEST, F_OK) == 0;
-        if (want && g_fd < 0) bridge_start();
+        if (want && g_fd < 0) { bridge_start(); opened = now; }
         if (!want && g_fd >= 0) { arc_connect(0); bridge_stop(); }
+        /* A guest that never sets USBCMD.RUN leaves the computer seeing
+         * nothing. Say so once, with the controller's port status, so the
+         * next run says whether the guest reached its USB driver at all. */
+        if (g_fd >= 0 && !g_guest_run && opened && now - opened == 20)
+            usb_bridge_log("no USBCMD.RUN from the guest 20 s after the cable; "
+                           "the computer cannot enumerate");
     }
     for (;;) {
         pthread_mutex_lock(&g_lock);
@@ -415,6 +428,8 @@ void usb_bridge_guest_run(int run) {
     if (run) bridge_connect();
 }
 
+/* True while the bridge holds the USB controller, i.e. a host is present
+ * on the cable. The power model reports it as the guest's USB detect line. */
 int usb_bridge_vbus(void) { return g_fd >= 0; }
 void usb_bridge_ctrl_in(const uint8_t *data, uint32_t len) { answer(ANS_IN, data, len); }
 void usb_bridge_ctrl_ack(void) { answer(ANS_ACK, NULL, 0); }

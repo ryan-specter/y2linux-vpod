@@ -17,8 +17,10 @@ iPod, to its owner and to a computer, a dock or a car.
 - The microSD card split in two: 20 GiB for Y2Linux and your own files, the
   rest is the vPod's drive (a whole iPod disk that both iPod systems share, and
   that a Mac can reformat as HFS+).
-- Disk mode: plugged into a computer, the vPod drive appears as an
-  *Apple iPod Video* USB disk (iTunes, Finder, Rhythmbox, Strawberry, gtkpod).
+- Sync: plugged into a computer, the vPod drive appears as the iPod model
+  its firmware belongs to (Video, Photo, Classic, nano), so Finder, iTunes,
+  the Apple Devices app, Rhythmbox, Strawberry and gtkpod treat it as an iPod.
+  See `docs/USB-SYNC.md`.
 - Bluetooth headphones from inside the iPod's own menus
   (**Extras > Notes > Bluetooth**): search, pair, connect, choose where music
   plays. Wi-Fi from the Linux menu (Left + Right on the wheel).
@@ -84,8 +86,14 @@ arm-none-linux-gnueabihf-gcc -std=gnu99 -O2 -marm -march=armv7-a -static -I. -Wa
 
 ## Known gaps
 
-- iTunes/Finder sync is served by Linux's disk mode. The iPod software's own
-  "Connected / Do not disconnect" screens during sync are in progress.
+- iTunes/Finder sync is served by Linux's disk mode with the right model
+  identity. The iPod software's own USB stack taking the port, and with it the
+  firmware's "Connected / Do not disconnect" screens during sync, is in
+  progress and has not been confirmed on hardware.
+- Rockbox's USB storage and HID modes depend on that same guest-owned port.
+- The music library lives once on the card; the iPod database, the tag tree
+  for desktops and MTP, and Rockbox's view are all views of it
+  (`podium-library`).
 - Rockbox's own Bluetooth list is not done yet (the Linux menu works from
   Rockbox).
 - Scrolling long lists in the retailOS can still lag.
