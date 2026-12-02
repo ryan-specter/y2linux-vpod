@@ -1282,32 +1282,49 @@ static int fifo_message(struct panel *panel, struct surface *surface,
 /* The on-device library builder and where its outputs go. */
 #define LIBRARY_TOOL "/usr/bin/podium-library"
 #define LIBRARY_MANIFEST "/data/podium/library.manifest"
+/* The tag tree (symlinks on ext4, never on the card) and the folder the
+ * owner drops files into over MTP or disk mode; both are views of the one
+ * copy of the music in LIBRARY_ROOTS. */
+#define LIBRARY_VIEWS "/data/podium/library-views"
+#define LIBRARY_DROP  "/media/sd/Add-to-iPod"
 /* Folders on the microSD card that hold the user's audio. */
 static const char *const LIBRARY_ROOTS[] = { "/media/sd/Music", "/media/sd/Audiobooks" };
 
 /* Refresh the iPod library from the Y2's storage, then point the runtime at
  * the manifest. Runs in the runtime's child process just before exec, so a
  * slow first scan delays only the guest, never the panel. The builder skips
- * its work when the files are unchanged. PODIUM_LIBRARY=0 disables it.
- * Inputs: the iPod disk folder. Side effects: rewrites the disk folder's
- * iTunesDB and LIBRARY_MANIFEST; sets VDISK_MANIFEST. */
+ * its work when the files are unchanged and the tag tree exists.
+ * PODIUM_LIBRARY=0 disables it.
+ * Inputs: the iPod disk folder. Side effects: moves files out of
+ * LIBRARY_DROP into the library, rewrites the disk folder's iTunesDB,
+ * LIBRARY_MANIFEST and LIBRARY_VIEWS; sets VDISK_MANIFEST. */
 static void library_update(const char *disk)
 {
     const char *enabled = getenv("PODIUM_LIBRARY");
-    const char *argv[8];
-    int argc = 0;
+    const char *argv[12];
+    int argc = 0, roots = 0;
     pid_t pid;
 
     if ((enabled && strcmp(enabled, "0") == 0) || access(LIBRARY_TOOL, X_OK) != 0)
         return;
     argv[argc++] = "podium-library";
+    if (access(LIBRARY_DROP, R_OK) == 0) {
+        argv[argc++] = "--ingest";
+        argv[argc++] = LIBRARY_DROP;
+    }
+    /* Always asked for: a missing tree makes the builder read the tags so it
+     * can create it, and an existing one costs nothing. */
+    argv[argc++] = "--views";
+    argv[argc++] = LIBRARY_VIEWS;
     argv[argc++] = disk;
     argv[argc++] = LIBRARY_MANIFEST;
     for (size_t i = 0; i < sizeof(LIBRARY_ROOTS) / sizeof(LIBRARY_ROOTS[0]); i++)
-        if (access(LIBRARY_ROOTS[i], R_OK) == 0)
+        if (access(LIBRARY_ROOTS[i], R_OK) == 0) {
             argv[argc++] = LIBRARY_ROOTS[i];
+            roots++;
+        }
     argv[argc] = NULL;
-    if (argc == 3)
+    if (!roots)
         return;                 /* no card or no media folders */
     pid = fork();
     if (pid == 0) {

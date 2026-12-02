@@ -108,13 +108,17 @@ static int g_bus;                  /* RUN issued: the Y2 is on the bus */
 static int g_guest_run;            /* the guest's USBCMD.RUN */
 static void bridge_connect(void);
 
-/* The cable as the guest sees it. The retailOS's USBPowerSense task (entry
- * 0x284a54) watches GPIO pin 101 on the iPod Video (pin n is port n/8 - 1,
- * bit n%8: L5) and takes a low level as USB power (0x1c7e38). L4 is the
- * USB detect line Rockbox reads (high = attached); both follow VBUS. */
+/* The cable as the guests see it. The retail firmware's USBPowerSense task
+ * (entry 0x284a54) watches GPIO pin 101 (pin n is port n/8 - 1, bit n%8:
+ * L5) and takes a low level as USB power (0x1c7e38); L4 is the detect line
+ * its controller model reads (high = attached). Rockbox's USB driver reads
+ * port A's input value (0x6000d030) and takes A4 low as an attached host.
+ * All three follow the bridge: they are only true while it holds the port,
+ * so a guest never sees a host that is not there. */
 static void cable(int in) {
     gpio_set_input(11, 4, in);
     gpio_set_input(11, 5, !in);
+    gpio_set_input(0, 4, !in);
 }
 static pthread_t g_ctrl;
 
