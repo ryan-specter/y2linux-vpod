@@ -226,7 +226,7 @@ running binary in place. Note what you deployed in the log below.
 
 | Item | Owner |
 |---|---|
-| Guest USB bridge: first enumeration, iTunes/Finder seeing the firmware's own iPod | Claude |
+| Guest USB bridge: first enumeration, iTunes/Finder seeing the firmware's own iPod | Claude (Freebuff changed `dev_arc` wiring, `usb_bridge.c` and the power pins on 2026-12-02; read that log entry before editing the same files) |
 | Bluetooth native menu, pairing, Bluetooth audio stutter | Claude |
 | Release repo ryan-specter/y2linux-vpod + rom_y2.zip | Claude |
 | Runner performance (profiling, clock, hot paths) | Freebuff |
