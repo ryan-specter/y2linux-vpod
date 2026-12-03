@@ -202,13 +202,16 @@ def inject(image: Path, stage: Path, stamp: str) -> int:
         for p in sorted(seed.rglob("*")) if p.is_file()) if seed.is_dir() else "")
     cmds += [f'rm /usr/share/podium/seed/SUMS', f'write "{sums}" /usr/share/podium/seed/SUMS',
              'sif /usr/share/podium/seed/SUMS uid 0', 'sif /usr/share/podium/seed/SUMS gid 0',
+             'rm /usr/share/podium/seed/STAMP',
              f'write "{stamp_file}" /usr/share/podium/seed/STAMP',
-             'sif /usr/share/podium/seed/STAMP uid 0', 'sif /usr/share/podium/seed/STAMP gid 0',
-             # The stock interface would start after the selector (S90reborn sorts after
-             # S90conduit) and take the display: keep it, but not as a start
-             # script.
-             'ln /etc/init.d/S90reborn /etc/init.d/reborn.disabled',
-             'unlink /etc/init.d/S90reborn']
+             'sif /usr/share/podium/seed/STAMP uid 0', 'sif /usr/share/podium/seed/STAMP gid 0']
+    # The stock interface would start after the selector (S90reborn sorts after
+    # S90conduit) and take the display: keep it, but not as a start script.
+    if exists("/etc/init.d/S90reborn"):
+        if exists("/etc/init.d/reborn.disabled"):
+            cmds.append('rm /etc/init.d/reborn.disabled')
+        cmds += ['ln /etc/init.d/S90reborn /etc/init.d/reborn.disabled',
+                 'unlink /etc/init.d/S90reborn']
     # Preserve upstream /usr/libexec/reborn-splash before replacing with Iridium splash.
     # Copy via host temp file rather than debugfs "ln" because debugfs "rm" frees the inode.
     if (stage / "usr/libexec/reborn-splash").is_file() and exists("/usr/libexec/reborn-splash") and not exists("/usr/libexec/reborn-splash.y2linux"):
@@ -220,9 +223,18 @@ def inject(image: Path, stage: Path, stamp: str) -> int:
                  'sif "/usr/libexec/reborn-splash.y2linux" uid 0',
                  'sif "/usr/libexec/reborn-splash.y2linux" gid 0']
 
+    # Ensure build-mode toggles from a previous Iridium image do not persist
+    # across opposite flags (--no-owner-key vs --ssh-on / --keep-usb-network).
+    stale_rms = [
+        'rm "/usr/share/podium/owner_key.pub"',
+        'rm "/usr/share/podium/ssh_on"',
+        'rm "/usr/share/podium/seed/podium/flags/manual/ssh_no"',
+        'rm "/usr/share/podium/seed/podium/usb-keep-network"',
+    ]
+
     # "rm" of a file that is not there yet is reported but harmless: run the
     # removals on their own, ignoring their errors, then the rest.
-    removals = "\n".join(c for c in cmds if c.startswith("rm ")) + "\n"
+    removals = "\n".join(stale_rms + [c for c in cmds if c.startswith("rm ")]) + "\n"
     subprocess.run(["debugfs", "-w", "-f", "/dev/stdin", str(image)], input=removals,
                    capture_output=True, text=True)
     debugfs(image, "\n".join(c for c in cmds if not c.startswith("rm ")) + "\n")
@@ -481,7 +493,9 @@ def main() -> int:
             inst.stage_owner_key(stage, args.key)
         # SSH is off by default. The flag is a normal file on the card/disk, so
         # it can be removed over MTP or disk mode when a developer needs SSH.
-        if not args.ssh_on:
+        if args.ssh_on:
+            inst.put(stage, "usr/share/podium/ssh_on", b"", 0o644)
+        else:
             inst.put(stage, "data/podium/flags/manual/ssh_no", b"", 0o644)
         inst.stage_radio_firmware(stage, args.radio_firmware)
         if args.keep_usb_network:
