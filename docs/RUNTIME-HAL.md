@@ -50,7 +50,16 @@ this makes the kernel print a register dump for every user undefined
 instruction and every user page fault, including faults the process handles.
 Every guest trap therefore pays for formatting a log record. A signal round
 trip on this class of core is normally a few microseconds to a few tens of
-microseconds. About half of all CPU time today is this logging.
+microseconds. About half of all CPU time was this logging before the
+trap-tax module cleared the level.
+
+The deploy command now enforces and reports this: it refreshes
+`S85user-debug` and `y2_udebug.ko`, applies the module, and reads the runner's
+own calibration (`cpu: one trap costs N ns`) before and after. Over 30 µs it
+warns that the window includes the kernel's report. The same run records the
+microSD sectors read and written, the audio bytes lost, the largest audio gap
+sampled, and the guest trap count, so the RAM-backed DRAM change is separated
+from the kernel's logging and the guest's own disk traffic.
 
 The guest trap-site profile during scrolling (share of trap and timer
 samples):
@@ -129,7 +138,7 @@ point and do the job with Linux:
 | Disk (ATA) | Already a virtual disk; can become a direct sector-copy hypercall |
 | LCD/video chip frame updates | Already captured as whole frames and scaled 1.5× to 480×360 |
 | Audio DAC (I2S/DMA) | Guest PCM is already produced (44.1 kHz stereo, continuous); route it to ALSA |
-| Codec volume (I2C) | Map the guest's volume register to the Y2 mixer |
+| Codec volume (I2C) | The guest's OUT1 attenuation is the Y2's Master level: full volume is unity (0 dB, no sample scaling) and the bottom step mutes it, so the guest's volume is the player's volume |
 | Power chip (battery, charger) | Already fed from `/sys/class/power_supply`; the battery icon and the charging screen work |
 | Piezo clicker | The runtime already emits a click event per wheel step; play it through the haptic motor or as a short sample |
 | Click wheel and buttons | Already mapped from the Y2 evdev devices; one detent moves one item |
@@ -282,6 +291,58 @@ Idle menu: ~5-6 % of one core. Boot: the launcher must be told to start the
 iPod firmware; it reads `/data/podium/mode` and auto-starts only when
 `/data/podium/autoboot` exists (`conduit: selected ipod` in
 `/data/podium/logs/conduit.log`).
+
+## 3a-quater. Guest DRAM was on the flash
+
+The runtime's guest DRAM is 64 MB mapped at the guest's own addresses. The
+source chose its backing with `#ifdef __ANDROID__` around `<linux/ashmem.h>`,
+but the runtime is built with the plain ARM Linux cross compiler, which never
+defines `__ANDROID__`: the ashmem branch was compiled out of every build on the
+player. `strings` on the deployed binary confirms it — neither the branch's
+log line nor any ashmem string is present. The runtime therefore fell through
+to `guest-dram.bin` on `/data` and mapped it `MAP_SHARED`, so the kernel wrote
+the guest's dirty pages back to the card continuously, and a guest store to a
+page under write-back waited for the flash. That is the stall the audio path
+already recorded (up to 150 ms per event) and the reason the interface feels
+slow while the guest's own CPU counters look idle rather than busy: the guest
+is waiting, not computing.
+
+The player runs Linux 6.18.56-y2linux (measured; docs/USB-BRIDGE.md), so
+`memfd_create` (in Linux since 3.17) is available. No device capture names
+`/dev/ashmem`; on this kernel the memfd path is the one that runs, and the
+ashmem branch is a portability fallback for older Android kernels that offer
+that device instead. Both are fd-backed shared memory, which is what guest
+DRAM needs because the same 64 MB is mapped at several guest addresses. A
+plain anonymous mapping is RAM but cannot be mapped at a second alias: the
+aliases would see unrelated pages, so it is not a DRAM mechanism.
+The runtime now chooses in `runner-src/dram_backing.c`: memfd first, ashmem
+second, and if neither works it refuses to start instead of opening
+`guest-dram.bin`. `DRAM_FILE=1` is the only route to the file, for an A/B
+measurement, and the log marks it as such. A normal start logs
+`DRAM_BACKING_OK memfd` and `loader: guest DRAM is 64 MB of RAM (memfd)`; the
+snapshot copies DRAM to and from `guest-dram.bin` only on save and load.
+
+`runner-src/dram_backing.c` has a host proof,
+`firmware/.cache/poc/test/run-dram-backing-tests.sh`: it links the runtime's
+own translation unit and confirms from `/proc/self/maps`, not only from the
+log, that the pages are `/memfd:guest-dram`, that the base at `0x10000000` and
+the alias at `0x14000000` share bytes, that the file is entered only with
+`DRAM_FILE=1`, and that `anon` and "no mechanism" are refused loudly. The
+host has no `/dev/ashmem`; a labelled `LD_PRELOAD` shim (`test/ashmem-shim.c`)
+makes the device a memfd so the module's real ashmem branch runs, and the map
+shows `/memfd:ashmem-shim` with the alias sharing bytes, while the unshimmed
+run still refuses. That proof also caught a real bug: the fallback used ioctl
+type byte 0x61 where Android's ABI uses `__ASHMEMIOC` 0x77; it now uses 0x77.
+The full ARM runtime cannot execute on this computer, so the mapping proof
+uses the same source file it links.
+
+`firmware/poc/deploy-and-measure.sh` is the single command for the player: it
+takes the stale lock, installs both binaries with `.new`/md5/`mv`, requires the
+`DRAM_BACKING_OK memfd` line (an absent or file-backed line rolls both
+binaries back and aborts), and records the boot time, the trap cost, the
+20-detent scroll, the microSD sectors and a 60 s audio window before and
+after. Measurement is pending: the player was off the USB bus when this was
+built, so §8 has no post-fix numbers yet.
 
 ## 3b. Whole-function hooks (HLE)
 
@@ -486,3 +547,38 @@ fails to open it (`open disk: Value too large for defined data type`), so the
 largest comparable image is just under 2 GiB (4,190,000 sectors). That image was
 built and being booted when the player dropped off the USB bus; the result is
 unknown and the run has to be repeated.
+
+### 8c. The guest's own USB reaches a computer (2026-11-30, third pass)
+
+With PodBox (a Rockbox build) running on the vPod partition, one 60-second
+session gave the USB controller to the runtime's bridge. The computer read the
+guest's own descriptors and kept the device for the whole session:
+
+| Item | Measurement |
+|---|---|
+| Host's view | `05ac:1209 Apple, Inc. iPod Video`; manufacturer `PodBox`, product `PodBox media player` |
+| Interfaces | Mass Storage (class 8, SCSI) first, then Audio control + two streaming interfaces and HID |
+| Host driver | `usb-storage` bound (`scsi host1: usb-storage 7-1.1:1.0`) |
+| No disk appeared | the host's `apple_mfi_fastcharge` driver reset the device twice (`reset high-speed USB device number 24`) instead of letting the SCSI scan complete |
+
+This is the first session that stayed enumerated for the full minute; the
+earlier Rockbox session stopped answering after about thirty seconds. What is
+still missing is a usable block device on the computer, which the host-side
+reset loop prevented. To repeat: boot a guest, give the bridge the port, and on
+the host unload `apple_mfi_fastcharge` (or add a udev rule that ignores this
+Vendor/Product pair) before the session; then check for `/dev/sdX` and copy a
+file both ways.
+
+One session did not restore the player: the bridge script's rebind lost the
+race with Y2Linux's platform service daemon, which had been paused for the
+session and stayed paused, so SSH did not return. The corrected sequence is in
+`firmware/poc/podium-usb` (pause the platform daemon while the controller is
+changed, retry the bind) and `firmware/poc/bridge-session.sh` (restore from an
+EXIT trap); both still have to be deployed.
+
+Wheel accuracy, measured in the same pass: one key from the front end moves the
+guest by `WHEEL_UNITS` (8). The stock firmware turns eight units into one list
+item, while Rockbox's clickwheel driver divides by four and moved two rows per
+click. The front end now sets `WHEEL_UNITS=4` for Rockbox guests and leaves 8
+for the stock firmware; measured one click → one row and six clicks → six rows
+in PodBox.

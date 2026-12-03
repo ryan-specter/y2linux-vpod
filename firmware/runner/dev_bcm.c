@@ -18,7 +18,6 @@
  */
 #include "dev.h"
 #include "frameout.h"
-#include "note_hook.h"
 #include "usb_bridge.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -635,7 +634,6 @@ void bcm_frame_poll(uint64_t now_us) {
     static uint64_t last;
     if (g_resend) { g_resend = 0; send_scanout(); }
     frameout_poll();
-    note_hook_poll();                   /* a Bluetooth note action waiting for its window */
     usb_bridge_poll();                  /* the guest's USB controller on the real port */
     if (!bcm_mem || !bcm.dirty) return;
     if (!ppm_wanted()) { bcm.dirty = 0; return; }

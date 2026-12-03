@@ -34,7 +34,7 @@ def run(*cmd, **kw):
     return subprocess.run(cmd, check=True, **kw)
 
 
-def build(image: Path, sectors: int, firmware: Path, rockbox: Path, notes) -> None:
+def build(image: Path, sectors: int, firmware: Path, rockbox: Path, notes, builds=()) -> None:
     """Make the iPod disk in a sparse file of the given size."""
     with open(image, "wb") as f:
         f.truncate(sectors * SECTOR)
@@ -56,32 +56,11 @@ def build(image: Path, sectors: int, firmware: Path, rockbox: Path, notes) -> No
               "iPod_Control/Device", "Notes"):
         run("mmd", "-i", vol, "::/" + d, env=env)
     run("mcopy", "-s", "-i", vol, str(rockbox), "::/", env=env)
+    for folder in builds:               # other Rockbox builds: /.rockbox-<id>
+        run("mcopy", "-s", "-i", vol, str(folder), "::/", env=env)
     if notes:
         for note in Path(notes).iterdir():
             run("mcopy", "-i", vol, str(note), "::/Notes/", env=env)
-    add_bluetooth_notes(vol, env)
-
-
-# The Bluetooth notes (see the runtime's note_hook.c): the menu and the
-# action notes, at fixed sizes. Their text comes from Linux when the iPod
-# reads them; what is on the disk is what a disk without the vPod shows.
-NOTE_ACTIONS = ["Search", "On", "Off", "Here", "Wireless"] + [f"Device {n}" for n in range(1, 9)]
-
-
-def add_bluetooth_notes(vol: str, env: dict) -> None:
-    """Put Notes/Bluetooth.txt (4 KB) and Notes/.bt/*.txt (1 KB each) on the
-    volume, padded with spaces."""
-    def put(path: str, text: str, size: int) -> None:
-        with tempfile.NamedTemporaryFile("wb", delete=False) as t:
-            t.write(text.encode().ljust(size, b" "))
-        try:
-            run("mcopy", "-o", "-i", vol, t.name, "::/" + path, env=env)
-        finally:
-            os.unlink(t.name)
-    put("Notes/Bluetooth.txt", "<title>Bluetooth</title>\nBluetooth needs the vPod.\n", 4096)
-    run("mmd", "-i", vol, "::/Notes/.bt", env=env)
-    for name in NOTE_ACTIONS:
-        put(f"Notes/.bt/{name}.txt", "Press Menu to go back.\n", 1024)
 
 
 def extents(image: Path):
@@ -132,6 +111,8 @@ def main() -> int:
     ap.add_argument("--firmware", type=Path, required=True)
     ap.add_argument("--rockbox", type=Path, required=True, help="the .rockbox folder")
     ap.add_argument("--notes", type=Path)
+    ap.add_argument("--rockbox-build", type=Path, action="append", default=[],
+                    help="a .rockbox-<id> folder of another Rockbox build (repeatable)")
     ap.add_argument("--ssh", help="user@host of the player")
     ap.add_argument("--key", default="~/.ssh/y2_ed25519")
     ap.add_argument("--target", default="/dev/mmcblk1p2")
@@ -140,7 +121,7 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         image = args.keep or Path(tmp) / "drive.img"
-        build(image, args.sectors, args.firmware, args.rockbox, args.notes)
+        build(image, args.sectors, args.firmware, args.rockbox, args.notes, args.rockbox_build)
         if args.ssh:
             ssh = ["ssh", "-i", os.path.expanduser(args.key), "-o", "BatchMode=yes", args.ssh]
             send(image, ssh, args.target)

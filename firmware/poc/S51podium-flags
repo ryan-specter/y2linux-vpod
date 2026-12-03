@@ -1,0 +1,38 @@
+#!/bin/sh
+# S51podium-flags: start the file-controlled switch watcher.
+#
+# It runs after S50dropbear, so the platform's USB supervisor exists first;
+# the watcher then applies ssh_no/ssh_usb_no and keeps a Wi-Fi Dropbear bound
+# to wlan0's address. Stopping the script stops only the watcher, not either
+# SSH listener; use "podium-flags apply" to apply a flag immediately.
+#
+# Do not run "podium-flags apply" here: the watcher's first pass applies the
+# flags. Applying in the init script races S90conduit's watcher start and can
+# clobber /run/podium-ssh-wifi.pid while both try to bind the Wi-Fi listener.
+case "$1" in
+start)
+    [ -x /usr/bin/podium-flags ] || exit 0
+    setsid /usr/bin/podium-flags watch </dev/null >/dev/null 2>&1 &
+    ;;
+stop)
+    if [ -s /run/podium-flags.pid ]; then
+        pid=$(cat /run/podium-flags.pid)
+        kill "$pid" 2>/dev/null || :
+        i=0
+        while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 10 ]; do
+            sleep 0.2
+            i=$((i + 1))
+        done
+        kill -9 "$pid" 2>/dev/null || :
+        rm -f /run/podium-flags.pid
+        rmdir /run/podium-flags.lock 2>/dev/null || :
+    fi
+    ;;
+restart)
+    "$0" stop
+    "$0" start
+    ;;
+*)
+    exit 2
+    ;;
+esac

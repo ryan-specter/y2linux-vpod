@@ -9,9 +9,7 @@ them is stored in this project:
 
 What is installed (final paths on the player):
     /usr/bin/podium-conduit, podium-emulator, podium-library, podium-usb,
-    podium-update, podium-radio, podium-radio-ctl, podium-youtube
-    /data/bin/yt-dlp                   when fetched into the build cache
-                                       (poc/fetch-youtube-tools.sh)
+    podium-update, podium-radio, podium-radio-ctl
     /etc/init.d/S90conduit             start the selector instead of the
                                        music-player GUI
     /etc/init.d/S85user-debug          cheap runtime entries (see the script)
@@ -54,6 +52,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import re
 import zipfile
 from pathlib import Path
 
@@ -67,21 +66,42 @@ CACHE = HERE / ".cache"
 # Built artifacts this installer ships, by source path -> player path, mode.
 BUILT = [
     (POC / "podium-conduit", "usr/bin/podium-conduit", 0o755),
+    (POC / "podium-reborn", "usr/bin/podium-reborn", 0o755),
+    (POC / "podium-ssh", "usr/bin/podium-ssh", 0o755),
     (POC / "podium-emulator", "usr/bin/podium-emulator", 0o755),
     (POC / "podium-library", "usr/bin/podium-library", 0o755),
     (POC / "podium-usb", "usr/bin/podium-usb", 0o755),
     (POC / "podium-update", "usr/bin/podium-update", 0o755),
     (POC / "podium-radio", "usr/bin/podium-radio", 0o755),
     (POC / "podium-radio-ctl", "usr/bin/podium-radio-ctl", 0o755),
+    (POC / "podium-youtube", "usr/bin/podium-youtube", 0o755),
+    (POC / "podium-games", "usr/bin/podium-games", 0o755),
+    (POC / "podium-wireless", "usr/bin/podium-wireless", 0o755),
+    (POC / "podium-wireless-tap.so", "usr/lib/podium-wireless-tap.so", 0o755),
     (POC / "podium-drive", "usr/bin/podium-drive", 0o755),
     (POC / "podium-usbd", "usr/bin/podium-usbd", 0o755),
-    # YouTube and YouTube Music downloads into the library (docs/YOUTUBE.md)
-    (POC / "podium-youtube", "usr/bin/podium-youtube", 0o755),
-    # Click-wheel game bundles for the layouts the models scan (docs/GAMES.md)
-    (POC / "podium-games", "usr/bin/podium-games", 0o755),
-    # Extras > Notes > Bluetooth & Wi-Fi: reading it opens the radio menu
-    (POC / "notes" / "Bluetooth & Wi-Fi.txt", "data/podium/disk/Notes/Bluetooth & Wi-Fi.txt", 0o644),
+    (POC / "podium-flags", "usr/bin/podium-flags", 0o755),
+    (POC / "podium-flagdisk", "usr/bin/podium-flagdisk", 0o755),
+    # Iridium: the desktop launcher, its wheel pointer, Gemini voice/AI
+    # daemon, boot splash, self-repair, vPod drive and scripted test keypad
+    (POC / "iridium-desktop", "usr/bin/iridium-desktop", 0o755),
+    (POC / "iridium-desktop-storage", "usr/bin/iridium-desktop-storage", 0o755),
+    (POC / "iridium-pointer", "usr/bin/iridium-pointer", 0o755),
+    (POC / "iridium-voice", "usr/bin/iridium-voice", 0o755),
+    (POC / "iridium-vpod", "usr/bin/iridium-vpod", 0o755),
+    (POC / "iridium-rbroot", "usr/bin/iridium-rbroot", 0o755),
+    (POC / "iridium-splash", "usr/bin/iridium-splash", 0o755),
+    (POC / "iridium-repair", "usr/bin/iridium-repair", 0o755),
+    (POC / "iridium-testkeys", "usr/bin/iridium-testkeys", 0o755),
+    # Tools > Install iPod software: an IPSW copied to the SD card
+    (POC / "iridium-ipsw", "usr/bin/iridium-ipsw", 0o755),
+    (POC / "iridium-ipsw-install", "usr/bin/iridium-ipsw-install", 0o755),
+    (POC / "iridium-fatmove", "usr/bin/iridium-fatmove", 0o755),
+    (POC / "iridium-split", "usr/bin/iridium-split", 0o755),
+    (POC / "bridge-session.sh", "usr/share/podium/bridge-session.sh", 0o755),
+    (POC / "S02iridium-split", "etc/init.d/S02iridium-split", 0o755),
     (POC / "S90conduit", "etc/init.d/S90conduit", 0o755),
+    (POC / "S51podium-flags", "etc/init.d/S51podium-flags", 0o755),
     (POC / "S85user-debug", "etc/init.d/S85user-debug", 0o755),
     (CACHE / "poc" / "runner-y2", "data/podium/guest/runner-y2", 0o755),
     (POC / "patches" / "ipod-video-1.3.patches", "data/podium/guest/osos.patches", 0o644),
@@ -90,7 +110,13 @@ BUILT = [
     (CACHE / "kmod" / "usb_f_uac1.ko", "data/podium/kmod/usb_f_uac1.ko", 0o644),
     # raw gadget: the guest's own USB controller on the real port (usb_bridge.c)
     (CACHE / "kmod" / "raw_gadget.ko", "data/podium/kmod/raw_gadget.ko", 0o644),
+    # loop: the vPod drive's music volume for Reborn and the desktop; uinput:
+    # the desktop's wheel pointer (both built for this kernel, see docs)
+    (CACHE / "kmod" / "loop.ko", "data/podium/kmod/loop.ko", 0o644),
+    (CACHE / "kmod" / "uinput.ko", "data/podium/kmod/uinput.ko", 0o644),
 ]
+if (POC / "iridium-panel").exists():
+    BUILT.append((POC / "iridium-panel", "usr/bin/iridium-panel", 0o755))
 
 # Staged when present, skipped otherwise: the ARM build of yt-dlp that
 # podium-youtube drives (poc/fetch-youtube-tools.sh puts it in the cache).
@@ -102,6 +128,35 @@ OPTIONAL = [
 def staged_files() -> list[tuple[Path, str, int]]:
     """Every file to stage: BUILT, plus each OPTIONAL entry that exists."""
     return BUILT + [entry for entry in OPTIONAL if entry[0].exists()]
+
+
+def stage_from_seed(stage: Path, seed_dir: Path) -> None:
+    """Copy guest firmware, Rockbox builds, and radio firmware from a seed directory.
+
+    Used when packaging on top of a pre-extracted release seed instead of raw
+    --ipsw / --rockbox archives. Never copies host-built binaries from BUILT
+    so freshly compiled binaries in POC / CACHE always take precedence."""
+    for rel in ("guest/osos.bin", "guest/firmware.bin"):
+        src = seed_dir / rel
+        if not src.is_file():
+            raise SystemExit(f"seed missing {src}")
+        put(stage, f"data/podium/{rel}", src.read_bytes(), 0o644)
+    rb_dir = seed_dir / "rb"
+    if not (rb_dir / "rockbox.bin").is_file():
+        raise SystemExit(f"seed missing {rb_dir / 'rockbox.bin'}")
+    for p in sorted(rb_dir.rglob("*")):
+        if p.is_file():
+            put(stage, f"data/podium/rb/{p.relative_to(rb_dir).as_posix()}", p.read_bytes(), 0o644)
+    disk_dir = seed_dir / "disk"
+    if disk_dir.is_dir():
+        for p in sorted(disk_dir.rglob("*")):
+            if p.is_file():
+                put(stage, f"data/podium/disk/{p.relative_to(disk_dir).as_posix()}", p.read_bytes(), 0o644)
+    radio_dir = seed_dir / "radiofw"
+    if radio_dir.is_dir():
+        for p in sorted(radio_dir.rglob("*")):
+            if p.is_file():
+                put(stage, f"data/podium/radiofw/{p.relative_to(radio_dir).as_posix()}", p.read_bytes(), 0o644)
 
 OSOS_HEADER = {0x800: "5.5G (2048-byte sectors)", 0x200: "5G (512-byte sectors)"}
 ROCKBOX_HEADER = 8          # rockbox.ipod: 4-byte checksum + 4-byte model tag
@@ -145,8 +200,10 @@ def from_ipsw(path: Path) -> tuple[bytes, bytes]:
     return osos, bytes(part)
 
 
-def from_rockbox(path: Path, stage: Path) -> bytes:
-    """Unpack the Rockbox zip's .rockbox folder into the staged vPod drive and
+def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox") -> bytes:
+    """Unpack the Rockbox zip's .rockbox folder into the staged vPod drive as
+    folder (".rockbox" for the stock build, ".rockbox-<id>" for another
+    build: the runtime shows that build its own folder as /.rockbox) and
     return the bare firmware (rockbox.ipod without its 8-byte header)."""
     with zipfile.ZipFile(path) as z:
         ipod = z.read(".rockbox/rockbox.ipod")
@@ -155,17 +212,44 @@ def from_rockbox(path: Path, stage: Path) -> bytes:
         for info in z.infolist():
             if not info.filename.startswith(".rockbox/") or info.is_dir():
                 continue
-            target = stage / "data/podium/disk" / info.filename
+            target = stage / "data/podium/disk" / folder / info.filename[len(".rockbox/"):]
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(z.read(info))
         # Plugins that open the Linux radio menus (Plugins > Applications),
         # with the header of a plugin of this same build.
-        reference = next(z.read(i) for i in z.infolist()
-                         if i.filename.startswith(".rockbox/rocks/apps/") and i.filename.endswith(".rock"))
-        for name, page in rockbox_plugins.PLUGINS.items():
-            put(stage, f"data/podium/disk/.rockbox/rocks/apps/{name}",
+        # A build without plugins (some forks have none) gets none of
+        # these; its owner reaches the radio menu with Left + Right.
+        reference = next((z.read(i) for i in z.infolist()
+                          if i.filename.startswith(".rockbox/rocks/apps/") and i.filename.endswith(".rock")), None)
+        for name, page in (rockbox_plugins.PLUGINS.items() if reference else ()):
+            put(stage, f"data/podium/disk/{folder}/rocks/apps/{name}",
                 rockbox_plugins.build(reference, page), 0o644)
     return ipod[ROCKBOX_HEADER:]
+
+
+BUILD_ID = re.compile(r"^[a-z0-9-]{1,32}$")
+
+
+def parse_rockbox_build(text: str) -> tuple[str, Path, str]:
+    """Parse --rockbox-build ID=ZIP[=LABEL[|DESCRIPTION]] into (id, zip,
+    label file text). The id names /data/podium/rb/<id>/ and the drive's
+    /.rockbox-<id>, so it is letters, digits and '-' only."""
+    parts = text.split("=", 2)
+    if len(parts) < 2 or not BUILD_ID.match(parts[0]):
+        raise SystemExit(f"--rockbox-build {text}: expected ID=ZIP[=LABEL], ID of a-z 0-9 -")
+    label = parts[2] if len(parts) == 3 else parts[0]
+    name, _, detail = label.partition("|")
+    return parts[0], Path(parts[1]), f"{name}\n{detail or 'ROCKBOX BUILD'}\n"
+
+
+def stage_rockbox_builds(stage: Path, builds: list[str]) -> None:
+    """Stage other Rockbox builds beside the stock one: the firmware and the
+    selector's label in data/podium/rb/<id>/, the build's folder as
+    /.rockbox-<id> of the vPod drive."""
+    for text in builds or []:
+        ident, zpath, label = parse_rockbox_build(text)
+        put(stage, f"data/podium/rb/{ident}/rockbox.bin", from_rockbox(zpath, stage, f".rockbox-{ident}"), 0o644)
+        put(stage, f"data/podium/rb/{ident}/label", label.encode(), 0o644)
 
 
 def put(stage: Path, rel: str, data: bytes, mode: int) -> None:
@@ -217,8 +301,11 @@ def ssh(args, cmd: str, data: bytes | None = None) -> subprocess.CompletedProces
 def main() -> int:
     """Build the staging tree, install it and verify it on the player."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--ipsw", required=True, type=Path)
-    ap.add_argument("--rockbox", required=True, type=Path)
+    ap.add_argument("--ipsw", type=Path)
+    ap.add_argument("--rockbox", type=Path)
+    ap.add_argument("--seed-dir", type=Path, help="pre-extracted podium seed directory (replaces --ipsw/--rockbox)")
+    ap.add_argument("--rockbox-build", action="append", metavar="ID=ZIP[=LABEL|DESCRIPTION]",
+                    help="another Rockbox build for the selector (repeatable)")
     ap.add_argument("--host", default="root@10.42.0.1")
     ap.add_argument("--key", default="~/.ssh/y2_ed25519")
     ap.add_argument("--dry-run", action="store_true", help="build and list, do not install")
@@ -228,6 +315,8 @@ def main() -> int:
     ap.add_argument("--radio-firmware", type=Path, metavar="SYSTEM_IMG",
                     help="the stock Innioasis system.img: adds Wi-Fi/Bluetooth/FM firmware from it")
     args = ap.parse_args()
+    if not args.seed_dir and (not args.ipsw or not args.rockbox):
+        ap.error("pass either --seed-dir or both --ipsw and --rockbox")
 
     missing = [str(src) for src, _, _ in BUILT if not src.exists()]
     if missing:
@@ -235,10 +324,14 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
-        osos, firmware = from_ipsw(args.ipsw)
-        put(stage, "data/podium/guest/osos.bin", osos, 0o644)
-        put(stage, "data/podium/guest/firmware.bin", firmware, 0o644)
-        put(stage, "data/podium/rb/rockbox.bin", from_rockbox(args.rockbox, stage), 0o644)
+        if args.seed_dir:
+            stage_from_seed(stage, args.seed_dir)
+        else:
+            osos, firmware = from_ipsw(args.ipsw)
+            put(stage, "data/podium/guest/osos.bin", osos, 0o644)
+            put(stage, "data/podium/guest/firmware.bin", firmware, 0o644)
+            put(stage, "data/podium/rb/rockbox.bin", from_rockbox(args.rockbox, stage), 0o644)
+        stage_rockbox_builds(stage, args.rockbox_build)
         for src, rel, mode in staged_files():
             put(stage, rel, src.read_bytes(), mode)
         stage_owner_key(stage, args.key)

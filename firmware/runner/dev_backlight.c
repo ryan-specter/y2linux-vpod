@@ -19,6 +19,8 @@
  */
 #include "dev.h"
 #include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
 
 #define LEVELS          32
 #define LEVEL_AT_ENABLE 16
@@ -28,6 +30,12 @@ static struct {
     int enabled, led, level, sent;
     uint32_t len;                       /* the length of the next pulse */
 } bl;
+
+/* Set once the firmware uses the pulse unit: D7's level is then made by the
+ * unit, and D7 written as a GPIO must not be counted again. */
+static int g_pulse_unit;
+static uint64_t g_dim_low_at;           /* guest time of the falling edge, 0 when high */
+static int g_dim_level = 1;
 
 int backlight_level(void) { return bl.enabled && bl.led ? bl.level : 0; }
 
@@ -40,6 +48,9 @@ static void update(void) {
 
 void backlight_reset(void) {
     memset(&bl, 0, sizeof bl);
+    g_pulse_unit = 0;
+    g_dim_low_at = 0;
+    g_dim_level = 1;
 }
 
 void backlight_pins(int enable, int led) {
@@ -51,7 +62,41 @@ void backlight_pins(int enable, int led) {
 
 void backlight_pulse_length(uint32_t len) { bl.len = len; }
 
+
+/* D7 driven as a plain GPIO (Rockbox's iPod Video driver): a low pulse of
+ * about 10 us is one level brighter, one of about 200 us one level darker
+ * (the driver's udelay(10) and udelay(200)). The pulse is timed in guest
+ * time from the falling to the rising edge; 100 us splits the two. */
+#define DIM_SPLIT_US 100u
+#define DIM_PULSE_MAX_US 5000u           /* longer lows are the off state, not a step */
+
+/* 1 while a D7 pulse is in progress: the CPU clock must not jump then (a
+ * jump would make a 10 us pulse look like a long one). */
+int backlight_dim_active(void) { return g_dim_low_at != 0; }
+
+void backlight_dim_pin(int level) {
+    if (g_pulse_unit) return;
+    if (level == g_dim_level) return;
+    g_dim_level = level;
+    if (!level) { g_dim_low_at = cpu_guest_time_us(); return; }
+    if (!g_dim_low_at || !bl.enabled) { g_dim_low_at = 0; return; }
+    uint64_t low = cpu_guest_time_us() - g_dim_low_at;
+    g_dim_low_at = 0;
+    /* BL_TRACE=1: one line per D7 pulse (its length and the level after). */
+    {
+        static int trace = -1;
+        if (trace < 0) trace = getenv("BL_TRACE") != NULL;
+        if (trace) fprintf(stderr, "backlight: D7 low %llu us, level %d\n",
+                           (unsigned long long)low, bl.level);
+    }
+    if (low > DIM_PULSE_MAX_US) return;    /* D7 held low with the backlight off: not a step */
+    if (low < DIM_SPLIT_US) { if (bl.level < LEVELS) bl.level++; }
+    else if (bl.level > 1) bl.level--;
+    update();
+}
+
 void backlight_pulse(void) {
+    g_pulse_unit = 1;
     if (!bl.enabled) return;
     if (bl.len >= LONG_PULSE) { if (bl.level < LEVELS) bl.level++; }
     else if (bl.level > 1) bl.level--;

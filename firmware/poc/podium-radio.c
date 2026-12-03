@@ -17,7 +17,6 @@
  * Exit status 0. The chosen audio output is left in /data/podium/audio-route.
  */
 #define _GNU_SOURCE
-#include "podium-font.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fb.h>
@@ -36,24 +35,32 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "iridium-click.h"
+#include "podium-ui-font.h"
+
 #define PANEL_PATH "/dev/fb0"
 #define CTL "/usr/bin/podium-radio-ctl"
+#define CTL_TIMEOUT_MS 45000            /* no action may hold the panel forever */
 #define MAX_INPUTS 32
 #define MAX_ITEMS 64
-#define SCALE 2                         /* the font at 16x32: legible at arm's length */
-#define CHAR_W (PODIUM_FONT_W * SCALE)
-#define ROW_H (PODIUM_FONT_H * SCALE + 8)
-#define TITLE_H (PODIUM_FONT_H * SCALE + 16)
-#define MARGIN 12
+#define TITLE_H 40                      /* the Iridium menu's title bar, px */
+#define ROW_H 42                        /* its list rows */
+#define MARGIN 18                       /* its left and right text inset */
 #define SETTLE_MS 400                   /* keys still down from the press that opened the menu */
 
-/* Colours (XRGB8888), close to the iPod's own list style. */
-#define C_BACK   0xF4F4F4u
-#define C_TEXT   0x101010u
-#define C_DIM    0x707070u
-#define C_TITLE  0xD8DEE6u
-#define C_SELECT 0x2F7BE0u
-#define C_ONSEL  0xFFFFFFu
+/* Colours (XRGB8888): the Iridium menu's (see DESIGN.md), so these pages
+ * read as part of it. */
+#define C_BACK      0xF4F5F7u           /* the light ground */
+#define C_TEXT      0x16181Cu
+#define C_DIM       0x5D636Cu           /* notes on the right, hints */
+#define C_OFF       0xA3A8B0u           /* rows that cannot be chosen */
+#define C_BAR_TOP   0xF1F2F4u           /* the title bar's gradient */
+#define C_BAR_BOT   0xD6D9DEu
+#define C_BAR_RULE  0x9EA3AAu
+#define C_SEL_TOP   0x4C95FFu           /* the selected row's gradient */
+#define C_SEL_BOT   0x1764DCu
+#define C_ONSEL     0xFFFFFFu
+#define C_FIELD     0xFFFFFFu
 
 /* The panel: the mapped framebuffer and an off-screen copy that is drawn
  * into and copied over in one go, so a menu never flickers. */
@@ -157,42 +164,92 @@ static void fill(int x, int y, int w, int h, uint32_t rgb)
             panel.back[(size_t)r * panel.width + c] = rgb;
 }
 
-/* Draw text at SCALE, at most max_chars characters (an ellipsis marks a cut).
- * Characters outside printable ASCII show as '?'. Returns the x after it. */
-static int text(int x, int y, const char *s, int max_chars, uint32_t rgb)
+/* Blend rgb into the pixel at (x, y) with coverage alpha (0-255). */
+static void blend(int x, int y, uint32_t rgb, unsigned alpha)
 {
-    int n = (int)strlen(s), cut = max_chars > 0 && n > max_chars;
+    if (x < 0 || y < 0 || x >= panel.width || y >= panel.height || !alpha)
+        return;
+    uint32_t *p = &panel.back[(size_t)y * panel.width + x], d = *p, o = 0;
+    for (int sh = 0; sh <= 16; sh += 8) {
+        unsigned a = (d >> sh) & 0xff, b = (rgb >> sh) & 0xff;
+        o |= ((a * (255 - alpha) + b * alpha + 127) / 255) << sh;
+    }
+    *p = o;
+}
 
-    for (int i = 0; i < n && (!max_chars || i < max_chars); i++) {
-        int ch = (unsigned char)s[i];
-        if (cut && i == max_chars - 1)
-            ch = '~';               /* the font has no ellipsis; a tilde reads as one here */
-        if (ch < PODIUM_FONT_FIRST || ch > PODIUM_FONT_LAST)
+/* A vertical gradient from top to bottom colour over a rectangle. */
+static void vgrad(int x, int y, int w, int h, uint32_t top, uint32_t bottom)
+{
+    for (int r = 0; r < h; r++) {
+        unsigned t = h > 1 ? (unsigned)(r * 255 / (h - 1)) : 0;
+        uint32_t c = 0;
+        for (int sh = 0; sh <= 16; sh += 8) {
+            unsigned a = (top >> sh) & 0xff, b = (bottom >> sh) & 0xff;
+            c |= ((a * (255 - t) + b * t + 127) / 255) << sh;
+        }
+        fill(x, y + r, w, 1, c);
+    }
+}
+
+/* Width in pixels of s in font f (characters outside ASCII count as '?'). */
+static int text_width(const struct ui_font *f, const char *s)
+{
+    int w = 0;
+    for (; *s; s++) {
+        int ch = (unsigned char)*s;
+        if (ch < 32 || ch > 126)
             ch = '?';
-        const uint8_t *g = PODIUM_FONT[ch - PODIUM_FONT_FIRST];
-        for (int r = 0; r < PODIUM_FONT_H; r++)
-            for (int c = 0; c < PODIUM_FONT_W; c++)
-                if (g[r] & (0x80 >> c))
-                    fill(x + c * SCALE, y + r * SCALE, SCALE, SCALE, rgb);
-        x += CHAR_W;
+        w += f->glyphs[ch - 32].advance;
+    }
+    return w;
+}
+
+/* Draw s in font f with its baseline at y, anti-aliased. When it is wider
+ * than max_w pixels it is cut and ends in "...". Returns the x after it. */
+static int text_f(const struct ui_font *f, int x, int y, const char *s, uint32_t rgb, int max_w)
+{
+    char buf[160];
+    snprintf(buf, sizeof(buf), "%s", s);
+    if (max_w > 0 && text_width(f, buf) > max_w) {
+        int n = (int)strlen(buf);
+        while (n > 0) {
+            buf[--n] = 0;
+            char tmp[160];
+            snprintf(tmp, sizeof(tmp), "%.150s...", buf);
+            if (text_width(f, tmp) <= max_w) {
+                snprintf(buf, sizeof(buf), "%s", tmp);
+                break;
+            }
+        }
+    }
+    for (const char *c = buf; *c; c++) {
+        int ch = (unsigned char)*c;
+        if (ch < 32 || ch > 126)
+            ch = '?';
+        const struct ui_glyph *g = &f->glyphs[ch - 32];
+        const uint8_t *cov = f->data + g->offset;
+        for (int r = 0; r < g->h; r++)
+            for (int k = 0; k < g->w; k++)
+                blend(x + g->left + k, y + g->top + r, rgb, cov[r * g->w + k]);
+        x += g->advance;
     }
     return x;
 }
 
-/* Characters that fit across the panel between the margins. */
-static int columns(void)
+/* The row text (the list rows' size) at baseline y; see text_f. */
+static int text(int x, int y, const char *s, int max_w, uint32_t rgb)
 {
-    return (panel.width - 2 * MARGIN) / CHAR_W;
+    return text_f(&UI_ROW, x, y, s, rgb, max_w);
 }
 
-/* Clear the picture and draw the title bar. */
+/* Clear the picture and draw the Iridium title bar with the title centred. */
 static void frame(const char *title)
 {
     fill(0, 0, panel.width, panel.height, C_BACK);
-    fill(0, 0, panel.width, TITLE_H, C_TITLE);
-    int len = (int)strlen(title), cols = columns();
-    int x = (panel.width - (len < cols ? len : cols) * CHAR_W) / 2;
-    text(x, 8, title, cols, C_TEXT);
+    vgrad(0, 0, panel.width, TITLE_H - 1, C_BAR_TOP, C_BAR_BOT);
+    fill(0, TITLE_H - 1, panel.width, 1, C_BAR_RULE);
+    int w = text_width(&UI_TITLE, title), max = panel.width - 2 * MARGIN;
+    text_f(&UI_TITLE, (panel.width - (w < max ? w : max)) / 2, 27, title, C_TEXT, max);
 }
 
 /* Open every evdev node: the wheel and the keys are separate devices. */
@@ -212,18 +269,25 @@ static void inputs_open(void)
  * up/down (and page up/down for a fast turn); buttons act on the press. */
 static enum key translate(const struct input_event *ev)
 {
+    enum key key;
+
     if (ev->type != EV_KEY || ev->value == 0)
         return K_NONE;
     switch (ev->code) {
-    case KEY_UP: case KEY_PAGEUP: return K_UP;
-    case KEY_DOWN: case KEY_PAGEDOWN: return K_DOWN;
-    case KEY_ENTER: return ev->value == 1 ? K_SELECT : K_NONE;
-    case KEY_BACK: return ev->value == 1 ? K_BACK : K_NONE;
-    case KEY_LEFT: return K_LEFT;
-    case KEY_RIGHT: return K_RIGHT;
-    case KEY_PLAYPAUSE: return ev->value == 1 ? K_PLAY : K_NONE;
-    default: return K_NONE;
+    case KEY_UP: case KEY_PAGEUP: key = K_UP; break;
+    case KEY_DOWN: case KEY_PAGEDOWN: key = K_DOWN; break;
+    case KEY_ENTER: key = ev->value == 1 ? K_SELECT : K_NONE; break;
+    case KEY_BACK: key = ev->value == 1 ? K_BACK : K_NONE; break;
+    case KEY_LEFT: key = K_LEFT; break;
+    case KEY_RIGHT: key = K_RIGHT; break;
+    case KEY_PLAYPAUSE: key = ev->value == 1 ? K_PLAY : K_NONE; break;
+    default: key = K_NONE; break;
     }
+    /* The radio overlay is an Iridium screen too: the same wheel click as
+     * the selector, the guest and the desktop. */
+    if (key != K_NONE && ev->code != KEY_POWER)
+        click();
+    return key;
 }
 
 /* Wait up to timeout_ms (-1: no limit) for the next menu key. */
@@ -283,14 +347,23 @@ static enum key key_wait(int timeout_ms)
 /* Run podium-radio-ctl with up to three arguments. stdin_text, if not NULL,
  * is written to its standard input (a Wi-Fi password: never in argv). Its
  * standard output goes to out (NUL-terminated, cut at size). Returns the
- * script's exit status, or -1 when it could not run. */
+ * script's exit status, or -1 when it could not run or exceeded the cap. */
+static long elapsed_ms(const struct timespec *start)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (long)(now.tv_sec - start->tv_sec) * 1000 +
+           (now.tv_nsec - start->tv_nsec) / 1000000;
+}
+
 static int ctl(char *out, size_t size, const char *stdin_text, const char *a,
                const char *b, const char *c)
 {
     int o[2], in[2];
     pid_t pid;
     size_t len = 0;
-    int status;
+    int status, timed_out = 0;
+    struct timespec start;
 
     if (pipe2(o, O_CLOEXEC) < 0)
         return -1;
@@ -301,6 +374,7 @@ static int ctl(char *out, size_t size, const char *stdin_text, const char *a,
     }
     pid = fork();
     if (pid == 0) {
+        setpgid(0, 0);              /* the timeout kills the script and its tools */
         dup2(in[0], STDIN_FILENO);
         dup2(o[1], STDOUT_FILENO);
         const char *tool = getenv("PODIUM_RADIO_CTL");    /* test mode: a stand-in */
@@ -309,6 +383,8 @@ static int ctl(char *out, size_t size, const char *stdin_text, const char *a,
     }
     close(o[1]);
     close(in[0]);
+    if (pid > 0)
+        setpgid(pid, pid);
     if (pid > 0 && stdin_text) {
         ssize_t w = write(in[1], stdin_text, strlen(stdin_text));
         (void)w;
@@ -316,7 +392,21 @@ static int ctl(char *out, size_t size, const char *stdin_text, const char *a,
         (void)w;
     }
     close(in[1]);
+    clock_gettime(CLOCK_MONOTONIC, &start);
     for (;;) {
+        long left = CTL_TIMEOUT_MS - elapsed_ms(&start);
+        if (left <= 0) {
+            timed_out = 1;
+            break;
+        }
+        struct pollfd pfd = { .fd = o[0], .events = POLLIN };
+        int pr = poll(&pfd, 1, (int)left);
+        if (pr < 0 && errno == EINTR)
+            continue;
+        if (pr <= 0) {
+            timed_out = 1;          /* timeout or poll error: kill, never block */
+            break;
+        }
         char scratch[256];
         ssize_t n = read(o[0], len + 1 < size ? out + len : scratch,
                          len + 1 < size ? size - len - 1 : sizeof(scratch));
@@ -330,7 +420,11 @@ static int ctl(char *out, size_t size, const char *stdin_text, const char *a,
     if (size)
         out[len < size ? len : size - 1] = 0;
     close(o[0]);
-    if (pid < 0 || waitpid(pid, &status, 0) < 0)
+    if (timed_out && pid > 0) {
+        kill(-pid, SIGKILL);
+        waitpid(pid, &status, 0);
+    }
+    if (pid < 0 || timed_out || waitpid(pid, &status, 0) < 0)
         return -1;
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
@@ -350,27 +444,37 @@ static const char *ctl_error(char *out)
  * it waits that long or for a key; 0 only draws (a "please wait" screen). */
 static void message(const char *title, const char *body, int wait_ms)
 {
-    int cols = columns(), y = TITLE_H + 24;
+    int max = panel.width - 2 * MARGIN, y = TITLE_H + 34;
     const char *p = body;
 
     frame(title);
-    while (*p && y + ROW_H <= panel.height) {
-        int n = (int)strcspn(p, "\n"), take = n;
-        if (take > cols) {                      /* break at the last space that fits */
-            take = cols;
-            while (take > 0 && p[take] != ' ')
-                take--;
-            if (take == 0)
-                take = cols;
+    while (*p && y < panel.height - 30) {
+        /* take whole words while they fit; a new line always breaks */
+        char line[160];
+        int len = 0, last_space = 0;
+        while (p[len] && p[len] != '\n' && len < (int)sizeof(line) - 1) {
+            memcpy(line, p, (size_t)len + 1);
+            line[len + 1] = 0;
+            if (text_width(&UI_ROW, line) > max)
+                break;
+            if (p[len] == ' ')
+                last_space = len;
+            len++;
         }
-        char line[128];
-        snprintf(line, sizeof(line), "%.*s", take, p);
-        text((panel.width - (int)strlen(line) * CHAR_W) / 2, y, line, cols, C_TEXT);
-        y += ROW_H;
-        p += take;
+        if (p[len] && p[len] != '\n' && last_space)
+            len = last_space;
+        if (len == 0 && *p && *p != '\n')
+            len = 1;
+        memcpy(line, p, (size_t)len);
+        line[len] = 0;
+        text(MARGIN, y, line, max, C_TEXT);
+        y += 32;
+        p += len;
         while (*p == ' ' || *p == '\n')
             p++;
     }
+    if (wait_ms > 0)
+        text_f(&UI_SMALL, MARGIN, panel.height - 16, "Menu: back", C_DIM, max);
     panel_present();
     if (wait_ms > 0)
         key_wait(wait_ms);
@@ -406,30 +510,45 @@ struct item {
  * -1 for Back. *selected keeps the cursor between calls. */
 static int choose(const char *title, const struct item *items, int n, int *selected)
 {
-    int visible = (panel.height - TITLE_H) / ROW_H, top = 0, cols = columns();
+    int visible = (panel.height - TITLE_H) / ROW_H, top = 0;
 
     if (*selected >= n)
         *selected = n - 1;
     while (*selected > 0 && !items[*selected].selectable)
         (*selected)--;
+    /* information rows at the top: start on the first row that can be chosen */
+    for (int i = *selected; i < n && n > 0 && !items[*selected].selectable; i++)
+        if (items[i].selectable)
+            *selected = i;
     for (;;) {
-        if (*selected < top)
-            top = *selected;
-        if (*selected >= top + visible)
-            top = *selected - visible + 1;
+        /* keep the selection near the middle, as the Iridium menu does */
+        top = *selected - visible / 2;
+        if (top > n - visible)
+            top = n - visible;
+        if (top < 0)
+            top = 0;
         frame(title);
         for (int i = top; i < n && i < top + visible; i++) {
             int y = TITLE_H + (i - top) * ROW_H;
             int sel = i == *selected && items[i].selectable;
-            int note_len = (int)strlen(items[i].note);
+            int right = panel.width - MARGIN;
             if (sel)
-                fill(0, y, panel.width, ROW_H, C_SELECT);
+                vgrad(0, y, panel.width, ROW_H, C_SEL_TOP, C_SEL_BOT);
+            if (items[i].note[0]) {
+                int w = text_width(&UI_SMALL, items[i].note);
+                text_f(&UI_SMALL, right - w, y + 27, items[i].note, sel ? C_ONSEL : C_DIM, w + 1);
+                right -= w + 14;
+            }
             uint32_t ink = sel ? C_ONSEL : items[i].selectable ? C_TEXT : C_DIM;
-            text(MARGIN, y + 4, items[i].label, cols - (note_len ? note_len + 1 : 0), ink);
-            if (note_len)
-                text(panel.width - MARGIN - note_len * CHAR_W, y + 4, items[i].note, 0,
-                     sel ? C_ONSEL : C_DIM);
+            if (items[i].selectable)
+                text(MARGIN, y + 29, items[i].label, right - MARGIN, ink);
+            else                        /* an information row: small print */
+                text_f(&UI_SMALL, MARGIN, y + 27, items[i].label, ink, right - MARGIN);
         }
+        if (top + visible < n)          /* more below: a fade at the list's foot */
+            for (int k = 0; k < 10; k++)
+                for (int x = 0; x < panel.width; x++)
+                    blend(x, TITLE_H + visible * ROW_H - 10 + k, C_BACK, (unsigned)(k * 22));
         panel_present();
         switch (key_wait(-1)) {
         case K_UP:
@@ -469,42 +588,57 @@ static int add(struct item *items, int *n, int selectable, int tag, const char *
     return (*n)++;
 }
 
-/* Enter text with the wheel: the wheel picks a character, Select adds it,
- * Left deletes the last one, Play finishes, Back cancels. Returns 1 with the
- * text in out, 0 when cancelled. */
+/* Enter text with the wheel, as in the Iridium menu's password field: the
+ * wheel picks a character from the strip, Select adds it, Left deletes the
+ * last one, Play switches the set (abc, ABC, 123, symbols), Right finishes
+ * and Menu cancels. Returns 1 with the text in out, 0 when cancelled. */
 static int enter_text(const char *title, char *out, size_t size)
 {
-    static const char set[] =
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-        " !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
-    int n = (int)sizeof(set) - 1, pick = 0, cols = columns();
+    static const char *const sets[] = {
+        "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789",
+        "!@#$%^&*()-_=+.,:;?/'\"[]{}<>|\\`~ ",
+    };
+    static const char *const names[] = { "abc", "ABC", "123", "#+=" };
+    int set = 0, pick = 0, max = panel.width - 2 * MARGIN;
     size_t len = 0;
 
     out[0] = 0;
     for (;;) {
+        const char *chars = sets[set];
+        int n = (int)strlen(chars);
         frame(title);
-        /* the text so far, its end visible, with a cursor block */
-        int shown = (int)len > cols - 1 ? cols - 1 : (int)len;
-        int x = text(MARGIN, TITLE_H + 16, out + len - (size_t)shown, 0, C_TEXT);
-        fill(x, TITLE_H + 16 + PODIUM_FONT_H * SCALE - 4, CHAR_W, 4, C_SELECT);
-        /* the character wheel: the picked one in the middle, neighbours beside */
-        int mid = panel.height / 2 + 10, half = cols / 2;
-        fill(panel.width / 2 - CHAR_W / 2 - 6, mid - 6, CHAR_W + 12, PODIUM_FONT_H * SCALE + 12, C_SELECT);
-        for (int d = -half; d <= half; d++) {
-            char ch[2] = { set[((pick + d) % n + n) % n], 0 };
-            text(panel.width / 2 - CHAR_W / 2 + d * (CHAR_W + 4), mid, ch[0] == ' ' ? "_" : ch, 0,
-                 d == 0 ? C_ONSEL : C_DIM);
+        /* the field, its end in view, with a caret */
+        int fy = TITLE_H + 22;
+        fill(MARGIN, fy, max, 44, C_BAR_RULE);
+        fill(MARGIN + 1, fy + 1, max - 2, 42, C_FIELD);
+        const char *shown = out;
+        while (text_width(&UI_ROW, shown) > max - 30 && *shown)
+            shown++;
+        int x = text(MARGIN + 12, fy + 31, shown, max - 30, C_TEXT);
+        fill(x + 1, fy + 10, 2, 26, C_SEL_BOT);
+        /* the strip: the picked character large in the middle */
+        int sy = fy + 86, cell = 40;
+        vgrad(panel.width / 2 - cell / 2, sy, cell, 52, C_SEL_TOP, C_SEL_BOT);
+        for (int d = -5; d <= 5; d++) {
+            char ch[2] = { chars[((pick + d) % n + n) % n], 0 };
+            const char *label = ch[0] == ' ' ? "_" : ch;
+            int w = text_width(&UI_ROW, label);
+            uint32_t ink = d == 0 ? C_ONSEL : (d == -1 || d == 1) ? C_TEXT : C_DIM;
+            text(panel.width / 2 + d * cell - w / 2, sy + 35, label, cell, ink);
         }
-        text(MARGIN, panel.height - 2 * ROW_H, "Select: add  Left: delete", cols, C_DIM);
-        text(MARGIN, panel.height - ROW_H, "Play: done  Menu: cancel", cols, C_DIM);
+        char hint[32];
+        snprintf(hint, sizeof(hint), "Play: %s", names[(set + 1) % 4]);
+        text_f(&UI_SMALL, MARGIN, panel.height - 40, "Select: add   Left: delete   Right: done", C_DIM, max);
+        text_f(&UI_SMALL, MARGIN, panel.height - 14, hint, C_DIM, max / 2);
+        int mw = text_width(&UI_SMALL, "Menu: cancel");
+        text_f(&UI_SMALL, panel.width - MARGIN - mw, panel.height - 14, "Menu: cancel", C_DIM, mw + 1);
         panel_present();
         switch (key_wait(-1)) {
         case K_UP: pick = (pick + n - 1) % n; break;
         case K_DOWN: pick = (pick + 1) % n; break;
-        case K_RIGHT: pick = (pick + 26) % n; break;    /* jump a block: lower, upper, digits */
         case K_SELECT:
             if (len + 1 < size) {
-                out[len++] = set[pick];
+                out[len++] = chars[pick];
                 out[len] = 0;
             }
             break;
@@ -512,7 +646,8 @@ static int enter_text(const char *title, char *out, size_t size)
             if (len)
                 out[--len] = 0;
             break;
-        case K_PLAY: return 1;
+        case K_PLAY: set = (set + 1) % 4; pick = 0; break;
+        case K_RIGHT: return 1;
         case K_BACK: return 0;
         default: break;
         }
@@ -550,7 +685,9 @@ static void bt_device(const char *addr, const char *name, const char *flags)
     if (k < 0)
         return;
     if (it[k].tag == 'c' &&
-        act("Connecting", "If this is the first time, put the headphones in pairing mode now.",
+        act("Connecting",
+            paired ? "Keep the headphones on and near the player. This can take a few seconds."
+                   : "Put the headphones in pairing mode now.",
             NULL, "bt-connect", addr, NULL))
         message("Connected", "Music now plays through this device.", 2500);
     if (it[k].tag == 'd')
@@ -712,20 +849,216 @@ static void wifi_page(void)
     }
 }
 
+/* Network audio receivers: pick one discovered AirPlay, DLNA or Cast
+ * renderer and stream the player's PCM to it. The sender keeps running after
+ * this menu closes, so the guest or Reborn can keep playing unchanged. */
+static void wireless_page(void)
+{
+    int sel = 0;
+    char ids[16][64], names[16][64], protos[16][16];
+    char kick[64];
+
+    /* The page shows the last discovery's receivers at once and starts a
+     * new discovery in the background; returning to the list (after an
+     * action) reads the refreshed cache. "Search for receivers" waits for a
+     * full discovery. */
+    ctl(kick, sizeof(kick), NULL, "wireless-refresh", NULL, NULL);
+
+    for (;;) {
+        char list[8192], state[512], pretty[512];
+        struct item it[MAX_ITEMS];
+        int n = 0, devices = 0;
+
+        ctl(state, sizeof(state), NULL, "wireless-state", NULL, NULL);
+        state[strcspn(state, "\r\n")] = 0;
+        snprintf(pretty, sizeof(pretty), "%.*s", (int)sizeof(pretty) - 1, state[0] ? state : "idle");
+        for (char *p = pretty; *p; p++)
+            if (*p == '\t')
+                *p = ' ';
+        add(it, &n, 0, 0, NULL, "Status: %s", pretty);
+
+        ctl(list, sizeof(list), NULL, "wireless-cached", NULL, NULL);
+        for (char *line = strtok(list, "\n"); line && devices < 16;
+             line = strtok(NULL, "\n")) {
+            char *f[5];
+            if (fields(line, f, 5) < 3 || !f[0][0])
+                continue;
+            snprintf(ids[devices], sizeof(ids[devices]), "%s", f[0]);
+            snprintf(protos[devices], sizeof(protos[devices]), "%s", f[1]);
+            snprintf(names[devices], sizeof(names[devices]), "%s", f[2]);
+            add(it, &n, 1, devices, protos[devices], "%s", names[devices]);
+            devices++;
+        }
+        if (!devices)
+            add(it, &n, 0, 0, NULL, "No receivers found");
+        add(it, &n, 1, -2, NULL, "Search for receivers");
+        add(it, &n, 1, -5, NULL, "Add by address");
+        add(it, &n, 1, -3, NULL, "Stop sending");
+        add(it, &n, 1, -4, NULL, "Done");
+
+        int k = choose("Wireless audio", it, n, &sel);
+        if (k < 0 || it[k].tag == -4)
+            return;
+        if (it[k].tag == -2) {
+            message("Searching", "Looking for AirPlay, DLNA and Cast receivers...", 0);
+            ctl(list, sizeof(list), NULL, "wireless-list", NULL, NULL);
+            continue;
+        }
+        if (it[k].tag == -5) {
+            char addr[128] = "";
+            if (enter_text("Receiver address", addr, sizeof(addr)) && addr[0])
+                act("Wireless", "Connecting...", NULL, "wireless-start", addr, NULL);
+            continue;
+        }
+        if (it[k].tag == -3) {
+            act("Wireless", "Stopping...", NULL, "wireless-stop", NULL, NULL);
+            continue;
+        }
+        if (it[k].tag >= 0) {
+            if (act("Wireless", "Connecting...", NULL, "wireless-start",
+                    ids[it[k].tag], NULL))
+                message("Wireless", names[it[k].tag], 1500);
+        }
+    }
+}
+
+/* What the route file and the wireless sender say about where music plays:
+ * a short name for the top page ("Speaker", "JVC HA-S36W", "Living Room").
+ * Network receivers win (the sender takes the player's PCM wherever the
+ * local route points). */
+static void output_now(char *out, size_t size)
+{
+    char route[256], state[512];
+    ctl(state, sizeof(state), NULL, "wireless-state", NULL, NULL);
+    if (!strncmp(state, "sending", 7)) {
+        state[strcspn(state, "\r\n")] = 0;
+        char *name = strrchr(state, '\t') ? strrchr(state, '\t') + 1 : state + 7;   /* sending<TAB>protocol<TAB>name */
+        while (*name == ' ') name++;
+        snprintf(out, size, "%s", *name ? name : "Network");
+        return;
+    }
+    ctl(route, sizeof(route), NULL, "route", NULL, NULL);
+    route[strcspn(route, "\r\n")] = 0;
+    if (!strncmp(route, "bluealsa", 8))
+        snprintf(out, size, "Bluetooth");
+    else if (!strcmp(route, "speaker"))
+        snprintf(out, size, "Speaker");
+    else if (!strcmp(route, "headphones"))
+        snprintf(out, size, "Wired headphones");
+    else
+        snprintf(out, size, "This player");
+}
+
+/* Music plays on: every output in one list, the current one marked.
+ *   Automatic        the Y2: headphones when plugged in, else the speaker
+ *   Speaker          the Y2's speaker, even with headphones plugged in
+ *   Wired headphones the headphone jack, even with nothing plugged in
+ *   Bluetooth        paired and connected audio devices (choosing one
+ *                    connects it and sends the music there)
+ *   Network          AirPlay, DLNA and Cast receivers from the last search
+ *                    (shown at once; a new search runs in the background)
+ * Choosing a local output stops a network sender; choosing a receiver
+ * starts one. */
+static void output_page(void)
+{
+    static char keys[MAX_ITEMS][64], labels[MAX_ITEMS][64];
+    int sel = 0;
+    char kick[64];
+
+    ctl(kick, sizeof(kick), NULL, "wireless-refresh", NULL, NULL);
+    for (;;) {
+        char route[256], state[512], bt[8192], net[8192];
+        struct item it[MAX_ITEMS];
+        int n = 0, sending;
+
+        ctl(route, sizeof(route), NULL, "route", NULL, NULL);
+        route[strcspn(route, "\r\n")] = 0;
+        ctl(state, sizeof(state), NULL, "wireless-state", NULL, NULL);
+        sending = !strncmp(state, "sending", 7);
+        int automatic = !route[0] || !strcmp(route, "default");
+        const char *mark = "Playing";
+
+        int i = add(it, &n, 1, 'A', !sending && automatic ? mark : NULL, "Automatic");
+        if (i >= 0) snprintf(keys[i], sizeof(keys[i]), "%s", "");
+        i = add(it, &n, 1, 'L', !sending && !strcmp(route, "speaker") ? mark : NULL, "Speaker");
+        if (i >= 0) snprintf(keys[i], sizeof(keys[i]), "speaker");
+        i = add(it, &n, 1, 'L', !sending && !strcmp(route, "headphones") ? mark : NULL, "Wired headphones");
+        if (i >= 0) snprintf(keys[i], sizeof(keys[i]), "headphones");
+
+        /* Bluetooth: connected and paired audio devices */
+        ctl(bt, sizeof(bt), NULL, "bt-list", NULL, NULL);
+        for (char *line = bt; *line; line += strcspn(line, "\n") + (line[strcspn(line, "\n")] != 0)) {
+            char buf[160], *f[4];
+            snprintf(buf, sizeof(buf), "%.*s", (int)strcspn(line, "\n"), line);
+            if (fields(buf, f, 4) != 4 || strcmp(f[2], "audio") || !strpbrk(f[1], "PC"))
+                continue;
+            int on = !sending && strstr(route, f[0]) != NULL;
+            i = add(it, &n, 1, 'B', on ? mark : "Bluetooth", "%s", f[3]);
+            if (i < 0) break;
+            snprintf(keys[i], sizeof(keys[i]), "%s", f[0]);
+            snprintf(labels[i], sizeof(labels[i]), "%s", f[3]);
+        }
+
+        /* Network receivers from the last discovery */
+        ctl(net, sizeof(net), NULL, "wireless-cached", NULL, NULL);
+        for (char *line = strtok(net, "\n"); line; line = strtok(NULL, "\n")) {
+            char *f[5];
+            if (fields(line, f, 5) < 3 || !f[0][0])
+                continue;
+            int on = sending && strstr(state, f[2]) != NULL;
+            char proto[24];
+            snprintf(proto, sizeof(proto), "%s", !strcmp(f[1], "airplay") ? "AirPlay" :
+                     !strcmp(f[1], "dlna") ? "DLNA" : !strcmp(f[1], "cast") ? "Cast" : f[1]);
+            i = add(it, &n, 1, 'N', on ? mark : proto, "%s", f[2]);
+            if (i < 0) break;
+            snprintf(keys[i], sizeof(keys[i]), "%s", f[0]);
+            snprintf(labels[i], sizeof(labels[i]), "%s", f[2]);
+        }
+        add(it, &n, 1, 'S', NULL, "Search for receivers");
+        add(it, &n, 1, 'Q', NULL, "Done");
+
+        int k = choose("Music plays on", it, n, &sel);
+        if (k < 0 || it[k].tag == 'Q')
+            return;
+        if (it[k].tag == 'S') {
+            message("Searching", "Looking for AirPlay, DLNA and Cast receivers...", 0);
+            ctl(net, sizeof(net), NULL, "wireless-list", NULL, NULL);
+            continue;
+        }
+        if (it[k].tag == 'A' || it[k].tag == 'L') {
+            if (sending)
+                ctl(kick, sizeof(kick), NULL, "wireless-stop", NULL, NULL);
+            act("Music", "Switching...", NULL, "route", keys[k][0] ? keys[k] : "", NULL);
+            continue;
+        }
+        if (it[k].tag == 'B') {
+            if (sending)
+                ctl(kick, sizeof(kick), NULL, "wireless-stop", NULL, NULL);
+            if (act("Connecting", "Keep the headphones on and near the player.", NULL,
+                    "bt-connect", keys[k], NULL))
+                message("Music plays on", labels[k], 1500);
+            continue;
+        }
+        if (it[k].tag == 'N' &&
+            act("Wireless", "Connecting...", NULL, "wireless-start", keys[k], NULL))
+            message("Music plays on", labels[k], 1500);
+    }
+}
+
 /* The top page: the two radios and where the music plays. */
 static void top_page(void)
 {
     int sel = 0;
     for (;;) {
         char route[256];
-        struct item it[4];
+        struct item it[8];
         int n = 0;
 
-        ctl(route, sizeof(route), NULL, "route", NULL, NULL);
-        route[strcspn(route, "\n")] = 0;
+        output_now(route, sizeof(route));
         add(it, &n, 1, 'b', NULL, "Bluetooth");
         add(it, &n, 1, 'w', NULL, "Wi-Fi");
-        add(it, &n, 1, 'a', strstr(route, "bluealsa") ? "Bluetooth" : "This player", "Music plays on");
+        add(it, &n, 1, 's', NULL, "Wireless audio");
+        add(it, &n, 1, 'a', route, "Music plays on");
         add(it, &n, 1, 'q', NULL, "Done");
         int k = choose("Wireless", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
@@ -734,12 +1067,10 @@ static void top_page(void)
             bluetooth_page();
         if (it[k].tag == 'w')
             wifi_page();
-        if (it[k].tag == 'a') {
-            if (strstr(route, "bluealsa"))
-                act("Music", "Back to this player...", NULL, "route", "", NULL);
-            else
-                bluetooth_page();   /* choosing headphones is done on their page */
-        }
+        if (it[k].tag == 's')
+            wireless_page();
+        if (it[k].tag == 'a')
+            output_page();
     }
 }
 
@@ -747,15 +1078,15 @@ static void top_page(void)
  * signal): what a real iPod shows while a computer has its disk. */
 static void usb_screen(const char *guest)
 {
-    int rockbox = guest && !strcmp(guest, "rockbox");
-    fill(0, 0, panel.width, panel.height, C_BACK);
-    fill(0, 0, panel.width, TITLE_H, C_TITLE);
+    int rockbox = guest && !strncmp(guest, "rockbox", 7);
     const char *title = rockbox ? "USB mode" : "Connected";
-    text((panel.width - (int)strlen(title) * CHAR_W) / 2, 8, title, 0, C_TEXT);
     const char *big = rockbox ? "Drive on computer" : "Do not disconnect.";
-    text((panel.width - (int)strlen(big) * CHAR_W) / 2, panel.height / 2 - ROW_H, big, 0, C_TEXT);
     const char *hint = rockbox ? "Eject it to go back." : "Eject before disconnecting.";
-    text((panel.width - (int)strlen(hint) * CHAR_W) / 2, panel.height / 2 + 8, hint, 0, C_DIM);
+    frame(title);
+    int w = text_width(&UI_ROW, big);
+    text((panel.width - w) / 2, panel.height / 2, big, panel.width, C_TEXT);
+    w = text_width(&UI_SMALL, hint);
+    text_f(&UI_SMALL, (panel.width - w) / 2, panel.height / 2 + 34, hint, C_DIM, panel.width);
     panel_present();
     if (!test_dir)
         for (;;)
@@ -783,6 +1114,8 @@ int main(int argc, char **argv)
         bluetooth_page();
     else if (argc > 1 && !strcmp(argv[1], "wifi"))
         wifi_page();
+    else if (argc > 1 && !strcmp(argv[1], "wireless"))
+        wireless_page();
     else
         top_page();
     return 0;

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Reborn
+Comment=Start Reborn, the music player
+Exec=/usr/bin/iridium-switch linux
+Icon=multimedia-player
+Terminal=false
+Categories=AudioVideo;Player;

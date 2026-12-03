@@ -28,26 +28,56 @@
 #   wifi-join SSID           joins; a passphrase, if any, is read from stdin so
 #                            it never appears in the process list
 #   wifi-forget ID
-#   notes-render             write the text of the Bluetooth notes that the
-#                            iPod's Notes reader shows (see below)
-#   note-action N            do what opening note N asked for, then render
+#   wireless-list            ID<TAB>PROTO<TAB>NAME<TAB>HOST<TAB>PORT
+#   wireless-state           state<TAB>[protocol<TAB>receiver]
+#   wireless-start ID        start the sender; "ok" when it is streaming;
+#                            also airplay:HOST:PORT, cast:HOST:PORT, dlna:URL
+#   wireless-stop            stop the sender
 #
-# The Bluetooth notes put this menu inside the iPod's own interface: Extras >
-# Notes > Bluetooth is a note whose links are the actions and the devices,
-# and the vPod runtime serves each note's text from NOTES (written here) and
-# reports which note was opened (podium-emulator runs note-action). The
-# action numbers are those of the runtime's note_hook.h.
+# Per-fork extension state. The guest firmware, Reborn and Rockbox still keep
+# their own settings where they always have; this script only puts our added
+# wireless list and audio route under one folder per foreground system:
+#   /data/podium/config/{ipod,rockbox,rockbox-<id>,reborn}
+# The mode file is written by the boot selector, and PODIUM_CONFIG_DIR (set by
+# the front end or Reborn watcher) wins when present. The layout is documented
+# in docs/WIRELESS.md. A Bluetooth route is per fork too.
 set -u
 
-ROUTE=/data/podium/audio-route
-WPA="wpa_cli -i wlan0"
 export LC_ALL=C
+if [ -z "${PODIUM_CONFIG_DIR:-}" ]; then
+    mode=${PODIUM_MODE:-$(cat /data/podium/mode 2>/dev/null | tr -d '\r\n')}
+    case "$mode" in
+    linux|reborn|'') name=reborn;;
+    ipod) name=ipod;;
+    rockbox) name=rockbox;;
+    rockbox:*)
+        suffix=${mode#rockbox:}
+        case "$suffix" in
+        ''|*[!abcdefghijklmnopqrstuvwxyz0123456789-]*) name=rockbox;;
+        *) name="rockbox-$suffix";;
+        esac;;
+    *) name=$(printf '%s' "$mode" | tr -c 'abcdefghijklmnopqrstuvwxyz0123456789-' '-');;
+    esac
+    [ -n "$name" ] || name=default
+    PODIUM_CONFIG_DIR="/data/podium/config/$name"
+fi
+case "$PODIUM_CONFIG_DIR" in
+/*) ;;
+*) PODIUM_CONFIG_DIR="/data/podium/config/$PODIUM_CONFIG_DIR";;
+esac
+mkdir -p "$PODIUM_CONFIG_DIR"
+PODIUM_WIRELESS_DIR=${PODIUM_WIRELESS_DIR:-"$PODIUM_CONFIG_DIR/wireless"}
+export PODIUM_CONFIG_DIR PODIUM_WIRELESS_DIR
+ROUTE="$PODIUM_CONFIG_DIR/audio-route"
+WPA="wpa_cli -i wlan0"
 
 ok() { echo ok; exit 0; }
 fail() { printf 'error\t%s\n' "$*"; exit 1; }
 
 # Run bluetoothctl for one command; it ends by itself in non-interactive use.
-btctl() { timeout 20 bluetoothctl "$@" 2>/dev/null; }
+# A headset that is off or out of range must not hold the menu for a minute:
+# each command is bounded, and bt-connect gives up after two attempts.
+btctl() { timeout 10 bluetoothctl "$@" 2>/dev/null; }
 
 # Device facts from "bluetoothctl info": the value of one "Key: value" line.
 info_field() { printf '%s\n' "$1" | sed -n "s/^[[:space:]]*$2: //p" | head -n1; }
@@ -60,73 +90,7 @@ route_set() {
     else rm -f "$ROUTE"; fi
 }
 
-NOTES=/run/podium-notes
-SLOTS=$NOTES/slots          # menu row N -> device address, written by notes-render
-
-# Write note $1 in NOTES (from stdin), replacing it in one step.
-note() { mkdir -p "$NOTES" && cat > "$NOTES/$1.new" && mv -f "$NOTES/$1.new" "$NOTES/$1"; }
-
-# The menu note and the action notes, from the radios' state now.
-render() {
-    mkdir -p "$NOTES"
-    power=$("$0" bt-state | cut -f2)
-    route=$(cat "$ROUTE" 2>/dev/null)
-    : > "$SLOTS.new"
-    {
-        echo "<title>Bluetooth</title>"
-        if [ "$power" != on ]; then
-            echo "Bluetooth is off."
-            echo
-            echo '<a href=".bt/On.txt">Turn Bluetooth On</a>'
-        else
-            playing="this iPod"
-            echo
-            echo '<a href=".bt/Search.txt">Search for Headphones</a>'
-            n=0
-            "$0" bt-list | while IFS="$(printf '\t')" read -r addr flags kind name; do
-                case "$flags" in *P*|*C*) ;; *) [ "$kind" = audio ] || continue;; esac
-                n=$((n + 1)); [ $n -le 8 ] || break
-                state=
-                case "$flags" in *C*) state=" (Connected)";; *P*) state=" (Paired)";; esac
-                case "$route" in *"$addr"*) state=" (Playing)";; esac
-                printf '<a href=".bt/Device %d.txt">%s%s</a>\n' $n "$name" "$state"
-                printf '%d\t%s\t%s\n' $n "$addr" "$name" >> "$SLOTS.new"
-                printf 'Connecting to %s...\n\nMusic moves to %s when it is connected. Press Menu to go back.\n' "$name" "$name" | note "Device $n.txt"
-            done
-            case "$route" in bluealsa*) echo '<a href=".bt/Here.txt">Play on this iPod</a>';; esac
-            echo
-            echo "Select headphones to pair and play through them. Hold Left and Right for Wi-Fi and Bluetooth settings."
-        fi
-    } | note Bluetooth.txt
-    mv -f "$SLOTS.new" "$SLOTS"
-    printf 'Searching for headphones...\n\nPut your headphones in pairing mode. Press Menu, wait a few seconds and open Bluetooth again.\n' | note Search.txt
-    printf 'Turning Bluetooth on...\n\nPress Menu and open Bluetooth again.\n' | note On.txt
-    printf 'Bluetooth is turning off. Music plays on this iPod.\n\nPress Menu to go back.\n' | note Off.txt
-    printf 'Music plays on this iPod again.\n\nPress Menu to go back.\n' | note Here.txt
-}
-
 case "${1:-}" in
-notes-render)
-    render
-    exit 0;;
-note-action)
-    # One action at a time (a press while pairing waits for it).
-    lock=/run/podium-notes.lock
-    for _ in $(seq 1 60); do mkdir "$lock" 2>/dev/null && break; sleep 1; done
-    trap 'rmdir "$lock" 2>/dev/null' EXIT
-    case "${2:-}" in
-    1) ;;                                           # the menu was opened: just refresh
-    2) "$0" bt-scan 10 > /dev/null;;
-    3) "$0" bt-power on > /dev/null;;
-    4) "$0" route "" > /dev/null; "$0" bt-power off > /dev/null;;
-    5) "$0" route "" > /dev/null;;
-    1[6-9]|2[0-4])                                  # 0x10 + 1..8: a device row
-        n=$(( ${2} - 16 ))
-        addr=$(awk -F'\t' -v n="$n" '$1 == n {print $2}' "$SLOTS" 2>/dev/null)
-        [ -n "$addr" ] && "$0" bt-connect "$addr" > /dev/null 2>&1;;
-    esac
-    render
-    exit 0;;
 bt-state)
     case "$(btctl show | sed -n 's/^[[:space:]]*Powered: //p' | head -n1)" in
     yes) printf 'power\ton\n';;
@@ -163,6 +127,13 @@ bt-connect)
     # after a restart) while the adapter is not pairable: make it pairable.
     btctl pairable on >/dev/null
     info=$(btctl info "$addr")
+    # Already connected: the menu may be re-entered after the radio daemon or
+    # the headphones reconnected by themselves. Do not wait on connect again.
+    if [ "$(info_field "$info" Connected)" = yes ]; then
+        mkdir -p /data/bluetooth && printf '%s\n' "$addr" > /data/bluetooth/preferred-audio
+        route_set "bluealsa:DEV=$addr,PROFILE=a2dp"
+        ok
+    fi
     # Paired but not bonded is such a pairing without a key: pair again.
     if [ "$(info_field "$info" Paired)" = yes ] && [ "$(info_field "$info" Bonded)" = no ]; then
         btctl remove "$addr" >/dev/null
@@ -178,11 +149,17 @@ bt-connect)
     fi
     btctl trust "$addr" >/dev/null
     connected=
-    for _ in 1 2 3; do
+    for _ in 1 2; do
         btctl connect "$addr" | grep -q -iE 'connection successful|already connected' && { connected=1; break; }
-        sleep 2
+        # Some controllers connect the audio link but report the attempt as
+        # failed. Ask BlueZ for the state before retrying or giving up.
+        info=$(btctl info "$addr")
+        [ "$(info_field "$info" Connected)" = yes ] && { connected=1; break; }
+        sleep 1
     done
-    [ -n "$connected" ] || fail "connected to the pairing but not to the audio; try again"
+    [ -n "$connected" ] ||
+        fail "the headphones did not connect. Turn them on, keep them near the player, and check they are not connected to a phone."
+    # Y2Linux's radio daemon reconnects the preferred audio device at power-on.
     # Y2Linux's radio daemon reconnects the preferred audio device at power-on.
     mkdir -p /data/bluetooth && printf '%s\n' "$addr" > /data/bluetooth/preferred-audio
     route_set "bluealsa:DEV=$addr,PROFILE=a2dp"
@@ -257,6 +234,52 @@ wifi-forget)
     id=${2:-}; [ -n "$id" ] || fail usage
     $WPA remove_network "$id" | grep -q OK || fail "no such network"
     $WPA save_config >/dev/null 2>&1 || :
+    ok;;
+wireless-list)
+    mkdir -p "$PODIUM_WIRELESS_DIR"
+    # Discovery is passive and bounded: SSDP and mDNS each get their window.
+    timeout 15 /usr/bin/podium-wireless --discover --timeout 2500 \
+        2>>"$PODIUM_WIRELESS_DIR/log" || fail "the discovery helper is missing or failed"
+    ;;
+wireless-cached)
+    # The receivers of the last discovery, at once (the menu shows these
+    # first and refreshes in the background).
+    cat "$PODIUM_WIRELESS_DIR/devices.tsv" 2>/dev/null || :;;
+wireless-refresh)
+    # A new discovery in the background; it rewrites devices.tsv when done.
+    mkdir -p "$PODIUM_WIRELESS_DIR"
+    # Not while another discovery runs (a sender may run: it does not count).
+    if [ -x /usr/bin/podium-wireless ] && ! ps -o args 2>/dev/null | grep -q "[p]odium-wireless --discover"; then
+        setsid timeout 15 /usr/bin/podium-wireless --discover --timeout 2500 \
+            >/dev/null 2>>"$PODIUM_WIRELESS_DIR/log" </dev/null &
+    fi
+    ok;;
+wireless-state)
+    if [ -s "$PODIUM_WIRELESS_DIR/state" ]; then
+        cat "$PODIUM_WIRELESS_DIR/state"
+    else
+        echo idle
+    fi;;
+wireless-start)
+    id=${2:-}; [ -n "$id" ] || fail usage
+    [ -x /usr/bin/podium-wireless ] || fail "the wireless sender is not installed"
+    # One sender at a time; --stop is idempotent. setsid keeps it alive after
+    # this short-lived menu action returns.
+    /usr/bin/podium-wireless --stop >/dev/null 2>&1 || :
+    mkdir -p "$PODIUM_WIRELESS_DIR"
+    setsid /usr/bin/podium-wireless --send "$id" \
+        >"$PODIUM_WIRELESS_DIR/start.log" 2>&1 </dev/null &
+    for _ in $(seq 1 40); do
+        state=$(cat "$PODIUM_WIRELESS_DIR/state" 2>/dev/null)
+        case "$state" in
+        sending*) ok;;
+        error*) fail "$(printf '%s' "$state" | cut -f2-)";;
+        esac
+        sleep 0.25
+    done
+    fail "the receiver did not start";;
+wireless-stop)
+    /usr/bin/podium-wireless --stop >/dev/null 2>&1 || :
     ok;;
 *)
     sed -n '2,32p' "$0" >&2; exit 2;;

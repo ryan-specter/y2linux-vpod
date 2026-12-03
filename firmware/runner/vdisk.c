@@ -57,7 +57,6 @@ struct node {
     uint32_t first, nclusters;
     struct node *parent, *child, *next;
     uint8_t *dir;               /* a folder: its entries, nclusters clusters */
-    int trigger;                /* a file whose reading opens a Linux menu (vdisk_trigger) */
 };
 
 struct run { uint32_t first, n; struct node *node; };
@@ -114,22 +113,11 @@ static void node_free(struct node *n) {
     }
 }
 
-/* A hook into Linux without patching the guest: a note in the Notes folder
- * whose name starts with "Bluetooth" opens the radio menu when the guest
- * reads it (Extras > Notes > Bluetooth & Wi-Fi). The caller sets the hook. */
-void (*vdisk_trigger)(void);
-
-static int is_trigger(const struct node *n) {
-    return n->name && n->parent && n->parent->name && !strcasecmp(n->parent->name, "Notes") &&
-           !strncasecmp(n->name, "Bluetooth", 9);
-}
-
 static void set_file(struct node *n, const char *host, const struct stat *st) {
     free(n->host);
     n->host = strdup(host);
     n->size = (uint64_t)st->st_size;
     n->mtime = st->st_mtime;
-    n->trigger = is_trigger(n);
 }
 
 static void scan(const char *path, struct node *dir) {
@@ -597,7 +585,6 @@ static void read_volume(uint32_t v, uint8_t *s) {
     struct node *n = r->node;
     if (n->is_dir) { memcpy(s, n->dir + off, SECTOR); return; }
     if (off >= n->size) return;
-    if (n->trigger && vdisk_trigger) vdisk_trigger();
     int fd = host_fd(n);
     if (fd >= 0 && pread(fd, s, SECTOR, (off_t)off) < 0) memset(s, 0, SECTOR);
 }

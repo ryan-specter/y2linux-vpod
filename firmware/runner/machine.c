@@ -1,7 +1,7 @@
 /* native-runner: the machine. Guest memory map, loader, capture and
  * snapshot loading. The devices are in dev_*.c, the CPU side in cpu.c.
  *
- * Guest DRAM is a file, mapped at the guest's own addresses: 0x10000000,
+ * Guest DRAM is memory, mapped at the guest's own addresses: 0x10000000,
  * and after the firmware's remap also 0x0 and the alias addresses. Device
  * registers stay unmapped, so each access faults into cpu.c, which calls
  * the bus functions in this file.
@@ -12,9 +12,10 @@
 #include <linux/fs.h>
 #include <sys/ioctl.h>
 #include "dev.h"
+#include "dram_backing.h"
 #include "frameout.h"
 #include "hle.h"
-#include "note_hook.h"
+#include "rb_root.h"
 #include "usb_bridge.h"
 #include "privtrap.h"
 #include "pv.h"
@@ -32,9 +33,6 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
-#ifdef __ANDROID__
-#include <linux/ashmem.h>
-#endif
 
 #ifndef RUNNER_TMP
 #define RUNNER_TMP "/data/local/tmp/"
@@ -69,8 +67,7 @@ static uint32_t hw_revision(void) {
     return e ? (uint32_t)strtoul(e, NULL, 0) : HW_REVISION;
 }
 static int g_low_mapped;            /* the low window and the aliases are mapped */
-static int g_dram_fd = -1;
-static int g_dram_ashmem;               /* 1: DRAM is ashmem, guest-dram.bin is only the snapshot copy */
+static struct dram_backing g_dram = { .fd = -1 };   /* guest DRAM: see dram_backing.h */
 static uint8_t nor_buf[NOR_SIZE];   /* NOR flash: the low window before the remap */
 static int g_snap_saved;
 static struct gctx g_snap_ctx;
@@ -214,7 +211,7 @@ void mach_remap_dram(void) {
      * the vectors and the code beside them run natively (mach_page0). */
     errno = 0;
     void *p0 = mmap((void *)(uintptr_t)0x0, LOW_WINDOW, PROT_READ | PROT_WRITE | PROT_EXEC,
-                    MAP_SHARED | MAP_FIXED, g_dram_fd, 0);
+                    MAP_SHARED | MAP_FIXED, g_dram.fd, 0);
     int p0_errno = errno;               /* read now: a later success leaves it stale */
     if (p0 != MAP_FAILED) {
         g_page0 = 1;
@@ -228,7 +225,7 @@ void mach_remap_dram(void) {
         if (mf) { if (fscanf(mf, "%d", &minaddr) != 1) minaddr = -1; fclose(mf); }
         errno = 0;
         void *probe = mmap((void *)(uintptr_t)0x0, 4096, PROT_READ | PROT_WRITE,
-                           MAP_SHARED | MAP_FIXED, g_dram_fd, 0);
+                           MAP_SHARED | MAP_FIXED, g_dram.fd, 0);
         int probe_errno = errno;
         int probe_ok = probe != MAP_FAILED;
         if (probe_ok) munmap(probe, 4096);
@@ -237,14 +234,14 @@ void mach_remap_dram(void) {
                 strerror(p0_errno), probe_ok ? "ok" : strerror(probe_errno),
                 minaddr, (int)getuid());
         if (mmap((void *)(uintptr_t)PAGE0_END, LOW_WINDOW - PAGE0_END, PROT_READ | PROT_WRITE | PROT_EXEC,
-                 MAP_SHARED | MAP_FIXED, g_dram_fd, PAGE0_END) == MAP_FAILED) {
+                 MAP_SHARED | MAP_FIXED, g_dram.fd, PAGE0_END) == MAP_FAILED) {
             perror("map low window");
             exit(1);
         }
     }
     for (unsigned i = 0; i < sizeof alias / sizeof alias[0]; i++)
         if (mmap((void *)(uintptr_t)alias[i], GUEST_DRAM_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC,
-                 MAP_SHARED | MAP_FIXED, g_dram_fd, 0) == MAP_FAILED) {
+                 MAP_SHARED | MAP_FIXED, g_dram.fd, 0) == MAP_FAILED) {
             perror("map DRAM alias");
             exit(1);
         }
@@ -271,7 +268,9 @@ void mach_disk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
     memset(buf, 0, (size_t)n * 512);
     if (fd >= 0 && pread(fd, buf, (size_t)n * 512, (off_t)(lba * 512)) < 0)
         fprintf(stderr, "ide: read error at sector %llu\n", (unsigned long long)lba);
-    if (!g_dev_replay) note_hook_read(lba, n, buf);
+    if (!g_dev_replay) {
+        rb_root_read(lba, n, buf);              /* this Rockbox build's own /.rockbox */
+    }
 }
 
 uint64_t mach_disk_sectors(void) {
@@ -299,25 +298,6 @@ uint64_t mach_disk_sectors(void) {
  * layout stays the same. */
 #define OVERLAY_MAGIC 0x31564f56u           /* "VOV1" */
 
-/* The guest opened the Bluetooth note: ask the front end for the radio
- * menu. The note is read in several pieces, and reading it again on the way
- * back must not reopen the menu, so one request per RADIO_NOTE_GAP_S. */
-#define RADIO_NOTE_GAP_S 3
-static void radio_note_read(void) {
-    static time_t last;
-    time_t now = time(NULL);
-    if (g_dev_replay || now - last < RADIO_NOTE_GAP_S) return;
-    last = now;
-    frameout_event(FRAMEOUT_EVENT_RADIO, 0);
-}
-
-/* A hooked note was read (note_hook.c): pass its action to the front end,
- * which runs it in Linux. The radio event carries 0x100 + the action, so it
- * is never one of the menu pages 0-2. */
-static void note_action(int action) {
-    if (!g_dev_replay) frameout_event(FRAMEOUT_EVENT_RADIO, 0x100u + (uint32_t)action);
-}
-
 int runner_open_vdisk(struct runner *r) {
     (void)r;
     const char *root = getenv("VDISK");
@@ -332,7 +312,6 @@ int runner_open_vdisk(struct runner *r) {
         cfg.free_bytes = (uint64_t)fs.f_bavail * (uint64_t)fs.f_bsize;
     }
     if (vdisk_open(&cfg)) return -1;
-    vdisk_trigger = radio_note_read;
     fprintf(stderr, "vdisk: %s, %llu MB, layout %08x\n", root,
             (unsigned long long)(vdisk_sectors() >> 11), vdisk_layout_id());
     return 0;
@@ -364,7 +343,7 @@ static void overlay_file(int save) {
 /* ---------- snapshot ----------
  * guest-dram.bin has DRAM, snap.bin the rest: CPU state, IRAM and the device
  * state. If snap.bin is there at the start, the runner continues from it.
- * With DRAM in ashmem, the snapshot copies DRAM to and from the file. */
+ * With DRAM in RAM, the snapshot copies DRAM to and from the file. */
 
 /* save != 0: DRAM to guest-dram.bin, else back. Returns 0 on success. */
 static int dram_copy(int save) {
@@ -396,8 +375,8 @@ static void snapshot_save(const struct arm_cpu *c, const struct vcpu *v) {
     if (fflush(f) != 0 || fsync(fileno(f)) != 0) bad = 1;
     fclose(f);
     if (!bad) {
-        if (g_dram_ashmem) bad = dram_copy(1);
-        else fsync(g_dram_fd);
+        if (g_dram.ram) bad = dram_copy(1);
+        else fsync(g_dram.fd);
     }
     if (bad) { fprintf(stderr, "snapshot: write error\n"); return; }
     char tmp[512];
@@ -422,37 +401,12 @@ static int snapshot_load(void) {
              !snap_rw(f, (void *)(uintptr_t)GUEST_IRAM_BASE, GUEST_IRAM_SIZE, 0) && !dev_snapshot(f, 0) &&
              !cpu_cop_snapshot(f, 0);
     fclose(f);
-    if (ok && g_dram_ashmem && dram_copy(0)) ok = 0;
+    if (ok && g_dram.ram && dram_copy(0)) ok = 0;
     if (!ok) fprintf(stderr, "snapshot: snap.bin is not usable, ignored\n");
     return ok;
 }
 
 /* ---------- load ---------- */
-
-/* Guest DRAM is shared memory: the aliases map the same memory at more than
- * one address. ashmem keeps it in RAM. As a file on /data, the kernel wrote
- * the 64 MB back to flash all the time, and a store to a page under
- * write-back waited for the flash: the audio had stalls of up to 150 ms.
- * DRAM_FILE=1 (or a kernel without ashmem) uses the file guest-dram.bin. */
-static int dram_open(void) {
-#ifdef ASHMEM_SET_SIZE
-    if (!getenv("DRAM_FILE")) {
-        int fd = open("/dev/ashmem", O_RDWR);
-        if (fd >= 0) {
-            char name[ASHMEM_NAME_LEN] = "guest-dram";
-            if (ioctl(fd, ASHMEM_SET_NAME, name) == 0 && ioctl(fd, ASHMEM_SET_SIZE, (size_t)GUEST_DRAM_SIZE) == 0) {
-                g_dram_ashmem = 1;
-                return fd;
-            }
-            close(fd);
-        }
-        fprintf(stderr, "loader: no ashmem (%s): DRAM is the file guest-dram.bin\n", strerror(errno));
-    }
-#endif
-    int fd = open(rpath("guest-dram.bin"), O_RDWR | O_CREAT, 0600);
-    if (fd < 0 || ftruncate(fd, GUEST_DRAM_SIZE) != 0) return -1;
-    return fd;
-}
 
 /* Address ranges of the firmware image that hold code (retailOS 5G, the osos
  * build of 2013): the text segment and the load image of the IRAM code.
@@ -598,9 +552,9 @@ int runner_load_osos(struct runner *r, const char *path) {
     /* main() made sure that no host mapping uses a guest address range */
     if (mmap((void *)(uintptr_t)GUEST_IRAM_BASE, GUEST_IRAM_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC,
              MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) return -1;
-    if ((g_dram_fd = dram_open()) < 0) return -1;
+    if (dram_backing_open(&g_dram, GUEST_DRAM_SIZE, rpath("guest-dram.bin")) < 0) return -1;
     void *p = mmap((void *)(uintptr_t)GUEST_DRAM_BASE, GUEST_DRAM_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC,
-                   MAP_SHARED | MAP_FIXED, g_dram_fd, 0);
+                   MAP_SHARED | MAP_FIXED, g_dram.fd, 0);
     if (p == MAP_FAILED) return -1;
     update_direct();
     static_code_ranges();
@@ -680,7 +634,7 @@ int mach_probe_hit(uint32_t pc, uint32_t lr) {
 int runner_load_disk(struct runner *r, const char *path) {
     r->disk_fd = open(path, O_RDWR);
     if (r->disk_fd < 0) return -1;
-    note_hook_init(note_action);            /* Extras > Notes > Bluetooth on the real disk */
+    rb_root_init();                         /* ROCKBOX_ROOT: a Rockbox build's own folder */
     return 0;
 }
 

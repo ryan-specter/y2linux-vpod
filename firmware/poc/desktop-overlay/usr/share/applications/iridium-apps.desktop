@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Applications
+Comment=Every application on this desktop
+Exec=pcmanfm menu://applications/
+Icon=applications-other
+Terminal=false

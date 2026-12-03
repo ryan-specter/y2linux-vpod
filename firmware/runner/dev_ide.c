@@ -18,6 +18,7 @@
  * starts from the same disk. Set DISK_WRITE=1 to write the image.
  */
 #include "dev.h"
+#include "rb_root.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -137,8 +138,11 @@ static void disk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
     if (disk_write_through < 0) disk_write_through = getenv("DISK_WRITE") != NULL;
     if (disk_write_through) {
         int fd = mach_disk_fd();
-        if (fd >= 0 && pwrite(fd, buf, (size_t)n * 512, (off_t)(lba * 512)) < 0)
+        uint8_t *copy;
+        const uint8_t *out = rb_root_write(lba, n, buf, &copy);   /* undo the .rockbox exchange */
+        if (fd >= 0 && pwrite(fd, out, (size_t)n * 512, (off_t)(lba * 512)) < 0)
             fprintf(stderr, "ide: write error at sector %llu\n", (unsigned long long)lba);
+        free(copy);
         return;
     }
     for (uint32_t i = 0; i < n; i++) {

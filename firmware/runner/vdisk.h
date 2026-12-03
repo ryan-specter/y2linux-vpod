@@ -28,8 +28,5 @@ void vdisk_read(uint64_t lba, uint32_t n, uint8_t *buf);
  * overlay) fit only the same layout */
 uint32_t vdisk_layout_id(void);
 
-/* Called when the guest reads a trigger file (a note in Notes whose name
- * starts with "Bluetooth"); NULL: nothing. */
-extern void (*vdisk_trigger)(void);
 
 #endif

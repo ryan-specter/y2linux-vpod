@@ -1,0 +1,143 @@
+#!/bin/sh
+# iridium-vpod: show the vPod drive's music volume to a Linux experience.
+#
+# The vPod drive is a whole iPod disk inside /dev/mmcblk1p2: its own
+# partition table, a small firmware partition and the FAT32 data volume
+# (partition 2) that holds iPod_Control and the music. The iPod systems use
+# it as their disk. Reborn and the desktop see that data volume through a
+# loop device here, while no iPod system runs (Iridium runs one experience
+# at a time, so the volume never has two writers).
+#
+# Usage:
+#   iridium-vpod mount DIR [ro|rw] [UID GID]   mount the volume at DIR
+#                                              (read-only by default; files
+#                                              owned by UID:GID)
+#   iridium-vpod umount DIR                    flush and release it
+#   iridium-vpod offset                        the volume's byte offset
+#   iridium-vpod share                         show the volume over MTP: mount
+#                                              it read-write at
+#                                              /media/internal/music, which
+#                                              the MTP responder serves as its
+#                                              own storage while something is
+#                                              mounted there (only while no
+#                                              iPod system, desktop or other
+#                                              mount uses the drive). A mount
+#                                              inside the SD card's tree made
+#                                              the responder drop the SD card.
+#   iridium-vpod unshare                       take that folder away again
+#
+# Only one read-write user at a time: "mount" and disk mode take the MTP
+# share away first, and "share" refuses while anything else has the drive.
+#
+# It refuses when an iPod system runs or when the drive is on USB (disk
+# mode). Exit status 0 on success; 1 when it did nothing (no drive, no loop
+# support, refused). Log: /data/podium/logs/vpod-mount.log.
+set -u
+umask 022
+
+DEV=${IRIDIUM_VPOD_DEV:-/dev/mmcblk1p2}
+KMOD=${IRIDIUM_KMOD:-/data/podium/kmod}
+RUN=/run/iridium
+LOG=/data/podium/logs/vpod-mount.log
+
+# One line to the log with the time.
+log() { echo "$(date '+%F %T') vpod: $*" >> "$LOG"; }
+
+# The state file that remembers which loop device serves DIR.
+state_of() { echo "$RUN/vpod$(echo "$1" | tr '/' '_').loop"; }
+
+# The byte offset of partition 2 (its start sector at byte 470 of the
+# drive's own MBR, little-endian) times 512; nothing when there is none.
+offset() {
+    dd if="$DEV" bs=512 count=1 2>/dev/null | od -An -tu1 -j 470 -N 4 |
+        awk '{ v = $1 + $2 * 256 + $3 * 65536 + $4 * 16777216; if (v > 0) print v * 512 }'
+}
+
+# 1 while an iPod system (the runtime) runs.
+guest_running() { pidof runner-y2 >/dev/null 2>&1; }
+
+do_mount() {
+    dir=$1 mode=${2:-ro} uid=${3:-0} gid=${4:-0}
+    # Any other user takes the MTP share away first: two mounts of one FAT
+    # volume must never both write.
+    [ "$dir" != "${SHARE:-/media/internal/music}" ] && mountpoint -q "${SHARE:-/media/internal/music}" 2>/dev/null &&
+        do_umount "${SHARE:-/media/internal/music}"
+    [ -b "$DEV" ] || { log "no vPod drive at $DEV"; return 1; }
+    guest_running && { log "an iPod system is running; not mounting"; return 1; }
+    [ -f /run/podium-usb.disk ] && { log "the drive is on USB; not mounting"; return 1; }
+    mountpoint -q "$dir" 2>/dev/null && return 0
+    [ -e /dev/loop-control ] || insmod "$KMOD/loop.ko" max_loop=8 2>/dev/null
+    [ -e /dev/loop-control ] || { log "no loop support"; return 1; }
+    off=$(offset)
+    [ -n "$off" ] || { log "no data volume on the vPod drive"; return 1; }
+    mkdir -p "$RUN" "$dir"
+    loop=$(losetup -f) || return 1
+    if [ "$mode" = rw ]; then losetup -o "$off" "$loop" "$DEV"; else losetup -r -o "$off" "$loop" "$DEV"; fi || return 1
+    opts="$mode,noatime,uid=$uid,gid=$gid,fmask=0022,dmask=0022,utf8,shortname=mixed"
+    [ "$mode" = rw ] && opts="$opts,flush"
+    if mount -t vfat -o "$opts" "$loop" "$dir"; then
+        echo "$loop" > "$(state_of "$dir")"
+        log "mounted at $dir ($mode, $loop)"
+        return 0
+    fi
+    losetup -d "$loop"
+    log "the volume did not mount at $dir"
+    return 1
+}
+
+do_umount() {
+    dir=$1
+    st=$(state_of "$dir")
+    sync
+    if mountpoint -q "$dir" 2>/dev/null; then
+        umount "$dir" 2>/dev/null || umount -l "$dir"
+    fi
+    if [ -f "$st" ]; then
+        loop=$(cat "$st")
+        # The mount may have propagated to other places (Reborn's start
+        # mirrors /data/music at /media/internal/music): release them all,
+        # or the loop device and the volume stay in use.
+        for m in $(awk -v d="$loop" '$1 == d { print $2 }' /proc/mounts); do
+            umount "$m" 2>/dev/null || umount -l "$m"
+        done
+        losetup -d "$loop" 2>/dev/null
+    fi
+    rm -f "$st"
+    log "released $dir"
+    return 0
+}
+
+SHARE=${IRIDIUM_VPOD_SHARE:-/media/internal/music}
+
+# 0 when anything other than the MTP share has the volume mounted (the
+# state files of do_mount), or an iPod system or the desktop runs.
+busy() {
+    guest_running && return 0
+    pidof podium-emulator >/dev/null 2>&1 && return 0   # a guest is starting or running
+    for st in "$RUN"/vpod*.loop; do
+        [ -f "$st" ] || continue
+        [ "$st" = "$(state_of "$SHARE")" ] && continue
+        return 0
+    done
+    [ -f /run/podium-usb.disk ] && return 0
+    return 1
+}
+
+case "${1:-}" in
+share)
+    mountpoint -q "$SHARE" 2>/dev/null && exit 0
+    busy && exit 1
+    grep -q " /media/sd vfat rw" /proc/mounts || exit 1   # the card is not writable yet
+    do_mount "$SHARE" rw 0 0
+    exit $?
+    ;;
+unshare)
+    mountpoint -q "$SHARE" 2>/dev/null || { rm -f "$(state_of "$SHARE")"; exit 0; }
+    do_umount "$SHARE"
+    exit $?
+    ;;
+mount)  [ -n "${2:-}" ] || exit 2; do_mount "$2" "${3:-ro}" "${4:-0}" "${5:-0}" ;;
+umount) [ -n "${2:-}" ] || exit 2; do_umount "$2" ;;
+offset) offset ;;
+*)      sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

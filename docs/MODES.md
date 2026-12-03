@@ -152,14 +152,14 @@ modes add or remove functions instead of replacing the link:
   modules from the same kernel version and configuration
   (`firmware/poc/kmod/gadget/`), which this kernel accepts because module
   versioning and signing are off.
-- The disk presents the model its firmware belongs to (Video, Photo, Classic,
-  nano) from the profile in `/data/podium/usb-identity`; the table and the
-  host-by-host behaviour are in `USB-SYNC.md`.
 - While the drive is exported the iPod system is stopped: the computer and the
   guest must never write the same FAT file system at once.
 - Adding or removing a function needs the gadget unbound and bound again, so
   the computer sees one disconnect and reconnect (about two seconds); the SSH
   link returns by itself.
+- The disk presents the model its firmware belongs to (Video, Photo, Classic,
+  nano) from the profile in `/data/podium/usb-identity`; the table and the
+  host-by-host behaviour are in `USB-SYNC.md`.
 - `ssh_no` and `ssh_usb_no`, files on the card or in `/data/podium`, turn SSH
   off entirely or keep it on Wi-Fi only; the second leaves the USB port to the
   guest. Both take effect at the next conduit start.
@@ -278,3 +278,22 @@ cable, ends disk mode: the drive's FAT is checked, the guest starts cold
 (its library changed) and goes straight back into the same system.
 `/data/podium/usb-auto-off` turns the automatic switch off; `podium-usb`
 still switches by hand.
+
+## The vPod drive and MTP
+
+When no iPod system runs, a computer gets MTP (the SD card) and, through
+the desktop or Reborn, the player itself reaches the vPod drive. The vPod
+drive is not an MTP storage yet. `iridium-vpod share` can mount it at
+`/media/internal/music`, the path of the MTP responder's "Internal Storage",
+but the responder (umtprd 1.9.1, configured by the platform in
+`/run/y2/umtprd.conf`) reads its storages only when it starts: that storage
+is declared `notmounted`, and its runtime `-cmd:mount:` command travels over
+System V message queues, which this kernel does not have (`CONFIG_SYSVIPC`
+is off). Restarting the responder closes its FunctionFS and takes the whole
+USB gadget down, which the project rules forbid. A mount inside the SD
+card's tree is not a way round it: the responder then drops the whole SD
+card storage (seen 2026-12-01). Either a kernel with System V IPC (a boot
+image change) or a platform-approved responder restart at boot, with the
+share mounted first, would enable it. Until then the computer reaches the
+vPod drive as an iPod (disk mode with the iPod's identity) while an iPod
+system runs, which is what iTunes and libgpod sync.

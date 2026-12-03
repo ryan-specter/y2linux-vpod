@@ -38,6 +38,7 @@ import datetime
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -46,6 +47,10 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# Homebrew installs e2fsprogs (debugfs, e2fsck) keg-only on macOS.
+for _extra in ("/opt/homebrew/opt/e2fsprogs/sbin", "/usr/local/opt/e2fsprogs/sbin"):
+    if os.path.isdir(_extra) and _extra not in os.environ.get("PATH", ""):
+        os.environ["PATH"] = _extra + os.pathsep + os.environ.get("PATH", "")
 
 # The partitions this package may write, and nothing else. A release whose
 # scatter file downloads any other partition is refused.
@@ -162,13 +167,34 @@ def inject(image: Path, stage: Path, stamp: str) -> int:
         n += 1
     stamp_file = stage.parent / "STAMP"
     stamp_file.write_text(stamp + "\n")
-    cmds += [f'write "{stamp_file}" /usr/share/podium/seed/STAMP',
+    # SUMS: each seeded /data/podium file's SHA-256, so S90conduit can tell a
+    # default the owner left alone (updated) from one they changed or removed
+    # (kept as it is).
+    sums = stage.parent / "SUMS"
+    seed = stage / "data" / "podium"
+    sums.write_text("".join(
+        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(seed).as_posix()}\n"
+        for p in sorted(seed.rglob("*")) if p.is_file()) if seed.is_dir() else "")
+    cmds += [f'rm /usr/share/podium/seed/SUMS', f'write "{sums}" /usr/share/podium/seed/SUMS',
+             'sif /usr/share/podium/seed/SUMS uid 0', 'sif /usr/share/podium/seed/SUMS gid 0',
+             f'write "{stamp_file}" /usr/share/podium/seed/STAMP',
              'sif /usr/share/podium/seed/STAMP uid 0', 'sif /usr/share/podium/seed/STAMP gid 0',
              # The stock interface would start after the selector (S90reborn sorts after
              # S90conduit) and take the display: keep it, but not as a start
              # script.
              'ln /etc/init.d/S90reborn /etc/init.d/reborn.disabled',
              'unlink /etc/init.d/S90reborn']
+    # Preserve upstream /usr/libexec/reborn-splash before replacing with Iridium splash.
+    # Copy via host temp file rather than debugfs "ln" because debugfs "rm" frees the inode.
+    if (stage / "usr/libexec/reborn-splash").is_file() and exists("/usr/libexec/reborn-splash") and not exists("/usr/libexec/reborn-splash.y2linux"):
+        orig_splash = stage.parent / "reborn-splash.y2linux"
+        subprocess.run(["debugfs", "-R", f'dump "/usr/libexec/reborn-splash" "{orig_splash}"', str(image)],
+                       capture_output=True, check=True)
+        cmds += [f'write "{orig_splash}" "/usr/libexec/reborn-splash.y2linux"',
+                 'sif "/usr/libexec/reborn-splash.y2linux" mode 0100755',
+                 'sif "/usr/libexec/reborn-splash.y2linux" uid 0',
+                 'sif "/usr/libexec/reborn-splash.y2linux" gid 0']
+
     # "rm" of a file that is not there yet is reported but harmless: run the
     # removals on their own, ignoring their errors, then the rest.
     removals = "\n".join(c for c in cmds if c.startswith("rm ")) + "\n"
@@ -300,11 +326,13 @@ if __name__ == "__main__":
     sys.exit(main())
 '''
 
-GUIDE = """# Y2Linux with the vPod: flashing
+GUIDE = """# Iridium for Innioasis Y2 (built on Y2Linux & Reborn): flashing
 
-This folder is a Y2Linux {version} release whose system image also carries
-the vPod (the iPod software, Rockbox and the selector), built {date} from
-your own IPSW and Rockbox zip. It is for your own player only.
+This folder is an Iridium release (built on Y2Linux {version} and including
+Reborn, with credits in Settings -> About this player and on the boot splash)
+whose system image carries the vPod compatibility layer (iPod software and
+Rockbox), Gemini Voice/AI desktop tools, and modular self-repair (`iridium-repair`),
+built {date} from your own IPSW and Rockbox zip. It is for your own player only.
 
 What is written: BOOTIMG, RECOVERY, ANDROID (Y2ROOT.img) and USRDATA
 (Y2DATA.img), the same partitions as the plain Y2Linux release. Preloader,
@@ -337,12 +365,15 @@ reads and checks the targets without writing.) It works in one connection:
 it reads each target first and stops, with nothing written, unless it holds
 what that partition holds; every write is read back and compared.
 
-## First start
+## First start & updates
 
-The selector appears (iPod / Rockbox / Linux). The first start copies the
-vPod's files to /data/podium (about 50 MB, a few seconds). A Y2Linux
-update over Wi-Fi replaces the system image and removes the vPod again:
-flash this package (or a newer one) afterwards.
+The Iridium boot splash crediting Y2Linux & Reborn gives way to the selector
+(iPod / Rockbox / Desktop / Reborn). The first start copies vPod runtime
+files to /data/podium and snapshots Iridium's modular overlay into
+/data/iridium/overlay via `iridium-repair`. If an upstream Y2Linux/Reborn OTA
+overwrites rootfs components while retaining /data, `iridium-repair` restores
+Iridium's layer automatically without deleting upstream Reborn tools or new
+trust keys.
 """
 
 
@@ -350,25 +381,47 @@ def main() -> int:
     """Build the package folder and zip; see the module docstring."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--release", required=True, type=Path, help="unpacked Y2Linux first-install folder")
-    ap.add_argument("--ipsw", required=True, type=Path)
-    ap.add_argument("--rockbox", required=True, type=Path)
+    ap.add_argument("--ipsw", type=Path)
+    ap.add_argument("--rockbox", type=Path)
+    ap.add_argument("--seed-dir", type=Path, help="pre-extracted podium seed directory (replaces --ipsw/--rockbox)")
+    ap.add_argument("--rockbox-build", action="append", metavar="ID=ZIP[=LABEL|DESCRIPTION]",
+                    help="another Rockbox build for the selector (repeatable)")
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--no-zip", action="store_true")
     ap.add_argument("--key", default="~/.ssh/y2_ed25519",
                     help="the owner's SSH key; its .pub is installed when the player has none")
     ap.add_argument("--no-owner-key", action="store_true",
                     help="public release: install no SSH key (owners add their own later)")
+    ap.add_argument("--ssh-on", action="store_true",
+                    help="keep SSH enabled on first boot (default: off, with the removable ssh_no flag)")
     ap.add_argument("--keep-usb-network", action="store_true",
                     help="development: keep the USB network (SSH) beside the drive in disk mode")
     ap.add_argument("--radio-firmware", type=Path, metavar="SYSTEM_IMG",
                     help="the stock Innioasis system.img: adds Wi-Fi/Bluetooth/FM firmware from it")
+    ap.add_argument("--desktop-root", type=Path, metavar="TAR",
+                    help="the Iridium desktop's root (a tar of ./desktop with numeric owners): "
+                         "the data image (Y2DATA.img) then carries it at /data/iridium/desktop")
+    ap.add_argument("--iridium-revision", type=int, default=1, metavar="N",
+                    help="Iridium's revision on this Y2Linux release (1-99): the update "
+                         "sequence is the release's plus N, so raise it for every build "
+                         "published on the same Y2Linux release")
+    ap.add_argument("--update-key", type=Path, metavar="PRIVATE_KEY",
+                    help="also sign the over-the-air package (beside the folder, -update) "
+                         "with Iridium's release key, for Reborn's Check for Updates")
+    ap.add_argument("--update-notes", default="", help="short notes shown with the update")
     args = ap.parse_args()
+    if not args.seed_dir and (not args.ipsw or not args.rockbox):
+        ap.error("pass either --seed-dir or both --ipsw and --rockbox")
 
     release = args.release.resolve()
     starts = check_release(release)
     manifest = json.loads((release / "manifest.json").read_text())
     version = manifest.get("release_version", "unknown")
-    name = release.name + "-vpod"
+    # Iridium-<version>-first-flash: the release's name with the product's.
+    name = release.name.replace("Y2Linux-", "Iridium-").replace(
+        "-first-install", f"-r{args.iridium_revision}-first-flash")
+    if name == release.name:
+        name += f"-iridium-r{args.iridium_revision}"
     out = args.out.resolve() / name
     if out.exists():
         raise SystemExit(f"{out} exists: remove it first")
@@ -381,14 +434,28 @@ def main() -> int:
     shutil.copytree(release, out)
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp) / "stage"
-        osos, firmware = inst.from_ipsw(args.ipsw)
-        inst.put(stage, "data/podium/guest/osos.bin", osos, 0o644)
-        inst.put(stage, "data/podium/guest/firmware.bin", firmware, 0o644)
-        inst.put(stage, "data/podium/rb/rockbox.bin", inst.from_rockbox(args.rockbox, stage), 0o644)
+        if args.seed_dir:
+            inst.stage_from_seed(stage, args.seed_dir)
+        else:
+            osos, firmware = inst.from_ipsw(args.ipsw)
+            inst.put(stage, "data/podium/guest/osos.bin", osos, 0o644)
+            inst.put(stage, "data/podium/guest/firmware.bin", firmware, 0o644)
+            inst.put(stage, "data/podium/rb/rockbox.bin", inst.from_rockbox(args.rockbox, stage), 0o644)
+        inst.stage_rockbox_builds(stage, args.rockbox_build)
         for src, rel, mode in inst.staged_files():
             inst.put(stage, rel, src.read_bytes(), mode)
+        splash_bin = Path(__file__).resolve().parent / "poc" / "iridium-splash"
+        if splash_bin.is_file():
+            inst.put(stage, "usr/libexec/reborn-splash", splash_bin.read_bytes(), 0o755)
+        pub_key = Path(__file__).resolve().parent / "iridium-release.pub"
+        if pub_key.is_file():
+            inst.put(stage, "usr/share/podium/iridium-release.pub", pub_key.read_bytes(), 0o644)
         if not args.no_owner_key:       # a public package carries nobody's key
             inst.stage_owner_key(stage, args.key)
+        # SSH is off by default. The flag is a normal file on the card/disk, so
+        # it can be removed over MTP or disk mode when a developer needs SSH.
+        if not args.ssh_on:
+            inst.put(stage, "data/podium/flags/manual/ssh_no", b"", 0o644)
         inst.stage_radio_firmware(stage, args.radio_firmware)
         if args.keep_usb_network:
             inst.put(stage, "data/podium/usb-keep-network", b"", 0o644)
@@ -399,23 +466,47 @@ def main() -> int:
         stamp = f"vpod-{h.hexdigest()[:16]}"
         n = inject(out / "Y2ROOT.img", stage, stamp)
 
+    # Iridium's update channel, trust list and sequence, in the system image
+    # and in the boot and recovery images' initramfs (iridium_channel.py).
+    import iridium_channel
+    base = json.loads(iridium_channel.debugfs_cat(out / "Y2ROOT.img", iridium_channel.VERSIONS))
+    seq = iridium_channel.sequence(base["update_sequence"], args.iridium_revision)
+    iversion = f"{version}-iridium.{args.iridium_revision}"
+    versions = iridium_channel.apply_root(out / "Y2ROOT.img", seq, iversion)
+    sizes = {r["partition_name"]: int(r["partition_size"], 16)
+             for r in scatter_rows(release / "MT6582_Android_scatter.txt")}
+    for part in ("BOOTIMG", "RECOVERY"):
+        iridium_channel.patch_boot(out / IMAGES[part], seq, sizes[part])
+    print(f"update channel: {iversion}, sequence {seq}")
+
     r = subprocess.run(["e2fsck", "-fn", str(out / "Y2ROOT.img")], capture_output=True, text=True)
     if r.returncode != 0:
         raise SystemExit("the system image does not check clean:\n" + r.stdout[-2000:])
 
+    # The desktop goes into the data image, so it is there at the first boot.
+    data_note = None
+    if args.desktop_root:
+        import iridium_data
+        a, b = iridium_data.build(release / "Y2DATA.img", args.desktop_root.resolve(), out / "Y2DATA.img")
+        data_note = f"{b} desktop entries at /data/iridium/desktop"
+        print(f"Y2DATA.img: {a} release entries + {data_note}")
+
     # The release's checksums and manifest describe the images; bring the
     # changed one up to date so the release's own checks still pass.
-    root_sha = sha256(out / "Y2ROOT.img")
-    old_sha = None
-    for p in manifest["payloads"]:
-        if p["raw"]["file"] == "Y2ROOT.img":
-            old_sha = p["raw"]["sha256"]
+    changed = {IMAGES[part] for part in ("ANDROID", "BOOTIMG", "RECOVERY")}
+    if data_note:
+        changed.add("Y2DATA.img")
     text = (out / "manifest.json").read_text()
-    if old_sha:
-        text = text.replace(old_sha, root_sha)
+    for p in manifest["payloads"]:
+        if p["raw"]["file"] in changed:
+            text = text.replace(p["raw"]["sha256"], sha256(out / p["raw"]["file"]))
     m = json.loads(text)
     m["vpod"] = {"stamp": stamp, "files": n, "built": datetime.date.today().isoformat(),
                  "note": "system image carries the vPod; for the owner's own player"}
+    m["iridium"] = {"release_version": iversion, "update_sequence": seq,
+                    "update_channel": iridium_channel.CHANNEL_URL}
+    if data_note:
+        m["iridium"]["desktop"] = data_note
     (out / "manifest.json").write_text(json.dumps(m, indent=2) + "\n")
 
     rows = []
@@ -436,6 +527,11 @@ def main() -> int:
                 if p.is_file():
                     zf.write(p, f"{name}/{p.relative_to(out).as_posix()}")
         print(f"{z}: {z.stat().st_size / 1e6:.0f} MB")
+    if args.update_key:
+        # The same three images, signed for the update channel.
+        upd = out.parent / name.replace("-first-flash", "-update")
+        iridium_channel.package(out, versions, upd, args.update_key.expanduser(), args.update_notes)
+        print(f"{upd}: signed over-the-air package ({iversion}, sequence {seq})")
     return 0
 
 

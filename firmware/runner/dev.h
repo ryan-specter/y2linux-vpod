@@ -61,6 +61,8 @@ void backlight_reset(void);
 void backlight_pins(int enable, int led);
 void backlight_pulse_length(uint32_t len);
 void backlight_pulse(void);
+void backlight_dim_pin(int level);     /* D7 as a plain GPIO (Rockbox) */
+int backlight_dim_active(void);        /* a D7 pulse is being timed */
 int backlight_level(void);
 int backlight_snapshot(FILE *f, int save);
 void mach_backlight(int level);

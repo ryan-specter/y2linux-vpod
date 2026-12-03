@@ -1,0 +1,221 @@
+"""Iridium's own update channel, built into every Iridium image.
+
+Y2Linux updates itself over the air: Reborn's Check for Updates fetches a
+signed manifest from the channel in /etc/y2linux/update-channel.json, the
+running system checks its signature against /etc/y2linux/update-trust.json,
+writes the package's recovery image, and the recovery (which checks the
+package again against the trust list in its own initramfs) replaces the
+system and boot images. /data is kept.
+
+An Iridium player must not take a plain Y2Linux package: it would replace
+Iridium's system image with the stock one. So an Iridium image
+
+- points its channel at Iridium's releases (CHANNEL_URL), where every
+  Y2Linux release is published again with Iridium in it;
+- trusts Iridium's release key besides the Y2Linux keys, in the system image
+  and in the initramfs of BOOTIMG and RECOVERY (the recovery that installs an
+  Iridium package is the one inside that package, so it knows the key);
+- numbers its release sequence as the Y2Linux sequence plus Iridium's
+  revision (1-99), so every Iridium build is newer than the Y2Linux release
+  it is made from and older than the next one.
+
+The private key never enters an image or the repository; see
+make-flash-package.py --update-key.
+"""
+import gzip
+import importlib.util
+import json
+import os
+import struct
+import subprocess
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CHANNEL_URL = "https://github.com/ryan-specter/y2linux-vpod/releases/latest/download/manifest.json"
+REDIRECT_HOSTS = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"]
+KEY_ID = "iridium-release-20261201"
+PUBLIC_KEY_FILE = HERE / "iridium-release.pub"
+# The platform's own build tools (the boot image writer and the update
+# packager), copied into the build cache: tools/build/bootimage.py and
+# tools/update/package.py of the platform source the release was built from.
+UPDATE_TOOLS = Path(os.environ.get("IRIDIUM_Y2LINUX_TOOLS", HERE / ".cache" / "y2linux" / "tools"))
+TRUST = "etc/y2linux/update-trust.json"
+COMPAT = "etc/y2linux/update-compat.json"
+VERSIONS = "etc/y2linux/versions.json"
+CHANNEL = "etc/y2linux/update-channel.json"
+
+
+def _tool(name: str, rel: str):
+    """Load one of Y2Linux's own Python tools (the boot image writer, the
+    update packager) by path."""
+    spec = importlib.util.spec_from_file_location(name, UPDATE_TOOLS / rel)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def dump(obj: dict) -> bytes:
+    """JSON as these files are written: two-space indent, final newline."""
+    return (json.dumps(obj, indent=2) + "\n").encode()
+
+
+def sequence(upstream: int, revision: int) -> int:
+    """Iridium's release sequence: the Y2Linux release's plus the revision."""
+    if not 1 <= revision <= 99 or upstream % 100:
+        raise ValueError("revision must be 1-99 on a Y2Linux sequence (a multiple of 100)")
+    return upstream + revision
+
+
+def trust(base: dict) -> dict:
+    """The Y2Linux trust list with Iridium's release key added."""
+    keys = [k for k in base["keys"] if k.get("id") != KEY_ID]
+    keys.append({
+        "id": KEY_ID,
+        "purpose": "release",
+        "status": "active",
+        "public_key_hex": PUBLIC_KEY_FILE.read_text().strip(),
+        "minimum_sequence": 1,
+        "maximum_sequence": 2147483647,
+        "allow_downgrade": False,
+    })
+    return dict(base, keys=keys)
+
+
+def channel() -> dict:
+    """The channel file: Iridium's releases."""
+    return {"schema": 1, "name": "iridium", "manifest_url": CHANNEL_URL,
+            "allowed_redirect_hosts": REDIRECT_HOSTS}
+
+
+def debugfs_cat(image: Path, path: str) -> bytes:
+    """A file's bytes from an ext4 image."""
+    r = subprocess.run(["debugfs", "-R", f'cat "/{path}"', str(image)], capture_output=True)
+    if r.returncode or not r.stdout:
+        raise RuntimeError(f"{path} is not in {image}")
+    return r.stdout
+
+
+def apply_root(image: Path, seq: int, version: str) -> dict:
+    """Write the channel, trust list, sequence and version into the system
+    image; returns the image's new versions.json (what the package is
+    signed with)."""
+    versions = json.loads(debugfs_cat(image, VERSIONS))
+    upstream = versions.get("upstream_release_version", versions["release_version"])
+    versions.update(release_version=version, update_sequence=seq,
+                    upstream_release_version=upstream)
+    compat = json.loads(debugfs_cat(image, COMPAT))
+    compat["sequence"] = seq
+    files = {
+        CHANNEL: dump(channel()),
+        TRUST: dump(trust(json.loads(debugfs_cat(image, TRUST)))),
+        COMPAT: json.dumps(compat, separators=(",", ":")).encode(),
+        VERSIONS: dump(versions),
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        cmds = []
+        for i, (path, data) in enumerate(files.items()):
+            src = Path(tmp) / str(i)
+            src.write_bytes(data)
+            cmds += [f'rm "/{path}"', f'write "{src}" "/{path}"', f'sif "/{path}" mode 0100644',
+                     f'sif "/{path}" uid 0', f'sif "/{path}" gid 0']
+        r = subprocess.run(["debugfs", "-w", "-f", "/dev/stdin", str(image)],
+                           input="\n".join(cmds) + "\n", capture_output=True, text=True)
+        if r.returncode:
+            raise RuntimeError(r.stderr)
+    for path, data in files.items():
+        if debugfs_cat(image, path) != data:
+            raise RuntimeError(f"{path} did not land in {image}")
+    return versions
+
+
+def _cpio_replace(cpio: bytes, files: dict[str, bytes]) -> bytes:
+    """A newc cpio archive with the named members' contents replaced (and
+    nothing else changed). Every name must be found."""
+    out, pos, left = bytearray(), 0, set(files)
+    while True:
+        head = cpio[pos:pos + 110]
+        if head[:6] != b"070701":
+            raise ValueError("not a newc cpio archive")
+        fields = [int(head[6 + 8 * i:14 + 8 * i], 16) for i in range(13)]
+        size, namesize = fields[6], fields[11]
+        name_end = pos + 110 + namesize
+        name = cpio[pos + 110:name_end - 1].decode()
+        data_at = (name_end + 3) & ~3
+        data_end = (data_at + size + 3) & ~3
+        if name in files:
+            data = files[name]
+            fields[6] = len(data)
+            out += b"070701" + b"".join(b"%08X" % f for f in fields)
+            out += cpio[pos + 110:data_at] + data + bytes(-len(data) % 4)
+            left.discard(name)
+        else:
+            out += cpio[pos:data_end]
+        pos = data_end
+        if name == "TRAILER!!!":
+            out += cpio[pos:]
+            break
+    if left:
+        raise ValueError("not in the initramfs: " + ", ".join(sorted(left)))
+    return bytes(out)
+
+
+def _boot_parts(image: bytes):
+    """Kernel and gzip ramdisk of a legacy MTK boot image (without their
+    512-byte wrappers), and whether it is the recovery image."""
+    ks, _, rs, _, _, _, _, page = struct.unpack("<8I", image[8:40])
+    kernel = image[page + 512:page + ks]
+    off = page + -(-ks // page) * page
+    ramdisk = image[off:off + rs]
+    return kernel, ramdisk[512:], ramdisk[8:16] == b"RECOVERY"
+
+
+def patch_boot(path: Path, seq: int, limit: int) -> None:
+    """Put Iridium's trust list and sequence into the initramfs of a BOOTIMG
+    or RECOVERY image, rebuilt with Y2Linux's own image writer. limit: the
+    partition's size."""
+    pack = _tool("y2_bootimage", "build/bootimage.py").pack
+    image = path.read_bytes()
+    kernel, ramdisk, recovery = _boot_parts(image)
+    if pack(kernel, ramdisk, recovery) != image:
+        raise RuntimeError(f"{path.name}: the image writer does not reproduce it; not changing it")
+    cpio = gzip.decompress(ramdisk)
+    names = {}
+    pos = 0
+    while True:                     # the current trust and compat files
+        f = [int(cpio[pos + 6 + 8 * i:pos + 14 + 8 * i], 16) for i in range(13)]
+        name_end = pos + 110 + f[11]
+        name = cpio[pos + 110:name_end - 1].decode()
+        data_at = (name_end + 3) & ~3
+        if name in (TRUST, COMPAT, "sbin/reborn-splash"):
+            names[name] = cpio[data_at:data_at + f[6]]
+        pos = (data_at + f[6] + 3) & ~3
+        if name == "TRAILER!!!":
+            break
+    compat = json.loads(names[COMPAT])
+    compat["sequence"] = seq
+    replacements = {
+        TRUST: dump(trust(json.loads(names[TRUST]))),
+        COMPAT: json.dumps(compat, separators=(",", ":")).encode(),
+    }
+    splash_bin = HERE / "poc" / "iridium-splash"
+    if "sbin/reborn-splash" in names and splash_bin.is_file():
+        replacements["sbin/reborn-splash"] = splash_bin.read_bytes()
+    new = _cpio_replace(cpio, replacements)
+    out = pack(kernel, gzip.compress(new, 9, mtime=0), recovery)
+    if len(out) > limit:
+        raise RuntimeError(f"{path.name}: {len(out)} bytes do not fit its {limit}-byte partition")
+    k2, r2, rec2 = _boot_parts(out)
+    if k2 != kernel or rec2 != recovery or gzip.decompress(r2) != new:
+        raise RuntimeError(f"{path.name}: the rebuilt image does not read back")
+    path.write_bytes(out)
+
+
+def package(folder: Path, versions: dict, out: Path, private: Path, notes: str = "") -> dict:
+    """Sign the over-the-air package of a built first-flash folder with
+    Y2Linux's own packager: the same system, boot and recovery images."""
+    pkg = _tool("y2_update_package", "update/package.py")
+    rec = folder / "RECOVERY.img"
+    return pkg.build(folder / "Y2ROOT.img", versions, out, private, KEY_ID,
+                     versions["update_sequence"], bootimg=folder / "BOOTIMG.img",
+                     recovery=rec, notes=notes)

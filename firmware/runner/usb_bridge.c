@@ -146,6 +146,11 @@ struct ep_thread {
 };
 static struct ep_thread g_eps[MAX_EPS];
 
+/* Reads the guest asked for before the bridge enabled the endpoint (it may
+ * prime its OUT endpoint before SET_CONFIGURATION reaches the bridge): the
+ * largest length per endpoint number, 0 for none. configure() starts them. */
+static uint32_t g_early_read[16];
+
 static void answer(int kind, const uint8_t *data, uint32_t len) {
     pthread_mutex_lock(&g_ans_lock);
     g_ans = kind;
@@ -188,22 +193,42 @@ static void *ep_main(void *arg) {
     struct ep_thread *t = arg;
     for (;;) {
         pthread_mutex_lock(&t->lock);
-        while (!t->job && g_running) pthread_cond_wait(&t->cond, &t->lock);
+        /* A disabled endpoint (after a bus reset, until the next
+         * SET_CONFIGURATION) keeps its job: the transfer runs once the
+         * endpoint is enabled again, as the guest's queued transfer does. */
+        while ((!t->job || t->handle < 0) && g_running) pthread_cond_wait(&t->cond, &t->lock);
         if (!g_running) { pthread_mutex_unlock(&t->lock); break; }
         uint8_t *data = t->data;
         uint32_t len = t->len;
+        int handle = t->handle;
         t->job = 0;
         t->data = NULL;
         pthread_mutex_unlock(&t->lock);
+        uint8_t *buf = t->in ? data : malloc(len ? len : 1);
+        int rc = buf ? ep_io(t->in ? USB_RAW_IOCTL_EP_WRITE : USB_RAW_IOCTL_EP_READ, handle, buf, len) : -1;
+        if (rc < 0) {
+            /* The endpoint went away under the transfer (a reset or the
+             * computer leaving). Put the job back unless a newer one came;
+             * it runs when the endpoint is enabled again. */
+            usb_bridge_log("endpoint %02x: %s; transfer kept", t->ep | (t->in ? 0x80 : 0), strerror(errno));
+            pthread_mutex_lock(&t->lock);
+            if (!t->job) {
+                t->job = 1;
+                t->len = len;
+                if (t->in) t->data = data;
+                else free(buf);
+                if (t->handle == handle) t->handle = -1;    /* wait for configure() */
+            } else {
+                free(buf);
+            }
+            pthread_mutex_unlock(&t->lock);
+            continue;
+        }
         if (t->in) {
-            int rc = ep_io(USB_RAW_IOCTL_EP_WRITE, t->handle, data, len);
             free(data);
-            post((struct event){ .type = EV_EP_DONE, .ep = t->ep, .in = 1, .len = rc > 0 ? (uint32_t)rc : 0 });
+            post((struct event){ .type = EV_EP_DONE, .ep = t->ep, .in = 1, .len = (uint32_t)rc });
         } else {
-            uint8_t *buf = malloc(len ? len : 1);
-            int rc = buf ? ep_io(USB_RAW_IOCTL_EP_READ, t->handle, buf, len) : -1;
-            post((struct event){ .type = EV_EP_DONE, .ep = t->ep, .in = 0, .data = buf,
-                                 .len = rc > 0 ? (uint32_t)rc : 0 });
+            post((struct event){ .type = EV_EP_DONE, .ep = t->ep, .in = 0, .data = buf, .len = (uint32_t)rc });
         }
     }
     return NULL;
@@ -215,20 +240,11 @@ static struct ep_thread *ep_find(int ep, int in) {
     return NULL;
 }
 
-/* SET_CONFIGURATION: enable the endpoints of the guest's configuration.
- *
- * The guest's descriptor is used as given. A high-speed bulk endpoint needs
- * 512-byte packets; the controller accepts that only if its FIFO can, and
- * some configurations in the firmware ask for more than this port provides.
- * The enable is therefore retried with the controller's 64-byte unit before
- * giving up, and the failure names the descriptor fields so a stall is not
- * mistaken for a dead guest. */
+/* SET_CONFIGURATION: enable the endpoints of the guest's configuration. */
 static void configure(void) {
     uint32_t i = 0;
     int max_power = 250;
     if (g_config_len >= 9) max_power = g_config[8];
-    usb_bridge_log("configure: cached descriptor %u bytes, value %u",
-                   g_config_len, g_config_len >= 6 ? g_config[5] : 0);
     while (i + 2 <= g_config_len && g_config[i] >= 2) {
         const uint8_t *d = g_config + i;
         if (d[1] == USB_DT_ENDPOINT && d[0] >= 7) {
@@ -248,7 +264,14 @@ static void configure(void) {
                 }
             }
             int ep = d[2] & 0x0f, in = (d[2] & 0x80) != 0;
-            if (h >= 0 && !ep_find(ep, in)) {
+            struct ep_thread *old = ep_find(ep, in);
+            if (h >= 0 && old) {                    /* enabled again after a reset */
+                pthread_mutex_lock(&old->lock);
+                old->handle = h;
+                pthread_cond_signal(&old->cond);
+                pthread_mutex_unlock(&old->lock);
+            }
+            if (h >= 0 && !old) {
                 for (int k = 0; k < MAX_EPS; k++) {
                     struct ep_thread *t = &g_eps[k];
                     if (t->used) continue;
@@ -256,6 +279,11 @@ static void configure(void) {
                     t->used = 1; t->ep = ep; t->in = in; t->handle = h;
                     pthread_mutex_init(&t->lock, NULL);
                     pthread_cond_init(&t->cond, NULL);
+                    if (!in && g_early_read[ep]) {    /* the guest primed it already */
+                        t->len = g_early_read[ep];
+                        t->job = 1;
+                        g_early_read[ep] = 0;
+                    }
                     spawn(&t->thread, ep_main, t);
                     break;
                 }
@@ -276,8 +304,15 @@ static void *ctrl_main(void *arg) {
         ev.e.type = 0;
         ev.e.length = sizeof ev.data;
         if (ioctl(g_fd, USB_RAW_IOCTL_EVENT_FETCH, &ev) < 0) {
+            /* A reset or a restart of the Y2's controller can fail a fetch.
+             * Ending the thread here left every later request unanswered
+             * (the controller then stalls them): keep taking events. */
             if (errno == EINTR) continue;
-            break;
+            if (!g_running) break;
+            static time_t said;
+            if (time(NULL) != said) { said = time(NULL); usb_bridge_log("event fetch: %s", strerror(errno)); }
+            usleep(20000);
+            continue;
         }
         switch (ev.e.type) {
         case USB_RAW_EVENT_CONNECT:
@@ -287,6 +322,17 @@ static void *ctrl_main(void *arg) {
         case USB_RAW_EVENT_RESET: {
             /* the Y2's controller answers SET_ADDRESS itself: the guest gets its own */
             static const uint8_t set_address[8] = { 0x00, USB_REQ_SET_ADDRESS, 1, 0, 0, 0, 0, 0 };
+            usb_bridge_log("bus reset");
+            /* The reset unconfigures the device: its endpoints go, and the
+             * next SET_CONFIGURATION enables them again (configure()). */
+            for (int k = 0; k < MAX_EPS; k++) {
+                struct ep_thread *t = &g_eps[k];
+                if (!t->used || t->handle < 0) continue;
+                ioctl(g_fd, USB_RAW_IOCTL_EP_DISABLE, (uint32_t)t->handle);
+                pthread_mutex_lock(&t->lock);
+                t->handle = -1;
+                pthread_mutex_unlock(&t->lock);
+            }
             post((struct event){ .type = EV_RESET });
             struct event s = { .type = EV_SETUP, .local = 1 };
             memcpy(s.setup, set_address, 8);
@@ -310,6 +356,19 @@ static void *ctrl_main(void *arg) {
             int set_config = (r->bRequestType & USB_TYPE_MASK) == USB_TYPE_STANDARD &&
                              r->bRequest == USB_REQ_SET_CONFIGURATION && r->wValue;
             if (set_config) configure();
+            /* Apple's vendor power request (OUT, vendor, device, request
+             * 0x40, wValue = the charge current in mA): computers send it to
+             * every Apple device (Linux's fast-charge driver, iTunes). A real
+             * iPod accepts it. The Y2 charges from USB by itself, so the
+             * bridge accepts it here instead of making the guest's USB stack
+             * answer a request it may not know (an unanswered control
+             * request makes the computer reset the device). */
+            if (r->bRequestType == (USB_DIR_OUT | USB_TYPE_VENDOR | USB_RECIP_DEVICE) &&
+                r->bRequest == 0x40 && wlen == 0) {
+                usb_bridge_log("  bridge: power request %u mA accepted", r->wValue);
+                ep_io(USB_RAW_IOCTL_EP0_READ, 0, NULL, 0);   /* the status stage */
+                break;
+            }
             if (!in && wlen) {                      /* OUT with data: read it first */
                 s.data = malloc(wlen);
                 int rc = s.data ? ep_io(USB_RAW_IOCTL_EP0_READ, 0, s.data, wlen) : -1;
@@ -364,6 +423,7 @@ static void bridge_start(void) {
         return;
     }
     g_config_len = 0;
+    memset(g_early_read, 0, sizeof g_early_read);
     g_bus = 0;
     cable(1);                                   /* the cable is in */
     /* A cable in a live host shows up in the controller's port status at
@@ -452,8 +512,6 @@ void usb_bridge_guest_run(int run) {
     if (run) bridge_connect();
 }
 
-/* True while the bridge holds the USB controller, i.e. a host is present
- * on the cable. The power model reports it as the guest's USB detect line. */
 int usb_bridge_vbus(void) { return g_fd >= 0; }
 void usb_bridge_ctrl_in(const uint8_t *data, uint32_t len) { answer(ANS_IN, data, len); }
 void usb_bridge_ctrl_ack(void) { answer(ANS_ACK, NULL, 0); }
@@ -471,7 +529,10 @@ void usb_bridge_ep_write(int ep, uint8_t *data, uint32_t len) {
 
 void usb_bridge_ep_read(int ep, uint32_t max) {
     struct ep_thread *t = ep_find(ep, 0);
-    if (!t) return;                 /* not configured: the guest waits, as with no host */
+    if (!t) {                       /* not configured yet: started by configure() */
+        if (ep >= 0 && ep < 16 && max > g_early_read[ep]) g_early_read[ep] = max;
+        return;
+    }
     pthread_mutex_lock(&t->lock);
     t->len = max; t->job = 1;
     pthread_cond_signal(&t->cond);

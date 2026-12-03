@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Gemini Voice & AI
+Comment=Google Gemini voice typing and terminal assistant
+Exec=lxterminal -t "Iridium Gemini" -e /usr/bin/iridium-ai
+Icon=utilities-terminal
+Categories=Utility;Development;
+Terminal=false

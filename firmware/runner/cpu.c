@@ -41,8 +41,11 @@
 #define RING_SIZE           64
 #define RUNAHEAD_IDLE       1024    /* stop after this many instructions that would run natively */
 #define RUNAHEAD_MAX        200000  /* most instructions in one handler */
-#define TIMER_CHECK_INSNS   64      /* timer and IRQ check interval in the handler. With 256 the
-                                     * cold boot got an IRQ storm on timer line 0 (run cb4). */
+#define TIMER_CHECK_INSNS   64      /* guest instructions between two checks inside a handler.
+                                     * Interrupt delivery cannot wait longer: it is what
+                                     * lets a guest's DMA complete. Measured: at 512 and
+                                     * 1024 the guest stopped answering and the platform
+                                     * rebooted, so this stride stays. */
 #define NS_PER_INSN         4       /* guest time of one interpreted instruction: 4 ns */
 #define CALIBRATE_TRAPS     2000
 #define PAGE0_END           0x2000u /* the host cannot map guest page 0 */
@@ -85,10 +88,68 @@ static unsigned g_ring_i;
 static uint32_t g_prof[PROF_BINS];
 static int g_prof_on;
 
-static uint64_t host_now_ns(void) {
+/* The guest clock and the profiler read this once or more per check, so it
+ * must not be a system call: clock_gettime() costs about 580 ns on this
+ * kernel, which was the largest single item in a check. The ARM generic
+ * timer's 64-bit count register (CNTVCT, 13 MHz here) is a few instructions
+ * and monotonic across suspend, so a difference of two readings is the same
+ * kind of interval. CNTFRQ_EL0 gives its frequency; the conversion uses a
+ * fixed-point reciprocal so the per-call cost stays a multiply and a shift.
+ *
+ * Reads of CNTVCT from user mode are only legal when the kernel enables
+ * EL0 access; if they are not, the register reads back as a constant. That is
+ * detected on the first use by sampling the counter twice and falls back to
+ * clock_gettime() for the life of the process, so an unusual host kernel
+ * cannot make guest time stand still. */
+static uint64_t g_cnt_base_ticks;        /* counter value at the first use */
+static uint64_t g_cnt_base_ns;           /* wall time at the first use */
+static uint32_t g_cnt_mul_us;            /* us = (delta * mul) >> 32 */
+static int g_cnt_state;                  /* 0 unset, 1 counter, -1 system call */
+
+static uint64_t cnt_read(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("mrrc p15, 1, %0, %1, c14" : "=r"(lo), "=r"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+static uint64_t clock_now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+unsigned long long g_cnt_checks;         /* status line: counter reads used */
+
+/* One machine cycle's worth of hits on the counter is enough to prove it
+ * moves: at 13 MHz a pass through this loop spans thousands of ticks. */
+static int cnt_usable(void) {
+    uint32_t freq = 0;
+    __asm__ volatile("mrc p15, 0, %0, c14, c0, 0" : "=r"(freq));
+    if (freq < 1000000u || freq > 1000000000u) return 0;
+    uint64_t a = cnt_read();
+    for (int i = 0; i < 1000 && cnt_read() == a; i++) { }
+    if (cnt_read() == a) return 0;
+    /* Microseconds are the finest unit this counter can honestly give (77 ns
+     * a tick) and the granularity the guest clock works in, so the scale
+     * converts to us and stays inside 32 bits: a scale for nanoseconds would
+     * not fit there and the split multiply below would overflow. */
+    g_cnt_mul_us = (uint32_t)((((uint64_t)1000000u) << 32) / freq);
+    g_cnt_base_ns = clock_now_ns();
+    g_cnt_base_ticks = cnt_read();
+    return 1;
+}
+
+static uint64_t host_now_ns(void) {
+    if (!g_cnt_state) g_cnt_state = cnt_usable() ? 1 : -1;
+    if (g_cnt_state < 0) return clock_now_ns();
+    g_cnt_checks++;
+    /* The counter starts at an arbitrary large value, so only the delta from
+     * the base is converted, and without a 128-bit type (this target has
+     * none) the multiply is split into halves. */
+    uint64_t d = cnt_read() - g_cnt_base_ticks;
+    uint64_t hi = d >> 32, lo = d & 0xffffffffu;
+    uint64_t us = hi * g_cnt_mul_us + ((lo * g_cnt_mul_us) >> 32);
+    return g_cnt_base_ns + us * 1000u;
 }
 
 /* After a snapshot load: guest time continues at the time of the snapshot.
@@ -130,6 +191,28 @@ static void freeze(void) {
 static uint64_t g_ns_handler, g_ns_sleep, g_n_handler;    /* for the status line */
 static uint64_t g_ns_catchup;                               /* guest time that catch_up() added */
 static uint64_t g_ns_cop;                                   /* host time in cop_slice() */
+
+/* TICK_PROF=1: where a SIGALRM tick's host time goes, in ns per status
+ * period, with the number of ticks and traps in it. A tick that costs more
+ * host time than its period starves the guest: the guest clock is wall
+ * clock minus the handler time, so the sections below are the reason a
+ * guest runs slower than real time. Off by default (each timed section
+ * costs a clock_gettime() call, about 7 us on this kernel). */
+enum { PV_ENTER, PV_TIMERS, PV_COP, PV_IRQ, PV_SCHED, PV_HOUSE, PV_EXIT, PV_TOTAL, PV_SECTIONS };
+static uint64_t g_pv_ns[PV_SECTIONS];
+static uint64_t g_pv_fns[PV_SECTIONS];                /* the same sections of a trap handler */
+static uint64_t g_pv_ticks, g_pv_faults;
+/* The cost of one timer/IRQ check inside a handler: the guest-clock read, the
+ * timer tick, the COP slice and the IRQ delivery, in ns per status period,
+ * with the number of checks. This is the unit in which a guest runs, so its
+ * cost is the throughput ceiling. */
+enum { CHK_CLOCK, CHK_TIMERS, CHK_COP, CHK_IRQ, CHK_PARTS };
+static uint64_t g_chk_ns[CHK_PARTS], g_chk_n;
+static int tick_prof_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("TICK_PROF") != NULL;
+    return on;
+}
 
 static void thaw(void) {
     uint64_t d = host_now_ns() - g_frozen_at;
@@ -406,7 +489,10 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
     if (now - last_housekeep >= HOUSEKEEP_PERIOD_US) {
         last_housekeep = now;
         g_cop_now = cop;
+        const int prof = tick_prof_on();
+        uint64_t t0 = prof ? host_now_ns() : 0;
         mach_housekeeping(c, &g_vcpu);
+        if (prof) g_pv_ns[PV_HOUSE] += host_now_ns() - t0;
         g_cop_now = NULL;
     }
     if (now - last_status >= STATUS_PERIOD_US) {
@@ -432,6 +518,40 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
                 (unsigned long long)jit_n_priv, (unsigned long long)g_n_cop, cop->r[15],
                 proc_cop_sleeping() ? " (asleep)" : "", (unsigned long long)g_n_native_cop,
                 (unsigned long long)bcm_presents());
+        if (tick_prof_on()) {
+            fprintf(stderr, "prof: ticks %llu faults %llu | enter %llu us timers %llu cop %llu irq %llu sched %llu house %llu exit %llu other %llu"
+                    " | per tick %llu us | guest %llu ms of %llu ms wall\n",
+                    (unsigned long long)g_pv_ticks, (unsigned long long)g_pv_faults,
+                    (unsigned long long)(g_pv_ns[PV_ENTER] / 1000u), (unsigned long long)(g_pv_ns[PV_TIMERS] / 1000u),
+                    (unsigned long long)(g_pv_ns[PV_COP] / 1000u), (unsigned long long)(g_pv_ns[PV_IRQ] / 1000u),
+                    (unsigned long long)(g_pv_ns[PV_SCHED] / 1000u), (unsigned long long)(g_pv_ns[PV_HOUSE] / 1000u),
+                    (unsigned long long)(g_pv_ns[PV_EXIT] / 1000u),
+                    (unsigned long long)((g_pv_ns[PV_TOTAL] - g_pv_ns[PV_ENTER] - g_pv_ns[PV_TIMERS] - g_pv_ns[PV_COP] -
+                        g_pv_ns[PV_IRQ] - g_pv_ns[PV_SCHED] - g_pv_ns[PV_HOUSE] - g_pv_ns[PV_EXIT]) / 1000u),
+                    (unsigned long long)(g_pv_ticks ? g_pv_ns[PV_TOTAL] / g_pv_ticks / 1000u : 0),
+                    (unsigned long long)(g_ns_handler / 1000000u), (unsigned long long)STATUS_PERIOD_US / 1000u);
+            memset(g_pv_ns, 0, sizeof g_pv_ns);
+            g_pv_ticks = g_pv_faults = 0;
+        }
+        if (tick_prof_on()) {
+            fprintf(stderr, "chk: %llu | clock %llu us timers %llu cop %llu irq %llu | per check %llu ns | clock source %s, %llu reads\n",
+                    (unsigned long long)g_chk_n, (unsigned long long)(g_chk_ns[CHK_CLOCK] / 1000u),
+                    (unsigned long long)(g_chk_ns[CHK_TIMERS] / 1000u), (unsigned long long)(g_chk_ns[CHK_COP] / 1000u),
+                    (unsigned long long)(g_chk_ns[CHK_IRQ] / 1000u),
+                    (unsigned long long)(g_chk_n ? (g_chk_ns[CHK_CLOCK] + g_chk_ns[CHK_TIMERS] + g_chk_ns[CHK_COP] +
+                        g_chk_ns[CHK_IRQ]) / g_chk_n : 0),
+                    g_cnt_state > 0 ? "generic timer" : "clock_gettime", g_cnt_checks);
+            memset(g_chk_ns, 0, sizeof g_chk_ns);
+            g_chk_n = 0;
+            g_cnt_checks = 0;
+            fprintf(stderr, "fprof: faults %llu | enter %llu us run %llu sched %llu rest %llu exit %llu | per fault %llu us\n",
+                    (unsigned long long)g_pv_faults,
+                    (unsigned long long)(g_pv_fns[PV_ENTER] / 1000u), (unsigned long long)(g_pv_fns[PV_IRQ] / 1000u),
+                    (unsigned long long)(g_pv_fns[PV_SCHED] / 1000u), (unsigned long long)(g_pv_fns[PV_HOUSE] / 1000u),
+                    (unsigned long long)(g_pv_fns[PV_EXIT] / 1000u),
+                    (unsigned long long)(g_pv_faults ? g_pv_fns[PV_TOTAL] / g_pv_faults / 1000u : 0));
+            memset(g_pv_fns, 0, sizeof g_pv_fns);
+        }
         g_ns_handler = g_ns_sleep = g_n_handler = g_ns_catchup = g_ns_cop = 0;
         if (g_cop_live) {                               /* debug: where the COP is */
             uint32_t w[12];
@@ -483,6 +603,7 @@ void cpu_clock_poll(void) {
     static int on = -1;
     if (on < 0) on = !(getenv("CLOCK_POLL") && !atoi(getenv("CLOCK_POLL")));
     if (!on || !g_frozen_at) return;                    /* off, or not in a handler */
+    if (backlight_dim_active()) return;                 /* a backlight step is being timed */
     uint64_t now = host_now_ns();
     if (last && now - last < CLOCK_POLL_NS) {
         /* at most to the next deadline: a jump past the end of an audio
@@ -619,7 +740,6 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
     /* Never return to native code in page 0 unless it is mapped: then its code
      * compiles like any other and no interpreted stretch is needed. */
     while (n < RUNAHEAD_MAX || (c->r[15] < PAGE0_END && !mach_page0())) {
-        cpu_refresh_guest_time();
         run.budget = TIMER_CHECK_INSNS - since_check;
         int rc = g_jit_on ? jit_run(v, c, env, &run) : interp_run(v, c, env, &run);
         n += run.n;
@@ -665,9 +785,16 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
         } else if (since_check >= TIMER_CHECK_INSNS) {
             credit(n - credited);
             credited = n;
+            const int cprof = tick_prof_on();
+            uint64_t cnow = cprof ? host_now_ns() : 0;
+            cpu_refresh_guest_time();
+            if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_CLOCK] += x - cnow; cnow = x; }
             timers_tick(cpu_guest_time_us_cached());
+            if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_TIMERS] += x - cnow; cnow = x; }
             cop_slice(COP_SLICE_CHECK);
+            if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_COP] += x - cnow; cnow = x; }
             deliver_irq(c);
+            if (cprof) { g_chk_ns[CHK_IRQ] += host_now_ns() - cnow; g_chk_n++; }
             since_check = 0;
         } else if (run.stop) {
             /* An MSR or a device write can let an IRQ in. The guest's idle
@@ -821,6 +948,9 @@ static void on_fault(int sig, siginfo_t *si, void *vctx) {
         _exit(3);
     }
     g_in_handler = 1;
+    g_pv_faults++;
+    const int fprof = tick_prof_on();
+    uint64_t ft0 = fprof ? host_now_ns() : 0, ft = ft0;
     freeze();
     pv_sync_in(native_vcpu());
     g_n_trap++;
@@ -829,13 +959,17 @@ static void on_fault(int sig, siginfo_t *si, void *vctx) {
     g_ring[g_ring_i].sig = sig;
     g_ring_i = (g_ring_i + 1) % RING_SIZE;
     if (g_prof_on) prof_sample(c.r[15]);
+    if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_ENTER] += n - ft; ft = n; }
 
     if (sig == SIGILL && pv_trap(native_vcpu(), &c, &g_bus)) {
         /* a stub of pv.c: another mode, or an interrupt that it enabled */
+        if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_IRQ] += n - ft; ft = n; }
         timers_tick(cpu_guest_time_us());
         schedule(&c);
+        if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_SCHED] += n - ft; ft = n; }
         fix_native_pc(&c);
         periodic(&c, 0);
+        if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_HOUSE] += n - ft; ft = n; }
     } else if (sig != SIGILL && addr == c.r[15] && !(c.r[15] < PAGE0_END && dev_remapped())) {
         /* an instruction fetch fault outside page 0: a pc outside guest
          * memory, or low code before the remap (it runs at the DRAM base) */
@@ -850,14 +984,22 @@ static void on_fault(int sig, siginfo_t *si, void *vctx) {
         if (sig != SIGILL && addr == c.r[15]) g_n_exec++;
         if (g_native_cop) g_n_cop += run_ahead(&c, 1, sig, addr);
         else g_n_interp += run_ahead(&c, 0, sig, addr);
+        if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_IRQ] += n - ft; ft = n; }
         timers_tick(cpu_guest_time_us());
         schedule(&c);
+        if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_SCHED] += n - ft; ft = n; }
         fix_native_pc(&c);
         periodic(&c, 0);
+        if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_HOUSE] += n - ft; ft = n; }
     }
     pv_out();
     cpu_to_uc(&c, uc);
     thaw();
+    if (fprof) {
+        uint64_t n = host_now_ns();
+        g_pv_fns[PV_EXIT] += n - ft;
+        g_pv_fns[PV_TOTAL] += n - ft0;
+    }
     g_in_handler = 0;
 }
 
@@ -867,31 +1009,46 @@ static void on_tick(int sig, siginfo_t *si, void *vctx) {
     (void)si;
     if (g_ww_nopen) ww_rearm();
     if (g_in_handler) return;
+    const int prof = tick_prof_on();
+    uint64_t t0 = prof ? host_now_ns() : 0, t = t0;
     g_in_handler = 1;
+    g_pv_ticks++;
     freeze();
     pv_sync_in(native_vcpu());
     uc_to_cpu(uc, &c);
     if (g_prof_on) prof_sample(c.r[15]);
+    if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_ENTER] += n - t; t = n; }
     timers_tick(cpu_guest_time_us());
+    if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_TIMERS] += n - t; t = n; }
     if (g_native_cop) {                                 /* a CPU line, the COP's sleep or its interrupt */
         schedule(&c);
+        if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_SCHED] += n - t; t = n; }
         fix_native_pc(&c);
         cpu_to_uc(&c, uc);
     } else {
         cop_slice(COP_SLICE_TICK);
+        if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_COP] += n - t; t = n; }
         if (cpu_int_ready()) {
             /* the guest leaves its native code: interpret the IRQ entry */
             deliver_irq(&c);
             g_n_interp += run_ahead(&c, 0, sig, 0);
             timers_tick(cpu_guest_time_us());
+            if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_IRQ] += n - t; t = n; }
             schedule(&c);
             fix_native_pc(&c);
             cpu_to_uc(&c, uc);
+            if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_SCHED] += n - t; t = n; }
         }
     }
     periodic(&c, 0);
+    if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_EXIT] += n - t; t = n; }
     pv_out();
     thaw();
+    if (prof) {
+        uint64_t n = host_now_ns();
+        g_pv_ns[PV_EXIT] += n - t;
+        g_pv_ns[PV_TOTAL] += n - t0;
+    }
     g_in_handler = 0;
 }
 
