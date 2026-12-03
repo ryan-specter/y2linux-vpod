@@ -15,7 +15,15 @@
 # Rockbox's view of the same volume all read that one file.
 #
 # Usage:
+#   podium-youtube login               sign in with a Google code (TV device flow)
+#   podium-youtube logout              forget the code sign-in
+#   podium-youtube playlists           the account's playlists (id and title)
+#   podium-youtube sync-account [NAME] download every account playlist, or one
 #   podium-youtube cookies FILE        sign in with a Netscape cookies.txt
+#   podium-youtube login               sign in with a code at google.com/device
+#   podium-youtube logout              sign out of OAuth playlists access
+#   podium-youtube playlists           list account playlists (ID<TAB>count<TAB>title)
+#   podium-youtube download-playlist ID [--rebuild]  download a playlist by ID
 #   podium-youtube status              tools, sign-in, archive, destination
 #   podium-youtube list URL...         the entries of a playlist or channel
 #   podium-youtube sync [options] URL...
@@ -35,13 +43,29 @@ set -u
 
 BASE=${PODIUM_YOUTUBE_DIR:-/data/podium}
 COOKIES=${PODIUM_YOUTUBE_COOKIES:-$BASE/youtube-cookies.txt}
+TV_FILE=${PODIUM_YOUTUBE_TV:-$BASE/youtube-tv.json}
 ARCHIVE=${PODIUM_YOUTUBE_ARCHIVE:-$BASE/youtube-archive.txt}
 SAVED=${PODIUM_YOUTUBE_SAVED:-$BASE/youtube-playlists.tsv}
 LOG=${PODIUM_YOUTUBE_LOG:-$BASE/logs/youtube.log}
 DEST=${PODIUM_YOUTUBE_DEST:-/media/sd/Add-to-iPod}
 YTDLP=${YTDLP:-}
 FFMPEG=${FFMPEG:-}
+# The public YouTube TV OAuth client. It is the limited-input client the TV
+# app uses, so the code is shown like a smart TV's. Override it for a private
+# deployment; no token or secret is ever printed by this program.
+TV_CLIENT_ID=${PODIUM_YOUTUBE_TV_CLIENT_ID:-861556708454-d6dlm3lh05idd8npek18k6be8ba3oc68.apps.googleusercontent.com}
+TV_CLIENT_SECRET=${PODIUM_YOUTUBE_TV_CLIENT_SECRET:-SboVhoG9s0rNafixCSGGKXAT}
+TV_SCOPE='http://gdata.youtube.com https://www.googleapis.com/auth/youtube-paid-content https://www.googleapis.com/auth/youtube.readonly'
+TV_UA='Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)'
+TV_CLIENT_NAME='TVHTML5'
+TV_CLIENT_ID_NUM='7'
+TV_CLIENT_VERSION='7.20260707.07.00'
+TV_ACCESS=
+TV_REFRESH=
+TV_EXPIRES=0
+TV_USER=
 COOKIE_ARGS=
+YTAUTH=${PODIUM_YTAUTH_BIN:-/usr/bin/podium-ytauth}
 
 # One line to the terminal and to the log. The log line carries the time; a
 # log that cannot be written never stops a download.
@@ -120,6 +144,278 @@ status_cmd() {
     printf 'archive:  %s tracks already downloaded\n' "$(count_lines "$ARCHIVE")"
     printf 'saved:    %s playlists\n' "$(count_lines "$SAVED")"
     printf 'dest:     %s\n' "$DEST"
+}
+
+# Read one string field from a small JSON document. The TV responses used
+# here have no duplicated top-level key of interest and are compact, so a
+# sed expression is enough and keeps the player free of a JSON runtime.
+json_value() {
+    printf '%s' "$1" | sed -n 's/.*"'"$2"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1
+}
+
+# Read one numeric field from a small JSON document.
+json_number() {
+    printf '%s' "$1" | sed -n 's/.*"'"$2"'"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1
+}
+
+# Load the code sign-in, if present. The refresh token is the durable part;
+# the access token is replaced whenever it expires.
+tv_load() {
+    [ -f "$TV_FILE" ] || return 0
+    _j=$(cat "$TV_FILE" 2>/dev/null || :)
+    TV_ACCESS=$(json_value "$_j" access_token)
+    TV_REFRESH=$(json_value "$_j" refresh_token)
+    TV_EXPIRES=$(json_number "$_j" expires)
+    TV_CLIENT_ID=$(json_value "$_j" client_id)
+    TV_CLIENT_SECRET=$(json_value "$_j" client_secret)
+    TV_USER=$(json_value "$_j" name)
+    [ -n "$TV_CLIENT_ID" ] || TV_CLIENT_ID=${PODIUM_YOUTUBE_TV_CLIENT_ID:-861556708454-d6dlm3lh05idd8npek18k6be8ba3oc68.apps.googleusercontent.com}
+    [ -n "$TV_CLIENT_SECRET" ] || TV_CLIENT_SECRET=${PODIUM_YOUTUBE_TV_CLIENT_SECRET:-SboVhoG9s0rNafixCSGGKXAT}
+}
+
+# Atomically save the code sign-in with owner-only permissions. A token file
+# can be replayed, so it is never written world-readable or printed.
+tv_save() {
+    umask 077
+    mkdir -p "${TV_FILE%/*}" 2>/dev/null || :
+    _tmp="$TV_FILE.part"
+    printf '{"client_id":"%s","client_secret":"%s","access_token":"%s","refresh_token":"%s","expires":%s,"name":"%s"}\n' \
+        "$TV_CLIENT_ID" "$TV_CLIENT_SECRET" "$TV_ACCESS" "$TV_REFRESH" "$TV_EXPIRES" "$TV_USER" > "$_tmp" || return 1
+    chmod 600 "$_tmp" && mv -f "$_tmp" "$TV_FILE"
+}
+
+# Exchange the refresh token for a new access token. Returns 0 when a token
+# is ready, 1 when there is no refresh token or Google refused it.
+tv_refresh() {
+    [ -n "$TV_REFRESH" ] || return 1
+    _body=$(printf '{"client_id":"%s","client_secret":"%s","refresh_token":"%s","grant_type":"refresh_token"}' \
+        "$TV_CLIENT_ID" "$TV_CLIENT_SECRET" "$TV_REFRESH")
+    _r=$(curl -sS -m 30 -H 'Content-Type: application/json' \
+        -d "$_body" 'https://www.youtube.com/o/oauth2/token' 2>/dev/null) || return 1
+    _a=$(json_value "$_r" access_token)
+    [ -n "$_a" ] || return 1
+    TV_ACCESS=$_a
+    _e=$(json_number "$_r" expires_in)
+    [ -n "$_e" ] || _e=3600
+    TV_EXPIRES=$(( $(date +%s) + _e - 60 ))
+    tv_save || return 1
+    return 0
+}
+
+# Make sure a bearer token is usable, refreshing it shortly before expiry.
+tv_ready() {
+    tv_load
+    [ -n "$TV_REFRESH" ] || return 1
+    now=$(date +%s)
+    if [ -z "$TV_ACCESS" ] || [ "$TV_EXPIRES" -le "$now" ]; then
+        tv_refresh || return 1
+    fi
+    return 0
+}
+
+# Call an InnerTube TV endpoint with the signed-in bearer. Writes the JSON
+# answer to $TV_RESP and prints the HTTP status. Returns 1 on transport error.
+tv_post() {
+    _endpoint=$1; _body=$2
+    _hdr=(-H 'Content-Type: application/json' \
+        -H "X-YouTube-Client-Name: $TV_CLIENT_ID_NUM" \
+        -H "X-YouTube-Client-Version: $TV_CLIENT_VERSION" \
+        -H 'Origin: https://www.youtube.com' \
+        -H 'Referer: https://www.youtube.com/' \
+        -H 'Accept-Language: en' \
+        -A "$TV_UA")
+    [ -n "$TV_ACCESS" ] && _hdr+=(-H "Authorization: Bearer $TV_ACCESS")
+    curl -sS -m 30 -o "$TV_RESP" -w '%{http_code}' "${_hdr[@]}" \
+        -d "$_body" "https://www.youtube.com/youtubei/v1/$_endpoint?prettyPrint=false" 2>/dev/null
+}
+
+# Call the YouTube Data API with the same bearer. The TV sign-in requests the
+# readonly scope as well, so account playlist IDs and titles are available
+# without a second login. Writes the answer to $TV_RESP and prints the status.
+data_get() {
+    _path=$1
+    curl -sS -m 30 -o "$TV_RESP" -w '%{http_code}' \
+        -H "Authorization: Bearer $TV_ACCESS" \
+        'https://www.googleapis.com/youtube/v3/'"$_path" 2>/dev/null
+}
+
+# Ask Google for a TV sign-in code and wait for approval. Prints only the
+# verification URL and user code; the token is stored on the player (0600).
+login_cmd() {
+    tv_load
+    if [ -n "$TV_REFRESH" ]; then
+        say "already signed in${TV_USER:+ as $TV_USER}"
+        return 0
+    fi
+    _id=${PODIUM_YOUTUBE_TV_CLIENT_ID:-$TV_CLIENT_ID}
+    _secret=${PODIUM_YOUTUBE_TV_CLIENT_SECRET:-$TV_CLIENT_SECRET}
+    _uuid=$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
+    [ -n "$_uuid" ] || _uuid=abcdef0123456789abcdef0123456789
+    _req=$(printf '{"client_id":"%s","scope":"%s","device_id":"%s","device_model":"ytlr::"}' \
+        "$_id" "$TV_SCOPE" "$_uuid")
+    _resp=$(curl -sS -m 30 -H 'Content-Type: application/json' \
+        -d "$_req" 'https://www.youtube.com/o/oauth2/device/code' 2>/dev/null) || {
+        warn "could not reach Google for a sign-in code"; return 1; }
+    _device=$(json_value "$_resp" device_code)
+    _code=$(json_value "$_resp" user_code)
+    _url=$(json_value "$_resp" verification_url)
+    [ -n "$_url" ] || _url='https://www.google.com/device'
+    _interval=$(json_number "$_resp" interval); [ -n "$_interval" ] || _interval=5
+    _expires=$(json_number "$_resp" expires_in); [ -n "$_expires" ] || _expires=1800
+    if [ -z "$_device" ] || [ -z "$_code" ]; then
+        _err=$(json_value "$_resp" error)
+        warn "Google did not issue a code${_err:+: $_err}"
+        return 1
+    fi
+    printf '\n  Open %s on a phone or computer.\n  Enter code: %s\n  Waiting for approval...\n\n' "$_url" "$_code"
+    say "waiting for YouTube code approval"
+    _end=$(( $(date +%s) + _expires ))
+    while [ "$(date +%s)" -lt "$_end" ]; do
+        sleep "$_interval"
+        _body=$(printf '{"client_id":"%s","client_secret":"%s","code":"%s","grant_type":"http://oauth.net/grant_type/device/1.0"}' \
+            "$_id" "$_secret" "$_device")
+        _r=$(curl -sS -m 30 -H 'Content-Type: application/json' \
+            -d "$_body" 'https://www.youtube.com/o/oauth2/token' 2>/dev/null) || continue
+        _a=$(json_value "$_r" access_token)
+        _err=$(json_value "$_r" error)
+        case "$_err" in
+        authorization_pending) continue ;;
+        slow_down) _interval=$((_interval + 2)); continue ;;
+        access_denied) warn "sign-in denied"; return 1 ;;
+        expired_token) warn "the code expired"; return 1 ;;
+        '') ;;
+        *) warn "sign-in failed: $_err"; return 1 ;;
+        esac
+        [ -n "$_a" ] || { warn "sign-in returned no token"; return 1; }
+        TV_CLIENT_ID=$_id; TV_CLIENT_SECRET=$_secret
+        TV_ACCESS=$_a; TV_REFRESH=$(json_value "$_r" refresh_token)
+        _e=$(json_number "$_r" expires_in); [ -n "$_e" ] || _e=3600
+        TV_EXPIRES=$(( $(date +%s) + _e - 60 ))
+        TV_USER=
+        tv_save || { warn "cannot save the sign-in"; return 1; }
+        say "signed in to YouTube${TV_USER:+ as $TV_USER}"
+        return 0
+    done
+    warn "the code expired before it was approved"
+    return 1
+}
+
+# Forget the code sign-in locally and revoke it at Google.
+logout_cmd() {
+    tv_load
+    _token=${TV_ACCESS:-$TV_REFRESH}
+    rm -f "$TV_FILE"
+    TV_ACCESS=; TV_REFRESH=; TV_EXPIRES=0; TV_USER=
+    [ -n "$_token" ] && curl -sS -m 20 -d "token=$_token" \
+        'https://www.youtube.com/o/oauth2/revoke' >/dev/null 2>&1 || :
+    say "signed out of YouTube"
+}
+
+# Print every account playlist as "id<TAB>title". Uses the Data API because
+# its compact fields response is stable; falls back to the TV library page
+# when Google does not grant the Data API scope to the TV client.
+playlists_cmd() {
+    require_ytdlp >/dev/null 2>&1 || :
+    tv_ready || die "not signed in (podium-youtube login)"
+    _status=$(data_get 'playlists?part=snippet&mine=true&maxResults=50&fields=items(id,snippet(title))')
+    if [ "$_status" = 200 ]; then
+        _ids=$(grep -o '"id"[[:space:]]*:[[:space:]]*"[^"]*"' "$TV_RESP" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/')
+        _titles=$(grep -o '"title"[[:space:]]*:[[:space:]]*"[^"]*"' "$TV_RESP" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/')
+        [ -n "$_ids" ] || { say "no account playlists"; return 0; }
+        printf '%s\n' "$_ids" > "$TV_RESP.ids"
+        printf '%s\n' "$_titles" > "$TV_RESP.titles"
+        paste "$TV_RESP.ids" "$TV_RESP.titles" 2>/dev/null || awk 'NR==FNR{a[NR]=$0;next}{print $0 "\t" a[FNR]}' "$TV_RESP.ids" "$TV_RESP.titles"
+        rm -f "$TV_RESP.ids" "$TV_RESP.titles"
+        return 0
+    fi
+    _status=$(tv_post browse '{"context":{"client":{"clientName":"TVHTML5","clientVersion":"7.20260707.07.00","hl":"en"}},"browseId":"FEplaylist_aggregation"}')
+    [ "$_status" = 200 ] || { warn "cannot read account playlists (HTTP $_status)"; return 1; }
+    _ids=$(grep -o '"playlistId"[[:space:]]*:[[:space:]]*"[^"]*"' "$TV_RESP" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/')
+    [ -n "$_ids" ] || { say "no account playlists"; return 0; }
+    printf '%s\n' "$_ids" | awk '!seen[$0]++' | while IFS= read -r id; do
+        printf '%s\t%s\n' "$id" "$id"
+    done
+}
+
+# Return the direct audio URL for one video. The VISIONOS player gives
+# unauthenticated, unencrypted MP4 audio URLs; the TV client with the bearer
+# is tried first so private playlist entries resolve too.
+tv_audio_url() {
+    _id=$1
+    tv_ready || return 1
+    _ctx='"context":{"client":{"clientName":"TVHTML5","clientVersion":"7.20260707.07.00","hl":"en"}}'
+    _status=$(tv_post player "{$_ctx,"videoId":"$_id","contentCheckOk":true,"racyCheckOk":true}")
+    _url=
+    if [ "$_status" = 200 ]; then
+        _url=$(awk -v RS='}' '
+            /"mimeType":"audio\/mp4/ && match($0, /"url":"[^"]*"/) {
+                u=substr($0, RSTART+7, RLENGTH-8); print u; exit
+            }' "$TV_RESP" 2>/dev/null | head -n1)
+    fi
+    if [ -z "$_url" ]; then
+        _ctx='"context":{"client":{"clientName":"VISIONOS","clientVersion":"1.02","hl":"en","deviceMake":"Apple","deviceModel":"RealityDevice17,1","osName":"visionOS","osVersion":"26.5.23O471"}}'
+        _status=$(tv_post player "{$_ctx,"videoId":"$_id","contentCheckOk":true,"racyCheckOk":true}")
+        [ "$_status" = 200 ] || return 1
+        _url=$(awk -v RS='}' '
+            /"mimeType":"audio\/mp4/ && match($0, /"url":"[^"]*"/) {
+                u=substr($0, RSTART+7, RLENGTH-8); print u; exit
+            }' "$TV_RESP" 2>/dev/null | head -n1)
+    fi
+    [ -n "$_url" ] || return 1
+    printf '%s\n' "$_url" | sed 's/\\u0026/\&/g; s/\\\//\//g'
+}
+
+# Download one account playlist through the signed-in TV player. Titles are
+# sanitised for FAT; a partial file is never left in the library.
+tv_download_one() {
+    _id=$1; _title=$2
+    [ -n "$_id" ] || return 0
+    _safe=$(printf '%s' "${_title:-$_id}" | tr '/\\:*?"<>|' '__________' | cut -c1-120)
+    _out="$DEST/$_safe [$_id].m4a"
+    [ -s "$_out" ] && { say "already downloaded: $_safe"; return 0; }
+    mkdir -p "$DEST" || return 1
+    _url=$(tv_audio_url "$_id") || { warn "no audio stream for $_id"; return 1; }
+    say "downloading $_safe"
+    curl -fL --retry 3 -m 600 -A "$TV_UA" -o "$_out.part" "$_url" || {
+        rm -f "$_out.part"; warn "download failed: $_safe"; return 1; }
+    [ -s "$_out.part" ] || { rm -f "$_out.part"; warn "empty download: $_safe"; return 1; }
+    mv -f "$_out.part" "$_out" || return 1
+    printf '%s\n' "$_id" >> "$ARCHIVE" 2>/dev/null || :
+    return 0
+}
+
+# Download every item of one account playlist (or all playlists). Uses the
+# Data API for private playlists too; no browser cookie export is needed.
+sync_account_cmd() {
+    tv_ready || die "not signed in (podium-youtube login)"
+    _want=${1:-}
+    _limit=${2:-}
+    _ok=0
+    if [ -n "$_want" ]; then
+        _ids=$_want
+    else
+        _ids=$(playlists_cmd | cut -f1)
+    fi
+    [ -n "$_ids" ] || { say "no account playlists"; return 0; }
+    for _pid in $_ids; do
+        _status=$(data_get "playlistItems?part=snippet,contentDetails&playlistId=$_pid&maxResults=50&fields=items(snippet(title),contentDetails(videoId))")
+        if [ "$_status" != 200 ]; then
+            warn "cannot read playlist $_pid (HTTP $_status)"; continue
+        fi
+        _vids=$(grep -o '"videoId"[[:space:]]*:[[:space:]]*"[^"]*"' "$TV_RESP" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/')
+        _titles=$(grep -o '"title"[[:space:]]*:[[:space:]]*"[^"]*"' "$TV_RESP" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/')
+        printf '%s\n' "$_vids" > "$TV_RESP.vids"; printf '%s\n' "$_titles" > "$TV_RESP.titles"
+        _n=0
+        while IFS="$(printf '\t')" read -r _vid _title; do
+            [ -n "$_vid" ] || continue
+            tv_download_one "$_vid" "$_title" || _ok=1
+            _n=$((_n + 1))
+            [ -n "$_limit" ] && [ "$_n" -ge "$_limit" ] && break
+        done < <(paste "$TV_RESP.vids" "$TV_RESP.titles" 2>/dev/null)
+        rm -f "$TV_RESP.vids" "$TV_RESP.titles"
+    done
+    [ -x /usr/bin/iridium-vpod ] && /usr/bin/iridium-vpod sync >/dev/null 2>&1 || :
+    return "$_ok"
 }
 
 # Print the id and title of every entry of each URL. Reads only.
@@ -269,12 +565,46 @@ search_cmd() {
     fi
 }
 
+# Download all items from an authorized YouTube playlist ID into $DEST.
+download_playlist_cmd() {
+    pl_id=${1:-}
+    [ -n "$pl_id" ] || die "usage: podium-youtube download-playlist ID [--rebuild]"
+    shift
+    rebuild=0
+    [ "${1:-}" = "--rebuild" ] && rebuild=1
+    [ -x "$YTAUTH" ] || die "podium-ytauth is not installed"
+    require_ytdlp
+    ids=$("$YTAUTH" items "$pl_id") || die "could not list playlist items ($pl_id)"
+    for vid in $ids; do
+        [ -n "$vid" ] || continue
+        sync_one "https://www.youtube.com/watch?v=$vid" "" 0 || warn "failed track $vid"
+    done
+    [ "$rebuild" = 1 ] && rebuild_library
+    return 0
+}
+
 main() {
     mkdir -p "${LOG%/*}" 2>/dev/null || :
     find_tools
     case ${1:-} in
     cookies) shift; install_cookies "$@" ;;
-    status) status_cmd ;;
+    login)
+        [ -x "$YTAUTH" ] || die "podium-ytauth is not installed"
+        exec "$YTAUTH" login
+        ;;
+    logout)
+        [ -x "$YTAUTH" ] || die "podium-ytauth is not installed"
+        exec "$YTAUTH" logout
+        ;;
+    playlists)
+        [ -x "$YTAUTH" ] || die "podium-ytauth is not installed"
+        exec "$YTAUTH" playlists
+        ;;
+    download-playlist) shift; download_playlist_cmd "$@" ;;
+    status)
+        status_cmd
+        [ -x "$YTAUTH" ] && "$YTAUTH" status 2>/dev/null || :
+        ;;
     list) shift; list_cmd "$@" ;;
     sync) shift; sync_cmd "$@" ;;
     search) shift; search_cmd "$@" ;;

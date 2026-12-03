@@ -70,11 +70,13 @@ BUILT = [
     (POC / "podium-ssh", "usr/bin/podium-ssh", 0o755),
     (POC / "podium-emulator", "usr/bin/podium-emulator", 0o755),
     (POC / "podium-library", "usr/bin/podium-library", 0o755),
+    (POC / "podium-msc", "usr/bin/podium-msc", 0o755),
     (POC / "podium-usb", "usr/bin/podium-usb", 0o755),
     (POC / "podium-update", "usr/bin/podium-update", 0o755),
     (POC / "podium-radio", "usr/bin/podium-radio", 0o755),
     (POC / "podium-radio-ctl", "usr/bin/podium-radio-ctl", 0o755),
     (POC / "podium-youtube", "usr/bin/podium-youtube", 0o755),
+    (POC / "podium-ytauth", "usr/bin/podium-ytauth", 0o755),
     (POC / "podium-games", "usr/bin/podium-games", 0o755),
     (POC / "podium-wireless", "usr/bin/podium-wireless", 0o755),
     (POC / "podium-wireless-tap.so", "usr/lib/podium-wireless-tap.so", 0o755),
@@ -130,6 +132,23 @@ def staged_files() -> list[tuple[Path, str, int]]:
     return BUILT + [entry for entry in OPTIONAL if entry[0].exists()]
 
 
+def detect_ipsw_identity(part: bytes | bytearray) -> str:
+    """Return 'video55' if the firmware partition comes from a 2048-byte-header
+    5.5G layout (either unconverted at offset+0x800 or shifted +0x600 by
+    make-firmware-bin.convert() so vectors sit at offset+0x200 with
+    offset % 0x800 == 0x600), else 'video'."""
+    tool = load_firmware_tool()
+    entry = next((e for e in tool.directory(part) if part[e + 4:e + 8] == b"soso"), None)
+    if entry is None:
+        return "video"
+    offset = tool.le32(part, entry + 12)
+    if tool.has_vectors(part, offset + 0x800):
+        return "video55"
+    if (offset % 0x800) == 0x600 and tool.has_vectors(part, offset + 0x200):
+        return "video55"
+    return "video"
+
+
 def stage_from_seed(stage: Path, seed_dir: Path) -> None:
     """Copy guest firmware, Rockbox builds, and radio firmware from a seed directory.
 
@@ -141,6 +160,12 @@ def stage_from_seed(stage: Path, seed_dir: Path) -> None:
         if not src.is_file():
             raise SystemExit(f"seed missing {src}")
         put(stage, f"data/podium/{rel}", src.read_bytes(), 0o644)
+    ident_src = seed_dir / "guest/identity"
+    if ident_src.is_file():
+        ident = ident_src.read_text().strip() or "video"
+    else:
+        ident = detect_ipsw_identity((seed_dir / "guest/firmware.bin").read_bytes())
+    put(stage, "data/podium/guest/identity", f"{ident}\n".encode(), 0o644)
     rb_dir = seed_dir / "rb"
     if not (rb_dir / "rockbox.bin").is_file():
         raise SystemExit(f"seed missing {rb_dir / 'rockbox.bin'}")
@@ -276,14 +301,36 @@ def stage_owner_key(stage: Path, private_key: str) -> None:
     put(stage, "usr/share/podium/owner_key.pub", (line + "\n").encode(), 0o644)
 
 
-def stage_radio_firmware(stage: Path, system_img) -> None:
-    """Stage the reviewed radio firmware files from the owner's stock
-    system.img under data/podium/radiofw; S90conduit installs them with
-    Y2Linux's own installer at the next start. Nothing when system_img is
-    None. The files come only from the owner's image and stay in the
-    owner's package."""
-    if system_img:
-        radio_firmware.extract(Path(system_img), stage / "data/podium/radiofw")
+def stage_radio_firmware(stage: Path, source) -> None:
+    """Stage the reviewed radio firmware for Wi-Fi, Bluetooth and FM.
+
+    ``source`` is either the owner's stock ``system.img`` (extracted here) or
+    a directory already holding the reviewed files and ``SHA256SUMS`` (the
+    build cache). The destination is ``data/podium/radiofw``; S90conduit
+    installs it with Y2Linux's installer on the player at the next start, so
+    a flashed player never needs ``system.img`` copied to it afterwards.
+    Nothing is staged when ``source`` is None. Every digest is checked before
+    a file is copied; a missing or altered file stops the build."""
+    if not source:
+        return
+    src = Path(source)
+    dest = stage / "data/podium/radiofw"
+    if src.is_dir():
+        expected = {**radio_firmware.EXPECTED, **radio_firmware.DEFAULTS}
+        for name, _ in expected.items():
+            p = src / name
+            if not p.is_file():
+                raise SystemExit(f"radio firmware: {p} is missing")
+        for name, spec in expected.items():
+            digest = spec[1] if isinstance(spec, tuple) else spec
+            got = sha256(src / name)
+            if got != digest:
+                raise SystemExit(f"radio firmware: {src / name} changed (sha256 {got})")
+        for p in sorted(src.iterdir()):
+            if p.is_file() and p.name != ".DS_Store":
+                put(stage, f"data/podium/radiofw/{p.name}", p.read_bytes(), 0o644)
+        return
+    radio_firmware.extract(src, dest)
 
 
 def sha256(p: Path) -> str:
@@ -312,8 +359,11 @@ def main() -> int:
     ap.add_argument("--bundle", type=Path, help="write an update package for the microSD card instead")
     ap.add_argument("--keep-usb-network", action="store_true",
                     help="development: keep the USB network (SSH) beside the drive in disk mode")
-    ap.add_argument("--radio-firmware", type=Path, metavar="SYSTEM_IMG",
-                    help="the stock Innioasis system.img: adds Wi-Fi/Bluetooth/FM firmware from it")
+    ap.add_argument("--radio-firmware", type=Path, metavar="SYSTEM_IMG_OR_DIR",
+                    help="the stock Innioasis system.img, or a directory of reviewed radio "
+                         "files with SHA256SUMS; defaults to firmware/.cache/radiofw")
+    ap.add_argument("--youtube-oauth", type=Path, metavar="JSON",
+                    help="owner OAuth 2.0 TV/Limited-Input client JSON staged at data/podium/youtube-oauth.json")
     args = ap.parse_args()
     if not args.seed_dir and (not args.ipsw or not args.rockbox):
         ap.error("pass either --seed-dir or both --ipsw and --rockbox")
@@ -330,12 +380,23 @@ def main() -> int:
             osos, firmware = from_ipsw(args.ipsw)
             put(stage, "data/podium/guest/osos.bin", osos, 0o644)
             put(stage, "data/podium/guest/firmware.bin", firmware, 0o644)
+            put(stage, "data/podium/guest/identity", f"{detect_ipsw_identity(firmware)}\n".encode(), 0o644)
             put(stage, "data/podium/rb/rockbox.bin", from_rockbox(args.rockbox, stage), 0o644)
         stage_rockbox_builds(stage, args.rockbox_build)
         for src, rel, mode in staged_files():
             put(stage, rel, src.read_bytes(), mode)
         stage_owner_key(stage, args.key)
-        stage_radio_firmware(stage, args.radio_firmware)
+        radio_source = args.radio_firmware
+        if radio_source is None and (Path(__file__).resolve().parent / ".cache" / "radiofw").is_dir():
+            radio_source = Path(__file__).resolve().parent / ".cache" / "radiofw"
+        if radio_source is None and args.seed_dir and (args.seed_dir / "radiofw").is_dir():
+            radio_source = args.seed_dir / "radiofw"
+        if radio_source is None:
+            raise SystemExit("radio firmware is required: pass --radio-firmware or populate "
+                             f"{Path(__file__).resolve().parent / '.cache' / 'radiofw'}")
+        stage_radio_firmware(stage, radio_source)
+        if args.youtube_oauth:
+            put(stage, "data/podium/youtube-oauth.json", args.youtube_oauth.read_bytes(), 0o600)
         if args.keep_usb_network:
             put(stage, "data/podium/usb-keep-network", b"", 0o644)
 

@@ -333,10 +333,46 @@ library-sync)
 yt-state)
     tool=missing
     [ -x /data/bin/yt-dlp ] || command -v yt-dlp >/dev/null 2>&1 && tool=ready
-    [ -s /data/podium/youtube-cookies.txt ] && auth=signed-in || auth=public-only
+    if [ -s /data/podium/youtube-token.json ] || [ -s /data/podium/youtube-cookies.txt ]; then
+        auth=signed-in
+    else
+        auth=public-only
+    fi
     saved=$(wc -l < /data/podium/youtube-playlists.tsv 2>/dev/null | tr -d ' ')
     printf '%s\t%s\t%s\n' "$tool" "$auth" "${saved:-0}"
     ;;
+yt-login)
+    [ -x /usr/bin/podium-ytauth ] || fail "podium-ytauth not installed"
+    setsid /usr/bin/podium-ytauth login >/data/podium/logs/youtube-login.log 2>&1 </dev/null &
+    ok;;
+yt-login-state)
+    if [ -s /data/podium/youtube-token.json ]; then
+        printf 'authorized\t\t\n'
+        exit 0
+    fi
+    lf=/run/podium/youtube-login.json
+    if [ ! -s "$lf" ]; then
+        printf 'idle\t\t\n'
+        exit 0
+    fi
+    awk '
+        {
+            st = ""; code = ""; url = "";
+            if (match($0, /"state":"[^"]*"/)) st = substr($0, RSTART + 9, RLENGTH - 10);
+            if (match($0, /"user_code":"[^"]*"/)) code = substr($0, RSTART + 13, RLENGTH - 14);
+            if (match($0, /"verification_url":"[^"]*"/)) url = substr($0, RSTART + 20, RLENGTH - 21);
+            gsub(/\\\//, "/", url);
+            printf "%s\t%s\t%s\n", (st ? st : "idle"), code, url;
+        }
+    ' "$lf"
+    ;;
+yt-playlists)
+    /usr/bin/podium-ytauth playlists 2>/dev/null || fail "Sign in first with Sign in with code"
+    ;;
+yt-dl-playlist)
+    [ -n "${2:-}" ] || fail usage
+    setsid /usr/bin/podium-youtube download-playlist "$2" --rebuild >/data/podium/logs/youtube-sync.log 2>&1 </dev/null &
+    ok;;
 yt-search)
     [ -n "${2:-}" ] || fail usage
     /usr/bin/podium-youtube search --rebuild "$2" >/dev/null 2>&1 || fail "YouTube search download failed"

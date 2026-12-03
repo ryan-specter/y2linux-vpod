@@ -43,10 +43,11 @@ Preloader, LK, the partition table, NVRAM, calibration, `PROTECT_*` and
 `SECCFG` are never written. `MT6582_preserve_data_scatter.txt` writes only
 `BOOTIMG` and `ANDROID` for later updates.
 
-The archive was built with the stock system image as an input, but this
-builder's manifest records `radio_firmware: not included`. The owner must copy
-`system.img` from the Innioasis Y2 package to the Firmware drive once; Wi-Fi,
-Bluetooth and FM are not preinstalled by this archive.
+Current packages carry the reviewed radio firmware (Wi-Fi, Bluetooth, FM and
+modem files) in `/data/podium/radiofw`. `S90conduit` verifies and installs it
+on the first start, so the owner does **not** copy `system.img` to the player
+after flashing. Older r1-era artifacts that predate this inclusion are noted
+above only for their historical manifests.
 
 ## What is inside
 

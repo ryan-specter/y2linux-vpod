@@ -218,7 +218,12 @@ start)
             echo "podium: radio firmware installed by y2-platform" > /dev/kmsg
         else
             mkdir -p /data/firmware/mt6582/mt6627
-            for f in WIFI_RAM_CODE_MT6582 WMT_SOC.cfg mt6572_82_patch_e1_0_hdr.bin mt6572_82_patch_e1_1_hdr.bin; do
+            # Copy the complete reviewed set, not only Wi-Fi: the modem,
+            # Bluetooth defaults and FM patches are separate consumers and
+            # must survive even when y2-platform's installer is unavailable.
+            for f in WIFI_RAM_CODE_MT6582 WMT_SOC.cfg modem_1_2g_n.img \
+                     WIFI.defaults BT.defaults \
+                     mt6572_82_patch_e1_0_hdr.bin mt6572_82_patch_e1_1_hdr.bin; do
                 cp "$RADIO/$f" "/data/firmware/mt6582/$f"
             done
             for f in mt6627_fm_v1_patch.bin mt6627_fm_v1_coeff.bin; do

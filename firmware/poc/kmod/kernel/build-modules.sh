@@ -1,49 +1,107 @@
 #!/bin/sh
-# Build the stock kernel modules Iridium needs but the Y2Linux kernel does
-# not ship: loop.ko (the vPod drive's music volume for Reborn and the
-# desktop) and uinput.ko (the desktop's wheel pointer, the test keypad).
+# Build the kernel modules Iridium needs but the Y2Linux kernel does not ship:
+#   loop.ko       (the vPod drive's music volume for Reborn and the desktop)
+#   uinput.ko     (the desktop's wheel pointer and test keypad)
+#   raw_gadget.ko (the guest's own USB controller bridge)
+#   usb_f_hid.ko  (iPod accessory protocol HID gadget function)
+#   usb_f_uac1.ko (USB Audio Class 1 gadget function)
+#   y2_udebug.ko  (low-overhead debug probe module)
 #
 # They are built from the same kernel version and configuration as the
-# player's kernel (6.18.56 with the release's metadata/kernel.config and its
-# patches), with the same Arm GNU toolchain as the other modules, so their
-# version magic matches ("6.18.56-y2linux-1.0.0-beta.9.3.42 SMP ARMv7"). The
-# kernel has no module versioning or signing, so nothing else must match.
-# The configuration only gains the two modules (and the block-device menu
-# that loop sits in); nothing built into the kernel changes.
+# player's kernel (6.18.56 with the release's metadata/kernel.config and any
+# patches) so their version magic matches ("6.18.56-y2linux-<ver> SMP ...").
+# The kernel has no module versioning or signing, so matching the release's
+# kernel.config keeps every module loadable across Y2Linux upgrades.
 #
 # Usage: firmware/poc/kmod/kernel/build-modules.sh RELEASE_DIR PATCH_DIR WORK_DIR
 #   RELEASE_DIR  the unpacked Y2Linux first-install folder (metadata/kernel.config)
-#   PATCH_DIR    the Y2 kernel patches (*.patch, applied in name order)
-#   WORK_DIR     where linux-6.18.56 is unpacked and built
-# Output: WORK_DIR/linux-6.18.56/drivers/block/loop.ko and
-#         WORK_DIR/linux-6.18.56/drivers/input/misc/uinput.ko
+#   PATCH_DIR    optional folder of Y2 kernel patches (*.patch, applied in order)
+#   WORK_DIR     where linux-6.18.56 is unpacked and modules are built
+# Output: WORK_DIR/out/{loop,uinput,raw_gadget,usb_f_hid,usb_f_uac1,y2_udebug}.ko
 #
 # Hosts without bc: kernel/time/timeconst.bc is evaluated by timeconst.py
 # (next to this script) through a bc stand-in on PATH.
 set -eu
-RELEASE=$1 PATCHES=$2 WORK=$3
+RELEASE=$(cd "$1" && pwd)
+PATCHES=$2
+case "$PATCHES" in /*) ;; *) PATCHES=$(pwd)/$PATCHES ;; esac
+mkdir -p "$3"
+WORK=$(cd "$3" && pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
-TC=$(ls -d "$HERE"/../../../.cache/tools/arm-gnu-toolchain-13.3.rel1-*/bin | head -1)
+KMOD_ROOT=$(cd "$HERE/.." && pwd)
+CACHE_DIR=$(cd "$HERE/../../.." && pwd)/.cache
 SHA=4633bbda2ab95eaf2a7af4041236451d6759c72e6946265531af4b3aacefbf89
-mkdir -p "$WORK/bin"
-cd "$WORK"
-[ -f linux-6.18.56.tar.xz ] || curl -sSLO https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.56.tar.xz
-echo "$SHA  linux-6.18.56.tar.xz" | sha256sum -c
-[ -d linux-6.18.56 ] || { tar xf linux-6.18.56.tar.xz; cd linux-6.18.56; for p in "$PATCHES"/*.patch; do patch -p1 -s < "$p"; done; cd ..; }
-if ! command -v bc >/dev/null; then
-    printf '#!/bin/sh\nexec python3 %s/timeconst.py "$(cat | tr -dc 0-9)"\n' "$HERE" > bin/bc
-    chmod +x bin/bc
+
+# Prefer pinned Arm GNU toolchain in .cache/tools; fall back to CROSS_COMPILE
+# or Debian's arm-linux-gnueabihf- when absent.
+TC=$(ls -d "$CACHE_DIR"/tools/arm-gnu-toolchain-*/bin 2>/dev/null | head -1 || true)
+if [ -n "${CROSS_COMPILE:-}" ]; then
+    CC_PREFIX=$CROSS_COMPILE
+elif [ -n "$TC" ] && [ -x "$TC/arm-none-linux-gnueabihf-gcc" ]; then
+    export PATH="$TC:$PATH"
+    CC_PREFIX=arm-none-linux-gnueabihf-
+else
+    CC_PREFIX=arm-linux-gnueabihf-
 fi
-export PATH="$TC:$WORK/bin:$PATH"
-cd linux-6.18.56
+
+mkdir -p "$WORK/bin" "$WORK/out"
+cd "$WORK"
+if [ ! -f linux-6.18.56.tar.xz ]; then
+    curl -sSLO https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.56.tar.xz
+fi
+echo "$SHA  linux-6.18.56.tar.xz" | sha256sum -c
+if [ ! -d linux-6.18.56 ]; then
+    tar xf linux-6.18.56.tar.xz
+    if [ -d "$PATCHES" ]; then
+        cd linux-6.18.56
+        for p in "$PATCHES"/*.patch; do
+            [ -e "$p" ] || continue
+            patch -p1 -s < "$p"
+        done
+        cd ..
+    fi
+fi
+
+if ! command -v bc >/dev/null 2>&1; then
+    printf '#!/bin/sh\nexec python3 %s/timeconst.py "$(cat | tr -dc 0-9)"\n' "$HERE" > "$WORK/bin/bc"
+    chmod +x "$WORK/bin/bc"
+fi
+export PATH="$WORK/bin:$PATH"
+
+cd "$WORK/linux-6.18.56"
 cp "$RELEASE/metadata/kernel.config" .config
-scripts/config -e BLK_DEV -m BLK_DEV_LOOP --set-val BLK_DEV_LOOP_MIN_COUNT 8 -m INPUT_UINPUT
-M="ARCH=arm CROSS_COMPILE=arm-none-linux-gnueabihf-"
+scripts/config -e BLK_DEV -m BLK_DEV_LOOP --set-val BLK_DEV_LOOP_MIN_COUNT 8 \
+               -m INPUT_UINPUT -e USB_GADGET -m USB_RAW_GADGET
+
+M="ARCH=arm CROSS_COMPILE=$CC_PREFIX"
 make $M olddefconfig
 make $M -j"$(nproc)" modules_prepare
 make $M M=drivers/block KBUILD_MODPOST_WARN=1 obj-m=loop.o modules
 make $M M=drivers/input/misc KBUILD_MODPOST_WARN=1 obj-m=uinput.o modules
-for m in drivers/block/loop.ko drivers/input/misc/uinput.ko; do
-    arm-none-linux-gnueabihf-strip --strip-debug "$m"
+make $M M=drivers/usb/gadget/legacy KBUILD_MODPOST_WARN=1 obj-m=raw_gadget.o modules
+
+# Build gadget function and y2_udebug modules in WORK so the source tree stays clean.
+rm -rf "$WORK/gadget" "$WORK/y2_udebug"
+mkdir -p "$WORK/gadget" "$WORK/y2_udebug"
+cp "$KMOD_ROOT/gadget/Makefile" "$WORK/gadget/"
+cp drivers/usb/gadget/function/f_hid.c \
+   drivers/usb/gadget/function/f_uac1.c \
+   drivers/usb/gadget/function/u_audio.c "$WORK/gadget/"
+cp "$KMOD_ROOT/y2_udebug/Makefile" "$KMOD_ROOT/y2_udebug/y2_udebug.c" "$WORK/y2_udebug/"
+
+make $M M="$WORK/gadget" KBUILD_MODPOST_WARN=1 modules
+make $M M="$WORK/y2_udebug" KBUILD_MODPOST_WARN=1 modules
+
+cp drivers/block/loop.ko \
+   drivers/input/misc/uinput.ko \
+   drivers/usb/gadget/legacy/raw_gadget.ko \
+   "$WORK/gadget/usb_f_hid.ko" \
+   "$WORK/gadget/usb_f_uac1.ko" \
+   "$WORK/y2_udebug/y2_udebug.ko" \
+   "$WORK/out/"
+
+for m in "$WORK"/out/*.ko; do
+    "${CC_PREFIX}strip" --strip-debug "$m"
+    printf '%s: ' "$(basename "$m")"
     modinfo -F vermagic "$m"
 done

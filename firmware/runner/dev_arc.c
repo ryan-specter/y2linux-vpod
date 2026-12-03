@@ -79,6 +79,17 @@
 #define EPCTRL_RX_STALL 0x00000001u
 #define EPCTRL_TX_STALL 0x00010000u
 
+/* Queued bulk/interrupt IN segment so chained guest TDs (Data + CSW) never
+ * concatenate into a single host USB transfer or overwrite an in-flight TD. */
+struct arc_in_seg {
+    uint32_t td_addrs[64];
+    uint32_t td_wants[64];
+    int      n_tds;
+    uint8_t *data;
+    uint32_t len;
+    struct arc_in_seg *next;
+};
+
 static struct {
     uint32_t regs[ARC_SIZE / 4];
     int connected;                      /* the bridge holds the port with a host */
@@ -88,6 +99,7 @@ static struct {
     uint8_t *out_data;                  /* OUT data stage, from the computer */
     uint32_t out_len, out_pos;
     uint32_t waiting;                   /* bulk/int pipes waiting for bridge */
+    struct arc_in_seg *in_q[ARC_EPS];   /* per-endpoint FIFO of bulk/int IN segments */
 } arc;
 
 #define REG(o) arc.regs[(o) / 4]
@@ -131,6 +143,56 @@ static void td_copy(uint32_t td, uint8_t *host, uint32_t len, int dir_in) {
     }
 }
 
+/* Free queued IN segments for one endpoint (or all endpoints when ep < 0). */
+static void clear_in_queue(int ep) {
+    int start = ep < 0 ? 0 : ep;
+    int end = ep < 0 ? ARC_EPS : ep + 1;
+    for (int e = start; e < end; e++) {
+        struct arc_in_seg *s = arc.in_q[e];
+        while (s) {
+            struct arc_in_seg *nx = s->next;
+            free(s->data);
+            free(s);
+            s = nx;
+        }
+        arc.in_q[e] = NULL;
+    }
+}
+
+/* Return 1 if TD address is already captured in an uncompleted IN segment. */
+static int td_in_queue(int ep, uint32_t td) {
+    if (ep <= 0 || ep >= ARC_EPS) return 0;
+    for (struct arc_in_seg *s = arc.in_q[ep]; s; s = s->next) {
+        for (int i = 0; i < s->n_tds; i++) {
+            if (s->td_addrs[i] == td) return 1;
+        }
+    }
+    return 0;
+}
+
+/* Submit the head IN segment for endpoint ep to the USB bridge. */
+static void dispatch_in_head(int ep) {
+    if (ep <= 0 || ep >= ARC_EPS) return;
+    int pipe = ep * 2 + 1;
+    uint32_t m = pipe_mask(pipe);
+    struct arc_in_seg *seg = arc.in_q[ep];
+    if (!seg || (arc.waiting & m)) return;
+    uint8_t *copy = malloc(seg->len ? seg->len : 1);
+    if (!copy) return;
+    if (seg->len && seg->data) memcpy(copy, seg->data, seg->len);
+    arc.waiting |= m;
+    REG(R_EPSTATUS) |= m;
+    usb_bridge_ep_write(ep, copy, seg->len, NULL, 0);
+}
+
+/* Enqueue one segmented IN transfer for endpoint ep and start if idle. */
+static void enqueue_in_seg(int ep, struct arc_in_seg *seg) {
+    struct arc_in_seg **pp = &arc.in_q[ep];
+    while (*pp) pp = &(*pp)->next;
+    *pp = seg;
+    if (!(arc.waiting & pipe_mask(ep * 2 + 1))) dispatch_in_head(ep);
+}
+
 /* Sum remaining active bytes across a primed pipe's TD chain. */
 static uint32_t list_bytes(int pipe) {
     uint32_t td = rd32(qh_addr(pipe) + 8), total = 0;
@@ -139,6 +201,23 @@ static uint32_t list_bytes(int pipe) {
         if (tok & TOKEN_ACTIVE) total += (tok >> 16) & 0x7fff;
     }
     return total;
+}
+
+/* Mark one completed IN segment's TDs inactive and raise ENDPTCOMPLETE. */
+static void complete_in_seg(int ep, struct arc_in_seg *seg) {
+    int pipe = ep * 2 + 1;
+    for (int i = 0; i < seg->n_tds; i++) {
+        uint32_t td = seg->td_addrs[i];
+        uint32_t tok = rd32(td + 4);
+        if (tok & TOKEN_ACTIVE) {
+            wr32(td + 4, tok & ~(TOKEN_ACTIVE | 0x7fff0000u));
+        }
+    }
+    uint32_t m = pipe_mask(pipe);
+    REG(R_EPSTATUS) &= ~m;
+    REG(R_COMPLETE) |= m;
+    REG(R_USBSTS) |= STS_INT;
+    update_irq();
 }
 
 /* Complete a pipe's TD list against buf/len and signal ENDPTCOMPLETE + IRQ. */
@@ -193,21 +272,55 @@ static void prime(int pipe) {
         }
         return;
     }
-    arc.waiting |= m;
     if (pipe & 1) {
-        uint32_t len = list_bytes(pipe);
-        uint8_t *buf = malloc(len ? len : 1);
-        if (!buf) { arc.waiting &= ~m; return; }
-        uint32_t td = rd32(qh_addr(pipe) + 8), pos = 0;
+        /*
+         * Split chained IN TDs into independent USB transfers whenever a TD
+         * carries TOKEN_IOC, is zero-length, or ends on a non-512B boundary.
+         * Keeping Data and CSW TDs in separate queued segments prevents
+         * merging a 512-byte READ(10) sector with its 13-byte CSW (525B babble).
+         */
+        int ep = pipe / 2;
+        uint32_t td = rd32(qh_addr(pipe) + 8);
+        struct arc_in_seg *cur = NULL;
         for (int n = 0; !(td & 1) && n < 64; n++, td = rd32(td)) {
             uint32_t tok = rd32(td + 4);
             if (!(tok & TOKEN_ACTIVE)) continue;
+            if (td_in_queue(ep, td)) continue;
             uint32_t want = (tok >> 16) & 0x7fff;
-            if (want) td_copy(td, buf + pos, want, 1);
-            pos += want;
+
+            /* If a previous packet-aligned segment is open and this TD is a
+             * short packet (like a 13B CSW) or ZLP, flush the prior segment first. */
+            if (cur && (want == 0 || (want % 512u) != 0 || cur->n_tds >= 64)) {
+                enqueue_in_seg(ep, cur);
+                cur = NULL;
+            }
+            if (!cur) {
+                cur = calloc(1, sizeof *cur);
+                if (!cur) break;
+            }
+            uint8_t *nb = realloc(cur->data, cur->len + want ? cur->len + want : 1);
+            if (!nb) {
+                free(cur->data);
+                free(cur);
+                cur = NULL;
+                break;
+            }
+            cur->data = nb;
+            if (want) td_copy(td, cur->data + cur->len, want, 1);
+            cur->td_addrs[cur->n_tds] = td;
+            cur->td_wants[cur->n_tds] = want;
+            cur->n_tds++;
+            cur->len += want;
+
+            if ((tok & TOKEN_IOC) || want == 0 || (want % 512u) != 0) {
+                enqueue_in_seg(ep, cur);
+                cur = NULL;
+            }
         }
-        usb_bridge_ep_write(pipe / 2, buf, pos);            /* frees buf, supports ZLP */
+        if (cur) enqueue_in_seg(ep, cur);
+        if (!(arc.waiting & m) && !arc.in_q[ep]) REG(R_EPSTATUS) &= ~m;
     } else {
+        arc.waiting |= m;
         usb_bridge_ep_read(pipe / 2, list_bytes(pipe));
     }
 }
@@ -228,6 +341,7 @@ void arc_reset(void) {
     REG(R_PORTSC1) |= PORTSC_RESET | PORTSC_CCS | PORTSC_HS;
     REG(R_USBSTS) |= STS_RESET | STS_PORT_CHANGE;
     arc.waiting = 0;
+    clear_in_queue(-1);
     free(arc.out_data);
     arc.out_data = NULL;
     update_irq();
@@ -259,6 +373,15 @@ void arc_ep_done(int ep, int in, const uint8_t *data, uint32_t len) {
     int pipe = ep * 2 + (in ? 1 : 0);
     if (pipe < 0 || pipe >= PIPES || !(arc.waiting & pipe_mask(pipe))) return;
     arc.waiting &= ~pipe_mask(pipe);
+    if (in && ep > 0 && ep < ARC_EPS && arc.in_q[ep]) {
+        struct arc_in_seg *done = arc.in_q[ep];
+        arc.in_q[ep] = done->next;
+        complete_in_seg(ep, done);
+        free(done->data);
+        free(done);
+        dispatch_in_head(ep);
+        return;
+    }
     complete_list(pipe, in ? NULL : (uint8_t *)data, len);
 }
 
@@ -268,6 +391,8 @@ int arc_connected(void) { return arc.connected; }
  * guest USBCMD.RESET does not drop PORTSC1/OTGSC before enumeration starts. */
 void arc_reset_state(void) {
     uint32_t otg_ie = REG(R_OTGSC) & OTGSC_IE_MASK;
+    clear_in_queue(-1);
+    arc.waiting = 0;
     memset(arc.regs, 0, sizeof arc.regs);
     arc.initialized = 1;
     REG(0x000) = 0x0042fa05u;           /* ARC controller ID */
@@ -330,6 +455,7 @@ int arc_access(uint32_t addr, int is_write, uint32_t *value, int size) {
         REG(off) = v & ~CMD_RESET;
         if (v & CMD_RESET) {
             arc.waiting = 0;
+            clear_in_queue(-1);
             arc_reset_state();
         }
         usb_bridge_guest_run((v & CMD_RUN) != 0);
@@ -342,6 +468,9 @@ int arc_access(uint32_t addr, int is_write, uint32_t *value, int size) {
     case R_FLUSH:
         REG(R_EPSTATUS) &= ~v;
         arc.waiting &= ~v;
+        for (int ep = 1; ep < ARC_EPS; ep++) {
+            if (v & pipe_mask(ep * 2 + 1)) clear_in_queue(ep);
+        }
         usb_bridge_flush(v);
         REG(off) = 0;
         break;

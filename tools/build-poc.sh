@@ -57,7 +57,7 @@ CC="${cross}gcc"
 STRIP="${cross}strip"
 ARCH="-O2 -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -marm -D_FILE_OFFSET_BITS=64"
 WARN="-Wall -Wextra"
-SYSROOT="$root/firmware/.cache/iridium-r2/sysroot"
+SYSROOT=${SYSROOT:-"$root/firmware/.cache/iridium-r2/sysroot"}
 
 # Build one static program. Inputs: source, output, extra flags.
 build() {
@@ -92,6 +92,7 @@ $STRIP "$root/firmware/.cache/poc/runner-y2"
 build "$root/firmware/poc/podium-conduit.c" "$root/firmware/poc/podium-conduit" -lm -lpthread
 build "$root/firmware/poc/podium-reborn.c" "$root/firmware/poc/podium-reborn" -lm -lpthread
 build "$root/firmware/poc/podium-library.c" "$root/firmware/poc/podium-library" -lm
+build "$root/firmware/poc/podium-msc.c" "$root/firmware/poc/podium-msc" -lpthread
 build "$root/firmware/poc/podium-radio.c" "$root/firmware/poc/podium-radio" -lm -lpthread
 build "$root/firmware/poc/podium-flagdisk.c" "$root/firmware/poc/podium-flagdisk"
 
@@ -121,6 +122,9 @@ if [ -d "$SYSROOT/usr/lib" ]; then
     build_dyn "$root/firmware/poc/podium-wireless.c" "$root/firmware/poc/podium-wireless" \
         -L"$SYSROOT/usr/lib" -Wl,-rpath-link,"$SYSROOT/usr/lib:$SYSROOT/lib" \
         -Wl,--allow-shlib-undefined -lssl -lcrypto -lm -lpthread
+    build_dyn "$root/firmware/poc/podium-ytauth.c" "$root/firmware/poc/podium-ytauth" \
+        -L"$SYSROOT/usr/lib" -Wl,-rpath-link,"$SYSROOT/usr/lib:$SYSROOT/lib" \
+        -Wl,--allow-shlib-undefined -lssl -lcrypto
 else
     echo "build-poc: warning: no sysroot at $SYSROOT; building fallback static emulator if headers allow" >&2
 fi

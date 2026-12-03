@@ -19,9 +19,11 @@ runner-y2
 firmware/poc/podium-conduit
 firmware/poc/podium-emulator
 firmware/poc/podium-library
+firmware/poc/podium-msc
 firmware/poc/podium-radio
 firmware/poc/podium-reborn
 firmware/poc/podium-wireless
+firmware/poc/podium-ytauth
 firmware/poc/podium-flagdisk
 firmware/poc/podium-gpu-probe
 firmware/poc/iridium-pointer

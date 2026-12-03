@@ -35,7 +35,7 @@ build); add one at `/data/bin/ffmpeg` for conversion and cover art.
 | Y2Linux first-install release | the unpacked release folder (`BOOTIMG.img`, `RECOVERY.img`, `Y2ROOT.img`, `Y2DATA.img`, scatter files, `manifest.json`) | `--release DIR` |
 | iPod software | `.ipsw` for the iPod Video (5G/5.5G) | `--ipsw FILE` |
 | Rockbox | a Rockbox build for the iPod Video, `.zip` | `--rockbox FILE` |
-| Radio firmware | the stock Innioasis `system.img`; optional, needed for Wi-Fi, Bluetooth and FM | `--radio-firmware FILE` |
+| Radio firmware | the stock Innioasis `system.img`, or the verified `firmware/.cache/radiofw` directory; required so Wi-Fi, Bluetooth and FM work after flashing | `--radio-firmware FILE_OR_DIR` (defaults to the cache) |
 | Host toolchain | Python 3, `debugfs`, `mkfs.fat`, `mtools`, `e2fsck`, `zip`; Docker or an ARM cross compiler for `tools/build-poc.sh` | `PATH` |
 
 The builders verify every byte they copy: the release against its own manifest
@@ -52,8 +52,7 @@ python3 firmware/make-flash-package.py \
     --release <unpacked Y2Linux first-install folder> \
     --ipsw    <iPod Video .ipsw> \
     --rockbox <Rockbox for iPod Video .zip> \
-    --radio-firmware <stock Innioasis system.img> \
-    --no-owner-key --out out/
+    --no-owner-key --out out/    # radio firmware defaults to firmware/.cache/radiofw
 
 # An update package for a player that already runs this system: copy
 # vpod-update.tar to the card and restart. Same inputs, no flashing.
@@ -72,8 +71,9 @@ network stays off in a release; both are development-only switches.
 - The runtime and its seed filesystem: `podium-conduit`, `podium-emulator`,
   `runner-y2`, `podium-usb`, `podium-usbd`, `podium-drive`, `podium-library`,
   `podium-radio`, the init scripts and the guest images.
-- The iPod software, Rockbox and (when given) the radio firmware, so a player
-  is set up in one flash.
+- The iPod software, Rockbox and the reviewed radio firmware, so Wi-Fi,
+  Bluetooth and FM are set up in one flash; the player never needs a
+  `system.img` copied to it afterwards.
 - `SHA256SUMS` over every file and `manifest.json` describing the images.
 
 ## What is not in this builder yet

@@ -1125,13 +1125,91 @@ static void usb_page(void)
     }
 }
 
+/* Poll YouTube device-code authorization and display verification URL + code. */
+static void yt_sign_in_page(void)
+{
+    if (!act("YouTube Sign-In", "Requesting device code...", NULL, "yt-login", NULL, NULL))
+        return;
+    for (;;) {
+        char out[512] = "", *f[3] = { "", "", "" };
+        ctl(out, sizeof(out), NULL, "yt-login-state", NULL, NULL);
+        fields(out, f, 3);
+        const char *st = f[0][0] ? f[0] : "pending";
+        const char *code = f[1];
+        const char *url = f[2][0] ? f[2] : "https://www.google.com/device";
+
+        if (!strcmp(st, "authorized")) {
+            message("YouTube Sign-In", "Signed in to YouTube Music.", 1800);
+            return;
+        }
+        if (!strcmp(st, "error") || !strcmp(st, "expired")) {
+            message("YouTube Sign-In", "Sign-in failed or code expired.", 2200);
+            return;
+        }
+
+        char body[512];
+        if (code[0]) {
+            snprintf(body, sizeof(body),
+                     "Go to:\n%s\n\nEnter code: %s\n\nWaiting for sign-in... (Menu: back)",
+                     url, code);
+        } else {
+            snprintf(body, sizeof(body),
+                     "Requesting sign-in code...\nStatus: %s\n\nMenu: back", st);
+        }
+        message("YouTube Sign-In", body, 0);
+        if (key_wait(800) == K_BACK)
+            return;
+    }
+}
+
+/* Browse authorized YouTube playlists and trigger background download. */
+static void yt_playlists_page(void)
+{
+    char out[4096] = "";
+    message("My Playlists", "Loading playlists...", 0);
+    if (ctl(out, sizeof(out), NULL, "yt-playlists", NULL, NULL) != 0) {
+        const char *why = ctl_error(out);
+        message("My Playlists", why ? why : "Sign in first with Sign in with code.", 2200);
+        return;
+    }
+
+    struct item it[33];
+    char ids[32][64];
+    int n = 0, psel = 0;
+    char *line = out;
+    while (line && *line && n < 32) {
+        char *next = strchr(line, '\n');
+        if (next)
+            *next++ = 0;
+        char *f[3] = { "", "0", "" };
+        if (line[0] && fields(line, f, 3) >= 2 && f[0][0]) {
+            char note[24];
+            snprintf(ids[n], sizeof(ids[n]), "%s", f[0]);
+            snprintf(note, sizeof(note), "%s", f[1][0] ? f[1] : "");
+            add(it, &n, 1, n, strcmp(f[0], "LL") == 0 ? "liked" : note,
+                f[2][0] ? f[2] : f[0]);
+        }
+        line = next;
+    }
+    if (n == 0) {
+        message("My Playlists", "No playlists found.", 1800);
+        return;
+    }
+    add(it, &n, 1, -1, NULL, "Back");
+    int k = choose("My Playlists", it, n, &psel);
+    if (k < 0 || it[k].tag < 0 || it[k].tag >= 32)
+        return;
+    if (act("My Playlists", "Starting playlist download...", NULL, "yt-dl-playlist", ids[it[k].tag], NULL))
+        message("My Playlists", "Downloading playlist in background.", 2000);
+}
+
 /* YouTube Music download and playlist sync menu. */
 static void youtube_page(void)
 {
     int sel = 0;
     for (;;) {
         char out[512], *f[3] = { "", "", "" };
-        struct item it[8];
+        struct item it[10];
         int n = 0;
 
         out[0] = 0;
@@ -1142,7 +1220,9 @@ static void youtube_page(void)
         const char *saved = f[2][0] ? f[2] : "0";
 
         add(it, &n, 0, 0, tool, "yt-dlp");
-        add(it, &n, 0, 0, auth, "Sign-in cookies");
+        add(it, &n, 0, 0, auth, "Account");
+        add(it, &n, 1, 'l', NULL, "Sign in with code");
+        add(it, &n, 1, 'm', NULL, "My playlists");
         add(it, &n, 1, 'f', NULL, "Search & download song");
         add(it, &n, 1, 'u', NULL, "Download URL");
         add(it, &n, 1, 'p', saved, "Sync saved playlists");
@@ -1152,7 +1232,11 @@ static void youtube_page(void)
         int k = choose("YouTube Music", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
             return;
-        if (it[k].tag == 'f') {
+        if (it[k].tag == 'l') {
+            yt_sign_in_page();
+        } else if (it[k].tag == 'm') {
+            yt_playlists_page();
+        } else if (it[k].tag == 'f') {
             char q[128] = "";
             if (enter_text("Search YouTube", q, sizeof(q)) && q[0]) {
                 if (act("YouTube Music", "Fetching top match...", NULL, "yt-search", q, NULL))

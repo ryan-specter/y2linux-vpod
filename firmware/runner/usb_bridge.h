@@ -18,7 +18,11 @@ void usb_bridge_guest_run(int run);                 /* USBCMD.RUN changed */
 void usb_bridge_ctrl_in(const uint8_t *data, uint32_t len);  /* control IN data stage */
 void usb_bridge_ctrl_ack(void);                     /* control request without IN data: done */
 void usb_bridge_ctrl_stall(void);                   /* control request refused */
-void usb_bridge_ep_write(int ep, uint8_t *data, uint32_t len);  /* bulk/int IN; takes data */
+/* Bulk/int IN: takes data. chunks[] holds the byte length of each guest
+ * transfer descriptor, so the bridge can end one host transfer at a TD
+ * boundary instead of concatenating a data TD and its CSW TD. */
+void usb_bridge_ep_write(int ep, uint8_t *data, uint32_t len,
+                         const uint32_t *chunks, int nchunks);
 void usb_bridge_ep_read(int ep, uint32_t max);      /* bulk/int OUT: up to max bytes */
 void usb_bridge_ep_stall(int ep, int in, int stalled);          /* EPCTRL halt/clear */
 void usb_bridge_flush(uint32_t pipes);              /* the guest cancelled transfers */

@@ -38,10 +38,12 @@ usr/bin/podium-conduit
 usr/bin/podium-emulator
 usr/bin/podium-usbd
 usr/bin/podium-usb
+usr/bin/podium-msc
 usr/bin/podium-radio
 usr/bin/podium-radio-ctl
 usr/bin/podium-library
 usr/bin/podium-youtube
+usr/bin/podium-ytauth
 usr/bin/podium-games
 usr/bin/podium-flags
 usr/bin/podium-drive

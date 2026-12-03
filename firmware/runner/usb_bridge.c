@@ -133,12 +133,15 @@ static int g_udc_n;
 struct ep_thread {
     int used, ep, in, handle;
     uint8_t host_addr;
+    uint16_t maxpacket;         /* UDC endpoint packet size, for pacing IN data */
     pthread_t thread;
     pthread_mutex_t lock;
     pthread_cond_t cond;
     int job;
     uint8_t *data;
     uint32_t len;
+    uint32_t *chunks;           /* guest TD lengths, in order */
+    int nchunks;
 };
 static struct ep_thread g_eps[MAX_EPS];
 static uint32_t g_early_read[16];   /* reads primed before SET_CONFIGURATION */
@@ -258,8 +261,9 @@ static void cache_config(uint8_t *buf, uint32_t len) {
     c->valid = 1;
     c->value = val;
     c->len = total > MAX_EP0 ? MAX_EP0 : total;
-    memcpy(c->raw, buf, c->len);
     c->n_map = usb_bridge_remap_config(buf, c->len, g_udc_caps, g_udc_n, c->map, MAX_EPS);
+    /* Store the exact patched configuration bytes that are returned to the host. */
+    memcpy(c->raw, buf, c->len);
     for (int i = 0; i < c->n_map; i++) {
         if (c->map[i].guest_addr != c->map[i].host_addr)
             usb_bridge_log("cfg %u remap ep %02x -> %02x",
@@ -318,34 +322,84 @@ static void *ep_main(void *arg) {
         if (!g_running) { pthread_mutex_unlock(&t->lock); break; }
         uint8_t *data = t->data;
         uint32_t len = t->len;
+        uint32_t *chunks = t->chunks;
+        int nchunks = t->nchunks;
         int handle = t->handle;
         t->job = 0;
         t->data = NULL;
+        t->chunks = NULL;
+        t->nchunks = 0;
         pthread_mutex_unlock(&t->lock);
         uint8_t *buf = t->in ? data : malloc(len ? len : 1);
-        int rc = (t->in || buf) ? ep_io(t->in ? USB_RAW_IOCTL_EP_WRITE : USB_RAW_IOCTL_EP_READ, handle, buf, len) : -1;
-        if (rc < 0) {
-            usb_bridge_log("endpoint %02x (%02x): %s; transfer kept",
-                           t->ep | (t->in ? 0x80 : 0), t->host_addr, strerror(errno));
-            pthread_mutex_lock(&t->lock);
-            if (!t->job) {
-                t->job = 1;
-                t->len = len;
-                if (t->in) t->data = data;
-                else free(buf);
-                if (t->handle == handle) t->handle = -1;
-            } else {
-                if (t->in) free(data);
-                else free(buf);
-            }
-            pthread_mutex_unlock(&t->lock);
-            continue;
-        }
         if (t->in) {
+            /* A guest primes several transfer descriptors for one SCSI
+             * command: a data TD followed by the command-status TD.  One
+             * EP_WRITE for the concatenated chain overshoots the host's
+             * current bulk-IN transfer (MODE_SENSE sees 205 bytes for a
+             * 192-byte request; READ sees 525 for 512), which xHCI reports
+             * as a babble.  Send each TD as its own UDC transfer, splitting
+             * a TD larger than the endpoint packet size.  The EP_WRITE for
+             * the CSW then waits until the host asks for the status phase. */
+            uint32_t sent = 0, pos = 0;
+            int rc = 0;
+            uint16_t maxp = t->maxpacket ? t->maxpacket : 512;
+            if (len == 0)
+                rc = ep_io(USB_RAW_IOCTL_EP_WRITE, handle, data, 0);
+            for (int c = 0; len && c < (nchunks ? nchunks : 1); c++) {
+                uint32_t seg = nchunks ? chunks[c] : len;
+                if (seg > len - pos) seg = len - pos;
+                uint32_t off = 0;
+                while (off < seg) {
+                    uint32_t chunk = seg - off > maxp ? maxp : seg - off;
+                    rc = ep_io(USB_RAW_IOCTL_EP_WRITE, handle, data + pos + off, chunk);
+                    if (rc <= 0) break;
+                    off += (uint32_t)rc;
+                    sent += (uint32_t)rc;
+                    if ((uint32_t)rc < chunk) break;
+                }
+                pos += seg;
+                if (rc <= 0 || off < seg) break;
+            }
+            if (len && sent == 0) {
+                usb_bridge_log("endpoint 0x%02x (0x%02x): %s; transfer kept",
+                               t->ep | 0x80, t->host_addr, strerror(errno));
+                pthread_mutex_lock(&t->lock);
+                if (!t->job) {
+                    t->job = 1;
+                    t->len = len;
+                    t->data = data;
+                    t->chunks = chunks;
+                    t->nchunks = nchunks;
+                    if (t->handle == handle) t->handle = -1;
+                } else {
+                    free(data);
+                    free(chunks);
+                }
+                pthread_mutex_unlock(&t->lock);
+                continue;
+            }
             free(data);
-            post((struct event){ .type = EV_EP_DONE, .ep = t->ep, .in = 1, .len = (uint32_t)rc });
+            free(chunks);
+            post((struct event){ .type = EV_EP_DONE, .ep = t->ep, .in = 1, .len = sent });
         } else {
+            int rc = buf ? ep_io(USB_RAW_IOCTL_EP_READ, handle, buf, len) : -1;
+            if (rc < 0) {
+                usb_bridge_log("endpoint 0x%02x (0x%02x): %s; transfer kept",
+                               t->ep, t->host_addr, strerror(errno));
+                pthread_mutex_lock(&t->lock);
+                if (!t->job) {
+                    t->job = 1;
+                    t->len = len;
+                    free(buf);
+                    if (t->handle == handle) t->handle = -1;
+                } else {
+                    free(buf);
+                }
+                pthread_mutex_unlock(&t->lock);
+                continue;
+            }
             post((struct event){ .type = EV_EP_DONE, .ep = t->ep, .in = 0, .data = buf, .len = (uint32_t)rc });
+            free(chunks);
         }
     }
     return NULL;
@@ -401,6 +455,7 @@ static void configure(uint8_t cfg_val) {
             pthread_mutex_lock(&old->lock);
             old->handle = h;
             old->host_addr = m->host_addr;
+            old->maxpacket = m->maxpacket ? m->maxpacket : 512;
             pthread_cond_signal(&old->cond);
             pthread_mutex_unlock(&old->lock);
         }
@@ -411,6 +466,7 @@ static void configure(uint8_t cfg_val) {
                 memset(t, 0, sizeof *t);
                 t->used = 1; t->ep = ep; t->in = in; t->handle = h;
                 t->host_addr = m->host_addr;
+                t->maxpacket = m->maxpacket ? m->maxpacket : 512;
                 pthread_mutex_init(&t->lock, NULL);
                 pthread_cond_init(&t->cond, NULL);
                 if (!in && g_early_read[ep]) {
@@ -422,8 +478,8 @@ static void configure(uint8_t cfg_val) {
                 break;
             }
         }
-        usb_bridge_log("cfg %u endpoint %02x (guest %02x) enabled (%d)",
-                       cfg_val, m->host_addr, m->guest_addr, h);
+        usb_bridge_log("cfg %u endpoint 0x%02x (guest 0x%02x) enabled (%d) maxp=%u",
+                       cfg_val, m->host_addr, m->guest_addr, h, (unsigned)desc.wMaxPacketSize);
     }
     ioctl(g_fd, USB_RAW_IOCTL_VBUS_DRAW, (uint32_t)max_power);
     ioctl(g_fd, USB_RAW_IOCTL_CONFIGURE, 0);
@@ -450,7 +506,7 @@ static void *ctrl_main(void *arg) {
             break;
         case USB_RAW_EVENT_RESET: {
             static const uint8_t set_address[8] = { 0x00, USB_REQ_SET_ADDRESS, 1, 0, 0, 0, 0, 0 };
-            usb_bridge_log("bus reset");
+            usb_bridge_log("bridge: bus reset");
             for (int k = 0; k < MAX_EPS; k++) {
                 struct ep_thread *t = &g_eps[k];
                 if (!t->used || t->handle < 0) continue;
@@ -656,12 +712,20 @@ void usb_bridge_ctrl_in(const uint8_t *data, uint32_t len) { answer(ANS_IN, data
 void usb_bridge_ctrl_ack(void) { answer(ANS_ACK, NULL, 0); }
 void usb_bridge_ctrl_stall(void) { answer(ANS_STALL, NULL, 0); }
 
-void usb_bridge_ep_write(int ep, uint8_t *data, uint32_t len) {
+void usb_bridge_ep_write(int ep, uint8_t *data, uint32_t len,
+                         const uint32_t *chunks, int nchunks) {
     struct ep_thread *t = ep_find(ep, 1);
-    if (!t) { free(data); arc_ep_done(ep, 1, NULL, len); return; }
+    uint32_t *copy = NULL;
+    if (chunks && nchunks > 0) {
+        copy = malloc(sizeof *copy * (size_t)nchunks);
+        if (copy) memcpy(copy, chunks, sizeof *copy * (size_t)nchunks);
+        else nchunks = 0;
+    }
+    if (!t) { free(data); free(copy); arc_ep_done(ep, 1, NULL, len); return; }
     pthread_mutex_lock(&t->lock);
     free(t->data);
-    t->data = data; t->len = len; t->job = 1;
+    free(t->chunks);
+    t->data = data; t->len = len; t->chunks = copy; t->nchunks = nchunks; t->job = 1;
     pthread_cond_signal(&t->cond);
     pthread_mutex_unlock(&t->lock);
 }

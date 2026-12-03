@@ -1,0 +1,183 @@
+/*
+ * Host unit tests for podium-msc SCSI command set and Apple Checkpoint EVPD.
+ */
+
+#define PODIUM_MSC_TEST 1
+#include "../podium-msc.c"
+
+#include <assert.h>
+
+static void run_req_sense(msc_ctx_t *ctx, int lun_idx, uint8_t *sense_out) {
+    uint8_t cdb[6] = { SCSI_REQUEST_SENSE, 0, 0, 0, 18, 0 };
+    uint32_t in_len = 0;
+    int rc = podium_msc_test_exec(ctx, lun_idx, cdb, sizeof(cdb), NULL, 0,
+                                  sense_out, &in_len);
+    assert(rc == 0);
+    assert(in_len == 18);
+}
+
+int main(void) {
+    char tmpdir[] = "/tmp/podium-msc-test-XXXXXX";
+    assert(mkdtemp(tmpdir) != NULL);
+
+    char lun0_path[PATH_MAX], lun1_path[PATH_MAX], ro_path[PATH_MAX], cp_path[PATH_MAX];
+    snprintf(lun0_path, sizeof(lun0_path), "%s/lun0.img", tmpdir);
+    snprintf(lun1_path, sizeof(lun1_path), "%s/lun1.img", tmpdir);
+    snprintf(ro_path, sizeof(ro_path), "%s/ro.img", tmpdir);
+    snprintf(cp_path, sizeof(cp_path), "%s/checkpoint.xml", tmpdir);
+
+    /* Create 64-sector backing files */
+    uint8_t zeros[64 * 512];
+    memset(zeros, 0, sizeof(zeros));
+    for (int i = 0; i < 3; i++) {
+        const char *p = i == 0 ? lun0_path : (i == 1 ? lun1_path : ro_path);
+        int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        assert(fd >= 0);
+        assert(write(fd, zeros, sizeof(zeros)) == (ssize_t)sizeof(zeros));
+        close(fd);
+    }
+
+    /* Multi-page Checkpoint XML (> 248 bytes to span at least 3 EVPD pages) */
+    const char *xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+        "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+        "<plist version=\"1.0\">\n"
+        "<dict>\n"
+        "\t<key>BuildID</key>\n\t<integer>20119552</integer>\n"
+        "\t<key>FamilyID</key>\n\t<integer>6</integer>\n"
+        "\t<key>UpdaterFamilyID</key>\n\t<integer>6</integer>\n"
+        "\t<key>FireWireGUID</key>\n\t<string>000A270002ABCDEF</string>\n"
+        "\t<key>ProductType</key>\n\t<string>iPod Video</string>\n"
+        "\t<key>SerialNumber</key>\n\t<string>8K912ABC9ZS</string>\n"
+        "\t<key>VisibleBuildID</key>\n\t<string>1.3</string>\n"
+        "\t<key>VolumeFormat</key>\n\t<string>FAT32</string>\n"
+        "</dict>\n"
+        "</plist>\n";
+    int cpfd = open(cp_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    assert(cpfd >= 0);
+    assert(write(cpfd, xml, strlen(xml)) == (ssize_t)strlen(xml));
+    close(cpfd);
+
+    msc_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    snprintf(ctx.state_dir, sizeof(ctx.state_dir), "%s", tmpdir);
+    snprintf(ctx.serial, sizeof(ctx.serial), "8K912ABC9ZS");
+    snprintf(ctx.guid, sizeof(ctx.guid), "000A270002ABCDEF");
+    snprintf(ctx.checkpoint_path, sizeof(ctx.checkpoint_path), "%s", cp_path);
+    copy_padded(ctx.vendor, 8, "Apple   ");
+    copy_padded(ctx.product, 16, "iPod            ");
+    copy_padded(ctx.rev, 4, "1.62");
+
+    char spec0[PATH_MAX + 32], spec1[PATH_MAX + 32], spec2[PATH_MAX + 32];
+    snprintf(spec0, sizeof(spec0), "%s:ipod", lun0_path);
+    snprintf(spec1, sizeof(spec1), "%s:disk:label=Y2Linux", lun1_path);
+    snprintf(spec2, sizeof(spec2), "%s:ro:disk:label=ReadOnly", ro_path);
+    assert(parse_lun_spec(&ctx, 0, spec0) == 0);
+    assert(parse_lun_spec(&ctx, 1, spec1) == 0);
+    assert(parse_lun_spec(&ctx, 2, spec2) == 0);
+    ctx.num_luns = 3;
+    load_checkpoint(&ctx);
+    assert(ctx.checkpoint_len == strlen(xml));
+
+    /* Two+ LUNs => Get Max LUN is num_luns - 1 */
+    assert(ctx.num_luns - 1 == 2);
+
+    /* 1. Standard INQUIRY on LUN0 and LUN1 */
+    uint8_t inq_cdb[6] = { SCSI_INQUIRY, 0, 0, 0, 36, 0 };
+    uint8_t buf[512];
+    uint32_t in_len = 0;
+    assert(podium_msc_test_exec(&ctx, 0, inq_cdb, 6, NULL, 0, buf, &in_len) == 0);
+    assert(in_len == 36);
+    assert(memcmp(buf + 8, "Apple   iPod            ", 24) == 0);
+
+    assert(podium_msc_test_exec(&ctx, 1, inq_cdb, 6, NULL, 0, buf, &in_len) == 0);
+    assert(in_len == 36);
+    assert(memcmp(buf + 8, "Y2Linux Y2Linux         ", 24) == 0);
+
+    /* 2. Checkpoint EVPD 0xC0 + 0xC2+ reassembly on LUN0 */
+    uint8_t c0_cdb[6] = { SCSI_INQUIRY, 0x01, 0xC0, 0x00, 0xFF, 0 };
+    assert(podium_msc_test_exec(&ctx, 0, c0_cdb, 6, NULL, 0, buf, &in_len) == 0);
+    uint8_t page_count = buf[3];
+    assert(page_count >= 2 && page_count <= 0x3E);
+    assert(in_len == (uint32_t)(4 + page_count));
+
+    char reassembled[CHECKPOINT_MAX_BYTES + 1];
+    size_t rpos = 0;
+    for (uint8_t i = 0; i < page_count; i++) {
+        uint8_t pcode = buf[4 + i];
+        assert(pcode == (uint8_t)(0xC2 + i));
+        uint8_t pc_cdb[6] = { SCSI_INQUIRY, 0x01, pcode, 0x00, 0xFF, 0 };
+        uint8_t pbuf[512];
+        uint32_t plen = 0;
+        assert(podium_msc_test_exec(&ctx, 0, pc_cdb, 6, NULL, 0, pbuf, &plen) == 0);
+        assert(pbuf[1] == pcode);
+        assert(pbuf[3] < 0xFC);
+        assert(plen == (uint32_t)(4 + pbuf[3]));
+        memcpy(reassembled + rpos, pbuf + 4, pbuf[3]);
+        rpos += pbuf[3];
+    }
+    reassembled[rpos] = '\0';
+    assert(rpos == strlen(xml));
+    assert(memcmp(reassembled, xml, rpos) == 0);
+
+    /* Verify Checkpoint pages do NOT exist on disk LUN1 */
+    assert(podium_msc_test_exec(&ctx, 1, c0_cdb, 6, NULL, 0, buf, &in_len) == 1);
+    uint8_t sense[18];
+    run_req_sense(&ctx, 1, sense);
+    assert(sense[2] == SK_ILLEGAL_REQUEST && sense[12] == ASC_INVALID_FIELD_CDB);
+
+    /* 3. READ CAPACITY(10) and WRITE(10) -> READ(10) */
+    uint8_t cap_cdb[10] = { SCSI_READ_CAPACITY_10, 0 };
+    assert(podium_msc_test_exec(&ctx, 0, cap_cdb, 10, NULL, 0, buf, &in_len) == 0);
+    assert(in_len == 8);
+    assert(be32(buf) == 63U && be32(buf + 4) == 512U);
+
+    uint8_t sec_wr[512], sec_rd[512];
+    for (size_t i = 0; i < sizeof(sec_wr); i++) sec_wr[i] = (uint8_t)(i ^ 0xA5U);
+    uint8_t wr_cdb[10] = { SCSI_WRITE_10, 0, 0, 0, 0, 5, 0, 0, 1, 0 };
+    assert(podium_msc_test_exec(&ctx, 0, wr_cdb, 10, sec_wr, 512, NULL, NULL) == 0);
+
+    uint8_t rd_cdb[10] = { SCSI_READ_10, 0, 0, 0, 0, 5, 0, 0, 1, 0 };
+    assert(podium_msc_test_exec(&ctx, 0, rd_cdb, 10, NULL, 0, sec_rd, &in_len) == 0);
+    assert(in_len == 512);
+    assert(memcmp(sec_wr, sec_rd, 512) == 0);
+
+    /* 4. MODE SENSE(10) WP bit and RO WRITE protection on LUN2 */
+    uint8_t ms10_cdb[10] = { SCSI_MODE_SENSE_10, 0, 0x3F, 0, 0, 0, 0, 0, 64, 0 };
+    assert(podium_msc_test_exec(&ctx, 2, ms10_cdb, 10, NULL, 0, buf, &in_len) == 0);
+    assert(in_len >= 8);
+    assert((buf[3] & 0x80U) == 0x80U);
+    assert(podium_msc_test_exec(&ctx, 0, ms10_cdb, 10, NULL, 0, buf, &in_len) == 0);
+    assert((buf[3] & 0x80U) == 0x00U);
+
+    assert(podium_msc_test_exec(&ctx, 2, wr_cdb, 10, sec_wr, 512, NULL, NULL) == 1);
+    run_req_sense(&ctx, 2, sense);
+    assert(sense[2] == SK_DATA_PROTECT && sense[12] == ASC_WRITE_PROTECTED);
+
+    /* 5. Eject via START STOP UNIT sets ejected-lun0 and TUR fails 02/3A/00 */
+    uint8_t eject_cdb[6] = { SCSI_START_STOP_UNIT, 0, 0, 0, 0x02, 0 }; /* LoEj=1, Start=0 */
+    assert(podium_msc_test_exec(&ctx, 0, eject_cdb, 6, NULL, 0, NULL, NULL) == 0);
+    char ej_file[PATH_MAX];
+    snprintf(ej_file, sizeof(ej_file), "%s/ejected-lun0", tmpdir);
+    assert(access(ej_file, F_OK) == 0);
+
+    uint8_t tur_cdb[6] = { SCSI_TEST_UNIT_READY, 0 };
+    assert(podium_msc_test_exec(&ctx, 0, tur_cdb, 6, NULL, 0, NULL, NULL) == 1);
+    run_req_sense(&ctx, 0, sense);
+    assert(sense[2] == SK_NOT_READY && sense[12] == ASC_MEDIUM_NOT_PRESENT);
+
+    /* Re-emit reassembled Checkpoint XML path for Python plistlib check if requested */
+    const char *plist_out = getenv("TEST_MSC_PLIST_OUT");
+    if (plist_out && *plist_out) {
+        int fd = open(plist_out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        assert(fd >= 0);
+        assert(write(fd, reassembled, rpos) == (ssize_t)rpos);
+        close(fd);
+    }
+
+    for (int i = 0; i < ctx.num_luns; i++) close(ctx.luns[i].fd);
+    printf("test-msc: c unit checks ok (checkpoint pages=%u bytes=%zu)\n",
+           page_count, rpos);
+    return 0;
+}

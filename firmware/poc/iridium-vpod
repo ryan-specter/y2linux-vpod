@@ -143,6 +143,9 @@ do_sync() {
     temp_mnt=0
     if grep -q " $SHARE vfat rw" /proc/mounts 2>/dev/null; then
         mnt=$SHARE
+    elif ! busy && grep -q " /media/sd vfat rw" /proc/mounts 2>/dev/null && do_mount "$SHARE" rw 0 0; then
+        # Leave $SHARE mounted as the active MTP share when free.
+        mnt=$SHARE
     else
         mnt=/run/iridium/vpod-sync
         do_mount "$mnt" rw 0 0 || return 1
@@ -174,10 +177,20 @@ do_sync() {
             [ -d "$r" ] && roots="$roots $r"
         done
         if [ -n "$roots" ]; then
-            # shellcheck disable=SC2086
-            /usr/bin/podium-library --force --ingest "$mnt/Add-to-iPod" \
-                --views /data/podium/library-views \
-                "$mnt" /data/podium/vpod-volume.manifest $roots >> "$LOG" 2>&1 || :
+            # Tag views are symlinks into the tracks tree and must point at the
+            # persistent $SHARE path rather than a temporary mount that is
+            # unmounted immediately after sync; omit views if using temp mount.
+            if [ "$mnt" = "$SHARE" ]; then
+                # shellcheck disable=SC2086
+                /usr/bin/podium-library --force --ingest "$mnt/Add-to-iPod" \
+                    --views /data/podium/library-views \
+                    "$mnt" /data/podium/vpod-volume.manifest $roots >> "$LOG" 2>&1 || :
+            else
+                log "views skipped: $SHARE unavailable"
+                # shellcheck disable=SC2086
+                /usr/bin/podium-library --force --ingest "$mnt/Add-to-iPod" \
+                    "$mnt" /data/podium/vpod-volume.manifest $roots >> "$LOG" 2>&1 || :
+            fi
         fi
     fi
 

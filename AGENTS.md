@@ -114,6 +114,8 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-03 Antigravity (**nothing deployed**, host-verified): `dev_arc.c` bulk-IN now queues one segment per TD group cut at an `IOC` TD, a short (`% 512 != 0`) TD, or a ZLP, and dispatches one `usb_bridge_ep_write(ep, buf, len, NULL, 0)` per segment only completing each segment's own TDs (preventing Data+CSW concatenation and re-prime duplication); `test-usb-in-chunks.c` updated to that sequential segment contract.
+
 - 2026-12-03 Freebuff (**lock `buffy finder-sync-disconnect` left in place**:
   the player went unreachable during the restore). Deployed
   `/usr/bin/podium-games` md5 `aa1488bb733e252ea775f3110e288f9a`; wrote

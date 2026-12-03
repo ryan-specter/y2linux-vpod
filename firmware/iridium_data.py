@@ -22,6 +22,7 @@ Needs e2fsprogs 1.47.1 or newer (mke2fs -d with a tar file) and debugfs.
 from __future__ import annotations
 
 import io
+import os
 import re
 import subprocess
 import sys
@@ -163,10 +164,26 @@ def build(release_img: Path, desktop_tar: Path, out_img: Path) -> tuple[int, int
             a = release_entries(release_img, tar)
             b = desktop_entries(desktop_tar, tar)
         out_img.unlink(missing_ok=True)
-        cmd = ["mke2fs", "-q", "-F", "-t", "ext4", "-b", str(p["block_size"]), "-I", "256",
-               "-N", str(EXTRA_INODES), "-L", p["label"], "-U", p["uuid"], "-d", str(combined),
-               str(out_img), str(p["blocks"])]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+
+        def run_mke2fs(src_path: Path) -> subprocess.CompletedProcess:
+            cmd = ["mke2fs", "-q", "-F", "-t", "ext4", "-b", str(p["block_size"]), "-I", "256",
+                   "-N", str(EXTRA_INODES), "-L", p["label"], "-U", p["uuid"], "-d", str(src_path),
+                   str(out_img), str(p["blocks"])]
+            return subprocess.run(cmd, capture_output=True, text=True)
+
+        r = run_mke2fs(combined)
+        if r.returncode != 0 and ("without-libarchive" in r.stderr or "Not a directory" in r.stderr):
+            # Older e2fsprogs (< 1.47.1) or builds without libarchive only
+            # accept a directory for -d. When running as root (e.g. inside
+            # Docker), extract with preserved uid/gid/modes/symlinks and retry.
+            if os.geteuid() != 0:
+                raise SystemExit("mke2fs cannot read tarballs directly here; run packaging inside Docker as root")
+            root_dir = Path(tmp) / "root"
+            root_dir.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["tar", "-xpf", str(combined), "-C", str(root_dir), "--numeric-owner"],
+                           check=True)
+            out_img.unlink(missing_ok=True)
+            r = run_mke2fs(root_dir)
         if r.returncode != 0:
             raise SystemExit("mke2fs failed: " + r.stderr)
     r = subprocess.run(["e2fsck", "-fn", str(out_img)], capture_output=True, text=True)

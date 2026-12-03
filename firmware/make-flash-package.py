@@ -48,6 +48,10 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# The reviewed radio firmware extracted from the owner's stock image. It is
+# kept outside git with the other large inputs; a package must carry it so a
+# flashed player has Wi-Fi, Bluetooth and FM without a later system.img copy.
+RADIO_CACHE = HERE / ".cache" / "radiofw"
 # Homebrew installs e2fsprogs (debugfs, e2fsck) keg-only on macOS.
 for _extra in ("/opt/homebrew/opt/e2fsprogs/sbin", "/usr/local/opt/e2fsprogs/sbin"):
     if os.path.isdir(_extra) and _extra not in os.environ.get("PATH", ""):
@@ -83,6 +87,22 @@ def sha256(p: Path) -> str:
         for block in iter(lambda: f.read(1 << 20), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def package_files(release: Path, output: Path) -> list[Path]:
+    """Return the exact files that make up the release package.
+
+    The input release defines the payload and documentation set; the two
+    generated files are added explicitly.  Scanning ``output`` would also pick
+    up a debug script, ``__pycache__`` or a read-back file and checksum it,
+    leaving a ZIP whose checksum list names files it does not contain.
+    """
+    names = {p.relative_to(release) for p in release.rglob("*")
+             if p.is_file() and output not in p.parents
+             and "__pycache__" not in p.parts
+             and p.suffix != ".pyc" and p.name not in {".DS_Store", "SHA256SUMS"}}
+    names.update({Path("VPOD-FLASH.md"), Path("flash-mtkclient.py")})
+    return [output / name for name in sorted(names, key=lambda p: p.as_posix())]
 
 
 def sync_manifest_image(manifest: dict, output: Path, filename: str) -> None:
@@ -395,6 +415,12 @@ Use the zip next to this folder the way you would use a Y2Linux release zip.
 
 ## mtkclient
 
+First install (all four partitions, including a fresh USRDATA):
+
+    python3 flash-mtkclient.py /path/to/mtkclient
+
+Update an existing Y2Linux player (keeps /data):
+
     python3 flash-mtkclient.py /path/to/mtkclient --keep-data
 
 (--keep-data skips USRDATA, like the preserve-data scatter; --check-only
@@ -407,10 +433,12 @@ what that partition holds; every write is read back and compared.
 The Iridium boot splash crediting Y2Linux & Reborn gives way to the selector
 (iPod / Rockbox / Desktop / Reborn). The first start copies vPod runtime
 files to /data/podium and snapshots Iridium's modular overlay into
-/data/iridium/overlay via `iridium-repair`. If an upstream Y2Linux/Reborn OTA
-overwrites rootfs components while retaining /data, `iridium-repair` restores
-Iridium's layer automatically without deleting upstream Reborn tools or new
-trust keys.
+/data/iridium/overlay via `iridium-repair`. The packaged radio firmware is
+verified and installed by `S90conduit` on that same start: Wi-Fi, Bluetooth
+and FM work after the first boot, with no `system.img` to copy to the
+player. If an upstream Y2Linux/Reborn OTA overwrites rootfs components while
+retaining /data, `iridium-repair` restores Iridium's layer automatically
+without deleting upstream Reborn tools or new trust keys.
 """
 
 
@@ -433,8 +461,11 @@ def main() -> int:
                     help="keep SSH enabled on first boot (default: off, with the removable ssh_no flag)")
     ap.add_argument("--keep-usb-network", action="store_true",
                     help="development: keep the USB network (SSH) beside the drive in disk mode")
-    ap.add_argument("--radio-firmware", type=Path, metavar="SYSTEM_IMG",
-                    help="the stock Innioasis system.img: adds Wi-Fi/Bluetooth/FM firmware from it")
+    ap.add_argument("--radio-firmware", type=Path, metavar="SYSTEM_IMG_OR_DIR",
+                    help="the stock Innioasis system.img, or a directory of reviewed radio "
+                         "files with SHA256SUMS; defaults to firmware/.cache/radiofw")
+    ap.add_argument("--no-radio-firmware", action="store_true",
+                    help="override the requirement that staged /data/podium/radiofw verify cleanly")
     ap.add_argument("--desktop-root", type=Path, metavar="TAR",
                     help="the Iridium desktop's root (a tar of ./desktop with numeric owners): "
                          "the data image (Y2DATA.img) then carries it at /data/iridium/desktop")
@@ -446,6 +477,8 @@ def main() -> int:
                     help="also sign the over-the-air package (beside the folder, -update) "
                          "with Iridium's release key, for Reborn's Check for Updates")
     ap.add_argument("--update-notes", default="", help="short notes shown with the update")
+    ap.add_argument("--youtube-oauth", type=Path, metavar="JSON",
+                    help="owner OAuth 2.0 client JSON staged at data/podium/youtube-oauth.json (0600)")
     args = ap.parse_args()
     if not args.seed_dir and (not args.ipsw or not args.rockbox):
         ap.error("pass either --seed-dir or both --ipsw and --rockbox")
@@ -479,6 +512,8 @@ def main() -> int:
             osos, firmware = inst.from_ipsw(args.ipsw)
             inst.put(stage, "data/podium/guest/osos.bin", osos, 0o644)
             inst.put(stage, "data/podium/guest/firmware.bin", firmware, 0o644)
+            inst.put(stage, "data/podium/guest/identity",
+                     f"{inst.detect_ipsw_identity(firmware)}\n".encode(), 0o644)
             inst.put(stage, "data/podium/rb/rockbox.bin", inst.from_rockbox(args.rockbox, stage), 0o644)
         inst.stage_rockbox_builds(stage, args.rockbox_build)
         for src, rel, mode in inst.staged_files():
@@ -497,9 +532,42 @@ def main() -> int:
             inst.put(stage, "usr/share/podium/ssh_on", b"", 0o644)
         else:
             inst.put(stage, "data/podium/flags/manual/ssh_no", b"", 0o644)
-        inst.stage_radio_firmware(stage, args.radio_firmware)
+        radio_source = args.radio_firmware
+        if radio_source is None and RADIO_CACHE.is_dir():
+            radio_source = RADIO_CACHE
+            print(f"radio firmware: using {RADIO_CACHE}")
+        if radio_source is None and args.seed_dir and (args.seed_dir / "radiofw").is_dir():
+            radio_source = args.seed_dir / "radiofw"
+        if radio_source is None:
+            raise SystemExit("radio firmware is required: pass --radio-firmware or populate "
+                             f"{RADIO_CACHE}")
+        inst.stage_radio_firmware(stage, radio_source)
+        # Wi-Fi, Bluetooth, and FM must come up on first boot without requiring a
+        # separate system.img transfer; require verified radiofw unless overridden.
+        rfw_sums = stage / "data/podium/radiofw/SHA256SUMS"
+        if not rfw_sums.is_file():
+            if not args.no_radio_firmware:
+                raise SystemExit(
+                    "radio firmware missing in stage/data/podium/radiofw "
+                    "(pass --radio-firmware SYSTEM_IMG, use a seed with radiofw, or --no-radio-firmware)")
+            print("warning: building package WITHOUT radio firmware (--no-radio-firmware)", file=sys.stderr)
+        else:
+            rfw_dir = rfw_sums.parent
+            for line in rfw_sums.read_text().splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                digest, fname = line.split(None, 1)
+                fname = fname.lstrip("*").strip()
+                fpath = rfw_dir / fname
+                if not fpath.is_file() or sha256(fpath) != digest:
+                    raise SystemExit(f"radio firmware verification failed: {fpath}")
+            print("radiofw: SHA256SUMS verified")
         if args.keep_usb_network:
             inst.put(stage, "data/podium/usb-keep-network", b"", 0o644)
+        if args.youtube_oauth:
+            inst.put(stage, "data/podium/youtube-oauth.json",
+                     args.youtube_oauth.read_bytes(), 0o600)
         h = hashlib.sha256()
         for p in sorted(stage.rglob("*")):
             if p.is_file():
@@ -558,13 +626,13 @@ def main() -> int:
     (out / "flash-mtkclient.py").write_text(MTKCLIENT.replace("%ROWS%", "\n".join(rows)))
     (out / "VPOD-FLASH.md").write_text(GUIDE.format(version=version, date=datetime.date.today()))
 
-    files = sorted(p for p in out.rglob("*") if p.is_file() and p.name != "SHA256SUMS")
+    files = package_files(release, out)
     (out / "SHA256SUMS").write_text("".join(f"{sha256(p)}  {p.relative_to(out).as_posix()}\n" for p in files))
     print(f"{out}: {n} vPod files in Y2ROOT.img ({stamp}), checks clean")
     if not args.no_zip:
         z = out.parent / (name + ".zip")
         with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
-            for p in sorted(out.rglob("*")):
+            for p in [*files, out / "SHA256SUMS"]:
                 if p.is_file():
                     zf.write(p, f"{name}/{p.relative_to(out).as_posix()}")
         print(f"{z}: {z.stat().st_size / 1e6:.0f} MB")

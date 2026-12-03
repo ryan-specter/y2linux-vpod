@@ -55,9 +55,21 @@
 # is connected or disconnected.
 set -u
 
-GADGET=/sys/kernel/config/usb_gadget/y2
+GADGET=${PODIUM_GADGET_DIR:-/sys/kernel/config/usb_gadget/y2}
 CONFIG=$GADGET/configs/c.1
 FUNC=$GADGET/functions/mass_storage.vpod
+FFS_FUNC=$GADGET/functions/ffs.ipod
+FFS_MNT=${PODIUM_FFS_MNT:-/dev/ffs-ipod}
+MSC_BIN=${PODIUM_MSC_BIN:-/usr/bin/podium-msc}
+MSC_STATE=${PODIUM_MSC_STATE:-/run/podium-msc}
+CHECKPOINT_FILE=${PODIUM_CHECKPOINT_FILE:-/data/podium/checkpoint.xml}
+GUEST_IDENTITY_FILE=${PODIUM_GUEST_IDENTITY_FILE:-/data/podium/guest/identity}
+SD_DEV=${PODIUM_SD_DEV:-/dev/mmcblk1p1}
+SD_MNT=${PODIUM_SD_MNT:-/media/sd}
+SD_STATE=/run/podium-usb.sdmount
+SINGLE_LUN_FLAG=${PODIUM_SINGLE_LUN_FILE:-/data/podium/usb-single-lun}
+KERNEL_MSC_FLAG=${PODIUM_KERNEL_MSC_FILE:-/data/podium/usb-kernel-msc}
+DRYRUN=${PODIUM_USB_DRYRUN:-0}
 DEFAULT_IMAGE=/media/sd/.vpod/iPod.img     # the vPod drive (podium-drive)
 SAVED_LINKS=/run/podium-usb.links   # the functions taken out for disk mode
 # Present (empty file): keep the USB network (SSH) beside the disk, for
@@ -133,7 +145,111 @@ rebind() {
     done
     for p in $paused; do kill -CONT "$p" 2>/dev/null; done
     [ "$(udc_name)" = "$udc" ] || die "could not bind the gadget to $udc"
+    if [ -f "$SAVED_ID" ]; then
+        got_vid=$(cat "$GADGET/idVendor" 2>/dev/null || :)
+        got_ser=$(cat "$STRINGS/serialnumber" 2>/dev/null || :)
+        if [ "$got_vid" != "$IPOD_VENDOR" ] || [ -z "$got_ser" ]; then
+            echo "podium-usb: warning: post-bind identity mismatch (vid=$got_vid serial=${got_ser:-empty}); re-applying" >&2
+            echo "" > "$GADGET/UDC" 2>/dev/null
+            ipod_identity
+            echo "$udc" > "$GADGET/UDC" 2>/dev/null
+        fi
+    fi
     return $rc
+}
+
+# 0 when userspace FunctionFS mass storage (podium-msc) should be used instead
+# of the kernel's mass_storage function (which cannot answer EVPD 0xC0/0xC2+).
+use_userspace_msc() {
+    [ "${PODIUM_MSC:-}" = kernel ] && return 1
+    [ -e "$KERNEL_MSC_FLAG" ] && return 1
+    [ "$DRYRUN" = 1 ] || [ -x "$MSC_BIN" ]
+}
+
+# Stop any running podium-msc instance cleanly and clean its state dir.
+stop_msc() {
+    if [ -f "$MSC_STATE/pid" ]; then
+        mpid=$(cat "$MSC_STATE/pid" 2>/dev/null || :)
+        if [ -n "$mpid" ] && kill -0 "$mpid" 2>/dev/null; then
+            kill -TERM "$mpid" 2>/dev/null || :
+            i=0
+            while [ "$i" -lt 20 ] && kill -0 "$mpid" 2>/dev/null; do
+                sleep 0.1
+                i=$((i + 1))
+            done
+            kill -KILL "$mpid" 2>/dev/null || :
+        fi
+    fi
+    rm -f "$MSC_STATE/pid" "$MSC_STATE/ready" "$MSC_STATE/online" "$MSC_STATE"/ejected-lun* 2>/dev/null
+}
+
+# Start podium-msc on FFS_MNT and wait until ep0 descriptors are accepted.
+# Arguments passed in $@ are forwarded directly (e.g. --lun SPEC ...).
+start_msc() {
+    load_identity
+    guid=$(firewire_guid | tr -d '\r\n')
+    serial=$(apple_serial | tr -d '\r\n')
+    rev=${IPOD_INQUIRY##* }
+    write_checkpoint_xml "$CHECKPOINT_FILE"
+    if [ "$DRYRUN" = 1 ]; then
+        printf 'DRYRUN podium-msc --ffs %s --state %s --vendor Apple    --product iPod             --rev %s --serial %s --guid %s --checkpoint %s' \
+            "$FFS_MNT" "$MSC_STATE" "$rev" "$serial" "$guid" "$CHECKPOINT_FILE"
+        for a in "$@"; do printf ' %s' "$a"; done
+        printf '\n'
+        return 0
+    fi
+    stop_msc
+    mkdir -p "$FFS_FUNC" "$FFS_MNT" "$MSC_STATE" || return 1
+    mountpoint -q "$FFS_MNT" 2>/dev/null || mount -t functionfs ipod "$FFS_MNT" || return 1
+    "$MSC_BIN" --ffs "$FFS_MNT" --state "$MSC_STATE" \
+        --vendor "Apple   " --product "iPod            " --rev "$rev" \
+        --serial "$serial" --guid "$guid" --checkpoint "$CHECKPOINT_FILE" \
+        "$@" >/dev/null 2>&1 &
+    i=0
+    while [ "$i" -lt 50 ]; do
+        [ -f "$MSC_STATE/ready" ] && break
+        sleep 0.1
+        i=$((i + 1))
+    done
+    [ -f "$MSC_STATE/ready" ] || { stop_msc; return 1; }
+    ln -s "$FFS_FUNC" "$CONFIG/ffs.ipod" 2>/dev/null || [ -e "$CONFIG/ffs.ipod" ]
+}
+
+# Unmount SD_MNT before exporting SD_DEV as LUN1 when safe to do so.
+# Returns 0 when LUN1 may be exported, 1 if /media/sd is busy (skip LUN1).
+prepare_sd_lun1() {
+    [ -e "$SINGLE_LUN_FLAG" ] && return 1
+    [ -n "${PODIUM_USB_SINGLE_LUN:-}" ] && return 1
+    if [ "$DRYRUN" = 1 ]; then
+        [ "${PODIUM_TEST_SD_BUSY:-0}" = 1 ] && return 1
+        [ -e "$SD_DEV" ] || [ -n "${PODIUM_SD_DEV:-}" ]
+        return $?
+    fi
+    [ -b "$SD_DEV" ] || return 1
+    mountpoint -q /opt/apps 2>/dev/null && return 1
+    if grep -q "$SD_MNT/.iridium/" /sys/block/loop*/loop/backing_file 2>/dev/null; then
+        return 1
+    fi
+    if mountpoint -q "$SD_MNT" 2>/dev/null; then
+        sync
+        if ! umount "$SD_MNT" 2>/dev/null; then
+            echo "podium-usb: LUN1 skipped ($SD_MNT busy)" >&2
+            return 1
+        fi
+        printf '1\n' > "$SD_STATE"
+    fi
+    return 0
+}
+
+# Remount SD_MNT if prepare_sd_lun1() unmounted it for LUN1 export.
+restore_sd_mount() {
+    [ -f "$SD_STATE" ] || return 0
+    rm -f "$SD_STATE"
+    [ -b "$SD_DEV" ] || return 0
+    mkdir -p "$SD_MNT"
+    mountpoint -q "$SD_MNT" && return 0
+    mount -t vfat -o rw,utf8,shortname=mixed "$SD_DEV" "$SD_MNT" 2>/dev/null ||
+        mount "$SD_DEV" "$SD_MNT" 2>/dev/null || :
 }
 
 # Take the other functions out of the configuration (remembering them), so
@@ -146,7 +262,7 @@ solo() {
         [ -L "$link" ] || continue
         name=${link##*/}
         case "$name" in
-        mass_storage.vpod) continue;;
+        mass_storage.vpod|ffs.ipod) continue;;
         ecm.*|rndis.*|ncm.*)
             # Keep the USB network interface only when both KEEP_NETWORK is
             # present and podium-flags allows USB SSH.
@@ -169,14 +285,35 @@ unsolo() {
     rm -f "$SAVED_LINKS"
 }
 
-# Add the mass-storage function for $1 to the configuration.
+# Add the mass-storage function for $1 (and optional dual LUN mode $2) to the configuration.
 attach() {
-    solo
+    img=$1
+    mode=${2:-disk}
+    if [ "$DRYRUN" != 1 ]; then
+        solo
+    fi
+    if use_userspace_msc; then
+        if [ "$mode" = ipod ]; then
+            if [ -n "$img" ]; then
+                start_msc --lun "$img:ipod" || return 1
+            else
+                start_msc --lun "none:ipod" || return 1
+            fi
+        else
+            lun0=${img:-none}:disk:label="vPod Media"
+            if [ -n "$img" ] && prepare_sd_lun1; then
+                start_msc --lun "$lun0" --lun "$SD_DEV:disk:label=Y2Linux" || return 1
+            else
+                start_msc --lun "$lun0" || return 1
+            fi
+        fi
+        return 0
+    fi
     mkdir -p "$FUNC" || return 1
     echo 1 > "$FUNC/lun.0/removable"        # shown as a removable disk
     echo 0 > "$FUNC/lun.0/ro"
     echo 0 > "$FUNC/lun.0/cdrom"
-    echo "$1" > "$FUNC/lun.0/file" || return 1
+    echo "$img" > "$FUNC/lun.0/file" || return 1
     [ -e "$CONFIG/mass_storage.vpod" ] || ln -s "$FUNC" "$CONFIG/mass_storage.vpod"
 }
 
@@ -257,51 +394,69 @@ apple_serial() {
     }'
 }
 
-# Fill the identity variables for the profile in $1. An unknown name falls
-# back to video, which is the player this tree boots by default.
+# Fill the identity variables for the profile in $1. "auto" resolves from
+# GUEST_IDENTITY_FILE (or video when unset).
 identity_profile() {
     IDENTITY=${1:-video}
+    if [ "$IDENTITY" = auto ]; then
+        if [ -r "$GUEST_IDENTITY_FILE" ]; then
+            g=$(tr -d ' \t\r\n' < "$GUEST_IDENTITY_FILE")
+        else
+            g=video
+        fi
+        case "$g" in
+        video|video55|photo|classic6|classic7|nano3|nano4|nano5) IDENTITY=$g ;;
+        *) IDENTITY=video ;;
+        esac
+    fi
     IDENTITY_NAME="iPod Video (5G)"
     IPOD_PRODUCT=0x1209
     IPOD_INQUIRY="Apple   iPod            1.62"
     MODEL_NUM_STR="MA002"
     BOARD_HW_NAME="iPod M26"
     FAMILY_ID=5
+    BUILD_ID_INT=20086784    # 0x01308000 (iPod Video 1.3)
     HW_REV="0x000B0000"
     SERIAL_SUFFIX="SZ9"
     case "$IDENTITY" in
     video)   ;;
     video55) IDENTITY_NAME="iPod Video (5.5G)"; IPOD_INQUIRY="Apple   iPod            1.71"
-             MODEL_NUM_STR="MA446"; BOARD_HW_NAME="iPod M26"; FAMILY_ID=5; HW_REV="0x000B0000"; SERIAL_SUFFIX="V9K" ;;
+             MODEL_NUM_STR="MA446"; BOARD_HW_NAME="iPod M26"; FAMILY_ID=5; BUILD_ID_INT=20086784; HW_REV="0x000B0000"; SERIAL_SUFFIX="V9K" ;;
     photo)   IDENTITY_NAME="iPod Photo"; IPOD_PRODUCT=0x1204; IPOD_INQUIRY="Apple   iPod            1.20"
-             MODEL_NUM_STR="MA079"; BOARD_HW_NAME="iPod P98"; FAMILY_ID=4; HW_REV="0x00060000"; SERIAL_SUFFIX="SAZ" ;;
+             MODEL_NUM_STR="MA079"; BOARD_HW_NAME="iPod P98"; FAMILY_ID=4; BUILD_ID_INT=18874368; HW_REV="0x00060000"; SERIAL_SUFFIX="SAZ" ;;
     classic6) IDENTITY_NAME="iPod Classic (6G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            1.00"
-             MODEL_NUM_STR="MB147"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=6; HW_REV="0x00130000"; SERIAL_SUFFIX="Y5N" ;;
+             MODEL_NUM_STR="MB147"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=6; BUILD_ID_INT=16908288; HW_REV="0x00130000"; SERIAL_SUFFIX="Y5N" ;;
     classic7) IDENTITY_NAME="iPod Classic (7G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            2.05"
-             MODEL_NUM_STR="MC297"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=6; HW_REV="0x00130000"; SERIAL_SUFFIX="9ZS" ;;
+             MODEL_NUM_STR="MC297"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=6; BUILD_ID_INT=33882112; HW_REV="0x00130000"; SERIAL_SUFFIX="9ZS" ;;
     nano3)   IDENTITY_NAME="iPod nano (3G)"; IPOD_PRODUCT=0x1262; IPOD_INQUIRY="Apple   iPod            1.00"
-             MODEL_NUM_STR="MB261"; BOARD_HW_NAME="iPod N72"; FAMILY_ID=7; HW_REV="0x00120000"; SERIAL_SUFFIX="Y0P" ;;
+             MODEL_NUM_STR="MB261"; BOARD_HW_NAME="iPod N72"; FAMILY_ID=7; BUILD_ID_INT=18022400; HW_REV="0x00120000"; SERIAL_SUFFIX="Y0P" ;;
     nano4)   IDENTITY_NAME="iPod nano (4G)"; IPOD_PRODUCT=0x1263; IPOD_INQUIRY="Apple   iPod            1.00"
-             MODEL_NUM_STR="MB598"; BOARD_HW_NAME="iPod N78"; FAMILY_ID=15; HW_REV="0x00140000"; SERIAL_SUFFIX="37P" ;;
+             MODEL_NUM_STR="MB598"; BOARD_HW_NAME="iPod N78"; FAMILY_ID=15; BUILD_ID_INT=17039360; HW_REV="0x00140000"; SERIAL_SUFFIX="37P" ;;
     nano5)   IDENTITY_NAME="iPod nano (5G)"; IPOD_PRODUCT=0x1265; IPOD_INQUIRY="Apple   iPod            1.00"
-             MODEL_NUM_STR="MC027"; BOARD_HW_NAME="iPod N88"; FAMILY_ID=16; HW_REV="0x00160000"; SERIAL_SUFFIX="71V" ;;
+             MODEL_NUM_STR="MC027"; BOARD_HW_NAME="iPod N88"; FAMILY_ID=16; BUILD_ID_INT=16908288; HW_REV="0x00160000"; SERIAL_SUFFIX="71V" ;;
     *)       IDENTITY=video ;;
     esac
 }
 
-# Load the profile this player remembers (video when none is set).
-load_identity() { identity_profile "$(cat "$IDENTITY_FILE" 2>/dev/null || echo video)"; }
+# Load the profile this player remembers ("auto" when unset).
+load_identity() { identity_profile "$(cat "$IDENTITY_FILE" 2>/dev/null || echo auto)"; }
 
-# Remember $1 after checking it is one of the profiles.
+# Remember $1 after checking it is one of the profiles (or "auto").
 save_identity() {
+    mkdir -p "${IDENTITY_FILE%/*}"
+    if [ "$1" = auto ]; then
+        echo "auto" > "$IDENTITY_FILE"
+        load_identity
+        return 0
+    fi
     identity_profile "$1"
     [ "$IDENTITY" = "$1" ] || die "no such identity: $1 (podium-usb identity list)"
-    mkdir -p "${IDENTITY_FILE%/*}"
     echo "$IDENTITY" > "$IDENTITY_FILE"
 }
 
 ipod_identity() {
     load_identity
+    [ "$DRYRUN" = 1 ] && return 0
     # Save the gadget's own identity once (guest mode may have set the
     # iPod's already; saving again would record the iPod as "our own").
     if [ ! -f "$SAVED_ID" ]; then
@@ -316,12 +471,18 @@ ipod_identity() {
     echo $IPOD_PRODUCT > "$GADGET/idProduct"
     [ -f "$GADGET/bcdUSB" ] && echo "0x0200" > "$GADGET/bcdUSB" 2>/dev/null || :
     [ -f "$GADGET/bcdDevice" ] && echo "0x0001" > "$GADGET/bcdDevice" 2>/dev/null || :
-    # The strings of a real iPod in disk mode: USB iSerialNumber carries the
-    # 16-hex-char FireWire GUID required by Finder, iTunes, Apple Devices, and libgpod.
+    # Apple's USB iSerialNumber carries the 16-hex-char FireWire GUID; verify
+    # the sysfs readback so silent write failures never leave Not Provided.
     echo "Apple Inc." > "$STRINGS/manufacturer"
     echo "iPod" > "$STRINGS/product"
-    firewire_guid > "$STRINGS/serialnumber"
-    echo "$IPOD_INQUIRY" > "$FUNC/lun.0/inquiry_string"
+    guid=$(firewire_guid | tr -d '\r\n')
+    printf '%s\n' "$guid" > "$STRINGS/serialnumber"
+    got=$(cat "$STRINGS/serialnumber" 2>/dev/null | tr -d '\r\n')
+    if [ "$got" != "$guid" ]; then
+        echo "podium-usb: warning: serialnumber readback '$got' != '$guid'" >&2
+        printf '%s\n' "$guid" > "$STRINGS/serialnumber"
+    fi
+    [ -f "$FUNC/lun.0/inquiry_string" ] && echo "$IPOD_INQUIRY" > "$FUNC/lun.0/inquiry_string" 2>/dev/null || :
     echo "podium-usb: the computer sees $IDENTITY_NAME ($IPOD_VENDOR:$IPOD_PRODUCT)" >&2
 }
 own_identity() {
@@ -343,6 +504,41 @@ own_identity() {
         echo "Y2" > "$STRINGS/product"
         echo "Y2LINUX-DEV-01" > "$STRINGS/serialnumber"
     fi
+}
+
+# Write Apple SysInfoExtended / Checkpoint XML plist to $1.
+write_checkpoint_xml() {
+    out=$1
+    load_identity
+    guid=$(firewire_guid | tr -d '\r\n')
+    serial=$(apple_serial | tr -d '\r\n')
+    rev=${IPOD_INQUIRY##* }
+    mkdir -p "${out%/*}"
+    cat > "$out.tmp" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>FireWireGUID</key>
+	<string>$guid</string>
+	<key>SerialNumber</key>
+	<string>$serial</string>
+	<key>FamilyID</key>
+	<integer>$FAMILY_ID</integer>
+	<key>UpdaterFamilyID</key>
+	<integer>$FAMILY_ID</integer>
+	<key>BuildID</key>
+	<integer>$BUILD_ID_INT</integer>
+	<key>VisibleBuildID</key>
+	<string>$rev</string>
+	<key>ProductType</key>
+	<string>$IDENTITY_NAME</string>
+	<key>VolumeFormat</key>
+	<string>FAT32</string>
+</dict>
+</plist>
+EOF
+    mv -f "$out.tmp" "$out"
 }
 
 # Write /iPod_Control/Device/SysInfo and SysInfoExtended inside a mounted iPod
@@ -378,38 +574,23 @@ BoardHwSwInterfaceRev: $HW_REV ($rev)
 policyFlags: 0x00000001
 EOF
     mv -f "$devdir/SysInfo.tmp" "$devdir/SysInfo"
-
-    cat > "$devdir/SysInfoExtended.tmp" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>FireWireGUID</key>
-	<string>$guid</string>
-	<key>SerialNumber</key>
-	<string>$serial</string>
-	<key>FamilyID</key>
-	<integer>$FAMILY_ID</integer>
-	<key>UpdaterFamilyID</key>
-	<integer>$FAMILY_ID</integer>
-	<key>BuildID</key>
-	<string>$rev</string>
-</dict>
-</plist>
-EOF
-    mv -f "$devdir/SysInfoExtended.tmp" "$devdir/SysInfoExtended"
+    write_checkpoint_xml "$devdir/SysInfoExtended"
 }
 
 # Attach the disk for $1 and show the iPod identity.
-attach_ipod() { attach "$1" && ipod_identity; }
+attach_ipod() { attach "$1" ipod && ipod_identity; }
 
 # Remove the mass-storage function from the configuration.
 detach() {
-    rm -f "$CONFIG/mass_storage.vpod"
+    rm -f "$CONFIG/ffs.ipod" "$CONFIG/mass_storage.vpod"
+    stop_msc
+    umount "$FFS_MNT" 2>/dev/null || :
+    rmdir "$FFS_FUNC" 2>/dev/null || :
     [ -d "$FUNC" ] && echo "" > "$FUNC/lun.0/file" 2>/dev/null
-    rmdir "$FUNC" 2>/dev/null
+    rmdir "$FUNC" 2>/dev/null || :
     own_identity
     unsolo
+    restore_sd_mount
     rm -f "$GUEST"
     return 0
 }
@@ -418,7 +599,7 @@ detach() {
 # the guest's), the iPod identity for the iPod software, and the other
 # functions out. $1 is the guest's mode.
 attach_guest() {
-    attach "" || return 1
+    attach "" "$1" || return 1
     case "$1" in ipod) ipod_identity;; esac
     return 0
 }
@@ -427,6 +608,10 @@ case "${1:-} ${2:-}" in
 "disk on"|"ipod on")
     image=${3:-$(podium-drive path 2>/dev/null || echo "$DEFAULT_IMAGE")}
     [ -f "$image" ] || [ -b "$image" ] || die "no disk image at $image"
+    if [ "$DRYRUN" = 1 ]; then
+        if [ "$1" = ipod ]; then attach_ipod "$image"; else attach "$image"; fi
+        exit $?
+    fi
     [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
     /etc/init.d/S90conduit stop >/dev/null 2>&1    # the iPod system lets go of the disk
     iridium-vpod unshare >/dev/null 2>&1            # and so does MTP's folder
@@ -469,6 +654,10 @@ case "${1:-} ${2:-}" in
     # and MTP share without stopping S90conduit/X11 so the desktop stays up.
     image=${3:-$(podium-drive path 2>/dev/null || echo "$DEFAULT_IMAGE")}
     [ -f "$image" ] || [ -b "$image" ] || die "no disk image at $image"
+    if [ "$DRYRUN" = 1 ]; then
+        if [ "$1" = "desktop-ipod" ]; then attach_ipod "$image"; else attach "$image"; fi
+        exit $?
+    fi
     [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
     DROOT=$(/usr/bin/iridium-desktop-storage active-root 2>/dev/null || echo /data/iridium/desktop)
     iridium-vpod unshare >/dev/null 2>&1 || :
@@ -513,6 +702,11 @@ case "${1:-} ${2:-}" in
     echo "podium-usb: USB disk detached; MTP restored"
     ;;
 "guest on")
+    if [ "$DRYRUN" = 1 ]; then
+        mode=${3:-ipod}
+        attach_guest "$mode"
+        exit $?
+    fi
     [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
     [ -f "$STATE" ] && die "the drive is on USB (disk mode); not changing"
     [ -f "$GUEST" ] && exit 0

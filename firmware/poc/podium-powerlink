@@ -1,0 +1,123 @@
+#!/bin/sh
+# podium-powerlink: link vPod guest idle/sleep power state to Y2 radios.
+#
+# Watches /run/podium/guest-power written by the vPod runner:
+#   active              guest backlight is on
+#   screen-off-playing  backlight is off while audio DMA is active
+#   idle                backlight off AND no audio for >= 60 s
+#
+# When the guest enters idle, Wi-Fi and Bluetooth are powered off via y2-radio
+# so standby drain matches a hardware iPod. When leaving idle (or when the guest
+# exits), any radio that was active beforehand is powered back on.
+#
+# Safety guards (radios are never turned off when any of these holds):
+#   - /data/podium/powerlink-off exists
+#   - an established TCP session on port 22 (SSH) or 7420 (companion UI) exists
+#   - a Bluetooth audio sink / ACL link is connected on hci0
+set -u
+
+POWER_FILE=${PODIUM_POWERLINK_STATE:-/run/podium/guest-power}
+OFF_FLAG=${PODIUM_POWERLINK_OFF:-/data/podium/powerlink-off}
+LOG=${PODIUM_POWERLINK_LOG:-/data/podium/logs/powerlink.log}
+PIDFILE=${PODIUM_POWERLINK_PID:-/run/podium-powerlink.pid}
+POLL=${PODIUM_POWERLINK_POLL:-5}
+TCP_PROC=${PODIUM_POWERLINK_TCP:-/proc/net/tcp}
+TCP6_PROC=${PODIUM_POWERLINK_TCP6:-/proc/net/tcp6}
+Y2RADIO=${PODIUM_Y2RADIO:-/usr/sbin/y2-radio}
+
+# Append one timestamped line to powerlink.log, capped at ~64 KiB.
+log() {
+    mkdir -p "${LOG%/*}" 2>/dev/null || :
+    if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 65536 ]; then
+        tail -n 200 "$LOG" > "$LOG.new" 2>/dev/null && mv -f "$LOG.new" "$LOG"
+    fi
+    printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG" 2>/dev/null || :
+}
+
+# Return 0 if an active SSH (22 / 0x0016) or Companion (7420 / 0x1CFC) session exists.
+has_active_net_session() {
+    awk '
+        NR > 1 && $4 == "01" {
+            split($2, hp, ":");
+            p = toupper(hp[2]);
+            if (p == "0016" || p == "1CFC") { found = 1; exit 0 }
+        }
+        END { exit !found }
+    ' "$TCP_PROC" "$TCP6_PROC" 2>/dev/null
+}
+
+# Return 0 if a Bluetooth audio sink or active hci0 ACL connection exists.
+has_bt_audio_connected() {
+    for d in /sys/class/bluetooth/hci0/hci0:*; do
+        [ -e "$d" ] && return 0
+    done
+    if command -v bluetoothctl >/dev/null 2>&1; then
+        timeout 2 bluetoothctl devices Connected 2>/dev/null | grep -q "^Device " && return 0
+    fi
+    return 1
+}
+
+# Return 0 when radios must remain untouched despite guest idle state.
+radio_protected() {
+    [ -e "$OFF_FLAG" ] && return 0
+    has_active_net_session && return 0
+    has_bt_audio_connected && return 0
+    return 1
+}
+
+wifi_is_on() {
+    [ -d /sys/class/net/wlan0 ] && grep -q "up" /sys/class/net/wlan0/operstate 2>/dev/null && return 0
+    pidof wpa_supplicant >/dev/null 2>&1
+}
+
+bt_is_on() {
+    [ -d /sys/class/bluetooth/hci0 ]
+}
+
+# Single-instance guard.
+if [ -f "$PIDFILE" ] && [ "$(cat "$PIDFILE" 2>/dev/null)" != "$$" ] &&
+   grep -q podium-powerlink "/proc/$(cat "$PIDFILE" 2>/dev/null)/cmdline" 2>/dev/null; then
+    exit 0
+fi
+echo $$ > "$PIDFILE"
+
+slept=0
+wifi_was_on=0
+bt_was_on=0
+
+while :; do
+    sleep "$POLL"
+    state=
+    [ -r "$POWER_FILE" ] && state=$(tr -d ' \t\r\n' < "$POWER_FILE")
+    guest_up=0
+    pidof runner-y2 >/dev/null 2>&1 && guest_up=1
+
+    if [ "$guest_up" = 1 ] && [ "$state" = "idle" ]; then
+        if radio_protected; then
+            if [ "$slept" = 1 ]; then
+                log "waking radios (guard active while idle)"
+                [ "$wifi_was_on" = 1 ] && "$Y2RADIO" wifi on >/dev/null 2>&1 || :
+                [ "$bt_was_on" = 1 ] && "$Y2RADIO" bluetooth on >/dev/null 2>&1 || :
+                slept=0
+            fi
+            continue
+        fi
+        if [ "$slept" = 0 ]; then
+            wifi_was_on=0
+            bt_was_on=0
+            wifi_is_on && wifi_was_on=1
+            bt_is_on && bt_was_on=1
+            if [ "$wifi_was_on" = 1 ] || [ "$bt_was_on" = 1 ]; then
+                log "guest idle >=60s: sleeping radios (wifi=$wifi_was_on bt=$bt_was_on)"
+                [ "$wifi_was_on" = 1 ] && "$Y2RADIO" wifi off >/dev/null 2>&1 || :
+                [ "$bt_was_on" = 1 ] && "$Y2RADIO" bluetooth off >/dev/null 2>&1 || :
+                slept=1
+            fi
+        fi
+    elif [ "$slept" = 1 ]; then
+        log "guest active or stopped (state=${state:-none}): waking radios"
+        [ "$wifi_was_on" = 1 ] && "$Y2RADIO" wifi on >/dev/null 2>&1 || :
+        [ "$bt_was_on" = 1 ] && "$Y2RADIO" bluetooth on >/dev/null 2>&1 || :
+        slept=0
+    fi
+done

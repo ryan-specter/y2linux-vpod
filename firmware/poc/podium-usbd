@@ -18,12 +18,34 @@
 set -u
 
 AUTO_OFF=/data/podium/usb-auto-off
+IDLE_USB_FILE=/data/podium/usb-when-idle
 MODE_FILE=/data/podium/mode
 STATE=/run/podium-usb.disk
 RESUME=/run/podium-resume
 LOG=/data/podium/logs/usbd.log
 FUNC=/sys/kernel/config/usb_gadget/y2/functions/mass_storage.vpod
+FFS_FUNC=/sys/kernel/config/usb_gadget/y2/functions/ffs.ipod
+MSC_STATE=/run/podium-msc
 POLL=1
+
+# Return 0 while either userspace FunctionFS or kernel mass_storage is active.
+disk_fn_exists() { [ -d "$FFS_FUNC" ] || [ -d "$FUNC" ]; }
+
+# Return 0 if the host ejected LUN0 via SCSI START STOP UNIT (podium-msc).
+disk_ejected() {
+    [ -f "$MSC_STATE/ejected-lun0" ] && return 0
+    if [ -d "$FFS_FUNC" ] && [ -f "$MSC_STATE/pid" ]; then
+        mpid=$(cat "$MSC_STATE/pid" 2>/dev/null || :)
+        [ -n "$mpid" ] && ! kill -0 "$mpid" 2>/dev/null && return 0
+    fi
+    return 1
+}
+
+# Policy when connected at selector/idle: ipod (default), disk, or mtp.
+idle_usb_mode() {
+    m=$(tr -d ' \t\r\n' < "$IDLE_USB_FILE" 2>/dev/null || echo ipod)
+    case "$m" in ipod|disk|mtp) echo "$m" ;; *) echo ipod ;; esac
+}
 
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 
@@ -53,12 +75,24 @@ menu_running() {
     return 0
 }
 
-# Keep the MTP responder's data path mounted while the selector is in front.
-# S90conduit does this at boot; this covers a return from a guest or the
-# desktop without restarting the selector.  share is idempotent, and a failure
-# is not fatal: the port can still be used for disk mode.
+# Return 0 while the MTP shared volume at /media/internal/music may safely
+# stay mounted rw (selector or Reborn active, with no guest, desktop X server,
+# or USB disk export competing for write access to the vPod FAT32 volume).
+share_allowed() {
+    { pidof podium-conduit >/dev/null 2>&1 || pidof podium-reborn >/dev/null 2>&1; } || return 1
+    guest_running && return 1
+    pidof Xorg >/dev/null 2>&1 && return 1
+    pidof Xvfb >/dev/null 2>&1 && return 1
+    [ -f "$STATE" ] && return 1
+    return 0
+}
+
+# Keep the MTP responder's data path mounted while the selector or Reborn is
+# in front. S90conduit does this at boot; this covers a return from a guest or
+# the desktop without restarting the selector. share is idempotent, and a
+# failure is not fatal: the port can still be used for disk mode.
 menu_share() {
-    menu_running || return 0
+    share_allowed || return 0
     mountpoint -q /media/internal/music 2>/dev/null && return 0
     /usr/bin/iridium-vpod share >/dev/null 2>&1 || :
 }
@@ -167,7 +201,7 @@ leave() {
     [ -n "${screen:-}" ] && kill "$screen" 2>/dev/null
     screen=
     # The computer may leave the FAT volume marked dirty (a pulled cable).
-    echo "" > "$FUNC/lun.0/file" 2>/dev/null
+    [ -d "$FUNC" ] && echo "" > "$FUNC/lun.0/file" 2>/dev/null
     podium-drive check >> "$LOG" 2>&1 || log "drive check reported problems"
     # The library changed under the guest: no resume from any stale snapshot or DRAM image.
     rm -f /data/podium/run/snap.bin /data/podium/run/rockbox/snap.bin /data/podium/run/rockbox-*/snap.bin /data/podium/run/guest-dram.bin \
@@ -299,9 +333,11 @@ while :; do
         # iPod, and the conduit is stopped for the same reason as in a guest
         # (the disk must have exactly one writer).
         if menu_running; then
+            idle_mode=$(idle_usb_mode)
+            [ "$idle_mode" = mtp ] && continue
             podium-drive path > /dev/null 2>&1 || continue
-            if enter ipod; then
-                in_disk=1; seen_config=0; gone=0; guest=ipod
+            if enter "$idle_mode"; then
+                in_disk=1; seen_config=0; gone=0; guest=$idle_mode
             else
                 wait_unplug=1; bound_seen=0; out_polls=0
             fi
@@ -318,12 +354,11 @@ while :; do
             off=0; waited=0; answered=0
             while [ -e "$BRIDGE" ] && guest_running && [ "$off" -lt 2 ]; do
                 sleep 1
+                waited=$((waited + 1))
                 if vbus; then off=0; else off=$((off + 1)); fi
-                # The guest must answer the computer within 25 s, or Linux's
-                # disk mode takes over (a guest whose USB stack did not start).
-                # Wait for real guest USB traffic (SETUP data, RUN, or EP enable).
+                # The guest must answer the computer within 25 s, and must not
+                # spin in a USB reset or bulk-IN error loop, or podium-msc takes over.
                 if [ "$answered" = 0 ]; then
-                    waited=$((waited + 1))
                     since_enter | grep -qE "guest: (data|USBCMD\.RUN)|endpoint .* enabled \([0-9]" && answered=1
                     if [ "$waited" -ge 25 ] && [ "$answered" = 0 ]; then
                         log "the guest did not answer the computer; Linux's disk mode instead"
@@ -331,6 +366,19 @@ while :; do
                         enter "$mode" && { in_disk=1; seen_config=0; gone=0; guest=$mode; }
                         continue 2
                     fi
+                fi
+                resets=$(since_enter | grep -c "bus reset" 2>/dev/null || echo 0)
+                if [ "$waited" -le 25 ] && [ "$resets" -ge 3 ]; then
+                    log "guest USB reset loop ($resets resets); Linux's disk mode instead"
+                    leave_guest
+                    enter "$mode" && { in_disk=1; seen_config=0; gone=0; guest=$mode; }
+                    continue 2
+                fi
+                if since_enter | grep -qE "endpoint (0x)?8[0-9a-f]: .*(babble|protocol error|error|Babble)"; then
+                    log "guest USB bulk-IN error; Linux's disk mode instead"
+                    leave_guest
+                    enter "$mode" && { in_disk=1; seen_config=0; gone=0; guest=$mode; }
+                    continue 2
                 fi
             done
             leave_guest
@@ -369,8 +417,11 @@ while :; do
     # after 3 s without a configured port, which is exactly when macOS writes
     # its index files and resets the bus.
     if vbus; then off=0; else off=$((off + 1)); fi
-    if [ ! -d "$FUNC" ]; then
+    if ! disk_fn_exists; then
         log "the disk function was removed; leaving disk mode"
+        leave "$guest"; in_disk=0; configured=0; bound_seen=0; out_polls=0; wait_unplug=1
+    elif disk_ejected; then
+        log "host ejected the iPod volume; leaving disk mode"
         leave "$guest"; in_disk=0; configured=0; bound_seen=0; out_polls=0; wait_unplug=1
     elif [ "$off" -ge 3 ]; then
         log "the cable is out; leaving disk mode"

@@ -30,15 +30,39 @@ we can verify, so install one from the distribution or leave it out.
 
 ## Signing in
 
-YouTube only needs an account for private material: Liked Music, Watch Later,
-private playlists and the account's own mixes. The sign-in is the browser
-session, exported as a Netscape-format `cookies.txt`:
+There are two ways to sign in for private playlists and Liked Music:
 
-1. In a browser signed in to YouTube Music, export the cookies for
-   `youtube.com` with any cookie-export extension (Netscape format).
-2. Copy the file to the player, for example into the card's root over MTP or
-   disk mode.
-3. Run:
+### 1. On-device code sign-in (`google.com/device`, recommended)
+
+Create your own Google Cloud OAuth 2.0 client of type **TVs and Limited Input devices**
+with the **YouTube Data API v3** enabled, then place the downloaded client credentials
+at `/data/podium/youtube-oauth.json` (or pass `--youtube-oauth FILE` when building
+an owner flash package):
+
+```json
+{
+  "client_id": "YOUR_CLIENT_ID.apps.googleusercontent.com",
+  "client_secret": "YOUR_CLIENT_SECRET"
+}
+```
+
+Then either choose **YouTube Music → Sign in with code** in the on-device Quick
+Access menu or run:
+
+```sh
+podium-youtube login        # prints URL + code, polls until authorized
+podium-youtube playlists    # list your playlists (TSV)
+podium-youtube download-playlist <ID> --rebuild
+podium-youtube logout
+```
+
+Tokens are stored at `/data/podium/youtube-token.json` with mode `0600`.
+Offline OAuth flow tests run via `sh firmware/poc/tests/test-ytauth.sh`.
+
+### 2. Netscape `cookies.txt` fallback
+
+For downloads where `yt-dlp` also needs browser session cookies, export a
+Netscape-format `cookies.txt` for `youtube.com` and run:
 
 ```sh
 podium-youtube cookies /media/sd/cookies.txt
@@ -48,11 +72,6 @@ The file is copied to `/data/podium/youtube-cookies.txt` with mode 0600 and is
 never printed, logged or committed. To sign out, delete that file. A
 `cookies.txt` carries a session: treat it like a password and do not leave the
 original on the card.
-
-Why cookies rather than a login screen: YouTube has no public OAuth flow for
-this use, and the session cookie is what a signed-in client presents. This is
-also what makes private playlists and Liked Music reachable without an API
-key.
 
 ## Commands
 
