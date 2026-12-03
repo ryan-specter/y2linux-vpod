@@ -22,6 +22,14 @@ cannot break the player's own system, and it takes about 340 MB of the
 internal storage (fast, and not the owner's SD card). The flash image carries
 it inside the data image (`Y2DATA.img`), so it works at the first boot.
 
+The first-flash data image has an 800 MiB ceiling, so the desktop's immutable
+bulk does not live there: `usr/share/` and `usr/lib/libLLVM.so.22.1` are in
+the system image at `/opt/iridium/desktop-ro`, and `iridium-desktop`
+bind-mounts both into the desktop read-write before starting the session.
+The rest of the desktop, `apk` and `neofetch` stay in `Y2DATA.img` at
+`/data/iridium/desktop`; `usr/share` there is only empty mount targets. `apk`
+can update either half through the bind mounts.
+
 ## Starting and leaving
 
 Choose **Desktop** in the Iridium menu. The menu asks which account (when
@@ -112,14 +120,25 @@ Settings > VNC password (made at random the first time, stored in
   Firefox** (Wi-Fi needed; `iridium-desktop install-firefox` makes the
   volume when it is missing). It uses about 280 MB of RAM. The flash image
   never carries it; until it is installed, the Firefox icon says how.
+  The `iridium` account's profile and disk cache also live on that volume,
+  at `/opt/apps/iridium-mozilla`; `~/.config/mozilla` and `~/.cache/mozilla`
+  are links to it, so browsing does not consume the small `/data`
+  partition. `iridium-desktop` creates the target directory whenever the
+  apps volume mounts, so the links keep working on a freshly built image.
 
 ## Changing the desktop
 
-The root is a normal Alpine system: `chroot /data/iridium/desktop apk add
-PACKAGE` installs software (the root has about 160 MB free on `/data`). A
-large program can go on the apps volume instead: add its `/usr/lib` folder
-name to `/opt/apps/.binds` and the launcher binds `/opt/apps/<name>` over
-`/usr/lib/<name>` at every session.
+The root is a normal Alpine system. From the desktop's LXTerminal, ordinary
+`apk add PACKAGE`, `apk del PACKAGE` and `apk update` work: `/usr/bin/apk`
+hands the request to a root-owned package-manager helper, and the sudoers rule
+allows only `/sbin/apk`. `/data` is mounted `nosuid`, so the session places the
+helper on its `/dev/shm` tmpfs rather than changing the player's mount flags.
+`neofetch` is not in the v3.24 repositories (it is in `edge/testing`); the
+current desktop image carries it, and a desktop started from an older image
+installs it once from `edge/testing` when the network is available. The root
+has about 70 MB free on `/data`. A large program can go on the apps
+volume instead: add its `/usr/lib` folder name to `/opt/apps/.binds` and the
+launcher binds `/opt/apps/<name>` over `/usr/lib/<name>` at every session.
 Iridium's own settings for the session are in the root's `/etc/xdg`
 (Openbox autostart and menu, tint2, PCManFM, libfm); the sources are in
 `firmware/poc/desktop-overlay/`. The flash image's copy of the root comes

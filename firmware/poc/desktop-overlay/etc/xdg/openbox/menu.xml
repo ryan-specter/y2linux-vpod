@@ -1,15 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Iridium desktop: the menu on a right click (Play) on the desktop. -->
+<!-- Iridium desktop: curated Openbox menu on right-click (Play). -->
 <openbox_menu xmlns="http://openbox.org/3.4/menu">
   <menu id="root-menu" label="Iridium">
     <item label="iPod software"><action name="Execute"><command>iridium-switch ipod</command></action></item>
     <item label="Reborn"><action name="Execute"><command>iridium-switch linux</command></action></item>
+    <item label="Package manager"><action name="Execute"><command>iridium-switch packages</command></action></item>
     <separator />
+    <item label="All applications"><action name="Execute"><command>iridium-appmenu</command></action></item>
+    <item label="YouTube Music"><action name="Execute"><command>/usr/bin/iridium-youtube-desktop</command></action></item>
+    <item label="Music (Rhythmbox)"><action name="Execute"><command>rhythmbox</command></action></item>
     <item label="Files"><action name="Execute"><command>pcmanfm</command></action></item>
     <item label="iPod drive"><action name="Execute"><command>pcmanfm /media/iPod</command></action></item>
-    <item label="Music"><action name="Execute"><command>rhythmbox</command></action></item>
+    <item label="Firefox Web"><action name="Execute"><command>firefox-esr</command></action></item>
+    <item label="NetSurf Browser"><action name="Execute"><command>netsurf-gtk3</command></action></item>
+    <item label="Calculator"><action name="Execute"><command>galculator</command></action></item>
+    <item label="Text Editor"><action name="Execute"><command>mousepad</command></action></item>
     <item label="Terminal"><action name="Execute"><command>lxterminal</command></action></item>
-    <item label="Gemini Voice &amp; AI"><action name="Execute"><command>iridium-ai</command></action></item>
+    <item label="Y2 Control Center"><action name="Execute"><command>/usr/bin/iridium-y2-settings</command></action></item>
     <separator />
     <item label="Return to Iridium"><action name="Exit"><prompt>no</prompt></action></item>
   </menu>

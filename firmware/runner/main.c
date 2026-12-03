@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /* CLI entry of the native runner.
  *
  *     runner <osos.bin> <disk.img>
@@ -12,6 +13,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/resource.h>
+#include <sched.h>
 
 #define MAX_RELAUNCH 30
 
@@ -52,6 +54,15 @@ static void allow_page0(void) {
 
 int main(int argc, char **argv) {
     setbuf(stderr, NULL);
+    /* The host clock reads the ARM virtual counter. Its offset is per core,
+     * and the guest firmware programs a large one: a thread that migrated to
+     * another core saw the counter jump by years, so guest timer deadlines
+     * landed in the far future and the firmware slept through its menus.
+     * One core for the whole run keeps the virtual counter continuous. */
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(0, &set);
+    if (sched_setaffinity(0, sizeof set, &set)) perror("runner: sched_setaffinity");
     allow_page0();
     if (argc < 2) {
         fprintf(stderr, "usage: %s <osos.bin> [disk.img]\n", argv[0]);

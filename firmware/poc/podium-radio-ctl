@@ -69,6 +69,7 @@ mkdir -p "$PODIUM_CONFIG_DIR"
 PODIUM_WIRELESS_DIR=${PODIUM_WIRELESS_DIR:-"$PODIUM_CONFIG_DIR/wireless"}
 export PODIUM_CONFIG_DIR PODIUM_WIRELESS_DIR
 ROUTE="$PODIUM_CONFIG_DIR/audio-route"
+BT_PREF=${PODIUM_BT_PREF:-/data/bluetooth/preferred-audio}
 WPA="wpa_cli -i wlan0"
 
 ok() { echo ok; exit 0; }
@@ -76,8 +77,48 @@ fail() { printf 'error\t%s\n' "$*"; exit 1; }
 
 # Run bluetoothctl for one command; it ends by itself in non-interactive use.
 # A headset that is off or out of range must not hold the menu for a minute:
-# each command is bounded, and bt-connect gives up after two attempts.
-btctl() { timeout 10 bluetoothctl "$@" 2>/dev/null; }
+# each command is bounded, and bt-connect gives up quickly.
+btctl() { timeout 8 bluetoothctl "$@" 2>/dev/null; }
+
+# Pair using a transient Just-Works agent session so BlueZ SSP/consent prompts
+# are answered immediately instead of hanging until timeout. Cleans up its FIFO
+# and child process on normal exit or signal (e.g. Menu cancel).
+bt_pair_agent() {
+    target=$1
+    btctl scan off >/dev/null || :
+    pdir=$(mktemp -d /tmp/btpair.XXXXXX) || return 1
+    fifo="$pdir/in"
+    out="$pdir/out"
+    mkfifo "$fifo" || { rm -rf "$pdir"; return 1; }
+    : > "$out"
+    bpid=
+    cleanup_pair() {
+        exec 3>&- 2>/dev/null || :
+        [ -n "${bpid:-}" ] && kill "$bpid" 2>/dev/null || :
+        wait "${bpid:-}" 2>/dev/null || :
+        rm -rf "$pdir"
+    }
+    trap 'cleanup_pair; exit 143' TERM INT HUP
+    timeout 12 bluetoothctl <"$fifo" >"$out" 2>&1 &
+    bpid=$!
+    exec 3>"$fifo"
+    printf 'power on\npairable on\nagent NoInputNoOutput\ndefault-agent\npair %s\n' "$target" >&3
+    i=0
+    while [ "$i" -lt 16 ]; do
+        if grep -qiE 'pairing successful|alreadyexists|already paired|authentication|failed' "$out" 2>/dev/null; then
+            printf 'quit\n' >&3 2>/dev/null || :
+            break
+        fi
+        kill -0 "$bpid" 2>/dev/null || break
+        printf 'yes\n' >&3 2>/dev/null || break
+        sleep 0.5
+        i=$((i + 1))
+    done
+    cleanup_pair
+    trap - TERM INT HUP
+    info=$(btctl info "$target")
+    [ "$(info_field "$info" Paired)" = yes ]
+}
 
 # Device facts from "bluetoothctl info": the value of one "Key: value" line.
 info_field() { printf '%s\n' "$1" | sed -n "s/^[[:space:]]*$2: //p" | head -n1; }
@@ -130,7 +171,7 @@ bt-connect)
     # Already connected: the menu may be re-entered after the radio daemon or
     # the headphones reconnected by themselves. Do not wait on connect again.
     if [ "$(info_field "$info" Connected)" = yes ]; then
-        mkdir -p /data/bluetooth && printf '%s\n' "$addr" > /data/bluetooth/preferred-audio
+        mkdir -p "${BT_PREF%/*}" && printf '%s\n' "$addr" > "$BT_PREF"
         route_set "bluealsa:DEV=$addr,PROFILE=a2dp"
         ok
     fi
@@ -140,16 +181,21 @@ bt-connect)
         info=
     fi
     if [ "$(info_field "$info" Paired)" != yes ]; then
-        btctl pair "$addr" | grep -q -iE 'pairing successful|already' || {
-            # The device may need a moment after discovery; one retry.
-            sleep 2
-            btctl pair "$addr" | grep -q -iE 'pairing successful|already' ||
+        bt_pair_agent "$addr" || {
+            # The device may need a moment after discovery; one bounded retry.
+            sleep 1
+            bt_pair_agent "$addr" ||
                 fail "pairing failed: put the headphones in pairing mode and try again"
         }
     fi
     btctl trust "$addr" >/dev/null
+    # Some headsets auto-connect A2DP immediately after pairing/trusting;
+    # avoid kicking a fresh link with a redundant connect call.
+    info=$(btctl info "$addr")
     connected=
+    [ "$(info_field "$info" Connected)" = yes ] && connected=1
     for _ in 1 2; do
+        [ -n "$connected" ] && break
         btctl connect "$addr" | grep -q -iE 'connection successful|already connected' && { connected=1; break; }
         # Some controllers connect the audio link but report the attempt as
         # failed. Ask BlueZ for the state before retrying or giving up.
@@ -160,8 +206,7 @@ bt-connect)
     [ -n "$connected" ] ||
         fail "the headphones did not connect. Turn them on, keep them near the player, and check they are not connected to a phone."
     # Y2Linux's radio daemon reconnects the preferred audio device at power-on.
-    # Y2Linux's radio daemon reconnects the preferred audio device at power-on.
-    mkdir -p /data/bluetooth && printf '%s\n' "$addr" > /data/bluetooth/preferred-audio
+    mkdir -p "${BT_PREF%/*}" && printf '%s\n' "$addr" > "$BT_PREF"
     route_set "bluealsa:DEV=$addr,PROFILE=a2dp"
     ok;;
 bt-disconnect)
@@ -173,7 +218,7 @@ bt-forget)
     addr=${2:-}; [ -n "$addr" ] || fail usage
     btctl remove "$addr" >/dev/null
     case "$(cat "$ROUTE" 2>/dev/null)" in *"$addr"*) route_set "";; esac
-    [ "$(cat /data/bluetooth/preferred-audio 2>/dev/null)" = "$addr" ] && rm -f /data/bluetooth/preferred-audio
+    [ "$(cat "$BT_PREF" 2>/dev/null)" = "$addr" ] && rm -f "$BT_PREF"
     ok;;
 route)
     if [ $# -ge 2 ]; then route_set "$2"; ok; fi

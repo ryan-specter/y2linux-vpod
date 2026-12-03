@@ -46,14 +46,20 @@
                                      * lets a guest's DMA complete. Measured: at 512 and
                                      * 1024 the guest stopped answering and the platform
                                      * rebooted, so this stride stays. */
-#define NS_PER_INSN         4       /* guest time of one interpreted instruction: 4 ns */
+/* Guest time is the host clock minus the parts of it that are not guest time
+ * (see credit_at()). A fixed cost per interpreted instruction was wrong: the
+ * interpreter runs far slower than 250 M instructions/s, so 4 ns each made the
+ * guest clock lag real time by seconds, and a timer deadline set from it
+ * landed in the future and parked the firmware in its sleep loop. */
 #define CALIBRATE_TRAPS     2000
 #define PAGE0_END           0x2000u /* the host cannot map guest page 0 */
 
 static struct vcpu g_vcpu;
 static struct arm_cpu g_start;
 static uint64_t g_stolen_ns;        /* host time that is not guest time */
+static uint64_t g_lag_ref;          /* lag already made up by catch_up() */
 static uint64_t g_frozen_at;        /* host time (ns) at handler entry, 0 while the guest runs */
+static uint64_t g_credit_ns;        /* host time up to which guest time is accounted */
 static uint64_t g_kernel_ns;        /* calibrated: kernel time of one signal round trip */
 static uint64_t g_n_trap, g_n_interp, g_n_exec, g_n_irq, g_n_sleep, g_n_stop;
 static int g_in_handler;
@@ -140,16 +146,25 @@ static int cnt_usable(void) {
 }
 
 static uint64_t host_now_ns(void) {
+    static uint64_t last_ns;
+    uint64_t ns;
     if (!g_cnt_state) g_cnt_state = cnt_usable() ? 1 : -1;
-    if (g_cnt_state < 0) return clock_now_ns();
-    g_cnt_checks++;
-    /* The counter starts at an arbitrary large value, so only the delta from
-     * the base is converted, and without a 128-bit type (this target has
-     * none) the multiply is split into halves. */
-    uint64_t d = cnt_read() - g_cnt_base_ticks;
-    uint64_t hi = d >> 32, lo = d & 0xffffffffu;
-    uint64_t us = hi * g_cnt_mul_us + ((lo * g_cnt_mul_us) >> 32);
-    return g_cnt_base_ns + us * 1000u;
+    if (g_cnt_state < 0) {
+        ns = clock_now_ns();
+    } else {
+        g_cnt_checks++;
+        /* The counter starts at an arbitrary large value, so only the delta from
+         * the base is converted, and without a 128-bit type (this target has
+         * none) the multiply is split into halves. */
+        uint64_t d = cnt_read() - g_cnt_base_ticks;
+        uint64_t hi = d >> 32, lo = d & 0xffffffffu;
+        uint64_t us = hi * g_cnt_mul_us + ((lo * g_cnt_mul_us) >> 32);
+        ns = g_cnt_base_ns + us * 1000u;
+    }
+    /* Prevent cross-core CNTVCT skew from causing backward time deltas. */
+    if (ns < last_ns) ns = last_ns;
+    else last_ns = ns;
+    return ns;
 }
 
 /* After a snapshot load: guest time continues at the time of the snapshot.
@@ -157,6 +172,8 @@ static uint64_t host_now_ns(void) {
  * I2S): with a new start value they never came, and the music stopped. */
 void cpu_set_guest_time_us(uint64_t us) {
     g_stolen_ns = host_now_ns() - us * 1000u;
+    g_credit_ns = 0;                /* the offset moved: no credit spans it */
+    g_lag_ref = 0;                  /* a lag of the previous offset means nothing here */
 }
 
 uint64_t cpu_guest_time_us(void) {
@@ -183,6 +200,7 @@ uint64_t cpu_guest_time_us_cached(void) {
  * last handler exit is not guest time either. */
 static void freeze(void) {
     g_frozen_at = host_now_ns();
+    g_credit_ns = g_frozen_at;
     g_stolen_ns += g_kernel_ns;
 }
 
@@ -222,9 +240,50 @@ static void thaw(void) {
     g_frozen_at = 0;
 }
 
-/* inside a handler: interpreted instructions are guest time */
-static void credit(uint64_t insns) {
-    g_stolen_ns -= insns * NS_PER_INSN;
+/* Inside a handler: the host time spent running guest code is guest time.
+ *
+ * The handler entered with g_stolen_ns increased by its whole duration (the
+ * guest clock is frozen); each credit takes back the part that was actually
+ * guest execution. Using the host clock rather than a fixed cost per
+ * instruction keeps the guest's timers on real time even when the
+ * interpreter is slow, which is what the firmware's sleep deadlines need.
+ * credit_at() applies the time up to a caller-provided reading, so the common
+ * check can credit and refresh from one clock read. */
+static void credit_at(uint64_t now) {
+    if (g_credit_ns && now > g_credit_ns) {
+        g_stolen_ns -= now - g_credit_ns;
+        g_credit_ns = now;
+    }
+}
+
+static void credit(void) {
+    credit_at(host_now_ns());
+}
+
+/* The common check does two things that each need the host clock: credit the
+ * instructions just interpreted and refresh the guest time that device
+ * registers read. Doing them separately read the counter twice per check;
+ * one read now serves both. */
+void cpu_credit_and_refresh(void) {
+    uint64_t now = host_now_ns();
+    credit_at(now);
+    g_now_us = ns_to_us((g_frozen_at ? g_frozen_at : now) - g_stolen_ns);
+}
+
+/* Guest time advanced by ns outside a credit: a sleep, or a jump that makes up
+ * the guest's lag (catch_up). The credit watermark moves with it. Without
+ * that, the next credit_at() counts the same interval again -- sleeping time
+ * became guest time twice, so the guest clock ran ahead of real time by every
+ * sleep (audio buffers then completed faster than their samples play, and the
+ * output was static; menu seconds ticked fast). The two clocks must advance
+ * together: guest time is one host clock minus the part that is not guest
+ * time, so every guest advance has to move the "accounted through" mark too. */
+static void guest_time_advance(uint64_t ns) {
+    uint64_t now = host_now_ns();
+    g_stolen_ns -= ns;
+    if (!g_credit_ns) return;               /* not in a handler: nothing to track */
+    g_credit_ns += ns;
+    if (g_credit_ns > now) g_credit_ns = now;
 }
 
 static void prof_sample(uint32_t pc) {
@@ -276,9 +335,10 @@ static void cpu_to_uc(const struct arm_cpu *c, ucontext_t *uc) {
 
 #define COP_SLICE_TICK   4096u      /* on the timer signal and in the sleep loop */
 #define COP_SLICE_CHECK  64u        /* at each timer check of run_ahead() */
-/* Instructions of the COP between its timer and interrupt checks. The guest
- * clock stands in a slice except for the 4 ns credit per instruction, so a
- * check after 64 instructions found nothing new: 1024 make 4 us. */
+/* Instructions of the COP between its timer and interrupt checks. A slice
+ * credits the host time it used, so a check every 1024 instructions advances
+ * the machine clock by the few microseconds of that slice, which is what the
+ * timer check acts on. */
 #define COP_RUN_INSNS    1024u
 #define CATCHUP_MAX_NS   1000000000ull  /* lag of guest time that a CPU sleep makes up; older lag stays */
 
@@ -574,14 +634,17 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
  * Only the lag of the last CATCHUP_MAX_NS is made up: after the boot, guest
  * time does not race through seconds of timer interrupts.
  * Returns the jump, at most want_ns. */
-static uint64_t g_lag_ref;
-
 static uint64_t catch_up(uint64_t want_ns) {
-    uint64_t lag = g_stolen_ns + (host_now_ns() - g_frozen_at);     /* real time - guest time */
-    if (lag > g_lag_ref + CATCHUP_MAX_NS) g_lag_ref = lag - CATCHUP_MAX_NS;
-    if (lag <= g_lag_ref) return 0;
-    uint64_t jump = lag - g_lag_ref < want_ns ? lag - g_lag_ref : want_ns;
-    g_stolen_ns -= jump;
+    /* Real time minus guest time, as a signed value: after a snapshot restore
+     * the guest time of an earlier session can be ahead of this host's uptime,
+     * and g_stolen_ns is then negative. Unsigned, that lag wrapped to ~2^64 ns
+     * and every check jumped the guest clock forward by CATCHUP_MAX_NS. */
+    int64_t lag = (int64_t)g_stolen_ns + (int64_t)(host_now_ns() - g_frozen_at);
+    if (lag <= 0) return 0;
+    if ((uint64_t)lag > g_lag_ref + CATCHUP_MAX_NS) g_lag_ref = (uint64_t)lag - CATCHUP_MAX_NS;
+    if ((uint64_t)lag <= g_lag_ref) return 0;
+    uint64_t jump = (uint64_t)lag - g_lag_ref < want_ns ? (uint64_t)lag - g_lag_ref : want_ns;
+    guest_time_advance(jump);
     g_ns_catchup += jump;
     return jump;
 }
@@ -589,13 +652,15 @@ static uint64_t catch_up(uint64_t want_ns) {
 /* A read of the microsecond clock (dev_soc.c). Two reads in a handler
  * within CLOCK_POLL_NS of host time are a wait loop: the firmware waits
  * until the clock passes a value (the function at 0x2840b8). Each read is a
- * device access, so the loop runs in the handler, where guest time
- * advanced only 4 ns per instruction: the wait of 80 ms at 0x266090 during
- * wheel input took about 2 s of host time, and a game slowed down while
- * the wheel turned. On the device the clock runs while the core waits, so
- * here guest time makes up its lag, as in a sleep: the wait takes its real
- * time. As in a sleep, a jump ends at the next deadline: the next timer
- * check of the handler serves it. CLOCK_POLL=0 turns this off. */
+ * device access, so the loop runs in the handler, where guest time advances
+ * with the host time that the credit gives it: the wait of 80 ms at 0x266090
+ * during wheel input takes its real time (a fixed per-instruction credit once
+ * made it take about 2 s, and a game slowed down while the wheel turned). On
+ * the device the clock also runs while the core waits, so where the loop
+ * spins faster than the credit follows, guest time makes up its lag, as in a
+ * sleep; that jump ends at the next deadline, never past it (a jump past the
+ * end of an audio buffer lost 6% of the play time). CLOCK_POLL=0 turns this
+ * off. */
 #define CLOCK_POLL_NS 100000u
 
 void cpu_clock_poll(void) {
@@ -611,6 +676,7 @@ void cpu_clock_poll(void) {
         uint64_t next = timers_next_deadline_us(), g = cpu_guest_time_us();
         if (!next) catch_up(~0ull);
         else if (next > g) catch_up((next - g) * 1000u);
+        g_now_us = cpu_guest_time_us();         /* the read that led here sees the jump */
     }
     last = now;
 }
@@ -622,8 +688,27 @@ static int sleep_until_irq(const struct arm_cpu *c) {
     g_n_sleep++;
     for (;;) {
         uint64_t now = cpu_guest_time_us();
-        timers_tick(now);
-        if (intc_cpu_irq() || intc_cpu_fiq()) break;
+        timers_tick_fast(now);
+        /* A key packet and an expired hardware timer both wake the core even
+         * when their interrupt lines are masked: the PP502x wake logic runs
+         * before the interrupt controller. Menus depend on this; without it a
+         * submenu that sleeps with the timer IRQ off never sees the next key. */
+        int key_wake = mach_key_wake();
+        int timer_wake = timers_wake();
+        if (getenv("SLEEP_TRACE")) {
+            static uint64_t traced;
+            if (!traced || now - traced >= 1000000u) {
+                traced = now;
+                uint64_t hnow = host_now_ns();
+                fprintf(stderr, "sleep: pc=%08x cpsr=%08x irq=%d fiq=%d key=%d timer=%d next=%llu host=%llu stolen=%llu frozen=%llu guest=%llu\n",
+                        c->r[15], vcpu_cpsr(&g_vcpu, c), intc_cpu_irq(), intc_cpu_fiq(),
+                        key_wake, timer_wake, (unsigned long long)timers_next_deadline_us(),
+                        (unsigned long long)hnow, (unsigned long long)g_stolen_ns,
+                        (unsigned long long)g_frozen_at, (unsigned long long)cpu_guest_time_us());
+                timers_debug("sleep", now);
+            }
+        }
+        if (intc_cpu_irq() || intc_cpu_fiq() || key_wake || timer_wake) break;
         if (cop_runnable()) {                           /* the COP has work: no sleep */
             if (g_native_cop_on) return 0;
             cop_slice(COP_SLICE_TICK);
@@ -645,7 +730,7 @@ static int sleep_until_irq(const struct arm_cpu *c) {
         uint64_t t0 = host_now_ns();
         nanosleep(&ts, NULL);
         uint64_t t1 = host_now_ns(), slept = t1 - t0;
-        g_stolen_ns -= slept;                   /* the wait is guest time */
+        guest_time_advance(slept);              /* the wait is guest time */
         g_ns_sleep += slept;
         periodic(c, t1);
     }
@@ -682,12 +767,12 @@ static void cop_slice(uint32_t budget) {
             g_cop_dead = 1;
             break;
         }
-        timers_tick(cpu_guest_time_us());
+        timers_tick_fast(cpu_guest_time_us());
     }
     dev_set_core(0);
     g_cur = saved;
     g_n_cop += n;
-    credit(n);
+    credit();
     g_ns_cop += host_now_ns() - t0;
 }
 
@@ -729,7 +814,7 @@ static int cop_wants_native(void) {
 static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
     struct vcpu *v = core ? &g_cop_v : &g_vcpu;
     const struct interp_env *env = core ? &g_cop_env : &g_env;
-    uint64_t n = 0, credited = 0;
+    uint64_t n = 0;
     uint32_t since_check = 0;
     struct interp_run run;
     memset(&run, 0, sizeof run);
@@ -766,9 +851,8 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
         if (core) {                                     /* the native COP's code */
             if (proc_cop_sleeping()) break;             /* schedule() goes back to the CPU */
             if (since_check >= TIMER_CHECK_INSNS) {
-                credit(n - credited);
-                credited = n;
-                timers_tick(cpu_guest_time_us_cached());
+                cpu_credit_and_refresh();               /* the tick needs the new time */
+                timers_tick_fast(cpu_guest_time_us_cached());
                 if (cpu_wants_back()) break;            /* schedule() goes back to the CPU */
                 cop_deliver_irq_on(c);
                 since_check = 0;
@@ -776,20 +860,17 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
                 cop_deliver_irq_on(c);
             }
         } else if (proc_cpu_sleeping()) {
-            credit(n - credited);
-            credited = n;
+            credit();
             if (cop_wants_native() || !sleep_until_irq(c)) break;  /* schedule() parks the CPU */
             deliver_irq(c);
             run.idle = 0;
             since_check = 0;
         } else if (since_check >= TIMER_CHECK_INSNS) {
-            credit(n - credited);
-            credited = n;
             const int cprof = tick_prof_on();
             uint64_t cnow = cprof ? host_now_ns() : 0;
-            cpu_refresh_guest_time();
+            cpu_credit_and_refresh();
             if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_CLOCK] += x - cnow; cnow = x; }
-            timers_tick(cpu_guest_time_us_cached());
+            timers_tick_fast(cpu_guest_time_us_cached());
             if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_TIMERS] += x - cnow; cnow = x; }
             cop_slice(COP_SLICE_CHECK);
             if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_COP] += x - cnow; cnow = x; }
@@ -806,7 +887,7 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
     }
     g_cur = NULL;
     dev_set_core(0);
-    credit(n - credited);
+    credit();
     return n;
 }
 
@@ -964,7 +1045,7 @@ static void on_fault(int sig, siginfo_t *si, void *vctx) {
     if (sig == SIGILL && pv_trap(native_vcpu(), &c, &g_bus)) {
         /* a stub of pv.c: another mode, or an interrupt that it enabled */
         if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_IRQ] += n - ft; ft = n; }
-        timers_tick(cpu_guest_time_us());
+        timers_tick_fast(cpu_guest_time_us());
         schedule(&c);
         if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_SCHED] += n - ft; ft = n; }
         fix_native_pc(&c);
@@ -985,7 +1066,7 @@ static void on_fault(int sig, siginfo_t *si, void *vctx) {
         if (g_native_cop) g_n_cop += run_ahead(&c, 1, sig, addr);
         else g_n_interp += run_ahead(&c, 0, sig, addr);
         if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_IRQ] += n - ft; ft = n; }
-        timers_tick(cpu_guest_time_us());
+        timers_tick_fast(cpu_guest_time_us());
         schedule(&c);
         if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_SCHED] += n - ft; ft = n; }
         fix_native_pc(&c);
@@ -1014,6 +1095,7 @@ static void on_tick(int sig, siginfo_t *si, void *vctx) {
     g_in_handler = 1;
     g_pv_ticks++;
     freeze();
+    cpu_refresh_guest_time();       /* a read here sees this tick's clock, not a stale one */
     pv_sync_in(native_vcpu());
     uc_to_cpu(uc, &c);
     if (g_prof_on) prof_sample(c.r[15]);
@@ -1032,7 +1114,7 @@ static void on_tick(int sig, siginfo_t *si, void *vctx) {
             /* the guest leaves its native code: interpret the IRQ entry */
             deliver_irq(&c);
             g_n_interp += run_ahead(&c, 0, sig, 0);
-            timers_tick(cpu_guest_time_us());
+            timers_tick_fast(cpu_guest_time_us());
             if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_IRQ] += n - t; t = n; }
             schedule(&c);
             fix_native_pc(&c);

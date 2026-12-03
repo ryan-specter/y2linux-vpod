@@ -95,6 +95,8 @@
 #define DRAM_BASE           0x10000000u
 #define PLL_STATUS          0x3c
 #define PLL_LOCKED          0x80000000u
+#define CLK_DEV_RS          0x04u       /* DEV_RS (0x60006004): peripheral and system resets */
+#define DEV_RS_SYSTEM       (1u << 2)   /* system reset: restarts the SoC and boot ROM */
 #define DEV_USB_STATUS      0x28
 #define DEV_USB_READY       0x80u
 #define GPO32_VAL           0x80
@@ -150,6 +152,12 @@ static struct {
 
 int g_dev_replay;
 static int g_clock_read;
+/* Set when a timer deadline passes, so a sleeping core wakes even when the
+ * timer's interrupt is masked. The PP502x timer is a wake source in its own
+ * right; the interrupt controller's mask only decides whether a handler runs.
+ * Without this, a menu that sleeps with both timer IRQs masked parks the
+ * guest until the next enabled interrupt, which is why menus felt dead. */
+static volatile int g_timer_wake;
 static uint32_t g_access_pc;
 static uint64_t g_access_count;
 static int g_trace_key_seen;                            /* 1: a key came, 2: the trace saw it */
@@ -160,10 +168,15 @@ static uint32_t intc_pending(int bank) {
     return soc.irq_raw[bank] | soc.irq_forced[bank];
 }
 
+static void intc_recompute(void);
+
 void intc_set_irq(int line, int level) {
     uint32_t bit = 1u << (line % 32);
-    if (level) soc.irq_raw[line / 32] |= bit;
-    else soc.irq_raw[line / 32] &= ~bit;
+    uint32_t *raw = &soc.irq_raw[line / 32];
+    uint32_t was = *raw;
+    if (level) *raw |= bit;
+    else *raw &= ~bit;
+    if (*raw != was) intc_recompute();
 }
 
 /* The firmware makes the DMA lines (26, 27) FIQs; the other lines are
@@ -173,10 +186,23 @@ static int intc_active(const uint32_t *enabled, const uint32_t *fiq, int want_fi
     return ((intc_pending(0) & enabled[0] & sel0) | (intc_pending(1) & enabled[1] & sel1)) != 0;
 }
 
-int intc_cpu_irq(void) { return intc_active(soc.cpu_enabled, soc.cpu_fiq, 0); }
-int intc_cop_irq(void) { return intc_active(soc.cop_enabled, soc.cop_fiq, 0); }
-int intc_cpu_fiq(void) { return intc_active(soc.cpu_enabled, soc.cpu_fiq, 1); }
-int intc_cop_fiq(void) { return intc_active(soc.cop_enabled, soc.cop_fiq, 1); }
+/* Resolved line state. run_ahead() asks whether an interrupt can be
+ * delivered several times per check (the CPU, the COP and a restored stub),
+ * and each answer used to walk both banks and all four masks. The flags are
+ * refreshed whenever the controller changes, so a check pays one load. */
+static uint32_t g_cpu_irq, g_cpu_fiq, g_cop_irq, g_cop_fiq;
+
+static void intc_recompute(void) {
+    g_cpu_irq = (uint32_t)intc_active(soc.cpu_enabled, soc.cpu_fiq, 0);
+    g_cpu_fiq = (uint32_t)intc_active(soc.cpu_enabled, soc.cpu_fiq, 1);
+    g_cop_irq = (uint32_t)intc_active(soc.cop_enabled, soc.cop_fiq, 0);
+    g_cop_fiq = (uint32_t)intc_active(soc.cop_enabled, soc.cop_fiq, 1);
+}
+
+int intc_cpu_irq(void) { return (int)g_cpu_irq; }
+int intc_cop_irq(void) { return (int)g_cop_irq; }
+int intc_cpu_fiq(void) { return (int)g_cpu_fiq; }
+int intc_cop_fiq(void) { return (int)g_cop_fiq; }
 
 /* the core that makes the device accesses now: 0 = CPU, 1 = COP */
 static int g_core;
@@ -223,6 +249,8 @@ static void intc_write(uint32_t off, uint32_t v) {
     case INTC_COP_INT_PRIORITY: soc.cop_fiq[bank] = v; break;
     default: break;
     }
+    /* A mask or priority write changes which active lines are deliverable. */
+    intc_recompute();
 }
 
 /* ---------- timers ---------- */
@@ -233,11 +261,28 @@ uint32_t timers_usec(void) {
     return (uint32_t)(cpu_guest_time_us_cached() + soc.usec_bias);
 }
 
+/* Earliest deadline any device timer is waiting for. A full timers_tick()
+ * walks five device models and two hardware timers, but between deadlines it
+ * has nothing to do; this value lets the common check return after one
+ * comparison. Every known source is in the value: DMA/audio, IDE, the wheel
+ * and button releases, both hardware timers and the host-battery poll. The
+ * 250 us cap is a safety net for a future path that forgets to announce its
+ * deadline, not the mechanism that makes a known one work. */
+#define TIMER_HINT_MAX_US 250u
+uint64_t timers_hint_us;
+
+/* A deadline may have been armed or moved: the next tick must look again
+ * instead of trusting the cached hint. A device write, a key, a reset, a
+ * snapshot load and timers_resume() all go through here. */
+static void timers_deadline_changed(void) { timers_hint_us = 0; }
+
 void timers_resume(uint32_t usec_now) {
     cpu_refresh_guest_time();              /* a deadline needs the real time */
     uint64_t now = cpu_guest_time_us_cached();
     soc.usec_bias = (uint64_t)usec_now - now;
-    for (int n = 0; n < 2; n++) soc.timer_deadline[n] = now + soc.timer_period[n];
+    for (int n = 0; n < 2; n++)     soc.timer_deadline[n] = now + soc.timer_period[n];
+    power_resume();
+    timers_deadline_changed();
 }
 
 int timers_clock_was_read(void) {
@@ -260,6 +305,7 @@ static void button_try_release(uint64_t now_us);
 static uint64_t button_next_deadline_us(void);
 
 void timers_tick(uint64_t now_us) {
+    if (now_us < timers_hint_us) return;
     ide_tick(now_us);
     dma_tick(now_us);
     power_tick(now_us);
@@ -267,12 +313,33 @@ void timers_tick(uint64_t now_us) {
     button_try_release(now_us);
     for (int n = 0; n < 2; n++) {
         if (!soc.timer_period[n] || now_us < soc.timer_deadline[n]) continue;
+        g_timer_wake = 1;
         if (soc.timer_cfg[n] & TIMER_CFG_IRQ_ENABLE) intc_set_irq(n ? IRQ_TIMER2 : IRQ_TIMER1, 1);
         soc.timer_deadline[n] += soc.timer_period[n];
         /* the line stays active until the guest acknowledges it: periods
          * that the guest missed give no more interrupts */
         if (soc.timer_deadline[n] <= now_us) soc.timer_deadline[n] = now_us + soc.timer_period[n];
     }
+    uint64_t next = timers_next_deadline_us(), cap = now_us + TIMER_HINT_MAX_US;
+    timers_hint_us = (!next || next > cap) ? cap : next;
+}
+
+/* A sleeping core checks this after timers_tick(): it is cleared on read so
+ * one expiry wakes the core once, not on every later poll. */
+int timers_wake(void) {
+    int r = g_timer_wake;
+    g_timer_wake = 0;
+    return r;
+}
+
+/* SLEEP_TRACE: the state a sleeping core waits on. The interrupt masks are
+ * the guest's; the deadlines and periods show whether a timer wake is due. */
+void timers_debug(const char *tag, uint64_t now_us) {
+    fprintf(stderr, "timers %s: now=%llu cfg=%08x/%08x period=%llu/%llu deadline=%llu/%llu cpu_en=%08x/%08x forced=%08x/%08x\n",
+            tag, (unsigned long long)now_us, soc.timer_cfg[0], soc.timer_cfg[1],
+            (unsigned long long)soc.timer_period[0], (unsigned long long)soc.timer_period[1],
+            (unsigned long long)soc.timer_deadline[0], (unsigned long long)soc.timer_deadline[1],
+            soc.cpu_enabled[0], soc.cpu_enabled[1], soc.irq_forced[0], soc.irq_forced[1]);
 }
 
 uint64_t timers_next_deadline_us(void) {
@@ -281,6 +348,8 @@ uint64_t timers_next_deadline_us(void) {
     if (wheel_next && (!next || wheel_next < next)) next = wheel_next;
     uint64_t button_next = button_next_deadline_us();
     if (button_next && (!next || button_next < next)) next = button_next;
+    uint64_t power_next = power_next_deadline_us();
+    if (power_next && (!next || power_next < next)) next = power_next;
     for (int n = 0; n < 2; n++)
         if (soc.timer_period[n] && (!next || soc.timer_deadline[n] < next)) next = soc.timer_deadline[n];
     return next;
@@ -443,6 +512,7 @@ static void wheel_touch(int dir, uint64_t now_us) {
     soc.wheel_touched = 1;
     soc.wheel_move = dir * (int32_t)g_wheel_units;
     soc.wheel_next_us = now_us + g_wheel_step_us;
+    timers_deadline_changed();
     wheel_event();
 }
 
@@ -506,12 +576,14 @@ static int wheel_hold_key(char c) {
             if (soc.wheel_held & bits[i]) return 1;
             soc.wheel_held |= bits[i];
             soc.wheel_release_at = cpu_guest_time_us() + MIN_PRESS_US;
+            timers_deadline_changed();
             wheel_event();
             return 1;
         }
         if (c == release[i]) {
             if (!(soc.wheel_held & bits[i])) return 1;
             soc.wheel_release_wait |= bits[i];
+            timers_deadline_changed();
             button_try_release(cpu_guest_time_us());
             return 1;
         }
@@ -643,7 +715,11 @@ static void soc_write(uint32_t off, uint32_t v) {
     case SOC_TIMER:
         if (reg == TIMER1_CFG || reg == TIMER2_CFG) timer_write_cfg(reg == TIMER2_CFG, v);
         break;
-    case SOC_CLOCK:     soc.clock_regs[reg / 4] = v; break;
+    case SOC_CLOCK:
+        soc.clock_regs[reg / 4] = v;
+        if (reg == CLK_DEV_RS && (v & DEV_RS_SYSTEM) && !g_dev_replay)
+            mach_request_reboot();
+        break;
     case SOC_PROC_CTL:  proc_ctl_write(reg, v); break;
     case SOC_MAILBOX:   if (!g_dev_replay) mailbox_write(reg, v); break;
     case SOC_CACHE_CTL:
@@ -666,6 +742,7 @@ static void dev_trace(uint32_t addr, int is_write, uint32_t value, int size);
 static int g_trace_open;                                /* the MMIO trace file is open */
 
 int dev_write_burst(uint32_t addr, const uint8_t *data, uint32_t count, unsigned width) {
+    timers_deadline_changed();
     if (g_trace_open || addr - BCM_BASE >= BCM_SIZE) return 0;
     if (!bcm_write_burst(addr, data, count, width)) return 0;
     g_access_count += count / width;
@@ -679,6 +756,9 @@ void dev_access(uint32_t addr, int is_write, uint32_t *value, int size) {
     uint32_t mask = size >= 4 ? 0xffffffffu : (1u << (8 * size)) - 1;
     uint32_t v = is_write ? *value & mask : 0;
     g_access_count++;
+    /* A write can arm a DMA, IDE or hardware-timer deadline; the next tick
+     * must look again instead of trusting the previous hint. */
+    if (is_write) timers_deadline_changed();
     if (addr - BCM_BASE < BCM_SIZE) {
         bcm_access(addr, is_write, &v, size);
     } else if ((addr >> 16) == (SOC_BASE >> 16)) {
@@ -780,6 +860,9 @@ static void dev_trace(uint32_t addr, int is_write, uint32_t value, int size) {
 
 void dev_reset(void) {
     memset(&soc, 0, sizeof soc);
+    intc_recompute();
+    power_resume();
+    timers_deadline_changed();
     /* what the boot ROM leaves: the Broadcom chip has power, and the chip
      * version registers say PP5022 */
     soc.dev_regs[GPO32_VAL / 4] = GPO32_BCM_POWER;
@@ -835,6 +918,8 @@ int dev_snapshot(FILE *f, int save) {
     if (!save) {
         soc.cpu_sleeping = 0;           /* a wake without cause is harmless: the idle loop sleeps again */
         timers_resume(usec);
+        intc_recompute();
+        timers_deadline_changed();
     }
     return 0;
 }

@@ -218,6 +218,17 @@ byte-for-byte unchanged too, SHA-256
 The older backup with 332 rows is a pre-existing stale snapshot, 112 tracks
 larger; it was not used to restore the live library.
 
+A later live pass repeated the whole path from the actual Wireless page with
+Reborn on the real hardware sink and only the shipped ALSA tap. Discovery
+listed XBOX, a MacBook Air RAOP service and Iridium Test Cast; two Down
+presses plus Select moved from XBOX to the Cast row and the page showed
+`Status: sending Cast Iridium Test Cast`. Reborn's ALSA PCM was `RUNNING` at
+`hw:CARD=Y2Audio,DEV=0`; after `podium-radio-ctl wireless-stop` the sender was
+`idle`, the tap listener was closed and Reborn was still playing (position
+101,773 ms). The Cast receiver ended with `stream closed: frames=742,400
+bytes=2,969,600 peak=30094 rms=9908.6 freq~2004.5 Hz` and
+`RECEIVER_CAST_AUDIO_OK`. The receiver was on `192.168.1.253:8009`.
+
 The only shipped pass/fail automated suite is the host DRAM-backing test:
 `bash firmware/.cache/poc/test/run-dram-backing-tests.sh` exited 0 with
 `ALL PASS` (memfd, ashmem/anon/none refusal, file A/B and anon probe cases).

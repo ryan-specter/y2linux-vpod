@@ -84,17 +84,25 @@ BUILT = [
     (POC / "podium-usbd", "usr/bin/podium-usbd", 0o755),
     (POC / "podium-flags", "usr/bin/podium-flags", 0o755),
     (POC / "podium-flagdisk", "usr/bin/podium-flagdisk", 0o755),
-    # Iridium: the desktop launcher, its wheel pointer, Gemini voice/AI
-    # daemon, boot splash, self-repair, vPod drive and scripted test keypad
+    # Iridium: the desktop launcher, its wheel pointer, self-repair, vPod
+    # drive and scripted test keypad
     (POC / "iridium-desktop", "usr/bin/iridium-desktop", 0o755),
     (POC / "iridium-desktop-storage", "usr/bin/iridium-desktop-storage", 0o755),
     (POC / "iridium-pointer", "usr/bin/iridium-pointer", 0o755),
     (POC / "iridium-voice", "usr/bin/iridium-voice", 0o755),
     (POC / "iridium-vpod", "usr/bin/iridium-vpod", 0o755),
-    (POC / "iridium-rbroot", "usr/bin/iridium-rbroot", 0o755),
+    (POC / "iridium-library", "usr/bin/iridium-library", 0o755),
     (POC / "iridium-splash", "usr/bin/iridium-splash", 0o755),
     (POC / "iridium-repair", "usr/bin/iridium-repair", 0o755),
     (POC / "iridium-testkeys", "usr/bin/iridium-testkeys", 0o755),
+    (POC / "iridium-ctld", "usr/bin/iridium-ctld", 0o755),
+    (POC / "iridium-vncd", "usr/bin/iridium-vncd", 0o755),
+    (POC / "iridium-youtube", "usr/bin/iridium-youtube", 0o755),
+    (POC / "iridium-youtube-ctl", "usr/bin/iridium-youtube-ctl", 0o755),
+    (POC / "iridium-rbroot", "usr/bin/iridium-rbroot", 0o755),
+    (POC / "iridium-rbupdate", "usr/bin/iridium-rbupdate", 0o755),
+    (POC / "iridium-format-vpod", "usr/bin/iridium-format-vpod", 0o755),
+    (POC / "mkfs.fat", "usr/bin/mkfs.fat", 0o755),
     # Tools > Install iPod software: an IPSW copied to the SD card
     (POC / "iridium-ipsw", "usr/bin/iridium-ipsw", 0o755),
     (POC / "iridium-ipsw-install", "usr/bin/iridium-ipsw-install", 0o755),
@@ -113,9 +121,11 @@ BUILT = [
     # raw gadget: the guest's own USB controller on the real port (usb_bridge.c)
     (CACHE / "kmod" / "raw_gadget.ko", "data/podium/kmod/raw_gadget.ko", 0o644),
     # loop: the vPod drive's music volume for Reborn and the desktop; uinput:
-    # the desktop's wheel pointer (both built for this kernel, see docs)
+    # the desktop's wheel pointer; fuse + overlay: MicroSD desktop storage
     (CACHE / "kmod" / "loop.ko", "data/podium/kmod/loop.ko", 0o644),
     (CACHE / "kmod" / "uinput.ko", "data/podium/kmod/uinput.ko", 0o644),
+    (CACHE / "kmod" / "fuse.ko", "data/podium/kmod/fuse.ko", 0o644),
+    (CACHE / "kmod" / "overlay.ko", "data/podium/kmod/overlay.ko", 0o644),
 ]
 if (POC / "iridium-panel").exists():
     BUILT.append((POC / "iridium-panel", "usr/bin/iridium-panel", 0o755))

@@ -4,24 +4,61 @@ This is the build that a player can be taken to from a single flash. It is a
 Y2Linux first-install release whose system image also carries the vPod, the
 Iridium selector, Reborn, Rockbox and the wireless sender.
 
-## Artifact with the desktop (current)
+## Artifact with the desktop and the wireless sender (current)
 
-- Folder: `firmware/out/iridium-desktop-build/Iridium-1.0.0-beta.9.3.42-first-flash/`
-- Archive: `firmware/out/iridium-desktop-build/Iridium-1.0.0-beta.9.3.42-first-flash.zip`
-  (287 MB)
-- SHA-256: `6de37e72af2792690a5814ebae0b72a2222a9638b36533cad0625d6479a7cbd4`
+- Folder: `firmware/out/full-r3/Iridium-1.0.0-beta.9.3.42-r3-first-flash/`
+- Archive: `firmware/out/full-r3/Iridium-1.0.0-beta.9.3.42-r3-first-flash.zip`
+- Measured size: archive **328,062,637 bytes (328.1 MB)**; `Y2DATA.img`
+  **838,860,800 bytes (800 MiB)**, **291,282,944 bytes used**, 547.6 MB free;
+  `Y2ROOT.img` **536,870,912 bytes (512 MiB)**, 36.0 MB free.
+- Archive SHA-256:
+  `79b0fbade6e28e307184e8ca214a9459a8be7f33a18ee1c775998490e09e6a7c`
+- `SHA256SUMS` checks clean; both ext4 images pass `e2fsck -fn`.
 - Everything in the build below, plus: the Iridium desktop in `Y2DATA.img`
   at `/data/iridium/desktop` (ready at the first boot; see
-  [DESKTOP.md](DESKTOP.md)), Reborn reading the iPod drive, the USB port
-  following the experience, the restyled Wi-Fi/Bluetooth/wireless pages, the
-  radio firmware, `loop.ko`/`uinput.ko`, the test keypad, the real-time
-  runtime (`aa2f3b8a`: Rockbox audio at full rate), Linux disk mode as the
-  default USB sync path, and Tools > Install iPod software (IPSW from the
-  SD card).
-- Built with `--no-owner-key --radio-firmware system.img --desktop-root
-  firmware/.cache/iridium/desktop-root.tar` and the PodBox/RockPod builds.
-  Same four partitions; `SHA256SUMS` checks clean; both ext4 images check
-  clean. Not flashed yet: flashing needs the owner's go-ahead.
+  [DESKTOP.md](DESKTOP.md)), the desktop's `apk`/`neofetch` work, Reborn
+  reading the iPod drive, the USB port following the experience, the
+  restyled Wi-Fi/Bluetooth/wireless pages, `loop.ko`/`uinput.ko`, the test
+  keypad, the real-time runtime (`aa2f3b8a`: Rockbox audio at full rate),
+  Linux disk mode as the default USB sync path, and Tools > Install iPod
+  software (IPSW from the SD card).
+- Built with `--no-owner-key --iridium-revision 3 --desktop-root
+  firmware/.cache/iridium/desktop-root.tar` and the PodBox/RockPod builds;
+  no `--radio-firmware` input was present, so this archive carries no stock
+  radio firmware. Same four partitions; not flashed yet: flashing needs the
+  owner's go-ahead.
+- The build stages several GB under `TMPDIR`. When `/tmp` is a small or full
+  tmpfs, run it with `TMPDIR="$PWD/firmware/.tmp"`; otherwise the build stops
+  with `No space left on device` before it writes the images.
+
+### Desktop bulk split
+
+The desktop is larger than the data image allows when it is carried whole.
+The immutable bulk (`usr/share/` and `usr/lib/libLLVM.so.22.1`) is in
+`Y2ROOT.img` under `/opt/iridium/desktop-ro`; `Y2DATA.img` carries the rest,
+with `usr/share` as empty mount targets and no `libLLVM`. `iridium-desktop`
+bind-mounts both paths read-write before starting the session, so `apk` can
+still update them. `Y2ROOT` has 8,026 split files (including 2,725 symlinks);
+`Y2DATA` has 4,219 desktop entries plus the 11 release entries. `Y2DATA`'s
+`/iridium/desktop/usr/share` has zero regular files and `libLLVM` is absent
+there.
+
+### Sender and per-fork config in the artifact
+
+- `Y2ROOT.img` carries `/usr/bin/podium-wireless` (AirPlay RAOP, DLNA
+  AVTransport, CastV2), `/usr/bin/podium-radio` (the Wireless UI: "Search
+  for receivers", "Looking for AirPlay, DLNA and Cast receivers..."),
+  `/usr/bin/podium-emulator`, `/usr/bin/podium-reborn` and
+  `/usr/lib/podium-wireless-tap.so`.
+- The per-fork config is shipped and used: `podium-config.h` maps `ipod` to
+  `/data/podium/config/ipod`, `rockbox` to `/data/podium/config/rockbox`,
+  `rockbox:<id>` to `/data/podium/config/rockbox-<id>`, and Reborn to
+  `/data/podium/config/reborn`; each gets `wireless/`, `home/`, `state/`,
+  `cache/` and `share/`. The artifact's binaries contain
+  `/data/podium/config`, `rockbox-%s`, `.rockbox-%s` and `PODIUM_CONFIG_DIR`.
+- `podium-emulator` keeps each Rockbox build's own `/.rockbox-<id>` and
+  `/data/podium/rb/<id>` label; the Wireless UI reads and writes only the
+  active fork's `wireless` directory.
 
 ## Earlier artifact (no desktop)
 

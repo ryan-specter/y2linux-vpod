@@ -1,6 +1,6 @@
 #!/bin/sh
-# iridium-switch MODE [LABEL] — leave the desktop for another Iridium
-# experience (ipod, rockbox, linux for Reborn, desktop).
+# iridium-switch MODE — leave the desktop for another Iridium experience
+# (ipod, rockbox, linux for Reborn, desktop, or packages for the APK screen).
 #
 # Only one experience runs at a time: the desktop owns the panel, the sound
 # device and the vPod drive. Switching therefore ends the session and hands
@@ -13,8 +13,8 @@
 set -u
 mode=${1:-}
 case "$mode" in
-ipod|rockbox|linux|desktop) ;;
-*) echo "usage: iridium-switch ipod|rockbox|linux|desktop" >&2; exit 2 ;;
+ipod|rockbox|linux|desktop|packages) ;;
+*) echo "usage: iridium-switch ipod|rockbox|linux|desktop|packages" >&2; exit 2 ;;
 esac
 mkdir -p /run/iridium
 printf '%s' "$mode" > /run/iridium/next-mode

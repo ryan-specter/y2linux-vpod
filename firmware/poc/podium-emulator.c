@@ -60,7 +60,9 @@
 #include "iridium-brightness.h"
 #include "iridium-click.h"
 #include "iridium-gpu.h"
+#include "iridium-theme.h"
 #include "podium-config.h"
+#include "podium-ui-font.h"
 
 #define SOURCE_WIDTH 320
 #define SOURCE_HEIGHT 240
@@ -91,10 +93,15 @@ static enum guest_mode g_mode = MODE_IPOD;
  * ROCKBOX_ROOT). */
 static char g_rockbox_image[128] = ROCKBOX_IMAGE;
 static char g_rockbox_tmp[128] = ROCKBOX_TMP;
+/* Display name and short subtitle for the active foreground system, matching
+ * the labels shown in the Iridium boot selector. */
+static char g_os_name[48] = "iPod";
+static char g_os_detail[48] = "Retail OS";
 static void logline(const char *fmt, ...);   /* the front end's log (defined below) */
 
 /* Read the selected guest from PODIUM_MODE or MODE_FILE ("rockbox" selects
- * Rockbox; anything else, or nothing, the iPod software). */
+ * Rockbox; anything else, or nothing, the iPod software) and resolve the
+ * human-readable system name and subtitle for status screens. */
 static void mode_read(void)
 {
     char text[64] = {0};
@@ -111,9 +118,16 @@ static void mode_read(void)
     }
     text[strcspn(text, "\r\n")] = 0;
     g_mode = strncmp(text, "rockbox", 7) == 0 ? MODE_ROCKBOX : MODE_IPOD;
-    if (g_mode == MODE_ROCKBOX && text[7] == ':' && text[8]) {
+    if (g_mode == MODE_IPOD) {
+        snprintf(g_os_name, sizeof(g_os_name), "iPod");
+        snprintf(g_os_detail, sizeof(g_os_detail), "Retail OS");
+        return;
+    }
+    snprintf(g_os_name, sizeof(g_os_name), "Rockbox");
+    snprintf(g_os_detail, sizeof(g_os_detail), "Version 4.0");
+    if (text[7] == ':' && text[8]) {
         const char *id = text + 8;
-        char image[128], root[64];
+        char image[128], label_path[160], lbuf[96] = {0}, root[64];
         /* An id is a plain folder name: letters, digits and '-' only, so a
          * mode file can never point outside /data/podium/rb/. */
         if (strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789-") != strlen(id) || strlen(id) > 32) {
@@ -129,7 +143,30 @@ static void mode_read(void)
         snprintf(g_rockbox_tmp, sizeof(g_rockbox_tmp), "/data/podium/run/rockbox-%s/", id);
         snprintf(root, sizeof(root), ".rockbox-%s", id);
         setenv("ROCKBOX_ROOT", root, 1);     /* inherited by the runtime */
-        logline("mode: Rockbox build %s", id);
+
+        snprintf(g_os_name, sizeof(g_os_name), "%s", id);
+        snprintf(g_os_detail, sizeof(g_os_detail), "Rockbox build");
+        snprintf(label_path, sizeof(label_path), "/data/podium/rb/%s/label", id);
+        int lfd = open(label_path, O_RDONLY | O_CLOEXEC);
+        if (lfd >= 0) {
+            ssize_t got = read(lfd, lbuf, sizeof(lbuf) - 1);
+            close(lfd);
+            if (got > 0) {
+                lbuf[got] = 0;
+                char *nl = strpbrk(lbuf, "\r\n");
+                if (nl) {
+                    *nl++ = 0;
+                    nl += strspn(nl, "\r\n");
+                    nl[strcspn(nl, "\r\n")] = 0;
+                    if (nl[0])
+                        snprintf(g_os_detail, sizeof(g_os_detail), "%s",
+                                 strcmp(nl, "ROCKBOX BUILD") == 0 ? "Rockbox build" : nl);
+                }
+                if (lbuf[0])
+                    snprintf(g_os_name, sizeof(g_os_name), "%s", lbuf);
+            }
+        }
+        logline("mode: Rockbox build %s (%s)", id, g_os_name);
     }
 }
 /* The firmware partition with its image directory in the 512-byte-sector
@@ -262,6 +299,7 @@ struct tap {
 /* The mapped panel. Pixels are XRGB8888; only the low 24 bits are meaningful. */
 struct panel {
     int fd;
+    int headless;
     uint8_t *mapping;
     size_t mapping_bytes;
     uint32_t *pixels;
@@ -337,127 +375,6 @@ static void logline(const char *fmt, ...)
 }
 
 
-
-/* One 5x7 glyph: seven rows, five pixels each, bit 4 is the leftmost pixel. */
-struct glyph {
-    char ch;
-    uint8_t rows[7];
-};
-
-/* Only the characters the status screen needs. Keeping the table small avoids
- * pulling a font library into a static binary. */
-static const struct glyph FONT[] = {
-    {' ', {0, 0, 0, 0, 0, 0, 0}},
-    {'-', {0, 0, 0, 0x1F, 0, 0, 0}},
-    {'.', {0, 0, 0, 0, 0, 0x0C, 0x0C}},
-    {':', {0, 0x0C, 0x0C, 0, 0x0C, 0x0C, 0}},
-    {'/', {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10}},
-    {'(', {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02}},
-    {')', {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08}},
-    {'0', {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}},
-    {'1', {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}},
-    {'2', {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}},
-    {'3', {0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E}},
-    {'4', {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}},
-    {'5', {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}},
-    {'6', {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}},
-    {'7', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}},
-    {'8', {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}},
-    {'9', {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}},
-    {'A', {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
-    {'B', {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E}},
-    {'C', {0x0F, 0x10, 0x10, 0x10, 0x10, 0x10, 0x0F}},
-    {'D', {0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E}},
-    {'E', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F}},
-    {'F', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}},
-    {'G', {0x0F, 0x10, 0x10, 0x17, 0x11, 0x11, 0x0F}},
-    {'H', {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
-    {'I', {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x1F}},
-    {'J', {0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C}},
-    {'K', {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}},
-    {'L', {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F}},
-    {'M', {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11}},
-    {'N', {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11}},
-    {'O', {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},
-    {'P', {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10}},
-    {'Q', {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D}},
-    {'R', {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11}},
-    {'S', {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E}},
-    {'T', {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
-    {'U', {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},
-    {'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04}},
-    {'W', {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11}},
-    {'X', {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}},
-    {'Y', {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}},
-    {'Z', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}},
-};
-
-/* Compose an XRGB8888 value from 8-bit channels. */
-static uint32_t rgb(uint8_t r, uint8_t g, uint8_t b)
-{
-    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
-}
-
-/* Clip a source rectangle and fill it with one colour. */
-static void source_fill(struct surface *surface, int x, int y, int w, int h,
-                        uint32_t colour)
-{
-    if (x < 0) {
-        w += x;
-        x = 0;
-    }
-    if (y < 0) {
-        h += y;
-        y = 0;
-    }
-    if (x + w > SOURCE_WIDTH)
-        w = SOURCE_WIDTH - x;
-    if (y + h > SOURCE_HEIGHT)
-        h = SOURCE_HEIGHT - y;
-    if (w <= 0 || h <= 0)
-        return;
-
-    for (int row = y; row < y + h; row++)
-        for (int col = x; col < x + w; col++)
-            surface->source[row * SOURCE_WIDTH + col] = colour;
-}
-
-/* Return the glyph for a character, or NULL for unsupported input. */
-static const struct glyph *glyph_for(char ch)
-{
-    if (ch >= 'a' && ch <= 'z')
-        ch = (char)(ch - 'a' + 'A');
-    for (size_t i = 0; i < sizeof(FONT) / sizeof(FONT[0]); i++)
-        if (FONT[i].ch == ch)
-            return &FONT[i];
-    return NULL;
-}
-
-/* Draw one character at an integer scale. */
-static void draw_char(struct surface *surface, int x, int y, char ch, int scale,
-                      uint32_t colour)
-{
-    const struct glyph *g = glyph_for(ch);
-
-    if (!g)
-        return;
-    for (int row = 0; row < 7; row++)
-        for (int col = 0; col < 5; col++)
-            if (g->rows[row] & (1 << (4 - col)))
-                source_fill(surface, x + col * scale, y + row * scale,
-                            scale, scale, colour);
-}
-
-/* Draw a NUL-terminated string and return the x position after it. */
-static int draw_text(struct surface *surface, int x, int y, const char *text,
-                     int scale, uint32_t colour)
-{
-    for (const char *c = text; *c; c++) {
-        draw_char(surface, x, y, *c, scale, colour);
-        x += 6 * scale;
-    }
-    return x;
-}
 
 /* Build the horizontal or vertical sample table for a 1.5x scale. The source
  * coordinate is (4*i - 1) / 6 for destination pixel i, clamped at the edges. */
@@ -550,6 +467,19 @@ static int panel_open(struct panel *panel, const char *path)
     struct fb_fix_screeninfo fix;
 
     memset(panel, 0, sizeof(*panel));
+    panel->fd = -1;
+    if (strcmp(path, "headless") == 0) {
+        panel->headless = 1;
+        panel->width = 480;
+        panel->height = 360;
+        panel->stride = 480 * 4;
+        panel->mapping_bytes = (size_t)panel->stride * panel->height;
+        panel->mapping = calloc(1, panel->mapping_bytes);
+        if (!panel->mapping)
+            return -1;
+        panel->pixels = (uint32_t *)panel->mapping;
+        return 0;
+    }
     panel->fd = open(path, O_RDWR | O_CLOEXEC);
     if (panel->fd < 0) {
         logline("panel: open %s failed: %s", path, strerror(errno));
@@ -605,6 +535,8 @@ static void panel_present(struct panel *panel)
 {
     struct fb_var_screeninfo var = panel->var;
 
+    if (panel->fd < 0)
+        return;
     var.activate = FB_ACTIVATE_NOW;
     if (ioctl(panel->fd, FBIOPAN_DISPLAY, &var) < 0)
         logline("panel: pan failed: %s", strerror(errno));
@@ -696,8 +628,12 @@ static void panel_close(struct panel *panel)
     }
     if (panel->gpu)
         iridium_gpu_close(panel->gpu);
-    if (panel->mapping)
-        munmap(panel->mapping, panel->mapping_bytes);
+    if (panel->mapping) {
+        if (panel->headless)
+            free(panel->mapping);
+        else
+            munmap(panel->mapping, panel->mapping_bytes);
+    }
     if (panel->fd >= 0)
         close(panel->fd);
     memset(panel, 0, sizeof(*panel));
@@ -838,33 +774,206 @@ static void presenter_stop(void)
     g_pres.active = 0;
 }
 
-/* Draw the 320x240 status screen shown while no guest frame has arrived. */
-static void splash_render(struct panel *panel, struct surface *surface,
-                          const char *title, const char *line1,
-                          const char *line2, int progress)
+/* ---- Native 480x360 Iridium UI splash renderer ---- */
+
+#define UI_W       480
+#define UI_H       360
+#define UI_TITLE_H 40
+#define UI_PAD     18
+#define UI_FOOT_H  34
+
+static uint32_t ui_back[UI_W * UI_H];
+
+static int platform_battery(int *percent, char *state);
+
+/* Fill a clipped rectangle in ui_back with a 0xRRGGBB pixel colour. */
+static void ui_fill(int x, int y, int w, int h, uint32_t rgb)
+{
+    int x0 = x < 0 ? 0 : x;
+    int y0 = y < 0 ? 0 : y;
+    int x1 = x + w > UI_W ? UI_W : x + w;
+    int y1 = y + h > UI_H ? UI_H : y + h;
+    for (int r = y0; r < y1; r++)
+        for (int c = x0; c < x1; c++)
+            ui_back[r * UI_W + c] = rgb;
+}
+
+/* Blend colour b over a with alpha in [0, 255]. */
+static uint32_t ui_mix(uint32_t a, uint32_t b, unsigned alpha)
+{
+    uint32_t out = 0;
+    for (int shift = 0; shift <= 16; shift += 8) {
+        unsigned ca = (a >> shift) & 0xffu;
+        unsigned cb = (b >> shift) & 0xffu;
+        out |= ((ca * (255u - alpha) + cb * alpha + 127u) / 255u) << shift;
+    }
+    return out;
+}
+
+/* Fill a rectangle with a smooth vertical gradient from top to bottom colour. */
+static void ui_vgrad(int x, int y, int w, int h, uint32_t top, uint32_t bottom)
+{
+    for (int r = 0; r < h; r++) {
+        unsigned a = h > 1 ? (unsigned)(r * 255 / (h - 1)) : 0u;
+        ui_fill(x, y + r, w, 1, ui_mix(top, bottom, a));
+    }
+}
+
+/* Blend one anti-aliased foreground glyph pixel onto ui_back. */
+static void ui_blend(int x, int y, uint32_t rgb, unsigned alpha)
+{
+    if (x < 0 || y < 0 || x >= UI_W || y >= UI_H || !alpha)
+        return;
+    uint32_t *px = &ui_back[y * UI_W + x];
+    *px = ui_mix(*px, rgb, alpha);
+}
+
+/* Return the pixel width of text in the anti-aliased UI font f. */
+static int ui_text_width(const struct ui_font *f, const char *text)
+{
+    int w = 0;
+    for (const unsigned char *c = (const unsigned char *)text; *c; c++)
+        if (*c >= 32 && *c <= 126)
+            w += f->glyphs[*c - 32].advance;
+    return w;
+}
+
+/* Draw anti-aliased text at baseline y with ellipsis clipping at max_w px. */
+static int ui_text(const struct ui_font *f, int x, int y, const char *text,
+                   uint32_t rgb, int max_w)
+{
+    int end = x + max_w;
+    int cut = ui_text_width(f, text) > max_w ? end - ui_text_width(f, "...") : end;
+    for (const unsigned char *c = (const unsigned char *)text; *c; c++) {
+        if (*c < 32 || *c > 126)
+            continue;
+        const struct ui_glyph *g = &f->glyphs[*c - 32];
+        if (x + g->advance > cut) {
+            if (cut < end)
+                return ui_text(f, x, y, "...", rgb, end - x);
+            break;
+        }
+        const uint8_t *cov = f->data + g->offset;
+        for (int r = 0; r < g->h; r++)
+            for (int col = 0; col < g->w; col++)
+                ui_blend(x + g->left + col, y + g->top + r, rgb, cov[r * g->w + col]);
+        x += g->advance;
+    }
+    return x;
+}
+
+/* Draw the 26x13 px battery icon matching the Iridium home title bar. */
+static void ui_battery(int x, int y, int pct, char state, uint32_t ink)
+{
+    const int w = 26, h = 13;
+    ui_fill(x, y, w, 1, ink);
+    ui_fill(x, y + h - 1, w, 1, ink);
+    ui_fill(x, y, 1, h, ink);
+    ui_fill(x + w - 1, y, 1, h, ink);
+    ui_fill(x + w, y + 4, 2, h - 8, ink);
+    if (pct < 0)
+        return;
+    int fill = (w - 4) * (pct > 100 ? 100 : pct) / 100;
+    uint32_t colour = (pct <= 15 && state != 'c') ? 0xD93A2Bu
+                      : (state == 'c') ? 0x2E9D4Bu : ink;
+    ui_fill(x + 2, y + 2, fill, h - 4, colour);
+}
+
+/* Present ui_back cleanly at native 480x360 to panel->pixels (for both
+ * fbdev and --capture) and the optional GPU presenter. */
+static void panel_present_ui(struct panel *panel)
+{
+    int w = panel->width < UI_W ? panel->width : UI_W;
+    int h = panel->height < UI_H ? panel->height : UI_H;
+    if (panel->pixels) {
+        for (int y = 0; y < h; y++)
+            memcpy((uint8_t *)panel->pixels + (size_t)y * panel->stride,
+                   ui_back + (size_t)y * UI_W, (size_t)w * 4);
+    }
+    if (panel->gpu &&
+        iridium_gpu_present_xrgb(panel->gpu, ui_back, UI_W, UI_H) == 0)
+        return;
+    if (panel->gpu) {
+        logline("gpu: UI present failed; reverting to CPU scaler");
+        iridium_gpu_close(panel->gpu);
+        panel->gpu = NULL;
+    }
+    panel_present(panel);
+}
+
+/* Render a native 480x360 status screen matching Iridium's Light / Dark
+ * menu palette, Source Sans 3 typography, title bar, and footer strip. */
+static void splash_render(struct panel *panel, const char *heading,
+                          const char *subtitle, const char *footer,
+                          int progress)
 {
     presenter_quiesce();
-    source_fill(surface, 0, 0, SOURCE_WIDTH, SOURCE_HEIGHT, rgb(0, 0, 0));
-    source_fill(surface, 0, 0, SOURCE_WIDTH, 4, rgb(240, 240, 240));
-    source_fill(surface, 0, SOURCE_HEIGHT - 4, SOURCE_WIDTH, 4,
-                rgb(240, 240, 240));
+    const struct iridium_palette *pal = iridium_theme_current();
+    int pct = -1;
+    char state = 'u';
 
-    draw_text(surface, 20, 24, title, 3, rgb(255, 255, 255));
-    draw_text(surface, 20, 80, line1, 2, rgb(180, 190, 205));
-    draw_text(surface, 20, 108, line2, 2, rgb(180, 190, 205));
+    platform_battery(&pct, &state);
+    ui_fill(0, 0, UI_W, UI_H, pal->ground);
 
-    /* A simple bar makes progress visible without implying a real percentage:
-     * it advances with elapsed time, not with guest work. */
-    if (progress >= 0) {
-        int width = SOURCE_WIDTH - 40;
-        int filled = width * progress / 100;
-
-        source_fill(surface, 20, 160, width, 12, rgb(40, 45, 55));
-        if (filled > 0)
-            source_fill(surface, 20, 160, filled, 12, rgb(120, 200, 140));
-        draw_text(surface, 20, 188, "RETAILOS", 2, rgb(120, 200, 140));
+    /* Title bar (40 px): shared Iridium chrome + right-aligned battery cell. */
+    ui_vgrad(0, 0, UI_W, UI_TITLE_H - 1, pal->bar_top, pal->bar_bottom);
+    ui_fill(0, UI_TITLE_H - 1, UI_W, 1, pal->bar_rule);
+    {
+        const char *title = "Iridium";
+        int tw = ui_text_width(&UI_TITLE, title);
+        ui_text(&UI_TITLE, (UI_W - tw) / 2, 27, title, pal->ink, UI_W - 120);
     }
-    panel_present_surface(panel, surface);
+    ui_battery(UI_W - UI_PAD - 28, 14, pct, state, pal->ink);
+
+    /* Primary OS heading + subtitle centered vertically in the main field. */
+    if (heading && heading[0]) {
+        int max_w = UI_W - 2 * UI_PAD;
+        int hw = ui_text_width(&UI_ROW, heading);
+        int hx = hw < max_w ? (UI_W - hw) / 2 : UI_PAD;
+        ui_text(&UI_ROW, hx, 148, heading, pal->ink, max_w);
+    }
+    if (subtitle && subtitle[0]) {
+        int max_w = UI_W - 2 * UI_PAD;
+        int sw = ui_text_width(&UI_SMALL, subtitle);
+        int sx = sw < max_w ? (UI_W - sw) / 2 : UI_PAD;
+        ui_text(&UI_SMALL, sx, 178, subtitle, pal->ink_soft, max_w);
+    }
+
+    /* Sleek 300x8 px progress track accented with Iridium's blue selection gradient. */
+    if (progress >= 0) {
+        const int bw = 300, bh = 8;
+        const int bx = (UI_W - bw) / 2, by = 208;
+        int pct_clamped = progress > 100 ? 100 : progress;
+        int fill_w = (bw - 4) * pct_clamped / 100;
+        if (fill_w < 16)
+            fill_w = 16;
+
+        ui_fill(bx, by, bw, bh, pal->row_div);
+        ui_fill(bx + 1, by + 1, bw - 2, bh - 2, pal->foot);
+        /* Trim outer 1 px corners for crisp pill geometry. */
+        ui_fill(bx, by, 1, 1, pal->ground);
+        ui_fill(bx + bw - 1, by, 1, 1, pal->ground);
+        ui_fill(bx, by + bh - 1, 1, 1, pal->ground);
+        ui_fill(bx + bw - 1, by + bh - 1, 1, 1, pal->ground);
+        ui_vgrad(bx + 2, by + 2, fill_w, bh - 4, pal->sel_top, pal->sel_bottom);
+
+        const char *hint = "Loading system...";
+        int lw = ui_text_width(&UI_SMALL, hint);
+        ui_text(&UI_SMALL, (UI_W - lw) / 2, 244, hint, pal->ink_soft, UI_W - 2 * UI_PAD);
+    }
+
+    /* Bottom footer strip (34 px) matching Iridium's status footer rhythm. */
+    if (footer && footer[0]) {
+        int top = UI_H - UI_FOOT_H;
+        ui_fill(0, top, UI_W, 1, pal->row_div);
+        ui_fill(0, top + 1, UI_W, UI_FOOT_H - 1, pal->foot);
+        int max_w = UI_W - 2 * UI_PAD;
+        int fw = ui_text_width(&UI_SMALL, footer);
+        int fx = fw < max_w ? (UI_W - fw) / 2 : UI_PAD;
+        ui_text(&UI_SMALL, fx, top + 24, footer, pal->ink_soft, max_w);
+    }
+
+    panel_present_ui(panel);
 }
 
 /* ---- Output HAL: routing, volume and backlight for the guest ----
@@ -881,6 +990,12 @@ static void splash_render(struct panel *panel, struct surface *surface,
  * HAL_VOLUME_PERIOD_MS. */
 
 #define AMIXER "/usr/bin/amixer"
+/* A Bluetooth route plays through BlueALSA, whose mixer is a separate PCM with
+ * its own control ("<device name> A2DP"); the Y2's card 0 is not in that path.
+ * The control travels to the headset as AVRCP absolute volume, so it is how the
+ * player's volume reaches Bluetooth headphones. */
+#define AMIXER_BT "bluealsa"
+#define AMIXER_BTCTL "/usr/bin/bluetoothctl"
 #define BACKLIGHT_PATH "/sys/class/backlight/y2-backlight/brightness"
 #define HEADPHONE_INPUT_NAME "Y2Audio Headphone"
 /* The guest's codec attenuation is the player's volume. Master on this codec
@@ -930,6 +1045,20 @@ static struct {
     long long bl_since_ms;   /* when that level arrived */
 } hal = { 0, 0, 0, 32, 0, 0, 1, 0, 1, 0, 0, 0 };
 
+/* The ALSA PCM the sink plays to now (audio_route_apply keeps it current).
+ * A BlueALSA route plays through a separate PCM, so the guest's volume has to
+ * go to that device's mixer; card 0's Master is not in the path. */
+static char hal_sink[160];
+/* The guest has reported its volume at least once. Until it has, a Bluetooth
+ * sink is left at its own volume: the runtime has only a guess, and writing a
+ * guessed level would override what the listener set on the headset. */
+static int volume_known;
+
+static int hal_bt_route(void)
+{
+    return !strncmp(hal_sink, AMIXER_BT ":", strlen(AMIXER_BT) + 1);
+}
+
 /* How long the panel stays lit after Power toggles hold on, or after Center
  * is pressed while held, before the backlight turns off to save power. */
 #define HOLD_WAKE_MS 5000
@@ -966,27 +1095,227 @@ static long long now_ms(void)
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-/* Run amixer on card 0 with up to three arguments and wait for it. Failures
- * are logged once per call and otherwise ignored: audio routing must never
- * stop the display or the guest. */
+/* Non-blocking amixer command queue so volume/route changes never stall the
+ * main input/frame event loop while amixer executes. */
+#define AMIXER_Q 4
+struct amixer_cmd {
+    char a[64], b[24], c[24];    /* a is the control name (a Bluetooth one is long) */
+    int has_c;
+    int bt;                      /* the BlueALSA PCM instead of card 0 */
+};
+static struct amixer_cmd amixer_q[AMIXER_Q];
+static int amixer_qn;
+static pid_t amixer_pid;
+static char amixer_inflight[128];
+static int amixer_inflight_bt;  /* that command went to the BlueALSA PCM */
+static int amixer_bt_retry;     /* a failed Bluetooth write is re-applied once */
+/* The BlueALSA mixer control of the A2DP device the route names (bt_control).
+ * The lookup is cached per device; a failed write drops it, so a headset that
+ * was renamed or reconnected is found again instead of failing forever. */
+static char bt_control_name[128];
+static char bt_control_dev[24];
+static int bt_control_miss;     /* the cached device has no control */
+static int bt_control_warned;
+
+/* Reap completed async amixer child and launch next queued command if idle. */
+static void amixer_pump(void)
+{
+    if (amixer_pid > 0) {
+        int status = 0;
+        pid_t r = waitpid(amixer_pid, &status, WNOHANG);
+        if (r == amixer_pid) {
+            if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+                logline("audio: amixer sset %s failed", amixer_inflight);
+                if (amixer_inflight_bt) {
+                    /* Look the control up again, and put the volume back once:
+                     * the wheel step must not be lost to a transient failure.
+                     * A control that is really gone is reported by the miss
+                     * cache on the retry, so this cannot loop. */
+                    bt_control_name[0] = 0;
+                    bt_control_dev[0] = 0;
+                    bt_control_miss = 0;
+                    if (!amixer_bt_retry) {
+                        amixer_bt_retry = 1;
+                        hal.volume_dirty = 1;
+                        hal.volume_at_ms = 0;
+                    }
+                }
+            } else {
+                amixer_bt_retry = 0;     /* a write went through: allow a retry later */
+            }
+            amixer_pid = 0;
+        } else if (r < 0 && errno == ECHILD) {
+            amixer_pid = 0;              /* reaped elsewhere: forget its state */
+            amixer_inflight_bt = 0;
+            amixer_bt_retry = 0;
+        }
+    }
+    if (amixer_pid <= 0 && amixer_qn > 0) {
+        struct amixer_cmd cmd = amixer_q[0];
+        if (amixer_qn > 1)
+            memmove(&amixer_q[0], &amixer_q[1], (size_t)(amixer_qn - 1) * sizeof(amixer_q[0]));
+        amixer_qn--;
+        amixer_inflight_bt = cmd.bt;
+        snprintf(amixer_inflight, sizeof(amixer_inflight), "%s%s %s %s",
+                 cmd.bt ? AMIXER_BT " " : "",
+                 cmd.a, cmd.b, cmd.has_c ? cmd.c : "");
+        pid_t pid = fork();
+        if (pid == 0) {
+            int devnull = open("/dev/null", O_WRONLY);
+            if (devnull >= 0) {
+                dup2(devnull, STDOUT_FILENO);
+                dup2(devnull, STDERR_FILENO);
+                if (devnull > STDERR_FILENO)
+                    close(devnull);
+            }
+            if (cmd.bt)
+                execl(AMIXER, "amixer", "-q", "-D", AMIXER_BT, "sset",
+                      cmd.a, cmd.b, cmd.has_c ? cmd.c : NULL, (char *)NULL);
+            else
+                execl(AMIXER, "amixer", "-q", "-c", "0", "sset",
+                      cmd.a, cmd.b, cmd.has_c ? cmd.c : NULL, (char *)NULL);
+            _exit(127);
+        }
+        if (pid > 0)
+            amixer_pid = pid;
+    }
+}
+
+/* Queue an amixer sset command, coalescing duplicate queued controls. bt picks
+ * the BlueALSA PCM instead of card 0. */
+static void amixer_dev(int bt, const char *a, const char *b, const char *c)
+{
+    for (int i = 0; i < amixer_qn; i++) {
+        if (amixer_q[i].bt == bt && strcmp(amixer_q[i].a, a) == 0) {
+            snprintf(amixer_q[i].b, sizeof(amixer_q[i].b), "%s", b ? b : "");
+            snprintf(amixer_q[i].c, sizeof(amixer_q[i].c), "%s", c ? c : "");
+            amixer_q[i].has_c = (c != NULL);
+            amixer_pump();
+            return;
+        }
+    }
+    if (amixer_qn < AMIXER_Q) {
+        struct amixer_cmd *dst = &amixer_q[amixer_qn++];
+        snprintf(dst->a, sizeof(dst->a), "%s", a ? a : "");
+        snprintf(dst->b, sizeof(dst->b), "%s", b ? b : "");
+        snprintf(dst->c, sizeof(dst->c), "%s", c ? c : "");
+        dst->has_c = (c != NULL);
+        dst->bt = bt;
+    }
+    amixer_pump();
+}
+
+/* Queue an amixer sset command on card 0. */
 static void amixer3(const char *a, const char *b, const char *c)
 {
-    pid_t pid = fork();
+    amixer_dev(0, a, b, c);
+}
 
-    if (pid < 0)
-        return;
-    if (pid == 0) {
-        int devnull = open("/dev/null", O_WRONLY);
-        if (devnull >= 0) {
-            dup2(devnull, STDOUT_FILENO);
-            dup2(devnull, STDERR_FILENO);
-        }
-        execl(AMIXER, "amixer", "-q", "-c", "0", "sset", a, b, c, (char *)NULL);
-        _exit(127);
+/* The BlueZ name of a device ("JVC HA-S36W"), used to tell two connected A2DP
+ * devices apart. Returns 0 when BlueZ does not know the address. */
+static int bt_device_name(const char *mac, char *out, size_t size)
+{
+    char cmd[96], line[200];
+    if (!mac[0])
+        return 0;
+    snprintf(cmd, sizeof(cmd), AMIXER_BTCTL " info %s 2>/dev/null", mac);
+    FILE *f = popen(cmd, "r");
+    if (!f)
+        return 0;
+    int found = 0;
+    while (fgets(line, sizeof(line), f)) {
+        char *p = strstr(line, "Name: ");
+        if (!p) continue;
+        p += 6;
+        p += strspn(p, " ");
+        snprintf(out, size, "%s", p);
+        out[strcspn(out, "\r\n")] = 0;
+        found = out[0] != 0;
+        break;
     }
-    int status = 0;
-    if (waitpid(pid, &status, 0) == pid && (!WIFEXITED(status) || WEXITSTATUS(status) != 0))
-        logline("audio: amixer sset %s %s %s failed", a, b, c ? c : "");
+    pclose(f);
+    return found;
+}
+
+/* The BlueALSA mixer control of the A2DP device a route names
+ * ("bluealsa:DEV=<address>,PROFILE=a2dp"). BlueALSA names it "<device name>
+ * A2DP"; the route's address picks that name when two devices are connected.
+ * The lookup runs once per device and is cached. Returns 0 when the device
+ * has no control (nothing connected). */
+static int bt_control(char *out, size_t size, const char *device)
+{
+    char mac[24] = "", want[128] = "", line[200], a2dp[2][128];
+    int a2dp_n = 0;
+    const char *dev = strstr(device, "DEV=");
+
+    if (dev) {
+        const char *start = dev + 4;
+        const char *end = strchr(start, ',');
+        size_t n = end ? (size_t)(end - start) : strlen(start);
+        if (n >= sizeof(mac)) n = sizeof(mac) - 1;
+        memcpy(mac, start, n);
+        mac[n] = 0;
+        /* Only a device address may reach the bluetoothctl command line. */
+        if (strspn(mac, "0123456789abcdefABCDEF:") != strlen(mac))
+            mac[0] = 0;
+    }
+    if (!strcmp(mac, bt_control_dev)) {
+        if (bt_control_miss) {
+            if (!bt_control_warned)
+                logline("audio: %s has no BlueALSA mixer control", device);
+            bt_control_warned = 1;
+            return 0;
+        }
+        if (bt_control_name[0]) {
+            snprintf(out, size, "%s", bt_control_name);
+            return 1;
+        }
+    }
+    snprintf(bt_control_dev, sizeof(bt_control_dev), "%s", mac);
+    bt_control_name[0] = 0;
+    bt_control_miss = 0;
+    if (bt_device_name(mac, want, sizeof(want))) {
+        size_t n = strlen(want);
+        snprintf(want + n, sizeof(want) - n, " A2DP");
+    } else {
+        want[0] = 0;
+    }
+    FILE *f = popen(AMIXER " -D " AMIXER_BT " scontrols 2>/dev/null", "r");
+    if (f) {
+        while (fgets(line, sizeof(line), f)) {
+            const char *q = strchr(line, '\'');
+            const char *e = q ? strchr(q + 1, '\'') : NULL;
+            int len;
+            if (!q || !e || e == q + 1) continue;
+            len = (int)(e - q - 1);
+            /* This device's control, also when another device is listed
+             * first; a control with its name but another profile is not its
+             * A2DP one. */
+            if (want[0] && len == (int)strlen(want) && !strncmp(q + 1, want, (size_t)len)) {
+                snprintf(bt_control_name, sizeof(bt_control_name), "%s", want);
+                break;
+            }
+            if (strstr(line, "A2DP") && a2dp_n < 2)
+                snprintf(a2dp[a2dp_n++], sizeof(a2dp[0]), "%.*s", len, q + 1);
+        }
+        pclose(f);
+    }
+    /* A headset whose BlueZ name does not match its control's (an alias, a
+     * name cut short, a character set BlueZ rewrites) still gets its volume
+     * when it is the only one connected: there is nothing to confuse it with.
+     * With two headsets an unmatched name must not pick one blindly. */
+    if (!bt_control_name[0] && a2dp_n == 1)
+        snprintf(bt_control_name, sizeof(bt_control_name), "%s", a2dp[0]);
+    if (!bt_control_name[0]) {
+        bt_control_miss = 1;
+        if (!bt_control_warned)
+            logline("audio: %s has no BlueALSA mixer control", device);
+        bt_control_warned = 1;
+        return 0;
+    }
+    bt_control_warned = 0;
+    snprintf(out, size, "%s", bt_control_name);
+    return 1;
 }
 
 /* Apply pending routing and volume changes. Call from the main loop; it does
@@ -995,6 +1324,7 @@ static void amixer3(const char *a, const char *b, const char *c)
  * ceiling. */
 static void hal_poll(void)
 {
+    amixer_pump();
     if (radio.pid > 0)                   /* the radio menu keeps the panel lit */
         goto audio;
     if (hal.bl_pending && now_ms() - hal.bl_since_ms >= BL_ON_SETTLE_MS) {
@@ -1023,6 +1353,26 @@ audio:
         char db[32];
         hal.volume_dirty = 0;
         hal.volume_at_ms = now_ms();
+        if (hal_bt_route()) {
+            /* The headset's own volume (AVRCP absolute volume) is the player's
+             * volume for this route. The codec's 0..-57 dB range spans the
+             * control's 0..100%: full guest volume is the headset's maximum and
+             * the codec's bottom step is silence. A headset applies its own
+             * curve inside that range, which cannot be matched per device. */
+            char control[128], value[8];
+            unsigned pct = 0;
+            if (!volume_known)    /* never override a headset with a guess */
+                return;
+            if (hal.attenuation != HAL_MUTE && hal.attenuation < HAL_VOLUME_FLOOR_CDB)
+                pct = (HAL_VOLUME_FLOOR_CDB - hal.attenuation) * 100u / HAL_VOLUME_FLOOR_CDB;
+            if (bt_control(control, sizeof(control), hal_sink)) {
+                snprintf(value, sizeof(value), "%u%%", pct);
+                amixer_dev(1, control, value, NULL);
+                logline("audio: guest volume %u cB -> Bluetooth %s %s",
+                        hal.attenuation, control, value);
+            }
+            return;
+        }
         if (hal.attenuation == HAL_MUTE || hal.attenuation >= HAL_VOLUME_FLOOR_CDB) {
             amixer3("Master", "0", NULL);
             logline("audio: guest volume at the bottom step; Master muted");
@@ -1038,6 +1388,7 @@ audio:
         amixer3("Master", "--", db);
         logline("audio: guest volume %u cB -> Master %s", hal.attenuation, db);
     }
+    amixer_pump();
 }
 
 /* Handle one runtime event from the frame pipe. */
@@ -1045,6 +1396,7 @@ static void hal_event(uint16_t kind, uint32_t value)
 {
     if (kind == FRAMEOUT_EVENT_VOLUME) {
         uint32_t left = value & 0xffff, right = value >> 16;
+        volume_known = 1;
         /* Both channels move together in the iPod UI; use the quieter one so
          * a balance difference can never make the output louder. */
         uint32_t att = (left == HAL_MUTE && right == HAL_MUTE) ? HAL_MUTE
@@ -1153,11 +1505,27 @@ static void hal_held_key(void)
  * the cost of the gesture is at most one extra back step before the screen
  * changes. A hold is used because a tap must stay instant for navigation.
  */
-#define LEAVE_HOLD_MS 2000
+#define LEAVE_HOLD_MS 1500
 
 static long long menu_down_ms;   /* when Menu went down, 0 when it is up */
 static int key_trace = -1;       /* PODIUM_KEY_TRACE: log every key event */
 static int vol_invert = -1;      /* /data/podium/vol-invert or PODIUM_VOL_INVERT=1 */
+
+/* Return 1 when key code acts as Menu/Back for navigation and leave hold. */
+static int is_menu_key(unsigned code)
+{
+    return code == KEY_BACK || code == KEY_MENU || code == KEY_ESC;
+}
+
+/* Return 1 for capacitive wheel and volume/touch events that frequently fire
+ * underneath a thumb holding Menu and must not reset the hold timer. */
+static int is_wheel_or_aux_key(unsigned code)
+{
+    return code == KEY_UP || code == KEY_DOWN ||
+           code == KEY_PAGEUP || code == KEY_PAGEDOWN ||
+           code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN ||
+           code == BTN_TOUCH;
+}
 
 /*
  * Return 1 when volume button wheel polarity is inverted so Vol+ scrolls up
@@ -1171,13 +1539,54 @@ static int vol_wheel_inverted(void)
     return vol_invert;
 }
 
-/* Leave the guest once Menu has been held long enough. Called from the main
- * loop, which polls input every 50 ms. */
-static void leave_poll(void)
+/* Leave the guest once Menu has been held long enough. Uses both the evdev
+ * stream and EVIOCGKEY hardware state backup, lights the panel, draws visual
+ * confirmation before runner shutdown/hibernation begins, and triggers exit. */
+static void leave_poll(const struct inputs *inputs, struct panel *panel)
 {
+    static int hw_init;
+    static int prev_hw;
+    int hw_valid = 0;
+    int hw_down = 0;
+
+    for (int i = 0; i < inputs->count; i++) {
+        unsigned long keys[KEY_MAX / (8 * sizeof(long)) + 1];
+        if (inputs->fd[i] < 0)
+            continue;
+        memset(keys, 0, sizeof(keys));
+        if (ioctl(inputs->fd[i], EVIOCGKEY(sizeof(keys)), keys) >= 0) {
+            hw_valid = 1;
+            const unsigned codes[3] = { KEY_BACK, KEY_MENU, KEY_ESC };
+            for (int c = 0; c < 3; c++) {
+                unsigned k = codes[c];
+                if ((keys[k / (8 * sizeof(long))] >> (k % (8 * sizeof(long)))) & 1UL)
+                    hw_down = 1;
+            }
+        }
+    }
+    if (hw_valid) {
+        if (!hw_init) {
+            hw_init = 1;
+            prev_hw = hw_down;
+        } else {
+            if (hw_down && !prev_hw && menu_down_ms == 0)
+                menu_down_ms = now_ms();
+            else if (!hw_down && prev_hw)
+                menu_down_ms = 0;
+            prev_hw = hw_down;
+        }
+    }
+
     if (menu_down_ms && now_ms() - menu_down_ms >= LEAVE_HOLD_MS) {
         menu_down_ms = 0;
         logline("leave: Menu held %d ms; returning to the selector", LEAVE_HOLD_MS);
+        click();
+        hal.dark = 0;
+        hal.bl_pending = 0;
+        backlight_write(32);
+        if (panel)
+            splash_render(panel, "Returning to Iridium",
+                          "Saving settings and state...", g_os_name, -1);
         stop_requested = 1;
     }
 }
@@ -1197,20 +1606,23 @@ static void hal_set_headphones(int inserted)
     }
 }
 
-/* Open every evdev node. The wheel and navigation devices are identified by
- * name for logging, but all readable nodes are polled so a board revision with
- * different numbering still works. */
+/* Open every evdev node (or nodes under PODIUM_INPUT_DIR for tests). The wheel
+ * and navigation devices are identified by name for logging, but all readable
+ * nodes are polled so a board revision with different numbering still works. */
 static void inputs_open(struct inputs *inputs)
 {
+    const char *dir = getenv("PODIUM_INPUT_DIR");
     inputs->count = 0;
     memset(inputs->fd, -1, sizeof(inputs->fd));
+    if (!dir || !*dir)
+        dir = "/dev/input";
 
     for (int i = 0; i < MAX_INPUTS; i++) {
-        char path[64];
+        char path[256];
         char name[64] = {0};
         int fd;
 
-        snprintf(path, sizeof(path), "/dev/input/event%d", i);
+        snprintf(path, sizeof(path), "%s/event%d", dir, i);
         fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0)
             continue;
@@ -1281,15 +1693,15 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
         logline("key: code %d value %d", event->code, event->value);
 
     /* Menu doubling as "leave this system": remember when it went down so
-     * the main loop can time the hold. Any other key press cancels the
-     * gesture, so a normal button combination can never leave a guest by
-     * accident. The Menu press itself is still forwarded below. */
-    if (event->code == KEY_BACK) {
-        if (event->value == 1)
+     * the main loop can time the hold. Deliberate chord buttons cancel the
+     * gesture, while capacitive wheel events under the thumb do not. The
+     * Menu press itself is still forwarded below. */
+    if (is_menu_key(event->code)) {
+        if (event->value == 1 || (event->value == 2 && menu_down_ms == 0))
             menu_down_ms = now_ms();
         else if (event->value == 0)
             menu_down_ms = 0;
-    } else if (event->value == 1) {
+    } else if (event->value == 1 && !is_wheel_or_aux_key(event->code)) {
         menu_down_ms = 0;
     }
 
@@ -1305,9 +1717,10 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     }
     /* Any button (not the wheel) lights a locked, dark panel, as a real
      * iPod shows its hold screen; the device stays locked. */
-    if (event->value == 1 && (event->code == KEY_ENTER || event->code == KEY_BACK || event->code == KEY_LEFT ||
-                              event->code == KEY_RIGHT || event->code == KEY_PLAYPAUSE ||
-                              event->code == KEY_VOLUMEUP || event->code == KEY_VOLUMEDOWN))
+    if (event->value == 1 && (event->code == KEY_ENTER || is_menu_key(event->code) ||
+                              event->code == KEY_LEFT || event->code == KEY_RIGHT ||
+                              event->code == KEY_PLAYPAUSE || event->code == KEY_VOLUMEUP ||
+                              event->code == KEY_VOLUMEDOWN))
         hal_held_key();
 
     /* Page-up/down are the wheel's accelerated detents; send several steps so
@@ -1339,7 +1752,9 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
         char key = event->code == KEY_PAGEUP ? 'q' : 'e';
         if (event->value == 0)
             return;
-        for (int i = 0; i < 4; i++)
+        /* Cap accelerated flick burst at 2 steps so fast turns stay responsive
+         * without overflowing the guest's serialised wheel queue. */
+        for (int i = 0; i < 2; i++)
             runner_key(runtime, key);
         return;
     }
@@ -1355,7 +1770,9 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     char press = 0;
     switch (event->code) {
     case KEY_ENTER: press = 'C'; break;
-    case KEY_BACK: press = 'M'; break;
+    case KEY_BACK:
+    case KEY_MENU:
+    case KEY_ESC: press = 'M'; break;
     case KEY_LEFT: press = 'B'; break;
     case KEY_RIGHT: press = 'F'; break;
     case KEY_PLAYPAUSE: press = 'P'; break;
@@ -1366,6 +1783,19 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
         runner_key(runtime, press);
     else if (event->value == 0)
         runner_key(runtime, (char)(press - 'A' + 'a'));
+}
+
+/* Read pending evdev events from a single descriptor into handle_event(). */
+static void inputs_read_fd(int fd, struct runtime *runtime)
+{
+    struct input_event events[16];
+    ssize_t bytes;
+
+    while ((bytes = read(fd, events, sizeof(events))) > 0) {
+        for (ssize_t n = 0; n + (ssize_t)sizeof(*events) <= bytes;
+             n += (ssize_t)sizeof(*events))
+            handle_event(runtime, &events[n / (ssize_t)sizeof(*events)]);
+    }
 }
 
 /* Poll every input node for up to timeout_ms and translate what arrived. */
@@ -1385,15 +1815,8 @@ static void inputs_poll(struct inputs *inputs, struct runtime *runtime,
         return;
 
     for (int i = 0; i < inputs->count; i++) {
-        struct input_event events[16];
-        ssize_t bytes;
-
-        if (!(fds[i].revents & POLLIN))
-            continue;
-        bytes = read(inputs->fd[i], events, sizeof(events));
-        for (ssize_t n = 0; n + (ssize_t)sizeof(*events) <= bytes;
-             n += (ssize_t)sizeof(*events))
-            handle_event(runtime, &events[n / (ssize_t)sizeof(*events)]);
+        if (fds[i].revents & POLLIN)
+            inputs_read_fd(inputs->fd[i], runtime);
     }
 }
 
@@ -1404,18 +1827,24 @@ static void inputs_poll(struct inputs *inputs, struct runtime *runtime,
  * into the polled GPIO keypad node. Only the runtime's key letters pass. */
 #define TEST_KEYS_FIFO "/data/podium/run/keys.fifo"
 
-static void test_keys_poll(struct runtime *runtime)
+static int test_keys_open(void)
 {
     static int fd = -1;
-    char buf[64];
-    ssize_t n;
-
     if (fd < 0) {
         mkfifo(TEST_KEYS_FIFO, 0600);
         fd = open(TEST_KEYS_FIFO, O_RDWR | O_NONBLOCK | O_CLOEXEC);  /* RDWR: never EOF */
-        if (fd < 0)
-            return;
     }
+    return fd;
+}
+
+static void test_keys_poll(struct runtime *runtime)
+{
+    int fd = test_keys_open();
+    char buf[64];
+    ssize_t n;
+
+    if (fd < 0)
+        return;
     while ((n = read(fd, buf, sizeof(buf))) > 0)
         for (ssize_t i = 0; i < n; i++)
             if (strchr("MBPFCmbpfcqeLU", buf[i]) && buf[i])
@@ -1545,12 +1974,16 @@ send:
         runner_key(runtime, *p);
 }
 
-/* Read exactly len bytes, waiting in short intervals so a stop request is
- * noticed. Returns 0 on success, -1 on EOF, error or stop. */
+/* Read exactly len bytes, waiting in short intervals so a stop request or a
+ * stalled FIFO writer never blocks input polling. Returns 0 on success, -1 on
+ * EOF, error, timeout, or stop. */
+#define READ_EXACT_TIMEOUT_MS 500
+
 static int read_exact(int fd, void *buffer, size_t len)
 {
     uint8_t *p = buffer;
     size_t done = 0;
+    long long deadline = now_ms() + READ_EXACT_TIMEOUT_MS;
 
     while (done < len && !stop_requested) {
         struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
@@ -1558,14 +1991,21 @@ static int read_exact(int fd, void *buffer, size_t len)
 
         if (ready < 0 && errno != EINTR)
             return -1;
-        if (ready <= 0)
+        if (ready <= 0) {
+            if (now_ms() >= deadline)
+                return -1;
             continue;
+        }
         ssize_t n = read(fd, p + done, len - done);
-        if (n < 0 && (errno == EAGAIN || errno == EINTR))
+        if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
+            if (now_ms() >= deadline)
+                return -1;
             continue;
+        }
         if (n <= 0)
             return -1;
         done += (size_t)n;
+        deadline = now_ms() + READ_EXACT_TIMEOUT_MS;
     }
     return done == len ? 0 : -1;
 }
@@ -1823,6 +2263,7 @@ static void audio_route_apply(struct runtime *runtime, int force)
             failed_at = now;
         }
         runtime->audio_pid = 0;
+        hal_sink[0] = 0;                 /* no sink: no volume target either */
     }
     audio_route_wanted(want, sizeof(want));
     if (!force && failed[0] && !strcmp(want, failed) && now - failed_at < AUDIO_ROUTE_RETRY_S)
@@ -1840,6 +2281,17 @@ static void audio_route_apply(struct runtime *runtime, int force)
     if (pid > 0) {
         runtime->audio_pid = pid;
         snprintf(runtime->audio_device, sizeof(runtime->audio_device), "%s", want);
+        if (strcmp(hal_sink, want)) {    /* another device: look its control up */
+            bt_control_name[0] = 0;
+            bt_control_dev[0] = 0;
+            bt_control_miss = 0;
+            bt_control_warned = 0;
+        }
+        snprintf(hal_sink, sizeof(hal_sink), "%s", want);
+        /* A new sink gets the guest's current volume: a headset's mixer is
+         * separate from card 0's Master, so it must be written on arrival. */
+        hal.volume_dirty = 1;
+        hal.volume_at_ms = 0;
         logline("audio: sink pid %d on %s", (int)pid, want);
     }
 }
@@ -2056,6 +2508,7 @@ static int runner_start(struct runtime *runtime)
             setenv("COP_AT_RESET", "1", 1);
             setenv("CODE_RANGES", "image", 1);
             setenv("PV", "0", 1);
+            setenv("EXIT_ON_POWEROFF", "1", 1);
             unsetenv("IMAGE_PATCHES");
         } else if (!getenv("IMAGE_PATCHES") && access(DEFAULT_PATCHES, R_OK) == 0) {
             setenv("IMAGE_PATCHES", DEFAULT_PATCHES, 1);
@@ -2087,13 +2540,52 @@ static int runner_start(struct runtime *runtime)
     return 0;
 }
 
-/* Stop the guest runtime and reap it. SIGTERM asks it to hibernate; a runtime
- * that does not leave within five seconds is killed. */
+/* Remove saved snapshot files in tmp_dir before a clean guest reboot so the
+ * restarted instance cold-boots from the committed disk state. */
+static void clear_runner_snapshots(const char *tmp_dir)
+{
+    char path[320];
+    snprintf(path, sizeof(path), "%ssnap.bin", tmp_dir);
+    unlink(path);
+    snprintf(path, sizeof(path), "%sguest-dram.bin", tmp_dir);
+    unlink(path);
+    snprintf(path, sizeof(path), "%ssnap.bin.tmp", tmp_dir);
+    unlink(path);
+}
+
+/* Stop the guest runtime cleanly so settings and databases flush to disk.
+ * First arms clean PMU power-off via SIGUSR2 and holds Play so RetailOS /
+ * Rockbox commits Preferences / config.cfg and halts via GOSTDBY; falls back
+ * to SIGTERM hibernation (5 s) and finally SIGKILL. */
 static void runner_stop(struct runtime *runtime)
 {
     if (!runtime->started || runtime->pid <= 0)
         return;
+    if (runtime->fifo_fd >= 0) {
+        close(runtime->fifo_fd);
+        runtime->fifo_fd = -1;
+    }
     if (runtime->in_fd >= 0) {
+        kill(runtime->pid, SIGUSR2);
+        runner_key(runtime, 'P');
+        for (int i = 0; i < 35; i++) {
+            int st = 0;
+            if (waitpid(runtime->pid, &st, WNOHANG) == runtime->pid) {
+                if (WIFEXITED(st) && WEXITSTATUS(st) == 0)
+                    logline("runner: stopped cleanly after guest power-off");
+                else
+                    logline("runner: exited (%d) during stop",
+                            WIFEXITED(st) ? WEXITSTATUS(st) : -WTERMSIG(st));
+                close(runtime->in_fd);
+                runtime->in_fd = -1;
+                runtime->started = 0;
+                audio_sink_reap(runtime);
+                activity_lease_release();
+                return;
+            }
+            usleep(100000);
+        }
+        runner_key(runtime, 'p');
         close(runtime->in_fd);
         runtime->in_fd = -1;
     }
@@ -2265,6 +2757,8 @@ int main(int argc, char **argv)
      * immediate and makes such a burst about five times faster. */
     if (g_mode == MODE_ROCKBOX && !getenv("WHEEL_LIFT_US"))
         setenv("WHEEL_LIFT_US", "20000", 1);
+    else if (g_mode == MODE_IPOD && !getenv("WHEEL_LIFT_US"))
+        setenv("WHEEL_LIFT_US", "40000", 1);
     const char *snap_tag = "ipod";
     if (g_mode == MODE_ROCKBOX) {
         const char *rb = getenv("ROCKBOX_ROOT");
@@ -2352,14 +2846,22 @@ int main(int argc, char **argv)
     /* The first frame can take a while. This screen is drawn at once and
      * redrawn once a second so the panel is never blank while the guest
      * starts. */
+    char boot_heading[64];
+    snprintf(boot_heading, sizeof(boot_heading), "Starting %s", g_os_name);
     if (guest_running)
-        splash_render(&panel, surface, "PODIUM", "RETAILOS BOOTING", "PLEASE WAIT", 0);
+        splash_render(&panel, boot_heading, g_os_detail,
+                      "Hold Menu to return to Iridium", 0);
     else
-        splash_render(&panel, surface, "PODIUM", "RUNTIME NOT STARTED", "SEE EMULATOR LOG", -1);
+        splash_render(&panel, no_runner ? boot_heading : "Runtime not installed",
+                      g_os_detail, "Hold Menu to return to Iridium",
+                      no_runner ? 0 : -1);
     time_t last_splash = time(NULL);
 
+    int test_fd = test_keys_open();
     while (!stop_requested) {
-        struct pollfd pfd;
+        struct pollfd pfds[MAX_INPUTS + 2];
+        nfds_t nfds = 0;
+        int test_idx = -1, fifo_idx = -1;
         int ready;
 
         if (seconds > 0) {
@@ -2374,11 +2876,13 @@ int main(int argc, char **argv)
          * on the panel and names the runtime log for diagnosis. */
         if (guest_running && !runtime.frame_seen && boot_timeout > 0 &&
             time(NULL) - guest_started >= boot_timeout) {
+            char fail_heading[64];
             logline("runner: no frame after %d s; stopping the guest", boot_timeout);
             runner_stop(&runtime);
             guest_running = 0;
-            splash_render(&panel, surface, "PODIUM", "GUEST DID NOT START",
-                          "SEE RUNTIME LOG", -1);
+            snprintf(fail_heading, sizeof(fail_heading), "%s did not start", g_os_name);
+            splash_render(&panel, fail_heading, "Check the emulator log",
+                          "Hold Menu or Power to return", -1);
         }
 
         if (runtime.fifo_fd >= 0 && fifo_replaced(&runtime)) {
@@ -2388,28 +2892,59 @@ int main(int argc, char **argv)
         if (runtime.fifo_fd < 0)
             fifo_open(&runtime);
 
-        pfd.fd = runtime.fifo_fd;
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        ready = poll(&pfd, runtime.fifo_fd >= 0 ? 1 : 0, 50);
+        for (int i = 0; i < inputs.count; i++) {
+            pfds[nfds].fd = inputs.fd[i];
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds++;
+        }
+        if (test_fd >= 0) {
+            test_idx = (int)nfds;
+            pfds[nfds].fd = test_fd;
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds++;
+        }
+        if (runtime.fifo_fd >= 0) {
+            fifo_idx = (int)nfds;
+            pfds[nfds].fd = runtime.fifo_fd;
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds++;
+        }
+        /* Single unified poll ensures hardware wheel/button events wake us at
+         * zero latency instead of waiting up to 50 ms behind frame intervals. */
+        ready = poll(pfds, nfds, 20);
 
-        if (ready > 0 && (pfd.revents & POLLIN)) {
-            int result = fifo_message(&panel, surface, &runtime);
-            if (result < 0) {
-                close(runtime.fifo_fd);
-                runtime.fifo_fd = -1;
+        if (ready > 0) {
+            for (int i = 0; i < inputs.count; i++) {
+                if (pfds[i].revents & POLLIN)
+                    inputs_read_fd(inputs.fd[i], &runtime);
             }
-        } else if (ready > 0 && (pfd.revents & (POLLHUP | POLLERR))) {
-            close(runtime.fifo_fd);
-            runtime.fifo_fd = -1;
+            if (test_idx >= 0 && (pfds[test_idx].revents & POLLIN))
+                test_keys_poll(&runtime);
+            if (fifo_idx >= 0) {
+                if (pfds[fifo_idx].revents & POLLIN) {
+                    if (fifo_message(&panel, surface, &runtime) < 0) {
+                        close(runtime.fifo_fd);
+                        runtime.fifo_fd = -1;
+                    }
+                    /* Immediately drain any keys that arrived during frame draw. */
+                    inputs_poll(&inputs, &runtime, 0);
+                } else if (pfds[fifo_idx].revents & (POLLHUP | POLLERR)) {
+                    close(runtime.fifo_fd);
+                    runtime.fifo_fd = -1;
+                }
+            }
+        } else {
+            inputs_poll(&inputs, &runtime, 0);
         }
 
-        inputs_poll(&inputs, &runtime, 0);
         test_keys_poll(&runtime);
         radio_poll(&runtime, &panel, surface);
         if (runtime.started)
             audio_route_apply(&runtime, 0);
-        leave_poll();
+        leave_poll(&inputs, &panel);
         hal_poll();
         battery_poll(&runtime, &last_percent, &last_state, &battery_next);
 
@@ -2422,13 +2957,13 @@ int main(int argc, char **argv)
                 last_splash = now;
                 if (progress < 90)
                     progress++;
-                splash_render(&panel, surface, "PODIUM", "RETAILOS BOOTING",
-                              "PLEASE WAIT", progress);
+                splash_render(&panel, boot_heading, g_os_detail,
+                              "Hold Menu to return to Iridium", progress);
             }
         }
 
-        if (runtime.started && waitpid(runtime.pid, NULL, WNOHANG) == runtime.pid) {
-            logline("runner: exited; leaving the last frame on the panel");
+        int status = 0;
+        if (runtime.started && waitpid(runtime.pid, &status, WNOHANG) == runtime.pid) {
             runtime.started = 0;
             audio_sink_reap(&runtime);
             activity_lease_release();
@@ -2437,9 +2972,50 @@ int main(int argc, char **argv)
                 close(runtime.in_fd);
                 runtime.in_fd = -1;
             }
-            if (!runtime.frame_seen)
-                splash_render(&panel, surface, "PODIUM", "GUEST STOPPED",
-                              "SEE EMULATOR LOG", -1);
+            if (runtime.fifo_fd >= 0) {
+                close(runtime.fifo_fd);
+                runtime.fifo_fd = -1;
+            }
+            if (WIFEXITED(status) && WEXITSTATUS(status) == 75) {
+                logline("runner: guest requested reboot; restarting");
+                clear_runner_snapshots(runtime.tmp);
+                runtime.frame_seen = 0;
+                progress = 0;
+                last_percent = -1;
+                last_state = 0;
+                snprintf(boot_heading, sizeof(boot_heading), "Restarting %s", g_os_name);
+                splash_render(&panel, boot_heading, g_os_detail,
+                              "Hold Menu to return to Iridium", 0);
+                if (runner_start(&runtime) == 0) {
+                    guest_running = 1;
+                    guest_started = time(NULL);
+                } else {
+                    stop_requested = 1;
+                }
+                continue;
+            }
+            if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+                logline("runner: guest powered off cleanly; returning to selector");
+                stop_requested = 1;
+                continue;
+            }
+            logline("runner: exited (status 0x%x); returning to selector", status);
+            if (!runtime.frame_seen) {
+                char stop_heading[64];
+                backlight_write(32);
+                snprintf(stop_heading, sizeof(stop_heading), "%s stopped", g_os_name);
+                splash_render(&panel, stop_heading, "Check the emulator log",
+                              "Hold Menu or Power to return", -1);
+                for (int w = 0; w < 50 && !stop_requested; w++) {
+                    inputs_poll(&inputs, &runtime, 50);
+                    if (menu_down_ms) {
+                        stop_requested = 1;
+                        break;
+                    }
+                }
+            }
+            if (!no_runner)
+                stop_requested = 1;
         }
         if (!runtime.started && no_runner)
             continue;
@@ -2449,6 +3025,9 @@ int main(int argc, char **argv)
     capture_frame(&panel, capture);
     runner_stop(&runtime);
     inputs_close(&inputs);
+    backlight_write(32);
+    if (panel.fd >= 0)
+        ioctl(panel.fd, FBIOBLANK, FB_BLANK_UNBLANK);
     panel_close(&panel);
     free(surface);
     logline("podium-emulator: stopped");

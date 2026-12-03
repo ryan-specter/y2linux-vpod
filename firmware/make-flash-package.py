@@ -43,6 +43,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
@@ -177,6 +178,69 @@ def debugfs(image: Path, script: str) -> None:
         raise SystemExit("debugfs failed:\n" + "\n".join(errors[:20]))
 
 
+DESKTOP_RO_DIR = "opt/iridium/desktop-ro"
+
+
+def stage_desktop_ro(stage: Path, desktop_tar: Path) -> int:
+    """Stage the desktop paths that live in the system image.
+
+    The desktop root is split because the 800 MB data image cannot hold the
+    release plus the whole desktop.  These paths are mounted into the
+    desktop by iridium-desktop at session start.  Directories, regular
+    files and symlinks keep their modes; inject() recreates the symlinks in
+    the image.  Returns the number of staged files and symlinks.
+    """
+    import iridium_data
+    dest = stage / DESKTOP_RO_DIR
+    n = 0
+
+    def prepare_parent(target: Path) -> None:
+        """Create the target's parents and keep its mount path traversable."""
+        target.parent.mkdir(parents=True, exist_ok=True)
+        parent = target.parent
+        while parent != dest and parent != parent.parent:
+            os.chmod(parent, 0o755)
+            parent = parent.parent
+    with tarfile.open(desktop_tar) as t:
+        for m in t:
+            name = m.name[2:] if m.name.startswith("./") else m.name
+            if not name.startswith("desktop/"):
+                continue
+            inner = name[len("desktop/"):]
+            if not any(inner == p.rstrip("/") or inner.startswith(p)
+                       for p in iridium_data.DESKTOP_RO_PATHS):
+                continue
+            if any(inner == p.rstrip("/") or inner.startswith(p)
+                   for p in iridium_data.STRIP_PREFIXES):
+                continue
+            if inner in iridium_data.OVERLAY_FILES:
+                continue
+            target = dest / inner
+            prepare_parent(target)
+            if m.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+                os.chmod(target, m.mode & 0o7777)
+            elif m.isreg():
+                target.write_bytes(t.extractfile(m).read())
+                os.chmod(target, m.mode & 0o7777)
+                n += 1
+            elif m.issym():
+                if target.exists() or target.is_symlink():
+                    target.unlink()
+                target.symlink_to(m.linkname)
+                n += 1
+    for rel, mode in iridium_data.OVERLAY_FILES.items():
+        if not any(rel == p.rstrip("/") or rel.startswith(p)
+                   for p in iridium_data.DESKTOP_RO_PATHS):
+            continue
+        target = dest / rel
+        prepare_parent(target)
+        target.write_bytes((iridium_data.OVERLAY_DIR / rel).read_bytes())
+        os.chmod(target, mode)
+        n += 1
+    return n
+
+
 def inject(image: Path, stage: Path, stamp: str) -> int:
     """Put the staged vPod files into the system image. Returns the count."""
     cmds, dirs, n = [], set(), 0
@@ -201,11 +265,19 @@ def inject(image: Path, stage: Path, stamp: str) -> int:
                 cmds.append(f'sif "{d}" uid 0')
                 cmds.append(f'sif "{d}" gid 0')
 
-    for src in sorted(p for p in stage.rglob("*") if p.is_file()):
+    for src in sorted(p for p in stage.rglob("*") if p.is_file() or p.is_symlink()):
         rel = src.relative_to(stage).as_posix()
         # The system parts go to their places; /data parts go to the seed.
         dst = "/" + rel if not rel.startswith("data/") else "/usr/share/podium/seed/" + rel[len("data/"):]
         mkdirs(dst)
+        if src.is_symlink():
+            # Desktop trees use symlinks (for example usr/share/xkeyboard-config-2
+            # -> X11/xkb); copying the target as a regular file would duplicate
+            # it and change what the desktop sees.
+            cmds += [f'rm "{dst}"', f'symlink "{dst}" "{os.readlink(src)}"',
+                     f'sif "{dst}" mode 0120777', f'sif "{dst}" uid 0', f'sif "{dst}" gid 0']
+            n += 1
+            continue
         mode = 0o100755 if src.stat().st_mode & 0o111 else 0o100644
         cmds += [f'rm "{dst}"', f'write "{src}" "{dst}"', f'sif "{dst}" mode 0{mode:o}',
                  f'sif "{dst}" uid 0', f'sif "{dst}" gid 0']
@@ -236,12 +308,23 @@ def inject(image: Path, stage: Path, stamp: str) -> int:
     # Copy via host temp file rather than debugfs "ln" because debugfs "rm" frees the inode.
     if (stage / "usr/libexec/reborn-splash").is_file() and exists("/usr/libexec/reborn-splash") and not exists("/usr/libexec/reborn-splash.y2linux"):
         orig_splash = stage.parent / "reborn-splash.y2linux"
-        subprocess.run(["debugfs", "-R", f'dump "/usr/libexec/reborn-splash" "{orig_splash}"', str(image)],
+        patched_splash = stage.parent / "reborn-splash.iridium"
+        src_path = "/usr/libexec/reborn-splash.y2linux" if exists("/usr/libexec/reborn-splash.y2linux") else "/usr/libexec/reborn-splash"
+        subprocess.run(["debugfs", "-R", f'dump "{src_path}" "{orig_splash}"', str(image)],
                        capture_output=True, check=True)
-        cmds += [f'write "{orig_splash}" "/usr/libexec/reborn-splash.y2linux"',
-                 'sif "/usr/libexec/reborn-splash.y2linux" mode 0100755',
-                 'sif "/usr/libexec/reborn-splash.y2linux" uid 0',
-                 'sif "/usr/libexec/reborn-splash.y2linux" gid 0']
+        if not exists("/usr/libexec/reborn-splash.y2linux"):
+            cmds += [f'write "{orig_splash}" "/usr/libexec/reborn-splash.y2linux"',
+                     'sif "/usr/libexec/reborn-splash.y2linux" mode 0100755',
+                     'sif "/usr/libexec/reborn-splash.y2linux" uid 0',
+                     'sif "/usr/libexec/reborn-splash.y2linux" gid 0']
+        sys.path.insert(0, str(HERE / "poc"))
+        import patch_reborn_splash
+        patched_splash.write_bytes(patch_reborn_splash.patch_bytes(orig_splash.read_bytes()))
+        cmds += [f'rm "/usr/libexec/reborn-splash"',
+                 f'write "{patched_splash}" "/usr/libexec/reborn-splash"',
+                 'sif "/usr/libexec/reborn-splash" mode 0100755',
+                 'sif "/usr/libexec/reborn-splash" uid 0',
+                 'sif "/usr/libexec/reborn-splash" gid 0']
 
     # Ensure build-mode toggles from a previous Iridium image do not persist
     # across opposite flags (--no-owner-key vs --ssh-on / --keep-usb-network).
@@ -468,7 +551,8 @@ def main() -> int:
                     help="override the requirement that staged /data/podium/radiofw verify cleanly")
     ap.add_argument("--desktop-root", type=Path, metavar="TAR",
                     help="the Iridium desktop's root (a tar of ./desktop with numeric owners): "
-                         "the data image (Y2DATA.img) then carries it at /data/iridium/desktop")
+                         "Y2ROOT.img carries /usr/share and libLLVM under /opt/iridium/desktop-ro, "
+                         "and Y2DATA.img carries the writable rest at /data/iridium/desktop")
     ap.add_argument("--iridium-revision", type=int, default=1, metavar="N",
                     help="Iridium's revision on this Y2Linux release (1-99): the update "
                          "sequence is the release's plus N, so raise it for every build "
@@ -518,9 +602,6 @@ def main() -> int:
         inst.stage_rockbox_builds(stage, args.rockbox_build)
         for src, rel, mode in inst.staged_files():
             inst.put(stage, rel, src.read_bytes(), mode)
-        splash_bin = Path(__file__).resolve().parent / "poc" / "iridium-splash"
-        if splash_bin.is_file():
-            inst.put(stage, "usr/libexec/reborn-splash", splash_bin.read_bytes(), 0o755)
         pub_key = Path(__file__).resolve().parent / "iridium-release.pub"
         if pub_key.is_file():
             inst.put(stage, "usr/share/podium/iridium-release.pub", pub_key.read_bytes(), 0o644)
@@ -568,6 +649,9 @@ def main() -> int:
         if args.youtube_oauth:
             inst.put(stage, "data/podium/youtube-oauth.json",
                      args.youtube_oauth.read_bytes(), 0o600)
+        if args.desktop_root:
+            ro_files = stage_desktop_ro(stage, args.desktop_root.resolve())
+            print(f"desktop system-image split: {ro_files} files in /{DESKTOP_RO_DIR}")
         h = hashlib.sha256()
         for p in sorted(stage.rglob("*")):
             if p.is_file():
@@ -596,8 +680,11 @@ def main() -> int:
     data_note = None
     if args.desktop_root:
         import iridium_data
-        a, b = iridium_data.build(release / "Y2DATA.img", args.desktop_root.resolve(), out / "Y2DATA.img")
-        data_note = f"{b} desktop entries at /data/iridium/desktop"
+        a, b = iridium_data.build(
+            release / "Y2DATA.img", args.desktop_root.resolve(), out / "Y2DATA.img",
+            iridium_data.DESKTOP_RO_PATHS)
+        data_note = (f"{b} desktop entries at /data/iridium/desktop; "
+                     f"/usr/share and libLLVM in the system image")
         print(f"Y2DATA.img: {a} release entries + {data_note}")
 
     # The repacked images differ in both digest and length from the release

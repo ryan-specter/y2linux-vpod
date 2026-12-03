@@ -234,9 +234,12 @@ def patch_boot(path: Path, seq: int, limit: int) -> None:
         TRUST: dump(trust(json.loads(names[TRUST]))),
         COMPAT: json.dumps(compat, separators=(",", ":")).encode(),
     }
-    splash_bin = HERE / "poc" / "iridium-splash"
-    if "sbin/reborn-splash" in names and splash_bin.is_file():
-        replacements["sbin/reborn-splash"] = splash_bin.read_bytes()
+    if "sbin/reborn-splash" in names:
+        sys.path.insert(0, str(HERE / "poc"))
+        import patch_reborn_splash
+        replacements["sbin/reborn-splash"] = patch_reborn_splash.patch_bytes(
+            names["sbin/reborn-splash"]
+        )
     new = _cpio_replace(cpio, replacements)
     out = pack(kernel, gzip.compress(new, 9, mtime=0), recovery)
     if len(out) > limit:

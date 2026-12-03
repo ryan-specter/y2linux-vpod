@@ -29,7 +29,11 @@
 
 #define PMU_I2C_ADDR    0x08
 #define PMU_NUM_REGS    0x40
-#define PMU_OOCS        0x08    /* on-off / charger status: bit 2 USB power ok, bit 3 ext charger */
+/* Register 0x08 shares OOCS (read-only charger/VBUS status) and OOCC1
+ * (write-only operating control: bit 0 enters standby / power-off). */
+#define PMU_OOCS        0x08    /* read: on-off / charger status (bit 2 USB power ok, bit 3 ext charger) */
+#define PMU_OOCC1       0x08    /* write: output/operating control 1 */
+#define PMU_OOCC1_GOSTDBY 0x01  /* bit 0: enter standby / cut system power */
 #define PMU_RTCSC       0x0a    /* seconds, minutes, hours, weekday, day, month, year: BCD */
 #define PMU_RTCMN       0x0b
 #define PMU_RTCHR       0x0c
@@ -238,6 +242,21 @@ static uint64_t power_poll_us;          /* next poll, guest microseconds */
 static int power_last_percent = -1;     /* applied last, to skip rewrites */
 static char power_last_state;
 
+/* The next host-battery poll in guest microseconds (0 before the first one).
+ * The device tick includes it in the earliest deadline so a cached hint never
+ * skips the battery update. */
+uint64_t power_next_deadline_us(void) { return power_poll_us; }
+
+/* After a snapshot load, a guest reset or any guest-clock jump: the host
+ * battery may have changed while the guest was not running, and the guest's
+ * PMU registers were reloaded or reset. Poll on the next tick and rewrite
+ * the current level even when the host value itself did not change. */
+void power_resume(void) {
+    power_poll_us = 0;
+    power_last_percent = -1;
+    power_last_state = 0;
+}
+
 /* Read a small file into buf (NUL terminated). Returns the length, or -1
  * when the file is missing or empty. */
 static int read_small(const char *path, char *buf, size_t len) {
@@ -395,6 +414,13 @@ static uint8_t pmu_read_reg(uint8_t reg) {
 static void pmu_write_reg(uint8_t reg, uint8_t value) {
     if (reg >= PMU_NUM_REGS) return;
     if (reg >= PMU_RTCSC && reg <= PMU_RTCYR) { pmu_rtc_write(reg, value); return; }
+    if (reg == PMU_OOCC1) {
+        /* Writes go to write-only OOCC1 without overwriting read-only OOCS
+         * status bits (VBUS/charger presence maintained by power_set). */
+        if ((value & PMU_OOCC1_GOSTDBY) && !g_dev_replay)
+            mach_request_poweroff();
+        return;
+    }
     pmu.regs[reg] = value;
     if (reg == PMU_ADCC2 && (value & PMU_ADCC2_START)) pmu_adc_start();
 }
@@ -546,10 +572,7 @@ int i2c_snapshot(FILE *f, int save) {
         snap_rw(f, &codec, sizeof codec, save))
         return -1;
     if (!save) {
-        /* Force immediate battery/power re-sync on resume instead of waiting
-         * until a stale snapshot timestamp catches up. */
-        power_poll_us = 0;
-        power_last_percent = -1;
+        power_resume();
         if (codec.sent) mach_volume(codec.left_cb, codec.right_cb);   /* the app gets it again */
     }
     return 0;

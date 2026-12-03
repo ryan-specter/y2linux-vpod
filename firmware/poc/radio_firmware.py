@@ -116,7 +116,9 @@ def extract(system_img: Path, dest: Path) -> list:
         sums = []
         for name, (path, digest) in EXPECTED.items():
             out = dest / name
-            subprocess.run(["debugfs", "-R", f"dump {path} {out}", str(image)],
+            # A build root can contain spaces; debugfs splits its -R command
+            # itself, so the destination has to be quoted as one argument.
+            subprocess.run(["debugfs", "-R", f'dump {path} "{out}"', str(image)],
                            capture_output=True, check=False)
             if not out.exists():
                 raise SystemExit(f"{system_img}: no {path}")
@@ -126,7 +128,7 @@ def extract(system_img: Path, dest: Path) -> list:
                 raise SystemExit(f"{system_img}: {path} is not the reviewed file (sha256 {got})")
             sums.append(f"{digest}  {name}\n")
         lib = Path(tmp) / "libcustom_nvram.so"
-        subprocess.run(["debugfs", "-R", f"dump {CUSTOM_LIBRARY[0]} {lib}", str(image)],
+        subprocess.run(["debugfs", "-R", f'dump {CUSTOM_LIBRARY[0]} "{lib}"', str(image)],
                        capture_output=True, check=False)
         if not lib.exists() or hashlib.sha256(lib.read_bytes()).hexdigest() != CUSTOM_LIBRARY[1]:
             raise SystemExit(f"{system_img}: {CUSTOM_LIBRARY[0]} is missing or not the reviewed file")

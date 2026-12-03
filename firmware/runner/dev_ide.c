@@ -145,11 +145,14 @@ static void disk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
         free(copy);
         return;
     }
+    uint8_t *copy;
+    const uint8_t *out = rb_root_write(lba, n, buf, &copy);   /* undo the .rockbox exchange */
     for (uint32_t i = 0; i < n; i++) {
         uint8_t *o = overlay_find(lba + i, 1);
-        if (o) memcpy(o, buf + (size_t)i * 512, 512);
+        if (o) memcpy(o, out + (size_t)i * 512, 512);
         else fprintf(stderr, "ide: write overlay is full, sector %llu dropped\n", (unsigned long long)(lba + i));
     }
+    free(copy);
 }
 
 /* ---------- drive ---------- */
@@ -392,9 +395,13 @@ static void ide_exec_cmd(uint8_t cmd) {
         if (!ide_set_features()) ide_abort_command();
         set_dsc = 1;
         break;
-    case 0xe0: case 0xe1: case 0xe2: case 0xe6:         /* standby, idle, sleep */
+    case 0xe0: case 0xe2: case 0xe6:         /* standby immediate, standby, sleep */
+        if (!g_dev_replay && disk_write_through > 0) mach_disk_sync();
+        break;
+    case 0xe1:                          /* idle immediate */
         break;
     case 0xe3: case 0xe7: case 0xea:    /* IDLE, FLUSH CACHE (EXT) */
+        if (!g_dev_replay && disk_write_through > 0) mach_disk_sync();
         set_dsc = 1;
         break;
     case 0xe5:                          /* CHECK POWER MODE: active */

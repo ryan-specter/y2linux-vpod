@@ -15,8 +15,9 @@
  *   - DLNA/UPnP AV: SSDP discovery, a live WAV stream over HTTP and the
  *     AVTransport SetAVTransportURI/Play/Stop actions.
  *   - Google Cast: mDNS discovery, CastV2 over TLS, the default media
- *     receiver, and the same live WAV URL. The path is compiled and tested for
- *     framing; a receiver is required for the final audio check.
+ *     receiver, and the same live WAV URL. The path is tested end to end
+ *     against the host test receiver, whose final audio measurement is
+ *     `RECEIVER_CAST_AUDIO_OK`.
  *
  * Commands:
  *   podium-wireless --discover [--timeout MS]
@@ -112,6 +113,10 @@ struct tap_header {
 /* ---- process state ---------------------------------------------------- */
 
 static volatile sig_atomic_t g_stop;
+/* Set by the HTTP server when a receiver stops pulling the live WAV. The
+ * sender turns this into a terminal error instead of leaving `sending` in
+ * the menu while no audio can arrive. g_stop means our own stop, not loss. */
+static volatile sig_atomic_t g_http_stream_lost;
 static char g_state_reason[256];
 static pthread_mutex_t g_state_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_ring_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1117,8 +1122,11 @@ static void http_client(int fd)
     if (send_all(fd, hdr, sizeof(hdr)) < 0) { close(fd); return; }
     while (!g_stop) {
         ring_read(pcm, sizeof(pcm), 200);
-        if (send_all(fd, pcm, sizeof(pcm)) < 0)
+        if (send_all(fd, pcm, sizeof(pcm)) < 0) {
+            if (!g_stop)
+                g_http_stream_lost = 1;
             break;
+        }
     }
     close(fd);
 }
@@ -1160,6 +1168,7 @@ static int http_start(const char *peer, char *out, size_t outsz)
         }
         g_http_fd = fd;
         g_http_port = port;
+        g_http_stream_lost = 0;
         snprintf(g_peer, sizeof(g_peer), "%s", peer);
         if (pthread_create(&g_http_thread, NULL, http_thread, NULL) != 0) {
             close(fd);
@@ -1527,8 +1536,14 @@ static int dlna_send(const struct dev *d)
         return -1;
     }
     state_write("sending\tDLNA\t%s", d->name);
-    while (!g_stop)
+    while (!g_stop) {
+        if (g_http_stream_lost) {
+            state_error("DLNA receiver closed the audio stream");
+            http_stop();
+            return -1;
+        }
         sleep_ms(200);
+    }
     soap_post(d->path, "Stop", "<InstanceID>0</InstanceID>", resp, sizeof(resp));
     http_stop();
     return 0;
@@ -1735,17 +1750,26 @@ static int cast_send_dev(const struct dev *d)
     }
     snprintf(json, sizeof(json),
              "{\"type\":\"PLAY\",\"requestId\":3,\"mediaSessionId\":%ld}", media);
-    cast_send(ssl, "sender-0", transport, "urn:x-cast:com.google.cast.media", json);
+    if (cast_send(ssl, "sender-0", transport,
+                  "urn:x-cast:com.google.cast.media", json) < 0)
+        goto fail;
     state_write("sending\tCast\t%s", d->name);
     /* Cast receivers expect a heartbeat while the media session is open.
      * Without it a real receiver may close the control channel even though
      * the HTTP stream is healthy. */
     long long beat = now_ms();
     while (!g_stop) {
+        if (g_http_stream_lost) {
+            state_error("Cast receiver closed the audio stream");
+            goto fail;
+        }
         if (now_ms() - beat >= 3000) {
-            cast_send(ssl, "sender-0", transport,
-                      "urn:x-cast:com.google.cast.tp.heartbeat",
-                      "{\"type\":\"PING\"}");
+            if (cast_send(ssl, "sender-0", transport,
+                          "urn:x-cast:com.google.cast.tp.heartbeat",
+                          "{\"type\":\"PING\"}") < 0) {
+                state_error("Cast receiver closed the control channel");
+                goto fail;
+            }
             beat = now_ms();
         }
         sleep_ms(200);

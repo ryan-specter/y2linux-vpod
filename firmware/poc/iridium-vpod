@@ -24,6 +24,11 @@
 #                                              mount uses the drive). A mount
 #                                              inside the SD card's tree made
 #                                              the responder drop the SD card.
+#   iridium-vpod bind DIR                      bind an already-mounted vPod
+#                                              volume at the MTP share, so
+#                                              the desktop's iPod and MTP see
+#                                              the same files with one loop
+#                                              device. DIR must be mounted.
 #   iridium-vpod unshare                       take that folder away again
 #   iridium-vpod bind DIR                      prepare standard media folders under DIR
 #   iridium-vpod sync                          ingest Add-to-iPod into the volume and
@@ -92,7 +97,9 @@ do_mount() {
 do_umount() {
     dir=$1
     st=$(state_of "$dir")
-    sync
+    # No global sync here: it waits for every dirty page on the player, so a
+    # library scan or a desktop image copy on the card held guest launches for
+    # minutes. umount flushes this filesystem before it returns.
     if mountpoint -q "$dir" 2>/dev/null; then
         umount "$dir" 2>/dev/null || umount -l "$dir"
     fi
@@ -207,6 +214,21 @@ share)
     grep -q " /media/sd vfat rw" /proc/mounts || exit 1   # the card is not writable yet
     do_mount "$SHARE" rw 0 0
     exit $?
+    ;;
+bind)
+    [ -n "${2:-}" ] || exit 2
+    mountpoint -q "$2" 2>/dev/null || { log "$2 is not mounted; not binding"; exit 1; }
+    mountpoint -q "$SHARE" 2>/dev/null && exit 0
+    mkdir -p "$SHARE"
+    # A bind mount has the same files, permissions and writeback as DIR: it
+    # is not a second loop device, so the desktop and MTP cannot disagree
+    # about which filesystem is authoritative.
+    if mount --bind "$2" "$SHARE"; then
+        log "bound $2 at $SHARE"
+        exit 0
+    fi
+    log "could not bind $2 at $SHARE"
+    exit 1
     ;;
 unshare)
     mountpoint -q "$SHARE" 2>/dev/null || { rm -f "$(state_of "$SHARE")"; exit 0; }

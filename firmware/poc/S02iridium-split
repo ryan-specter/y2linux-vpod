@@ -42,12 +42,10 @@ start)
     for p in /dev/mmcblk1p1 /dev/mmcblk1p2; do
         grep -q "^$p " /proc/mounts && umount "$p" 2>>"$LOG"
     done
-    echo "$(date '+%F %T') split: vPod $pct%" >> "$LOG"
-    if out=$(/usr/bin/iridium-split apply "$pct" 2>&1); then
-        echo "$out" >> "$LOG"
-        echo "The card is changed: $(echo "$out" | tail -n 1 | sed 's/^done: //')." > "$RESULT"
+    echo "$(date '+%F %T') split: request '$pct'" >> "$LOG"
+    if case "$pct" in stage\ *) /usr/bin/iridium-split $pct 2>&1 ;; *) /usr/bin/iridium-split apply "$pct" 2>&1 ;; esac | tee -a "$LOG"; then
+        echo "The microSD card is ready." > "$RESULT"
     else
-        echo "$out" >> "$LOG"
         why=$(echo "$out" | tail -n 1 | sed 's/^iridium-split: //')
         # a step that failed after others were done: put them back
         if [ -s /data/podium/split/journal ]; then

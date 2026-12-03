@@ -1,25 +1,38 @@
 /*
- * iridium-rbroot — switch the active /.rockbox directory on a FAT32 vPod
- * drive for host USB Mass Storage sessions and restore it afterwards.
+ * iridium-rbroot - crash-safe FAT32 /.rockbox fork switcher for USB export.
  *
- * Usage:
- *   iridium-rbroot apply <IMAGE> [FOLDER]
- *   iridium-rbroot restore <IMAGE>
+ * The vPod partition (partition 2, FAT32) can hold multiple Rockbox builds side
+ * by side: /.rockbox for the stock build and /.rockbox-<id> for alternate forks
+ * (such as PodBox or RockPod). When exporting the vPod drive to a PC over USB
+ * mass storage (for Rockbox Utility, theme installs, or updates), callers may
+ * want PCs to see a chosen fork at /.rockbox.
  *
- * When a Rockbox fork mode (e.g. rockbox:podbox) is active, USB Mass Storage
- * exposes the real FAT32 root directory directly to a computer. Exchanging the
- * short directory entry cluster/size fields (bytes 20-21 and 26-31) between
- * ".rockbox" and ".rockbox-<id>" lets computers, updaters, and desktop apps
- * see that fork's own plugins and config at /.rockbox without copying files.
+ * Rather than copying thousands of files on the flash storage, iridium-rbroot
+ * swaps ONLY the 8.3 cluster pointer & size fields (bytes 20-21 and 26-31)
+ * between the ".rockbox" and ".rockbox-<fork>" short directory entries in the
+ * FAT32 root directory, recording the original fields in an fsync'd journal
+ * file so "restore" (including automatic boot recovery) reverses the swap
+ * byte-identically.
  *
- * State is recorded in $IRIDIUM_RBROOT_STATE (default /run/iridium/rbroot.state)
- * as "<IMAGE>\t<FOLDER>\n" so restore undoes the exact active swap cleanly.
+ * Verbs:
+ *   list   <dev>         List available forks ("default" + suffix of .rockbox-*)
+ *   active <dev>         Print active or preferred fork name
+ *   select <dev> <fork>  Refuse if mounted rw; restore any prior swap; swap to <fork>
+ *   apply  <dev>         Apply saved preference (/data/iridium/rb-usb-fork)
+ *   restore <dev>        Restore original /.rockbox mapping from swap journal
+ *   pref   [<fork>]      Get/set preferred fork without touching disk sectors
+ *
+ * Options:
+ *   --swap-file PATH     Override /data/podium/rb-usb-swap.state
+ *   --pref-file PATH     Override /data/iridium/rb-usb-fork
  */
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
-
+#include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,344 +41,445 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define DEFAULT_STATE "/run/iridium/rbroot.state"
-#define DEFAULT_MODE  "/data/podium/mode"
+#define DEFAULT_SWAP_FILE "/data/podium/rb-usb-swap.state"
+#define DEFAULT_PREF_FILE "/data/iridium/rb-usb-fork"
 
-/* Location and cluster/size payload of one FAT32 root directory entry. */
+static const char *g_swap_file = DEFAULT_SWAP_FILE;
+static const char *g_pref_file = DEFAULT_PREF_FILE;
+
 struct rb_entry {
-    off_t offset;       /* byte offset of the 32-byte short entry in IMAGE */
-    uint8_t fields[12]; /* bytes 20..31: cluster_hi, mtime, mdate, cluster_lo, size */
-    int found;
+    char name[96];
+    uint64_t lba;
+    uint32_t off;
+    uint8_t fields[12]; /* bytes 20..31: clusHI(2), mtime(2), mdate(2), clusLO(2), size(4) */
 };
 
-/* Parsed FAT32 volume geometry inside IMAGE. */
 struct fat32_vol {
     uint64_t fat_lba;
     uint64_t data_lba;
     uint32_t spc;
-    uint32_t root_cluster;
+    uint32_t root_clus;
 };
 
-static uint32_t le16(const uint8_t *p)
-{
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8);
-}
+static uint16_t le16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
+static uint32_t le32(const uint8_t *p) { return (uint32_t)le16(p) | ((uint32_t)le16(p + 2) << 16); }
 
-static uint32_t le32(const uint8_t *p)
+static int read_sector(int fd, uint64_t lba, uint8_t *buf)
 {
-    return le16(p) | (le16(p + 2) << 16);
-}
-
-/* Read count 512-byte sectors from lba into buf; return 0 on full read. */
-static int read_sectors(int fd, uint64_t lba, uint32_t count, void *buf)
-{
-    size_t want = (size_t)count * 512u;
-    size_t done = 0;
-    off_t off = (off_t)(lba * 512ull);
-    uint8_t *p = (uint8_t *)buf;
-
-    while (done < want) {
-        ssize_t n = pread(fd, p + done, want - done, off + (off_t)done);
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n <= 0)
-            return -1;
-        done += (size_t)n;
+    off_t off = (off_t)(lba * 512ULL);
+    size_t got = 0;
+    while (got < 512) {
+        ssize_t r = pread(fd, buf + got, 512 - got, off + (off_t)got);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return -1;
+        got += (size_t)r;
     }
     return 0;
 }
 
-/* Write len bytes at exact byte offset; return 0 on full write. */
-static int write_exact(int fd, off_t off, const void *buf, size_t len)
+static int write_sector(int fd, uint64_t lba, const uint8_t *buf)
 {
-    size_t done = 0;
-    const uint8_t *p = (const uint8_t *)buf;
-
-    while (done < len) {
-        ssize_t n = pwrite(fd, p + done, len - done, off + (off_t)done);
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n <= 0)
-            return -1;
-        done += (size_t)n;
+    off_t off = (off_t)(lba * 512ULL);
+    size_t put = 0;
+    while (put < 512) {
+        ssize_t w = pwrite(fd, buf + put, 512 - put, off + (off_t)put);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return -1;
+        put += (size_t)w;
     }
     return 0;
 }
 
-/* Open the FAT32 data volume (partition 2 of an MBR iPod disk, or bare FAT32). */
+static void mkdir_p_for(const char *path)
+{
+    char tmp[512];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    char *sl = strrchr(tmp, '/');
+    if (!sl || sl == tmp) return;
+    *sl = 0;
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') { *p = 0; mkdir(tmp, 0755); *p = '/'; }
+    }
+    mkdir(tmp, 0755);
+}
+
+static int read_pref(char *out, size_t sz)
+{
+    out[0] = 0;
+    FILE *f = fopen(g_pref_file, "re");
+    if (!f) { snprintf(out, sz, "default"); return 0; }
+    if (fgets(out, (int)sz, f)) out[strcspn(out, "\r\n \t")] = 0;
+    fclose(f);
+    if (!out[0]) snprintf(out, sz, "default");
+    return 0;
+}
+
+static int write_pref(const char *fork_name)
+{
+    mkdir_p_for(g_pref_file);
+    char tmp[560];
+    snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", g_pref_file, (long)getpid());
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    char line[128];
+    int n = snprintf(line, sizeof(line), "%s\n", fork_name);
+    if (n <= 0 || write(fd, line, (size_t)n) != n) { close(fd); unlink(tmp); return -1; }
+    fsync(fd);
+    if (close(fd) != 0 || rename(tmp, g_pref_file) != 0) { unlink(tmp); return -1; }
+    return 0;
+}
+
+/* Open bare FAT32 (BPB at LBA 0) or partition 2 of an MBR iPod disk. Returns 0 on valid FAT32. */
 static int open_fat32(int fd, struct fat32_vol *v)
 {
     uint8_t s[512];
-    uint64_t base = 0;
-
-    if (read_sectors(fd, 0, 1, s) < 0 || le16(s + 510) != 0xaa55)
+    if (read_sector(fd, 0, s) != 0 || le16(s + 510) != 0xaa55) {
+        fprintf(stderr, "iridium-rbroot: missing valid MBR/VBR\n");
         return -1;
-
+    }
+    uint64_t base = 0;
     /* Check bare FAT32 first so standalone FAT32 images also work directly. */
-    if (le16(s + 11) == 512 && s[13] != 0 && memcmp(s + 82, "FAT32   ", 8) == 0) {
+    if (le16(s + 11) == 512 && s[13] != 0 && le32(s + 36) != 0 &&
+        memcmp(s + 82, "FAT32   ", 8) == 0) {
         base = 0;
     } else {
-        const uint8_t *p = s + 446 + 16; /* MBR partition 2 */
-        if (p[4] != 0x0b && p[4] != 0x0c)
+        const uint8_t *p = s + 446 + 16; /* Partition 2 (vPod data volume) */
+        if (p[4] != 0x0b && p[4] != 0x0c) {
+            fprintf(stderr, "iridium-rbroot: partition 2 is not FAT32 (type=0x%02x)\n", p[4]);
             return -1;
+        }
         base = le32(p + 8);
-        if (read_sectors(fd, base, 1, s) < 0 || le16(s + 11) != 512 || !s[13])
+        if (read_sector(fd, base, s) != 0 || le16(s + 11) != 512 || !s[13] || !le32(s + 36)) {
+            fprintf(stderr, "iridium-rbroot: invalid FAT32 boot sector\n");
             return -1;
-        if (memcmp(s + 82, "FAT32   ", 8) != 0)
-            return -1;
+        }
     }
-
     v->spc = s[13];
     v->fat_lba = base + le16(s + 14);
     v->data_lba = v->fat_lba + (uint64_t)s[16] * le32(s + 36);
-    v->root_cluster = le32(s + 44);
+    v->root_clus = le32(s + 44);
     return 0;
 }
 
-/* Follow the FAT32 cluster chain for the root directory. */
 static uint32_t next_cluster(int fd, const struct fat32_vol *v, uint32_t c)
 {
     uint8_t s[512];
-    if (read_sectors(fd, v->fat_lba + c / 128u, 1, s) < 0)
-        return 0;
-    return le32(s + (c % 128u) * 4u) & 0x0fffffffu;
+    if (read_sector(fd, v->fat_lba + c / 128, s) != 0) return 0;
+    return le32(s + (c % 128) * 4) & 0x0fffffffu;
 }
 
-/* Locate both ".rockbox" and `want` in the FAT32 root directory. */
-static void find_entries(int fd, const struct fat32_vol *v, const char *want,
-                         struct rb_entry *stock, struct rb_entry *build)
+/* Scan FAT32 root directory for all ".rockbox" and ".rockbox-*" folders. */
+static int scan_rockbox_dirs(int fd, const struct fat32_vol *v, struct rb_entry *out, int max)
 {
+    int count = 0;
     char lfn[256] = "";
-    uint32_t c = v->root_cluster;
-
-    memset(stock, 0, sizeof(*stock));
-    memset(build, 0, sizeof(*build));
-
-    for (int hops = 0; c >= 2 && c < 0x0ffffff8u && hops < 4096;
-         hops++, c = next_cluster(fd, v, c)) {
+    uint32_t c = v->root_clus;
+    for (int hops = 0; c >= 2 && c < 0x0ffffff8u && hops < 4096; hops++, c = next_cluster(fd, v, c)) {
         for (uint32_t k = 0; k < v->spc; k++) {
             uint8_t s[512];
             uint64_t lba = v->data_lba + (uint64_t)(c - 2) * v->spc + k;
-            if (read_sectors(fd, lba, 1, s) < 0)
-                return;
+            if (read_sector(fd, lba, s) != 0) return count;
             for (uint32_t i = 0; i < 512; i += 32) {
                 const uint8_t *e = s + i;
-                if (e[0] == 0)
-                    return;
-                if (e[0] == 0xe5) {
-                    lfn[0] = 0;
-                    continue;
-                }
+                if (e[0] == 0) return count;
+                if (e[0] == 0xe5) { lfn[0] = 0; continue; }
                 if (e[11] == 0x0f) {
-                    static const int at[13] = {
-                        1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30
-                    };
+                    static const int at[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
                     int seq = (e[0] & 0x1f) - 1;
-                    if (seq < 0 || seq > 18)
-                        continue;
-                    if (e[0] & 0x40)
-                        memset(lfn, 0, sizeof(lfn));
+                    if (seq < 0 || seq > 18) continue;
+                    if (e[0] & 0x40) memset(lfn, 0, sizeof(lfn));
                     for (int j = 0; j < 13; j++) {
-                        uint32_t ch = le16(e + at[j]);
+                        uint16_t ch = le16(e + at[j]);
                         if (ch && ch != 0xffff)
-                            lfn[seq * 13 + j] = ch < 128 ? (char)ch : '?';
+                            lfn[seq * 13 + j] = (ch < 128) ? (char)ch : '?';
                     }
                     continue;
                 }
-                struct rb_entry *hit = NULL;
-                if ((e[11] & 0x10) && lfn[0]) {
-                    if (!strcasecmp(lfn, ".rockbox"))
-                        hit = stock;
-                    else if (!strcasecmp(lfn, want))
-                        hit = build;
+                if ((e[11] & 0x10) && (!strcasecmp(lfn, ".rockbox") || !strncasecmp(lfn, ".rockbox-", 9))) {
+                    if (count < max) {
+                        struct rb_entry *r = &out[count++];
+                        snprintf(r->name, sizeof(r->name), "%s", lfn);
+                        r->lba = lba;
+                        r->off = i;
+                        memcpy(r->fields, e + 20, 12);
+                    }
                 }
                 lfn[0] = 0;
-                if (hit && !hit->found) {
-                    hit->offset = (off_t)(lba * 512ull + i);
-                    memcpy(hit->fields, e + 20, 12);
-                    hit->found = 1;
-                }
-                if (stock->found && build->found)
-                    return;
             }
         }
     }
+    return count;
 }
 
-/* Exchange bytes 20..21 (cluster high) and 26..31 (cluster low + size) on disk. */
-static int swap_entries(int fd, const struct rb_entry *a, const struct rb_entry *b)
+/* Check /proc/mounts and loop backing files so we never mutate a rw-mounted disk. */
+static int check_not_mounted_rw(const char *dev)
 {
-    uint8_t a_lo[6], b_lo[6];
+    char real_dev[PATH_MAX];
+    if (!realpath(dev, real_dev))
+        snprintf(real_dev, sizeof(real_dev), "%s", dev);
 
-    memcpy(a_lo, b->fields + 6, 6);
-    memcpy(b_lo, a->fields + 6, 6);
-
-    if (write_exact(fd, a->offset + 20, b->fields, 2) < 0 ||
-        write_exact(fd, a->offset + 26, a_lo, 6) < 0 ||
-        write_exact(fd, b->offset + 20, a->fields, 2) < 0 ||
-        write_exact(fd, b->offset + 26, b_lo, 6) < 0)
-        return -1;
-    fsync(fd);
-    return 0;
-}
-
-static const char *state_path(void)
-{
-    const char *p = getenv("IRIDIUM_RBROOT_STATE");
-    return (p && *p) ? p : DEFAULT_STATE;
-}
-
-static int ensure_parent(const char *path)
-{
-    char dir[1024];
-    snprintf(dir, sizeof(dir), "%s", path);
-    char *slash = strrchr(dir, '/');
-    if (!slash)
-        return 0;
-    *slash = '\0';
-    for (char *p = dir + 1; *p; p++) {
-        if (*p == '/') {
-            *p = '\0';
-            mkdir(dir, 0755);
-            *p = '/';
+    FILE *f = fopen("/proc/mounts", "re");
+    if (!f) return 0;
+    char line[1024];
+    int conflict = 0;
+    while (fgets(line, sizeof(line), f)) {
+        char mdev[256], mp[256], fst[64], opts[256];
+        if (sscanf(line, "%255s %255s %63s %255s", mdev, mp, fst, opts) < 4)
+            continue;
+        if (!strstr(opts, "rw")) continue;
+        char real_mdev[PATH_MAX];
+        if (!realpath(mdev, real_mdev))
+            snprintf(real_mdev, sizeof(real_mdev), "%s", mdev);
+        /* Direct block device, partition suffix (e.g. /dev/mmcblk1p2 vs /dev/mmcblk1), or loop backing. */
+        size_t rlen = strlen(real_dev);
+        if (!strcmp(real_mdev, real_dev) ||
+            (rlen > 0 && !strncmp(real_mdev, real_dev, rlen) &&
+             (!isdigit((unsigned char)real_dev[rlen - 1]) || real_mdev[rlen] == 'p'))) {
+            conflict = 1;
+            break;
+        }
+        if (!strncmp(real_mdev, "/dev/loop", 9)) {
+            char bpath[300], backing[PATH_MAX] = "";
+            const char *lname = strrchr(real_mdev, '/') + 1;
+            snprintf(bpath, sizeof(bpath), "/sys/block/%s/loop/backing_file", lname);
+            FILE *bf = fopen(bpath, "re");
+            if (bf) {
+                if (fgets(backing, sizeof(backing), bf)) {
+                    backing[strcspn(backing, "\r\n")] = 0;
+                    if (!strcmp(backing, real_dev)) conflict = 1;
+                }
+                fclose(bf);
+                if (conflict) break;
+            }
         }
     }
-    mkdir(dir, 0755);
+    fclose(f);
+    return conflict ? -1 : 0;
+}
+
+/* Put bytes 20-21 (cluster HI) and 26-31 (cluster LO + size) into a dir entry. */
+static void put_cluster_fields(uint8_t *entry, const uint8_t *fields12)
+{
+    memcpy(entry + 20, fields12, 2);
+    memcpy(entry + 26, fields12 + 6, 6);
+}
+
+static void to_hex(const uint8_t *in, size_t n, char *out)
+{
+    static const char hx[] = "0123456789abcdef";
+    for (size_t i = 0; i < n; i++) {
+        out[i * 2] = hx[in[i] >> 4];
+        out[i * 2 + 1] = hx[in[i] & 0xf];
+    }
+    out[n * 2] = 0;
+}
+
+static int from_hex(const char *in, uint8_t *out, size_t n)
+{
+    if (strlen(in) < n * 2) return -1;
+    for (size_t i = 0; i < n; i++) {
+        unsigned v = 0;
+        if (sscanf(in + i * 2, "%2x", &v) != 1) return -1;
+        out[i] = (uint8_t)v;
+    }
     return 0;
 }
 
-static int read_state(char *img, size_t isz, char *folder, size_t fsz)
+/* Idempotent recovery/restore from swap journal file. */
+static int do_restore(const char *dev)
 {
-    FILE *f = fopen(state_path(), "r");
-    char line[2048];
-    if (!f)
-        return 0;
-    if (!fgets(line, sizeof(line), f)) {
-        fclose(f);
-        return 0;
-    }
-    fclose(f);
-    line[strcspn(line, "\r\n")] = '\0';
-    char *tab = strchr(line, '\t');
-    if (!tab)
-        return 0;
-    *tab = '\0';
-    snprintf(img, isz, "%s", line);
-    snprintf(folder, fsz, "%s", tab + 1);
-    return img[0] && folder[0];
-}
+    FILE *jf = fopen(g_swap_file, "re");
+    if (!jf)
+        return 0; /* Nothing swapped. */
+    char fork[64], h1[32], h2[32];
+    unsigned long long lba1 = 0, lba2 = 0;
+    unsigned off1 = 0, off2 = 0;
+    int ok = fscanf(jf, "%63s %llu %u %24s %llu %u %24s",
+                    fork, &lba1, &off1, h1, &lba2, &off2, h2) == 7;
+    fclose(jf);
 
-static int write_state(const char *img, const char *folder)
-{
-    const char *sp = state_path();
-    char tmp[1024];
-    ensure_parent(sp);
-    snprintf(tmp, sizeof(tmp), "%s.tmp", sp);
-    FILE *f = fopen(tmp, "w");
-    if (!f)
+    uint8_t f1[12], f2[12];
+    if (!ok || off1 >= 512 || off2 >= 512 || from_hex(h1, f1, 12) != 0 || from_hex(h2, f2, 12) != 0) {
+        fprintf(stderr, "iridium-rbroot: corrupt swap journal\n");
         return -1;
-    fprintf(f, "%s\t%s\n", img, folder);
-    fflush(f);
-    fsync(fileno(f));
-    fclose(f);
-    return rename(tmp, sp);
-}
-
-/* Resolve the requested Rockbox folder from arg2 or /data/podium/mode. */
-static void resolve_folder(const char *arg, char *out, size_t sz)
-{
-    out[0] = '\0';
-    if (arg && *arg) {
-        snprintf(out, sz, "%s", arg);
-        return;
     }
-    const char *env = getenv("PODIUM_MODE");
-    char buf[128] = "";
-    if (env && *env) {
-        snprintf(buf, sizeof(buf), "%s", env);
+    if (check_not_mounted_rw(dev) != 0) {
+        fprintf(stderr, "iridium-rbroot: refusing restore while %s is mounted rw\n", dev);
+        return -1;
+    }
+
+    int fd = open(dev, O_RDWR | O_CLOEXEC);
+    if (fd < 0) { perror("iridium-rbroot: open"); return -1; }
+
+    uint8_t s1[512], s2[512];
+    if (read_sector(fd, (uint64_t)lba1, s1) != 0 || read_sector(fd, (uint64_t)lba2, s2) != 0) {
+        close(fd);
+        return -1;
+    }
+    put_cluster_fields(s1 + off1, f1);
+    if (lba1 == lba2) {
+        put_cluster_fields(s1 + off2, f2);
+        if (write_sector(fd, (uint64_t)lba1, s1) != 0) { close(fd); return -1; }
     } else {
-        FILE *f = fopen(DEFAULT_MODE, "r");
-        if (f) {
-            if (!fgets(buf, sizeof(buf), f))
-                buf[0] = '\0';
-            fclose(f);
+        put_cluster_fields(s2 + off2, f2);
+        if (write_sector(fd, (uint64_t)lba1, s1) != 0 ||
+            write_sector(fd, (uint64_t)lba2, s2) != 0) {
+            close(fd);
+            return -1;
         }
     }
-    buf[strcspn(buf, "\r\n")] = '\0';
-    if (!strncmp(buf, "rockbox:", 8) && buf[8])
-        snprintf(out, sz, ".rockbox-%s", buf + 8);
+    fsync(fd);
+    close(fd);
+    unlink(g_swap_file);
+    return 0;
 }
 
-static int do_swap_on_image(const char *image, const char *folder)
+static int do_select(const char *dev, const char *fork_name, int update_pref)
 {
-    int fd = open(image, O_RDWR | O_CLOEXEC);
-    if (fd < 0)
+    if (!fork_name || !fork_name[0]) return -1;
+    if (check_not_mounted_rw(dev) != 0) {
+        fprintf(stderr, "iridium-rbroot: refusing to swap while %s is mounted rw\n", dev);
         return -1;
+    }
+    if (do_restore(dev) != 0)
+        return -1;
+
+    const char *norm = !strncasecmp(fork_name, ".rockbox-", 9) ? fork_name + 9 : fork_name;
+    if (!strcasecmp(norm, "default") || !strcasecmp(norm, ".rockbox")) {
+        if (update_pref) write_pref("default");
+        return 0;
+    }
+
+    int fd = open(dev, O_RDWR | O_CLOEXEC);
+    if (fd < 0) { perror("iridium-rbroot: open"); return -1; }
     struct fat32_vol v;
-    if (open_fat32(fd, &v) < 0) {
+    if (open_fat32(fd, &v) != 0) { close(fd); return -1; }
+
+    struct rb_entry ents[16];
+    int n = scan_rockbox_dirs(fd, &v, ents, 16);
+    struct rb_entry *stock = NULL, *target = NULL;
+    char want[112];
+    snprintf(want, sizeof(want), ".rockbox-%s", norm);
+    for (int i = 0; i < n; i++) {
+        if (!strcasecmp(ents[i].name, ".rockbox")) stock = &ents[i];
+        else if (!strcasecmp(ents[i].name, want)) target = &ents[i];
+    }
+    if (!stock || !target) {
+        fprintf(stderr, "iridium-rbroot: missing .rockbox or %s on disk\n", want);
         close(fd);
         return -1;
     }
-    struct rb_entry stock, build;
-    find_entries(fd, &v, folder, &stock, &build);
-    if (!stock.found || !build.found) {
-        close(fd);
-        return 1; /* folder absent on this volume: no swap needed */
+
+    /* Persist swap journal atomically BEFORE altering directory sectors. */
+    mkdir_p_for(g_swap_file);
+    char tmp[560];
+    snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", g_swap_file, (long)getpid());
+    int jfd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (jfd < 0) { close(fd); return -1; }
+    char h1[32], h2[32], rec[256];
+    to_hex(stock->fields, 12, h1);
+    to_hex(target->fields, 12, h2);
+    int rlen = snprintf(rec, sizeof(rec), "%s %llu %u %s %llu %u %s\n",
+                        norm, (unsigned long long)stock->lba, stock->off, h1,
+                        (unsigned long long)target->lba, target->off, h2);
+    if (rlen <= 0 || write(jfd, rec, (size_t)rlen) != rlen) {
+        close(jfd); unlink(tmp); close(fd); return -1;
     }
-    int rc = swap_entries(fd, &stock, &build) == 0 ? 0 : -1;
+    fsync(jfd);
+    if (close(jfd) != 0 || rename(tmp, g_swap_file) != 0) {
+        unlink(tmp); close(fd); return -1;
+    }
+
+    uint8_t s1[512], s2[512];
+    if (read_sector(fd, stock->lba, s1) != 0 || read_sector(fd, target->lba, s2) != 0) {
+        close(fd); return -1;
+    }
+    put_cluster_fields(s1 + stock->off, target->fields);
+    if (stock->lba == target->lba) {
+        put_cluster_fields(s1 + target->off, stock->fields);
+        if (write_sector(fd, stock->lba, s1) != 0) { close(fd); return -1; }
+    } else {
+        put_cluster_fields(s2 + target->off, stock->fields);
+        if (write_sector(fd, stock->lba, s1) != 0 || write_sector(fd, target->lba, s2) != 0) {
+            close(fd); return -1;
+        }
+    }
+    fsync(fd);
     close(fd);
-    return rc;
+    if (update_pref) write_pref(norm);
+    return 0;
 }
 
 int main(int argc, char **argv)
 {
-    if (argc < 3) {
-        fprintf(stderr, "usage: %s apply|restore IMAGE [FOLDER]\n", argv[0]);
+    const char *env_swap = getenv("IRIDIUM_RBROOT_STATE");
+    if (env_swap && *env_swap) g_swap_file = env_swap;
+    const char *args[4] = { 0 };
+    int na = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--swap-file") && i + 1 < argc) g_swap_file = argv[++i];
+        else if (!strcmp(argv[i], "--pref-file") && i + 1 < argc) g_pref_file = argv[++i];
+        else if (na < 4) args[na++] = argv[i];
+    }
+    if (na < 1) {
+        fprintf(stderr, "usage: %s <list|active|select|apply|restore|pref> [DEV] [FORK]\n", argv[0]);
         return 2;
     }
-    const char *cmd = argv[1];
-    const char *image = argv[2];
-    char cur_img[1024], cur_folder[256];
-    int has_state = read_state(cur_img, sizeof(cur_img), cur_folder, sizeof(cur_folder));
-
-    if (!strcmp(cmd, "restore")) {
-        if (!has_state)
-            return 0;
-        if (strcmp(cur_img, image) != 0)
-            return 0;
-        int rc = do_swap_on_image(cur_img, cur_folder);
-        if (rc >= 0)
-            unlink(state_path());
-        return rc < 0 ? 1 : 0;
+    const char *cmd = args[0];
+    if (!strcmp(cmd, "pref")) {
+        if (na >= 2) return write_pref(args[1]) == 0 ? 0 : 1;
+        char p[64];
+        read_pref(p, sizeof(p));
+        printf("%s\n", p);
+        return 0;
     }
-
-    if (!strcmp(cmd, "apply")) {
-        char folder[256];
-        resolve_folder(argc >= 4 ? argv[3] : NULL, folder, sizeof(folder));
-        if (!folder[0] || !strcasecmp(folder, ".rockbox")) {
-            /* Restoring any prior fork swap before exposing stock/.rockbox. */
-            if (has_state && !strcmp(cur_img, image)) {
-                if (do_swap_on_image(cur_img, cur_folder) < 0)
-                    return 1;
-                unlink(state_path());
+    if (!strcmp(cmd, "active")) {
+        FILE *jf = fopen(g_swap_file, "re");
+        if (jf) {
+            char fork[64] = "";
+            if (fscanf(jf, "%63s", fork) == 1 && fork[0]) {
+                fclose(jf);
+                printf("%s\n", fork);
+                return 0;
             }
-            return 0;
+            fclose(jf);
         }
-        if (has_state) {
-            if (!strcmp(cur_img, image) && !strcasecmp(cur_folder, folder))
-                return 0; /* already applied */
-            if (do_swap_on_image(cur_img, cur_folder) < 0)
-                return 1;
-            unlink(state_path());
-        }
-        int rc = do_swap_on_image(image, folder);
-        if (rc == 1)
-            return 0; /* build folder missing on image */
-        if (rc < 0)
-            return 1;
-        return write_state(image, folder) == 0 ? 0 : 1;
+        char p[64];
+        read_pref(p, sizeof(p));
+        printf("%s\n", p);
+        return 0;
     }
+    if (na < 2) {
+        fprintf(stderr, "iridium-rbroot: missing device/image argument\n");
+        return 2;
+    }
+    const char *dev = args[1];
+    if (!strcmp(cmd, "list")) {
+        int fd = open(dev, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) { perror("iridium-rbroot: open"); return 1; }
+        struct fat32_vol v;
+        if (open_fat32(fd, &v) != 0) { close(fd); return 1; }
+        struct rb_entry ents[16];
+        int n = scan_rockbox_dirs(fd, &v, ents, 16);
+        close(fd);
+        for (int i = 0; i < n; i++) {
+            if (!strcasecmp(ents[i].name, ".rockbox")) printf("default\n");
+            else if (!strncasecmp(ents[i].name, ".rockbox-", 9)) printf("%s\n", ents[i].name + 9);
+        }
+        return 0;
+    }
+    if (!strcmp(cmd, "restore"))
+        return do_restore(dev) == 0 ? 0 : 1;
+    if (!strcmp(cmd, "apply")) {
+        if (na >= 3)
+            return do_select(dev, args[2], 0) == 0 ? 0 : 1;
+        char p[64];
+        read_pref(p, sizeof(p));
+        return do_select(dev, p, 0) == 0 ? 0 : 1;
+    }
+    if (!strcmp(cmd, "select") && na >= 3)
+        return do_select(dev, args[2], 1) == 0 ? 0 : 1;
 
-    fprintf(stderr, "iridium-rbroot: unknown command %s\n", cmd);
+    fprintf(stderr, "iridium-rbroot: invalid verb or arguments\n");
     return 2;
 }

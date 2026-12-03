@@ -39,8 +39,16 @@ int cpu_cop_snapshot(FILE *f, int save);
 /* Guest time continues at us (after a snapshot load, cpu.c) */
 void cpu_set_guest_time_us(uint64_t us);
 
-/* Slow work, a few times per second: key input, frame file, snapshot. */
+/* SLOW work, a few times per second: key input, frame file, snapshot. */
 void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v);
+void mach_disk_sync(void);
+void mach_request_reboot(void);
+void mach_request_poweroff(void);
+
+/* 1 once since the last call if a key arrived while the core was asleep.
+ * A click-wheel packet is a hardware wake source: the firmware's idle loop
+ * must get a chance to poll it even when the I2C interrupt is masked. */
+int mach_key_wake(void);
 
 /* ---- guest CPU glue (cpu.c) ---- */
 

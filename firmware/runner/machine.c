@@ -33,6 +33,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
+#include <sys/statvfs.h>
 
 #ifndef RUNNER_TMP
 #define RUNNER_TMP "/data/local/tmp/"
@@ -253,8 +254,15 @@ int mach_cold_boot(void) { return g_cold_boot; }
 
 int mach_disk_fd(void) { return g_r ? g_r->disk_fd : -1; }
 
-/* Read sectors of the disk image itself (no virtual disk): 0 on success. */
+/* Read sectors as they are on the disk, with no swap of the Rockbox folders:
+ * 0 on success. Both disk kinds serve it, so the Rockbox folder exchange
+ * (rb_root) can read the root directory of a folder disk too. */
 int mach_disk_read_raw(uint64_t lba, uint32_t n, uint8_t *buf) {
+    if (vdisk_active()) {
+        if (lba >= vdisk_sectors()) return -1;
+        vdisk_read(lba, n, buf);
+        return 0;
+    }
     int fd = mach_disk_fd();
     return fd >= 0 && pread(fd, buf, (size_t)n * 512, (off_t)(lba * 512)) == (ssize_t)n * 512 ? 0 : -1;
 }
@@ -263,7 +271,11 @@ void mach_disk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
     static int log = -1;                                /* DISK_LOG=1: each read of the firmware */
     if (log < 0) log = getenv("DISK_LOG") != NULL;
     if (log) fprintf(stderr, "disk: read %llu +%u\n", (unsigned long long)lba, n);
-    if (vdisk_active()) { vdisk_read(lba, n, buf); return; }
+    if (vdisk_active()) {
+        vdisk_read(lba, n, buf);
+        if (!g_dev_replay) rb_root_read(lba, n, buf);
+        return;
+    }
     int fd = mach_disk_fd();
     memset(buf, 0, (size_t)n * 512);
     if (fd >= 0 && pread(fd, buf, (size_t)n * 512, (off_t)(lba * 512)) < 0)
@@ -314,6 +326,11 @@ int runner_open_vdisk(struct runner *r) {
     if (vdisk_open(&cfg)) return -1;
     fprintf(stderr, "vdisk: %s, %llu MB, layout %08x\n", root,
             (unsigned long long)(vdisk_sectors() >> 11), vdisk_layout_id());
+    /* A Rockbox build keeps its own folder (.rockbox-<id>) on the disk and
+     * must see it as /.rockbox. The exchange reads and writes through the
+     * folder disk as well (mach_disk_read_raw, mach_disk_read, disk_write),
+     * so a fork on a player without a drive still gets its own folder. */
+    rb_root_init();
     return 0;
 }
 
@@ -345,12 +362,37 @@ static void overlay_file(int save) {
  * state. If snap.bin is there at the start, the runner continues from it.
  * With DRAM in RAM, the snapshot copies DRAM to and from the file. */
 
-/* save != 0: DRAM to guest-dram.bin, else back. Returns 0 on success. */
+/* Remove every part of a snapshot. A partial write must never be left next
+ * to another file that it would be resumed with. */
+static void snap_remove(void) {
+    unlink(rpath("snap.bin"));
+    unlink(rpath("snap.bin.tmp"));
+    unlink(rpath("guest-dram.bin"));
+    unlink(rpath("guest-dram.bin.tmp"));
+}
+
+/* Bytes free where the snapshot goes, 0 when it cannot be asked. A snapshot
+ * that cannot fit must be skipped rather than attempted: see snapshot_save. */
+static uint64_t snap_free_bytes(void) {
+    struct statvfs st;
+    const char *tmp = getenv("RUNNER_TMP");
+    if (!tmp || !*tmp || statvfs(tmp, &st) != 0) return 0;
+    return (uint64_t)st.f_bavail * (uint64_t)st.f_frsize;
+}
+
+/* The space snap.bin needs beside the DRAM copy: IRAM, the device state and
+ * the COP. 4.4 MB measured on the 64 MB guest; 8 MB bounds it. */
+#define SNAP_SIDE_MAX (8u << 20)
+
+/* save != 0: DRAM to guest-dram.bin, else back. Returns 0 on success. A save
+ * goes through a temporary name and is renamed when complete, so a short
+ * write cannot replace the file an older snap.bin is paired with. */
 static int dram_copy(int save) {
-    FILE *f = fopen(rpath("guest-dram.bin"), save ? "wb" : "rb");
+    FILE *f = fopen(rpath(save ? "guest-dram.bin.tmp" : "guest-dram.bin"), save ? "wb" : "rb");
     if (!f) return -1;
     int bad = snap_rw(f, (void *)(uintptr_t)GUEST_DRAM_BASE, GUEST_DRAM_SIZE, save);
     if (fclose(f) != 0) bad = 1;
+    if (save && !bad && rename(rpath("guest-dram.bin.tmp"), rpath("guest-dram.bin")) != 0) bad = 1;
     return bad ? -1 : 0;
 }
 
@@ -360,6 +402,7 @@ static void snapshot_save(const struct arm_cpu *c, const struct vcpu *v) {
     const char *base = (dir && *dir) ? dir : RUNNER_TMP;
     if (!strncmp(base, "/run/", 5)) {
         fprintf(stderr, "snapshot: skipped on tmpfs %s\n", base);
+        snap_remove();
         return;
     }
     if (statfs(base, &fs) == 0 && (uint64_t)fs.f_bavail * (uint64_t)fs.f_bsize < (96ULL << 20)) {
@@ -370,9 +413,26 @@ static void snapshot_save(const struct arm_cpu *c, const struct vcpu *v) {
     uint32_t magic = SNAP_MAGIC;
     FILE *f;
     g_snap_saved = 1;
+    /* The DRAM copy is the whole guest RAM (64 MB here). /data is a 753 MB
+     * partition that also holds the guest images, the mode file and the
+     * settings that never reached the vPod drive; a snapshot that cannot
+     * fit does not merely fail, it fills it, and the next start cannot
+     * write its mode or its logs. Check first and cold boot instead: the
+     * disk is the state that matters. */
+    uint64_t need = (uint64_t)GUEST_DRAM_SIZE + SNAP_SIDE_MAX;
+    uint64_t free_bytes = snap_free_bytes();
+    if (free_bytes < need) {
+        fprintf(stderr, "snapshot: needs %llu MB, %llu MB free: cold boot next start\n",
+                (unsigned long long)(need >> 20), (unsigned long long)(free_bytes >> 20));
+        snap_remove();
+        return;
+    }
     for (int i = 0; i < 16; i++) ctx.r[i] = c->r[i];
     ctx.cpsr = c->cpsr;
-    if (!(f = fopen(rpath("snap.bin.tmp"), "wb"))) return;
+    if (!(f = fopen(rpath("snap.bin.tmp"), "wb"))) {
+        snap_remove();
+        return;
+    }
     struct vcpu vv = *v;
     char build[sizeof g_build];
     uint64_t guest_us = cpu_guest_time_us();
@@ -390,14 +450,17 @@ static void snapshot_save(const struct arm_cpu *c, const struct vcpu *v) {
         else fsync(g_dram.fd);
     }
     if (bad) {
-        fprintf(stderr, "snapshot: write error; removing partial files\n");
-        unlink(rpath("snap.bin.tmp"));
-        unlink(rpath("guest-dram.bin"));
+        fprintf(stderr, "snapshot: write error\n");
+        snap_remove();
         return;
     }
-    char tmp[512];
-    snprintf(tmp, sizeof tmp, "%s", rpath("snap.bin.tmp"));
-    rename(tmp, rpath("snap.bin"));
+    /* snap.bin is the marker: it is renamed last, after the DRAM file it
+     * describes is in place under its final name. */
+    if (rename(rpath("snap.bin.tmp"), rpath("snap.bin")) != 0) {
+        fprintf(stderr, "snapshot: write error\n");
+        snap_remove();
+        return;
+    }
     fprintf(stderr, "snapshot saved (pc=%08x cpsr=%08x)\n", c->r[15], vcpu_cpsr(v, c));
 }
 
@@ -418,7 +481,10 @@ static int snapshot_load(void) {
              !cpu_cop_snapshot(f, 0);
     fclose(f);
     if (ok && g_dram.ram && dram_copy(0)) ok = 0;
-    if (!ok) fprintf(stderr, "snapshot: snap.bin is not usable, ignored\n");
+    if (!ok) {
+        fprintf(stderr, "snapshot: snap.bin is not usable, ignored\n");
+        snap_remove();
+    }
     return ok;
 }
 
@@ -753,6 +819,7 @@ static void cold_boot_iram(void) {
 }
 
 static void on_term(int sig);
+static void on_shutdown(int sig);
 
 void runner_run(struct runner *r) {
     struct arm_cpu cpu;
@@ -764,6 +831,8 @@ void runner_run(struct runner *r) {
     sa.sa_flags = SA_ONSTACK | SA_RESTART;              /* it can come while guest code runs natively */
     sigemptyset(&sa.sa_mask);
     sigaction(SIGTERM, &sa, NULL);
+    sa.sa_handler = on_shutdown;
+    sigaction(SIGUSR2, &sa, NULL);
     memset(&cpu, 0, sizeof cpu);
     if (g_have_snap) {
         for (int i = 0; i < 16; i++) cpu.r[i] = g_snap_ctx.r[i];
@@ -785,7 +854,19 @@ void runner_run(struct runner *r) {
     cpu_run(&cpu, &v);
 }
 
+/* Remove any saved hibernation snapshot so the next start cold-boots from
+ * the freshly committed disk state rather than restoring stale RAM. */
+static void drop_snapshots(void) {
+    snap_remove();
+}
+
+void mach_disk_sync(void) {
+    if (g_r && g_r->disk_fd >= 0)
+        fdatasync(g_r->disk_fd);
+}
+
 void runner_destroy(struct runner *r) {
+    mach_disk_sync();
     if (r->disk_fd >= 0) close(r->disk_fd);
     free(r);
 }
@@ -797,6 +878,8 @@ void runner_destroy(struct runner *r) {
 /* KEY_LOG=1: the time from a key to the next present */
 static int g_key_log = -1;
 static uint64_t g_key_ns;                               /* the host time of a key that no present answered */
+/* Set by poll_input() when a key arrives, consumed by the sleep loop. */
+static volatile int g_key_wake;
 
 static uint64_t host_ns(void) {
     struct timespec ts;
@@ -843,10 +926,45 @@ void mach_key_log_present(void) {
  * The app uses SIGTERM: su kept the stdin of a runner open for about two
  * minutes after its app was gone. */
 static volatile sig_atomic_t g_hibernate;
+static volatile sig_atomic_t g_shutdown_requested;
 
 static void on_term(int sig) {
     (void)sig;
     g_hibernate = 1;                                    /* the next housekeeping saves and exits */
+}
+
+static void on_shutdown(int sig) {
+    (void)sig;
+    g_shutdown_requested = 1;                           /* next PMU GOSTDBY exits after syncing disk */
+}
+
+void mach_request_reboot(void) {
+    overlay_file(1);
+    mach_disk_sync();
+    drop_snapshots();
+    fprintf(stderr, "runner: guest requested reboot\n");
+    fflush(stderr);
+    _exit(75);
+}
+
+void mach_request_poweroff(void) {
+    static time_t last_log;
+    const char *env = getenv("EXIT_ON_POWEROFF");
+    int allow_exit = g_shutdown_requested || (env && atoi(env) != 0);
+
+    overlay_file(1);
+    mach_disk_sync();
+    if (allow_exit) {
+        drop_snapshots();
+        fprintf(stderr, "runner: guest powered off cleanly\n");
+        fflush(stderr);
+        _exit(0);
+    }
+    time_t now = time(NULL);
+    if (now - last_log >= 10) {
+        last_log = now;
+        fprintf(stderr, "pmu: OOCC1 GOSTDBY (guest standby/poweroff)\n");
+    }
 }
 
 static void poll_input(void) {
@@ -874,7 +992,15 @@ static void poll_input(void) {
         wheel_key(buf[i]);
         pressed = 1;
     }
+    if (n > 0) g_key_wake = 1;
     if (n > 0 && g_key_log && !g_key_ns) g_key_ns = host_ns();
+}
+
+/* 1 once since the last call if a key arrived while the core was asleep. */
+int mach_key_wake(void) {
+    int r = g_key_wake;
+    g_key_wake = 0;
+    return r;
 }
 
 void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
@@ -887,6 +1013,7 @@ void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
             snapshot_save(c, v);
             overlay_file(1);
         }
+        mach_disk_sync();
         fprintf(stderr, "runner: hibernated\n");
         exit(0);
     }

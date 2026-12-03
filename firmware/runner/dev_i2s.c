@@ -166,8 +166,13 @@ void i2s_out(const void *pcm, uint32_t len) {
     pcm_write(pcm, len);
 }
 
-/* Samples to the audio output as they are, and to the tee file. */
+/* Samples to the audio output as they are, and to the tee file.
+ * Input length is truncated to whole 4-byte S16_LE stereo frames so neither a
+ * partial pipe read nor an EAGAIN chunk drop can ever shift frame alignment
+ * into static noise. */
 static void pcm_write(const void *pcm, uint32_t len) {
+    len &= ~3u;
+    if (!len) return;
     tee_out(pcm, len);
     if (g_out_fd == -2) out_open();
     g_bytes_out += len;

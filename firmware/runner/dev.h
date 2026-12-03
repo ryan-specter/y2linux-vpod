@@ -42,6 +42,12 @@ int mach_page0(void);
 
 /* File descriptor of the disk image, or -1 */
 int mach_disk_fd(void);
+/* Flush dirty backing-disk writes to storage (no-op for virtual folder disks). */
+void mach_disk_sync(void);
+/* Handle guest hardware system reset (DEV_RS): syncs disk, drops snapshots, and exits 75. */
+void mach_request_reboot(void);
+/* Handle guest PMU standby/power-off (OOCC1 GOSTDBY): syncs disk and exits cleanly if requested or configured. */
+void mach_request_poweroff(void);
 /* The disk (machine.c): read n sectors (zeros on an error), the size in
  * sectors (0: unknown) */
 void mach_disk_read(uint64_t lba, uint32_t n, uint8_t *buf);
@@ -74,9 +80,13 @@ void mach_volume(uint32_t left_cb, uint32_t right_cb);
 
 /* Guest time in microseconds (cpu.c) */
 uint64_t cpu_guest_time_us(void);
-/* The same value, read once per batch: see cpu_refresh_guest_time(). */
+/* The same value, refreshed at the 64-instruction checks and each tick: see
+ * cpu_refresh_guest_time(). */
 uint64_t cpu_guest_time_us_cached(void);
 void cpu_refresh_guest_time(void);
+/* Credit interpreted guest code with the host time since the last credit and
+ * refresh the cached guest time in one host-clock read (cpu.c). */
+void cpu_credit_and_refresh(void);
 
 /* The guest reads the microsecond clock (cpu.c): a wait loop on it lets
  * guest time make up its lag */
@@ -122,6 +132,21 @@ void dev_set_core(int core);        /* 0 = CPU, 1 = COP: the core of the next ac
 /* timers */
 void timers_tick(uint64_t now_us);
 uint64_t timers_next_deadline_us(void);
+/* The earliest armed deadline in guest microseconds, or 0 when unknown.
+ * timers_tick_fast() lets the 64-instruction check skip a full tick without
+ * paying timers_tick()'s register-saving prologue; the tick still checks its
+ * own hint for direct callers. */
+extern uint64_t timers_hint_us;
+static inline void timers_tick_fast(uint64_t now_us) {
+    if (now_us >= timers_hint_us) timers_tick(now_us);
+}
+/* 1 once since the last call if an enabled hardware timer's deadline passed.
+ * A sleeping PP502x core wakes on the timer even when its interrupt is masked
+ * in the interrupt controller, so the sleep loop needs this separate signal. */
+int  timers_wake(void);
+/* SLEEP_TRACE: print the timer and interrupt-controller state that decides
+ * whether a sleeping core can wake. No effect on the guest. */
+void timers_debug(const char *tag, uint64_t now_us);
 void timers_resume(uint32_t usec_now);   /* after a capture or snapshot load: continue from this clock value */
 uint32_t timers_usec(void);
 int  timers_clock_was_read(void);
@@ -178,6 +203,8 @@ void power_set(unsigned percent, char state);
  * now_us is guest time in microseconds. Side effects: PMU ADC value and the
  * external-power pin levels. */
 void power_tick(uint64_t now_us);
+uint64_t power_next_deadline_us(void);   /* 0 before the first poll */
+void power_resume(void);                /* a clock jump: poll on the next tick */
 void gpio_reset(void);
 int  gpio_snapshot(FILE *f, int save);
 

@@ -36,11 +36,12 @@
 #include <unistd.h>
 
 #include "iridium-click.h"
+#include "iridium-theme.h"
 #include "podium-ui-font.h"
 
 #define PANEL_PATH "/dev/fb0"
 #define CTL "/usr/bin/podium-radio-ctl"
-#define CTL_TIMEOUT_MS 45000            /* no action may hold the panel forever */
+#define CTL_TIMEOUT_MS 30000            /* bounded wait; Menu cancels anytime */
 #define MAX_INPUTS 32
 #define MAX_ITEMS 64
 #define TITLE_H 40                      /* the Iridium menu's title bar, px */
@@ -48,19 +49,19 @@
 #define MARGIN 18                       /* its left and right text inset */
 #define SETTLE_MS 400                   /* keys still down from the press that opened the menu */
 
-/* Colours (XRGB8888): the Iridium menu's (see DESIGN.md), so these pages
- * read as part of it. */
-#define C_BACK      0xF4F5F7u           /* the light ground */
-#define C_TEXT      0x16181Cu
-#define C_DIM       0x5D636Cu           /* notes on the right, hints */
-#define C_OFF       0xA3A8B0u           /* rows that cannot be chosen */
-#define C_BAR_TOP   0xF1F2F4u           /* the title bar's gradient */
-#define C_BAR_BOT   0xD6D9DEu
-#define C_BAR_RULE  0x9EA3AAu
-#define C_SEL_TOP   0x4C95FFu           /* the selected row's gradient */
-#define C_SEL_BOT   0x1764DCu
-#define C_ONSEL     0xFFFFFFu
-#define C_FIELD     0xFFFFFFu
+/* Colours (XRGB8888) from the active Light or Dark theme (iridium-theme.h),
+ * matching the Iridium selector and Remote VNC panel palette. */
+#define C_BACK      (iridium_theme_current()->ground)
+#define C_TEXT      (iridium_theme_current()->ink)
+#define C_DIM       (iridium_theme_current()->ink_soft)
+#define C_OFF       (iridium_theme_current()->ink_off)
+#define C_BAR_TOP   (iridium_theme_current()->bar_top)
+#define C_BAR_BOT   (iridium_theme_current()->bar_bottom)
+#define C_BAR_RULE  (iridium_theme_current()->bar_rule)
+#define C_SEL_TOP   (iridium_theme_current()->sel_top)
+#define C_SEL_BOT   (iridium_theme_current()->sel_bottom)
+#define C_ONSEL     (iridium_theme_current()->on_sel)
+#define C_FIELD     (iridium_theme_current()->field)
 
 /* The panel: the mapped framebuffer and an off-screen copy that is drawn
  * into and copied over in one go, so a menu never flickers. */
@@ -72,6 +73,7 @@ static struct {
 } panel = { .fd = -1 };
 
 static int input_fd[MAX_INPUTS], input_count;
+static long long menu_opened_ms;        /* used to skip keys held at menu open */
 
 /* Test mode, for checking the layout on a computer: PODIUM_RADIO_TEST=dir
  * draws into memory and writes each presented picture to dir/NNN.ppm, and
@@ -263,6 +265,18 @@ static void inputs_open(void)
         if (fd >= 0)
             input_fd[input_count++] = fd;
     }
+    menu_opened_ms = now_ms();
+}
+
+/* Discard pending evdev events (e.g. after cancelling a long radio call). */
+static void inputs_drain(void)
+{
+    struct input_event ev[16];
+
+    for (int i = 0; i < input_count; i++) {
+        while (read(input_fd[i], ev, sizeof(ev)) > 0)
+            ;
+    }
 }
 
 /* Translate one evdev event into a menu key. The wheel's detents arrive as
@@ -293,7 +307,6 @@ static enum key translate(const struct input_event *ev)
 /* Wait up to timeout_ms (-1: no limit) for the next menu key. */
 static enum key key_wait(int timeout_ms)
 {
-    static long long opened;
     struct pollfd fds[MAX_INPUTS];
     long long end = timeout_ms < 0 ? 0 : now_ms() + timeout_ms;
 
@@ -314,8 +327,8 @@ static enum key key_wait(int timeout_ms)
         default: return K_BACK;
         }
     }
-    if (!opened)
-        opened = now_ms();
+    if (!menu_opened_ms)
+        menu_opened_ms = now_ms();
     for (;;) {
         int wait = -1;
         if (end) {
@@ -337,17 +350,14 @@ static enum key key_wait(int timeout_ms)
             n = read(input_fd[i], ev, sizeof(ev));
             for (ssize_t k = 0; k + (ssize_t)sizeof(*ev) <= n; k += (ssize_t)sizeof(*ev)) {
                 enum key key = translate(&ev[k / (ssize_t)sizeof(*ev)]);
-                if (key != K_NONE && now_ms() - opened >= SETTLE_MS)
+                if (key != K_NONE && now_ms() - menu_opened_ms >= SETTLE_MS)
                     return key;
             }
         }
     }
 }
 
-/* Run podium-radio-ctl with up to three arguments. stdin_text, if not NULL,
- * is written to its standard input (a Wi-Fi password: never in argv). Its
- * standard output goes to out (NUL-terminated, cut at size). Returns the
- * script's exit status, or -1 when it could not run or exceeded the cap. */
+/* Return milliseconds elapsed since start on CLOCK_MONOTONIC. */
 static long elapsed_ms(const struct timespec *start)
 {
     struct timespec now;
@@ -356,15 +366,24 @@ static long elapsed_ms(const struct timespec *start)
            (now.tv_nsec - start->tv_nsec) / 1000000;
 }
 
-static int ctl(char *out, size_t size, const char *stdin_text, const char *a,
-               const char *b, const char *c)
+/* Run podium-radio-ctl with up to three arguments. stdin_text, if not NULL,
+ * is written to its standard input (a Wi-Fi password: never in argv). Its
+ * standard output goes to out (NUL-terminated, cut at size). When cancellable
+ * is non-zero, pressing Menu/Back terminates the helper process group cleanly
+ * and returns -2 so long Bluetooth/Wi-Fi operations never strand the user.
+ * Returns the script's exit status, -2 on user cancel, or -1 on error/timeout. */
+static int ctl_run(char *out, size_t size, const char *stdin_text, const char *a,
+                   const char *b, const char *c, int cancellable)
 {
     int o[2], in[2];
     pid_t pid;
     size_t len = 0;
-    int status, timed_out = 0;
+    int status, timed_out = 0, cancelled = 0;
     struct timespec start;
+    long test_cancel_ms = -1;
 
+    if (cancellable && test_dir && getenv("PODIUM_RADIO_CANCEL"))
+        test_cancel_ms = 150;
     if (pipe2(o, O_CLOEXEC) < 0)
         return -1;
     if (pipe2(in, O_CLOEXEC) < 0) {
@@ -374,7 +393,7 @@ static int ctl(char *out, size_t size, const char *stdin_text, const char *a,
     }
     pid = fork();
     if (pid == 0) {
-        setpgid(0, 0);              /* the timeout kills the script and its tools */
+        setpgid(0, 0);              /* the timeout/cancel kills the script and its tools */
         dup2(in[0], STDIN_FILENO);
         dup2(o[1], STDOUT_FILENO);
         const char *tool = getenv("PODIUM_RADIO_CTL");    /* test mode: a stand-in */
@@ -392,41 +411,107 @@ static int ctl(char *out, size_t size, const char *stdin_text, const char *a,
         (void)w;
     }
     close(in[1]);
+    if (cancellable && !test_dir)
+        inputs_drain();
     clock_gettime(CLOCK_MONOTONIC, &start);
     for (;;) {
-        long left = CTL_TIMEOUT_MS - elapsed_ms(&start);
+        long elapsed = elapsed_ms(&start);
+        long left = CTL_TIMEOUT_MS - elapsed;
         if (left <= 0) {
             timed_out = 1;
             break;
         }
-        struct pollfd pfd = { .fd = o[0], .events = POLLIN };
-        int pr = poll(&pfd, 1, (int)left);
+        if (test_cancel_ms >= 0) {
+            long cleft = test_cancel_ms - elapsed;
+            if (cleft <= 0) {
+                cancelled = 1;
+                break;
+            }
+            if (cleft < left)
+                left = cleft;
+        }
+        struct pollfd fds[1 + MAX_INPUTS];
+        nfds_t nfds = 1;
+        fds[0].fd = o[0];
+        fds[0].events = POLLIN;
+        fds[0].revents = 0;
+        if (cancellable && !test_dir) {
+            for (int i = 0; i < input_count; i++) {
+                fds[nfds].fd = input_fd[i];
+                fds[nfds].events = POLLIN;
+                fds[nfds].revents = 0;
+                nfds++;
+            }
+        }
+        int pr = poll(fds, nfds, (int)left);
         if (pr < 0 && errno == EINTR)
             continue;
-        if (pr <= 0) {
-            timed_out = 1;          /* timeout or poll error: kill, never block */
+        if (pr == 0) {
+            if (test_cancel_ms >= 0 && elapsed_ms(&start) >= test_cancel_ms) {
+                cancelled = 1;
+                break;
+            }
+            timed_out = 1;          /* timeout: kill, never block */
             break;
         }
-        char scratch[256];
-        ssize_t n = read(o[0], len + 1 < size ? out + len : scratch,
-                         len + 1 < size ? size - len - 1 : sizeof(scratch));
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n <= 0)
+        if (pr < 0) {
+            timed_out = 1;
             break;
-        if (len + 1 < size)
-            len += (size_t)n;
+        }
+        for (nfds_t i = 1; i < nfds; i++) {
+            struct input_event ev[16];
+            ssize_t kn;
+            if (!(fds[i].revents & POLLIN))
+                continue;
+            kn = read(fds[i].fd, ev, sizeof(ev));
+            for (ssize_t k = 0; k + (ssize_t)sizeof(*ev) <= kn; k += (ssize_t)sizeof(*ev)) {
+                enum key key = translate(&ev[k / (ssize_t)sizeof(*ev)]);
+                if (key == K_BACK && now_ms() - menu_opened_ms >= SETTLE_MS) {
+                    cancelled = 1;
+                    break;
+                }
+            }
+            if (cancelled)
+                break;
+        }
+        if (cancelled)
+            break;
+        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+            char scratch[256];
+            ssize_t n = read(o[0], len + 1 < size ? out + len : scratch,
+                             len + 1 < size ? size - len - 1 : sizeof(scratch));
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                break;
+            if (len + 1 < size)
+                len += (size_t)n;
+        }
     }
     if (size)
         out[len < size ? len : size - 1] = 0;
-    close(o[0]);
-    if (timed_out && pid > 0) {
-        kill(-pid, SIGKILL);
+    if ((cancelled || timed_out) && pid > 0) {
+        /* Try SIGTERM first so shell traps clean up bluetoothctl/FIFOs, then SIGKILL. */
+        kill(-pid, SIGTERM);
+        struct pollfd pfd = { .fd = o[0], .events = POLLIN };
+        if (poll(&pfd, 1, 200) <= 0)
+            kill(-pid, SIGKILL);
+        close(o[0]);
         waitpid(pid, &status, 0);
+        if (cancelled && !test_dir)
+            inputs_drain();
+        return cancelled ? -2 : -1;
     }
-    if (pid < 0 || timed_out || waitpid(pid, &status, 0) < 0)
+    close(o[0]);
+    if (pid < 0 || waitpid(pid, &status, 0) < 0)
         return -1;
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+static int ctl(char *out, size_t size, const char *stdin_text, const char *a,
+               const char *b, const char *c)
+{
+    return ctl_run(out, size, stdin_text, a, b, c, 0);
 }
 
 /* The message an action ended with: "error<TAB>why" gives why, else NULL. */
@@ -475,9 +560,17 @@ static void message(const char *title, const char *body, int wait_ms)
     }
     if (wait_ms > 0)
         text_f(&UI_SMALL, MARGIN, panel.height - 16, "Menu: back", C_DIM, max);
+    else if (wait_ms < 0)
+        text_f(&UI_SMALL, MARGIN, panel.height - 16, "Menu: cancel", C_DIM, max);
     panel_present();
     if (wait_ms > 0)
         key_wait(wait_ms);
+}
+
+/* Draw a cancellable "please wait" screen while a background radio action runs. */
+static void busy_message(const char *title, const char *body)
+{
+    message(title, body, -1);
 }
 
 /* Split a tab-separated line in place into at most max fields (empty fields
@@ -654,16 +747,18 @@ static int enter_text(const char *title, char *out, size_t size)
     }
 }
 
-/* Run an action with a "please wait" screen, then show its result briefly.
- * Returns 1 when it succeeded. */
+/* Run an action with a cancellable "please wait" screen, then show any failure.
+ * Returns 1 when it succeeded, 0 when cancelled or failed. */
 static int act(const char *busy_title, const char *busy_text, const char *stdin_text,
                const char *a, const char *b, const char *c)
 {
     char out[2048];
-    message(busy_title, busy_text, 0);
-    int rc = ctl(out, sizeof(out), stdin_text, a, b, c);
+    busy_message(busy_title, busy_text);
+    int rc = ctl_run(out, sizeof(out), stdin_text, a, b, c, 1);
     if (rc == 0)
         return 1;
+    if (rc == -2)                       /* user pressed Menu to cancel */
+        return 0;
     const char *why = ctl_error(out);
     message("Not done", why ? why : "The radio service did not answer.", 5000);
     return 0;
@@ -830,8 +925,11 @@ static void wifi_page(void)
                 on ? "off" : "on", NULL);
             found[0] = 0;
         } else if (it[k].tag == -2) {
-            message("Searching", "Searching for networks...", 0);
-            ctl(found, sizeof(found), NULL, "wifi-scan", NULL, NULL);
+            busy_message("Searching", "Searching for networks...");
+            if (ctl_run(found, sizeof(found), NULL, "wifi-scan", NULL, NULL, 1) == -2) {
+                found[0] = 0;
+                continue;
+            }
             if (!found[0])
                 message("Wi-Fi", "No networks found.", 2500);
         } else if (it[k].tag == -3) {
@@ -900,8 +998,8 @@ static void wireless_page(void)
         if (k < 0 || it[k].tag == -4)
             return;
         if (it[k].tag == -2) {
-            message("Searching", "Looking for AirPlay, DLNA and Cast receivers...", 0);
-            ctl(list, sizeof(list), NULL, "wireless-list", NULL, NULL);
+            busy_message("Searching", "Looking for AirPlay, DLNA and Cast receivers...");
+            ctl_run(list, sizeof(list), NULL, "wireless-list", NULL, NULL, 1);
             continue;
         }
         if (it[k].tag == -5) {
@@ -934,7 +1032,7 @@ static void output_now(char *out, size_t size)
         state[strcspn(state, "\r\n")] = 0;
         char *name = strrchr(state, '\t') ? strrchr(state, '\t') + 1 : state + 7;   /* sending<TAB>protocol<TAB>name */
         while (*name == ' ') name++;
-        snprintf(out, size, "%s", *name ? name : "Network");
+        snprintf(out, size, "%.*s", (int)(size - 1), *name ? name : "Network");
         return;
     }
     ctl(route, sizeof(route), NULL, "route", NULL, NULL);
@@ -1021,8 +1119,8 @@ static void output_page(void)
         if (k < 0 || it[k].tag == 'Q')
             return;
         if (it[k].tag == 'S') {
-            message("Searching", "Looking for AirPlay, DLNA and Cast receivers...", 0);
-            ctl(net, sizeof(net), NULL, "wireless-list", NULL, NULL);
+            busy_message("Searching", "Looking for AirPlay, DLNA and Cast receivers...");
+            ctl_run(net, sizeof(net), NULL, "wireless-list", NULL, NULL, 1);
             continue;
         }
         if (it[k].tag == 'A' || it[k].tag == 'L') {
@@ -1316,6 +1414,7 @@ static void usb_screen(const char *guest)
 int main(int argc, char **argv)
 {
     signal(SIGPIPE, SIG_IGN);
+    iridium_tz_apply();
     /* End with the front end: a menu left behind would hold the keys. */
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     test_dir = getenv("PODIUM_RADIO_TEST");

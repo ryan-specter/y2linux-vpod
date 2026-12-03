@@ -61,7 +61,7 @@
 /* Preload the ALSA tap so Reborn's music can be sent to a Wi-Fi receiver.
  * The stock start script and the binary both inherit this environment. */
 #define WIRELESS_TAP       "/usr/lib/podium-wireless-tap.so"
-#define HOLD_MS            2000          /* the same hold as the guest front end */
+#define HOLD_MS            1500          /* shorter hold returns reliably even with wheel noise */
 #define MAX_INPUTS         32
 #define POLL_MS            100           /* the hold is checked at this rate */
 #define STOP_WAIT_MS       4000          /* Reborn gets this long to stop */
@@ -377,15 +377,34 @@ static int inputs_open(const char *dir, int *fds, int max)
     return count;
 }
 
+/* Return 1 when evdev key code acts as the Menu/Back leave button. */
+static int is_menu_key(unsigned code)
+{
+    return code == KEY_BACK || code == KEY_MENU || code == KEY_ESC;
+}
+
+/* Return 1 for capacitive wheel / volume / touch events that frequently fire
+ * underneath a thumb holding Menu and must not reset the hold timer. */
+static int is_wheel_or_aux_key(unsigned code)
+{
+    return code == KEY_UP || code == KEY_DOWN ||
+           code == KEY_PAGEUP || code == KEY_PAGEDOWN ||
+           code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN ||
+           code == BTN_TOUCH;
+}
+
 /* Watch the keys until Menu has been held long enough or a stop arrives.
  *
  * Only a press seen here starts the timer: a key already down when the
  * player starts (a stuck contact, a key held during the handoff) must not
- * leave by itself. Any other key press cancels the gesture, as it does in
- * the guest front end. */
+ * leave by itself. Intentional button chords cancel the gesture, whereas
+ * capacitive wheel events under the thumb do not. Includes EVIOCGKEY hardware
+ * polling as backup if a key event is missed across nodes. */
 static void watch_hold(int *fds, int count)
 {
     long long down_ms = 0;
+    int hw_init = 0;
+    int prev_hw = 0;
 
     while (!stop_requested) {
         struct pollfd pfd[MAX_INPUTS];
@@ -417,14 +436,40 @@ static void watch_hold(int *fds, int count)
                  * Iridium click, so the player itself stays unmodified. */
                 if (key->value != 0 && key->code != KEY_POWER)
                     click();
-                if (key->code == KEY_BACK) {
-                    if (key->value == 1)
+                if (is_menu_key(key->code)) {
+                    if (key->value == 1 || (key->value == 2 && down_ms == 0))
                         down_ms = now_ms();
                     else if (key->value == 0)
                         down_ms = 0;
-                } else if (key->value == 1) {
+                } else if (key->value == 1 && !is_wheel_or_aux_key(key->code)) {
                     down_ms = 0;
                 }
+            }
+        }
+        int hw_valid = 0, hw_down = 0;
+        for (int i = 0; i < count; i++) {
+            unsigned long keys[KEY_MAX / (8 * sizeof(long)) + 1];
+            memset(keys, 0, sizeof(keys));
+            if (ioctl(fds[i], EVIOCGKEY(sizeof(keys)), keys) >= 0) {
+                hw_valid = 1;
+                const unsigned codes[3] = { KEY_BACK, KEY_MENU, KEY_ESC };
+                for (int c = 0; c < 3; c++) {
+                    unsigned k = codes[c];
+                    if ((keys[k / (8 * sizeof(long))] >> (k % (8 * sizeof(long)))) & 1UL)
+                        hw_down = 1;
+                }
+            }
+        }
+        if (hw_valid) {
+            if (!hw_init) {
+                hw_init = 1;
+                prev_hw = hw_down;
+            } else {
+                if (hw_down && !prev_hw && down_ms == 0)
+                    down_ms = now_ms();
+                else if (!hw_down && prev_hw)
+                    down_ms = 0;
+                prev_hw = hw_down;
             }
         }
         if (down_ms && now_ms() - down_ms >= HOLD_MS) {

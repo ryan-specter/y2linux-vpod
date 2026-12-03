@@ -37,17 +37,15 @@ directly from the side buttons. The guest's own volume is the player's volume:
 full volume is unity at ALSA `Master` (the guest's PCM is not scaled) and its
 bottom step is silent, so retail OS, Rockbox and the Linux side never disagree.
 
-## Gemini Voice, AI, and Developer Shell
+## Gemini Voice and Iridium AI
 
-The LXDE desktop includes Node.js 24 (`nodejs`), `npm`, `@google/gemini-cli`
-(`gemini` on `/opt/apps/npm-global`), `iridium-ai`, and the static C service
-`iridium-voice` (< 5 MB RSS). Connect a Google AI Studio API key or Google
-OAuth 2.0 account via the desktop **Gemini Voice & AI** launcher or
-`http://<player-ip>:7420/setup` (Companion Web UI), then dictate verbatim text
-into browsers/editors or let Gemini synthesize safe Alpine shell commands in
-`LXTerminal`. Note that upstream `freebuff` only ships 64-bit (`x64`/`arm64`)
-binaries; on 32-bit ARMv7 (`armv7l`), the `freebuff` wrapper points to local
-`gemini` CLI or `IRIDIUM_FREEBUFF_HOST` SSH. See [docs/GEMINI-VOICE.md](docs/GEMINI-VOICE.md).
+The LXDE desktop includes `iridium-ai` and the native `iridium-voice` service.
+Connect a Google AI Studio API key via the desktop **Gemini Voice & AI**
+launcher or `http://<player-ip>:7420/setup` (Companion Web UI), then dictate
+verbatim text into browsers/editors or let Gemini synthesize safe Alpine shell
+commands in `LXTerminal`. The Google Gemini CLI and its browser login are not
+installed; `freebuff` offers the native AI client or an
+`IRIDIUM_FREEBUFF_HOST` SSH bridge. See [docs/GEMINI-VOICE.md](docs/GEMINI-VOICE.md).
 
 ## The iPod drive and USB
 

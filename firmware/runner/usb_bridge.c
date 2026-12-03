@@ -95,6 +95,7 @@ static void spawn(pthread_t *t, void *(*fn)(void *), void *arg) {
 static int g_fd = -1, g_running;
 static int g_bus;                   /* RUN issued: pull-up is on the bus */
 static int g_guest_run;             /* guest USBCMD.RUN */
+static time_t g_run_off_at;         /* wall time USBCMD.RUN cleared while on bus */
 static void bridge_connect(void);
 
 /* Cable sense lines for all supported guests:
@@ -301,17 +302,22 @@ static int wait_answer(void) {
     return a;
 }
 
-static int ep_io(unsigned long req, int ep, uint8_t *data, uint32_t len) {
+/* Raw gadget endpoint I/O with explicit transfer flags (e.g. ZLP on short EP0 IN). */
+static int ep_io_flags(unsigned long req, int ep, uint8_t *data, uint32_t len, uint16_t flags) {
     struct usb_raw_ep_io *io = malloc(sizeof *io + len);
     if (!io) return -1;
     io->ep = (uint16_t)ep;
-    io->flags = 0;
+    io->flags = flags;
     io->length = len;
     if (data && len && req != USB_RAW_IOCTL_EP_READ && req != USB_RAW_IOCTL_EP0_READ) memcpy(io->data, data, len);
     int rc = ioctl(g_fd, req, io);
     if (rc > 0 && data && (req == USB_RAW_IOCTL_EP_READ || req == USB_RAW_IOCTL_EP0_READ)) memcpy(data, io->data, (size_t)rc);
     free(io);
     return rc;
+}
+
+static int ep_io(unsigned long req, int ep, uint8_t *data, uint32_t len) {
+    return ep_io_flags(req, ep, data, len, 0);
 }
 
 static void *ep_main(void *arg) {
@@ -573,7 +579,8 @@ static void *ctrl_main(void *arg) {
                 uint32_t n = g_ans_len < wlen ? g_ans_len : wlen;
                 if (r->bRequest == USB_REQ_GET_DESCRIPTOR && (r->wValue >> 8) == USB_DT_CONFIG)
                     cache_config(g_ans_data, n);
-                ep_io(USB_RAW_IOCTL_EP0_WRITE, 0, g_ans_data, n);
+                ep_io_flags(USB_RAW_IOCTL_EP0_WRITE, 0, g_ans_data, n,
+                            n < wlen ? USB_RAW_IO_FLAGS_ZERO : 0);
             } else {
                 ep_io(USB_RAW_IOCTL_EP0_READ, 0, NULL, 0);
             }
@@ -652,6 +659,8 @@ static void bridge_connect(void) {
 
 static void bridge_stop(void) {
     g_running = 0;
+    g_run_off_at = 0;
+    answer(ANS_STALL, NULL, 0);    /* wake ctrl_main if blocked in wait_answer() */
     for (int i = 0; i < MAX_EPS; i++) {
         struct ep_thread *t = &g_eps[i];
         if (!t->used) continue;
@@ -661,6 +670,16 @@ static void bridge_stop(void) {
     }
     if (g_fd >= 0) close(g_fd);
     g_fd = -1;
+    pthread_mutex_lock(&g_lock);
+    struct event *e = g_head;
+    g_head = g_tail = NULL;
+    pthread_mutex_unlock(&g_lock);
+    while (e) {
+        struct event *next = e->next;
+        free(e->data);
+        free(e);
+        e = next;
+    }
     for (int i = 0; i < MAX_EPS; i++) g_eps[i].used = 0;
     g_bus = 0;
     cable(0);
@@ -675,6 +694,10 @@ void usb_bridge_poll(void) {
         last = now;
         int want = access(BRIDGE_REQUEST, F_OK) == 0;
         if (want && g_fd < 0) { bridge_start(); opened = now; }
+        if (want && g_fd >= 0 && g_bus && !g_guest_run && g_run_off_at && (now - g_run_off_at) >= 2) {
+            usb_bridge_log("guest cleared USBCMD.RUN (eject); stopping bridge");
+            want = 0;
+        }
         if (!want && g_fd >= 0) { arc_connect(0); bridge_stop(); }
         if (g_fd >= 0 && !g_guest_run && opened && now - opened == 20)
             usb_bridge_log("no USBCMD.RUN from the guest 20 s after the cable; "
@@ -704,7 +727,12 @@ void usb_bridge_poll(void) {
 void usb_bridge_guest_run(int run) {
     if (run != g_guest_run) usb_bridge_log("guest: USBCMD.RUN %d", run);
     g_guest_run = run;
-    if (run) bridge_connect();
+    if (run) {
+        g_run_off_at = 0;
+        bridge_connect();
+    } else if (g_bus && !g_run_off_at) {
+        g_run_off_at = time(NULL);
+    }
 }
 
 int usb_bridge_vbus(void) { return g_fd >= 0; }

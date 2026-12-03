@@ -34,3 +34,13 @@ firmware/poc/iridium-testkeys
 firmware/poc/iridium-ipsw
 firmware/poc/iridium-fatmove
 firmware/poc/iridium-rbroot
+# Desktop overlay ELFs and additional built tools
+firmware/poc/iridium-ctld
+firmware/poc/iridium-vncd
+firmware/poc/iridium-youtube
+firmware/poc/iridium-youtube-ctl
+firmware/poc/mkfs.fat
+firmware/poc/desktop-overlay/usr/bin/iridium-ctl
+firmware/poc/desktop-overlay/usr/bin/iridium-y2-settings
+firmware/poc/desktop-overlay/usr/bin/iridium-youtube-desktop
+firmware/poc/desktop-overlay/usr/bin/rofi
