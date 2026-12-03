@@ -877,10 +877,51 @@ static void poll_input(void) {
     if (n > 0 && g_key_log && !g_key_ns) g_key_ns = host_ns();
 }
 
+/* Export /run/podium/guest-power ("active", "screen-off-playing", or "idle") at
+ * most once per second and only when the state changes so radio powerlink reacts
+ * without polling overhead. */
+static void guest_power_poll(void) {
+    static uint64_t next_check_ms, silent_since_ms;
+    static char last_state[32];
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now_ms = (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+    if (now_ms < next_check_ms) return;
+    next_check_ms = now_ms + 1000ULL;
+
+    const char *state;
+    if (backlight_level() > 0) {
+        state = "active";
+        silent_since_ms = now_ms;
+    } else if (dma_next_deadline_us() != 0) {
+        state = "screen-off-playing";
+        silent_since_ms = now_ms;
+    } else {
+        if (silent_since_ms == 0) silent_since_ms = now_ms;
+        state = (now_ms - silent_since_ms >= 60000ULL) ? "idle" : "screen-off-playing";
+    }
+    if (strcmp(state, last_state) == 0) return;
+
+    (void)mkdir("/run/podium", 0755);
+    int fd = open("/run/podium/.guest-power.tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        char buf[40];
+        int n = snprintf(buf, sizeof(buf), "%s\n", state);
+        if (n > 0) {
+            ssize_t w = write(fd, buf, (size_t)n);
+            (void)w;
+        }
+        close(fd);
+        (void)rename("/run/podium/.guest-power.tmp", "/run/podium/guest-power");
+    }
+    snprintf(last_state, sizeof(last_state), "%s", state);
+}
+
 void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
     poll_input();
     usb_bridge_poll();          /* the guest's USB controller, when the port is ours */
     bcm_frame_poll(cpu_guest_time_us());
+    guest_power_poll();
     if (!g_snap_saved && g_frame_presented && getenv("SNAPSHOT")) snapshot_save(c, v);
     if (g_hibernate) {
         if (g_frame_presented) {                        /* not during the boot: a cold boot is as good */

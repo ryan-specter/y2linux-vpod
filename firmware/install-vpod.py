@@ -82,6 +82,7 @@ BUILT = [
     (POC / "podium-wireless-tap.so", "usr/lib/podium-wireless-tap.so", 0o755),
     (POC / "podium-drive", "usr/bin/podium-drive", 0o755),
     (POC / "podium-usbd", "usr/bin/podium-usbd", 0o755),
+    (POC / "podium-powerlink", "usr/bin/podium-powerlink", 0o755),
     (POC / "podium-flags", "usr/bin/podium-flags", 0o755),
     (POC / "podium-flagdisk", "usr/bin/podium-flagdisk", 0o755),
     # Iridium: the desktop launcher, its wheel pointer, Gemini voice/AI

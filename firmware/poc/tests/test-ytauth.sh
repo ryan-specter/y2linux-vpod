@@ -7,8 +7,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 
 if [ -z "${IRIDIUM_TEST_IN_CONTAINER:-}" ] && [ ! -e /usr/include/openssl/ssl.h ]; then
-    exec docker run --rm -v "$root":/src -w /src -e IRIDIUM_TEST_IN_CONTAINER=1 debian:bookworm sh -c \
-        'apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gcc libssl-dev >/dev/null && sh /src/firmware/poc/tests/test-ytauth.sh'
+    # The Colima container network intermittently refuses the Debian CDN; retries keep tests deterministic.
+    exec docker run --rm --network host -v "$root":/src -w /src -e IRIDIUM_TEST_IN_CONTAINER=1 debian:bookworm sh -c \
+        'for i in 1 2 3; do apt-get -o Acquire::Retries=10 update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=10 install -y -qq gcc libssl-dev >/dev/null && break; sleep 5; done; sh /src/firmware/poc/tests/test-ytauth.sh'
 fi
 
 tmp=$(mktemp -d)

@@ -405,14 +405,15 @@ sync_account_cmd() {
         _vids=$(grep -o '"videoId"[[:space:]]*:[[:space:]]*"[^"]*"' "$TV_RESP" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/')
         _titles=$(grep -o '"title"[[:space:]]*:[[:space:]]*"[^"]*"' "$TV_RESP" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/')
         printf '%s\n' "$_vids" > "$TV_RESP.vids"; printf '%s\n' "$_titles" > "$TV_RESP.titles"
+        paste "$TV_RESP.vids" "$TV_RESP.titles" > "$TV_RESP.pairs" 2>/dev/null || :
         _n=0
         while IFS="$(printf '\t')" read -r _vid _title; do
             [ -n "$_vid" ] || continue
             tv_download_one "$_vid" "$_title" || _ok=1
             _n=$((_n + 1))
             [ -n "$_limit" ] && [ "$_n" -ge "$_limit" ] && break
-        done < <(paste "$TV_RESP.vids" "$TV_RESP.titles" 2>/dev/null)
-        rm -f "$TV_RESP.vids" "$TV_RESP.titles"
+        done < "$TV_RESP.pairs"
+        rm -f "$TV_RESP.vids" "$TV_RESP.titles" "$TV_RESP.pairs"
     done
     [ -x /usr/bin/iridium-vpod ] && /usr/bin/iridium-vpod sync >/dev/null 2>&1 || :
     return "$_ok"

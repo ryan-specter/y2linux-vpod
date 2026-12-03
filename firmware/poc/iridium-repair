@@ -37,6 +37,7 @@ etc/init.d/S90conduit
 usr/bin/podium-conduit
 usr/bin/podium-emulator
 usr/bin/podium-usbd
+usr/bin/podium-powerlink
 usr/bin/podium-usb
 usr/bin/podium-msc
 usr/bin/podium-radio

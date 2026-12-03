@@ -13,7 +13,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-for f in podium-usb podium-usbd podium-drive S90conduit; do
+for f in podium-usb podium-usbd podium-drive podium-powerlink podium-youtube podium-radio-ctl S90conduit; do
     sh -n "$poc/$f" || fail "$f has a syntax error"
 done
 

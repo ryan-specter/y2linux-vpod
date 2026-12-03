@@ -103,6 +103,10 @@ static int sb_append_n(sb_t *b, const char *s, size_t n) {
     return 0;
 }
 
+static int sb_append_cstr(sb_t *b, const char *s) {
+    return sb_append_n(b, s, strlen(s));
+}
+
 static int sb_appendf(sb_t *b, const char *fmt, ...) {
     va_list ap, ap2;
     va_start(ap, fmt);
@@ -918,9 +922,9 @@ static int cmd_playlists(void) {
     for (;;) {
         sb_t path;
         sb_init(&path);
-        sb_append_n(&path, "/youtube/v3/playlists?mine=true&part=snippet,contentDetails&maxResults=50", 74);
+        sb_append_cstr(&path, "/youtube/v3/playlists?mine=true&part=snippet,contentDetails&maxResults=50");
         if (page_tok[0]) {
-            sb_append_n(&path, "&pageToken=", 11);
+            sb_append_cstr(&path, "&pageToken=");
             sb_append_urlencode(&path, page_tok);
         }
 
@@ -979,11 +983,11 @@ static int cmd_items(const char *playlist_id) {
     for (;;) {
         sb_t path;
         sb_init(&path);
-        sb_append_n(&path, "/youtube/v3/playlistItems?playlistId=", 37);
+        sb_append_cstr(&path, "/youtube/v3/playlistItems?playlistId=");
         sb_append_urlencode(&path, playlist_id);
-        sb_append_n(&path, "&part=contentDetails,snippet&maxResults=50", 40);
+        sb_append_cstr(&path, "&part=contentDetails,snippet&maxResults=50");
         if (page_tok[0]) {
-            sb_append_n(&path, "&pageToken=", 11);
+            sb_append_cstr(&path, "&pageToken=");
             sb_append_urlencode(&path, page_tok);
         }
 
