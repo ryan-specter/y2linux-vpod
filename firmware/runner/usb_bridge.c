@@ -215,18 +215,38 @@ static struct ep_thread *ep_find(int ep, int in) {
     return NULL;
 }
 
-/* SET_CONFIGURATION: enable the endpoints of the guest's configuration. */
+/* SET_CONFIGURATION: enable the endpoints of the guest's configuration.
+ *
+ * The guest's descriptor is used as given. A high-speed bulk endpoint needs
+ * 512-byte packets; the controller accepts that only if its FIFO can, and
+ * some configurations in the firmware ask for more than this port provides.
+ * The enable is therefore retried with the controller's 64-byte unit before
+ * giving up, and the failure names the descriptor fields so a stall is not
+ * mistaken for a dead guest. */
 static void configure(void) {
     uint32_t i = 0;
     int max_power = 250;
     if (g_config_len >= 9) max_power = g_config[8];
+    usb_bridge_log("configure: cached descriptor %u bytes, value %u",
+                   g_config_len, g_config_len >= 6 ? g_config[5] : 0);
     while (i + 2 <= g_config_len && g_config[i] >= 2) {
         const uint8_t *d = g_config + i;
         if (d[1] == USB_DT_ENDPOINT && d[0] >= 7) {
             struct usb_endpoint_descriptor desc;
             memset(&desc, 0, sizeof desc);
             memcpy(&desc, d, 7);
+            unsigned maxp = (unsigned)d[4] | ((unsigned)d[5] << 8);
             int h = ioctl(g_fd, USB_RAW_IOCTL_EP_ENABLE, &desc);
+            if (h < 0) {
+                usb_bridge_log("endpoint %02x attr %02x max %u interval %u: %s",
+                               d[2], d[3], maxp, d[6], strerror(errno));
+                if (maxp > 64) {
+                    desc.wMaxPacketSize = 64;
+                    h = ioctl(g_fd, USB_RAW_IOCTL_EP_ENABLE, &desc);
+                    usb_bridge_log("  retry with %u-byte packets: %d",
+                                   (unsigned)desc.wMaxPacketSize, h);
+                }
+            }
             int ep = d[2] & 0x0f, in = (d[2] & 0x80) != 0;
             if (h >= 0 && !ep_find(ep, in)) {
                 for (int k = 0; k < MAX_EPS; k++) {

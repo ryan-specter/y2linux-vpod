@@ -138,6 +138,7 @@ podium-library --ingest /media/sd/Add-to-iPod --views /data/podium/views \
 | Piece | State |
 |---|---|
 | Linux disk mode with a per-model Apple identity | working on the device; used for sync today |
+| The database's shape | verified with libgpod 0.8.3, the library sync tools use (`firmware/poc/tests/test-itunesdb.sh`) |
 | Identity profiles (`video` … `nano5`) | in this tree; selected per install |
 | Power model without FireWire | in this tree; fixes the retail firmware's FireWire notice (not yet re-tested on hardware) |
 | Guest's own USB: controller model and bridge | in this tree; connect status and the RUN order corrected (not yet re-tested on hardware) |
@@ -147,4 +148,5 @@ podium-library --ingest /media/sd/Add-to-iPod --views /data/podium/views \
 
 What has not been checked on the player: the new power levels, the guest
 enumerating with the corrected connect order, and a sync from Finder or
-iTunes with a profile other than `video`.
+iTunes with a profile other than `video`. The ARM programs build from source
+(`tools/build-poc.sh`); their behaviour on the player is the missing half.

@@ -1,0 +1,270 @@
+#!/bin/sh
+# podium-youtube: put YouTube and YouTube Music tracks into the player's library.
+#
+# An account is needed only for private material: Liked Music, Watch Later,
+# private playlists and the account's own mixes. The sign-in is a cookies.txt
+# in Netscape format, exported from a browser and kept on the player at
+# $BASE/youtube-cookies.txt with mode 0600. It is never part of this
+# repository and is never printed by this program.
+#
+# Downloads go through yt-dlp, which resolves the streams. With ffmpeg it also
+# converts to AAC/M4A, writes the tags and embeds the cover; without ffmpeg it
+# takes YouTube's own M4A stream, so the iPod software can still play it. The
+# files land in the drop folder the library ingests ($DEST, the card's
+# "Add-to-iPod"), so a track exists once: the iPod database, the tag tree and
+# Rockbox's view of the same volume all read that one file.
+#
+# Usage:
+#   podium-youtube cookies FILE        sign in with a Netscape cookies.txt
+#   podium-youtube status              tools, sign-in, archive, destination
+#   podium-youtube list URL...         the entries of a playlist or channel
+#   podium-youtube sync [options] URL...
+#       --limit N      first N entries only
+#       --dry-run      list what would be fetched, download nothing
+#       --rebuild      update the iPod database and tag tree afterwards
+#   podium-youtube liked               the account's Liked Music (list=LM)
+#   podium-youtube watch-later         the account's Watch Later (list=WL)
+#   podium-youtube saved add NAME URL  remember a playlist
+#   podium-youtube saved list
+#   podium-youtube saved remove NAME
+#   podium-youtube sync-saved [NAME]   sync one saved playlist, or all of them
+#
+# Exit status: 0 done, 1 a download or the sign-in failed, 2 bad usage.
+set -u
+
+BASE=${PODIUM_YOUTUBE_DIR:-/data/podium}
+COOKIES=${PODIUM_YOUTUBE_COOKIES:-$BASE/youtube-cookies.txt}
+ARCHIVE=${PODIUM_YOUTUBE_ARCHIVE:-$BASE/youtube-archive.txt}
+SAVED=${PODIUM_YOUTUBE_SAVED:-$BASE/youtube-playlists.tsv}
+LOG=${PODIUM_YOUTUBE_LOG:-$BASE/logs/youtube.log}
+DEST=${PODIUM_YOUTUBE_DEST:-/media/sd/Add-to-iPod}
+YTDLP=${YTDLP:-}
+FFMPEG=${FFMPEG:-}
+COOKIE_ARGS=
+
+# One line to the terminal and to the log. The log line carries the time; a
+# log that cannot be written never stops a download.
+say() {
+    printf 'podium-youtube: %s\n' "$*"
+    printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG" 2>/dev/null || :
+}
+
+# A problem: the same line, and on stderr when the caller may be a script.
+warn() {
+    printf 'podium-youtube: %s\n' "$*" >&2
+    printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG" 2>/dev/null || :
+}
+
+# Report a fatal problem and exit 1.
+die() { warn "$*"; exit 1; }
+
+# Number of lines in a file, 0 when it does not exist.
+count_lines() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
+
+# Locate yt-dlp in $YTDLP, the package's own places, then PATH; likewise
+# ffmpeg. Sets COOKIE_ARGS when a cookies file exists. Does not fail when a
+# tool is missing: status must still be able to say so.
+find_tools() {
+    if [ -z "$YTDLP" ] || [ ! -x "$YTDLP" ]; then
+        YTDLP=
+        for p in /data/bin/yt-dlp /usr/local/bin/yt-dlp /usr/bin/yt-dlp; do
+            [ -x "$p" ] && { YTDLP=$p; break; }
+        done
+        [ -n "$YTDLP" ] || YTDLP=$(command -v yt-dlp 2>/dev/null || :)
+    fi
+    if [ -z "$FFMPEG" ] || [ ! -x "$FFMPEG" ]; then
+        FFMPEG=
+        for p in /data/bin/ffmpeg /usr/local/bin/ffmpeg /usr/bin/ffmpeg; do
+            [ -x "$p" ] && { FFMPEG=$p; break; }
+        done
+        [ -n "$FFMPEG" ] || FFMPEG=$(command -v ffmpeg 2>/dev/null || :)
+    fi
+    if [ -f "$COOKIES" ]; then COOKIE_ARGS="--cookies $COOKIES"; else COOKIE_ARGS=; fi
+}
+
+# yt-dlp is required for anything that talks to YouTube.
+require_ytdlp() {
+    [ -n "$YTDLP" ] || die "yt-dlp is not installed (see docs/YOUTUBE.md)"
+}
+
+# Install a cookies.txt: check it is a Netscape file with youtube.com entries,
+# then copy it with mode 0600. Inputs: the file to read.
+install_cookies() {
+    f=${1:-}
+    [ -n "$f" ] || die "usage: podium-youtube cookies FILE"
+    [ -f "$f" ] || die "no such file: $f"
+    awk -F'\t' 'NF >= 6 && $1 ~ /youtube\.com$/ { found = 1 } END { exit !found }' "$f" ||
+        die "$f is not a Netscape cookies.txt with youtube.com entries"
+    umask 077
+    mkdir -p "${COOKIES%/*}" || die "cannot create ${COOKIES%/*}"
+    cat "$f" > "$COOKIES" || die "cannot write $COOKIES"
+    chmod 600 "$COOKIES" || die "cannot restrict $COOKIES"
+    say "signed in; the cookies file is $COOKIES (0600, never printed)"
+}
+
+# Print what the tool can do and what it is signed in as.
+status_cmd() {
+    find_tools
+    printf 'yt-dlp:   %s\n' "${YTDLP:-not installed}"
+    if [ -n "$FFMPEG" ]; then
+        printf 'ffmpeg:   %s\n' "$FFMPEG"
+    else
+        printf 'ffmpeg:   not installed (no conversion or cover art)\n'
+    fi
+    if [ -f "$COOKIES" ]; then
+        printf 'account:  signed in (%s, %s bytes)\n' "$COOKIES" "$(wc -c < "$COOKIES" | tr -d ' ')"
+    else
+        printf 'account:  not signed in (podium-youtube cookies FILE)\n'
+    fi
+    printf 'archive:  %s tracks already downloaded\n' "$(count_lines "$ARCHIVE")"
+    printf 'saved:    %s playlists\n' "$(count_lines "$SAVED")"
+    printf 'dest:     %s\n' "$DEST"
+}
+
+# Print the id and title of every entry of each URL. Reads only.
+list_cmd() {
+    [ $# -gt 0 ] || die "usage: podium-youtube list URL..."
+    require_ytdlp
+    for url in "$@"; do
+        printf '== %s\n' "$url"
+        "$YTDLP" $COOKIE_ARGS --flat-playlist --no-warnings \
+            --print '%(id)s	%(title)s' "$url" || return 1
+    done
+}
+
+# Fetch one URL's entries into $DEST. Inputs: url, entry limit (empty for all),
+# dry-run (1 lists only). yt-dlp's archive file skips tracks already fetched,
+# so running it again costs one listing and no download.
+sync_one() {
+    url=$1; limit=$2; dry=$3
+    extra=
+    [ -n "$limit" ] && extra="--playlist-end $limit"
+    if [ "$dry" = 1 ]; then
+        "$YTDLP" $COOKIE_ARGS --flat-playlist --simulate --no-warnings \
+            --print '%(id)s	%(title)s' $extra "$url" || return 1
+        return 0
+    fi
+    before=$(count_lines "$ARCHIVE")
+    mkdir -p "$DEST" || die "cannot create $DEST"
+    if [ -n "$FFMPEG" ]; then
+        "$YTDLP" $COOKIE_ARGS $extra --no-warnings --newline --no-progress \
+            --download-archive "$ARCHIVE" --sleep-requests 1 --retries 3 \
+            --extract-audio --audio-format m4a --audio-quality 0 \
+            --embed-thumbnail --add-metadata \
+            -o "$DEST/%(title)s [%(id)s].%(ext)s" "$url" || return 1
+    else
+        "$YTDLP" $COOKIE_ARGS $extra --no-warnings --newline --no-progress \
+            --download-archive "$ARCHIVE" --sleep-requests 1 --retries 3 \
+            -f "bestaudio[ext=m4a]/bestaudio" \
+            -o "$DEST/%(title)s [%(id)s].%(ext)s" "$url" || return 1
+    fi
+    say "$(( $(count_lines "$ARCHIVE") - before )) new tracks from $url"
+}
+
+# Update the iPod database, the manifest and the tag tree from the library.
+# Only possible while the guest is stopped (it owns the database otherwise), so
+# a failure is reported and the front end does the same work at the next start.
+rebuild_library() {
+    disk=${PODIUM_DISK_DIR:-/data/podium/disk}
+    if [ -x /usr/bin/podium-library ] && [ -d "$disk" ]; then
+        /usr/bin/podium-library --ingest "$DEST" \
+            --views "${PODIUM_VIEWS:-/data/podium/library-views}" \
+            "$disk" "${PODIUM_MANIFEST:-/data/podium/library.manifest}" \
+            /media/sd/Music /media/sd/Audiobooks || warn "library rebuild failed"
+        say "library rebuilt"
+    else
+        say "the library is rebuilt at the next start, while the iPod system is stopped"
+    fi
+}
+
+# Parse sync's options and fetch each URL. See usage at the top.
+sync_cmd() {
+    limit=; dry=0; rebuild=0
+    while [ $# -gt 0 ]; do
+        case $1 in
+        --limit) [ $# -ge 2 ] || die "--limit needs a number"; limit=$2; shift 2 ;;
+        --limit=*) limit=${1#--limit=}; shift ;;
+        --dry-run) dry=1; shift ;;
+        --rebuild) rebuild=1; shift ;;
+        --) shift; break ;;
+        -*) die "unknown option: $1" ;;
+        *) break ;;
+        esac
+    done
+    [ $# -gt 0 ] || die "usage: podium-youtube sync [--limit N] [--dry-run] [--rebuild] URL..."
+    require_ytdlp
+    for url in "$@"; do
+        sync_one "$url" "$limit" "$dry" || return 1
+    done
+    [ "$rebuild" = 1 ] && [ "$dry" = 0 ] && rebuild_library
+    return 0
+}
+
+# Add, list or remove a remembered playlist (name<TAB>url).
+saved_cmd() {
+    op=${1:-list}
+    mkdir -p "${SAVED%/*}" 2>/dev/null || :
+    case $op in
+    list|"")
+        if [ -s "$SAVED" ]; then
+            awk -F'\t' '{ printf "%-20s %s\n", $1, $2 }' "$SAVED"
+        else
+            say "no saved playlists (podium-youtube saved add NAME URL)"
+        fi
+        ;;
+    add)
+        [ $# -ge 3 ] || die "usage: podium-youtube saved add NAME URL"
+        printf '%s\t%s\n' "$2" "$3" >> "$SAVED" || die "cannot write $SAVED"
+        say "saved $2: $3"
+        ;;
+    remove)
+        [ $# -ge 2 ] || die "usage: podium-youtube saved remove NAME"
+        awk -F'\t' -v n="$2" '$1 != n' "$SAVED" > "$SAVED.tmp" || die "cannot write $SAVED"
+        mv "$SAVED.tmp" "$SAVED" || die "cannot write $SAVED"
+        say "removed $2"
+        ;;
+    *)
+        die "usage: podium-youtube saved add|list|remove"
+        ;;
+    esac
+}
+
+# Fetch one saved playlist by name, or every saved playlist.
+sync_saved() {
+    find_tools
+    [ -s "$SAVED" ] || die "no saved playlists"
+    if [ $# -ge 1 ]; then
+        url=$(awk -F'\t' -v n="$1" '$1 == n { print $2; exit }' "$SAVED")
+        [ -n "$url" ] || die "no saved playlist: $1"
+        sync_one "$url" "" 0 || return 1
+    else
+        while IFS='	' read -r name url; do
+            [ -n "${url:-}" ] || continue
+            say "== $name"
+            sync_one "$url" "" 0 || return 1
+        done < "$SAVED"
+    fi
+    rebuild_library
+}
+
+main() {
+    mkdir -p "${LOG%/*}" 2>/dev/null || :
+    find_tools
+    case ${1:-} in
+    cookies) shift; install_cookies "$@" ;;
+    status) status_cmd ;;
+    list) shift; list_cmd "$@" ;;
+    sync) shift; sync_cmd "$@" ;;
+    # Options first, then the shortcut's URL, so "liked --limit 5" works.
+    liked) shift; sync_cmd "$@" "https://music.youtube.com/playlist?list=LM" ;;
+    watch-later) shift; sync_cmd "$@" "https://www.youtube.com/playlist?list=WL" ;;
+    saved) shift; saved_cmd "$@" ;;
+    sync-saved) shift; sync_saved "$@" ;;
+    *)
+        sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+        exit 2
+        ;;
+    esac
+}
+
+main "$@"

@@ -1,0 +1,367 @@
+#!/bin/sh
+# podium-games - install, list and verify click-wheel game bundles on a vPod.
+#
+# The iPod finds a game by scanning a directory for Manifest.plist; there is no
+# iTunesDB row for games. A store download is one .ipg file, a zip archive; on
+# the player the same bundle is a directory whose root holds Manifest.plist.
+# This tool installs a zip or an unpacked folder in that layout and verifies
+# what is already on the volume.
+#
+#   video    iPod_Control/Games       iPod Video 5G / 5.5G
+#   classic  iPod_Control/Games_RO    Classic 6G / 7G, nano 3G / 4G / 5G
+#
+# The bundle is copied byte for byte. An encrypted game keeps its .sinf and its
+# encrypted executable, so the guest's own FairPlay path is the only thing that
+# can run it. This tool never decrypts, re-signs or patches a game.
+#
+# Usage:
+#   podium-games [--root DIR] [--layout auto|video|classic] list
+#   podium-games [--root DIR] [--layout ...] [--force] install BUNDLE...
+#   podium-games [--root DIR] [--layout ...] verify
+#   podium-games [--root DIR] [--layout ...] remove NAME|GUID...
+#
+# BUNDLE is an .ipg zip or an unpacked folder whose root holds Manifest.plist.
+# --root defaults to PODIUM_GAMES_ROOT, /media/iPod or the folder disk.
+# --layout auto follows /data/podium/usb-identity and the directories already
+# on the volume. --force replaces an installed game with the same GUID.
+#
+# Exit status: 0 success, 1 operation or verification failure, 2 usage error.
+set -eu
+
+PROG=podium-games
+ROOT=
+LAYOUT=auto
+FORCE=0
+CMD=
+
+# usage: print the command summary and exit 2, because no work was done.
+usage() {
+    cat <<'EOF'
+Usage:
+  podium-games [--root DIR] [--layout auto|video|classic] list
+  podium-games [--root DIR] [--layout ...] [--force] install BUNDLE...
+  podium-games [--root DIR] [--layout ...] verify
+  podium-games [--root DIR] [--layout ...] remove NAME|GUID...
+
+BUNDLE is an .ipg zip or an unpacked folder whose root holds Manifest.plist.
+video:   iPod_Control/Games       (iPod Video 5G / 5.5G)
+classic: iPod_Control/Games_RO    (Classic 6G / 7G, nano 3G / 4G / 5G)
+EOF
+    exit 2
+}
+
+# die: report one line on stderr and exit 1.
+die() {
+    echo "$PROG: $*" >&2
+    exit 1
+}
+
+# xml_value FILE KEY: print the first <string> after <key>KEY</key> in an
+# Apple XML property list, with the predefined entities decoded. Prints
+# nothing when the key is absent. It reads the whole file first so a key and
+# its value may share a line or be on separate lines.
+xml_value() {
+    awk -v key="$2" '
+        { buf = buf $0 "\n" }
+        END {
+            tag = "<key>" key "</key>"
+            p = index(buf, tag)
+            if (!p) exit
+            rest = substr(buf, p + length(tag))
+            s = index(rest, "<string>")
+            if (!s) exit
+            rest = substr(rest, s + 8)
+            e = index(rest, "</string>")
+            if (!e) exit
+            print substr(rest, 1, e - 1)
+        }
+    ' "$1" | sed -e 's/&amp;/\&/g' -e 's/&lt;/</g' -e 's/&gt;/>/g' \
+                -e 's/&quot;/"/g' -e "s/&apos;/'/g"
+}
+
+# drm_true FILE: succeed when Manifest.plist marks the executable protected.
+# The key is either on one line with <true/> or followed by it.
+drm_true() {
+    awk '
+        /<key>DRM<\/key>/ {
+            if ($0 ~ /<true\/>/) ok = 1
+            else if ($0 ~ /<false\/>/) ok = 0
+            else want = 1
+            next
+        }
+        want && /<true\/>/  { ok = 1; want = 0 }
+        want && /<false\/>/ { ok = 0; want = 0 }
+        END { exit ok ? 0 : 1 }
+    ' "$1"
+}
+
+# is_encrypted DIR: succeed when the bundle carries a FairPlay signature or
+# marks its executable protected. Both mean the guest must decrypt to run it.
+is_encrypted() {
+    if find "$1" -type f -name '*.sinf' 2>/dev/null | grep -q .; then
+        return 0
+    fi
+    drm_true "$1/Manifest.plist"
+}
+
+# safe_id TEXT: turn a GUID or a game name into one FAT-safe directory name.
+# Keeps letters, digits, dot, underscore and dash; everything else becomes _.
+safe_id() {
+    id=$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-96)
+    case "$id" in
+        ''|.|..) id=game ;;
+    esac
+    printf '%s\n' "$id"
+}
+
+# games_dir: print the directory the selected layout scans. An empty layout
+# means auto could not decide: a fresh volume and no gadget identity is not
+# enough evidence to guess, and a wrong guess hides every installed game.
+games_dir() {
+    case "$LAYOUT" in
+        video)   printf '%s\n' "$ROOT/iPod_Control/Games" ;;
+        classic) printf '%s\n' "$ROOT/iPod_Control/Games_RO" ;;
+        '')      die "cannot tell the model; pass --layout video or --layout classic" ;;
+        *) die "unknown layout $LAYOUT" ;;
+    esac
+}
+
+# choose_layout: resolve auto from the volume, then from the gadget identity.
+# An existing directory decides first, because it is evidence of the firmware
+# that wrote the volume.
+choose_layout() {
+    [ "$LAYOUT" = auto ] || return 0
+    if [ -d "$ROOT/iPod_Control/Games_RO" ] && [ ! -d "$ROOT/iPod_Control/Games" ]; then
+        LAYOUT=classic
+        return 0
+    fi
+    if [ -d "$ROOT/iPod_Control/Games" ] && [ ! -d "$ROOT/iPod_Control/Games_RO" ]; then
+        LAYOUT=video
+        return 0
+    fi
+    ident=$(cat /data/podium/usb-identity 2>/dev/null || true)
+    case "$ident" in
+        video*|photo*) LAYOUT=video ;;
+        classic*|nano*) LAYOUT=classic ;;
+        *) LAYOUT='' ;;
+    esac
+}
+
+# default_root: find a mounted vPod volume when --root was not given.
+default_root() {
+    if [ -n "${PODIUM_GAMES_ROOT:-}" ]; then
+        ROOT=$PODIUM_GAMES_ROOT
+    elif [ -d /media/iPod/iPod_Control ]; then
+        ROOT=/media/iPod
+    elif [ -d /data/podium/disk/iPod_Control ]; then
+        ROOT=/data/podium/disk
+    else
+        die "no vPod volume found; mount one or pass --root DIR"
+    fi
+}
+
+# unpack BUNDLE STAGING: put the bundle's tree at STAGING/bundle. A zip is
+# listed before extraction and any absolute or parent-relative member is
+# refused, so a crafted .ipg cannot write outside the volume. STAGING lives on
+# the target volume, so a large game does not have to fit in RAM-backed /tmp.
+unpack() {
+    src=$1
+    tmp=$2
+    mkdir -p "$tmp"
+    if [ -d "$src" ]; then
+        cp -R "$src" "$tmp/bundle" || die "cannot read $src"
+        return 0
+    fi
+    [ -f "$src" ] || die "$src is not a file or directory"
+    # -lq prints one member per line after a two-line header on both the full
+    # and the BusyBox unzip; -Z1 exists only in the full one. A member line
+    # starts with its size and has a name in the fourth column.
+    unzip -lq "$src" > "$tmp/listing" 2>/dev/null || die "$src is not a zip archive"
+    awk '$1 ~ /^[0-9]+$/ && NF >= 4 {
+            $1 = $2 = $3 = ""
+            sub(/^ +/, "")
+            print
+         }' "$tmp/listing" > "$tmp/members"
+    if grep -Eq '(^/|(^|/)\.\.(/|$))' "$tmp/members"; then
+        die "$src contains an absolute or parent-relative path"
+    fi
+    mkdir "$tmp/bundle"
+    unzip -q "$src" -d "$tmp/bundle" || die "cannot extract $src"
+}
+
+# recover_backup DIR ID DEST: finish a replacement that a crash interrupted
+# between moving the old tree aside and renaming the new one. If DEST is
+# missing, the backup is put back; otherwise stale backups are removed. Only
+# the install of the same ID touches these names.
+recover_backup() {
+    dir=$1
+    id=$2
+    dest=$3
+    restored=0
+    for old in "$dir/.$id.old."*; do
+        [ -d "$old" ] || continue
+        if [ ! -e "$dest" ] && [ "$restored" = 0 ]; then
+            mv "$old" "$dest" || die "cannot restore $dest from $old"
+            restored=1
+        else
+            rm -rf "$old"
+        fi
+    done
+}
+
+# install_one BUNDLE: validate and install one bundle. The new tree is staged
+# on the volume and renamed into place. An existing game is moved aside first
+# and restored if the final rename fails; a crash between those two renames
+# leaves a .ID.old.PID tree that the next install of the same game recovers.
+install_one() {
+    src=$1
+    dir=$(games_dir)
+    mkdir -p "$dir" || die "cannot create $dir"
+    tmp=$dir/.podium-games.$$
+    rm -rf "$tmp"
+    trap 'rm -rf "$tmp"' EXIT INT TERM
+    unpack "$src" "$tmp"
+    manifest=$tmp/bundle/Manifest.plist
+    [ -f "$manifest" ] || die "$src has no Manifest.plist at its root"
+
+    name=$(xml_value "$manifest" name)
+    [ -n "$name" ] || name=$(basename "$src" .ipg)
+    guid=$(xml_value "$manifest" GUID)
+    id=$(safe_id "${guid:-$name}")
+    exe=$(xml_value "$manifest" ExecutablePath)
+    [ -n "$exe" ] || die "$name has no ExecutablePath"
+    case "$exe" in
+        /*|../*|*/../*|*/..) die "$name has an unsafe ExecutablePath $exe" ;;
+    esac
+    [ -f "$tmp/bundle/$exe" ] || die "$name is missing its executable $exe"
+    enc=no
+    if is_encrypted "$tmp/bundle"; then enc=yes; fi
+
+    dest=$dir/$id
+    recover_backup "$dir" "$id" "$dest"
+    old=
+    if [ -e "$dest" ]; then
+        [ "$FORCE" = 1 ] || die "$name is already installed as $id (use --force)"
+        old=$dir/.$id.old.$$
+        rm -rf "$old"
+        mv "$dest" "$old" || die "cannot move the installed $name aside"
+    fi
+    if ! mv "$tmp/bundle" "$dest"; then
+        if [ -n "$old" ] && ! mv "$old" "$dest"; then
+            die "cannot finish installing $name; the previous tree is at $old"
+        fi
+        die "cannot finish installing $name"
+    fi
+    [ -n "$old" ] && rm -rf "$old"
+    rm -rf "$tmp"
+    trap - EXIT INT TERM
+    printf 'installed %s as %s (%s)\n' "$name" "$id" \
+        "$([ "$enc" = yes ] && echo encrypted || echo unencrypted)"
+}
+
+# each_manifest: call HANDLER with each installed game directory that holds a
+# Manifest.plist. Directories without one are not games and are skipped.
+each_manifest() {
+    handler=$1
+    dir=$(games_dir)
+    [ -d "$dir" ] || return 0
+    for m in "$dir"/*/Manifest.plist; do
+        [ -f "$m" ] || continue
+        "$handler" "${m%/Manifest.plist}"
+    done
+}
+
+# print_game DIR: one tab-separated list row.
+print_game() {
+    name=$(xml_value "$1/Manifest.plist" name)
+    [ -n "$name" ] || name=$(basename "$1")
+    enc=no
+    if is_encrypted "$1"; then enc=yes; fi
+    printf '%s\t%s\t%s\t%s\n' "$name" "$(basename "$1")" "$enc" "$1"
+}
+
+# check_game DIR: verify one installed game and set FAILED on a defect.
+check_game() {
+    m=$1/Manifest.plist
+    name=$(xml_value "$m" name)
+    [ -n "$name" ] || { echo "bad  $1: Manifest.plist has no name"; FAILED=1; return; }
+    exe=$(xml_value "$m" ExecutablePath)
+    [ -n "$exe" ] || { echo "bad  $name: Manifest.plist has no ExecutablePath"; FAILED=1; return; }
+    case "$exe" in
+        /*|../*|*/../*|*/..)
+            echo "bad  $name: unsafe ExecutablePath $exe"; FAILED=1; return ;;
+    esac
+    [ -f "$1/$exe" ] || { echo "bad  $name: executable $exe is missing"; FAILED=1; return; }
+    enc=no
+    if is_encrypted "$1"; then enc=yes; fi
+    printf 'ok   %s [%s] %s\n' "$name" "$(basename "$1")" \
+        "$([ "$enc" = yes ] && echo encrypted || echo unencrypted)"
+}
+
+# remove_one NAME: remove the installed game whose GUID, name or directory
+# matches NAME. Refuses an empty name so it can never remove the games root.
+remove_one() {
+    want=$1
+    [ -n "$want" ] || die "remove needs a game name or GUID"
+    dir=$(games_dir)
+    found=0
+    for m in "$dir"/*/Manifest.plist; do
+        [ -f "$m" ] || continue
+        d=${m%/Manifest.plist}
+        name=$(xml_value "$m" name)
+        guid=$(xml_value "$m" GUID)
+        if [ "$want" = "$(basename "$d")" ] || [ "$want" = "$guid" ] || \
+           { [ -n "$name" ] && [ "$want" = "$name" ]; }; then
+            rm -rf "$d" || die "cannot remove $d"
+            echo "removed $d"
+            found=1
+        fi
+    done
+    [ "$found" = 1 ] || die "no installed game matches $want"
+}
+
+# main: parse the options, then run exactly one command.
+main() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --root)    [ $# -ge 2 ] || usage; ROOT=$2; shift 2 ;;
+            --layout)  [ $# -ge 2 ] || usage; LAYOUT=$2; shift 2 ;;
+            --force)   FORCE=1; shift ;;
+            -h|--help) usage ;;
+            -*)        usage ;;
+            *)         CMD=$1; shift; break ;;
+        esac
+    done
+    [ -n "$CMD" ] || usage
+    [ -n "$ROOT" ] || default_root
+    [ -d "$ROOT" ] || die "$ROOT is not a directory"
+    case "$LAYOUT" in
+        auto|video|classic) ;;
+        *) die "--layout must be auto, video or classic" ;;
+    esac
+    choose_layout
+
+    case "$CMD" in
+        list)
+            each_manifest print_game
+            ;;
+        verify)
+            FAILED=0
+            each_manifest check_game
+            [ "$FAILED" = 0 ] || exit 1
+            ;;
+        install)
+            [ $# -gt 0 ] || usage
+            for bundle in "$@"; do install_one "$bundle"; done
+            ;;
+        remove)
+            [ $# -gt 0 ] || usage
+            for name in "$@"; do remove_one "$name"; done
+            ;;
+        *)
+            usage
+            ;;
+    esac
+}
+
+main "$@"

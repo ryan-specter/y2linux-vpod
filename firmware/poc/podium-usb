@@ -9,10 +9,21 @@
 #                                Video (USB and SCSI identity) so iTunes
 #                                offers to sync it
 #   podium-usb disk off          remove the disk and resume the iPod system
+#   podium-usb desktop-disk on   export disk while staying in the desktop session
+#   podium-usb desktop-ipod on   export iPod Sync disk while staying in desktop
+#   podium-usb desktop-off       detach USB disk and remount for desktop/MTP
+#   podium-usb guest on [MODE]   an iPod system is starting: the port belongs
+#                                to it. The computer sees the iPod (Apple's
+#                                identity for the iPod software, a plain
+#                                disk for Rockbox) with no medium yet, and
+#                                no MTP or USB network (the network stays
+#                                only with usb-keep-network). When the
+#                                computer uses it, podium-usbd inserts the
+#                                drive (disk mode) or hands the port to the
+#                                guest's own USB.
+#   podium-usb guest off         the iPod system stopped: MTP and the
+#                                network come back
 #   podium-usb status            show the gadget's functions and the disk
-#   podium-usb identity list     the iPod models a computer can be shown
-#   podium-usb identity show     the model currently selected
-#   podium-usb identity set NAME remember a model for the next disk mode
 #
 # How it works. Y2Linux runs one composite USB gadget (configfs, gadget "y2")
 # whose configuration c.1 carries the USB network link (ecm.usb0, used for
@@ -48,24 +59,14 @@ SAVED_LINKS=/run/podium-usb.links   # the functions taken out for disk mode
 # a real iPod; MTP is always taken out, because it shows the same card.
 KEEP_NETWORK=/data/podium/usb-keep-network
 STATE=/run/podium-usb.disk          # holds the exported image while on
+GUEST=/run/podium-usb.guest         # holds the guest's mode while the port is the guest's
 SAVED_ID=/run/podium-usb.id         # the gadget's own vendor/product while
                                     # it shows the iPod identity
-# The iPod the computer is shown.
-#
-# A computer recognises an iPod by three things: Apple's USB vendor id, the
-# product id of the model, and the disk's SCSI INQUIRY answer (8 bytes
-# vendor, 16 bytes product, 4 bytes revision). iTunes and Finder read
-# /iPod_Control/Device/SysInfo afterwards for the exact model and capacity,
-# so the identity has to agree with the library on the drive or they offer
-# to restore the player.
-#
-# IDENTITY_FILE remembers the profile; a firmware install writes it. The
-# profiles, and why the 5G/5.5G and 6G/7G pairs share a product id, are in
-# docs/USB-SYNC.md.
-IDENTITY_FILE=/data/podium/usb-identity
+# The identity of an iPod Video (5G/5.5G) in disk mode: Apple's vendor id
+# and the product id that model reports, and the SCSI inquiry string of its
+# disk (8 bytes vendor, 16 bytes product, 4 bytes revision). iTunes looks
+# for these before it reads /iPod_Control/Device/SysInfo on the disk.
 IPOD_VENDOR=0x05ac
-IDENTITY=video
-IDENTITY_NAME="iPod Video (5G)"
 IPOD_PRODUCT=0x1209
 IPOD_INQUIRY="Apple   iPod            1.62"
 
@@ -76,13 +77,38 @@ die() { echo "podium-usb: $*" >&2; exit 1; }
 udc_name() { cat "$GADGET/UDC" 2>/dev/null; }
 
 # Unbind, run the given command, bind again to the same controller.
+#
+# Two things the first version treated as fatal are normal here:
+# - the host's SCSI layer can keep the controller busy until the disk's
+#   backing file is closed, so the file is cleared before the unbind;
+# - Y2Linux's platform service daemon rebinds its gadget as soon as the
+#   controller is free, which raced the bind and left the whole USB port
+#   unbound (a replug was the only way back). It is paused for the change,
+#   not killed: the device rule forbids killing it.
 rebind() {
     udc=$(udc_name)
     [ -n "$udc" ] || udc=$(ls /sys/class/udc | head -1)
+    paused=
+    for p in /proc/[0-9]*; do
+        case "$(tr '\0' ' ' 2>/dev/null < "$p/cmdline")" in
+        *"y2-platform service-daemon"*|*umtprd*)
+            kill -STOP "${p#/proc/}" 2>/dev/null && paused="$paused ${p#/proc/}"
+            ;;
+        esac
+    done
+    [ -d "$FUNC" ] && echo "" > "$FUNC/lun.0/file" 2>/dev/null
     echo "" > "$GADGET/UDC" 2>/dev/null
     "$@"
     rc=$?
-    echo "$udc" > "$GADGET/UDC" || die "could not bind the gadget to $udc"
+    i=0
+    while [ "$(udc_name)" != "$udc" ] && [ "$i" -lt 30 ]; do
+        echo "$udc" > "$GADGET/UDC" 2>/dev/null
+        [ "$(udc_name)" = "$udc" ] && break
+        sleep 1
+        i=$((i + 1))
+    done
+    for p in $paused; do kill -CONT "$p" 2>/dev/null; done
+    [ "$(udc_name)" = "$udc" ] || die "could not bind the gadget to $udc"
     return $rc
 }
 
@@ -90,13 +116,19 @@ rebind() {
 # that the computer sees only the disk: MTP always, the network unless
 # KEEP_NETWORK exists.
 solo() {
+    [ -f "$SAVED_LINKS" ] && return 0     # already taken out (guest mode); keep the first record
     : > "$SAVED_LINKS"
     for link in "$CONFIG"/*; do
         [ -L "$link" ] || continue
         name=${link##*/}
         case "$name" in
         mass_storage.vpod) continue;;
-        ecm.*|rndis.*|ncm.*) [ -e "$KEEP_NETWORK" ] && continue;;
+        ecm.*|rndis.*|ncm.*)
+            # Keep the USB network interface only when both KEEP_NETWORK is
+            # present and podium-flags allows USB SSH.
+            if [ -e "$KEEP_NETWORK" ] && { [ ! -x /usr/bin/podium-flags ] || /usr/bin/podium-flags allow usb >/dev/null 2>&1; }; then
+                continue
+            fi;;
         esac
         # the function by its absolute path: the link itself is relative
         printf '%s %s\n' "$name" "$GADGET/functions/$name" >> "$SAVED_LINKS"
@@ -141,43 +173,15 @@ firewire_guid() {
     cat "$f"
 }
 
-# Fill the identity variables for the profile in $1. An unknown name falls
-# back to video, which is the player this tree boots by default.
-identity_profile() {
-    IDENTITY=${1:-video}
-    IDENTITY_NAME="iPod Video (5G)"
-    IPOD_PRODUCT=0x1209
-    IPOD_INQUIRY="Apple   iPod            1.62"
-    case "$IDENTITY" in
-    video)   ;;
-    video55) IDENTITY_NAME="iPod Video (5.5G)"; IPOD_INQUIRY="Apple   iPod            1.71" ;;
-    photo)   IDENTITY_NAME="iPod Photo";    IPOD_PRODUCT=0x1204; IPOD_INQUIRY="Apple   iPod            1.20" ;;
-    classic6) IDENTITY_NAME="iPod Classic (6G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            1.00" ;;
-    classic7) IDENTITY_NAME="iPod Classic (7G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            2.05" ;;
-    nano3)   IDENTITY_NAME="iPod nano (3G)"; IPOD_PRODUCT=0x1262; IPOD_INQUIRY="Apple   iPod            1.00" ;;
-    nano4)   IDENTITY_NAME="iPod nano (4G)"; IPOD_PRODUCT=0x1263; IPOD_INQUIRY="Apple   iPod            1.00" ;;
-    nano5)   IDENTITY_NAME="iPod nano (5G)"; IPOD_PRODUCT=0x1265; IPOD_INQUIRY="Apple   iPod            1.00" ;;
-    *)       IDENTITY=video ;;
-    esac
-}
-
-# Load the profile this player remembers (video when none is set).
-load_identity() { identity_profile "$(cat "$IDENTITY_FILE" 2>/dev/null || echo video)"; }
-
-# Remember $1 after checking it is one of the profiles.
-save_identity() {
-    identity_profile "$1"
-    [ "$IDENTITY" = "$1" ] || die "no such identity: $1 (podium-usb identity list)"
-    mkdir -p "${IDENTITY_FILE%/*}"
-    echo "$IDENTITY" > "$IDENTITY_FILE"
-}
-
 ipod_identity() {
-    load_identity
-    {
-        cat "$GADGET/idVendor" "$GADGET/idProduct"
-        cat "$STRINGS/manufacturer" "$STRINGS/product" "$STRINGS/serialnumber"
-    } > "$SAVED_ID"
+    # Save the gadget's own identity once (guest mode may have set the
+    # iPod's already; saving again would record the iPod as "our own").
+    if [ ! -f "$SAVED_ID" ]; then
+        {
+            cat "$GADGET/idVendor" "$GADGET/idProduct"
+            cat "$STRINGS/manufacturer" "$STRINGS/product" "$STRINGS/serialnumber"
+        } > "$SAVED_ID"
+    fi
     echo $IPOD_VENDOR > "$GADGET/idVendor"
     echo $IPOD_PRODUCT > "$GADGET/idProduct"
     # The strings of a real iPod in disk mode.
@@ -185,16 +189,24 @@ ipod_identity() {
     echo "iPod" > "$STRINGS/product"
     firewire_guid > "$STRINGS/serialnumber"
     echo "$IPOD_INQUIRY" > "$FUNC/lun.0/inquiry_string"
-    echo "podium-usb: the computer sees $IDENTITY_NAME ($IPOD_VENDOR:$IPOD_PRODUCT)" >&2
 }
 own_identity() {
-    [ -f "$SAVED_ID" ] || return 0
-    { read -r v; read -r p; read -r m; read -r pr; read -r sn; } < "$SAVED_ID"
-    echo "$v" > "$GADGET/idVendor"; echo "$p" > "$GADGET/idProduct"
-    [ -n "${m:-}" ] && echo "$m" > "$STRINGS/manufacturer"
-    [ -n "${pr:-}" ] && echo "$pr" > "$STRINGS/product"
-    [ -n "${sn:-}" ] && echo "$sn" > "$STRINGS/serialnumber"
-    rm -f "$SAVED_ID"
+    # Restore saved host gadget identity, or Y2Linux defaults if absent.
+    if [ -f "$SAVED_ID" ]; then
+        { read -r v; read -r p; read -r m; read -r pr; read -r sn; } < "$SAVED_ID"
+        echo "${v:-0x0525}" > "$GADGET/idVendor"
+        echo "${p:-0xa4aa}" > "$GADGET/idProduct"
+        echo "${m:-Y2Linux}" > "$STRINGS/manufacturer"
+        echo "${pr:-Y2}" > "$STRINGS/product"
+        echo "${sn:-Y2LINUX-DEV-01}" > "$STRINGS/serialnumber"
+        rm -f "$SAVED_ID"
+    else
+        echo "0x0525" > "$GADGET/idVendor"
+        echo "0xa4aa" > "$GADGET/idProduct"
+        echo "Y2Linux" > "$STRINGS/manufacturer"
+        echo "Y2" > "$STRINGS/product"
+        echo "Y2LINUX-DEV-01" > "$STRINGS/serialnumber"
+    fi
 }
 
 # Attach the disk for $1 and show the iPod identity.
@@ -207,6 +219,16 @@ detach() {
     rmdir "$FUNC" 2>/dev/null
     own_identity
     unsolo
+    rm -f "$GUEST"
+    return 0
+}
+
+# Guest mode: the mass-storage function with no medium (the drive is still
+# the guest's), the iPod identity for the iPod software, and the other
+# functions out. $1 is the guest's mode.
+attach_guest() {
+    attach "" || return 1
+    case "$1" in ipod) ipod_identity;; esac
     return 0
 }
 
@@ -216,7 +238,12 @@ case "${1:-} ${2:-}" in
     [ -f "$image" ] || [ -b "$image" ] || die "no disk image at $image"
     [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
     /etc/init.d/S90conduit stop >/dev/null 2>&1    # the iPod system lets go of the disk
+    iridium-vpod unshare >/dev/null 2>&1            # and so does MTP's folder
     sync
+    # Present the owner's selected Rockbox fork at /.rockbox while on USB.
+    if [ -x /usr/bin/iridium-rbroot ]; then
+        /usr/bin/iridium-rbroot apply "$image" >/dev/null 2>&1 || :
+    fi
     if [ "$1" = ipod ]; then
         rebind attach_ipod "$image" || die "could not add the disk"
     else
@@ -226,40 +253,87 @@ case "${1:-} ${2:-}" in
     echo "podium-usb: $image is on USB as a disk"
     ;;
 "disk off")
+    img=$(cat "$STATE" 2>/dev/null || podium-drive path 2>/dev/null || :)
     rebind detach
     rm -f "$STATE"
+    # Restore canonical /.rockbox folder pointers after USB mass storage ends.
+    if [ -n "$img" ] && [ -x /usr/bin/iridium-rbroot ]; then
+        /usr/bin/iridium-rbroot restore "$img" >/dev/null 2>&1 || :
+    fi
+    # The iPod disk may carry ssh_no/ssh_usb_no at its root. The mass-storage
+    # function is detached and the guest is not running, so this is the safe
+    # moment to read its FAT32 root and apply the flags before the conduit
+    # (and its USB SSH supervisor) starts again.
+    [ -x /usr/bin/podium-flags ] && /usr/bin/podium-flags import-disk >/dev/null 2>&1 || :
     /etc/init.d/S90conduit start >/dev/null 2>&1
     echo "podium-usb: disk removed; the iPod system is starting"
+    ;;
+"desktop-disk on"|"desktop-ipod on")
+    # Desktop-safe USB mode switch: releases the desktop's /media/iPod mount
+    # and MTP share without stopping S90conduit/X11 so the desktop stays up.
+    image=${3:-$(podium-drive path 2>/dev/null || echo "$DEFAULT_IMAGE")}
+    [ -f "$image" ] || [ -b "$image" ] || die "no disk image at $image"
+    [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
+    DROOT=$(/usr/bin/iridium-desktop-storage active-root 2>/dev/null || echo /data/iridium/desktop)
+    iridium-vpod unshare >/dev/null 2>&1 || :
+    iridium-vpod umount "$DROOT/media/iPod" >/dev/null 2>&1 || :
+    : > "$DROOT/etc/fstab" 2>/dev/null || :
+    sync
+    if [ -x /usr/bin/iridium-rbroot ]; then
+        /usr/bin/iridium-rbroot apply "$image" >/dev/null 2>&1 || :
+    fi
+    if [ "$1" = "desktop-ipod" ]; then
+        rebind attach_ipod "$image" || die "could not add the iPod disk"
+    else
+        rebind attach "$image" || die "could not add the disk"
+    fi
+    echo "$image" > "$STATE"
+    echo "podium-usb: $image is on USB ($1)"
+    ;;
+"desktop-off"*)
+    img=$(cat "$STATE" 2>/dev/null || podium-drive path 2>/dev/null || :)
+    rebind detach
+    rm -f "$STATE"
+    if [ -n "$img" ] && [ -x /usr/bin/iridium-rbroot ]; then
+        /usr/bin/iridium-rbroot restore "$img" >/dev/null 2>&1 || :
+    fi
+    [ -x /usr/bin/podium-flags ] && /usr/bin/podium-flags import-disk >/dev/null 2>&1 || :
+    DROOT=$(/usr/bin/iridium-desktop-storage active-root 2>/dev/null || echo /data/iridium/desktop)
+    if [ -d "$DROOT/media/iPod" ] && mountpoint -q "$DROOT/proc" 2>/dev/null; then
+        uid=$(awk -F: '$3 >= 1000 && $3 < 60000 { print $3; exit }' "$DROOT/etc/passwd" 2>/dev/null || echo 1000)
+        gid=$(awk -F: '$3 >= 1000 && $3 < 60000 { print $4; exit }' "$DROOT/etc/passwd" 2>/dev/null || echo 100)
+        if iridium-vpod mount "$DROOT/media/iPod" rw "${uid:-1000}" "${gid:-100}" >/dev/null 2>&1; then
+            loop=$(awk -v m="$DROOT/media/iPod" '$2 == m { print $1; exit }' /proc/mounts)
+            [ -n "$loop" ] && echo "$loop /media/iPod vfat rw,noauto,user 0 0" > "$DROOT/etc/fstab"
+            iridium-vpod bind "$DROOT/media/iPod" >/dev/null 2>&1 || :
+        fi
+    else
+        iridium-vpod share >/dev/null 2>&1 || :
+    fi
+    echo "podium-usb: USB disk detached; MTP restored"
+    ;;
+"guest on")
+    [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
+    [ -f "$STATE" ] && die "the drive is on USB (disk mode); not changing"
+    [ -f "$GUEST" ] && exit 0
+    mode=${3:-$(cat /data/podium/mode 2>/dev/null)}
+    rebind attach_guest "$mode" || die "could not prepare the port for the iPod system"
+    echo "$mode" > "$GUEST"
+    echo "podium-usb: the port belongs to the iPod system ($mode)"
+    ;;
+"guest off")
+    [ -f "$STATE" ] && die "the drive is on USB (disk mode); not changing"
+    [ -f "$GUEST" ] || exit 0
+    rebind detach
+    echo "podium-usb: MTP and the USB network are back"
     ;;
 "status "*)
     echo "functions in use:"; ls "$CONFIG" | grep -v strings
     [ -f "$STATE" ] && echo "disk: $(cat "$STATE")" || echo "disk: off"
-    load_identity
-    echo "identity: $IDENTITY ($IDENTITY_NAME)"
-    ;;
-"identity list")
-    load_identity
-    selected=$IDENTITY
-    for p in video video55 photo classic6 classic7 nano3 nano4 nano5; do
-        identity_profile "$p"
-        mark=
-        [ "$p" = "$selected" ] && mark="  (selected)"
-        printf '%-9s %-20s %s%s\n' "$p" "$IDENTITY_NAME" "$IPOD_PRODUCT" "$mark"
-    done
-    ;;
-"identity set")
-    [ -n "${3:-}" ] || die "usage: podium-usb identity set NAME"
-    save_identity "$3"
-    echo "podium-usb: $IDENTITY ($IDENTITY_NAME) from the next disk mode"
-    ;;
-"identity show"|"identity ")
-    load_identity
-    echo "identity: $IDENTITY ($IDENTITY_NAME)"
-    echo "usb:      $IPOD_VENDOR:$IPOD_PRODUCT"
-    echo "inquiry:  $IPOD_INQUIRY"
+    [ -f "$GUEST" ] && echo "port: the iPod system's ($(cat "$GUEST"))" || echo "port: Linux's (MTP, network)"
     ;;
 *)
-    sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

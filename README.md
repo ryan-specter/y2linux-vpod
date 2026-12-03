@@ -24,6 +24,11 @@ iPod, to its owner and to a computer, a dock or a car.
 - Bluetooth headphones from inside the iPod's own menus
   (**Extras > Notes > Bluetooth**): search, pair, connect, choose where music
   plays. Wi-Fi from the Linux menu (Left + Right on the wheel).
+- YouTube and YouTube Music downloads into the same library, signed in with a
+  cookies file (`podium-youtube`, `docs/YOUTUBE.md`).
+- Click-wheel game bundles: `podium-games` installs an `.ipg` (or its unpacked
+  folder) into the layout the model scans, keeps encrypted bundles intact and
+  verifies what is on the drive (`docs/GAMES.md`).
 - Wi-Fi, Bluetooth and FM radio firmware installed from the Y2's stock image.
 - iPod software on the Y2's 480x360 panel, scaled 1.5x.
 
@@ -65,12 +70,15 @@ python3 firmware/make-flash-package.py \
     --no-owner-key --out out/
 ```
 
-The runtime (`firmware/runner/`):
+Build the ARM programs the package installs (runtime, selector, front end and
+library):
 
 ```sh
-arm-none-linux-gnueabihf-gcc -std=gnu99 -O2 -marm -march=armv7-a -static -I. -Wall \
-    *.c -lpthread -Wl,-Ttext-segment=0x20000000 -Wl,-z,noseparate-code -o runner-y2
+tools/build-poc.sh
 ```
+
+It uses an ARM cross compiler when one is on `PATH`, and otherwise runs in a
+Debian container (Docker). The outputs are build artifacts and stay out of git.
 
 `firmware/README.md` and `firmware/poc/README.md` cover the other programs.
 
@@ -86,6 +94,11 @@ arm-none-linux-gnueabihf-gcc -std=gnu99 -O2 -marm -march=armv7-a -static -I. -Wa
 
 ## Known gaps
 
+- This tree runs the iPod Video 5G/5.5G platform. The iPod Classic 6G/7G
+  (S5L8702) runtime is specified in `docs/SYSTEM-MODEL.md` but is not
+  implemented here, so a Classic game bundle can be installed on a volume and
+  synced, not launched. Encrypted games also need the guest's FairPlay
+  decryption, which this runtime does not model.
 - iTunes/Finder sync is served by Linux's disk mode with the right model
   identity. The iPod software's own USB stack taking the port, and with it the
   firmware's "Connected / Do not disconnect" screens during sync, is in
@@ -94,6 +107,10 @@ arm-none-linux-gnueabihf-gcc -std=gnu99 -O2 -marm -march=armv7-a -static -I. -Wa
 - The music library lives once on the card; the iPod database, the tag tree
   for desktops and MTP, and Rockbox's view are all views of it
   (`podium-library`).
+- YouTube downloads are a command-line tool over SSH, not yet an on-device
+  menu.
+- MTP exports the card's folders; the artist/genre tree lives on /data and is
+  not yet a second MTP storage.
 - Rockbox's own Bluetooth list is not done yet (the Linux menu works from
   Rockbox).
 - Scrolling long lists in the retailOS can still lag.

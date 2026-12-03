@@ -1,0 +1,244 @@
+#!/bin/sh
+# Checks the game bundle installer where no player is needed.
+#
+# Builds real .ipg archives (the zip with Manifest.plist that iTunes delivers),
+# installs them into both supported layouts, and checks the list, verify,
+# replace, remove and path-traversal behaviour. Runs the tool with the system
+# shell and tools the player ships (unzip, sha256sum, sed, awk), so a failure
+# here is also a portability failure.
+#
+# Usage: sh firmware/poc/tests/test-games.sh
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+poc="$here/.."
+tool="$poc/podium-games"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# ---- a bundle in the shape iTunes downloads -------------------------------
+# Four games: encrypted, one-line unencrypted, DRM-only and missing-executable.
+python3 - "$tmp" <<'PY'
+import os, sys, zipfile
+
+root = sys.argv[1]
+
+def plist(name, guid, path, drm, one_line=False):
+    drm_tag = "true" if drm else "false"
+    if one_line:
+        return (f'<plist version="1.0"><dict><key>name</key><string>{name}</string>'
+                f'<key>GUID</key><string>{guid}</string><key>Version</key><string>1.1</string>'
+                f'<key>ExecutablePath</key><string>{path}</string>'
+                f'<key>DRM</key><{drm_tag}/></dict></plist>')
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>name</key>
+    <string>{name}</string>
+    <key>GUID</key>
+    <string>{guid}</string>
+    <key>Version</key>
+    <string>1.1</string>
+    <key>ExecutablePath</key>
+    <string>{path}</string>
+    <key>DRM</key>
+    <{drm_tag}/>
+</dict>
+</plist>
+"""
+
+def bundle(path, name, guid, drm, one_line=False):
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("Manifest.plist",
+                   plist(name, guid, "Executables/game.bin", drm, one_line))
+        z.writestr("Executables/game.bin", b"\x00" * 64)
+        z.writestr("iTunesArtwork", b"jpeg")
+        if drm:
+            z.writestr("Executables/game.sinf", b"signature")
+
+bundle(os.path.join(root, "zuma.ipg"), "Zuma", "com.popcap.zuma", True)
+# A one-line plist (no whitespace between tags) must parse as well.
+bundle(os.path.join(root, "bejeweled.ipg"), "Bejeweled", "com.popcap.bejeweled", False, True)
+# DRM true without a .sinf is still an encrypted bundle.
+bundle(os.path.join(root, "drmonly.ipg"), "DrmOnly", "com.example.drmonly", True)
+# No ExecutablePath: install and verify must both refuse it.
+noexe = '<plist><dict><key>name</key><string>NoExe</string><key>GUID</key><string>com.example.noexe</string></dict></plist>'
+with zipfile.ZipFile(os.path.join(root, "noexe.ipg"), "w") as z:
+    z.writestr("Manifest.plist", noexe)
+with open(os.path.join(root, "noexe.plist"), "w") as f:
+    f.write(noexe)
+
+# A deliberately hostile archive: a member may not escape the volume.
+with zipfile.ZipFile(os.path.join(root, "slip.ipg"), "w") as z:
+    z.writestr("Manifest.plist", plist("Slip", "com.example.slip", "x.bin", False))
+    z.writestr("../escaped", b"no")
+
+# An executable path may not climb out of the game directory.
+with zipfile.ZipFile(os.path.join(root, "unsafe.ipg"), "w") as z:
+    z.writestr("Manifest.plist",
+               plist("Unsafe", "com.example.unsafe", "../Manifest.plist", False))
+
+# A bundle path with spaces must survive the shell quoting.
+bundle(os.path.join(root, "with space.ipg"), "Spaced", "com.example.spaced", False)
+PY
+
+sh -n "$tool" || fail "podium-games has a syntax error"
+
+# ---- classic layout -------------------------------------------------------
+classic="$tmp/classic"
+mkdir -p "$classic/iPod_Control"
+"$tool" --root "$classic" --layout classic install "$tmp/zuma.ipg" > "$tmp/out" \
+    || fail "install into the classic layout failed"
+grep -q "installed Zuma as com.popcap.zuma (encrypted)" "$tmp/out" \
+    || fail "encrypted install was not reported as encrypted"
+[ -f "$classic/iPod_Control/Games_RO/com.popcap.zuma/Manifest.plist" ] \
+    || fail "classic game folder is missing"
+[ -f "$classic/iPod_Control/Games_RO/com.popcap.zuma/Executables/game.sinf" ] \
+    || fail "the signature was not copied"
+[ ! -e "$classic/iPod_Control/Games" ] || fail "classic install used the video directory"
+
+"$tool" --root "$classic" --layout classic list > "$tmp/list" || fail "classic list failed"
+grep -q "Zuma	com.popcap.zuma	yes" "$tmp/list" || fail "classic list misses Zuma as encrypted"
+"$tool" --root "$classic" --layout classic verify > "$tmp/verify" \
+    || fail "classic verify failed"
+grep -q "ok   Zuma \[com.popcap.zuma\] encrypted" "$tmp/verify" \
+    || fail "classic verify does not report the game"
+grep -q "encrypted" "$tmp/verify" || fail "classic verify hides encryption"
+
+# Replacing needs --force, and then succeeds.
+set +e
+"$tool" --root "$classic" --layout classic install "$tmp/zuma.ipg" > "$tmp/re" 2>&1
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "reinstall without --force exited $rc, expected 1"
+grep -q "already installed" "$tmp/re" || fail "reinstall refusal has no reason"
+"$tool" --root "$classic" --layout classic --force install "$tmp/zuma.ipg" > /dev/null \
+    || fail "forced reinstall failed"
+
+# ---- video layout ---------------------------------------------------------
+video="$tmp/video"
+mkdir -p "$video/iPod_Control"
+"$tool" --root "$video" --layout video install "$tmp/bejeweled.ipg" > "$tmp/out" \
+    || fail "install into the video layout failed"
+grep -q "unencrypted" "$tmp/out" || fail "plain game was reported as encrypted"
+[ -f "$video/iPod_Control/Games/com.popcap.bejeweled/Manifest.plist" ] \
+    || fail "video game folder is missing"
+[ ! -e "$video/iPod_Control/Games_RO" ] || fail "video install used the classic directory"
+# The one-line Manifest.plist is parsed, not just the pretty-printed one.
+"$tool" --root "$video" list > "$tmp/list" || fail "video list failed"
+grep -q "Bejeweled	com.popcap.bejeweled	no" "$tmp/list" \
+    || fail "one-line Manifest.plist did not parse"
+"$tool" --root "$video" --layout video verify > /dev/null || fail "video verify failed"
+
+# DRM true with no .sinf still reports encrypted.
+"$tool" --root "$classic" --layout classic install "$tmp/drmonly.ipg" > /dev/null \
+    || fail "DRM-only bundle install failed"
+"$tool" --root "$classic" --layout classic list > "$tmp/list" || fail "classic list failed"
+grep -q "DrmOnly	com.example.drmonly	yes" "$tmp/list" \
+    || fail "DRM-only bundle was not reported as encrypted"
+"$tool" --root "$classic" --layout classic remove com.example.drmonly > /dev/null \
+    || fail "DRM-only remove failed"
+
+# An install without ExecutablePath is refused before anything is written.
+set +e
+"$tool" --root "$classic" --layout classic install "$tmp/noexe.ipg" > "$tmp/noexe.out" 2>&1
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "install without ExecutablePath exited $rc, expected 1"
+grep -q "has no ExecutablePath" "$tmp/noexe.out" || fail "refusal has no ExecutablePath reason"
+[ ! -e "$classic/iPod_Control/Games_RO/com.example.noexe" ] || fail "noexe was installed"
+
+# verify refuses a tree that has no ExecutablePath, even if it is present on disk.
+badroot="$tmp/badroot"
+mkdir -p "$badroot/iPod_Control/Games_RO/com.example.noexe"
+cp "$tmp/noexe.plist" "$badroot/iPod_Control/Games_RO/com.example.noexe/Manifest.plist"
+set +e
+"$tool" --root "$badroot" --layout classic verify > "$tmp/noexe.verify" 2>&1
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "verify without ExecutablePath exited $rc, expected 1"
+grep -q "has no ExecutablePath" "$tmp/noexe.verify" || fail "verify hides a missing ExecutablePath"
+
+# ---- auto layout follows the volume --------------------------------------
+"$tool" --root "$classic" list > "$tmp/auto" || fail "auto list failed"
+grep -q "Zuma" "$tmp/auto" || fail "auto layout did not find the classic game"
+"$tool" --root "$video" list > "$tmp/auto" || fail "auto list failed"
+grep -q "Bejeweled" "$tmp/auto" || fail "auto layout did not find the video game"
+
+# ---- auto needs evidence, and --layout resolves it -----------------------
+empty="$tmp/emptyroot"
+mkdir "$empty"
+set +e
+"$tool" --root "$empty" install "$tmp/bejeweled.ipg" > "$tmp/empty.out" 2>&1
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "ambiguous auto layout exited $rc, expected 1"
+grep -q "cannot tell the model" "$tmp/empty.out" || fail "ambiguous layout has no reason"
+"$tool" --root "$empty" --layout video install "$tmp/with space.ipg" > /dev/null \
+    || fail "install with a space in the bundle path failed"
+[ -d "$empty/iPod_Control/Games/com.example.spaced" ] || fail "spaced install is missing"
+
+# ---- an executable path may not climb out of the bundle ------------------
+set +e
+"$tool" --root "$classic" --layout classic install "$tmp/unsafe.ipg" > "$tmp/unsafe.out" 2>&1
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "unsafe ExecutablePath exited $rc, expected 1"
+grep -q "unsafe ExecutablePath" "$tmp/unsafe.out" || fail "unsafe path refusal has no reason"
+[ ! -e "$classic/iPod_Control/Games_RO/com.example.unsafe" ] || fail "unsafe bundle was installed"
+
+# ---- a crash between the two renames is recovered -----------------------
+gdir="$video/iPod_Control/Games"
+mv "$gdir/com.popcap.bejeweled" "$gdir/.com.popcap.bejeweled.old.999"
+set +e
+"$tool" --root "$video" --layout video install "$tmp/bejeweled.ipg" > "$tmp/recover.out" 2>&1
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "recovery install exited $rc, expected 1 (already installed)"
+grep -q "already installed" "$tmp/recover.out" || fail "recovery did not restore the old game"
+[ -d "$gdir/com.popcap.bejeweled" ] || fail "the old game was not put back"
+[ ! -e "$gdir/.com.popcap.bejeweled.old.999" ] || fail "the recovered backup was left behind"
+"$tool" --root "$video" --layout video verify > /dev/null || fail "restored game does not verify"
+"$tool" --root "$video" --layout video --force install "$tmp/bejeweled.ipg" > /dev/null \
+    || fail "forced install after recovery failed"
+[ ! -e "$gdir/.com.popcap.bejeweled.old.999" ] || fail "a backup was left after --force"
+
+# ---- a folder is accepted as well as a zip -------------------------------
+mkdir "$tmp/folder"
+(cd "$tmp/folder" && unzip -q "$tmp/bejeweled.ipg")
+"$tool" --root "$classic" --layout classic install "$tmp/folder" > /dev/null \
+    || fail "installing an unpacked folder failed"
+[ -d "$classic/iPod_Control/Games_RO/com.popcap.bejeweled" ] \
+    || fail "folder install is missing"
+
+# ---- hostile paths are refused and nothing escapes -----------------------
+set +e
+"$tool" --root "$classic" --layout classic install "$tmp/slip.ipg" > "$tmp/slip.out" 2>&1
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "zip-slip install exited $rc, expected 1"
+grep -q "parent-relative path" "$tmp/slip.out" || fail "zip-slip refusal has no reason"
+[ ! -e "$tmp/escaped" ] || fail "a zip member escaped the volume"
+
+# ---- verification notices a missing executable ---------------------------
+rm "$classic/iPod_Control/Games_RO/com.popcap.zuma/Executables/game.bin"
+set +e
+"$tool" --root "$classic" --layout classic verify > "$tmp/bad" 2>&1
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "verify of a damaged game exited $rc, expected 1"
+grep -q "executable Executables/game.bin is missing" "$tmp/bad" \
+    || fail "verify does not name the missing executable"
+
+# ---- remove by GUID, name and directory ---------------------------------
+"$tool" --root "$classic" --layout classic remove Zuma > "$tmp/rm" || fail "remove by name failed"
+[ ! -e "$classic/iPod_Control/Games_RO/com.popcap.zuma" ] || fail "Zuma was not removed"
+"$tool" --root "$classic" --layout classic remove com.popcap.bejeweled > /dev/null \
+    || fail "remove by GUID failed"
+"$tool" --root "$classic" --layout classic list > "$tmp/empty" || fail "list after remove failed"
+if [ -s "$tmp/empty" ]; then fail "list is not empty after removing both games"; fi
+
+echo "test-games: all checks passed"

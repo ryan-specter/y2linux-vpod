@@ -1,6 +1,7 @@
 # Build outputs and inputs that are not source: blobs live in release assets.
 __pycache__/
 *.pyc
+.DS_Store
 out/
 firmware/.cache/
 firmware/out/
@@ -8,7 +9,26 @@ firmware/out/
 *.ipsw
 *.zip
 *.ko
+*.so
 runner-y2
 
 # Chat attachment copies, kept out of the tree.
 .cloud-attachments/
+
+# ARM programs built by tools/build-poc.sh (or install-vpod.py refuses).
+firmware/poc/podium-conduit
+firmware/poc/podium-emulator
+firmware/poc/podium-library
+firmware/poc/podium-radio
+firmware/poc/podium-reborn
+firmware/poc/podium-wireless
+firmware/poc/podium-flagdisk
+firmware/poc/podium-gpu-probe
+firmware/poc/iridium-pointer
+firmware/poc/iridium-splash
+firmware/poc/iridium-panel
+firmware/poc/iridium-voice
+firmware/poc/iridium-testkeys
+firmware/poc/iridium-ipsw
+firmware/poc/iridium-fatmove
+firmware/poc/iridium-rbroot

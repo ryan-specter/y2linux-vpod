@@ -110,6 +110,40 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-03 Freebuff (**lock `buffy finder-sync-disconnect` left in place**:
+  the player went unreachable during the restore). Deployed
+  `/usr/bin/podium-games` md5 `aa1488bb733e252ea775f3110e288f9a`; wrote
+  `mode=ipod`, stopped the old Rockbox guest and attempted to restore
+  `runner-y2` md5 `9a9e968bf0f34eeb18fd1468f1695dea` (the known-good USB/Rockbox
+  baseline). **Not confirmed**: after that stop the Y2 disappeared from Wi-Fi
+  (`192.168.1.151` host down) and USB (no Y2 device on the bus), so the guest
+  may not have restarted and the lock was not removed. Whoever reaches it next:
+  check the guest, restore the normal iPod boot, and remove the lock if stale.
+  No Classic OS work. Rockbox A/B: the old runner reached its main menu; a
+  current-source build (GCC 12, `-O2 -g`) reached Spike. The earlier solid-blue
+  frame was not reproduced with the same build, so it is not established as
+  Spike's loading screen or as a regression. `podium-games` installs an `.ipg`
+  or unpacked folder into `Games_RO`/`Games`, reports encrypted bundles without
+  decrypting them, verifies a volume, and refuses absolute or `..` zip members.
+  The host test covers the current parser/staging; the player's BusyBox `unzip`
+  ran the earlier revision. Still open: the S5L8702 Classic runtime, any actual
+  game launch, and FairPlay for encrypted games.
+
+- 2026-12-02 Freebuff (second pass; **still nothing deployed**: `10.42.0.1`
+  times out, no lock taken). Machine staged instead: Docker, ffmpeg, yt-dlp,
+  and `tools/build-poc.sh`, which builds runner/selector/front end/library for
+  ARMv7 in a Debian container — all four build clean and are in the working
+  tree (ignored by git). `firmware/poc/tests/test-itunesdb.sh` parses a
+  generated `iTunesDB` with libgpod 0.8.3 and lists its tracks, so the disk
+  mode database is shaped the way sync tools read it. New on the Y2Linux side:
+  `podium-youtube` (cookies sign-in, yt-dlp downloads into `Add-to-iPod`, then
+  ingest; `docs/YOUTUBE.md`), `ssh_no` / `ssh_usb_no` control files in
+  `S90conduit`, and `podium-usb` now restarts the guest when a disk-mode switch
+  fails instead of leaving it dark. Tests: `firmware/poc/tests/test-{usb,library,youtube,itunesdb}.sh`.
+  Device work still to do: deploy the built runner and check `usb-bridge.log`
+  for `guest: USBCMD.RUN`, the retail Connected screen, Rockbox's USB screen,
+  and one real Finder/iTunes sync.
+
 - 2026-12-02 Freebuff (**nothing deployed**: `10.42.0.1` times out from this
   workstation, so no lock was taken and the player state is unchanged as far
   as I know — the 2026-11-30 "fell off the bus" entry still needs its cleanup).

@@ -5,6 +5,29 @@ produces. No input listed here is in source control: `firmware/.cache/` and
 `firmware/out/` are ignored, and the blobs travel in release assets (see
 `AGENTS.md` §5).
 
+## First: build the programs
+
+```sh
+tools/build-poc.sh
+```
+
+Builds the runtime, the selector, the front end and the library for ARMv7,
+statically, into `firmware/poc/` and `firmware/.cache/poc/`. It uses an ARM
+cross compiler when one is on `PATH` and otherwise a Debian container. The
+builders refuse to package until these exist; they are build artifacts and are
+not committed.
+
+Optional, for `podium-youtube` on the player:
+
+```sh
+firmware/poc/fetch-youtube-tools.sh
+```
+
+Fetches the ARMv7 yt-dlp release, checks GitHub's published SHA-256, and leaves
+it in `firmware/.cache/media-tools/`, where the builders stage it as
+`/data/bin/yt-dlp`. ffmpeg is not fetched (no verifiable upstream static ARMv7
+build); add one at `/data/bin/ffmpeg` for conversion and cover art.
+
 ## What to have before starting
 
 | Input | What it is | Where the builder wants it |
@@ -13,7 +36,7 @@ produces. No input listed here is in source control: `firmware/.cache/` and
 | iPod software | `.ipsw` for the iPod Video (5G/5.5G) | `--ipsw FILE` |
 | Rockbox | a Rockbox build for the iPod Video, `.zip` | `--rockbox FILE` |
 | Radio firmware | the stock Innioasis `system.img`; optional, needed for Wi-Fi, Bluetooth and FM | `--radio-firmware FILE` |
-| Host toolchain | Python 3, `debugfs`, `mkfs.fat`, `mtools`, `e2fsck`, `zip`, an ARM GNU toolchain for the runtime | `PATH` |
+| Host toolchain | Python 3, `debugfs`, `mkfs.fat`, `mtools`, `e2fsck`, `zip`; Docker or an ARM cross compiler for `tools/build-poc.sh` | `PATH` |
 
 The builders verify every byte they copy: the release against its own manifest
 and checksum list, the radio files against their expected digests, and the

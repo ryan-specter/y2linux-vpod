@@ -7,6 +7,12 @@ of a full Linux system.
 This document is the shared mental model. It states facts, contracts and
 interfaces. It does not discuss where any of the knowledge came from.
 
+> Status (2026-12-03): this is the target model. The runtime in this tree
+> (`firmware/runner`) implements the iPod Video 5G/5.5G platform (PP502x).
+> The Classic 7G platform described in section 5 is the design for the next
+> platform, not code that ships here yet. The storage side of games is ready
+> for either platform; see `docs/GAMES.md`.
+
 ---
 
 ## 1. What we are building

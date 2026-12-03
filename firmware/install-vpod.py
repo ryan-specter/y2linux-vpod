@@ -9,7 +9,9 @@ them is stored in this project:
 
 What is installed (final paths on the player):
     /usr/bin/podium-conduit, podium-emulator, podium-library, podium-usb,
-    podium-update, podium-radio, podium-radio-ctl
+    podium-update, podium-radio, podium-radio-ctl, podium-youtube
+    /data/bin/yt-dlp                   when fetched into the build cache
+                                       (poc/fetch-youtube-tools.sh)
     /etc/init.d/S90conduit             start the selector instead of the
                                        music-player GUI
     /etc/init.d/S85user-debug          cheap runtime entries (see the script)
@@ -73,6 +75,10 @@ BUILT = [
     (POC / "podium-radio-ctl", "usr/bin/podium-radio-ctl", 0o755),
     (POC / "podium-drive", "usr/bin/podium-drive", 0o755),
     (POC / "podium-usbd", "usr/bin/podium-usbd", 0o755),
+    # YouTube and YouTube Music downloads into the library (docs/YOUTUBE.md)
+    (POC / "podium-youtube", "usr/bin/podium-youtube", 0o755),
+    # Click-wheel game bundles for the layouts the models scan (docs/GAMES.md)
+    (POC / "podium-games", "usr/bin/podium-games", 0o755),
     # Extras > Notes > Bluetooth & Wi-Fi: reading it opens the radio menu
     (POC / "notes" / "Bluetooth & Wi-Fi.txt", "data/podium/disk/Notes/Bluetooth & Wi-Fi.txt", 0o644),
     (POC / "S90conduit", "etc/init.d/S90conduit", 0o755),
@@ -85,6 +91,17 @@ BUILT = [
     # raw gadget: the guest's own USB controller on the real port (usb_bridge.c)
     (CACHE / "kmod" / "raw_gadget.ko", "data/podium/kmod/raw_gadget.ko", 0o644),
 ]
+
+# Staged when present, skipped otherwise: the ARM build of yt-dlp that
+# podium-youtube drives (poc/fetch-youtube-tools.sh puts it in the cache).
+OPTIONAL = [
+    (CACHE / "media-tools" / "yt-dlp", "data/bin/yt-dlp", 0o755),
+]
+
+
+def staged_files() -> list[tuple[Path, str, int]]:
+    """Every file to stage: BUILT, plus each OPTIONAL entry that exists."""
+    return BUILT + [entry for entry in OPTIONAL if entry[0].exists()]
 
 OSOS_HEADER = {0x800: "5.5G (2048-byte sectors)", 0x200: "5G (512-byte sectors)"}
 ROCKBOX_HEADER = 8          # rockbox.ipod: 4-byte checksum + 4-byte model tag
@@ -222,7 +239,7 @@ def main() -> int:
         put(stage, "data/podium/guest/osos.bin", osos, 0o644)
         put(stage, "data/podium/guest/firmware.bin", firmware, 0o644)
         put(stage, "data/podium/rb/rockbox.bin", from_rockbox(args.rockbox, stage), 0o644)
-        for src, rel, mode in BUILT:
+        for src, rel, mode in staged_files():
             put(stage, rel, src.read_bytes(), mode)
         stage_owner_key(stage, args.key)
         stage_radio_firmware(stage, args.radio_firmware)

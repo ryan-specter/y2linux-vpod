@@ -396,7 +396,7 @@ static void walk(const char *dir, uint32_t media, int depth)
         if (snprintf(p, sizeof(p), "%s/%s", dir, e->d_name) >= (int)sizeof(p)) continue;
         if (stat(p, &st)) continue;
         if (S_ISDIR(st.st_mode)) walk(p, media, depth + 1);
-        else if (S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size < 0xffffffffLL)
+        else if (S_ISREG(st.st_mode) && st.st_size > 0)
             add_file(p, e->d_name, (uint32_t)st.st_size, media);
     }
     closedir(d);
@@ -573,6 +573,23 @@ static int link_file(const char *target, const char *link)
     return symlink(target, link) ? -1 : 0;
 }
 
+/* Put one tag-tree link under dir: "NN Title.ext", or "NN Title (id).ext"
+ * when that name is taken, because two files can carry the same tags.
+ * Returns 1 when the link exists afterwards, 0 when the name would not fit
+ * or the link could not be made. */
+static int put_link(const char *dir, unsigned nn, const char *title, const char *ext,
+                    int id, const char *target)
+{
+    char link[1600];
+    int n = snprintf(link, sizeof link, "%s/%02u %s.%s", dir, nn, title, ext);
+    if (n < 0 || n >= (int)sizeof link) return 0;
+    if (access(link, F_OK) == 0) {
+        n = snprintf(link, sizeof link, "%s/%02u %s (%04d).%s", dir, nn, title, id, ext);
+        if (n < 0 || n >= (int)sizeof link) return 0;
+    }
+    return link_file(target, link) == 0;
+}
+
 /* Build the tag view under dir. Each track becomes one absolute symlink per
  * tree, so the view costs no space and follows every rebuild. Returns the
  * number of links made, -1 when a directory cannot be created. */
@@ -582,7 +599,7 @@ static int write_views(const char *dir)
     for (int i = 0; i < n_tracks; i++) {
         const struct track *t = &tracks[i];
         char artist[128], album[128], genre[128], title[128];
-        char target[1200], path[1300], link[1400];
+        char target[1200], path[1300];
         unsigned nn = t->number ? t->number : (unsigned)i + 1;
         path_component(artist, sizeof artist, t->artist[0] ? t->artist : "Unknown Artist", "Unknown Artist");
         path_component(album, sizeof album, t->album[0] ? t->album : "Unknown Album", "Unknown Album");
@@ -591,16 +608,10 @@ static int write_views(const char *dir)
         if (!realpath(t->path, target)) continue;
         snprintf(path, sizeof path, "%s/Artists/%s/%s", dir, artist, album);
         if (make_dirs(path)) return -1;
-        snprintf(link, sizeof link, "%s/%02u %s.%s", path, nn, title, t->ext);
-        /* Two files can carry the same tags: keep both, the track id tells
-         * them apart. */
-        if (access(link, F_OK) == 0) snprintf(link, sizeof link, "%s/%02u %s (%04d).%s", path, nn, title, i + 1, t->ext);
-        if (!link_file(target, link)) made++;
+        if (put_link(path, nn, title, t->ext, i + 1, target)) made++;
         snprintf(path, sizeof path, "%s/Genres/%s", dir, genre);
         if (make_dirs(path)) return -1;
-        snprintf(link, sizeof link, "%s/%02u %s.%s", path, nn, title, t->ext);
-        if (access(link, F_OK) == 0) snprintf(link, sizeof link, "%s/%02u %s (%04d).%s", path, nn, title, i + 1, t->ext);
-        if (!link_file(target, link)) made++;
+        if (put_link(path, nn, title, t->ext, i + 1, target)) made++;
     }
     return made;
 }

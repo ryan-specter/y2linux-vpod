@@ -15,16 +15,58 @@ start)
     mkdir -p /data/podium/logs
     chmod 700 /data/podium /data/podium/logs || exit 1
 
-    # A flashed system image carries the vPod's files in /usr/share/podium/
-    # seed (make-flash-package.py), because /data is not flashed by every
-    # package (the "preserve data" one keeps it). They are copied to
-    # /data/podium once per image: STAMP names the build that is there.
+    # A flashed or updated system image carries the vPod's files in
+    # /usr/share/podium/seed (make-flash-package.py), because /data is not
+    # written by every flash and never by an update. They are installed once
+    # per image (STAMP names the build that is there), like a package
+    # manager's configuration files: SUMS lists each file's checksum, and the
+    # previous image's list (.seed-sums) tells a default the owner left alone
+    # (replaced by the new one) from one they changed (an iPod software they
+    # installed) or removed (the ssh_no flag, to keep SSH on), which stays as
+    # it is. Flags are first-boot defaults only. Without a previous list (a
+    # first boot, or a player from before the lists), a file is replaced unless
+    # the owner kept a .prev beside it (their own iPod software).
     SEED=/usr/share/podium/seed
     if [ -f "$SEED/STAMP" ] && ! cmp -s "$SEED/STAMP" /data/podium/.seed-stamp; then
-        if cp -a "$SEED/podium/." /data/podium/; then
+        if [ -f "$SEED/SUMS" ]; then
+            first=; [ -f /data/podium/.seed-stamp ] || first=1
+            old=/data/podium/.seed-sums; [ -f "$old" ] || old=/dev/null
+            kept=0
+            while read -r sum rel; do
+                dst=/data/podium/$rel
+                was=$(awk -v r="$rel" '$2 == r { print $1; exit }' "$old")
+                case $rel in
+                flags/*) [ -n "$first" ] || continue ;;
+                esac
+                if [ -e "$dst" ]; then
+                    if [ -n "$was" ]; then
+                        [ "$(sha256sum "$dst" | cut -d' ' -f1)" = "$was" ] || { kept=$((kept + 1)); continue; }
+                    elif [ -e "$dst.prev" ]; then
+                        kept=$((kept + 1)); continue
+                    fi
+                elif [ -n "$was" ]; then
+                    kept=$((kept + 1)); continue           # the owner removed it
+                fi
+                mkdir -p "$(dirname "$dst")" && cp -a "$SEED/podium/$rel" "$dst.seed" && mv "$dst.seed" "$dst"
+            done < "$SEED/SUMS"
+            cp "$SEED/SUMS" /data/podium/.seed-sums
+            cp "$SEED/STAMP" /data/podium/.seed-stamp
+            echo "podium: installed the vPod files of $(cat "$SEED/STAMP") (kept $kept of the owner's)" > /dev/kmsg
+        elif cp -a "$SEED/podium/." /data/podium/; then
             cp "$SEED/STAMP" /data/podium/.seed-stamp
             echo "podium: installed the vPod files of $(cat "$SEED/STAMP")" > /dev/kmsg
         fi
+    fi
+
+    # Modular overlay guard: snapshot Iridium files on first boot, or check
+    # and restore Iridium additions if an upstream Y2Linux/Reborn update
+    # replaced rootfs components while keeping /data.
+    REPAIR=/data/iridium/repair.sh
+    [ -x /usr/bin/iridium-repair ] && [ ! -x "$REPAIR" ] && REPAIR=/usr/bin/iridium-repair
+    if [ -x /usr/bin/iridium-repair ] && [ ! -f /data/iridium/overlay/MANIFEST ]; then
+        /usr/bin/iridium-repair snapshot >/dev/null 2>&1 || :
+    elif [ -x "$REPAIR" ] && [ -f /data/iridium/overlay/MANIFEST ]; then
+        "$REPAIR" check --quiet || "$REPAIR" repair >/dev/null 2>&1 || :
     fi
 
     # The MTP responder creates the shared USB gadget asynchronously. S20 can
@@ -35,15 +77,37 @@ start)
     # Owner key: this Y2Linux starts its SSH server only when root has an
     # authorized key, and /root/.ssh is a link to /data/ssh/authorized_keys.d.
     # A system image flashed over an older data partition has none there, so
-    # SSH never starts. The vPod build carries the owner's public key; it is
-    # installed only when no key exists (a key the owner set is never replaced).
+    # SSH never starts. The owner build carries the owner's public key; add it
+    # when it is missing, and never replace a key the owner already has. This
+    # makes the key work after a preserve-data flash too, not only on a first
+    # install with a fresh data partition.
     OWNER_KEY=/usr/share/podium/owner_key.pub
     KEYS=/data/ssh/authorized_keys.d
-    if [ -s "$OWNER_KEY" ] && ! [ -s "$KEYS/authorized_keys" ]; then
+    if [ -s "$OWNER_KEY" ]; then
         mkdir -p "$KEYS" && chmod 700 /data/ssh "$KEYS" &&
-            cp "$OWNER_KEY" "$KEYS/authorized_keys" && chmod 600 "$KEYS/authorized_keys" &&
+            touch "$KEYS/authorized_keys" && chmod 600 "$KEYS/authorized_keys" &&
+            { grep -qxF -f "$OWNER_KEY" "$KEYS/authorized_keys" 2>/dev/null ||
+              cat "$OWNER_KEY" >> "$KEYS/authorized_keys"; } &&
             chown -R 0:0 /data/ssh &&
             echo "podium: installed the owner's SSH key" > /dev/kmsg
+    fi
+
+    # --ssh-on is an owner build. A preserve-data flash keeps the previous
+    # image's manual ssh_no flag, which would otherwise leave the listeners
+    # off despite the key above. The marker is only in an image built with
+    # --ssh-on; public images keep the owner's flag untouched.
+    if [ -f /usr/share/podium/ssh_on ]; then
+        rm -f /data/podium/flags/manual/ssh_no
+        [ -x /usr/bin/podium-flags ] && /usr/bin/podium-flags apply >/dev/null 2>&1 || :
+    fi
+
+    # A package without an owner key still needs a way in: make a random SSH
+    # password on first boot and show it in Podium > Tools > SSH access. With
+    # an existing credential, reapply it after a rootfs update replaced
+    # /etc/shadow. An owner key alone leaves the stock key-only policy.
+    if [ -x /usr/bin/podium-ssh ]; then
+        /usr/bin/podium-ssh ensure >> /data/podium/logs/ssh.log 2>&1 || \
+            echo "podium: SSH credentials were not prepared" > /dev/kmsg
     fi
 
     # Keep the USB controller out of runtime suspend. When it suspends, a
@@ -67,7 +131,14 @@ start)
             ip address add 10.42.0.1/24 dev usb0 2>/dev/null || :
         # Dropbear binds its listening address at startup, so restart it after
         # the address exists; otherwise it can remain unbound after the race.
-        /etc/init.d/S50dropbear restart >/dev/null 2>&1 || :
+        # The watcher applies the file flags (ssh_no/ssh_usb_no) and chooses
+        # the listeners: the platform's key-only supervisor, or the Podium
+        # password listeners when podium-ssh enabled them.
+        if [ -x /usr/bin/podium-flags ]; then
+            /usr/bin/podium-flags apply >/dev/null 2>&1 || :
+        else
+            /etc/init.d/S50dropbear restart >/dev/null 2>&1 || :
+        fi
         {
             echo "late usb setup uptime $(cat /proc/uptime)"
             ip -br link show usb0
@@ -132,19 +203,50 @@ start)
     start-stop-daemon -K -x /usr/libexec/reborn-supervise 2>/dev/null || :
     start-stop-daemon -K -x /sbin/reborn-splash 2>/dev/null || :
     start-stop-daemon -K -x /usr/libexec/reborn-splash 2>/dev/null || :
+    start-stop-daemon -K -x /usr/bin/iridium-splash 2>/dev/null || :
 
     # The vPod drive's path for the front end (the card's vPod partition or
     # the drive file); absent without a drive.
     podium-drive path > /run/podium-drive 2>/dev/null || rm -f /run/podium-drive
 
+    # The selector has no writer on the vPod drive, so expose its data
+    # volume at the MTP responder's data path now. If the responder was
+    # already started it may keep its old storage view until the next USB
+    # connection; a desktop or guest start takes this share away through
+    # iridium-vpod's normal ownership rules.
+    if [ -x /usr/bin/iridium-vpod ] && ! pidof podium-emulator >/dev/null 2>&1; then
+        /usr/bin/iridium-vpod share >/dev/null 2>&1 || :
+    fi
+
+    # Keep iTunesDB in step with the vPod volume. The watcher handles files
+    # dropped into Import/ and repairs a zero-byte database left by an
+    # interrupted sync; it deliberately does nothing while a guest runtime
+    # owns the disk. One copy only.
+    if [ -x /usr/bin/iridium-library ]; then
+        /usr/bin/iridium-library stop >/dev/null 2>&1 || :
+        setsid /usr/bin/iridium-library watch </dev/null \
+            >>/data/podium/logs/library.log 2>&1 &
+    fi
+
     # The Bluetooth notes' text for the iPod's Notes reader (podium-radio-ctl).
-    /usr/bin/podium-radio-ctl notes-render > /dev/null 2>&1 &
 
     # USB disk mode by itself (iTunes sync, Rockbox drag and drop). It is not
     # stopped with the conduit: it is what stops and restarts the conduit.
     if [ -x /usr/bin/podium-usbd ]; then
         # podium-usbd keeps one copy itself (its pid file).
         /usr/bin/podium-usbd > /dev/null 2>&1 &
+    fi
+    # File flags (ssh_no, ssh_usb_no, future debug switches) are applied by
+    # the watcher; S51 starts it at boot, and this covers an older data
+    # partition whose init set has no S51 yet. The watcher keeps one copy.
+    if [ -x /usr/bin/podium-flags ]; then
+        setsid /usr/bin/podium-flags watch </dev/null >/dev/null 2>&1 &
+    fi
+    # Persistent Gemini Companion (:7420/setup & voice service) runs cleanly in
+    # ~430 kB RAM regardless of whether the selector, vPod, or Desktop is active.
+    if [ -x /usr/bin/iridium-voice ] && [ ! -e /data/iridium/gemini-off ] && ! pidof iridium-voice >/dev/null; then
+        mkdir -p /run/iridium /data/podium/logs
+        setsid /usr/bin/iridium-voice daemon --port 7420 </dev/null >>/data/podium/logs/voice.log 2>&1 &
     fi
     # One conduit only: a second start while one runs would add another
     # copy, and the copies fight over the screen, the keys and the guest.
@@ -159,6 +261,7 @@ stop)
     # Every copy, not just the one in the pid file (see start).
     start-stop-daemon -K -p /run/podium-conduit.pid 2>/dev/null || :
     for p in $(pidof podium-conduit); do kill "$p"; done
+    [ -x /usr/bin/iridium-library ] && /usr/bin/iridium-library stop >/dev/null 2>&1 || :
     ;;
 restart)
     "$0" stop

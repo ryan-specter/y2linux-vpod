@@ -385,7 +385,7 @@ def main() -> int:
         inst.put(stage, "data/podium/guest/osos.bin", osos, 0o644)
         inst.put(stage, "data/podium/guest/firmware.bin", firmware, 0o644)
         inst.put(stage, "data/podium/rb/rockbox.bin", inst.from_rockbox(args.rockbox, stage), 0o644)
-        for src, rel, mode in inst.BUILT:
+        for src, rel, mode in inst.staged_files():
             inst.put(stage, rel, src.read_bytes(), mode)
         if not args.no_owner_key:       # a public package carries nobody's key
             inst.stage_owner_key(stage, args.key)

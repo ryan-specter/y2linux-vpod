@@ -22,7 +22,7 @@ draws or reads input.
 - `S90conduit` — init script installed as `/etc/init.d/S90conduit`. It stops
   the stock interface's supervisor and both early splash processes, then starts the
   conduit.
-- `podium-conduit` — compiled binary, produced from the source above.
+- `podium-conduit` — the built binary (not in git; `tools/build-poc.sh`).
 - `podium-emulator.c` — the runtime front end. It starts the guest, presents
   its 320x240 frames at 480x360, and forwards the wheel and buttons.
 - `podium-emulator` — compiled front end, installed at
@@ -32,13 +32,12 @@ draws or reads input.
 
 ## Build
 
-The cross compiler is expected outside git, in
-`firmware/.cache/tools/arm-gnu-toolchain-*/bin/arm-none-linux-gnueabihf-gcc`.
+`tools/build-poc.sh` builds this program, the front end, the library, the
+radio menus and the runtime for ARMv7, statically. It uses a cross compiler on
+`PATH` or a Debian container, and its outputs stay out of git.
 
 ```sh
-arm-none-linux-gnueabihf-gcc -O2 -static -Wall -Wextra \
-    -o firmware/poc/podium-conduit firmware/poc/podium-conduit.c
-arm-none-linux-gnueabihf-strip firmware/poc/podium-conduit
+tools/build-poc.sh
 ```
 
 ## Development runtime test
@@ -113,16 +112,12 @@ arrives, and draws `GUEST STOPPED` if the runtime exits without one.
 
 ### Current guest state
 
-The locally available 5.5G RetailOS image boots, creates its task set, and
-reads the virtual volume, but it has not presented a frame yet. An earlier
-interpreter run eventually jumped to the boot-ROM address `0x0f000100`; the
-JIT run is still in the task and driver startup at the tested twelve seconds
-of wall time, which is only about 1.8 seconds of guest time. The main
-remaining blocker is therefore first-boot time, not an immediate fault: the
-32 MB volume and the firmware partition are read during this pass at the
-emulated CPU's speed.
+The 5.5G RetailOS image boots and presents frames; `docs/RUNTIME-HAL.md`
+records the measurements (11 s cold boot to the first frame on the shipping
+trap path). A first boot after flashing is slower than that, because the guest
+reads its 32 MB volume and firmware partition at emulated CPU speed.
 
-The JIT now runs on this kernel. The guest cannot map the lowest 8 KiB, so
+The JIT runs on this kernel. The guest cannot map the lowest 8 KiB, so
 the generated code checks every guest load/store against `0x2000` and takes
 the bus path for page 0; the interpreter remains available with
 `PODIUM_INTERP=1`. The frame pipe, scaler and input path are verified with a
@@ -166,9 +161,6 @@ USB with the key embedded in `Y2DATA.img`; the conduit log is at
 
 - The conduit does not handle audio, power, storage or networking. Y2Linux
   starts those services first.
-- The emulator front end does not decode audio, and the guest runtime is not
-  part of the flashable package. `podium-emulator-test` remains only a
-development harness for the panel/input seam.
-- The guest has not yet reached its first frame; it is still in early boot.
-  The observed bad-pc stop at `0x50503530` and the JIT's low-memory assumption
-  are tracked as the next runtime work.
+- The emulator front end does not decode audio.
+- `podium-emulator-test` remains only a development harness for the
+  panel/input seam.

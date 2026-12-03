@@ -160,6 +160,9 @@ modes add or remove functions instead of replacing the link:
 - Adding or removing a function needs the gadget unbound and bound again, so
   the computer sees one disconnect and reconnect (about two seconds); the SSH
   link returns by itself.
+- `ssh_no` and `ssh_usb_no`, files on the card or in `/data/podium`, turn SSH
+  off entirely or keep it on Wi-Fi only; the second leaves the USB port to the
+  guest. Both take effect at the next conduit start.
 
 ## 8. Trap cost and user_debug
 

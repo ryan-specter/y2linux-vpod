@@ -1,0 +1,162 @@
+# Click-wheel games: bundles, layouts and the runtime boundary
+
+A click-wheel game is an ARM program with its resources, artwork and a manifest,
+sold through the store as one `.ipg` download. The `.ipg` is a zip archive; on
+the player the same bundle is a directory whose root holds `Manifest.plist`.
+The iPod discovers games by scanning that directory. There is no iTunesDB row
+for them, and no host service has to run while a game is played.
+
+This document states what the volume must look like, how a bundle gets there,
+and which part of playing one the current runtime can and cannot do.
+
+## 1. What is on the volume
+
+| Family | Directory |
+|---|---|
+| iPod Video 5G / 5.5G | `iPod_Control/Games` |
+| iPod Classic 6G / 7G, nano 3G / 4G / 5G | `iPod_Control/Games_RO` |
+
+Each game is one directory below that, for example:
+
+```
+iPod_Control/Games_RO/com.popcap.zuma/
+    Manifest.plist
+    Executables/zuma.bin
+    Executables/zuma.sinf       (encrypted downloads only)
+    iTunesArtwork
+    ...
+```
+
+`Manifest.plist` is the record the player reads. The fields this layer uses:
+
+| Key | Meaning |
+|---|---|
+| `name` | the title shown in the Games menu |
+| `GUID` | the game's identity; the player keys save data by it |
+| `Version` | the game's version |
+| `ExecutablePath` | path to the ARM executable, relative to the bundle root |
+| `DRM` | `true` when the executable is protected |
+
+The directory name does not have to match the title. It does have to be unique
+and safe on FAT32; `podium-games` uses the GUID and replaces every other
+character with `_`.
+
+## 2. Encrypted and unencrypted bundles
+
+The executable of a store download is encrypted, and `Executables/*.sinf`
+carries the signature that the player's FairPlay path validates before it
+decrypts and runs the game. An unencrypted bundle has a plain executable, no
+`.sinf`, and `DRM` false.
+
+`podium-games` copies either kind byte for byte and records which one it is. It
+does not decrypt, re-sign or patch a game. That boundary is deliberate: the
+decryption key belongs to the player's secure identity, and a tool that
+invented one would produce a bundle no real player would accept.
+
+An encrypted game can therefore be stored and synced now. Whether it runs is a
+property of the guest OS and its crypto path, not of the copy.
+
+## 3. Installing a bundle
+
+`podium-games` installs from the `.ipg` zip or from an already unpacked folder:
+
+```sh
+# A mounted vPod volume (disk mode, or the folder disk on the player)
+podium-games --root /Volumes/IPOD --layout classic install Zuma.ipg
+
+# The 5G/5.5G layout
+podium-games --root /Volumes/IPOD --layout video install Bejeweled.ipg
+
+podium-games --root /Volumes/IPOD list
+podium-games --root /Volumes/IPOD verify
+podium-games --root /Volumes/IPOD remove com.popcap.zuma
+```
+
+- `--root` defaults to `PODIUM_GAMES_ROOT`, then `/media/iPod`, then the
+  folder disk at `/data/podium/disk`.
+- `--layout auto` (the default) follows `/data/podium/usb-identity` and the
+  directories already present on the volume. If neither exists it refuses and
+  asks for `--layout`; guessing would put the game where the firmware does not
+  look.
+- `--force` replaces an installed game with the same GUID, and recovers a
+  replacement that a crash interrupted between its two renames.
+- `install` refuses zip members that are absolute or contain `..`, and refuses
+  an `ExecutablePath` that climbs out of the bundle, so a crafted `.ipg`
+  cannot write or point outside the game directory.
+- The new tree is staged on the volume and renamed into place, so an
+  interrupted copy is never visible as a game.
+
+The tool needs `unzip`, `awk`, `sed` and a POSIX shell. The player ships all of
+them; `firmware/poc/tests/test-games.sh` runs the same checks on a workstation,
+and an earlier revision of it also ran over SSH on the Y2.
+
+### The iTunes path
+
+iTunes is expected to perform the same unpacking when it syncs an authorised
+game: it writes the bundle below `Games_RO` (Classic/nano) or `Games` (Video)
+and the firmware finds it on the next scan. That path was not exercised in
+this pass; the volume layout is the part this tool can check. `podium-games`
+is for bundles iTunes will not take: an unauthorised library, a preserved
+archive, or a bundle copied from another player. The volume layout is
+identical either way, so a game installed by one route is visible to the
+other.
+
+## 4. What runs today, and what does not
+
+| Part | State |
+|---|---|
+| Bundle format, both layouts, install/list/verify/remove | implemented and tested |
+| Sync through disk mode (`podium-usb`) | the volume is a normal iPod disk; games are ordinary files on it |
+| Game discovery by a firmware that scans the directory | the Video 5G/5.5G retailOS scan is the model in this tree; Rockbox uses its own plugins and does not read these bundles |
+| Unencrypted game execution | needs a firmware that accepts an unsigned executable; the retail Video image does not |
+| Encrypted game execution | needs the guest's FairPlay decryption; this runtime does not model the player's crypto block, so an encrypted game is stored but cannot be launched here |
+| Classic 7G execution | **not in this tree.** `firmware/runner` executes the PP502x Video platform; the S5L8702 Classic platform is specified in `docs/SYSTEM-MODEL.md` but has no runtime here yet |
+
+The current firmware target is the iPod Video 5G/5.5G. A Classic 7G bundle can
+be prepared on the volume, but there is no Classic OS instance on the player to
+launch it. Claiming otherwise would be a lie about a feature that has not been
+built.
+
+### Performance
+
+Guest ARM code runs natively on the Y2's Cortex-A7 at the guest's own address
+space; there is no instruction translation tax. The expectation is that a
+game's frame rate is bounded by the hardware blocks it uses (the guest's
+display compositor, the audio path and the wheel), not by CPU emulation. No
+game bundle was available for this pass, so no game has been measured on this
+tree; the native execution path is the same one the menus already use.
+
+## 5. The Classic 7G road
+
+The Classic is a different machine, not a different theme:
+
+1. **S5L8702 platform** — ARM926EJ-S at `0x08000000` DRAM, 64 KiB SRAM,
+   1 MiB NOR, the `0x3C……` interrupt/wheel/RNG block, LCD at `0x38200000`,
+   compositor at `0x38900000`, I2S at `0x38400000`, PL080 DMA and CE-ATA.
+   `docs/SYSTEM-MODEL.md` carries the register map and the RTXC task list.
+2. **Boot identity** — SysCfg/NOR identity, the 2.0.5 firmware container and
+   its signature check. The current installer rejects an encrypted Classic
+   firmware because it cannot produce a valid image yet.
+3. **Display and input** — the compositor's layer descriptors, the panel push
+   and the wheel's position/touch protocol. These are the game-visible blocks;
+   menus alone do not prove them.
+4. **Audio** — the Classic decodes in a DSP block. Games with music need that
+   path replaced by Linux PCM, exactly as the Video path already does.
+5. **Games** — once the OS runs, `Games_RO` is already the right layout and
+   `podium-games` needs no change. Encrypted games still need the guest's
+   FairPlay; that is a separate, deliberate boundary.
+
+The storage half is done so that the day the S5L8702 runtime boots, the games
+are already where the OS expects them.
+
+## 6. Reproducing the checks
+
+```sh
+sh firmware/poc/tests/test-games.sh
+```
+
+It builds zip archives in the delivered `.ipg` shape (encrypted, plain,
+one-line manifest, DRM-only, missing executable and unsafe paths), installs
+into both layouts, checks `list`, `verify`, replacement and crash recovery,
+removal, folder installs and a hostile archive, and fails if anything escapes
+the volume.
