@@ -39,6 +39,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -82,6 +83,30 @@ def sha256(p: Path) -> str:
         for block in iter(lambda: f.read(1 << 20), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def sync_manifest_image(manifest: dict, output: Path, filename: str) -> None:
+    """Update every manifest record that describes a repacked image.
+
+    The image may have changed length as well as digest (repacking the boot
+    splash does both).  A flasher that trusts a stale length writes only the
+    first part of a boot image and leaves its ramdisk truncated, so update the
+    payload records used by both the raw and SP Flash Tool paths, and the
+    top-level recovery entry when that image changed.
+    """
+    path = output / filename
+    size = path.stat().st_size
+    digest = sha256(path)
+    for payload in manifest.get("payloads", []):
+        for key in ("raw", "spft"):
+            record = payload.get(key)
+            if isinstance(record, dict) and record.get("file") == filename:
+                record["size_bytes"] = size
+                record["sha256"] = digest
+    recovery = manifest.get("recovery_image")
+    if isinstance(recovery, dict) and recovery.get("file") == filename:
+        recovery["size_bytes"] = size
+        recovery["sha256"] = digest
 
 
 def scatter_rows(path: Path) -> list[dict]:
@@ -265,10 +290,10 @@ def main() -> int:
     config = MtkConfig(loglevel=logging.INFO, gui=None, guiprogress=None)
     mtk = Mtk(config=config, loglevel=logging.INFO)
     da = DaHandler(mtk, logging.INFO)
-    print("waiting for the Y2: connect it switched off")
+    print("waiting for the Y2: connect it switched off", flush=True)
     mtk = da.connect(mtk, ".")
     if mtk is None:
-        print("no connection")
+        print("no connection", flush=True)
         return 1
     mtk = da.configure_da(mtk)
     tmp = HERE / ".readback"
@@ -286,7 +311,7 @@ def main() -> int:
     for name, file, off, size, kind in rows:
         head = read(off, CHECK)
         if len(head) < CHECK:
-            print(f"{name}: cannot read {hex(off)}: stopping, nothing written")
+            print(f"{name}: cannot read {hex(off)}: stopping, nothing written", flush=True)
             return 1
         if kind == "boot":
             ok = head[:8] == b"ANDROID!"
@@ -295,30 +320,30 @@ def main() -> int:
             want = label(file.read_bytes()[:CHECK])
             ok = label(head) == want
             what = f"ext4 labelled {want!r} (found {label(head)!r})"
-        print(f"{name} at {hex(off)}: {'ok' if ok else 'NOT'} {what}")
+        print(f"{name} at {hex(off)}: {'ok' if ok else 'NOT'} {what}", flush=True)
         if not ok:
             # Show what lies at the scatter file's (legacy) address too, so a
             # DA that counts addresses the other way is recognised.
             alt = read(off + 8912896, CHECK)
             print(f"  at the scatter address {hex(off + 8912896)}: starts {alt[:8]!r},"
-                  f" ext4 label {label(alt)!r}")
-            print("stopping, nothing written")
+                  f" ext4 label {label(alt)!r}", flush=True)
+            print("stopping, nothing written", flush=True)
             return 1
     if check_only:
-        print("check only: nothing written")
+        print("check only: nothing written", flush=True)
         return 0
 
     for name, file, off, size, kind in rows:
-        print(f"writing {file.name} to {name} ({hex(off)}, {size} bytes)")
+        print(f"writing {file.name} to {name} ({hex(off)}, {size} bytes)", flush=True)
         if not mtk.daloader.writeflash(addr=off, length=size, filename=str(file), parttype="user"):
-            print(f"{name}: write failed")
+            print(f"{name}: write failed", flush=True)
             return 1
         back = read(off, VERIFY)
         if back != file.read_bytes()[:VERIFY]:
-            print(f"{name}: read-back differs")
+            print(f"{name}: read-back differs", flush=True)
             return 1
-        print(f"{name}: written and verified")
-    print("done: unplug the Y2 and press Power")
+        print(f"{name}: written and verified", flush=True)
+    print("done: unplug the Y2 and press Power", flush=True)
     return 0
 
 
@@ -417,11 +442,13 @@ def main() -> int:
     starts = check_release(release)
     manifest = json.loads((release / "manifest.json").read_text())
     version = manifest.get("release_version", "unknown")
-    # Iridium-<version>-first-flash: the release's name with the product's.
-    name = release.name.replace("Y2Linux-", "Iridium-").replace(
+    # Iridium-<version>-first-flash: handle both Y2Linux-*-first-install and
+    # re-packaging an earlier Iridium-*-rN-first-flash input folder cleanly.
+    name = re.sub(r"-r\d+-first-flash$", f"-r{args.iridium_revision}-first-flash", release.name)
+    name = name.replace("Y2Linux-", "Iridium-").replace(
         "-first-install", f"-r{args.iridium_revision}-first-flash")
     if name == release.name:
-        name += f"-iridium-r{args.iridium_revision}"
+        name += f"-r{args.iridium_revision}-first-flash"
     out = args.out.resolve() / name
     if out.exists():
         raise SystemExit(f"{out} exists: remove it first")
@@ -491,16 +518,16 @@ def main() -> int:
         data_note = f"{b} desktop entries at /data/iridium/desktop"
         print(f"Y2DATA.img: {a} release entries + {data_note}")
 
-    # The release's checksums and manifest describe the images; bring the
-    # changed one up to date so the release's own checks still pass.
-    changed = {IMAGES[part] for part in ("ANDROID", "BOOTIMG", "RECOVERY")}
+    # The repacked images differ in both digest and length from the release
+    # manifest.  Update every record a flasher may read, including the
+    # top-level recovery entry; a stale length truncates a boot image's
+    # ramdisk and leaves the player at its splash.
+    m = json.loads((out / "manifest.json").read_text())
+    changed = [IMAGES[part] for part in ("ANDROID", "BOOTIMG", "RECOVERY")]
     if data_note:
-        changed.add("Y2DATA.img")
-    text = (out / "manifest.json").read_text()
-    for p in manifest["payloads"]:
-        if p["raw"]["file"] in changed:
-            text = text.replace(p["raw"]["sha256"], sha256(out / p["raw"]["file"]))
-    m = json.loads(text)
+        changed.append(IMAGES["USRDATA"])
+    for filename in changed:
+        sync_manifest_image(m, out, filename)
     m["vpod"] = {"stamp": stamp, "files": n, "built": datetime.date.today().isoformat(),
                  "note": "system image carries the vPod; for the owner's own player"}
     m["iridium"] = {"release_version": iversion, "update_sequence": seq,

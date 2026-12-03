@@ -14,6 +14,7 @@
  * restored so the conduit sees the panel it left.
  */
 #define _GNU_SOURCE
+#define _FILE_OFFSET_BITS 64
 #define EGL_EGLEXT_PROTOTYPES 1
 #define GL_GLEXT_PROTOTYPES 1
 

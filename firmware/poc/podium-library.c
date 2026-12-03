@@ -670,13 +670,35 @@ static int ingest(const char *dir, const char *dest)
     return moved;
 }
 
+/* Resolve the iPod DB location (:...:) and manifest relative path for track t.
+ * When tracks[i].path already lives under `disk` (an in-place vPod volume sync),
+ * point iTunesDB straight at the existing file so sync avoids duplicating audio
+ * into iPod_Control/Music. Tracks outside `disk` use Fnn/PODnnnn virtual paths. */
+static void track_location(int i, const struct track *t, const char *disk,
+                           size_t dlen, char *colon, size_t cn, char *slash, size_t sn)
+{
+    if (dlen > 0 && strncmp(t->path, disk, dlen) == 0 && t->path[dlen] == '/') {
+        const char *rel = t->path + dlen + 1;
+        snprintf(slash, sn, "%s", rel);
+        colon[0] = ':';
+        size_t o = 1;
+        for (const char *p = rel; *p && o + 1 < cn; p++)
+            colon[o++] = (*p == '/') ? ':' : *p;
+        colon[o] = 0;
+        return;
+    }
+    ipod_name(i, t, colon, cn, slash, sn);
+}
+
 /* Write the database and the manifest atomically (temporary file + rename). */
 static int write_outputs(const char *disk, const char *manifest)
 {
     uint32_t mac = (uint32_t)time(NULL) + MAC_EPOCH;
     struct buf b = { 0 };
-    char colon[128], slash[128], path[1200], tmp[1300];
+    char colon[1024], slash[1024], path[1200], tmp[1300];
     FILE *mf;
+    size_t dlen = strlen(disk);
+    while (dlen > 1 && disk[dlen - 1] == '/') dlen--;
 
     size_t db = rec_start(&b, "mhbd", 0x68);
     u32(&b, 1); u32(&b, 0x0d); u32(&b, 2); u64(&b, 0x5eed5eed5eed5eedull); u16(&b, 2);
@@ -687,7 +709,7 @@ static int write_outputs(const char *disk, const char *manifest)
     rec_header_end(&b, sd, 0x60);
     list_header(&b, "mhlt", (uint32_t)n_tracks);
     for (int i = 0; i < n_tracks; i++) {
-        ipod_name(i, &tracks[i], colon, sizeof(colon), slash, sizeof(slash));
+        track_location(i, &tracks[i], disk, dlen, colon, sizeof(colon), slash, sizeof(slash));
         mhit(&b, FIRST_TRACK_ID + (uint32_t)i, &tracks[i], colon, mac);
     }
     rec_end(&b, sd);
@@ -729,7 +751,7 @@ static int write_outputs(const char *disk, const char *manifest)
     snprintf(tmp, sizeof(tmp), "%s.tmp", manifest);
     if (!(mf = fopen(tmp, "w"))) { perror("podium-library: manifest"); return -1; }
     for (int i = 0; i < n_tracks; i++) {
-        ipod_name(i, &tracks[i], colon, sizeof(colon), slash, sizeof(slash));
+        track_location(i, &tracks[i], disk, dlen, colon, sizeof(colon), slash, sizeof(slash));
         fprintf(mf, "%s\t%s\n", slash, tracks[i].path);
     }
     if (fclose(mf) || rename(tmp, manifest)) { perror("podium-library: manifest"); return -1; }

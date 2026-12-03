@@ -25,6 +25,10 @@
 #                                              inside the SD card's tree made
 #                                              the responder drop the SD card.
 #   iridium-vpod unshare                       take that folder away again
+#   iridium-vpod bind DIR                      prepare standard media folders under DIR
+#   iridium-vpod sync                          ingest Add-to-iPod into the volume and
+#                                              rebuild SysInfo, iTunesDB and views
+#                                              without duplicating tracks
 #
 # Only one read-write user at a time: "mount" and disk mode take the MTP
 # share away first, and "share" refuses while anything else has the drive.
@@ -123,6 +127,66 @@ busy() {
     return 1
 }
 
+# Prepare standard shared media folders inside a mounted volume directory.
+prepare_dirs() {
+    mkdir -p "$1/Music" "$1/Audiobooks" "$1/Videos" "$1/Photos" "$1/Add-to-iPod" \
+             "$1/iPod_Control/Music" "$1/iPod_Control/Device" "$1/iPod_Control/iTunes" 2>/dev/null || :
+}
+
+# Sync /media/sd/Add-to-iPod and the vPod volume's own Music/Audiobooks/iPod_Control
+# in place (no file duplication) into iTunesDB, SysInfo, and library-views.
+do_sync() {
+    guest_running && { log "sync refused while an iPod system is running"; return 1; }
+    [ -f /run/podium-usb.disk ] && { log "sync refused while USB disk mode is active"; return 1; }
+
+    mnt=
+    temp_mnt=0
+    if grep -q " $SHARE vfat rw" /proc/mounts 2>/dev/null; then
+        mnt=$SHARE
+    else
+        mnt=/run/iridium/vpod-sync
+        do_mount "$mnt" rw 0 0 || return 1
+        temp_mnt=1
+    fi
+
+    prepare_dirs "$mnt"
+    [ -x /usr/bin/podium-usb ] && /usr/bin/podium-usb write-sysinfo "$mnt" >/dev/null 2>&1 || :
+
+    # Move audio dropped on the microSD card (/media/sd/Add-to-iPod) onto the
+    # vPod volume's Music folder (one copy) and rebuild iTunesDB + tag views.
+    if [ -d /media/sd/Add-to-iPod ]; then
+        for f in /media/sd/Add-to-iPod/*; do
+            [ -f "$f" ] || continue
+            case "$(basename "$f" | tr A-Z a-z)" in
+            *.mp3|*.m4a|*.m4b|*.wav)
+                base=$(basename "$f")
+                dst="$mnt/Music/$base"
+                [ -e "$dst" ] && dst="$mnt/Music/$(date +%s)-$base"
+                mv -f "$f" "$dst" 2>/dev/null || { cp "$f" "$dst" && rm -f "$f"; } || :
+                ;;
+            esac
+        done
+    fi
+
+    if [ -x /usr/bin/podium-library ]; then
+        roots=""
+        for r in "$mnt/Music" "$mnt/Audiobooks" "$mnt/iPod_Control/Music"; do
+            [ -d "$r" ] && roots="$roots $r"
+        done
+        if [ -n "$roots" ]; then
+            # shellcheck disable=SC2086
+            /usr/bin/podium-library --force --ingest "$mnt/Add-to-iPod" \
+                --views /data/podium/library-views \
+                "$mnt" /data/podium/vpod-volume.manifest $roots >> "$LOG" 2>&1 || :
+        fi
+    fi
+
+    sync
+    [ "$temp_mnt" = 1 ] && do_umount "$mnt"
+    log "synced library on $mnt"
+    return 0
+}
+
 case "${1:-}" in
 share)
     mountpoint -q "$SHARE" 2>/dev/null && exit 0
@@ -136,8 +200,10 @@ unshare)
     do_umount "$SHARE"
     exit $?
     ;;
+bind)   [ -n "${2:-}" ] || exit 2; prepare_dirs "$2" ;;
+sync)   do_sync ;;
 mount)  [ -n "${2:-}" ] || exit 2; do_mount "$2" "${3:-ro}" "${4:-0}" "${5:-0}" ;;
 umount) [ -n "${2:-}" ] || exit 2; do_umount "$2" ;;
 offset) offset ;;
-*)      sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+*)      sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

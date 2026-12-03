@@ -85,6 +85,7 @@ void cpu_clock_poll(void);
 /* ---- device bus (dev_soc.c) ---- */
 
 void dev_reset(void);
+void arc_reset_state(void);
 
 /* 1 if addr is in a device address range (not RAM) */
 int dev_decode(uint32_t addr);

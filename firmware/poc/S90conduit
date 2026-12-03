@@ -6,10 +6,35 @@
 # SSH already work when it takes over, so a failure in the conduit leaves a
 # reachable system. The stock interface and its early splash are stopped first; both hold
 # DRM master, and the conduit cannot draw while either one is alive.
+ensure_data_headroom() {
+    rm -f /data/podium/run/guest-dram.bin /data/podium/run/*/guest-dram.bin /data/podium/test/*.img 2>/dev/null
+    free_kb=$(df -Pk /data 2>/dev/null | awk 'NR==2 { print $4 }')
+    case "$free_kb" in ''|*[!0-9]*) return 0;; esac
+    [ "$free_kb" -lt 65536 ] || return 0
+    rm -f /data/podium/run/*.bin /data/podium/run/*/*.bin \
+          /data/iridium/desktop/var/cache/apk/* /data/iridium/desktop/tmp/* \
+          /usr/bin/*.old /usr/bin/*.bak 2>/dev/null
+    for logf in /data/podium/logs/*.log; do
+        [ -f "$logf" ] || continue
+        sz=$(wc -c < "$logf" 2>/dev/null || echo 0)
+        if [ "$sz" -gt 262144 ]; then
+            tail -c 65536 "$logf" > "$logf.tmp" 2>/dev/null && mv -f "$logf.tmp" "$logf"
+        fi
+    done
+}
+
 case "$1" in
 start)
-    [ ! -e /data/system/platform/maintenance-pending ] || exit 1
     mountpoint -q /data || exit 1
+    ensure_data_headroom
+    # Recover schema marker or zero-byte maintenance marker left by an ENOSPC boot.
+    if [ ! -s /data/.y2data-schema ] && { [ -d /data/podium ] || [ -d /data/system ]; }; then
+        echo 1 > /data/.y2data-schema 2>/dev/null || :
+    fi
+    if [ -e /data/system/platform/maintenance-pending ] && [ ! -s /data/system/platform/maintenance-pending ]; then
+        rm -f /data/system/platform/maintenance-pending 2>/dev/null || :
+    fi
+    [ ! -e /data/system/platform/maintenance-pending ] || exit 1
     [ "$(cat /data/.y2data-schema 2>/dev/null)" = 1 ] || exit 1
 
     mkdir -p /data/podium/logs
@@ -58,12 +83,20 @@ start)
         fi
     fi
 
-    # Modular overlay guard: snapshot Iridium files on first boot, or check
-    # and restore Iridium additions if an upstream Y2Linux/Reborn update
+    # Clear any stale device lock left by an abrupt power loss before this boot.
+    if [ ! -f /run/podium-boot-cleaned ]; then
+        : > /run/podium-boot-cleaned
+        rm -f /data/podium/LOCK
+    fi
+
+    # Modular overlay guard: snapshot Iridium files on first boot or whenever a
+    # preserve-data flash / rootfs upgrade installs a new seed stamp; otherwise
+    # check and restore Iridium additions if an upstream Y2Linux/Reborn update
     # replaced rootfs components while keeping /data.
     REPAIR=/data/iridium/repair.sh
     [ -x /usr/bin/iridium-repair ] && [ ! -x "$REPAIR" ] && REPAIR=/usr/bin/iridium-repair
-    if [ -x /usr/bin/iridium-repair ] && [ ! -f /data/iridium/overlay/MANIFEST ]; then
+    if [ -x /usr/bin/iridium-repair ] && { [ ! -f /data/iridium/overlay/MANIFEST ] || \
+        { [ -f /usr/share/podium/seed/STAMP ] && [ "$(cat /usr/share/podium/seed/STAMP 2>/dev/null)" != "$(cat /data/iridium/overlay/.stamp 2>/dev/null)" ]; }; }; then
         /usr/bin/iridium-repair snapshot >/dev/null 2>&1 || :
     elif [ -x "$REPAIR" ] && [ -f /data/iridium/overlay/MANIFEST ]; then
         "$REPAIR" check --quiet || "$REPAIR" repair >/dev/null 2>&1 || :
@@ -201,6 +234,13 @@ start)
 
     start-stop-daemon -K -p /run/reborn/supervisor.pid 2>/dev/null || :
     start-stop-daemon -K -x /usr/libexec/reborn-supervise 2>/dev/null || :
+    if [ -s /run/reborn-splash/pid ]; then
+        kill "$(cat /run/reborn-splash/pid 2>/dev/null)" 2>/dev/null || :
+        for _ in 1 2 3 4 5; do
+            [ -e /run/reborn-splash/pid ] || break
+            sleep 0.1
+        done
+    fi
     start-stop-daemon -K -x /sbin/reborn-splash 2>/dev/null || :
     start-stop-daemon -K -x /usr/libexec/reborn-splash 2>/dev/null || :
     start-stop-daemon -K -x /usr/bin/iridium-splash 2>/dev/null || :

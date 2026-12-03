@@ -93,7 +93,10 @@ uint32_t hle_trap_word(unsigned i) {
 int hle_patch(uint32_t *image, size_t words) {
     const char *e = getenv("HLE");
     int n = 0;
-    if (!e || !*e) return 0;
+    /* Enable native memcpy/memmove HLE hooks by default unless explicitly disabled;
+     * each slot checks exact guest prologue opcodes so non-matching images stay untouched. */
+    if (!e || !*e) e = "memcpy,memmove";
+    if (!strcmp(e, "0") || !strcmp(e, "none")) return 0;
     for (unsigned i = 0; i < sizeof HOOKS / sizeof HOOKS[0] && i < HLE_SLOTS; i++) {
         const struct hook *h = &HOOKS[i];
         size_t w = h->addr / 4;

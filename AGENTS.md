@@ -76,25 +76,29 @@ We are writing this codebase to be read and overseen by humans.
 
 ## 7. More than one agent on one player
 
-Two coding agents work on this project and the same Y2 (the owner runs both).
-They cannot talk to each other; this file and the player are the shared state.
+Multiple coding agents may work on this project and the same Y2. **There are
+no task owners:** no task, file, or subsystem is reserved for any specific
+agent, so any agent can pick up and ship any work immediately without waiting on
+another agent. Coordinate live hardware access through `/data/podium/LOCK` and
+the handoff log below.
 
 **The device lock.** Before anything that stops the guest, restarts the
 conduit, changes the USB gadget, takes the USB port (disk mode, the USB
 bridge), repartitions, or flashes:
 
 ```sh
-ssh root@10.42.0.1 'cat /data/podium/LOCK 2>/dev/null'      # someone else's task?
+ssh root@10.42.0.1 'cat /data/podium/LOCK 2>/dev/null'      # active hardware op?
 ssh root@10.42.0.1 'echo "<agent> <task> $(date +%s)" > /data/podium/LOCK'
 ...
 ssh root@10.42.0.1 'rm -f /data/podium/LOCK'
 ```
 
 A lock older than 30 minutes is stale and may be taken over; say so in the
-handoff log below. **Never overwrite a lock that is younger than that:**
-read it first, and if it names the other agent, wait (poll every 15 s) until
-the file is gone. Two agents restarting the guest at once leave several
-conduits running and make every measurement meaningless (2026-11-30 21:05). Reading logs and status over SSH needs no lock.
+handoff log below. **Never overwrite a lock that is younger than that** while
+another process is actively using the player: read it first, and if it is
+active, wait (poll every 15 s) until the file is gone. Two processes restarting
+the guest at once leave several conduits running and make every measurement
+meaningless (2026-11-30 21:05). Reading logs and status over SSH needs no lock.
 
 **Safe stop.** Stop only `podium-emulator`, `runner-y2` and `aplay`. Never kill
 `podium-usbd`, `podium-radio`, `umtprd` or the y2-platform daemons: MTP's
@@ -1099,39 +1103,27 @@ deployed**; the player still runs the r2 `S90conduit` (`fe20a48d`),
   cached per batch; HLE hooks opt-in (HLE=) and measured no gain;
   /data/podium/test/page0-boot.sh measurement boot.
 
-### Open work, by owner (change the owner here before starting someone else's)
+### Open work
 
-| Item | Owner |
-|---|---|
-| Guest USB bridge: first enumeration, iTunes/Finder seeing the firmware's own iPod | Claude (Freebuff changed `dev_arc` wiring, `usb_bridge.c` and the power pins on 2026-12-02; read that log entry before editing the same files) |
-| Bluetooth native menu, pairing, Bluetooth audio stutter | Claude |
-| Release repo ryan-specter/y2linux-vpod + rom_y2.zip | Claude |
-| Runner performance (profiling, clock, hot paths) | Freebuff |
-| retailOS audio on the folder disk / library import into the vPod drive | Freebuff |
-| Rockbox native Wi-Fi/Bluetooth menus (a real plugin: Rockbox's own lists and keyboard, data from Linux by hypercall; per-build plugin API) | Claude |
-| retailOS native Wi-Fi/Bluetooth rows (hook its menu tables, its own list screens; Linux screens only for PIN/password) | Claude |
-| On-device drive tools (FAT/HFS+ writer) for format, Rockbox updates over Wi-Fi, sync folder, downloads | Claude |
-| Performance regression ("was flying"): measure on the player, find the cause | Claude + Freebuff |
-| RAM-backed DRAM: deploy the memfd runner and record trap cost, scroll, microSD I/O and audio before/after | Freebuff |
-| LXDE/desktop rootfs, Xorg fbdev, libgpod/gtkpod integration | Claude |
-| Piezo clicker, brightness and audio settings in the Iridium/vPod menus | Freebuff |
-| Cast end-to-end on real Cast hardware (test receiver and deterministic Reborn tone path proven 04:32) | unassigned |
-| Flash image with the desktop included | Freebuff |
-| Mic: Classic 6G/7G guests get a Mikey model (I2C 0x72, 8 regs; bias reg0=7, remote mode 0x2f, buttons reg4/reg5) fed by the Y2 microphone; iPod Video guests record through an iAP voice-recorder accessory | unassigned |
-| iTunes library in Rockbox, drag-and-drop sync folder, YouTube downloader framework with tagging | unassigned |
-| HAL: USB at driver level (Linux serves the computer, guest's own USB screens via its USB task) | Claude |
-| HAL: disk at driver level (ATA read/write hooked to pread/pwrite on the vPod partition) | Freebuff (file-disk stall work), Claude reviews |
-| HAL: audio/LCD at driver level (PCM submit to ALSA, frame push to the panel) | unassigned |
-| On-device YouTube: sign-in and playlists, audio download, artwork/tags, import into the iTunesDB so retailOS/Rockbox/iTunes see it | unassigned |
-| Iridium session switch (one tool that moves between iPod systems, Reborn and the desktop; only one runs; USB role per experience) | Claude |
-| Desktop experience: Alpine armv7 root at /data/iridium/desktop (Xorg fbdev, Openbox, lxsession, PCManFM, LXTerminal, tint2, Rhythmbox with libgpod, x11vnc), wheel-as-pointer, Iridium login | Claude |
-| vPod drive in the desktop as a libgpod iPod (loop.ko built for this kernel; partition 2 of mmcblk1p2 at 16 MiB) | Claude |
-| Rename Podium/vPod to Iridium (UI strings and docs first; on-device paths stay until a migration is written) | Claude |
-| Iridium menu settings (brightness, click sound, auto-start, USB role, SSH toggles shown from podium-ssh) | Claude (SSH page itself: Freebuff) |
-| Flash images (SP Flash Tool scatter + mtkclient) with Iridium, guests, Rockbox forks, desktop and Reborn ready on first boot; repo tracking | Claude |
-| Wireless audio sender podium-wireless (AirPlay/RAOP, DLNA, Cast) and its tap | Freebuff |
-| SSH credentials page and default-off SSH with a file/UI enable | Freebuff (podium-ssh); Claude wires the menu row |
-| Debug/performance file switches beyond `ssh_no`/`ssh_usb_no` (consumers in the front end/runtime; the watcher is the extension point) | unassigned |
+No tasks have fixed owners; pick up any item directly:
+
+- Verify guest USB bridge on live Mac/Windows/Linux hosts: first enumeration,
+  iTunes/Finder/Apple Devices/Rhythmbox seeing the firmware's own iPod, and
+  Rockbox USB storage/HID modes.
+- Runner performance & hardware acceleration: profile hot paths, hardware video
+  decoding / GPU acceleration, and multithreaded offloads without breaking guest
+  clock timing or audio playback.
+- Wireless audio: Bluetooth audio stutter tuning and end-to-end verification of
+  AirPlay/DLNA/Cast sender (`podium-wireless`).
+- Rockbox & retailOS native Wi-Fi/Bluetooth menus (in-guest lists/keyboards over
+  hypercalls with Linux menus kept for text/PIN entry).
+- On-device drive tools (FAT/HFS+ format and Rockbox updates over Wi-Fi) and
+  Mac-formatted drive Rockbox support.
+- Mic / accessory emulation: Classic 6G/7G Mikey I2C model (`0x72`) and iPod
+  Video iAP voice-recorder accessory fed by the Y2 microphone.
+- Hardware HAL parity beyond video/audio: ATA read/write driver hooks, S5L8702
+  Classic runtime, and FairPlay/game launch investigations.
+- Debug/performance file switches beyond `ssh_no`/`ssh_usb_no`.
 
 Direction (owner, 2026-11-30): not emulating an iPod. The iPod software runs
 natively and the runner is its HAL: replace device-register traps with hooks

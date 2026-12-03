@@ -1045,22 +1045,153 @@ static void output_page(void)
     }
 }
 
-/* The top page: the two radios and where the music plays. */
+/* USB role, model identity and shared-library sync menu. */
+static void usb_identity_page(void)
+{
+    int sel = 0;
+    for (;;) {
+        char list[2048], ids[16][24];
+        struct item it[MAX_ITEMS];
+        int n = 0;
+
+        list[0] = 0;
+        ctl(list, sizeof(list), NULL, "usb-identity-list", NULL, NULL);
+        for (char *line = strtok(list, "\n"); line; line = strtok(NULL, "\n")) {
+            char *f[4];
+            if (fields(line, f, 4) < 3)
+                continue;
+            int on = f[3] && strstr(f[3], "selected") != NULL;
+            int i = add(it, &n, 1, 'I', on ? "Selected" : f[2], "%s", f[1]);
+            if (i < 0)
+                break;
+            snprintf(ids[i], sizeof(ids[i]), "%.23s", f[0]);
+        }
+        add(it, &n, 1, 'Q', NULL, "Done");
+        int k = choose("iPod model identity", it, n, &sel);
+        if (k < 0 || it[k].tag == 'Q')
+            return;
+        if (act("USB Identity", "Saving model...", NULL, "usb-identity", ids[k], NULL))
+            message("USB Identity", it[k].label, 1500);
+    }
+}
+
+static void usb_page(void)
+{
+    int sel = 0;
+    for (;;) {
+        char out[1024], *f[5] = { "", "", "", "", "" };
+        struct item it[12];
+        int n = 0;
+
+        out[0] = 0;
+        ctl(out, sizeof(out), NULL, "usb-state", NULL, NULL);
+        fields(out, f, 5);
+        const char *port = f[0][0] ? f[0] : "Linux (MTP/SSH)";
+        const char *disk = f[1][0] ? f[1] : "off";
+        const char *pref = f[2][0] ? f[2] : "guest";
+        const char *ident = f[3][0] ? f[3] : "video";
+        const char *serial = f[4][0] ? f[4] : "-";
+
+        add(it, &n, 0, 0, port, "USB port");
+        add(it, &n, 0, 0, serial, "Apple serial");
+        add(it, &n, 1, 's', NULL, "Sync library now");
+        add(it, &n, 1, 'm', strcmp(pref, "linux") == 0 ? "Linux Disk" : "Native iPod",
+            "On connect, use");
+        add(it, &n, 1, 'i', ident, "iPod model");
+        if (strcmp(disk, "off") == 0) {
+            add(it, &n, 1, 'p', NULL, "Export iPod Sync disk");
+            add(it, &n, 1, 'd', NULL, "Export Mass Storage");
+        } else {
+            add(it, &n, 1, 'e', NULL, "Stop USB disk mode");
+        }
+        add(it, &n, 1, 'q', NULL, "Done");
+
+        int k = choose("USB & Sync", it, n, &sel);
+        if (k < 0 || it[k].tag == 'q')
+            return;
+        if (it[k].tag == 's' && act("Sync Library", "Updating iTunesDB & views...", NULL, "library-sync", NULL, NULL))
+            message("Sync Library", "Library updated.", 1800);
+        else if (it[k].tag == 'm')
+            act("USB Mode", "Switching preference...", NULL, "usb-prefer",
+                strcmp(pref, "linux") == 0 ? "guest" : "linux", NULL);
+        else if (it[k].tag == 'i')
+            usb_identity_page();
+        else if (it[k].tag == 'p')
+            act("USB Sync", "Presenting iPod disk...", NULL, "usb-export", "ipod", NULL);
+        else if (it[k].tag == 'd')
+            act("USB Storage", "Presenting mass storage...", NULL, "usb-export", "disk", NULL);
+        else if (it[k].tag == 'e')
+            act("USB Disk", "Detaching disk...", NULL, "usb-export", "off", NULL);
+    }
+}
+
+/* YouTube Music download and playlist sync menu. */
+static void youtube_page(void)
+{
+    int sel = 0;
+    for (;;) {
+        char out[512], *f[3] = { "", "", "" };
+        struct item it[8];
+        int n = 0;
+
+        out[0] = 0;
+        ctl(out, sizeof(out), NULL, "yt-state", NULL, NULL);
+        fields(out, f, 3);
+        const char *tool = f[0][0] ? f[0] : "missing";
+        const char *auth = f[1][0] ? f[1] : "public";
+        const char *saved = f[2][0] ? f[2] : "0";
+
+        add(it, &n, 0, 0, tool, "yt-dlp");
+        add(it, &n, 0, 0, auth, "Sign-in cookies");
+        add(it, &n, 1, 'f', NULL, "Search & download song");
+        add(it, &n, 1, 'u', NULL, "Download URL");
+        add(it, &n, 1, 'p', saved, "Sync saved playlists");
+        add(it, &n, 1, 's', NULL, "Sync library now");
+        add(it, &n, 1, 'q', NULL, "Done");
+
+        int k = choose("YouTube Music", it, n, &sel);
+        if (k < 0 || it[k].tag == 'q')
+            return;
+        if (it[k].tag == 'f') {
+            char q[128] = "";
+            if (enter_text("Search YouTube", q, sizeof(q)) && q[0]) {
+                if (act("YouTube Music", "Fetching top match...", NULL, "yt-search", q, NULL))
+                    message("YouTube Music", "Track added to library.", 2000);
+            }
+        } else if (it[k].tag == 'u') {
+            char u[256] = "";
+            if (enter_text("YouTube URL", u, sizeof(u)) && u[0]) {
+                if (act("YouTube Music", "Downloading audio...", NULL, "yt-url", u, NULL))
+                    message("YouTube Music", "Added to library.", 2000);
+            }
+        } else if (it[k].tag == 'p') {
+            if (act("YouTube Music", "Starting playlist sync...", NULL, "yt-sync", NULL, NULL))
+                message("YouTube Music", "Sync running in background.", 2000);
+        } else if (it[k].tag == 's') {
+            if (act("Sync Library", "Updating iTunesDB & views...", NULL, "library-sync", NULL, NULL))
+                message("Sync Library", "Library updated.", 1800);
+        }
+    }
+}
+
+/* The top page: quick access to radios, audio outputs, USB & Sync, and YouTube. */
 static void top_page(void)
 {
     int sel = 0;
     for (;;) {
         char route[256];
-        struct item it[8];
+        struct item it[12];
         int n = 0;
 
         output_now(route, sizeof(route));
         add(it, &n, 1, 'b', NULL, "Bluetooth");
         add(it, &n, 1, 'w', NULL, "Wi-Fi");
         add(it, &n, 1, 's', NULL, "Wireless audio");
+        add(it, &n, 1, 'u', NULL, "USB & Sync");
+        add(it, &n, 1, 'y', NULL, "YouTube Music");
         add(it, &n, 1, 'a', route, "Music plays on");
         add(it, &n, 1, 'q', NULL, "Done");
-        int k = choose("Wireless", it, n, &sel);
+        int k = choose("Quick Access", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
             return;
         if (it[k].tag == 'b')
@@ -1069,6 +1200,10 @@ static void top_page(void)
             wifi_page();
         if (it[k].tag == 's')
             wireless_page();
+        if (it[k].tag == 'u')
+            usb_page();
+        if (it[k].tag == 'y')
+            youtube_page();
         if (it[k].tag == 'a')
             output_page();
     }
@@ -1116,6 +1251,10 @@ int main(int argc, char **argv)
         wifi_page();
     else if (argc > 1 && !strcmp(argv[1], "wireless"))
         wireless_page();
+    else if (argc > 1 && !strcmp(argv[1], "usb"))
+        usb_page();
+    else if (argc > 1 && !strcmp(argv[1], "youtube"))
+        youtube_page();
     else
         top_page();
     return 0;

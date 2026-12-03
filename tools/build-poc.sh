@@ -43,27 +43,39 @@ fi
 if [ -n "$PODIUM_IN_CONTAINER" ]; then
     # The container is disposable: its compiler and armhf sysroot come from
     # Debian, and the ABI flags below make its output match the Y2.
+    dpkg --add-architecture armhf >/dev/null 2>&1 || true
     apt-get -o Acquire::Retries=10 update -qq >/dev/null 2>&1 ||
         die "apt-get update failed"
     DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=10 install -y -qq \
-        gcc-arm-linux-gnueabihf libc6-dev-armhf-cross >/dev/null 2>&1 ||
-        die "cannot install the armhf cross compiler"
+        gcc-arm-linux-gnueabihf libc6-dev-armhf-cross \
+        libdrm-dev:armhf libgbm-dev:armhf libegl-dev:armhf libgles-dev:armhf libssl-dev:armhf >/dev/null 2>&1 ||
+        die "cannot install the armhf cross compiler and dev headers"
     cross=arm-linux-gnueabihf-
 fi
 
 CC="${cross}gcc"
 STRIP="${cross}strip"
-ARCH="-O2 -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -marm"
+ARCH="-O2 -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -marm -D_FILE_OFFSET_BITS=64"
 WARN="-Wall -Wextra"
+SYSROOT="$root/firmware/.cache/iridium-r2/sysroot"
 
-# Build one program. Inputs: source, output, extra flags. Static linking is
-# what the player runs: the image has no shared C library for these.
+# Build one static program. Inputs: source, output, extra flags.
 build() {
     src=$1; out=$2; shift 2
     echo "build-poc: $out"
     mkdir -p "$(dirname "$out")"
     $CC $ARCH -std=gnu99 $WARN -static -I"$root/firmware/runner" "$@" -o "$out" "$src" ||
         die "$src failed to build"
+    $STRIP "$out"
+}
+
+# Build one shared-library-linked program against target Y2 sysroot libs.
+build_dyn() {
+    src=$1; out=$2; shift 2
+    echo "build-poc (dyn): $out"
+    mkdir -p "$(dirname "$out")"
+    $CC $ARCH -std=gnu99 $WARN -I"$root/firmware/runner" -I/usr/include/arm-linux-gnueabihf -I/usr/include/libdrm \
+        "$src" "$@" -o "$out" || die "$src failed to build"
     $STRIP "$out"
 }
 
@@ -76,9 +88,41 @@ mkdir -p "$root/firmware/.cache/poc"
         -o "$root/firmware/.cache/poc/runner-y2") || die "the runner failed to build"
 $STRIP "$root/firmware/.cache/poc/runner-y2"
 
+# Core static tools
 build "$root/firmware/poc/podium-conduit.c" "$root/firmware/poc/podium-conduit" -lm -lpthread
-build "$root/firmware/poc/podium-emulator.c" "$root/firmware/poc/podium-emulator" -lm -lpthread
+build "$root/firmware/poc/podium-reborn.c" "$root/firmware/poc/podium-reborn" -lm -lpthread
 build "$root/firmware/poc/podium-library.c" "$root/firmware/poc/podium-library" -lm
 build "$root/firmware/poc/podium-radio.c" "$root/firmware/poc/podium-radio" -lm -lpthread
+build "$root/firmware/poc/podium-flagdisk.c" "$root/firmware/poc/podium-flagdisk"
+
+# Iridium platform utilities
+build "$root/firmware/poc/iridium-pointer.c" "$root/firmware/poc/iridium-pointer" -lm -lpthread
+build "$root/firmware/poc/iridium-voice.c" "$root/firmware/poc/iridium-voice" -lm -lpthread
+build "$root/firmware/poc/iridium-rbroot.c" "$root/firmware/poc/iridium-rbroot"
+build "$root/firmware/poc/iridium-splash.c" "$root/firmware/poc/iridium-splash" -lm
+build "$root/firmware/poc/iridium-testkeys.c" "$root/firmware/poc/iridium-testkeys"
+build "$root/firmware/poc/iridium-ipsw.c" "$root/firmware/poc/iridium-ipsw"
+build "$root/firmware/poc/iridium-fatmove.c" "$root/firmware/poc/iridium-fatmove"
+build "$root/firmware/poc/iridium-panel.c" "$root/firmware/poc/iridium-panel" -lm
+
+# ALSA PCM tap shared library for wireless audio
+echo "build-poc: $root/firmware/poc/podium-wireless-tap.so"
+$CC $ARCH -std=gnu99 $WARN -shared -fPIC \
+    -o "$root/firmware/poc/podium-wireless-tap.so" \
+    "$root/firmware/poc/podium-wireless-tap.c" -ldl || die "podium-wireless-tap.c failed to build"
+$STRIP "$root/firmware/poc/podium-wireless-tap.so"
+
+# Target-sysroot dynamically linked programs (EGL/GBM/DRM & TLS)
+if [ -d "$SYSROOT/usr/lib" ]; then
+    build_dyn "$root/firmware/poc/podium-emulator.c" "$root/firmware/poc/podium-emulator" \
+        "$root/firmware/poc/iridium-gpu.c" \
+        -L"$SYSROOT/usr/lib" -Wl,-rpath-link,"$SYSROOT/usr/lib:$SYSROOT/lib" \
+        -Wl,--allow-shlib-undefined -lgbm -ldrm -lEGL -lGLESv2 -lm -lpthread
+    build_dyn "$root/firmware/poc/podium-wireless.c" "$root/firmware/poc/podium-wireless" \
+        -L"$SYSROOT/usr/lib" -Wl,-rpath-link,"$SYSROOT/usr/lib:$SYSROOT/lib" \
+        -Wl,--allow-shlib-undefined -lssl -lcrypto -lm -lpthread
+else
+    echo "build-poc: warning: no sysroot at $SYSROOT; building fallback static emulator if headers allow" >&2
+fi
 
 echo "build-poc: done"

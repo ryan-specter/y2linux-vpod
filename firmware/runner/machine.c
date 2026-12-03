@@ -355,6 +355,17 @@ static int dram_copy(int save) {
 }
 
 static void snapshot_save(const struct arm_cpu *c, const struct vcpu *v) {
+    struct statfs fs;
+    const char *dir = getenv("RUNNER_TMP");
+    const char *base = (dir && *dir) ? dir : RUNNER_TMP;
+    if (!strncmp(base, "/run/", 5)) {
+        fprintf(stderr, "snapshot: skipped on tmpfs %s\n", base);
+        return;
+    }
+    if (statfs(base, &fs) == 0 && (uint64_t)fs.f_bavail * (uint64_t)fs.f_bsize < (96ULL << 20)) {
+        fprintf(stderr, "snapshot: skipped (under 96 MB free at %s)\n", base);
+        return;
+    }
     struct gctx ctx;
     uint32_t magic = SNAP_MAGIC;
     FILE *f;
@@ -378,7 +389,12 @@ static void snapshot_save(const struct arm_cpu *c, const struct vcpu *v) {
         if (g_dram.ram) bad = dram_copy(1);
         else fsync(g_dram.fd);
     }
-    if (bad) { fprintf(stderr, "snapshot: write error\n"); return; }
+    if (bad) {
+        fprintf(stderr, "snapshot: write error; removing partial files\n");
+        unlink(rpath("snap.bin.tmp"));
+        unlink(rpath("guest-dram.bin"));
+        return;
+    }
     char tmp[512];
     snprintf(tmp, sizeof tmp, "%s", rpath("snap.bin.tmp"));
     rename(tmp, rpath("snap.bin"));

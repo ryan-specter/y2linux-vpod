@@ -803,6 +803,7 @@ void dev_reset(void) {
     i2c_reset();
     ide_reset();
     usb_reset();
+    arc_reset_state();
     bcm_reset();
 }
 

@@ -37,7 +37,11 @@
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -48,6 +52,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -194,8 +199,53 @@ static int drive_path(char *out, size_t size)
  * 44.1 kHz 16-bit stereo, enough to ride out scheduling jitter. */
 #define AUDIO_PIPE_BYTES (64 * 1024)
 #define DEFAULT_TMP "/data/podium/run/"
-#define DEFAULT_FIFO "/data/podium/run/frames.fifo"
+/* Keep the frame pipe on RAM tmpfs: FAT32 on /media/sd rejects mkfifo, and
+ * keeping FIFOs out of /data avoids touching flash if /data fills up. */
+#define DEFAULT_FIFO "/run/podium/frames.fifo"
 #define LOG_PATH "/data/podium/logs/emulator.log"
+
+/* Return non-zero when path is on a writable filesystem with at least min_bytes free. */
+static int dir_has_room(const char *path, uint64_t min_bytes)
+{
+    struct statvfs vfs;
+
+    if (statvfs(path, &vfs) != 0)
+        return 0;
+    if (vfs.f_flag & ST_RDONLY)
+        return 0;
+    return (uint64_t)vfs.f_bavail * (uint64_t)vfs.f_frsize >= min_bytes;
+}
+
+/* Choose where RUNNER_TMP (snapshots and scratch files) lives for guest_tag.
+ * Prefers the microSD card (.vpod/run/<tag>) when writable with >= 192 MiB
+ * free so 64 MB snapshots never exhaust the 753 MB /data partition; falls
+ * back to /data/podium/run/<tag> if it has >= 192 MiB free, else tmpfs. */
+static void select_runtime_tmp(char *out, size_t size, const char *guest_tag)
+{
+    const char *env = getenv("PODIUM_TMP");
+    const uint64_t min_snap = 192ULL << 20;
+
+    if (env && *env) {
+        snprintf(out, size, "%s", env);
+        return;
+    }
+    if (dir_has_room("/media/sd", min_snap)) {
+        mkdir("/media/sd/.vpod", 0755);
+        mkdir("/media/sd/.vpod/run", 0755);
+        snprintf(out, size, "/media/sd/.vpod/run/%s/", guest_tag);
+        mkdir(out, 0755);
+        return;
+    }
+    if (dir_has_room("/data/podium", min_snap)) {
+        snprintf(out, size, "/data/podium/run/%s/", guest_tag);
+        mkdir(out, 0700);
+        return;
+    }
+    mkdir("/run/podium", 0755);
+    mkdir("/run/podium/run", 0755);
+    snprintf(out, size, "/run/podium/run/%s/", guest_tag);
+    mkdir(out, 0700);
+}
 /* Seconds without a guest frame before the front end stops the guest. The
  * firmware can otherwise loop in early boot and pin a core indefinitely.
  * PODIUM_BOOT_TIMEOUT overrides this; 0 disables the limit. */
@@ -463,8 +513,32 @@ static void scale_frame(struct panel *panel, struct surface *surface)
         const uint32_t *row1 = surface->intermediate + ty->second * panel->width;
         uint32_t *out = (uint32_t *)((uint8_t *)panel->pixels +
                                      (size_t)y * panel->stride);
+        uint32_t w8 = (ty->weight + 128u) >> 8;
+        int x = 0;
 
-        for (int x = 0; x < panel->width; x++)
+        if (w8 == 0) {
+            memcpy(out, row0, (size_t)panel->width * 4u);
+            continue;
+        }
+        if (w8 >= 256) {
+            memcpy(out, row1, (size_t)panel->width * 4u);
+            continue;
+        }
+#ifdef __ARM_NEON
+        uint16x8_t v_w = vdupq_n_u16((uint16_t)w8);
+        uint16x8_t v_inv = vdupq_n_u16((uint16_t)(256u - w8));
+        for (; x + 4 <= panel->width; x += 4) {
+            uint8x16_t a = vld1q_u8((const uint8_t *)(row0 + x));
+            uint8x16_t b = vld1q_u8((const uint8_t *)(row1 + x));
+            uint16x8_t lo = vaddq_u16(vmulq_u16(vmovl_u8(vget_low_u8(a)), v_inv),
+                                      vmulq_u16(vmovl_u8(vget_low_u8(b)), v_w));
+            uint16x8_t hi = vaddq_u16(vmulq_u16(vmovl_u8(vget_high_u8(a)), v_inv),
+                                      vmulq_u16(vmovl_u8(vget_high_u8(b)), v_w));
+            vst1q_u8((uint8_t *)(out + x),
+                     vcombine_u8(vshrn_n_u16(lo, 8), vshrn_n_u16(hi, 8)));
+        }
+#endif
+        for (; x < panel->width; x++)
             out[x] = lerp(row0[x], row1[x], ty->weight);
     }
 }
@@ -630,6 +704,30 @@ static void panel_close(struct panel *panel)
     panel->fd = -1;
 }
 
+/* Dedicated multicore presenter worker so frame scaling/FBIOPAN_DISPLAY does
+ * not stall input/wheel polling or guest audio management on CPU core 0. */
+static struct {
+    pthread_t thread;
+    pthread_mutex_t lock;
+    pthread_cond_t wake;
+    pthread_cond_t idle;
+    struct panel *panel;
+    struct surface *surface;
+    uint16_t frame[SOURCE_WIDTH * SOURCE_HEIGHT];
+    uint16_t local[SOURCE_WIDTH * SOURCE_HEIGHT];
+    uint64_t queued_seq;
+    uint64_t done_seq;
+    int active;
+    int busy;
+    int stop;
+} g_pres = {
+    .lock = PTHREAD_MUTEX_INITIALIZER,
+    .wake = PTHREAD_COND_INITIALIZER,
+    .idle = PTHREAD_COND_INITIALIZER,
+};
+
+static void presenter_quiesce(void);
+
 /* Expand one little-endian RGB565 pixel to XRGB8888 with bit replication, so
  * white stays white and the mid-tones keep their relative weight. */
 static uint32_t rgb565_to_xrgb(uint16_t value)
@@ -644,11 +742,108 @@ static uint32_t rgb565_to_xrgb(uint16_t value)
     return (r << 16) | (g << 8) | b;
 }
 
+/* Vectorized RGB565 -> XRGB8888 expansion over count pixels. */
+static void expand_565_to_xrgb(uint32_t *dst, const uint16_t *src, size_t count)
+{
+    size_t i = 0;
+#ifdef __ARM_NEON
+    uint16x8_t mask6 = vdupq_n_u16(0x3fu);
+    uint16x8_t mask5 = vdupq_n_u16(0x1fu);
+    uint8x8_t z = vdup_n_u8(0);
+    for (; i + 8 <= count; i += 8) {
+        uint16x8_t px = vld1q_u16(src + i);
+        uint8x8_t r5 = vmovn_u16(vshrq_n_u16(px, 11));
+        uint8x8_t g6 = vmovn_u16(vandq_u16(vshrq_n_u16(px, 5), mask6));
+        uint8x8_t b5 = vmovn_u16(vandq_u16(px, mask5));
+        uint8x8_t r8 = vorr_u8(vshl_n_u8(r5, 3), vshr_n_u8(r5, 2));
+        uint8x8_t g8 = vorr_u8(vshl_n_u8(g6, 2), vshr_n_u8(g6, 4));
+        uint8x8_t b8 = vorr_u8(vshl_n_u8(b5, 3), vshr_n_u8(b5, 2));
+        uint8x8x4_t out = {{ b8, g8, r8, z }};
+        vst4_u8((uint8_t *)(dst + i), out);
+    }
+#endif
+    for (; i < count; i++)
+        dst[i] = rgb565_to_xrgb(src[i]);
+}
+
+static void *presenter_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&g_pres.lock);
+        while (!g_pres.stop && g_pres.queued_seq == g_pres.done_seq)
+            pthread_cond_wait(&g_pres.wake, &g_pres.lock);
+        if (g_pres.stop) {
+            g_pres.busy = 0;
+            pthread_cond_broadcast(&g_pres.idle);
+            pthread_mutex_unlock(&g_pres.lock);
+            break;
+        }
+        uint64_t seq = g_pres.queued_seq;
+        memcpy(g_pres.local, g_pres.frame, sizeof(g_pres.local));
+        g_pres.busy = 1;
+        pthread_mutex_unlock(&g_pres.lock);
+
+        expand_565_to_xrgb(g_pres.surface->source, g_pres.local,
+                           SOURCE_WIDTH * SOURCE_HEIGHT);
+        panel_present_guest(g_pres.panel, g_pres.surface, g_pres.local);
+
+        pthread_mutex_lock(&g_pres.lock);
+        g_pres.done_seq = seq;
+        g_pres.busy = 0;
+        if (g_pres.queued_seq == g_pres.done_seq)
+            pthread_cond_broadcast(&g_pres.idle);
+        pthread_mutex_unlock(&g_pres.lock);
+    }
+    return NULL;
+}
+
+static void presenter_start(struct panel *panel, struct surface *surface)
+{
+    if (panel->gpu)
+        return; /* EGL context is bound to the main thread */
+    g_pres.panel = panel;
+    g_pres.surface = surface;
+    g_pres.queued_seq = 0;
+    g_pres.done_seq = 0;
+    g_pres.busy = 0;
+    g_pres.stop = 0;
+    if (pthread_create(&g_pres.thread, NULL, presenter_worker, NULL) == 0) {
+        g_pres.active = 1;
+        logline("presenter: multicore worker started");
+    }
+}
+
+/* Wait until any in-flight asynchronous present completes before main-thread
+ * splash, capture, or radio menu touches panel/surface. */
+static void presenter_quiesce(void)
+{
+    if (!g_pres.active)
+        return;
+    pthread_mutex_lock(&g_pres.lock);
+    while (g_pres.busy || g_pres.queued_seq != g_pres.done_seq)
+        pthread_cond_wait(&g_pres.idle, &g_pres.lock);
+    pthread_mutex_unlock(&g_pres.lock);
+}
+
+static void presenter_stop(void)
+{
+    if (!g_pres.active)
+        return;
+    pthread_mutex_lock(&g_pres.lock);
+    g_pres.stop = 1;
+    pthread_cond_broadcast(&g_pres.wake);
+    pthread_mutex_unlock(&g_pres.lock);
+    pthread_join(g_pres.thread, NULL);
+    g_pres.active = 0;
+}
+
 /* Draw the 320x240 status screen shown while no guest frame has arrived. */
 static void splash_render(struct panel *panel, struct surface *surface,
                           const char *title, const char *line1,
                           const char *line2, int progress)
 {
+    presenter_quiesce();
     source_fill(surface, 0, 0, SOURCE_WIDTH, SOURCE_HEIGHT, rgb(0, 0, 0));
     source_fill(surface, 0, 0, SOURCE_WIDTH, 4, rgb(240, 240, 240));
     source_fill(surface, 0, SOURCE_HEIGHT - 4, SOURCE_WIDTH, 4,
@@ -1459,13 +1654,20 @@ static int fifo_message(struct panel *panel, struct surface *surface,
     runtime->frame_seen = 1;
     if (hal_panel_dark())       /* the backlight is off: skip the scaling work */
         return 1;
-
-    for (int i = 0; i < SOURCE_WIDTH * SOURCE_HEIGHT; i++)
-        surface->source[i] = rgb565_to_xrgb(rgb[i]);
-    if (radio.pid > 0)          /* the menu owns the panel; this frame is drawn when it closes */
+    if (radio.pid > 0) {        /* the menu owns the panel; keep latest source for restore on close */
+        expand_565_to_xrgb(surface->source, rgb, SOURCE_WIDTH * SOURCE_HEIGHT);
         return 1;
+    }
+    if (g_pres.active) {
+        pthread_mutex_lock(&g_pres.lock);
+        memcpy(g_pres.frame, rgb, sizeof(g_pres.frame));
+        g_pres.queued_seq++;
+        pthread_cond_signal(&g_pres.wake);
+        pthread_mutex_unlock(&g_pres.lock);
+        return 1;
+    }
+    expand_565_to_xrgb(surface->source, rgb, SOURCE_WIDTH * SOURCE_HEIGHT);
     panel_present_guest(panel, surface, rgb);
-    runtime->frame_seen = 1;
     return 1;
 }
 
@@ -1969,6 +2171,7 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
         return;
     int page = radio.requested - 1;
     radio.requested = 0;
+    presenter_quiesce();
     if (access(RADIO_TOOL, X_OK) != 0) {
         logline("radio: %s is not installed", RADIO_TOOL);
         return;
@@ -2030,6 +2233,10 @@ int main(int argc, char **argv)
     mkdir("/data/podium", 0700);
     mkdir("/data/podium/logs", 0700);
     mkdir("/data/podium/run", 0700);
+    mkdir("/run/podium", 0755);
+    /* Purge leftover uncompressed DRAM backing files on /data so /data stays writable. */
+    unlink("/data/podium/run/guest-dram.bin");
+    unlink("/data/podium/run/rockbox/guest-dram.bin");
     clock_gettime(CLOCK_MONOTONIC, &started);
 
     memset(&runtime, 0, sizeof(runtime));
@@ -2058,12 +2265,19 @@ int main(int argc, char **argv)
      * immediate and makes such a burst about five times faster. */
     if (g_mode == MODE_ROCKBOX && !getenv("WHEEL_LIFT_US"))
         setenv("WHEEL_LIFT_US", "20000", 1);
-    snprintf(runtime.tmp, sizeof(runtime.tmp), "%s",
-             getenv("PODIUM_TMP") ? getenv("PODIUM_TMP")
-             : g_mode == MODE_ROCKBOX ? g_rockbox_tmp : DEFAULT_TMP);
+    const char *snap_tag = "ipod";
+    if (g_mode == MODE_ROCKBOX) {
+        const char *rb = getenv("ROCKBOX_ROOT");
+        if (rb && strncmp(rb, ".rockbox-", 9) == 0 && rb[9])
+            snap_tag = rb + 1; /* rockbox-<id> */
+        else
+            snap_tag = "rockbox";
+    }
+    select_runtime_tmp(runtime.tmp, sizeof(runtime.tmp), snap_tag);
     snprintf(runtime.fifo_path, sizeof(runtime.fifo_path), "%s",
              getenv("PODIUM_FIFO") ? getenv("PODIUM_FIFO") : DEFAULT_FIFO);
     mkdir(runtime.tmp, 0700);
+    logline("runtime tmp: %s fifo: %s", runtime.tmp, runtime.fifo_path);
 
     logline("podium-emulator: starting on %s (%s)", framebuffer, g_mode == MODE_ROCKBOX ? "rockbox" : "ipod");
     if (panel_open(&panel, framebuffer) < 0)
@@ -2108,6 +2322,7 @@ int main(int argc, char **argv)
     }
     build_taps(surface->x_taps, panel.width, SOURCE_WIDTH);
     build_taps(surface->y_taps, panel.height, SOURCE_HEIGHT);
+    presenter_start(&panel, surface);
 
     inputs_open(&inputs);
     /* A radio menu left by an earlier front end would still read the keys. */
@@ -2230,6 +2445,7 @@ int main(int argc, char **argv)
             continue;
     }
 
+    presenter_stop();
     capture_frame(&panel, capture);
     runner_stop(&runtime);
     inputs_close(&inputs);

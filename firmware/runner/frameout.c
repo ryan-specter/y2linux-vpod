@@ -29,6 +29,9 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 #ifndef F_SETPIPE_SZ
 #define F_SETPIPE_SZ 1031
@@ -99,8 +102,18 @@ static int build(struct msg *m, const uint8_t *pixels, uint32_t w, uint32_t h, u
     p += FRAMEOUT_HEADER;
     for (uint32_t y = 0; y < h; y++, p += w * 2) {
         const uint8_t *row = pixels + (size_t)y * stride;
+        uint32_t x = 0;
         if (bpp == 2) { memcpy(p, row, w * 2); continue; }
-        for (uint32_t x = 0; x < w; x++) {               /* RGBA32: R first in memory */
+#ifdef __ARM_NEON
+        for (; x + 8 <= w; x += 8) {
+            uint8x8x4_t v = vld4_u8(row + x * 4);
+            uint16x8_t r = vshlq_n_u16(vmovl_u8(vshr_n_u8(v.val[0], 3)), 11);
+            uint16x8_t g = vshlq_n_u16(vmovl_u8(vshr_n_u8(v.val[1], 2)), 5);
+            uint16x8_t b = vmovl_u8(vshr_n_u8(v.val[2], 3));
+            vst1q_u16((uint16_t *)(p + x * 2), vorrq_u16(vorrq_u16(r, g), b));
+        }
+#endif
+        for (; x < w; x++) {                             /* RGBA32: R first in memory */
             const uint8_t *s = row + x * 4;
             put16(p + x * 2, (uint32_t)(s[0] >> 3) << 11 | (uint32_t)(s[1] >> 2) << 5 | (uint32_t)(s[2] >> 3));
         }

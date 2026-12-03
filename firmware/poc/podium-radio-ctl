@@ -281,6 +281,73 @@ wireless-start)
 wireless-stop)
     /usr/bin/podium-wireless --stop >/dev/null 2>&1 || :
     ok;;
+usb-state)
+    port="Linux (MTP/SSH)"
+    [ -f /run/podium-usb.guest ] && port="Guest ($(cat /run/podium-usb.guest 2>/dev/null))"
+    [ -f /run/podium-usb.disk ] && disk="on" || disk="off"
+    [ -e /data/podium/usb-linux-disk ] && pref="linux" || pref="guest"
+    ident=$(cat /data/podium/usb-identity 2>/dev/null || echo video)
+    serial=$(/usr/bin/podium-usb serial show 2>/dev/null || echo "-")
+    printf '%s\t%s\t%s\t%s\t%s\n' "$port" "$disk" "$pref" "$ident" "$serial"
+    ;;
+usb-prefer)
+    case "${2:-}" in
+    linux) mkdir -p /data/podium && : > /data/podium/usb-linux-disk ;;
+    guest) rm -f /data/podium/usb-linux-disk ;;
+    *) fail usage ;;
+    esac
+    ok;;
+usb-identity-list)
+    cur=$(cat /data/podium/usb-identity 2>/dev/null || echo video)
+    for id in video video55 photo classic6 classic7 nano3 nano4 nano5; do
+        case "$id" in
+        video) label="iPod Video (5G)"; pid="0x1209" ;;
+        video55) label="iPod Video (5.5G)"; pid="0x1209" ;;
+        photo) label="iPod Photo"; pid="0x1204" ;;
+        classic6) label="iPod Classic (6G)"; pid="0x1261" ;;
+        classic7) label="iPod Classic (7G)"; pid="0x1261" ;;
+        nano3) label="iPod nano (3G)"; pid="0x1262" ;;
+        nano4) label="iPod nano (4G)"; pid="0x1263" ;;
+        nano5) label="iPod nano (5G)"; pid="0x1265" ;;
+        esac
+        sel=
+        [ "$id" = "$cur" ] && sel=selected
+        printf '%s\t%s\t%s\t%s\n' "$id" "$label" "$pid" "$sel"
+    done
+    ;;
+usb-identity)
+    [ -n "${2:-}" ] || fail usage
+    /usr/bin/podium-usb identity set "$2" >/dev/null 2>&1 || fail "could not set iPod model"
+    ok;;
+usb-export)
+    case "${2:-}" in
+    ipod) /usr/bin/podium-usb desktop-ipod on >/dev/null 2>&1 || fail "could not export iPod disk" ;;
+    disk) /usr/bin/podium-usb desktop-disk on >/dev/null 2>&1 || fail "could not export mass storage" ;;
+    off) /usr/bin/podium-usb desktop-off >/dev/null 2>&1 || fail "could not detach USB disk" ;;
+    *) fail usage ;;
+    esac
+    ok;;
+library-sync)
+    /usr/bin/iridium-vpod sync >/dev/null 2>&1 || fail "stop the active iPod guest first or unmount USB disk"
+    ok;;
+yt-state)
+    tool=missing
+    [ -x /data/bin/yt-dlp ] || command -v yt-dlp >/dev/null 2>&1 && tool=ready
+    [ -s /data/podium/youtube-cookies.txt ] && auth=signed-in || auth=public-only
+    saved=$(wc -l < /data/podium/youtube-playlists.tsv 2>/dev/null | tr -d ' ')
+    printf '%s\t%s\t%s\n' "$tool" "$auth" "${saved:-0}"
+    ;;
+yt-search)
+    [ -n "${2:-}" ] || fail usage
+    /usr/bin/podium-youtube search --rebuild "$2" >/dev/null 2>&1 || fail "YouTube search download failed"
+    ok;;
+yt-url)
+    [ -n "${2:-}" ] || fail usage
+    /usr/bin/podium-youtube sync --rebuild "$2" >/dev/null 2>&1 || fail "YouTube download failed"
+    ok;;
+yt-sync)
+    setsid /usr/bin/podium-youtube sync-saved >/data/podium/logs/youtube-sync.log 2>&1 </dev/null &
+    ok;;
 *)
     sed -n '2,32p' "$0" >&2; exit 2;;
 esac

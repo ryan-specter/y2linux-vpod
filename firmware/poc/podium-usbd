@@ -90,13 +90,18 @@ bridge_up() { since_enter | grep -q "controller is on"; }
 # 1 while USB power is present (a computer or a charger on the cable).
 vbus() { [ "$(cat "$VBUS" 2>/dev/null)" = 1 ]; }
 
+want_guest_bridge() {
+    # Native guest USB (direct raw-gadget bridge to retailOS / Rockbox USB stack)
+    # is on by default unless usb-linux-disk explicitly forces Linux disk mode.
+    [ ! -e "$LINUX_DISK" ]
+}
+
 # The guest's own USB: give the USB controller to the runtime's bridge, so
 # the computer talks to the iPod software's (or Rockbox's) own USB stack and
 # the guest shows its own connected and syncing screens. Returns 1 when the
 # bridge cannot be used (then Linux's disk mode is used instead).
 enter_guest() {
-    [ -e "$GUEST_BRIDGE" ] || return 1
-    [ -e "$LINUX_DISK" ] && return 1
+    want_guest_bridge || return 1
     [ -e /dev/raw-gadget ] || insmod "$RAW_MODULE" 2>/dev/null
     [ -e /dev/raw-gadget ] || return 1
     log "computer connected: the guest's own USB ($1)"
@@ -165,7 +170,8 @@ leave() {
     echo "" > "$FUNC/lun.0/file" 2>/dev/null
     podium-drive check >> "$LOG" 2>&1 || log "drive check reported problems"
     # The library changed under the guest: no resume from any stale snapshot or DRAM image.
-    rm -f /data/podium/run/snap.bin /data/podium/run/rockbox/snap.bin /data/podium/run/rockbox-*/snap.bin /data/podium/run/guest-dram.bin
+    rm -f /data/podium/run/snap.bin /data/podium/run/rockbox/snap.bin /data/podium/run/rockbox-*/snap.bin /data/podium/run/guest-dram.bin \
+          /media/sd/.vpod/run/snap.bin /media/sd/.vpod/run/*/snap.bin /media/sd/.vpod/run/*/guest-dram.bin 2>/dev/null
     # From now on the guest runs on the drive (the computer has filled it).
     : > /data/podium/drive-in-use
     : > "$RESUME"
@@ -184,14 +190,9 @@ leave() {
 # (the old default) made macOS spin on "Loading..." when the guest's USB
 # stack did not reach RUN.
 guest_port() {
-    # The vPod drive over MTP is not offered yet: the MTP responder takes its
-    # storages only when it starts (its runtime commands need System V IPC,
-    # which this kernel lacks), and restarting it takes the USB gadget down.
-    # A share left mounted from an earlier build is taken away when a guest
-    # runs. See docs/MODES.md ("The vPod drive and MTP").
     guest_running && iridium-vpod unshare >/dev/null 2>&1
     port_changed=0
-    if guest_running && [ -e "$GUEST_BRIDGE" ]; then
+    if guest_running && want_guest_bridge; then
         [ -f /run/podium-usb.guest ] && return 0
         podium-usb guest on >> "$LOG" 2>&1 && log "the port is the iPod system's"
         port_changed=1
@@ -235,8 +236,24 @@ bound_seen=0       # after an eject: the gadget has been bound again at least on
 out_polls=0        # after an eject: polls with the gadget bound and no computer
 screen=
 share_try=0
+last_guest_pid=
+last_mode=
 while :; do
     sleep "$POLL"
+    # Starting a guest (or switching guest mode) while USB is already connected
+    # must present that newly started iPod system over USB without requiring an
+    # unplug/replug first.
+    cur_pid=$(pidof runner-y2 2>/dev/null || true)
+    cur_mode=$(cat "$MODE_FILE" 2>/dev/null || true)
+    if { [ -n "$cur_pid" ] && [ "$cur_pid" != "$last_guest_pid" ]; } ||
+       [ "$cur_mode" != "$last_mode" ]; then
+        wait_unplug=0
+        bound_seen=0
+        out_polls=0
+        configured=0
+    fi
+    last_guest_pid=$cur_pid
+    last_mode=$cur_mode
     if [ "$share_try" -le 0 ]; then
         menu_share
         share_try=10                 # every ten seconds; a failed share is retried
@@ -302,14 +319,13 @@ while :; do
             while [ -e "$BRIDGE" ] && guest_running && [ "$off" -lt 2 ]; do
                 sleep 1
                 if vbus; then off=0; else off=$((off + 1)); fi
-                # The guest must answer the computer within 45 s, or Linux's
+                # The guest must answer the computer within 25 s, or Linux's
                 # disk mode takes over (a guest whose USB stack did not start).
-                # The retailOS needs 12 s or more from the cable to its
-                # driver's RUN, and the computer only then sees the device.
+                # Wait for real guest USB traffic (SETUP data, RUN, or EP enable).
                 if [ "$answered" = 0 ]; then
                     waited=$((waited + 1))
-                    since_enter | grep -q "guest: data" && answered=1
-                    if [ "$waited" -ge 45 ] && [ "$answered" = 0 ]; then
+                    since_enter | grep -qE "guest: (data|USBCMD\.RUN)|endpoint .* enabled \([0-9]" && answered=1
+                    if [ "$waited" -ge 25 ] && [ "$answered" = 0 ]; then
                         log "the guest did not answer the computer; Linux's disk mode instead"
                         leave_guest
                         enter "$mode" && { in_disk=1; seen_config=0; gone=0; guest=$mode; }

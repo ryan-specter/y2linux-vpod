@@ -15,6 +15,7 @@
  */
 
 #define _GNU_SOURCE
+#define _FILE_OFFSET_BITS 64
 #include <ctype.h>
 #include <dirent.h>
 #include <drm/drm.h>
@@ -29,17 +30,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "iridium-splash-art.h"
 
 #define DEFAULT_SPLASH_DIR   "/run/reborn-splash"
+#define BOOT_META_PATH       "/sys/firmware/y2_boot/metadata"
 #define POWER_STATE_PATH     "/run/y2-platform/runtime/power/state"
 #define BAT_PRESENT_PATH     "/sys/class/power_supply/BAT0/present"
 #define BAT_VOLT_PATH        "/sys/class/power_supply/BAT0/voltage_now"
@@ -49,7 +53,10 @@
 #define MIN_BOOT_UV          3400000L
 
 /* Maximum panel wait timeout (ms) after RELEASED 1 before self-exiting. */
-#define HANDOFF_GRACE_MS     10000
+#define HANDOFF_GRACE_MS     10000L
+
+/* Safety ceiling (ms) so splash never holds DRM master indefinitely. */
+#define MAX_SPLASH_LIFETIME_MS 90000L
 
 /*
  * Holds runtime paths, DRM/KMS objects, and mapped XRGB8888 dumb framebuffer.
@@ -58,13 +65,18 @@
 typedef struct {
     char dir[256];
     char sock_path[300];
+    char sock_link_path[300];
+    char lock_path[300];
+    char phase_path[300];
     char state_path[300];
+    char json_state_path[300];
     char pid_path[300];
     char ready_path[300];
     char released_path[300];
 
     int test_mode;
     int headless;
+    int lock_fd;
     int drm_fd;
     int master_held;
     int crtc_set;
@@ -85,6 +97,7 @@ typedef struct {
     unsigned char label_idx;
     int failed;
     char current_token[64];
+    char last_phase_file[64];
 } SplashCtx;
 
 static volatile sig_atomic_t g_stop = 0;
@@ -148,7 +161,8 @@ static int drm_ioctl_retry(int fd, unsigned long req, void *arg)
 
 /*
  * Check hardware normal-boot criteria used by --quiet-if-normal:
- *  - /run/y2-platform/runtime/power/state must carry valid=1 and offline=0
+ *  - /sys/firmware/y2_boot/metadata (available in early initramfs) or
+ *    /run/y2-platform/runtime/power/state must carry valid=1 and offline=0
  *    (off-mode USB charging reports offline=1 and shows the battery flow instead)
  *  - /sys/class/power_supply/BAT0/present == 1 and voltage_now >= 3.4 V.
  * Returns 1 when all conditions hold, 0 otherwise.
@@ -156,7 +170,8 @@ static int drm_ioctl_retry(int fd, unsigned long req, void *arg)
 static int is_quiet_normal_boot(void)
 {
     char buf[512];
-    if (read_small_file(POWER_STATE_PATH, buf, sizeof buf) < 0)
+    if (read_small_file(BOOT_META_PATH, buf, sizeof buf) < 0 &&
+        read_small_file(POWER_STATE_PATH, buf, sizeof buf) < 0)
         return 0;
     int valid = 0, offline = -1;
     for (char *p = buf; *p; p++) {
@@ -220,6 +235,17 @@ static int drm_open_and_alloc(SplashCtx *ctx)
         int fd = open(dev, O_RDWR | O_CLOEXEC);
         if (fd < 0) continue;
 
+        /* Skip render-only drivers such as lima so only MediaTek KMS owns CRTC. */
+        char drv_name[32] = {0};
+        struct drm_version ver = {0};
+        ver.name_len = sizeof(drv_name) - 1;
+        ver.name = drv_name;
+        if (drm_ioctl_retry(fd, DRM_IOCTL_VERSION, &ver) == 0 &&
+            strcmp(drv_name, "lima") == 0) {
+            close(fd);
+            continue;
+        }
+
         /* Acquire mastership if available; non-fatal if no other master exists. */
         if (drm_ioctl_retry(fd, DRM_IOCTL_SET_MASTER, NULL) == 0)
             ctx->master_held = 1;
@@ -227,6 +253,10 @@ static int drm_open_and_alloc(SplashCtx *ctx)
         struct drm_mode_card_res res = {0};
         if (drm_ioctl_retry(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) < 0 ||
             res.count_crtcs == 0 || res.count_connectors == 0) {
+            if (ctx->master_held) {
+                drm_ioctl_retry(fd, DRM_IOCTL_DROP_MASTER, NULL);
+                ctx->master_held = 0;
+            }
             close(fd);
             continue;
         }
@@ -237,6 +267,10 @@ static int drm_open_and_alloc(SplashCtx *ctx)
         uint32_t *enc_ids = calloc(res.count_encoders ? res.count_encoders : 1, sizeof(uint32_t));
         if (!fb_ids || !crtc_ids || !conn_ids || !enc_ids) {
             free(fb_ids); free(crtc_ids); free(conn_ids); free(enc_ids);
+            if (ctx->master_held) {
+                drm_ioctl_retry(fd, DRM_IOCTL_DROP_MASTER, NULL);
+                ctx->master_held = 0;
+            }
             close(fd);
             return -1;
         }
@@ -247,6 +281,10 @@ static int drm_open_and_alloc(SplashCtx *ctx)
 
         if (drm_ioctl_retry(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) < 0) {
             free(fb_ids); free(crtc_ids); free(conn_ids); free(enc_ids);
+            if (ctx->master_held) {
+                drm_ioctl_retry(fd, DRM_IOCTL_DROP_MASTER, NULL);
+                ctx->master_held = 0;
+            }
             close(fd);
             continue;
         }
@@ -528,14 +566,27 @@ static void render_frame(SplashCtx *ctx)
     }
 }
 
-/* Persist human/script readable splash progress under /run/reborn-splash/state. */
+static long long mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+/* Persist human/script readable splash progress under /run/reborn-splash/state
+ * and /run/reborn-splash/state.json. */
 static void write_state_file(const SplashCtx *ctx)
 {
-    char buf[128];
+    char buf[256];
     snprintf(buf, sizeof buf, "token=%s fill=%u failed=%d\n",
              ctx->current_token[0] ? ctx->current_token : "start",
              (unsigned)ctx->fill_px, ctx->failed);
     write_small_file(ctx->state_path, buf);
+    snprintf(buf, sizeof buf,
+             "{\"state\":\"%s\",\"pid\":%ld,\"mono_ms\":%llu}\n",
+             ctx->current_token[0] ? ctx->current_token : "start",
+             (long)getpid(), (unsigned long long)mono_ms());
+    write_small_file(ctx->json_state_path, buf);
 }
 
 /* Match incoming phase/failure token against generated phase table and repaint. */
@@ -629,23 +680,55 @@ static int setup_socket(SplashCtx *ctx)
         return -1;
     }
     chmod(ctx->sock_path, 0666);
+    if (ctx->sock_link_path[0]) {
+        unlink(ctx->sock_link_path);
+        if (symlink("control.sock", ctx->sock_link_path) < 0) { /* best-effort alias */ }
+    }
     return fd;
 }
 
 static void init_ctx(SplashCtx *ctx, const char *dir, const char *sock)
 {
+    const char *env_dir = getenv("IRIDIUM_SPLASH_DIR");
+    const char *base = dir ? dir : (env_dir && *env_dir ? env_dir : DEFAULT_SPLASH_DIR);
+
     memset(ctx, 0, sizeof *ctx);
     ctx->drm_fd = -1;
-    snprintf(ctx->dir, sizeof ctx->dir, "%s", dir ? dir : DEFAULT_SPLASH_DIR);
-    snprintf(ctx->sock_path, sizeof ctx->sock_path, "%s",
-             sock ? sock : DEFAULT_SPLASH_DIR "/sock");
-    snprintf(ctx->state_path, sizeof ctx->state_path, "%s/state", ctx->dir);
-    snprintf(ctx->pid_path, sizeof ctx->pid_path, "%s/pid", ctx->dir);
-    snprintf(ctx->ready_path, sizeof ctx->ready_path, "%s/ready", ctx->dir);
-    snprintf(ctx->released_path, sizeof ctx->released_path, "%s/released", ctx->dir);
+    ctx->lock_fd = -1;
+    snprintf(ctx->dir, sizeof ctx->dir, "%s", base);
+    if (sock) {
+        snprintf(ctx->sock_path, sizeof ctx->sock_path, "%s", sock);
+        ctx->sock_link_path[0] = '\0';
+    } else {
+        snprintf(ctx->sock_path, sizeof ctx->sock_path, "%s/control.sock", base);
+        snprintf(ctx->sock_link_path, sizeof ctx->sock_link_path, "%s/sock", base);
+    }
+    snprintf(ctx->lock_path, sizeof ctx->lock_path, "%s/lock", base);
+    snprintf(ctx->phase_path, sizeof ctx->phase_path, "%s/phase", base);
+    snprintf(ctx->state_path, sizeof ctx->state_path, "%s/state", base);
+    snprintf(ctx->json_state_path, sizeof ctx->json_state_path, "%s/state.json", base);
+    snprintf(ctx->pid_path, sizeof ctx->pid_path, "%s/pid", base);
+    snprintf(ctx->ready_path, sizeof ctx->ready_path, "%s/ready", base);
+    snprintf(ctx->released_path, sizeof ctx->released_path, "%s/released", base);
     ctx->fill_px = ir_phases[0].fill;
     ctx->label_idx = ir_phases[0].label;
     snprintf(ctx->current_token, sizeof ctx->current_token, "%s", ir_phases[0].token);
+}
+
+/* Poll /run/reborn-splash/phase written by initramfs/rcS y2_stage() hooks. */
+static void poll_phase_file(SplashCtx *ctx)
+{
+    char buf[64];
+    if (read_small_file(ctx->phase_path, buf, sizeof buf) <= 0)
+        return;
+    size_t n = 0;
+    while (buf[n] && !isspace((unsigned char)buf[n]))
+        n++;
+    buf[n] = '\0';
+    if (!buf[0] || strcmp(buf, ctx->last_phase_file) == 0)
+        return;
+    snprintf(ctx->last_phase_file, sizeof ctx->last_phase_file, "%s", buf);
+    apply_token(ctx, buf);
 }
 
 int main(int argc, char **argv)
@@ -653,10 +736,12 @@ int main(int argc, char **argv)
     enum { MODE_START, MODE_QUIET, MODE_FAILED, MODE_TEST } mode = MODE_START;
     const char *test_dir = NULL;
     const char *test_sock = NULL;
+    int foreground = 0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--quiet-if-normal") == 0) mode = MODE_QUIET;
         else if (strcmp(argv[i], "--start") == 0) mode = MODE_START;
+        else if (strcmp(argv[i], "--foreground") == 0) foreground = 1;
         else if (strcmp(argv[i], "--failed") == 0) mode = MODE_FAILED;
         else if (strcmp(argv[i], "--test") == 0 && i + 2 < argc) {
             mode = MODE_TEST;
@@ -693,28 +778,84 @@ int main(int argc, char **argv)
     if (!ctx.test_mode)
         enter_kd_graphics();
 
+    mkdir(ctx.dir, 0755);
+
+    /* Non-blocking lock keeps --start idempotent between /init and rcS. */
+    if (!ctx.test_mode && !foreground) {
+        ctx.lock_fd = open(ctx.lock_path, O_RDWR | O_CREAT, 0644);
+        if (ctx.lock_fd >= 0 && flock(ctx.lock_fd, LOCK_EX | LOCK_NB) < 0) {
+            close(ctx.lock_fd);
+            return 0;
+        }
+    }
+
     int lfd = setup_socket(&ctx);
-    if (lfd < 0)
+    if (lfd < 0) {
+        if (ctx.lock_fd >= 0) close(ctx.lock_fd);
         return 1;
+    }
+
+    /* Initramfs /init and reborn-boot-services call "--start" synchronously
+     * before normal_boot=1 loads mediatek-drm.ko: daemonize cleanly now. */
+    if (!ctx.test_mode && !foreground) {
+        pid_t child = fork();
+        if (child < 0) {
+            close(lfd);
+            if (ctx.lock_fd >= 0) close(ctx.lock_fd);
+            return 1;
+        }
+        if (child > 0) {
+            char pids[32];
+            snprintf(pids, sizeof pids, "%ld\n", (long)child);
+            write_small_file(ctx.pid_path, pids);
+            close(lfd);
+            if (ctx.lock_fd >= 0) close(ctx.lock_fd);
+            return 0;
+        }
+        setsid();
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) close(devnull);
+        }
+    }
 
     char pids[32];
     snprintf(pids, sizeof pids, "%ld\n", (long)getpid());
     write_small_file(ctx.pid_path, pids);
 
-    /* DRM failure is non-fatal for socket lifecycle so boot handoff never stalls. */
+    /* DRM may not exist yet in initramfs until normal_boot=1 loads mediatek-drm.ko. */
     if (drm_open_and_alloc(&ctx) == 0)
         render_frame(&ctx);
+    poll_phase_file(&ctx);
     write_state_file(&ctx);
 
     int released_sent = 0;
-    int wait_ms = -1;
     int done = 0;
+    long long start_ms = mono_ms();
+    long long released_at_ms = 0;
 
     while (!g_stop && !done) {
+        long long now = mono_ms();
+        if (now - start_ms >= MAX_SPLASH_LIFETIME_MS)
+            break;
+        if (released_sent) {
+            if (!released_at_ms)
+                released_at_ms = now;
+            if (now - released_at_ms >= HANDOFF_GRACE_MS)
+                break;
+        }
+        if (!ctx.test_mode && ctx.drm_fd < 0 && !released_sent) {
+            if (drm_open_and_alloc(&ctx) == 0)
+                render_frame(&ctx);
+        }
+        poll_phase_file(&ctx);
+
+        int wait_ms = ctx.test_mode ? 200 : (ctx.drm_fd < 0 ? 50 : 100);
         struct pollfd pfd = { .fd = lfd, .events = POLLIN };
         int pr = poll(&pfd, 1, wait_ms);
-        if (pr == 0 && released_sent)
-            break;                              /* safety timeout after RELEASED 1 */
         if (pr <= 0)
             continue;
 
@@ -726,7 +867,7 @@ int main(int argc, char **argv)
         size_t len = 0;
         while (!g_stop && !done) {
             struct pollfd cpfd = { .fd = cfd, .events = POLLIN };
-            int cr = poll(&cpfd, 1, released_sent ? HANDOFF_GRACE_MS : 1000);
+            int cr = poll(&cpfd, 1, released_sent ? 500 : 1000);
             if (cr == 0) {
                 if (released_sent) done = 1;
                 break;
@@ -756,15 +897,23 @@ int main(int argc, char **argv)
             size_t rem = strlen(start);
             memmove(buf, start, rem);
             len = rem;
-            if (released_sent) wait_ms = HANDOFF_GRACE_MS;
+            if (released_sent && !released_at_ms)
+                released_at_ms = mono_ms();
         }
         close(cfd);
-        if (released_sent) wait_ms = HANDOFF_GRACE_MS;
+        if (released_sent && !released_at_ms)
+            released_at_ms = mono_ms();
     }
 
     close(lfd);
+    if (ctx.sock_link_path[0])
+        unlink(ctx.sock_link_path);
     unlink(ctx.sock_path);
     unlink(ctx.pid_path);
     drm_cleanup(&ctx);
+    if (ctx.lock_fd >= 0) {
+        close(ctx.lock_fd);
+        ctx.lock_fd = -1;
+    }
     return 0;
 }

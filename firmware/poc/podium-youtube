@@ -28,6 +28,7 @@
 #   podium-youtube saved list
 #   podium-youtube saved remove NAME
 #   podium-youtube sync-saved [NAME]   sync one saved playlist, or all of them
+#   podium-youtube search [--rebuild] QUERY...  search YouTube & fetch best match
 #
 # Exit status: 0 done, 1 a download or the sign-in failed, 2 bad usage.
 set -u
@@ -165,6 +166,12 @@ sync_one() {
 # Only possible while the guest is stopped (it owns the database otherwise), so
 # a failure is reported and the front end does the same work at the next start.
 rebuild_library() {
+    if ! pidof runner-y2 >/dev/null 2>&1 && [ -x /usr/bin/iridium-vpod ]; then
+        if /usr/bin/iridium-vpod sync >/dev/null 2>&1; then
+            say "vPod drive library synced"
+            return 0
+        fi
+    fi
     disk=${PODIUM_DISK_DIR:-/data/podium/disk}
     if [ -x /usr/bin/podium-library ] && [ -d "$disk" ]; then
         /usr/bin/podium-library --ingest "$DEST" \
@@ -247,6 +254,21 @@ sync_saved() {
     rebuild_library
 }
 
+# Search YouTube for a query and download the top track into the library.
+search_cmd() {
+    rebuild=0
+    if [ "${1:-}" = "--rebuild" ]; then
+        rebuild=1
+        shift
+    fi
+    [ $# -gt 0 ] || die "usage: podium-youtube search [--rebuild] QUERY..."
+    if [ "$rebuild" = 1 ]; then
+        sync_cmd --limit 1 --rebuild "ytsearch1:$*"
+    else
+        sync_cmd --limit 1 "ytsearch1:$*"
+    fi
+}
+
 main() {
     mkdir -p "${LOG%/*}" 2>/dev/null || :
     find_tools
@@ -255,13 +277,14 @@ main() {
     status) status_cmd ;;
     list) shift; list_cmd "$@" ;;
     sync) shift; sync_cmd "$@" ;;
+    search) shift; search_cmd "$@" ;;
     # Options first, then the shortcut's URL, so "liked --limit 5" works.
     liked) shift; sync_cmd "$@" "https://music.youtube.com/playlist?list=LM" ;;
     watch-later) shift; sync_cmd "$@" "https://www.youtube.com/playlist?list=WL" ;;
     saved) shift; saved_cmd "$@" ;;
     sync-saved) shift; sync_saved "$@" ;;
     *)
-        sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
         exit 2
         ;;
     esac

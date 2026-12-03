@@ -1,0 +1,33 @@
+#!/bin/sh
+# iridium-desktop-storage: locate the active desktop rootfs directory.
+#
+# Usage:
+#   iridium-desktop-storage active-root   print the desktop root directory
+#   iridium-desktop-storage status        print active root and free space
+set -eu
+
+SD_ROOT=/media/sd/.iridium/desktop
+DATA_ROOT=/data/iridium/desktop
+
+active_root() {
+    if [ -f "$SD_ROOT/etc/os-release" ]; then
+        printf '%s\n' "$SD_ROOT"
+    else
+        printf '%s\n' "$DATA_ROOT"
+    fi
+}
+
+case "${1:-active-root}" in
+active-root)
+    active_root
+    ;;
+status)
+    root=$(active_root)
+    printf 'root\t%s\n' "$root"
+    df -h "$root" 2>/dev/null | awk 'NR == 2 { printf "free\t%s\n", $4 }' || :
+    ;;
+*)
+    echo "usage: iridium-desktop-storage [active-root|status]" >&2
+    exit 2
+    ;;
+esac

@@ -11,8 +11,27 @@ REQUEST=/data/podium/split-request
 RESULT=/data/podium/split-result
 LOG=/data/podium/logs/split.log
 
+ensure_data_headroom() {
+    mountpoint -q /data || return 0
+    rm -f /data/podium/run/guest-dram.bin /data/podium/run/*/guest-dram.bin /data/podium/test/*.img 2>/dev/null
+    free_kb=$(df -Pk /data 2>/dev/null | awk 'NR==2 { print $4 }')
+    case "$free_kb" in ''|*[!0-9]*) return 0;; esac
+    [ "$free_kb" -lt 65536 ] || return 0
+    rm -f /data/podium/run/*.bin /data/podium/run/*/*.bin \
+          /data/iridium/desktop/var/cache/apk/* /data/iridium/desktop/tmp/* \
+          /usr/bin/*.old /usr/bin/*.bak 2>/dev/null
+    for logf in /data/podium/logs/*.log; do
+        [ -f "$logf" ] || continue
+        sz=$(wc -c < "$logf" 2>/dev/null || echo 0)
+        if [ "$sz" -gt 262144 ]; then
+            tail -c 65536 "$logf" > "$logf.tmp" 2>/dev/null && mv -f "$logf.tmp" "$logf"
+        fi
+    done
+}
+
 case "$1" in
 start)
+    ensure_data_headroom
     [ -f "$REQUEST" ] || exit 0
     pct=$(cat "$REQUEST")
     rm -f "$REQUEST"

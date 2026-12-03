@@ -819,7 +819,8 @@ enum row_kind {
     ROW_NOTE,           /* text only: never selectable */
 };
 enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_HELP, SCREEN_SETTINGS };
-enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_SSH_SHOW, TOOL_SSH_NEW,
+enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_QUICK, TOOL_USB, TOOL_YOUTUBE,
+               TOOL_SSH_SHOW, TOOL_SSH_NEW,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_UPDATE,
                TOOL_BRIGHTNESS, TOOL_CLICK, TOOL_SSH_TOGGLE, TOOL_VNC, TOOL_VNC_MODE,
                TOOL_VNC_SHOW, TOOL_DESKTOP_PASSWORD, TOOL_GEMINI, TOOL_REPAIR,
@@ -944,6 +945,9 @@ static void menu_build(struct menu *m, int id, int mac)
         menu_add(m, "Help", NULL, ROW_OPEN, SCREEN_HELP);
     } else if (id == SCREEN_TOOLS) {
         m->title = "Tools";
+        menu_add(m, "Quick Access", "All controls", ROW_TOOL, TOOL_QUICK);
+        menu_add(m, "USB & Sync", "iPod/Library", ROW_TOOL, TOOL_USB);
+        menu_add(m, "YouTube Music", "Search/Sync", ROW_TOOL, TOOL_YOUTUBE);
         menu_add(m, "Wi-Fi", NULL, ROW_TOOL, TOOL_WIFI);
         menu_add(m, "Bluetooth", NULL, ROW_TOOL, TOOL_BLUETOOTH);
         menu_add(m, "Wireless audio", "AirPlay/DLNA", ROW_TOOL, TOOL_WIRELESS);
@@ -1008,9 +1012,9 @@ static const char *const HELP[] = {
     "Brightness, click, SSH, remote desktop",
     "and passwords. A file named ssh_no on",
     "the SD card also turns SSH off.",
-    "#Wireless",
+    "#Quick Access",
     "Press Left and Right together inside a",
-    "system for Wi-Fi, Bluetooth and audio.",
+    "system for Wi-Fi, Bluetooth, USB & Sync.",
     "#Computer",
     "Plug in USB: the vPod drive appears as",
     "an iPod. Eject it on the computer first.",
@@ -2070,6 +2074,12 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout)
                     run_radio_page(in, "bluetooth");
                 else if (r->arg == TOOL_WIRELESS)
                     run_radio_page(in, "wireless");
+                else if (r->arg == TOOL_QUICK)
+                    run_radio_page(in, "top");
+                else if (r->arg == TOOL_USB)
+                    run_radio_page(in, "usb");
+                else if (r->arg == TOOL_YOUTUBE)
+                    run_radio_page(in, "youtube");
                 else if (r->arg == TOOL_SSH_SHOW)
                     ssh_page(p, in, 0);
                 else if (r->arg == TOOL_SSH_NEW)

@@ -27,6 +27,9 @@
 #   podium-usb identity list     the iPod models a computer can be shown
 #   podium-usb identity show     the model currently selected
 #   podium-usb identity set NAME remember a model for the next disk mode
+#   podium-usb serial show       the Apple hardware serial shown to sync hosts
+#   podium-usb serial set S|auto set or clear a custom Apple serial number
+#   podium-usb write-sysinfo DIR write Device/SysInfo and SysInfoExtended under DIR
 #
 # How it works. Y2Linux runs one composite USB gadget (configfs, gadget "y2")
 # whose configuration c.1 carries the USB network link (ecm.usb0, used for
@@ -77,12 +80,19 @@ SAVED_ID=/run/podium-usb.id         # the gadget's own vendor/product while
 # IDENTITY_FILE remembers the profile; a firmware install writes it. The
 # profiles, and why the 5G/5.5G and 6G/7G pairs share a product id, are in
 # docs/USB-SYNC.md.
-IDENTITY_FILE=/data/podium/usb-identity
+IDENTITY_FILE=${PODIUM_IDENTITY_FILE:-/data/podium/usb-identity}
+GUID_FILE=${PODIUM_FIREWIRE_GUID_FILE:-/data/podium/firewire-guid}
+SERIAL_FILE=${PODIUM_SERIAL_FILE:-/data/podium/apple-serial}
 IPOD_VENDOR=0x05ac
 IDENTITY=video
 IDENTITY_NAME="iPod Video (5G)"
 IPOD_PRODUCT=0x1209
 IPOD_INQUIRY="Apple   iPod            1.62"
+MODEL_NUM_STR="MA002"
+BOARD_HW_NAME="iPod M26"
+FAMILY_ID=5
+HW_REV="0x000B0000"
+SERIAL_SUFFIX="SZ9"
 
 # Print a message and exit with status 1.
 die() { echo "podium-usb: $*" >&2; exit 1; }
@@ -174,17 +184,77 @@ attach() {
 # identity back. Only while unbound: the computer reads it at enumeration.
 STRINGS=$GADGET/strings/0x409
 
+# Portable SHA-256 helper (BusyBox/Linux has sha256sum; macOS test hosts use shasum).
+hash256_hex() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum | cut -d' ' -f1
+    else
+        shasum -a 256 | cut -d' ' -f1
+    fi
+}
+
 # The vPod's FireWire GUID: a real iPod reports it as its USB serial number
 # (16 hex digits, Apple's OUI 000A27 first), and sync software (iTunes,
 # libgpod) uses it to tell iPods apart. Made once from the eMMC's identity,
 # so it stays the same for this player, and kept in /data/podium.
 firewire_guid() {
-    f=/data/podium/firewire-guid
+    f=$GUID_FILE
     if [ ! -s "$f" ]; then
-        id=$(cat /sys/block/mmcblk0/device/cid 2>/dev/null || cat /proc/sys/kernel/random/boot_id)
-        printf '000A27%s\n' "$(printf '%s' "$id" | sha256sum | cut -c1-10 | tr a-f A-F)" > "$f"
+        id=$(cat /sys/block/mmcblk0/device/cid 2>/dev/null || cat /proc/sys/kernel/random/boot_id 2>/dev/null || uname -n)
+        g=$(printf '000A27%s\n' "$(printf '%s' "$id" | hash256_hex | cut -c1-10 | tr a-f A-F)")
+        if mkdir -p "${f%/*}" 2>/dev/null && printf '%s\n' "$g" > "$f" 2>/dev/null; then
+            cat "$f"
+        else
+            printf '%s\n' "$g"
+        fi
+        return 0
     fi
-    cat "$f"
+    tr -d '\r\n' < "$f"
+    printf '\n'
+}
+
+# Validate an 11-12 character uppercase alphanumeric Apple serial number.
+valid_serial() {
+    case "$1" in
+    [0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]|\
+    [0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]) return 0 ;;
+    *) return 1 ;;
+    esac
+}
+
+# Deterministic 11-character Apple serial number: 8K<Y><WW><UUU><SERIAL_SUFFIX>.
+# Uses SERIAL_FILE if the owner configured a valid explicit serial; otherwise
+# derives one stably from the hardware FireWire GUID + active profile suffix.
+apple_serial() {
+    load_identity
+    if [ -s "$SERIAL_FILE" ]; then
+        custom=$(tr -d ' \t\r\n' < "$SERIAL_FILE" | tr a-z A-Z)
+        if valid_serial "$custom"; then
+            printf '%s\n' "$custom"
+            return 0
+        fi
+    fi
+    guid=$(firewire_guid | tr -d '\r\n')
+    hex=$(printf '%s-%s' "$guid" "$IDENTITY" | hash256_hex)
+    printf '%s' "$hex" | awk -v suf="$SERIAL_SUFFIX" '{
+        b34 = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+        y = 6 + (strtonum_hex(substr($0, 1, 2)) % 4)
+        ww = 1 + (strtonum_hex(substr($0, 3, 2)) % 52)
+        c1 = substr(b34, (strtonum_hex(substr($0, 5, 2)) % 34) + 1, 1)
+        c2 = substr(b34, (strtonum_hex(substr($0, 7, 2)) % 34) + 1, 1)
+        c3 = substr(b34, (strtonum_hex(substr($0, 9, 2)) % 34) + 1, 1)
+        printf "8K%d%02d%s%s%s%s\n", y, ww, c1, c2, c3, suf
+    }
+    function strtonum_hex(s,    i, n, c, d) {
+        n = 0
+        for (i = 1; i <= length(s); i++) {
+            c = substr(s, i, 1)
+            d = index("0123456789abcdef", tolower(c)) - 1
+            if (d < 0) d = 0
+            n = n * 16 + d
+        }
+        return n
+    }'
 }
 
 # Fill the identity variables for the profile in $1. An unknown name falls
@@ -194,15 +264,27 @@ identity_profile() {
     IDENTITY_NAME="iPod Video (5G)"
     IPOD_PRODUCT=0x1209
     IPOD_INQUIRY="Apple   iPod            1.62"
+    MODEL_NUM_STR="MA002"
+    BOARD_HW_NAME="iPod M26"
+    FAMILY_ID=5
+    HW_REV="0x000B0000"
+    SERIAL_SUFFIX="SZ9"
     case "$IDENTITY" in
     video)   ;;
-    video55) IDENTITY_NAME="iPod Video (5.5G)"; IPOD_INQUIRY="Apple   iPod            1.71" ;;
-    photo)   IDENTITY_NAME="iPod Photo";    IPOD_PRODUCT=0x1204; IPOD_INQUIRY="Apple   iPod            1.20" ;;
-    classic6) IDENTITY_NAME="iPod Classic (6G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            1.00" ;;
-    classic7) IDENTITY_NAME="iPod Classic (7G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            2.05" ;;
-    nano3)   IDENTITY_NAME="iPod nano (3G)"; IPOD_PRODUCT=0x1262; IPOD_INQUIRY="Apple   iPod            1.00" ;;
-    nano4)   IDENTITY_NAME="iPod nano (4G)"; IPOD_PRODUCT=0x1263; IPOD_INQUIRY="Apple   iPod            1.00" ;;
-    nano5)   IDENTITY_NAME="iPod nano (5G)"; IPOD_PRODUCT=0x1265; IPOD_INQUIRY="Apple   iPod            1.00" ;;
+    video55) IDENTITY_NAME="iPod Video (5.5G)"; IPOD_INQUIRY="Apple   iPod            1.71"
+             MODEL_NUM_STR="MA446"; BOARD_HW_NAME="iPod M26"; FAMILY_ID=5; HW_REV="0x000B0000"; SERIAL_SUFFIX="V9K" ;;
+    photo)   IDENTITY_NAME="iPod Photo"; IPOD_PRODUCT=0x1204; IPOD_INQUIRY="Apple   iPod            1.20"
+             MODEL_NUM_STR="MA079"; BOARD_HW_NAME="iPod P98"; FAMILY_ID=4; HW_REV="0x00060000"; SERIAL_SUFFIX="SAZ" ;;
+    classic6) IDENTITY_NAME="iPod Classic (6G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            1.00"
+             MODEL_NUM_STR="MB147"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=6; HW_REV="0x00130000"; SERIAL_SUFFIX="Y5N" ;;
+    classic7) IDENTITY_NAME="iPod Classic (7G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            2.05"
+             MODEL_NUM_STR="MC297"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=6; HW_REV="0x00130000"; SERIAL_SUFFIX="9ZS" ;;
+    nano3)   IDENTITY_NAME="iPod nano (3G)"; IPOD_PRODUCT=0x1262; IPOD_INQUIRY="Apple   iPod            1.00"
+             MODEL_NUM_STR="MB261"; BOARD_HW_NAME="iPod N72"; FAMILY_ID=7; HW_REV="0x00120000"; SERIAL_SUFFIX="Y0P" ;;
+    nano4)   IDENTITY_NAME="iPod nano (4G)"; IPOD_PRODUCT=0x1263; IPOD_INQUIRY="Apple   iPod            1.00"
+             MODEL_NUM_STR="MB598"; BOARD_HW_NAME="iPod N78"; FAMILY_ID=15; HW_REV="0x00140000"; SERIAL_SUFFIX="37P" ;;
+    nano5)   IDENTITY_NAME="iPod nano (5G)"; IPOD_PRODUCT=0x1265; IPOD_INQUIRY="Apple   iPod            1.00"
+             MODEL_NUM_STR="MC027"; BOARD_HW_NAME="iPod N88"; FAMILY_ID=16; HW_REV="0x00160000"; SERIAL_SUFFIX="71V" ;;
     *)       IDENTITY=video ;;
     esac
 }
@@ -226,11 +308,16 @@ ipod_identity() {
         {
             cat "$GADGET/idVendor" "$GADGET/idProduct"
             cat "$STRINGS/manufacturer" "$STRINGS/product" "$STRINGS/serialnumber"
+            [ -f "$GADGET/bcdUSB" ] && cat "$GADGET/bcdUSB" || echo ""
+            [ -f "$GADGET/bcdDevice" ] && cat "$GADGET/bcdDevice" || echo ""
         } > "$SAVED_ID"
     fi
     echo $IPOD_VENDOR > "$GADGET/idVendor"
     echo $IPOD_PRODUCT > "$GADGET/idProduct"
-    # The strings of a real iPod in disk mode.
+    [ -f "$GADGET/bcdUSB" ] && echo "0x0200" > "$GADGET/bcdUSB" 2>/dev/null || :
+    [ -f "$GADGET/bcdDevice" ] && echo "0x0001" > "$GADGET/bcdDevice" 2>/dev/null || :
+    # The strings of a real iPod in disk mode: USB iSerialNumber carries the
+    # 16-hex-char FireWire GUID required by Finder, iTunes, Apple Devices, and libgpod.
     echo "Apple Inc." > "$STRINGS/manufacturer"
     echo "iPod" > "$STRINGS/product"
     firewire_guid > "$STRINGS/serialnumber"
@@ -240,12 +327,14 @@ ipod_identity() {
 own_identity() {
     # Restore saved host gadget identity, or Y2Linux defaults if absent.
     if [ -f "$SAVED_ID" ]; then
-        { read -r v; read -r p; read -r m; read -r pr; read -r sn; } < "$SAVED_ID"
+        { read -r v; read -r p; read -r m; read -r pr; read -r sn; read -r bu || bu=""; read -r bd || bd=""; } < "$SAVED_ID"
         echo "${v:-0x0525}" > "$GADGET/idVendor"
         echo "${p:-0xa4aa}" > "$GADGET/idProduct"
         echo "${m:-Y2Linux}" > "$STRINGS/manufacturer"
         echo "${pr:-Y2}" > "$STRINGS/product"
         echo "${sn:-Y2LINUX-DEV-01}" > "$STRINGS/serialnumber"
+        [ -n "${bu:-}" ] && [ -f "$GADGET/bcdUSB" ] && echo "$bu" > "$GADGET/bcdUSB" 2>/dev/null || :
+        [ -n "${bd:-}" ] && [ -f "$GADGET/bcdDevice" ] && echo "$bd" > "$GADGET/bcdDevice" 2>/dev/null || :
         rm -f "$SAVED_ID"
     else
         echo "0x0525" > "$GADGET/idVendor"
@@ -254,6 +343,61 @@ own_identity() {
         echo "Y2" > "$STRINGS/product"
         echo "Y2LINUX-DEV-01" > "$STRINGS/serialnumber"
     fi
+}
+
+# Write /iPod_Control/Device/SysInfo and SysInfoExtended inside a mounted iPod
+# volume root ($1) so iTunes, Finder, Apple Devices, and libgpod identify the
+# active model, hardware revision, serial number, and FireWire GUID identically.
+write_sysinfo() {
+    root=$1
+    [ -d "$root" ] || die "not a mounted volume directory: $root"
+    load_identity
+    guid=$(firewire_guid | tr -d '\r\n')
+    serial=$(apple_serial | tr -d '\r\n')
+
+    ictrl="$root/iPod_Control"
+    for d in "$root"/*; do
+        [ -d "$d" ] || continue
+        case "$(basename "$d" | tr A-Z a-z)" in ipod_control) ictrl="$d"; break ;; esac
+    done
+    mkdir -p "$ictrl"
+    devdir="$ictrl/Device"
+    for d in "$ictrl"/*; do
+        [ -d "$d" ] || continue
+        case "$(basename "$d" | tr A-Z a-z)" in device) devdir="$d"; break ;; esac
+    done
+    mkdir -p "$devdir"
+
+    rev=${IPOD_INQUIRY##* }
+    cat > "$devdir/SysInfo.tmp" <<EOF
+BoardHwName: $BOARD_HW_NAME
+pszSerialNumber: $serial
+ModelNumStr: $MODEL_NUM_STR
+FireWireGuid: 0x$guid
+BoardHwSwInterfaceRev: $HW_REV ($rev)
+policyFlags: 0x00000001
+EOF
+    mv -f "$devdir/SysInfo.tmp" "$devdir/SysInfo"
+
+    cat > "$devdir/SysInfoExtended.tmp" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>FireWireGUID</key>
+	<string>$guid</string>
+	<key>SerialNumber</key>
+	<string>$serial</string>
+	<key>FamilyID</key>
+	<integer>$FAMILY_ID</integer>
+	<key>UpdaterFamilyID</key>
+	<integer>$FAMILY_ID</integer>
+	<key>BuildID</key>
+	<string>$rev</string>
+</dict>
+</plist>
+EOF
+    mv -f "$devdir/SysInfoExtended.tmp" "$devdir/SysInfoExtended"
 }
 
 # Attach the disk for $1 and show the iPod identity.
@@ -307,6 +451,11 @@ case "${1:-} ${2:-}" in
     if [ -n "$img" ] && [ -x /usr/bin/iridium-rbroot ]; then
         /usr/bin/iridium-rbroot restore "$img" >/dev/null 2>&1 || :
     fi
+    # Ingest any media dropped on the card / Add-to-iPod while on USB before restarting guest.
+    if [ -x /usr/bin/iridium-vpod ] && [ -d /media/sd/Add-to-iPod ] &&
+       [ -n "$(ls -A /media/sd/Add-to-iPod 2>/dev/null)" ]; then
+        /usr/bin/iridium-vpod sync >/dev/null 2>&1 || :
+    fi
     # The iPod disk may carry ssh_no/ssh_usb_no at its root. The mass-storage
     # function is detached and the guest is not running, so this is the safe
     # moment to read its FAT32 root and apply the flags before the conduit
@@ -343,6 +492,10 @@ case "${1:-} ${2:-}" in
     rm -f "$STATE"
     if [ -n "$img" ] && [ -x /usr/bin/iridium-rbroot ]; then
         /usr/bin/iridium-rbroot restore "$img" >/dev/null 2>&1 || :
+    fi
+    if [ -x /usr/bin/iridium-vpod ] && [ -d /media/sd/Add-to-iPod ] &&
+       [ -n "$(ls -A /media/sd/Add-to-iPod 2>/dev/null)" ]; then
+        /usr/bin/iridium-vpod sync >/dev/null 2>&1 || :
     fi
     [ -x /usr/bin/podium-flags ] && /usr/bin/podium-flags import-disk >/dev/null 2>&1 || :
     DROOT=$(/usr/bin/iridium-desktop-storage active-root 2>/dev/null || echo /data/iridium/desktop)
@@ -401,9 +554,30 @@ case "${1:-} ${2:-}" in
     echo "identity: $IDENTITY ($IDENTITY_NAME)"
     echo "usb:      $IPOD_VENDOR:$IPOD_PRODUCT"
     echo "inquiry:  $IPOD_INQUIRY"
+    echo "model:    $MODEL_NUM_STR ($BOARD_HW_NAME, family $FAMILY_ID)"
+    echo "serial:   $(apple_serial)"
+    echo "guid:     $(firewire_guid)"
+    ;;
+"serial show"|"serial ")
+    apple_serial
+    ;;
+"serial set")
+    val=$(printf '%s' "${3:-}" | tr -d ' \t\r\n' | tr a-z A-Z)
+    if [ "$val" = AUTO ] || [ -z "$val" ]; then
+        rm -f "$SERIAL_FILE"
+        echo "podium-usb: serial reset to automatic ($(apple_serial))"
+    else
+        valid_serial "$val" || die "serial must be 11-12 uppercase alphanumeric characters"
+        mkdir -p "${SERIAL_FILE%/*}"
+        printf '%s\n' "$val" > "$SERIAL_FILE"
+        echo "podium-usb: serial set to $val"
+    fi
+    ;;
+"write-sysinfo "*)
+    write_sysinfo "${2:-}"
     ;;
 *)
-    sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

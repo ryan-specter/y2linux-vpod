@@ -61,10 +61,15 @@ def dump(obj: dict) -> bytes:
 
 
 def sequence(upstream: int, revision: int) -> int:
-    """Iridium's release sequence: the Y2Linux release's plus the revision."""
-    if not 1 <= revision <= 99 or upstream % 100:
-        raise ValueError("revision must be 1-99 on a Y2Linux sequence (a multiple of 100)")
-    return upstream + revision
+    """Iridium's release sequence: the Y2Linux release's base plus revision.
+
+    When re-packaging an existing Iridium release whose update_sequence is
+    already base + old_revision, round down to the 100-step Y2Linux base.
+    """
+    base = (upstream // 100) * 100
+    if not 1 <= revision <= 99 or base <= 0:
+        raise ValueError("revision must be 1-99 on a positive Y2Linux sequence base")
+    return base + revision
 
 
 def trust(base: dict) -> dict:
@@ -170,12 +175,43 @@ def _boot_parts(image: bytes):
     return kernel, ramdisk[512:], ramdisk[8:16] == b"RECOVERY"
 
 
+def _mtk_wrap(tag: bytes, payload: bytes) -> bytes:
+    """Build the 512-byte MTK legacy wrapper header followed by payload."""
+    return (b"\x88\x16\x88\x58" + struct.pack("<I", len(payload)) +
+            tag.ljust(32, b"\x00") + b"\xff" * 472 + payload)
+
+
+def _pack_boot_from_template(template: bytes, kernel: bytes, ramdisk: bytes, recovery: bool) -> bytes:
+    """Rebuild an MTK Android boot/recovery image preserving template header fields."""
+    page = struct.unpack("<I", template[36:40])[0]
+    ks_old, _, rs_old = struct.unpack("<3I", template[8:20])
+    old_end = page + (-(-ks_old // page) * page) + (-(-rs_old // page) * page)
+    tail = template[old_end:]
+    kw = _mtk_wrap(b"KERNEL", kernel)
+    rw = _mtk_wrap(b"RECOVERY" if recovery else b"ROOTFS", ramdisk)
+    hdr = bytearray(template[:page])
+    struct.pack_into("<I", hdr, 8, len(kw))
+    struct.pack_into("<I", hdr, 16, len(rw))
+    import hashlib
+    h = hashlib.sha1()
+    for p in (kw, rw, b""):
+        h.update(p)
+        h.update(struct.pack("<I", len(p)))
+    hdr[576:608] = h.digest().ljust(32, b"\x00")
+    pad = lambda b: b + bytes(-len(b) % page)
+    return bytes(hdr) + pad(kw) + pad(rw) + tail
+
+
 def patch_boot(path: Path, seq: int, limit: int) -> None:
     """Put Iridium's trust list and sequence into the initramfs of a BOOTIMG
-    or RECOVERY image, rebuilt with Y2Linux's own image writer. limit: the
-    partition's size."""
-    pack = _tool("y2_bootimage", "build/bootimage.py").pack
+    or RECOVERY image, rebuilt with Y2Linux's image writer or the built-in
+    template packer. limit: the partition's size."""
     image = path.read_bytes()
+    if (UPDATE_TOOLS / "build/bootimage.py").is_file():
+        y2_pack = _tool("y2_bootimage", "build/bootimage.py").pack
+        pack = lambda k, r, rec: y2_pack(k, r, rec)
+    else:
+        pack = lambda k, r, rec: _pack_boot_from_template(image, k, r, rec)
     kernel, ramdisk, recovery = _boot_parts(image)
     if pack(kernel, ramdisk, recovery) != image:
         raise RuntimeError(f"{path.name}: the image writer does not reproduce it; not changing it")

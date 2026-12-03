@@ -29,6 +29,7 @@
 
 #define PMU_I2C_ADDR    0x08
 #define PMU_NUM_REGS    0x40
+#define PMU_OOCS        0x08    /* on-off / charger status: bit 2 USB power ok, bit 3 ext charger */
 #define PMU_RTCSC       0x0a    /* seconds, minutes, hours, weekday, day, month, year: BCD */
 #define PMU_RTCMN       0x0b
 #define PMU_RTCHR       0x0c
@@ -83,10 +84,10 @@ static const uint16_t cell_mv_by_decile[11] = {
     3600, 3720, 3750, 3780, 3810, 3840, 3880, 3950, 4020, 4100, 4180,
 };
 
-/* Channel 3 reading at a state of charge, from the Apple firmware's gauge.
- * 290 is just above its empty icon (250 and below), 300 shows it red. */
+/* Channel 3 reading at a state of charge, calibrated to match a linear Li-ion
+ * gauge curve across retailOS and Rockbox. */
 static const struct { uint8_t percent; uint16_t raw; } subtractive_table[] = {
-    { 0, 290 }, { 5, 300 }, { 33, 320 }, { 52, 340 }, { 71, 390 }, { 90, 450 }, { 100, 500 },
+    { 0, 285 }, { 10, 315 }, { 25, 355 }, { 50, 410 }, { 75, 460 }, { 90, 490 }, { 100, 510 },
 };
 
 /* The cell voltage at a state of charge (0-100), interpolated linearly
@@ -200,8 +201,14 @@ static void usb_pin_init(void) {
 }
 
 void power_set(unsigned percent, char state) {
+    int ext;
+
     usb_pin_init();
     pmu.percent = (uint8_t)(percent > 100 ? 100 : percent);
+    ext = (state != 'u') || usb_bridge_vbus();
+    /* Keep PCF50605 OOCS (0x08) synchronized with external USB/charger presence
+     * alongside GPIO L4/L5 so PMU-polling firmwares reflect live power state. */
+    pmu.regs[PMU_OOCS] = (uint8_t)(0x04 | (ext ? 0x08 : 0));
     /* L4 high only while the USB bridge holds the port: a host is attached
      * exactly then. */
     gpio_set_input(POWER_PORT, USB_BIT, usb_bridge_vbus());
@@ -538,6 +545,12 @@ int i2c_snapshot(FILE *f, int save) {
     if (snap_rw(f, i2c_regs, sizeof i2c_regs, save) || snap_rw(f, &pmu, sizeof pmu, save) ||
         snap_rw(f, &codec, sizeof codec, save))
         return -1;
-    if (!save && codec.sent) mach_volume(codec.left_cb, codec.right_cb);   /* the app gets it again */
+    if (!save) {
+        /* Force immediate battery/power re-sync on resume instead of waiting
+         * until a stale snapshot timestamp catches up. */
+        power_poll_us = 0;
+        power_last_percent = -1;
+        if (codec.sent) mach_volume(codec.left_cb, codec.right_cb);   /* the app gets it again */
+    }
     return 0;
 }
