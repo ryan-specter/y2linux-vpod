@@ -8,13 +8,9 @@ sync.
 | Path | Who answers the computer | When |
 |---|---|---|
 | The guest's own USB stack | the running firmware, through the controller model and the raw-gadget bridge | the guest runs and its driver reaches `USBCMD.RUN` |
-| Linux disk mode | `podium-usb` and the kernel's mass-storage function | the bridge did not take the port within 45 s, or the guest is stopped |
+| Linux iPod / disk mode | `podium-usb` and the userspace FunctionFS responder `podium-msc` (kernel `mass_storage.vpod` fallback behind `PODIUM_MSC=kernel` or `/data/podium/usb-kernel-msc`) | the bridge did not answer within 25 s or looped on bus resets / bulk-IN errors, or the guest is stopped |
 
-The second path exists so that sync never depends on a firmware detail. The
-first is the one that gives the guest's own "Connected / Do not disconnect"
-screens, its own eject, and its own protocol handling, because then it is the
-device: the bridge forwards endpoint traffic and does not understand SCSI,
-iTunes or Apple's vendor requests.
+The second path exists so that sync never depends on a firmware detail: `podium-msc` answers SCSI INQUIRY EVPD pages (`0x80`, `0x83`, Apple Checkpoint `0xC0` and `0xC2+`) directly from `/data/podium/checkpoint.xml` alongside standard block I/O, write-protection, and host eject tracking (`START STOP UNIT`). The first path is what shows the guest's own "Connected / Do not disconnect" screens, its own eject, and its own protocol handling, because then it is the device: the bridge queues each bulk-IN transfer descriptor segment individually (split at IOC, short packets, or ZLP so a data phase never merges with its 13-byte CSW).
 
 ## 1. What makes a computer treat the port as an iPod
 
@@ -32,13 +28,15 @@ Three things, and they must agree with the library on the drive:
 
 ### Identity profiles
 
-`podium-usb` carries one profile per supported family. The profile is chosen
-once, when a firmware is installed, and stored in `/data/podium/usb-identity`;
-`podium-usb ipod on` reads it.
+`podium-usb` carries one profile per supported family. By default `/data/podium/usb-identity`
+uses `auto`, which follows the installed guest's `/data/podium/guest/identity` (`video`
+for 5G or `video55` for 5.5G, written at install time); an explicit override can be saved
+and read back at any time by `podium-usb ipod on`.
 
 | Profile | Model | Product id | INQUIRY revision |
 |---|---|---|---|
-| `video` (default) | iPod Video 5G | `0x1209` | 1.62 |
+| `auto` (default) | tracks installed guest (`video` / `video55`) | matches guest | matches guest |
+| `video` | iPod Video 5G | `0x1209` | 1.62 |
 | `video55` | iPod Video 5.5G | `0x1209` | 1.71 |
 | `photo` | iPod Photo / colour | `0x1204` | 1.20 |
 | `classic6` | iPod Classic 6G | `0x1261` | 1.00 |
@@ -48,16 +46,20 @@ once, when a firmware is installed, and stored in `/data/podium/usb-identity`;
 | `nano5` | iPod nano 5G | `0x1265` | 1.00 |
 
 The 5G and 5.5G share a product id, as do the 6G and 7G; the difference is
-the firmware version string, which is what the revision field carries. A
-profile is only a statement about what the drive holds: a Classic library
-presented as a Video still syncs, but iTunes will treat it as the wrong model
-and may offer to restore it.
+the firmware version string, which is what the revision field carries, plus
+the `ModelNumStr`, `FamilyID`, `BuildID`, and `VisibleBuildID` reported in
+`SysInfo`, `SysInfoExtended`, and Checkpoint EVPD pages.
 
 ```sh
 podium-usb identity list          # the profiles and the live one
 podium-usb identity show          # what the gadget reports now
-podium-usb identity set classic7  # remember a profile for the next disk mode
+podium-usb identity set auto      # track /data/podium/guest/identity (default)
+podium-usb identity set classic7  # pin a specific profile override
 ```
+
+When idle at the Iridium selector, `/data/podium/usb-when-idle` chooses whether
+plugging into a computer exports `ipod` (default), `disk` (dual-LUN mass storage),
+or `mtp` (keeps MTP + USB SSH active).
 
 The guest path does not use the table at all: the firmware supplies its own
 descriptors and INQUIRY data, which is the point of letting it own the port.
@@ -101,12 +103,15 @@ firmware --(controller registers)--> dev_arc.c --(queues, descriptors)-->
 - Control requests, bulk endpoints and resets pass through unchanged. If the
   guest does not answer a request within 5 s, the bridge stalls it rather than
   inventing an answer.
-- If the guest never sets `RUN`, or never answers, `podium-usbd` falls back to
-  Linux disk mode so the owner can still sync. `/data/podium/usb-linux-disk`
-  forces that path.
+- If the guest never sets `RUN`, never answers, hits 3+ USB bus resets within
+  25 s, or encounters a bulk-IN transfer/babble error, `podium-usbd` tears down
+  the bridge cleanly and falls back to `podium-msc` (`ipod` or `disk`) so the
+  owner can still mount and sync. `/data/podium/usb-linux-disk` skips the
+  bridge directly.
 
 Logs: `/data/podium/logs/usb-bridge.log` (the bridge, with each request and
-the guest's answer) and `/data/podium/logs/usbd.log` (the mode changes).
+endpoint maxpacket mapping), `/data/podium/logs/msc.log` (`podium-msc` SCSI/EVPD
+Checkpoint activity), and `/data/podium/logs/usbd.log` (mode transitions).
 
 ## 4. One library, several views
 

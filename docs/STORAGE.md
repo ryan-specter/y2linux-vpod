@@ -41,3 +41,18 @@ a plan whose files do not fit is refused before anything changes.
 
 Tests: `firmware/poc/test/fatmove_test.py` and `split_test.py` (host builds,
 card images); see their headers.
+
+## Two-LUN USB Mass Storage & Shared Views
+
+In generic USB disk mode (`podium-usb disk on` and `desktop-disk on`),
+`podium-msc` presents up to two LUNs cleanly:
+
+- **LUN 0 (`vPod Media`)**: the virtual iPod media partition/image (`/dev/mmcblk1p2` or `.vpod/iPod.img`).
+- **LUN 1 (`Y2Linux`)**: the leftover microSD FAT32 partition (`/dev/mmcblk1p1`) used by Y2Linux, exported only after cleanly unmounting `/media/sd`. If `/media/sd` is held busy (for example because `/opt/apps` loop apps or an active Xorg/Xvfb desktop session have files open there), `podium-usb` skips LUN 1 safely and exports LUN 0 alone; `disk off` / `desktop-off` remounts `/media/sd`.
+
+Outside guest and disk modes (including when `podium-reborn` runs with no USB
+disk export), `podium-usbd` keeps the vPod volume mounted read-write at
+`/media/internal/music` for MTP access. `iridium-vpod sync` ingests tracks in
+place and builds tag view symlinks (`/data/podium/library-views`) only when the
+persistent `/media/internal/music` share path is mounted (so symlinks never
+point at a temporary sync mount).

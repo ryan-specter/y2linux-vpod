@@ -114,6 +114,26 @@ running binary in place. Note what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-03 Antigravity (**nothing deployed**, host-verified; no lock taken):
+  rebased Iridium on Y2Linux/Reborn `1.0.0-beta.9.3.53` (kernel
+  `6.18.56-y2linux-1.0.0-beta.9.3.53`, all 6 kmods rebuilt with matching
+  vermagic). Built and verified packages `firmware/out/iridium-owner-9353/` and
+  `firmware/out/iridium-release-9353/` (`1.0.0-beta.9.3.53-iridium.1`,
+  sequence `21001`); radio firmware is bundled and verified against
+  `radiofw/SHA256SUMS` so Wi-Fi/BT/FM need no `system.img` transfer. Added
+  `podium-msc` (two-LUN mass storage `vPod Media` + `Y2Linux` and the sync
+  checkpoint plist), `podium-ytauth` (device-code YouTube sign-in using the
+  owner's OAuth client at `/data/podium/youtube-oauth.json` with playlists in
+  Quick Access), `podium-powerlink` (reads `/run/podium/guest-power` exported by
+  `runner-y2` as `active`/`screen-off-playing`/`idle` to sleep Wi-Fi/BT, backing
+  off on `powerlink-off`, active SSH/`:7420`, or a connected BT sink), and
+  made `podium-youtube` POSIX-`sh` clean. Host suite passed (`test-msc`,
+  `test-usb`, `test-usb-remap`, `test-usb-in-chunks`, `test-library`,
+  `test-itunesdb`, `test-rbroot`, `test-youtube`, `test-games`, `test-ytauth`,
+  `py_compile`, `sh -n`); both packages passed `sha256sum -c` and `e2fsck -fn`.
+  Not checked: anything live on hardware; Freebuff's lock
+  `buffy finder-sync-disconnect` may still be on the player.
+
 - 2026-12-03 Antigravity (**nothing deployed**, host-verified): `dev_arc.c` bulk-IN now queues one segment per TD group cut at an `IOC` TD, a short (`% 512 != 0`) TD, or a ZLP, and dispatches one `usb_bridge_ep_write(ep, buf, len, NULL, 0)` per segment only completing each segment's own TDs (preventing Data+CSW concatenation and re-prime duplication); `test-usb-in-chunks.c` updated to that sequential segment contract.
 
 - 2026-12-03 Freebuff (**lock `buffy finder-sync-disconnect` left in place**:

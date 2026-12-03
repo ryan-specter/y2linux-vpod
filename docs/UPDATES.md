@@ -26,10 +26,19 @@ image:
   Iridium package ("unknown/revoked signing key"); an Iridium system can still
   install a Y2Linux package if its channel is pointed back at Y2Linux;
 - **numbers its releases** as the Y2Linux sequence plus Iridium's revision
-  (1-99): Iridium r1 on Y2Linux 1.0.0-beta.9.3.42 (sequence 19900) is 19901
-  and `1.0.0-beta.9.3.42-iridium.1`. Every Iridium build is newer than the
-  Y2Linux release it is made from and older than the next one, so the
-  updater's replay and downgrade checks keep working.
+  (1-99): for example, Iridium r1 on Y2Linux `1.0.0-beta.9.3.53` (sequence `21000`)
+  is sequence `21001` (`1.0.0-beta.9.3.53-iridium.1`). Every Iridium build is
+  newer than the Y2Linux release it is made from and older than the next one,
+  so the updater's replay and downgrade checks keep working.
+
+## Radio firmware bundling
+
+Iridium flash packages bundle verified Wi-Fi, Bluetooth, and FM firmware blobs
+inside `/usr/share/podium/seed/podium/radiofw/` (installed to `/data/podium/radiofw`
+and verified file by file against `SHA256SUMS`) so first-time flashes bring up
+wireless hardware without needing a separate `system.img` transfer.
+`firmware/make-flash-package.py` refuses to build without a verified radio
+firmware set unless `--no-radio-firmware` is explicitly passed.
 
 An owner may point a player elsewhere with `/data/updates/channel.json`
 (`{"schema":1,"name":"…","manifest_url":"…"}`); redirects are still limited

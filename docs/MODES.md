@@ -142,12 +142,11 @@ modes add or remove functions instead of replacing the link:
 |---|---|---|
 | USB network (`ecm.usb0`) | always on | SSH and maintenance; stays up in every mode |
 | MTP (`ffs.mtp`) | always on | the Y2's internal music partition and the whole microSD (where the music library lives) |
-| Mass storage (`mass_storage.vpod`) | `podium-usb disk on/off` | the vPod drive as a removable disk: iPod disk mode, Rockbox USB mode, iTunes and libgpod sync |
+| Userspace iPod / Mass Storage (`ffs.ipod` via `podium-msc`; kernel `mass_storage.vpod` fallback) | `podium-usb ipod on` / `disk on` | single-LUN Apple Checkpoint EVPD iPod Sync or two-LUN removable disk (`vPod Media` + `Y2Linux`), host eject detection |
 | HID (`usb_f_hid.ko`) | module built, not yet loaded on the device | iPod accessory protocol for docks and head units |
 | USB audio (`usb_f_uac1.ko`) | module built, not yet loaded on the device | audio out to a car or dock |
 
-- Mass storage is built into the kernel; its configfs function name is
-  `mass_storage.<instance>` (other names are refused with EINVAL).
+- `ffs.ipod` runs in userspace via `podium-msc` so Apple hosts receive Checkpoint EVPD pages (`0xC0`, `0xC2+`) alongside block storage (`PODIUM_MSC=kernel` or `/data/podium/usb-kernel-msc` restores kernel `mass_storage.<instance>`).
 - HID and USB audio are not configured in the kernel. They are built as
   modules from the same kernel version and configuration
   (`firmware/poc/kmod/gadget/`), which this kernel accepts because module
@@ -157,12 +156,19 @@ modes add or remove functions instead of replacing the link:
 - Adding or removing a function needs the gadget unbound and bound again, so
   the computer sees one disconnect and reconnect (about two seconds); the SSH
   link returns by itself.
-- The disk presents the model its firmware belongs to (Video, Photo, Classic,
-  nano) from the profile in `/data/podium/usb-identity`; the table and the
-  host-by-host behaviour are in `USB-SYNC.md`.
+- The disk presents the model its firmware belongs to (Video 5G/5.5G, Photo, Classic,
+  nano) from `/data/podium/usb-identity` (`auto` tracks `/data/podium/guest/identity`);
+  the table and the host-by-host behaviour are in `USB-SYNC.md`.
 - `ssh_no` and `ssh_usb_no`, files on the card or in `/data/podium`, turn SSH
   off entirely or keep it on Wi-Fi only; the second leaves the USB port to the
   guest. Both take effect at the next conduit start.
+- **Guest idle radio power link (`podium-powerlink`)**: the runner exports
+  `/run/podium/guest-power` (`active`, `screen-off-playing`, `idle` after 60 s
+  with backlight off and no audio DMA). `podium-powerlink` turns Wi-Fi and
+  Bluetooth off on `idle` via `y2-radio` and restores them when active or when
+  the guest exits, while backing off automatically whenever `/data/podium/powerlink-off`
+  exists, an established TCP session is open on port 22 or 7420, or a Bluetooth
+  audio sink is connected.
 
 ## 8. Trap cost and user_debug
 
