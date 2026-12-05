@@ -152,13 +152,13 @@ trigger_peer() {
 }
 
 run_agent() {
-	# No agent CLI is a failed session, not a successful one: the caller must not
-	# record peer notes as answered when nothing read them. The tick still writes
-	# its state file so the other machines see the attempt.
+	# --permission-mode auto is what lets an unattended run execute the mailbox
+	# command; without it the CLI holds the command for an approval no one can
+	# give, and the peer note is never answered.
 	if command -v claude >/dev/null 2>&1; then
-		timeout 1500 claude -p "$1" < /dev/null 2>&1
+		timeout 1500 claude -p --permission-mode auto "$1" < /dev/null 2>&1
 	elif [ -x "$HOME/.local/bin/claude" ]; then
-		timeout 1500 "$HOME/.local/bin/claude" -p "$1" < /dev/null 2>&1
+		timeout 1500 "$HOME/.local/bin/claude" -p --permission-mode auto "$1" < /dev/null 2>&1
 	else
 		echo "no agent CLI on $MACHINE"
 		return 1
