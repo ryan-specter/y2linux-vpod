@@ -21,6 +21,14 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 OUT="$ROOT/docs/USB-MATRIX.md"
 MEAS="$ROOT/docs/USB-MEASUREMENTS.tsv"
+USBIP_IMAGE=${VPOD_USBIP_IMAGE:-vpod-usbip-client:1}
+
+# Build the client image once; every call reuses it, so the timer never installs
+# a package over the network.
+ensure_image() {
+	docker image inspect "$USBIP_IMAGE" >/dev/null 2>&1 && return 0
+	docker build -q -t "$USBIP_IMAGE" -f "$ROOT/tools/usbip-client.Dockerfile" "$ROOT/tools" >/dev/null
+}
 STRICT=0
 MODE=matrix
 BUSID=
@@ -67,9 +75,10 @@ physical_pass() {
 	name=$(usbip list -l 2>/dev/null | awk -v b="$busid" 'index($0, "busid " b " (") {getline; sub(/^ +/,""); print; exit}')
 	# The listing ends with the same id the row already carries.
 	name=${name% " ($id)"}
+	ensure_image || { echo "cannot build the usbip client image" >&2; return 3; }
 	docker rm -f usbip-share >/dev/null 2>&1
-	docker run -d --name usbip-share --privileged --net=host -v /sys:/sys -v /dev:/dev debian:bookworm \
-		bash -c 'apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq usbip >/dev/null 2>&1; /usr/sbin/usbip bind -b "$1"; /usr/sbin/usbipd -D; sleep 180' sh "$busid" >/dev/null 2>&1 || { echo "container would not start" >&2; return 3; }
+	docker run -d --name usbip-share --privileged --net=host -v /sys:/sys -v /dev:/dev "$USBIP_IMAGE" \
+		bash -c '/usr/sbin/usbip bind -b "$1"; /usr/sbin/usbipd -D; sleep 180' sh "$busid" >/dev/null 2>&1 || { echo "container would not start" >&2; return 3; }
 # The container installs usbip before it binds, so the export appears a few
 # seconds in; poll instead of guessing one sleep.
 	i=0
@@ -272,10 +281,8 @@ prow "player root" "$(y2 'id -un' 2>/dev/null || echo unreachable) via key $Y2_K
 # The privileged container is the one non-interactive root route that exists;
 # try the attach through it and keep the literal result.
 if [ -n "$(command -v docker)" ] && timeout 10 docker info >/dev/null 2>&1; then
-	c=$(timeout 240 docker run --rm --privileged --net=host -v /sys:/sys -v /dev:/dev \
-		debian:bookworm bash -c '
+	c=$(ensure_image && timeout 240 docker run --rm --privileged --net=host -v /sys:/sys -v /dev:/dev "$USBIP_IMAGE" bash -c '
 		export PATH=$PATH:/usr/sbin
-		command -v usbip >/dev/null 2>&1 || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq usbip >/dev/null 2>&1; } || { echo APT_FAIL; exit 1; }
 		usbip attach -r "$1" -d usbip-vudc.0 2>&1; echo "rc=$?"
 		sleep 2; usbip port 2>&1 | sed -n "1,6p"
 		ls /dev/sd* 2>&1 | head -2
@@ -335,8 +342,9 @@ fi
 		echo "</details>"
 		if [ "${no_mbs:-no}" = yes ]; then
 			echo
-			echo "No MB/s figure is claimed for a pass whose device has no bulk interface;"
-			echo "throughput needs a storage-class device (or a working vUDC export) on one side."
+			echo "The MB/s element is not yet met: no mass-storage device is attached to any"
+			echo "host and the player's vUDC export does not serve, so no bulk transfer has"
+			echo "been measured. A pass over such a device records it automatically."
 		fi
 	else
 		echo "No pass has moved a device yet."
@@ -361,7 +369,9 @@ fi
 } > "$OUT.tmp" && mv "$OUT.tmp" "$OUT"
 
 printf 'usb-matrix: wrote %s (%s measured row(s))\n' "${OUT#$ROOT/}" "$measured"
-if [ "$STRICT" = 1 ] && [ "$measured" -eq 0 ]; then
-	printf 'usb-matrix: --strict and nothing was measured\n' >&2
+# --strict passes only when this invocation moved a device, and only --physical
+# can; rows re-emitted from the committed record measured nothing now.
+if [ "$STRICT" = 1 ] && { [ "$MODE" != physical ] || [ "$measured" -eq 0 ]; }; then
+	printf 'usb-matrix: --strict and nothing was measured in this run\n' >&2
 	exit 1
 fi
