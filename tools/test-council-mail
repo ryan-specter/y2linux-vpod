@@ -39,7 +39,7 @@ EOF
 chmod +x "$T/bin/ssh"
 
 run() { # extra PATH dir
-	HOME=$T/home PATH="$1:/usr/bin:/bin" SSH_ARGS=$T/ssh.args \
+	HOME=$T/home PATH="$1:/usr/bin:/bin" SSH_ARGS=$T/ssh.args CLAUDE_ARGS="${CLAUDE_ARGS:-}" \
 		VPOD_COUNCIL_MACHINE=linux VPOD_COUNCIL_PEER="${VPOD_COUNCIL_PEER:-}" \
 		sh "$T/tools/council" tick >"$T/out" 2>"$T/err"
 }
@@ -62,12 +62,15 @@ grep -q "VPOD_COUNCIL_PEER=1" "$T/ssh.args" || fail "peer wake omitted the no-pi
 rm -f "$T/firmware/.cache/council/backoff" "$T/firmware/.cache/council/counter"
 cat >"$T/bin/claude" <<'EOF'
 #!/bin/sh
+printf '%s\n' "$@" >"$CLAUDE_ARGS"
 echo "agent ok"
 exit 0
 EOF
 chmod +x "$T/bin/claude"
-run "$T/bin"
+CLAUDE_ARGS=$T/claude.args run "$T/bin"
 grep -qx "$note" "$seen_file" 2>/dev/null && fail "an unanswered note was marked seen"
+grep -q -- "--permission-mode" "$T/claude.args" || fail "unattended agent has no permission mode (mailbox would be held for approval)"
+grep -q "auto" "$T/claude.args" || fail "unattended agent does not use the auto permission mode"
 # 2b. a reply that names the note lets the tick mark it, exactly once.
 printf '# linux -> mac (reply)\n\nIn reply to: %s\n\nfigures\n' "$note" \
 	>"$T/comms/20261205T060050Z-reply-linux-to-mac-444.md"
