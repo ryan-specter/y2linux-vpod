@@ -36,6 +36,7 @@ case "${1:-}" in
 "") ;;
 --strict) STRICT=1 ;;
 --physical) MODE=physical; BUSID=${2:-} ;;
+--gadget) MODE=gadget ;;
 *) echo "usage: $0 [--strict | --physical BUSID]" >&2; exit 2 ;;
 esac
 [ "$MODE" = physical ] && [ -z "$BUSID" ] && { echo "--physical needs a busid (see usbip list -l)" >&2; exit 2; }
@@ -125,7 +126,95 @@ fi" 2>/dev/null | tail -1)
 	exec "$0"
 }
 
+# --- synthetic bulk pass ---------------------------------------------------
+# There is no storage device in the lab, so the bulk path is exercised with a
+# gadget the Linux box presents to itself through dummy_hcd: a real USB device
+# on a real (virtual) bus, exported by usbip and attached by the player, which
+# lets the player's own usb-storage driver move bytes over the network. The row
+# says virtual so nobody mistakes it for hardware. The player's kernel builds
+# sd/usb-storage in, so no module work is needed on that side.
+gadget_pass() {
+	ensure_image || { echo "cannot build the usbip client image" >&2; return 3; }
+	docker rm -f gadget-share >/dev/null 2>&1
+	mkdir -p /var/tmp/vpod-lun
+	docker run -d --name gadget-share --privileged --net=host -v /sys:/sys -v /dev:/dev \
+		-v /lib/modules:/lib/modules:ro -v /var/tmp/vpod-lun:/lun "$USBIP_IMAGE" bash -c '
+export PATH=$PATH:/usr/sbin:/sbin
+modprobe dummy_hcd; modprobe libcomposite; modprobe usb_f_mass_storage
+# The gadget lives in the kernel, not in this container, and its LUN must be
+# backed by a file that outlives any one container, or READ CAPACITY fails.
+G=/sys/kernel/config/usb_gadget/g1
+[ -e $G/UDC ] && echo > $G/UDC
+sleep 1
+rm -f $G/configs/c.1/mass_storage.0 2>/dev/null
+rmdir $G/functions/mass_storage.0 $G/configs/c.1 $G/strings/0x409 $G 2>/dev/null
+mkdir -p $G/strings/0x409 $G/configs/c.1 $G/functions/mass_storage.0
+printf 0x1d6b > $G/idVendor; printf 0x0104 > $G/idProduct
+printf iridium-lab > $G/strings/0x409/serialnumber
+printf Iridium > $G/strings/0x409/manufacturer
+printf "Iridium mass storage" > $G/strings/0x409/product
+[ -s /lun/lun.img ] || dd if=/dev/urandom of=/lun/lun.img bs=1M count=8 status=none
+printf /lun/lun.img > $G/functions/mass_storage.0/lun.0/file
+ln -sf $G/functions/mass_storage.0 $G/configs/c.1/
+printf dummy_udc.0 > $G/UDC || { echo UDC_FAIL; sleep 240; exit 1; }
+sleep 3
+B=$(/usr/sbin/usbip list -l | awk "/1d6b:0104/ {print \$3; exit}")
+[ -n "$B" ] || { echo NO_BUSID; sleep 240; exit 1; }
+/usr/sbin/usbip bind -b "$B" 2>&1
+/usr/sbin/usbipd -D
+sleep 240' >/dev/null 2>&1 || { echo "gadget container would not start" >&2; return 3; }
+	i=0
+	until busid=$(timeout 10 usbip list -r 192.168.1.253 2>/dev/null | sed -n 's/.* \([0-9][0-9.-]*\): .*1d6b:0104.*/\1/p' | head -1) && [ -n "$busid" ]; do
+		i=$((i + 3)); [ "$i" -ge 40 ] && { echo "the gadget never appeared for export" >&2; docker rm -f gadget-share >/dev/null 2>&1; return 4; }
+		sleep 3
+	done
+	echo "gadget exported at busid $busid"
+	# usb-storage refuses this HCI (no DMA, HIGHMEM kernel), so the data phase
+	# is driven from userspace over the same bulk endpoints the transport
+	# carries. The client prints bytes=, seconds= and MBps= from its own clock.
+	remote=$(cat <<'EOS'
+export PATH=$PATH:/usr/sbin:/usr/local/bin
+read t0 _ < /proc/uptime
+usbip attach -r 192.168.1.253 -b BUSID 2>&1; echo attach_rc=$?
+sleep 1
+for d in /sys/bus/usb/devices/*/; do [ "$(cat $d/idVendor 2>/dev/null)$(cat $d/idProduct 2>/dev/null)" = 1d6b0104 ] && N=/dev/bus/usb/$(printf %03d $(cat $d/busnum))/$(printf %03d $(cat $d/devnum)); done
+read t1 _ < /proc/uptime
+[ -n "$N" ] || { echo NO_NODE; usbip detach -p 00 >/dev/null 2>&1; exit 0; }
+awk -v a=$t0 -v b=$t1 'BEGIN{printf "ms=%d\n",(b-a)*1000}'
+ok=
+for try in 1 2 3; do
+  res=$(/data/podium/bin/usb-bulk-client $N 8 2>&1)
+  case "$res" in *"bytes="*) ok=1; printf '%s\n' "$res"; break ;; esac
+  sleep 1
+done
+[ -n "$ok" ] || printf '%s\n' "$res"
+usbip detach -p 00 2>&1 | head -1
+EOS
+)
+	out=$(y2 "$(printf '%s\n' "$remote" | sed "s/BUSID/$busid/")" 2>&1)
+	printf '%s\n' "$out"
+	docker rm -f gadget-share >/dev/null 2>&1
+	ms=$(printf '%s' "$out" | sed -n 's/^ms=//p' | head -1)
+	# Only a line with real bytes and a positive elapsed time is a figure.
+	bytes=$(printf '%s' "$out" | sed -n 's/^bytes=\([0-9]*\).*/\1/p' | head -1)
+	secs=$(printf '%s' "$out" | sed -n 's/.*seconds=\([0-9.]*\).*/\1/p' | head -1)
+	mbs=$(printf '%s' "$out" | sed -n 's/.*MBps=\([0-9.]*\).*/\1/p' | head -1)
+	if [ -z "$ms" ] || [ -z "$bytes" ] || [ "${bytes:-0}" -le 0 ] || [ -z "$mbs" ] || [ "${mbs:-0}" = 0 ]; then
+		echo "no node or no transfer; nothing recorded" >&2
+		printf '%s\n' "$out" | tail -6 >&2
+		return 5
+	fi
+	printf 'linux\tplayer\tvirtual-gadget (dummy_hcd + f_mass_storage)\tIridium mass storage (1d6b:0104) as busid %s\t%s\t%s\t%s\n' \
+		"$busid" "$ms" "$mbs" "usbip bind -b $busid on the Linux box, usbipd -D; player: usbip attach -r 192.168.1.253 -b $busid; $(printf '%s' "$out" | tr '\n' ' ')" \
+		>> "$MEAS"
+	echo "recorded virtual gadget: ${ms} ms to enumerate, ${mbs} MB/s over the transport"
+	exec "$0"
+}
+
+# The passes are invoked only after their definitions, because POSIX sh has no
+# hoisting: a call above the function is "command not found".
 [ "$MODE" = physical ] && { physical_pass "$BUSID"; exit $?; }
+[ "$MODE" = gadget ] && { gadget_pass; exit $?; }
 
 # --- what each host can do, as observed now -------------------------------
 # busybox command -v takes one operand and ignores the rest, so loop.
@@ -223,16 +312,16 @@ fi
 # committed record below is what a pass wrote; this loop re-emits it as a
 # measured row every time the artifact is regenerated, so the timer cannot erase
 # it, and every figure in it stays traceable to the raw column.
+# The TSV is the only rendering: a pass appears once, in the table below, and
+# never again as a row, so the artifact cannot drift into two versions of the
+# same measurement. Only the live probes above add rows.
 m_linux_player=no
+has_mbs=no
 if [ -f "$MEAS" ]; then
 	while IFS="$(printf '\t')" read -r srv cli tr dev ms mbs raw; do
 		case "$srv" in '#'*|"") continue ;; esac
-		# A recorded pass with no numbers did not move a device; keep its raw
-		# error and leave it out of the measured count.
-		if [ "$ms" = n/a ] && [ "$mbs" = n/a ]; then st=blocked; else st=measured; fi
-		row "$srv" "$cli" "$tr" "$st" "device $dev; enumerate ${ms} ms; ${mbs} MB/s; $raw"
 		[ "$srv" = linux ] && [ "$cli" = player ] && m_linux_player=yes
-		[ "$mbs" = n/a ] && no_mbs=yes
+		case "$mbs" in n/a|"") ;; *) has_mbs=yes ;; esac
 	done < "$MEAS"
 fi
 
@@ -250,7 +339,9 @@ row "ipod (hardware)" "player" "direct usbip" "pending hardware" "no iPod is att
 # A local file write is not a USB transport and its MB/s only invites a wrong
 # quote, so it is not reported at all; real throughput comes from --physical
 # when the exported device has a bulk (mass storage) interface.
-measured=$(awk -F'\t' '$4 == "measured"' "$rows" | wc -l | tr -d ' ')
+# Counted from recorded passes that carry a number, not from prose: a row with
+# only an error is blocked, whatever its wording.
+measured=$(awk -F'\t' '!/^#/ && NF>=6 && ($5+0 > 0 || $6+0 > 0) { n++ } END { print n+0 }' "$MEAS" 2>/dev/null)
 
 # --- privilege hunt -------------------------------------------------------
 # Settled first, because every device row below depends on it. Each probe keeps
@@ -340,11 +431,17 @@ fi
 		awk -F'\t' '!/^#/ && NF>=7 { printf "- %s -> %s (%s), %s: %s\n", $1, $2, $3, $4, $7 }' "$MEAS"
 		echo
 		echo "</details>"
-		if [ "${no_mbs:-no}" = yes ]; then
+		if [ "${has_mbs:-no}" = no ]; then
 			echo
-			echo "The MB/s element is not yet met: no mass-storage device is attached to any"
-			echo "host and the player's vUDC export does not serve, so no bulk transfer has"
-			echo "been measured. A pass over such a device records it automatically."
+			echo "Throughput is still unmet: no physical bulk device is attached to any host"
+			echo "and the player's vUDC export does not serve, so no MB/s figure exists yet."
+			echo "A pass over a mass-storage device records one automatically."
+		else
+			echo
+			echo "The MB/s figure above comes from a virtual gadget (\`dummy_hcd\` + a"
+			echo "configfs mass-storage function) exported with usbip and read by the player"
+			echo "over the network. It is a real transfer through the transport, not hardware."
+			echo "No physical bulk device has been measured yet."
 		fi
 	else
 		echo "No pass has moved a device yet."

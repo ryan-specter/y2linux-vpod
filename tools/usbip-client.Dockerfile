@@ -3,4 +3,7 @@
 # Built once and reused, because installing usbip on every 30-minute tick is
 # exactly the kind of unattended network work this project avoids.
 FROM debian:bookworm
-RUN apt-get update -qq && apt-get install -y -qq usbip && rm -rf /var/lib/apt/lists/*
+# usbip: the client/server tools; kmod: modprobe for dummy_hcd and the gadget
+# functions; usbutils: lsusb, which is the raw evidence a gadget pass quotes.
+RUN apt-get update -qq && apt-get install -y -qq usbip kmod usbutils \
+	&& rm -rf /var/lib/apt/lists/*
