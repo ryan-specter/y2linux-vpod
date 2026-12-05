@@ -204,6 +204,11 @@ EOS
 		printf '%s\n' "$out" | tail -6 >&2
 		return 5
 	fi
+	# The latest pass wins: re-measuring replaces the old virtual row instead of
+	# stacking a new one every tick.
+	if [ -f "$MEAS" ]; then
+		awk -F'\t' '$3 !~ /^virtual-gadget/' "$MEAS" > "$MEAS.new" && mv "$MEAS.new" "$MEAS"
+	fi
 	printf 'linux\tplayer\tvirtual-gadget (dummy_hcd + f_mass_storage)\tIridium mass storage (1d6b:0104) as busid %s\t%s\t%s\t%s\n' \
 		"$busid" "$ms" "$mbs" "usbip bind -b $busid on the Linux box, usbipd -D; player: usbip attach -r 192.168.1.253 -b $busid; /data/podium/bin/usb-bulk-client <node> 8; $(printf '%s' "$out" | tr '\n' ' ')" \
 		>> "$MEAS"
@@ -451,7 +456,7 @@ echo
 	echo
 	echo "## What finishes a pending row"
 	echo
-	echo "- **Player as client.** Build \`vhci_hcd\` for 6.18.56-y2linux-1.0.0-beta.9.3.42 from the same tree as the existing usbip modules and load it, then \`usbip attach -r <linux> -d <busid>\` on the player."
+	echo "- **Player as client.** Done: \`vhci_hcd\`, \`usbip_host\` and \`usbipd\` are built for 6.18.56-y2linux-1.0.0-beta.9.3.42 and start from \`/etc/init.d/S91usbip\` (no systemd on this image). The player attaches remote devices today. What still fails is the block driver: \`usb-storage\` refuses the vhci controller ("not supported on this host controller") because the kernel has HIGHMEM and vhci is not a DMA host, so a bulk read is driven from userspace by \`tools/usb-bulk-client.c\`."
 	echo "- **Linux as client.** \`/sys/devices/platform/vhci_hcd.0/attach\` is root-only and there is no udev rule that can change a sysfs attribute's mode; the non-interactive route is a sudoers drop-in for the two tools:"
 	echo
 	echo "      # /etc/sudoers.d/usbip  (installed once by root)"
