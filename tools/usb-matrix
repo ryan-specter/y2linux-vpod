@@ -152,7 +152,7 @@ if ls $d*/bInterfaceClass >/dev/null 2>&1 && grep -qx 08 $d*/bInterfaceClass; th
   ok=
   for try in 1 2 3; do
     res=$(/data/podium/bin/usb-bulk-client $node 8 2>&1)
-    case "$res" in *"bytes="*) ok=1; printf '%s\n' "$res"; break ;; esac
+    if printf '%s\n' "$res" | grep -q 'bytes='; then ok=1; printf '%s\n' "$res"; break; fi
     sleep 1
   done
   [ -n "$ok" ] || { printf '%s\n' "$res"; echo 'n/a (bulk read failed)'; }
