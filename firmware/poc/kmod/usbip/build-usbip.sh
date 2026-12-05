@@ -22,7 +22,7 @@
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-ROOT=$(cd "$HERE/../../.." && pwd)              # the workspace root
+ROOT=$(cd "$HERE/../../../.." && pwd)           # the workspace root (firmware/poc/kmod/usbip)
 CACHE="$ROOT/firmware/.cache"
 KERNEL=${1:-"$CACHE/kmod-build/linux-6.18.56"}
 WORK="$CACHE/usbip-build"
@@ -44,13 +44,16 @@ elif [ -n "$TC" ] && [ -x "$TC/arm-none-linux-gnueabihf-gcc" ]; then
 else
 	PREFIX=arm-linux-gnueabihf-
 fi
-export PATH="$(dirname "$PREFIX")x:$PATH"
+# configure wants the bare triple (arm-none-linux-gnueabihf), not the full
+# compiler path that CROSS_COMPILE carries.
+TRIPLE=$(basename "$PREFIX"); TRIPLE=${TRIPLE%-}
+export PATH="$(dirname "$PREFIX"):$PATH"
 
 mkdir -p "$WORK" "$OUT"
 cd "$WORK"
 if [ ! -f "libudev-zero-$UDEV_VER.tar.gz" ]; then
-	curl -sSLO "https://github.com/illiliti/libudev-zero/archive/refs/tags/$UDEV_VER.tar.gz" \
-		-o "libudev-zero-$UDEV_VER.tar.gz"
+	curl -sSL -o "libudev-zero-$UDEV_VER.tar.gz" \
+		"https://github.com/illiliti/libudev-zero/archive/refs/tags/$UDEV_VER.tar.gz"
 fi
 echo "$UDEV_SHA  libudev-zero-$UDEV_VER.tar.gz" | sha256sum -c
 [ -d "libudev-zero-$UDEV_VER" ] || tar xf "libudev-zero-$UDEV_VER.tar.gz"
@@ -70,8 +73,11 @@ cp -a "$KERNEL/tools/usb/usbip" "$S/src"
 cd "$S/src"
 [ -f configure ] || ./autogen.sh > "$S/autogen.log" 2>&1
 cd "$S/build"
-"$S/src/configure" --host="${PREFIX%?}" --disable-shared --enable-static \
-	--disable-dependency-tracking \
+# --enable-vudc matters: without it usbipd cannot serve a UDC, and a client's
+# attach to usbip-vudc.0 is answered "Device not found" even though the gadget
+# is bound. The player exports its own gadget, so the daemon needs it.
+"$S/src/configure" --host="$TRIPLE" --disable-shared --enable-static \
+	--enable-vudc --disable-dependency-tracking \
 	CC="${PREFIX}gcc" LD="${PREFIX}ld" AR="${PREFIX}ar" RANLIB="${PREFIX}ranlib" \
 	NM="${PREFIX}nm" STRIP="${PREFIX}strip" \
 	CPPFLAGS="-I$S/deps/include" LDFLAGS="-static -L$S/deps/lib" \

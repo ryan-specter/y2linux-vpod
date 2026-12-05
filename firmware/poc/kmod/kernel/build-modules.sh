@@ -8,9 +8,11 @@
 #   usb_f_hid.ko  (iPod accessory protocol HID gadget function)
 #   usb_f_uac1.ko (USB Audio Class 1 gadget function)
 #   y2_udebug.ko  (low-overhead debug probe module)
-#   usbip-core.ko, usbip-vudc.ko (USB/IP's virtual device controller: the
-#                 guest's USB, presented to a computer over the network
-#                 instead of the cable - "USB over network" in Settings)
+#   usbip-core.ko, usbip-vudc.ko, usbip-host.ko (USB/IP's virtual device
+#                 controller: the guest's USB, presented to a computer over the
+#                 network instead of the cable - "USB over network" in
+#                 Settings - and the host driver that makes a vUDC bindable so
+#                 a remote client can attach it and enumerate it)
 #
 # They are built from the same kernel version and configuration as the
 # player's kernel (6.18.56 with the release's metadata/kernel.config and any
@@ -22,7 +24,7 @@
 #   RELEASE_DIR  the unpacked Y2Linux first-install folder (metadata/kernel.config)
 #   PATCH_DIR    optional folder of Y2 kernel patches (*.patch, applied in order)
 #   WORK_DIR     where linux-6.18.56 is unpacked and modules are built
-# Output: WORK_DIR/out/{loop,uinput,raw_gadget,usb_f_hid,usb_f_uac1,y2_udebug,usbip-core,usbip-vudc}.ko
+# Output: WORK_DIR/out/{loop,uinput,raw_gadget,usb_f_hid,usb_f_uac1,y2_udebug,usbip-core,usbip-vudc,usbip-host}.ko
 #
 # Hosts without bc: kernel/time/timeconst.bc is evaluated by timeconst.py
 # (next to this script) through a bc stand-in on PATH.
@@ -80,7 +82,7 @@ cp "$RELEASE/metadata/kernel.config" .config
 scripts/config -e BLK_DEV -m BLK_DEV_LOOP --set-val BLK_DEV_LOOP_MIN_COUNT 8 \
                -m HFSPLUS_FS \
                -m INPUT_UINPUT -e USB_GADGET -m USB_RAW_GADGET \
-               -m USBIP_CORE -m USBIP_VUDC -d USBIP_VHCI_HCD -d USBIP_HOST
+               -m USBIP_CORE -m USBIP_VUDC -d USBIP_VHCI_HCD -m USBIP_HOST
 
 M="ARCH=arm CROSS_COMPILE=$CC_PREFIX"
 make $M olddefconfig
@@ -97,7 +99,9 @@ make $M M=drivers/input/misc KBUILD_MODPOST_WARN=1 obj-m=uinput.o modules
 make $M M=drivers/usb/gadget/legacy KBUILD_MODPOST_WARN=1 obj-m=raw_gadget.o modules
 # USB/IP's virtual UDC: a gadget (the guest's raw-gadget bridge) binds to it
 # like a real port, and a computer attaches it over TCP with "usbip attach".
-# Only the device side is built; the player is never a USB/IP host here.
+# usbip-host is the driver that makes the vUDC bindable: without it the daemon
+# has nothing to export and "usbip bind" fails with "device with the specified
+# bus ID does not exist".
 make $M M=drivers/usb/usbip KBUILD_MODPOST_WARN=1 modules
 
 # Build gadget function and y2_udebug modules in WORK so the source tree stays clean.
@@ -119,6 +123,7 @@ cp drivers/block/loop.ko \
    drivers/usb/gadget/legacy/raw_gadget.ko \
    drivers/usb/usbip/usbip-core.ko \
    drivers/usb/usbip/usbip-vudc.ko \
+   drivers/usb/usbip/usbip-host.ko \
    "$WORK/gadget/usb_f_hid.ko" \
    "$WORK/gadget/usb_f_uac1.ko" \
    "$WORK/y2_udebug/y2_udebug.ko" \

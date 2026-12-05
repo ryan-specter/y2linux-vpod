@@ -189,6 +189,31 @@ what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-05 03:2x Buffy (live on the Y2 over Wi-Fi SSH; lock taken and
+  released; **deployed** `/data/podium/kmod/usbip-host.ko` md5
+  `c37b02b73fedbc53c9928e9c7faa7519`, `/data/podium/kmod/vhci-hcd.ko` md5
+  `b6990cca54bf6a67feefaceddf6104da`,
+  `/usr/sbin/usbip` md5 `b535f7cfd9c7b0e4bc7d293f22c19bf8` and
+  `/usr/sbin/usbipd` md5 `19ae4ef451abb92d857b0df81be91b9a`): **the player is
+  now a real USB/IP peer in both directions.** `usbip-host` was never built for
+  6.18.56-y2linux-1.0.0-beta.9.3.42 (the build script had `-d USBIP_HOST`), and
+  `vhci-hcd` was never built either; both now build from the same tree and
+  toolchain and load with matching vermagic, so the player can attach a remote
+  device and could bind a vUDC. The userspace was rebuilt with `--enable-vudc`
+  (without it `usbipd` cannot serve a UDC at all). Live cross-host result: the
+  Linux box exported its physically attached Logitech receiver (busid 7-1.4,
+  `046d:c548`) and the **player enumerated it** as
+  `/sys/bus/usb/devices/1-1/` in 550 ms, `usbip port` reporting `Port 00: <Port
+  in Use> at Full Speed(12Mbps)`; the receiver was unbound and came back on the
+  desktop. The player's own vUDC is still not served: `usbip bind -b
+  usbip-vudc.0` answers "device with the specified bus ID does not exist" and
+  the client gets "Device not found" although `usbipd -D --device` listens on
+  3240 — that path needs the vudc enumeration fixed before it yields a bulk
+  MB/s row. Evidence: `docs/USB-MATRIX.md`, `docs/USB-MEASUREMENTS.tsv`. **Not
+  verified:** throughput (the only attached device has interrupt endpoints, so
+  no MB/s figure is claimed), the ssh-tunnel and relay transports, and boot
+  persistence for the two modules and the daemon.
+
 - 2026-12-05 02:20 Buffy (live on the Y2 over Wi-Fi SSH; lock taken and
   released; **deployed** `/usr/sbin/usbipd` md5 `a12a139d71d6ec46387f7f00c5175473`
   and `/usr/sbin/usbip` md5 `63cd8cbe51de47e63de010836eb36024`, plus

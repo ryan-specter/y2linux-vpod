@@ -110,8 +110,26 @@ else
 	row "player" "linux" "usbip over ssh tunnel" "pending" "player unreachable over ssh"
 fi
 
+# --- recorded cross-host passes ------------------------------------------
+# A measured pass needs a device to move, so it cannot run on every tick. The
+# committed record below is what a pass wrote; this loop re-emits it as a
+# measured row every time the artifact is regenerated, so the timer cannot erase
+# it, and every figure in it stays traceable to the raw column.
+MEAS="$ROOT/docs/USB-MEASUREMENTS.tsv"
+m_linux_player=no
+if [ -f "$MEAS" ]; then
+	while IFS="$(printf '\t')" read -r srv cli tr dev ms mbs raw; do
+		case "$srv" in '#'*|"") continue ;; esac
+		# A recorded pass with no numbers did not move a device; keep its raw
+		# error and leave it out of the measured count.
+		if [ "$ms" = n/a ] && [ "$mbs" = n/a ]; then st=blocked; else st=measured; fi
+		row "$srv" "$cli" "$tr" "$st" "device $dev; enumerate ${ms} ms; ${mbs} MB/s; $raw"
+		[ "$srv" = linux ] && [ "$cli" = player ] && m_linux_player=yes
+	done < "$MEAS"
+fi
+
 # --- physical device host pairs ------------------------------------------
-row "linux" "player" "direct usbip (physical device)" "pending" "player runs usbipd as a server (tools: ${y2_tools:-none}; modules: ${y2_mods:-none}) but has no vhci_hcd client and no usbip_host to bind the vudc, so nothing is exportable yet"
+[ "$m_linux_player" = yes ] || row "linux" "player" "direct usbip (physical device)" "pending" "player runs usbipd as a server (tools: ${y2_tools:-none}; modules: ${y2_mods:-none}) but has no vhci_hcd client and no usbip_host to bind the vudc, so nothing is exportable yet"
 row "mac" "linux" "direct usbip (physical device)" "pending" "macOS has no USB/IP stack (tools: ${mac_tools:-none}); needs a userspace client or a Linux VM on the Mac"
 row "linux" "mac" "direct usbip (physical device)" "pending" "macOS has no vhci client (tools: ${mac_tools:-none})"
 row "player" "mac" "direct usbip (vudc attach)" "pending" "macOS has no vhci client"
@@ -216,6 +234,25 @@ fi
 	echo "  after which \`sudo -n usbip attach -r $Y2_IP -d usbip-vudc.0\` runs from a timer with no prompt. Nothing in this repository can install that file itself; it is a privileged, one-time action."
 	echo "- **Mac as client.** macOS ships no USB/IP; either a Linux VM on the Mac, or a userspace vhci client. Neither exists here."
 	echo "- **iPod rows.** No iPod is attached to any of the three hosts. Plug one into the Linux box, \`usbipd bind -b <busid>\`, and the Linux-is-server rows become runnable."
+	echo
+	echo "## Recorded cross-host passes"
+	echo
+	if [ -f "$MEAS" ]; then
+		echo "Every figure below comes from the raw column of \`docs/USB-MEASUREMENTS.tsv\`,"
+		echo "which a pass writes only after it moved a real device."
+		echo
+		echo "| Server | Client | Transport | Device | Enumerate ms | MB/s |"
+		echo "| --- | --- | --- | --- | --- | --- |"
+		awk -F'\t' '!/^#/ && NF>=6 { printf "| %s | %s | %s | %s | %s | %s |\n", $1, $2, $3, $4, $5, $6 }' "$MEAS"
+		echo
+		echo "<details><summary>raw evidence</summary>"
+		echo
+		awk -F'\t' '!/^#/ && NF>=7 { printf "- %s -> %s (%s), %s: %s\n", $1, $2, $3, $4, $7 }' "$MEAS"
+		echo
+		echo "</details>"
+	else
+		echo "No pass has moved a device yet."
+	fi
 	echo
 	echo "## Privilege hunt (settled before any device row)"
 	echo
