@@ -58,8 +58,8 @@ same bulk endpoints and times the data phase itself.
 ## Automatic resume
 
 `tools/council` runs `tools/usb-matrix` as one of its tasks (timer every 30
-minutes; with the current task list the matrix comes round about every 7.5
-hours), so a loaded module, a plugged-in device or a fixed attach is picked up
+minutes; 3 of the current 14 tasks invoke it, so it comes round roughly every
+2.3 hours), so a loaded module, a plugged-in device or a fixed attach is picked up
 with no human action and the artifact is rewritten. The player's USB/IP pieces
 start from `/etc/init.d/S91usbip` (versioned at `tools/S91usbip`); the image has
 no systemd. A full reboot has not been exercised, and the player went offline
