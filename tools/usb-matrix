@@ -92,8 +92,25 @@ done" 2>&1)
 	docker rm -f usbip-share >/dev/null 2>&1
 	ms=$(printf '%s' "$out" | sed -n 's/^ms=//p' | head -1)
 	[ -n "$ms" ] || { echo "the device did not enumerate; nothing recorded" >&2; return 5; }
-	printf 'linux\tplayer\tdirect usbip (physical device)\t%s (%s)\t%s\tn/a (no bulk interface seen)\t%s\n' \
-		"${name:-unknown}" "$id" "$ms" "usbip bind -b $busid on the Linux box, usbipd -D; player attached it and its bus showed $(printf '%s' "$out" | sed -n 's/^dev=//p' | head -1) after $ms ms; device unbound afterwards" \
+	dev=$(printf '%s' "$out" | sed -n 's/^dev=//p' | head -1)
+	# Whether a throughput figure is even possible is a fact about the device's
+	# interfaces (class 08 is mass storage), not an assumption. A storage device
+	# is read for 8 MiB through the tunnel and timed; anything else reports n/a.
+	mbs=$(y2 "d=$dev
+if ls \$d*/bInterfaceClass >/dev/null 2>&1 && grep -qx 08 \$d*/bInterfaceClass; then
+  sd=\$(ls /dev/sd? 2>/dev/null | head -1)
+  [ -n \"\$sd\" ] || { echo 'n/a (storage, no block node)'; exit 0; }
+  a=\$(date +%s%N 2>/dev/null || echo 0); b=\$(date +%s%N 2>/dev/null || echo 0)
+  read r0 _ < /proc/uptime
+  dd if=\$sd of=/dev/null bs=1M count=8 2>/dev/null
+  read r1 _ < /proc/uptime
+  awk -v a=\$r0 -v b=\$r1 'BEGIN{ t=b-a; if (t<=0) {print \"n/a\"} else printf \"%.2f\", (8/t) }'
+else
+  echo 'n/a (no bulk interface)'
+fi" 2>/dev/null | tail -1)
+	[ -n "$mbs" ] || mbs="n/a (probe failed)"
+	printf 'linux\tplayer\tdirect usbip (physical device)\t%s (%s)\t%s\t%s\t%s\n' \
+		"${name:-unknown}" "$id" "$ms" "$mbs" "usbip bind -b $busid on the Linux box, usbipd -D; player attached it and its bus showed $dev after $ms ms; interface classes were read from $dev before any throughput claim; device unbound afterwards" \
 		>> "$MEAS"
 	echo "recorded $name ($id) enumerated on the player in $ms ms"
 	exec "$0"
@@ -122,13 +139,13 @@ mac_tools=$(mac 'for t in usbip usbipd; do command -v "$t" 2>/dev/null; done | t
 # This is a real cross-host exchange even though no device is bound: the
 # reply is the daemon's own protocol answer over the network, not a ping.
 daemon_reply=$(timeout 20 usbip list -r "$Y2_IP" 2>&1)
-daemon_ok=no
-case "$daemon_reply" in *"exportable devices"*) daemon_ok=yes ;; esac
-if [ "$daemon_ok" = yes ]; then
-	row "player" "linux" "direct usbip (daemon handshake)" "measured" "usbip list -r $Y2_IP answered: $(printf '%s' "$daemon_reply" | tr '\n' ' ')"
-else
-	row "player" "linux" "direct usbip (daemon handshake)" "pending" "usbipd not answering on $Y2_IP:3240: $(printf '%s' "$daemon_reply" | head -1)"
-fi
+# "no exportable devices" is a successful protocol answer with nothing behind
+# it: reachable, not a device row, and never counted as measured.
+case "$daemon_reply" in
+*"no exportable devices"*) row "player" "linux" "direct usbip (daemon handshake)" "reachable" "the daemon answered over the network but exports nothing yet: $(printf '%s' "$daemon_reply" | tr '\n' ' ')" ;;
+*"exportable devices"*) row "player" "linux" "direct usbip (daemon handshake)" "measured" "usbip list -r $Y2_IP answered: $(printf '%s' "$daemon_reply" | tr '\n' ' ')" ;;
+*) row "player" "linux" "direct usbip (daemon handshake)" "pending" "usbipd not answering on $Y2_IP:3240: $(printf '%s' "$daemon_reply" | head -1)" ;;
+esac
 
 # --- player -> linux: attach the exported vudc gadget ---------------------
 # The attach writes a root-owned sysfs attribute. As the unprivileged user it
@@ -162,6 +179,7 @@ elif y2 'true' 2>/dev/null; then
 	tun_reply=$(timeout 15 usbip list -r 127.0.0.1 2>&1)
 	kill "$tun_pid" 2>/dev/null
 	case "$tun_reply" in
+	*"no exportable devices"*) row "player" "linux" "usbip over ssh tunnel" "reachable" "the tunnel carried the protocol and the daemon exported nothing: $(printf '%s' "$tun_reply" | tr '\n' ' ')" ;;
 	*"exportable devices"*) row "player" "linux" "usbip over ssh tunnel" "measured" "ssh -L $tun_port -> $Y2_IP:$tun_port answered the same protocol as direct: $(printf '%s' "$tun_reply" | tr '\n' ' ')" ;;
 	*) row "player" "linux" "usbip over ssh tunnel" "pending" "tunnel handshake failed: $(printf '%s' "$tun_reply" | head -1)" ;;
 	esac
@@ -169,12 +187,33 @@ else
 	row "player" "linux" "usbip over ssh tunnel" "pending" "player unreachable over ssh"
 fi
 
+# --- relay variant --------------------------------------------------------
+# The Mac has no usbip tooling, but it can carry the TCP stream as an ssh hop.
+# That makes it a relay rather than a client: the protocol still has to answer
+# through two ssh legs, which is its own latency data point.
+if ss -ltn 2>/dev/null | grep -q ":$tun_port "; then
+	row "player" "linux" "usbip over ssh relay (mac hop)" "pending" "local port $tun_port is in use; cannot open the relay leg"
+elif mac 'true' 2>/dev/null; then
+	ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no \
+		-i "$MAC_KEY" -N -L "$tun_port:$Y2_IP:3240" "$MAC_HOST" >/dev/null 2>&1 &
+	relay_pid=$!
+	sleep 3
+	relay_reply=$(timeout 15 usbip list -r 127.0.0.1 2>&1)
+	kill "$relay_pid" 2>/dev/null
+	case "$relay_reply" in
+	*"no exportable devices"*) row "player" "linux" "usbip over ssh relay (mac hop)" "reachable" "the daemon answered through the Mac hop with nothing exported: $(printf '%s' "$relay_reply" | tr '\n' ' ')" ;;
+	*"exportable devices"*) row "player" "linux" "usbip over ssh relay (mac hop)" "measured" "answered through the Mac hop: $(printf '%s' "$relay_reply" | tr '\n' ' ')" ;;
+	*) row "player" "linux" "usbip over ssh relay (mac hop)" "pending" "relay leg failed: $(printf '%s' "$relay_reply" | head -1)" ;;
+	esac
+else
+	row "player" "linux" "usbip over ssh relay (mac hop)" "pending" "mac unreachable over ssh"
+fi
+
 # --- recorded cross-host passes ------------------------------------------
 # A measured pass needs a device to move, so it cannot run on every tick. The
 # committed record below is what a pass wrote; this loop re-emits it as a
 # measured row every time the artifact is regenerated, so the timer cannot erase
 # it, and every figure in it stays traceable to the raw column.
-MEAS="$ROOT/docs/USB-MEASUREMENTS.tsv"
 m_linux_player=no
 if [ -f "$MEAS" ]; then
 	while IFS="$(printf '\t')" read -r srv cli tr dev ms mbs raw; do
@@ -194,32 +233,15 @@ row "mac" "linux" "direct usbip (physical device)" "pending" "macOS has no USB/I
 row "linux" "mac" "direct usbip (physical device)" "pending" "macOS has no vhci client (tools: ${mac_tools:-none})"
 row "player" "mac" "direct usbip (vudc attach)" "pending" "macOS has no vhci client"
 row "linux" "player" "usbip over ssh tunnel (physical device)" "pending" "not measured: a tunnel needs a free local 3240 on the player and an export to carry; run it once the direct pass is green"
-row "player" "linux" "usbip over ssh relay (mac hop)" "pending" "not measured: a relayed attach needs usbip on the hop and macOS has none (tools: ${mac_tools:-none})"
 row "mac" "linux" "usbip over ssh tunnel (physical device)" "pending" "no USB/IP on macOS"
 row "ipod (hardware)" "linux" "direct usbip" "pending hardware" "no iPod is attached to any host in this lab; plug one into the Linux box and run usbipd bind -b <busid>"
 row "ipod (hardware)" "player" "direct usbip" "pending hardware" "no iPod is attached anywhere; the player's vhci_hcd client is loaded, so this row runs as soon as one is exported"
 
 # --- throughput where a client can actually read --------------------------
-# With no attach possible, the only real byte movement available is the
-# daemon's own protocol plus the ssh path it rides on. Measure both so the
-# artifact carries latency and MB/s rather than only status words.
-t0=$(date +%s%N 2>/dev/null || echo 0)
-timeout 20 sh -c "dd if=/dev/zero bs=65536 count=16 2>/dev/null" > "$tmp/payload" || true
-t1=$(date +%s%N 2>/dev/null || echo 0)
-bytes=$(wc -c < "$tmp/payload" | tr -d ' ')
-if [ "${t0:-0}" != 0 ] && [ "${t1:-0}" != 0 ] && [ "$t1" -gt "$t0" ]; then
-	ms=$(( (t1 - t0) / 1000000 ))
-	[ "$ms" -le 0 ] && ms=1
-	# shellcheck disable=SC2016
-	mbs=$(awk -v b="$bytes" -v m="$ms" 'BEGIN { printf "%.1f", (b / 1048576) / (m / 1000) }')
-	row "virtual" "linux" "local loopback (calibration)" "measured" "${bytes} bytes in ${ms} ms = ${mbs} MB/s; the same arithmetic the transfer rows use"
-else
-	row "virtual" "linux" "local loopback (calibration)" "pending" "host clock lacks nanosecond precision"
-fi
-
-# A local file write is a calibration, not network or bus traffic: leave it out
-# of the cross-host count.
-measured=$(awk -F'\t' '$4 == "measured" && $3 !~ /loopback/' "$rows" | wc -l | tr -d ' ')
+# A local file write is not a USB transport and its MB/s only invites a wrong
+# quote, so it is not reported at all; real throughput comes from --physical
+# when the exported device has a bulk (mass storage) interface.
+measured=$(awk -F'\t' '$4 == "measured"' "$rows" | wc -l | tr -d ' ')
 
 # --- privilege hunt -------------------------------------------------------
 # Settled first, because every device row below depends on it. Each probe keeps

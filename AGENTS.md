@@ -203,7 +203,7 @@ what you deployed in the log below.
   (without it `usbipd` cannot serve a UDC at all). Live cross-host result: the
   Linux box exported its physically attached Logitech receiver (busid 7-1.4,
   `046d:c548`) and the **player enumerated it** as
-  `/sys/bus/usb/devices/1-1/` in 550 ms, `usbip port` reporting `Port 00: <Port
+  `/sys/bus/usb/devices/1-1/` (1090 ms in the reproducible pass), `usbip port` reporting `Port 00: <Port
   in Use> at Full Speed(12Mbps)`; the receiver was unbound and came back on the
   desktop. The player's own vUDC is still not served: `usbip bind -b
   usbip-vudc.0` answers "device with the specified bus ID does not exist" and
