@@ -40,7 +40,7 @@ below are historical observations, not a new transfer.
 
 The second path exists so that sync never depends on a firmware detail: `podium-msc` answers SCSI INQUIRY EVPD pages (`0x80`, `0x83`, Apple Checkpoint `0xC0` and `0xC2+`) directly from `/data/podium/checkpoint.xml` alongside standard block I/O, write-protection, and host eject tracking (`START STOP UNIT`). The first path is what shows the guest's own "Connected / Do not disconnect" screens, its own eject, and its own protocol handling, because then it is the device: the bridge queues each bulk-IN transfer descriptor segment individually (split at IOC, short packets, or ZLP so a data phase never merges with its 13-byte CSW).
 
-The bridge's command trace can be summarised and checked for the host's discovery, mount, sync and initialisation coverage with `tools/usb-trace.py`; see [`USB-TRACE.md`](USB-TRACE.md). Host initialisation (erase, partition and format) is a separate path that is designed but not implemented; the observed gap and the storage-broker plan are in [`USB-FORMAT.md`](USB-FORMAT.md).
+The bridge's command trace can be summarised and checked for the host's discovery, mount, sync and initialisation coverage with `tools/usb-trace.py`; see [`USB-TRACE.md`](USB-TRACE.md). The Linux disk-mode path now accepts host writes to the media volume and refuses them in the firmware partition; `podium-drive host-format-repair` restores the firmware after the host ejects. The guest-session broker and a live Mac whole-disk erase are still open, and are described in [`USB-FORMAT.md`](USB-FORMAT.md).
 
 ## 1. What makes a computer treat the port as an iPod
 

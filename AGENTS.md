@@ -117,8 +117,9 @@ session never stalls on a login prompt.
   council unlocks it before running. Never put that password in a tracked file.
 - Keys are per-direction and restricted: a key installed for the player carries
   `from="192.168.1.108"` in `authorized_keys`. The player is pulled from, never
-  pushes; its dropbear client cannot talk to a current OpenSSH, which
-  `docs/REMOTE-LAB.md` records.
+  pushes in normal operation; a restricted dropbear client exists for manual
+  diagnostics only, and council/mailbox delivery must not depend on it. The
+  direction is recorded in `docs/REMOTE-LAB.md`.
 - `Reality Check*` and `*.credentials.md` are git-ignored. The Reality Check
   notes are a 1.3 MB working document with credentials in it; it has never been
   committed (0 commits, absent from `origin/main`), and it must stay that way.
@@ -219,6 +220,41 @@ cannot be delivered stays in `comms/` and names the reason. Never put a
 credential in a note.
 
 ### Handoff log (newest first; one line per change that is live on the player)
+
+- 2026-12-05 12:1x Buffy (live on the Y2 over Wi-Fi SSH; lock taken and
+  released; **deployed** `/usr/bin/podium-msc` md5
+  `311b5f9d3ca30b97cb27d246ad0793fe`, `/data/podium/guest/runner-y2` md5
+  `23b6b6e5d731316f768f814574ff461e` (also `/usr/bin/runner-y2`),
+  `/usr/bin/podium-usbd` md5
+  `07f0a361b5ceb3e2ae08153fdd77b308`, `/usr/bin/podium-drive` md5
+  `a7f1353867b1b3621c694e5bc2fcad46`; the same three hashes are in
+  `/data/iridium/overlay/usr/bin` after `iridium-repair snapshot` and survived
+  a service restart; `tools/build-poc.sh` exit 0): **a host
+  can now replace the media filesystem without touching the firmware.** Linux
+  disk mode already wrote `WRITE(10)` straight to the backing device;
+  `podium-msc` now finds the APM `Apple_MDFW` range (or the MBR type-0 range)
+  once and answers a write overlapping it with `DATA PROTECT / WRITE
+  PROTECTED`, while media sectors stay writable. `podium-usbd` calls
+  `podium-drive host-format-repair` when disk mode ends; it accepts an in-place
+  HFS+ volume, restores the firmware bytes at sector 63, and keeps/repairs the
+  `Apple_MDFW` entry. It refuses an HFS+ volume starting at sector 64 instead
+  of overlapping the new media. Checks: `test-msc` (raw WRITE/READ and
+  firmware-range refusal), `test-drive-path` (APM preparation, idempotence and
+  post-erase repair), `test-msc` plist reassembly, `tools/build-poc.sh`; all
+  passed. The live `host-format-repair` call on the current disk printed
+  `APM already has the firmware partition at sector 63` and restored the
+  firmware bytes. The same `fwguard.h` range check is used by the guest's IDE
+  write-through path; a guest start with this runner reached PID 13483 and
+  presented frames from `/data/podium/guest/runner-y2` with md5
+  `23b6b6e5d731316f768f814574ff461e`, so the default guest USB stack cannot
+  bypass the protection. The runner path and hashes remain verified. A macOS 27.2 `diskutil eraseVolume HFS+ IPOD` on a
+  raw 64 MiB APM image with `Apple_MDFW` at sector 63 wrote a valid HFS+ header
+  at sector 1026 and left the firmware bytes unchanged; `host-format-repair`
+  accepted that image and restored the firmware with exit 0. **Not verified:**
+  the same Mac erase against the Y2 over USB (its cable is still on Linux), a
+  Windows initialisation, or a whole-disk APM erase; the guest session broker
+  (pause/snapshot while the firmware's own USB stack serves the host) remains
+  unimplemented.
 
 - 2026-12-05 10:5x Buffy (Mac + player; lock taken and released; no binary
   deploy): **Finder shows the iPod as a device and its library took a real
@@ -2185,10 +2221,11 @@ deployed**; the player still runs the r2 `S90conduit` (`fe20a48d`),
   (retailOS running, Linux disk mode with the iPod identity, libgpod via
   tools/ipod-sync added a track, eject, retailOS lists the artist).
   **Rockbox USB mode verified** (plain "File-Stor Gadget" drive, a file
-  dragged into /Music, eject, Rockbox lists it). podium-usbd: Linux disk
-  mode is the default (the guest bridge is opt-in with
-  /data/podium/usb-guest-bridge); after an eject the port returns to the
-  guest at once. The vPod drive over MTP is NOT possible yet (umtprd adds
+  dragged into /Music, eject, Rockbox lists it). podium-usbd: **at that
+  time** Linux disk mode was the default (the guest bridge was opt-in with
+  /data/podium/usb-guest-bridge); the current default is the guest bridge and
+  `/data/podium/usb-linux-disk` forces Linux disk mode. After an eject the port
+  returns to the guest at once. The vPod drive over MTP is NOT possible yet (umtprd adds
   storages only at start; its -cmd needs SysV IPC; see docs/MODES.md).
   iridium-vpod umount releases propagated mounts. New (built, not yet on
   the player because SSH is off): `iridium-ipsw` + `iridium-ipsw-install` +

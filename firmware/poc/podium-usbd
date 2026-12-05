@@ -595,6 +595,14 @@ leave() {
     # The computer may leave the FAT volume marked dirty (a pulled cable).
     [ -d "$FUNC" ] && echo "" > "$FUNC/lun.0/file" 2>/dev/null
     podium-drive check >> "$LOG" 2>&1 || log "drive check reported problems"
+    # A Mac may have erased the IPOD volume in place. Put the firmware bytes and
+    # their Apple_MDFW entry back before the cold boot; a layout that leaves no
+    # room is reported, never repaired by overlapping the new HFS+ volume.
+    if [ -x /usr/bin/podium-drive ] &&
+       [ "$(/usr/bin/podium-drive fs 2>/dev/null | awk '{print $1}')" = hfsplus ]; then
+        /usr/bin/podium-drive host-format-repair >> "$LOG" 2>&1 ||
+            log "host format repair did not complete; see vpod-mount.log"
+    fi
     # The library changed under the guest: no resume from any stale snapshot or DRAM image.
     rm -f /data/podium/run/snap.bin /data/podium/run/rockbox/snap.bin /data/podium/run/rockbox-*/snap.bin /data/podium/run/guest-dram.bin \
           /media/sd/.vpod/run/snap.bin /media/sd/.vpod/run/*/snap.bin /media/sd/.vpod/run/*/guest-dram.bin 2>/dev/null
@@ -612,12 +620,11 @@ leave() {
 # is not affected: it is a separate listener on wlan0's address, and only USB
 # SSH goes away while the guest owns the port.
 #
-# The guest's own USB (the bridge) is opt-in: it needs
-# /data/podium/usb-guest-bridge. Without it a computer that connects during a
-# guest gets Linux's disk mode with the real drive, which Finder, iTunes,
-# Apple Devices and libgpod all mount. Pre-advertising an iPod with no medium
-# (the old default) made macOS spin on "Loading..." when the guest's USB
-# stack did not reach RUN.
+# The guest's own USB (the bridge) is the default. /data/podium/usb-linux-disk
+# forces Linux's disk mode with the real drive, which Finder, iTunes, Apple
+# Devices and libgpod all mount; it is the fallback for a guest whose USB
+# stack cannot enumerate or for rescuing a player. A computer that connects
+# during a guest sees the guest; the old opt-in marker is obsolete.
 guest_port() {
     # Only when the MTP share is mounted: running the whole iridium-vpod
     # script every second during a guest session was most of this daemon's CPU.

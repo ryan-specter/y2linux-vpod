@@ -15,7 +15,8 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-cc -O2 -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 "$here/test-msc.c" -o "$tmp/test-msc"
+cc -O2 -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 -I "$here/../../runner" \
+    "$here/test-msc.c" -o "$tmp/test-msc"
 TEST_MSC_PLIST_OUT="$tmp/checkpoint.plist" "$tmp/test-msc"
 
 python3 - "$tmp/checkpoint.plist" << 'PY'

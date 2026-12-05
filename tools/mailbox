@@ -80,7 +80,7 @@ deliver_one() { # file peer
 		# survives.
 		printf '%s player asked for a tick over mailbox\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
 			>>"$COMMS/peer-request-player"
-		echo "player cannot open ssh to a modern OpenSSH; note left in comms/ and peer-request-player written" >&2
+		echo "player is pull-only; note left in comms/ and peer-request-player written" >&2
 		return 3
 	fi
 	if [ "$peer" = "$MACHINE" ]; then

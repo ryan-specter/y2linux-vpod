@@ -43,6 +43,44 @@ int main(void) {
         close(fd);
     }
 
+    /* A whole-disk APM with an Apple_MDFW range at sector 63. The guard must
+     * refuse host writes there while leaving the media sectors writable. */
+    int apm_fd = open(lun0_path, O_RDWR);
+    assert(apm_fd >= 0);
+    uint8_t apm[3 * 512];
+    memset(apm, 0, sizeof(apm));
+    apm[0] = 'E'; apm[1] = 'R';
+    apm[2] = 0; apm[3] = 2;
+    apm[512] = 'P'; apm[513] = 'M';
+    apm[512 + 4] = 0; apm[512 + 5] = 0; apm[512 + 6] = 0; apm[512 + 7] = 2;
+    memcpy(apm + 512 + 48, "Apple_partition_map", 19);
+    apm[1024] = 'P'; apm[1025] = 'M';
+    apm[1024 + 4] = 0; apm[1024 + 5] = 0; apm[1024 + 6] = 0; apm[1024 + 7] = 2;
+    apm[1024 + 8] = 0; apm[1024 + 9] = 0; apm[1024 + 10] = 0; apm[1024 + 11] = 63;
+    apm[1024 + 12] = 0; apm[1024 + 13] = 0; apm[1024 + 14] = 0; apm[1024 + 15] = 1;
+    memcpy(apm + 1024 + 48, "Apple_MDFW", 10);
+    assert(pwrite(apm_fd, apm, sizeof(apm), 0) == (ssize_t)sizeof(apm));
+    close(apm_fd);
+
+    /* Windows firmware layout: an MBR type-0 entry at sector 1. It must be
+     * protected on the same disk LUN as the APM case. */
+    int mbr_fd = open(lun1_path, O_RDWR);
+    assert(mbr_fd >= 0);
+    uint8_t mbr[512];
+    memset(mbr, 0, sizeof(mbr));
+    mbr[446 + 4] = 0;                    /* type 0 */
+    mbr[446 + 8] = 1;                    /* start LBA */
+    mbr[446 + 12] = 1;                   /* one block */
+    mbr[510] = 0x55; mbr[511] = 0xAA;
+    assert(pwrite(mbr_fd, mbr, sizeof(mbr), 0) == (ssize_t)sizeof(mbr));
+    close(mbr_fd);
+
+    /* The range test must not overflow at the top of the 64-bit address
+     * space; a malformed map must not turn into a false "no overlap". */
+    fwguard_range edge = { UINT64_MAX - 1, 4 };
+    assert(fwguard_overlaps(&edge, UINT64_MAX, 1));
+    assert(!fwguard_overlaps(&edge, 0, 1));
+
     /* Multi-page Checkpoint XML (> 248 bytes to span at least 3 EVPD pages) */
     const char *xml =
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -148,6 +186,17 @@ int main(void) {
     assert(podium_msc_test_exec(&ctx, 0, rd_cdb, 10, NULL, 0, sec_rd, &in_len) == 0);
     assert(in_len == 512);
     assert(memcmp(sec_wr, sec_rd, 512) == 0);
+
+    /* A host write into the APM firmware range is refused, not wrapped or
+     * allowed to overwrite the firmware during a media-volume erase. */
+    uint8_t fw_cdb[10] = { SCSI_WRITE_10, 0, 0, 0, 0, 63, 0, 0, 1, 0 };
+    assert(podium_msc_test_exec(&ctx, 0, fw_cdb, 10, sec_wr, 512, NULL, NULL) == 1);
+    run_req_sense(&ctx, 0, sense);
+    assert(sense[2] == SK_DATA_PROTECT && sense[12] == ASC_WRITE_PROTECTED);
+    uint8_t mbr_fw_cdb[10] = { SCSI_WRITE_10, 0, 0, 0, 0, 1, 0, 0, 1, 0 };
+    assert(podium_msc_test_exec(&ctx, 1, mbr_fw_cdb, 10, sec_wr, 512, NULL, NULL) == 1);
+    run_req_sense(&ctx, 1, sense);
+    assert(sense[2] == SK_DATA_PROTECT && sense[12] == ASC_WRITE_PROTECTED);
 
     /* 4. MODE SENSE(10) WP bit and RO WRITE protection on LUN2 */
     uint8_t ms10_cdb[10] = { SCSI_MODE_SENSE_10, 0, 0x3F, 0, 0, 0, 0, 0, 64, 0 };

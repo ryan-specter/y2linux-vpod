@@ -20,6 +20,7 @@
 #include "usb_bridge.h"
 #include "privtrap.h"
 #include "image_patch.h"
+#include "fwguard.h"
 #include "pv.h"
 #include "jit.h"
 #include "vdisk.h"
@@ -315,9 +316,21 @@ void mach_disk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
  * writes the firmware partition still leaves the card consistent. Returns 0
  * on success; a write the kernel refused is reported by the caller. */
 int mach_disk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
+    static fwguard_range fw_guard;
+    static int fw_guard_ready;
     extent_map_once();
     int fd = mach_disk_fd();
     int rc = 0;
+    /* The guest's USB stack also writes through this path. Keep the firmware
+     * partition out of reach here too; a host MAC/PC erase may replace the
+     * media but not the OS that is running it. */
+    if (fd >= 0) {
+        if (!fw_guard_ready) {
+            fwguard_detect(fd, &fw_guard);
+            fw_guard_ready = 1;
+        }
+        if (fwguard_overlaps(&fw_guard, lba, n)) return -1;
+    }
     if (fd >= 0 && pwrite(fd, buf, (size_t)n * 512, (off_t)(lba * 512)) < 0)
         rc = -1;
     disk_extent_write(lba, n, buf);

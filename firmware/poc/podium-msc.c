@@ -43,6 +43,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include "fwguard.h"
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -139,6 +140,10 @@ typedef struct {
     uint64_t num_blocks;
     int      is_ipod;
     int      read_only;
+    /* Sectors of an on-disk firmware partition. Host writes here are refused
+     * so a disk erase can replace the media volume without erasing the OS. */
+    uint64_t protect_start;
+    uint64_t protect_blocks;
     int      ejected;
     int      prevented;
     uint8_t  sense_key;
@@ -452,6 +457,10 @@ static int parse_lun_spec(msc_ctx_t *ctx, int idx, const char *spec) {
         bytes = (uint64_t)st.st_size;
     }
     lun->num_blocks = bytes / MSC_SECTOR_SIZE;
+    fwguard_range range;
+    fwguard_detect(lun->fd, &range);
+    lun->protect_start = range.start;
+    lun->protect_blocks = range.blocks;
     return 0;
 }
 
@@ -795,6 +804,12 @@ static int scsi_prepare_cmd(msc_ctx_t *ctx, int lun_idx, const uint8_t *cdb,
         } else {
             lba = be32(cdb + 2);
             cnt = be16(cdb + 7);
+        }
+        fwguard_range protected = { lun->protect_start, lun->protect_blocks };
+        if (is_write && fwguard_overlaps(&protected, lba, cnt)) {
+            /* A host may replace the media volume but not the firmware
+             * partition; the latter is a separate, hidden area on an iPod. */
+            return set_sense(lun, SK_DATA_PROTECT, ASC_WRITE_PROTECTED, 0x00);
         }
         if (lba > lun->num_blocks || (uint64_t)cnt > lun->num_blocks - lba) {
             return set_sense(lun, SK_ILLEGAL_REQUEST, ASC_LBA_OUT_OF_RANGE, 0x00);

@@ -45,6 +45,12 @@
 #                                  changed. Idempotent; exits 1 for a non-APM
 #                                  drive. DRIVE defaults to path and FIRMWARE
 #                                  to /data/podium/guest/firmware.bin.
+#   podium-drive host-format-repair [DRIVE [FIRMWARE]]
+#                                  finish a Mac media-volume erase: verify the
+#                                  HFS+ data volume, restore the firmware bytes,
+#                                  and keep the firmware entry at sector 63.
+#                                  Refuses a layout that puts HFS+ where the
+#                                  firmware must live; never moves a volume.
 #   podium-drive firmware-map [OUT]
 #                                  write the runtime's extent map [OUT, default
 #                                  /run/podium/disk-extents]: sector 63 to the
@@ -440,6 +446,7 @@ apm_prepare() {
             ;;
         Apple_MDFW)
             _ap_fw_i=$_ap_i
+            _ap_fw_count=$(be32_at "$_ap_tmp/e" 12)
             ;;
         Apple_partition_map|Apple_Free) ;;
         *) die "unsupported APM partition type $_ap_type" ;;
@@ -457,6 +464,18 @@ apm_prepare() {
             od -An -tu1 -j 8 -N 4 | awk '{print $1*16777216 + $2*65536 + $3*256 + $4}')
         [ "${_ap_fw_start:-0}" -eq "$FW_LBA" ] ||
             die "the firmware partition is at sector ${_ap_fw_start:-0}, not $FW_LBA"
+        [ "${_ap_fw_count:-0}" -gt 0 ] || die "the firmware partition has no blocks"
+        [ $((_ap_fw_start + _ap_fw_count)) -le "$_ap_hfs" ] ||
+            die "the firmware partition overlaps the HFS+ volume at sector $_ap_hfs"
+        # Check the image fits before apm_repair_data touches the map. A boot
+        # repair must not leave a half-corrected map when the image is larger
+        # than the partition it is about to restore.
+        if [ -s "$_ap_fw" ]; then
+            _ap_fw_bytes=$(wc -c < "$_ap_fw")
+            _ap_fw_sectors=$(( (_ap_fw_bytes + 511) / 512 ))
+            [ "$_ap_fw_count" -ge "$_ap_fw_sectors" ] ||
+                die "the firmware partition has $_ap_fw_count sectors; the image needs $_ap_fw_sectors"
+        fi
         apm_repair_data "$_ap_dev" "$_ap_num" "$_ap_tmp"
         echo "podium-drive: APM already has the firmware partition at sector $FW_LBA"
         return 0
@@ -508,6 +527,37 @@ apm_prepare() {
         die "writing the firmware image failed"
     sync
     echo "podium-drive: added Apple_MDFW at sector $FW_LBA ($_ap_fw_count sectors); HFS+ stays at sector $_ap_hfs"
+}
+
+# Complete a host-driven Mac format. Disk Utility's Erase on the IPOD volume
+# replaces the HFS+ bytes and leaves the partition map in place; this restores
+# the firmware bytes (and the Apple_MDFW entry when the map lost it) without
+# touching the new HFS+ volume. It deliberately does not move a volume: a
+# whole-disk erase that puts HFS+ at sector 64 leaves no room for the firmware
+# and is refused rather than overlapping the two.
+host_format_repair() {
+    _hfr_dev=${1:-$(drive_path)} || die "no drive"
+    _hfr_fw=${2:-$FIRMWARE}
+    _hfr_fs=$(volume_type "$_hfr_dev" "$(volume_base "$_hfr_dev")") ||
+        die "the host did not leave a recognised media volume"
+    [ "$_hfr_fs" = hfsplus ] ||
+        die "host format left $_hfr_fs, not HFS+; firmware repair needs the Mac map"
+    _hfr_base=$(volume_base "$_hfr_dev") || die "no HFS+ volume"
+    [ -s "$_hfr_fw" ] || die "no firmware image at $_hfr_fw"
+    _hfr_secs=$(( ($(wc -c < "$_hfr_fw") + 511) / 512 ))
+    _hfr_base_secs=$(( _hfr_base / 512 ))
+    # A whole-disk erase puts HFS+ at sector 64. Even a one-sector firmware
+    # image must not make that layout look safe: keep a free sector between
+    # the firmware and the volume so the host's map cannot place media there.
+    [ $((FW_LBA + _hfr_secs)) -lt "$_hfr_base_secs" ] ||
+        die "the HFS+ volume starts at sector $_hfr_base_secs; the firmware needs sectors $FW_LBA-$((FW_LBA + _hfr_secs)) before it"
+    apm_prepare "$_hfr_dev" "$_hfr_fw" || die "the host left an APM with no firmware room"
+    [ "${_ap_fw_count:-0}" -ge "$_hfr_secs" ] ||
+        die "the firmware partition has ${_ap_fw_count:-0} sectors; the image needs $_hfr_secs"
+    dd if="$_hfr_fw" of="$_hfr_dev" bs=512 seek="$FW_LBA" count="$_hfr_secs" conv=notrunc,fsync 2>/dev/null ||
+        die "restoring the firmware bytes failed"
+    sync
+    echo "podium-drive: host format accepted; firmware restored at sector $FW_LBA"
 }
 
 case "${1:-}" in
@@ -676,6 +726,9 @@ path)
     ;;
 prepare-apm)
     apm_prepare "${2:-}" "${3:-}"
+    ;;
+host-format-repair)
+    host_format_repair "${2:-}" "${3:-}"
     ;;
 firmware-map)
     # The firmware partition is small, fixed and read at every boot; the card

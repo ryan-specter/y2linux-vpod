@@ -36,6 +36,32 @@ iTunes sync**. It also shows why the native writer exists: libgpod upgrades that
 copy to database version `0x30`; the device's database stays `0x0d`. The copy
 was under `/tmp`, never on `/dev/sdb3`.
 
+### Host format path (new)
+
+The Linux disk-mode responder now writes host READ/WRITE sectors directly to
+the vPod backing device, but refuses writes inside the APM `Apple_MDFW` or MBR
+type-0 firmware range. On disk-mode exit, `podium-usbd` runs
+`podium-drive host-format-repair`, which accepts an in-place HFS+ volume,
+restores `/data/podium/guest/firmware.bin` at sector 63, and keeps/repairs the
+`Apple_MDFW` entry. It deliberately refuses an HFS+ volume starting at sector
+64, where writing the firmware would overlap the media. Host tests pass:
+`test-msc` (raw WRITE/READ plus firmware-range refusal) and `test-drive-path`
+(APM preparation and post-erase repair). Deployed on the player:
+`podium-msc` md5 `311b5f9d3ca30b97cb27d246ad0793fe`, `runner-y2` md5
+`23b6b6e5d731316f768f814574ff461e` (guest running from
+`/data/podium/guest/runner-y2`), `podium-usbd` md5
+`07f0a361b5ceb3e2ae08153fdd77b308`, `podium-drive` md5
+`a7f1353867b1b3621c694e5bc2fcad46`. The shared `firmware/runner/fwguard.h`
+range check is also used by the guest IDE write-through path. A macOS 27.2
+`diskutil eraseVolume HFS+ IPOD` on a raw APM image wrote a valid HFS+ header
+at sector 1026 and left firmware bytes at 63 unchanged; `host-format-repair`
+accepted it. That was an image, not the Y2 over USB. A live Mac Erase and a Windows
+initialisation have not been run; the Mac must erase the **IPOD volume**, not
+repartition the whole disk, until the guest-session broker exists. The guest
+bridge now uses the same firmware range guard, but a format while the guest is
+running can still race the guest's filesystem writes; stop the guest or set
+`/data/podium/usb-linux-disk` for a format until that broker exists.
+
 ### What is not verified
 
 - No Finder or iTunes host copied a track to the Y2.

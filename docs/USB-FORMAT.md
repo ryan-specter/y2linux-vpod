@@ -1,11 +1,16 @@
 # Host initialisation and the storage broker
 
-Status: **design only**. The player does not yet support a host erase,
-partition or format, and no test has been claimed. The live macOS trace of
-5 December 2026 shows a normal mount and host writes, not initialisation: the host
-read LBA 0–2 but wrote nothing there, and sent no `FORMAT UNIT` or
-`MODE SELECT`. See [`USB-TRACE.md`](USB-TRACE.md) for the capture and the
-analyzer.
+Status: **media-volume erase is implemented in Linux disk mode; whole-disk
+repartitioning is not.** `podium-msc` writes SCSI READ/WRITE sectors straight to
+the backing device, refuses writes to the firmware partition, and
+`podium-usbd` runs `podium-drive host-format-repair` when disk mode ends. The
+host can therefore replace the HFS+ or FAT32 media volume in place. A Mac that
+puts a new HFS+ volume at sector 64 (a whole-disk erase that leaves no room for
+`Apple_MDFW`) is rejected rather than allowed to overlap the firmware; that is
+the one layout still not handled. The live macOS trace of 5 December 2026 shows
+a normal mount and host writes, not initialisation: the host read LBA 0–2 but
+wrote nothing there, and sent no `FORMAT UNIT` or `MODE SELECT`. See
+[`USB-TRACE.md`](USB-TRACE.md) for the capture and the analyzer.
 
 This document describes the behaviour a host expects when it offers to
 initialise an iPod whose filesystem it cannot use, the parts of the vPod that
@@ -51,6 +56,18 @@ writes in an overlay and exposes the backing image. The identity, capacity and
 Checkpoint pages are already model-specific and are the part the host uses to
 decide it is talking to an iPod.
 
+In Linux disk mode the path is different and already writable: `podium-usb`
+passes the whole vPod disk (or a card partition) to `podium-msc`, which opens
+it `O_RDWR` and `pwrite`s every SCSI write. `podium-msc` now reads the APM or
+MBR once through `firmware/runner/fwguard.h` and records the
+`Apple_MDFW`/type-0 range; a host write that overlaps that range gets the same
+`DATA PROTECT` sense as a write-protected medium. The guest's own IDE
+write-through path uses the same header, so the default guest-bridge USB stack
+cannot bypass the guard. The media volume remains writable, so a Mac's Erase on
+the IPOD volume can replace its HFS+ bytes without touching the firmware.
+The Linux disk responder also accepts a FAT32 media volume; the post-erase
+repair below is HFS+/APM specific.
+
 If the host writes an incompatible filesystem while the guest's OS is running,
 three bad things can happen:
 
@@ -64,7 +81,7 @@ three bad things can happen:
 That is why an initialization path needs a broker rather than a direct pass-
 through.
 
-## 3. The storage broker
+## 3. The storage broker (design only; not implemented)
 
 The broker is a small supervisor beside the runner and the vdisk. It owns the
 backing image and the decision of when the guest may touch it. The bridge keeps
@@ -146,6 +163,24 @@ After the host stops writing or ejects, the broker verifies the result:
 - a valid `iPod_Control` layout, or the ability to create one;
 - the model identity files.
 
+`podium-usbd` calls `podium-drive host-format-repair` at disk-mode exit. It
+accepts an in-place HFS+ volume, restores the firmware bytes at sector 63, and
+adds the `Apple_MDFW` entry when the map has room. It refuses to write a
+firmware image across a new HFS+ volume that starts at sector 64, because that
+would corrupt the media the host just made; it also refuses a firmware entry
+that is smaller than the image. `podium-drive prepare-apm` remains the
+boot-time idempotent repair. A FAT32 media volume is writable in disk mode but
+has no post-erase repair here; its firmware remains protected by the write
+guard.
+
+While the **guest's own USB** is serving the host, the same guard rejects
+firmware writes, but there is no pause/rollback broker yet. A format issued
+while the guest is running can race the guest's own filesystem writes. The
+safe order for an untested Mac volume erase is to stop the guest, or set
+`/data/podium/usb-linux-disk`, so the Linux disk responder owns the medium. A
+`PODIUM_DISK_OVERLAY` session stores writes in the runtime overlay and does not
+persist a host format to the base disk; do not format in that mode.
+
 On success it writes the current model's `SysInfo`/`SysInfoExtended`
 (`ModelNumStr`, serial, FamilyID, UpdaterFamilyID, FireWire GUID), updates the
 volume label and any boot-sector metadata, and cold-boots the guest from the
@@ -178,8 +213,10 @@ changes; the runner already drops a snapshot older than the drive.
 
 ## 4. Test plan
 
-This has not been run. The smallest useful test is a scratch image, not the
-owner's library:
+The disk-mode write, firmware guard and repair have host unit coverage
+(`firmware/poc/tests/test-msc.c` and `test-drive-path.sh`); the live Mac
+whole-disk erase has not been run. The smallest useful live test is a scratch
+image, not the owner's library:
 
 1. Create a blank image with the same capacity and a valid model identity.
 2. Boot the vPod from it; let macOS see the unformatted disk.
@@ -202,11 +239,15 @@ must be longer than the host's pauses, and the USB bridge must keep answering
 
 ## 5. What is missing
 
-- The bridge has no broker event or host-initialisation detector yet.
+- The **guest-session** broker (pause, snapshot, rollback while the firmware's
+  own USB stack is serving the host) is still design only. The implemented path
+  is Linux disk mode, where no guest owns the filesystem.
 - The vdisk has no pause/snapshot/rollback handshake for a host-owned write.
 - No `FORMAT UNIT`/`MODE SELECT` response matching a real iPod has been
-  recorded.
-- No host erase or Windows initialisation has been tested.
+  recorded. Hosts normally initialise with ordinary WRITE(10), which the
+  disk-mode responder already accepts.
+- A live Mac volume erase, a live Windows initialisation, and a whole-disk Mac
+  APM erase at sector 64 have not been run. The latter is refused by design.
 - USB/IP export from the Y2 host is still blocked by the UDC enumeration, and
   the Mac has no native USB/IP server; neither blocks the local Mac test, but
   both block the remote logic-analyzer plan.

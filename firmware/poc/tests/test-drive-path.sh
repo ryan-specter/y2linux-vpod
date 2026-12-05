@@ -224,6 +224,105 @@ PODIUM_APM_BACKUP="$tmp/apm-before2.bin" "$tool" prepare-apm "$apm" "$tmp/firmwa
     || fail "prepare-apm is not idempotent"
 [ ! -e "$tmp/apm-before2.bin" ] \
     || fail "prepare-apm rewrote a correct map"
+# The disk-mode exit path calls this after a Mac erases the IPOD volume in
+# place. It must accept the new HFS+ volume and restore firmware bytes without
+# moving the volume or rewriting a correct map.
+"$tool" host-format-repair "$apm" "$tmp/firmware.bin" >/dev/null \
+    || fail "host-format-repair rejected a prepared HFS+ APM"
+[ "$(dd if="$apm" bs=512 skip=63 count=1 2>/dev/null | od -An -tx1 -N 2 | tr -d ' \n')" = "0001" ] \
+    || fail "host-format-repair did not restore firmware bytes"
+# A whole-disk Mac erase can put HFS+ at sector 64 while leaving an existing
+# Apple_MDFW entry that claims the gap. The repair must refuse before writing
+# anything: otherwise the firmware restore overwrites the new media.
+bad=$tmp/hfs-sector64.img
+python3 - "$bad" <<'PY'
+import sys
+path = sys.argv[1]
+total = 2048
+with open(path, "wb") as f:
+    f.truncate(total * 512)
+    block0 = bytearray(512)
+    block0[0:2] = b"ER"
+    block0[2:4] = (512).to_bytes(2, "big")
+    block0[4:8] = total.to_bytes(4, "big")
+    f.seek(0); f.write(block0)
+    def entry(i, start, count, kind):
+        e = bytearray(512)
+        e[0:2] = b"PM"
+        e[4:8] = (3).to_bytes(4, "big")
+        e[8:12] = start.to_bytes(4, "big")
+        e[12:16] = count.to_bytes(4, "big")
+        e[48:48 + len(kind)] = kind
+        f.seek(i * 512); f.write(e)
+    entry(1, 1, 63, b"Apple_partition_map")
+    entry(2, 63, 65536, b"Apple_MDFW")
+    entry(3, 64, total - 64, b"Apple_HFS")
+    f.seek(64 * 512 + 1024); f.write(b"H+")
+PY
+hfs_before=$(dd if="$bad" bs=512 skip=64 count=1 2>/dev/null | md5sum)
+if "$tool" host-format-repair "$bad" "$tmp/firmware.bin" >/dev/null 2>&1; then
+    fail "host-format-repair accepted an HFS+ volume at sector 64"
+fi
+[ "$(dd if="$bad" bs=512 skip=64 count=1 2>/dev/null | md5sum)" = "$hfs_before" ] \
+    || fail "host-format-repair changed the HFS+ volume before refusing"
+# The same refusal when the host's new map has no Apple_MDFW entry at all.
+bad_absent=$tmp/hfs-sector64-no-mdfw.img
+cp "$bad" "$bad_absent"
+python3 - "$bad_absent" <<'PY'
+import sys
+path = sys.argv[1]
+with open(path, "r+b") as f:
+    f.seek(2 * 512 + 48); f.write(b"Apple_Free")
+PY
+hfs_before=$(dd if="$bad_absent" bs=512 skip=64 count=1 2>/dev/null | md5sum)
+if "$tool" host-format-repair "$bad_absent" "$tmp/firmware.bin" >/dev/null 2>&1; then
+    fail "host-format-repair accepted an HFS+ volume without a firmware entry"
+fi
+[ "$(dd if="$bad_absent" bs=512 skip=64 count=1 2>/dev/null | md5sum)" = "$hfs_before" ] \
+    || fail "host-format-repair changed media with no firmware entry"
+# The same whole-disk layout must stay refused even when the test image is
+# only one sector: a one-sector gap at sector 63 is not room for a host map
+# that starts media at 64.
+printf 'F' > "$tmp/firmware-one.bin"
+hfs_before=$(dd if="$bad_absent" bs=512 skip=64 count=1 2>/dev/null | md5sum)
+if "$tool" host-format-repair "$bad_absent" "$tmp/firmware-one.bin" >/dev/null 2>&1; then
+    fail "host-format-repair accepted sector-64 HFS+ with a one-sector image"
+fi
+[ "$(dd if="$bad_absent" bs=512 skip=64 count=1 2>/dev/null | md5sum)" = "$hfs_before" ] \
+    || fail "host-format-repair changed media with a one-sector image"
+# A firmware entry that is too small for the image must be refused before
+# the map is repaired; otherwise the exit path leaves a half-corrected map.
+short=$tmp/short-firmware.img
+python3 - "$short" <<'PY'
+import sys
+path = sys.argv[1]
+total = 4096
+with open(path, "wb") as f:
+    f.truncate(total * 512)
+    block0 = bytearray(512)
+    block0[0:2] = b"ER"
+    block0[2:4] = (512).to_bytes(2, "big")
+    block0[4:8] = total.to_bytes(4, "big")
+    f.seek(0); f.write(block0)
+    def entry(i, start, count, kind):
+        e = bytearray(512)
+        e[0:2] = b"PM"
+        e[4:8] = (3).to_bytes(4, "big")
+        e[8:12] = start.to_bytes(4, "big")
+        e[12:16] = count.to_bytes(4, "big")
+        e[48:48 + len(kind)] = kind
+        f.seek(i * 512); f.write(e)
+    entry(1, 1, 63, b"Apple_partition_map")
+    entry(2, 63, 1, b"Apple_MDFW")
+    entry(3, 1024, total - 1024, b"Apple_HFS")
+    f.seek(1024 * 512 + 1024); f.write(b"H+")
+PY
+map_before=$(dd if="$short" bs=512 skip=1 count=3 2>/dev/null | md5sum)
+if "$tool" host-format-repair "$short" "$tmp/firmware.bin" >/dev/null 2>&1; then
+    fail "host-format-repair accepted a firmware entry shorter than the image"
+fi
+[ "$(dd if="$short" bs=512 skip=1 count=3 2>/dev/null | md5sum)" = "$map_before" ] \
+    || fail "host-format-repair changed the map before refusing a short entry"
 # A drive prepared by an older build: the firmware entry's data area starts
 # at its absolute sector (63) and the map entry claims 63 data blocks over 62.
 # prepare-apm must correct exactly those fields, and leave the HFS+ entry.
