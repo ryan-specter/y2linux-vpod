@@ -158,9 +158,10 @@ rc=$?
 
 # 4. a newer mail note must not hide the previous tick's question.
 printf '# linux: older tick\n\nQuestion: the open marker\n' >"$T/comms/20261205T050000Z-linux-older.md"
-touch -t 202612050900 "$T/comms/20261205T050000Z-linux-older.md"
+# Keep this newer than every tick the test itself writes, whatever time it runs.
+touch -t 203012310900 "$T/comms/20261205T050000Z-linux-older.md"
 printf '# mac -> linux\n\nnewer note\n' >"$T/comms/20261205T070000Z-note-mac-to-linux-222.md"
-touch -t 202612051000 "$T/comms/20261205T070000Z-note-mac-to-linux-222.md"
+touch -t 203101011000 "$T/comms/20261205T070000Z-note-mac-to-linux-222.md"
 HOME=$T/home PATH="$T/bin:/usr/bin:/bin" VPOD_COUNCIL_MACHINE=linux VPOD_COUNCIL_DRY=1 \
 	sh "$T/tools/council" tick >"$T/dry" 2>&1
 grep -q "the open marker" "$T/dry" || fail "a newer peer note hid the previous question"
