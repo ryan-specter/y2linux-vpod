@@ -125,8 +125,17 @@ done-criterion, written before any edit) -> ponytail (the smallest complete
   set, the user-level `~/.agents/skills/` carries the big ones (`impeccable`,
   `reverse-engineer-anything`, `find-skills`). A missing skill is reported, never
   silently skipped.
+- **The hardware map:** `hardware/ipod-map.tsv` holds every address, register
+  bit, IRQ, USB/SCSI encoding and dock contact the project relies on, each
+  citing the file and the literal text that proves it; `tools/hwmap check`
+  fails when a citation goes stale, so the map cannot outlive the code. A
+  session that touches the device adds its rows as part of the change, grades
+  them (`live`, `code`, `doc`) honestly, and regenerates
+  `docs/HARDWARE-MAP.md`. `.agents/skills/ipod-hardware/SKILL.md` is carried in
+  every council prompt for that reason. A fact with no source stays an open
+  question in `comms/`, never a row.
 - **Cadence:** work is committed as it lands, with the check that proved it in
-  the handoff log. A long-running effort leaves the next agent a runnable next
+the handoff log. A long-running effort leaves the next agent a runnable next
   step, not a summary.
 
 **The device lock.** Before anything that stops the guest, restarts the

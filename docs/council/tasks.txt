@@ -15,3 +15,7 @@ auto	From the player's FM stack, list the dock-connector accessory messages a fi
 auto	Find every disk-maintenance routine in the guest firmware that assumes a spinning platter (park, spin-up, defrag, self-test) and state what the storage service must answer so the routine still succeeds on flash.
 auto	Port the improved scroll-wheel driver into Iridium: locate the driver in this tree and the guest input path it must feed, then land the smallest change that makes the guest see the wheel events, with the test that proves it.
 auto	Baseline click-wheel games: name the rendering path a retail game uses, measure its frame time in the layer today, and write the number down. No optimisation before the baseline exists.
+
+auto	Grow the hardware map from one perfected function: pick a function this tree implements, list every address/bit/opcode it depends on, and add rows to hardware/ipod-map.tsv with the file and literal text that prove each. Run tools/hwmap check and doc; record in comms/ which rows were already there and which you added.
+auto	Audit the hardware map for lies: find every row graded `doc` whose function is already implemented, and either upgrade its grade with the code that proves it or delete the row. Report the before/after counts in comms/.
+mac	From the Mac, verify the layer against the map: read hardware/ipod-map.tsv, pick the USB rows, and check each against a live attach of the player (descriptors, endpoints, the SCSI commands the firmware answers). Write the differences to comms/ as facts, not opinions.

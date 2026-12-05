@@ -1,0 +1,140 @@
+#!/bin/sh
+# hwmap: the iPod hardware map, checked and rendered.
+#
+#   tools/hwmap check        every row is well formed, its source exists and
+#                            still contains the evidence text it cites
+#   tools/hwmap list [kind]  the rows, as the data file holds them
+#   tools/hwmap show <id>    one row
+#   tools/hwmap doc          regenerate docs/HARDWARE-MAP.md from the data
+#
+# The point of `check` is anti-drift: a row may only cite a file that contains
+# its evidence, so the map cannot silently describe code that no longer exists.
+# It exits non-zero on any defect, which is what the test suite runs.
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/.." && pwd)
+DATA="$ROOT/hardware/ipod-map.tsv"
+DOC="$ROOT/docs/HARDWARE-MAP.md"
+
+fail=0
+say() { printf '%s\n' "$*" >&2; fail=1; }
+
+# read_rows: emit the data lines with comments and blanks dropped.
+read_rows() { grep -vE '^[[:space:]]*(#|$)' "$DATA"; }
+
+cmd_check() {
+	[ -f "$DATA" ] || { say "hwmap: missing $DATA"; return 1; }
+	seen=$(mktemp)
+	rows=$(mktemp)
+	trap 'rm -f "$seen" "$rows"' EXIT
+	read_rows > "$rows"
+	n=0
+	while IFS="$(printf '\t')" read -r id kind addr name meaning source evidence grade; do
+		n=$((n + 1))
+		case "$id $kind $addr $name $meaning $source $evidence $grade" in
+		*"  "*) say "row $n: an empty field (id=$id)" ;;
+		esac
+		grep -qx "$id" "$seen" && say "row $n: duplicate id $id"
+		printf '%s\n' "$id" >> "$seen"
+		case "$kind" in
+		cpu|mmio|bit|irq|nor|usb|scsi|dock|kernel) ;;
+		*) say "row $n ($id): unknown kind '$kind'" ;;
+		esac
+		case "$grade" in
+		live|code|doc) ;;
+		*) say "row $n ($id): grade must be live, code or doc, not '$grade'" ;;
+		esac
+		case "$addr" in
+		0x*|ep\ *|contact\ *|op\ *|vendor\ *|EVPD\ *|/*|*[0-9]*) ;;
+		*) say "row $n ($id): address looks empty" ;;
+		esac
+		if [ ! -f "$ROOT/$source" ]; then
+			say "row $n ($id): source $source does not exist"
+		elif ! grep -qF -- "$evidence" "$ROOT/$source"; then
+			say "row $n ($id): '$evidence' is not in $source any more"
+		fi
+	done < "$rows"
+	[ "$n" -ge 1 ] || say "no rows"
+	if [ "$fail" -eq 0 ]; then printf 'hwmap: %s row(s) checked, all sources agree\n' "$n"; fi
+	return "$fail"
+}
+
+cmd_list() {
+	if [ $# -gt 0 ]; then
+		read_rows | awk -F'\t' -v k="$1" '$2 == k'
+	else
+		read_rows
+	fi | awk -F'\t' '{ printf "%-10s %-22s %s\n", $2, $3, $4 }'
+}
+
+cmd_show() {
+	read_rows | awk -F'\t' -v id="$1" '$1 == id {
+		printf "id:      %s\nkind:    %s\naddress: %s\nname:    %s\nmeaning: %s\nsource:  %s (%s)\ngrade:   %s\n", $1, $2, $3, $4, $5, $6, $7, $8
+		found = 1
+	} END { exit !found }' || printf 'hwmap: no row %s\n' "$1" >&2
+}
+
+# cmd_doc renders the human document. It writes a header explaining the rules,
+# then one table per kind; the data file stays the only place facts live.
+cmd_doc() {
+	{
+		cat <<'EOF'
+# The iPod hardware map
+
+One row per fact this project relies on about the device: memory and register
+addresses, interrupt numbers, USB and SCSI encodings, dock contacts, and the
+kernel interfaces the player exposes. It is generated from
+`hardware/ipod-map.tsv` by `tools/hwmap doc`; edit the data file, never this
+page.
+
+Every row cites a file in this tree and a literal string in it. `tools/hwmap
+check` fails when a cited string disappears, so a fact cannot outlive the code
+that proved it. The grade says how it is known: `live` was seen on the player
+or measured against it, `code` is implemented in this tree, `doc` is stated in
+a design document because the implementation has not reached it yet.
+
+New facts are added when a function is perfected, not in a separate pass:
+whatever offset, bit or opcode the change depended on becomes a row with the
+evidence that settled it. A row whose grade is still `doc` after the function
+ships is a lie in waiting and should be upgraded or deleted.
+
+EOF
+		for kind in cpu mmio bit irq nor usb scsi dock kernel; do
+			rows=$(read_rows | awk -F'\t' -v k="$kind" '$2 == k')
+			[ -n "$rows" ] || continue
+			case "$kind" in
+			cpu) title="CPU, memory and peripheral windows" ;;
+			mmio) title="Memory-mapped registers" ;;
+			bit) title="Register bits that change behaviour" ;;
+			irq) title="Interrupts" ;;
+			nor) title="NOR flash and identity offsets" ;;
+			usb) title="USB device behaviour" ;;
+			scsi) title="SCSI commands the firmware answers" ;;
+			dock) title="Dock connector contacts" ;;
+			kernel) title="Linux interfaces on the player" ;;
+			esac
+			printf '## %s\n\n| Address | Name | Meaning | Grade | Evidence |\n| --- | --- | --- | --- | --- |\n' "$title"
+			printf '%s\n' "$rows" | awk -F'\t' '{ printf "| `%s` | %s | %s | %s | `%s` in `%s` |\n", $3, $4, $5, $8, $7, $6 }'
+			printf '\n'
+		done
+		cat <<'EOF'
+## Adding to this map
+
+1. Find the fact in a file in this tree (source or design document).
+2. Add one tab-separated row to `hardware/ipod-map.tsv`, quoting the literal
+   text that proves it.
+3. `tools/hwmap check` must pass; `tools/hwmap doc` regenerates this page.
+4. If the work was measured on the player, say `live`, not `code`.
+EOF
+	} > "$DOC.tmp" && mv "$DOC.tmp" "$DOC"
+	printf 'hwmap: wrote %s\n' "${DOC#$ROOT/}"
+}
+
+case "${1:-}" in
+check) cmd_check ;;
+list) shift; cmd_list "$@" ;;
+show) shift; [ $# -eq 1 ] || { printf 'hwmap: show needs one id\n' >&2; exit 1; }; cmd_show "$1" ;;
+doc) cmd_doc ;;
+*) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

@@ -58,27 +58,44 @@ log() { printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MACHINE" "$*" >> 
 
 # The master prompt. Same rules on every machine; only the framing varies, so
 # the same session is never asked twice in the same words.
+# Every variant carries the whole chain by name, because a session that loses
+# one skill drifts: ponytail without goal over-builds, goal without evidence
+# invents, and evidence without impeccable ships a thing a person cannot use.
+# Only the framing changes, so the same session is never asked in the same words.
 preamble() {
 	case $1 in
 	0) cat <<'EOF'
-Apply .agents/skills/vpod-mission/SKILL.md (mission, goal, ponytail,
-deep-research, reverse-engineer-anything, impeccable). State the done-criterion
-before editing, keep the diff the smallest complete one, evidence every claim.
-This project is a compatibility layer, not an emulator (docs/COMPATIBILITY-LAYER.md).
+Work the mission: Iridium, a compatibility layer (not an emulator) that runs
+unmodified iPod firmware on native Linux services. Skills, in order:
+- mission: say which workstream this session advances and what it unblocks.
+- goal: write the done-criterion before any edit, and check it at the end.
+- ponytail: the smallest complete change; name what you skipped and the risk.
+- deep-research: external facts need a dated source.
+- reverse-engineer-anything: claims about the device or a shipped binary need a
+  file/offset, call path or trace, and hardware/memory/IRQ facts go in
+  hardware/ipod-map.tsv with the evidence that proves them.
+- impeccable: anything a person sees is checked in its rendered result.
+Chain and delegation preamble: .agents/skills/vpod-mission/SKILL.md.
 EOF
 		;;
 	1) cat <<'EOF'
-Read .agents/skills/vpod-mission/SKILL.md and follow its chain. Before any edit,
-write the done-criterion; before any claim, name the evidence (file/offset, trace,
-command output). Smallest complete change. Iridium is a compatibility layer that
-runs unmodified firmware on native services (docs/COMPATIBILITY-LAYER.md).
+Follow .agents/skills/vpod-mission/SKILL.md for this whole session. The six
+steps, all of them, every time: mission (which workstream and what it unblocks),
+goal (done-criterion written before editing), ponytail (smallest complete diff,
+skipped parts and risks named), deep-research (dated source for an outside
+fact), reverse-engineer-anything (file/offset, trace or call path for anything
+claimed about the device; new addresses and bits become checked rows in
+hardware/ipod-map.tsv), impeccable (the rendered result meets the interface
+floor). Evidence over assertion: quote the command output or line you relied on.
 EOF
 		;;
 	*) cat <<'EOF'
-Protocol: .agents/skills/vpod-mission/SKILL.md - mission, goal, ponytail,
-deep-research, reverse-engineer-anything, impeccable. Done-criterion first,
-smallest diff, every statement backed by evidence. Compatibility layer, never an
-emulator (docs/COMPATIBILITY-LAYER.md); the firmware is not patched to help us.
+Protocol for every prompt on every machine: .agents/skills/vpod-mission/SKILL.md
+- mission -> goal -> ponytail -> deep-research -> reverse-engineer-anything ->
+impeccable. Done-criterion first, smallest diff, no claim without evidence, and
+the hardware map (hardware/ipod-map.tsv, tools/hwmap) grows with every function
+perfected. Iridium is a compatibility layer, never an emulator; the firmware is
+not patched to make our side easier (docs/COMPATIBILITY-LAYER.md).
 EOF
 		;;
 	esac
@@ -185,6 +202,12 @@ $task"
 		echo "# $stamp $MACHINE: $slug"
 		echo
 		echo "Task: $task"
+		echo
+		echo "## Prompt"
+		echo
+		echo '```'
+		printf '%s\n' "$prompt"
+		echo '```'
 		echo
 		echo "Agent exit: $rc"
 		echo
