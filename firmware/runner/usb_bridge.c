@@ -964,7 +964,13 @@ static void *ep_main(void *arg) {
             int rc = 0;
             uint32_t maxp = t->maxpacket ? t->maxpacket : 512;
             while (buf && got < len) {
-                rc = ep_io(USB_RAW_IOCTL_EP_READ, handle, buf + got, len - got);
+                /* raw-gadget kmallocs each EP_READ in one piece (raw_gadget.c:676).
+                 * A 128 KiB WRITE is an order-5 block, which the allocator may
+                 * refuse once lowmem fragments (above PAGE_ALLOC_COSTLY_ORDER 3):
+                 * ENOMEM mid-sync, a 30 s host timeout and a reset storm
+                 * (2026-12-05 18:35Z). 16 KiB is order 2 and the guest's TD size. */
+                uint32_t want = len - got > 16384 ? 16384 : len - got;
+                rc = ep_io(USB_RAW_IOCTL_EP_READ, handle, buf + got, want);
                 if (rc <= 0) break;
                 got += (uint32_t)rc;
                 if ((uint32_t)rc < maxp) break;

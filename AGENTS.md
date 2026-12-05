@@ -223,6 +223,31 @@ credential in a note.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-05 19:10 Mac Claude (interactive, owner present; lock taken
+  19:06 and released 19:09; **deployed** `/data/podium/guest/runner-y2` and
+  `/usr/bin/runner-y2` md5 `cd523264be48f06a131344be8bb6b5ec`;
+  `iridium-repair snapshot` taken so the overlay holds podium-drive
+  `ea22e77d` and iridium-vpod `219ef1f3` - without it S90conduit's boot
+  `repair` restores the old scripts): **a sync no longer dies on a kernel
+  allocation.** The owner's 18:35Z iOpenPod sync stalled when the bridge's
+  one 128 KiB EP_READ for a WRITE(10) data phase hit `endpoint 0x01: Cannot
+  allocate memory` (usb-bridge.log 1796495728): raw_gadget.c:676 kmallocs
+  each read in one piece, order 5 > PAGE_ALLOC_COSTLY_ORDER 3, and
+  /proc/buddyinfo showed 0 free order-5 blocks in Normal. The endpoint was
+  disarmed, the Mac timed out after 30 s, reset the bus 76 times and the
+  guest refused 144 writes. OUT reads are now capped at 16 KiB (order 2, the
+  guest's TD size); test-usb-remap, test-power and test-accessory pass
+  (TMPDIR off the full Linux /tmp). **Owner-visible mistake:** I stopped the
+  guest at 19:07:06 without re-reading the port; a Mac had re-attached at
+  19:03:30 (last write 19:06:04), so it was an unejected pull. The launch
+  check then logged `HFS+ not cleanly unmounted; repairing ... rc=0`, and the
+  Mac re-attached at 19:08:44 with `fsck status 0` and mounted in 150 ms
+  (01:29Z: status 3, 66 s) - the clean-flag fix verified end to end. Always
+  read usbd.log for "computer connected" right before a guest stop.
+  **Not verified:** a long write-heavy sync with the cap (no ENOMEM recurrence
+  yet), throughput change, the relaunch only resumes via /run/podium-resume +
+  a conduit restart (a killed guest does not come back by itself).
+
 - 2026-12-05 18:50 Mac Claude (interactive, owner present; live on the Y2 over
   Wi-Fi SSH; **deployed** `/usr/sbin/fsck.hfsplus` md5
   `822a4e9e7a84e9d8965e34c78873f6b4`, `/usr/bin/podium-drive` md5
