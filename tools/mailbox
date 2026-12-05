@@ -1,0 +1,192 @@
+#!/bin/sh
+# mailbox: the machines' conversational channel, kept as files.
+#
+#   mailbox send <peer> <text...>        write a note and deliver it to <peer>
+#   mailbox reply <peer> <note> <text...>  answer a note by name
+#   mailbox inbox [--all|--peek]         read notes addressed to this machine
+#   mailbox peers                        show the configured destinations
+#   mailbox selftest                     local round trip, no network
+#
+# A note is a Markdown file under comms/ named
+# <UTC stamp>-<kind>-<from>-to-<to>.md, so the directory alone is the whole
+# conversation and `git log` is its history. Delivery copies the same file to
+# the peer over SSH with that machine's key; a peer that cannot be reached
+# leaves the note here and the reason is printed, never swallowed. `inbox`
+# remembers what it has shown in firmware/.cache/mailbox/seen, so an unattended
+# session answers new questions instead of re-reading old ones.
+#
+# It deliberately does not run an agent, merge a note or delete one: a note is
+# a message, and the council is what acts on it.
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/.." && pwd 2>/dev/null || echo /data/podium)
+case $(uname -s) in
+Darwin) DEF_MACHINE=mac ;;
+Linux)
+	case $(hostname) in
+	y2linux*|*y2pod*) DEF_MACHINE=player ;;
+	*) DEF_MACHINE=linux ;;
+	esac
+	;;
+*) DEF_MACHINE=unknown ;;
+esac
+MACHINE=${VPOD_MAILBOX_MACHINE:-$DEF_MACHINE}
+COMMS=${VPOD_MAILBOX_COMMS:-$ROOT/comms}
+STATE=${VPOD_MAILBOX_STATE:-$ROOT/firmware/.cache/mailbox}
+[ "$MACHINE" = player ] && STATE=${VPOD_MAILBOX_STATE:-/data/podium/run/mailbox}
+mkdir -p "$COMMS" "$STATE"
+
+# peer_details prints "destination remote-dir key" for a peer. The Linux
+# workstation and the player are their own mailboxes when the command runs
+# there; from anywhere else they are reached over the key below.
+# The fields are tab-separated because workspace paths contain spaces.
+peer_details() {
+	case $1 in
+	linux)
+		if [ "$MACHINE" = linux ]; then printf 'local\t%s\t-\n' "$COMMS"
+		else printf 'deck@192.168.1.253\t%s\t%s\n' "${VPOD_MAILBOX_LINUX_COMMS:-/home/deck/Downloads/iPod Classic 7G OS on Innioasis Y2 atop Y2Linux instead of reborn with ability to add patches and tweaks in a cydia like fashion to iPod OS and support for 360p resolution with upscaling of assets/comms}" "$HOME/.ssh/iridium_linux_ed25519"; fi ;;
+	mac)
+		if [ "$MACHINE" = mac ]; then printf 'local\t%s\t-\n' "$COMMS"
+		else printf 'ryan@192.168.1.173\t/Users/ryan/y2linux-vpod/comms\t%s\n' "$HOME/.ssh/mac_ed25519"; fi ;;
+	player)
+		if [ "$MACHINE" = player ]; then printf 'local\t%s\t-\n' "$COMMS"
+		else printf 'root@192.168.1.108\t/data/podium/comms\t%s\n' "$HOME/.ssh/y2_ed25519"; fi ;;
+	*) return 1 ;;
+	esac
+}
+
+# deliver copies a local note to the peer. In selftest every peer resolves to
+# a neighbour directory, so the delivery path is exercised without hardware.
+deliver() { # file peer
+	note=$1; peer=$2
+	if [ "${VPOD_MAILBOX_TEST:-0}" = 1 ]; then
+		mkdir -p "$COMMS/peer-$peer"
+		cp "$COMMS/$note" "$COMMS/peer-$peer/$note"
+		return 0
+	fi
+	line=$(peer_details "$peer") || { echo "unknown peer: $peer" >&2; return 2; }
+	dest=$(printf '%s' "$line" | cut -f1)
+	dir=$(printf '%s' "$line" | cut -f2)
+	key=$(printf '%s' "$line" | cut -f3)
+	if [ "$dest" = local ]; then
+		[ "$dir" = "$COMMS" ] && return 0
+		cp "$COMMS/$note" "$dir/$note"
+		return 0
+	fi
+	opts="-o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no -o IdentitiesOnly=yes"
+	[ -f "$key" ] && opts="$opts -i $key"
+	# The remote side must not need a login shell rc: mkdir then a plain cat.
+	if ! ssh $opts "$dest" "mkdir -p '$dir'" 2>"$STATE/last-error"; then
+		cat "$STATE/last-error" >&2
+		return 3
+	fi
+	if ! ssh $opts "$dest" "cat > '$dir/$note'" <"$COMMS/$note" 2>"$STATE/last-error"; then
+		cat "$STATE/last-error" >&2
+		return 3
+	fi
+}
+
+stamp() { date -u +%Y%m%dT%H%M%SZ; }
+
+usage() {
+	cat >&2 <<'EOF'
+usage: mailbox send <peer> <text...>
+       mailbox reply <peer> <note-file> <text...>
+       mailbox inbox [--all|--peek]
+       mailbox peers
+       mailbox selftest
+peers: linux, mac, player
+EOF
+	exit 2
+}
+
+cmd_send() {
+	[ $# -ge 2 ] || usage
+	peer=$1; shift
+	peer_details "$peer" >/dev/null 2>&1 || { echo "unknown peer: $peer" >&2; exit 2; }
+	kind=note
+	if [ "${REPLY_TO:-}" != "" ]; then kind=reply; fi
+	name="$(stamp)-$kind-$MACHINE-to-$peer.md"
+	{
+		echo "# $MACHINE -> $peer ($kind)"
+		echo
+		[ "${REPLY_TO:-}" != "" ] && { echo "In reply to: $REPLY_TO"; echo; }
+		printf '%s\n' "$*"
+	} >"$COMMS/$name"
+	if deliver "$name" "$peer"; then
+		echo "wrote and delivered $name"
+	else
+		rc=$?
+		echo "wrote $name; delivery to $peer failed (rc=$rc); it stays in comms/ and the reason is above" >&2
+		exit 3
+	fi
+}
+
+cmd_reply() {
+	[ $# -ge 3 ] || usage
+	peer=$1; note=$2; shift 2
+	REPLY_TO=$note cmd_send "$peer" "$@"
+}
+
+cmd_inbox() {
+	mode=unseen
+	case ${1:-} in --all) mode=all ;; --peek) mode=peek ;; "") ;; *) usage ;; esac
+	seen="$STATE/seen"
+	[ -f "$seen" ] || : >"$seen"
+	found=0
+	for f in "$COMMS"/*-to-"$MACHINE".md; do
+		[ -f "$f" ] || continue
+		base=$(basename "$f")
+		case $mode in
+		all) ;;
+		*) grep -qxF "$base" "$seen" && continue ;;
+		esac
+		echo "=== $base ==="
+		cat "$f"
+		echo
+		found=$((found + 1))
+		case $mode in
+		all|peek) ;;
+		*) printf '%s\n' "$base" >>"$seen" ;;
+		esac
+	done
+	[ "$found" -gt 0 ] || echo "no notes for $MACHINE" >&2
+}
+
+cmd_peers() {
+	for p in linux mac player; do
+		printf '%-7s ' "$p"
+		line=$(peer_details "$p") || { echo "unknown"; continue; }
+		dest=$(printf '%s' "$line" | cut -f1)
+		dir=$(printf '%s' "$line" | cut -f2)
+		key=$(printf '%s' "$line" | cut -f3)
+		if [ "$dest" = local ]; then printf 'local (%s)\n' "$dir"
+		else printf '%s:%s key %s\n' "$dest" "$dir" "$key"; fi
+	done
+}
+
+cmd_selftest() {
+	tmp=$(mktemp -d)
+	VPOD_MAILBOX_TEST=1 VPOD_MAILBOX_COMMS=$tmp VPOD_MAILBOX_STATE=$tmp/state \
+		"$0" send mac "hello from the selftest" >/dev/null || { echo "send failed"; rm -rf "$tmp"; exit 1; }
+	note=$(ls "$tmp"/peer-mac/*-to-mac.md 2>/dev/null | head -1)
+	[ -n "$note" ] || { echo "no delivered copy"; rm -rf "$tmp"; exit 1; }
+	VPOD_MAILBOX_TEST=1 VPOD_MAILBOX_MACHINE=mac VPOD_MAILBOX_COMMS=$tmp/peer-mac VPOD_MAILBOX_STATE=$tmp/state2 \
+		"$0" inbox --all | grep -q "hello from the selftest" || { echo "inbox lost the text"; rm -rf "$tmp"; exit 1; }
+	# A reply names the note it answers, so a thread stays readable in order.
+	VPOD_MAILBOX_TEST=1 VPOD_MAILBOX_COMMS=$tmp VPOD_MAILBOX_STATE=$tmp/state \
+		"$0" reply mac "$(basename "$note")" "answer" >/dev/null || { echo "reply failed"; rm -rf "$tmp"; exit 1; }
+	ls "$tmp"/peer-mac/*-reply-linux-to-mac.md >/dev/null 2>&1 || { echo "reply not delivered"; rm -rf "$tmp"; exit 1; }
+	rm -rf "$tmp"
+	echo "mailbox selftest: ok"
+}
+
+case ${1:-} in
+send) shift; cmd_send "$@" ;;
+reply) shift; cmd_reply "$@" ;;
+inbox) shift; cmd_inbox "$@" ;;
+peers) cmd_peers ;;
+selftest) cmd_selftest ;;
+*) usage ;;
+esac

@@ -187,7 +187,34 @@ off and the player only returns after a replug. Eject with `eject /dev/sdX`.
 new file is 0644), then `mv`; never overwrite a running binary in place. Note
 what you deployed in the log below.
 
+### The machines are correspondents
+
+Machines talk to each other in files, over SSH, without a human relaying.
+`tools/mailbox send|inbox|reply` writes a note under `comms/` and copies it to
+the peer; every council prompt and every cross-machine prompt carries the
+correspondence paragraph in `.agents/skills/vpod-mission/SKILL.md`. A note that
+cannot be delivered stays in `comms/` and names the reason. Never put a
+credential in a note.
+
 ### Handoff log (newest first; one line per change that is live on the player)
+
+- 2026-12-05 04:3x Buffy (repository + Mac live; the player is still offline):
+  **the machines now hold a conversation in files, both ways.** `tools/mailbox`
+  writes a note under `comms/` (`<utc>-<kind>-<from>-to-<to>.md`), delivers it
+  to the peer over that machine's SSH key with `IdentitiesOnly`, and `inbox`
+  marks what it has shown so a question is answered once. Verified live:
+  Linux -> Mac note delivered and read on `ryans-air`, then a Mac reply
+  (`20261205T043106Z-reply-mac-to-linux.md`) delivered back and read here; the
+  reply carries the Mac's own measurements (no `usbip` in PATH, 4 USB products,
+  0 class-08 interfaces, player unreachable from there too). The Linux peer's
+  SSH identity is `iridium_linux_ed25519`, not `y2linux_ed25519` as the council
+  used; explicit `-i` plus `IdentitiesOnly` is required or the agent offers the
+  wrong keys. `selftest` covers write -> deliver -> inbox -> reply with no
+  network. Council preambles now carry the correspondence paragraph and every
+  tick prepends unseen peer notes to its prompt; task list has a correspondence
+  task. Mac copy: `tools/mailbox` scp'd into `~/y2linux-vpod`; the rest of the
+  updated files still need a pull there. Player has no checkout, so its
+  `tools/mailbox` is not deployed while it is unreachable.
 
 - 2026-12-05 05:2x Buffy (repository-only; the player is still offline): the
   second audit closed the ways the matrix could lie. `--physical` now refuses a

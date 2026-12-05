@@ -47,6 +47,31 @@ An agent that receives a prompt without it applies the protocol anyway and says
 which part the prompt was missing. That is what makes the application recursive:
 the rule does not depend on the sender remembering it.
 
+## The machines are correspondents
+
+The lab is several machines that must not wait for a human to relay messages.
+Conversation lives in `comms/` as files, and `tools/mailbox` delivers a note to
+another machine over that machine's SSH key:
+
+```sh
+tools/mailbox send mac "what I measured and what I need from you"
+tools/mailbox inbox            # notes addressed to this machine, newest first
+tools/mailbox reply mac <note-file> "what I checked, what I could not"
+```
+
+Every prompt sent to another machine, and every council session, carries this
+paragraph verbatim, after the two-line preamble:
+
+```
+The machines are correspondents: read the notes addressed to this machine in
+comms/, answer at least one peer with tools/mailbox instead of only in your own
+reply, and write what you measured, on which machine, and what you could not.
+```
+
+A note that could not be delivered stays in `comms/` with the reason printed;
+an unreachable machine is reported in `comms/`, not silently skipped. Never put a
+credential in a note.
+
 ## Done
 
 A task is done when all of these hold, and the reply says which ones were not

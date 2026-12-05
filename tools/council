@@ -110,6 +110,11 @@ House rules: audio played through the player during a test stays at low volume;
 a test that needs audible output says why in comms/ and uses the quietest level
 that proves the result. Never flash, repartition or write a protected partition
 without the owner's explicit go-ahead for that action.
+
+The machines are correspondents. comms/ is the shared conversation and files are
+the messages: read the notes addressed to this machine, answer at least one peer
+with tools/mailbox (never only inside your own reply), and leave the next agent a
+runnable step. Name what you measured, on which machine, and what you could not.
 EOF
 }
 
@@ -200,6 +205,18 @@ cmd_tick() {
 	[ -n "$newest" ] && prev=$(sed -n 's/^Question:[[:space:]]*//p' "$newest" | tail -1)
 
 	prompt=$(preamble "$variant")
+	# New notes from the other machines are part of the session's context; reading
+	# them marks them seen, so a peer question is answered once, not every tick.
+	if [ -x "$HERE/mailbox" ]; then
+		notes=$("$HERE/mailbox" inbox 2>/dev/null)
+		case $notes in
+		""|"no notes for $MACHINE"*) ;;
+		*) prompt="$prompt
+
+Peer notes since your last session (answer at least one with tools/mailbox):
+$notes" ;;
+		esac
+	fi
 	[ -n "$prev" ] && prompt="$prompt
 
 The previous session left this question open:
@@ -209,6 +226,13 @@ $prev"
 Read the newest files in comms/ first. Your task:
 $task"
 
+	# A dry tick composes and prints the prompt without spending an agent
+	# session; it is how the prompt path (peer notes, variant wording) is checked.
+	if [ "${VPOD_COUNCIL_DRY:-0}" = 1 ]; then
+		printf '%s\n' "$prompt"
+		rm -rf "$LOCK"
+		return 0
+	fi
 	out=$(run_agent "$prompt")
 	rc=$?
 	stamp=$(date -u +%Y%m%dT%H%M%SZ)

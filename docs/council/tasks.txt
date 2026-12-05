@@ -22,3 +22,4 @@ mac	From the Mac, verify the layer against the map: read hardware/ipod-map.tsv, 
 
 auto	Run tools/usb-matrix and act on its artifact: read docs/USB-MATRIX.md, and for every row marked pending that is not waiting on root or hardware, fix the cause and rerun. Record the before/after measured count in comms/. Do not hand-edit the artifact.
 linux	If `usbip list -l` shows a mass-storage device, run `tools/usb-matrix --physical <busid>` so the measured row and its MB/s are recorded by the runner itself; never run it against a keyboard, mouse, touchpad or hub.
+any	Read the notes addressed to this machine with `tools/mailbox inbox`, act on anything the other machines reported (a measurement, a broken path, a question), and reply with `tools/mailbox reply` naming what you checked and what you could not. Then leave the next agent one runnable step in comms/.
