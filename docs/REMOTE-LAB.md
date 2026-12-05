@@ -26,8 +26,10 @@ without going through the Linux workstation.
 
 - Linux Claude Code: `/home/deck/.local/bin/claude` (2.1.337).
 - Mac Claude Code: `~/.local/bin/claude` (2.1.337), installed with the native
-  installer; `~/.zshenv` puts `~/.local/bin` on the non-interactive path. Sign
-  in once on each machine (`claude`); the logins and usage windows are separate.
+  installer; `~/.zshenv` puts `~/.local/bin` on the non-interactive path. The
+  Mac copy is installed but not signed in: `claude -p` returns `Not logged in ·
+  Please run /login`. Run `claude` once at the Mac's desktop and complete the
+  browser sign-in; the login is user-specific and is not copied from the Linux.
 - Freebuff: the Linux AppImage and the Mac `/Applications/Freebuff.app` are GUI
   clients. The Mac can drive the Linux workstation's Claude CLI over SSH with
   `ssh iridium-linux '~/.local/bin/claude -p "..."'`; there is no headless
@@ -57,48 +59,61 @@ ssh mac '~/.local/bin/claude -p "review docs/REMOTE-LAB.md"'
 ssh iridium-linux '~/.local/bin/claude -p "review docs/REMOTE-LAB.md"'
 ```
 
+The Mac side returns `Not logged in` until the owner signs in there; the Linux
+side already has its own login.
+
 ## Git
 
 The GitHub repository is `https://github.com/ryan-specter/y2linux-vpod.git`
 and `main` is the shared branch. The Linux working tree's local branch is
-`master`; publish it with:
+`master`; the local commit was `e405be1` when the Mac was cloned. **GitHub's
+`main` is still `cfd6761`: the force push is pending.** The Linux `gh` login
+is not readable from a non-interactive shell (`gh auth status` hangs; `gh auth
+token` prints nothing), so the command below is the one to run after signing
+in or exporting a token:
 
 ```sh
+gh auth login
+# or: export GH_TOKEN=... in the shell (never in a tracked file)
 git push --force origin master:main      # only when the owner asks for a force sync
 ```
 
-The Mac gets a copy with:
+The two-machine working remote is the bare `/home/deck/y2linux-vpod.git` on the
+Linux workstation. The Linux tree has a `lab` remote and publishes
+`master:main`; the Mac's `~/y2linux-vpod` tracks the bare on branch `main`.
+The Mac clone was taken at `e405be1`; the `lab` remote carries the later
+commits. After the first clone, use `git pull --rebase` before editing and
+`git push` after committing; the Linux tree fetches from `lab`.
+
+The Mac has no GitHub credential in its login keychain yet (a
+`git credential-osxkeychain` lookup for `github.com` returns nothing), which is
+why the clone came from the Linux tree rather than GitHub.
+
+### Publishing through the Mac
+
+This is a fallback for a Linux session that cannot authenticate. It works only
+when the Mac has a working GitHub credential. The Mac keeps a bare relay:
 
 ```sh
-git clone https://github.com/ryan-specter/y2linux-vpod.git ~/y2linux-vpod
-# if the Mac has no GitHub credential:
-git clone iridium-linux:y2linux-vpod.git ~/y2linux-vpod
-```
+# on the Mac, once (and after a reboot)
+git init --bare /tmp/vpod-relay.git
 
-After the first clone, use `git pull --rebase` before editing and `git push`
-after committing. The source control rules in `AGENTS.md` apply: no blobs, no
-owner keys, no reference trees.
-
-### Publishing when the workstation cannot authenticate
-
-The workstation can fetch from GitHub (the repository is public), but an HTTPS
-push from a non-interactive SSH session stalls before it authenticates, so the
-workstation publishes through the Mac instead. The Mac keeps a bare relay:
-
-```sh
-# on the workstation
-git remote add relay mac:/tmp/vpod-relay.git
-git push relay HEAD:master
+# on the Linux workstation
+git remote add relay mac:/tmp/vpod-relay.git 2>/dev/null || true
+git push --force relay master:main
 
 # on the Mac
-git fetch /tmp/vpod-relay.git master:relay
-git push origin relay:main
+git fetch /tmp/vpod-relay.git main:relay
+git push github relay:main
 ```
 
-The relay is a scratch path, recreated with `git init --bare
-/tmp/vpod-relay.git` after a reboot. It is not a source of truth: the
-workstation's checkout is, and `main` on GitHub is what every machine reads.
-A commit published this way is on GitHub within a minute of the push.
+The Mac needs a `github` remote for the last command. The relay is a scratch
+path and not a source of truth; the Linux checkout is, and `main` on GitHub is
+what every machine reads. Until the Mac's keychain has a credential, use the
+local bare and leave GitHub unchanged.
+
+The source control rules in `AGENTS.md` apply: no blobs, no owner keys, no
+reference trees.
 
 ## Player tests
 
@@ -106,6 +121,17 @@ The Y2 is reachable from either computer. Read `AGENTS.md` first: the device
 lock is `/data/podium/LOCK`, the safe stop is only `podium-emulator`,
 `runner-y2` and `aplay`, and the player's saved boot mode is the owner's.
 `tools/test-all` is the host/build/live entry point; the USB and identity work
-is in `docs/USB-SYNC.md`, and the USB/IP staging is in `docs/USB-IP-LINK.md`.
-Real iPod hardware testing starts when the Classic arrives; use the Mac for
-Finder/Music and the Linux workstation for USB and SCSI traces.
+is in `docs/USB-SYNC.md`, the SCSI trace analyzer and host-setup coverage in
+`docs/USB-TRACE.md`, the initialisation design in `docs/USB-FORMAT.md`, and the
+USB/IP staging in `docs/USB-IP-LINK.md`. Real iPod hardware testing starts
+when the Classic arrives; use the Mac for Finder/Music and the Linux
+workstation for USB and SCSI traces. Capture the bridge log with:
+
+```sh
+ssh y2pod 'cat /data/podium/logs/usb-bridge.log' | tools/usb-trace.py --check
+```
+
+On macOS, read the device agent with `/usr/bin/log`, not `log`: in zsh `log` is
+a builtin and swallows the predicate arguments. A source-list AppleScript over
+SSH may time out at the automation-permission boundary even when Music is idle;
+that does not mean the device failed to mount.
