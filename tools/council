@@ -1,188 +1,326 @@
-#!/usr/bin/env bash
-# The council loop: hand one small task to one machine's agent, prepend the
-# master prompt, and record the reply in comms/ so the next session continues
-# the conversation instead of starting over.
+#!/bin/sh
+# The council: one agent session per wake, on every machine, without a human.
 #
-# Usage:
-#   tools/council doctor        what each machine has (no agent is run)
-#   tools/council tick          run the next task (cron entry point)
-#   tools/council tick --dry-run  print the prompt that would be sent
+#   council tick      run one session now (what the scheduler calls)
+#   council install   install + enable this machine's scheduler
+#   council stop      stop and remove this machine's scheduler (one command)
+#   council status    scheduler state, next backoff, last log lines
+#   council doctor    what this machine and its peers have
 #
-# State: firmware/.cache/council/{counter,last-machine}. The counter is what
-# rotates the task list; the machine alternates so two ticks never land on the
-# same machine twice in a row when the task allows either.
+# Every machine runs the same file. Linux uses a systemd user timer (lingering
+# is enabled for the account, so it survives logout and reboot), the Mac a
+# launchd agent, and the player a busybox crontab. All three call `tick`.
 #
-# It does not take the device lock, deploy anything, or retry a rate-limited
-# agent: a tick that cannot run writes why into comms/ and exits 0, because a
-# cron job that fails loudly every 30 minutes trains its owner to ignore it.
-set -uo pipefail
+# `tick` never overlaps itself (atomic mkdir lock), never hammers a failing
+# agent (a backoff file gates the next run), sleeps a jittered 0-120 s so the
+# machines do not fire in lockstep, varies the wording of the prompt, and asks
+# one peer to run its own tick so the loop is circular. On the player - whose
+# dropbear client cannot reach a modern OpenSSH - the peer request is written
+# to comms/ instead, and a host picks it up on its next tick.
+#
+# Cost: each tick that finds an agent spends Claude quota. Default cadence is
+# 30 minutes, so at most 48 runs/day/machine; VPOD_COUNCIL_MINUTES dials it.
+set -u
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
-COMMS="$ROOT/comms"
-TASKS="$ROOT/docs/council/tasks.txt"
-STATE="$ROOT/firmware/.cache/council"
-MAC_HOST=${VPOD_MAC_HOST:-192.168.1.173}
-MAC_USER=${VPOD_MAC_USER:-ryan}
-MAC_KEY=${VPOD_MAC_KEY:-$HOME/.ssh/mac_ed25519}
+HERE=$(cd "$(dirname "$0")" && pwd)
+if [ -f "$HERE/../docs/council/tasks.txt" ]; then
+	ROOT=$(cd "$HERE/.." && pwd)
+	COMMS="$ROOT/comms"
+	TASKS="$ROOT/docs/council/tasks.txt"
+	STATE="$ROOT/firmware/.cache/council"
+else
+	# The player has no checkout; its files live on the data partition.
+	ROOT=/data/podium
+	COMMS="$ROOT/comms"
+	TASKS="$ROOT/council/tasks.txt"
+	STATE="$ROOT/run/council"
+fi
+
+case "$(uname -s)" in
+Darwin) DEF_MACHINE=mac ;;
+Linux)
+	case "$(hostname)" in
+	y2linux*|*y2pod*) DEF_MACHINE=player ;;
+	*) DEF_MACHINE=linux ;;
+	esac
+	;;
+*) DEF_MACHINE=unknown ;;
+esac
+MACHINE=${VPOD_COUNCIL_MACHINE:-$DEF_MACHINE}
+MINUTES=${VPOD_COUNCIL_MINUTES:-30}
+LOCK="$STATE/lock"
+BACKOFF="$STATE/backoff"
+LOG="$STATE/council.log"
 
 mkdir -p "$COMMS" "$STATE"
 
-# The master prompt. Every session on every machine receives exactly this
-# before its task, so the rules travel with the work rather than the worker.
+log() { printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MACHINE" "$*" >> "$LOG"; }
+
+# The master prompt. Same rules on every machine; only the framing varies, so
+# the same session is never asked twice in the same words.
 preamble() {
-	cat <<'EOF'
-Apply .agents/skills/vpod-mission/SKILL.md (chain: mission, goal, ponytail,
+	case $1 in
+	0) cat <<'EOF'
+Apply .agents/skills/vpod-mission/SKILL.md (mission, goal, ponytail,
 deep-research, reverse-engineer-anything, impeccable). State the done-criterion
-before editing, keep the diff the smallest complete one, and evidence every
-claim with a file/offset, a trace or a command output.
-
-This repository is a compatibility layer for iPod firmware, not an emulator
-(docs/COMPATIBILITY-LAYER.md): unmodified firmware runs on native services,
-faster and leaner than the hardware it was written for.
-
-Read the newest files in comms/ before you start; they are the conversation
-between the machines. Disagree with an unsupported claim in writing and name
-the evidence that settles it. Do not produce filler: if the task cannot be
-finished, say what blocked it and what you checked.
+before editing, keep the diff the smallest complete one, evidence every claim.
+This project is a compatibility layer, not an emulator (docs/COMPATIBILITY-LAYER.md).
 EOF
-}
-
-# Newest comms file, minus its header, is the open question the next session
-# answers. Empty when there is no history yet.
-previous_question() {
-	local newest
-	newest=$(ls -1t "$COMMS"/*.md 2>/dev/null | head -1) || return 0
-	[ -n "$newest" ] || return 0
-	sed -n 's/^Question:[[:space:]]*//p' "$newest" | tail -1
-}
-
-task_lines() {
-	grep -vE '^[[:space:]]*(#|$)' "$TASKS" 2>/dev/null
-}
-
-cmd_doctor() {
-	local c f
-	c=$(command -v claude || true)
-	f=$(command -v freebuff || true)
-	printf 'linux  claude=%s freebuff=%s\n' "${c:-missing}" "${f:-missing}"
-	if timeout 12 ssh -o BatchMode=yes -o ConnectTimeout=6 -i "$MAC_KEY" \
-		"$MAC_USER@$MAC_HOST" 'command -v claude' 2>/dev/null; then
-		echo "mac    reachable ($MAC_USER@$MAC_HOST)"
-	else
-		echo "mac    unreachable or no key ($MAC_USER@$MAC_HOST)"
-	fi
-	if timeout 12 ssh -o BatchMode=yes -o ConnectTimeout=6 \
-		-i "$HOME/.ssh/y2_ed25519" root@192.168.1.108 'true' 2>/dev/null; then
-		echo "player reachable"
-	else
-		echo "player unreachable"
-	fi
-}
-
-# Run one prompt on one machine and print the reply. Errors are printed, not
-# swallowed, so the comms file records the real outcome.
-run_on() {
-	local machine=$1 prompt=$2
-	case $machine in
-	linux)
-		if ! command -v claude >/dev/null 2>&1; then
-			echo "claude is not installed here"; return 1
-		fi
-		timeout 1500 claude -p "$prompt" < /dev/null 2>&1
 		;;
-	mac)
-		# The Mac's login lives in its keychain, which an SSH session finds
-		# locked; VPOD_KEYCHAIN_PASSFILE names a file with the login password.
-		local unlock=""
-		if [ -n "${VPOD_KEYCHAIN_PASSFILE:-}" ] && [ -r "$VPOD_KEYCHAIN_PASSFILE" ]; then
-			unlock='read -r P; security unlock-keychain -p "$P" ~/Library/Keychains/login.keychain-db >/dev/null 2>&1;'
-		fi
-		timeout 1500 tr -d '\r\n' < "${VPOD_KEYCHAIN_PASSFILE:-/dev/null}" 2>/dev/null |
-			ssh -o BatchMode=yes -o ConnectTimeout=8 -i "$MAC_KEY" "$MAC_USER@$MAC_HOST" \
-				"$unlock PATH=/opt/homebrew/bin:\$PATH ~/.local/bin/claude -p $(printf '%q' "$prompt") < /dev/null" 2>&1
+	1) cat <<'EOF'
+Read .agents/skills/vpod-mission/SKILL.md and follow its chain. Before any edit,
+write the done-criterion; before any claim, name the evidence (file/offset, trace,
+command output). Smallest complete change. Iridium is a compatibility layer that
+runs unmodified firmware on native services (docs/COMPATIBILITY-LAYER.md).
+EOF
 		;;
-	*)
-		echo "no agent on $machine (it is a device, not a workstation)"
-		return 1
+	*) cat <<'EOF'
+Protocol: .agents/skills/vpod-mission/SKILL.md - mission, goal, ponytail,
+deep-research, reverse-engineer-anything, impeccable. Done-criterion first,
+smallest diff, every statement backed by evidence. Compatibility layer, never an
+emulator (docs/COMPATIBILITY-LAYER.md); the firmware is not patched to help us.
+EOF
 		;;
 	esac
 }
 
-cmd_tick() {
-	local dry=${1:-}
-	mapfile -t tasks < <(task_lines)
-	if [ "${#tasks[@]}" -eq 0 ]; then
-		echo "no tasks in $TASKS"
+next_task() {
+	grep -vE '^[[:space:]]*(#|$)' "$TASKS" 2>/dev/null
+}
+
+# One SSH command that actually works on this machine's outbound paths.
+trigger_peer() {
+	[ "${VPOD_COUNCIL_PEER:-}" = 1 ] && return 0
+	local target
+	case $MACHINE in
+	linux) target=mac ;;
+	mac) target=linux ;;
+	*) target= ;;
+	esac
+	if [ -z "$target" ]; then
+		# The player cannot reach a host; leave a request a host will read.
+		printf '%s %s asks for a tick\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MACHINE" \
+			> "$COMMS/peer-request-$MACHINE"
+		log "peer request written (no outbound ssh from $MACHINE)"
 		return 0
 	fi
+	# Pull channel: hosts reach the player, and each other, by key.
+	if [ "$target" = mac ]; then
+		VPOD_COUNCIL_PEER=1 timeout 900 ssh -o BatchMode=yes -o ConnectTimeout=8 \
+			-i "$HOME/.ssh/mac_ed25519" ryan@192.168.1.173 \
+			'cd ~/y2linux-vpod && tools/council tick' >> "$LOG" 2>&1
+	else
+		VPOD_COUNCIL_PEER=1 timeout 900 ssh -o BatchMode=yes -o ConnectTimeout=8 \
+			-i "$HOME/.ssh/y2_ed25519" root@192.168.1.108 \
+			'/data/podium/bin/council tick' >> "$LOG" 2>&1
+	fi
+	log "peer $target tick returned $?"
+}
 
-	local counter=0
-	[ -f "$STATE/counter" ] && counter=$(cat "$STATE/counter" 2>/dev/null || echo 0)
-	local idx=$((counter % ${#tasks[@]}))
-	local line=${tasks[$idx]}
-	local want=${line%%$'\t'*}
-	local task=${line#*$'\t'}
+run_agent() {
+	# Empty when the machine has no agent CLI (the player), which is not an
+	# error: the tick still records state for the other machines to read.
+	if command -v claude >/dev/null 2>&1; then
+		timeout 1500 claude -p "$1" < /dev/null 2>&1
+	elif [ -x "$HOME/.local/bin/claude" ]; then
+		timeout 1500 "$HOME/.local/bin/claude" -p "$1" < /dev/null 2>&1
+	else
+		echo "no agent CLI on $MACHINE"
+		return 0
+	fi
+}
 
-	# A task pinned to one machine keeps it; "auto" alternates, so consecutive
-	# ticks exercise both workstations without the task list having to say so.
-	local machine=$want
-	if [ "$want" = auto ]; then
-		if [ "$(cat "$STATE/last-machine" 2>/dev/null)" = linux ]; then
-			machine=mac
-		else
-			machine=linux
+cmd_tick() {
+	jitter=0
+	[ "${1:-}" = "--jitter" ] && jitter=$(( $(od -An -N2 -tu2 /dev/urandom 2>/dev/null || echo 60) % 121 ))
+	[ "$jitter" -gt 0 ] && sleep "$jitter"
+
+	# Atomic lock: mkdir fails for the second invocation, which then exits
+	# quietly and says so in the log rather than queueing.
+	if ! mkdir "$LOCK" 2>/dev/null; then
+		log "tick refused: another tick holds the lock"
+		return 0
+	fi
+	trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+
+	now=$(date +%s)
+	if [ -f "$BACKOFF" ]; then
+		next=$(cat "$BACKOFF" 2>/dev/null || echo 0)
+		if [ "$now" -lt "$next" ]; then
+			log "tick skipped: backoff until $(date -u -r "$next" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "$next")"
+			return 0
 		fi
 	fi
 
-	local prev prompt
-	prev=$(previous_question)
-	prompt=$(preamble)
-	if [ -n "$prev" ]; then
-		prompt="$prompt
+	counter=0
+	[ -f "$STATE/counter" ] && counter=$(cat "$STATE/counter" 2>/dev/null || echo 0)
+	tasks=$(next_task)
+	n=$(printf '%s\n' "$tasks" | wc -l | tr -d ' ')
+	[ "$n" -gt 0 ] || { log "tick: no tasks"; return 0; }
+	idx=$((counter % n))
+	line=$(printf '%s\n' "$tasks" | sed -n "$((idx + 1))p")
+	task=$(printf '%s' "$line" | cut -f2-)
+	variant=$((counter % 3))
+
+	prev=""
+	newest=$(ls -1t "$COMMS"/*.md 2>/dev/null | head -1)
+	[ -n "$newest" ] && prev=$(sed -n 's/^Question:[[:space:]]*//p' "$newest" | tail -1)
+
+	prompt=$(preamble "$variant")
+	[ -n "$prev" ] && prompt="$prompt
 
 The previous session left this question open:
 $prev"
-	fi
 	prompt="$prompt
 
-Your task:
+Read the newest files in comms/ first. Your task:
 $task"
 
-	if [ "$dry" = "--dry-run" ]; then
-		printf 'machine: %s\ntask index: %s\n--- prompt ---\n%s\n' "$machine" "$idx" "$prompt"
-		return 0
-	fi
-
-	local stamp slug reply status
+	out=$(run_agent "$prompt")
+	rc=$?
 	stamp=$(date -u +%Y%m%dT%H%M%SZ)
 	slug=$(printf '%s' "$task" | tr -cs '[:alnum:]' '-' | cut -c1-40 | sed 's/-$//')
-	reply=$(run_on "$machine" "$prompt")
-	status=$?
-
+	file="$COMMS/$stamp-$MACHINE-$slug.md"
 	{
-		echo "# $stamp $machine: $slug"
+		echo "# $stamp $MACHINE: $slug"
 		echo
 		echo "Task: $task"
 		echo
-		echo "Status: exit $status"
+		echo "Agent exit: $rc"
 		echo
 		echo "## Reply"
 		echo
-		printf '%s\n' "$reply"
+		printf '%s\n' "$out"
 		echo
 		echo "Question: "
-	} > "$COMMS/$stamp-$machine-$slug.md"
+	} > "$file"
 
-	echo "$((counter + 1))" > "$STATE/counter"
-	echo "$machine" > "$STATE/last-machine"
-	echo "wrote comms/$stamp-$machine-$slug.md (exit $status)"
+	echo $((counter + 1)) > "$STATE/counter"
+	if [ "$rc" -ne 0 ]; then
+		# Back off for one interval; a suspended quota or an expired login
+		# must not become a hot loop.
+		echo $((now + MINUTES * 60)) > "$BACKOFF"
+		log "agent failed rc=$rc; backoff $((MINUTES))m file=$file"
+	else
+		rm -f "$BACKOFF"
+	fi
+	log "tick done task=$idx file=$file"
+	trigger_peer
+	printf 'wrote %s\n' "$file"
+}
+
+cmd_install() {
+	case $MACHINE in
+	linux)
+		mkdir -p "$HOME/.config/systemd/user"
+		cat > "$HOME/.config/systemd/user/vpod-council.service" <<EOF
+[Unit]
+Description=Iridium council tick
+[Service]
+Type=oneshot
+ExecStart=$HERE/council tick --jitter
+Nice=10
+EOF
+		cat > "$HOME/.config/systemd/user/vpod-council.timer" <<EOF
+[Unit]
+Description=Iridium council every $MINUTES minutes
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=${MINUTES}min
+RandomizedDelaySec=6min
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+		systemctl --user daemon-reload
+		systemctl --user enable --now vpod-council.timer
+		systemctl --user list-timers vpod-council.timer --no-pager | head -3
+		;;
+	mac)
+		PLIST="$HOME/Library/LaunchAgents/com.vpod.council.plist"
+		mkdir -p "$HOME/Library/LaunchAgents"
+		cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.vpod.council</string>
+  <key>ProgramArguments</key><array><string>$HERE/council</string><string>tick</string><string>--jitter</string></array>
+  <key>StartInterval</key><integer>$((MINUTES * 60))</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>$STATE/launchd.out</string>
+  <key>StandardErrorPath</key><string>$STATE/launchd.err</string>
+</dict></plist>
+EOF
+		launchctl bootout "gui/$(id -u)/com.vpod.council" 2>/dev/null || true
+		launchctl bootstrap "gui/$(id -u)" "$PLIST"
+		launchctl print "gui/$(id -u)/com.vpod.council" 2>/dev/null | grep -E "state|program" | head -3
+		;;
+	player)
+		# busybox crond reads /etc/crontabs/root and is started by S50crond.
+		mkdir -p /etc/crontabs
+		grep -v 'council tick' /etc/crontabs/root 2>/dev/null > /tmp/cron.new || true
+		echo "*/$MINUTES * * * * /data/podium/bin/council tick --jitter >/dev/null 2>&1" >> /tmp/cron.new
+		mv /tmp/cron.new /etc/crontabs/root
+		/etc/init.d/S50crond restart 2>/dev/null || /etc/init.d/S50crond start 2>/dev/null || busybox crond -c /etc/crontabs -l 8
+		sleep 1
+		pgrep -a crond | head -2
+		cat /etc/crontabs/root
+		;;
+	esac
+}
+
+cmd_stop() {
+	case $MACHINE in
+	linux)
+		systemctl --user disable --now vpod-council.timer 2>/dev/null
+		rm -f "$HOME/.config/systemd/user/vpod-council.timer" \
+			"$HOME/.config/systemd/user/vpod-council.service"
+		systemctl --user daemon-reload
+		echo "council timer stopped and removed"
+		;;
+	mac)
+		launchctl bootout "gui/$(id -u)/com.vpod.council" 2>/dev/null
+		rm -f "$HOME/Library/LaunchAgents/com.vpod.council.plist"
+		echo "council agent stopped and removed"
+		;;
+	player)
+		grep -v 'council tick' /etc/crontabs/root > /tmp/cron.new 2>/dev/null || true
+		mv /tmp/cron.new /etc/crontabs/root
+		echo "council crontab entry removed"
+		;;
+	esac
+}
+
+cmd_status() {
+	echo "machine=$MACHINE root=$ROOT minutes=$MINUTES"
+	case $MACHINE in
+	linux) systemctl --user is-enabled vpod-council.timer 2>&1; systemctl --user list-timers vpod-council.timer --no-pager 2>/dev/null | head -3 ;;
+	mac) launchctl print "gui/$(id -u)/com.vpod.council" 2>/dev/null | grep -E "state|last exit" | head -3 || echo "not loaded" ;;
+	player) cat /etc/crontabs/root 2>/dev/null; pgrep -a crond | head -2 ;;
+	esac
+	[ -f "$BACKOFF" ] && echo "backoff until $(cat "$BACKOFF")"
+	tail -5 "$LOG" 2>/dev/null
+}
+
+cmd_doctor() {
+	printf 'machine=%s os=%s claude=%s\n' "$MACHINE" "$(uname -s)" \
+		"$(command -v claude || echo none)"
+	for p in "mac:ryan@192.168.1.173:$HOME/.ssh/mac_ed25519" \
+		"y2:root@192.168.1.108:$HOME/.ssh/y2_ed25519"; do
+		name=${p%%:*}; rest=${p#*:}; host=${rest%%:*}; key=${rest#*:}
+		if timeout 10 ssh -o BatchMode=yes -o ConnectTimeout=6 -i "$key" "$host" true 2>/dev/null; then
+			echo "$name reachable"
+		else
+			echo "$name unreachable"
+		fi
+	done
 }
 
 case ${1:-} in
-doctor) cmd_doctor ;;
 tick) shift; cmd_tick "${1:-}" ;;
-*)
-	sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
-	exit 1
-	;;
+install) cmd_install ;;
+stop) cmd_stop ;;
+status) cmd_status ;;
+doctor) cmd_doctor ;;
+*) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
