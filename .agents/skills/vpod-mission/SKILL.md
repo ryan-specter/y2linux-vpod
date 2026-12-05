@@ -31,6 +31,20 @@ Work top to bottom. When two skills disagree, the higher one wins.
 `ponytail` has levels (`lite`, `full`, `ultra`); this repository runs `full`
 unless a task says otherwise, because the Y2 is a live device with a real owner.
 
+## Firmware neutrality (non-negotiable)
+
+The layer models the device, not a preferred firmware. Branch on hardware and
+protocol state — endpoint halts, CSW tags, OTGSC bits, descriptor bytes, timing
+windows — not on a firmware name or `mode` string, except where the front end
+chooses which guest image to boot. A workaround must repair the contract the
+firmware relies on (a stall handshake, a packet boundary, a timing window), so
+every firmware relying on that contract benefits; name the contract and cite
+the trace. Firmware-specific identity and capability (Apple's checkpoint record,
+Rockbox's INQUIRY strings, HID versus iAP) belongs to that firmware's own
+presentation and must describe what it declares, never disguise one firmware as
+another to satisfy a host. A fix proven for only one guest is not done: add a
+synthetic-host or second-firmware case that exercises the same path.
+
 ## The preamble: every prompt, both directions
 
 Every prompt to an agent — a subagent, another AI CLI on another machine, or a

@@ -32,6 +32,28 @@ Write for a human maintainer who has never seen this workspace's reference
 folders. Explain the target device, the contract, the failure modes and the
 reasoning. Never explain "where we got it".
 
+## 2a. Firmware neutrality
+
+The compatibility layer models the device — the PP502x cores, MMIO, the USB
+controller and its descriptors, the ATA disk, the codec — never a favourite
+firmware. It must respectfully and accurately carry whatever the running
+firmware actually does, including workarounds for its real behaviour.
+
+- Branch on hardware or protocol state (an endpoint halt, a CSW tag, OTGSC
+  bits, descriptor bytes, a timing window), never on a firmware name or a
+  `mode` string, except at the presentation edge that chooses which guest image
+  to boot.
+- A workaround belongs to the contract the firmware relies on, not to that
+  firmware's name: fix the stall handshake, packet boundary or timing for
+  everyone who relies on it, and name the contract and the trace in the comment
+  and the test.
+- Firmware-specific identity and capabilities (the Apple checkpoint record,
+  Rockbox's INQUIRY strings, HID versus iAP) belong to that firmware's own
+  presentation and must state what the firmware declares, never disguise one
+  firmware as another to pass a host.
+- A test that only passes for one guest is incomplete: exercise the shared path
+  with a synthetic host or a second firmware.
+
 ## 3. Commenting standard (new code)
 
 We are writing this codebase to be read and overseen by humans.
