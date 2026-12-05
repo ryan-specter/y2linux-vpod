@@ -117,14 +117,60 @@ be prepared on the volume, but there is no Classic OS instance on the player to
 launch it. Claiming otherwise would be a lie about a feature that has not been
 built.
 
-### Performance
+### Baseline: the rendering path and its frame time today (2026-12-05)
 
-Guest ARM code runs natively on the Y2's Cortex-A7 at the guest's own address
-space; there is no instruction translation tax. The expectation is that a
-game's frame rate is bounded by the hardware blocks it uses (the guest's
-display compositor, the audio path and the wheel), not by CPU emulation. No
-game bundle was available for this pass, so no game has been measured on this
-tree; the native execution path is the same one the menus already use.
+This is the number any game optimisation is measured against. Nothing was
+optimised to get it.
+
+**The rendering path a game gets: OpenGL ES, through the VideoCore command
+FIFO.** The retail Video image (`osos.bin` md5 `5d4117fb…`) exports its
+services to loaded applications as eight tables: `miscTBD` (15 functions),
+`OpenGLES` (179), `Filesytem` (4), `Audio` (61), `Metadata` (152),
+`AsyncFileIO` (17), `InputEvents` (2) and `Settings` (3). The record layout
+(name, version, count, next-name pointer, functions, hash, count again) puts
+the 179-entry table at `0x794a8` under `OpenGLES`. Following direct calls for
+six levels, 82 of the 179 OpenGLES functions reach the GL FIFO flush
+`0x27eefc` (for example `0x26c58c → 0xc7e64 → 0x27f180 → 0x27f128 → 0x27eefc`),
+and **no function in any table** reaches the 2D frame flush `0x1650f8`, the
+display *present* `0x286b6c`, or the 2D fill and glyph kernels. So the only
+drawing interface a game is given is GL ES, which records commands into the
+24 KB chip-side ring and rings doorbell `0xA5A50002` at chip `0x10000400`
+(`docs/RENDERING-PATHS.md` §3).
+
+Static evidence only. Both of Phase's executables are encrypted (8.000 bits
+per byte, `DRM` true in its manifest), so which tables the game imports can't
+be read. The claim is about the interface the firmware offers, not a traced
+game. At depth 12 every table reaches everything through shared error and UI
+code, so six levels is the bound that tells the tables apart.
+`tools/api-tables.py` reproduces the table list and the counts.
+
+**Frame time of a retail game in the layer today: none. No game frame can be
+produced.** Three independent blockers, each checked on 2026-12-05:
+
+| Blocker | Evidence |
+|---|---|
+| No game on the volume the guest boots | the player's library (`sdb3`, HFS+) has `iPod_Control/{Device,iTunes,Music}` and no `Games`; this Linux host mounts it read-only, so Phase cannot be installed from here |
+| Store games are FairPlay-encrypted | `Phase_3167997.bin` / `Phase_3168002.bin`: entropy 8.000 bits/byte; the layer does not model the player's crypto block (§4) |
+| Nothing executes the GL FIFO, and the doorbell tears down the display | `firmware/runner/dev_bcm.c:440-447`: any `0xA5A5xxxx` written to the doorbell calls `vc_publish()`, which clears every channel (`:374-381`), the 2D display channel included |
+
+**The number a game frame would add to.** Measured live on the Y2 at
+11:11Z with the retail OS running and its own USB holding the port. Runner md5
+`6aeb87aa…`, front end `aa929ae4…`, CPU scaler (the default; `gpu=0`):
+
+| Measure | Value | Source |
+|---|---|---|
+| host cost to present one guest frame (wall) | **14.57 ms** (avg of 2520 frames) | `present: … avg_latency_us=14566` in `/data/podium/logs/emulator.log` |
+| host CPU for that present | **6.63 ms** | same line, `avg_cpu_us=6630` |
+| guest frames while idle on the USB screen | 28 in 23 s (~1.2 fps; the firmware flushes only changed rows) | `presents 2572 → 2600` in `/data/podium/run/runner.log` |
+
+So a 2D frame already spends 14.6 ms in the host present alone. That leaves
+roughly 2 ms of a 60 fps budget, or 18 ms of a 30 fps budget, for the guest
+to draw. A GL game has no host path at all yet: its frame time stays undefined
+until something consumes the FIFO.
+
+Not measured: a game's own frame time, the guest-side cost of drawing a frame
+(the idle USB screen draws almost nothing), the Lima presenter (`PODIUM_GPU=1`),
+and anything on a Classic runtime.
 
 ## 5. The Classic 7G road
 

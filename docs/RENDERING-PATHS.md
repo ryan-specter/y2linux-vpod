@@ -145,13 +145,16 @@ The image contains an OpenGL ES 2.0 front end:
   (`0x26eeb8`–`0x26ef00`), and an unknown name sets `GL_INVALID_ENUM` (`0x500`)
   at context `+0x88` (`0x26ef0c`);
 - an export table of 179 function pointers at `0x794a8`–`0x79770` (it contains
-  `0x26eeb0`), directly after the record that ends with the name "OpenGLES" at
-  `0x79478` (record magic `0x13061973`). A 15-entry table at `0x79428` precedes
-  it. The record's own name pointer (`0x794a4`) points at the next label
-  ("Filesytem", sic, `0x7978c`), so which name binds to which table is
-  **unresolved**. The tables after it are "Audio", "Metadata", "AsyncFileIO",
-  "InputEvents" and "Settings", which reads like an API exported to loaded
-  applications.
+  `0x26eeb0`), owned by the record named "OpenGLES" at `0x7947c`. A record is
+  the 32-byte name, version 1, count N, a pointer to the *next* record's name,
+  N function pointers, a 16-byte hash, N again and the magic `0x13061973`. The
+  repeated count settles the binding: `0xb3` (179) after this table, `0xf` after
+  the 15-entry table at `0x79428`, whose name is "miscTBD" (`0x793fc`). The
+  chain continues "Filesytem" (sic, 4), "Audio" (61), "Metadata" (152),
+  "AsyncFileIO" (17), "InputEvents" (2) and "Settings" (3): an API exported
+  to loaded applications. Within six direct calls, only the OpenGLES functions
+  reach a draw boundary (82 reach the GL FIFO flush); no table reaches the 2D
+  flush or the present (`tools/api-tables.py`, `docs/GAMES.md` "Baseline").
 
 **No direct call from the stock UI into the GL functions was found.** The
 functions in this table are reached by pointer, so a loaded application (a
