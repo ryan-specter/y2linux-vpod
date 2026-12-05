@@ -67,10 +67,14 @@ side already has its own login.
 The GitHub repository is `https://github.com/ryan-specter/y2linux-vpod.git`
 and `main` is the shared branch. The Linux working tree's local branch is
 `master`; the local commit was `e405be1` when the Mac was cloned. **GitHub's
-`main` is still `cfd6761`: the force push is pending.** The Linux `gh` login
-is not readable from a non-interactive shell (`gh auth status` hangs; `gh auth
-token` prints nothing), so the command below is the one to run after signing
-in or exporting a token:
+`main` was `cfd6761` when this work started; while this document was being
+rewritten, a concurrent Freebuff published `e9ac9ab` (the analyzer, the
+host-init docs and the cable-side measurements). The local branch is a
+fast-forward on top with this rewritten remote-lab doc; the Mac and the local
+bare carry it. The last push is pending because this shell cannot reach the
+Freebuff/gh credential.** The Linux `gh` login is not readable from a
+non-interactive shell (`gh auth status` hangs; `gh auth token` prints nothing),
+so the command below is the one to run after signing in or exporting a token:
 
 ```sh
 gh auth login

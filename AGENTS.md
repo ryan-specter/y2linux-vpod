@@ -139,9 +139,12 @@ what you deployed in the log below.
   `~/y2linux-vpod` is at `e405be1` from the Linux tree and tracks the bare
   `iridium-linux:y2linux-vpod.git` (`~/y2linux-vpod.git` on the Linux, `lab`
   remote, `master:main`); the Mac branch is `main`. GitHub `main` is still
-  `cfd6761`: the Linux `gh` login is not readable from a non-interactive shell
-  (`gh auth status` hangs; `gh auth token` returns nothing), so the force push
-  is pending and the 01:15 "force-pushed" note was optimistic.
+  `cfd6761` at the start; a concurrent Freebuff published `e9ac9ab` (the
+  analyzer and host-init docs) while this entry was being written, and our
+  local `08617b1` adds the clean remote-lab doc on top. The Linux `gh` login
+  is not readable from a non-interactive shell, and the Mac's keychain has no
+  GitHub credential, so the last push is pending; the 01:15 "force-pushed"
+  note was optimistic.
   A simulated unplug/replug (3 s out, 2 s in, lock held) left the guest alive;
   macOS remounted `/Volumes/IPOD` and `AMPDevicesAgent` logged `iPod disk
   appeared` -> `mounted` -> `disk mode enabled (prefs)` -> `ipod connected`.
