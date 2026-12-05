@@ -44,3 +44,18 @@ On the Mac at 11:05Z, `tools/player-presence --local` returned `PRESENT=no`
 attempted no docker, ssh attach, mount, raw USB open, guest restart or lock
 claim. The Linux host has the same gate in front of its USB matrix and e2e
 guest scripts.
+
+## Peer audit (2026-12-05 11:09Z)
+
+`tools/peers` on Linux and the Mac both name exactly `linux`, `mac` and
+`player`. The SSH aliases (`y2` at `10.42.0.1`, `y2wifi`/`y2pod` at
+`192.168.1.108`, Mac's `iridium-linux`/`y2pod`) all resolve to those same three
+machines; the address scan found only `.108`, `.173` and `.253`. No fourth lab
+peer exists. All three were reachable for this audit, so none is omitted as
+unreachable.
+
+The player's own `/etc/crontabs/root` contains one entry:
+`*/30 * * * * /data/podium/bin/council tick --jitter ...`, with `crond` running.
+That is a 30-minute one-shot on the device itself, not a retry loop against a
+missing device; it was not invoked by this pass. The player is the holder, so
+it reports itself present; Linux reports present and the Mac reports absent.

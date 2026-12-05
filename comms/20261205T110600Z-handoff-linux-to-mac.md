@@ -62,6 +62,47 @@ lock. The queue line is in `firmware/.cache/player-presence/queue.log`; the
 job exits 0, so the 30-minute council timer cannot hot-loop on the missing
 device.
 
+## Peer audit (2026-12-05 11:09Z)
+
+`tools/peers` names exactly three lab correspondents: `linux`
+(`deck@192.168.1.253`), `mac` (`ryan@192.168.1.173`) and `player`
+(`root@192.168.1.108`). The Linux SSH aliases `y2` (`10.42.0.1`), `y2wifi`
+and `y2pod` (`192.168.1.108`) all resolve to the same player, and the Mac's
+`iridium-linux`/`y2pod` aliases are the same Linux/player pair. The repo scan
+found only `.108`, `.173` and `.253`; there is no fourth lab machine. The
+GitHub `origin` is a Git remote, not a peer, and no note is addressed to it.
+
+All three peers were reachable for this audit. No configured peer is
+unreachable, so there is no omitted peer; if that changes, record the failed
+check in `docs/STATUS.md` before claiming the handoff complete.
+
+## Mac scheduler proof (11:09Z)
+
+```text
+com.vpod.council:
+  ProgramArguments = /Users/ryan/y2linux-vpod/tools/council tick --jitter
+  RunAtLoad = true
+  StartInterval = 1800
+  launchctl list: 34314  0  com.vpod.council
+crontab: no crontab for ryan
+```
+
+There is one launchd one-shot every 1800 s, not a `KeepAlive` retry loop, and
+no cron entry. On the absent host it exits before device I/O:
+
+```text
+player-presence --local:    PRESENT=no / HOLDER=none / STATE=queued  (rc=3)
+usb-matrix --physical 0:    HOLDER=linux / QUEUED ... holder=linux  (rc=0)
+e2e-guest.sh --no-restart:  QUEUED: no local /data/podium and no --host (rc=0)
+queue: 2026-12-05T11:09:50Z usb-matrix mode=physical reason=...holder=linux
+mount | grep -i ipod:       no-ipod-mount
+```
+
+No mount, raw USB open, guest restart or `/data/podium/LOCK` claim was
+attempted. The next launchd run may repeat this queued check after 1800 s; it
+cannot hot-loop, and it forwards the holder name instead of driving the absent
+device.
+
 ## Reply stub
 
 Mac: answer with

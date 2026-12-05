@@ -50,3 +50,67 @@ When the Y2 is on a host, run `tools/player-presence --local` first. If it says
 `PRESENT=yes`, the native-database unmount/remount re-read may resume on that
 host; if it says `PRESENT=no`, leave the queued state and forward the job to the
 holder rather than mounting, opening raw USB or taking the lock.
+
+## Configured peers and reachability (2026-12-05 11:09Z)
+
+`tools/peers` names exactly three lab correspondents on Linux and on the Mac:
+
+| Peer | Address | This pass |
+| --- | --- | --- |
+| linux | `deck@192.168.1.253` | present: Y2 on this host's USB bus |
+| mac | `ryan@192.168.1.173` | absent: no iPod in `ioreg`; gate queued |
+| player | `root@192.168.1.108` | self, SSH reachable, `/data/podium/LOCK` free |
+
+The names `y2` (`10.42.0.1`), `y2wifi` and `y2pod` (`192.168.1.108`) all resolve
+to the same player; the Mac's `iridium-linux` and `y2pod` are the same
+Linux/player pair. The repo scan found only `.108`, `.173` and `.253`. **No
+fourth lab peer exists.** The GitHub `origin` is a Git remote, not a peer.
+
+All three configured peers were reachable during this audit, so none is
+recorded as unreachable. If a future check fails, record the failed command and
+its output here rather than omitting that peer. The player's `/etc/crontabs/root`
+has one 30-minute `council tick --jitter` entry with `crond` running; it is the
+device itself and was not invoked.
+
+## Mac absent-host scheduler proof
+
+The Mac has one launchd agent and no crontab:
+
+```text
+com.vpod.council
+  ProgramArguments = /Users/ryan/y2linux-vpod/tools/council tick --jitter
+  RunAtLoad = true
+  StartInterval = 1800
+launchctl list: 34314  0  com.vpod.council
+crontab -l: no crontab for ryan
+```
+
+That is a single one-shot every 1800 seconds, not a `KeepAlive` retry loop. At
+11:09Z it declined before any device I/O:
+
+```text
+tools/player-presence --local
+PRESENT=no
+HOLDER=none
+STATE=queued
+presence_rc=3
+
+tools/usb-matrix --physical 0
+usb-matrix: PEER_linux=present
+usb-matrix: HOLDER=linux
+usb-matrix: QUEUED mode=physical reason=physical pass needs the Y2 on this host; holder=linux
+usb-matrix: no mount, raw USB open, guest restart or /data/podium/LOCK claim was attempted
+matrix_rc=0
+
+tools/e2e-guest.sh --no-restart
+e2e-guest: QUEUED: no local /data/podium and no --host; run this on the player or pass --host root@ADDR
+e2e_rc=0
+
+mount | grep -i ipod: no-ipod-mount
+queue: 2026-12-05T11:09:50Z  usb-matrix  mode=physical  reason=...holder=linux
+```
+
+The gate is before `ensure_image`, `physical_pass`, the docker/ssh attach and the
+e2e lock claim, so the absent path cannot mount, open raw USB, restart a guest or
+claim the lock. The next launchd run may repeat the queued check after 1800 s; it
+cannot hot-loop.
