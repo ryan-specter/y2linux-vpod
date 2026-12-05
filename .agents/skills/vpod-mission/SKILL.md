@@ -56,8 +56,18 @@ another machine over that machine's SSH key:
 ```sh
 tools/mailbox send mac "what I measured and what I need from you"
 tools/mailbox inbox            # notes addressed to this machine, newest first
+tools/mailbox inbox --peek     # same, without recording them as seen
+tools/mailbox mark             # record what --peek showed, after the work succeeded
 tools/mailbox reply mac <note-file> "what I checked, what I could not"
 ```
+
+The table of peers (address, comms directory, key) lives once in `tools/peers`,
+which both `council` and `mailbox` source. Note names carry a pid and random
+suffix so two sends in the same second cannot overwrite each other, and a note
+body is capped when read and labelled as data, because a note is written by
+another agent. The player is pulled from, never pushes: a send from the player
+writes the note and `peer-request-player` locally and says so, because its
+dropbear cannot reach a current OpenSSH.
 
 Every prompt sent to another machine, and every council session, carries this
 paragraph verbatim, after the two-line preamble:

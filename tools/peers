@@ -1,0 +1,50 @@
+#!/bin/sh
+# peers: the lab's machine table, sourced by tools/council and tools/mailbox so
+# an address or key is changed in one place.
+#
+#   . tools/peers
+#   peer_host mac      -> ryan@192.168.1.173
+#   peer_dir  mac      -> /Users/ryan/y2linux-vpod/comms
+#   peer_key  mac      -> $HOME/.ssh/mac_ed25519
+#
+# The player is reached with its own key but cannot open SSH to a current
+# OpenSSH from its dropbear client (docs/REMOTE-LAB.md), so callers must treat
+# a player-originated send as a local note plus a request file, never as a
+# delivery attempt. Directories are the lab's real paths; the Linux checkout
+# contains spaces, which the callers quote rather than split.
+
+peer_host() {
+	case $1 in
+	linux) echo "deck@192.168.1.253" ;;
+	mac) echo "ryan@192.168.1.173" ;;
+	player) echo "root@192.168.1.108" ;;
+	*) return 1 ;;
+	esac
+}
+
+peer_dir() {
+	case $1 in
+	linux)
+		if [ "$(uname -s)" = Linux ] && [ "$(hostname)" != "y2linux" ]; then
+			# This machine is the Linux peer; its checkout is wherever this
+			# file lives, so the caller's own ROOT wins.
+			echo "${PEERS_LINUX_DIR:-$HOME/iridium/comms}"
+		else
+			echo "/home/deck/Downloads/iPod Classic 7G OS on Innioasis Y2 atop Y2Linux instead of reborn with ability to add patches and tweaks in a cydia like fashion to iPod OS and support for 360p resolution with upscaling of assets/comms"
+		fi ;;
+	mac) echo "/Users/ryan/y2linux-vpod/comms" ;;
+	player) echo "/data/podium/comms" ;;
+	*) return 1 ;;
+	esac
+}
+
+peer_key() {
+	case $1 in
+	linux) echo "$HOME/.ssh/iridium_linux_ed25519" ;;
+	mac) echo "$HOME/.ssh/mac_ed25519" ;;
+	player) echo "$HOME/.ssh/y2_ed25519" ;;
+	*) return 1 ;;
+	esac
+}
+
+peer_all() { echo "linux mac player"; }

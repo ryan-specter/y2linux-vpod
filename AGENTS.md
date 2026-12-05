@@ -198,6 +198,33 @@ credential in a note.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-05 05:0x Buffy (repository + Mac tree; the player is still offline;
+  audit pass): **the correspondence channel cannot lose or silently consume a
+  note.** Audit of `5237b3c` found four real defects, all fixed and checked.
+  (1) Two sends in the same second named the same file and one vanished: names
+  now end `-<pid><rand>`, and two parallel sends produce two notes. (2) The
+  council read notes with `inbox`, which recorded them seen before the agent
+  ran, so a failed session swallowed a peer's question: the tick now uses
+  `inbox --peek` and calls `mailbox mark` only when the agent exits 0; a dry
+  tick consumes nothing (checked in an isolated tree: the note appears in two
+  consecutive dry prompts and `seen` stays empty). (3) `inbox` listed oldest
+  first while the skill promised newest first, and splitting an `ls` broke
+  every path in this checkout, which contains spaces: it now builds the list
+  from the glob, reads it line by line and sorts descending. (4) Note bodies
+  were pasted raw into prompts: they are capped at 4096 bytes and framed as
+  data, not instructions. The peer table moved to `tools/peers`, sourced by
+  both the council and the mailbox, so the Linux key (`iridium_linux_ed25519`,
+  not `y2linux_ed25519`) and every address has one owner; `IdentitiesOnly` is
+  on every delivery. `reply` warns when the note it answers is not local. The
+  canonical correspondence paragraph now appears verbatim in the skill and in
+  every council preamble. The player cannot originate SSH today (its dropbear
+  cannot reach a current OpenSSH), so a player send leaves the note and
+  `peer-request-player` in `comms/` and exits 3 instead of failing silently; a
+  player mailbox/council deploy still waits for the hardware.
+  `mailbox selftest` covers parallel sends, peek/mark, ordering, reply and
+  delivery. **Not verified:** a real tick answering a live note (both scheduled
+  ticks were mid-session during the pass), and anything on the player.
+
 - 2026-12-05 04:3x Buffy (repository + Mac live; the player is still offline):
   **the machines now hold a conversation in files, both ways.** `tools/mailbox`
   writes a note under `comms/` (`<utc>-<kind>-<from>-to-<to>.md`), delivers it
