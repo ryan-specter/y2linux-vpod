@@ -11,6 +11,10 @@
 #      written twice in different files, and once failed because the peer table
 #      was not sourced at all).
 #   4. A newer peer note does not hide the question the last tick left open.
+#   5. An agent that fails leaves the note unseen for the next tick.
+#   6. A note is recorded once even when a later tick sees it again.
+#   7. A woken tick (VPOD_COUNCIL_PEER=1) does not wake another peer, and the
+#      wake command itself carries the flag so the chain stops after one hop.
 set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -52,8 +56,9 @@ rc=$?
 grep -qx "ryan@192.168.1.173" "$T/ssh.args" || fail "peer wake did not use the Mac host"
 grep -q "IdentitiesOnly=yes" "$T/ssh.args" || fail "peer wake omitted IdentitiesOnly"
 grep -q "mac_ed25519" "$T/ssh.args" || fail "peer wake did not use the Mac key"
+grep -q "VPOD_COUNCIL_PEER=1" "$T/ssh.args" || fail "peer wake omitted the no-ping-pong flag"
 
-# 2. an agent that succeeds marks the note seen.
+# 2. an agent that succeeds but does not reply must NOT mark the note seen.
 rm -f "$T/firmware/.cache/council/backoff" "$T/firmware/.cache/council/counter"
 cat >"$T/bin/claude" <<'EOF'
 #!/bin/sh
@@ -62,19 +67,57 @@ exit 0
 EOF
 chmod +x "$T/bin/claude"
 run "$T/bin"
+grep -qx "$note" "$seen_file" 2>/dev/null && fail "an unanswered note was marked seen"
+# 2b. a reply that names the note lets the tick mark it, exactly once.
+printf '# linux -> mac (reply)\n\nIn reply to: %s\n\nfigures\n' "$note" \
+	>"$T/comms/20261205T060050Z-reply-linux-to-mac-444.md"
+rm -f "$T/firmware/.cache/council/backoff" "$T/firmware/.cache/council/counter"
+run "$T/bin"
 rc=$?
-[ "$rc" -eq 0 ] || fail "agent tick returned $rc, expected 0"
-grep -qx "$note" "$seen_file" 2>/dev/null || fail "successful tick did not mark the note seen"
+[ "$rc" -eq 0 ] || fail "answered tick returned $rc, expected 0"
+grep -qx "$note" "$seen_file" 2>/dev/null || fail "answered tick did not mark the note seen"
 
-# 3. the note is not offered again once seen.
+# 3. the note is not offered again once seen, and it is recorded exactly once.
 run "$T/bin"
 grep -q "hello from the Mac" "$T/out" && fail "a seen note was offered again"
+[ "$(grep -cxF "$note" "$seen_file")" -eq 1 ] || fail "the note is not recorded exactly once"
+
+# 3b. a failed agent (not just a missing one) also leaves a new note unseen.
+failed=20261205T060100Z-note-mac-to-linux-333.md
+printf '# mac -> linux\n\nfailed agent note\n' >"$T/comms/$failed"
+rm -f "$T/firmware/.cache/council/backoff" "$T/firmware/.cache/council/counter"
+cat >"$T/bin/claude" <<'EOF'
+#!/bin/sh
+echo "agent failed"
+exit 1
+EOF
+chmod +x "$T/bin/claude"
+run "$T/bin"
+rc=$?
+[ "$rc" -ne 0 ] || fail "failed-agent tick returned success"
+grep -qxF "$failed" "$seen_file" 2>/dev/null && fail "failed-agent tick marked a note seen"
+grep -q "failed agent note" "$T/err" && fail "the failed note leaked outside the prompt"
+
+# 3c. a woken tick does not wake another peer.
+rm -f "$T/firmware/.cache/council/backoff" "$T/firmware/.cache/council/counter" "$T/ssh.args"
+cat >"$T/bin/claude" <<'EOF'
+#!/bin/sh
+echo "agent ok"
+exit 0
+EOF
+chmod +x "$T/bin/claude"
+HOME=$T/home PATH="$T/bin:/usr/bin:/bin" SSH_ARGS=$T/ssh.args \
+	VPOD_COUNCIL_MACHINE=linux VPOD_COUNCIL_PEER=1 \
+	sh "$T/tools/council" tick >"$T/out" 2>"$T/err"
+rc=$?
+[ "$rc" -eq 0 ] || fail "woken tick returned $rc"
+[ -f "$T/ssh.args" ] && fail "a woken tick woke another peer"
 
 # 4. a newer mail note must not hide the previous tick's question.
 printf '# linux: older tick\n\nQuestion: the open marker\n' >"$T/comms/20261205T050000Z-linux-older.md"
-touch -t 202612050500 "$T/comms/20261205T050000Z-linux-older.md"
+touch -t 202612050900 "$T/comms/20261205T050000Z-linux-older.md"
 printf '# mac -> linux\n\nnewer note\n' >"$T/comms/20261205T070000Z-note-mac-to-linux-222.md"
-touch -t 202612050700 "$T/comms/20261205T070000Z-note-mac-to-linux-222.md"
+touch -t 202612051000 "$T/comms/20261205T070000Z-note-mac-to-linux-222.md"
 HOME=$T/home PATH="$T/bin:/usr/bin:/bin" VPOD_COUNCIL_MACHINE=linux VPOD_COUNCIL_DRY=1 \
 	sh "$T/tools/council" tick >"$T/dry" 2>&1
 grep -q "the open marker" "$T/dry" || fail "a newer peer note hid the previous question"
