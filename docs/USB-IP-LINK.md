@@ -40,13 +40,24 @@ Loading them with `insmod` adds `usbip-vudc.0` beside `musb-hdrc.4.auto` in
 Mac session is untouched. The kernel has no module unloading, so a load lasts
 until the next reboot.
 
-The next blocker is on the player, not the kernel: `tools/usb/usbip` needs
-libudev, which the rootfs does not carry. A static cross-build (or a small
-export daemon) is what turns `usbip-vudc.0` into a TCP-exported device. The host
-also still needs its `usbip` package and `vhci_hcd`/`usbip_host` loaded; the Mac
-has no native USB/IP client. `tools/test-all` reports these separately and now
-reports the player's kernel-support item as present with the daemon named as
-the missing part.
+The player now runs the userspace too. `firmware/poc/kmod/usbip/build-usbip.sh`
+builds `usbip` and `usbipd` with the pinned ARM toolchain against libudev-zero
+(the sysfs-only libudev API, pinned by digest and fetched, never committed), so
+both binaries are static and need nothing from the image's library set.
+`firmware/poc/usbip/usbip-export.sh` then creates a file-backed mass-storage
+gadget on `usbip-vudc.0` and starts `usbipd --device`, which listens on TCP 3240.
+
+Two properties of the virtual controller explain what a client sees:
+
+- `usbip list -r <player>` answers `no exportable devices` even when everything
+  is correct. A vudc device only appears on a bus once a client attaches, so the
+  client names the device instead: `usbip attach -r <player> -d usbip-vudc.0`.
+- the attach side writes `/sys/.../vhci_hcd.*/attach`, which is `root` only, so
+  attaching is the one step that needs privilege on the test host. The Mac has
+  no native USB/IP client at all.
+
+`tools/test-all` reports these separately and now finds the player's kernel
+support and its daemon present.
 
 `tools/test-all` probes these four prerequisites on every full run and prints a
 `usb-ip:` verdict with one `[ok]` or `[missing]` line per item; the same object

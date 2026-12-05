@@ -1,0 +1,17 @@
+# One task per line: machine<TAB>task. `auto` lets the loop alternate machines.
+# Keep each task finishable in one session, with a check that can be run.
+# Comment lines and blank lines are ignored.
+#
+# The list is ordered so the layer's foundations are settled before the
+# features that depend on them; the loop rotates through it, so every machine
+# eventually touches every workstream.
+
+linux	Close the USB/IP proof: attach `usbip-vudc.0` from this host, confirm the enumerated block device matches sha256 0c7222fb432dc7a9596f996c4301e6ab7aa4d0b7403ffd0bea2cbe29928dafa6, then run tools/test-all and record the 4/4 USB/IP result in comms/. Root is needed for the attach; if it is refused, write that and stop.
+auto	Write docs/USB-TRANSPORTS.md: the matrix of cable, USB/IP and SSH-tunnelled USB between the player, this workstation and the Mac, with the command for each cell, what latency that path adds and how it is measured. Run the cells that need no root and record real numbers.
+mac	From the Mac, quantify why the player is not listed in Finder/Music: read the device agent's log for the last attach and state which query the device answered and which it did not. No guesses; quote the log lines.
+auto	Inventory the guest firmware's 2D and 3D rendering paths from its own code and name the narrowest interface where a host accelerator could take over without changing output. Evidence: file and offset for each path.
+auto	Design the memory extension: how the layer satisfies a page fault above the firmware's 64 MB ceiling, which structures must stay below it, and what breaks first. Cite the firmware's own allocator.
+auto	From the player's FM stack, list the dock-connector accessory messages a firmware expects for an FM radio, with the source of each message, and say which ones the stack can already answer.
+auto	Find every disk-maintenance routine in the guest firmware that assumes a spinning platter (park, spin-up, defrag, self-test) and state what the storage service must answer so the routine still succeeds on flash.
+auto	Port the improved scroll-wheel driver into Iridium: locate the driver in this tree and the guest input path it must feed, then land the smallest change that makes the guest see the wheel events, with the test that proves it.
+auto	Baseline click-wheel games: name the rendering path a retail game uses, measure its frame time in the layer today, and write the number down. No optimisation before the baseline exists.

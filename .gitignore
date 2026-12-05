@@ -97,4 +97,12 @@ passwords*
 firmware/.tmp/
 firmware/.venv/
 *.log
+
+# Owner notes and dumps that are not part of the product. The Reality Check
+# notes are a 1.3 MB working document with credentials in it; they are never
+# product material and must never be committed. The pattern has no extension on
+# purpose: the file on disk carries a trailing space after `.md`.
+/Reality*
+/local/
+*.credentials.md
 tools/ipod-sync/ipod-sync

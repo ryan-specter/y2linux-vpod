@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# The council loop: hand one small task to one machine's agent, prepend the
+# master prompt, and record the reply in comms/ so the next session continues
+# the conversation instead of starting over.
+#
+# Usage:
+#   tools/council doctor        what each machine has (no agent is run)
+#   tools/council tick          run the next task (cron entry point)
+#   tools/council tick --dry-run  print the prompt that would be sent
+#
+# State: firmware/.cache/council/{counter,last-machine}. The counter is what
+# rotates the task list; the machine alternates so two ticks never land on the
+# same machine twice in a row when the task allows either.
+#
+# It does not take the device lock, deploy anything, or retry a rate-limited
+# agent: a tick that cannot run writes why into comms/ and exits 0, because a
+# cron job that fails loudly every 30 minutes trains its owner to ignore it.
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+COMMS="$ROOT/comms"
+TASKS="$ROOT/docs/council/tasks.txt"
+STATE="$ROOT/firmware/.cache/council"
+MAC_HOST=${VPOD_MAC_HOST:-192.168.1.173}
+MAC_USER=${VPOD_MAC_USER:-ryan}
+MAC_KEY=${VPOD_MAC_KEY:-$HOME/.ssh/mac_ed25519}
+
+mkdir -p "$COMMS" "$STATE"
+
+# The master prompt. Every session on every machine receives exactly this
+# before its task, so the rules travel with the work rather than the worker.
+preamble() {
+	cat <<'EOF'
+Apply .agents/skills/vpod-mission/SKILL.md (chain: mission, goal, ponytail,
+deep-research, reverse-engineer-anything, impeccable). State the done-criterion
+before editing, keep the diff the smallest complete one, and evidence every
+claim with a file/offset, a trace or a command output.
+
+This repository is a compatibility layer for iPod firmware, not an emulator
+(docs/COMPATIBILITY-LAYER.md): unmodified firmware runs on native services,
+faster and leaner than the hardware it was written for.
+
+Read the newest files in comms/ before you start; they are the conversation
+between the machines. Disagree with an unsupported claim in writing and name
+the evidence that settles it. Do not produce filler: if the task cannot be
+finished, say what blocked it and what you checked.
+EOF
+}
+
+# Newest comms file, minus its header, is the open question the next session
+# answers. Empty when there is no history yet.
+previous_question() {
+	local newest
+	newest=$(ls -1t "$COMMS"/*.md 2>/dev/null | head -1) || return 0
+	[ -n "$newest" ] || return 0
+	sed -n 's/^Question:[[:space:]]*//p' "$newest" | tail -1
+}
+
+task_lines() {
+	grep -vE '^[[:space:]]*(#|$)' "$TASKS" 2>/dev/null
+}
+
+cmd_doctor() {
+	local c f
+	c=$(command -v claude || true)
+	f=$(command -v freebuff || true)
+	printf 'linux  claude=%s freebuff=%s\n' "${c:-missing}" "${f:-missing}"
+	if timeout 12 ssh -o BatchMode=yes -o ConnectTimeout=6 -i "$MAC_KEY" \
+		"$MAC_USER@$MAC_HOST" 'command -v claude' 2>/dev/null; then
+		echo "mac    reachable ($MAC_USER@$MAC_HOST)"
+	else
+		echo "mac    unreachable or no key ($MAC_USER@$MAC_HOST)"
+	fi
+	if timeout 12 ssh -o BatchMode=yes -o ConnectTimeout=6 \
+		-i "$HOME/.ssh/y2_ed25519" root@192.168.1.108 'true' 2>/dev/null; then
+		echo "player reachable"
+	else
+		echo "player unreachable"
+	fi
+}
+
+# Run one prompt on one machine and print the reply. Errors are printed, not
+# swallowed, so the comms file records the real outcome.
+run_on() {
+	local machine=$1 prompt=$2
+	case $machine in
+	linux)
+		if ! command -v claude >/dev/null 2>&1; then
+			echo "claude is not installed here"; return 1
+		fi
+		timeout 1500 claude -p "$prompt" < /dev/null 2>&1
+		;;
+	mac)
+		# The Mac's login lives in its keychain, which an SSH session finds
+		# locked; VPOD_KEYCHAIN_PASSFILE names a file with the login password.
+		local unlock=""
+		if [ -n "${VPOD_KEYCHAIN_PASSFILE:-}" ] && [ -r "$VPOD_KEYCHAIN_PASSFILE" ]; then
+			unlock='read -r P; security unlock-keychain -p "$P" ~/Library/Keychains/login.keychain-db >/dev/null 2>&1;'
+		fi
+		timeout 1500 tr -d '\r\n' < "${VPOD_KEYCHAIN_PASSFILE:-/dev/null}" 2>/dev/null |
+			ssh -o BatchMode=yes -o ConnectTimeout=8 -i "$MAC_KEY" "$MAC_USER@$MAC_HOST" \
+				"$unlock PATH=/opt/homebrew/bin:\$PATH ~/.local/bin/claude -p $(printf '%q' "$prompt") < /dev/null" 2>&1
+		;;
+	*)
+		echo "no agent on $machine (it is a device, not a workstation)"
+		return 1
+		;;
+	esac
+}
+
+cmd_tick() {
+	local dry=${1:-}
+	mapfile -t tasks < <(task_lines)
+	if [ "${#tasks[@]}" -eq 0 ]; then
+		echo "no tasks in $TASKS"
+		return 0
+	fi
+
+	local counter=0
+	[ -f "$STATE/counter" ] && counter=$(cat "$STATE/counter" 2>/dev/null || echo 0)
+	local idx=$((counter % ${#tasks[@]}))
+	local line=${tasks[$idx]}
+	local want=${line%%$'\t'*}
+	local task=${line#*$'\t'}
+
+	# A task pinned to one machine keeps it; "auto" alternates, so consecutive
+	# ticks exercise both workstations without the task list having to say so.
+	local machine=$want
+	if [ "$want" = auto ]; then
+		if [ "$(cat "$STATE/last-machine" 2>/dev/null)" = linux ]; then
+			machine=mac
+		else
+			machine=linux
+		fi
+	fi
+
+	local prev prompt
+	prev=$(previous_question)
+	prompt=$(preamble)
+	if [ -n "$prev" ]; then
+		prompt="$prompt
+
+The previous session left this question open:
+$prev"
+	fi
+	prompt="$prompt
+
+Your task:
+$task"
+
+	if [ "$dry" = "--dry-run" ]; then
+		printf 'machine: %s\ntask index: %s\n--- prompt ---\n%s\n' "$machine" "$idx" "$prompt"
+		return 0
+	fi
+
+	local stamp slug reply status
+	stamp=$(date -u +%Y%m%dT%H%M%SZ)
+	slug=$(printf '%s' "$task" | tr -cs '[:alnum:]' '-' | cut -c1-40 | sed 's/-$//')
+	reply=$(run_on "$machine" "$prompt")
+	status=$?
+
+	{
+		echo "# $stamp $machine: $slug"
+		echo
+		echo "Task: $task"
+		echo
+		echo "Status: exit $status"
+		echo
+		echo "## Reply"
+		echo
+		printf '%s\n' "$reply"
+		echo
+		echo "Question: "
+	} > "$COMMS/$stamp-$machine-$slug.md"
+
+	echo "$((counter + 1))" > "$STATE/counter"
+	echo "$machine" > "$STATE/last-machine"
+	echo "wrote comms/$stamp-$machine-$slug.md (exit $status)"
+}
+
+case ${1:-} in
+doctor) cmd_doctor ;;
+tick) shift; cmd_tick "${1:-}" ;;
+*)
+	sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+	exit 1
+	;;
+esac

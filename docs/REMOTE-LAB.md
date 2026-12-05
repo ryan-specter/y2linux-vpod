@@ -22,6 +22,33 @@ Both directions are key-only in practice; the Mac key is in the Linux
 in the Y2's `/root/.ssh/authorized_keys`, so the Mac can run the player tests
 without going through the Linux workstation.
 
+## Every direction, and the one that does not work
+
+Each machine authenticates itself by key; no prompt is allowed in the loop. The
+matrix as measured on 2026-12-05:
+
+| Direction | State | How |
+|---|---|---|
+| Linux -> Mac | works | `ssh mac`, key `~/.ssh/mac_ed25519` |
+| Linux -> Y2 | works | `ssh y2`, key `~/.ssh/y2_ed25519` |
+| Mac -> Linux | works | `ssh iridium-linux`, key `iridium_linux_ed25519` |
+| Mac -> Y2 | works | `ssh y2pod`, key `y2linux_ed25519` |
+| Y2 -> Linux | **blocked** | player's dropbear client cannot negotiate with OpenSSH 9 |
+| Y2 -> Mac | **blocked** | same |
+
+A key for the player exists (`/root/.ssh/id_ed25519` and `id_rsa`, both
+`from="192.168.1.108"`-restricted in the hosts' `authorized_keys`), so the block
+is not authentication. The player's `ssh` is a dropbear build that fails every
+outbound connection with `Exited: String too long` - it does not read
+`~/.ssh/config`, ignores `ConnectTimeout`, and shares no key-exchange or cipher
+with a current OpenSSH. Two ways out, neither taken yet: install an OpenSSH
+client on the player, or keep using the reverse channel below.
+
+**The reverse channel is the working one.** The player is pulled from, never
+pushes: `ssh y2 'tar cf - dir' | tar xf -` or `scp` from a host. Every
+scheduled job in `tools/council` follows that rule, so the player needs no
+outbound client at all.
+
 ## AI CLIs
 
 - Linux Claude Code: `/home/deck/.local/bin/claude` (2.1.337).

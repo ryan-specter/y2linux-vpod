@@ -82,6 +82,25 @@ agent, so any agent can pick up and ship any work immediately without waiting on
 another agent. Coordinate live hardware access through `/data/podium/LOCK` and
 the handoff log below.
 
+### Self-authentication (a rule, not a preference)
+
+Every machine authenticates itself before it is asked to work, so an unattended
+session never stalls on a login prompt.
+
+- An agent starts by proving its own access: `tools/council doctor` reports each
+  machine, and a session that cannot reach one says so in `comms/` instead of
+  waiting.
+- The Mac's Claude login lives in its login keychain, which an SSH session finds
+  locked; `VPOD_KEYCHAIN_PASSFILE` names the file with that password, and the
+  council unlocks it before running. Never put that password in a tracked file.
+- Keys are per-direction and restricted: a key installed for the player carries
+  `from="192.168.1.108"` in `authorized_keys`. The player is pulled from, never
+  pushes; its dropbear client cannot talk to a current OpenSSH, which
+  `docs/REMOTE-LAB.md` records.
+- `Reality Check*` and `*.credentials.md` are git-ignored. The Reality Check
+  notes are a 1.3 MB working document with credentials in it; it has never been
+  committed (0 commits, absent from `origin/main`), and it must stay that way.
+
 ### Skills and prompt protocol (every agent, every prompt)
 
 Every task here is worked through `.agents/skills/vpod-mission/SKILL.md`, and
@@ -160,6 +179,26 @@ new file is 0644), then `mv`; never overwrite a running binary in place. Note
 what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
+
+- 2026-12-05 02:20 Buffy (live on the Y2 over Wi-Fi SSH; lock taken and
+  released; **deployed** `/usr/sbin/usbipd` md5 `a12a139d71d6ec46387f7f00c5175473`
+  and `/usr/sbin/usbip` md5 `63cd8cbe51de47e63de010836eb36024`, plus
+  `/data/podium/bin/usbip-export.sh` md5 `eed6b6a92eb40786e9fe2ec04b95c631`):
+  **the player now serves USB/IP itself.** Built from the kernel's own usbip
+  tools with the pinned toolchain against libudev-zero 1.0.5, statically, by
+  `firmware/poc/kmod/usbip/build-usbip.sh` (no blobs: source script + pinned
+  digests only). `firmware/poc/usbip/usbip-export.sh` binds a file-backed
+  mass-storage gadget to `usbip-vudc.0` and starts `usbipd --device`; verified
+  live: `state=default`, `usbipd listening on 3240`, gadget `g_usbip`,
+  `removable=0`, image sha256 `0c7222fb...`. From this workstation
+  `usbip list -r 192.168.1.108` reaches the daemon and answers "no exportable
+  devices", which is correct for vudc: the virtual bus does not exist until a
+  client attaches, so the client names `usbip-vudc.0` directly. **Not done:**
+  the attach itself - `/sys/devices/platform/vhci_hcd.0/attach` is `root`-only
+  and the elevation prompt went unanswered, so the 4/4 probe result, the
+  enumerated block device and the digest round trip are unverified. Boot
+  persistence is not wired yet either: the script is idempotent but nothing
+  runs it at startup. Docs: `docs/USB-IP-LINK.md`.
 
 - 2026-12-05 01:58 Buffy (**docs and harness configuration only; no deploy**):
   **the Mac's two AI logins are real, and the host suite is green end to end.**
