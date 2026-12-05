@@ -20,7 +20,7 @@ mmio-0x22000000-internal-SRAM	mmio	0x22000000	internal SRAM	kernel state, thunks
 mmio-0x38000000-peripheral-window	mmio	0x38000000	peripheral window	128 MiB SoC register window	docs/CLASSIC-6G.md	0x38000000	doc
 mmio-0x38200000-LCD-controller	mmio	0x38200000	LCD controller	panel controller registers	docs/SYSTEM-MODEL.md	0x38200000	doc
 mmio-0x38400000-I2S	mmio	0x38400000	I2S	DMA-fed audio FIFO to the codec	docs/SYSTEM-MODEL.md	0x38400000	doc
-mmio-0x38900000-video-compositor	mmio	0x38900000	video compositor	layer descriptors in DRAM, panel push; the 2D/3D hook point	docs/SYSTEM-MODEL.md	0x38900000	doc
+mmio-0x38900000-video-compositor	mmio	0x38900000	video compositor	layer descriptors in DRAM, panel push (Classic SoC; the 5.5G guest draws through the BCM2722 instead, docs/RENDERING-PATHS.md)	docs/SYSTEM-MODEL.md	0x38900000	doc
 mmio-0x38C00000-AES-engine	mmio	0x38C00000	AES engine	AES-128-CBC for IMG1 firmware containers, family GID key	docs/CLASSIC-6G.md	0x38C00000	doc
 mmio-0x3C000000-interrupt-controller	mmio	0x3C000000	interrupt controller	SoC IRQ controller	docs/SYSTEM-MODEL.md	0x3C000000	doc
 mmio-0x3C100000-RNG	mmio	0x3C100000	RNG	random number generator	docs/SYSTEM-MODEL.md	0x3C100000	doc
@@ -66,3 +66,5 @@ dock-contact-L5-USB-power-sense	dock	contact L5	USB power sense	active-low power
 kernel-sys-class-udc-usbip-vudc-0-virtual-UDC	kernel	/sys/class/udc/usbip-vudc.0	virtual UDC	the interface USB/IP exports the gadget through	AGENTS.md	usbip-vudc.0	code
 kernel-usbipd-tcp-3240-export-daemon	kernel	usbipd tcp 3240	export daemon	the player's own usbipd; usb-matrix probes it on 3240 (no passing row in USB-MEASUREMENTS yet)	tools/usb-matrix	usbipd not answering on	code
 kernel-sys-devices-platform-vhci-hcd-0-attach-attach-switch	kernel	/sys/devices/platform/vhci_hcd.0/attach	attach switch	root-only sysfs write behind `usbip attach`, which usb-matrix runs on the player	tools/usb-matrix	usbip attach -r	code
+mmio-0x30000000-BCM2722-ports	mmio	0x30000000	BCM2722 host ports	write/read pointer, data port and control for two ports, 64 KB apart; all chip memory and every display call goes through them	firmware/runner/dev_bcm.c	0x30000000: a write pointer	code
+mmio-0x10000400-VideoCore-doorbell	mmio	0x10000400	VideoCore doorbell (chip address)	reached through the data port; the GL command FIFO flush writes 0xA5A50002 here after updating its 24 KB ring	docs/RENDERING-PATHS.md	**`0xA5A50002`** (literal `0x27f00c`) to chip address	doc

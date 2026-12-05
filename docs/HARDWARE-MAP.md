@@ -28,7 +28,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x38000000` | peripheral window | 128 MiB SoC register window | doc | `0x38000000` in `docs/CLASSIC-6G.md` |
 | `0x38200000` | LCD controller | panel controller registers | doc | `0x38200000` in `docs/SYSTEM-MODEL.md` |
 | `0x38400000` | I2S | DMA-fed audio FIFO to the codec | doc | `0x38400000` in `docs/SYSTEM-MODEL.md` |
-| `0x38900000` | video compositor | layer descriptors in DRAM, panel push; the 2D/3D hook point | doc | `0x38900000` in `docs/SYSTEM-MODEL.md` |
+| `0x38900000` | video compositor | layer descriptors in DRAM, panel push (Classic SoC; the 5.5G guest draws through the BCM2722 instead, docs/RENDERING-PATHS.md) | doc | `0x38900000` in `docs/SYSTEM-MODEL.md` |
 | `0x38C00000` | AES engine | AES-128-CBC for IMG1 firmware containers, family GID key | doc | `0x38C00000` in `docs/CLASSIC-6G.md` |
 | `0x3C000000` | interrupt controller | SoC IRQ controller | doc | `0x3C000000` in `docs/SYSTEM-MODEL.md` |
 | `0x3C100000` | RNG | random number generator | doc | `0x3C100000` in `docs/SYSTEM-MODEL.md` |
@@ -41,6 +41,8 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0xC50001B0` | ENDPTPRIME | write a bit to arm the endpoint's next transfer | code | `ENDPTPRIME` in `firmware/runner/dev_arc.c` |
 | `0xC50001B8` | ENDPTSTATUS | transfers the controller has taken but not completed | code | `ENDPTSTATUS` in `firmware/runner/dev_arc.c` |
 | `0xC50001BC` | ENDPTCOMPLETE | W1C completion bits; OUT bit n, IN bit 16+n | code | `ENDPTCOMPLETE` in `firmware/runner/dev_arc.c` |
+| `0x30000000` | BCM2722 host ports | write/read pointer, data port and control for two ports, 64 KB apart; all chip memory and every display call goes through them | code | `0x30000000: a write pointer` in `firmware/runner/dev_bcm.c` |
+| `0x10000400` | VideoCore doorbell (chip address) | reached through the data port; the GL command FIFO flush writes 0xA5A50002 here after updating its 24 KB ring | doc | `**`0xA5A50002`** (literal `0x27f00c`) to chip address` in `docs/RENDERING-PATHS.md` |
 
 ## Register bits that change behaviour
 
