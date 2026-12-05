@@ -265,12 +265,16 @@ $task"
 	fi
 	# A note whose earlier delivery hit a network error is sent again here,
 	# before this tick reads anything, so an outage costs one run, not the note.
-	VPOD_MAILBOX_MACHINE=$MACHINE "$HERE/mailbox" retry 2>/dev/null || true
+	timeout 120 env VPOD_MAILBOX_MACHINE=$MACHINE "$HERE/mailbox" retry 2>/dev/null || true
 	out=$(run_agent "$prompt")
 	rc=$?
 	answered=0
 	unanswered=0
-	if [ -n "$notes" ]; then
+	if [ -n "$notes" ] && [ "$rc" -ne 0 ]; then
+		# The session itself failed (no CLI, quota, crash): it cannot have
+		# answered, and an older reply must not mark these notes seen.
+		log "agent failed rc=$rc; peer notes left unseen"
+	elif [ -n "$notes" ]; then
 		for base in $(printf '%s\n' "$notes" | sed -n 's/^=== \(.*\) ===$/\1/p'); do
 			[ -f "$COMMS/$base" ] || continue
 			sender=$(sed -n 's/^# \([a-z][a-z]*\) -> .*/\1/p' "$COMMS/$base" | head -1)

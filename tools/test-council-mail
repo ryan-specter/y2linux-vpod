@@ -88,6 +88,10 @@ grep -q "hello from the Mac" "$T/out" && fail "a seen note was offered again"
 # 3b. a failed agent (not just a missing one) also leaves a new note unseen.
 failed=20261205T060100Z-note-mac-to-linux-333.md
 printf '# mac -> linux\n\nfailed agent note\n' >"$T/comms/$failed"
+# An earlier reply already names this new note; a failed session must not use it
+# to mark the note seen.
+printf '# linux -> mac (reply)\n\nIn reply to: %s\n\nold figures\n' "$failed" \
+	>"$T/comms/20261205T060150Z-reply-linux-to-mac-556.md"
 rm -f "$T/firmware/.cache/council/backoff" "$T/firmware/.cache/council/counter"
 cat >"$T/bin/claude" <<'EOF'
 #!/bin/sh
@@ -132,6 +136,25 @@ VPOD_MAILBOX_TEST=1 VPOD_MAILBOX_COMMS=$T/comms VPOD_MAILBOX_STATE=$T/firmware/.
 grep -q "redelivered $note to mac" "$T/retry" || fail "a queued note was not retried"
 [ -s "$T/firmware/.cache/mailbox/outbox" ] && fail "the outbox still holds a delivered note"
 [ -f "$T/comms/peer-mac/$note" ] || fail "the retried note did not reach the peer"
+
+# 3f. retry against a peer that still cannot be reached terminates, keeps the
+# note queued once, and does not grow the queue.
+mkdir -p "$T/failbin"
+cat >"$T/failbin/ssh" <<'EOF'
+#!/bin/sh
+echo "ssh: connect to host: No route to host" >&2
+exit 255
+EOF
+chmod +x "$T/failbin/ssh"
+printf '%s\tmac\n' "$note" >"$T/firmware/.cache/mailbox/outbox"
+start=$(date +%s)
+PATH="$T/failbin:/usr/bin:/bin" VPOD_MAILBOX_MACHINE=linux \
+	VPOD_MAILBOX_COMMS=$T/comms VPOD_MAILBOX_STATE=$T/firmware/.cache/mailbox \
+	timeout 20 sh "$T/tools/mailbox" retry >"$T/retry-fail" 2>&1
+rc=$?
+[ "$rc" -eq 0 ] || fail "retry against an unreachable peer returned $rc instead of finishing"
+[ "$(wc -l <"$T/firmware/.cache/mailbox/outbox")" -eq 1 ] || fail "retry grew or emptied the outbox while the peer stayed unreachable"
+[ -f "$T/firmware/.cache/mailbox/outbox.work" ] && fail "retry left its snapshot behind"
 
 # 4. a newer mail note must not hide the previous tick's question.
 printf '# linux: older tick\n\nQuestion: the open marker\n' >"$T/comms/20261205T050000Z-linux-older.md"

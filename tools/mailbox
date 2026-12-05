@@ -64,9 +64,10 @@ EOF
 stamp() { date -u +%Y%m%dT%H%M%SZ; }
 suffix() { echo "$$$(od -An -N2 -tu2 /dev/urandom 2>/dev/null | tr -d ' ')"; }
 
-# deliver copies a local note to the peer, or writes the request the hosts pick
-# up when this machine is the player (its dropbear cannot reach OpenSSH).
-deliver() { # file peer
+# deliver_one copies a local note to the peer, or writes the request the hosts
+# pick up when this machine is the player. It changes no queue state, so retry
+# can call it without feeding the loop it is reading.
+deliver_one() { # file peer
 	note=$1; peer=$2
 	if [ "${VPOD_MAILBOX_TEST:-0}" = 1 ]; then
 		mkdir -p "$COMMS/peer-$peer"
@@ -94,35 +95,58 @@ deliver() { # file peer
 	if ! ssh $opts "$host" "mkdir -p '$dir'" 2>"$err" ||
 	   ! ssh $opts "$host" "cat > '$dir/$note'" <"$COMMS/$note" 2>"$err"; then
 		head -2 "$err" >&2
-		# A failed delivery is a network condition, not a lost message: queue
-		# it so the next tick can try again without a human re-sending it.
-		printf '%s\t%s\n' "$note" "$peer" >>"$STATE/outbox"
 		return 3
-	fi
-	if [ -f "$STATE/outbox" ]; then
-		grep -vxF "$(printf '%s\t%s' "$note" "$peer")" "$STATE/outbox" >"$STATE/outbox.new"
-		mv "$STATE/outbox.new" "$STATE/outbox"
 	fi
 }
 
-# cmd_retry re-attempts every note whose delivery failed earlier. It is called at
-# the start of a tick, so a Wi-Fi outage delays a reply by one run instead of
-# losing it.
-cmd_retry() {
+# queue_note remembers one failed delivery, once.
+queue_note() { # file peer
+	line=$(printf '%s\t%s' "$1" "$2")
+	mkdir -p "$STATE"
+	if [ -f "$STATE/outbox" ] && grep -qxF "$line" "$STATE/outbox"; then
+		return 0
+	fi
+	printf '%s\n' "$line" >>"$STATE/outbox"
+}
+
+# forget_note drops a delivery that has now succeeded.
+forget_note() { # file peer
 	[ -f "$STATE/outbox" ] || return 0
-	: >"$STATE/outbox.new"
+	grep -vxF "$(printf '%s\t%s' "$1" "$2")" "$STATE/outbox" >"$STATE/outbox.new"
+	mv "$STATE/outbox.new" "$STATE/outbox"
+}
+
+deliver() { # file peer
+	if deliver_one "$1" "$2"; then
+		forget_note "$1" "$2"
+	else
+		# A failed delivery is a network condition, not a lost message: queue
+		# it so the next tick can try again without a human re-sending it.
+		queue_note "$1" "$2"
+		return 3
+	fi
+}
+
+# cmd_retry re-attempts every note whose delivery failed earlier. It reads a
+# snapshot and rewrites the queue, so a still-unreachable peer cannot extend the
+# loop while it runs. Called at tick start, one attempt per note per tick.
+cmd_retry() {
+	[ -s "$STATE/outbox" ] || return 0
+	work=$STATE/outbox.work
+	cp "$STATE/outbox" "$work"
+	: >"$STATE/outbox"
 	while IFS="$(printf '\t')" read -r note peer; do
 		[ -n "$note" ] || continue
 		if [ ! -f "$COMMS/$note" ]; then
 			continue
 		fi
-		if deliver "$note" "$peer"; then
+		if deliver_one "$note" "$peer"; then
 			echo "redelivered $note to $peer"
 		else
-			printf '%s\t%s\n' "$note" "$peer" >>"$STATE/outbox.new"
+			queue_note "$note" "$peer"
 		fi
-	done <"$STATE/outbox"
-	mv "$STATE/outbox.new" "$STATE/outbox"
+	done <"$work"
+	rm -f "$work"
 }
 
 cmd_send() {
