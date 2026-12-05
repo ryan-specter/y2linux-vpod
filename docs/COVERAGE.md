@@ -39,9 +39,19 @@ own hardware session.
 | An iPod on the port with no guest at the menu, and MTP when it is chosen | the selector exports the vPod drive as an Apple iPod (`usb-when-idle` = `ipod`, the default): a Linux host listed `05ac:1261`, `96.5G`, and mounted `IPOD`; `podium-usb check` passed and the daemon adopted the export across its own restart. `disk` and `mtp` are the other choices. MTP mounts only when the port is Linux's own; on a Linux desktop the first client to open the interface holds it, so a second reports `Unable to open MTP device` until the first exits | `podium-usbd`, `podium-usb`, `docs/USB-ACCESS.md` §4 — device |
 | The USB daemon surviving its own replacement, and a manual disk-off | a new `podium-usbd` adopts an exported disk instead of re-exporting it, and the panel notice is tracked by a pid file, so the copy that ends disk mode takes it down. Host test `test-usbd-adopt.sh`; a Classic profile's own `podium-usb check` case | `podium-usbd`, `podium-usb`, `test-usbd-adopt.sh`, `test-usb-presentation.sh` |
 | Mac-formatting a vPod and hiding retailOS until FAT32 | the APM half is implemented: `podium-drive prepare-apm` inserts the firmware partition at sector 63 and leaves the HFS+ bytes and offset untouched; `S90conduit` and the runner call it before a guest starts. Host tests cover a Disk Utility-shaped APM, the preserved HFS+ header and a second idempotent run. On 2026-12-04 a Mac listed the resulting `Apple_MDFW` and `IPOD` HFS+ entries, the guest served its 64-block I/O, and after `fsck_hfs` the Mac mounted the volume, wrote and read back a file, and ejected it; the player was power-cycled and re-enumerated with the next runner, but its cable dropped before a larger write. The "hide retailOS until FAT32" policy is not implemented | `podium-drive`, `S90conduit`, `podium-emulator`, `test-drive-path.sh`; device APM, mount and small write seen, Finder sync not |
+| A Windows-formatted vPod, a Mac-formatted vPod, and one repeatable host-format matrix | the Windows layout is the default disk: MBR type-0 at 63, FAT32 at 32768, label `IPOD`; the Mac layout is APM with `Apple_MDFW` at 63 and HFS+ after it. `tools/usb-host-matrix` now builds both images with the real firmware bytes and checks the firmware range, volume offset, filesystem header and label. On 2026-12-05 Linux `mkfs.fat` on the FAT32 volume passed with the MBR and firmware unchanged; a real macOS `diskutil eraseVolume HFS+ IPOD` on the APM's HFS+ entry passed with the map and firmware unchanged. macOS whole-disk `diskutil eraseDisk` drops `Apple_MDFW` and puts HFS+ at sector 64; it is refused rather than allowed to overwrite the firmware. No Windows host ran the PowerShell probe, no formatted image was booted, and no Finder/iTunes sync followed | `tools/usb-host-matrix`, `firmware/poc/tests/test-host-matrix.py`, `tools/usb-host-check.ps1`, `docs/USB-HOST-MATRIX.md`; image tests only |
 
 ## Checked in this pass
 
+- `tools/usb-host-matrix` built a 128 MiB Windows-layout image and a 192 MiB
+  APM image with the real 13.9 MB firmware; `linux-format` rewrote the FAT32
+  volume in place and `mac-remote` ran a real `diskutil eraseVolume` on the
+  HFS+ entry. Both checks passed: firmware at sector 63, volume at 32768 (FAT32)
+  or 262208 (HFS+), MBR/APM unchanged, firmware bytes identical. The
+  whole-disk macOS erase produced HFS+ at sector 64 with no `Apple_MDFW`, as
+  designed; the vPod refuses that layout. `firmware/poc/tests/test-host-matrix.py`
+  passes, including its negative cases (changed firmware, overlapping volume,
+  wrong map).
 - `test-drive-path.sh` now also feeds `prepare-apm` a sparse Disk Utility-style
   APM (map, free entry, HFS+ at sector 262208, free tail), checks the added
   `Apple_MDFW` entry and firmware bytes, checks the HFS+ header at the old
@@ -74,6 +84,18 @@ own hardware session.
 
 ## Not checked
 
+- A Windows host: no machine is enrolled, so `tools/usb-host-check.ps1` has
+  not parsed a real Windows disk or run `Format-Volume`. Windows' built-in
+  FAT32 formatter also stops at 32 GB, so a large vPod still needs the
+  iPod-aware restore path or a large-FAT32 tool.
+- A real Y2 over the cable formatted by macOS Disk Utility or by Windows. The
+  matrix's Mac row is a real Disk Utility operation on a raw image; the guest
+  was not booted from either formatted image, and no host mounted one.
+- Finder and Music are not a finished sync path. Finder listed the vPod and a
+  16 KiB file plus a WAVE round-tripped, but Music never showed the added track
+  and no fresh-attach `ClearNotReadyStatus` READY line was seen. libgpod rewrote
+  the database from v13 to v48; no retail firmware has been observed reading
+  v48, and writing it back as v13 is the next fallback.
 - The new ARC OUT phase fix and reset-queue fix (`7a15ad32b5fe8d9658179127ffcaa117`
   runner build) are host-tested but their deployment is unconfirmed: the
   deploy/restart over Wi-Fi timed out and the Y2's listener disappeared again.

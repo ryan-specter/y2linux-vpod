@@ -43,8 +43,8 @@ stands, ⏸ runnable but not run (reason given).
 | player → mac | cable | plug in; `/usr/sbin/system_profiler SPUSBDataType`, `diskutil list` | same bridge path; no Mac-side figure recorded | 📄 mount and 20 MB md5 round trip 2026-12-04; ⏸ today |
 | player → linux | USB/IP, player exports | player: `firmware/poc/usbip/usbip-export.sh`; linux: `sudo usbip attach -r 192.168.1.108 -d usbip-vudc.0` | none: never attaches | ⛔ this usbip build has no vUDC serving code (`bind` answers "device with the specified bus ID does not exist") |
 | linux → player | USB/IP | linux: `usbip bind -b 11-1; usbipd -D`; player: `usbip attach -r 192.168.1.253 -b 11-1` | attach 1100 ms; 2.72 MB/s bulk read (dummy_hcd gadget, 8 MiB) | 📄 `docs/USB-MEASUREMENTS.tsv` (2026-12-05 04:0x) |
-| linux → linux | USB/IP over loopback (control plane) | `usbipd -t 3240` as the desktop user; `tools/usbip-rtt 127.0.0.1` | connect 0.05 ms; devlist **11.05 ms** median (daemon cost, not network) | ✅ below |
-| linux → linux via mac | USB/IP over SSH tunnel (mac hop) | `ssh -i ~/.ssh/mac_ed25519 -N -L 13240:192.168.1.253:3240 ryan@192.168.1.173`; `tools/usbip-rtt 127.0.0.1 13240` | devlist **31.47 ms** median, 117 ms p95: **+20.4 ms** over direct | ✅ below |
+| linux → linux | USB/IP over loopback (control plane) | `usbipd -t 3240` as the desktop user; `tools/usbip-rtt 127.0.0.1` | connect 0.05 ms; devlist **11.05 ms** median (13:14 rerun: 13.32 ms; daemon cost, not network) | ✅ below |
+| linux → linux via mac | USB/IP over SSH tunnel (mac hop) | `ssh -i ~/.ssh/mac_ed25519 -N -L 13240:192.168.1.253:3240 ryan@192.168.1.173`; `tools/usbip-rtt 127.0.0.1 13240` | devlist **31.47 ms** median, 117 ms p95 (13:14 rerun: 34.56 ms, 125.70 ms p95): **+20.4 ms** over direct | ✅ below |
 | linux → linux | USB/IP over SSH to itself (crypto cost alone) | `ssh -N -L 13241:127.0.0.1:3240 deck@127.0.0.1` | — | ⏸ this host has no host key for itself in `known_hosts`; not accepted blindly |
 | linux → player | USB/IP over SSH tunnel | `ssh -i ~/.ssh/y2_ed25519 -N -R 3240:127.0.0.1:3240 root@192.168.1.108`; player: `usbip attach -r 127.0.0.1 -b 11-1` | expected ≈ linux→player figure + one Wi-Fi round trip per URB | ⏸ player off the network. The tunnel must start on linux: the player's dropbear client cannot reach a current OpenSSH (`docs/REMOTE-LAB.md`) |
 | player or linux → mac | USB/IP (any) | — | — | ⛔ macOS has no USB/IP client (`vhci`); the Mac can only relay TCP, as in the mac-hop row |
@@ -74,6 +74,12 @@ devlist ms  min/median/p95  28.20 / 31.47 / 117.26
 The same tunnel gave 31.48 / 121.57 on a first 50-sample run. Context for
 the tail: `ping 192.168.1.173` (20 packets) was 3.7 / 24.9 / 207 ms
 min/avg/max, and opening one SSH session to the Mac took 205 ms.
+
+A 2026-12-05 13:14Z rerun with 20 samples, after the code and Mac host had
+been idle, measured **13.32 ms** direct (p95 14.35) and **34.56 ms** through
+the Mac hop (p95 125.70). The +21.24 ms difference is the same result within
+the Wi-Fi tail; no USB device was attached, so these are control-plane figures
+only. The Mac hop is a TCP relay, not a Mac USB/IP client: macOS has no vhci.
 
 Reading it:
 

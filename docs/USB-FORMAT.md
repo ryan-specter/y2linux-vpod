@@ -12,6 +12,25 @@ a normal mount and host writes, not initialisation: the host read LBA 0–2 but
 wrote nothing there, and sent no `FORMAT UNIT` or `MODE SELECT`. See
 [`USB-TRACE.md`](USB-TRACE.md) for the capture and the analyzer.
 
+## Measured host formats (2026-12-05)
+
+The layout contract now has a reproducible image test, `tools/usb-host-matrix`,
+and a generated result in [`USB-HOST-MATRIX.md`](USB-HOST-MATRIX.md). It uses
+the real 13.9 MB installed firmware image as the bytes at sector 63; the images
+are not booted.
+
+| Host and operation | Result | What was checked |
+|---|---|---|
+| Linux, `mkfs.fat` on the Windows MBR/FAT32 image | pass | MBR type-0 entry at 63, FAT32 at 32768, label `IPOD`, firmware bytes at 63 unchanged |
+| macOS, `diskutil eraseVolume HFS+ IPOD` on the APM's `Apple_HFS` entry | pass | APM unchanged, `Apple_MDFW` at 63, HFS+ at 262208, firmware bytes unchanged |
+| macOS, `diskutil eraseDisk HFS+ IPOD APM` on a blank image | **not accepted** | the new APM has no `Apple_MDFW` and puts HFS+ at sector 64; the vPod refuses this layout rather than overwrite the host's new volume |
+| Windows, `tools/usb-host-check.ps1` | pending | no Windows host is enrolled; the built-in FAT32 formatter also refuses a volume over 32 GB |
+
+The macOS row is a real Disk Utility operation, but on a raw image, not on the
+Y2 over the cable. The partition must be selected **by type**: in this layout
+`Apple_MDFW` is `s2` and the data volume is `s3`, so an index-based format
+erases the firmware. That is the dangerous host mistake the guard exists for.
+
 This document describes the behaviour a host expects when it offers to
 initialise an iPod whose filesystem it cannot use, the parts of the vPod that
 must change, and the storage broker that keeps the guest alive while the host
@@ -246,8 +265,13 @@ must be longer than the host's pauses, and the USB bridge must keep answering
 - No `FORMAT UNIT`/`MODE SELECT` response matching a real iPod has been
   recorded. Hosts normally initialise with ordinary WRITE(10), which the
   disk-mode responder already accepts.
-- A live Mac volume erase, a live Windows initialisation, and a whole-disk Mac
-  APM erase at sector 64 have not been run. The latter is refused by design.
+- A live Mac volume erase on the Y2 over USB, a live Windows initialisation,
+  and a whole-disk Mac APM erase at sector 64 have not been run. The latter is
+  refused by design, and the image test now shows why: Disk Utility's
+  whole-disk erase drops `Apple_MDFW` and puts HFS+ at sector 64.
+- The Windows probe is written but has not been run on a Windows host; Windows'
+  built-in FAT32 formatter also cannot make a volume over 32 GB, so a large
+  vPod needs the iPod-aware restore path or a large-FAT32 tool.
 - USB/IP export from the Y2 host is still blocked by the UDC enumeration, and
   the Mac has no native USB/IP server; neither blocks the local Mac test, but
   both block the remote logic-analyzer plan.

@@ -186,6 +186,22 @@ workstation for USB and SCSI traces. Capture the bridge log with:
 ssh y2pod 'cat /data/podium/logs/usb-bridge.log' | tools/usb-trace.py --check
 ```
 
+For the host side, `docs/MENTAL-MODEL.md` is the shared map and
+`docs/USB-HOST-MATRIX.md` is the generated format evidence. Re-run both host
+paths with the real firmware bytes in one command:
+
+```sh
+tools/usb-host-matrix matrix --firmware firmware/.cache/poc/firmware.bin
+```
+
+It runs the Windows MBR/FAT32 volume format on Linux, copies the tool and the
+firmware to the Mac over SSH, runs a real `diskutil eraseVolume` on an APM/
+HFS+ image, and writes the result. It also records the locked Windows probe;
+`tools/usb-host-check.ps1` must run on an enrolled Windows host, and Windows'
+built-in FAT32 formatter cannot make a volume over 32 GB. The macOS path is a
+raw image because macOS has no USB/IP client; the final Mac acceptance is still
+one cable move and a Finder/Music mount.
+
 ## Host-side checks from the workstation
 
 `tools/test-all` ends each run with the USB/IP prerequisite table, and its Mac

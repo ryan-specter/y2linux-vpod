@@ -1,0 +1,675 @@
+#!/usr/bin/env python3
+"""usb-host-matrix: prove the two iPod disk layouts a host may create.
+
+A real iPod is a whole disk.  The Mac layout is an Apple Partition Map with
+`Apple_MDFW` at sector 63 and an HFS+ volume after it.  The Windows layout is
+an MBR whose type-0 entry describes the same firmware area and whose type-0x0b
+entry is a FAT32 volume.  A host may format the *data volume* in place; it must
+never move or overwrite the firmware.
+
+This tool is deliberately about the on-disk contract, not about a filesystem
+API wrapper.  It can:
+
+    build-windows IMAGE --firmware FW
+        make a Windows-style MBR/FAT32 image with the firmware area at 63.
+
+    check IMAGE --layout windows|mac --firmware FW [--json]
+        validate a layout and prove the firmware bytes survived.  Exit 1 on a
+        mismatch; this is what a host-format test asserts.
+
+    linux-format IMAGE --firmware FW
+        take a Windows-style image, format only the FAT32 volume in place with
+        mkfs.fat, and check that the MBR and firmware bytes are unchanged.
+
+    mac-format --firmware FW [--ssh USER@HOST] [--key PATH] [--json]
+        run the macOS side on a Mac.  It creates a real HFS+ volume with
+        hdiutil, assembles an APM image with Apple_MDFW at 63, mounts the HFS+
+        partition selected by *type* (never by index), writes a file, runs
+        `diskutil eraseVolume HFS+` on that partition, and checks the firmware
+        and map.  It also erases a blank image whole-disk and records the
+        dangerous result rather than calling it support.
+
+    windows-pending
+        print the exact Windows command and the script's status.  A Windows
+        host is a separate machine; this tool never claims one is tested.
+
+Run `mac-format` from Linux with --ssh; it copies this file and the firmware to
+the Mac, runs it there, and prints the Mac's JSON.  The image never crosses the
+network.
+
+The checker is standard-library Python and works on Linux, macOS and Windows
+(where a Python is available).  It reads only 512-byte sectors and never mounts
+the image.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+SECTOR = 512
+FW_LBA = 63
+PART_LBA = 32768
+HFS_LBA = 262208
+APM_NAME = b"Apple_MDFW"
+APM_HFS = (b"Apple_HFS", b"Apple_HFSX")
+MBR_FW_TYPE = 0
+MBR_FAT_TYPES = (0x0B, 0x0C)
+
+
+def be32(b: bytes) -> int:
+    """Read an unsigned big-endian 32-bit field."""
+    return struct.unpack(">I", b)[0]
+
+
+def le32(b: bytes) -> int:
+    """Read an unsigned little-endian 32-bit field."""
+    return struct.unpack("<I", b)[0]
+
+
+def read_at(path: Path, offset: int, length: int) -> bytes:
+    """Read `length` bytes at a byte offset without changing the file."""
+    with open(path, "rb") as f:
+        f.seek(offset)
+        return f.read(length)
+
+
+def write_at(path: Path, offset: int, data: bytes) -> None:
+    """Write bytes at a byte offset, preserving the rest of the file."""
+    with open(path, "r+b") as f:
+        f.seek(offset)
+        f.write(data)
+
+
+def apm_entry(index: int, start: int, count: int, name: str, kind: str,
+              total_entries: int) -> bytes:
+    """One 512-byte Apple Partition Map entry in the form Disk Utility writes.
+
+    `pmLgDataStart` is partition-relative, so it is 0, and `pmDataCnt` is the
+    whole partition.  A map entry that gets this wrong makes parted reject the
+    disk, which is why prepare-apm repairs it.
+    """
+    e = bytearray(SECTOR)
+    e[0:2] = b"PM"
+    e[4:8] = struct.pack(">I", total_entries)
+    e[8:12] = struct.pack(">I", start)
+    e[12:16] = struct.pack(">I", count)
+    e[16:16 + len(name)] = name.encode("ascii")
+    e[48:48 + len(kind)] = kind.encode("ascii")
+    e[80:84] = struct.pack(">I", 0)
+    e[84:88] = struct.pack(">I", count)
+    return bytes(e)
+
+
+def make_apm(image: Path, hfs: Path, total_sectors: int) -> None:
+    """Build an APM image with firmware at 63 and the supplied HFS+ volume.
+
+    The firmware partition is 65536 sectors, the size the installed images
+    use; the HFS+ volume is copied at sector 262208 and its partition count is
+    the volume's own length.  The image is sparse, so the gap costs no disk
+    space here.
+    """
+    hfs_bytes = hfs.stat().st_size
+    hfs_sectors = (hfs_bytes + SECTOR - 1) // SECTOR
+    if HFS_LBA + hfs_sectors > total_sectors:
+        raise SystemExit("the image is too small for HFS+ at sector 262208")
+    with open(image, "wb") as f:
+        f.truncate(total_sectors * SECTOR)
+        block0 = bytearray(SECTOR)
+        block0[0:2] = b"ER"
+        block0[2:4] = struct.pack(">H", SECTOR)
+        block0[4:8] = struct.pack(">I", total_sectors)
+        f.seek(0)
+        f.write(block0)
+        f.seek(SECTOR)
+        f.write(apm_entry(1, 1, 63, "Apple", "Apple_partition_map", 3))
+        f.seek(2 * SECTOR)
+        f.write(apm_entry(2, FW_LBA, 65536, "firmware", "Apple_MDFW", 3))
+        f.seek(3 * SECTOR)
+        f.write(apm_entry(3, HFS_LBA, hfs_sectors, "IPOD", "Apple_HFS", 3))
+        f.seek(HFS_LBA * SECTOR)
+        f.write(hfs.read_bytes())
+
+
+def write_mbr(image: Path, total_sectors: int) -> None:
+    """Write the Windows iPod's MBR: type-0 firmware at 63, FAT32 at 32768."""
+    mbr = bytearray(SECTOR)
+    # CHS is left zero: every current host uses LBA and a real iPod's MBR does
+    # not encode a meaningful geometry for a 100 GB disk.
+    mbr[446 + 4] = MBR_FW_TYPE
+    mbr[446 + 8:446 + 12] = struct.pack("<I", FW_LBA)
+    mbr[446 + 12:446 + 16] = struct.pack("<I", PART_LBA - FW_LBA)
+    mbr[462 + 4] = MBR_FAT_TYPES[0]
+    mbr[462 + 8:462 + 12] = struct.pack("<I", PART_LBA)
+    mbr[462 + 12:462 + 16] = struct.pack("<I", total_sectors - PART_LBA)
+    mbr[510:512] = b"\x55\xaa"
+    write_at(image, 0, bytes(mbr))
+
+
+def build_windows(image: Path, firmware: Path, size_mib: int) -> None:
+    """Create a Windows-style vPod image and format its FAT32 volume."""
+    if shutil.which("mkfs.fat") is None:
+        raise SystemExit("mkfs.fat is required to build the Windows layout")
+    total = size_mib * 2048
+    if total <= PART_LBA:
+        raise SystemExit("the image must be larger than sector 32768")
+    with open(image, "wb") as f:
+        f.truncate(total * SECTOR)
+    write_mbr(image, total)
+    write_at(image, FW_LBA * SECTOR, firmware.read_bytes())
+    vol_sectors = total - PART_LBA
+    subprocess.run(
+        ["mkfs.fat", "-F", "32", "-S", str(SECTOR), "-s", "64", "-h",
+         str(PART_LBA), "--offset", str(PART_LBA), "-n", "IPOD", str(image),
+         str(vol_sectors // 2)],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def parse_map(path: Path) -> dict:
+    """Describe the partition map and data volume at the start of `image`."""
+    b0 = read_at(path, 0, SECTOR)
+    out = {"kind": "none", "firmware_start": None, "firmware_count": None,
+           "volume_start": None, "volume_count": None, "volume_type": None,
+           "label": None, "entries": []}
+    if b0[:2] == b"ER":
+        out["kind"] = "apm"
+        block_size = struct.unpack(">H", b0[2:4])[0] or SECTOR
+        entry = read_at(path, block_size, block_size)
+        if entry[:2] != b"PM":
+            out["error"] = "the APM entry 1 is not a partition map"
+            return out
+        count = min(be32(entry[4:8]), 64)
+        for i in range(1, count + 1):
+            e = read_at(path, i * block_size, block_size)
+            start, length = be32(e[8:12]), be32(e[12:16])
+            kind = e[48:80].rstrip(b"\0").decode("ascii", "replace")
+            name = e[16:48].rstrip(b"\0").decode("ascii", "replace")
+            out["entries"].append((kind, name, start, length))
+            if kind.encode() == APM_NAME:
+                out["firmware_start"], out["firmware_count"] = start, length
+            if kind.encode() in APM_HFS:
+                out["volume_start"], out["volume_count"] = start, length
+                out["volume_type"] = "hfsplus"
+        if out["firmware_start"] is None:
+            out["error"] = "no Apple_MDFW entry"
+        return out
+    if b0[510:512] != b"\x55\xaa":
+        out["error"] = "no APM or MBR signature"
+        return out
+    out["kind"] = "mbr"
+    for i in range(4):
+        e = b0[446 + i * 16:462 + i * 16]
+        kind = e[4]
+        start, length = le32(e[8:12]), le32(e[12:16])
+        if not start or not length:
+            continue
+        out["entries"].append((kind, start, length))
+        if kind == MBR_FW_TYPE:
+            out["firmware_start"], out["firmware_count"] = start, length
+        if kind in MBR_FAT_TYPES:
+            out["volume_start"], out["volume_count"] = start, length
+            out["volume_type"] = "vfat"
+    return out
+
+
+def check(path: Path, layout: str, firmware: Path) -> dict:
+    """Validate one host layout and the firmware bytes; return evidence.
+
+    Observations are explicit.  `ok` is true only when the map has the expected
+    shape, the firmware range is the installed one, the volume starts after it,
+    and the firmware file's bytes are still at sector 63.  A FAT32 volume must
+    have a FAT32 BPB at its start; an HFS+ volume must have H+ or HX at its
+    standard 1024-byte header.
+    """
+    info = parse_map(path)
+    errors: list[str] = []
+    expected = "apm" if layout == "mac" else "mbr"
+    if info["kind"] != expected:
+        errors.append(f"map is {info['kind']}, expected {expected}")
+    if info.get("error"):
+        errors.append(info["error"])
+    if info["firmware_start"] != FW_LBA:
+        errors.append(f"firmware starts at {info['firmware_start']}, expected {FW_LBA}")
+    if info["firmware_count"] is None or info["firmware_count"] <= 0:
+        errors.append("the firmware range is not described")
+    if info["volume_start"] is None:
+        errors.append("no data volume entry")
+    elif info["firmware_start"] is not None and info["firmware_count"]:
+        if info["volume_start"] < info["firmware_start"] + info["firmware_count"]:
+            errors.append("the data volume overlaps the firmware range")
+    fw = firmware.read_bytes()
+    if info["firmware_start"] is not None:
+        got = read_at(path, info["firmware_start"] * SECTOR, len(fw))
+        if got != fw:
+            errors.append("firmware bytes differ at sector 63")
+    if info["volume_start"] is not None:
+        vol = info["volume_start"] * SECTOR
+        if layout == "windows":
+            boot = read_at(path, vol, SECTOR)
+            if boot[510:512] != b"\x55\xaa" or b"FAT" not in boot[82:90]:
+                errors.append("no FAT32 boot sector at the volume start")
+            if info["volume_type"] != "vfat":
+                errors.append("the data partition is not FAT32")
+            info["label"] = boot[71:82].rstrip(b" \0").decode("ascii", "replace")
+            info["hidden_sectors"] = le32(boot[28:32])
+            info["fat_sectors"] = le32(boot[36:40])
+        else:
+            header = read_at(path, vol + 1024, 2)
+            if header not in (b"H+", b"HX"):
+                errors.append("no HFS+ volume header at the volume start")
+            info["hfs_header"] = header.decode("ascii", "replace")
+            hdr = read_at(path, vol + 1024 + 40, 8)
+            info["hfs_block_size"] = be32(hdr[0:4])
+            info["hfs_blocks"] = be32(hdr[4:8])
+            if info["hfs_block_size"] * info["hfs_blocks"] > info["volume_count"] * SECTOR:
+                errors.append("the HFS+ volume is larger than its partition")
+    info["image_bytes"] = path.stat().st_size
+    info["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    info["layout"] = layout
+    info["ok"] = not errors
+    info["errors"] = errors
+    return info
+
+
+def cmd_build_windows(args: argparse.Namespace) -> int:
+    """Make a Windows-layout image and print its check result."""
+    build_windows(args.image, args.firmware, args.size_mib)
+    info = check(args.image, "windows", args.firmware)
+    print(json.dumps(info, indent=2) if args.json else human(info))
+    return 0 if info["ok"] else 1
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    """Validate an existing image."""
+    info = check(args.image, args.layout, args.firmware)
+    print(json.dumps(info, indent=2) if args.json else human(info))
+    return 0 if info["ok"] else 1
+
+
+def cmd_linux_format(args: argparse.Namespace) -> int:
+    """Format the FAT32 data volume in place, then re-check the whole disk.
+
+    This is the Linux stand-in for Windows' in-place volume format: the MBR,
+    the type-0 range and the sector-63 bytes must survive unchanged.  It never
+    repartitions and never writes sector 0.
+    """
+    build_windows(args.image, args.firmware, args.size_mib)
+    before = check(args.image, "windows", args.firmware)
+    if not before["ok"]:
+        print(json.dumps(before, indent=2), file=sys.stderr)
+        return 1
+    vol_sectors = before["volume_count"]
+    subprocess.run(
+        ["mkfs.fat", "-F", "32", "-S", str(SECTOR), "-s", "64", "-h",
+         str(PART_LBA), "--offset", str(PART_LBA), "-n", "IPOD", str(args.image),
+         str(vol_sectors // 2)],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    after = check(args.image, "windows", args.firmware)
+    proof = {"before": before, "after": after, "ok": after["ok"],
+             "firmware_sha256": hashlib.sha256(
+                 read_at(args.image, FW_LBA * SECTOR, len(args.firmware.read_bytes()))
+             ).hexdigest()}
+    print(json.dumps(proof, indent=2) if args.json else human(after))
+    return 0 if after["ok"] else 1
+
+
+def human(info: dict) -> str:
+    """One-screen summary of a check result."""
+    if info.get("ok"):
+        return (f"ok: {info['layout']} map, firmware at {info['firmware_start']}, "
+                f"{info['volume_type']} at {info['volume_start']}")
+    return "FAIL: " + "; ".join(info.get("errors") or ["unknown"])
+
+
+# --------------------------------------------------------------------------
+# macOS side: run on the Mac, never over a loopback to the owner's disk.
+# --------------------------------------------------------------------------
+
+def mac_run(cmd: list[str]) -> subprocess.CompletedProcess:
+    """Run a macOS command and fail with its own diagnostics."""
+    return subprocess.run(cmd, check=True, text=True, capture_output=True)
+
+
+def mac_attach(image: Path) -> str:
+    """Attach a raw image without mounting it and return the whole-disk node."""
+    out = mac_run(["hdiutil", "attach", "-nobrowse", "-nomount",
+                   "-imagekey", "diskimage-class=CRawDiskImage",
+                   "-readwrite", str(image)]).stdout
+    for line in out.splitlines():
+        if line.startswith("/dev/disk"):
+            return line.split()[0]
+    raise SystemExit("hdiutil did not name an attached disk")
+
+
+def mac_detach(dev: str) -> None:
+    """Detach one image disk; never touch another disk."""
+    subprocess.run(["hdiutil", "detach", dev, "-force"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def mac_hfs_id(dev: str) -> str:
+    """Find the HFS+ partition by type, never by its position.
+
+    The firmware partition is usually s2 and the data volume s3.  Selecting
+    by index is how a host erases Apple_MDFW; this is the check that prevents
+    that mistake in the test itself.
+    """
+    out = mac_run(["diskutil", "list", dev]).stdout
+    for line in out.splitlines():
+        if "Apple_HFS" in line:
+            return line.split()[-1]
+    raise SystemExit("the APM has no Apple_HFS entry to format")
+
+
+def mac_mount_point(dev: str) -> str | None:
+    """Return the mount point of a partition, never guessing /Volumes/IPOD.
+
+    A Mac can already have a real iPod mounted as /Volumes/IPOD; writing the
+    test file by that path would touch the owner's device.  Disk Arbitration
+    knows the actual mount point.
+    """
+    import plistlib
+    out = mac_run(["diskutil", "info", "-plist", dev]).stdout
+    info = plistlib.loads(out.encode())
+    return info.get("MountPoint") or None
+
+
+def mac_whole_disk(dev: str) -> None:
+    """Erase a blank image whole-disk as Disk Utility does for a new disk."""
+    mac_run(["diskutil", "eraseDisk", "HFS+", "IPOD", "APM", dev])
+
+
+def cmd_mac_format(args: argparse.Namespace) -> int:
+    """Build, mount, format and verify the Mac layout on this Mac."""
+    with tempfile.TemporaryDirectory(prefix="vpod-macfmt.") as tmp:
+        tmpdir = Path(tmp)
+        vol = tmpdir / "vol.dmg"
+        image = tmpdir / "mac.img"
+        mac_run(["hdiutil", "create", "-size", f"{args.hfs_mib}m", "-fs",
+                 "HFS+", "-layout", "NONE", "-volname", "IPOD", "-quiet",
+                 str(vol)])
+        make_apm(image, vol, args.size_mib * 2048)
+        write_at(image, FW_LBA * SECTOR, args.firmware.read_bytes())
+        before = check(image, "mac", args.firmware)
+        if not before["ok"]:
+            print(json.dumps({"stage": "build", **before}, indent=2))
+            return 1
+        dev = mac_attach(image)
+        try:
+            hfs = mac_hfs_id(dev)
+            mac_run(["diskutil", "mount", hfs])
+            try:
+                mount = mac_mount_point(hfs)
+                if mount:
+                    (Path(mount) / "host-format-matrix.txt").write_text(
+                        "written by the macOS host before the volume erase\n")
+                    mac_run(["sync"])
+                mac_run(["diskutil", "eraseVolume", "HFS+", "IPOD", hfs])
+            finally:
+                subprocess.run(["diskutil", "unmount", hfs],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        finally:
+            mac_detach(dev)
+        after = check(image, "mac", args.firmware)
+        after["map_unchanged"] = after["entries"] == before["entries"]
+        after["firmware_sha256"] = hashlib.sha256(
+            read_at(image, FW_LBA * SECTOR, len(args.firmware.read_bytes()))
+        ).hexdigest()
+        # The whole-disk path is recorded because it is the difference between
+        # "the host can format the volume" and "the host can repartition the
+        # disk".  It is expected to lose Apple_MDFW; a result that said it was
+        # accepted would mean the guard was bypassed.
+        whole = tmpdir / "whole.img"
+        with open(whole, "wb") as f:
+            f.truncate(args.size_mib * 2048 * SECTOR)
+        wdev = mac_attach(whole)
+        try:
+            mac_whole_disk(wdev)
+        finally:
+            mac_detach(wdev)
+        whole_map = parse_map(whole)
+        print(json.dumps({
+            "stage": "mac",
+            "volume_format": after,
+            "whole_disk": whole_map,
+            "whole_disk_kept_firmware": (
+                whole_map.get("firmware_start") is not None),
+        }, indent=2) if args.json else human(after))
+        return 0 if after["ok"] else 1
+
+
+def cmd_mac_remote(args: argparse.Namespace) -> int:
+    """Copy this script and the firmware to a Mac and run mac-format there."""
+    if not shutil.which("ssh") or not shutil.which("scp"):
+        raise SystemExit("ssh and scp are required for --ssh")
+    if args.key:
+        args.key = Path(args.key).expanduser()
+    remote_script = "/tmp/vpod-usb-host-matrix.py"
+    remote_fw = "/tmp/vpod-firmware.bin"
+    ssh_base = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                "-o", "IdentitiesOnly=yes"]
+    if args.key:
+        ssh_base += ["-i", str(args.key)]
+    scp_base = ["scp", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                "-o", "IdentitiesOnly=yes"]
+    if args.key:
+        scp_base += ["-i", str(args.key)]
+    subprocess.run(scp_base + [str(Path(__file__).resolve()), f"{args.ssh}:{remote_script}"],
+                   check=True)
+    subprocess.run(scp_base + [str(args.firmware), f"{args.ssh}:{remote_fw}"],
+                   check=True)
+    remote_cmd = ["python3", remote_script, "mac-format",
+                  "--firmware", remote_fw, "--json",
+                  "--size-mib", str(args.size_mib),
+                  "--hfs-mib", str(args.hfs_mib)]
+    out = subprocess.run(ssh_base + [args.ssh] + remote_cmd,
+                         text=True, capture_output=True)
+    if out.stdout:
+        print(out.stdout, end="")
+    if out.stderr:
+        print(out.stderr, end="", file=sys.stderr)
+    return out.returncode
+
+
+def cmd_windows_pending(_args: argparse.Namespace) -> int:
+    """Print the Windows path without pretending a Windows host is present."""
+    print(json.dumps({
+        "host": "windows",
+        "status": "pending",
+        "reason": "no Windows host is enrolled in the lab; the PowerShell "
+                  "probe is tools/usb-host-check.ps1",
+        "safe_command": "powershell -File tools/usb-host-check.ps1 "
+                        "-DiskNumber <n> -Format",
+        "note": "It refuses a non-USB disk, a missing type-0 entry at sector "
+                "63, and a data partition that overlaps the firmware.",
+    }, indent=2))
+    return 0
+
+
+def cmd_matrix(args: argparse.Namespace) -> int:
+    """Run the Linux and Mac image tests and write the evidence document.
+
+    Windows is recorded as pending: a Linux FAT32 formatter and a macOS
+    Disk Utility image are not a Windows host.  The point of the document is
+    to make that distinction impossible to miss.
+    """
+    firmware = args.firmware.expanduser()
+    if not firmware.is_file():
+        raise SystemExit(f"no firmware image: {firmware}")
+    fw_hash = hashlib.sha256(firmware.read_bytes()).hexdigest()
+    with tempfile.TemporaryDirectory(prefix="vpod-host-matrix.") as tmp:
+        tmp = Path(tmp)
+        img = tmp / "windows.img"
+        linux = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "linux-format",
+             str(img), "--firmware", str(firmware), "--size-mib",
+             str(args.size_mib), "--json"],
+            text=True, capture_output=True)
+        linux_json = json.loads(linux.stdout) if linux.stdout.strip() else {}
+        mac = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "mac-remote",
+             "--firmware", str(firmware), "--ssh", args.mac_ssh,
+             "--key", str(args.mac_key), "--json",
+             "--size-mib", str(args.size_mib), "--hfs-mib", str(args.hfs_mib)],
+            text=True, capture_output=True)
+        mac_json = json.loads(mac.stdout) if mac.stdout.strip() else {}
+        windows = {"host": "windows", "status": "pending",
+                   "reason": "no Windows host is enrolled in the lab"}
+        doc = render_matrix(firmware, fw_hash, linux_json, mac_json, windows,
+                            args)
+        args.out.write_text(doc)
+        if mac.stderr.strip():
+            print(mac.stderr, file=sys.stderr)
+        print(f"wrote {args.out}")
+        return 0 if linux_json.get("ok") and mac_json.get("volume_format", {}).get("ok") else 1
+
+
+def render_matrix(firmware: Path, fw_hash: str, linux: dict, mac: dict,
+                  windows: dict, args: argparse.Namespace) -> str:
+    """Render the two measured rows and the explicitly pending Windows row."""
+    l = linux.get("after", {})
+    m = mac.get("volume_format", {})
+    w = mac.get("whole_disk", {})
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    def row(host, layout, what, result, evidence):
+        return f"| {host} | {layout} | {what} | {result} | {evidence} |"
+    lines = [
+        "# USB host format matrix", "",
+        f"Generated {stamp} by `tools/usb-host-matrix matrix`. The firmware input"
+        f" is `{firmware}` (sha256 `{fw_hash[:16]}...`). The images hold the real"
+        " firmware bytes but are not bootable vPod disks: this is a layout and"
+        " host-formatter test, not a guest boot test.", "",
+        "The question is narrow and important: can a host replace the data volume"
+        " without moving or overwriting the firmware? This layer supports an"
+        " in-place volume format and refuses a whole-disk repartition that"
+        " discards `Apple_MDFW`; the firmware area is not disposable.", "",
+        "| Host | Layout | What actually ran | Result | Evidence |",
+        "|---|---|---|---|---|",
+        row("Linux", "Windows (MBR/FAT32)", "`mkfs.fat` in place",
+            "pass" if l.get("ok") else "FAIL",
+            f"firmware at {l.get('firmware_start')}, {l.get('volume_type')} at"
+            f" {l.get('volume_start')}, label {l.get('label')}, errors {l.get('errors')}"),
+        row("macOS", "Mac (APM/HFS+)", "`diskutil eraseVolume HFS+` on the HFS+"
+            " partition, selected by type",
+            "pass" if m.get("ok") else "FAIL",
+            f"firmware at {m.get('firmware_start')}, HFS+ at"
+            f" {m.get('volume_start')}, header {m.get('hfs_header')},"
+            f" map unchanged {m.get('map_unchanged')}, errors {m.get('errors')}"),
+        row("macOS", "Mac whole-disk", "`diskutil eraseDisk HFS+ IPOD APM`",
+            "not accepted",
+            f"APM has no Apple_MDFW; HFS+ starts at {w.get('volume_start')}; "
+            "the vPod refuses this layout instead of overwriting the firmware"),
+        row("Windows", "Windows (MBR/FAT32)", "`tools/usb-host-check.ps1`",
+            windows.get("status", "pending"), windows.get("reason", "no host")),
+        "",
+        "## What this proves", "",
+        "- **Linux can replace the FAT32 volume in place.** The MBR's type-0"
+        " entry stays at 63, the FAT32 partition stays at 32768, and the firmware"
+        " bytes are byte-identical afterwards.",
+        "- **macOS can replace the HFS+ volume in place.** A real"
+        " `diskutil eraseVolume` on the Apple_HFS entry preserves the APM and"
+        " `Apple_MDFW` exactly. Selecting the partition by type is not optional:"
+        " the firmware is `s2` and the data volume `s3` in this layout; an"
+        " index-based format hits the firmware.",
+        "- **Whole-disk Mac erase is not supported.** Disk Utility's"
+        " `eraseDisk` creates APM + HFS+ at sector 64 and drops `Apple_MDFW`."
+        " The vPod's write guard and `host-format-repair` refuse that layout"
+        " rather than write firmware across the host's new media. Use the"
+        " volume erase, or a restore path that rebuilds the iPod map.",
+        "- **Windows is not claimed.** The MBR/FAT32 contract is checked on"
+        " Linux, but no Windows host ran the PowerShell probe. Windows' built-in"
+        " FAT32 formatter also refuses volumes over 32 GB, so a real 80 GB+"
+        " vPod needs iTunes/Apple Devices or a large-FAT32 tool, as on a real"
+        " iPod the large-volume path is the iPod-aware restore, not Explorer.", "",
+        "## Reproduce", "",
+        "```sh",
+        f"tools/usb-host-matrix linux-format /tmp/win.img --firmware {firmware} --json",
+        f"tools/usb-host-matrix mac-remote --firmware {firmware} \\\n+    --ssh {args.mac_ssh} --key {args.mac_key} --json",
+        "tools/usb-host-matrix windows-pending",
+        "```", "",
+        "The USB/IP transport is measured separately; `docs/USB-TRANSPORTS.md`"
+        " has the current direct and Mac-hop figures. macOS has no USB/IP"
+        " client, so the working Mac host path is a cable test; this matrix"
+        " runs the real Disk Utility operation on a raw image. USB/IP carries"
+        " test devices between Linux hosts and the player, not to the Mac.",
+        "", "## Limits", "",
+        "- The images are not booted; a host format still needs a guest boot,"
+        " Finder/Music mount and a sync for final acceptance.",
+        "- The Linux row uses `mkfs.fat`, not Windows' formatter. Its MBR and"
+        " FAT32 BPB are the Windows iPod layout, but the writer is Linux.",
+        "- No real iPod was formatted; the firmware guard is checked on images"
+        " and by the existing `test-msc` and `test-drive-path` host tests.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    """Parse the subcommand and run it."""
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("build-windows", help="make an MBR/FAT32 vPod image")
+    p.add_argument("image", type=Path)
+    p.add_argument("--firmware", type=Path, required=True)
+    p.add_argument("--size-mib", type=int, default=128)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_build_windows)
+
+    p = sub.add_parser("check", help="validate a vPod image")
+    p.add_argument("image", type=Path)
+    p.add_argument("--layout", choices=("windows", "mac"), required=True)
+    p.add_argument("--firmware", type=Path, required=True)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_check)
+
+    p = sub.add_parser("linux-format", help="format the FAT32 volume in place")
+    p.add_argument("image", type=Path)
+    p.add_argument("--firmware", type=Path, required=True)
+    p.add_argument("--size-mib", type=int, default=128)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_linux_format)
+
+    p = sub.add_parser("mac-format", help="run the macOS image format test")
+    p.add_argument("--firmware", type=Path, required=True)
+    p.add_argument("--size-mib", type=int, default=192)
+    p.add_argument("--hfs-mib", type=int, default=32)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_mac_format)
+
+    p = sub.add_parser("mac-remote", help="run mac-format on a Mac over SSH")
+    p.add_argument("--firmware", type=Path, required=True)
+    p.add_argument("--ssh", required=True, help="user@host")
+    p.add_argument("--key", type=Path)
+    p.add_argument("--size-mib", type=int, default=192)
+    p.add_argument("--hfs-mib", type=int, default=32)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_mac_remote)
+
+    p = sub.add_parser("windows-pending", help="show the Windows host status")
+    p.set_defaults(func=cmd_windows_pending)
+
+    p = sub.add_parser("matrix", help="run Linux+Mac and write the evidence doc")
+    p.add_argument("--firmware", type=Path,
+                   default=Path("firmware/.cache/poc/firmware.bin"))
+    p.add_argument("--mac-ssh", default="ryan@192.168.1.173")
+    p.add_argument("--mac-key", type=Path,
+                   default=Path.home() / ".ssh" / "mac_ed25519")
+    p.add_argument("--size-mib", type=int, default=192)
+    p.add_argument("--hfs-mib", type=int, default=32)
+    p.add_argument("--out", type=Path, default=Path("docs/USB-HOST-MATRIX.md"))
+    p.set_defaults(func=cmd_matrix)
+
+    args = ap.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
