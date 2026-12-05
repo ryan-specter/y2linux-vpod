@@ -159,7 +159,7 @@ release_lock() {
     if [ "$took" = 1 ]; then
         # Remove only a lock that is still ours: another agent may have taken
         # it over if this run outlived the 30-minute staleness window.
-        "${SSH[@]}" 'case "$(cat /data/podium/LOCK 2>/dev/null)" in freebuff\ *) rm -f /data/podium/LOCK;; esac' >/dev/null 2>&1 || true
+        "${SSH[@]}" 'case "$(cat /data/podium/LOCK 2>/dev/null)" in deploy-measure\ *) rm -f /data/podium/LOCK;; esac' >/dev/null 2>&1 || true
     fi
 }
 trap release_lock EXIT
@@ -169,7 +169,7 @@ while :; do
     lock=$("${SSH[@]}" 'cat /data/podium/LOCK 2>/dev/null' || true)
     [ -n "$lock" ] || break
     case "$lock" in
-        freebuff\ *) say "taking our own lock: $lock"; break ;;
+        deploy-measure\ *) say "taking our own lock: $lock"; break ;;
     esac
     ts=${lock##* }
     [[ "$ts" =~ ^[0-9]+$ ]] || ts=0
@@ -182,7 +182,7 @@ while :; do
     say "lock held ($age s old): $lock; waiting 15 s"
     sleep 15
 done
-"${SSH[@]}" "printf 'freebuff deploy+measure %s\n' '$(date +%s)' > /data/podium/LOCK"
+"${SSH[@]}" "printf 'deploy-measure %s\n' '$(date +%s)' > /data/podium/LOCK"
 took=1
 
 say "== trap tax =="

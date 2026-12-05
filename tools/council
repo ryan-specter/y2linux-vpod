@@ -111,7 +111,8 @@ EOF
 House rules: audio played through the player during a test stays at low volume;
 a test that needs audible output says why in comms/ and uses the quietest level
 that proves the result. Never flash, repartition or write a protected partition
-without the owner's explicit go-ahead for that action.
+without the owner's explicit go-ahead for that action. Freebuff is not part of any
+automated workflow: never start, drive or delegate to it.
 
 The machines are correspondents: read the notes addressed to this machine in
 comms/, answer at least one peer with tools/mailbox instead of only in your own

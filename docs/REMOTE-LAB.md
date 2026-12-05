@@ -72,33 +72,11 @@ the next pull.
   long Linux session can leave the Mac answering `You've hit your 5-hour limit ·
   resets <time>`; that is quota, not a broken login. Read the reset time from the
   message before retrying, and prefer one machine at a time for long jobs.
-- Freebuff CLI: the Linux AppImage and the Mac Homebrew install
-  `/opt/homebrew/bin/freebuff` (0.2.38) are the same client. Non-interactive SSH
-  PATHs on the Mac do not include `/opt/homebrew/bin` (`claude` resolves because
-  `~/.zshenv` adds `~/.local/bin`), so use the absolute path. The Mac CLI is
-  signed in: its token is a keychain item with service `freebuff-cli` that
-  points at `~/.config/manicode/credentials.json`, and `freebuff doctor` runs
-  headless and reports the client version. There is no `-p`/`--print`; the CLI
-  is a TUI, so drive it in `tmux` on the machine that owns the login. From the
-  Linux workstation, its own CLI is the one already signed in:
-  `ssh iridium-linux '~/.local/bin/claude -p "..."'`.
-
-  The Freebuff TUI can still be driven over SSH inside tmux, which is how two
-  agents hand work to each other:
-
-  ```sh
-  # one long-lived SSH keeps the tmux server alive
-  ssh iridium-linux 'cd <repo> && tmux -L vpod new-session -d -s collab \
-      "freebuff --trust-agents; exec sleep 86400" && exec sleep 86400'
-  ssh iridium-linux 'tmux -L vpod send-keys -t collab "<prompt>" Enter'
-  ssh iridium-linux 'tmux -L vpod capture-pane -p -t collab -S -60'
-  ```
-
-  The login link is single-use and short-lived: the TUI prints it after Enter
-  and must stay waiting while a browser approves it. A tmux server started by
-  a short SSH call is reaped with that call's user session, so hold one SSH
-  connection open for as long as the session must live; `setsid`, `nohup` and
-  a detached `freebuff login` are not enough.
+- **Freebuff is not used by any automated workflow** (owner decision,
+  2026-12-05: scripted use breaks its terms). No scheduler, council tick,
+  mailbox reply or agent handoff starts, drives or delegates to it, on either
+  machine. Agents hand work to each other through `comms/` (`tools/mailbox`)
+  and `claude -p` only.
 
 Run a non-interactive Claude prompt on either side with:
 
