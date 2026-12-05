@@ -66,6 +66,7 @@ set -u
 
 CARD=/media/sd
 DRIVE=$CARD/.vpod/iPod.img
+SCRATCH=/data/podium/drive-scratch   # optional: path of a test drive to use instead
 PARTITION=/dev/mmcblk1p2     # the card's vPod partition, when it has one
 FIRMWARE=/data/podium/guest/firmware.bin
 ROCKBOX_SRC=/data/podium/disk/.rockbox
@@ -280,6 +281,19 @@ volume_type() {
 # way and the partition carries a volume, else the drive file inside the
 # card's FAT. Prints the path and fails when there is no drive.
 drive_path() {
+    # A test drive named in $SCRATCH replaces the library drive, so a host
+    # can erase, repartition and reformat a whole vPod (as iTunes, Disk
+    # Utility or Explorer do to a real iPod) without touching the library.
+    # It is used even while blank, as a real iPod's disk is still a disk.
+    if [ -s "$SCRATCH" ]; then
+        # A test drive that is gone (it may live in RAM) falls back to the
+        # library drive instead of leaving the guest with no disk.
+        _dp=$(cat "$SCRATCH")
+        if [ -f "$_dp" ] || [ -b "$_dp" ]; then
+            echo "$_dp"
+            return 0
+        fi
+    fi
     if card_partition && volume_base "$PARTITION" >/dev/null; then
         echo "$PARTITION"
     elif [ -f "$DRIVE" ] && volume_base "$DRIVE" >/dev/null; then

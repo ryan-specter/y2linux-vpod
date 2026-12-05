@@ -64,3 +64,26 @@ iridium-repair snapshot, handoff log); never name reference projects in code.
   read out via disk log or a camera on the screen if no other channel exists.
 - Compare against the emulated controller's trace for the same sequence and
   fix every difference in the model, not in the guest.
+
+## Added 2026-12-05
+
+9. Drive initialisation like a real iPod: the vPod disk is the size the user
+   allocated on the card (never a fixed size); a host can erase, repartition
+   and format it FAT32 (iTunes for Windows / Explorer / Rhythmbox) or HFS+
+   (Disk Utility / Mac iTunes) and the guest uses the result. A blank disk
+   must give flash disk mode (recovery), not a reboot loop. Test drives via
+   `/data/podium/drive-scratch` (podium-drive), sized like the allocation.
+10. Linux model detection: a 5G answers SysInfoExtended only by SCSI VPD
+    (it stalls the 0xc0/0x40 USB request; observed). libgpod's udev helper on
+    the test PC cannot load (`libsgutils2-1.48.so.2` missing, sg3_utils is
+    1.49): rebuild libgpod or add the soname, then confirm Rhythmbox names
+    the model with no manual pick, at any capacity.
+11. Hardware wired through: the guest's own backlight/brightness setting
+    drives the Y2 panel brightness, and likewise every iPod control.
+12. Native menus: Bluetooth / Wi-Fi (and FM when no remote) inside retailOS
+    (iPodWizard-style resource edits for the Video; the 7G mods' extension
+    framework later) and inside Rockbox/forks (settings entries that open a
+    plugin), never an Iridium-side menu.
+13. Mac Finder/Music recognition (open: the agent never asks for VPD 0xC0).
+14. Firmware: retailOS for the 5G/5.5G is 1.3, the last release (Search
+    included); keep it, check the 5.5G build is the one staged.

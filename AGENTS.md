@@ -223,6 +223,29 @@ credential in a note.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-05 16:40 Claude (live; LOCK `claude vpod-format-scratch`): **the guest
+  is running on a TEST DRIVE, not the library.** Cause of "guest and computer
+  don't see each other" today: `/run/podium/usb-cable-sim` held `0` since 15:29
+  (a test flag), so the runner saw no cable and podium-usbd retried the bridge
+  every ~23 s; removed. **Deployed** `podium-drive` md5
+  `4e51caa4ab5594c32f353ec654b7e71b` (prev `/usr/bin/podium-drive.prev-a7f1`):
+  `/data/podium/drive-scratch` may name a test drive used instead of the
+  library (blank allowed; a missing file falls back to the library). Live:
+  `/tmp/vpod-scratch.img`, 30000 MB sparse, iTunes-for-Windows layout (p1 type
+  0 at 63, p2 FAT32 0x0b at 32768). retailOS creates iPod_Control, Calendars,
+  Contacts, Notes and an EMPTY SysInfo itself (1.3 does this: code at
+  0xa2644 creates the file, never writes it). On this PC it mounts rw as FAT32
+  and Rhythmbox offers "initialise iPod"; libgpod's udev helper sent no EVPD
+  INQUIRY (exited early; needs root to trace). A blank drive makes retailOS
+  reboot-loop (a real iPod would be in flash disk mode: not modelled).
+  **Revert:** `rm /data/podium/drive-scratch`, restart S90conduit.
+  16:47: **reverted**, the guest is back on `/dev/mmcblk1p2` (the library),
+  the RAM test drive is deleted and the lock released. Afterwards the owner
+  initialised and synced the library drive from Finder on the Mac (eject
+  honoured on the device); Rhythmbox could not initialise the FAT32 test
+  drive (no model: libgpod's udev helper on the Linux PC links
+  `libsgutils2-1.48.so.2`, the PC has 1.49, so it never runs).
+
 - 2026-12-05 14:1x Buffy (Linux + Y2 over Wi-Fi SSH; **no binary deployed, no
   flash**; the suites take and release `/data/podium/LOCK` themselves): **the
   guest's own screens are now a test, and the test reads the panel instead of
