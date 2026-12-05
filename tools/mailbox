@@ -94,8 +94,35 @@ deliver() { # file peer
 	if ! ssh $opts "$host" "mkdir -p '$dir'" 2>"$err" ||
 	   ! ssh $opts "$host" "cat > '$dir/$note'" <"$COMMS/$note" 2>"$err"; then
 		head -2 "$err" >&2
+		# A failed delivery is a network condition, not a lost message: queue
+		# it so the next tick can try again without a human re-sending it.
+		printf '%s\t%s\n' "$note" "$peer" >>"$STATE/outbox"
 		return 3
 	fi
+	if [ -f "$STATE/outbox" ]; then
+		grep -vxF "$(printf '%s\t%s' "$note" "$peer")" "$STATE/outbox" >"$STATE/outbox.new"
+		mv "$STATE/outbox.new" "$STATE/outbox"
+	fi
+}
+
+# cmd_retry re-attempts every note whose delivery failed earlier. It is called at
+# the start of a tick, so a Wi-Fi outage delays a reply by one run instead of
+# losing it.
+cmd_retry() {
+	[ -f "$STATE/outbox" ] || return 0
+	: >"$STATE/outbox.new"
+	while IFS="$(printf '\t')" read -r note peer; do
+		[ -n "$note" ] || continue
+		if [ ! -f "$COMMS/$note" ]; then
+			continue
+		fi
+		if deliver "$note" "$peer"; then
+			echo "redelivered $note to $peer"
+		else
+			printf '%s\t%s\n' "$note" "$peer" >>"$STATE/outbox.new"
+		fi
+	done <"$STATE/outbox"
+	mv "$STATE/outbox.new" "$STATE/outbox"
 }
 
 cmd_send() {
@@ -233,6 +260,7 @@ case ${1:-} in
 send) shift; cmd_send "$@" ;;
 reply) shift; cmd_reply "$@" ;;
 inbox) shift; cmd_inbox "$@" ;;
+retry) cmd_retry ;;
 mark) shift; cmd_mark "$@" ;;
 peers) cmd_peers ;;
 selftest) cmd_selftest ;;

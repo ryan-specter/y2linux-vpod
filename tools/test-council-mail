@@ -124,6 +124,15 @@ HOME=$T/home PATH="$T/bin:/usr/bin:/bin" VPOD_COUNCIL_MACHINE=linux VPOD_COUNCIL
 grep -q "stale lock" "$T/firmware/.cache/council/council.log" || fail "a dead tick's lock was not reclaimed"
 [ -d "$T/firmware/.cache/council/lock" ] && fail "the reclaimed lock was left behind"
 
+# 3e. a failed delivery is queued and retried on the next run.
+mkdir -p "$T/firmware/.cache/mailbox"
+printf '%s\tmac\n' "$note" >"$T/firmware/.cache/mailbox/outbox"
+VPOD_MAILBOX_TEST=1 VPOD_MAILBOX_COMMS=$T/comms VPOD_MAILBOX_STATE=$T/firmware/.cache/mailbox \
+	sh "$T/tools/mailbox" retry >"$T/retry" 2>&1
+grep -q "redelivered $note to mac" "$T/retry" || fail "a queued note was not retried"
+[ -s "$T/firmware/.cache/mailbox/outbox" ] && fail "the outbox still holds a delivered note"
+[ -f "$T/comms/peer-mac/$note" ] || fail "the retried note did not reach the peer"
+
 # 4. a newer mail note must not hide the previous tick's question.
 printf '# linux: older tick\n\nQuestion: the open marker\n' >"$T/comms/20261205T050000Z-linux-older.md"
 touch -t 202612050900 "$T/comms/20261205T050000Z-linux-older.md"
