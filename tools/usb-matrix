@@ -7,6 +7,9 @@
 #   tools/usb-matrix --physical BUSID  same, for a real device plugged into Linux
 #   tools/usb-matrix --strict   fails on a plain regeneration, which measures
 #                               nothing; use it with one of the passes above
+#   tools/usb-matrix --dry-run  run only the read-only player-presence gate
+#                               and show where the run would queue; no docker,
+#                               ssh attach, mount, raw USB or lock is touched
 #
 # It runs with no TTY and no prompts: every remote action is a BatchMode ssh,
 # every local action is time-bounded, and a path that needs privilege it does
@@ -34,14 +37,16 @@ ensure_image() {
 	docker build -q -t "$USBIP_IMAGE" -f "$ROOT/tools/usbip-client.Dockerfile" "$ROOT/tools" >/dev/null
 }
 STRICT=0
+DRY_RUN=0
 MODE=matrix
 BUSID=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--strict) STRICT=1 ;;
+	--dry-run) DRY_RUN=1 ;;
 	--physical) MODE=physical; BUSID=${2:-}; shift ;;
 	--gadget) MODE=gadget ;;
-	*) echo "usage: $0 [--strict] [--physical BUSID | --gadget]" >&2; exit 2 ;;
+	*) echo "usage: $0 [--strict] [--dry-run] [--physical BUSID | --gadget]" >&2; exit 2 ;;
 	esac
 	shift
 done
@@ -272,6 +277,52 @@ EOS
 	echo "recorded virtual gadget: ${ms} ms to enumerate, ${mbs} MB/s over the transport"
 	exec "$0"
 }
+
+# --- presence gate ---------------------------------------------------------
+# A host without the Y2 must not enter a pass that mounts, opens raw USB or
+# claims the podium lock. `player-presence` is read-only; a queued run writes
+# one line and returns success, so a timer cannot spin against a missing
+# device. The synthetic gadget and the network matrix only need the player
+# reachable as a usbip client; a physical pass needs it on this host's bus.
+queue_notice() {
+	reason=$1
+	printf 'usb-matrix: QUEUED mode=%s reason=%s\n' "$MODE" "$reason"
+	qdir="$ROOT/firmware/.cache/player-presence"
+	mkdir -p "$qdir" 2>/dev/null || qdir=${TMPDIR:-/tmp}/player-presence
+	mkdir -p "$qdir" 2>/dev/null || true
+	if [ -d "$qdir" ]; then
+		printf '%s\tusb-matrix\tmode=%s\treason=%s\n' \
+			"$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MODE" "$reason" >>"$qdir/queue.log" 2>/dev/null || true
+	fi
+	echo "usb-matrix: no mount, raw USB open, guest restart or /data/podium/LOCK claim was attempted"
+	exit 0
+}
+
+if [ "$DRY_RUN" = 1 ]; then
+	echo "usb-matrix: dry-run: read-only presence gate for mode=$MODE"
+	if [ "$MODE" = physical ]; then
+		"$HERE/player-presence" --local || echo "usb-matrix: would queue: physical pass needs the Y2 on this host"
+	else
+		"$HERE/player-presence" --remote player || echo "usb-matrix: would queue: player is not reachable as a usbip client"
+	fi
+	echo "usb-matrix: dry-run: no docker, ssh attach, mount, raw USB or lock attempt"
+	exit 0
+fi
+
+case "$MODE" in
+physical)
+	"$HERE/player-presence" --local >/dev/null 2>&1 || {
+		"$HERE/player-presence" --local 2>&1 | sed 's/^/usb-matrix: /'
+		queue_notice "physical pass needs the Y2 on this host"
+	}
+	;;
+*)
+	"$HERE/player-presence" --remote player >/dev/null 2>&1 || {
+		"$HERE/player-presence" --remote player 2>&1 | sed 's/^/usb-matrix: /'
+		queue_notice "player is not reachable as a usbip client"
+	}
+	;;
+esac
 
 # The passes are invoked only after their definitions, because POSIX sh has no
 # hoisting: a call above the function is "command not found".

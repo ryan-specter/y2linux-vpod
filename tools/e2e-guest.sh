@@ -72,6 +72,19 @@ dev() {
 
 fail() { echo "e2e-guest: $*" >&2; exit 1; }
 
+# This script stops a guest and takes the podium lock. On a host with no local
+# player and no reachable --host it must queue visibly before either, so a
+# timer cannot half-drive a moved device or spin on an absent one.
+if [ -n "$HOST" ]; then
+    if ! dev 'test -d /data/podium' >/dev/null 2>&1; then
+        echo "e2e-guest: QUEUED: $HOST is not reachable as a player; no lock, guest restart or device I/O attempted"
+        exit 0
+    fi
+elif [ ! -d /data/podium ]; then
+    echo "e2e-guest: QUEUED: no local /data/podium and no --host; run this on the player or pass --host root@ADDR"
+    exit 0
+fi
+
 # The lock is what keeps two agents from restarting the guest at once. A lock
 # younger than 30 minutes belongs to someone else.
 now=$(date +%s)

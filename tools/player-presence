@@ -1,0 +1,194 @@
+#!/bin/sh
+# player-presence: is the Y2 on this host, or on a peer?
+#
+#   tools/player-presence --local       this host only
+#   tools/player-presence --find        local, then the configured peers
+#   tools/player-presence --find --queue  also write the queued state
+#   tools/player-presence --remote LABEL  ask one peer only
+#
+# Exit status: 0 present, 3 absent (or no peer has it), 4 peer unreachable,
+# 2 usage. The check is deliberately read-only: it reads USB sysfs on Linux,
+# `ioreg` on macOS, and only `test -d /data/podium` over SSH on the player. It
+# never mounts a volume, opens /dev/bus/usb, claims /data/podium/LOCK, restarts
+# a guest, or writes the device.
+#
+# A job that needs the Y2 must run this before a mount, raw USB open, lock
+# claim or guest restart. When it exits 3, the job must print/record a queued
+# state and return success, not retry in a loop. `--find` lets a host that does
+# not have the cable forward to the host that does, instead of half-driving it.
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/.." && pwd 2>/dev/null || echo /data/podium)
+. "$HERE/peers" 2>/dev/null || {
+	echo "player-presence: cannot read tools/peers" >&2
+	exit 2
+}
+
+case $(uname -s) in
+Darwin) DEF_MACHINE=mac ;;
+Linux)
+	case $(hostname) in
+	y2linux*|*y2pod*) DEF_MACHINE=player ;;
+	*) DEF_MACHINE=linux ;;
+	esac
+	;;
+*) DEF_MACHINE=unknown ;;
+esac
+MACHINE=${VPOD_PRESENCE_MACHINE:-$DEF_MACHINE}
+MODE=local
+QUEUE=0
+REMOTE=
+SYSFS=${VPOD_SYSFS:-/sys/bus/usb/devices}
+
+usage() {
+	sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2
+	exit 2
+}
+
+while [ $# -gt 0 ]; do
+	case $1 in
+	--local) MODE=local ;;
+	--find) MODE=find ;;
+	--remote) MODE=remote; REMOTE=${2:-}; shift ;;
+	--queue) QUEUE=1 ;;
+	-h|--help) usage ;;
+	*) echo "player-presence: unknown argument $1" >&2; usage ;;
+	esac
+	shift
+done
+
+queue_absent() {
+	reason=$1
+	[ "$QUEUE" = 1 ] || return 0
+	qdir="$ROOT/firmware/.cache/player-presence"
+	if ! mkdir -p "$qdir" 2>/dev/null; then
+		qdir=${TMPDIR:-/tmp}/player-presence
+		mkdir -p "$qdir" 2>/dev/null || return 0
+	fi
+	printf '%s\t%s\treason=%s\n' \
+		"$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MACHINE" "$reason" \
+		>>"$qdir/queue.log" 2>/dev/null || true
+}
+
+# Linux: the Y2 presents an Apple iPod descriptor. Only a real HCD counts;
+# a dummy_hcd/vhci device is a transport test, not the physical player.
+detect_linux() {
+	for d in "$SYSFS"/*; do
+		[ -r "$d/idVendor" ] || continue
+		v=$(cat "$d/idVendor" 2>/dev/null) || continue
+		[ "$v" = 05ac ] || continue
+		p=$(cat "$d/idProduct" 2>/dev/null || echo '?')
+		prod=$(cat "$d/product" 2>/dev/null || echo '')
+		case $prod in *iPod*) ;; *) continue ;; esac
+		bus=$(cat "$d/busnum" 2>/dev/null || echo '')
+		if [ -n "$bus" ]; then
+			hcd=$(readlink -f "$SYSFS/usb$bus" 2>/dev/null || echo '')
+			case $hcd in *dummy_hcd*|*vhci*) continue ;; esac
+		fi
+		echo "PRESENT=yes"
+		echo "HOLDER=linux"
+		echo "ROLE=host"
+		echo "DEVICE=$v:$p${prod:+ $prod}"
+		echo "BUSID=$(basename "$d")"
+		echo "SERIAL=$(cat "$d/serial" 2>/dev/null || echo unknown)"
+		echo "HOW=linux-sysfs"
+		return 0
+	done
+	return 1
+}
+
+# macOS: ioreg is read-only and needs no privileges.
+detect_mac() {
+	command -v ioreg >/dev/null 2>&1 || return 1
+	line=$(ioreg -p IOUSB -l -w0 2>/dev/null | grep -m1 '"USB Product Name" = "iPod' || true)
+	[ -n "$line" ] || return 1
+	product=$(printf '%s\n' "$line" | sed -n 's/.*= "\(.*\)"/\1/p')
+	serial=$(ioreg -p IOUSB -l -w0 2>/dev/null | sed -n '/"USB Serial Number"/ { s/.*= "\(.*\)"/\1/p; q; }')
+	echo "PRESENT=yes"
+	echo "HOLDER=mac"
+	echo "ROLE=host"
+	echo "DEVICE=05ac: iPod${product:+ ($product)}"
+	echo "SERIAL=${serial:-unknown}"
+	echo "HOW=macos-ioreg"
+	return 0
+}
+
+check_local() {
+	if [ "$MACHINE" = player ] && [ -d /data/podium ]; then
+		echo "PRESENT=yes"
+		echo "HOLDER=player"
+		echo "ROLE=player"
+		echo "DEVICE=self"
+		echo "HOW=player-data-partition"
+		return 0
+	fi
+	case $(uname -s) in
+	Darwin) detect_mac ;;
+	Linux) detect_linux ;;
+	*) return 1 ;;
+	esac
+}
+
+remote_check() {
+	label=$1
+	case $label in
+	linux) repo='~/iridium' ;;
+	mac) repo='~/y2linux-vpod' ;;
+	player) repo= ;;
+	*) echo "PEER_$label=unknown" >&2; return 4 ;;
+	esac
+	host=$(peer_host "$label") || return 4
+	key=$(peer_key "$label") || return 4
+	opts="-o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no -o IdentitiesOnly=yes"
+	[ -f "$key" ] && opts="$opts -i $key"
+	if [ "$label" = player ]; then
+		out=$(timeout 20 ssh $opts "$host" 'test -d /data/podium && printf "PRESENT=yes\nHOLDER=player\nROLE=player\nHOW=player-data-partition\n"' 2>&1)
+	else
+		out=$(timeout 25 ssh $opts "$host" "cd $repo && tools/player-presence --local" 2>&1)
+	fi
+	rc=$?
+	if printf '%s\n' "$out" | grep -q '^PRESENT=yes'; then
+		echo "PEER_$label=present"
+		return 0
+	fi
+	case $rc in
+	0) echo "PEER_$label=absent" ;;
+	*) echo "PEER_$label=unreachable" ;;
+	esac
+	return 3
+}
+
+if [ "$MODE" = remote ]; then
+	[ -n "$REMOTE" ] || usage
+	if remote_check "$REMOTE"; then exit 0; fi
+	queue_absent "remote $REMOTE has no Y2"
+	echo "STATE=queued"
+	exit 3
+fi
+
+if check_local; then exit 0; fi
+if [ "$MODE" = local ]; then
+	echo "PRESENT=no"
+	echo "HOLDER=none"
+	queue_absent "no Y2 on $MACHINE"
+	echo "STATE=queued"
+	exit 3
+fi
+
+for p in linux mac player; do
+	[ "$p" = "$MACHINE" ] && continue
+	if remote_check "$p"; then
+		echo "PRESENT=yes"
+		echo "HOLDER=$p"
+		echo "ROLE=forward"
+		echo "HOW=ssh-peer"
+		exit 0
+	fi
+done
+
+echo "PRESENT=no"
+echo "HOLDER=none"
+queue_absent "no Y2 on $MACHINE or any peer"
+echo "STATE=queued"
+exit 3
