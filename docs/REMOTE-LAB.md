@@ -228,3 +228,27 @@ Consequences worth stating plainly:
 - If a value has been exposed (a pasted transcript, a shared screen), rotate it
   with `podium-ssh randomise` and update nothing but the places that consume it
   at run time.
+
+## Pushing to GitHub
+
+`origin` is `https://github.com/ryan-specter/y2linux-vpod.git` and the local
+`master` fast-forwards from `origin/main`, so a push is always a plain
+fast-forward (checked with `git merge-base --is-ancestor origin/main master`).
+
+What blocks an unattended push: this clone's credential helper is `Freebuff`,
+which asks the desktop app for a token, and with no desktop session to answer it
+the push simply hangs - `GIT_TERMINAL_PROMPT=0 git push origin master:main`
+returns 124 after its timeout, and `gh auth status` hangs the same way. Fetching
+works because the repository is public; only writes need the token.
+
+Two fixes, in order of preference:
+
+1. A token in the environment the scheduler runs under:
+   `GIT_ASKPASS=/bin/true git -c credential.helper= push https://x-access-token:$GH_TOKEN@github.com/ryan-specter/y2linux-vpod.git master:main`
+   with `GH_TOKEN` provided by the operator's secret store, never committed.
+2. An SSH origin (`git@github.com:ryan-specter/y2linux-vpod.git`) plus a
+   deploy key, which is the only form that works with no interactive agent.
+
+Until one of those exists, the working mirror is the `relay` remote
+(`mac:/tmp/vpod-relay.git`) plus the local bare `lab`, and the Mac pulls from
+`lab`. GitHub therefore lags the real tree; say so rather than implying a push.
