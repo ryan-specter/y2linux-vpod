@@ -33,6 +33,24 @@ without going through the Linux workstation.
   `ssh iridium-linux '~/.local/bin/claude -p "..."'`; there is no headless
   Freebuff command to run over SSH.
 
+  The Freebuff TUI can still be driven over SSH inside tmux, which is how two
+  agents hand work to each other:
+
+  ```sh
+  # one long-lived SSH keeps the tmux server alive; see the note below
+  ssh iridium-linux 'cd <repo> && tmux -L vpod new-session -d -s collab \
+      "freebuff --trust-agents; exec sleep 86400" && exec sleep 86400'
+  ssh iridium-linux 'tmux -L vpod send-keys -t collab "<prompt>" Enter'
+  ssh iridium-linux 'tmux -L vpod capture-pane -p -t collab -S -60'
+  ```
+
+  Two limits learned the hard way. The login link is single-use and short-lived:
+  the TUI prints it after Enter and must stay waiting while a browser approves
+  it, so approve the current link rather than an earlier one. And a tmux server
+  started by a short SSH call is reaped with that call's user session, so hold
+  one SSH connection open for as long as the session must live; `setsid`,
+  `nohup` and systemd-free detachment are not enough.
+
 Run a non-interactive Claude prompt on either side with:
 
 ```sh

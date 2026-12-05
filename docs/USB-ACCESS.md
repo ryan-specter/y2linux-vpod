@@ -465,6 +465,27 @@ the six General questions, the device's answers, packet order).
 
 Still not tried: either adapted-cable role against real hardware.
 
+### Measured over the cable, 2026-12-05 (Mac host, retail firmware)
+
+The guest's own stack held the port for the whole session (`owner=guest`, no
+Linux gadget bound), and the Mac saw one `Apple` / `iPod` device
+(`05ac:1209`, serial `000A2709203608FA`) with an APM partition map and the
+96 GiB `IPOD` HFS+ volume. The volume mounted, a 4 MiB and a 32 MiB write were
+read back byte-identical, and the volume stayed mounted afterwards; the guest
+stayed at 20-26% of one core and near 50 C, with no audio lost.
+
+Write throughput over the cable was 4.7 MB/s (32 MiB in 6.9 s, in 8 KB SCSI
+transfers). The same card writes 7.4 MB/s when Linux writes it directly
+(`dd` to `/media/sd` with fsync), so the bridge is within a factor of 1.6 of
+the card's own ceiling: the remaining cost is per-command round-trip latency,
+not the guest's CPU.
+
+Every `guest stalled IN 82: halt set` line in `usb-bridge.log` is the guest
+halting the bulk-IN endpoint after a short SCSI data phase (an INQUIRY EVPD
+page with residue) and the bridge clearing the halt on the host's behalf with
+`CLEAR_FEATURE(HALT)`. That is the hardware's own behaviour; 656 of them in a
+session is normal and not a fault.
+
 ### When the guest's USB cannot be served at all
 
 The bridge maps the guest's endpoints onto whatever the controller has. If the
