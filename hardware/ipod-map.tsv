@@ -19,14 +19,14 @@ mmio-0x20000000-NOR-flash-window	mmio	0x20000000	NOR flash window	1 MiB NOR, mir
 mmio-0x22000000-internal-SRAM	mmio	0x22000000	internal SRAM	kernel state, thunks and audio mailboxes	docs/SYSTEM-MODEL.md	0x22000000	doc
 mmio-0x38000000-peripheral-window	mmio	0x38000000	peripheral window	128 MiB SoC register window	docs/CLASSIC-6G.md	0x38000000	doc
 mmio-0x38200000-LCD-controller	mmio	0x38200000	LCD controller	panel controller registers	docs/SYSTEM-MODEL.md	0x38200000	doc
-mmio-0x38400000-I2S	mmio	0x38400000	I2S		DMA-fed audio FIFO to the codec	docs/SYSTEM-MODEL.md	0x38400000	doc
+mmio-0x38400000-I2S	mmio	0x38400000	I2S	DMA-fed audio FIFO to the codec	docs/SYSTEM-MODEL.md	0x38400000	doc
 mmio-0x38900000-video-compositor	mmio	0x38900000	video compositor	layer descriptors in DRAM, panel push; the 2D/3D hook point	docs/SYSTEM-MODEL.md	0x38900000	doc
 mmio-0x38C00000-AES-engine	mmio	0x38C00000	AES engine	AES-128-CBC for IMG1 firmware containers, family GID key	docs/CLASSIC-6G.md	0x38C00000	doc
 mmio-0x3C000000-interrupt-controller	mmio	0x3C000000	interrupt controller	SoC IRQ controller	docs/SYSTEM-MODEL.md	0x3C000000	doc
-mmio-0x3C100000-RNG	mmio	0x3C100000	RNG		random number generator	docs/SYSTEM-MODEL.md	0x3C100000	doc
+mmio-0x3C100000-RNG	mmio	0x3C100000	RNG	random number generator	docs/SYSTEM-MODEL.md	0x3C100000	doc
 mmio-0x3C200000-click-wheel	mmio	0x3C200000	click wheel	position, touch, mask and mode registers	docs/SYSTEM-MODEL.md	0x3C200000	doc
-mmio-0xC5000000-USB-OTG-block	mmio	0xC5000000	USB OTG block	ChipIdea/ARC controller base for the 5G-class PP502x	docs/CLASSIC-6G.md	0xC5000000	doc
-irq-20-USB-OTG-interrupt	irq	20	USB OTG interrupt	level-triggered controller IRQ the firmware's USB task waits on	docs/VPOD-USB-GOAL.md	IRQ 20	doc
+mmio-0xC5000000-USB-OTG-block	mmio	0xC5000000	USB OTG block	ChipIdea/ARC device controller of the PP502x, modelled register by register	firmware/runner/dev_arc.c	ARC/ChipIdea, at 0xC5000000, IRQ 20	code
+irq-20-USB-OTG-interrupt	irq	20	USB OTG interrupt	level-triggered controller IRQ raised from USBSTS/USBINTR and OTGSC bits	firmware/runner/dev_arc.c	intc_set_irq(IRQ_USB	code
 mmio-0xC5000140-USBCMD	mmio	0xC5000140	USBCMD	operational command register (RUN 0x1, CTRL_RESET 0x2)	firmware/runner/dev_arc.c	R_USBSTS	code
 mmio-0xC5000144-USBSTS	mmio	0xC5000144	USBSTS	status; INT 0x1, PORT_CHANGE 0x4, RESET 0x40, SOF 0x80, SUSPEND 0x100	firmware/runner/dev_arc.c	R_USBSTS	code
 mmio-0xC5000184-PORTSC1	mmio	0xC5000184	PORTSC1	port status; CCS 0x1, PE 0x4, RESET 0x100, HS 0x08000000	firmware/runner/dev_arc.c	R_PORTSC1	code
@@ -45,24 +45,24 @@ bit-0x400-OTGSC-ASV	bit	0x400	OTGSC.ASV	A-session valid	firmware/runner/dev_arc.
 nor-0x20004034-FireWire-GUID	nor	0x20004034	FireWire GUID	64-bit serial source; the 16 hex digits a USB iSerial is built from	AGENTS.md	0x20004034	code
 nor-0x4001fe00-boot-handoff-block	nor	0x4001fe00	boot handoff block	`IsyS` structure carrying board, serial, GUID and model to the OS	firmware/runner/machine.c	0x4001fe00	code
 nor-0x20000000-NOR-mirror	nor	0x20000000	NOR mirror	the flash readable at its boot address inside the guest	firmware/runner/machine.c	NOR_MIRROR	code
-usb-0x05ac-0x1209-device-id	usb	0x05ac:0x1209	device id	retail mass-storage identity the firmware itself presents	docs/USB-SYNC.md	0x1209	doc
-usb-0x05ac-0x1261-device-id	usb	0x05ac:0x1261	device id	descriptor template the bridge corrects when the firmware has none	docs/USB-SYNC.md	1261	doc
-usb-ep-0x82-bulk-IN	usb	ep 0x82	bulk IN	guest's mass-storage data-in endpoint as the host sees it	docs/USB-SYNC.md	0x82/0x01	doc
-usb-ep-0x01-bulk-OUT	usb	ep 0x01	bulk OUT	guest's mass-storage data-out endpoint	docs/USB-SYNC.md	0x82/0x01	doc
-usb-ep-0x81-interrupt-IN	usb	ep 0x81	interrupt IN	second-configuration HID pipe that must not collide with audio	docs/USB-BRIDGE.md	0x81	doc
+usb-0x05ac-0x1209-device-id	usb	0x05ac:0x1209	device id	the Video's own id; the bridge presents the guest's descriptor unchanged when it names one	firmware/runner/usb_bridge.c	(05ac:1209 for the Video)	code
+usb-0x05ac-0x1261-device-id	usb	0x05ac:0x1261	device id	id the bridge writes over a template descriptor when the identity file names a Classic	firmware/runner/usb_bridge.c	return 0x1261	code
+usb-ep-0x82-bulk-IN	usb	ep 0x82	bulk IN	guest's declared mass-storage data-in; the bridge remaps it onto a UDC slot musb exposes	firmware/runner/usb_bridge.c	like 0x82 (EP2 IN)	code
+usb-ep-0x01-bulk-OUT	usb	ep 0x01	bulk OUT	guest's declared mass-storage data-out; remapped with 0x82 and tested	firmware/poc/tests/test-usb-remap.c	Bulk OUT 0x01	code
+usb-ep-0x81-audio-streaming-IN	usb	ep 0x81	audio streaming IN	second configuration, alt 1; reserved so the HID pipe (0x82) is never remapped onto it	firmware/runner/usb_bridge.c	audio streaming endpoint 0x81 lives in alt 1	code
 usb-EP0-SETUP-control-stage	usb	EP0 SETUP	control stage	8-byte setup packet, then data, then status; prime and complete per transfer	firmware/runner/dev_arc.c	SETUPSTAT	code
-usb-vendor-0x40-Apple-vendor-read	usb	vendor 0x40	Apple vendor read	request the discovery agent may issue for identity pages	docs/USB-SYNC.md	0x40	doc
-usb-EVPD-0xC0-identifier-page	usb	EVPD 0xC0	identifier page	first Apple vendor page in the discovery sequence	docs/USB-SYNC.md	0xC0	doc
-usb-EVPD-0xC2-0xE9-vendor-pages	usb	EVPD 0xC2..0xE9	vendor pages	the page range the vPod answers with status-0 CSWs	docs/USB-SYNC.md	0xC2	doc
-scsi-op-0x00-TEST-UNIT-READY	scsi	op 0x00	TEST UNIT READY	must answer without a medium change or the host resets the bus	docs/USB-BRIDGE.md	TEST UNIT READY	doc
-scsi-op-0x12-INQUIRY	scsi	op 0x12	INQUIRY	standard and EVPD; vendor must read `Apple`, model `iPod`	docs/USB-BRIDGE.md	INQUIRY	doc
-scsi-op-0x1A-MODE-SENSE-6	scsi	op 0x1A	MODE SENSE(6)	page 8 is refused by the guest; the refusal must reach the host as a stall	docs/USB-BRIDGE.md	MODE SENSE	doc
-scsi-op-0x1B-START-STOP-UNIT	scsi	op 0x1B	START STOP UNIT	LoEj ejects the LUN; the eject is what moves the guest to OK to disconnect	docs/USB-SYNC.md	START STOP UNIT	doc
-scsi-op-0x28-READ-10	scsi	op 0x28	READ(10)	host reads in 64-block phases; each CBW's length sizes the OUT read	docs/USB-BRIDGE.md	READ(10)	doc
-scsi-op-0x2A-WRITE-10	scsi	op 0x2A	WRITE(10)	journal and file writes arrive here; a short read stalls the guest until reset	docs/USB-TRACE.md	WRITE	doc
-dock-contact-L3-dock-detect	dock	contact L3	dock detect	driving it low selected FireWire mode and unmounted the disk	docs/USB-SYNC.md	L3	doc
-dock-contact-L4-VBUS-sense	dock	contact L4	VBUS sense	low after debounce ends the USB session on a real device	docs/USB-SYNC.md	L4	doc
-dock-contact-L5-USB-power-sense	dock	contact L5	USB power sense	active-low power present; the retail USB task starts only when it is low	docs/USB-SYNC.md	L5	doc
+usb-vendor-0x40-Apple-vendor-read	usb	vendor 0x40	Apple vendor read	EP0 IN, wValue 0x02, wIndex = 4 KiB chunk; forwarded to the guest and logged (OUT 0x40 is the charging request, answered by the bridge)	firmware/runner/usb_bridge.c	apple: vendor read wValue	code
+usb-EVPD-0xC0-identifier-page	usb	EVPD 0xC0	Checkpoint page directory	lists the Checkpoint pages (each >= 0xC2); podium-msc serves it, the bridge path logs the guest's	firmware/poc/podium-msc.c	Page 0xC0 lists supported checkpoint page codes	code
+usb-EVPD-0xC2-checkpoint-pages	usb	EVPD 0xC2+	Checkpoint pages	SysInfoExtended XML in 248-byte pages from 0xC2, at most 62 (0xE9 is the 40th)	firmware/poc/podium-msc.c	>= 0xC2 (up to 62 pages)	code
+scsi-op-0x00-TEST-UNIT-READY	scsi	op 0x00	TEST UNIT READY	first command after a reset; a stale pre-reset CSW answering it loops macOS in resets, so the ARC model drops it	firmware/runner/dev_arc.c	TEST UNIT READY got a CSW with the	code
+scsi-op-0x12-INQUIRY	scsi	op 0x12	INQUIRY	standard 36-byte answer (vendor/product from the identity) plus EVPD 0x00/0x80/0x83/0xC0/0xC2+	firmware/poc/podium-msc.c	handle_inquiry(ctx, lun, cdb	code
+scsi-op-0x1A-MODE-SENSE-6	scsi	op 0x1A	MODE SENSE(6)	page 8 is refused by the guest; the bridge forwards the host's halt clear so the CSW follows the stall	firmware/runner/usb_bridge.c	MODE SENSE page 8 on every Linux mount	code
+scsi-op-0x1B-START-STOP-UNIT	scsi	op 0x1B	START STOP UNIT	LoEj with Start=0 syncs and ejects the LUN and reports the eject to podium-usbd	firmware/poc/podium-msc.c	ejected by host	code
+scsi-op-0x28-READ-10	scsi	op 0x28	READ(10)	up to 256 blocks per CBW = 2048 guest 64-byte TDs; the ARC model walks 4096 and coalesces 512-byte packets	firmware/runner/dev_arc.c	A host READ(10) of 256 blocks is 131072 bytes.	code
+scsi-op-0x2A-WRITE-10	scsi	op 0x2A	WRITE(10)	one host OUT transfer spans several packets; the bridge reads the whole CBW length or a short read stalls the guest	firmware/runner/usb_bridge.c	WRITE(10) with 8 blocks is 4096 bytes	code
+dock-contact-L3-FireWire-power	dock	contact L3	FireWire power	asserted it makes the retail firmware treat the cable as FireWire; held high (never asserted)	firmware/runner/dev_i2c.c	L3 is the FireWire power input.	code
+dock-contact-L4-VBUS-sense	dock	contact L4	USB host detect	high while a USB host is attached; the bridge holds it while it owns the port	firmware/runner/dev_i2c.c	the bridge holds it while it owns the port, and only then	code
+dock-contact-L5-USB-power-sense	dock	contact L5	USB power sense	active-low power present; the retail USBPowerSense task (0x284a54) reads pin 101	firmware/runner/dev_i2c.c	The retail firmware's USBPowerSense task	code
 kernel-sys-class-udc-usbip-vudc-0-virtual-UDC	kernel	/sys/class/udc/usbip-vudc.0	virtual UDC	the interface USB/IP exports the gadget through	AGENTS.md	usbip-vudc.0	code
-kernel-usbipd-tcp-3240-export-daemon	kernel	usbipd tcp 3240	export daemon	the player's own usbipd; `usbip list -r <y2>` reaches it	docs/USB-IP-LINK.md	3240	doc
-kernel-sys-devices-platform-vhci-hcd-0-attach-attach-switch	kernel	/sys/devices/platform/vhci_hcd.0/attach	attach switch	root-only sysfs write a client needs to bind an exported device	docs/USB-IP-LINK.md	attach	doc
+kernel-usbipd-tcp-3240-export-daemon	kernel	usbipd tcp 3240	export daemon	the player's own usbipd; usb-matrix probes it on 3240 (no passing row in USB-MEASUREMENTS yet)	tools/usb-matrix	usbipd not answering on	code
+kernel-sys-devices-platform-vhci-hcd-0-attach-attach-switch	kernel	/sys/devices/platform/vhci_hcd.0/attach	attach switch	root-only sysfs write behind `usbip attach`, which usb-matrix runs on the player	tools/usb-matrix	usbip attach -r	code

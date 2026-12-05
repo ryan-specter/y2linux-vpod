@@ -27,13 +27,13 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x22000000` | internal SRAM | kernel state, thunks and audio mailboxes | doc | `0x22000000` in `docs/SYSTEM-MODEL.md` |
 | `0x38000000` | peripheral window | 128 MiB SoC register window | doc | `0x38000000` in `docs/CLASSIC-6G.md` |
 | `0x38200000` | LCD controller | panel controller registers | doc | `0x38200000` in `docs/SYSTEM-MODEL.md` |
-| `0x38400000` | I2S |  | 0x38400000 | `docs/SYSTEM-MODEL.md` in `DMA-fed audio FIFO to the codec` |
+| `0x38400000` | I2S | DMA-fed audio FIFO to the codec | doc | `0x38400000` in `docs/SYSTEM-MODEL.md` |
 | `0x38900000` | video compositor | layer descriptors in DRAM, panel push; the 2D/3D hook point | doc | `0x38900000` in `docs/SYSTEM-MODEL.md` |
 | `0x38C00000` | AES engine | AES-128-CBC for IMG1 firmware containers, family GID key | doc | `0x38C00000` in `docs/CLASSIC-6G.md` |
 | `0x3C000000` | interrupt controller | SoC IRQ controller | doc | `0x3C000000` in `docs/SYSTEM-MODEL.md` |
-| `0x3C100000` | RNG |  | 0x3C100000 | `docs/SYSTEM-MODEL.md` in `random number generator` |
+| `0x3C100000` | RNG | random number generator | doc | `0x3C100000` in `docs/SYSTEM-MODEL.md` |
 | `0x3C200000` | click wheel | position, touch, mask and mode registers | doc | `0x3C200000` in `docs/SYSTEM-MODEL.md` |
-| `0xC5000000` | USB OTG block | ChipIdea/ARC controller base for the 5G-class PP502x | doc | `0xC5000000` in `docs/CLASSIC-6G.md` |
+| `0xC5000000` | USB OTG block | ChipIdea/ARC device controller of the PP502x, modelled register by register | code | `ARC/ChipIdea, at 0xC5000000, IRQ 20` in `firmware/runner/dev_arc.c` |
 | `0xC5000140` | USBCMD | operational command register (RUN 0x1, CTRL_RESET 0x2) | code | `R_USBSTS` in `firmware/runner/dev_arc.c` |
 | `0xC5000144` | USBSTS | status; INT 0x1, PORT_CHANGE 0x4, RESET 0x40, SOF 0x80, SUSPEND 0x100 | code | `R_USBSTS` in `firmware/runner/dev_arc.c` |
 | `0xC5000184` | PORTSC1 | port status; CCS 0x1, PE 0x4, RESET 0x100, HS 0x08000000 | code | `R_PORTSC1` in `firmware/runner/dev_arc.c` |
@@ -59,7 +59,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 
 | Address | Name | Meaning | Grade | Evidence |
 | --- | --- | --- | --- | --- |
-| `20` | USB OTG interrupt | level-triggered controller IRQ the firmware's USB task waits on | doc | `IRQ 20` in `docs/VPOD-USB-GOAL.md` |
+| `20` | USB OTG interrupt | level-triggered controller IRQ raised from USBSTS/USBINTR and OTGSC bits | code | `intc_set_irq(IRQ_USB` in `firmware/runner/dev_arc.c` |
 
 ## NOR flash and identity offsets
 
@@ -73,42 +73,42 @@ ships is a lie in waiting and should be upgraded or deleted.
 
 | Address | Name | Meaning | Grade | Evidence |
 | --- | --- | --- | --- | --- |
-| `0x05ac:0x1209` | device id | retail mass-storage identity the firmware itself presents | doc | `0x1209` in `docs/USB-SYNC.md` |
-| `0x05ac:0x1261` | device id | descriptor template the bridge corrects when the firmware has none | doc | `1261` in `docs/USB-SYNC.md` |
-| `ep 0x82` | bulk IN | guest's mass-storage data-in endpoint as the host sees it | doc | `0x82/0x01` in `docs/USB-SYNC.md` |
-| `ep 0x01` | bulk OUT | guest's mass-storage data-out endpoint | doc | `0x82/0x01` in `docs/USB-SYNC.md` |
-| `ep 0x81` | interrupt IN | second-configuration HID pipe that must not collide with audio | doc | `0x81` in `docs/USB-BRIDGE.md` |
+| `0x05ac:0x1209` | device id | the Video's own id; the bridge presents the guest's descriptor unchanged when it names one | code | `(05ac:1209 for the Video)` in `firmware/runner/usb_bridge.c` |
+| `0x05ac:0x1261` | device id | id the bridge writes over a template descriptor when the identity file names a Classic | code | `return 0x1261` in `firmware/runner/usb_bridge.c` |
+| `ep 0x82` | bulk IN | guest's declared mass-storage data-in; the bridge remaps it onto a UDC slot musb exposes | code | `like 0x82 (EP2 IN)` in `firmware/runner/usb_bridge.c` |
+| `ep 0x01` | bulk OUT | guest's declared mass-storage data-out; remapped with 0x82 and tested | code | `Bulk OUT 0x01` in `firmware/poc/tests/test-usb-remap.c` |
+| `ep 0x81` | audio streaming IN | second configuration, alt 1; reserved so the HID pipe (0x82) is never remapped onto it | code | `audio streaming endpoint 0x81 lives in alt 1` in `firmware/runner/usb_bridge.c` |
 | `EP0 SETUP` | control stage | 8-byte setup packet, then data, then status; prime and complete per transfer | code | `SETUPSTAT` in `firmware/runner/dev_arc.c` |
-| `vendor 0x40` | Apple vendor read | request the discovery agent may issue for identity pages | doc | `0x40` in `docs/USB-SYNC.md` |
-| `EVPD 0xC0` | identifier page | first Apple vendor page in the discovery sequence | doc | `0xC0` in `docs/USB-SYNC.md` |
-| `EVPD 0xC2..0xE9` | vendor pages | the page range the vPod answers with status-0 CSWs | doc | `0xC2` in `docs/USB-SYNC.md` |
+| `vendor 0x40` | Apple vendor read | EP0 IN, wValue 0x02, wIndex = 4 KiB chunk; forwarded to the guest and logged (OUT 0x40 is the charging request, answered by the bridge) | code | `apple: vendor read wValue` in `firmware/runner/usb_bridge.c` |
+| `EVPD 0xC0` | Checkpoint page directory | lists the Checkpoint pages (each >= 0xC2); podium-msc serves it, the bridge path logs the guest's | code | `Page 0xC0 lists supported checkpoint page codes` in `firmware/poc/podium-msc.c` |
+| `EVPD 0xC2+` | Checkpoint pages | SysInfoExtended XML in 248-byte pages from 0xC2, at most 62 (0xE9 is the 40th) | code | `>= 0xC2 (up to 62 pages)` in `firmware/poc/podium-msc.c` |
 
 ## SCSI commands the firmware answers
 
 | Address | Name | Meaning | Grade | Evidence |
 | --- | --- | --- | --- | --- |
-| `op 0x00` | TEST UNIT READY | must answer without a medium change or the host resets the bus | doc | `TEST UNIT READY` in `docs/USB-BRIDGE.md` |
-| `op 0x12` | INQUIRY | standard and EVPD; vendor must read `Apple`, model `iPod` | doc | `INQUIRY` in `docs/USB-BRIDGE.md` |
-| `op 0x1A` | MODE SENSE(6) | page 8 is refused by the guest; the refusal must reach the host as a stall | doc | `MODE SENSE` in `docs/USB-BRIDGE.md` |
-| `op 0x1B` | START STOP UNIT | LoEj ejects the LUN; the eject is what moves the guest to OK to disconnect | doc | `START STOP UNIT` in `docs/USB-SYNC.md` |
-| `op 0x28` | READ(10) | host reads in 64-block phases; each CBW's length sizes the OUT read | doc | `READ(10)` in `docs/USB-BRIDGE.md` |
-| `op 0x2A` | WRITE(10) | journal and file writes arrive here; a short read stalls the guest until reset | doc | `WRITE` in `docs/USB-TRACE.md` |
+| `op 0x00` | TEST UNIT READY | first command after a reset; a stale pre-reset CSW answering it loops macOS in resets, so the ARC model drops it | code | `TEST UNIT READY got a CSW with the` in `firmware/runner/dev_arc.c` |
+| `op 0x12` | INQUIRY | standard 36-byte answer (vendor/product from the identity) plus EVPD 0x00/0x80/0x83/0xC0/0xC2+ | code | `handle_inquiry(ctx, lun, cdb` in `firmware/poc/podium-msc.c` |
+| `op 0x1A` | MODE SENSE(6) | page 8 is refused by the guest; the bridge forwards the host's halt clear so the CSW follows the stall | code | `MODE SENSE page 8 on every Linux mount` in `firmware/runner/usb_bridge.c` |
+| `op 0x1B` | START STOP UNIT | LoEj with Start=0 syncs and ejects the LUN and reports the eject to podium-usbd | code | `ejected by host` in `firmware/poc/podium-msc.c` |
+| `op 0x28` | READ(10) | up to 256 blocks per CBW = 2048 guest 64-byte TDs; the ARC model walks 4096 and coalesces 512-byte packets | code | `A host READ(10) of 256 blocks is 131072 bytes.` in `firmware/runner/dev_arc.c` |
+| `op 0x2A` | WRITE(10) | one host OUT transfer spans several packets; the bridge reads the whole CBW length or a short read stalls the guest | code | `WRITE(10) with 8 blocks is 4096 bytes` in `firmware/runner/usb_bridge.c` |
 
 ## Dock connector contacts
 
 | Address | Name | Meaning | Grade | Evidence |
 | --- | --- | --- | --- | --- |
-| `contact L3` | dock detect | driving it low selected FireWire mode and unmounted the disk | doc | `L3` in `docs/USB-SYNC.md` |
-| `contact L4` | VBUS sense | low after debounce ends the USB session on a real device | doc | `L4` in `docs/USB-SYNC.md` |
-| `contact L5` | USB power sense | active-low power present; the retail USB task starts only when it is low | doc | `L5` in `docs/USB-SYNC.md` |
+| `contact L3` | FireWire power | asserted it makes the retail firmware treat the cable as FireWire; held high (never asserted) | code | `L3 is the FireWire power input.` in `firmware/runner/dev_i2c.c` |
+| `contact L4` | USB host detect | high while a USB host is attached; the bridge holds it while it owns the port | code | `the bridge holds it while it owns the port, and only then` in `firmware/runner/dev_i2c.c` |
+| `contact L5` | USB power sense | active-low power present; the retail USBPowerSense task (0x284a54) reads pin 101 | code | `The retail firmware's USBPowerSense task` in `firmware/runner/dev_i2c.c` |
 
 ## Linux interfaces on the player
 
 | Address | Name | Meaning | Grade | Evidence |
 | --- | --- | --- | --- | --- |
 | `/sys/class/udc/usbip-vudc.0` | virtual UDC | the interface USB/IP exports the gadget through | code | `usbip-vudc.0` in `AGENTS.md` |
-| `usbipd tcp 3240` | export daemon | the player's own usbipd; `usbip list -r <y2>` reaches it | doc | `3240` in `docs/USB-IP-LINK.md` |
-| `/sys/devices/platform/vhci_hcd.0/attach` | attach switch | root-only sysfs write a client needs to bind an exported device | doc | `attach` in `docs/USB-IP-LINK.md` |
+| `usbipd tcp 3240` | export daemon | the player's own usbipd; usb-matrix probes it on 3240 (no passing row in USB-MEASUREMENTS yet) | code | `usbipd not answering on` in `tools/usb-matrix` |
+| `/sys/devices/platform/vhci_hcd.0/attach` | attach switch | root-only sysfs write behind `usbip attach`, which usb-matrix runs on the player | code | `usbip attach -r` in `tools/usb-matrix` |
 
 ## Adding to this map
 

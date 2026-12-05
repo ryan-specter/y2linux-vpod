@@ -29,6 +29,11 @@ cmd_check() {
 	rows=$(mktemp)
 	trap 'rm -f "$seen" "$rows"' EXIT
 	read_rows > "$rows"
+	# `read` merges consecutive tabs (tab is IFS whitespace), so a doubled tab
+	# would silently shift every later field one column; count fields first.
+	awk -F'\t' 'NF != 8 { printf "row %d (%s): %d fields, not 8 (doubled or missing tab)\n", NR, $1, NF }' "$rows" > "$seen"
+	[ -s "$seen" ] && { cat "$seen" >&2; fail=1; }
+	: > "$seen"
 	n=0
 	while IFS="$(printf '\t')" read -r id kind addr name meaning source evidence grade; do
 		n=$((n + 1))
