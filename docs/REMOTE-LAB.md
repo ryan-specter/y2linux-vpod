@@ -80,6 +80,27 @@ After the first clone, use `git pull --rebase` before editing and `git push`
 after committing. The source control rules in `AGENTS.md` apply: no blobs, no
 owner keys, no reference trees.
 
+### Publishing when the workstation cannot authenticate
+
+The workstation can fetch from GitHub (the repository is public), but an HTTPS
+push from a non-interactive SSH session stalls before it authenticates, so the
+workstation publishes through the Mac instead. The Mac keeps a bare relay:
+
+```sh
+# on the workstation
+git remote add relay mac:/tmp/vpod-relay.git
+git push relay HEAD:master
+
+# on the Mac
+git fetch /tmp/vpod-relay.git master:relay
+git push origin relay:main
+```
+
+The relay is a scratch path, recreated with `git init --bare
+/tmp/vpod-relay.git` after a reboot. It is not a source of truth: the
+workstation's checkout is, and `main` on GitHub is what every machine reads.
+A commit published this way is on GitHub within a minute of the push.
+
 ## Player tests
 
 The Y2 is reachable from either computer. Read `AGENTS.md` first: the device
