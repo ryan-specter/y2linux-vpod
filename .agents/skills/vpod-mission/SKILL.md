@@ -70,7 +70,7 @@ writes the note and `peer-request-player` locally and says so, because its
 dropbear cannot reach a current OpenSSH.
 
 Every prompt sent to another machine, and every council session, carries this
-paragraph verbatim, after the two-line preamble:
+paragraph verbatim, anywhere after the skill-chain preamble:
 
 ```
 The machines are correspondents: read the notes addressed to this machine in

@@ -198,6 +198,25 @@ credential in a note.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-05 05:1x Buffy (repository + Mac tree; player still offline; second
+  audit pass): **peer wake actually fires now, and a host with no agent cannot
+  eat the mail.** The second audit found the `tools/peers` source line was never
+  inserted, so `trigger_peer` asked `peer_host` for an address it did not have
+  and every Linux/Mac tick logged `peer mac has no address` without opening a
+  connection; `run_agent` also returned 0 when no Claude CLI existed, so a
+  player tick (or any machine without the CLI) marked every peeked note seen.
+  `tools/council` now sources the table and returns 1 when no agent ran, a
+  failed tick exits nonzero so launchd/systemd sees it, and the previous
+  question is chosen from tick files only (a newer peer note can no longer hide
+  it). `cmd_doctor` reads the same table instead of its own mac/y2 copy, and the
+  player request file is appended by both writer paths instead of truncated.
+  New `tools/test-council-mail` proves the no-agent tick leaves the note unseen,
+  a successful tick marks it, the peer wake's ssh argv carries the Mac host, key
+  and `IdentitiesOnly`, and a newer note does not hide the open question; it
+  passes. `mailbox selftest` still passes. **Not verified:** a real agent tick
+  answering a live note (quota sessions were still running), and anything on
+  the player.
+
 - 2026-12-05 05:0x Buffy (repository + Mac tree; the player is still offline;
   audit pass): **the correspondence channel cannot lose or silently consume a
   note.** Audit of `5237b3c` found four real defects, all fixed and checked.

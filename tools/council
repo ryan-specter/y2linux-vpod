@@ -23,6 +23,8 @@
 set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)
+# One table for every machine's address and key; the mailbox reads the same file.
+. "$HERE/peers"
 if [ -f "$HERE/../docs/council/tasks.txt" ]; then
 	ROOT=$(cd "$HERE/.." && pwd)
 	COMMS="$ROOT/comms"
@@ -154,15 +156,16 @@ trigger_peer() {
 }
 
 run_agent() {
-	# Empty when the machine has no agent CLI (the player), which is not an
-	# error: the tick still records state for the other machines to read.
+	# No agent CLI is a failed session, not a successful one: the caller must not
+	# record peer notes as answered when nothing read them. The tick still writes
+	# its state file so the other machines see the attempt.
 	if command -v claude >/dev/null 2>&1; then
 		timeout 1500 claude -p "$1" < /dev/null 2>&1
 	elif [ -x "$HOME/.local/bin/claude" ]; then
 		timeout 1500 "$HOME/.local/bin/claude" -p "$1" < /dev/null 2>&1
 	else
 		echo "no agent CLI on $MACHINE"
-		return 0
+		return 1
 	fi
 }
 
@@ -200,8 +203,15 @@ cmd_tick() {
 	task=$line
 	variant=$((counter % 3))
 
+	# The newest tick file, not the newest file of any kind: a peer note in
+	# comms/ must not hide the question the last session left open.
 	prev=""
-	newest=$(ls -1t "$COMMS"/*.md 2>/dev/null | head -1)
+	newest=""
+	for f in "$COMMS"/*.md; do
+		[ -f "$f" ] || continue
+		case $(basename "$f") in *-to-*) continue ;; esac
+		if [ -z "$newest" ] || [ "$f" -nt "$newest" ]; then newest=$f; fi
+	done
 	[ -n "$newest" ] && prev=$(sed -n 's/^Question:[[:space:]]*//p' "$newest" | tail -1)
 
 	prompt=$(preamble "$variant")
@@ -277,6 +287,8 @@ $task"
 	log "tick done task=$idx file=$file"
 	trigger_peer
 	printf 'wrote %s\n' "$file"
+	# The scheduler sees the failure (systemd/launchd), not only the backoff file.
+	return "$rc"
 }
 
 cmd_install() {
@@ -375,10 +387,11 @@ cmd_status() {
 cmd_doctor() {
 	printf 'machine=%s os=%s claude=%s\n' "$MACHINE" "$(uname -s)" \
 		"$(command -v claude || echo none)"
-	for p in "mac:ryan@192.168.1.173:$HOME/.ssh/mac_ed25519" \
-		"y2:root@192.168.1.108:$HOME/.ssh/y2_ed25519"; do
-		name=${p%%:*}; rest=${p#*:}; host=${rest%%:*}; key=${rest#*:}
-		if timeout 10 ssh -o BatchMode=yes -o ConnectTimeout=6 -i "$key" "$host" true 2>/dev/null; then
+	for name in $(peer_all); do
+		host=$(peer_host "$name") || continue
+		key=$(peer_key "$name") || continue
+		if timeout 10 ssh -o BatchMode=yes -o ConnectTimeout=6 -o IdentitiesOnly=yes \
+			-i "$key" "$host" true 2>/dev/null; then
 			echo "$name reachable"
 		else
 			echo "$name unreachable"
