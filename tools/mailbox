@@ -194,7 +194,9 @@ cmd_peers() {
 
 cmd_selftest() {
 	tmp=$(mktemp -d)
-	export VPOD_MAILBOX_TEST=1 VPOD_MAILBOX_STATE=$tmp/state
+	# Pin the sender's name: the reply filename the test expects must not depend
+	# on which host runs the selftest.
+	export VPOD_MAILBOX_TEST=1 VPOD_MAILBOX_MACHINE=linux VPOD_MAILBOX_STATE=$tmp/state
 	VPOD_MAILBOX_COMMS=$tmp "$0" send mac "selftest first" >/dev/null || { echo "send failed"; rm -rf "$tmp"; exit 1; }
 	VPOD_MAILBOX_COMMS=$tmp "$0" send mac "selftest second" >/dev/null || { echo "second send failed"; rm -rf "$tmp"; exit 1; }
 	n=$(ls "$tmp"/peer-mac/*-to-mac*.md 2>/dev/null | wc -l | tr -d ' ')
