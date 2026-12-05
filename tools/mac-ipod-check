@@ -33,12 +33,19 @@ disk=$(diskutil list 2>/dev/null | awk '/Apple_HFS +IPOD/ {print $NF; exit}')
 say "disk=${disk:-none}"
 
 # com_apple_driver_iPodSBC is the Apple SCSI driver that makes the volume an
-# iPod rather than a generic USB disk. Its presence is kernel-side evidence.
-if ioreg -w0 -l -c com_apple_driver_iPodSBC 2>/dev/null | grep -q "Product Identification"; then
+# iPod rather than a generic USB disk. A loaded kext with no instance is not
+# evidence, so require an actual node with that IOClass.
+if ioreg -w0 -l -c com_apple_driver_iPodSBC 2>/dev/null | grep -q '"IOClass" = "com_apple_driver_iPodSBC"'; then
     say "ipod_driver=present"
 else
     say "ipod_driver=absent"
 fi
+
+# INQUIRY identity survives even when the iPod SCSI personality is not bound.
+usb_product=$(ioreg -p IOUSB -l -w0 2>/dev/null | awk -F'"' '/"USB Product Name"/ {print $4; exit}')
+usb_vendor=$(ioreg -p IOUSB -l -w0 2>/dev/null | awk -F'"' '/"USB Vendor Name"/ {print $4; exit}')
+usb_serial=$(ioreg -p IOUSB -l -w0 2>/dev/null | awk -F'"' '/"USB Serial Number"/ {print $4; exit}')
+say "usb=${usb_vendor:-none} ${usb_product:-none} serial=${usb_serial:-none}"
 
 if [ -f "$MOUNT/iPod_Control/iTunes/iTunesDB" ]; then
     hdr=$(xxd -l 4 -p "$MOUNT/iPod_Control/iTunes/iTunesDB" 2>/dev/null)
