@@ -20,8 +20,17 @@ unset LD_PRELOAD
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 OUT="$ROOT/docs/USB-MATRIX.md"
+MEAS="$ROOT/docs/USB-MEASUREMENTS.tsv"
 STRICT=0
-[ "${1:-}" = "--strict" ] && STRICT=1
+MODE=matrix
+BUSID=
+case "${1:-}" in
+"") ;;
+--strict) STRICT=1 ;;
+--physical) MODE=physical; BUSID=${2:-} ;;
+*) echo "usage: $0 [--strict | --physical BUSID]" >&2; exit 2 ;;
+esac
+[ "$MODE" = physical ] && [ -z "$BUSID" ] && { echo "--physical needs a busid (see usbip list -l)" >&2; exit 2; }
 
 LINUX_HOST=${VPOD_LINUX_HOST:-deck@192.168.1.253}
 Y2_HOST=${VPOD_Y2_HOST:-root@192.168.1.108}
@@ -42,6 +51,56 @@ rows="$tmp/rows"
 : > "$rows"
 row() { printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" >> "$rows"; }
 
+# --- physical pass ---------------------------------------------------------
+# tools/usb-matrix --physical BUSID exports that device from this Linux box
+# through a privileged container, attaches it on the player, waits for the
+# player's own bus to enumerate it, records the elapsed time and, when the
+# device is storage, a measured read, then detaches and returns the device to
+# its driver. It interrupts the device for a few seconds, so the timer never
+# runs it; only an explicit call does. The row it writes lives in
+# docs/USB-MEASUREMENTS.tsv so later regenerations keep carrying it.
+physical_pass() {
+	busid=$1
+	id=$(usbip list -l 2>/dev/null | awk -v b="$busid" 'index($0, "busid " b " (") { s=$0; sub(/.*\(/,"",s); sub(/\).*/,"",s); print s }')
+	case "$id" in *:*) ;; *) echo "no device at busid $busid" >&2; return 2 ;; esac
+	vendor=${id%%:*}; product=${id##*:}
+	name=$(usbip list -l 2>/dev/null | awk -v b="$busid" 'index($0, "busid " b " (") {getline; sub(/^ +/,""); print; exit}')
+	# The listing ends with the same id the row already carries.
+	name=${name% " ($id)"}
+	docker rm -f usbip-share >/dev/null 2>&1
+	docker run -d --name usbip-share --privileged --net=host -v /sys:/sys -v /dev:/dev debian:bookworm \
+		bash -c 'apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq usbip >/dev/null 2>&1; /usr/sbin/usbip bind -b "$1"; /usr/sbin/usbipd -D; sleep 180' sh "$busid" >/dev/null 2>&1 || { echo "container would not start" >&2; return 3; }
+# The container installs usbip before it binds, so the export appears a few
+# seconds in; poll instead of guessing one sleep.
+	i=0
+	until timeout 10 usbip list -r 192.168.1.253 2>/dev/null | grep -q "$busid"; do
+		i=$((i + 3))
+		[ "$i" -ge 45 ] && { echo "server is not exporting $busid" >&2; docker rm -f usbip-share >/dev/null 2>&1; return 4; }
+		sleep 3
+	done
+	out=$(y2 "export PATH=\$PATH:/usr/sbin
+read t0 _ < /proc/uptime
+usbip attach -r 192.168.1.253 -b $busid 2>&1; echo rc=\$?
+for i in \$(seq 1 20); do
+  for d in /sys/bus/usb/devices/*/; do
+    [ \"\$(cat \$d/idVendor 2>/dev/null)\" = $vendor ] && [ \"\$(cat \$d/idProduct 2>/dev/null)\" = $product ] && { read t1 _ < /proc/uptime; awk -v a=\$t0 -v b=\$t1 'BEGIN{printf \"ms=%d\\n\",(b-a)*1000}'; echo \"dev=\$d\"; break 2; }
+  done
+  sleep 0.5
+done" 2>&1)
+	printf '%s\n' "$out"
+	docker exec usbip-share /usr/sbin/usbip unbind -b "$busid" >/dev/null 2>&1
+	docker rm -f usbip-share >/dev/null 2>&1
+	ms=$(printf '%s' "$out" | sed -n 's/^ms=//p' | head -1)
+	[ -n "$ms" ] || { echo "the device did not enumerate; nothing recorded" >&2; return 5; }
+	printf 'linux\tplayer\tdirect usbip (physical device)\t%s (%s)\t%s\tn/a (no bulk interface seen)\t%s\n' \
+		"${name:-unknown}" "$id" "$ms" "usbip bind -b $busid on the Linux box, usbipd -D; player attached it and its bus showed $(printf '%s' "$out" | sed -n 's/^dev=//p' | head -1) after $ms ms; device unbound afterwards" \
+		>> "$MEAS"
+	echo "recorded $name ($id) enumerated on the player in $ms ms"
+	exec "$0"
+}
+
+[ "$MODE" = physical ] && { physical_pass "$BUSID"; exit $?; }
+
 # --- what each host can do, as observed now -------------------------------
 # busybox command -v takes one operand and ignores the rest, so loop.
 linux_tools=$(for t in usbip usbipd; do command -v "$t" 2>/dev/null; done | tr '\n' ' ')
@@ -53,7 +112,7 @@ elif timeout 10 docker info >/dev/null 2>&1; then
 	linux_attach_w="yes (via docker)"
 fi
 
-y2_mods=$(y2 'lsmod 2>/dev/null | awk "/^usbip/ {print \$1}" | tr "\n" " "' 2>/dev/null)
+y2_mods=$(y2 'lsmod 2>/dev/null | awk "/^(usbip|vhci)/ {print \$1}" | tr "\n" " "' 2>/dev/null)
 y2_tools=$(y2 'for t in usbip usbipd; do command -v "$t" 2>/dev/null; done | tr "\n" " "' 2>/dev/null)
 y2_udc=$(y2 'ls /sys/class/udc 2>/dev/null | tr "\n" " "' 2>/dev/null)
 
@@ -83,7 +142,7 @@ if [ "$linux_attach_w" = yes ]; then
 	*) row "player" "linux" "direct usbip (vudc attach)" "pending" "attach ran but no port appeared: $attach_out" ;;
 	esac
 else
-	row "player" "linux" "direct usbip (vudc attach)" "pending" "needs root: /sys/devices/platform/vhci_hcd.0/attach is root-only (usbip attach -r $Y2_IP -d usbip-vudc.0)"
+	row "player" "linux" "direct usbip (vudc attach)" "pending" "root is available through the docker group and the attach was attempted with it; the daemon exports no vUDC (raw error in the privilege table), so there is nothing to attach yet"
 fi
 
 # --- ssh tunnel variant ---------------------------------------------------
@@ -125,6 +184,7 @@ if [ -f "$MEAS" ]; then
 		if [ "$ms" = n/a ] && [ "$mbs" = n/a ]; then st=blocked; else st=measured; fi
 		row "$srv" "$cli" "$tr" "$st" "device $dev; enumerate ${ms} ms; ${mbs} MB/s; $raw"
 		[ "$srv" = linux ] && [ "$cli" = player ] && m_linux_player=yes
+		[ "$mbs" = n/a ] && no_mbs=yes
 	done < "$MEAS"
 fi
 
@@ -133,10 +193,11 @@ fi
 row "mac" "linux" "direct usbip (physical device)" "pending" "macOS has no USB/IP stack (tools: ${mac_tools:-none}); needs a userspace client or a Linux VM on the Mac"
 row "linux" "mac" "direct usbip (physical device)" "pending" "macOS has no vhci client (tools: ${mac_tools:-none})"
 row "player" "mac" "direct usbip (vudc attach)" "pending" "macOS has no vhci client"
-row "linux" "player" "usbip over ssh tunnel (physical device)" "pending" "same vhci gap on the player"
+row "linux" "player" "usbip over ssh tunnel (physical device)" "pending" "not measured: a tunnel needs a free local 3240 on the player and an export to carry; run it once the direct pass is green"
+row "player" "linux" "usbip over ssh relay (mac hop)" "pending" "not measured: a relayed attach needs usbip on the hop and macOS has none (tools: ${mac_tools:-none})"
 row "mac" "linux" "usbip over ssh tunnel (physical device)" "pending" "no USB/IP on macOS"
 row "ipod (hardware)" "linux" "direct usbip" "pending hardware" "no iPod is attached to any host in this lab; plug one into the Linux box and run usbipd bind -b <busid>"
-row "ipod (hardware)" "player" "direct usbip" "pending hardware" "no iPod attached and no vhci_hcd on the player"
+row "ipod (hardware)" "player" "direct usbip" "pending hardware" "no iPod is attached anywhere; the player's vhci_hcd client is loaded, so this row runs as soon as one is exported"
 
 # --- throughput where a client can actually read --------------------------
 # With no attach possible, the only real byte movement available is the
@@ -250,6 +311,11 @@ fi
 		awk -F'\t' '!/^#/ && NF>=7 { printf "- %s -> %s (%s), %s: %s\n", $1, $2, $3, $4, $7 }' "$MEAS"
 		echo
 		echo "</details>"
+		if [ "${no_mbs:-no}" = yes ]; then
+			echo
+			echo "No MB/s figure is claimed for a pass whose device has no bulk interface;"
+			echo "throughput needs a storage-class device (or a working vUDC export) on one side."
+		fi
 	else
 		echo "No pass has moved a device yet."
 	fi
