@@ -120,7 +120,7 @@ else
 fi" 2>/dev/null | tail -1)
 	[ -n "$mbs" ] || mbs="n/a (probe failed)"
 	printf 'linux\tplayer\tdirect usbip (physical device)\t%s (%s)\t%s\t%s\t%s\n' \
-		"${name:-unknown}" "$id" "$ms" "$mbs" "usbip bind -b $busid on the Linux box, usbipd -D; player attached it and its bus showed $dev after $ms ms; interface classes were read from $dev before any throughput claim; device unbound afterwards" \
+		"${name:-unknown}" "$id" "$ms" "$mbs" "LUN /var/tmp/vpod-lun/lun.img; usbip bind -b $busid on the Linux box, usbipd -D; player attached it and its bus showed $dev after $ms ms; interface classes were read from $dev before any throughput claim; device unbound afterwards" \
 		>> "$MEAS"
 	echo "recorded $name ($id) enumerated on the player in $ms ms"
 	exec "$0"
@@ -205,7 +205,7 @@ EOS
 		return 5
 	fi
 	printf 'linux\tplayer\tvirtual-gadget (dummy_hcd + f_mass_storage)\tIridium mass storage (1d6b:0104) as busid %s\t%s\t%s\t%s\n' \
-		"$busid" "$ms" "$mbs" "usbip bind -b $busid on the Linux box, usbipd -D; player: usbip attach -r 192.168.1.253 -b $busid; $(printf '%s' "$out" | tr '\n' ' ')" \
+		"$busid" "$ms" "$mbs" "usbip bind -b $busid on the Linux box, usbipd -D; player: usbip attach -r 192.168.1.253 -b $busid; /data/podium/bin/usb-bulk-client <node> 8; $(printf '%s' "$out" | tr '\n' ' ')" \
 		>> "$MEAS"
 	echo "recorded virtual gadget: ${ms} ms to enumerate, ${mbs} MB/s over the transport"
 	exec "$0"
@@ -215,6 +215,34 @@ EOS
 # hoisting: a call above the function is "command not found".
 [ "$MODE" = physical ] && { physical_pass "$BUSID"; exit $?; }
 [ "$MODE" = gadget ] && { gadget_pass; exit $?; }
+
+# --- physical bulk interfaces, parsed from sysfs --------------------------
+# A device is only a candidate for a throughput row if one of its interfaces
+# declares class 08 (mass storage). Guessing from a device name is how a
+# keyboard ends up in a storage test, so this is parsed, and the bus is checked
+# so a gadget on dummy_hcd is never written down as hardware.
+bulk="$tmp/bulk"
+: > "$bulk"
+scan_bulk() { # $1 host label, $2 optional ssh runner
+	for f in /sys/bus/usb/devices/*/bInterfaceClass; do
+		[ -f "$f" ] || continue
+		[ "$(cat "$f" 2>/dev/null)" = 08 ] || continue
+		d=$(basename "$(dirname "$f")"); dev=${d%%:*}
+		bus=$(cat "/sys/bus/usb/devices/$dev/busnum" 2>/dev/null)
+		hcd=$(readlink -f "/sys/bus/usb/devices/usb$bus" 2>/dev/null)
+		case "$hcd" in *dummy_hcd*|*vhci*) kind="virtual ($(printf '%s' "$hcd" | grep -o 'dummy_hcd\|vhci_hcd' | head -1))" ;; *) kind=physical ;; esac
+		printf '%s\t%s:%s %s\t%s\n' "$1" \
+			"$(cat "/sys/bus/usb/devices/$dev/idVendor" 2>/dev/null)" \
+			"$(cat "/sys/bus/usb/devices/$dev/idProduct" 2>/dev/null)" \
+			"$(cat "/sys/bus/usb/devices/$dev/product" 2>/dev/null)" "$kind"
+	done
+}
+scan_bulk linux >> "$bulk"
+y2 'for f in /sys/bus/usb/devices/*/bInterfaceClass; do [ -f "$f" ] || continue; [ "$(cat "$f" 2>/dev/null)" = 08 ] || continue; d=$(basename "$(dirname "$f")"); dev=${d%%:*}; bus=$(cat /sys/bus/usb/devices/$dev/busnum 2>/dev/null); hcd=$(readlink -f /sys/bus/usb/devices/usb$bus 2>/dev/null); case "$hcd" in *dummy_hcd*|*vhci*) k=virtual ;; *) k=physical ;; esac; printf "player\t%s:%s %s\t%s\n" "$(cat /sys/bus/usb/devices/$dev/idVendor 2>/dev/null)" "$(cat /sys/bus/usb/devices/$dev/idProduct 2>/dev/null)" "$(cat /sys/bus/usb/devices/$dev/product 2>/dev/null)" "$k"; done' >> "$bulk" 2>/dev/null
+mac 'ioreg -p IOUSB -l -w0 | grep "bInterfaceClass" | grep -c "= 8"' >"$tmp/macbulk" 2>/dev/null
+n=$(tr -dc 0-9 < "$tmp/macbulk")
+printf 'mac\t%s\t\n' "$(if [ "$n" = 0 ]; then echo 'no interface with bInterfaceClass 8'; else echo "$n interface(s) with bInterfaceClass 8"; fi)" >> "$bulk"
+
 
 # --- what each host can do, as observed now -------------------------------
 # busybox command -v takes one operand and ignores the rest, so loop.
@@ -398,6 +426,23 @@ fi
 	echo "| player | ${y2_tools:-none} | ${y2_mods:-none} (UDC: ${y2_udc:-none}) | n/a |"
 	echo "| mac | ${mac_tools:-none} | none | n/a |"
 	echo
+echo
+echo "## Physical bulk interfaces (class 08), parsed per host"
+echo
+if [ -s "$bulk" ]; then
+	echo "| Host | VID:PID and product | Bus |"
+	echo "| --- | --- | --- |"
+	awk -F'\t' '{ printf "| %s | %s | %s |\n", $1, $2, $3 }' "$bulk"
+	if ! awk -F'\t' '$3 == "physical" { found=1 } END { exit !found }' "$bulk"; then
+		echo
+		echo "No physical mass-storage interface is attached to any of the three hosts;"
+		echo "the only class-08 device present is the virtual gadget, and no MB/s below"
+		echo "comes from physical hardware."
+	fi
+else
+	echo "None found on any host."
+fi
+echo
 	echo "## Rows"
 	echo
 	echo "| Device host | Client host | Transport | State | Evidence |"
