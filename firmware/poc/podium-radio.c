@@ -1,5 +1,7 @@
 /*
- * podium-radio - the Bluetooth, Wi-Fi and audio-output menu of the vPod.
+ * podium-radio - the Quick Menu of the vPod: Bluetooth, Wi-Fi, wireless audio,
+ * the USB connection presented to the guest, and the microphone and FM radio
+ * accessories the layer feeds it.
  *
  * The iPod software has no radios, so these menus are Linux programs: the
  * guest asks for them with a hypercall (an injected Settings row in the iPod
@@ -36,11 +38,15 @@
 #include <unistd.h>
 
 #include "iridium-click.h"
+#include "iridium-theme.h"
 #include "podium-ui-font.h"
 
 #define PANEL_PATH "/dev/fb0"
 #define CTL "/usr/bin/podium-radio-ctl"
-#define CTL_TIMEOUT_MS 45000            /* no action may hold the panel forever */
+/* The native YouTube Music screen. IRIDIUM_YOUTUBE_BIN overrides it only for
+ * a host-side entry-point test; the production path is fixed. */
+#define YOUTUBE_BIN "/usr/bin/iridium-youtube"
+#define CTL_TIMEOUT_MS 30000            /* bounded wait; Menu cancels anytime */
 #define MAX_INPUTS 32
 #define MAX_ITEMS 64
 #define TITLE_H 40                      /* the Iridium menu's title bar, px */
@@ -48,19 +54,19 @@
 #define MARGIN 18                       /* its left and right text inset */
 #define SETTLE_MS 400                   /* keys still down from the press that opened the menu */
 
-/* Colours (XRGB8888): the Iridium menu's (see DESIGN.md), so these pages
- * read as part of it. */
-#define C_BACK      0xF4F5F7u           /* the light ground */
-#define C_TEXT      0x16181Cu
-#define C_DIM       0x5D636Cu           /* notes on the right, hints */
-#define C_OFF       0xA3A8B0u           /* rows that cannot be chosen */
-#define C_BAR_TOP   0xF1F2F4u           /* the title bar's gradient */
-#define C_BAR_BOT   0xD6D9DEu
-#define C_BAR_RULE  0x9EA3AAu
-#define C_SEL_TOP   0x4C95FFu           /* the selected row's gradient */
-#define C_SEL_BOT   0x1764DCu
-#define C_ONSEL     0xFFFFFFu
-#define C_FIELD     0xFFFFFFu
+/* Colours (XRGB8888) from the active Light or Dark theme (iridium-theme.h),
+ * matching the Iridium selector and Remote VNC panel palette. */
+#define C_BACK      (iridium_theme_current()->ground)
+#define C_TEXT      (iridium_theme_current()->ink)
+#define C_DIM       (iridium_theme_current()->ink_soft)
+#define C_OFF       (iridium_theme_current()->ink_off)
+#define C_BAR_TOP   (iridium_theme_current()->bar_top)
+#define C_BAR_BOT   (iridium_theme_current()->bar_bottom)
+#define C_BAR_RULE  (iridium_theme_current()->bar_rule)
+#define C_SEL_TOP   (iridium_theme_current()->sel_top)
+#define C_SEL_BOT   (iridium_theme_current()->sel_bottom)
+#define C_ONSEL     (iridium_theme_current()->on_sel)
+#define C_FIELD     (iridium_theme_current()->field)
 
 /* The panel: the mapped framebuffer and an off-screen copy that is drawn
  * into and copied over in one go, so a menu never flickers. */
@@ -72,6 +78,7 @@ static struct {
 } panel = { .fd = -1 };
 
 static int input_fd[MAX_INPUTS], input_count;
+static long long menu_opened_ms;        /* used to skip keys held at menu open */
 
 /* Test mode, for checking the layout on a computer: PODIUM_RADIO_TEST=dir
  * draws into memory and writes each presented picture to dir/NNN.ppm, and
@@ -263,6 +270,18 @@ static void inputs_open(void)
         if (fd >= 0)
             input_fd[input_count++] = fd;
     }
+    menu_opened_ms = now_ms();
+}
+
+/* Discard pending evdev events (e.g. after cancelling a long radio call). */
+static void inputs_drain(void)
+{
+    struct input_event ev[16];
+
+    for (int i = 0; i < input_count; i++) {
+        while (read(input_fd[i], ev, sizeof(ev)) > 0)
+            ;
+    }
 }
 
 /* Translate one evdev event into a menu key. The wheel's detents arrive as
@@ -293,7 +312,6 @@ static enum key translate(const struct input_event *ev)
 /* Wait up to timeout_ms (-1: no limit) for the next menu key. */
 static enum key key_wait(int timeout_ms)
 {
-    static long long opened;
     struct pollfd fds[MAX_INPUTS];
     long long end = timeout_ms < 0 ? 0 : now_ms() + timeout_ms;
 
@@ -314,8 +332,8 @@ static enum key key_wait(int timeout_ms)
         default: return K_BACK;
         }
     }
-    if (!opened)
-        opened = now_ms();
+    if (!menu_opened_ms)
+        menu_opened_ms = now_ms();
     for (;;) {
         int wait = -1;
         if (end) {
@@ -337,17 +355,14 @@ static enum key key_wait(int timeout_ms)
             n = read(input_fd[i], ev, sizeof(ev));
             for (ssize_t k = 0; k + (ssize_t)sizeof(*ev) <= n; k += (ssize_t)sizeof(*ev)) {
                 enum key key = translate(&ev[k / (ssize_t)sizeof(*ev)]);
-                if (key != K_NONE && now_ms() - opened >= SETTLE_MS)
+                if (key != K_NONE && now_ms() - menu_opened_ms >= SETTLE_MS)
                     return key;
             }
         }
     }
 }
 
-/* Run podium-radio-ctl with up to three arguments. stdin_text, if not NULL,
- * is written to its standard input (a Wi-Fi password: never in argv). Its
- * standard output goes to out (NUL-terminated, cut at size). Returns the
- * script's exit status, or -1 when it could not run or exceeded the cap. */
+/* Return milliseconds elapsed since start on CLOCK_MONOTONIC. */
 static long elapsed_ms(const struct timespec *start)
 {
     struct timespec now;
@@ -356,15 +371,24 @@ static long elapsed_ms(const struct timespec *start)
            (now.tv_nsec - start->tv_nsec) / 1000000;
 }
 
-static int ctl(char *out, size_t size, const char *stdin_text, const char *a,
-               const char *b, const char *c)
+/* Run podium-radio-ctl with up to three arguments. stdin_text, if not NULL,
+ * is written to its standard input (a Wi-Fi password: never in argv). Its
+ * standard output goes to out (NUL-terminated, cut at size). When cancellable
+ * is non-zero, pressing Menu/Back terminates the helper process group cleanly
+ * and returns -2 so long Bluetooth/Wi-Fi operations never strand the user.
+ * Returns the script's exit status, -2 on user cancel, or -1 on error/timeout. */
+static int ctl_run(char *out, size_t size, const char *stdin_text, const char *a,
+                   const char *b, const char *c, int cancellable)
 {
     int o[2], in[2];
     pid_t pid;
     size_t len = 0;
-    int status, timed_out = 0;
+    int status, timed_out = 0, cancelled = 0;
     struct timespec start;
+    long test_cancel_ms = -1;
 
+    if (cancellable && test_dir && getenv("PODIUM_RADIO_CANCEL"))
+        test_cancel_ms = 150;
     if (pipe2(o, O_CLOEXEC) < 0)
         return -1;
     if (pipe2(in, O_CLOEXEC) < 0) {
@@ -374,7 +398,7 @@ static int ctl(char *out, size_t size, const char *stdin_text, const char *a,
     }
     pid = fork();
     if (pid == 0) {
-        setpgid(0, 0);              /* the timeout kills the script and its tools */
+        setpgid(0, 0);              /* the timeout/cancel kills the script and its tools */
         dup2(in[0], STDIN_FILENO);
         dup2(o[1], STDOUT_FILENO);
         const char *tool = getenv("PODIUM_RADIO_CTL");    /* test mode: a stand-in */
@@ -392,41 +416,107 @@ static int ctl(char *out, size_t size, const char *stdin_text, const char *a,
         (void)w;
     }
     close(in[1]);
+    if (cancellable && !test_dir)
+        inputs_drain();
     clock_gettime(CLOCK_MONOTONIC, &start);
     for (;;) {
-        long left = CTL_TIMEOUT_MS - elapsed_ms(&start);
+        long elapsed = elapsed_ms(&start);
+        long left = CTL_TIMEOUT_MS - elapsed;
         if (left <= 0) {
             timed_out = 1;
             break;
         }
-        struct pollfd pfd = { .fd = o[0], .events = POLLIN };
-        int pr = poll(&pfd, 1, (int)left);
+        if (test_cancel_ms >= 0) {
+            long cleft = test_cancel_ms - elapsed;
+            if (cleft <= 0) {
+                cancelled = 1;
+                break;
+            }
+            if (cleft < left)
+                left = cleft;
+        }
+        struct pollfd fds[1 + MAX_INPUTS];
+        nfds_t nfds = 1;
+        fds[0].fd = o[0];
+        fds[0].events = POLLIN;
+        fds[0].revents = 0;
+        if (cancellable && !test_dir) {
+            for (int i = 0; i < input_count; i++) {
+                fds[nfds].fd = input_fd[i];
+                fds[nfds].events = POLLIN;
+                fds[nfds].revents = 0;
+                nfds++;
+            }
+        }
+        int pr = poll(fds, nfds, (int)left);
         if (pr < 0 && errno == EINTR)
             continue;
-        if (pr <= 0) {
-            timed_out = 1;          /* timeout or poll error: kill, never block */
+        if (pr == 0) {
+            if (test_cancel_ms >= 0 && elapsed_ms(&start) >= test_cancel_ms) {
+                cancelled = 1;
+                break;
+            }
+            timed_out = 1;          /* timeout: kill, never block */
             break;
         }
-        char scratch[256];
-        ssize_t n = read(o[0], len + 1 < size ? out + len : scratch,
-                         len + 1 < size ? size - len - 1 : sizeof(scratch));
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n <= 0)
+        if (pr < 0) {
+            timed_out = 1;
             break;
-        if (len + 1 < size)
-            len += (size_t)n;
+        }
+        for (nfds_t i = 1; i < nfds; i++) {
+            struct input_event ev[16];
+            ssize_t kn;
+            if (!(fds[i].revents & POLLIN))
+                continue;
+            kn = read(fds[i].fd, ev, sizeof(ev));
+            for (ssize_t k = 0; k + (ssize_t)sizeof(*ev) <= kn; k += (ssize_t)sizeof(*ev)) {
+                enum key key = translate(&ev[k / (ssize_t)sizeof(*ev)]);
+                if (key == K_BACK && now_ms() - menu_opened_ms >= SETTLE_MS) {
+                    cancelled = 1;
+                    break;
+                }
+            }
+            if (cancelled)
+                break;
+        }
+        if (cancelled)
+            break;
+        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+            char scratch[256];
+            ssize_t n = read(o[0], len + 1 < size ? out + len : scratch,
+                             len + 1 < size ? size - len - 1 : sizeof(scratch));
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                break;
+            if (len + 1 < size)
+                len += (size_t)n;
+        }
     }
     if (size)
         out[len < size ? len : size - 1] = 0;
-    close(o[0]);
-    if (timed_out && pid > 0) {
-        kill(-pid, SIGKILL);
+    if ((cancelled || timed_out) && pid > 0) {
+        /* Try SIGTERM first so shell traps clean up bluetoothctl/FIFOs, then SIGKILL. */
+        kill(-pid, SIGTERM);
+        struct pollfd pfd = { .fd = o[0], .events = POLLIN };
+        if (poll(&pfd, 1, 200) <= 0)
+            kill(-pid, SIGKILL);
+        close(o[0]);
         waitpid(pid, &status, 0);
+        if (cancelled && !test_dir)
+            inputs_drain();
+        return cancelled ? -2 : -1;
     }
-    if (pid < 0 || timed_out || waitpid(pid, &status, 0) < 0)
+    close(o[0]);
+    if (pid < 0 || waitpid(pid, &status, 0) < 0)
         return -1;
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+static int ctl(char *out, size_t size, const char *stdin_text, const char *a,
+               const char *b, const char *c)
+{
+    return ctl_run(out, size, stdin_text, a, b, c, 0);
 }
 
 /* The message an action ended with: "error<TAB>why" gives why, else NULL. */
@@ -475,9 +565,17 @@ static void message(const char *title, const char *body, int wait_ms)
     }
     if (wait_ms > 0)
         text_f(&UI_SMALL, MARGIN, panel.height - 16, "Menu: back", C_DIM, max);
+    else if (wait_ms < 0)
+        text_f(&UI_SMALL, MARGIN, panel.height - 16, "Menu: cancel", C_DIM, max);
     panel_present();
     if (wait_ms > 0)
         key_wait(wait_ms);
+}
+
+/* Draw a cancellable "please wait" screen while a background radio action runs. */
+static void busy_message(const char *title, const char *body)
+{
+    message(title, body, -1);
 }
 
 /* Split a tab-separated line in place into at most max fields (empty fields
@@ -654,16 +752,18 @@ static int enter_text(const char *title, char *out, size_t size)
     }
 }
 
-/* Run an action with a "please wait" screen, then show its result briefly.
- * Returns 1 when it succeeded. */
+/* Run an action with a cancellable "please wait" screen, then show any failure.
+ * Returns 1 when it succeeded, 0 when cancelled or failed. */
 static int act(const char *busy_title, const char *busy_text, const char *stdin_text,
                const char *a, const char *b, const char *c)
 {
     char out[2048];
-    message(busy_title, busy_text, 0);
-    int rc = ctl(out, sizeof(out), stdin_text, a, b, c);
+    busy_message(busy_title, busy_text);
+    int rc = ctl_run(out, sizeof(out), stdin_text, a, b, c, 1);
     if (rc == 0)
         return 1;
+    if (rc == -2)                       /* user pressed Menu to cancel */
+        return 0;
     const char *why = ctl_error(out);
     message("Not done", why ? why : "The radio service did not answer.", 5000);
     return 0;
@@ -830,8 +930,11 @@ static void wifi_page(void)
                 on ? "off" : "on", NULL);
             found[0] = 0;
         } else if (it[k].tag == -2) {
-            message("Searching", "Searching for networks...", 0);
-            ctl(found, sizeof(found), NULL, "wifi-scan", NULL, NULL);
+            busy_message("Searching", "Searching for networks...");
+            if (ctl_run(found, sizeof(found), NULL, "wifi-scan", NULL, NULL, 1) == -2) {
+                found[0] = 0;
+                continue;
+            }
             if (!found[0])
                 message("Wi-Fi", "No networks found.", 2500);
         } else if (it[k].tag == -3) {
@@ -900,8 +1003,8 @@ static void wireless_page(void)
         if (k < 0 || it[k].tag == -4)
             return;
         if (it[k].tag == -2) {
-            message("Searching", "Looking for AirPlay, DLNA and Cast receivers...", 0);
-            ctl(list, sizeof(list), NULL, "wireless-list", NULL, NULL);
+            busy_message("Searching", "Looking for AirPlay, DLNA and Cast receivers...");
+            ctl_run(list, sizeof(list), NULL, "wireless-list", NULL, NULL, 1);
             continue;
         }
         if (it[k].tag == -5) {
@@ -934,7 +1037,7 @@ static void output_now(char *out, size_t size)
         state[strcspn(state, "\r\n")] = 0;
         char *name = strrchr(state, '\t') ? strrchr(state, '\t') + 1 : state + 7;   /* sending<TAB>protocol<TAB>name */
         while (*name == ' ') name++;
-        snprintf(out, size, "%s", *name ? name : "Network");
+        snprintf(out, size, "%.*s", (int)(size - 1), *name ? name : "Network");
         return;
     }
     ctl(route, sizeof(route), NULL, "route", NULL, NULL);
@@ -1021,8 +1124,8 @@ static void output_page(void)
         if (k < 0 || it[k].tag == 'Q')
             return;
         if (it[k].tag == 'S') {
-            message("Searching", "Looking for AirPlay, DLNA and Cast receivers...", 0);
-            ctl(net, sizeof(net), NULL, "wireless-list", NULL, NULL);
+            busy_message("Searching", "Looking for AirPlay, DLNA and Cast receivers...");
+            ctl_run(net, sizeof(net), NULL, "wireless-list", NULL, NULL, 1);
             continue;
         }
         if (it[k].tag == 'A' || it[k].tag == 'L') {
@@ -1125,149 +1228,181 @@ static void usb_page(void)
     }
 }
 
-/* Poll YouTube device-code authorization and display verification URL + code. */
-static void yt_sign_in_page(void)
-{
-    if (!act("YouTube Sign-In", "Requesting device code...", NULL, "yt-login", NULL, NULL))
-        return;
-    for (;;) {
-        char out[512] = "", *f[3] = { "", "", "" };
-        ctl(out, sizeof(out), NULL, "yt-login-state", NULL, NULL);
-        fields(out, f, 3);
-        const char *st = f[0][0] ? f[0] : "pending";
-        const char *code = f[1];
-        const char *url = f[2][0] ? f[2] : "https://www.google.com/device";
-
-        if (!strcmp(st, "authorized")) {
-            message("YouTube Sign-In", "Signed in to YouTube Music.", 1800);
-            return;
-        }
-        if (!strcmp(st, "error") || !strcmp(st, "expired")) {
-            message("YouTube Sign-In", "Sign-in failed or code expired.", 2200);
-            return;
-        }
-
-        char body[512];
-        if (code[0]) {
-            snprintf(body, sizeof(body),
-                     "Go to:\n%s\n\nEnter code: %s\n\nWaiting for sign-in... (Menu: back)",
-                     url, code);
-        } else {
-            snprintf(body, sizeof(body),
-                     "Requesting sign-in code...\nStatus: %s\n\nMenu: back", st);
-        }
-        message("YouTube Sign-In", body, 0);
-        if (key_wait(800) == K_BACK)
-            return;
-    }
-}
-
-/* Browse authorized YouTube playlists and trigger background download. */
-static void yt_playlists_page(void)
-{
-    char out[4096] = "";
-    message("My Playlists", "Loading playlists...", 0);
-    if (ctl(out, sizeof(out), NULL, "yt-playlists", NULL, NULL) != 0) {
-        const char *why = ctl_error(out);
-        message("My Playlists", why ? why : "Sign in first with Sign in with code.", 2200);
-        return;
-    }
-
-    struct item it[33];
-    char ids[32][64];
-    int n = 0, psel = 0;
-    char *line = out;
-    while (line && *line && n < 32) {
-        char *next = strchr(line, '\n');
-        if (next)
-            *next++ = 0;
-        char *f[3] = { "", "0", "" };
-        if (line[0] && fields(line, f, 3) >= 2 && f[0][0]) {
-            char note[24];
-            snprintf(ids[n], sizeof(ids[n]), "%s", f[0]);
-            snprintf(note, sizeof(note), "%s", f[1][0] ? f[1] : "");
-            add(it, &n, 1, n, strcmp(f[0], "LL") == 0 ? "liked" : note,
-                f[2][0] ? f[2] : f[0]);
-        }
-        line = next;
-    }
-    if (n == 0) {
-        message("My Playlists", "No playlists found.", 1800);
-        return;
-    }
-    add(it, &n, 1, -1, NULL, "Back");
-    int k = choose("My Playlists", it, n, &psel);
-    if (k < 0 || it[k].tag < 0 || it[k].tag >= 32)
-        return;
-    if (act("My Playlists", "Starting playlist download...", NULL, "yt-dl-playlist", ids[it[k].tag], NULL))
-        message("My Playlists", "Downloading playlist in background.", 2000);
-}
-
-/* YouTube Music download and playlist sync menu. */
+/* Open the native YouTube Music screen. A missing binary is an explicit
+ * error: the Quick Menu must not silently substitute the old download menu,
+ * because that produced a different login/search/playlist flow from the one
+ * the owner selected. The child owns the panel while it runs; this program
+ * keeps its mapping but does not draw until it returns. */
 static void youtube_page(void)
 {
+    const char *bin = getenv("IRIDIUM_YOUTUBE_BIN");
+    pid_t pid;
+    int status = 0;
+
+    if (!bin || !bin[0])
+        bin = YOUTUBE_BIN;
+    if (access(bin, X_OK) != 0) {
+        message("YouTube Music",
+                "The YouTube Music screen is not installed. Install the player package.",
+                4500);
+        return;
+    }
+    pid = fork();
+    if (pid == 0) {
+        execl(bin, bin, (char *)NULL);
+        _exit(127);
+    }
+    if (pid < 0) {
+        message("YouTube Music", "Could not start the YouTube Music screen.", 3500);
+        return;
+    }
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        ;
+    inputs_drain();
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        message("YouTube Music", "The YouTube Music screen closed unexpectedly.", 3500);
+}
+
+/* The value of one "name<TAB>value" line in a verb's output, or def. The
+ * value runs to the end of its line, so the caller copies it with a width. */
+static const char *ctl_field(const char *out, const char *name, const char *def)
+{
+    size_t len = strlen(name);
+
+    for (const char *p = out; *p; ) {
+        if (!strncmp(p, name, len) && p[len] == '\t')
+            return p + len + 1;
+        p += strcspn(p, "\n");
+        if (*p)
+            p++;
+    }
+    return def;
+}
+
+/* The USB connection and accessory page of the Quick Menu.
+ *
+ * What the port looks like from outside is the layer's choice, not the guest's:
+ * a computer that mounts the iPod disk, a charger that only powers the player,
+ * an iAP dock accessory (over the guest's own USB, 1:1), an iAP accessory on
+ * the adapted serial cable, or a USB sound card for a computer. The foreground
+ * system has to be able to drive what it is given, so Rockbox — which speaks
+ * mass storage and HID only — is refused every iAP role here instead of being
+ * handed a port it cannot use. The choice is written by podium-radio-ctl and
+ * read by the runtime and the USB daemon, which is why this page never touches
+ * the port itself. The two accessory rows present or withdraw the microphone
+ * and FM radio the layer feeds into the guest's own audio input. */
+static void present_page(void)
+{
+    static const struct { const char *id; const char *label; const char *note; } modes[] = {
+        { "computer", "Computer",    "disk or sync" },
+        { "charge",   "Charger",     "power only" },
+        { "dock",     "iAP dock",    "guest USB 1:1" },
+        { "serial",   "iAP cable",   "adapted serial" },
+        { "audio",    "USB audio",   "sound card" },
+    };
     int sel = 0;
+
     for (;;) {
-        char out[512], *f[3] = { "", "", "" };
-        struct item it[10];
-        int n = 0;
+        char out[256], acc[256], label[32];
+        char *f[3];
+        struct item it[12];
+        int n = 0, k, mic_on, fm_on, freq, mic_ok, fm_ok;
+        const char *mode, *guest;
+        int ipod;
 
         out[0] = 0;
-        ctl(out, sizeof(out), NULL, "yt-state", NULL, NULL);
-        fields(out, f, 3);
-        const char *tool = f[0][0] ? f[0] : "missing";
-        const char *auth = f[1][0] ? f[1] : "public";
-        const char *saved = f[2][0] ? f[2] : "0";
+        ctl(out, sizeof(out), NULL, "present", NULL, NULL);
+        f[0] = f[1] = "";
+        fields(out, f, 2);
+        mode = f[0][0] ? f[0] : "computer";
+        guest = f[1][0] ? f[1] : "ipod";
+        ipod = strcmp(guest, "ipod") == 0;
 
-        add(it, &n, 0, 0, tool, "yt-dlp");
-        add(it, &n, 0, 0, auth, "Account");
-        add(it, &n, 1, 'l', NULL, "Sign in with code");
-        add(it, &n, 1, 'm', NULL, "My playlists");
-        add(it, &n, 1, 'f', NULL, "Search & download song");
-        add(it, &n, 1, 'u', NULL, "Download URL");
-        add(it, &n, 1, 'p', saved, "Sync saved playlists");
-        add(it, &n, 1, 's', NULL, "Sync library now");
-        add(it, &n, 1, 'q', NULL, "Done");
+        acc[0] = 0;
+        ctl(acc, sizeof(acc), NULL, "acc-state", NULL, NULL);
+        mic_on = !strncmp(ctl_field(acc, "mic", "off"), "on", 2);
+        fm_on = !strncmp(ctl_field(acc, "fm", "off"), "on", 2);
+        mic_ok = !strncmp(ctl_field(acc, "mic_available", "0"), "1", 1);
+        fm_ok = !strncmp(ctl_field(acc, "fm_available", "0"), "1", 1);
+        freq = atoi(ctl_field(acc, "freq", "98500"));
+        snprintf(label, sizeof(label), "%.1f MHz", freq / 1000.0);
 
-        int k = choose("YouTube Music", it, n, &sel);
-        if (k < 0 || it[k].tag == 'q')
+        for (int i = 0; i < 5; i++)
+            add(it, &n, 1, i, !strcmp(modes[i].id, mode) ? "Active" : modes[i].note,
+                "%s", modes[i].label);
+        add(it, &n, 1, 100, mic_on ? "On" : mic_ok ? "Off" : "No mic path",
+            "Microphone accessory");
+        add(it, &n, 1, 101, fm_on ? "On" : fm_ok ? "Off" : "No tuner",
+            "FM radio accessory");
+        add(it, &n, 1, 102, label, "FM frequency");
+        add(it, &n, 1, 103, NULL, "Done");
+
+        k = choose("USB connection", it, n, &sel);
+        if (k < 0 || it[k].tag == 103)
             return;
-        if (it[k].tag == 'l') {
-            yt_sign_in_page();
-        } else if (it[k].tag == 'm') {
-            yt_playlists_page();
-        } else if (it[k].tag == 'f') {
-            char q[128] = "";
-            if (enter_text("Search YouTube", q, sizeof(q)) && q[0]) {
-                if (act("YouTube Music", "Fetching top match...", NULL, "yt-search", q, NULL))
-                    message("YouTube Music", "Track added to library.", 2000);
+        int tag = it[k].tag;
+        if (tag >= 0 && tag < 5) {
+            const char *id = modes[tag].id;
+            /* The guest is told why, not just refused: a dimmed row that does
+             * nothing looks like a bug on a player. */
+            if (!ipod && (strcmp(id, "dock") == 0 || strcmp(id, "serial") == 0)) {
+                message(strcmp(id, "dock") == 0 ? "No iAP dock" : "No iAP cable",
+                        "Rockbox has no iAP support. Choose Computer, Charger, "
+                        "or run the iPod software for accessories.", 6000);
+                continue;
             }
-        } else if (it[k].tag == 'u') {
-            char u[256] = "";
-            if (enter_text("YouTube URL", u, sizeof(u)) && u[0]) {
-                if (act("YouTube Music", "Downloading audio...", NULL, "yt-url", u, NULL))
-                    message("YouTube Music", "Added to library.", 2000);
+            if (strcmp(id, mode) == 0)
+                continue;               /* already the active connection */
+            act("USB connection", "Switching the port...", NULL, "present-set", id, NULL);
+        } else if (tag == 100) {
+            act("Microphone", mic_on ? "Withdrawing the microphone..."
+                                     : "Presenting the microphone...",
+                NULL, "acc-mic", mic_on ? "off" : "on", NULL);
+        } else if (tag == 101) {
+            act("FM radio", fm_on ? "Withdrawing the radio..." : "Presenting the radio...",
+                NULL, "acc-fm", fm_on ? "off" : "on", NULL);
+        } else if (tag == 102) {
+            char text[16], khz[16];
+            if (!enter_text("FM frequency (MHz)", text, sizeof(text)))
+                continue;
+            int want = (int)(atof(text) * 1000.0 + 0.5);
+            if (want < 87500 || want > 108000) {
+                message("FM frequency", "Enter a station between 87.5 and 108.0 MHz.", 5000);
+                continue;
             }
-        } else if (it[k].tag == 'p') {
-            if (act("YouTube Music", "Starting playlist sync...", NULL, "yt-sync", NULL, NULL))
-                message("YouTube Music", "Sync running in background.", 2000);
-        } else if (it[k].tag == 's') {
-            if (act("Sync Library", "Updating iTunesDB & views...", NULL, "library-sync", NULL, NULL))
-                message("Sync Library", "Library updated.", 1800);
+            snprintf(khz, sizeof(khz), "%d", want);
+            if (act("FM radio", "Tuning...", NULL, "acc-fm", "on", khz))
+                message("FM radio", "The radio accessory is on.", 1500);
         }
     }
 }
 
-/* The top page: quick access to radios, audio outputs, USB & Sync, and YouTube. */
+/* The top page: the Quick Menu over the radios, audio output, the USB
+ * connection and the accessories the layer presents to the guest. */
 static void top_page(void)
 {
     int sel = 0;
     for (;;) {
-        char route[256];
+        char route[256], acc[256];
         struct item it[12];
         int n = 0;
+        int fm_on;
 
         output_now(route, sizeof(route));
+        acc[0] = 0;
+        ctl(acc, sizeof(acc), NULL, "acc-state", NULL, NULL);
+        fm_on = !strncmp(ctl_field(acc, "fm", "off"), "on", 2);
+        /* The iPod software's own Radio menu is the radio once the virtual
+         * remote is attached: a second entry here would be a competing radio
+         * that plays the same tuner, from a menu the owner did not ask for.
+         * The row exists only while there is no Radio to open, and when the
+         * remote is on it says where the radio went instead of acting. The
+         * wireless page keeps the switch that withdraws the remote. */
+        if (fm_on)
+            add(it, &n, 1, 0, "Open it there", "Radio");
+        else
+            add(it, &n, 1, 'f', "Off", "Connect FM");
+        add(it, &n, 1, 'c', NULL, "USB connection");
         add(it, &n, 1, 'b', NULL, "Bluetooth");
         add(it, &n, 1, 'w', NULL, "Wi-Fi");
         add(it, &n, 1, 's', NULL, "Wireless audio");
@@ -1275,9 +1410,24 @@ static void top_page(void)
         add(it, &n, 1, 'y', NULL, "YouTube Music");
         add(it, &n, 1, 'a', route, "Music plays on");
         add(it, &n, 1, 'q', NULL, "Done");
-        int k = choose("Quick Access", it, n, &sel);
+        int k = choose("Quick Menu", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
             return;
+        if (it[k].tag == 'f') {
+            /* One row for the whole radio-remote experience: the virtual iAP
+             * accessory is what makes the retail firmware show its native FM
+             * menu, so the action is more than an audio source. */
+            if (act("Connect FM", fm_on ? "Disconnecting the radio remote..."
+                                         : "Attaching the virtual iPod Radio Remote...",
+                    NULL, "acc-fm", fm_on ? "off" : "on", NULL))
+                message(fm_on ? "Disconnect FM" : "Connect FM",
+                        fm_on ? "The radio remote is disconnected."
+                              : "The radio remote is connected. Open Radio in the "
+                                "iPod menus; this menu hands the radio over to it.",
+                        2500);
+        }
+        if (it[k].tag == 'c')
+            present_page();
         if (it[k].tag == 'b')
             bluetooth_page();
         if (it[k].tag == 'w')
@@ -1316,6 +1466,7 @@ static void usb_screen(const char *guest)
 int main(int argc, char **argv)
 {
     signal(SIGPIPE, SIG_IGN);
+    iridium_tz_apply();
     /* End with the front end: a menu left behind would hold the keys. */
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     test_dir = getenv("PODIUM_RADIO_TEST");
@@ -1337,6 +1488,8 @@ int main(int argc, char **argv)
         wireless_page();
     else if (argc > 1 && !strcmp(argv[1], "usb"))
         usb_page();
+    else if (argc > 1 && !strcmp(argv[1], "present"))
+        present_page();
     else if (argc > 1 && !strcmp(argv[1], "youtube"))
         youtube_page();
     else

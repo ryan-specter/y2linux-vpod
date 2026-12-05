@@ -2,40 +2,49 @@
 # podium-usb: present the vPod drive to a computer over USB (disk mode).
 #
 # Usage:
-#   podium-usb disk on [IMAGE]   export IMAGE (default: the vPod drive) as a
-#                                USB mass-storage disk, beside the existing
-#                                USB network (SSH) and MTP functions
-#   podium-usb ipod on [IMAGE]   as "disk on", but the computer sees an iPod
-#                                Video (USB and SCSI identity) so iTunes
-#                                offers to sync it
+#   podium-usb disk on [IMAGE] [MODE]
+#                                export IMAGE (default: the vPod drive) as a
+#                                USB mass-storage disk and nothing else, the
+#                                one device a real iPod's disk mode presents.
+#                                MODE is the system the disk stands in for
+#                                ("ipod", "rockbox", "rockbox:<id>"); with
+#                                no MODE Linux's own identity is used, which
+#                                is what the desktop's plain disk is
+#   podium-usb ipod on [IMAGE]   as "disk on" with MODE ipod: the computer
+#                                sees an iPod Video (USB and SCSI identity)
+#                                so iTunes offers to sync it
 #   podium-usb disk off          remove the disk and resume the iPod system
 #   podium-usb desktop-disk on   export disk while staying in the desktop session
 #   podium-usb desktop-ipod on   export iPod Sync disk while staying in desktop
 #   podium-usb desktop-off       detach USB disk and remount for desktop/MTP
-#   podium-usb guest on [MODE]   an iPod system is starting: the port belongs
-#                                to it. The computer sees the iPod (Apple's
-#                                identity for the iPod software, a plain
-#                                disk for Rockbox) with no medium yet, and
-#                                no MTP or USB network (the network stays
-#                                only with usb-keep-network). When the
-#                                computer uses it, podium-usbd inserts the
-#                                drive (disk mode) or hands the port to the
-#                                guest's own USB.
-#   podium-usb guest off         the iPod system stopped: MTP and the
-#                                network come back
+#   podium-usb guest off         clean up a guest marker an older daemon left
+#                                (while a guest runs the port is the runtime's
+#                                bridge's, or unbound; Linux's gadget with its
+#                                MTP and network must not be bound)
 #   podium-usb status            show the gadget's functions and the disk
 #   podium-usb identity list     the iPod models a computer can be shown
 #   podium-usb identity show     the model currently selected
 #   podium-usb identity set NAME remember a model for the next disk mode
 #   podium-usb serial show       the Apple hardware serial shown to sync hosts
-#   podium-usb serial set S|auto set or clear a custom Apple serial number
+#   podium-usb serial set S|auto set the Apple serial, or the model's automatic one
+#   podium-usb serial heal       replace a serial that names another model
 #   podium-usb write-sysinfo DIR write Device/SysInfo and SysInfoExtended under DIR
+#   podium-usb trace             count the disk commands the guest answered
 #
 # How it works. Y2Linux runs one composite USB gadget (configfs, gadget "y2")
 # whose configuration c.1 carries the USB network link (ecm.usb0, used for
 # SSH) and MTP (ffs.mtp). The kernel has the mass-storage function built in;
 # "disk on" adds an instance named mass_storage.vpod to the same
 # configuration.
+#
+# What a computer sees is the whole point of this file, so it follows the
+# hardware: an iPod's disk mode is a mass-storage device with Apple's ids and
+# nothing else on the port. A USB network interface beside it would be
+# Linux's SSH, which no iPod ever presented, and a computer that enumerates
+# one shows a network adapter next to the iPod (or, on a Mac, may bind a
+# network driver to it). MTP shows the same card through a second protocol
+# and gives two writers. Both are taken out, always, and only Linux's own
+# mode has them; `podium-usb check` is the test for it.
 #
 # The disk and the running iPod system must never use the image at the same
 # time: two writers on one FAT file system corrupt it. "disk on" therefore
@@ -50,9 +59,9 @@
 #
 # In disk mode the computer sees only the disk, as with a real iPod: MTP is
 # taken out (it shows the same microSD card, and two writers corrupt it), and
-# so is the USB network unless /data/podium/usb-keep-network exists. "disk
-# off" puts them back. podium-usbd switches modes by itself when a computer
-# is connected or disconnected.
+# so is the USB network, always: a network adapter is Linux's SSH and no iPod
+# has one. "disk off" puts them back. podium-usbd switches modes by itself
+# when a computer is connected or disconnected.
 set -u
 
 GADGET=${PODIUM_GADGET_DIR:-/sys/kernel/config/usb_gadget/y2}
@@ -71,14 +80,15 @@ SINGLE_LUN_FLAG=${PODIUM_SINGLE_LUN_FILE:-/data/podium/usb-single-lun}
 KERNEL_MSC_FLAG=${PODIUM_KERNEL_MSC_FILE:-/data/podium/usb-kernel-msc}
 DRYRUN=${PODIUM_USB_DRYRUN:-0}
 DEFAULT_IMAGE=/media/sd/.vpod/iPod.img     # the vPod drive (podium-drive)
-SAVED_LINKS=/run/podium-usb.links   # the functions taken out for disk mode
-# Present (empty file): keep the USB network (SSH) beside the disk, for
-# development. Absent (the default): the computer sees only the disk, as with
-# a real iPod; MTP is always taken out, because it shows the same card.
-KEEP_NETWORK=/data/podium/usb-keep-network
-STATE=/run/podium-usb.disk          # holds the exported image while on
-GUEST=/run/podium-usb.guest         # holds the guest's mode while the port is the guest's
-SAVED_ID=/run/podium-usb.id         # the gadget's own vendor/product while
+SAVED_LINKS=${PODIUM_LINKS_FILE:-/run/podium-usb.links}   # the functions taken out for disk mode
+# Present while the runtime's raw-gadget bridge holds the controller: the
+# guest's own USB is on the port and Linux's gadget must stay unbound.
+BRIDGE_FILE=${PODIUM_BRIDGE_FILE:-/run/podium-usb-bridge}
+STATE=${PODIUM_STATE_FILE:-/run/podium-usb.disk}   # holds the exported image while on
+DISK_MODE=${PODIUM_DISK_MODE_FILE:-/run/podium-usb.disk-mode}  # the system the disk stands in for
+CHARGE_MARK=${PODIUM_CHARGE_FILE:-/run/podium-usb.charge}      # present while the port is charge-only
+GUEST=${PODIUM_GUEST_FILE:-/run/podium-usb.guest}  # a leftover guest marker from an older daemon
+SAVED_ID=${PODIUM_SAVED_ID_FILE:-/run/podium-usb.id}   # the gadget's own vendor/product while
                                     # it shows the iPod identity
 # The iPod the computer is shown.
 #
@@ -95,22 +105,49 @@ SAVED_ID=/run/podium-usb.id         # the gadget's own vendor/product while
 IDENTITY_FILE=${PODIUM_IDENTITY_FILE:-/data/podium/usb-identity}
 GUID_FILE=${PODIUM_FIREWIRE_GUID_FILE:-/data/podium/firewire-guid}
 SERIAL_FILE=${PODIUM_SERIAL_FILE:-/data/podium/apple-serial}
+# An explicit `serial set X` leaves its number here, so `serial heal` can tell
+# the owner's real device from a number this script derived and never replace
+# it.
+SERIAL_PIN_FILE=${PODIUM_SERIAL_PIN_FILE:-$SERIAL_FILE.pin}
 IPOD_VENDOR=0x05ac
+# The model record, one field per thing a sync host reads. They are set
+# together by identity_profile() and nowhere else, because a computer compares
+# them: the USB device descriptor (product id and serial), the disk's SCSI
+# INQUIRY, the Checkpoint plist (FamilyID, UpdaterFamilyID, BuildID,
+# VisibleBuildID, DBVersion, GUID) and iPod_Control/Device/SysInfo. Any one of
+# them naming another model leaves a device that mounts as a disk but is not
+# offered for syncing.
 IDENTITY=video
 IDENTITY_NAME="iPod Video (5G)"
 IPOD_PRODUCT=0x1209
 IPOD_INQUIRY="Apple   iPod            1.62"
 MODEL_NUM_STR="MA002"
-BOARD_HW_NAME="iPod M26"
-FAMILY_ID=5
+BOARD_HW_NAME="iPod M25"
 HW_REV="0x000B0000"
-SERIAL_SUFFIX="SZ9"
+FAMILY_ID=6
+UPDATER_FAMILY_ID=13
+FIRMWARE_VERSION="1.3"
+BUILD_ID_INT=20086784    # 0x01308000
+DB_VERSION=1             # iTunesDB with no track hash
+VOLUME_FORMAT="HFS+"
 
 # Print a message and exit with status 1.
 die() { echo "podium-usb: $*" >&2; exit 1; }
 
 # The controller the gadget is bound to (needed to bind it again).
 udc_name() { cat "$GADGET/UDC" 2>/dev/null; }
+
+# 1 while the active configuration has at least one linked function. A
+# configfs gadget with an empty configuration cannot start (the kernel rejects
+# it with "needs at least one function", -22), so rebind() must never keep
+# writing the UDC name in that state: the repeated probe used to run once a
+# second for 30 seconds and left the whole port stalled while a Mac retried.
+config_has_functions() {
+    for link in "$CONFIG"/*; do
+        [ -L "$link" ] && return 0
+    done
+    return 1
+}
 
 # Unbind, run the given command, bind again to the same controller.
 #
@@ -122,12 +159,20 @@ udc_name() { cat "$GADGET/UDC" 2>/dev/null; }
 #   unbound (a replug was the only way back). It is paused for the change,
 #   not killed: the device rule forbids killing it.
 rebind() {
+    if [ "$DRYRUN" = 1 ]; then
+        "$@"
+        return $?
+    fi
     udc=$(udc_name)
     [ -n "$udc" ] || udc=$(ls /sys/class/udc | head -1)
     paused=
+    # The daemon's readiness supervisor restarts it, so it is paused too:
+    # otherwise it rebinds the gadget the moment the controller is free
+    # (2026-12-03: the raw bridge then failed with EBUSY and the computer
+    # saw the platform's gadget with an empty disk instead of the guest).
     for p in /proc/[0-9]*; do
         case "$(tr '\0' ' ' 2>/dev/null < "$p/cmdline")" in
-        *"y2-platform service-daemon"*|*umtprd*)
+        *"y2-platform service-daemon"*|*"platform-supervise"*|*umtprd*)
             kill -STOP "${p#/proc/}" 2>/dev/null && paused="$paused ${p#/proc/}"
             ;;
         esac
@@ -136,6 +181,11 @@ rebind() {
     echo "" > "$GADGET/UDC" 2>/dev/null
     "$@"
     rc=$?
+    if [ "$rc" -ne 0 ] || ! config_has_functions; then
+        echo "podium-usb: not binding an empty or failed configuration" >&2
+        for p in $paused; do kill -CONT "$p" 2>/dev/null; done
+        return 1
+    fi
     i=0
     while [ "$(udc_name)" != "$udc" ] && [ "$i" -lt 30 ]; do
         echo "$udc" > "$GADGET/UDC" 2>/dev/null
@@ -144,8 +194,20 @@ rebind() {
         i=$((i + 1))
     done
     for p in $paused; do kill -CONT "$p" 2>/dev/null; done
-    [ "$(udc_name)" = "$udc" ] || die "could not bind the gadget to $udc"
-    if [ -f "$SAVED_ID" ]; then
+    # A bind that did not take is a recoverable export failure, not a fatal
+    # command error: return to the caller so it can detach, release the port
+    # and restart Iridium. Exiting here skipped that cleanup and left the
+    # selector stopped with an empty configuration, which is the frozen panel
+    # a Mac connection used to cause.
+    if [ "$(udc_name)" != "$udc" ]; then
+        echo "podium-usb: could not bind the gadget to $udc" >&2
+        return 1
+    fi
+    # The post-bind identity check belongs to the iPod modes. A sound card is
+    # not an iPod: forcing Apple's vendor id back would make the computer look
+    # for an iPod driver over a UAC1 function. AUDIO_ID is set by attach_audio
+    # in this same shell, so it is visible here after the bind.
+    if [ -f "$SAVED_ID" ] && [ -z "${AUDIO_ID:-}" ]; then
         got_vid=$(cat "$GADGET/idVendor" 2>/dev/null || :)
         got_ser=$(cat "$STRINGS/serialnumber" 2>/dev/null || :)
         if [ "$got_vid" != "$IPOD_VENDOR" ] || [ -z "$got_ser" ]; then
@@ -189,11 +251,23 @@ start_msc() {
     load_identity
     guid=$(firewire_guid | tr -d '\r\n')
     serial=$(apple_serial | tr -d '\r\n')
-    rev=${IPOD_INQUIRY##* }
-    write_checkpoint_xml "$CHECKPOINT_FILE"
+    # The SCSI answer is part of the presentation, not a constant: a Rockbox
+    # disk that answered as "Apple iPod" would be shown to iTunes as an iPod
+    # while its owner asked for a plain disk. presentation() sets these with
+    # the USB ids so the two can never disagree.
+    rev=${MSC_REV:-1.00}
+    vendor=${MSC_VENDOR:-Linux   }
+    product=${MSC_PRODUCT:-vPod Disk       }
+    serial=${MSC_SERIAL:-}
+    # Only the retail software has an Apple checkpoint/SysInfo record; a
+    # Rockbox disk must not carry one.
+    if [ -n "${MSC_CHECKPOINT:-}" ]; then
+        write_checkpoint_xml "$MSC_CHECKPOINT"
+        set -- "$@" --checkpoint "$MSC_CHECKPOINT"
+    fi
     if [ "$DRYRUN" = 1 ]; then
-        printf 'DRYRUN podium-msc --ffs %s --state %s --vendor Apple    --product iPod             --rev %s --serial %s --guid %s --checkpoint %s' \
-            "$FFS_MNT" "$MSC_STATE" "$rev" "$serial" "$guid" "$CHECKPOINT_FILE"
+        printf 'DRYRUN podium-msc --ffs %s --state %s --vendor %s --product %s --rev %s --serial %s --guid %s' \
+            "$FFS_MNT" "$MSC_STATE" "$vendor" "$product" "$rev" "$serial" "$guid"
         for a in "$@"; do printf ' %s' "$a"; done
         printf '\n'
         return 0
@@ -202,8 +276,8 @@ start_msc() {
     mkdir -p "$FFS_FUNC" "$FFS_MNT" "$MSC_STATE" || return 1
     mountpoint -q "$FFS_MNT" 2>/dev/null || mount -t functionfs ipod "$FFS_MNT" || return 1
     "$MSC_BIN" --ffs "$FFS_MNT" --state "$MSC_STATE" \
-        --vendor "Apple   " --product "iPod            " --rev "$rev" \
-        --serial "$serial" --guid "$guid" --checkpoint "$CHECKPOINT_FILE" \
+        --vendor "$vendor" --product "$product" --rev "$rev" \
+        --serial "$serial" --guid "$guid" \
         "$@" >/dev/null 2>&1 &
     i=0
     while [ "$i" -lt 50 ]; do
@@ -212,7 +286,11 @@ start_msc() {
         i=$((i + 1))
     done
     [ -f "$MSC_STATE/ready" ] || { stop_msc; return 1; }
-    ln -s "$FFS_FUNC" "$CONFIG/ffs.ipod" 2>/dev/null || [ -e "$CONFIG/ffs.ipod" ]
+    # A stale link from a previous failed start would make ln fail and leave
+    # the configuration with no linked function even after a fresh msc is
+    # ready. Clear it, then require the new link to exist.
+    rm -f "$CONFIG/ffs.ipod"
+    ln -s "$FFS_FUNC" "$CONFIG/ffs.ipod" || return 1
 }
 
 # Unmount SD_MNT before exporting SD_DEV as LUN1 when safe to do so.
@@ -253,36 +331,77 @@ restore_sd_mount() {
 }
 
 # Take the other functions out of the configuration (remembering them), so
-# that the computer sees only the disk: MTP always, the network unless
-# KEEP_NETWORK exists.
+# that the computer sees only the disk. Every function goes, including the
+# USB network: an interface that no iPod has must not be on the port while the
+# port is presenting one, whichever mode asked for the disk. Nothing here is
+# conditional, because a conditional is how the network used to stay beside
+# an iPod presentation (the usb-keep-network file, which nothing writes any
+# more and which this deliberately ignores).
+#
+# The scan runs every time, not only the first: a crash between the record and
+# the removal, or the platform daemon rebinding its gadget and linking the
+# network again, would otherwise leave ecm.* on an iPod's port for the rest of
+# the session, because a "already taken out" short-circuit trusts a record
+# that no longer describes the configuration.
 solo() {
-    [ -f "$SAVED_LINKS" ] && return 0     # already taken out (guest mode); keep the first record
-    : > "$SAVED_LINKS"
+    [ -f "$SAVED_LINKS" ] || : > "$SAVED_LINKS"
+    removed_net=
     for link in "$CONFIG"/*; do
         [ -L "$link" ] || continue
         name=${link##*/}
         case "$name" in
         mass_storage.vpod|ffs.ipod) continue;;
-        ecm.*|rndis.*|ncm.*)
-            # Keep the USB network interface only when both KEEP_NETWORK is
-            # present and podium-flags allows USB SSH.
-            if [ -e "$KEEP_NETWORK" ] && { [ ! -x /usr/bin/podium-flags ] || /usr/bin/podium-flags allow usb >/dev/null 2>&1; }; then
-                continue
-            fi;;
+        ecm.*|rndis.*|ncm.*) removed_net="$removed_net $name";;
         esac
         # the function by its absolute path: the link itself is relative
-        printf '%s %s\n' "$name" "$GADGET/functions/$name" >> "$SAVED_LINKS"
+        grep -q "^$name " "$SAVED_LINKS" 2>/dev/null || printf '%s %s\n' "$name" "$GADGET/functions/$name" >> "$SAVED_LINKS"
         rm -f "$link"
     done
+    [ -z "$removed_net" ] || echo "podium-usb: the USB network is out$removed_net: an iPod's port has no network interface" >&2
 }
 
 # Put the functions that solo() took out back into the configuration.
+#
+# The record is the primary source, but it can be lost (a crash between
+# removing a link and writing the record), and a lost entry would leave the
+# platform's MTP or network out until the next boot. The gadget's own function
+# directory is the truth, so every function that is not one of ours and is not
+# linked yet comes back too; ours (the disk shapes and the sound card) belong
+# to the caller that added them and are never brought back here.
 unsolo() {
-    [ -f "$SAVED_LINKS" ] || return 0
+    [ -f "$SAVED_LINKS" ] || : > "$SAVED_LINKS"
     while read -r name target; do
+        [ -n "$name" ] || continue
         [ -e "$CONFIG/$name" ] || ln -s "$target" "$CONFIG/$name"
     done < "$SAVED_LINKS"
+    for dir in "$GADGET"/functions/*; do
+        [ -d "$dir" ] || continue
+        name=${dir##*/}
+        case "$name" in
+        mass_storage.vpod|ffs.ipod|uac1.usb0) continue ;;
+        esac
+        [ -e "$CONFIG/$name" ] || ln -s "$dir" "$CONFIG/$name"
+    done
     rm -f "$SAVED_LINKS"
+}
+
+# The functions linked into the one configuration, one per line, in the order
+# the computer enumerates them.
+linked_functions() {
+    for link in "$CONFIG"/*; do
+        [ -L "$link" ] && basename "$link"
+    done
+}
+
+# Who presents the port now: the guest's own stack (the bridge), an iPod
+# system's identity, Linux's disk standing in for one, or Linux itself. This
+# is what decides whether the functions below are an iPod presentation or the
+# platform's own mode, so it reads the same state files the daemons write.
+port_owner() {
+    if [ -f "$BRIDGE_FILE" ]; then echo bridge
+    elif [ -f "$STATE" ]; then echo "disk:$(cat "$DISK_MODE" 2>/dev/null || echo disk)"
+    elif [ -f "$GUEST" ]; then echo "guest:$(cat "$GUEST" 2>/dev/null)"
+    else echo linux; fi
 }
 
 # Add the mass-storage function for $1 (and optional dual LUN mode $2) to the configuration.
@@ -309,7 +428,7 @@ attach() {
         fi
         return 0
     fi
-    mkdir -p "$FUNC" || return 1
+    mkdir -p "$FUNC" "$FUNC/lun.0" || return 1   # the kernel creates lun.0 with the instance; a leftover instance may not have it
     echo 1 > "$FUNC/lun.0/removable"        # shown as a removable disk
     echo 0 > "$FUNC/lun.0/ro"
     echo 0 > "$FUNC/lun.0/cdrom"
@@ -359,30 +478,100 @@ valid_serial() {
     esac
 }
 
-# Deterministic 11-character Apple serial number: 8K<Y><WW><UUU><SERIAL_SUFFIX>.
-# Uses SERIAL_FILE if the owner configured a valid explicit serial; otherwise
-# derives one stably from the hardware FireWire GUID + active profile suffix.
-apple_serial() {
-    load_identity
-    if [ -s "$SERIAL_FILE" ]; then
-        custom=$(tr -d ' \t\r\n' < "$SERIAL_FILE" | tr a-z A-Z)
-        if valid_serial "$custom"; then
-            printf '%s\n' "$custom"
-            return 0
-        fi
+# Write the serial the runner and the gadget read, creating the directory when
+# the path has one (a bare file name is a file in the current directory).
+serial_save() {
+    case "$SERIAL_FILE" in */*) mkdir -p "${SERIAL_FILE%/*}" 2>/dev/null || return 1 ;; esac
+    printf '%s\n' "$1" > "$SERIAL_FILE"
+}
+
+# The model record a serial has to agree with, one line per model: the
+# suffixes Apple's "Identify your iPod model" page lists for the family, then
+# the years and weeks the model was built in as year/first/last triplets.
+# One record so the two halves cannot drift apart. A serial carries its model:
+# the old generator gave a late-2006 Video a week five months before the model
+# shipped, and a suffix from another family is not this device.
+# MC297's run continues past 2010 because Apple sold the 160 GB classic until
+# 2014 and service units were built into 2015 (a real one is Q251607Y9ZU).
+# Apple lists no per-model suffix for the nano 4G/5G, so only their window is
+# constrained.
+serial_record() {
+    case "$MODEL_NUM_STR" in
+    MA002)  echo "SZ9 WEC WED WEG WEH WEL|5 41 52 6 1 38" ;;                    # Oct 2005 - Sep 2006
+    MA446)  echo "VQM V9M V9N|6 36 52 7 1 38" ;;                                  # black 30 GB, Sep 2006 - Sep 2007
+    MA450)  echo "V9R V9S V95 V96 WUC|6 36 52 7 1 38" ;;                           # black 80 GB, Sep 2006 - Sep 2007
+    MA079)  echo "TDS TDU|5 26 40" ;;                                           # colour display, Jun-Oct 2005
+    MB147)  echo "Y5N YMU YMV YMX|7 36 52 8 1 36" ;;                            # Sep 2007 - Sep 2008
+    MC297)  echo "9ZU|9 36 52 0 1 52 1 1 52 2 1 52 3 1 52 4 1 52 5 1 52" ;;     # Sep 2009 - 2015
+    MB261)  echo "YOP YOR YXR YXT YXV YXX|7 36 52 8 1 36" ;;                    # Sep 2007 - Sep 2008
+    MB598)  echo "|8 36 52 9 1 36" ;;                                           # Sep 2008 - Sep 2009
+    MC027)  echo "|9 36 52 0 1 38" ;;                                           # Sep 2009 - Sep 2010
+    *)      echo "|6 1 52 7 1 52 8 1 52 9 1 52" ;;
+    esac
+}
+
+# True when serial $1 names this model: any two-character factory prefix
+# (real iPods also came from Q2, not only 8K), a suffix Apple lists for the
+# family, and a manufacture week inside the model's production run.
+serial_matches_model() {
+    s=$(printf '%s' "$1" | tr a-z A-Z)
+    [ ${#s} -eq 11 ] || return 1
+    case "$s" in [0-9A-Z][0-9A-Z]*) ;; *) return 1 ;; esac
+    y=$(printf '%s' "$s" | cut -c3)
+    w=$(printf '%s' "$s" | cut -c4-5)
+    suffix=$(printf '%s' "$s" | cut -c9-11)
+    case "$w" in ''|*[!0-9]*) return 1 ;; esac
+    w=${w#0}
+    [ -n "$w" ] || return 1
+    rec=$(serial_record)
+    sfx=${rec%%|*}
+    if [ -n "$sfx" ]; then
+        found=
+        for known in $sfx; do [ "$known" = "$suffix" ] && found=1; done
+        [ -n "$found" ] || return 1
     fi
+    set -- ${rec#*|}
+    while [ $# -ge 3 ]; do
+        [ "$1" = "$y" ] && [ "$w" -ge "$2" ] && [ "$w" -le "$3" ] && return 0
+        shift 3
+    done
+    return 1
+}
+
+# Deterministic 11-character Apple serial number: 8K<Y><WW><UUU><PPP>.
+# The suffix comes from the model's family and the year/week from a run the
+# model was actually built in, so the number names the model the firmware is
+# for; the unit characters come from the FireWire GUID, so the same player
+# keeps one number per model. A generated number has no Apple coverage record
+# (the "Purchase Date Not Validated" sample is a real device's); what it fixes
+# is the device's own consistency, which a host can check.
+auto_serial() {
     guid=$(firewire_guid | tr -d '\r\n')
-    hex=$(printf '%s-%s' "$guid" "$IDENTITY" | hash256_hex)
-    printf '%s' "$hex" | awk -v suf="$SERIAL_SUFFIX" '{
+    hex=$(printf '%s' "$guid" | hash256_hex)
+    rec=$(serial_record)
+    printf '%s' "$hex" | awk -v sfx="${rec%%|*}" -v weeks="${rec#*|}" '{
         b34 = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ"
-        y = 6 + (strtonum_hex(substr($0, 1, 2)) % 4)
-        ww = 1 + (strtonum_hex(substr($0, 3, 2)) % 52)
-        c1 = substr(b34, (strtonum_hex(substr($0, 5, 2)) % 34) + 1, 1)
-        c2 = substr(b34, (strtonum_hex(substr($0, 7, 2)) % 34) + 1, 1)
-        c3 = substr(b34, (strtonum_hex(substr($0, 9, 2)) % 34) + 1, 1)
-        printf "8K%d%02d%s%s%s%s\n", y, ww, c1, c2, c3, suf
+        n = split(weeks, W, " ")
+        if (n < 3) { W[1] = 6; W[2] = 1; W[3] = 52; n = 3 }
+        i = 3 * (hx(substr($0, 1, 2)) % int(n / 3))
+        y = W[i + 1]
+        lo = W[i + 2]
+        hi = W[i + 3]
+        ww = lo + (hx(substr($0, 3, 2)) % (hi - lo + 1))
+        c1 = substr(b34, (hx(substr($0, 5, 2)) % 34) + 1, 1)
+        c2 = substr(b34, (hx(substr($0, 7, 2)) % 34) + 1, 1)
+        c3 = substr(b34, (hx(substr($0, 9, 2)) % 34) + 1, 1)
+        m = split(sfx, S, " ")
+        if (m > 0) {
+            p = S[(hx(substr($0, 11, 2)) % m) + 1]
+        } else {
+            p = substr(b34, (hx(substr($0, 11, 2)) % 34) + 1, 1) \
+                substr(b34, (hx(substr($0, 13, 2)) % 34) + 1, 1) \
+                substr(b34, (hx(substr($0, 15, 2)) % 34) + 1, 1)
+        }
+        printf "8K%d%02d%s%s%s%s\n", y, ww, c1, c2, c3, p
     }
-    function strtonum_hex(s,    i, n, c, d) {
+    function hx(s,    i, n, c, d) {
         n = 0
         for (i = 1; i <= length(s); i++) {
             c = substr(s, i, 1)
@@ -392,6 +581,22 @@ apple_serial() {
         }
         return n
     }'
+}
+
+# The serial shown to sync hosts: an explicit serial from the pin file or
+# SERIAL_FILE when it is valid (the owner's choice, not this script's),
+# otherwise the model's automatic one.
+apple_serial() {
+    load_identity
+    for f in "$SERIAL_PIN_FILE" "$SERIAL_FILE"; do
+        [ -s "$f" ] || continue
+        custom=$(tr -d ' \t\r\n' < "$f" | tr a-z A-Z)
+        if valid_serial "$custom"; then
+            printf '%s\n' "$custom"
+            return 0
+        fi
+    done
+    auto_serial
 }
 
 # Fill the identity variables for the profile in $1. "auto" resolves from
@@ -409,31 +614,49 @@ identity_profile() {
         *) IDENTITY=video ;;
         esac
     fi
+    # The model record. FamilyID groups the hardware; UpdaterFamilyID names
+    # the firmware revision inside that group and is the only field that tells
+    # the 5G, 5G Rev A and 5.5G apart, which all report FamilyID 6. Apple's own
+    # update images are numbered by UpdaterFamilyID, and the Checkpoint must
+    # carry both or a host reads a device that never shipped. The Classic's
+    # FamilyID is 11, not 6: 6 is the Video family. INQUIRY's revision field is
+    # 1.62 on both the Video and the Classic and does not carry the firmware
+    # version, so the version lives in FIRMWARE_VERSION.
     IDENTITY_NAME="iPod Video (5G)"
     IPOD_PRODUCT=0x1209
     IPOD_INQUIRY="Apple   iPod            1.62"
     MODEL_NUM_STR="MA002"
-    BOARD_HW_NAME="iPod M26"
-    FAMILY_ID=5
-    BUILD_ID_INT=20086784    # 0x01308000 (iPod Video 1.3)
+    BOARD_HW_NAME="iPod M25"
     HW_REV="0x000B0000"
-    SERIAL_SUFFIX="SZ9"
+    FAMILY_ID=6
+    UPDATER_FAMILY_ID=13
+    FIRMWARE_VERSION="1.3"
+    BUILD_ID_INT=20086784    # 0x01308000
+    DB_VERSION=1
+    VOLUME_FORMAT="HFS+"
     case "$IDENTITY" in
     video)   ;;
-    video55) IDENTITY_NAME="iPod Video (5.5G)"; IPOD_INQUIRY="Apple   iPod            1.71"
-             MODEL_NUM_STR="MA446"; BOARD_HW_NAME="iPod M26"; FAMILY_ID=5; BUILD_ID_INT=20086784; HW_REV="0x000B0000"; SERIAL_SUFFIX="V9K" ;;
-    photo)   IDENTITY_NAME="iPod Photo"; IPOD_PRODUCT=0x1204; IPOD_INQUIRY="Apple   iPod            1.20"
-             MODEL_NUM_STR="MA079"; BOARD_HW_NAME="iPod P98"; FAMILY_ID=4; BUILD_ID_INT=18874368; HW_REV="0x00060000"; SERIAL_SUFFIX="SAZ" ;;
-    classic6) IDENTITY_NAME="iPod Classic (6G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            1.00"
-             MODEL_NUM_STR="MB147"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=6; BUILD_ID_INT=16908288; HW_REV="0x00130000"; SERIAL_SUFFIX="Y5N" ;;
-    classic7) IDENTITY_NAME="iPod Classic (7G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            2.05"
-             MODEL_NUM_STR="MC297"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=6; BUILD_ID_INT=33882112; HW_REV="0x00130000"; SERIAL_SUFFIX="9ZS" ;;
+    video55) IDENTITY_NAME="iPod Video (5.5G)"; IPOD_INQUIRY="Apple   iPod            1.62"
+             MODEL_NUM_STR="MA450"; BOARD_HW_NAME="iPod M25"; FAMILY_ID=6; UPDATER_FAMILY_ID=20
+             FIRMWARE_VERSION="1.1.2"; BUILD_ID_INT=20086784; HW_REV="0x000B0010" ;;
+    photo)   IDENTITY_NAME="iPod Photo"; IPOD_PRODUCT=0x1204; IPOD_INQUIRY="Apple   iPod            1.62"
+             MODEL_NUM_STR="MA079"; BOARD_HW_NAME="iPod P98"; FAMILY_ID=5; UPDATER_FAMILY_ID=11
+             FIRMWARE_VERSION="1.2.1"; BUILD_ID_INT=18874368; HW_REV="0x00060000" ;;
+    classic6) IDENTITY_NAME="iPod Classic (6G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            1.62"
+             MODEL_NUM_STR="MB147"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=11; UPDATER_FAMILY_ID=24
+             FIRMWARE_VERSION="1.1.2"; BUILD_ID_INT=16908288; HW_REV="0x00130000"; DB_VERSION=3 ;;
+    classic7) IDENTITY_NAME="iPod Classic (7G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            1.62"
+             MODEL_NUM_STR="MC297"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=11; UPDATER_FAMILY_ID=38
+             FIRMWARE_VERSION="2.0.5"; BUILD_ID_INT=33882112; HW_REV="0x00130000"; DB_VERSION=3 ;;
     nano3)   IDENTITY_NAME="iPod nano (3G)"; IPOD_PRODUCT=0x1262; IPOD_INQUIRY="Apple   iPod            1.00"
-             MODEL_NUM_STR="MB261"; BOARD_HW_NAME="iPod N72"; FAMILY_ID=7; BUILD_ID_INT=18022400; HW_REV="0x00120000"; SERIAL_SUFFIX="Y0P" ;;
+             MODEL_NUM_STR="MB261"; BOARD_HW_NAME="iPod N72"; FAMILY_ID=7; UPDATER_FAMILY_ID=26
+             FIRMWARE_VERSION="1.00"; BUILD_ID_INT=18022400; HW_REV="0x00120000"; DB_VERSION=3 ;;
     nano4)   IDENTITY_NAME="iPod nano (4G)"; IPOD_PRODUCT=0x1263; IPOD_INQUIRY="Apple   iPod            1.00"
-             MODEL_NUM_STR="MB598"; BOARD_HW_NAME="iPod N78"; FAMILY_ID=15; BUILD_ID_INT=17039360; HW_REV="0x00140000"; SERIAL_SUFFIX="37P" ;;
+             MODEL_NUM_STR="MB598"; BOARD_HW_NAME="iPod N78"; FAMILY_ID=15; UPDATER_FAMILY_ID=31
+             FIRMWARE_VERSION="1.00"; BUILD_ID_INT=17039360; HW_REV="0x00140000"; DB_VERSION=3 ;;
     nano5)   IDENTITY_NAME="iPod nano (5G)"; IPOD_PRODUCT=0x1265; IPOD_INQUIRY="Apple   iPod            1.00"
-             MODEL_NUM_STR="MC027"; BOARD_HW_NAME="iPod N88"; FAMILY_ID=16; BUILD_ID_INT=16908288; HW_REV="0x00160000"; SERIAL_SUFFIX="71V" ;;
+             MODEL_NUM_STR="MC027"; BOARD_HW_NAME="iPod N88"; FAMILY_ID=16; UPDATER_FAMILY_ID=34
+             FIRMWARE_VERSION="1.00"; BUILD_ID_INT=16908288; HW_REV="0x00160000"; DB_VERSION=4 ;;
     *)       IDENTITY=video ;;
     esac
 }
@@ -454,19 +677,43 @@ save_identity() {
     echo "$IDENTITY" > "$IDENTITY_FILE"
 }
 
+# Save the gadget's own identity once, before any presentation replaces it
+# (guest mode may have set the iPod's already; saving again would record the
+# iPod as "our own" and Linux would come back as an iPod).
+save_own_identity() {
+    [ -f "$SAVED_ID" ] && return 0
+    {
+        cat "$GADGET/idVendor" "$GADGET/idProduct"
+        cat "$STRINGS/manufacturer" "$STRINGS/product" "$STRINGS/serialnumber"
+        [ -f "$GADGET/bcdUSB" ] && cat "$GADGET/bcdUSB" || echo ""
+        [ -f "$GADGET/bcdDevice" ] && cat "$GADGET/bcdDevice" || echo ""
+    } > "$SAVED_ID"
+}
+
+# A Rockbox build's own USB presentation: a plain mass-storage disk under the
+# identity Rockbox's own USB stack reports on an iPod (Apple's vendor id with
+# Rockbox's product string), with the same FireWire GUID as its serial. Linux
+# only stands in with this when the build's own stack did not answer the
+# computer, and a host must not be able to tell the two apart.
+ROCKBOX_VENDOR=0x05ac
+ROCKBOX_PRODUCT=0x1209
+rockbox_identity() {
+    [ "$DRYRUN" = 1 ] && return 0
+    save_own_identity
+    echo $ROCKBOX_VENDOR > "$GADGET/idVendor"
+    echo $ROCKBOX_PRODUCT > "$GADGET/idProduct"
+    [ -f "$GADGET/bcdUSB" ] && echo "0x0200" > "$GADGET/bcdUSB" 2>/dev/null || :
+    [ -f "$GADGET/bcdDevice" ] && echo "0x0001" > "$GADGET/bcdDevice" 2>/dev/null || :
+    echo "Rockbox" > "$STRINGS/manufacturer"
+    echo "Rockbox media player" > "$STRINGS/product"
+    printf '%s\n' "$(firewire_guid | tr -d '\r\n')" > "$STRINGS/serialnumber"
+    echo "podium-usb: the computer sees Rockbox's own mass-storage identity" >&2
+}
+
 ipod_identity() {
     load_identity
     [ "$DRYRUN" = 1 ] && return 0
-    # Save the gadget's own identity once (guest mode may have set the
-    # iPod's already; saving again would record the iPod as "our own").
-    if [ ! -f "$SAVED_ID" ]; then
-        {
-            cat "$GADGET/idVendor" "$GADGET/idProduct"
-            cat "$STRINGS/manufacturer" "$STRINGS/product" "$STRINGS/serialnumber"
-            [ -f "$GADGET/bcdUSB" ] && cat "$GADGET/bcdUSB" || echo ""
-            [ -f "$GADGET/bcdDevice" ] && cat "$GADGET/bcdDevice" || echo ""
-        } > "$SAVED_ID"
-    fi
+    save_own_identity
     echo $IPOD_VENDOR > "$GADGET/idVendor"
     echo $IPOD_PRODUCT > "$GADGET/idProduct"
     [ -f "$GADGET/bcdUSB" ] && echo "0x0200" > "$GADGET/bcdUSB" 2>/dev/null || :
@@ -482,7 +729,6 @@ ipod_identity() {
         echo "podium-usb: warning: serialnumber readback '$got' != '$guid'" >&2
         printf '%s\n' "$guid" > "$STRINGS/serialnumber"
     fi
-    [ -f "$FUNC/lun.0/inquiry_string" ] && echo "$IPOD_INQUIRY" > "$FUNC/lun.0/inquiry_string" 2>/dev/null || :
     echo "podium-usb: the computer sees $IDENTITY_NAME ($IPOD_VENDOR:$IPOD_PRODUCT)" >&2
 }
 own_identity() {
@@ -506,13 +752,21 @@ own_identity() {
     fi
 }
 
-# Write Apple SysInfoExtended / Checkpoint XML plist to $1.
+# Write the Apple Checkpoint plist (SysInfoExtended) to $1.
+#
+# $2 is the volume's file system the way a Checkpoint spells it, "HFS+" or
+# "FAT32"; empty means the profile's value, which is the vPod drive's. The
+# plist is the record a sync host reads over SCSI INQUIRY EVPD pages 0xC0 and
+# 0xC2+ and the one a Finder device agent parses, so every field has to
+# describe the same model as the USB descriptor, the disk's INQUIRY answer and
+# iPod_Control/Device/SysInfo.
 write_checkpoint_xml() {
     out=$1
+    fmt=${2:-}
     load_identity
-    guid=$(firewire_guid | tr -d '\r\n')
-    serial=$(apple_serial | tr -d '\r\n')
-    rev=${IPOD_INQUIRY##* }
+    [ -n "$fmt" ] || fmt=$VOLUME_FORMAT
+    cp_guid=$(firewire_guid | tr -d '\r\n')
+    cp_serial=$(apple_serial | tr -d '\r\n')
     mkdir -p "${out%/*}"
     cat > "$out.tmp" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -520,25 +774,39 @@ write_checkpoint_xml() {
 <plist version="1.0">
 <dict>
 	<key>FireWireGUID</key>
-	<string>$guid</string>
+	<string>$cp_guid</string>
 	<key>SerialNumber</key>
-	<string>$serial</string>
+	<string>$cp_serial</string>
 	<key>FamilyID</key>
 	<integer>$FAMILY_ID</integer>
 	<key>UpdaterFamilyID</key>
-	<integer>$FAMILY_ID</integer>
+	<integer>$UPDATER_FAMILY_ID</integer>
 	<key>BuildID</key>
 	<integer>$BUILD_ID_INT</integer>
 	<key>VisibleBuildID</key>
-	<string>$rev</string>
+	<string>$FIRMWARE_VERSION</string>
+	<key>DBVersion</key>
+	<integer>$DB_VERSION</integer>
 	<key>ProductType</key>
 	<string>$IDENTITY_NAME</string>
 	<key>VolumeFormat</key>
-	<string>FAT32</string>
+	<string>$fmt</string>
 </dict>
 </plist>
 EOF
     mv -f "$out.tmp" "$out"
+}
+
+# Name the file system of directory $1 the way a Checkpoint spells it.
+# Falls back to the profile's value when the volume cannot be identified, so a
+# Checkpoint written from a bare directory still names something.
+volume_format() {
+    t=$(stat -f -c %T "$1" 2>/dev/null) || t=
+    case "$t" in
+    hfs|hfsplus) echo "HFS+" ;;
+    msdos|vfat|fat) echo "FAT32" ;;
+    *) echo "${VOLUME_FORMAT:-HFS+}" ;;
+    esac
 }
 
 # Write /iPod_Control/Device/SysInfo and SysInfoExtended inside a mounted iPod
@@ -564,25 +832,102 @@ write_sysinfo() {
     done
     mkdir -p "$devdir"
 
-    rev=${IPOD_INQUIRY##* }
+    visible_rev=$FIRMWARE_VERSION
+    fmt=$(volume_format "$root")
     cat > "$devdir/SysInfo.tmp" <<EOF
 BoardHwName: $BOARD_HW_NAME
 pszSerialNumber: $serial
 ModelNumStr: $MODEL_NUM_STR
 FireWireGuid: 0x$guid
-BoardHwSwInterfaceRev: $HW_REV ($rev)
+BoardHwSwInterfaceRev: $HW_REV ($visible_rev)
 policyFlags: 0x00000001
 EOF
     mv -f "$devdir/SysInfo.tmp" "$devdir/SysInfo"
-    write_checkpoint_xml "$devdir/SysInfoExtended"
+    write_checkpoint_xml "$devdir/SysInfoExtended" "$fmt"
 }
 
 # Attach the disk for $1 and show the iPod identity.
-attach_ipod() { attach "$1" ipod && ipod_identity; }
+# Put the presentation of system $1 on the (unbound) gadget: USB ids, strings,
+# SCSI answer and mass-storage vendor/product, all set together so a fallback
+# cannot show one system's USB identity with another's SCSI answer. $2 is the
+# disk image, or empty for the "no medium" case.
+#
+# This is the one place the fallback presentations are defined, and the path
+# that runs is podium-usbd's disk mode (the guest's own stack is preferred and
+# never comes through here). "ipod" is the retail software, "rockbox*" any
+# build of that family; anything else keeps Linux's own identity, because the
+# desktop's plain disk is Linux's and claiming to be an iPod would be a lie a
+# sync tool acts on.
+presentation() {
+    # One record per system: the same vendor, product, revision and serial go
+    # to the kernel path (ids, strings, inquiry_string) and to the userspace
+    # disk's INQUIRY and Device Identification pages, so the two cannot
+    # disagree. MSC_CHECKPOINT is the Apple plist only the retail software has.
+    case "${1:-disk}" in
+    ipod)
+        ipod_identity
+        MSC_VENDOR="Apple   "
+        MSC_PRODUCT="iPod            "
+        MSC_REV=${IPOD_INQUIRY##* }
+        MSC_SERIAL=$(apple_serial | tr -d '\r\n')
+        MSC_CHECKPOINT=$CHECKPOINT_FILE
+        ;;
+    rockbox*)
+        rockbox_identity
+        # Rockbox answers INQUIRY with its own vendor and product and a 1.00
+        # revision, and reports the player's FireWire GUID as its serial; its
+        # disk must not look like an Apple iPod to a host, and it has no
+        # SysInfoExtended to describe.
+        MSC_VENDOR="Rockbox "
+        MSC_PRODUCT="media player    "
+        MSC_REV="1.00"
+        MSC_SERIAL=$(firewire_guid | tr -d '\r\n')
+        MSC_CHECKPOINT=
+        ;;
+    *)
+        # A plain disk is Linux's, so it says so; the desktop's Sync disk is
+        # not an iPod and must not be announced as one.
+        MSC_VENDOR="Linux   "
+        MSC_PRODUCT="vPod Disk       "
+        MSC_REV="1.00"
+        MSC_SERIAL=
+        MSC_CHECKPOINT=
+        ;;
+    esac
+}
+
+# The SCSI answer a host reads from the disk. It is written after the disk
+# function exists (the file lives inside the instance, which detach() removes),
+# and it must agree with the USB identity set by presentation(): an INQUIRY
+# that still says "Apple iPod" under Rockbox's ids, or the reverse, is how a
+# host decides it is looking at the wrong device.
+inquiry_apply() {
+    [ -d "$FUNC/lun.0" ] || return 0
+    case "${1:-}" in
+    ipod)        echo "$IPOD_INQUIRY" > "$FUNC/lun.0/inquiry_string" ;;
+    rockbox*)    printf '%-8s%-16s%-4s\n' "Rockbox" "media player" "1.00" > "$FUNC/lun.0/inquiry_string" ;;
+    esac
+    return 0
+}
+
+# The disk function plus the presentation of system $2. The identity is
+# applied before the function exists (the kernel reads it at enumeration) and
+# the SCSI answer after it, because that file is part of the instance.
+attach_for() {
+    presentation "$2"
+    attach "$1" "$2" || return 1
+    inquiry_apply "$2"
+}
+
+# The desktop's Sync disk is the retail software's device.
+attach_ipod() { attach_for "$1" ipod; }
 
 # Remove the mass-storage function from the configuration.
 detach() {
     rm -f "$CONFIG/ffs.ipod" "$CONFIG/mass_storage.vpod"
+    # The sound-card link belongs to `podium-usb audio on|off`; taking it out
+    # here would leave /run/podium-usb.audio claiming a role with no function.
+    [ -f /run/podium-usb.audio ] || rm -f "$CONFIG/uac1.usb0"
     stop_msc
     umount "$FFS_MNT" 2>/dev/null || :
     rmdir "$FFS_FUNC" 2>/dev/null || :
@@ -591,28 +936,64 @@ detach() {
     own_identity
     unsolo
     restore_sd_mount
-    rm -f "$GUEST"
+    rm -f "$GUEST" "$DISK_MODE"
     return 0
 }
 
-# Guest mode: the mass-storage function with no medium (the drive is still
-# the guest's), the iPod identity for the iPod software, and the other
-# functions out. $1 is the guest's mode.
-attach_guest() {
-    attach "" "$1" || return 1
-    case "$1" in ipod) ipod_identity;; esac
+# The port arbiter (podium-port): one owner of the USB device controller.
+# Without it the older guards (the disk and bridge state files) still apply.
+PORT_BIN=${PODIUM_PORT_BIN:-/usr/bin/podium-port}
+port_check() { [ -x "$PORT_BIN" ] || return 0; "$PORT_BIN" check "$1" >/dev/null 2>&1; }
+port_why() { [ -x "$PORT_BIN" ] && "$PORT_BIN" check "$1" 2>&1 | sed 's/^refused: //'; }
+port_claim() { [ -x "$PORT_BIN" ] || return 0; "$PORT_BIN" claim "$1" "$2" "${3:-}" >/dev/null; }
+port_release() { [ -x "$PORT_BIN" ] && "$PORT_BIN" release "$1" >/dev/null 2>&1; }
+
+# A USB sound card for a computer: the kernel's UAC1 gadget function (built
+# out of tree for this kernel, so it may be absent). The guest is not on the
+# port in this role; podium-usbd keeps it off while audio is selected.
+attach_audio() {
+    [ -d "$GADGET/functions/uac1.usb0" ] || return 1
+    mkdir -p "$CONFIG" "$STRINGS" || return 1
+    # The sound card is the whole device: solo() records and removes MTP and
+    # the network, and the disk function (which solo() keeps for the iPod
+    # modes) is recorded here too, so unsolo() puts all three back. A computer
+    # must not be offered an empty iPod disk beside the sound card.
+    solo
+    for link in "$CONFIG/mass_storage.vpod" "$CONFIG/ffs.ipod"; do
+        [ -L "$link" ] || continue
+        name=${link##*/}
+        printf '%s %s\n' "$name" "$GADGET/functions/$name" >> "$SAVED_LINKS"
+        rm -f "$link"
+    done
+    ln -sfn "$GADGET/functions/uac1.usb0" "$CONFIG/uac1.usb0" || return 1
+    AUDIO_ID=1                          # rebind() must not restore an iPod id
+    echo 0x1d6b > "$GADGET/idVendor" || return 1
+    echo 0x0101 > "$GADGET/idProduct" || return 1
+    echo "Iridium" > "$STRINGS/manufacturer" 2>/dev/null || :
+    echo "USB Audio" > "$STRINGS/product" 2>/dev/null || :
+    echo "IRIDIUM-AUDIO-01" > "$STRINGS/serialnumber" 2>/dev/null || :
     return 0
 }
 
 case "${1:-} ${2:-}" in
 "disk on"|"ipod on")
     image=${3:-$(podium-drive path 2>/dev/null || echo "$DEFAULT_IMAGE")}
+    # The system the disk stands in for: podium-usbd passes the guest's mode,
+    # so a Rockbox disk is Rockbox's device and not Linux's. Without a mode
+    # (the desktop's sync disk, an idle plain disk) Linux's own identity is
+    # what the port really is.
+    mode=disk
+    [ "$1" = ipod ] && mode=ipod
+    [ -n "${4:-}" ] && mode=$4
     [ -f "$image" ] || [ -b "$image" ] || die "no disk image at $image"
     if [ "$DRYRUN" = 1 ]; then
-        if [ "$1" = ipod ]; then attach_ipod "$image"; else attach "$image"; fi
+        attach_for "$image" "$mode"
         exit $?
     fi
     [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
+    [ -f "$CHARGE_MARK" ] && die "the port is charge-only; choose Computer or Charger off first"
+    port_check linux || die "$(port_why linux)"
+    port_claim linux "$1" || die "could not take the USB port"
     /etc/init.d/S90conduit stop >/dev/null 2>&1    # the iPod system lets go of the disk
     iridium-vpod unshare >/dev/null 2>&1            # and so does MTP's folder
     sync
@@ -620,18 +1001,38 @@ case "${1:-} ${2:-}" in
     if [ -x /usr/bin/iridium-rbroot ]; then
         /usr/bin/iridium-rbroot apply "$image" >/dev/null 2>&1 || :
     fi
-    if [ "$1" = ipod ]; then
-        rebind attach_ipod "$image" || die "could not add the disk"
-    else
-        rebind attach "$image" || die "could not add the disk"
+    if ! rebind attach_for "$image" "$mode"; then
+        # A refused image must not leave the port with no functions, the
+        # selector stopped and the claim held: put Linux's own device back and
+        # let the system have its disk again before reporting the failure.
+        echo "podium-usb: could not add the disk; putting Linux's USB back" >&2
+        rebind detach 2>/dev/null || :
+        port_release linux
+        /etc/init.d/S90conduit start >/dev/null 2>&1
+        die "could not add the disk"
     fi
+    # The mode first: check() must never see a disk with no recorded system and
+    # skip the identity assertion.
+    echo "$mode" > "$DISK_MODE"
     echo "$image" > "$STATE"
-    echo "podium-usb: $image is on USB as a disk"
+    echo "podium-usb: $image is on USB as $mode's disk"
     ;;
 "disk off")
     img=$(cat "$STATE" 2>/dev/null || podium-drive path 2>/dev/null || :)
+    # The "Connected" notice belongs to the export. An eject ends disk mode
+    # through podium-usbd, which stops it; this command can also end disk mode
+    # by hand (the daemon retired, or an owner at a shell), and then nobody
+    # else would take it off the panel. The command line is checked so a
+    # recycled pid is never signalled.
+    if [ -f /run/podium-usb.screen.pid ]; then
+        spid=$(cat /run/podium-usb.screen.pid 2>/dev/null || :)
+        case $(tr '\0' ' ' < "/proc/${spid:-0}/cmdline" 2>/dev/null) in
+        *podium-radio*) kill "$spid" 2>/dev/null || : ;;
+        esac
+        rm -f /run/podium-usb.screen.pid
+    fi
     rebind detach
-    rm -f "$STATE"
+    rm -f "$STATE" "$DISK_MODE"
     # Restore canonical /.rockbox folder pointers after USB mass storage ends.
     if [ -n "$img" ] && [ -x /usr/bin/iridium-rbroot ]; then
         /usr/bin/iridium-rbroot restore "$img" >/dev/null 2>&1 || :
@@ -647,7 +1048,57 @@ case "${1:-} ${2:-}" in
     # (and its USB SSH supervisor) starts again.
     [ -x /usr/bin/podium-flags ] && /usr/bin/podium-flags import-disk >/dev/null 2>&1 || :
     /etc/init.d/S90conduit start >/dev/null 2>&1
+    port_release linux
     echo "podium-usb: disk removed; the iPod system is starting"
+    ;;
+"charge on")
+    # Power only: a wall charger presents no USB function, so the guest sees
+    # USB power and no host and shows its charging screen, which is what a
+    # real iPod does on a charger.
+    [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
+    [ -f "$STATE" ] && die "the drive is on USB (disk mode); not changing"
+    port_check linux || die "$(port_why linux)"
+    port_claim linux charge || die "could not take the USB port"
+    rm -f "$GUEST"
+    echo "" > "$GADGET/UDC" 2>/dev/null || :
+    : > "$CHARGE_MARK"
+    echo "podium-usb: no USB function; the port only charges"
+    ;;
+"charge off")
+    rm -f "$CHARGE_MARK"
+    rebind detach
+    port_release linux
+    echo "podium-usb: the USB port carries data again"
+    ;;
+"audio on")
+    [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
+    [ -f "$STATE" ] && die "the drive is on USB (disk mode); not changing"
+    port_check linux || die "$(port_why linux)"
+    if [ ! -d "$GADGET/functions/uac1.usb0" ]; then
+        for m in /data/podium/kmod/usb_f_uac1.ko "/lib/modules/$(uname -r)/extra/usb_f_uac1.ko"; do
+            [ -f "$m" ] && { insmod "$m" 2>/dev/null || :; break; }
+        done
+        # The function appears when its module registers it; creating the
+        # directory by hand cannot, and a missing module is reported below.
+    fi
+    [ -d "$GADGET/functions/uac1.usb0" ] ||
+        die "the USB audio gadget function is not installed (build kmod/gadget usb_f_uac1)"
+    # 48 kHz, 16 bit, stereo: what a computer sends and the Y2's DAC plays.
+    echo 3 > "$GADGET/functions/uac1.usb0/p_chmask" 2>/dev/null || :
+    echo 48000 > "$GADGET/functions/uac1.usb0/p_srate" 2>/dev/null || :
+    echo 2 > "$GADGET/functions/uac1.usb0/p_ssize" 2>/dev/null || :
+    port_claim linux audio || die "could not take the USB port"
+    mkdir -p /run 2>/dev/null || :
+    : > /run/podium-usb.audio         # before the bind: detach() reads it
+    rebind attach_audio || die "could not add the USB audio function"
+    echo "podium-usb: the port is a USB sound card"
+    ;;
+"audio off")
+    rm -f /run/podium-usb.audio
+    rm -f "$CONFIG/uac1.usb0"
+    rebind detach                     # own_identity() and unsolo() restore Linux's
+    port_release linux
+    echo "podium-usb: the USB sound card is gone"
     ;;
 "desktop-disk on"|"desktop-ipod on")
     # Desktop-safe USB mode switch: releases the desktop's /media/iPod mount
@@ -659,6 +1110,8 @@ case "${1:-} ${2:-}" in
         exit $?
     fi
     [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
+    port_check linux || die "$(port_why linux)"
+    port_claim linux "$1" || die "could not take the USB port"
     DROOT=$(/usr/bin/iridium-desktop-storage active-root 2>/dev/null || echo /data/iridium/desktop)
     iridium-vpod unshare >/dev/null 2>&1 || :
     iridium-vpod umount "$DROOT/media/iPod" >/dev/null 2>&1 || :
@@ -699,34 +1152,149 @@ case "${1:-} ${2:-}" in
     else
         iridium-vpod share >/dev/null 2>&1 || :
     fi
+    port_release linux
     echo "podium-usb: USB disk detached; MTP restored"
     ;;
-"guest on")
-    if [ "$DRYRUN" = 1 ]; then
-        mode=${3:-ipod}
-        attach_guest "$mode"
-        exit $?
-    fi
-    [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
-    [ -f "$STATE" ] && die "the drive is on USB (disk mode); not changing"
-    [ -f "$GUEST" ] && exit 0
-    mode=${3:-$(cat /data/podium/mode 2>/dev/null)}
-    rebind attach_guest "$mode" || die "could not prepare the port for the iPod system"
-    echo "$mode" > "$GUEST"
-    echo "podium-usb: the port belongs to the iPod system ($mode)"
-    ;;
+# Cleanup for a guest marker left by an older daemon. While a guest runs the
+# port is the runtime's bridge's or nothing; a bound Linux identity would take
+# the controller from it and put MTP/the network on an iPod's port.
 "guest off")
     [ -f "$STATE" ] && die "the drive is on USB (disk mode); not changing"
+    # The sound-card role is Linux's and `audio off` owns it: taking the guest
+    # identity out here would also unsolo the disk back beside the sound card.
+    [ -f /run/podium-usb.audio ] && exit 0
+    # The bridge still owns the controller: leave it to end by itself
+    # (usbd removes /run/podium-usb-bridge) rather than rebinding "y2"
+    # under the guest.
+    [ -f /run/podium-usb-bridge ] && exit 0
     [ -f "$GUEST" ] || exit 0
     rebind detach
     echo "podium-usb: MTP and the USB network are back"
     ;;
-"status "*)
-    echo "functions in use:"; ls "$CONFIG" | grep -v strings
+"status"|"status "*)
+    echo "functions in use:"; linked_functions
     [ -f "$STATE" ] && echo "disk: $(cat "$STATE")" || echo "disk: off"
-    [ -f "$GUEST" ] && echo "port: the iPod system's ($(cat "$GUEST"))" || echo "port: Linux's (MTP, network)"
+    echo "port: $(port_owner)"
     load_identity
     echo "identity: $IDENTITY ($IDENTITY_NAME)"
+    ;;
+# What a computer enumerates right now, in one place: the identity it reads
+# from the device descriptor, the strings, and every function in the one
+# configuration. `podium-usb check` is the same view as a pass/fail, for a
+# script or a test.
+"view"|"view "*)
+    echo "port: $(port_owner)"
+    echo "identity: $(cat "$GADGET/idVendor" 2>/dev/null || echo '?'):$(cat "$GADGET/idProduct" 2>/dev/null || echo '?')"
+    echo "strings: $(cat "$STRINGS/manufacturer" 2>/dev/null || echo '?') / $(cat "$STRINGS/product" 2>/dev/null || echo '?')"
+    [ -f "$FUNC/lun.0/inquiry_string" ] && echo "scsi: $(cat "$FUNC/lun.0/inquiry_string" 2>/dev/null)"
+    echo "functions:"; linked_functions | sed 's/^/  /'
+    ;;
+# Pass when the port presents exactly what the running system presents: an
+# iPod system means its own identity or the bridge's, with no MTP and no USB
+# network beside it. Linux's own mode is not checked here: it is the platform's
+# device, not an iPod's.
+# Pass when the port presents exactly what the running system presents.
+#
+# The owner comes from the state files, and the identity is checked for the
+# system the disk stands in for (not just the guest marker, which an older
+# daemon left behind): a disk exported for Rockbox that came up as "Apple
+# iPod" is a host seeing an iPod the owner did not choose. While a guest runs
+# with its own stack, Linux's gadget must be unbound - a bound platform
+# device (MTP, the USB network) is the host-side difference from hardware.
+"check"|"check "*)
+    owner=$(port_owner)
+    case "$owner" in
+    bridge)
+        # The marker only says the bridge took the port. A crash can leave it
+        # behind, so the controller is the truth: a bound gadget while the
+        # bridge is supposed to own it is the very state this check exists for.
+        if [ -n "$(cat "$GADGET/UDC" 2>/dev/null)" ]; then
+            echo "podium-usb: the bridge marker is present but Linux's gadget is bound ($(cat "$GADGET/UDC" 2>/dev/null))" >&2
+            exit 1
+        fi
+        echo "podium-usb: the guest's own USB holds the port; Linux's gadget is unbound"
+        exit 0
+        ;;
+    linux)
+        if pidof runner-y2 >/dev/null 2>&1; then
+            if [ -n "$(cat "$GADGET/UDC" 2>/dev/null)" ]; then
+                echo "podium-usb: Linux's gadget is bound ($(cat "$GADGET/UDC" 2>/dev/null)) while a guest runs" >&2
+                exit 1
+            fi
+            echo "podium-usb: a guest runs; its own USB takes the port and Linux's gadget is unbound"
+            exit 0
+        fi
+        echo "podium-usb: Linux's own mode; nothing to check against an iPod"
+        exit 0
+        ;;
+    esac
+    rc=0
+    # The disk is the only function an iPod presentation may carry. Listing
+    # what is allowed (instead of naming known-bad functions) is what makes a
+    # future platform function fail here too.
+    for name in $(linked_functions); do
+        case "$name" in
+        mass_storage.vpod|ffs.ipod) ;;
+        *) echo "podium-usb: $name is on the port but $owner is presented" >&2; rc=1 ;;
+        esac
+    done
+    case "$owner" in
+    disk:*)
+        [ -n "$(cat "$GADGET/UDC" 2>/dev/null)" ] || {
+            echo "podium-usb: $owner is recorded but Linux's gadget is not bound" >&2
+            rc=1
+        }
+        ;;
+    guest:*)
+        # While a guest runs the bridge (or nothing) owns the controller; a
+        # bound platform gadget is the host-side difference from hardware.
+        [ -z "$(cat "$GADGET/UDC" 2>/dev/null)" ] || {
+            echo "podium-usb: $owner is presented but Linux's gadget is bound ($(cat "$GADGET/UDC" 2>/dev/null))" >&2
+            rc=1
+        }
+        ;;
+    esac
+    want_vendor=
+    want_product=
+    want_inquiry=
+    case "$owner" in
+    *ipod*)
+        # The expected answer belongs to the selected profile, not to this
+        # script's defaults: a Classic export and an iPod Video both answer
+        # INQUIRY revision 1.62, but their model numbers, serials and disk
+        # geometries differ. Without this the check compared every export
+        # against the 5G profile, so a correct Classic disk failed its own
+        # check.
+        load_identity
+        want_vendor=$IPOD_VENDOR
+        want_product="iPod"
+        want_inquiry=$IPOD_INQUIRY
+        ;;
+    *rockbox*)
+        want_vendor=$ROCKBOX_VENDOR
+        want_product="Rockbox media player"
+        want_inquiry=$(printf '%-8s%-16s%-4s' Rockbox 'media player' 1.00)
+        ;;
+    esac
+    if [ -n "$want_vendor" ]; then
+        got_vendor=$(cat "$GADGET/idVendor" 2>/dev/null)
+        got_product=$(cat "$STRINGS/product" 2>/dev/null)
+        [ "$got_vendor" = "$want_vendor" ] || {
+            echo "podium-usb: vendor $got_vendor is not $want_vendor while $owner is presented" >&2
+            rc=1
+        }
+        [ "$got_product" = "$want_product" ] || {
+            echo "podium-usb: product '$got_product' is not '$want_product' while $owner is presented" >&2
+            rc=1
+        }
+        got_inquiry=$(cat "$FUNC/lun.0/inquiry_string" 2>/dev/null || :)
+        [ -z "$got_inquiry" ] || [ "$got_inquiry" = "$want_inquiry" ] || {
+            echo "podium-usb: the disk answers '$got_inquiry' but $owner is presented" >&2
+            rc=1
+        }
+    fi
+    [ "$rc" = 0 ] && echo "podium-usb: the port shows only $owner"
+    exit $rc
     ;;
 "identity list")
     load_identity
@@ -735,7 +1303,8 @@ case "${1:-} ${2:-}" in
         identity_profile "$p"
         mark=
         [ "$p" = "$selected" ] && mark="  (selected)"
-        printf '%-9s %-20s %s%s\n' "$p" "$IDENTITY_NAME" "$IPOD_PRODUCT" "$mark"
+        printf '%-9s %-20s %s family %s/%s%s\n' \
+            "$p" "$IDENTITY_NAME" "$IPOD_PRODUCT" "$FAMILY_ID" "$UPDATER_FAMILY_ID" "$mark"
     done
     ;;
 "identity set")
@@ -748,22 +1317,97 @@ case "${1:-} ${2:-}" in
     echo "identity: $IDENTITY ($IDENTITY_NAME)"
     echo "usb:      $IPOD_VENDOR:$IPOD_PRODUCT"
     echo "inquiry:  $IPOD_INQUIRY"
-    echo "model:    $MODEL_NUM_STR ($BOARD_HW_NAME, family $FAMILY_ID)"
-    echo "serial:   $(apple_serial)"
+    echo "model:    $MODEL_NUM_STR ($BOARD_HW_NAME, family $FAMILY_ID/$UPDATER_FAMILY_ID)"
+    echo "firmware: $FIRMWARE_VERSION, BuildID $BUILD_ID_INT, DBVersion $DB_VERSION"
+    echo "board:    $HW_REV, volume $VOLUME_FORMAT"
+    serial=$(apple_serial)
+    echo "serial:   $serial"
+    # Only the 11-character layout these models use can be judged; an older
+    # 12-character serial is valid and simply not ours to decode.
+    case "$serial" in
+    ???????????) serial_matches_model "$serial" ||
+        echo "warning:  this serial names another model than $MODEL_NUM_STR" ;;
+    esac
     echo "guid:     $(firewire_guid)"
+    guest=$(cat "$GUEST_IDENTITY_FILE" 2>/dev/null | tr -d ' \t\r\n' || :)
+    echo "guest:    ${guest:-none}"
+    if [ -z "$guest" ] || [ "$guest" = "$IDENTITY" ]; then
+        echo "agree:    yes"
+    else
+        echo "agree:    NO - the installed guest is $guest, so the descriptor,"
+        echo "          Checkpoint and SysInfo would name two models"
+    fi
+    ;;
+# What the guest's own USB stack has answered in the current bridge session.
+#
+# While a guest owns the port, the disk a computer sees is the guest
+# firmware's: the bridge hands each Bulk-Only command block to the guest's
+# emulated USB controller and carries the guest's reply back. This command
+# counts those command blocks out of the bridge log, so "the guest is really
+# serving the disk" is something the owner can check instead of take on trust.
+# Reading the log needs no lock and does not touch the guest.
+"trace"|"trace "*)
+    log=${PODIUM_BRIDGE_LOG:-/data/podium/logs/usb-bridge.log}
+    [ -f "$log" ] || die "no bridge log at $log (the guest's own USB has not run)"
+    session=$(grep -h "the guest's driver runs: on the bus" "$log" "$log.1" 2>/dev/null | tail -n 1)
+    echo "session: ${session:-not in this log}"
+    cbw=$(grep -h "CBW " "$log" 2>/dev/null || :)
+    n_inq=$(printf '%s\n' "$cbw" | grep -c "CBW INQUIRY" || :)
+    n_read=$(printf '%s\n' "$cbw" | grep -c "CBW op 0x28" || :)
+    n_write=$(printf '%s\n' "$cbw" | grep -c "CBW op 0x2a" || :)
+    n_all=$(printf '%s\n' "$cbw" | grep -c "CBW op " || :)
+    n_refused=$(grep -h -c "the guest refused the command" "$log" 2>/dev/null || :)
+    printf 'inquiry:   %s\n' "${n_inq:-0}"
+    printf 'read(10):  %s\n' "${n_read:-0}"
+    printf 'write(10): %s\n' "${n_write:-0}"
+    printf 'other:     %s\n' "$(( ${n_all:-0} - ${n_read:-0} - ${n_write:-0} ))"
+    printf 'refused:   %s\n' "${n_refused:-0}"
+    if [ "${n_read:-0}" -gt 0 ] || [ "${n_write:-0}" -gt 0 ]; then
+        echo "the guest firmware answered the computer's disk commands; this is not Linux's disk"
+    else
+        echo "no disk command has been answered in this log"
+    fi
     ;;
 "serial show"|"serial ")
     apple_serial
     ;;
+# Replace a serial that does not name the installed model with the model's
+# automatic one. A guest launch calls this, so changing the profile cannot
+# leave the old model's serial in /data/podium/apple-serial for the runner to
+# hand to the firmware.
+"serial heal")
+    load_identity
+    pin=
+    [ -s "$SERIAL_PIN_FILE" ] && pin=$(tr -d ' \t\r\n' < "$SERIAL_PIN_FILE" | tr a-z A-Z)
+    cur=
+    [ -s "$SERIAL_FILE" ] && cur=$(tr -d ' \t\r\n' < "$SERIAL_FILE" | tr a-z A-Z)
+    if valid_serial "$pin"; then
+        # The owner set this number. Put it back if the file lost it, but
+        # never replace it with a derived one, even when it names another
+        # model (identity show reports that instead).
+        [ "$cur" = "$pin" ] || serial_save "$pin" 2>/dev/null || :
+        printf '%s\n' "$pin"
+    elif valid_serial "$cur" && serial_matches_model "$cur"; then
+        printf '%s\n' "$cur"
+    else
+        val=$(auto_serial | tr -d '\r\n')
+        serial_save "$val" 2>/dev/null || :
+        echo "podium-usb: serial $val is automatic for $MODEL_NUM_STR" >&2
+        printf '%s\n' "$val"
+    fi
+    ;;
 "serial set")
     val=$(printf '%s' "${3:-}" | tr -d ' \t\r\n' | tr a-z A-Z)
     if [ "$val" = AUTO ] || [ -z "$val" ]; then
-        rm -f "$SERIAL_FILE"
-        echo "podium-usb: serial reset to automatic ($(apple_serial))"
+        load_identity
+        rm -f "$SERIAL_PIN_FILE"
+        val=$(auto_serial | tr -d '\r\n')
+        serial_save "$val" 2>/dev/null || :
+        echo "podium-usb: serial set to $val (automatic for $MODEL_NUM_STR)"
     else
         valid_serial "$val" || die "serial must be 11-12 uppercase alphanumeric characters"
-        mkdir -p "${SERIAL_FILE%/*}"
-        printf '%s\n' "$val" > "$SERIAL_FILE"
+        serial_save "$val" || die "could not write $SERIAL_FILE"
+        printf '%s\n' "$val" > "$SERIAL_PIN_FILE" 2>/dev/null || die "could not write $SERIAL_PIN_FILE"
         echo "podium-usb: serial set to $val"
     fi
     ;;
@@ -771,7 +1415,7 @@ case "${1:-} ${2:-}" in
     write_sysinfo "${2:-}"
     ;;
 *)
-    sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

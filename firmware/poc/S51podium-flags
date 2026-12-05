@@ -9,10 +9,18 @@
 # Do not run "podium-flags apply" here: the watcher's first pass applies the
 # flags. Applying in the init script races S90conduit's watcher start and can
 # clobber /run/podium-ssh-wifi.pid while both try to bind the Wi-Fi listener.
+FLAGS_TOOL=${PODIUM_FLAGS_TOOL:-/usr/bin/podium-flags}
+
 case "$1" in
 start)
-    [ -x /usr/bin/podium-flags ] || exit 0
-    setsid /usr/bin/podium-flags watch </dev/null >/dev/null 2>&1 &
+    [ -f "$FLAGS_TOOL" ] || exit 0
+    # A preserve-data flash, an older installer or a rootfs update can leave
+    # this script readable but not executable. That used to stop the watcher
+    # silently, and with it Wi-Fi SSH after any address change. Repair the
+    # mode here and run the script through sh so a mode-only mistake cannot
+    # take the listener down again.
+    [ -x "$FLAGS_TOOL" ] || chmod 755 "$FLAGS_TOOL" 2>/dev/null || :
+    setsid /bin/sh "$FLAGS_TOOL" watch </dev/null >/dev/null 2>&1 &
     ;;
 stop)
     if [ -s /run/podium-flags.pid ]; then

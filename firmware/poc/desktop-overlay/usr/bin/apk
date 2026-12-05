@@ -1,0 +1,26 @@
+#!/bin/sh
+# apk: run Alpine's package manager from the desktop account.
+#
+# The desktop user cannot write the package database, the cache, or
+# /var/log/apk.log, so a direct `apk add` stops with "Unable to open log:
+# Permission denied" before it even resolves a package. This wrapper keeps
+# the normal command name and hands only apk to root, using the narrow rule
+# in /etc/sudoers.d/iridium-apk. It does not grant a general root shell.
+#
+# Root callers (the Iridium package page invokes /sbin/apk directly) and
+# scripts that already run as root bypass the elevation path.
+if [ "$(id -u)" -eq 0 ]; then
+    exec /sbin/apk "$@"
+fi
+# /data is mounted nosuid, so the sudo package there cannot elevate. The
+# desktop session puts a root-owned copy on its /dev/shm tmpfs, where setuid
+# is allowed; iridium-desktop makes that copy at start and removes it at end.
+# The sudoers rule still allows only /sbin/apk, not a general shell.
+if [ -x /dev/shm/iridium-sudo ]; then
+    exec /dev/shm/iridium-sudo -n -- /sbin/apk "$@"
+fi
+# The helper is made when the desktop session starts. A shell from an older
+# session may not have it; say what to do rather than falling back to the
+# /usr/bin/sudo copy, whose setuid bit is ignored on the nosuid /data mount.
+echo "apk: the desktop package helper is not ready; close and reopen the desktop" >&2
+exit 127

@@ -1,0 +1,94 @@
+#!/bin/sh
+# iridium-rbupdate — fetch and install an updated Rockbox (or fork) build zip
+# over Wi-Fi onto the vPod drive and /data/podium/rb.
+#
+# Usage: iridium-rbupdate [default|<fork_id>] [--url URL]
+#
+# Safety: downloads to /tmp, verifies zip integrity via unzip -t, confirms
+# .rockbox/rockbox.ipod is present, strips its 8-byte header atomically into
+# rockbox.bin.new -> rockbox.bin, backs up the target .rockbox directory before
+# replacing files, and restores the backup if extraction fails.
+set -eu
+
+FORK=${1:-default}
+URL=${IRIDIUM_RB_URL:-}
+[ "${2:-}" = "--url" ] && URL=${3:-}
+
+RB_DIR=${IRIDIUM_RB_DIR:-/data/podium/rb}
+VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
+LIB=${IRIDIUM_LIBRARY:-/usr/bin/iridium-library}
+
+die() { echo "error	$*" >&2; exit 1; }
+
+case "$FORK" in
+default|.rockbox)
+    FORK=default
+    BIN_DIR=$RB_DIR
+    RB_FOLDER=.rockbox
+    [ -n "$URL" ] || URL="https://download.rockbox.org/daily/ipodvideo/rockbox-ipodvideo.zip"
+    ;;
+*[!a-z0-9-]*|"")
+    die "invalid fork id: $FORK"
+    ;;
+*)
+    BIN_DIR=$RB_DIR/$FORK
+    RB_FOLDER=.rockbox-$FORK
+    if [ -z "$URL" ] && [ -s "$BIN_DIR/url" ]; then
+        URL=$(tr -d '\r\n' < "$BIN_DIR/url")
+    fi
+    [ -n "$URL" ] || die "no update URL configured for fork '$FORK'"
+    ;;
+esac
+
+pidof runner-y2 >/dev/null 2>&1 && die "stop the running iPod/Rockbox guest before updating"
+[ -f /run/podium-usb.disk ] && die "disconnect USB disk mode before updating"
+
+ZIP="/tmp/rbupdate-$$.zip"
+STAGE="/tmp/rbstage-$$"
+MNT=${IRIDIUM_RB_MOUNT:-/tmp/rbmnt-$$}
+did_mount=0
+
+cleanup() {
+    rm -rf "$ZIP" "$STAGE"
+    if [ "$did_mount" = "1" ]; then
+        "$VPOD" umount "$MNT" >/dev/null 2>&1 || :
+        rmdir "$MNT" 2>/dev/null || :
+    fi
+}
+trap cleanup EXIT
+
+curl -fsSL --connect-timeout 10 --max-time 180 -o "$ZIP" "$URL" ||
+    die "download failed from $URL (check Wi-Fi)"
+unzip -tqq "$ZIP" >/dev/null 2>&1 || die "downloaded archive is corrupt"
+
+mkdir -p "$STAGE"
+unzip -q "$ZIP" -d "$STAGE" || die "failed to unpack archive"
+[ -s "$STAGE/.rockbox/rockbox.ipod" ] || die "archive does not contain .rockbox/rockbox.ipod"
+
+mkdir -p "$BIN_DIR"
+# Strip the 8-byte Rockbox checksum/model header before writing rockbox.bin.
+dd if="$STAGE/.rockbox/rockbox.ipod" of="$BIN_DIR/rockbox.bin.new" bs=1 skip=8 2>/dev/null ||
+    die "failed to extract bare rockbox.bin"
+chmod 0644 "$BIN_DIR/rockbox.bin.new"
+mv "$BIN_DIR/rockbox.bin.new" "$BIN_DIR/rockbox.bin"
+
+if [ -z "${IRIDIUM_RB_MOUNT:-}" ]; then
+    mkdir -p "$MNT"
+    "$VPOD" mount "$MNT" rw 0 0 || die "could not mount vPod drive"
+    did_mount=1
+fi
+[ -d "$MNT" ] || die "mount directory $MNT missing"
+
+TARGET="$MNT/$RB_FOLDER"
+BAK="$MNT/${RB_FOLDER}.bak.$$"
+rm -rf "$BAK"
+[ -d "$TARGET" ] && mv "$TARGET" "$BAK"
+if cp -a "$STAGE/.rockbox" "$TARGET"; then
+    rm -rf "$BAK"
+else
+    rm -rf "$TARGET"
+    [ -d "$BAK" ] && mv "$BAK" "$TARGET"
+    die "failed to copy updated $RB_FOLDER onto vPod drive"
+fi
+sync
+echo "ok	updated $FORK"

@@ -42,6 +42,133 @@ a plan whose files do not fit is refused before anything changes.
 Tests: `firmware/poc/test/fatmove_test.py` and `split_test.py` (host builds,
 card images); see their headers.
 
+## One disk, with its firmware where it is fastest
+
+A real iPod is one disk: a partition table, the firmware partition the boot
+ROM loads, and the data volume iTunes syncs. The vPod keeps that disk on the
+microSD card, because the library is what the owner buys cards for. The
+firmware is the opposite kind of data - small, fixed, and read at every boot -
+so it lives on the internal MMC, and the runtime stitches the two together so
+neither the guest nor a computer can tell.
+
+`podium-drive firmware-map` writes the map the runtime reads
+(`/run/podium/disk-extents`), one line per range:
+
+```
+<start sector> <sectors> <store> <offset in the store> [w]
+```
+
+and the emulator passes it as `DISK_EXTENTS` whenever a guest boots from the
+card. The shipped map covers sector 63 to the end of
+`/data/podium/guest/firmware.bin`, which is exactly the firmware partition of
+the disk the card carries: the partition table, the data volume and every
+music file still answer from the card, while those sectors answer from the
+MMC. A store is read-only unless its line ends in `w`, because the firmware
+file is what the installer put there; a write a computer makes to the firmware
+partition lands on the card (where `prepare-apm` keeps the same bytes), never
+on the installed image. A map naming a store the player does not have is
+ignored for those sectors, so a missing file cannot stop a guest.
+
+Two consequences worth knowing:
+
+- the map changes which hardware answers a sector, never what a sector
+  contains, so the partition table needs no change and a Mac's Apple Partition
+  Map works unmodified;
+- the runtime tells the guest the drive does not rotate (ATA IDENTIFY word
+  217, the nominal media rotation rate), so firmware that reads it can skip
+  the spin-up and spin-down waits it would apply to a hard drive.
+
+## Rockbox on a Mac-formatted library
+
+A Mac formats the vPod drive as HFS+, which Rockbox cannot read. The emulator
+therefore builds a FAT volume for it out of the read-only HFS+ mount: the
+music, the folders, the names. That volume is generated, so it holds none of
+Rockbox's own files - a Mac never writes them - and a Rockbox guest would boot
+without a `/.rockbox` folder at all.
+
+The builds are installed on the internal storage instead, one folder per
+build (`/data/podium/disk/.rockbox` and `.rockbox-<id>`), and they are added
+to the generated volume at their real names (`VDISK_MANIFEST_EXTRA`, a second
+list beside the library's). The guest sees one volume with the Mac's music and
+its own folder; the per-build mapping then exchanges `/.rockbox` with the
+folder of the build that was selected, as it does on a card whose volume is
+real.
+
+Each build's folder must appear in that list at its own name
+(`/.rockbox/rockbox-info.txt`, `/.rockbox-<id>/codecs/...`), never nested inside
+a folder of the same name (`/.rockbox/.rockbox/...`). A doubled root leaves the
+guest with a `/.rockbox` that has no codecs, plugins or theme at all, which
+reads as a firmware wearing another build's menus; `tools/e2e-guest.sh` fails a
+mode whose build folder is not at its real name.
+
+Rockbox writes its tag database, settings and caches into that folder. On a
+generated volume those writes live in the runtime's write overlay, so the
+emulator keeps the overlay in `/data/podium/run/rockbox-hfs.overlay`; the
+layout id stored with it discards it when the volume changes, and a warm boot
+finds the database already built instead of rebuilding it. The overlay is
+bounded (4 MB, the sectors the guest actually wrote), so a database larger
+than that is rebuilt on the next boot rather than lost silently: the runtime
+writes the sectors it can and says `write overlay is full` when it cannot.
+
+Not done yet: on a **FAT** card volume the folders are already the card's, so
+nothing needs adding - but a build folder that is missing from the card is
+not copied there automatically. The panel names the missing folder; install
+the build (or pick another one) and start the guest again. Serving a build's
+files from the MMC while the volume stays on the card is the file-system
+broker in the mission, not this block-level work.
+
+### The folder on the computer
+
+While a guest's own USB stack holds the port (`docs/MODES.md` §7), the
+computer gets the guest's disk: the generated volume, with `/.rockbox` for the
+build that is running and every `/.rockbox-<id>` beside it. That is the folder
+the firmware in use actually reads, so a plugin dropped into
+`/.rockbox/rocks/apps` over the cable is the plugin the running build loads:
+the mount edits the live folder, it is not a copy of it. All three folders are
+writable from the computer (`/.rockbox` was the stock 4.0 build in the
+2026-12-04 session, beside `/.rockbox-podbox` and `/.rockbox-rockpod`).
+
+The write path is the overlay described above: the computer's files (a `.rock`
+installed in `rocks/apps`, a settings file) are sectors of the generated
+volume, held in the runtime's overlay. They are saved to
+`/data/podium/run/rockbox-hfs.overlay` when the guest sleeps or stops, and a
+running guest saves the sectors that changed at most every 30 s (the runner
+logs `vdisk: the written sectors are saved`), so an install survives a power
+cut as well as a normal shutdown. The layout id stored with the sectors means
+a saved overlay is only replayed onto the same volume; a library change drops
+the old edits rather than misapplying them.
+
+The card's own folders on the internal storage (`/data/podium/disk/.rockbox`,
+`.rockbox-<id>`) stay the provisioning copy the generated volume is built
+from: a host's edits live in the overlay, and an update package replaces the
+folders and starts from them again. Writing through to those folders instead
+(so a host edits the files a package ships) is the file-system broker in the
+mission, a FUSE/VFS layer over HFS+ and the folders, not this block-level
+work.
+
+Rockbox installs carry the Wrapped test plugin when an asset built for the
+build's plugin API is cached (`firmware/.cache/wrapped/wrapped-*.rock`,
+matched on the API byte in the plugin header): stock 4.0 gets it (API 0x11);
+a fork whose plugins are another API does not, and the installer leaves the
+foreign plugin out rather than adding one that will not link.
+
+## When the card is missing or pulled
+
+- **No usable drive at boot:** the guest does not start. The panel says
+  `Insert the microSD card` and names the model whose library lives on it,
+  instead of quietly booting an empty iPod on a folder view. An explicit
+  `PODIUM_DISK` or `PODIUM_DISK_IMAGE` (a test, a desktop run) is the one
+  exception, because those name a drive the caller supplied.
+- **Card pulled while a guest runs:** the front end tests the drive every two
+  seconds with a read of its first sector (the block node often stays behind
+  when a card is removed, so its presence proves nothing). The guest is
+  stopped the polite way, settings flushed, and the panel says `microSD card
+  removed` with the model and `Put it back in, then restart`.
+
+The same supervision stops a guest whose CPU spins (see `docs/RUNTIME-HAL.md`)
+and one that holds the board above 78 C for fifteen seconds, below the
+platform's own 80 C cap.
+
 ## Two-LUN USB Mass Storage & Shared Views
 
 In generic USB disk mode (`podium-usb disk on` and `desktop-disk on`),

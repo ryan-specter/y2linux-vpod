@@ -99,6 +99,10 @@ something we add and bridge.
 
 - USB: peripheral-only MUSB controller; gadget mode (MTP, USB Ethernet/SSH).
 - Charger and battery: MT6323 PMIC, with a platform charging policy.
+- Thermal: no fan. The cpu-thermal zone's passive trip is set to 80 C and
+  `podium-thermal` caps the guest's core at 1.04 GHz, stepping to 747 MHz at
+  80 C and 598 MHz at 88 C; a guest that busy-waits therefore cannot run the
+  SoC at its full 1.3 GHz for a whole playback session.
 - Sleep: deep suspend with a ~2 mA target; wake on power, charger, RTC.
 
 ### 2.8 Storage layout (stock partition table, 21 rows)

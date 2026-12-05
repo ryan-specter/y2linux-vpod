@@ -1,0 +1,45 @@
+#!/bin/sh
+# xdg-open: hand a URL to the desktop's Firefox.
+#
+# The desktop root's package database lists xdg-utils, but its scripts are not
+# installed (the root was pruned for space), so browser-based programs failed
+# with "spawn xdg-open ENOENT" before their page could open.  Keep this
+# launcher deliberately small: one URL argument, the session's DISPLAY, and a
+# detached browser so the caller does not wait for Firefox to exit.
+set -u
+
+[ "$#" -ge 1 ] || {
+    echo "usage: xdg-open URL" >&2
+    exit 2
+}
+
+url=$1
+export DISPLAY="${DISPLAY:-:0}"
+
+if [ -x /usr/lib/firefox-esr/firefox-esr ]; then
+    # Firefox is a GUI application; detach it from the terminal that asked for
+    # the page and discard its output.  --new-tab keeps an existing browser
+    # session intact when one is already open.
+    command -v setsid >/dev/null 2>&1 || {
+        echo "xdg-open: setsid is not available" >&2
+        exit 1
+    }
+    setsid /usr/lib/firefox-esr/firefox-esr --new-tab "$url" \
+        >/dev/null 2>&1 </dev/null &
+    pid=$!
+    # A missing setsid or a launcher that exits immediately with an error means
+    # the page cannot open; do not tell the caller that it succeeded in that
+    # case.  An existing Firefox returns 0 after handing the URL to its copy.
+    # A child that has already exited can still answer kill -0 as a zombie,
+    # so check its state as well; then wait() gives us its real exit status.
+    sleep 0.2
+    if ! kill -0 "$pid" 2>/dev/null || \
+       grep -q '^State:[[:space:]]*Z' "/proc/$pid/status" 2>/dev/null; then
+        wait "$pid" 2>/dev/null
+        exit $?
+    fi
+    exit 0
+fi
+
+echo "xdg-open: Firefox is not installed; run iridium-desktop install-firefox" >&2
+exit 1

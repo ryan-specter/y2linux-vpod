@@ -6,15 +6,18 @@ track: the tool writes a file into the card's `Add-to-iPod` folder, the
 library moves it into `Music` and lists it in the iPod database, and the tag
 tree and Rockbox's view of the same volume see it too.
 
-It is a command-line tool, run over SSH (or from a future menu). It is not a
+It has two front ends: the native **YouTube Music** screen on the player
+(Tools > YouTube Music) and the `podium-youtube` command over SSH. It is not a
 streaming player: it downloads, and the iPod software plays from its own disk
-as usual.
+as usual. The native screen starts with **Sign in** when no account is
+connected, then offers public search, account playlists and a library rescan;
+the same three paths are reachable from the Quick Menu.
 
 ## What the player needs
 
 | Program | Why | Where it goes |
 |---|---|---|
-| `yt-dlp` for ARMv7 | resolves a video or playlist and downloads the audio | `/data/bin/yt-dlp` (or `PATH`) |
+| `yt-dlp` for ARMv7 | resolves a video or playlist and downloads the audio | `/data/podium/bin/yt-dlp`, `/data/bin/yt-dlp`, or `PATH` |
 | `ffmpeg` (optional) | converts to AAC/M4A, writes tags, embeds the cover | `/data/bin/ffmpeg` (or `PATH`) |
 | network | Wi-Fi from the Linux menu | — |
 
@@ -46,8 +49,8 @@ an owner flash package):
 }
 ```
 
-Then either choose **YouTube Music → Sign in with code** in the on-device Quick
-Access menu or run:
+Then choose **Tools → YouTube Music → Sign in** on the player (the Quick Menu's
+YouTube Music row opens the same native screen), or run:
 
 ```sh
 podium-youtube login        # prints URL + code, polls until authorized
@@ -128,7 +131,8 @@ next start still picks the file up.
   not fetched automatically; save the ones to follow with `saved add`. Liked
   Music and Watch Later have shortcuts because their ids are fixed.
 - Audio only. Video for the iPod's Videos menu is not handled.
-- No on-device menu yet: SSH or the launcher runs it.
+- The on-device screen and the SSH tool share the same token file; either can
+  sign in or out.
 - yt-dlp is updated by replacing the binary; YouTube changes its client
   regularly, so a stale yt-dlp is the usual cause of a sudden failure.
 - Downloading is between the owner and YouTube's terms; the player only does

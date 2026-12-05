@@ -51,7 +51,16 @@ for p in /proc/[0-9]*; do
 done
 tar -C "$STAGE" -cf - . | tar -C / -xf - || fail "copy to / failed (the system may be partly updated; copy the package again)"
 sync
+# S90 starts by checking the previous overlay manifest and would restore the
+# old binaries if it still described them. Refresh it now, before S90 runs
+# again. The package must carry iridium-repair; a partial or old package that
+# does not is rejected rather than allowed to undo the files just copied.
+if [ ! -x /usr/bin/iridium-repair ]; then
+    fail "no /usr/bin/iridium-repair in the package"
+fi
+/usr/bin/iridium-repair snapshot || fail "could not refresh the Iridium overlay snapshot"
+sync
 rm -rf "$STAGE"
 mv -f "$PACKAGE" "${PACKAGE%.tar}.done"
-note "installed"
+note "installed; overlay snapshot refreshed"
 exit 0

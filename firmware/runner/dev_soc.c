@@ -8,9 +8,16 @@
  * a narrower write sets the register to the value.
  */
 #include "dev.h"
+#include "dock.h"
 #include "usb_bridge.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
 
 /* ---------- address map ---------- */
 #define BCM_BASE        0x30000000u
@@ -95,6 +102,8 @@
 #define DRAM_BASE           0x10000000u
 #define PLL_STATUS          0x3c
 #define PLL_LOCKED          0x80000000u
+#define CLK_DEV_RS          0x04u       /* DEV_RS (0x60006004): peripheral and system resets */
+#define DEV_RS_SYSTEM       (1u << 2)   /* system reset: restarts the SoC and boot ROM */
 #define DEV_USB_STATUS      0x28
 #define DEV_USB_READY       0x80u
 #define GPO32_VAL           0x80
@@ -150,6 +159,12 @@ static struct {
 
 int g_dev_replay;
 static int g_clock_read;
+/* Set when a timer deadline passes, so a sleeping core wakes even when the
+ * timer's interrupt is masked. The PP502x timer is a wake source in its own
+ * right; the interrupt controller's mask only decides whether a handler runs.
+ * Without this, a menu that sleeps with both timer IRQs masked parks the
+ * guest until the next enabled interrupt, which is why menus felt dead. */
+static volatile int g_timer_wake;
 static uint32_t g_access_pc;
 static uint64_t g_access_count;
 static int g_trace_key_seen;                            /* 1: a key came, 2: the trace saw it */
@@ -160,10 +175,15 @@ static uint32_t intc_pending(int bank) {
     return soc.irq_raw[bank] | soc.irq_forced[bank];
 }
 
+static void intc_recompute(void);
+
 void intc_set_irq(int line, int level) {
     uint32_t bit = 1u << (line % 32);
-    if (level) soc.irq_raw[line / 32] |= bit;
-    else soc.irq_raw[line / 32] &= ~bit;
+    uint32_t *raw = &soc.irq_raw[line / 32];
+    uint32_t was = *raw;
+    if (level) *raw |= bit;
+    else *raw &= ~bit;
+    if (*raw != was) intc_recompute();
 }
 
 /* The firmware makes the DMA lines (26, 27) FIQs; the other lines are
@@ -173,10 +193,95 @@ static int intc_active(const uint32_t *enabled, const uint32_t *fiq, int want_fi
     return ((intc_pending(0) & enabled[0] & sel0) | (intc_pending(1) & enabled[1] & sel1)) != 0;
 }
 
-int intc_cpu_irq(void) { return intc_active(soc.cpu_enabled, soc.cpu_fiq, 0); }
-int intc_cop_irq(void) { return intc_active(soc.cop_enabled, soc.cop_fiq, 0); }
-int intc_cpu_fiq(void) { return intc_active(soc.cpu_enabled, soc.cpu_fiq, 1); }
-int intc_cop_fiq(void) { return intc_active(soc.cop_enabled, soc.cop_fiq, 1); }
+/* Resolved line state. run_ahead() asks whether an interrupt can be
+ * delivered several times per check (the CPU, the COP and a restored stub),
+ * and each answer used to walk both banks and all four masks. The flags are
+ * refreshed whenever the controller changes, so a check pays one load. */
+static uint32_t g_cpu_irq, g_cpu_fiq, g_cop_irq, g_cop_fiq;
+
+static void intc_recompute(void) {
+    g_cpu_irq = (uint32_t)intc_active(soc.cpu_enabled, soc.cpu_fiq, 0);
+    g_cpu_fiq = (uint32_t)intc_active(soc.cpu_enabled, soc.cpu_fiq, 1);
+    g_cop_irq = (uint32_t)intc_active(soc.cop_enabled, soc.cop_fiq, 0);
+    g_cop_fiq = (uint32_t)intc_active(soc.cop_enabled, soc.cop_fiq, 1);
+}
+
+int intc_cpu_irq(void) { return (int)g_cpu_irq; }
+int intc_cop_irq(void) { return (int)g_cop_irq; }
+int intc_cpu_fiq(void) { return (int)g_cpu_fiq; }
+int intc_cop_fiq(void) { return (int)g_cop_fiq; }
+
+/* Per-line delivery counts, printed every status period. A line that stays
+ * active because its source is not acknowledged re-enters the guest's handler
+ * tens of thousands of times a second; that is indistinguishable from a busy
+ * guest in the CPU percentage, but it is a firmware fault, and the line number
+ * names it. The counters are only written when the CPU actually takes an
+ * exception, so they do not count masked or COP deliveries. */
+static uint32_t g_line_hits[64];
+static uint32_t g_line_shown[64];
+
+/* Lowest active line of one bank pair. The low bank's bit 30 mirrors the high
+ * bank, so a high-bank line is reported by its own number when that mirror is
+ * the only low-bank bit set. */
+static int intc_first_line(uint32_t m0, uint32_t m1) {
+    uint32_t low = m0 & ~INTC_HI_IRQ;
+    if (low) return __builtin_ctz(low);
+    if (m1) return 32 + __builtin_ctz(m1);
+    if (m0 & INTC_HI_IRQ) return 30;
+    return -1;
+}
+
+int intc_cpu_irq_line(void) {
+    return intc_first_line(intc_pending(0) & soc.cpu_enabled[0] & ~soc.cpu_fiq[0],
+                           intc_pending(1) & soc.cpu_enabled[1] & ~soc.cpu_fiq[1]);
+}
+
+int intc_cpu_fiq_line(void) {
+    return intc_first_line(intc_pending(0) & soc.cpu_enabled[0] & soc.cpu_fiq[0],
+                           intc_pending(1) & soc.cpu_enabled[1] & soc.cpu_fiq[1]);
+}
+
+void intc_note_line(int line) {
+    if (line >= 0 && line < 64) g_line_hits[line]++;
+}
+
+/* Name the few lines a vPod session sees most, so the log is readable without
+ * a datasheet next to it. Unknown lines print their number only. */
+static const char *line_name(int line) {
+    switch (line) {
+    case IRQ_TIMER1: return " timer1";
+    case IRQ_TIMER2: return " timer2";
+    case IRQ_MAILBOX: return " mailbox";
+    case IRQ_IDE: return " ide";
+    case IRQ_DMA_A: return " dma-a";
+    case IRQ_DMA_B: return " dma-b";
+    case IRQ_SER0: return " ser0";
+    case IRQ_I2C: return " i2c";
+    case 20: return " usb";
+    default: return "";
+    }
+}
+
+void intc_line_report(void) {
+    uint32_t d[64], total = 0;
+    for (int i = 0; i < 64; i++) {
+        d[i] = g_line_hits[i] - g_line_shown[i];
+        g_line_shown[i] = g_line_hits[i];
+        total += d[i];
+    }
+    if (!total) return;
+    if (d[20] > 10000) arc_irq_report();   /* USB storm: name the asserted bit */
+    fprintf(stderr, "irq lines:");
+    for (int k = 0; k < 4; k++) {
+        int best = -1;
+        for (int i = 0; i < 64; i++)
+            if (d[i] && (best < 0 || d[i] > d[best])) best = i;
+        if (best < 0) break;
+        fprintf(stderr, " %d%s:%u", best, line_name(best), d[best]);
+        d[best] = 0;
+    }
+    fprintf(stderr, "\n");
+}
 
 /* the core that makes the device accesses now: 0 = CPU, 1 = COP */
 static int g_core;
@@ -223,6 +328,8 @@ static void intc_write(uint32_t off, uint32_t v) {
     case INTC_COP_INT_PRIORITY: soc.cop_fiq[bank] = v; break;
     default: break;
     }
+    /* A mask or priority write changes which active lines are deliverable. */
+    intc_recompute();
 }
 
 /* ---------- timers ---------- */
@@ -233,11 +340,28 @@ uint32_t timers_usec(void) {
     return (uint32_t)(cpu_guest_time_us_cached() + soc.usec_bias);
 }
 
+/* Earliest deadline any device timer is waiting for. A full timers_tick()
+ * walks five device models and two hardware timers, but between deadlines it
+ * has nothing to do; this value lets the common check return after one
+ * comparison. Every known source is in the value: DMA/audio, IDE, the wheel
+ * and button releases, both hardware timers and the host-battery poll. The
+ * 250 us cap is a safety net for a future path that forgets to announce its
+ * deadline, not the mechanism that makes a known one work. */
+#define TIMER_HINT_MAX_US 250u
+uint64_t timers_hint_us;
+
+/* A deadline may have been armed or moved: the next tick must look again
+ * instead of trusting the cached hint. A device write, a key, a reset, a
+ * snapshot load and timers_resume() all go through here. */
+static void timers_deadline_changed(void) { timers_hint_us = 0; }
+
 void timers_resume(uint32_t usec_now) {
     cpu_refresh_guest_time();              /* a deadline needs the real time */
     uint64_t now = cpu_guest_time_us_cached();
     soc.usec_bias = (uint64_t)usec_now - now;
-    for (int n = 0; n < 2; n++) soc.timer_deadline[n] = now + soc.timer_period[n];
+    for (int n = 0; n < 2; n++)     soc.timer_deadline[n] = now + soc.timer_period[n];
+    power_resume();
+    timers_deadline_changed();
 }
 
 int timers_clock_was_read(void) {
@@ -260,6 +384,7 @@ static void button_try_release(uint64_t now_us);
 static uint64_t button_next_deadline_us(void);
 
 void timers_tick(uint64_t now_us) {
+    if (now_us < timers_hint_us) return;
     ide_tick(now_us);
     dma_tick(now_us);
     power_tick(now_us);
@@ -267,12 +392,33 @@ void timers_tick(uint64_t now_us) {
     button_try_release(now_us);
     for (int n = 0; n < 2; n++) {
         if (!soc.timer_period[n] || now_us < soc.timer_deadline[n]) continue;
+        g_timer_wake = 1;
         if (soc.timer_cfg[n] & TIMER_CFG_IRQ_ENABLE) intc_set_irq(n ? IRQ_TIMER2 : IRQ_TIMER1, 1);
         soc.timer_deadline[n] += soc.timer_period[n];
         /* the line stays active until the guest acknowledges it: periods
          * that the guest missed give no more interrupts */
         if (soc.timer_deadline[n] <= now_us) soc.timer_deadline[n] = now_us + soc.timer_period[n];
     }
+    uint64_t next = timers_next_deadline_us(), cap = now_us + TIMER_HINT_MAX_US;
+    timers_hint_us = (!next || next > cap) ? cap : next;
+}
+
+/* A sleeping core checks this after timers_tick(): it is cleared on read so
+ * one expiry wakes the core once, not on every later poll. */
+int timers_wake(void) {
+    int r = g_timer_wake;
+    g_timer_wake = 0;
+    return r;
+}
+
+/* SLEEP_TRACE: the state a sleeping core waits on. The interrupt masks are
+ * the guest's; the deadlines and periods show whether a timer wake is due. */
+void timers_debug(const char *tag, uint64_t now_us) {
+    fprintf(stderr, "timers %s: now=%llu cfg=%08x/%08x period=%llu/%llu deadline=%llu/%llu cpu_en=%08x/%08x forced=%08x/%08x\n",
+            tag, (unsigned long long)now_us, soc.timer_cfg[0], soc.timer_cfg[1],
+            (unsigned long long)soc.timer_period[0], (unsigned long long)soc.timer_period[1],
+            (unsigned long long)soc.timer_deadline[0], (unsigned long long)soc.timer_deadline[1],
+            soc.cpu_enabled[0], soc.cpu_enabled[1], soc.irq_forced[0], soc.irq_forced[1]);
 }
 
 uint64_t timers_next_deadline_us(void) {
@@ -281,6 +427,8 @@ uint64_t timers_next_deadline_us(void) {
     if (wheel_next && (!next || wheel_next < next)) next = wheel_next;
     uint64_t button_next = button_next_deadline_us();
     if (button_next && (!next || button_next < next)) next = button_next;
+    uint64_t power_next = power_next_deadline_us();
+    if (power_next && (!next || power_next < next)) next = power_next;
     for (int n = 0; n < 2; n++)
         if (soc.timer_period[n] && (!next || soc.timer_deadline[n] < next)) next = soc.timer_deadline[n];
     return next;
@@ -443,6 +591,7 @@ static void wheel_touch(int dir, uint64_t now_us) {
     soc.wheel_touched = 1;
     soc.wheel_move = dir * (int32_t)g_wheel_units;
     soc.wheel_next_us = now_us + g_wheel_step_us;
+    timers_deadline_changed();
     wheel_event();
 }
 
@@ -506,12 +655,14 @@ static int wheel_hold_key(char c) {
             if (soc.wheel_held & bits[i]) return 1;
             soc.wheel_held |= bits[i];
             soc.wheel_release_at = cpu_guest_time_us() + MIN_PRESS_US;
+            timers_deadline_changed();
             wheel_event();
             return 1;
         }
         if (c == release[i]) {
             if (!(soc.wheel_held & bits[i])) return 1;
             soc.wheel_release_wait |= bits[i];
+            timers_deadline_changed();
             button_try_release(cpu_guest_time_us());
             return 1;
         }
@@ -578,11 +729,128 @@ void wheel_key(char c) {
     wheel_event();
 }
 
-/* ---------- serial port 0: a 16550, registers 4 bytes apart ---------- */
+/* ---------- serial port 0: a 16550, registers 4 bytes apart ----------
+ *
+ * The iPod's 30-pin connector carries a UART for serial accessories: the
+ * remote's display and buttons, and the dock's iAP channel. This model has no
+ * 30-pin connector, so the guest's UART is bridged to a host character device
+ * named by /run/podium/uart-path (normally the PTY an iAP bridge creates).
+ * An adapted cable on the accessory side carries those frames to a real dock;
+ * docs/USB-ACCESS.md describes the wiring and why the Y2's own USB port
+ * cannot be that cable.
+ *
+ * Received bytes wait in a small FIFO; the guest polls LSR/IIR and reads RBR.
+ * The model raises no UART interrupt: the firmware this runs polls the port,
+ * and inventing an IRQ number the PP502x may not use would be a device fact
+ * this file cannot support.
+ */
+#define SERIAL_FIFO 512
+#define SERIAL_OPEN_NS 2000000000ull
+
+static struct {
+    int fd;
+    char path[128];
+    uint8_t rx[SERIAL_FIFO];
+    unsigned rx_n;
+    uint64_t next_open_ns;
+} acc_link = { .fd = -1 };
+
+static uint64_t host_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* Open the accessory link if the bridge has published one. A missing bridge is
+ * the normal case: the port then behaves as an idle 16550. */
+static void serial_open(void) {
+    char path[128] = "";
+    FILE *f;
+    uint64_t now = host_ns();
+
+    if (acc_link.fd >= 0 || now < acc_link.next_open_ns) return;
+    acc_link.next_open_ns = now + SERIAL_OPEN_NS;
+    f = fopen("/run/podium/uart-path", "re");
+    if (f) {
+        if (!fgets(path, sizeof path, f)) path[0] = 0;
+        fclose(f);
+        path[strcspn(path, "\r\n")] = 0;
+    }
+    if (!path[0]) {
+        const char *env = getenv("PODIUM_UART");
+        if (env && *env) snprintf(path, sizeof path, "%s", env);
+    }
+    if (!path[0]) return;
+    int fd = open(path, O_RDWR | O_NOCTTY | O_NONBLOCK);
+    if (fd < 0) {
+        /* A Unix socket is not openable as a file: connect to it instead. */
+        struct sockaddr_un sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sun_family = AF_UNIX;
+        snprintf(sa.sun_path, sizeof sa.sun_path, "%s", path);
+        fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+        if (fd >= 0 && connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0 && errno != EINPROGRESS) {
+            close(fd);
+            fd = -1;
+        }
+    }
+    if (fd < 0) return;
+    acc_link.fd = fd;
+    acc_link.rx_n = 0;
+    snprintf(acc_link.path, sizeof acc_link.path, "%s", path);
+    fprintf(stderr, "serial: accessory link on %s\n", acc_link.path);
+}
+
+void serial_tick(void) {
+    uint8_t buf[128];
+
+    serial_open();
+    while (acc_link.fd >= 0) {
+        ssize_t n = read(acc_link.fd, buf, sizeof buf);
+        if (n <= 0) {
+            if (n < 0 && (errno == EAGAIN || errno == EINTR)) break;
+            fprintf(stderr, "serial: accessory link closed\n");
+            close(acc_link.fd);
+            acc_link.fd = -1;
+            acc_link.next_open_ns = host_ns() + SERIAL_OPEN_NS;
+            break;
+        }
+        for (ssize_t i = 0; i < n; i++) {
+            if (acc_link.rx_n == SERIAL_FIFO) {         /* the guest is behind: drop the oldest */
+                memmove(acc_link.rx, acc_link.rx + 1, SERIAL_FIFO - 1);
+                acc_link.rx_n--;
+            }
+            acc_link.rx[acc_link.rx_n++] = buf[i];
+        }
+    }
+    /* The built-in FM remote answers the port when no external accessory
+     * is on the link, and the UART's receive interrupt follows the data
+     * (a 16550 raises it while its receive interrupt is enabled). */
+    dock_poll();
+    intc_set_irq(IRQ_SER0, (soc.serial_regs[1] & 0x01) && (acc_link.rx_n || dock_guest_available()));
+}
+
+void serial_status(char *buf, int len) {
+    char dock_buf[96];
+
+    dock_status(dock_buf, sizeof dock_buf);
+    if (acc_link.fd >= 0)
+        snprintf(buf, (size_t)len, "serial=%s rx=%u %s", acc_link.path, acc_link.rx_n, dock_buf);
+    else
+        snprintf(buf, (size_t)len, "serial=none %s", dock_buf);
+}
 
 static void serial_putc(uint8_t c) {
     static char line[160];
     static unsigned n;
+
+    if (acc_link.fd >= 0) {
+        /* The accessory link carries the byte; the line log would only be a
+         * second copy of another protocol's frames. */
+        if (write(acc_link.fd, &c, 1) < 0 && errno != EAGAIN && errno != EINTR)
+            fprintf(stderr, "serial: the accessory link refused a byte: %s\n", strerror(errno));
+        return;
+    }
     if (c != '\n' && c != '\r' && n < sizeof line - 1) { line[n++] = (char)c; return; }
     if (!n) return;
     line[n] = 0;
@@ -593,11 +861,22 @@ static void serial_putc(uint8_t c) {
 static uint32_t serial_read(uint32_t off) {
     unsigned reg = (off >> 2) & 7;
     int dlab = soc.serial_regs[3] & 0x80;
+    serial_tick();
     switch (reg) {
-    case 0: return 0;                                   /* no received data (or divisor latch) */
+    case 0: {
+        if (dlab) return 0;                             /* the divisor latch */
+        if (acc_link.rx_n) {                            /* an external accessory */
+            uint8_t c = acc_link.rx[0];
+            memmove(acc_link.rx, acc_link.rx + 1, --acc_link.rx_n);
+            return c;
+        }
+        uint8_t c;
+        if (dock_guest_read(&c)) return c;               /* the FM remote */
+        return 0;
+    }
     case 1: return dlab ? 0 : soc.serial_regs[1];
-    case 2: return 0x01;                                /* no interrupt is pending */
-    case 5: return 0x60;                                /* transmitter empty */
+    case 2: return (acc_link.rx_n || dock_guest_available()) ? 0x04 : 0x01;
+    case 5: return 0x60 | ((acc_link.rx_n || dock_guest_available()) ? 0x01 : 0x00);
     case 6: return 0xb0;                                /* carrier, data set ready, clear to send */
     default: return soc.serial_regs[reg];
     }
@@ -606,8 +885,23 @@ static uint32_t serial_read(uint32_t off) {
 static void serial_write(uint32_t off, uint32_t v) {
     unsigned reg = (off >> 2) & 7;
     int dlab = soc.serial_regs[3] & 0x80;
-    if (reg == 0 && !dlab && !g_dev_replay) serial_putc((uint8_t)v);
-    else if (!(dlab && reg <= 1)) soc.serial_regs[reg] = (uint8_t)v;
+    if (reg == 0 && !dlab && !g_dev_replay) {
+        if (acc_link.fd >= 0) serial_putc((uint8_t)v);   /* an external accessory */
+        else dock_guest_byte((uint8_t)v);                /* the FM remote */
+    } else {
+        if (!(dlab && reg <= 1)) soc.serial_regs[reg] = (uint8_t)v;
+        /* The firmware set the line format: an accessory answers a firmware
+         * that configured the port after it was attached. */
+        if (reg == 3 && !(v & 0x80)) dock_guest_configured();
+    }
+}
+
+static void serial_reset(void) {
+    if (acc_link.fd >= 0) close(acc_link.fd);
+    acc_link.fd = -1;
+    acc_link.rx_n = 0;
+    acc_link.next_open_ns = 0;
+    dock_reset();
 }
 
 /* ---------- decoder ---------- */
@@ -643,7 +937,11 @@ static void soc_write(uint32_t off, uint32_t v) {
     case SOC_TIMER:
         if (reg == TIMER1_CFG || reg == TIMER2_CFG) timer_write_cfg(reg == TIMER2_CFG, v);
         break;
-    case SOC_CLOCK:     soc.clock_regs[reg / 4] = v; break;
+    case SOC_CLOCK:
+        soc.clock_regs[reg / 4] = v;
+        if (reg == CLK_DEV_RS && (v & DEV_RS_SYSTEM) && !g_dev_replay)
+            mach_request_reboot();
+        break;
     case SOC_PROC_CTL:  proc_ctl_write(reg, v); break;
     case SOC_MAILBOX:   if (!g_dev_replay) mailbox_write(reg, v); break;
     case SOC_CACHE_CTL:
@@ -666,6 +964,7 @@ static void dev_trace(uint32_t addr, int is_write, uint32_t value, int size);
 static int g_trace_open;                                /* the MMIO trace file is open */
 
 int dev_write_burst(uint32_t addr, const uint8_t *data, uint32_t count, unsigned width) {
+    timers_deadline_changed();
     if (g_trace_open || addr - BCM_BASE >= BCM_SIZE) return 0;
     if (!bcm_write_burst(addr, data, count, width)) return 0;
     g_access_count += count / width;
@@ -679,6 +978,9 @@ void dev_access(uint32_t addr, int is_write, uint32_t *value, int size) {
     uint32_t mask = size >= 4 ? 0xffffffffu : (1u << (8 * size)) - 1;
     uint32_t v = is_write ? *value & mask : 0;
     g_access_count++;
+    /* A write can arm a DMA, IDE or hardware-timer deadline; the next tick
+     * must look again instead of trusting the previous hint. */
+    if (is_write) timers_deadline_changed();
     if (addr - BCM_BASE < BCM_SIZE) {
         bcm_access(addr, is_write, &v, size);
     } else if ((addr >> 16) == (SOC_BASE >> 16)) {
@@ -780,6 +1082,9 @@ static void dev_trace(uint32_t addr, int is_write, uint32_t value, int size) {
 
 void dev_reset(void) {
     memset(&soc, 0, sizeof soc);
+    intc_recompute();
+    power_resume();
+    timers_deadline_changed();
     /* what the boot ROM leaves: the Broadcom chip has power, and the chip
      * version registers say PP5022 */
     soc.dev_regs[GPO32_VAL / 4] = GPO32_BCM_POWER;
@@ -801,6 +1106,7 @@ void dev_reset(void) {
     backlight_reset();
     i2s_reset();
     i2c_reset();
+    serial_reset();
     ide_reset();
     usb_reset();
     arc_reset_state();
@@ -808,14 +1114,15 @@ void dev_reset(void) {
 }
 
 void dev_status(char *buf, int len) {
-    char ide[64], audio[64];
+    char ide[64], audio[64], serial[192];
     ide_status(ide, sizeof ide);
     i2s_status(audio, sizeof audio);
+    serial_status(serial, sizeof serial);
     snprintf(buf, (size_t)len, "raw=%08x/%08x forced=%08x/%08x en=%08x/%08x fiq=%08x/%08x t1=%08x t2=%08x "
-             "sleep=%u dev=%llu %s %s",
+             "sleep=%u dev=%llu %s %s %s",
              soc.irq_raw[0], soc.irq_raw[1], soc.irq_forced[0], soc.irq_forced[1],
              soc.cpu_enabled[0], soc.cpu_enabled[1], soc.cpu_fiq[0], soc.cpu_fiq[1], soc.timer_cfg[0],
-             soc.timer_cfg[1], soc.cpu_sleeping, (unsigned long long)g_access_count, ide, audio);
+             soc.timer_cfg[1], soc.cpu_sleeping, (unsigned long long)g_access_count, ide, audio, serial);
 }
 
 int dev_remapped(void) { return (int)soc.dram_remapped; }
@@ -829,12 +1136,14 @@ int dev_snapshot(FILE *f, int save) {
     uint32_t usec = timers_usec();
     if (snap_rw(f, &soc, sizeof soc, save) || snap_rw(f, &usec, sizeof usec, save)) return -1;
     if (dma_snapshot(f, save) || gpio_snapshot(f, save) || backlight_snapshot(f, save) || i2c_snapshot(f, save) ||
-        i2s_snapshot(f, save) || ide_snapshot(f, save))
+        i2s_snapshot(f, save) || dock_snapshot(f, save) || ide_snapshot(f, save))
         return -1;
     if (save ? bcm_snapshot_save(f) : bcm_snapshot_load(f)) return -1;
     if (!save) {
         soc.cpu_sleeping = 0;           /* a wake without cause is harmless: the idle loop sleeps again */
         timers_resume(usec);
+        intc_recompute();
+        timers_deadline_changed();
     }
     return 0;
 }

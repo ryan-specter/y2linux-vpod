@@ -37,8 +37,11 @@
  *                  changes nothing leaves the last tree alone.
  *
  * Usage: podium-library [--force] [--ingest DIR] [--views DIR]
- *            DISK_DIR MANIFEST ROOT...
- * Exit status: 0 built or unchanged, 1 on an error writing the outputs.
+ *            [--in-place] [--state FILE] DISK_DIR MANIFEST ROOT...
+ * --in-place and --state are accepted for the library service, whose older
+ * callers pass them: scanning is always in place, and the manifest's .sig
+ * file is already the persistent state. Exit status: 0 built or unchanged,
+ * 1 on an error writing the outputs.
  */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -612,6 +615,15 @@ static int write_views(const char *dir)
         snprintf(path, sizeof path, "%s/Genres/%s", dir, genre);
         if (make_dirs(path)) return -1;
         if (put_link(path, nn, title, t->ext, i + 1, target)) made++;
+        /* Media the retail software or a sync tool wrote under
+         * iPod_Control/Music is the iTunes-managed half of the library. A
+         * separate view names it without copying: the same inode is reached
+         * from the free-range Music folder, the tag tree and this tree. */
+        if (strstr(target, "/iPod_Control/Music/")) {
+            snprintf(path, sizeof path, "%s/Synced from iTunes/%s/%s", dir, artist, album);
+            if (make_dirs(path)) return -1;
+            if (put_link(path, nn, title, t->ext, i + 1, target)) made++;
+        }
     }
     return made;
 }
@@ -797,15 +809,21 @@ static void sig_walk(const char *dir, int depth)
 int main(int argc, char **argv)
 {
     int force = 0, i = 1;
-    const char *views = NULL, *drop = NULL;
+    const char *views = NULL, *drop = NULL, *state = NULL;
     for (; i < argc && argv[i][0] == '-'; i++) {
         if (!strcmp(argv[i], "--force")) force = 1;
         else if (!strcmp(argv[i], "--views") && i + 1 < argc) views = argv[++i];
         else if (!strcmp(argv[i], "--ingest") && i + 1 < argc) drop = argv[++i];
+        /* Accepted by the service's callers. The scan is in place by design,
+         * and the manifest's .sig file is the only state needed. */
+        else if (!strcmp(argv[i], "--in-place")) continue;
+        else if (!strcmp(argv[i], "--state") && i + 1 < argc) state = argv[++i];
         else { fprintf(stderr, "podium-library: unknown option %s\n", argv[i]); return 2; }
     }
+    (void)state;
     if (argc - i < 3) {
-        fprintf(stderr, "usage: %s [--force] [--ingest DIR] [--views DIR] DISK_DIR MANIFEST ROOT...\n", argv[0]);
+        fprintf(stderr, "usage: %s [--force] [--ingest DIR] [--views DIR] "
+                        "[--in-place] [--state FILE] DISK_DIR MANIFEST ROOT...\n", argv[0]);
         return 2;
     }
     const char *disk = argv[i], *manifest = argv[i + 1];

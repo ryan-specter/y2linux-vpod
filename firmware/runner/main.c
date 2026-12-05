@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /* CLI entry of the native runner.
  *
  *     runner <osos.bin> <disk.img>
@@ -7,11 +8,13 @@
  */
 #include "runner.h"
 #include "prio.h"
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/resource.h>
+#include <sched.h>
 
 #define MAX_RELAUNCH 30
 
@@ -52,6 +55,22 @@ static void allow_page0(void) {
 
 int main(int argc, char **argv) {
     setbuf(stderr, NULL);
+    /* The guest writes its DAC output to stdout when the front end supplies an
+     * audio sink. If that sink is closed or replaced (aplay exits, a route is
+     * switched), the pipe write raises SIGPIPE; the default action would kill
+     * the runner and look like the guest crashed at the first track. The sink
+     * is best-effort by design, so ignore it here as frameout already does for
+     * its frame pipe; dev_i2s treats EPIPE/EAGAIN as dropped samples. */
+    signal(SIGPIPE, SIG_IGN);
+    /* The host clock reads the ARM virtual counter. Its offset is per core,
+     * and the guest firmware programs a large one: a thread that migrated to
+     * another core saw the counter jump by years, so guest timer deadlines
+     * landed in the far future and the firmware slept through its menus.
+     * One core for the whole run keeps the virtual counter continuous. */
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(0, &set);
+    if (sched_setaffinity(0, sizeof set, &set)) perror("runner: sched_setaffinity");
     allow_page0();
     if (argc < 2) {
         fprintf(stderr, "usage: %s <osos.bin> [disk.img]\n", argv[0]);
@@ -77,9 +96,22 @@ int main(int argc, char **argv) {
     if (setpriority(PRIO_PROCESS, 0, nice)) perror("runner: setpriority");
     struct runner *r = runner_create();
     /* the disk first: a snapshot fits only its layout */
-    if (getenv("VDISK")) {
-        if (runner_open_vdisk(r) != 0) { fprintf(stderr, "runner: cannot build the disk from %s\n", getenv("VDISK")); return 1; }
-    } else if (argc > 2 && runner_load_disk(r, argv[2]) != 0) { perror("runner: open disk"); return 1; }
+    int disk = 0;
+    if (getenv("VDISK"))
+        disk = runner_open_vdisk(r);
+    else if (argc > 2)
+        disk = runner_load_disk(r, argv[2]);
+    if (disk == RUNNER_EXIT_FORK_ROOT) {
+        fprintf(stderr, "runner: this Rockbox build has no /%s folder on the vPod drive; "
+                        "not starting it on the stock /.rockbox\n",
+                getenv("ROCKBOX_ROOT") ? getenv("ROCKBOX_ROOT") : ".rockbox-<id>");
+        return RUNNER_EXIT_FORK_ROOT;
+    }
+    if (disk != 0) {
+        if (getenv("VDISK")) fprintf(stderr, "runner: cannot build the disk from %s\n", getenv("VDISK"));
+        else perror("runner: open disk");
+        return 1;
+    }
     if (runner_load_osos(r, argv[1]) != 0) { perror("runner: load osos"); return 1; }
     runner_run(r);
     return 0;

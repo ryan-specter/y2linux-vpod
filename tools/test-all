@@ -1,0 +1,1039 @@
+#!/usr/bin/env python3
+"""Run the project's host tests, ARM build and a read-only live player check.
+
+The runner is the single entry point for automated and autonomous work:
+
+* every ``firmware/poc/tests/test-*.sh`` and ``test-*.py`` test, plus the
+  package/data unit tests under ``firmware/``;
+* ``tools/build-poc.sh`` when it is needed (the automatic policy runs it
+  after any source change or when the runner artifact is missing);
+* a read-only health probe over SSH against the player, when one is
+  reachable. It never takes ``/data/podium/LOCK`` and never starts, stops or
+  reconfigures a guest, the USB port or the platform services.
+
+Each run gets a directory under ``firmware/.cache/tests`` with one log per
+test and a ``report.json``. ``--watch`` repeats the suite after any source
+change so an implementation can be iterated without a manual test step.
+
+Exit status is 0 when every test passed or skipped, 1 when a test failed or
+timed out, and 2 for a runner/setup error.
+
+Usage:
+    tools/test-all [options]
+
+    --list                 show the discovered tests and exit
+    --only PATTERN         run tests whose name contains PATTERN (repeatable)
+    --skip PATTERN         skip tests whose name contains PATTERN (repeatable)
+    --jobs N               run N tests at once (default: 1)
+    --timeout SECONDS      per-test timeout (default: 240)
+    --build MODE           auto (default), always or never
+    --build-timeout SEC    build timeout (default: 900)
+    --device MODE          auto (default), required or off
+    --device-timeout SEC   SSH and probe timeout (default: 30)
+    --json PATH            write the report to PATH as well
+    --log-dir PATH         parent directory for per-run logs
+    --iterations N         run the suite N times (default: 1)
+    --watch                rerun after source changes; implies one initial run
+    --interval SEC         watch poll interval (default: 2)
+    --quiet                only failures and the final summary
+    --fail-fast            stop after the first failed test
+
+Environment for the live check: ``Y2_HOST`` (default: try
+192.168.1.108 and then 10.42.0.1), ``Y2_USER`` (root), ``Y2_KEY``
+(~/.ssh/y2_ed25519) and ``Y2_PORT`` (22).
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import dataclasses
+import datetime as _dt
+import json
+import os
+import platform
+import re
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Iterable, Optional
+
+ROOT = Path(__file__).resolve().parent.parent
+TEST_DIR = ROOT / "firmware" / "poc" / "tests"
+DEFAULT_LOG_ROOT = ROOT / "firmware" / ".cache" / "tests"
+DEFAULT_JSON = None
+BUILD_SCRIPT = ROOT / "tools" / "build-poc.sh"
+RUNNER_ARTIFACT = ROOT / "firmware" / ".cache" / "poc" / "runner-y2"
+
+# Files that can change a test result.  Generated binaries are deliberately
+# absent: the build writes them into the tree, and watching those would make
+# --watch rebuild forever.  Extensionless shell scripts are included when
+# their first bytes are a shebang.
+SOURCE_SUFFIXES = {
+    ".c", ".h", ".sh", ".py", ".xml", ".desktop", ".rasi", ".md",
+    ".json", ".txt", ".plist", ".rs",
+}
+SOURCE_NAMES = {
+    "S02iridium-split", "S51podium-flags", "S90conduit",
+    "podium-usb", "podium-usbd", "podium-drive", "podium-flags",
+    "podium-games", "podium-library", "podium-powerlink", "podium-ssh",
+    "podium-update", "podium-youtube", "podium-radio-ctl", "podium-thermal",
+    "iridium-repair", "iridium-rbroot", "iridium-split", "iridium-vpod",
+    "iridium-format-vpod", "iridium-rbupdate", "iridium-library",
+    "iridium-tweaks", "iridium-desktop", "iridium-desktop-storage",
+    "iridium-testkeys", "bridge-session.sh",
+}
+
+SKIP_RE = re.compile(r"(?mi)^\s*SKIP(?:\s|:|$)")
+UNITTEST_SKIP_RE = re.compile(r"(?m)^\s*OK \(skipped=\d+\)\s*$")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+@dataclasses.dataclass(frozen=True)
+class TestCase:
+    """One executable test and how to launch it."""
+
+    name: str
+    path: Path
+    kind: str
+
+    @property
+    def command(self) -> list[str]:
+        if self.kind == "python":
+            return [sys.executable, str(self.path)]
+        return ["sh", str(self.path)]
+
+
+@dataclasses.dataclass
+class TestResult:
+    """The recorded outcome of one test or of the build/live probe."""
+
+    name: str
+    kind: str
+    status: str
+    duration: float = 0.0
+    returncode: Optional[int] = None
+    log: Optional[str] = None
+    detail: str = ""
+    output_tail: str = ""
+
+
+def now_iso() -> str:
+    """Return an RFC 3339 UTC timestamp without sub-second noise."""
+    return _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat()
+
+
+def strip_ansi(text: str) -> str:
+    """Remove terminal colours so logs and JSON are plain text."""
+    return ANSI_RE.sub("", text)
+
+
+def display_path(path: Path) -> str:
+    """Return a path relative to the repository when possible."""
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
+def discover_tests() -> list[TestCase]:
+    """Find every runnable host test in the repository.
+
+    The conventional ``test-*`` names are used, with ``.sh`` run through the
+    system shell and ``.py`` through the current interpreter.  Helper sources
+    (``.c``) are not tests and are ignored.  The package/data unittest lives
+    one directory above the PoC tests and is included explicitly.
+    """
+    candidates: list[Path] = []
+    if TEST_DIR.is_dir():
+        candidates.extend(TEST_DIR.glob("test-*"))
+    package_test = ROOT / "firmware" / "test_iridium_data.py"
+    if package_test.is_file():
+        candidates.append(package_test)
+
+    cases: list[TestCase] = []
+    seen: set[str] = set()
+    for path in sorted(candidates):
+        if not path.is_file() or path.suffix not in {".sh", ".py"}:
+            continue
+        name = path.stem
+        if name in seen:
+            # A shell and a C helper can share a stem; only the executable
+            # test is discovered, but keep a duplicate name from colliding in
+            # the report/log directory.
+            name = f"{name}-{path.suffix.lstrip('.')}"
+        seen.add(name)
+        kind = "python" if path.suffix == ".py" else "shell"
+        cases.append(TestCase(name=name, path=path, kind=kind))
+    return cases
+
+
+def _terminate_group(proc: subprocess.Popen[str]) -> None:
+    """Stop a test and every child it started, without touching our process."""
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            proc.kill()
+
+
+def run_process(command: list[str], timeout: float, input_text: Optional[str] = None
+                ) -> tuple[int, str, bool]:
+    """Run a command in its own process group and return (rc, output, timed_out).
+
+    Output is merged so a test's diagnostics and its stderr stay in order in
+    the log.  On timeout the whole group is terminated; a test that leaves a
+    helper behind must not keep the suite alive.
+    """
+    env = dict(os.environ)
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+    try:
+        proc = subprocess.Popen(
+            command,
+            cwd=str(ROOT),
+            stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            start_new_session=True,
+            env=env,
+        )
+    except OSError as exc:
+        return 127, f"could not start {command[0]}: {exc}\n", False
+
+    try:
+        out, _ = proc.communicate(input=input_text, timeout=timeout)
+        return proc.returncode if proc.returncode is not None else 1, out, False
+    except subprocess.TimeoutExpired:
+        _terminate_group(proc)
+        try:
+            out, _ = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            out = ""
+        note = f"\n[test-all] timed out after {timeout:g}s; process group terminated\n"
+        return 124, out + note, True
+
+
+def classify(returncode: int, output: str) -> str:
+    """Turn a test's exit status and output into pass, fail or skip."""
+    if returncode != 0:
+        return "timeout" if returncode == 124 else "fail"
+    if SKIP_RE.search(output) or UNITTEST_SKIP_RE.search(output):
+        return "skip"
+    return "pass"
+
+
+def _safe_name(name: str) -> str:
+    """Make a test name safe for a log filename."""
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", name)
+
+
+def run_test(case: TestCase, run_dir: Path, timeout: float) -> TestResult:
+    """Execute one discovered test and persist its complete output."""
+    log_path = run_dir / f"{_safe_name(case.name)}.log"
+    started = time.monotonic()
+    rc, output, timed_out = run_process(case.command, timeout)
+    duration = time.monotonic() - started
+    output = strip_ansi(output)
+    log_path.write_text(
+        f"$ {' '.join(case.command)}\n"
+        f"# started {now_iso()}\n"
+        f"# status {'timeout' if timed_out else rc}\n\n{output}",
+        encoding="utf-8",
+        errors="replace",
+    )
+    status = classify(rc, output)
+    detail = ""
+    if status == "skip":
+        match = SKIP_RE.search(output)
+        detail = match.group(0).strip() if match else "test skipped"
+    elif status == "timeout":
+        detail = f"timed out after {timeout:g}s"
+    elif status == "fail":
+        detail = f"exit status {rc}"
+    return TestResult(
+        name=case.name,
+        kind=case.kind,
+        status=status,
+        duration=duration,
+        returncode=rc,
+        log=display_path(log_path),
+        detail=detail,
+        output_tail=output[-6000:],
+    )
+
+
+def _source_files() -> Iterable[Path]:
+    """Yield files whose changes should trigger a new test/build pass."""
+    roots = [ROOT / "firmware" / "runner", ROOT / "firmware" / "poc", ROOT / "tools"]
+    for path in (ROOT / "firmware").glob("*.py"):
+        roots.append(path)
+    for root in roots:
+        if root.is_file():
+            yield root
+            continue
+        if not root.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            # Generated/cache trees are outputs, not inputs.  .git can contain
+            # a very large object store and must never be walked.
+            dirnames[:] = [d for d in dirnames
+                           if d not in {".cache", "out", "__pycache__", ".git", ".tmp"}]
+            for filename in filenames:
+                path = Path(dirpath) / filename
+                if path.suffix in SOURCE_SUFFIXES or filename in SOURCE_NAMES:
+                    yield path
+                    continue
+                if path.suffix:
+                    continue
+                # Extensionless executables are usually shell scripts (the
+                # installed platform tools).  A shebang proves it; built
+                # binaries are skipped, which keeps --watch from rebuilding
+                # forever after the build writes them.
+                try:
+                    with path.open("rb") as handle:
+                        head = handle.read(2)
+                except OSError:
+                    continue
+                if head == b"#!":
+                    yield path
+
+
+def source_snapshot() -> tuple[tuple[str, int, int], ...]:
+    """Return a cheap, deterministic signature of all test/build inputs."""
+    entries: list[tuple[str, int, int]] = []
+    for path in _source_files():
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        entries.append((str(path), stat.st_mtime_ns, stat.st_size))
+    return tuple(sorted(entries))
+
+
+def _newest_source_mtime() -> float:
+    """Return the newest source modification time, or 0 when there are none."""
+    newest = 0.0
+    for path in _source_files():
+        try:
+            newest = max(newest, path.stat().st_mtime)
+        except OSError:
+            continue
+    return newest
+
+
+def needs_build() -> bool:
+    """Whether the automatic build policy should run tools/build-poc.sh."""
+    if not RUNNER_ARTIFACT.is_file():
+        return True
+    try:
+        artifact_mtime = RUNNER_ARTIFACT.stat().st_mtime
+    except OSError:
+        return True
+    return _newest_source_mtime() > artifact_mtime + 0.01
+
+
+def build_available() -> tuple[bool, str]:
+    """Report whether a C toolchain or a working Docker daemon is available."""
+    cross = os.environ.get("CROSS", "arm-none-linux-gnueabihf-") + "gcc"
+    if shutil.which(cross):
+        return True, f"cross compiler {cross}"
+    docker = shutil.which("docker")
+    if not docker:
+        return False, "no ARM cross compiler and no docker"
+    try:
+        check = subprocess.run(
+            [docker, "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False, "docker is installed but does not answer"
+    if check.returncode != 0:
+        return False, "docker is installed but its daemon is not running"
+    return True, "Debian container"
+
+
+def run_build(mode: str, timeout: float, run_dir: Path) -> Optional[TestResult]:
+    """Run the ARM build when requested and record its outcome."""
+    if mode == "never":
+        return None
+    if mode == "auto" and not needs_build():
+        return TestResult(
+            name="build:arm", kind="build", status="skip",
+            detail="ARM artifacts are newer than every source file",
+        )
+    available, reason = build_available()
+    if not available:
+        return TestResult(
+            name="build:arm", kind="build", status="skip",
+            detail=reason,
+        )
+    log_path = run_dir / "build-arm.log"
+    started = time.monotonic()
+    rc, output, timed_out = run_process(["sh", str(BUILD_SCRIPT)], timeout)
+    duration = time.monotonic() - started
+    output = strip_ansi(output)
+    log_path.write_text(
+        f"$ sh {display_path(BUILD_SCRIPT)}\n"
+        f"# started {now_iso()}\n# status {rc}\n\n{output}",
+        encoding="utf-8", errors="replace",
+    )
+    status = "timeout" if timed_out else ("pass" if rc == 0 else "fail")
+    return TestResult(
+        name="build:arm", kind="build", status=status, duration=duration,
+        returncode=rc, log=display_path(log_path),
+        detail=reason if status == "pass" else f"exit status {rc}",
+        output_tail=output[-6000:],
+    )
+
+
+REMOTE_PROBE = r"""
+# Read-only health probe for tools/test-all.  Nothing here writes to /data,
+# /run, configfs or the platform; it only reports what the live player is
+# doing.  Keep every section marker stable: the host runner parses them.
+printf '## host\n'; hostname 2>/dev/null || true
+printf '## uptime\n'; cat /proc/uptime 2>/dev/null || true
+printf '## lock\n'; if [ -s /data/podium/LOCK ]; then cat /data/podium/LOCK; else echo free; fi
+printf '## idle\n'; cat /data/podium/usb-when-idle 2>/dev/null || true
+printf '## present\n'; cat /data/podium/usb-present 2>/dev/null || true
+printf '## mode\n'; cat /data/podium/mode 2>/dev/null || true
+printf '## flags\n'; podium-flags status 2>&1 || true
+printf '## usbd\n'; ps -o pid=,ppid=,args= 2>/dev/null | awk '
+  $3 == "/bin/sh" && $4 == "/usr/bin/podium-usbd" {
+    pid[$1] = 1; pp[$1] = $2; line[$1] = $0
+  }
+  END { for (p in pid) if (!(pp[p] in pid)) print line[p] }' || true
+printf '## conduit\n'; pgrep -a podium-conduit 2>/dev/null || true
+printf '## runner\n'; pgrep -a runner-y2 2>/dev/null || true
+printf '## msc\n'; pgrep -a podium-msc 2>/dev/null || true
+printf '## owner\n'; cat /run/podium-usb.owner 2>/dev/null || true
+printf '## bridge\n'; if [ -e /run/podium-usb-bridge ]; then echo present; else echo absent; fi
+printf '## udc\n'; cat /sys/kernel/config/usb_gadget/y2/UDC 2>/dev/null || true
+printf '## functions\n'; ls /sys/kernel/config/usb_gadget/y2/configs/c.1 2>/dev/null || true
+printf '## check\n'; if command -v podium-usb >/dev/null 2>&1; then podium-usb check 2>&1; rc=$?; else echo 'podium-usb is not installed'; rc=127; fi; echo "rc=$rc"
+printf '## view\n'; if command -v podium-usb >/dev/null 2>&1; then podium-usb view 2>&1 || true; fi
+printf '## listeners\n'; ss -ltn 2>/dev/null || netstat -ltn 2>/dev/null || true
+printf '## disk\n'; df -h / /data /media/sd 2>/dev/null || true
+printf '## dmesg\n'; dmesg 2>/dev/null | tail -n 120 || true
+"""
+
+
+def _section(text: str, name: str) -> str:
+    """Return one ``## name`` section from the remote probe."""
+    match = re.search(
+        rf"(?ms)^## {re.escape(name)}\n(.*?)(?=^## |\Z)", text
+    )
+    return match.group(1).strip() if match else ""
+
+
+def find_player(timeout: float) -> Optional[tuple[str, list[str]]]:
+    """Find a reachable player, preferring explicit configuration.
+
+    Returns ``(label, ssh_base_arguments)`` or ``None``.  Wi-Fi is tried first
+    because a guest's own USB stack removes the USB network interface, which is
+    exactly when the health probe is most useful.
+    """
+    configured = os.environ.get("Y2_HOST")
+    hosts = [configured] if configured else ["192.168.1.108", "10.42.0.1"]
+    user = os.environ.get("Y2_USER", "root")
+    key = Path(os.environ.get("Y2_KEY", "~/.ssh/y2_ed25519")).expanduser()
+    port = os.environ.get("Y2_PORT", "22")
+    if not key.is_file():
+        return None
+    for host in hosts:
+        if not host:
+            continue
+        target = host if "@" in host else f"{user}@{host}"
+        base = [
+            "ssh", "-i", str(key), "-p", str(port),
+            "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "LogLevel=ERROR",
+            "-o", f"ConnectTimeout={max(2, min(10, int(timeout)))}",
+            target,
+        ]
+        try:
+            probe = subprocess.run(
+                base + ["true"], stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=timeout,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if probe.returncode == 0:
+            return host, base
+    return None
+
+
+# USB-IP readiness. The link needs four independent things, and a suite that
+# cannot exercise it must name the missing one rather than pass silently or
+# fail the whole run. These probes are read-only: no module is loaded, no tool
+# is installed and no credential is invented.
+USB_IP_MAC = "192.168.1.173"
+
+
+def probe_usb_ip(player: Optional[tuple[str, list[str]]], timeout: float) -> dict:
+    """Probe the four USB-IP prerequisites and return a verdict plus one entry
+    per prerequisite (``name``, ``ok``, ``detail``).
+
+    The host tool and modules are inspected locally, the player's kernel
+    support is asked over the live probe's SSH base, and the Mac is tried on
+    port 22 and then with a BatchMode login using ``Y2_MAC_USER``/
+    ``Y2_MAC_KEY`` when set. Nothing is changed; a missing module or tool is
+    reported, never loaded or installed."""
+    items: list[dict] = []
+
+    tool = shutil.which("usbip")
+    items.append({
+        "name": "host usbip tool",
+        "ok": bool(tool),
+        "detail": tool or "no usbip in PATH (not installed; installing it needs root)",
+    })
+
+    loaded = [m for m in ("vhci_hcd", "usbip_host") if Path(f"/sys/module/{m}").is_dir()]
+    module_files = sorted(Path("/lib/modules", platform.release(),
+                               "kernel/drivers/usb/usbip").glob("*.ko*"))
+    if len(loaded) == 2:
+        detail = "loaded: vhci_hcd, usbip_host"
+    elif module_files:
+        missing = [m for m in ("vhci_hcd", "usbip_host") if m not in loaded]
+        detail = (f"not loaded: {', '.join(missing)}; module files exist, "
+                  "loading them needs root")
+    else:
+        detail = "no vhci_hcd/usbip_host module files for this kernel"
+    items.append({
+        "name": "host vhci_hcd/usbip_host modules",
+        "ok": len(loaded) == 2,
+        "detail": detail,
+    })
+
+    if player is None:
+        items.append({
+            "name": "player usbip kernel support",
+            "ok": False,
+            "detail": "player not reachable, so its modules cannot be probed",
+        })
+    else:
+        host, base = player
+        # Exporting the guest's gadget needs usbip_vudc (the virtual device
+        # controller), not the host-side usbip_host; usbip_core alone cannot
+        # export anything. The branch that matched is echoed so the detail
+        # never claims a modprobe that did not happen.
+        # Nested if, not `elif cmd && { ...; }`: BusyBox sh rejects that form
+        # with "unexpected then", which made the probe report a false missing.
+        script = (
+            'if [ -d /sys/module/usbip_vudc ]; then k=builtin; '
+            'elif modprobe -n usbip_vudc >/dev/null 2>&1; then k=modprobe; '
+            'elif ls /data/podium/kmod 2>/dev/null '
+            '| grep -Eq "^usbip[-_]vudc[.]ko"; then '
+            'if [ -d /sys/module/usbip_core ] '
+            '|| ls /data/podium/kmod 2>/dev/null '
+            '| grep -Eq "^usbip[-_]core[.]ko"; '
+            'then k=kmod; else k=no; fi; '
+            'else k=no; fi; '
+            'if [ "$k" = no ]; then echo no; '
+            'elif command -v usbipd >/dev/null 2>&1 '
+            '|| command -v usbip >/dev/null 2>&1; then echo "$k"; '
+            'else echo nodaemon; fi'
+        )
+        # This is one SSH round trip, but the player can be busy with a guest;
+        # a two-second cap used to turn a slow answer into "no module".
+        probe_timeout = max(8.0, min(15.0, timeout))
+        # ssh joins its arguments with spaces; without quoting, the remote
+        # shell sees `sh -c if ...` and parses only the first word.
+        rc, out, timed_out = run_process(
+            base + ["sh", "-c", shlex.quote(script)], timeout=probe_timeout
+        )
+        # Match a known branch word rather than the last line: a login banner
+        # or an SSH warning must not turn a supported player into "missing".
+        words = {"builtin", "modprobe", "kmod", "nodaemon", "no"}
+        if timed_out:
+            reason = "timeout"
+        elif rc != 0:
+            reason = "error"
+        else:
+            reason = next((line.strip() for line in reversed(out.splitlines())
+                           if line.strip() in words), "error")
+        ok, detail = _player_usbip(reason, host)
+        items.append({"name": "player usbip kernel support", "ok": ok,
+                      "detail": detail})
+
+    mac = os.environ.get("Y2_MAC_HOST", USB_IP_MAC)
+    try:
+        with socket.create_connection((mac, 22), timeout=2.0):
+            reachable = True
+        error = ""
+    except OSError as exc:
+        reachable = False
+        error = str(exc)
+    if not reachable:
+        items.append({
+            "name": f"Mac {mac} SSH credential",
+            "ok": False,
+            "detail": f"no TCP connection to {mac}:22 ({error})",
+        })
+    else:
+        user = os.environ.get("Y2_MAC_USER")
+        if not user:
+            # No user to try is not a credential this host may use; say so
+            # instead of guessing one from the local account.
+            items.append({
+                "name": f"Mac {mac} SSH credential",
+                "ok": False,
+                "detail": (f"port 22 open; no credential configured (set "
+                           "Y2_MAC_USER, optionally Y2_MAC_KEY); SSH login not "
+                           "attempted"),
+            })
+        else:
+            target = f"{user}@{mac}"
+            command = [
+                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3",
+                "-o", "StrictHostKeyChecking=no",
+                "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+            ]
+            key = os.environ.get("Y2_MAC_KEY")
+            if key:
+                command += ["-i", os.path.expanduser(key)]
+            rc, out, timed_out = run_process(
+                command + [target, "true"], timeout=min(6.0, max(2.0, timeout))
+            )
+            if rc == 0:
+                ok = True
+                detail = f"port 22 open; SSH login to {target} works"
+            else:
+                rows = [row for row in out.splitlines() if row.strip()]
+                reason = rows[-1].strip() if rows else (
+                    "timed out" if timed_out else f"exit {rc}"
+                )
+                ok = False
+                detail = (f"port 22 open; SSH login to {target} failed: "
+                          f"{reason[:160]}")
+            items.append({"name": f"Mac {mac} SSH credential", "ok": ok,
+                          "detail": detail})
+
+    missing = [item for item in items if not item["ok"]]
+    verdict = ("ready" if not missing else
+               f"not ready ({len(missing)} of {len(items)} prerequisites missing)")
+    return {"verdict": verdict, "ready": not missing, "items": items}
+
+
+def _player_usbip(reason: str, host: str) -> tuple[bool, str]:
+    """Map the player's echoed branch word to (satisfied, detail).
+
+    Only a ``usbip_vudc`` export path counts; ``usbip_core``/``usbip_host``
+    alone cannot export a gadget."""
+    if reason == "builtin":
+        return True, f"usbip_vudc is loaded or built into the {host} kernel"
+    if reason == "modprobe":
+        return True, f"modprobe -n usbip_vudc succeeds on {host}"
+    if reason == "kmod":
+        return True, (f"usbip-vudc and usbip-core are staged in "
+                      f"/data/podium/kmod on {host}")
+    if reason == "nodaemon":
+        return False, (f"usbip_vudc kernel support is present on {host}, but "
+                       "no usbip/usbipd userspace daemon is installed")
+    if reason == "timeout":
+        return False, (f"the {host} usbip-vudc probe timed out; support "
+                       "unknown (retry)")
+    if reason == "error":
+        return False, (f"the {host} usbip-vudc probe failed; support "
+                       "unknown")
+    return False, (f"no usbip_vudc export module in the {host} kernel or "
+                   "/data/podium/kmod (usbip_core alone cannot export a gadget)")
+
+
+def _usb_ip_lines(readiness: dict) -> list[str]:
+    """Render the USB-IP verdict as a verdict line plus one line per
+    prerequisite, each explicitly ``ok`` or ``missing``."""
+    lines = [f"usb-ip: {readiness['verdict']}"]
+    for item in readiness["items"]:
+        mark = "ok" if item["ok"] else "missing"
+        lines.append(f"usb-ip:   [{mark:7}] {item['name']}: {item['detail']}")
+    if readiness["ready"]:
+        lines.append("usb-ip:   [note   ] a Mac still needs a USB/IP client; "
+                     "SSH alone cannot attach the device")
+    return lines
+
+
+def run_device(mode: str, timeout: float, run_dir: Path,
+               player: Optional[tuple[str, list[str]]]) -> Optional[TestResult]:
+    """Run the read-only live probe, or record why it was not run."""
+    if mode == "off":
+        return None
+    if not player:
+        detail = "no reachable player (set Y2_HOST or connect Wi-Fi/USB SSH)"
+        return TestResult(
+            name="live:player", kind="device",
+            status="fail" if mode == "required" else "skip",
+            detail=detail,
+        )
+    host, base = player
+    started = time.monotonic()
+    rc, output, timed_out = run_process(
+        base + ["sh -s"], timeout=timeout, input_text=REMOTE_PROBE
+    )
+    duration = time.monotonic() - started
+    output = strip_ansi(output)
+    log_path = run_dir / "live-player.log"
+    log_path.write_text(
+        f"$ {' '.join(base)} sh -s\n# started {now_iso()}\n# status {rc}\n\n{output}",
+        encoding="utf-8", errors="replace",
+    )
+    if timed_out:
+        return TestResult(
+            name="live:player", kind="device", status="fail", duration=duration,
+            returncode=rc, log=display_path(log_path),
+            detail=f"probe timed out after {timeout:g}s",
+            output_tail=output[-6000:],
+        )
+    if rc != 0:
+        return TestResult(
+            name="live:player", kind="device", status="fail", duration=duration,
+            returncode=rc, log=display_path(log_path),
+            detail=f"ssh/probe failed with status {rc}",
+            output_tail=output[-6000:],
+        )
+
+    lock = _section(output, "lock")
+    if lock and lock != "free":
+        return TestResult(
+            name="live:player", kind="device", status="skip", duration=duration,
+            returncode=0, log=display_path(log_path),
+            detail=f"hardware lock held: {lock.splitlines()[0][:120]}",
+            output_tail=output[-2000:],
+        )
+
+    issues: list[str] = []
+    check = _section(output, "check")
+    check_rc_match = re.search(r"(?m)^rc=(-?\d+)$", check)
+    check_rc = int(check_rc_match.group(1)) if check_rc_match else 1
+    if check_rc != 0:
+        issues.append(f"podium-usb check failed (rc={check_rc})")
+
+    usbd = [line for line in _section(output, "usbd").splitlines() if line.strip()]
+    if not usbd:
+        issues.append("podium-usbd is not running")
+    elif len(usbd) > 1:
+        issues.append(f"{len(usbd)} podium-usbd copies are running")
+
+    dmesg = _section(output, "dmesg")
+    if re.search(r"(?mi)^.*(Kernel panic|Oops:|BUG: unable to handle)", dmesg):
+        issues.append("kernel panic/oops in dmesg")
+    bind_failures = len(re.findall(r"could not bind the gadget", dmesg))
+    if bind_failures >= 3:
+        issues.append(f"repeated USB gadget bind failures ({bind_failures})")
+    start_failures = len(re.findall(r"failed to start y2", dmesg))
+    if start_failures >= 3:
+        issues.append(f"repeated y2 gadget start failures ({start_failures})")
+
+    flags = _section(output, "flags")
+    if "guest=running" in flags and "wifi_ssh_guest=no" in flags:
+        issues.append("guest is running without the Wi-Fi SSH guest flag")
+
+    status = "fail" if issues else "pass"
+    detail = f"player {host}: " + ("; ".join(issues) if issues else "healthy")
+    return TestResult(
+        name="live:player", kind="device", status=status, duration=duration,
+        returncode=0, log=display_path(log_path), detail=detail,
+        output_tail=output[-6000:],
+    )
+
+
+def _result_json(result: TestResult) -> dict:
+    """Convert a result to the stable JSON shape written by the runner."""
+    return {
+        "name": result.name,
+        "kind": result.kind,
+        "status": result.status,
+        "duration_seconds": round(result.duration, 3),
+        "returncode": result.returncode,
+        "log": result.log,
+        "detail": result.detail,
+        "output_tail": result.output_tail,
+    }
+
+
+def _print_result(result: TestResult, quiet: bool) -> None:
+    """Print one completion line, with a useful failure excerpt."""
+    label = {
+        "pass": "PASS", "fail": "FAIL", "skip": "SKIP", "timeout": "TIMEOUT",
+    }.get(result.status, result.status.upper())
+    line = f"[{label:7}] {result.name} ({result.duration:.1f}s)"
+    if result.detail:
+        line += f" - {result.detail}"
+    print(line, flush=True)
+    if result.status in {"fail", "timeout"}:
+        if result.log:
+            print(f"         log: {result.log}", flush=True)
+        tail = "\n".join(result.output_tail.splitlines()[-30:])
+        if tail:
+            print("\n".join(f"         {row}" for row in tail.splitlines()), flush=True)
+    elif not quiet and result.kind == "device" and result.status == "pass":
+        print(f"         {result.log}" if result.log else "", flush=True)
+
+
+def _write_report(run_dir: Path, report: dict, json_path: Optional[Path]) -> None:
+    """Write the authoritative run report and an optional requested copy."""
+    text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    (run_dir / "report.json").write_text(text, encoding="utf-8")
+    if json_path:
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(text, encoding="utf-8")
+
+
+def _summary_report(report: dict) -> str:
+    """Render the short human summary from a finished report."""
+    counts = report["counts"]
+    rows = [
+        f"host tests: {counts['passed']} passed, {counts['failed']} failed, "
+        f"{counts['skipped']} skipped, {counts['timed_out']} timed out",
+    ]
+    for section in ("build", "device"):
+        result = report.get(section)
+        if result:
+            rows.append(f"{section}: {result['status']} - {result['detail']}")
+    if report.get("failed_names"):
+        rows.append("failed: " + ", ".join(report["failed_names"]))
+    return "\n".join(rows)
+
+
+def _counts(results: list[TestResult]) -> dict:
+    """Count host-test outcomes for the report and exit status."""
+    return {
+        "passed": sum(r.status == "pass" for r in results),
+        "failed": sum(r.status == "fail" for r in results),
+        "skipped": sum(r.status == "skip" for r in results),
+        "timed_out": sum(r.status == "timeout" for r in results),
+        "total": len(results),
+    }
+
+
+def run_suite(args: argparse.Namespace, cases: list[TestCase]) -> tuple[bool, Path]:
+    """Run build, all selected tests and the live probe once.
+
+    Returns whether the run is clean and the directory holding its logs.
+    The report is written before returning so a later watch iteration cannot
+    overwrite the evidence for this one.
+    """
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+    run_dir = (args.log_dir / stamp).resolve()
+    # Two runs in the same second (a watch loop after a fast edit) must not
+    # share a directory and mix their logs.
+    if run_dir.exists():
+        run_dir = run_dir.with_name(f"{stamp}-{os.getpid()}")
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    started_at = now_iso()
+    started = time.monotonic()
+    print(f"test-all: {len(cases)} host test(s); logs in {display_path(run_dir)}",
+          flush=True)
+
+    build_result = run_build(args.build, args.build_timeout, run_dir)
+    if build_result:
+        _print_result(build_result, args.quiet)
+
+    results: list[TestResult] = []
+    if args.jobs <= 1:
+        for index, case in enumerate(cases, 1):
+            print(f"test-all: [{index}/{len(cases)}] {case.name}", flush=True)
+            result = run_test(case, run_dir, args.timeout)
+            results.append(result)
+            _print_result(result, args.quiet)
+            if args.fail_fast and result.status in {"fail", "timeout"}:
+                print("test-all: stopping after the first failure", flush=True)
+                break
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            futures = {pool.submit(run_test, case, run_dir, args.timeout): case
+                       for case in cases}
+            completed = 0
+            for future in concurrent.futures.as_completed(futures):
+                completed += 1
+                result = future.result()
+                results.append(result)
+                print(f"test-all: completed {completed}/{len(cases)}", flush=True)
+                _print_result(result, args.quiet)
+                if args.fail_fast and result.status in {"fail", "timeout"}:
+                    for pending in futures:
+                        pending.cancel()
+                    break
+
+    # Keep the report in discovery order even when jobs completed out of order.
+    order = {case.name: index for index, case in enumerate(cases)}
+    results.sort(key=lambda r: order.get(r.name, 10**9))
+
+    player = (None if args.device == "off"
+              else find_player(args.device_timeout))
+    device_result = run_device(args.device, args.device_timeout, run_dir, player)
+    if device_result:
+        _print_result(device_result, args.quiet)
+    if args.device == "off":
+        print("usb-ip: not checked (--device off)", flush=True)
+        usb_ip = None
+    else:
+        usb_ip = probe_usb_ip(player, args.device_timeout)
+        for line in _usb_ip_lines(usb_ip):
+            print(line, flush=True)
+
+    counts = _counts(results)
+    failed_names = [r.name for r in results if r.status in {"fail", "timeout"}]
+    build_failed = bool(build_result and build_result.status in {"fail", "timeout"})
+    device_failed = bool(device_result and device_result.status in {"fail", "timeout"})
+    clean = not failed_names and not build_failed and not device_failed and not (
+        args.fail_fast and len(results) < len(cases)
+    )
+
+    report = {
+        "schema": 1,
+        "started_at": started_at,
+        "finished_at": now_iso(),
+        "duration_seconds": round(time.monotonic() - started, 3),
+        "root": str(ROOT),
+        "host": platform.node(),
+        "git": _git_revision(),
+        "arguments": {key: str(value) if isinstance(value, Path) else value
+                      for key, value in vars(args).items()},
+        "counts": counts,
+        "failed_names": failed_names,
+        "build": _result_json(build_result) if build_result else None,
+        "device": _result_json(device_result) if device_result else None,
+        "usb_ip": usb_ip,
+        "tests": [_result_json(r) for r in results],
+    }
+    _write_report(run_dir, report, args.json)
+    print("\ntest-all: " + _summary_report(report), flush=True)
+    print(f"test-all: report {display_path(run_dir / 'report.json')}", flush=True)
+    if args.json:
+        print(f"test-all: report {args.json}", flush=True)
+    return clean, run_dir
+
+
+def _git_revision() -> Optional[str]:
+    """Return the current short git revision, or None outside a checkout."""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=str(ROOT),
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout.strip() or None
+
+
+def _filter_cases(cases: list[TestCase], only: list[str], skip: list[str]) -> list[TestCase]:
+    """Apply --only/--skip substring filters to the discovered tests."""
+    selected = []
+    for case in cases:
+        if only and not any(pattern in case.name for pattern in only):
+            continue
+        if any(pattern in case.name for pattern in skip):
+            continue
+        selected.append(case)
+    return selected
+
+
+def _watch_loop(args: argparse.Namespace, cases: list[TestCase]) -> int:
+    """Run once, then rerun after any source change until interrupted."""
+    clean, _ = run_suite(args, cases)
+    print("test-all: watching for changes (Ctrl-C to stop)", flush=True)
+    last = source_snapshot()
+    try:
+        while True:
+            time.sleep(args.interval)
+            current = source_snapshot()
+            if current == last:
+                continue
+            # Debounce an editor's write/rename pair and a build's generated
+            # files, so one edit starts one run.
+            time.sleep(min(args.interval, 1.0))
+            last = source_snapshot()
+            print(f"\ntest-all: source change at {now_iso()}", flush=True)
+            clean, _ = run_suite(args, cases)
+    except KeyboardInterrupt:
+        print("\ntest-all: stopped by user", flush=True)
+        return 0 if clean else 1
+
+
+def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
+    """Parse command-line options and validate the combinations we support."""
+    parser = argparse.ArgumentParser(
+        prog="tools/test-all",
+        description="Run host tests, the ARM build and a read-only live check.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
+    )
+    parser.add_argument("--list", action="store_true", help="list tests and exit")
+    parser.add_argument("--only", action="append", default=[], metavar="PATTERN")
+    parser.add_argument("--skip", action="append", default=[], metavar="PATTERN")
+    parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--timeout", type=float, default=240.0)
+    parser.add_argument("--build", choices=["auto", "always", "never"], default="auto")
+    parser.add_argument("--build-timeout", type=float, default=900.0)
+    parser.add_argument("--device", choices=["auto", "required", "off"], default="auto")
+    parser.add_argument("--device-timeout", type=float, default=30.0)
+    parser.add_argument("--json", type=Path, default=DEFAULT_JSON)
+    parser.add_argument("--log-dir", type=Path, default=DEFAULT_LOG_ROOT)
+    parser.add_argument("--iterations", type=int, default=1)
+    parser.add_argument("--watch", action="store_true")
+    parser.add_argument("--interval", type=float, default=2.0)
+    parser.add_argument("--quiet", action="store_true")
+    parser.add_argument("--fail-fast", action="store_true")
+    args = parser.parse_args(argv)
+    if args.jobs < 1:
+        parser.error("--jobs must be at least 1")
+    if args.iterations < 1:
+        parser.error("--iterations must be at least 1")
+    if args.timeout <= 0 or args.build_timeout <= 0 or args.device_timeout <= 0:
+        parser.error("timeouts must be positive")
+    if args.interval <= 0:
+        parser.error("--interval must be positive")
+    return args
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    """Discover, run and report; the process exit status mirrors the suite."""
+    args = parse_args(argv)
+    cases = discover_tests()
+    if not cases:
+        print("test-all: no tests found", file=sys.stderr)
+        return 2
+    cases = _filter_cases(cases, args.only, args.skip)
+    if not cases:
+        print("test-all: filters selected no tests", file=sys.stderr)
+        return 2
+    if args.list:
+        for case in cases:
+            print(f"{case.kind:7} {case.name:32} {display_path(case.path)}")
+        print(f"build: {args.build}; device: {args.device}", flush=True)
+        return 0
+    if args.watch:
+        return _watch_loop(args, cases)
+
+    clean = True
+    for iteration in range(1, args.iterations + 1):
+        if args.iterations > 1:
+            print(f"\ntest-all: iteration {iteration}/{args.iterations}", flush=True)
+        ok, _ = run_suite(args, cases)
+        clean = clean and ok
+        if not ok and args.fail_fast:
+            break
+    return 0 if clean else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

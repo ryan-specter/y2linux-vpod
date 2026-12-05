@@ -443,6 +443,41 @@ decoder behind the video chip model before movies can play.
 4. Persistent disk image plus mass-storage export for computer sync.
 5. Menu-injection reverse engineering, then the Bluetooth and Wi-Fi menus.
 
+## 5a. The power button is the Hold switch, and who owns the light
+
+The Y2 has no Hold switch, so a short press of its power button is one flick
+of the iPod's: the front end sends an absolute state (`L` hold on, `U` hold
+off) to the runtime, which drives the modelled switch line (port A bit 5, low
+= on). Absolute, not a toggle, so a guest resumed from a snapshot can never end
+up with the switch in the other position from the one the front end shows. A
+long press never reaches this path: that is the platform's hardware reset.
+
+A press is three cases, chosen so a dark device is never unlocked by accident:
+
+| Panel | Switch | A press does |
+|---|---|---|
+| dark | hold on | lights the panel only; stays locked |
+| lit | hold on | unlocks (switch off) |
+| lit | hold off | locks (switch on) |
+
+A locked guest still receives keys only as "the user touched the device": any
+button lights a dark panel for the wake window and nothing else, which is what
+the iPod's hold screen shows, and the wheel's click is silenced while the
+switch is on.
+
+**The light has two owners and they must not fight.** The guest firmware owns
+the backlight (it writes the level, and its own screen timeout turns it off);
+the front end has to light the panel for a press, because the press is the
+switch and no keypress reaches the guest. When a press lit the panel while the
+guest still believed its screen was off, the guest's next backlight message was
+0 and obeying it turned the panel off in the same second - a flash. So a
+request to darken that arrives inside a wake window is remembered and not
+applied; at the window's end the front end applies the guest's wish. If the
+guest asked for 0 the panel goes dark; if the guest is lit, the panel is left
+to the guest and its own timeout takes over. That is the rule the owner asked
+for: a lock or unlock keeps the screen on for the platform's wake period, and
+after that the system decides.
+
 ## 6. Open questions
 
 - The Bluetooth and Wi-Fi radios need their firmware blobs on the image;

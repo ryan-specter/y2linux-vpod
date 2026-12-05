@@ -50,6 +50,16 @@ log()
     printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG" 2>/dev/null || :
 }
 
+# Apply the file flags even when a restore left podium-flags readable but not
+# executable. enable, disable, ensure and apply_credential all use this, so no
+# owner action silently skips the listener change that makes SSH reachable.
+flags_apply()
+{
+    [ -f "$FLAGS" ] || return 0
+    [ -x "$FLAGS" ] || chmod 755 "$FLAGS" 2>/dev/null || :
+    /bin/sh "$FLAGS" apply >/dev/null 2>&1
+}
+
 stored_user() { sed -n 's/^user=//p' "$CRED" 2>/dev/null | head -n1; }
 stored_pass() { sed -n 's/^password=//p' "$CRED" 2>/dev/null | head -n1; }
 stored_hash() { sed -n 's/^hash=//p' "$CRED" 2>/dev/null | head -n1; }
@@ -142,8 +152,8 @@ apply_credential()
         chmod 600 "$CRED.new" && mv -f "$CRED.new" "$CRED" || return 1
     : > "$AUTH"
     chmod 600 "$AUTH" 2>/dev/null || :
-    if [ -x "$FLAGS" ]; then
-        "$FLAGS" apply >/dev/null 2>&1 || log "podium-flags apply failed"
+    if [ -f "$FLAGS" ]; then
+        flags_apply || log "podium-flags apply failed"
     fi
     log "SSH password set for $user"
 }
@@ -219,8 +229,8 @@ status()
     printf 'password=%s\n' "$([ -n "$(stored_pass)" ] && echo set || echo none)"
     printf 'password_auth=%s\n' "$([ -e "$AUTH" ] && echo yes || echo no)"
     printf 'wifi_ip=%s\n' "$(wifi_ip)"
-    if [ -x "$FLAGS" ]; then
-        "$FLAGS" status 2>/dev/null | sed 's/^/  /'
+    if [ -f "$FLAGS" ]; then
+        /bin/sh "$FLAGS" status 2>/dev/null | sed 's/^/  /'
     fi
 }
 
@@ -257,12 +267,12 @@ menu) menu ;;
 status) status ;;
 enable)
     : > "$AUTH"
-    [ -x "$FLAGS" ] && "$FLAGS" apply >/dev/null 2>&1 || :
+    flags_apply || :
     echo "Password logins enabled."
     ;;
 disable)
     rm -f "$AUTH"
-    [ -x "$FLAGS" ] && "$FLAGS" apply >/dev/null 2>&1 || :
+    flags_apply || :
     echo "Password logins disabled; public keys still work."
     ;;
 *)

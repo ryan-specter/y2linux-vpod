@@ -33,7 +33,11 @@ SELF_COPY="$DATA/repair.sh"
 # Tracked modular Iridium overlay paths relative to rootfs (never includes
 # /usr/bin/reborn or /usr/sbin/y2-* so base platform upgrades apply cleanly).
 TRACKED_PATHS="
+etc/init.d/S01iridium-splash
 etc/init.d/S90conduit
+etc/init.d/S51podium-flags
+usr/bin/podium-ssh
+usr/bin/podium-update
 usr/bin/podium-conduit
 usr/bin/podium-emulator
 usr/bin/podium-usbd
@@ -80,9 +84,43 @@ default_mode_for() {
     esac
 }
 
+# Print a file's permission bits in octal. GNU stat is used when present;
+# BusyBox stat on the player may not support -c, so fall back to parsing the
+# mode column of ls. Only the ordinary rwx/rw- bits are needed for tracked
+# Iridium files (755 binaries, 644 data).
+mode_octal() {
+    m=$(stat -c '%a' "$1" 2>/dev/null || :)
+    [ -n "$m" ] && { printf '%s' "$m"; return 0; }
+    perm=$(ls -ld "$1" 2>/dev/null | cut -c2-10)
+    [ "${#perm}" -eq 9 ] || return 1
+    u=$(printf '%s' "$perm" | cut -c1-3)
+    g=$(printf '%s' "$perm" | cut -c4-6)
+    o=$(printf '%s' "$perm" | cut -c7-9)
+    case "$u" in
+        rwx) u=7 ;; rw-) u=6 ;; r-x) u=5 ;; r--) u=4 ;;
+        -wx) u=3 ;; -w-) u=2 ;; --x) u=1 ;; ---) u=0 ;; *) return 1 ;;
+    esac
+    case "$g" in
+        rwx) g=7 ;; rw-) g=6 ;; r-x) g=5 ;; r--) g=4 ;;
+        -wx) g=3 ;; -w-) g=2 ;; --x) g=1 ;; ---) g=0 ;; *) return 1 ;;
+    esac
+    case "$o" in
+        rwx) o=7 ;; rw-) o=6 ;; r-x) o=5 ;; r--) o=4 ;;
+        -wx) o=3 ;; -w-) o=2 ;; --x) o=1 ;; ---) o=0 ;; *) return 1 ;;
+    esac
+    printf '%s%s%s' "$u" "$g" "$o"
+}
+
+# Snapshot mode, with the path-specific default when even ls cannot report it.
 mode_of() {
-    m=$(stat -c '%a' "$1" 2>/dev/null || echo "")
+    m=$(mode_octal "$1" 2>/dev/null || :)
     [ -n "$m" ] && echo "$m" || default_mode_for "$2"
+}
+
+# Live mode for a drift check: never substitute the expected value, or a
+# missing/unknown mode would hide the very drift the check is looking for.
+live_mode() {
+    mode_octal "$1" 2>/dev/null || echo "?"
 }
 
 read_pub_hex() {
@@ -265,6 +303,11 @@ cmd_check() {
         else
             cur=$(sha_of "$live")
             [ "$cur" = "$sum" ] || issue="modified"
+            cur_mode=$(live_mode "$live")
+            if [ "$cur_mode" != "$mode" ]; then
+                [ -n "$issue" ] && issue="$issue;"
+                issue="${issue}mode $cur_mode, expected $mode"
+            fi
         fi
         if [ -n "$issue" ]; then
             drifted=$((drifted + 1))
@@ -320,7 +363,8 @@ cmd_repair() {
 
         cur=""
         [ -f "$live" ] && cur=$(sha_of "$live")
-        [ "$cur" = "$sum" ] && continue
+        cur_mode=$(live_mode "$live")
+        [ "$cur" = "$sum" ] && [ "$cur_mode" = "$mode" ] && continue
 
         if [ "$dry" -eq 1 ]; then
             printf '[dry-run] restore %s (mode %s)\n' "$rel" "$mode"

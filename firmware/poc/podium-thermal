@@ -1,0 +1,69 @@
+#!/bin/sh
+# Keep the Y2's application processor inside a safe temperature range while a
+# vPod guest runs.
+#
+# Why this exists: the kernel's cpu-thermal zone on this board has only a
+# 110 C passive trip and a 120 C critical trip, and the passive trip has no
+# cooling device bound to it. A retail guest that busy-loops, decodes music,
+# or waits on a USB screen therefore runs one core at 1.3 GHz until the board
+# is uncomfortably hot; a long playback run can also become unstable before
+# the kernel reacts. This guard applies a 1.04 GHz ceiling from the start and
+# steps down to 747 MHz, then 598 MHz, as the SoC warms, restoring the ceiling
+# only after it has cooled with hysteresis. It never stops the guest and has
+# no effect on the radio or the platform services.
+#
+# Paths are overridable so the script can be exercised on a build host:
+#   PODIUM_THERMAL_ZONE       thermal zone directory
+#   PODIUM_CPUFREQ_POLICY     cpufreq policy directory
+#   PODIUM_THERMAL_LOG        state-change log
+set -u
+
+zone=${PODIUM_THERMAL_ZONE:-/sys/class/thermal/thermal_zone1}
+policy=${PODIUM_CPUFREQ_POLICY:-/sys/devices/system/cpu/cpufreq/policy0}
+log=${PODIUM_THERMAL_LOG:-/data/podium/logs/thermal.log}
+pidfile=${PODIUM_THERMAL_PID:-/run/podium-thermal.pid}
+
+# One copy only: S90conduit can be restarted by an update or by hand.
+if [ -f "$pidfile" ]; then
+    old=$(cat "$pidfile" 2>/dev/null || :)
+    case $old in ''|*[!0-9]*) :;; *)
+        kill -0 "$old" 2>/dev/null && exit 0 ;;
+    esac
+fi
+echo $$ > "$pidfile" 2>/dev/null || :
+
+max="$policy/scaling_max_freq"
+[ -w "$max" ] || exit 0
+
+# The guest is an ARM9 whose own clock is a fraction of this SoC's; 1.04 GHz
+# removes the hottest 300 MHz without taking away anything the emulation
+# needs. The lower steps only engage above 80 C and 88 C.
+base=1040000
+warm=747500
+hot=598000
+state=$base
+
+echo "$base" > "$max" 2>/dev/null || exit 0
+echo "$(date '+%Y-%m-%d %H:%M:%S') thermal guard: ceiling ${base} kHz" >> "$log" 2>/dev/null || :
+
+while :; do
+    t=$(cat "$zone/temp" 2>/dev/null) || { sleep 2; continue; }
+    case $t in ''|*[!0-9]*) sleep 2; continue;; esac
+    if [ "$t" -ge 88000 ]; then
+        want=$hot
+    elif [ "$t" -ge 80000 ]; then
+        want=$warm
+    elif [ "$t" -lt 74000 ]; then
+        want=$base
+    else
+        # Between 74 C and 80 C keep the current step: this hysteresis stops
+        # the ceiling from oscillating every two seconds around a threshold.
+        want=$state
+    fi
+    if [ "$want" != "$state" ]; then
+        echo "$want" > "$max" 2>/dev/null || :
+        state=$want
+        echo "$(date '+%Y-%m-%d %H:%M:%S') ${t}mC ceiling ${state} kHz" >> "$log" 2>/dev/null || :
+    fi
+    sleep 2
+done

@@ -25,6 +25,7 @@
 #include "machine.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include <string.h>
 
 #define ARC_SIZE        0x1000u
@@ -52,8 +53,6 @@
 #define R_EPCTRL0       0x1c0
 
 #define STS_INT         0x01u
-#define STS_PORT_CHANGE 0x04u
-#define STS_RESET       0x40u
 #define STS_WAKE_BITS   0x1c7u          /* USBSTS bits gated by USBINTR */
 #define CMD_RUN         0x01u
 #define CMD_RESET       0x02u
@@ -79,16 +78,37 @@
 #define EPCTRL_RX_STALL 0x00000001u
 #define EPCTRL_TX_STALL 0x00010000u
 
+/* A host READ(10) of 256 blocks is 131072 bytes.  The retail controller's
+ * full-speed data TD is 64 bytes, so one data phase can name 2048 of them;
+ * a 64-TD walk (the old limit) delivered only the first 4 KiB and the guest
+ * answered the Mac with a status-1 CSW residue of the whole transfer.  Walk
+ * far enough for the largest transfer the bridge can carry, while each
+ * queued IN segment still holds only the TDs that make one 512-byte packet. */
+#define ARC_TD_MAX      4096
+
 /* Queued bulk/interrupt IN segment so chained guest TDs (Data + CSW) never
  * concatenate into a single host USB transfer or overwrite an in-flight TD. */
 struct arc_in_seg {
     uint32_t td_addrs[64];
-    uint32_t td_wants[64];
     int      n_tds;
     uint8_t *data;
     uint32_t len;
     struct arc_in_seg *next;
 };
+
+/* Bulk/interrupt OUT data the computer sent before the guest armed a TD.
+ * A real controller NAKs the host until the guest primes the endpoint, so
+ * the host retries and no byte is lost.  The bridge reads the host's data
+ * as soon as it is offered, so without this queue a command block that
+ * arrived a few microseconds early was dropped and the guest answered the
+ * host with the previous command's status (a CSW whose tag did not match
+ * the CBW, or status 1 forever). */
+struct arc_out_seg {
+    uint8_t *data;
+    uint32_t len;
+    struct arc_out_seg *next;
+};
+#define OUT_Q_MAX 16            /* one command block plus a data phase */
 
 static struct {
     uint32_t regs[ARC_SIZE / 4];
@@ -100,6 +120,9 @@ static struct {
     uint32_t out_len, out_pos;
     uint32_t waiting;                   /* bulk/int pipes waiting for bridge */
     struct arc_in_seg *in_q[ARC_EPS];   /* per-endpoint FIFO of bulk/int IN segments */
+    struct arc_out_seg *out_q[ARC_EPS]; /* per-endpoint FIFO of host OUT data */
+    uint8_t out_q_n[ARC_EPS];           /* queued segments per endpoint */
+    int unconfigured;                   /* bus reset seen, no SET_CONFIGURATION yet */
 } arc;
 
 #define REG(o) arc.regs[(o) / 4]
@@ -120,6 +143,8 @@ static void update_irq(void) {
     int usb_irq = (REG(R_USBSTS) & REG(R_USBINTR) & STS_WAKE_BITS) != 0;
     uint32_t otg = REG(R_OTGSC);
     int otg_irq = (((otg & OTGSC_IS_MASK) >> 16) & ((otg & OTGSC_IE_MASK) >> 24)) != 0;
+    /* The bridge log already records each setup and transfer, so the IRQ
+     * level is not logged per transition (the storm diagnosis is done). */
     intc_set_irq(IRQ_USB, usb_irq || otg_irq);
 }
 
@@ -141,6 +166,106 @@ static void td_copy(uint32_t td, uint8_t *host, uint32_t len, int dir_in) {
         if (++page > 4) break;
         addr = rd32(td + 8 + 4 * (uint32_t)page) & ~0xfffu;
     }
+}
+
+/* Free queued host OUT segments for one endpoint (or all when ep < 0). */
+static void clear_out_queue(int ep) {
+    int start = ep < 0 ? 0 : ep;
+    int end = ep < 0 ? ARC_EPS : ep + 1;
+    for (int e = start; e < end; e++) {
+        struct arc_out_seg *s = arc.out_q[e];
+        while (s) {
+            struct arc_out_seg *nx = s->next;
+            free(s->data);
+            free(s);
+            s = nx;
+        }
+        arc.out_q[e] = NULL;
+        arc.out_q_n[e] = 0;
+    }
+}
+
+/* Keep host OUT data for endpoint ep until its guest TD is primed.  A full
+ * queue drops the new segment and says so once: the guest is not reading
+ * at all, and replaying an old command block would be worse than a lost
+ * one (the host timeout resets the pipe either way). */
+static void queue_out(int ep, const uint8_t *data, uint32_t len) {
+    if (ep <= 0 || ep >= ARC_EPS || !data || !len) return;
+    if (arc.out_q_n[ep] >= OUT_Q_MAX) {
+        static uint8_t said[ARC_EPS];
+        if (!said[ep]) {
+            said[ep] = 1;
+            usb_bridge_log("OUT 0x%02x: the guest is not arming a TD; "
+                           "dropping a %u-byte segment", (unsigned)(ep), (unsigned)len);
+        }
+        return;
+    }
+    struct arc_out_seg *s = malloc(sizeof *s);
+    if (!s) return;
+    s->data = malloc(len);
+    if (!s->data) { free(s); return; }
+    memcpy(s->data, data, len);
+    s->len = len;
+    s->next = NULL;
+    struct arc_out_seg **pp = &arc.out_q[ep];
+    while (*pp) pp = &(*pp)->next;
+    *pp = s;
+    arc.out_q_n[ep]++;
+    static uint8_t said[ARC_EPS];
+    if (arc.out_q_n[ep] == 1 && !said[ep]) {
+        said[ep] = 1;
+        usb_bridge_log("OUT 0x%02x: %u bytes arrived before the guest armed a TD; queued",
+                       (unsigned)(ep), (unsigned)len);
+    }
+}
+
+static uint32_t complete_list(int pipe, uint8_t *buf, uint32_t len);
+static uint32_t list_bytes(int pipe);
+
+/* Give the oldest queued host OUT segment to the guest's primed TD list.
+ * Returns 1 when a segment was delivered.  complete_list() clears the
+ * endpoint's status and raises ENDPTCOMPLETE exactly as a controller
+ * completion does, so the guest's interrupt handler runs normally. */
+static int deliver_out(int ep) {
+    if (ep <= 0 || ep >= ARC_EPS || !arc.out_q[ep]) return 0;
+    uint32_t want = list_bytes(ep * 2);
+    if (!want) return 0;                     /* no TD armed yet: leave it queued */
+    /* A Bulk-Only command block is 31 bytes; a data phase is any other
+     * length the guest arms a TD for.  The guest posts its TDs in protocol
+     * order, so the controller must hand the oldest host packet to the oldest
+     * TD and report a short packet when their lengths differ.  It must not
+     * guess a phase from the TD length: a valid 31-byte CBW can be armed in
+     * a 16 KiB data TD (the USB transfer is then short), and dropping it as
+     * "stale" loses the command/LBA while the Mac keeps sending data.  That
+     * is the write stall that left fsck_hfs waiting on the guest. */
+    struct arc_out_seg *s = arc.out_q[ep];
+    if (!s) return 0;
+    arc.waiting &= ~pipe_mask(ep * 2);
+    if (s->len > want) {
+        /* The bridge may have read a whole host transfer into one OUT
+         * segment while the guest's driver has only primed its first TD
+         * (for example a 4 KiB Write(10) against a 512-byte TD).  Deliver
+         * the part the guest armed and keep the remainder at the head of
+         * the queue for its next prime.  Dropping the remainder made the
+         * guest answer with a short residue and left the Mac's HFS mount
+         * waiting forever. */
+        if (ep == 1)
+            usb_bridge_log("OUT 0x%02x: delivered %u of %u bytes to the guest's TD; %u queued",
+                           (unsigned)ep, (unsigned)want, (unsigned)s->len,
+                           (unsigned)(s->len - want));
+        complete_list(ep * 2, s->data, want);
+        memmove(s->data, s->data + want, s->len - want);
+        s->len -= want;
+        return 1;
+    }
+    arc.out_q[ep] = s->next;
+    arc.out_q_n[ep]--;
+    if (ep == 1)
+        usb_bridge_log("OUT 0x%02x: delivered %u bytes to the guest's TD", (unsigned)ep, (unsigned)s->len);
+    complete_list(ep * 2, s->data, s->len);
+    free(s->data);
+    free(s);
+    return 1;
 }
 
 /* Free queued IN segments for one endpoint (or all endpoints when ep < 0). */
@@ -170,12 +295,33 @@ static int td_in_queue(int ep, uint32_t td) {
     return 0;
 }
 
+static void complete_in_seg(int ep, struct arc_in_seg *seg);
+
 /* Submit the head IN segment for endpoint ep to the USB bridge. */
 static void dispatch_in_head(int ep) {
     if (ep <= 0 || ep >= ARC_EPS) return;
     int pipe = ep * 2 + 1;
     uint32_t m = pipe_mask(pipe);
     struct arc_in_seg *seg = arc.in_q[ep];
+    /* Between a bus reset and the next SET_CONFIGURATION the device is
+     * unconfigured and no computer reads a data endpoint.  A firmware that
+     * was mid-command when the reset came still finishes it and queues the
+     * old CSW; sent later, that CSW became the answer to the computer's
+     * first command of the new session (TEST UNIT READY got a CSW with the
+     * tag and residue of the interrupted READ), which macOS treats as a
+     * phase error and recovers from with another reset, forever.  A
+     * controller drops what was primed for the abandoned session, so the
+     * segment completes to the guest here and never reaches the bridge. */
+    while (arc.unconfigured && seg && !(arc.waiting & m)) {
+        usb_bridge_log("IN 0x%02x: %u bytes queued before SET_CONFIGURATION; dropped "
+                       "(they belong to the session the bus reset ended)",
+                       (unsigned)(ep | 0x80), (unsigned)seg->len);
+        arc.in_q[ep] = seg->next;
+        complete_in_seg(ep, seg);
+        free(seg->data);
+        free(seg);
+        seg = arc.in_q[ep];
+    }
     if (!seg || (arc.waiting & m)) return;
     uint8_t *copy = malloc(seg->len ? seg->len : 1);
     if (!copy) return;
@@ -196,7 +342,7 @@ static void enqueue_in_seg(int ep, struct arc_in_seg *seg) {
 /* Sum remaining active bytes across a primed pipe's TD chain. */
 static uint32_t list_bytes(int pipe) {
     uint32_t td = rd32(qh_addr(pipe) + 8), total = 0;
-    for (int n = 0; !(td & 1) && n < 64; n++, td = rd32(td)) {
+    for (int n = 0; !(td & 1) && n < ARC_TD_MAX; n++, td = rd32(td)) {
         uint32_t tok = rd32(td + 4);
         if (tok & TOKEN_ACTIVE) total += (tok >> 16) & 0x7fff;
     }
@@ -222,18 +368,17 @@ static void complete_in_seg(int ep, struct arc_in_seg *seg) {
 
 /* Complete a pipe's TD list against buf/len and signal ENDPTCOMPLETE + IRQ. */
 static uint32_t complete_list(int pipe, uint8_t *buf, uint32_t len) {
-    uint32_t td = rd32(qh_addr(pipe) + 8), pos = 0, ioc = 0;
-    for (int n = 0; !(td & 1) && n < 64; n++, td = rd32(td)) {
+    uint32_t td = rd32(qh_addr(pipe) + 8), pos = 0;
+    for (int n = 0; !(td & 1) && n < ARC_TD_MAX; n++, td = rd32(td)) {
         uint32_t tok = rd32(td + 4);
         if (!(tok & TOKEN_ACTIVE)) continue;
         uint32_t want = (tok >> 16) & 0x7fff;
         uint32_t take = (pipe & 1) ? want : (len - pos < want ? len - pos : want);
         if (take && buf) td_copy(td, buf + pos, take, pipe & 1);
         pos += take;
-        ioc |= tok & TOKEN_IOC;
         wr32(td + 4, (tok & ~(TOKEN_ACTIVE | 0x7fff0000u)) | ((want - take) << 16));
         if (!(pipe & 1) && take < want) {
-            for (td = rd32(td); !(td & 1) && n < 64; n++, td = rd32(td)) {
+            for (td = rd32(td); !(td & 1) && n < ARC_TD_MAX; n++, td = rd32(td)) {
                 uint32_t t2 = rd32(td + 4);
                 if (t2 & TOKEN_ACTIVE) wr32(td + 4, t2 & ~TOKEN_ACTIVE);
             }
@@ -244,7 +389,6 @@ static uint32_t complete_list(int pipe, uint8_t *buf, uint32_t len) {
     REG(R_EPSTATUS) &= ~m;
     REG(R_COMPLETE) |= m;
     REG(R_USBSTS) |= STS_INT;
-    (void)ioc;
     update_irq();
     return pos;
 }
@@ -274,23 +418,29 @@ static void prime(int pipe) {
     }
     if (pipe & 1) {
         /*
-         * Split chained IN TDs into independent USB transfers whenever a TD
-         * carries TOKEN_IOC, is zero-length, or ends on a non-512B boundary.
-         * Keeping Data and CSW TDs in separate queued segments prevents
-         * merging a 512-byte READ(10) sector with its 13-byte CSW (525B babble).
+         * The guest is a full-speed device: its driver builds a data phase
+         * from 64-byte TDs, while the bridge presents high-speed 512-byte
+         * packets to the computer.  Coalesce full guest packets up to one
+         * host packet, and split only at a TOKEN_IOC, a short TD, a ZLP, or a
+         * 512-byte boundary.  Splitting at every 64-byte TD made a 512-byte
+         * READ(10) arrive as eight short packets followed by its CSW, which
+         * the host sees as a failed transfer: the Mac then reset the port and
+         * retried forever.  Data and CSW TDs must still be separate segments
+         * so a sector and its 13-byte status never merge.
          */
         int ep = pipe / 2;
         uint32_t td = rd32(qh_addr(pipe) + 8);
         struct arc_in_seg *cur = NULL;
-        for (int n = 0; !(td & 1) && n < 64; n++, td = rd32(td)) {
+        for (int n = 0; !(td & 1) && n < ARC_TD_MAX; n++, td = rd32(td)) {
             uint32_t tok = rd32(td + 4);
             if (!(tok & TOKEN_ACTIVE)) continue;
             if (td_in_queue(ep, td)) continue;
             uint32_t want = (tok >> 16) & 0x7fff;
 
-            /* If a previous packet-aligned segment is open and this TD is a
-             * short packet (like a 13B CSW) or ZLP, flush the prior segment first. */
-            if (cur && (want == 0 || (want % 512u) != 0 || cur->n_tds >= 64)) {
+            /* A TD shorter than the guest's 64-byte packet (the 13-byte CSW,
+             * a ZLP, or the tail of a partial sector) ends the segment before
+             * it, so the host gets the short packet at the right boundary. */
+            if (cur && (want == 0 || (want % 64u) != 0 || cur->n_tds >= 64)) {
                 enqueue_in_seg(ep, cur);
                 cur = NULL;
             }
@@ -308,11 +458,11 @@ static void prime(int pipe) {
             cur->data = nb;
             if (want) td_copy(td, cur->data + cur->len, want, 1);
             cur->td_addrs[cur->n_tds] = td;
-            cur->td_wants[cur->n_tds] = want;
             cur->n_tds++;
             cur->len += want;
 
-            if ((tok & TOKEN_IOC) || want == 0 || (want % 512u) != 0) {
+            if ((tok & TOKEN_IOC) || want == 0 || (want % 64u) != 0 ||
+                cur->len >= 512u) {
                 enqueue_in_seg(ep, cur);
                 cur = NULL;
             }
@@ -320,8 +470,24 @@ static void prime(int pipe) {
         if (cur) enqueue_in_seg(ep, cur);
         if (!(arc.waiting & m) && !arc.in_q[ep]) REG(R_EPSTATUS) &= ~m;
     } else {
+        int ep = pipe / 2;
+        uint32_t want = list_bytes(pipe);
+        /* Only the prime that finds data already waiting is worth a line:
+         * an idle guest re-primes its command pipe every second, and each log
+         * line is a file append on the SD card. */
+        if (ep == 1 && arc.out_q_n[ep])
+            usb_bridge_log("OUT 0x%02x: guest primed %u bytes (queued %u)",
+                           (unsigned)ep, (unsigned)want, (unsigned)arc.out_q_n[ep]);
+        if (!want) return;                   /* nothing armed: no host read */
+        /* Data that arrived before this prime is the guest's, in order.  Do
+         * not also arm a host read: the host would wait for the next packet
+         * while the queued one is still undelivered. */
+        if (deliver_out(ep)) {
+            if (!arc.out_q[ep]) REG(R_EPSTATUS) &= ~m;
+            return;
+        }
         arc.waiting |= m;
-        usb_bridge_ep_read(pipe / 2, list_bytes(pipe));
+        usb_bridge_ep_read(ep, want);
     }
 }
 
@@ -330,18 +496,74 @@ void arc_connect(int on) {
     arc.connected = on ? 1 : 0;
     if (!arc.initialized) arc_reset_state();
     REG(R_PORTSC1) = arc.connected ? (PORTSC_CCS | PORTSC_PE | PORTSC_HS) : 0;
-    REG(R_USBSTS) |= STS_PORT_CHANGE;
+    /* A cable the guest starts with is already in when its driver initialises
+     * the controller: the connect is the OTG session state (B-session valid),
+     * not a USBSTS port change. A late port change would interrupt a driver
+     * that does not clear it and keep IRQ 20 asserted. */
     sync_otgsc_lines();
     if (arc.connected && !prev) REG(R_OTGSC) |= OTGSC_BSVIS;
     else if (!arc.connected && prev) REG(R_OTGSC) |= OTGSC_BSEIS;
     update_irq();
 }
 
+/* Cable out. This is deliberately more than arc_connect(0): the guest can have
+ * a command block or data TD armed when the computer goes away, and the ARCs
+ * completion and interrupt status (USBSTS.INT, COMPLETE, SETUPSTAT, EPSTATUS)
+ * would otherwise stay asserted with nobody left to acknowledge it. The
+ * retail firmware's USB task then spins on the level-triggered IRQ 20 with
+ * interrupts masked, which keeps the screen on "Do not disconnect" and heats
+ * the SoC. A real unplug removes the host transfers too, so drop every queued
+ * segment and TD and leave only the B-session-end status for the guest's
+ * unplug handler. */
+void arc_disconnect(void) {
+    int was = arc.connected;
+    arc.connected = 0;
+    if (!arc.initialized) arc_reset_state();
+    REG(R_PORTSC1) = 0;
+    arc.waiting = 0;
+    arc.unconfigured = 1;
+    clear_in_queue(-1);
+    clear_out_queue(-1);
+    /* The guest's TD chain lives in its own DRAM. Queued host bytes are gone,
+     * but an ACTIVE TD left behind would be picked up again by the next prime
+     * and replay a command or a CSW into the new session. Complete each pipe
+     * with no data: that only clears the ACTIVE bits and restores the byte
+     * counts, like a controller flush. Skip the walk before the guest has
+     * published an endpoint list (the QH addresses would point at vectors). */
+    if (REG(0x158)) {
+        for (int pipe = 2; pipe < PIPES; pipe++) {
+            /* A QH the guest has not filled in yet has no TD (0) or the
+             * end marker (1). Walking from 0 would treat the guest's vector
+             * table as a TD chain and write to it. */
+            uint32_t head = rd32(qh_addr(pipe) + 8);
+            if (head > 1u) complete_list(pipe, NULL, 0);
+        }
+    }
+    free(arc.out_data);
+    arc.out_data = NULL;
+    arc.out_len = arc.out_pos = 0;
+    /* Status bits are write-1-to-clear in arc_access(); write the registers
+     * directly here because this is a model-side teardown, not a guest write. */
+    REG(R_USBSTS) &= ~STS_WAKE_BITS;
+    REG(R_COMPLETE) = 0;
+    REG(R_SETUPSTAT) = 0;
+    REG(R_EPSTATUS) = 0;
+    sync_otgsc_lines();
+    if (was) REG(R_OTGSC) |= OTGSC_BSEIS;
+    update_irq();
+}
+
+/* A host bus reset clears the port's reset bit. It must not latch a status
+ * bit that the retail driver does not clear: the driver enables the port
+ * change interrupt after its init, and a port change raised later left IRQ 20
+ * asserted, so it never read the setup nor answered the computer. The
+ * driver learns about the reset through the port state and the setup it
+ * receives (the bridge's own SET_ADDRESS follows). */
 void arc_reset(void) {
     REG(R_PORTSC1) |= PORTSC_RESET | PORTSC_CCS | PORTSC_HS;
-    REG(R_USBSTS) |= STS_RESET | STS_PORT_CHANGE;
     arc.waiting = 0;
     clear_in_queue(-1);
+    clear_out_queue(-1);
     free(arc.out_data);
     arc.out_data = NULL;
     update_irq();
@@ -352,6 +574,7 @@ void arc_setup(const uint8_t setup[8], const uint8_t *data, uint32_t len, int lo
     REG(R_PORTSC1) &= ~PORTSC_RESET;
     arc.ctrl_local = local;
     arc.ctrl_in = (setup[0] & 0x80) != 0;
+    if (setup[0] == 0x00 && setup[1] == 0x09) arc.unconfigured = 0; /* SET_CONFIGURATION */
     free(arc.out_data);
     arc.out_data = NULL;
     arc.out_len = arc.out_pos = 0;
@@ -371,27 +594,60 @@ void arc_setup(const uint8_t setup[8], const uint8_t *data, uint32_t len, int lo
 
 void arc_ep_done(int ep, int in, const uint8_t *data, uint32_t len) {
     int pipe = ep * 2 + (in ? 1 : 0);
-    if (pipe < 0 || pipe >= PIPES || !(arc.waiting & pipe_mask(pipe))) return;
-    arc.waiting &= ~pipe_mask(pipe);
-    if (in && ep > 0 && ep < ARC_EPS && arc.in_q[ep]) {
-        struct arc_in_seg *done = arc.in_q[ep];
-        arc.in_q[ep] = done->next;
-        complete_in_seg(ep, done);
-        free(done->data);
-        free(done);
-        dispatch_in_head(ep);
+    if (pipe < 0 || pipe >= PIPES) return;
+    uint32_t m = pipe_mask(pipe);
+    if (in) {
+        if (!(arc.waiting & m)) return;
+        arc.waiting &= ~m;
+        if (ep > 0 && ep < ARC_EPS && arc.in_q[ep]) {
+            struct arc_in_seg *done = arc.in_q[ep];
+            arc.in_q[ep] = done->next;
+            complete_in_seg(ep, done);
+            free(done->data);
+            free(done);
+            dispatch_in_head(ep);
+            return;
+        }
+        complete_list(pipe, NULL, len);
         return;
     }
-    complete_list(pipe, in ? NULL : (uint8_t *)data, len);
+    /* The guest did not have a TD armed when the host's data arrived.  Hold
+     * it for the next ENDPTPRIME rather than dropping the computer's command
+     * block; the host already considers the transfer delivered. */
+    if (!(arc.waiting & m)) {
+        queue_out(ep, data, len);
+        return;
+    }
+    uint32_t want = list_bytes(pipe);
+    if (want < len) {
+        /* The bridge read more host bytes than the guest's currently primed
+         * TD chain can take.  Complete only the armed part and queue the
+         * rest; this is what lets a multi-packet write finish when the guest
+         * primes its data TDs one at a time. */
+        queue_out(ep, data + want, len - want);
+        len = want;
+    }
+    arc.waiting &= ~m;
+    if (len) complete_list(pipe, (uint8_t *)data, len);
+    else complete_list(pipe, NULL, 0);
 }
 
 int arc_connected(void) { return arc.connected; }
+
+/* Print the registers that decide IRQ 20 (status, enables, OTG status and
+ * command) on one line. Called by the status report only while the USB line
+ * is storming, so the bit a guest never acknowledges can be named. */
+void arc_irq_report(void) {
+    fprintf(stderr, "arc: USBCMD %08x USBSTS %08x USBINTR %08x OTGSC %08x PORTSC %08x connected %d\n",
+            REG(R_USBCMD), REG(R_USBSTS), REG(R_USBINTR), REG(R_OTGSC), REG(R_PORTSC1), arc.connected);
+}
 
 /* Reset ARC registers while preserving the live cable state (arc.connected) so a
  * guest USBCMD.RESET does not drop PORTSC1/OTGSC before enumeration starts. */
 void arc_reset_state(void) {
     uint32_t otg_ie = REG(R_OTGSC) & OTGSC_IE_MASK;
     clear_in_queue(-1);
+    clear_out_queue(-1);
     arc.waiting = 0;
     memset(arc.regs, 0, sizeof arc.regs);
     arc.initialized = 1;
@@ -400,29 +656,23 @@ void arc_reset_state(void) {
     REG(R_DCCPARAMS) = ARC_EPS | 0x180u;/* device-capable + endpoint count */
     REG(R_OTGSC) = otg_ie;
     sync_otgsc_lines();
-    if (arc.connected) {
-        REG(R_PORTSC1) = PORTSC_CCS | PORTSC_PE | PORTSC_HS;
-        REG(R_USBSTS) |= STS_PORT_CHANGE;
-    }
+    if (arc.connected) REG(R_PORTSC1) = PORTSC_CCS | PORTSC_PE | PORTSC_HS;
     update_irq();
-}
-
-static void arc_trace(uint32_t off, int is_write, uint32_t v) {
-    static uint8_t seen[ARC_SIZE / 4][2];
-    static int lines;
-    int key = off == R_USBCMD || off == R_EPLISTADDR || off == R_USBINTR || off == R_USBMODE ||
-              off == R_DEVICEADDR || off == R_PORTSC1 || off == R_OTGSC;
-    if (lines >= 300 || (seen[off / 4][is_write] && !(is_write && key))) return;
-    seen[off / 4][is_write] = 1;
-    lines++;
-    usb_bridge_log("guest %s %03x %08x", is_write ? "writes" : "reads", off, v);
 }
 
 int arc_access(uint32_t addr, int is_write, uint32_t *value, int size) {
     uint32_t off = (addr - 0xc5000000u) & (ARC_SIZE - 1) & ~3u;
-    (void)size;
+    static int otg_trace = -1;
+    if (otg_trace < 0) otg_trace = getenv("ARC_OTG_TRACE") || access("/run/podium/arc-otg-trace", F_OK) == 0;
+    if (off == R_OTGSC && otg_trace && (is_write || (REG(R_OTGSC) & OTGSC_IS_MASK))) {
+        /* Which accesses the guest makes to the OTG status register, for
+         * finding how a firmware acknowledges its session interrupts. */
+        static int n;
+        if (n++ < 200)
+            fprintf(stderr, "arc: OTGSC %s at %08x size %d value %08x (reg %08x)\n",
+                    is_write ? "write" : "read", addr, size, *value, REG(R_OTGSC));
+    }
     if (!arc.initialized) arc_reset_state();
-    arc_trace(off, is_write, is_write ? *value : REG(off));
     if (!is_write) {
         if (off == R_OTGSC) sync_otgsc_lines();
         *value = REG(off);
@@ -444,8 +694,12 @@ int arc_access(uint32_t addr, int is_write, uint32_t *value, int size) {
         update_irq();
         break;
     case R_OTGSC:
-        /* Control bits 0..7 + IE bits 24..30 writable; status 16..22 W1C. */
-        REG(off) = (REG(off) & ~(0x000000ffu | OTGSC_IE_MASK))
+        /* Control bits 0..7 + IE bits 24..30 writable; status 16..22 W1C.
+         * The kept part must exclude the status bits too: keeping them there
+         * made the W1C term below a no-op, so the retail firmware's
+         * read-and-write-back acknowledge of B-session end never cleared it
+         * and IRQ 20 stayed asserted after every unplug (~60k IRQs/s). */
+        REG(off) = (REG(off) & ~(0x000000ffu | OTGSC_IE_MASK | OTGSC_IS_MASK))
                    | (v & (0x000000ffu | OTGSC_IE_MASK))
                    | ((REG(off) & OTGSC_IS_MASK) & ~(v & OTGSC_IS_MASK));
         sync_otgsc_lines();
@@ -456,6 +710,7 @@ int arc_access(uint32_t addr, int is_write, uint32_t *value, int size) {
         if (v & CMD_RESET) {
             arc.waiting = 0;
             clear_in_queue(-1);
+            clear_out_queue(-1);
             arc_reset_state();
         }
         usb_bridge_guest_run((v & CMD_RUN) != 0);
@@ -470,6 +725,7 @@ int arc_access(uint32_t addr, int is_write, uint32_t *value, int size) {
         arc.waiting &= ~v;
         for (int ep = 1; ep < ARC_EPS; ep++) {
             if (v & pipe_mask(ep * 2 + 1)) clear_in_queue(ep);
+            if (v & pipe_mask(ep * 2)) clear_out_queue(ep);
         }
         usb_bridge_flush(v);
         REG(off) = 0;

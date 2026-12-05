@@ -9,7 +9,7 @@ them is stored in this project:
 
 What is installed (final paths on the player):
     /usr/bin/podium-conduit, podium-emulator, podium-library, podium-usb,
-    podium-update, podium-radio, podium-radio-ctl
+    podium-update, podium-radio, podium-radio-ctl, podium-port, podium-iap
     /etc/init.d/S90conduit             start the selector instead of the
                                        music-player GUI
     /etc/init.d/S85user-debug          cheap runtime entries (see the script)
@@ -81,21 +81,34 @@ BUILT = [
     (POC / "podium-wireless", "usr/bin/podium-wireless", 0o755),
     (POC / "podium-wireless-tap.so", "usr/lib/podium-wireless-tap.so", 0o755),
     (POC / "podium-drive", "usr/bin/podium-drive", 0o755),
+    (POC / "podium-rbview", "usr/bin/podium-rbview", 0o755),
     (POC / "podium-usbd", "usr/bin/podium-usbd", 0o755),
+    (POC / "podium-port", "usr/bin/podium-port", 0o755),
+    (POC / "podium-iap", "usr/bin/podium-iap", 0o755),
     (POC / "podium-powerlink", "usr/bin/podium-powerlink", 0o755),
     (POC / "podium-flags", "usr/bin/podium-flags", 0o755),
     (POC / "podium-flagdisk", "usr/bin/podium-flagdisk", 0o755),
-    # Iridium: the desktop launcher, its wheel pointer, Gemini voice/AI
-    # daemon, boot splash, self-repair, vPod drive and scripted test keypad
+    (POC / "podium-thermal", "usr/bin/podium-thermal", 0o755),
+    # Iridium: the desktop launcher, its wheel pointer, self-repair, vPod
+    # drive and scripted test keypad
     (POC / "iridium-desktop", "usr/bin/iridium-desktop", 0o755),
     (POC / "iridium-desktop-storage", "usr/bin/iridium-desktop-storage", 0o755),
     (POC / "iridium-pointer", "usr/bin/iridium-pointer", 0o755),
     (POC / "iridium-voice", "usr/bin/iridium-voice", 0o755),
     (POC / "iridium-vpod", "usr/bin/iridium-vpod", 0o755),
-    (POC / "iridium-rbroot", "usr/bin/iridium-rbroot", 0o755),
+    (POC / "iridium-library", "usr/bin/iridium-library", 0o755),
     (POC / "iridium-splash", "usr/bin/iridium-splash", 0o755),
     (POC / "iridium-repair", "usr/bin/iridium-repair", 0o755),
     (POC / "iridium-testkeys", "usr/bin/iridium-testkeys", 0o755),
+    (POC / "iridium-ctld", "usr/bin/iridium-ctld", 0o755),
+    (POC / "iridium-vncd", "usr/bin/iridium-vncd", 0o755),
+    (POC / "iridium-youtube", "usr/bin/iridium-youtube", 0o755),
+    (POC / "iridium-youtube-ctl", "usr/bin/iridium-youtube-ctl", 0o755),
+    (POC / "iridium-tweaks", "usr/bin/iridium-tweaks", 0o755),
+    (POC / "iridium-rbroot", "usr/bin/iridium-rbroot", 0o755),
+    (POC / "iridium-rbupdate", "usr/bin/iridium-rbupdate", 0o755),
+    (POC / "iridium-format-vpod", "usr/bin/iridium-format-vpod", 0o755),
+    (POC / "mkfs.fat", "usr/bin/mkfs.fat", 0o755),
     # Tools > Install iPod software: an IPSW copied to the SD card
     (POC / "iridium-ipsw", "usr/bin/iridium-ipsw", 0o755),
     (POC / "iridium-ipsw-install", "usr/bin/iridium-ipsw-install", 0o755),
@@ -103,6 +116,7 @@ BUILT = [
     (POC / "iridium-split", "usr/bin/iridium-split", 0o755),
     (POC / "bridge-session.sh", "usr/share/podium/bridge-session.sh", 0o755),
     (POC / "S02iridium-split", "etc/init.d/S02iridium-split", 0o755),
+    (POC / "S01iridium-splash", "etc/init.d/S01iridium-splash", 0o755),
     (POC / "S90conduit", "etc/init.d/S90conduit", 0o755),
     (POC / "S51podium-flags", "etc/init.d/S51podium-flags", 0o755),
     (POC / "S85user-debug", "etc/init.d/S85user-debug", 0o755),
@@ -114,17 +128,22 @@ BUILT = [
     # raw gadget: the guest's own USB controller on the real port (usb_bridge.c)
     (CACHE / "kmod" / "raw_gadget.ko", "data/podium/kmod/raw_gadget.ko", 0o644),
     # loop: the vPod drive's music volume for Reborn and the desktop; uinput:
-    # the desktop's wheel pointer (both built for this kernel, see docs)
+    # the desktop's wheel pointer; fuse + overlay: MicroSD desktop storage
     (CACHE / "kmod" / "loop.ko", "data/podium/kmod/loop.ko", 0o644),
+    (CACHE / "kmod" / "hfsplus.ko", "data/podium/kmod/hfsplus.ko", 0o644),
     (CACHE / "kmod" / "uinput.ko", "data/podium/kmod/uinput.ko", 0o644),
+    (CACHE / "kmod" / "fuse.ko", "data/podium/kmod/fuse.ko", 0o644),
+    (CACHE / "kmod" / "overlay.ko", "data/podium/kmod/overlay.ko", 0o644),
 ]
 if (POC / "iridium-panel").exists():
     BUILT.append((POC / "iridium-panel", "usr/bin/iridium-panel", 0o755))
 
 # Staged when present, skipped otherwise: the ARM build of yt-dlp that
 # podium-youtube drives (poc/fetch-youtube-tools.sh puts it in the cache).
+# It lives under data/podium so the flash seed installs it on first boot;
+# podium-youtube also checks /data/bin for a hand-installed copy.
 OPTIONAL = [
-    (CACHE / "media-tools" / "yt-dlp", "data/bin/yt-dlp", 0o755),
+    (CACHE / "media-tools" / "yt-dlp", "data/podium/bin/yt-dlp", 0o755),
 ]
 
 
@@ -187,6 +206,13 @@ def stage_from_seed(stage: Path, seed_dir: Path) -> None:
 OSOS_HEADER = {0x800: "5.5G (2048-byte sectors)", 0x200: "5G (512-byte sectors)"}
 ROCKBOX_HEADER = 8          # rockbox.ipod: 4-byte checksum + 4-byte model tag
 ROCKBOX_MODEL = b"ipvd"     # the iPod Video's model tag
+# Test plugins for the vPod drive, one per Rockbox plugin API version
+# (firmware/.cache/wrapped/wrapped-*.rock). Rockbox Wrapped is installed into
+# a build's folder so a host can try installing an iPod Rockbox plugin over USB
+# and see it in the running firmware; the build's own plugins say which API it
+# must be built for. The cache is a build input, not source: without it the
+# install still works, just with no test plugin.
+WRAPPED_DIR = POC.parent / ".cache" / "wrapped"
 
 
 def load_firmware_tool():
@@ -226,11 +252,36 @@ def from_ipsw(path: Path) -> tuple[bytes, bytes]:
     return osos, bytes(part)
 
 
+def wrapped_asset(reference: bytes | None) -> bytes | None:
+    """Return the Rockbox Wrapped test plugin built for the plugin API of the
+    build's own plugins, or None when no asset matches.
+
+    A ".rock" starts with a header the loader compares against the build's
+    own: the magic, the target id and plugin API version (one word), and the
+    load address. A plugin for another target, API or load address does not
+    link, so the first 12 bytes must match a plugin of the build (the same
+    fields rockbox_plugins.header_of() takes) - not merely a file name.
+    Inputs: the bytes of one of the build's own plugins, or None for a build
+    without plugins. No side effects."""
+    if not reference or len(reference) < 12:
+        return None
+    header = reference[:12]            # magic, target+API word, load address
+    for candidate in sorted(WRAPPED_DIR.glob("wrapped-*.rock")):
+        data = candidate.read_bytes()
+        if len(data) >= 12 and data[:12] == header:
+            return data
+    return None
+
+
 def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox") -> bytes:
     """Unpack the Rockbox zip's .rockbox folder into the staged vPod drive as
     folder (".rockbox" for the stock build, ".rockbox-<id>" for another
     build: the runtime shows that build its own folder as /.rockbox) and
-    return the bare firmware (rockbox.ipod without its 8-byte header)."""
+    return the bare firmware (rockbox.ipod without its 8-byte header).
+
+    Also adds the radio menu plugins (built with this build's own plugin
+    header) and Rockbox Wrapped when an asset for this build's plugin API is
+    cached, so a host has a test plugin to install over USB."""
     with zipfile.ZipFile(path) as z:
         ipod = z.read(".rockbox/rockbox.ipod")
         if ipod[4:8] != ROCKBOX_MODEL:
@@ -250,6 +301,9 @@ def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox") -> bytes:
         for name, page in (rockbox_plugins.PLUGINS.items() if reference else ()):
             put(stage, f"data/podium/disk/{folder}/rocks/apps/{name}",
                 rockbox_plugins.build(reference, page), 0o644)
+        wrapped = wrapped_asset(reference)
+        if wrapped:
+            put(stage, f"data/podium/disk/{folder}/rocks/apps/wrapped.rock", wrapped, 0o644)
     return ipod[ROCKBOX_HEADER:]
 
 
@@ -358,8 +412,6 @@ def main() -> int:
     ap.add_argument("--key", default="~/.ssh/y2_ed25519")
     ap.add_argument("--dry-run", action="store_true", help="build and list, do not install")
     ap.add_argument("--bundle", type=Path, help="write an update package for the microSD card instead")
-    ap.add_argument("--keep-usb-network", action="store_true",
-                    help="development: keep the USB network (SSH) beside the drive in disk mode")
     ap.add_argument("--radio-firmware", type=Path, metavar="SYSTEM_IMG_OR_DIR",
                     help="the stock Innioasis system.img, or a directory of reviewed radio "
                          "files with SHA256SUMS; defaults to firmware/.cache/radiofw")
@@ -398,8 +450,6 @@ def main() -> int:
         stage_radio_firmware(stage, radio_source)
         if args.youtube_oauth:
             put(stage, "data/podium/youtube-oauth.json", args.youtube_oauth.read_bytes(), 0o600)
-        if args.keep_usb_network:
-            put(stage, "data/podium/usb-keep-network", b"", 0o644)
 
         files = sorted(p for p in stage.rglob("*") if p.is_file())
         sums = "".join(f"{sha256(p)}  /{p.relative_to(stage)}\n" for p in files)
@@ -435,6 +485,15 @@ def main() -> int:
             print("\n".join(bad) or r.stderr.decode(errors="replace"))
             raise SystemExit("verification failed on the player")
         print(f"verified {len(files)} files on the player")
+        # S90 starts by checking the overlay snapshot and would restore the
+        # previous binaries if the manifest still described them. Refresh the
+        # snapshot after every direct install; otherwise the new files exist
+        # for one moment and are then replaced by the old ones on start.
+        r = ssh(args, "/usr/bin/iridium-repair snapshot")
+        if r.returncode != 0:
+            raise SystemExit("could not refresh the Iridium overlay snapshot: "
+                             + r.stderr.decode(errors="replace"))
+        print("refreshed the Iridium overlay snapshot")
         ssh(args, "/etc/init.d/S85user-debug start; /etc/init.d/S90conduit start >/dev/null 2>&1")
         print("selector started")
     return 0

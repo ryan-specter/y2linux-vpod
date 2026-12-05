@@ -23,6 +23,7 @@
 #include <drm/drm_mode.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/fb.h>
 #include <linux/kd.h>
 #include <poll.h>
 #include <signal.h>
@@ -731,9 +732,71 @@ static void poll_phase_file(SplashCtx *ctx)
     apply_token(ctx, buf);
 }
 
+/* Paint the static splash straight into the kernel framebuffer and exit.
+ *
+ * The panel keeps scanning out whatever it held before a reboot, so a player
+ * whose first userspace painter starts late shows the last frame of the
+ * previous session (a guest's screen, a menu) for the whole kernel boot. This
+ * mode runs from the first init script: it needs no DRM master, no daemon and
+ * no cooperation from a display service, and the image stays on screen because
+ * the CRTC keeps scanning the buffer the kernel exposes as /dev/fb0. The front
+ * end's own splash replaces it later without any handoff. Returns 0 when the
+ * frame was drawn, 1 when there is no usable framebuffer (the caller then
+ * leaves earlier artwork alone). */
+static int fb_once(void)
+{
+    struct fb_var_screeninfo var;
+    struct fb_fix_screeninfo fix;
+    SplashCtx ctx;
+    void *map = MAP_FAILED;
+    size_t len = 0;
+    int fd = -1;
+
+    /* The first init script runs while the drivers may still be probing, so a
+     * framebuffer that is not ready yet is retried briefly before giving up. */
+    for (int attempt = 0; attempt < 4; attempt++) {
+        if (attempt)
+            usleep(50 * 1000);
+        if (fd < 0) {
+            if ((fd = open("/dev/fb0", O_RDWR | O_CLOEXEC)) < 0)
+                continue;
+        }
+        if (ioctl(fd, FBIOGET_VSCREENINFO, &var) < 0 ||
+            ioctl(fd, FBIOGET_FSCREENINFO, &fix) < 0)
+            continue;
+        /* The compositor writes 32-bit XRGB rows; a panel of another depth
+         * keeps whatever it had rather than showing a wrong image. */
+        if (var.bits_per_pixel != 32 || var.xres == 0 || var.yres == 0 ||
+            fix.line_length == 0)
+            break;
+        len = (size_t)fix.line_length * var.yres;
+        if ((map = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) != MAP_FAILED)
+            break;
+    }
+    if (fd < 0)
+        return 1;
+    if (map == MAP_FAILED || len == 0) {
+        close(fd);
+        return 1;
+    }
+    memset(&ctx, 0, sizeof ctx);
+    ctx.drm_fd = -1;
+    ctx.pixels = map;
+    ctx.pitch = fix.line_length;
+    ctx.width = var.xres;
+    ctx.height = var.yres;
+    ctx.crtc_set = 1;               /* the kernel already scans this buffer */
+    render_frame(&ctx);
+    msync(map, len, MS_SYNC);
+    munmap(map, len);
+    close(fd);
+    printf("splash: painted %ux%u into /dev/fb0\n", var.xres, var.yres);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
-    enum { MODE_START, MODE_QUIET, MODE_FAILED, MODE_TEST } mode = MODE_START;
+    enum { MODE_START, MODE_QUIET, MODE_FAILED, MODE_TEST, MODE_FB_ONCE } mode = MODE_START;
     const char *test_dir = NULL;
     const char *test_sock = NULL;
     int foreground = 0;
@@ -743,12 +806,16 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--start") == 0) mode = MODE_START;
         else if (strcmp(argv[i], "--foreground") == 0) foreground = 1;
         else if (strcmp(argv[i], "--failed") == 0) mode = MODE_FAILED;
+        else if (strcmp(argv[i], "--fb-once") == 0) mode = MODE_FB_ONCE;
         else if (strcmp(argv[i], "--test") == 0 && i + 2 < argc) {
             mode = MODE_TEST;
             test_dir = argv[++i];
             test_sock = argv[++i];
         }
     }
+
+    if (mode == MODE_FB_ONCE)
+        return fb_once();
 
     SplashCtx ctx;
     init_ctx(&ctx, test_dir, test_sock);

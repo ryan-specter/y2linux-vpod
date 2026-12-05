@@ -1,11 +1,15 @@
 #!/bin/sh
 # build-poc: build the ARM programs a flashable package installs.
 #
-# Outputs (all for the Y2's Cortex-A7, statically linked):
+# Outputs for the Y2's Cortex-A7. The runner and platform tools are static;
+# the guest front end, wireless sender and OAuth helper link the device's own
+# libraries:
 #   firmware/.cache/poc/runner-y2     the guest runtime
 #   firmware/poc/podium-conduit       the boot selector / front-end supervisor
 #   firmware/poc/podium-emulator      the guest front end
 #   firmware/poc/podium-library       the library builder
+#   firmware/poc/iridium-youtube      the YouTube Music screen
+#   firmware/poc/iridium-youtube-ctl  its search, playlist and download helper
 #
 # The outputs are build artifacts: .gitignore keeps them out of the tree, and
 # install-vpod.py / make-flash-package.py refuse to build a package without
@@ -57,16 +61,19 @@ CC="${cross}gcc"
 STRIP="${cross}strip"
 ARCH="-O2 -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -marm -D_FILE_OFFSET_BITS=64"
 WARN="-Wall -Wextra"
-SYSROOT=${SYSROOT:-"$root/firmware/.cache/iridium-r2/sysroot"}
+# A target sysroot with EGL/GBM/DRM and OpenSSL is needed to rebuild the
+# dynamic front end, wireless sender and OAuth helper. Point SYSROOT at a
+# Y2 rootfs extract; without one, existing build artifacts are left untouched.
+SYSROOT=${SYSROOT:-"$root/firmware/.cache/sysroot"}
 
 # Build one static program. Inputs: source, output, extra flags.
 build() {
     src=$1; out=$2; shift 2
     echo "build-poc: $out"
     mkdir -p "$(dirname "$out")"
-    $CC $ARCH -std=gnu99 $WARN -static -I"$root/firmware/runner" "$@" -o "$out" "$src" ||
+    "$CC" $ARCH -std=gnu99 $WARN -static -I"$root/firmware/runner" "$@" -o "$out" "$src" ||
         die "$src failed to build"
-    $STRIP "$out"
+    "$STRIP" "$out"
 }
 
 # Build one shared-library-linked program against target Y2 sysroot libs.
@@ -74,19 +81,19 @@ build_dyn() {
     src=$1; out=$2; shift 2
     echo "build-poc (dyn): $out"
     mkdir -p "$(dirname "$out")"
-    $CC $ARCH -std=gnu99 $WARN -I"$root/firmware/runner" -I/usr/include/arm-linux-gnueabihf -I/usr/include/libdrm \
+    "$CC" $ARCH -std=gnu99 $WARN -I"$root/firmware/runner" -I/usr/include/arm-linux-gnueabihf -I/usr/include/libdrm \
         "$src" "$@" -o "$out" || die "$src failed to build"
-    $STRIP "$out"
+    "$STRIP" "$out"
 }
 
 # The runner is one program made of every .c beside it.
 echo "build-poc: firmware/.cache/poc/runner-y2"
 mkdir -p "$root/firmware/.cache/poc"
 (cd "$root/firmware/runner" &&
-    $CC $ARCH -std=gnu99 $WARN -static -I. \
+    "$CC" $ARCH -std=gnu99 $WARN -static -I. \
         *.c -lpthread -Wl,-Ttext-segment=0x20000000 -Wl,-z,noseparate-code \
         -o "$root/firmware/.cache/poc/runner-y2") || die "the runner failed to build"
-$STRIP "$root/firmware/.cache/poc/runner-y2"
+"$STRIP" "$root/firmware/.cache/poc/runner-y2"
 
 # Core static tools
 build "$root/firmware/poc/podium-conduit.c" "$root/firmware/poc/podium-conduit" -lm -lpthread
@@ -94,6 +101,7 @@ build "$root/firmware/poc/podium-reborn.c" "$root/firmware/poc/podium-reborn" -l
 build "$root/firmware/poc/podium-library.c" "$root/firmware/poc/podium-library" -lm
 build "$root/firmware/poc/podium-msc.c" "$root/firmware/poc/podium-msc" -lpthread
 build "$root/firmware/poc/podium-radio.c" "$root/firmware/poc/podium-radio" -lm -lpthread
+build "$root/firmware/poc/podium-iap.c" "$root/firmware/poc/podium-iap"
 build "$root/firmware/poc/podium-flagdisk.c" "$root/firmware/poc/podium-flagdisk"
 
 # Iridium platform utilities
@@ -106,27 +114,56 @@ build "$root/firmware/poc/iridium-ipsw.c" "$root/firmware/poc/iridium-ipsw"
 build "$root/firmware/poc/iridium-fatmove.c" "$root/firmware/poc/iridium-fatmove"
 build "$root/firmware/poc/iridium-panel.c" "$root/firmware/poc/iridium-panel" -lm
 
+# YouTube Music: the 480x360 screen and the helper that performs OAuth,
+# search, playlists and downloads. install-vpod.py ships both, so they are
+# part of the normal build rather than a hand-built extra: a package without
+# them leaves the Tools > YouTube Music row with only the old radio fallback.
+build "$root/firmware/poc/iridium-youtube.c" "$root/firmware/poc/iridium-youtube" -lm
+build "$root/firmware/poc/iridium-youtube-ctl.c" "$root/firmware/poc/iridium-youtube-ctl"
+
 # ALSA PCM tap shared library for wireless audio
 echo "build-poc: $root/firmware/poc/podium-wireless-tap.so"
-$CC $ARCH -std=gnu99 $WARN -shared -fPIC \
+"$CC" $ARCH -std=gnu99 $WARN -shared -fPIC \
     -o "$root/firmware/poc/podium-wireless-tap.so" \
     "$root/firmware/poc/podium-wireless-tap.c" -ldl || die "podium-wireless-tap.c failed to build"
-$STRIP "$root/firmware/poc/podium-wireless-tap.so"
+"$STRIP" "$root/firmware/poc/podium-wireless-tap.so"
+
+# The YouTube OAuth helper links the device's OpenSSL 4. The toolchain does
+# not carry those libraries, so use the sysroot when it has them, otherwise
+# the local target-library cache. Host OpenSSL headers are compatible, but
+# target libc headers must stay first: -idirafter keeps a host stdlib.h from
+# being chosen for the ARM target.
+if [ -n "${YTAUTH_LIBS:-}" ]; then
+    : # explicit override
+elif [ -d "$SYSROOT/usr/lib" ]; then
+    YTAUTH_LIBS="$SYSROOT/usr/lib"
+else
+    YTAUTH_LIBS=/tmp/y2-sysroot-libs
+fi
+if [ -f "$YTAUTH_LIBS/libssl.so" ] && [ -f "$YTAUTH_LIBS/libcrypto.so" ]; then
+    echo "build-poc: $root/firmware/poc/podium-ytauth"
+    "$CC" $ARCH -std=gnu99 $WARN -Wno-deprecated-declarations \
+        -I"$root/firmware/runner" -idirafter /usr/include \
+        "$root/firmware/poc/podium-ytauth.c" \
+        -L"$YTAUTH_LIBS" -Wl,-rpath,/usr/lib -Wl,--allow-shlib-undefined \
+        -lssl -lcrypto -o "$root/firmware/poc/podium-ytauth" ||
+        die "podium-ytauth.c failed to build"
+    "$STRIP" "$root/firmware/poc/podium-ytauth"
+else
+    echo "build-poc: warning: no target OpenSSL at $YTAUTH_LIBS; podium-ytauth not rebuilt" >&2
+fi
 
 # Target-sysroot dynamically linked programs (EGL/GBM/DRM & TLS)
 if [ -d "$SYSROOT/usr/lib" ]; then
     build_dyn "$root/firmware/poc/podium-emulator.c" "$root/firmware/poc/podium-emulator" \
-        "$root/firmware/poc/iridium-gpu.c" \
+        "$root/firmware/poc/iridium-gpu.c" "$root/firmware/poc/snapshot_guard.c" \
         -L"$SYSROOT/usr/lib" -Wl,-rpath-link,"$SYSROOT/usr/lib:$SYSROOT/lib" \
         -Wl,--allow-shlib-undefined -lgbm -ldrm -lEGL -lGLESv2 -lm -lpthread
     build_dyn "$root/firmware/poc/podium-wireless.c" "$root/firmware/poc/podium-wireless" \
         -L"$SYSROOT/usr/lib" -Wl,-rpath-link,"$SYSROOT/usr/lib:$SYSROOT/lib" \
         -Wl,--allow-shlib-undefined -lssl -lcrypto -lm -lpthread
-    build_dyn "$root/firmware/poc/podium-ytauth.c" "$root/firmware/poc/podium-ytauth" \
-        -L"$SYSROOT/usr/lib" -Wl,-rpath-link,"$SYSROOT/usr/lib:$SYSROOT/lib" \
-        -Wl,--allow-shlib-undefined -lssl -lcrypto
 else
-    echo "build-poc: warning: no sysroot at $SYSROOT; building fallback static emulator if headers allow" >&2
+    echo "build-poc: warning: no sysroot at $SYSROOT; existing podium-emulator and podium-wireless left untouched" >&2
 fi
 
 echo "build-poc: done"

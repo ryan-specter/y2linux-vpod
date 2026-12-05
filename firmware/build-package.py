@@ -18,6 +18,7 @@ Exit status is 0 only when every verification passed.
 from __future__ import annotations
 
 import argparse
+import atexit
 import hashlib
 import json
 import os
@@ -28,6 +29,8 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
+
+import boot_image_check
 
 # Partition coordinates we are allowed to write. These are properties of the
 # board's stock partition table, not of any particular release; a scatter file
@@ -513,6 +516,19 @@ def main() -> None:
 
     if args.output.exists():
         fail(f"output folder already exists: {args.output}")
+    staging = args.output.parent / f".{args.output.name}.building-{os.getpid()}"
+    if staging.exists():
+        fail(f"staging folder already exists: {staging}")
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    staging.mkdir()
+    output = staging
+    published = False
+
+    def _discard_staging() -> None:
+        if not published:
+            shutil.rmtree(staging, ignore_errors=True)
+
+    atexit.register(_discard_staging)
     release = locate_release(args.release.resolve())
     manifest = load_manifest(release)
     log(f"release {manifest['release_version']} ({manifest.get('kernel_version')})")
@@ -523,26 +539,35 @@ def main() -> None:
     key_text = validate_public_key(args.public_key.read_text())
     stock = check_stock_system(args.stock_system.resolve()) if args.stock_system else None
 
-    args.output.mkdir(parents=True)
     for partition, spec in EXPECTED.items():
-        shutil.copyfile(payloads[partition], args.output / spec["file"])
-    shutil.copyfile(release / "MT6582_Android_scatter.txt", args.output / "MT6582_Android_scatter.txt")
+        shutil.copyfile(payloads[partition], output / spec["file"])
+    shutil.copyfile(release / "MT6582_Android_scatter.txt", output / "MT6582_Android_scatter.txt")
     shutil.copyfile(release / "MT6582_preserve_data_scatter.txt",
-                    args.output / "MT6582_preserve_data_scatter.txt")
+                    output / "MT6582_preserve_data_scatter.txt")
 
     log("injecting owner key into the data image")
-    inject_key(args.output / "Y2DATA.img", key_text)
-    check_data_image(args.output / "Y2DATA.img")
+    inject_key(output / "Y2DATA.img", key_text)
+    check_data_image(output / "Y2DATA.img")
 
     if stock:
-        (args.output / "stock").mkdir()
-        shutil.copyfile(args.stock_system.resolve(), args.output / "stock" / "system.img")
-        stock["sha256"] = sha256(args.output / "stock" / "system.img")
+        (output / "stock").mkdir()
+        shutil.copyfile(args.stock_system.resolve(), output / "stock" / "system.img")
+        stock["sha256"] = sha256(output / "stock" / "system.img")
 
-    write_readme(args.output, manifest, bool(stock))
-    write_mtk_script(args.output)
-    build_manifest(args.output, manifest, payloads, stock)
-    write_sums(args.output)
+    write_readme(output, manifest, bool(stock))
+    write_mtk_script(output)
+    build_manifest(output, manifest, payloads, stock)
+    write_sums(output)
+    # This builder copies the boot images rather than repacking them, but it
+    # must still reject a release whose boot/recovery bytes are malformed.
+    try:
+        boot_image_check.verify_images(output)
+    except boot_image_check.CheckError as exc:
+        fail(f"boot image verification failed:\n{exc}")
+    output.rename(args.output)
+    output = args.output
+    published = True
+    shutil.rmtree(staging, ignore_errors=True)
 
     receipt = {
         "output": str(args.output),

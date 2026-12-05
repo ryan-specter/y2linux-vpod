@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import io
 import os
+import os
 import re
 import subprocess
 import sys
@@ -34,6 +35,74 @@ from pathlib import Path
 DESKTOP_HOME = "home/"           # entries below this keep their owners
 DESKTOP_PREFIX = "iridium/"      # where the desktop's "./desktop" goes in /data
 EXTRA_INODES = 120000            # the desktop has ~11k entries; leave room for growth
+# Files that belong to the desktop root but are also carried in the source
+# overlay, so a desktop-root tar made before the file existed still produces a
+# complete image.  The overlay is the source tree used here; the live copy on
+# a player is only an installed copy.
+OVERLAY_DIR = Path(__file__).with_name("poc") / "desktop-overlay"
+# Desktop files the overlay owns.  They are injected after the source tar so a
+# desktop-root tar made before a launcher or panel change cannot undo it.  The
+# overlay is a source tree; a player's installed copy is never read here.
+OVERLAY_FILES = {
+    "usr/bin/xdg-open": 0o755,
+    "usr/bin/apk": 0o755,
+    "etc/sudoers.d/iridium-apk": 0o440,
+    "usr/bin/iridium-appmenu": 0o755,
+    # Rofi and the XCB/XKB payloads its Alpine package depends on.  Some
+    # working-player tars have the package records but not these files; the
+    # overlay keeps a rebuilt image from losing the application launcher.
+    "usr/bin/rofi": 0o755,
+    "usr/lib/libxkbcommon-x11.so.0": 0o755,
+    "usr/lib/libxcb-cursor.so.0": 0o755,
+    "usr/lib/libxcb-ewmh.so.2": 0o755,
+    "usr/lib/libxcb-icccm.so.4": 0o755,
+    "usr/lib/libxcb-image.so.0": 0o755,
+    "usr/lib/libxcb-render-util.so.0": 0o755,
+    "usr/bin/iridium-ctl": 0o755,
+    "usr/bin/iridium-y2-settings": 0o755,
+    "usr/bin/iridium-youtube-desktop": 0o755,
+    "usr/bin/iridium-tray": 0o755,
+    "usr/share/applications/iridium-apps.desktop": 0o644,
+    "usr/share/applications/iridium-calculator.desktop": 0o644,
+    "usr/share/applications/iridium-editor.desktop": 0o644,
+    "usr/share/applications/iridium-settings.desktop": 0o644,
+    "usr/share/applications/iridium-y2-settings.desktop": 0o644,
+    "usr/share/applications/iridium-youtube.desktop": 0o644,
+    "usr/share/applications/brasero.desktop": 0o644,
+    "usr/share/applications/libfm-pref-apps.desktop": 0o644,
+    "usr/share/applications/lxsession-default-apps.desktop": 0o644,
+    "usr/share/applications/lxsession-edit.desktop": 0o644,
+    "usr/share/applications/lxshortcut.desktop": 0o644,
+    "usr/share/applications/openbox.desktop": 0o644,
+    "usr/share/applications/org.gnome.Rhythmbox3.device.desktop": 0o644,
+    "usr/share/applications/pcmanfm-desktop-pref.desktop": 0o644,
+    "usr/share/applications/tint2.desktop": 0o644,
+    "usr/share/applications/tint2conf.desktop": 0o644,
+    "usr/share/applications/x11vnc.desktop": 0o644,
+    "etc/skel/Desktop/youtube.desktop": 0o644,
+    "etc/skel/Desktop/y2-settings.desktop": 0o644,
+    "etc/xdg/rofi/iridium.rasi": 0o644,
+    "etc/xdg/tint2/iridium.tint2rc": 0o644,
+    "etc/xdg/openbox/menu.xml": 0o644,
+}
+
+# Bloat paths pruned from source desktop-root tars during image assembly.
+STRIP_PREFIXES = (
+    "usr/bin/brasero",
+    "usr/lib/brasero3/",
+    "usr/share/brasero/",
+    "usr/lib/libbrasero-",
+    "usr/lib/girepository-1.0/Brasero",
+    "usr/lib/rhythmbox/plugins/cd-recorder/",
+    "usr/share/applications/brasero.desktop",
+    "usr/share/applications/iridium-gemini.desktop",
+    "etc/skel/Desktop/gemini.desktop",
+    "home/iridium/Desktop/gemini.desktop",
+    "usr/bin/iridium-ai",
+    "usr/local/bin/freebuff",
+    "usr/bin/gemini",
+    "opt/apps/npm-global/bin/gemini",
+)
 
 
 def debugfs(image: Path, request: str) -> str:
@@ -92,7 +161,10 @@ def release_entries(image: Path, tar: tarfile.TarFile) -> int:
                 tar.addfile(info)
             elif kind == 0o100000:
                 dump = Path(tmp) / "f"
-                subprocess.run(["debugfs", "-R", f'dump "{path}" {dump}', str(image)], capture_output=True)
+                r = subprocess.run(["debugfs", "-R", f'dump "{path}" "{dump}"', str(image)],
+                                   capture_output=True, text=True)
+                if not dump.is_file():
+                    raise SystemExit(f"debugfs could not read {path}: {r.stdout}{r.stderr}")
                 data = dump.read_bytes()
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
@@ -109,6 +181,14 @@ def release_entries(image: Path, tar: tarfile.TarFile) -> int:
 # believe them installed. Iridium > Tools > Install Firefox puts them back.
 SD_PROGRAMS = {"firefox-esr": "usr/lib/firefox-esr/"}
 
+# The desktop's immutable bulk.  A first-flash has a 512 MB system image
+# (Y2ROOT, about 230 MB free) and an 800 MB data image (Y2DATA); keeping these
+# two paths in Y2ROOT and mounting them into the desktop at session start
+# leaves enough room for the release and the writable rest of the desktop in
+# Y2DATA.  The paths are writable through the bind mount so apk can still
+# update files here.
+DESKTOP_RO_PATHS = ("usr/share/", "usr/lib/libLLVM.so.22.1")
+
 
 def without_packages(db: bytes, names) -> bytes:
     """An apk installed database (blank-line separated records) without the
@@ -118,14 +198,54 @@ def without_packages(db: bytes, names) -> bytes:
     return "\n\n".join(keep).encode()
 
 
-def desktop_entries(src: Path, tar: tarfile.TarFile) -> int:
+def desktop_entries(src: Path, tar: tarfile.TarFile, exclude=()) -> int:
     """Copy the desktop tar ("./desktop/...") into tar under iridium/,
-    leaving out the SD card's programs (SD_PROGRAMS, /opt/apps)."""
-    import io
+    leaving out the SD card's programs (SD_PROGRAMS, /opt/apps) and every
+    path in exclude.
+
+    An excluded directory is added as an empty directory because the desktop
+    launcher mounts the real one over it.  The files in OVERLAY_FILES are
+    always written last and the source tar's copies are discarded.  They are
+    the system launchers, panel and menu, and a working-player tar can contain
+    an older or hand-edited copy; the overlay, not that copy, must win a
+    rebuild.  Parent directories of overlay files are forced to 0755 so a
+    working-player tar's private mode cannot hide the theme from the desktop
+    user.
+    """
+    exclude = tuple(exclude)
+    overlay_names = {DESKTOP_PREFIX + "desktop/" + rel for rel in OVERLAY_FILES}
+    overlay_dirs: set[str] = set()
+    for rel in OVERLAY_FILES:
+        parts = (DESKTOP_PREFIX + "desktop/" + rel).split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            overlay_dirs.add("/".join(parts[:i]))
+    for rel in OVERLAY_FILES:
+        if not (OVERLAY_DIR / rel).is_file():
+            # Check before reading the source tar: a missing overlay must fail
+            # the build even when the source tar happens to contain the file.
+            raise SystemExit(f"desktop overlay is missing {OVERLAY_DIR / rel}")
+
     n = 0
+    dirs = {"iridium"}
     top = tarfile.TarInfo("iridium")
     top.type, top.mode = tarfile.DIRTYPE, 0o755
     tar.addfile(top)
+
+    def add_dir(name: str) -> None:
+        """Add a missing parent directory before an overlay file is written."""
+        if name in dirs:
+            return
+        parent = name.rsplit("/", 1)[0]
+        if parent:
+            add_dir(parent)
+        info = tarfile.TarInfo(name)
+        info.type, info.mode = tarfile.DIRTYPE, 0o755
+        info.uid = info.gid = 0
+        info.uname = info.gname = ""
+        info.mtime = int(time.time())
+        tar.addfile(info)
+        dirs.add(name)
+
     with tarfile.open(src) as t:
         for m in t:
             name = m.name[2:] if m.name.startswith("./") else m.name
@@ -133,6 +253,27 @@ def desktop_entries(src: Path, tar: tarfile.TarFile) -> int:
                 continue
             inner = name[len("desktop/"):] if name.startswith("desktop/") else ""
             m.name = DESKTOP_PREFIX + name
+            # The source tar may list a file before its directory, or omit an
+            # intermediate directory.  mke2fs -d needs each parent present.
+            parent = m.name.rsplit("/", 1)[0]
+            if parent:
+                add_dir(parent)
+            if m.isdir():
+                if m.name in overlay_dirs:
+                    m.mode = 0o755
+                dirs.add(m.name)
+            if m.name in overlay_names:
+                continue                    # the overlays below are authoritative
+            if any(inner == p.rstrip("/") or inner.startswith(p) for p in STRIP_PREFIXES):
+                continue                    # pruned bloat/retired entries
+            if any(inner == p.rstrip("/") or inner.startswith(p) for p in exclude):
+                if m.isdir():
+                    # The directory was registered above without an entry.
+                    # Remove it from the seen set so add_dir writes the empty
+                    # bind-mount target into the image.
+                    dirs.discard(m.name)
+                    add_dir(m.name)
+                continue
             if not inner.startswith(DESKTOP_HOME):
                 m.uid = m.gid = 0           # system files belong to root
             m.uname = m.gname = ""
@@ -152,18 +293,48 @@ def desktop_entries(src: Path, tar: tarfile.TarFile) -> int:
             else:
                 tar.addfile(m)
             n += 1
+
+    # The overlay is deliberately narrow: system launchers, the panel and the
+    # menu, not user files.  They must be root-owned in the image and carry
+    # their real executable bits.  Adding them after the source loop makes the
+    # result independent of whether the working-player tar is old, new, or
+    # carries a modified copy.
+    for rel, mode in OVERLAY_FILES.items():
+        add_dir((DESKTOP_PREFIX + "desktop/" + rel).rsplit("/", 1)[0])
+        info = tarfile.TarInfo(DESKTOP_PREFIX + "desktop/" + rel)
+        info.mode = mode
+        info.uid = info.gid = 0
+        info.uname = info.gname = ""
+        info.mtime = int(time.time())
+        data = (OVERLAY_DIR / rel).read_bytes()
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+        n += 1
     return n
 
 
-def build(release_img: Path, desktop_tar: Path, out_img: Path) -> tuple[int, int]:
-    """Write out_img; returns (release entries, desktop entries)."""
+def build(release_img: Path, desktop_tar: Path, out_img: Path, exclude=()) -> tuple[int, int]:
+    """Write out_img; returns (release entries, desktop entries).
+
+    exclude names desktop paths kept in the system image instead; they are
+    omitted here and their directories are left as empty mount points.
+    A payload larger than the release's file system is reported before
+    mke2fs is called, because mke2fs aborts with an opaque buffer-overflow
+    message when the tar does not fit.
+    """
     p = image_params(release_img)
     with tempfile.TemporaryDirectory() as tmp:
         combined = Path(tmp) / "data.tar"
         with tarfile.open(combined, "w", format=tarfile.GNU_FORMAT) as tar:
             a = release_entries(release_img, tar)
-            b = desktop_entries(desktop_tar, tar)
+            b = desktop_entries(desktop_tar, tar, exclude)
         out_img.unlink(missing_ok=True)
+        capacity = p["blocks"] * p["block_size"]
+        if combined.stat().st_size > capacity:
+            raise SystemExit(
+                f"the data payload is {combined.stat().st_size} bytes, larger than "
+                f"the {capacity}-byte release image; move a desktop path to the "
+                f"system image or prune it")
 
         def run_mke2fs(src_path: Path) -> subprocess.CompletedProcess:
             cmd = ["mke2fs", "-q", "-F", "-t", "ext4", "-b", str(p["block_size"]), "-I", "256",

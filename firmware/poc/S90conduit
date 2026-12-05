@@ -23,6 +23,17 @@ ensure_data_headroom() {
     done
 }
 
+FLAGS_TOOL=${PODIUM_FLAGS_TOOL:-/usr/bin/podium-flags}
+
+# Run podium-flags even when a restore left it readable but not executable.
+# The script is POSIX shell, so /bin/sh is a safe fallback; chmod keeps other
+# callers (podium-ssh, the Settings page) working after this boot as well.
+flags_run() {
+    [ -f "$FLAGS_TOOL" ] || return 1
+    [ -x "$FLAGS_TOOL" ] || chmod 755 "$FLAGS_TOOL" 2>/dev/null || :
+    /bin/sh "$FLAGS_TOOL" "$@"
+}
+
 case "$1" in
 start)
     mountpoint -q /data || exit 1
@@ -131,7 +142,7 @@ start)
     # --ssh-on; public images keep the owner's flag untouched.
     if [ -f /usr/share/podium/ssh_on ]; then
         rm -f /data/podium/flags/manual/ssh_no
-        [ -x /usr/bin/podium-flags ] && /usr/bin/podium-flags apply >/dev/null 2>&1 || :
+        flags_run apply >/dev/null 2>&1 || :
     fi
 
     # A package without an owner key still needs a way in: make a random SSH
@@ -152,6 +163,20 @@ start)
         echo on > "$udc/device/power/control" 2>/dev/null || :
     done
 
+    # The board's cpu-thermal zone ships with a 110 C passive trip and no
+    # cooling device bound, which is too late for a guest that can keep one
+    # core busy for a whole playback session. Lower the trip (harmless when a
+    # kernel binds no cooling device) and start the userspace guard that caps
+    # the ceiling and steps it down with temperature. The guard is idempotent,
+    # so a restarted conduit does not start a second copy.
+    for z in /sys/class/thermal/thermal_zone*; do
+        [ "$(cat "$z/type" 2>/dev/null)" = cpu-thermal ] || continue
+        echo 80000 > "$z/trip_point_0_temp" 2>/dev/null || :
+    done
+    if [ -x /usr/bin/podium-thermal ]; then
+        /usr/bin/podium-thermal </dev/null >>/data/podium/logs/thermal.log 2>&1 &
+    fi
+
     n=0
     while [ "$n" -lt 10 ]; do
         ip link show usb0 >/dev/null 2>&1 && break
@@ -167,9 +192,7 @@ start)
         # The watcher applies the file flags (ssh_no/ssh_usb_no) and chooses
         # the listeners: the platform's key-only supervisor, or the Podium
         # password listeners when podium-ssh enabled them.
-        if [ -x /usr/bin/podium-flags ]; then
-            /usr/bin/podium-flags apply >/dev/null 2>&1 || :
-        else
+        if ! flags_run apply >/dev/null 2>&1; then
             /etc/init.d/S50dropbear restart >/dev/null 2>&1 || :
         fi
         {
@@ -226,15 +249,27 @@ start)
                      mt6572_82_patch_e1_0_hdr.bin mt6572_82_patch_e1_1_hdr.bin; do
                 cp "$RADIO/$f" "/data/firmware/mt6582/$f"
             done
-            for f in mt6627_fm_v1_patch.bin mt6627_fm_v1_coeff.bin; do
-                cp "$RADIO/$f" "/data/firmware/mt6582/mt6627/$f"
-            done
             chmod -R a+rX /data/firmware
             echo "podium: radio firmware copied to /data/firmware/mt6582 (installer said: $(tail -n1 "$log"))" > /dev/kmsg
         fi
+        # Ensure FM patch/coeff blobs are present in mt6627/ even when y2-platform
+        # reports Ready so stock FM tuner firmware is complete out of the box.
+        mkdir -p /data/firmware/mt6582/mt6627
+        for f in mt6627_fm_v1_patch.bin mt6627_fm_v1_coeff.bin; do
+            [ -f "$RADIO/$f" ] && cp "$RADIO/$f" "/data/firmware/mt6582/mt6627/$f"
+        done
+        chmod -R a+rX /data/firmware
         cp "$RADIO/SHA256SUMS" "$RADIO/.installed"
         cp "$log" /media/sd/vpod-radiofw.txt 2>/dev/null || :
         ( /etc/init.d/S41y2-connectivity restart > /dev/null 2>&1 & )
+    elif [ -f "$RADIO/mt6627_fm_v1_patch.bin" ] && [ ! -f /data/firmware/mt6582/mt6627/mt6627_fm_v1_patch.bin ]; then
+        # Idempotent repair for players where y2-platform installed Wi-Fi/BT earlier
+        # without copying the mt6627 FM blobs.
+        mkdir -p /data/firmware/mt6582/mt6627
+        for f in mt6627_fm_v1_patch.bin mt6627_fm_v1_coeff.bin; do
+            [ -f "$RADIO/$f" ] && cp "$RADIO/$f" "/data/firmware/mt6582/mt6627/$f"
+        done
+        chmod -R a+rX /data/firmware
     fi
 
     start-stop-daemon -K -p /run/reborn/supervisor.pid 2>/dev/null || :
@@ -249,10 +284,47 @@ start)
     start-stop-daemon -K -x /sbin/reborn-splash 2>/dev/null || :
     start-stop-daemon -K -x /usr/libexec/reborn-splash 2>/dev/null || :
     start-stop-daemon -K -x /usr/bin/iridium-splash 2>/dev/null || :
+    # Wait briefly for upstream reborn-splash to complete drmDropMaster() and
+    # exit so /dev/fb0 scanout resumes cleanly without rainbow static.
+    _sw=0
+    while pidof reborn-splash >/dev/null 2>&1 && [ "$_sw" -lt 10 ]; do
+        _sw=$((_sw + 1))
+        sleep 0.2
+    done
+    echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null || :
 
     # The vPod drive's path for the front end (the card's vPod partition or
     # the drive file); absent without a drive.
     podium-drive path > /run/podium-drive 2>/dev/null || rm -f /run/podium-drive
+
+    # A Mac-formatted APM disk needs the Apple_MDFW firmware partition before
+    # retailOS can start; Disk Utility creates only the map and the HFS+
+    # volume. Preparing the map is idempotent and does not touch the HFS+
+    # bytes, so it is safe on every boot. A non-APM drive is left alone.
+    if [ -x /usr/bin/podium-drive ]; then
+        /usr/bin/podium-drive prepare-apm >>/data/podium/logs/vpod-mount.log 2>&1 || :
+    fi
+
+    # Crash recovery: if power was lost while /.rockbox was swapped for USB,
+    # restore canonical FAT32 directory pointers before mounting or booting.
+    if [ -f /data/podium/rb-usb-swap.state ] && [ -x /usr/bin/iridium-rbroot ]; then
+        _rb_dev=$(cat /run/podium-drive 2>/dev/null || :)
+        [ -n "$_rb_dev" ] && /usr/bin/iridium-rbroot restore "$_rb_dev" >/dev/null 2>&1 || :
+    fi
+
+    # Each Rockbox build's own folder, at the path Linux tools expect
+    # (/data/podium/rb/<id>/.rockbox). The links are a view of the drive, so
+    # they are made after the drive's path is known and cost nothing; a build
+    # whose folder is missing is reported, not linked to nothing.
+    [ -x /usr/bin/podium-rbview ] && /usr/bin/podium-rbview up >/dev/null 2>&1 || :
+
+    # HFS+ is not built into the release kernel. The modules make a volume
+    # the owner formatted on a Mac readable by Linux, Reborn, the desktop and
+    # MTP; without them the drive is still valid for the iPod software.
+    # nls_utf8 must come first: hfsplus resolves the UTF-8 name table while
+    # reading the volume header, and a missing table rejects every mount.
+    [ -f /data/podium/kmod/nls_utf8.ko ] && insmod /data/podium/kmod/nls_utf8.ko 2>/dev/null || :
+    [ -f /data/podium/kmod/hfsplus.ko ] && insmod /data/podium/kmod/hfsplus.ko 2>/dev/null || :
 
     # The selector has no writer on the vPod drive, so expose its data
     # volume at the MTP responder's data path now. If the responder was
@@ -261,6 +333,14 @@ start)
     # iridium-vpod's normal ownership rules.
     if [ -x /usr/bin/iridium-vpod ] && ! pidof podium-emulator >/dev/null 2>&1; then
         /usr/bin/iridium-vpod share >/dev/null 2>&1 || :
+        # Build the shared index and mark the real drive usable for both
+        # guest families before the next launch. A first scan of a large card
+        # must not hold the panel, so the work runs detached; a guest that
+        # starts meanwhile keeps the folder disk, which is safe.
+        if [ ! -f /data/podium/drive-in-use ]; then
+            setsid /usr/bin/iridium-vpod sync </dev/null \
+                >>/data/podium/logs/vpod-mount.log 2>&1 &
+        fi
     fi
 
     # Keep iTunesDB in step with the vPod volume. The watcher handles files
@@ -284,17 +364,18 @@ start)
     # File flags (ssh_no, ssh_usb_no, future debug switches) are applied by
     # the watcher; S51 starts it at boot, and this covers an older data
     # partition whose init set has no S51 yet. The watcher keeps one copy.
-    if [ -x /usr/bin/podium-flags ]; then
-        setsid /usr/bin/podium-flags watch </dev/null >/dev/null 2>&1 &
+    if [ -f "$FLAGS_TOOL" ]; then
+        [ -x "$FLAGS_TOOL" ] || chmod 755 "$FLAGS_TOOL" 2>/dev/null || :
+        setsid /bin/sh "$FLAGS_TOOL" watch </dev/null >/dev/null 2>&1 &
     fi
     if [ -x /usr/bin/podium-powerlink ]; then
         setsid /usr/bin/podium-powerlink </dev/null >/dev/null 2>&1 &
     fi
-    # Persistent Gemini Companion (:7420/setup & voice service) runs cleanly in
-    # ~430 kB RAM regardless of whether the selector, vPod, or Desktop is active.
-    if [ -x /usr/bin/iridium-voice ] && [ ! -e /data/iridium/gemini-off ] && ! pidof iridium-voice >/dev/null; then
-        mkdir -p /run/iridium /data/podium/logs
-        setsid /usr/bin/iridium-voice daemon --port 7420 </dev/null >>/data/podium/logs/voice.log 2>&1 &
+    # On-demand VNC listener (:5900 -> 127.0.0.1:5901). Accepts connections at
+    # ~0% CPU and wakes the desktop automatically when someone connects.
+    if [ -x /usr/bin/iridium-vncd ] && ! pidof iridium-vncd >/dev/null; then
+        mkdir -p /run/iridium
+        setsid /usr/bin/iridium-vncd </dev/null >/dev/null 2>&1 &
     fi
     # One conduit only: a second start while one runs would add another
     # copy, and the copies fight over the screen, the keys and the guest.
@@ -306,9 +387,34 @@ start)
         -x /usr/bin/podium-conduit || exit 1
     ;;
 stop)
-    # Every copy, not just the one in the pid file (see start).
+    # The front end and its guest first. A conduit killed by a supervisor or
+    # a timeout can leave podium-emulator alive, still holding the panel and
+    # the vPod drive; the next start would then draw the selector under a
+    # running guest, which is the Iridium menu flashing over the firmware.
+    # Both programs are on the safe-stop list. The emulator halts its runner
+    # cleanly (settings flush), so wait for it before the last resort.
+    for p in $(pidof podium-emulator); do kill "$p"; done
+    i=0
+    while pidof runner-y2 >/dev/null 2>&1 && [ "$i" -lt 60 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    for p in $(pidof runner-y2); do kill "$p"; done
+    # Every conduit copy, not just the one in the pid file (see start).
     start-stop-daemon -K -p /run/podium-conduit.pid 2>/dev/null || :
     for p in $(pidof podium-conduit); do kill "$p"; done
+    # restart sleeps only one second before start. A conduit that has just
+    # been signalled may still be stopping its guest and runner; pidof in
+    # start then sees it, prints "already running", and leaves the player with
+    # no selector. Wait for it here, and drop the pid file so it cannot be
+    # mistaken for a live process later.
+    i=0
+    while pidof podium-conduit >/dev/null 2>&1 && [ "$i" -lt 50 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    rm -f /run/podium-conduit.pid
+    for p in $(pidof iridium-vncd); do kill "$p"; done
     [ -x /usr/bin/iridium-library ] && /usr/bin/iridium-library stop >/dev/null 2>&1 || :
     ;;
 restart)

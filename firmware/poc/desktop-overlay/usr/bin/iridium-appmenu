@@ -1,0 +1,10 @@
+#!/bin/sh
+# iridium-appmenu: open the desktop's curated application launcher.
+set -u
+
+if command -v rofi >/dev/null 2>&1; then
+    [ -f /etc/xdg/rofi/iridium.rasi ] && \
+        exec rofi -show drun -show-icons -theme /etc/xdg/rofi/iridium.rasi -display-drun "Search apps"
+    exec rofi -show drun -show-icons -display-drun "Search apps" -font "DejaVu Sans 10" -width 80 -lines 8
+fi
+exec pcmanfm menu://applications/

@@ -30,6 +30,10 @@ uint32_t mach_exec_alias(uint32_t pc);
 int mach_probe_hit(uint32_t pc, uint32_t lr);
 int mach_disk_read_raw(uint64_t lba, uint32_t n, uint8_t *buf);   /* the image itself; 0 = ok */
 
+/* Write sectors to the drive and mirror the ones an extent map covers into
+ * that extent's store (disk_extent.h). 0 = the drive took the write. */
+int mach_disk_write(uint64_t lba, uint32_t n, const uint8_t *buf);
+
 /* 1 if the guest started from reset (a capture or a snapshot has no COP state) */
 int mach_cold_boot(void);
 
@@ -39,8 +43,16 @@ int cpu_cop_snapshot(FILE *f, int save);
 /* Guest time continues at us (after a snapshot load, cpu.c) */
 void cpu_set_guest_time_us(uint64_t us);
 
-/* Slow work, a few times per second: key input, frame file, snapshot. */
+/* SLOW work, a few times per second: key input, frame file, snapshot. */
 void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v);
+void mach_disk_sync(void);
+void mach_request_reboot(void);
+void mach_request_poweroff(void);
+
+/* 1 once since the last call if a key arrived while the core was asleep.
+ * A click-wheel packet is a hardware wake source: the firmware's idle loop
+ * must get a chance to poll it even when the I2C interrupt is masked. */
+int mach_key_wake(void);
 
 /* ---- guest CPU glue (cpu.c) ---- */
 

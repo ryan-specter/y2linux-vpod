@@ -6,12 +6,35 @@
 /* Runner side: call often; delivers the bridge's events to the controller
  * model and starts or stops the bridge when asked (BRIDGE_REQUEST). */
 void usb_bridge_poll(void);
+/* Nonzero while the bridge has events queued for the guest (one memory
+ * load; safe to call on every runner check). */
+int usb_bridge_pending(void);
+/* An eventfd that becomes readable when the bridge queues an event, so a
+ * sleeping guest core can wait on it instead of a fixed timeout; -1 if none. */
+int usb_bridge_wake_fd(void);
 
 /* A line to the bridge log (/data/podium/logs/usb-bridge.log). */
 void usb_bridge_log(const char *fmt, ...);
 
 /* 1 while the bridge holds the port: the guest sees a cable (GPIO L4). */
 int usb_bridge_vbus(void);
+
+/* 1 while the platform senses USB power on the port (a computer or a
+ * charger), 0 when the cable is out (GPIO L5). Live in the kernel, so a
+ * guest session that pauses the platform's power daemon cannot leave the
+ * guest reading a stale "Charging". */
+int usb_bridge_cable(void);
+
+/* 1 when the guest's USBCMD.RUN clear has lasted the eject grace: the port is
+ * still powered but the guest let go of the device (an eject), so the bridge
+ * stops. Milliseconds, like every time in the bridge — a grace compared in the
+ * wrong unit once tore the session down after one poll and the computer saw
+ * the disconnect this work exists to prevent. Kept here so a host test can
+ * check the contract. */
+#define USB_BRIDGE_EJECT_GRACE_MS 2000
+static inline int usb_bridge_eject_is_due(long long run_off_ms, long long now_ms) {
+    return run_off_ms != 0 && now_ms - run_off_ms >= USB_BRIDGE_EJECT_GRACE_MS;
+}
 
 /* From the controller model (the guest acted): */
 void usb_bridge_guest_run(int run);                 /* USBCMD.RUN changed */
@@ -51,10 +74,17 @@ struct usb_bridge_ep_map {
 
 /* Rewrite active-altsetting endpoint descriptors in a configuration descriptor
  * so every guest endpoint binds to a compatible, unused UDC hardware endpoint.
- * Writes up to max_map entries into map_out and returns the number mapped. */
+ * Writes up to max_map entries into map_out and returns the number mapped.
+ *
+ * An interface that cannot be served completely is removed from the
+ * configuration rather than returned with endpoints that will not enable, so
+ * the host never sees a function it cannot use. cfg[2..3] (wTotalLength) and
+ * cfg[4] (bNumInterfaces) are rewritten to the surviving descriptors: read the
+ * length from the header after the call, not from the guest's original. */
 int usb_bridge_remap_config(uint8_t *cfg, uint32_t cfg_len,
                             const struct usb_bridge_ep_cap *udc, int udc_n,
-                            struct usb_bridge_ep_map *map_out, int max_map);
+                            struct usb_bridge_ep_map *map_out, int max_map,
+                            int high_speed);
 
 /* The controller model (dev_arc.c), called by usb_bridge_poll: */
 void arc_reset_state(void);

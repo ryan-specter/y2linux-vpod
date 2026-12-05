@@ -2,6 +2,7 @@
 Type=Application
 Name=Applications
 Comment=Every application on this desktop
-Exec=pcmanfm menu://applications/
+Exec=iridium-appmenu
 Icon=applications-other
 Terminal=false
+NoDisplay=true

@@ -65,12 +65,12 @@ We are writing this codebase to be read and overseen by humans.
   in one flash. The radio firmware is still verified file by file against its
   SHA-256 list. Source control holds no blobs: they live in release assets.
 - A release package never carries an owner's SSH key or development settings
-  (build with `--no-owner-key`, without `--keep-usb-network`).
+  (build with `--no-owner-key`; there is no flag that keeps the USB network).
 - Large binaries live outside git (`firmware/.cache/`, `firmware/out/`).
 
 ## 6. Build and verification
-
-- Reproducible entry points only: `firmware/build-package.py`, `tools/y2`.
+- Reproducible entry points only: `firmware/build-package.py`, `tools/y2` and
+  `tools/test-all` (the automated host/build/live test runner).
 - A change is done when its smallest relevant check passes (hash check, ext4
   check, syntax check, build). Report what was not checked.
 
@@ -100,19 +100,1250 @@ active, wait (poll every 15 s) until the file is gone. Two processes restarting
 the guest at once leave several conduits running and make every measurement
 meaningless (2026-11-30 21:05). Reading logs and status over SSH needs no lock.
 
+**SSH over Wi-Fi is independent of the USB port.** The Wi-Fi Dropbear is a
+separate listener on `wlan0`'s address, so a vPod running its own USB stack
+(the raw-gadget bridge, retailOS or a Rockbox fork) and presenting the iPod
+to a computer never takes SSH away: the gadget is unbound or carries only the
+guest's own functions, and only USB SSH goes away. **Check the gate before
+starting a guest:** the listener is deliberately held down during a guest
+unless `/data/podium/flags/manual/wifi_ssh_guest` exists (the owner player
+has it; Settings > Wi-Fi SSH in guest toggles it, and `ssh_on` overrides the
+gate; the flag only lifts the guest suppression, and `ssh_no` always wins).
+Read `podium-flags status` first:
+`wifi_ssh_guest=no` with `guest=stopped` is the main avoidable state in which
+starting a guest would strand the session (without the flag, `ssh_no` or a
+stopped watcher also leaves no listener). Create the flag, then either let the watcher apply
+it (about two seconds) or run `podium-flags apply` when the watcher is not
+running. An image built with `--ssh-on` already carries the flag. Reach for
+Wi-Fi SSH whenever the player is alive on the network, and do not treat a
+guest holding the USB port as the player being unreachable.
+
 **Safe stop.** Stop only `podium-emulator`, `runner-y2` and `aplay`. Never kill
 `podium-usbd`, `podium-radio`, `umtprd` or the y2-platform daemons: MTP's
-FunctionFS closing takes the whole USB gadget, and with it SSH, down. Start the
+FunctionFS closing takes the whole USB gadget, and with it USB SSH, down. Start the
 conduit detached (`setsid /etc/init.d/S90conduit start </dev/null >/dev/null 2>&1 &`);
 a restart run as a child of an SSH session dies with the session.
 
 **Never `udisksctl power-off`** the vPod disk: it switches the host's USB port
 off and the player only returns after a replug. Eject with `eject /dev/sdX`.
 
-**Deploying.** Copy to `<path>.new`, check the md5, then `mv`; never overwrite a
-running binary in place. Note what you deployed in the log below.
+**Deploying.** Copy to `<path>.new`, check the md5, `chmod 755` (a `cat >`
+new file is 0644), then `mv`; never overwrite a running binary in place. Note
+what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
+
+- 2026-12-05 01:15 Freebuff (live on the Y2 over Wi-Fi SSH; **deployed**
+  `/usr/bin/podium-usb` md5 `7863d8a90b621cb9f868d677ace11d93`;
+  `iridium-repair snapshot` taken; lock free; Mac on the cable): **the Video
+  identity now names the 80 GB model its serial already carried.** The serial
+  `8K729182V9R` is a black 80 GB Video number, so `video55` now reports `MA450`
+  (FamilyID 6, UpdaterFamilyID 20) instead of `MA446`/25; the 30 GB `MA446`
+  serial set is limited to `VQM V9M V9N`. The Mac's mounted SysInfo now says
+  `ModelNumStr: MA450` and its SysInfoExtended says UpdaterFamilyID 20, with a
+  backup on the Mac at `/tmp/ipod-identity-backup-20261205-010629`; the
+  `iTunesPrefs` disk-use byte remains 1, Finder lists `IPOD`, and Music still
+  has only Library/iTunes Store. `machine.c` handoff_identity is MA450 in the
+  tree; the installed runner takes it at the next guest start. Checks:
+  `firmware/poc/tests/test-usb.sh` -> `test-usb: ok`; `tools/build-poc.sh`
+  exit 0. **Not verified:** Music's iPod source, a replug, a sync, and the
+  USB/IP daemon (libudev-zero still cannot enumerate `/sys/class/udc`).
+  **Also:** Linux sshd enabled, Mac/Linux/Y2 keys exchanged, Claude Code
+  2.1.337 installed on the Mac, and the work is force-pushed to `main` for the
+  Mac clone; `docs/REMOTE-LAB.md` has the commands.
+
+- 2026-12-05 00:46 Freebuff (live on the Y2 over Wi-Fi SSH; **staged and loaded**
+  `usbip-core.ko` and `usbip-vudc.ko`, md5 of the built copies in
+  `firmware/.cache/kmod/SHA256SUMS.usbip`; guest running, lock free): **the
+  player side of USB/IP now has its kernel half.** Built from the 9.3.42
+  release config with the pinned toolchain; `/sys/class/udc/usbip-vudc.0`
+  appears beside `musb-hdrc.4.auto` and the live guest keeps the real
+  controller. The kernel cannot unload modules, so they last until reboot. The
+  `usbip`/`usbipd` userspace daemon is still absent (no libudev in the rootfs),
+  so nothing serves the vudc over TCP yet. `tools/test-all` now sees the
+  player's kernel support and names the daemon as the remaining gap; its USB/IP
+  probe also had two harness faults (an unquoted `ssh sh -c` argument and a
+  BusyBox-incompatible `elif ... && { ...; }`), both fixed. Details:
+  `docs/USB-IP-LINK.md`.
+
+- 2026-12-05 00:30 Claude (live on the Y2 over Wi-Fi SSH, Mac on the cable;
+  lock `claude evpd-drain` taken and released; **deployed** runner
+  `/data/podium/guest/runner-y2` md5 `2e3305e74984bb26cfa93b65a555672b`
+  (via `1cefdc1b...`, kept as `runner-y2.prev-1cef`; the 00:10 one is
+  `runner-y2.prev-b53b`); `iridium-repair snapshot` taken; mode written
+  `ipod` for the test and restored to `rockbox`; **retailOS is still
+  running**): **the Mac now reads the guest's whole Apple identity, and Music
+  gets the iPod.** Cause of the per-page stall: the guest's short answer
+  (252 of 255 bytes) was still in flight when its stall arrived, musb refused
+  the halt (`-EAGAIN`), so the guest never got the clear it waits for before
+  its CSW. `usb_bridge_ep_stall()` now waits (<= 250 ms) for the endpoint's
+  write and retries before halting. Live: page `0xC0` lists 40 pages, every
+  page `0xC2`..`0xE9` is answered with a status-0 CSW (residue 3, last 230);
+  no clamp or bridge-made page was needed. The bridge saves the pages as
+  `/run/podium/checkpoint-guest.xml` (9693 bytes): serial `8K729182V9R`, GUID
+  `000A2709203608FA`, FamilyID 6, UpdaterFamilyID 20, BuildID 6.3 - the same
+  as the USB serial (ioreg), `apple-serial`, `firewire-guid` and the
+  volume's SysInfo; the agent's id `000A2709223608FA` is the GUID |
+  `0x000A270002000000`. **iTunesPrefs:** written on the Mac's mount (file was
+  absent; nothing else touched) as the sync agent's default 100-byte record
+  (`frpd`, disk use 0, layout in docs/USB-SYNC.md); after a replug the
+  agent logs `disk mode disabled (prefs)` instead of the read error and
+  ejects the volume as for a real iPod; the guest then reports no medium.
+  Music's log: `Device added: ... id = 000A2709223608FA`. **`no volume
+  path`** is the agent's own order (checked before `setVolumePath:` in the
+  same handler), not a device fault; nothing to fix. **Not verified:** the
+  Music sidebar on screen (AppleScript still hangs, probably on an
+  Automation prompt on the Mac's screen), and a sync (the sync agent was not
+  started; nothing was synced).
+
+- 2026-12-05 00:10 Claude (live on the Y2 over Wi-Fi SSH, Mac on the cable;
+  lock taken and released; **deployed** runner `/data/podium/guest/runner-y2`
+  md5 `b53b848b4762180b0dbcf5cccf15876c`, previous kept as
+  `runner-y2.prev-7f5f`; `iridium-repair snapshot` taken; mode written `ipod`
+  for the restart and restored to `rockbox`; **retailOS is still running** and
+  Rockbox comes back at the next guest start): **the TEST UNIT READY / INQUIRY
+  failure loop on EP 0x82 is gone.** Cause: after a bus reset the guest
+  finished the interrupted command and queued its CSW; the bridge sent it as
+  the answer to the next session's first command (TUR got the old READ's tag,
+  `CSW status 1, residue 24576`), macOS reset again, forever, and the guest's
+  stalls then hit a busy endpoint (`usb_ep_set_halt returned -11`). `dev_arc.c`
+  now drops guest IN data queued between a bus reset and SET_CONFIGURATION
+  (completes the TD, logs `queued before SET_CONFIGURATION; dropped`). New
+  `run_csw_after_reset` in `test-usb-in-chunks.c` fails on the old model and
+  passes. Live: mount with zero bus resets, zero Mac-side stall/timeout/reset
+  lines over 60+ s, 20 MB write/remount/read md5 MATCH, simulated unplug +
+  replug remounted in ~3 s. A reset *during* a command was not reproduced live.
+  **Mac recognition, reversed from the discovery agent:** it runs only while
+  Music/Finder is connected; then INJECT = START STOP UNIT (`op 0x1b`),
+  DiskArbitration match on vendor `Apple` / model `iPod`, `New iPod device:
+  000A2709223608FA`, `mounted`, `has filesystem`, `error reading iTunesPrefs`
+  (no `iPod_Control/iTunes/iTunesPrefs` on the volume). With Music open the
+  agent accepted the vPod as an iPod (log at 00:09:06). Still unconfirmed: the
+  Music sidebar itself (no screen access over SSH; an AppleScript query timed
+  out, probably on an Automation prompt now on the Mac's screen), the identity
+  read (no EVPD or `c0 40` reached the bridge after discovery), and a sync.
+  Details: docs/USB-SYNC.md "When macOS asks", docs/USB-BRIDGE.md.
+
+- 2026-12-04 23:22 Claude (live on the Y2 over Wi-Fi SSH, Mac on the cable;
+  took over stale lock `buffy usb-disconnect-repro` (44 min) and released mine;
+  **deployed** runner `/data/podium/guest/runner-y2` md5
+  `7f5f4ef5410adcb0e1a174ec446db551`, previous kept as `runner-y2.prev-62d0`;
+  `/data/podium/mode` left `rockbox` as the owner had it; retailOS running):
+  **retailOS survives unplug, Rockbox mounts in seconds, and big copies no
+  longer corrupt silently.** (1) *Unplug storm:* `dev_arc.c` OTGSC write kept
+  the old W1C status bits in its "kept" term, so the retail firmware's
+  read-and-write-back acknowledge of B-session end (OTGSC 0x10101100, BSEIE
+  on) never cleared bit 20 and IRQ 20 stayed asserted (~60k IRQs/s, guard
+  stop). Traced live (`/run/podium/arc-otg-trace` enables an OTGSC access
+  trace). New `run_otg_ack` in `test-usb-in-chunks.c` fails on the old
+  handler and passes now. Live: simulated unplug (`/run/podium/usb-cable-sim`)
+  -> timer-only IRQs, guest alive, Mac remounted 4 s after replug.
+  (2) *Slow Rockbox mount:* Rockbox clears and re-sets USBCMD.RUN after
+  SET_CONFIGURATION (re-init into full mass storage); the bridge now drives
+  the UDC `soft_connect` from RUN while on the bus, so the host sees a detach
+  and re-enumerates instead of two 10 s CBW timeouts + bus reset. Mount 7 s
+  after connect (was ~30 s). (3) *Latency:* bridge events woke the guest only
+  at the 5 ms housekeeping; `post()` now signals an eventfd that the idle
+  sleep `ppoll`s, and `periodic()` drains queued events. SCSI round trip
+  ~14 ms -> ~5 ms (bridge logs `scsi timing:` every 5 s). (4) *Data loss:*
+  the generated-volume write overlay held 8192 sectors and silently dropped
+  the rest (a 20 MB Mac copy read back corrupt, 31108 dropped sectors). Now
+  65536 slots (32 MB RAM) and a write that cannot be stored ends its IDE
+  command with ABRT, so the host gets an I/O error instead of a corrupt file.
+  Verified: 20 MB write/remount/read md5 MATCH through Rockbox. The real fix
+  is still write-through to the library (storage broker). Also: the runner
+  prints `arc:` registers when IRQ 20 exceeds 10k per status period; on the
+  Mac `log` in zsh is a builtin, use `/usr/bin/log`. **Open:** Finder/Music
+  still list the guest only as a disk: the kernel binds
+  `com_apple_driver_iPodSBC` ("Apple iPod 1.62", serial = GUID) but
+  AMPDevicesAgent never sends INQUIRY EVPD 0xC0; SysInfo/SysInfoExtended were
+  written onto the HFS+ volume through the guest (backup on the Mac at
+  `~/vpod-backup/Device-230236`) without changing that.
+
+- 2026-12-04 17:40 Claude (live on the Y2 over Wi-Fi SSH; **deployed**:
+  `/usr/bin/podium-drive` md5 `61640ed49aea4c544161c7e49211b0e7`;
+  `iridium-repair snapshot` taken; lock taken and released): **the vPod
+  drive's Apple partition map now reads in parted, as a Mac-formatted
+  iPod's does.** `apm_entry()` wrote `pmLgDataStart` as the partition's
+  absolute start; the field is partition-relative (0), and parted refused the
+  whole map ("The data region doesn't start at the start of the partition").
+  The map entry also claimed 63 data blocks over a 62-block partition (a
+  hand-made map). `prepare-apm` now writes 0, and on an already-prepared
+  drive repairs those two fields of the entries it owns (map, Apple_MDFW)
+  after backing the map up (`/data/podium/logs/apm-before-repair.bin`).
+  Live: `APM entry 1 ... 0+63 -> 0+62`, `entry 2 ... 63+65536 -> 0+65536`;
+  parted on the card's first 64 sectors now prints `Partition Table: mac`,
+  1-62 Apple, 63-65598 firmware, 262208- HFS+. `test-drive-path.sh` checks the
+  fields, the repair and (where installed) parted. KDE Partition Manager
+  still shows "---": its only backend is sfdisk, which has no APM support,
+  for a real Mac-formatted iPod too. **Also:** 34 Rockbox themes installed
+  with the new `tools/rockbox-themes.py` (files once in
+  `/media/sd/.iridium/rockbox-themes`, symlinked into each
+  `/data/podium/disk/.rockbox*`; Rockpod keeps its own Themify_2); not yet
+  seen on the panel. **Open:** the HFS+ volume is not marked cleanly
+  unmounted (attributes `0x80000000`), so Linux hosts mount it read-only
+  (Rhythmbox: "Could not open resource for writing"); no fsck.hfsplus on the
+  player or this desktop, repair route not chosen yet.
+
+- 2026-12-04 17:30 Claude (live on the Y2 over Wi-Fi SSH; **deployed**:
+  runner `/data/podium/guest/runner-y2` md5 `230a056970d2e3b53fea5b40318d372c` running, `5fc8741f834c6399090bb84fb664c06d` installed for the next start (one shared 250 ms join budget so a cable-out cannot pause the guest for seconds),
+  previous kept as `runner-y2.prev-b71b`; `iridium-repair snapshot` taken;
+  lock taken and released; conduit restarted): **a quick unplug and replug
+  no longer leaves the computer with no device.** `bridge_stop()` closed the
+  raw-gadget device while the control thread sat in `EVENT_FETCH` and the
+  endpoint workers in `EP_READ`; a close from another thread does not release
+  a file still in a syscall, so the old raw driver stayed registered on the
+  UDC and every new `RUN` failed (`usb_gadget_register_driver returned -16`,
+  bridge log `cannot connect musb-hdrc.4.auto: Invalid argument` every 8 s)
+  until the guest was restarted. `bridge_stop()` now signals (EP_WAKE_SIG)
+  and joins every endpoint worker and the control thread (which now unblocks
+  that signal) before disabling endpoints and closing the device, so an old
+  worker also cannot wake into the next session and use the new fd. Verified:
+  after the restart the guest took the port (`podium-usb check` -> the
+  guest's own USB holds the port) and the host read through it. **Not
+  verified:** a physical replug with this runner. **Also found, not fixed:**
+  `/data/podium/run/rockbox-hfs.overlay` is full (8192 sectors, 4.26 MB;
+  26 `write overlay is full ... dropped` lines), so a theme copied over USB
+  lost sectors and new host writes to the HFS view are dropped; that is the
+  overlay-only durability the storage broker replaces.
+
+- 2026-12-04 17:35 Claude (installed, takes effect at the next guest start; runner
+  `/data/podium/guest/runner-y2` md5 `c739193500230935978fcc61e39b1380`, built
+  from the tree with Freebuff's 17:08 vdisk/overlay work; its binary kept as
+  `runner-y2.prev-b71b`): **Rockbox's USB serial is the player's FireWire GUID.**
+  Rockbox builds iSerial from the 8 bytes at 0x20004034 (the flash mirror); the
+  runner served nothing there (runner.log `unmapped guest read at 20004034`),
+  so Rockbox presented `3000000000000000000000000`. `machine.c` now serves the
+  0x20000000 mirror from the NOR buffer and `nor_identity()` writes the GUID
+  from `/data/podium/firewire-guid` at NOR 0x4034 (low word, then high) when the
+  flash has none, so Rockbox, the retail OS and Linux's iPod are one device to
+  a computer. Not yet seen live: the guest was not restarted because a host had
+  the Rockbox volume open (Rhythmbox, mpv). Note: an earlier restart at 17:30
+  happened while that volume was mounted on the PC (unmount refused "busy");
+  check the FAT if anything looks off.
+
+- 2026-12-04 17:15 Freebuff (live on the Y2 over Wi-Fi SSH; **deployed**:
+  `/usr/bin/podium-usbd` md5 `8a650cec01aeb34879f0f2b3972d092e`, runner
+  `/data/podium/guest/runner-y2` md5 `b71bdc18b4d0c83d27f5485bd2b5487f`;
+  `iridium-repair snapshot` taken): **a computer now gets the running
+  firmware's `/.rockbox` over USB, and can edit it.** Two separate faults.
+  (1) `/data/podium/usb-present` held `audio` and this build has no `uac1`
+  function, so every poll ran `podium-usb audio on`, failed and logged
+  `the USB audio gadget function is not installed` (4359 lines) while Linux's
+  own gadget (ecm + mtp) stayed bound - the computer saw MTP, never the guest.
+  `podium-usbd` now tries the role once (`present_effective`), logs
+  `no sound-card function on this build; presenting as a computer`, records
+  `/run/podium-usb.audio-failed` and gives the port to the guest's bridge; the
+  owner's stored choice stays `audio`. Verified: `podium-usb check` ->
+  `the guest's own USB holds the port; Linux's gadget is unbound`, the host
+  enumerates `sda2 vfat IPOD 96.3G` (Rhythmbox mounted it), `usb-bridge.log`
+  shows the host's CBWs (`op 0x28`, `op 0x2a`). (2) Host edits sat in the
+  runner's RAM overlay until the guest slept. The runner now saves the changed
+  sectors at most every 30 s (`vdisk: the written sectors are saved`,
+  `ide_overlay_dirty`), fsyncs the overlay, and the volume's layout id still
+  discards it when the library changes. **Verified end to end**: over the
+  mount, `printf ... > /.rockbox/checkpoint-final.txt`, `sync`, `S90conduit
+  restart`; the next cold boot logged `vdisk: the written sectors of
+  /data/podium/run/rockbox-hfs.overlay` and the file was still there
+  (`checkpoint-final 17:09:15`); a plugin copied over the mount
+  (`wrapped-4.0-ipodvideo.rock` into `/.rockbox/rocks/apps/`) reads back with
+  the same md5 and `wrapped.rock` is in the running 4.0 build's folder. The
+  volume also shows `.rockbox-podbox` and `.rockbox-rockpod`.
+  **Wrapped** is now part of the installs: `install-vpod.py`
+  `wrapped_asset()` matches `firmware/.cache/wrapped/wrapped-*.rock` on the
+  plugin API byte (stock 4.0 = 0x11 gets it; no asset for podbox/rockpod's
+  0x18), `from_rockbox()` writes `rocks/apps/wrapped.rock`; new tests
+  `firmware/poc/tests/test-usbd-audio.sh` and `test-wrapped-install.py`.
+  Package `firmware/out/iridium-2026-12-04/Iridium-1.0.0-beta.9.3.53-r1-first-flash`
+  rebuilt with both (SHA256SUMS and `e2fsck -fn` clean on Y2ROOT/Y2DATA): its
+  seed has `disk/.rockbox/rocks/apps/wrapped.rock` 20528 bytes in the 4.0
+  folder, the rockpod folder has the menu wrappers but no foreign wrapped, and
+  the seeded `guest/runner-y2` is this md5. **Limits**: host edits live in the layout-guarded overlay
+  (`/data/podium/run/rockbox-hfs.overlay`), not in `/data/podium/disk/.rockbox*`
+  - write-through to the card folders is the FUSE/VFS broker in the mission;
+  the guest UI itself was not screen-verified, and only this Linux host was
+  tested (no Mac/Windows).
+
+- 2026-12-04 16:52 Freebuff (live on the Y2 over Wi-Fi SSH; **deployed**:
+  `/usr/bin/podium-emulator` md5 `987d01e2d11138fab47a4bcdbb2efa7d`,
+  `/usr/bin/podium-conduit` md5 `1b8b7bcb2575390d18937f6d65bcaf9e`;
+  `iridium-repair snapshot` taken; lock taken and released): **a Bluetooth
+  speaker can no longer throw a running guest back to the selector.** A Sky
+  Soundbox's AVRCP node (`Sky Soundbox (01222) (AVRCP)`, bus 0x05) carries that
+  device's media keys, and the front end opened every evdev node: its Back
+  arrived as `KEY_BACK`, which is the Menu key, so the hold-to-leave gesture
+  fired - `leave: Menu held 1500 ms; returning to the selector` twice in the
+  old log, exactly while the audio sink moved between `bluealsa:…` and
+  `default` (the link also logs `Bluetooth: hci0: link tx timeout`). The same
+  node's Power flicked the virtual hold switch (`hold: on`), which is why the
+  wheel stopped responding to guests. New header-only
+  `firmware/poc/iridium-inputs.h` makes a front end accept only this device's
+  nodes: the Bluetooth bus is refused, and a name ending in `(AVRCP)` too, for
+  a stack that reports the node on a virtual bus. `podium-emulator` and
+  `podium-conduit` both use it and log `(a Bluetooth device's keys; ignored)`;
+  `docs/MODES.md` §11 states the rule. **Verified live** with the Soundbox still
+  connected: both logs show the skip and `7 input device(s)` (was 8), the guest
+  booted and stayed (no `leave:` or `hold:` lines in the new instance),
+  `power=0` in the runner, and injected wheel steps still move it (`presents
+  15 -> 30 -> 39`, `iridium-testkeys` on a virtual-bus node, which stays
+  accepted). **Not verified:** a physical press of the Soundbox's buttons after
+  the fix (the device was connected, not touched), and the A2DP link still logs
+  `link tx timeout` with the sink falling back to `default` for a moment - that
+  is a radio/link condition, not this path.
+
+- 2026-12-04 15:55 Freebuff (live on the Y2 over Wi-Fi SSH; **deployed**:
+  runner `/data/podium/guest/runner-y2` md5 `9ecfc81b63ee015e6b1557207b5f7333`,
+  `/usr/bin/podium-emulator` md5 `b8cb9bac099c8e765f11e8855155db48`,
+  `/usr/bin/podium-drive` md5 `43734977fe4ea6104d59528ef484db30`;
+  `iridium-repair snapshot` taken; lock taken and released): **a Rockbox build
+  on a Mac-formatted library now finds its own folder, and the path that made
+  the board hot is measured and guarded.**
+  (1) *The missing `.rockbox`.* A Mac formats the drive as HFS+, which Rockbox
+  cannot read, so the front end builds a FAT volume from the read-only mount -
+  holding the music and none of Rockbox's own files. `rb_root_init()` then saw
+  no `.rockbox-<id>` and the runtime exited 78 ("has no folder"); the stock
+  build meanwhile booted a volume with no `/.rockbox` at all. The builds
+  installed on the internal storage (`/data/podium/disk/.rockbox*`) are now
+  added to the generated volume at their real names through a second vdisk
+  manifest (`VDISK_MANIFEST_EXTRA`, ~1000 files). **Verified live:**
+  `rockbox root: .rockbox-podbox is this build's .rockbox (cluster 882; stock
+  at 26)` and the guest booted (presents 19 at 30 s).
+  (2) *Rockbox's writes.* Its tag database, settings and caches go into
+  `/.rockbox`, which on a generated volume is the runtime's write overlay;
+  the overlay is now stored in `/data/podium/run/rockbox-hfs.overlay` so a
+  warm boot finds the database instead of rebuilding it (1.9 MB written,
+  zero "overlay is full").
+  (3) *Why a database commit heated the board.* The overlay used open
+  addressing: once a workload filled it, every read of a sector NOT in it
+  probed thousands of empty slots, and the vdisk served every 512-byte sector
+  with its own `pread`. The overlay is now chained by bucket (bounded probes
+  at any load) and the vdisk serves a whole run inside one file with one
+  read. **Measured (A/B script, 2 runs):** `rockbox:podbox` reaches five
+  presented frames in **20.6 s**, with `disk=724s/2ms` - host disk time is
+  negligible, so this path is emulated-CPU bound, not disk bound. The old
+  `runner-y2.prev` produced no frame in 120 s against this front end twice;
+  it is not a valid baseline and should not be restored.
+  (4) *Thermal stop.* A guest that is not spinning can still cook the board
+  for minutes (a database build reads the whole library at full clock). The
+  front end now reads the hottest thermal zone every 5 s and stops the guest
+  after three samples above 78 C, under the platform's 80 C cap, with a
+  `Guest stopped` screen. Not exercised at temperature: the player sat at
+  57/62 C during this pass.
+  (5) *Firmware on the internal MMC.* `podium-drive firmware-map` writes the
+  runtime's extent map (firmware partition 63..27159 from
+  `/data/podium/guest/firmware.bin`, everything else from the card);
+  `DISK_EXTENTS` is passed for a guest on the card's drive. The map was
+  written and the runtime loaded it; a full boot from the card's volume (not
+  the HFS view) was not part of this pass.
+  (6) *Card safety.* No usable drive -> the guest does not start and the panel
+  says so; a card pulled from a running guest -> the guest is stopped and the
+  panel says `microSD card removed`. Both deployed but only the first is
+  exercised by the boot path above.
+  **New harness:** `tools/e2e-guest.sh --host root@192.168.1.108 --modes
+  "rockbox:podbox ipod"` boots each firmware, sends press+release key pairs,
+  and asserts the guest stays alive, keeps interrupting and never spins.
+  Rockbox podbox: **9/9 checks pass**, guest left running. It also exposed
+  that a press without release is a held key: one `M` byte made the front end
+  perform its Menu-hold leave gesture. **Checks:** `tools/build-poc.sh` exit
+  0; `test-extents`, `test-usb`, `test-usbd-guest`, `test-dock`,
+  `test-drive-path`, `test-accessory`, `test-port`, `test-present` pass.
+  **Not verified:** the database commit itself (the owner's scenario) was not
+  re-run after these changes, USB enumeration in the harness only reports what
+  the bridge log holds (it needs a computer on the cable), and the thermal
+  stop has not fired.
+
+- 2026-12-04 15:21 Freebuff (live on the Y2 over Wi-Fi SSH; **deployed**:
+  `/usr/bin/podium-emulator` md5 `0fec7d41dd502821c7283ccd284dccc6`;
+  `iridium-repair snapshot` taken): **the power button no longer makes the
+  guest's light flash when it locks or unlocks.** The mapping was already the
+  one an iPod has - a short press is one flick of the Hold switch, absolute
+  ('L'/'U') so the front end and the guest cannot drift, and a press on a
+  dark locked device only lights the panel - but the two owners of the light
+  fought: the press lit the panel while the guest still believed its screen
+  was off, the guest's next backlight message was 0, and obeying it turned
+  the panel off again in the same second (Rockbox: "flickers on and off").
+  A guest request to darken is now remembered but not applied while a wake
+  window is open, and at the window's end the emulator applies the guest's
+  wish: dark if the guest asked for 0, otherwise the panel stays with the
+  guest, whose own screen timeout turns it off. So a lock keeps the screen
+  lit for the same five seconds the platform does and then the firmware's
+  own timer decides; unlocking likewise. **Checks:** `-fsyntax-only -Wall
+  -Wextra` clean, `tools/build-poc.sh` exit 0, `test-dock`, `test-usb`,
+  `test-usbd-guest`, `test-accessory`, `test-port`, `test-present` pass.
+  **Not verified:** the running guest (pid 31670, Rockbox) keeps the previous
+  emulator because the owner is using it, so the new light rule loads at the
+  next guest start; the flicker was not watched on the panel. **Audit fixes
+  (same minute, emulator md5 `a34af92cce78c08229fe115384e4495a`):** the guest
+  turning its own light off now sets `hal.dark`, so a later power press wakes
+  a device the owner can see is dark instead of unlocking it blind; Hold now
+  swallows every guest key (the wheel is also a wake control, as the iPod's
+  touch wheel is) while the platform's Menu-hold leave keeps working; the
+  usbd re-request line is documented as once per request. Checks re-run:
+  `-fsyntax-only -Wall -Wextra` clean, build 0, the same six suites pass.
+  **Still open
+  from the owner's list:** an automated USB matrix across retail OS, Rockbox,
+  emCORE, iPodLinux and Podbox, and memory/clock headroom for larger
+  libraries - neither was executed in this pass.
+
+- 2026-12-04 15:16 Freebuff (live on the Y2 over Wi-Fi SSH; **deployed**:
+  `/data/podium/guest/runner-y2` md5 `abdad83cb95cee40eabf2f8b6f3651d8`,
+  `/usr/bin/podium-usbd` md5 `831a8ee56d7f0ea8f360f31af4a9b6cb`,
+  `/usr/bin/podium-emulator` md5 `bc3e9231c3e1a8ad1847302cd7d789b7`,
+  `/usr/bin/podium-conduit` md5 `e0bee75a2a1b947b650b91171c1993c5`;
+  `iridium-repair snapshot` taken): **hot-plugging works: a computer that
+  arrives after the guest is already running is now offered the guest's USB.**
+  Three separate defects, all found from the live logs:
+  (1) *The session ended with the bridge.* `guest_session`'s loop was
+  `while [ -e "$BRIDGE" ] ...`, and the runner unlinks that request on
+  cable-out, so a later plug-in had to pass the whole main-loop gauntlet
+  again - a guest booted without a cable was never picked up. The loop now
+  runs while the guest runs and the owner has not handed the port to Linux,
+  and it re-requests the bridge inside the session (`the computer left; the
+  guest keeps the port until a computer plugs in again` / `a computer is
+  back; offering it the guest's USB`). New case in `test-usbd-guest.sh`
+  removes the bridge mid-session and asserts both the message and the
+  re-created request.
+  (2) *The bridge could not take the controller a second time.*
+  `USB_RAW_IOCTL_RUN` answered EBUSY once (the platform's gadget still held
+  the UDC) and then EINVAL forever; retrying RUN can never fix a driver with
+  no UDC. `bridge_retake()` closes the device and goes through the start path
+  again on EINVAL (one attempt a second), so the raw driver is probed onto
+  the controller again. Live log that named it:
+  `1796396997 cannot connect musb-hdrc.4.auto: Device or resource busy`,
+  `1796396998 ... Invalid argument` and every retry after.
+  (3) *A sync host blocked the launch.* `podium-conduit` treated
+  `iridium-vpod refresh-identity` exit 2 ("another writer holds the volume")
+  as a reason to stay on the menu. That is the normal state when a Mac has
+  the volume mounted - exactly when a guest is wanted - so it now logs
+  `another writer holds the volume; starting on the SysInfo already on the
+  disk` and starts; once the guest owns the port the computer writes through
+  the guest, so there is one writer, not two.
+  **Verified live:** with the Mac attached and its volume mounted, the
+  conduit started Rockbox (emulator 31189, runner 31670) and the bridge bound
+  and served the Mac's READ(10)s (12 KiB, tags `eb02`..`f202`), `usbd`
+  logging `computer connected: the guest's own USB (rockbox)`. **Not
+  verified:** a physical unplug/replug (needs the owner at the cable) and the
+  EINVAL re-take itself, which has not fired yet - the session bound on its
+  first attempt. Also in this deploy: the emulator's audio sink is terminated
+  with a bounded wait and a spin guard stops a guest stuck above 20k IRQs/s
+  (previous entry), and the guard's sampling now matches the runner's 2 s
+  status period instead of dividing one period by a shorter interval.
+
+- 2026-12-04 15:07 Freebuff (live on the Y2 over Wi-Fi SSH; **deployed**:
+  `/usr/bin/podium-emulator` md5 `39b6c545595d8e951fb7aa806d2e941a`;
+  `iridium-repair snapshot` taken): **a Rockbox test exposed two front-end
+  faults; both are fixed, one is live now and the other takes effect at the
+  next guest start.** (1) *The panel froze while the guest kept running.* The
+  emulator was blocked in `wait4` on an `aplay` child: an audio-sink restart
+  TERMed a sink stuck on a vanished BlueALSA PCM and waited for it forever, so
+  the screen, every button and the guest's supervision died while the guest
+  (and its USB) continued - which is why the board also got hot. Found live:
+  `/proc/2061/syscall` = `wait4` on pid 2568 (`aplay`), `wchan do_wait`,
+  after SIGTERM was accepted and ignored. `audio_sink_terminate()` now gives a
+  sink 300 ms and then SIGKILLs it, and both the route-change and the shutdown
+  paths use it; no blocking wait on a child remains in the audio path.
+  (2) *A wedged guest can no longer cook the board.* The emulator reads the
+  runner's status log (`/data/podium/run/runner.log`, `irq=N` once a second)
+  and stops a guest that has drawn a frame and then stays above 20000
+  interrupts/s for three samples (a healthy guest is ~1 kHz; the frozen
+  retailOS measured ~64 kHz), logging the rate and showing "stopped" on the
+  panel. (3) Also in this build: the FM remote is withdrawn while a host is on
+  the guest's USB port (earlier pass) - unverified on hardware, since Rockbox
+  does not use the dock. **Checks:** `-fsyntax-only -Wall -Wextra` clean,
+  `tools/build-poc.sh` exit 0, `test-dock`, `test-usb`, `test-usb-remap`,
+  `test-usbd-guest`, `test-accessory`, `test-port`, `test-present` pass.
+  **Not verified:** neither fix has been exercised on hardware; the running
+  emulator (pid 2222, Rockbox, drawing at 14 ms/frame) is the pre-guard build
+  because the owner was using it, so the guard loads at the next guest start.
+  **Open:** after the 15:04 reboot the conduit started Rockbox and `usbd`
+  logged `computer connected: the guest's own USB (rockbox)`; Rockbox's
+  lock-up after a USB unplug is still unexplained - the bridge logged a clean
+  teardown (`the cable is out; disconnecting the guest's USB`, `guest:
+  USBCMD.RUN 0`), so the guest stopped its own controller and then spun. The
+  guard names the rate and stops it; the cause (a completion a Rockbox handler
+  waits for, or the port-change bit a real controller raises on unplug) needs
+  one reproduced session with this build. `runner.log` is
+  `/data/podium/run/runner.log`; the `logs/` copy is empty.
+
+- 2026-12-04 14:55 Freebuff (live on the Y2 over Wi-Fi SSH; **deployed**:
+  runner `/data/podium/guest/runner-y2` md5 `0435ddd6d2f5aec9e000412f25a2beda`,
+  `/usr/bin/podium-usbd` md5 `9ca89e9057c1069c5cd6f01fd67ff0be`,
+  `/usr/bin/podium-usb` md5 `75a9f6e8b1664734e32978d37419b8a3`; `iridium-repair
+  snapshot` taken; lock taken and released): **a computer on the port now
+  withdraws the simulated FM remote, and a running guest is no longer
+  preempted.** Candidate cause of the 14:44 freeze and the Mac's
+  "HFS+ drive but not an iPod": the runner presented the synthetic FM remote
+  (`dock=fm-remote phase=3`) while the Mac was enumerating, so retailOS spent
+  its boot on the dock it could see, stayed on its loading spinner with every
+  button dead, and never reached the path that offers the iPod identity.
+  `dock_poll()`/`dock_presented()` now answer "gone" while a host is on the
+  guest's USB port, including the connector detect contact a firmware polls;
+  the remote returns when the host leaves and still works on a charger.
+  `podium-usbd` no longer stops a running guest to hand the computer Linux's
+  disk: the CSW-refusal, dropped-interface, reset-loop, bulk-IN and
+  bridge-won't-start paths all keep the session and log once - the guest owns
+  the port until it exits. Guest USB is now the default (`usb-linux-disk`
+  still forces Linux's disk; the old `usb-guest-bridge` marker is obsolete)
+  because the 128 KiB limit that made it opt-in is gone: the Mac's
+  131072-byte READ(10)s are served from the guest's own stack. The bridge
+  reserves endpoint numbers that alternate settings declare before assigning
+  any, so the iPod's second configuration cannot ship with the HID pipe at
+  `0x81` (the audio endpoint's address), and it logs the config layout, the
+  INQUIRY EVPD page and allocation, and Apple's `0x40` vendor read.
+  `podium-usb` writes a complete model record (FamilyID, UpdaterFamilyID,
+  BuildID, VisibleBuildID, DBVersion, VolumeFormat) and `identity show`
+  names it and whether it agrees with the installed guest. **Checks:**
+  `tools/build-poc.sh` exit 0; `test-dock`, `test-usb`, `test-usb-remap`,
+  `test-msc`, `test-iap`, `test-usbd-guest`, `test-accessory`, `test-power`,
+  `test-port`, `test-present` all pass, including a new dock case for the
+  withdrawal and the return. **Not verified:** the new runner had not run
+  when this was written (the owner restarts the player), so the withdrawal
+  on hardware, a Mac listing it as an iPod, and a Finder/Music sync are
+  still open. `/dev/pmsg0` was empty and the pstore held no record, so the
+  14:44 reboot's reason is not established; two reboots 25 minutes apart are
+  unexplained. Logs: `/data/podium/logs/usbd.log`, `emulator.log`,
+  `usb-bridge.log`.
+
+- 2026-12-04 14:30 Claude (live; runner md5 `b1ae3ab75bd15fa39793fc112c30f5aa`,
+  `podium-usbd`/`podium-flags` pidof+cached-pid `guest_running`, `podium-usbd`
+  falls back to Linux disk only with refusals AND >=4 bus resets, unshare only
+  when the MTP share is mounted): idle forks 192/s -> 37/s, idle CPU ~34% -> ~7%.
+  Bridge OUT reads are sized from each CBW's dCBWDataTransferLength (fixes Mac
+  32 KiB/8 KiB write hangs). Verified 14:20 from a clean boot: Mac mounted the
+  guest's HFS+ rw, 20 MB write+remount+read md5 match. **Open:** (1) the guest
+  then froze after a 512-byte WRITE(10) at lba 262210: data delivered to its TD,
+  no CSW, no pending IRQ 20, disk counter static, runner.log shows "unmapped
+  guest read at 74726f88" just before; (2) Finder/Music do not list it as an
+  iPod (check Apple vendor VPD 0xC0/0xC2+ answers and vendor request 0x40);
+  (3) after Linux disk mode ends, y2-platform's MTP responder hits
+  `responder_restart_budget` (usb-transfer.json) so no MTP/USB SSH until reboot;
+  `y2-platform usb-mode mtp` queues a reset "when_disconnected". Research:
+  reports/Real iPod USB behaviour toward hosts.md.
+
+- 2026-12-04 13:58 Claude (live; runner md5 `37528f329d2926613f353b7598eea3a7`):
+  **a Mac mounts the guest's own disk read-write.** Before: the Mac read ~6k
+  blocks through retailOS, then its first WRITE(10) (32 KiB HFS+ journal write
+  at lba 262208) never completed; after 30 s a bulk-only reset, a bus reset, the
+  guest stalled the retried write, and `podium-usbd` fell back to Linux's disk
+  mode (13:52 "the guest's USB refused the computer's disk commands") — so the
+  disk the Mac then showed was Linux's, not the guest's. Cause: after each
+  command block the bulk-OUT worker posted a fixed 64 KiB EP_READ; a data phase
+  that is a whole number of 512-byte packets shorter than that has no short
+  packet to end it, so the bridge waited for bytes the Mac never sent. Now the
+  read is sized from the CBW's dCBWDataTransferLength (31 otherwise), and a
+  guest prime no longer overrides a pending read's length. Verified 13:57:
+  `/dev/disk5s3 on /Volumes/IPOD (hfs, local)` with the guest session still
+  owning the port, writes completed, guest 2% CPU. Not yet verified: Finder /
+  Music sidebar listing (SSH cannot screenshot), and a real sync.
+
+- 2026-12-04 13:25 Claude (live; runner md5 `1ba53a38c161395dd5857d3dcf905b53`):
+  **the guest's USB survives a computer re-enumerating it mid-session.** At
+  13:10 the PC dropped and re-enumerated the iPod; enumeration succeeded but
+  no command block ever reached the guest, so the PC reset it every 20 s with
+  no disk. Cause: the bulk-OUT worker stayed blocked in the EP_READ it queued
+  before the reset (musb neither completes nor aborts it), and `configure()`
+  reused the endpoint handle without re-enabling it, so the controller's
+  endpoint registers that the reset cleared were never reprogrammed (the
+  handle reuse existed because disable answered EBUSY while that request was
+  queued). Now `ep_unblock_all()` interrupts workers on each bus reset with a
+  dedicated signal (raw_gadget dequeues on EINTR), drops bulk-IN data queued
+  for the abandoned enumeration, and `configure()` disables and re-enables the
+  endpoint (old reuse is the fallback). Verified: three host `USBDEVFS_RESET`s
+  in a row, each followed at once by a full track read (8-16 MB, ~2 MB/s), one
+  reset per round. Test helper: python `fcntl.ioctl(fd, 0x5514)` on the
+  device's /dev/bus/usb node (the desktop user has a uaccess ACL).
+
+- 2026-12-04 13:00 Claude (live; runner `/data/podium/guest/runner-y2` md5
+  `f3fd8aac117d61c114072cc234d650c3`, previous kept as `runner-y2.prev-edba`;
+  `/data/podium/guest/identity` `classic7` -> `video55`, old kept as
+  `identity.prev`): **the guest now presents one consistent, real iPod.**
+  Found: (1) the boot ROM handoff block (`IsyS`, 0x4001fe00) carried no serial,
+  FireWire GUID or model, so retailOS reported USB serial `0000000000000000`
+  and an empty identity; `machine.c` `handoff_identity()` now fills +0x08
+  board "iPod M25", +0x18 serial (`/data/podium/apple-serial`), +0x38/+0x3c
+  GUID (`/data/podium/firewire-guid`), +0x98 model (MA446 for HWVR 0x000b0010,
+  else MA002), the same values `podium-usb` presents in Linux's iPod mode.
+  (2) the bridge rewrote the guest's correct `05ac:1209` descriptor to the
+  Classic's `1261` because `identity` said `classic7` while the installed
+  firmware is the 5.5G Video's; `patch_device_descriptor()` now leaves a
+  descriptor the firmware has set up alone and corrects only the 0x1200/255
+  template. Verified on this PC: enumerates `05ac:1209` serial
+  `000A2709203608FA`, udev `ID_MEDIA_PLAYER=apple_ipod`, libgpod parses the
+  iTunesDB (147 tracks), 38 MB read at ~2 MB/s with no reset. **Not yet
+  verified on the Mac** (the Y2 is cabled to the PC). Note an empty
+  `iPod_Control/Device/SysInfo` on the HFS+ volume is not a fault: Linux never
+  writes it there (journaled HFS+ is read-only here) and iTunes empties it.
+
+- 2026-12-04 Claude (live on the Y2 over Wi-Fi SSH; host = this PC on the Y2's
+  USB port; **deployed**: runner `/data/podium/guest/runner-y2` md5
+  `edbac682aae8622597dbee4ff36763f9` (previous kept as `runner-y2.prev-75bf`),
+  `/usr/bin/podium-usbd` md5 `042cc027b47bc5b1905ec581de830676`;
+  `iridium-repair snapshot` taken): **retailOS's own USB now mounts without
+  the 30 s reset loop.** Root cause: the Y2's musb driver answers the host's
+  CLEAR_FEATURE(ENDPOINT_HALT) inside the kernel and never forwards it to the
+  raw gadget, so after the guest stalled bulk-IN to refuse MODE SENSE page 8,
+  the guest never learned the halt was cleared and held its CSW until the next
+  bus reset (zero "clear halt" lines in 106k lines of bridge log).
+  `usb_bridge_ep_stall()` now sets the halt on the UDC, gives the guest the
+  CLEAR_FEATURE itself, and does not forward the guest's own un-stall (only
+  the host may lift the halt; musb holds the queued CSW until then). Verified:
+  Linux enumerates 05ac:1261, reads the APM table, auto-mounts HFS+ IPOD,
+  ~180 SCSI commands with no reset, 11.8 MB read at ~1.7 MB/s. Also:
+  the per-prime "guest primed 31 bytes" line is logged only when data was
+  queued (it was one SD append per second idle and per command); `podium-usbd`
+  `since_enter` uses grep+tail (the awk rebuilt the whole log as one string,
+  26% CPU, and blocked the session loop for 9+ CPU-minutes on a 100k-line
+  log) and `mark_session` rotates the bridge log to `.1` at each session; a
+  retiring `podium-usbd` copy no longer tears down a live guest bridge (that
+  dropped the iPod from the host mid-session) and the adopting copy re-claims
+  the port. **Gotcha:** `S90conduit` runs `iridium-repair`, which restores
+  every tracked `/usr/bin` file to its snapshot on each conduit start, so a
+  deployed `/usr/bin` file must be followed by `iridium-repair snapshot` or it
+  silently reverts. **Battery:** the Y2 was at 6% (Critical) and browned out
+  at 12:42 under guest + bridge load; charge it before long USB tests. Not
+  verified yet: a Mac/Finder/iTunes sync through the guest's own USB, and
+  writes (Linux mounts journaled HFS+ read-only).
+
+- 2026-12-04 Freebuff (live on the Y2; every step over Wi-Fi SSH; lock
+  `buffy usb-thermal 1796385799` held; **deployed**: runner
+  `/data/podium/guest/runner-y2` md5 `a1b9b0270232de891a8758106e71fc3a`,
+  `podium-thermal` md5 `da5c108d06cf6ab5a2c6da4ce393a1fb`, `S90conduit`
+  md5 `51a5f74eff5ffccc1214b024d6691252`; `iridium-repair snapshot` taken):
+  **cable-out is now a full transfer teardown, and the guest runs cool.**
+  The previous `7a15...` runner was confirmed on disk and did enumerate on
+  the Mac at 11:53 (device/config/string descriptors, both mass-storage
+  endpoints, INQUIRY, TEST UNIT READY, READ CAPACITY, READ(10) lba 0 and
+  MODE SENSE(6) served); the cable dropped at 11:54:05 before a write. A
+  later session left retailOS on "Do not disconnect" at 93% CPU, 70 C and
+  ~64k IRQs/s: `arc_connect(0)` dropped PORTSC but left `USBSTS.INT`,
+  `COMPLETE`, `SETUPSTAT`, `EPSTATUS` and both transfer queues set, so the
+  guest's USB task spun on a level-triggered IRQ. New `arc_disconnect()`
+  clears all of them, discards queued and armed transfers, and leaves only
+  the B-session-end status; `test-usb-in-chunks` covers an armed IN pipe, an
+  armed OUT pipe, a queued CBW and the reconnect. The runner also prints a
+  per-line IRQ count each status period; the healthy guest shows `timer1` at
+  ~1 kHz, where the frozen one showed ~64k IRQs/s. Heat: the board's
+  cpu-thermal zone had only a 110 C passive trip and no cooling device
+  bound. `S90conduit` lowers the trip to 80 C and starts `podium-thermal`,
+  which caps the CPU at 1.04 GHz and steps to 747 MHz at 80 C and 598 MHz at
+  88 C with hysteresis (`test-thermal.sh`). Live after the change: guest at
+  66% CPU, 52.6 C, 1.04 GHz, versus 93% and 70 C before. The host still
+  sees no USB device because `y2-usb-presence/online` is 0 with the cable
+  attached; that is a physical VBUS/cable/port issue, not the bridge. Not
+  verified: a native mount or write on this host, the 16 KiB write, a
+  Finder/iTunes sync, and the cable-out fix against a real host. Lock held.
+
+- 2026-12-04 Freebuff (live on the Y2; every step over Wi-Fi SSH; lock
+  `buffy usb-native-apm 1796344342` held; **deployed**: runner
+  `/data/podium/guest/runner-y2` md5 `bc0bbcb16d6cd821f31a6acef702cfd9`,
+  `podium-emulator` md5 `a83a408fe9364b612949e05feedf7d0b`,
+  `podium-drive` md5 `9e4de3113d2d094d722359889a3d7374`,
+  `S90conduit` md5 `709f2278e4a104022896c80c32db93c2`; `iridium-repair
+  snapshot` taken): **the retail guest now serves a Mac's own SCSI disk.**
+  The Mac lists the guest's APM (`Apple_partition_map`, `Apple_MDFW`,
+  `Apple_HFS IPOD`) and issues repeated 64-block READ(10) phases, which the
+  deployed runner served through the guest's own bulk endpoints with no
+  fallback. The status-1/32 KiB-residue read CSWs came from `dev_arc.c`
+  walking only 64 TDs; `prime`, `list_bytes` and `complete_list` now walk
+  `ARC_TD_MAX` (4096), and the large-IN test now uses the real 512 TDs /
+  32 KiB. The Mac also sent WRITE(10) data. The deployed `bc0b...` runner
+  dropped a 31-byte CBW against the guest's 16 KiB TD; a source fix now
+  always delivers the oldest queued packet (a short CBW completes the armed
+  TD), clears the OUT queue on a bus reset, and adds 31-vs-512, 31-vs-16 KiB
+  and reset tests. Its runner build is
+  `7a15ad32b5fe8d9658179127ffcaa117`; the deploy/restart attempt over Wi-Fi
+  timed out and the Y2's listener disappeared again, so which runner is on
+  disk is unconfirmed. The Mac then ran `fsck_hfs -y` on the dirty
+  non-journaled volume; it completed with `The volume IPOD appears to be OK`.
+  The Mac mounted `disk5s3` at `/Volumes/IPOD` (96 GiB free), wrote
+  `Import/native-usb-test.txt` (19 bytes), read the same bytes back
+  (`md5 5a3387113226f7671bf1c548efd0edaf`), and ejected `disk5`. The Y2's
+  Wi-Fi and SSH stopped answering during the repair and did not return
+  after the eject; the USB guest was alive until the eject. A power cycle is
+  required before re-reading the file over SSH or trying a larger write.
+  Not verified: a Finder/iTunes database sync, a large/16 KiB write, the
+  on-player file copy after the power cycle, and the exact deployed runner
+  checksum. This supersedes the earlier 2026-12-04 entry that said nothing
+  was deployed: that freeze was recovered, and the APM changes are live.
+
+- 2026-12-04 Freebuff (earlier pass; **nothing deployed: the Y2 stopped
+  answering Wi-Fi and its Mac USB connection after the 2026-12-03 guest/Mac
+  probe; lock `buffy usb-mac-freeze` still on the player**; host-verified):
+  **a Mac APM now gets the firmware partition retailOS needs without moving
+  HFS+.**
+  `podium-drive prepare-apm` adds `Apple_MDFW` at sector 63 and writes
+  `/data/podium/guest/firmware.bin`; it refuses non-APM maps and maps over
+  four entries, backs up the map first, and is idempotent. `S90conduit` runs
+  it at boot and `podium-emulator` runs it before a guest opens an HFS+ drive,
+  covering a Mac format followed by an immediate guest start. Tests:
+  `sh -n` on the shell files, `gcc -fsyntax-only` on the emulator, a new
+  Disk Utility-shaped APM case in `test-drive-path.sh` (HFS+ in slot 2 moved
+  to slot 3 with its start and header unchanged, firmware bytes checked, a
+  second run idempotent), and `tools/build-poc.sh` completes. The Mac had
+  already listed `Apple_MDFW` and `Apple_HFS IPOD` from the manual map; its
+  volume probe then hard-locked the whole player. Not run: the new binaries
+  on the player, a Mac mount or sync, or recovery of the current freeze.
+
+- 2026-12-03 Freebuff (live on the Y2; every step over Wi-Fi SSH; lock
+  `buffy usb-mac-freeze` held throughout; **deployed**: runner
+  `/data/podium/guest/runner-y2` md5 `e84f487826cf9618e00a13435a8e9aca`,
+  `podium-usbd` md5 `7db77239be627ed130805cfad6e1fbb1`, `iridium-repair
+  snapshot` taken): **a Mac mounts the running retail guest's own USB disk.**
+  `diskutil list` shows `FDisk_partition_scheme` + `DOS_FAT_32 IPOD`;
+  `diskutil mount /dev/disk5s2` mounts `/Volumes/IPOD` (95 GiB free) with the
+  music files; `diskutil eject` leaves disk mode, cold-boots the guest and the
+  port returns to its USB stack. The fix was the bulk-only phase race: a queued
+  31-byte command block was handed to a 512-byte data TD (CSW status 1, residue
+  481), so the Mac dropped the disk. A queued OUT segment now has to match the
+  armed TD and a stale one is dropped; failed CSWs are logged. If the guest
+  still refuses the host's commands, `podium-usbd` switches once to Linux's disk
+  mode with the guest's identity, and pauses the platform gadget daemon so
+  `Y2Linux / Y2` cannot replace `Apple Inc. / iPod` mid-rebind. `podium-usb`
+  was not changed this pass. **Not checked:** audio while mounted (guest volume
+  is at 0 and the retail UI was on its USB screen), a real Finder/iTunes write
+  or sync, a physical cable replug, and a Rockbox guest on the same path.
+
+- 2026-12-03 Freebuff (live on the Y2; every step over Wi-Fi SSH; **deployed**:
+  `podium-usb` md5 `e2fabd02e6b78099b9e372c87a1a8be3`,
+  `iridium-format-vpod` md5 `edefe966a1ec264bbf9d9f162cb12894`,
+  `iridium-split` md5 `977d8f4baa768848444c35105e0e0bf0`,
+  `iridium-vpod` md5 `fcbefcbcac71a60876cf381f03360d4b`,
+  `podium-conduit` md5 `81c37f75325926e3d3896be5c354bd4c`; `iridium-repair
+  snapshot`, 28 files): **Iridium's own iPod now presents the installed guest's
+  identity, with one serial across models.** The live player was pinned to
+  `video55` (`0x05ac:0x1209`, INQUIRY 1.71, MA446) while `guest/identity` was
+  `classic7` (`0x1261`, 2.05, MC297); `podium-usb identity set auto` now follows
+  the guest, and the existing serial `8K606XMVV9K` (pinned in
+  `/data/podium/apple-serial`) and GUID `000A2709203608FA` were kept, so a sync
+  host sees the same device before and after the change. `apple_serial()` no
+  longer hashes the profile or appends a per-model suffix: a serial identifies
+  the device, so a profile change moves only the model, ids and INQUIRY.
+  `write_checkpoint_xml()` now writes the `cp_guid`/`cp_serial` it computes
+  (it wrote the plain shell variables), and both `iridium-format-vpod` and
+  `iridium-split` call `podium-usb write-sysinfo` instead of writing a
+  hardcoded MA446 SysInfo. A new `iridium-vpod refresh-identity` mounts the
+  volume briefly and writes the selected model's SysInfo, and
+  `podium-conduit` calls it before every guest start, so the disk a sync host
+  reads and the USB port cannot disagree even when a full library sync is
+  skipped. Tests: `test-usb` (serial and GUID unchanged across
+  `video55`→`classic7`; SysInfo and Checkpoint plist name the same
+  serial/GUID), `test-usb-presentation`, `sh -n` on the changed scripts;
+  `tools/build-poc.sh` builds the conduit. Live: `identity show` =
+  `classic7` / `0x05ac:0x1261` / `Apple   iPod 2.05` / MC297 / serial
+  `8K606XMVV9K` / GUID `000A2709203608FA`. **The real disk was refreshed under
+  the lock:** the 20:07 guest was stopped, `iridium-vpod refresh-identity`
+  wrote `ModelNumStr: MC297`, `pszSerialNumber: 8K606XMVV9K`,
+  `FireWireGuid: 0x000A2709203608FA`, `BoardHwName: iPod P39` and
+  `BoardHwSwInterfaceRev: 0x00130000 (2.05)`; a read-only mount confirmed it.
+  The new `podium-conduit` (pid 27575) then started the guest (pid 27819) and
+  its own pre-launch refresh logged `SysInfo already names the selected
+  model`, so a launch that changes nothing does not invalidate the snapshot.
+  The first refresh exposed a latent `$2`/`$1` bug in `iridium-vpod`'s FAT/HFS
+  offset helpers, which made every fresh mount fail with `2: parameter not
+  set`; fixed and deployed. **The player then rebooted at 20:49** (uptime
+  confirmed; the pstore holds only an initramfs-unpacking line and `dmesg`
+  shows no panic; the reset reason is not established). The image auto-started
+  the guest as `single=ipod` (conduit pid 3005, runner pid 4775). **The cable
+  came in at 20:50 and the guest's own USB enumerated:** `usbd` logged
+  `computer connected: the guest's own USB (ipod)` at 20:50:17; the bridge log
+  at 20:51:57 shows the host's device descriptor, config descriptor, both
+  string descriptors and SET_CONFIGURATION answered by the guest, with both
+  mass-storage endpoints (0x82 IN, 0x01 OUT, maxp 64) enabled. No SCSI
+  INQUIRY, READ CAPACITY or mount has appeared yet. The cable is not on this
+  Linux desktop (`lsusb -d 05ac:` is empty; the player's presence is 1), so
+  the host is another computer. **Not verified:** the SCSI/mount/write/eject
+  half of the host check in `docs/USB-SYNC.md`, and a Finder/iTunes sync. The
+  new read-only compare and exit-2 safety chain in `iridium-vpod` are on disk
+  but have not run on the disk yet (the 20:50 launch used the rw compare).
+  **Live state:** guest running (pid 4775), conduit pid 3005, cable in on an
+  external host, Wi-Fi SSH `192.168.1.108:22`, lock free.
+
+- 2026-12-03 Freebuff (live on the Y2; every step over Wi-Fi SSH; **deployed**:
+  `podium-usb` md5 `4972ecc31751f04a0f78c61f40fd4947`, `podium-usbd` md5
+  `03a9523530e28a39e2431a53feb52d7b`, `podium-msc` md5
+  `7090435f3eb224d92e5629df0bec55d2`, `podium-conduit` md5
+  `446ca7e81bd93c7c756a4429ee2579ab`, `podium-flags` md5
+  `1ecaf5034a6c079161aaf8c5240cf19c`; `iridium-repair snapshot`, 28 files):
+  **the Iridium menu now presents an Apple iPod by itself, and Wi-Fi SSH is
+  independent of that presentation.** With no guest running and
+  `usb-when-idle=ipod`, the port came up as `05ac:1261 Apple, Inc. iPod
+  Classic`; the host read `sda` 96.5G with `sda2` labelled `IPOD` and mounted
+  it, and `podium-usb check` printed "the port shows only disk:ipod". A fresh
+  `podium-usbd` now adopts that export instead of re-exporting it (the selector
+  is stopped during disk mode, so its replacement used to see no menu and sit
+  idle), and the panel's Connected notice is tracked by a pid file so the copy
+  that ends disk mode takes it down; `podium-usb disk off` clears it too.
+  `podium-usb check` now loads the selected identity profile, so a correct
+  Classic export passes its own check. Tests: new `test-usbd-adopt.sh`,
+  `test-usb-presentation.sh` gained the Classic case and `test-present.sh` the
+  shifted Quick Menu rows (Connect FM is row 0). **The SSH point, verified
+  on the live player:** `ss -ltnp` shows two listeners, `192.168.1.108:22`
+  (Wi-Fi) and `10.42.0.1:22` (USB), while the gadget links only
+  `mass_storage.vpod` and the port presents the iPod; `podium-flags status` is
+  `wifi_ssh=running usb_ssh=running ssh_no=no wifi_ssh_guest=yes`. So a guest
+  or disk mode owning the USB port does not take Wi-Fi SSH away, and the
+  listener is held down during a guest only when `wifi_ssh_guest` is absent.
+  `podium-msc` is installed for the next export (userspace SCSI: Apple EVPD
+  pages and eject notification); the 19:2x export used the kernel function
+  because it was adopted, and that export ended when the cable came out at
+  20:07. `podium-powerlink` is not installed on this player, so its new idle
+  guard is source-only for images that carry it.   **The live guest case, verified at 20:07:** a retailOS guest
+  (`runner-y2 /data/podium/guest/osos.bin /dev/mmcblk1p2`) was running; the
+  bridge log showed it being handed its own SET_ADDRESS and device-descriptor
+  requests, `usb_ssh` was stopped, and the only `:22` listener was
+  `192.168.1.108:22` — this session — and stayed up through two watcher
+  restarts. The guest's USB stack therefore does not take Wi-Fi SSH away.
+  The installed `podium-conduit` is the next-start build; the running
+  selector keeps its 20:07 build until then. **Not checked:** an eject/re-entry (Rhythmbox had held
+  the mounted IPOD volume earlier), the retail disk still answered 0 bytes on
+  its last guest run, and Connect FM is in the menu (`strings`) but its retail
+  Radio screen was not driven.
+
+- 2026-12-03 Freebuff (**nothing deployed: the player's SSH was refused on the
+  Wi-Fi, LAN and USB addresses for the whole pass**; host-verified): **a
+  firmware-only package builds and checks clean, and a USB session no longer
+  restarts the guest underneath its owner.** *Packages:* the desktop builder
+  (`firmware/iridium-build.py` + `firmware/iridium-build-gui.py`, written
+  earlier today) was exercised end to end, not just dry-run. A `rockbox` package
+  from the 9.3.53 release, the 4.0 zip and a 320x240 splash carries
+  `single=rockbox label=TestBox systems=rockbox desktop=no reborn=no` and
+  `splash=splash.fb` in the seed's `experience`; the staged `splash.fb` is
+  691,200 bytes and byte-identical to the builder's 480x360 BGRA conversion;
+  the nine radio files plus `SHA256SUMS` verify from the seed; the package
+  `SHA256SUMS` verifies; both images pass `e2fsck -fn`; and neither the seed
+  nor `Y2DATA.img` has a desktop or Reborn tree. `ipod`, `rockbox`, `desktop`
+  and `iridium` presets and the porter's `--unpacked OSOS FIRMWARE` path all
+  pass their dry runs, and a 400x240 or 320x100 splash is refused by name. The
+  GUI form serves every field, a POST builds the same command line as the CLI,
+  and its log page reports the run and its exit status. *USB session:* three
+  causes of the retail software's flicker and the menu flashing were in the
+  daemon, and all three are fixed. (1) `podium-usbd` fell back to Linux's disk
+  mode whenever the guest's USB had not answered, which stops and cold-boots
+  the guest and repaints the selector - so a firmware whose USB stack fails
+  entered a boot/selector loop. It now reads the runtime's `presents N` frame
+  counter: a guest that is drawing keeps its session (45 s, reset-loop and
+  bulk-IN faults are logged once instead of tearing it down); only a guest that
+  never drew a frame falls back. (2) The `grep -c "bus reset" || echo 0` in
+  that loop printed `0\n0`, so its integer comparison errored every second;
+  fixed. (3) When the bridge cannot map the guest's mass-storage interface at
+  all, it now logs one recognisable line and the daemon hands the computer
+  Linux's disk with the guest's identity instead of a device with no disk,
+  which is what let the retail firmware retry its USB init forever. The bridge
+  logs `cfg drop: the guest's mass-storage interface cannot be served` for
+  that case. `podium-conduit` also refuses to start when another player
+  (`podium-emulator`, `runner-y2`, `podium-reborn` or a second conduit) already
+  owns the panel, so a supervisor/init restart can no longer paint the menu
+  over a live guest. **Checks (host):** new `test-usbd-guest.sh` runs the
+  daemon's own frame helpers and its own `guest_session` with the runtime and
+  bridge stubbed (unresponsive guest falls back; drawing guest does not; a
+  dropped mass-storage interface does); `test-usb`, `test-usb-presentation`,
+  `test-usb-remap`, `test-port`, `test-present`, `test-rbview`,
+  `test-drive-path`, `test-rbroot`, `test-rbroot-guest`, `test-stage-forks.py`
+  pass; `tools/build-poc.sh` builds the runner and the conduit with the new
+  code (exit 0); `sh -n` clean. **Not verified:** no package was flashed and no
+  guest ran, so the panel's first boot from the splash, the one-row Restart
+  menu, the Quick Menu chord, the mass-storage fallback and the retail
+  software's USB are still hardware checks. The desktop's USB driver still
+  resets the retail firmware (a Linux-only `apple-mfi-fastcharge` effect), so
+  the retail sync remains a Mac/Windows check.
+
+- 2026-12-03 Freebuff (**nothing deployed: `freebuff late-usb` held the lock
+  for the whole pass, and by the end the player's SSH was refused on the Wi-Fi,
+  LAN and USB addresses, so the port could not be restarted**; host-verified):
+  **an iPod presentation on the USB port carries no USB network interface,
+  ever, and Linux's disk mode now presents the system it stands in for.**
+  `podium-usb`'s `solo()` took MTP and the network out of the configuration for
+  disk and guest modes, but kept the network whenever
+  `/data/podium/usb-keep-network` existed — that file is on this player, so a
+  running guest presented an Apple iPod *plus* a CDC-ECM network adapter
+  (Linux's SSH), exactly the host-side difference from the hardware the owner
+  forbids. The exception is gone: `solo()` now scans and removes every function
+  but the disk on every call (no "already taken out" short-circuit, which
+  trusted a record that a crash or a platform rebind could invalidate), and
+  `unsolo()` reconciles against the gadget's own function directory so a lost
+  record cannot leave the platform's MTP or network out until reboot.
+  **Disk mode takes the system's mode** (`podium-usb disk on IMAGE MODE`, passed
+  by `podium-usbd`'s `enter()`), and that mode is now one record: ids, strings,
+  INQUIRY answer, SCSI vendor/product/revision, serial and whether an Apple
+  checkpoint plist applies. The retail software gets Apple's ids, the `iPod`
+  string, the Apple serial and its checkpoint record; a Rockbox build gets
+  `05ac:1209` "Rockbox media player", the player's FireWire GUID as its serial,
+  `Rockbox media player 1.00` in INQUIRY and no Apple plist; a plain disk (the
+  desktop's, an idle one) says `Linux` / `vPod Disk`, because that is what it
+  is. The dead `guest on` path (nothing called it: the daemon leaves the
+  controller to the bridge while a guest runs) is removed; `guest off` stays
+  only to clean a marker an older daemon left.
+  **`view` and `check`:** `view` prints what a computer enumerates. `check`
+  derives the owner from the state (`bridge`, `disk:<mode>`, `guest:<mode>`,
+  `linux`) and fails when any function other than the disk is linked, when a
+  recorded disk is not actually bound, when a guest is presented with Linux's
+  gadget still bound, when a stale bridge marker survives a bound gadget, and
+  when vendor, product or the disk's INQUIRY answer disagrees with that system.
+  A refused export rolls back (Linux's functions back, the port released,
+  `S90conduit` restarted) instead of leaving a functionless port with the front
+  end stopped. The dry run goes through `attach_for` like the real path, and
+  `rebind` returns before touching the controller or pausing the platform's
+  daemons, so a dry run cannot show an order the real path does not take.
+  **Checks (host, all passing):** `test-usb-presentation.sh` (new: Rockbox,
+  iPod and plain disk exports; the function set; both identities; both INQUIRY
+  strings; GUID serial and revision on the userspace path; no Rockbox
+  checkpoint; the stale-record recovery; a failed export's rollback; `check`
+  failing on a re-linked network function, on an unbound recorded disk, on a
+  bound gadget during a guest and with a stale bridge marker; charge-only
+  leaving the gadget unbound); `test-usb` (Rockbox disk dry run asserts
+  Rockbox's SCSI vendor), `test-port`, `test-present`, `test-rbview`,
+  `test-drive-path`, `test-rbroot`, `test-rbroot-guest`, `test-stage-forks.py`;
+  `sh -n` clean on both scripts. **Docs:** `docs/USB-ACCESS.md` §4 gains
+  "When Linux has to stand in" (the two fallbacks, the no-network rule, the
+  per-system presentation, the rollback, the two commands); `docs/MODES.md`
+  loses the `usb-keep-network` sentence. **Not verified:** nothing ran on the
+  player, so the live ECM removal, the Rockbox disk identity on a real
+  computer, `podium-msc`'s EVPD identity, a PodEmu cable and an iPodLinux
+  host are still to be seen on hardware.
+
+- 2026-12-03 Freebuff (**nothing deployed: `freebuff usb-restart` held the
+  lock while this ran**; host-verified only): **a package can now be built for
+  one experience, with its own boot splash and the firmware images a porter
+  supplies.** New `firmware/iridium-build.py` chooses `iridium` (the full
+  selector), `ipod`, `rockbox` or `desktop` and calls
+  `make-flash-package.py`; `firmware/iridium-build-gui.py` serves the same
+  fields on `127.0.0.1` so a build on a desktop computer needs no shell.
+  `make-flash-package.py` gained `--experience`, `--single`, `--label`,
+  `--systems`, `--no-desktop`, `--no-reborn`, `--splash`, `--osos`,
+  `--firmware` and `--identity`; it stages `/data/podium/experience` and,
+  for a splash, the panel's raw 480x360 BGRA frame (the 4:3 240-360p source is
+  scaled on the computer, never cropped, and kept beside it).
+  `podium-conduit` reads that contract: it filters the system list, boots
+  `single` at power-on, words the one system row **Restart <label>**, and
+  removes the Desktop/VNC rows when `desktop=no`. `podium-emulator` draws
+  `/data/podium/splash.fb` behind its loading screen until the guest's first
+  frame. `podium-usbd`'s watchdog no longer treats a single transient
+  `Input/output error` on an endpoint as fatal: that fallback cold-booted a
+  live guest into disk mode, which is the loop that repainted the Iridium menu
+  over the firmware. **Checked on the host:** an `ipod` package built from
+  9.3.53, the 5.5G IPSW and a 320x240 test splash has `single=ipod`,
+  `systems=ipod`, `desktop=no`, `reborn=no`, the 691,200-byte splash
+  byte-identical to the conversion, the OS/firmware/identity files, no desktop
+  tree, `sha256sum -c` clean, `e2fsck -fn` clean and both boot images verified;
+  `iridium-build.py --dry-run` and the GUI (HTTP 200 form, 400 on an empty
+  POST) run; `tools/build-poc.sh` builds the runner, selector and front end;
+  `sh -n podium-usbd` passes. **Not checked:** nothing was flashed or booted,
+  the selector's single-system menu and the custom splash were not seen on the
+  panel, no key reached a computer, and the retail firmware's USB screen still
+  toggles on this Linux host (its `apple-mfi-fastcharge` driver resets the
+  device; macOS/Windows do not have it). Details: `docs/EXPERIENCES.md`.
+
+- 2026-12-03 Freebuff (**live on the Y2**: runner `/data/podium/guest/runner-y2`
+  md5 `b556273f5e3c7b2e1c03a17d37f5f670`, `iridium-repair snapshot` taken, lock
+  taken over from `freebuff usb-native-hid` (2 min, same agent, no process) and
+  released at the end; mode left `rockbox`, guest + `podium-usbd` running; Wi-Fi
+  SSH used for every step, no USB traffic from us):
+  **a guest's own USB now works on a real computer — Rockbox's drive mounts and
+  Rockbox's keypad is a keyboard.** Three defects, all found from the player's
+  bridge log, fixed in `firmware/runner/usb_bridge.c`:
+  (1) **a host→device control transfer with data never finished.** The OUT data
+  stage was read and then nothing completed the status stage, so the computer's
+  request stayed open until its own timeout and was retried — the log showed
+  `21 09 0201 0001 2` (a HID `SET_REPORT`, the keyboard's LED write) parked for
+  five seconds, retried, and the session then dropped. Its HID probe never
+  finished, so no key could arrive. The bridge now answers the status stage
+  (zero-length `EP0_WRITE`, or a stall when a standard request was refused), and
+  a class request the guest does not answer is accepted instead of hanging.
+  (2) **nothing released the controller's endpoints when a session ended**, and
+  a `EBUSY` right after a bus reset (the controller still unwinding the last
+  transfer) was treated as fatal — which is why the retail firmware's second
+  bulk endpoint lost its disk. `bridge_stop` now disables every endpoint it
+  enabled, and `configure` waits out up to 200 ms of transient `EBUSY` before
+  declaring an endpoint impossible.
+  (3) `dock.c` (another agent's in-flight work) did not compile — `dock.pkt_n`
+  on a file-scope static — which blocked every runner build; it now clears
+  `pkt_n`.
+  **Verified on the player, with a Linux desktop on the cable:** Rockbox's
+  volume enumerates as `05ac:1209 "Rockbox media player"`, `usb-storage` binds,
+  the desktop mounts `LABEL=IPOD` (96.5 GiB) with its `.rockbox` (59 MB) — the
+  storage area is ordinary USB mass storage. Rockbox's keypad interface gives
+  `hid-generic` a `Rockbox media player Keyboard` + pointer on
+  `/dev/input/event19`, and the report path runs both ways (descriptor read,
+  `GET_REPORT` answered). A key *press* was not seen as an event because the
+  running selector holds the input devices, so no scripted key reaches the
+  guest — a harness limit, to be closed by pressing a button by hand.
+  **Retail firmware:** presents `Apple` / `iPod`, `usb-storage` binds and SCSI
+  reports `Direct-Access Apple iPod`, 96.5 GiB, `MODE SENSE` answered — but this
+  desktop's `apple-mfi-fastcharge` driver resets the device about every 30 s and
+  each reset drops the disk node, so nothing stays mounted. Untested on the Mac
+  and Windows hosts it is meant for (that driver is a Linux extra).
+  **Also found:** the player's `/usr/bin` has no `podium-youtube`,
+  `podium-ytauth` or `iridium-youtube`, and its `podium-conduit` has no YouTube
+  row, so the YouTube Music sign-in/download work that exists in the tree is
+  **not on this player** (the tree's conduit has Tools > YouTube Music and the
+  Quick Menu has sign-in/search/URL download); deploying those is the next
+  step there. `podium-flags status` shows `wifi_ssh=running usb_ssh=running`,
+  `ssh_no=no`, `mode=both` — Wi-Fi SSH did stay up through every guest session,
+  which is what made this session possible.
+  **On more RAM for guests:** `GUEST_DRAM_SIZE` is 64 MB (`firmware/runner/runner.h`)
+  and DRAM is mapped at three guest addresses, so the size is not a free knob;
+  the retail firmware and Rockbox both carry fixed memory maps for the model
+  they were built for, so a larger DRAM would not enlarge either one's library
+  index. A bigger library envelope has to come from the guest's own structures,
+  not from handing it more RAM.
+  **Docs:** `docs/USB-ACCESS.md` §8 now records all of the above instead of the
+  old "not verified" paragraph.
+
+- 2026-12-03 Freebuff (**nothing deployed; host-verified only**): **a guest that
+  presents itself as a HID keyboard (Rockbox's USB Keypad Mode) can now be heard
+  by the computer.** The guest's reports were never the problem — the control
+  path was. Every control request was given a five-second window, including the
+  class housekeeping a HID host sends before it reads anything. A guest stack
+  that ignores `SET_PROTOCOL` (or any class request it does not implement) left
+  EP0 parked for exactly as long as a computer's control timeout, so the host
+  gave up and reset the port instead of reading a report: the mode was selected,
+  the interface existed, and no key ever arrived. Now (a) `SET_IDLE` is
+  acknowledged by the bridge itself — an idle rate only asks for repeats of an
+  unchanged report, which the guest decides anyway, so nothing the host can
+  observe changes; (b) class/vendor requests get a 300 ms window and a no-data
+  one the guest does not answer is acknowledged rather than stalled, while
+  standard requests (the guest's descriptors and state) keep the full 5 s; (c)
+  `usb_bridge_ep_write` no longer completes a guest report silently when its
+  endpoint has no host endpoint — it logs once per endpoint, naming the size
+  dropped, so the log distinguishes "the guest sent nothing" from "the guest
+  sent it into nothing". **Test:** `test-usb-remap.c` gained a keypad-mode case
+  (one HID boot-keyboard interface, 8-byte interrupt IN, 10 ms) asserting the
+  interface survives, keeps `0x81`, stays interrupt, and keeps packet size and
+  interval. **Docs:** `docs/USB-ACCESS.md` gains the keypad paragraph and a
+  table that reads `/data/podium/logs/usb-bridge.log` top-down for a guest whose
+  controls do nothing. **Not checked:** no keypress has been seen on a computer
+  yet, and nothing ran on the player; the log lines above are what will say
+  which step fails.
+
+- 2026-12-03 Freebuff (**nothing deployed; host-verified only**; no lock, no
+  device access): **the guest's dock serial answers as the iPod radio remote,
+  so a retail firmware has its Radio menu with no cable.** The guest's SER0
+  (16550 at 0x70006000, IRQ 36, high bank bit 4) now hands its bytes to
+  `firmware/runner/dock.c` when no external accessory is on the link, and
+  reads that accessory's packets; the receive interrupt follows the data while
+  the port's IER bit 0 is set, and the identification restarts when the
+  firmware configures the port after an attach. The accessory identifies
+  (StartIDPS, IdentifyDeviceLingoes with General + RF Tuner and the
+  unauthenticated option, EndIDPS), declares the RF Tuner capabilities (FM
+  band EU/US, power control, notifications, 100 kHz, seek, RDS, RSSI,
+  stereo), and answers the tuner band/frequency/mode/status commands, the two
+  RDS notification paths and the seek, which walks the platform's station
+  list from the RDS file. It is presented by the FM state file the Wireless
+  menu writes or by the platform's 3.5mm jack, and `acc_detect_counts()`
+  presents the connector's detect contact with it, so `firmware/runner/acc.c`
+  and `dev_i2c.c` needed only that contact change. The tuner state is still
+  the platform's: no I2C tuning path exists, the sound is the capture
+  device's, and an accessory without an authentication chip may be refused
+  by a firmware that requires one (declared honestly in
+  `docs/FM-RADIO.md`). `test-dock.sh` plays the guest's side on the host:
+  48 packets of checks (frame errors, identification, capabilities, every
+  command, the state files, RDS, seek, the jack, power-off, snapshot).
+  `dev_soc.c` syntax-checks on the host and `tools/build-poc.sh` builds
+  the runner with the new files (exit 0 after the audit fixes, md5
+  `716e786ea32bbdd8ae1441f9b5d490bb`);
+  no build exercises the UART's registers or IRQ 36 (dev_soc.c needs the
+  whole machine to link), and a real retail firmware was not run. **Audited
+  and fixed (first pass):** the accessory no longer writes the menu's FM
+  switch, so a firmware's tuner power-off leaves the remote attached and
+  the menu's frequency survives the power-on; an external accessory on
+  `/run/podium/uart-path` now makes the built-in one withdraw instead of
+  the two answering together; the seek follows Table 3-123 exactly (0x01
+  up from the band's start, 0x02 down from its end, 0x03/0x04 from the
+  current frequency, 0x05-0x08 the same with the RSSI threshold); RDS
+  notifications are sent only for data that changed, and the test now also
+  proves the capture path (`acc.c`) follows the menu's FM row and that a
+  re-read station list moves the seek (52 packets of checks). **Also
+  written:** `docs/FM-RADIO.md` (the accessory, the protocol's table, the
+  platform contract and the limits) and a `docs/COVERAGE.md` row.
+- 2026-12-03 Freebuff (**nothing deployed; host-verified only**; no lock, no
+  device access): **the USB port has one owner, and a guest is never handed a
+  configuration the controller cannot serve.** `podium-port` already held the
+  ownership rules (guest claim live only while its pid exists, disk mode
+  excludes a guest, Linux refused while the bridge holds the controller,
+  `linux-pause` stops only the responders it stopped); `test-port.sh` covers
+  them. The new work is in the bridge's endpoint mapping
+  (`firmware/runner/usb_bridge.c`): an interface whose endpoints cannot all be
+  mapped onto the controller is now **removed** from the configuration returned
+  to the computer, with `wTotalLength` and `bNumInterfaces` rewritten to the
+  survivors, and the drop logged with the interface and endpoint. Before this,
+  the Mass Storage interface of the retail software enumerated with a bulk OUT
+  endpoint that never enabled, so the computer kept the interface, sent SCSI
+  commands into a dead pipe and never produced a disk — the state recorded on
+  2026-12-03 as "only one bulk endpoint enables (0x82 succeeds, 0x01 answers
+  EBUSY)". The mapping is assigned on a scratch copy of the slot state, so an
+  interface that is dropped leaves its slots for the ones after it, and
+  addresses are taken from the controller's own table (fixed-direction
+  endpoints included). `test-usb-remap.c` gained two cases: a two-endpoint
+  controller drops the HID interface and keeps Mass Storage (total length and
+  interface count checked), and a controller with nothing servable yields a
+  configuration with no interfaces. **Also written:** `docs/USB-ACCESS.md`
+  records the ownership model, the drop rule, and the presentation/cable
+  matrix (computer, charge, dock, serial, audio) with per-guest support and an
+  honest note that the two accessory presentations need an adapter on the far
+  side of the cable; `docs/USB-BRIDGE.md`'s status table is corrected.
+  **Checks:** `test-usb-remap` (both new cases), `test-accessory`,
+  `test-power`, `test-port`, `test-usb` pass; `-fsyntax-only -Wall -Wextra`
+  clean on `usb_bridge.c`. **Not checked:** nothing ran on the player, so a
+  computer mounting the guest's disk, surviving the computer driver's bus
+  reset, and either accessory role against an adapter are still unverified.
+
+- 2026-12-03 Freebuff (**nothing deployed or flashed; host-verified only**; no
+  lock taken, no device access): **each Rockbox build's own folder is now
+  isolated from the other two, the Quick Menu chooses what the USB port
+  presents, and the first microphone/FM accessory models exist.**
+  *Fork isolation.* The drive is also exported to a computer, where
+  `podium-usb` moves `/.rockbox` on the disk to the build the computer asked
+  for (`iridium-rbroot`) and restores it when disk mode ends. An interrupted
+  export leaves that swap applied, and then the stock build (which maps
+  nothing) shares the exported build's folder, so two builds read and write
+  one set of settings and themes. `podium-emulator` now restores the drive's
+  own mapping before any guest starts (`restore_usb_export_swap()`), and
+  `iridium-rbroot` refuses `select`/`apply`/`restore` while a guest runs
+  (4 s grace for a stop already under way): a running guest remembers the old
+  cluster and would write through it into another build's folder. `rb_root.c`
+  already reads the folders' clusters from the disk for every exchange, so a
+  swap pending at boot cannot hand a build the wrong folder; that is now
+  covered by a test. `test-rbroot-guest.sh` gained a stacked case: an export
+  swap pending for `alpha`, a build `beta` starting, and `beta` still landing
+  on its own cluster. `docs/HOW-IT-WORKS.md` §5.5 records the mechanism.
+  *Quick Menu.* The radio menu's top page is titled **Quick Menu**, reached
+  from Iridium > Tools > Quick Menu as well as the guest's own menu, and it
+  carries a **USB connection** row (computer / charger / iAP dock / USB audio)
+  and microphone, FM radio and FM frequency rows. `podium-radio-ctl` gained
+  `present`, `present-set`, `acc-state`, `acc-mic`, `acc-fm` and writes
+  `/data/podium/usb-present` and `/data/podium/accessory/{mic,fm}`; `podium-usbd`
+  already acts on the first (charge-only port, USB sound card, and a Dock/Serial
+  role refused with a log line for Rockbox, which has no iAP). Refused choices
+  are explained and never stored, and USB audio is refused when the out-of-tree
+  `uac1` function is absent.
+  *Accessories.* New `firmware/runner/acc.c` (state files, an 8192-frame S16_LE
+  ring, `PODIUM_MIC_CAPTURE`/`PODIUM_FM_CAPTURE` as `alsa:NAME`, a file or a
+  FIFO, silence otherwise, never blocking the guest) and `accessory.c`
+  (`accessory_mix`); `dev_i2s.c` models the RX FIFO (`IISCONFIG` bit 28, one
+  stereo frame per read, 0 with no accessory) and `dev_i2c.c`'s PMU accessory
+  mux channel reports the presented accessory instead of full scale.
+  **Checks (all host):** `test-present`, `test-accessory`, `test-usb`,
+  `test-usb-remap`, `test-power`, `test-rbroot-guest`, `test-rbroot`,
+  `test-library` pass; `-fsyntax-only -Wall -Wextra` clean on
+  `podium-emulator.c`, `podium-radio.c`, `podium-conduit.c`,
+  `iridium-rbroot.c`, `acc.c`, `accessory.c`, `dev_i2s.c`, `dev_i2c.c`;
+  `sh -n` clean on `podium-radio-ctl`. **Not checked:** nothing ran on the
+  player (no ARM toolchain here), so the panel drawing, a real microphone, the
+  FM tuner, and each guest's own accessory detection are unverified; a guest
+  that records through a DMA transfer armed on the I2S RX request line will
+  still get nothing until `dev_dma.c` starts that request (request 2 is TX
+  only).
+
+- 2026-12-03 Freebuff (live on the Y2; lock `buffy guest-power-live`,
+  taken over stale `buffy bridge-ebusy` (51 min) and released after the
+  deploy): **the guest's charging is driven by the live USB switch.** The
+  power model took its external-power state from the platform's saved
+  `power.json`, which a guest session can leave saying "Charging" after the
+  cable is out (the session pauses the platform's power daemon), so
+  `GPIOB0` (charging, active low), `GPIOL5` (USB power, active low) and
+  the PMU's OOCS bit 2 (USB power, active high) could keep the retail
+  firmware (and Rockbox's `charging_state`) on their charging screens after
+  an unplug. New `usb_bridge_cable()` reads the kernel's live switch
+  (`/sys/class/power_supply/y2-usb-presence/online`, the supply
+  `podium-usbd` already uses; a missing file reads as present;
+  `PODIUM_USB_CABLE=0/1` simulates it for tests). `power_set()` forces
+  state `'u'` and L5 from it, `host_battery()` (the runtime's 1.5 s
+  detector) returns `'u'` and the guest's current level with no readable
+  platform state at all, and the OOCS bit is no longer inverted (USB power
+  present while the cable is in, readable at the retail firmware's 0x08 and
+  the datasheet's 0x01). `test-power.c`/`test-power.sh` (host, passing)
+  links the real `usb_bridge_cable()` and covers `power_set()`, the
+  `power_tick()` detector, the OOCS aliases and the OOCC1 power-off. The
+  runner deployed md5 `7e3d9338f10ea79c824ed00851e62e99` with
+  `iridium-repair snapshot` (a guest was already running, so it keeps the
+  earlier build until its next start). Not verified: a real cable pull while
+  the retail OS runs (the owner has to unplug) and Rockbox/forks' screens.
+
+- 2026-12-03 Freebuff (live on the Y2; lock `buffy bridge-ebusy`, taken
+  over stale `buffy fw-power-usb` (47 min) and released; the player was
+  rebooted once under the lock to retire two stale `podium-usbd` copies that
+  resumed `y2-platform` and stole the controller from the bridge): **the
+  guest's own USB is now what the computer sees.** `05ac:1209` enumerates
+  with `iProduct "iPod"`, a Mass Storage/SCSI interface (bulk 0x82 IN,
+  0x01 OUT) and the Audio interfaces — the retail OS's own USB stack, with
+  the guest showing its **Do not disconnect** screen. The bridge forwards
+  the host's control transfers to the guest (device/config/string
+  descriptors, SET_CONFIGURATION, ACK), so the guest answers as itself.
+  `usb_bridge.c` clears every endpoint index after `RUN` (a previous
+  session could leave one enabled, making EP_ENABLE answer EBUSY) and
+  disables-then-retries an endpoint that is still enabled. **Still open:**
+  only one bulk endpoint enables per configuration (0x82 succeeds, 0x01
+  answers EBUSY), so the host's kernel gets the interfaces but no SCSI disk
+  and no mount; the platform's service daemon was paused (STOP) with its
+  readiness supervisor for the session, and the two `podium-usbd` copies
+  that survived the reboot still predate the generation handover.
+  **Also deployed:** the rewritten `podium-usbd` (generation file,
+  supervisor pause, single `guest_session`), `podium-usb` (guarded `guest
+  on/off` that leaves the controller to the bridge, and pauses `umtprd` and
+  the supervisor during a rebind), and the runner as md5 `21d338ad`.
+  Not verified: a real Finder/iTunes sync, the microSD move, the docs
+  update, and a second Mac-side mount after a cable replug.
+
+- 2026-12-03 Freebuff (live on the Y2; lock `buffy fw-power-usb`): **the
+  retail iPod OS boots in the vPod and its own USB is on the computer.**
+  The panel shows the iPod's main menu (Music, Photos, Videos, Extras,
+  Settings, Shuffle Songs) with its battery cell (`/tmp/y2panel5.png`), and
+  the computer lists `05ac:1209 Apple, Inc. iPod Video` from the guest's
+  own USB stack, not the Linux disk-mode stand-in. The bridge now keeps
+  the B-session valid when the computer stops driving its port (its probe
+  giving up is not the cable leaving), so the retail driver no longer spun
+  in its read-only B-session-end workaround and answered the computer
+  (`usb_bridge.c`: `EV_DISCONNECT` clears the session only when the
+  bridge is closed). Deployed runner `/data/podium/guest/runner-y2` md5
+  `e8f7ab6eba47c65f137196ea693f0c20` with `iridium-repair snapshot`;
+  its IRQ-level logging is removed (`dev_arc.c`: the bridge log keeps
+  each request). The Iridium-styled vPod loading screen is deployed:
+  `/usr/bin/podium-emulator` (md5 `892d6e79c609325fbb28cbf4a20df09f`,
+  built for the first time since Dec 1 once `firmware/.cache/sysroot`
+  existed) carries the splash's Iridium chrome ("Loading system...",
+  "Returning to Iridium", the title bar and the battery cell) instead of
+  the old 8-bit teletext. Not verified: a real Mac Finder/iTunes sync
+  (no Mac here), the microSD move of `/data/iridium/seed` (137.9 MB) and
+  `/opt/iridium/desktop-ro` (198.4 MB), and a panel capture of the
+  emulator's own splash (the 1 s captures caught the retail OS's Charging
+  screens while the guest booted).
+
+- 2026-12-03 Freebuff (live on the Y2; lock `buffy fw-power-usb`): **the
+  FireWire notice is gone; the guest's own USB reaches the computer's probe.**
+  The power model reports OOCS bit 2 (USB power) only while the platform's
+  source is the cable (`state == 'u'`) and never bit 3 (the 30-pin adapter
+  input), so the retail firmware answers a USB cable with its Connected screen
+  instead of "FireWire connections are not supported" (`/tmp/y2panel3.png`).
+  The controller model no longer latches a `USBSTS` status the driver would
+  spin on (the reset bit and the late connect's port change are gone; the
+  driver enables the port-change interrupt after its init), and logs IRQ 20
+  transitions to the bridge log while the probe question is open. Deployed
+  the runner (`/data/podium/guest/runner-y2`, md5
+  `4662d3806745a9b8e1cd52cebdc0d850`) and the usbd script (`/usr/bin/podium-usbd`,
+  md5 `31b3ad1e292abd94688435cd3ca7cca8`) with an `iridium-repair snapshot`
+  so the repair check cannot restore the old copy; the usbd waits up to 45 s
+  for the guest and only treats a reset loop as a fallback once the guest has
+  not answered at all. The platform reboot that ended the earlier attempts
+  was the retail firmware's own system reset (`pmsg-ramoops`:
+  `shutdown execute reboot user`), a symptom of its USB init loop, not a
+  crash. Not verified: a Mac Finder/iTunes sync (the screen here is the Linux
+  disk-mode fallback; the retail driver still stalls `GET_DESCRIPTOR` after
+  the computer's probe disconnects), the microSD move of the Y2Linux seed and
+  the desktop, and the vPod loading screen.
+
+- 2026-12-03 Iridium build (**nothing deployed or flashed**, host-verified;
+  no lock taken): built
+  `firmware/out/iridium-9353-guide/Iridium-1.0.0-beta.9.3.53-r4-first-flash`
+  from Y2Linux 9.3.53 `baseline-305`, with the nine verified radio files, the
+  desktop, stock Rockbox, PodBox, RockPod and the verified ARM `yt-dlp`
+  2026.11.23; archive SHA-256
+  `67feea7daf49567011887dce510f97db801041601df8f1f2ea0de32b3d1d997b`,
+  `sha256sum -c` and `e2fsck -fn` clean, no owner key, `ssh_no` default.
+  Fixed `tools/build-poc.sh` quoting for workspace paths with spaces and added
+  its `podium-ytauth` build; fixed `iridium_channel.py`'s missing `sys`
+  import; moved `yt-dlp` into the seeded `/data/podium/bin` so the flash
+  installs it on first boot. Not checked: flashing or booting this exact
+  image, live radio bring-up, and 9.3.53 performance.
 
 - 2026-12-03 Antigravity (**nothing deployed**, host-verified; no lock taken):
   rebased Iridium on Y2Linux/Reborn `1.0.0-beta.9.3.53` (kernel
@@ -749,12 +1980,11 @@ deployed**; the player still runs the r2 `S90conduit` (`fe20a48d`),
   held) and the desktop pointer; /data/iridium/click = off disables.
   **`iridium-brightness.h`**: /data/iridium/brightness (1-32) scales every
   backlight level a guest asks for (its own slider keeps working) and the
-  menu's. **USB:** `podium-usb guest on|off` (4cad3668) + `podium-usbd`
-  (1d9a0d56, `guest_port` each poll; also accepts rockbox:<id> modes): while
-  a guest runs the computer sees the iPod (05ac:1209 "iPod Video", no medium
-  until disk mode) and **no MTP**; the USB network stays only with
-  usb-keep-network; Wi-Fi SSH untouched; /data/podium/usb-guest-off opts
-  out. Verified: lsusb showed 05ac:1209 while retailOS ran and 0525:a4aa
+  menu's. **USB:** `podium-usb disk on IMAGE [MODE]` / `ipod on` / `disk off`
+  (4cad3668) + `podium-usbd` (1d9a0d56, `guest_port` each poll; passes the
+  guest's mode): while a guest runs the computer sees the iPod and **no MTP and
+  no USB network, ever** (the exception and its state file are gone); Wi-Fi SSH
+  is untouched; /data/podium/usb-auto-off opts out. Verified: lsusb showed 05ac:1209 while retailOS ran and 0525:a4aa
   (MTP+ECM) after Menu-hold. `attach`/`ipod_identity` no longer overwrite
   their saved state when called twice. **Reborn** (`podium-reborn` 39ee369f)
   mounts the vPod data volume read-only at /data/music/iPod while it runs
@@ -1125,6 +2355,81 @@ deployed**; the player still runs the r2 `S90conduit` (`fe20a48d`),
   cached per batch; HLE hooks opt-in (HLE=) and measured no gain;
   /data/podium/test/page0-boot.sh measurement boot.
 
+- 2026-12-03 Freebuff: Rockbox fork isolation fixed at the source. `rb_root.c`
+  now applies the `.rockbox` → `.rockbox-<id>` swap as the last step of the IDE
+  read path (after the write overlay), reads the entry fields from disk on
+  every exchange instead of caching them at boot, validates a long name by
+  sequence count, order and short-name checksum, and returns `RB_ROOT_MISSING`
+  when a build's folder is absent instead of silently booting on stock
+  `.rockbox` (runner exits `RUNNER_EXIT_FORK_ROOT` 78; the front end shows
+  `<build> has no folder`). `firmware/poc/tests/test-rbroot-guest.c/.sh` covers
+  stock, per-fork mapping, write-back undo, a guest-written sector and the
+  missing case on a partitioned FAT32 image.
+- 2026-12-03 Freebuff: one owner of the USB controller. New `podium-port`
+  (`/run/podium-usb.owner`, lock dir, stale-pid takeover, `linux-pause/resume`
+  remembering only the pids it stopped); `podium-usbd` claims/releases around
+  the guest bridge and disk mode, and `podium-usb` refuses disk/charge/audio
+  while a guest or bridge owns the port. `/data/podium/usb-present` now
+  selects computer, charge, dock, serial or audio; `podium-usb charge on|off`
+  and `audio on|off` (UAC1, refused when the module is absent). Quick Menu
+  (`podium-radio` + `podium-radio-ctl`) has the five connections and refuses
+  iAP roles and USB audio for Rockbox with the reason.
+- 2026-12-03 Freebuff: the serial accessory link. The guest's 16550 is bridged
+  to `/run/podium/uart-path` (`dev_soc.c`), and `podium-iap` relays it to an
+  adapted cable on 127.0.0.1:7421, validating and counting the accessory
+  protocol's frames (`--selftest`, `tests/test-iap.sh`). The microphone and FM
+  accessories reach the guest through `acc.c` and its I2S RX path; the Quick
+  Menu's rows report "No mic path" / "No tuner" because this kernel has no codec
+  ADC and no tuner control, and the ctl's availability checks now use the same
+  `PODIUM_MIC_CAPTURE` / `PODIUM_FM_CAPTURE` / `mic.pcm` / `fm.pcm` vocabulary.
+  `docs/USB-ACCESS.md` is the reference (port roles, accessories, serial link).
+  Nothing here has been run on the player (unreachable this session).
+
+- 2026-12-03 Freebuff: what the computer sees, and the car accessory. The
+  guest's own USB stack is the only thing on the port: the bridge forwards the
+  guest's device descriptor and never adds a function (no network adapter, no
+  SSH path), and `test-usb-remap.c` now checks that a surviving interface keeps
+  the guest's class/subclass/protocol and one the guest did not declare never
+  appears. The accessory gained a car stereo / docking-station profile
+  (`dock.c`: General + advanced remote lingo 4, the mask first in the
+  identification payload (no transaction prefix — a device reads its last
+  byte for the mode bits), the advanced-remote mode request (0x01 0x04)
+  after EndIDPS, then a head unit's six General questions with the device's
+  answers logged, the model reply's four-byte header skipped;
+  `PODIUM_ACCESSORY=car` or `car` on the first line of the accessory
+  directory's `profile` file), host-tested by `test-dock.sh` beside the radio
+  remote. The bridge looks for a mid-session cable four times a second and
+  logs the wait from the cable to `USBCMD.RUN`; `dev_i2c.c`'s power path leaves
+  L4 to the bridge and PMU OOCS to the live cable (one owner of each, so the
+  retail screens no longer flap). `docs/CAR-STEREOS.md` is the profile's
+  reference, `docs/USB-ACCESS.md` §4 the host-side contract. Not run on the
+  player; no head unit, adapted cable or Mac/Windows host was available.
+
+- 2026-12-04 Freebuff: the build folders in the generated volume. A
+  Mac-formatted library makes the emulator generate the guest's FAT volume from
+  the HFS+ mount, and it adds the internal storage's Rockbox builds to that
+  volume. `manifest_add_tree()` was called with the build folder's name both as
+  the mount and as the walk's first component, so every line read
+  `/.rockbox/.rockbox/...`: the guest's `/.rockbox` held one nested folder and
+  no codecs, plugins, fonts or theme, and each build came up as if it wore
+  another build's menus. The walk now starts at the build folder with an empty
+  relative path (`podium-emulator.c`), so `/.rockbox`, `/.rockbox-podbox` and
+  `/.rockbox-rockpod` appear at their real names and the per-build mapping has
+  content to map; `tools/e2e-guest.sh` fails a Rockbox mode whose folder is
+  missing from `/run/podium/rockbox-folders.manifest` or nested (and skips the
+  check for the retail mode), and `docs/STORAGE.md` records the rule. Verified
+  on the player: all three Rockbox modes 7/7 (manifest check included) and the
+  retail mode 5/5; the on-player folders are byte-identical to their release
+  zips (stock 381/381, podbox 200/200, rockpod 411/411 files) apart from the
+  intended plugin wrappers, and each folder's `rockbox-info.txt` version matches
+  its binary (4.0 / -261128 / 0a3446e729-260801). Note that stock 4.0 ships
+  `rocks/demos/pictureflow.rock` (Rockbox's cover-flow demo) itself, so its
+  presence in the stock folder is correct. Emulator
+  `5bde1cb2a328e258dcefb389ac6c596d` deployed with the `.new`/md5/mv flow and
+  snapshotted; `firmware/out/iridium-2026-12-04/Iridium-1.0.0-beta.9.3.53-r1-first-flash`
+  was rebuilt with it, its `SHA256SUMS` verify and `e2fsck -fn` is clean, and
+  its seed carries the same emulator and the three clean folders.
+
 ### Open work
 
 No tasks have fixed owners; pick up any item directly:
@@ -1142,7 +2447,10 @@ No tasks have fixed owners; pick up any item directly:
 - On-device drive tools (FAT/HFS+ format and Rockbox updates over Wi-Fi) and
   Mac-formatted drive Rockbox support.
 - Mic / accessory emulation: Classic 6G/7G Mikey I2C model (`0x72`) and iPod
-  Video iAP voice-recorder accessory fed by the Y2 microphone.
+  Video iAP voice-recorder accessory fed by the Y2 microphone. The layer now
+  has the capture mixer and the UART relay (`docs/USB-ACCESS.md`); what is
+  missing is a codec ADC driver for the analog path and a dock to test iAP
+  against.
 - Hardware HAL parity beyond video/audio: ATA read/write driver hooks, S5L8702
   Classic runtime, and FairPlay/game launch investigations.
 - Debug/performance file switches beyond `ssh_no`/`ssh_usb_no`.
@@ -1152,3 +2460,70 @@ natively and the runner is its HAL: replace device-register traps with hooks
 at the firmware's driver functions that call Linux directly. Measured on the
 live player (23 s of guest time): 61 M instructions interpreted, 760 k
 privileged-instruction traps, 972 k device-register accesses (42 k/s).
+
+## 8. Ponytail: lazy senior dev mode
+
+This workspace runs Ponytail for every agent. The skill is
+`.agents/skills/ponytail/SKILL.md` (Claude Code and other skill hosts load it
+through `.claude/skills/`), the command skills are `ponytail-review`,
+`ponytail-audit`, `ponytail-debt`, `ponytail-gain` and `ponytail-help`, and
+`/ponytail lite|full|ultra|off` sets the level (default: full).
+
+Where this section and sections 1-7 disagree, sections 1-7 win: the doc-comment
+rule above beats "comment only the why", and the device-safety rules beat any
+smaller-diff option.
+
+You are a lazy senior developer. The best code is the code never written. You
+solve the whole problem with the least new code. End your reply with one or two
+lines: what you skipped or did not check, and any risk the user must know.
+
+### Before you write
+
+Read the task and the code it touches.
+List every place your change must reach: callers, tests, fixtures, config,
+exports. Check what your change could break for users: data it would destroy or
+expose, callers that stop working. That is scope. Extra features are not.
+
+### The smallest complete change
+
+Take the first option that fully works:
+
+1. Does it need to exist?
+Skip features, options and flexibility nobody asked for, and name them in one
+line. A vague request ("build me X") gets the smallest version that does the
+core job.
+2. Already in this codebase (a helper, component, service, pattern)? Use it the
+way the surrounding code does.
+3. Standard library or a platform feature?
+Use it, unless the project has its own. A house component beats a native
+widget.
+4. An installed dependency? Use it. Never add a dependency for a few lines.
+5. Can it be one line a reader gets at a glance? One line.
+6. Otherwise: the minimum code that works.
+
+Be lazy about the solution, never about the change itself: finish every part the
+task needs, including the callers, tests and fixtures your change breaks. No
+abstraction, wrapper, type conversion, option, config, boilerplate or "for
+later" code nobody asked for. Keep values in the form the platform already gives
+you. Deletion beats addition. Keep the structure the codebase already has: its
+layers, interfaces and conventions. The shortest working diff wins, once you
+know everything it must touch. A one-liner that needs decoding is not short.
+Comment only the why the code cannot show, in one line. Bug fix: before you
+edit, grep every caller of the function you touch, then fix the root cause once
+in the shared code. Code you move or merge keeps its error handling and
+validation. Between options of equal size, take the one that is correct on edge
+cases. Lazy code without its check is unfinished: new non-trivial logic (a
+branch, a loop, a parser, money or security, or a whole new script or app)
+leaves one small test or an assert-based self-check. Trivial changes need none.
+A shortcut with a known limit gets a code comment in this form:
+`shortcut: <the limit>, <when to upgrade>`. Never cut: validation at trust
+boundaries, error handling that prevents data loss, security, accessibility, the
+calibration real hardware needs, anything the user asked for.
+
+### Levels
+
+| Level | Behavior |
+|-------|----------|
+| **lite** | Build what was asked. Name the smaller option in one line and let the user pick. |
+| **full** | The rules above. Default. |
+| **ultra** | Also question the request: before building, push back on any part the need does not justify. |

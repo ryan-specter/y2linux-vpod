@@ -1,6 +1,6 @@
-# Iridium desktop panel (tint2): launchers, windows, the time. Light ground
-# and the menu's blue for the active window, like the Iridium menu.
-# Backgrounds: 1 panel, 2 task, 3 active task
+# Iridium desktop panel (tint2): launcher, taskbar, systray, Y2 host-control
+# executors (Volume, Audio, BT, Wi-Fi, Y2/USB), and clock. Light ground and
+# Iridium blue accent tuned cleanly for 480x360 panels.
 rounded = 0
 border_width = 0
 background_color = #F4F5F7 100
@@ -18,10 +18,10 @@ border_width = 0
 background_color = #1764DC 100
 border_color = #000000 0
 
-panel_items = LTSC
+panel_items = LTSEEEEEC
 panel_size = 100% 34
 panel_margin = 0 0
-panel_padding = 4 3 6
+panel_padding = 4 3 4
 panel_position = bottom center horizontal
 panel_layer = top
 panel_background_id = 1
@@ -32,30 +32,22 @@ strut_policy = follow_size
 mouse_effects = 1
 mouse_hover_icon_asb = 100 0 10
 
-launcher_padding = 2 2 6
+launcher_padding = 2 2 4
 launcher_background_id = 0
 launcher_icon_size = 22
 launcher_icon_theme = Papirus
-launcher_item_app = /usr/share/applications/iridium-ipod.desktop
-launcher_item_app = /usr/share/applications/iridium-reborn.desktop
 launcher_item_app = /usr/share/applications/iridium-apps.desktop
-launcher_item_app = /usr/share/applications/pcmanfm.desktop
-launcher_item_app = /usr/share/applications/netsurf.desktop
-launcher_item_app = /usr/share/applications/lxterminal.desktop
-launcher_item_app = /usr/share/applications/iridium-gemini.desktop
-launcher_item_app = /usr/share/applications/org.gnome.Rhythmbox3.desktop
-launcher_item_app = /usr/share/applications/iridium-leave.desktop
 launcher_tooltip = 1
 
 taskbar_mode = single_desktop
-taskbar_padding = 2 0 4
+taskbar_padding = 2 0 3
 taskbar_background_id = 0
 taskbar_name = 0
 task_icon = 1
 task_text = 1
 task_centered = 0
-task_maximum_size = 150 28
-task_padding = 6 2 6
+task_maximum_size = 120 28
+task_padding = 5 2 5
 task_font = DejaVu Sans 9
 task_font_color = #1D232B 100
 task_active_font_color = #FFFFFF 100
@@ -65,9 +57,88 @@ task_urgent_background_id = 3
 mouse_left = toggle_iconify
 mouse_right = close
 
+systray_padding = 2 2 4
+systray_background_id = 0
+systray_sort = ascending
+systray_icon_size = 18
+systray_icon_asb = 100 0 0
+
+# Executor 1: Volume (click=mute toggle, scroll=+5/-5%, right=Audio settings)
+execp = new
+execp_command = /usr/bin/iridium-tray volume
+execp_interval = 4
+execp_has_icon = 0
+execp_cache_icon = 1
+execp_centered = 1
+execp_font = DejaVu Sans 8
+execp_font_color = #1D232B 100
+execp_background_id = 2
+execp_padding = 4 2
+execp_tooltip = Volume (scroll to adjust, click to mute)
+execp_lclick_command = /usr/bin/iridium-ctl volume toggle
+execp_rclick_command = /usr/bin/iridium-y2-settings audio
+execp_uwheel_command = /usr/bin/iridium-ctl volume +5
+execp_dwheel_command = /usr/bin/iridium-ctl volume -5
+
+# Executor 2: Audio output route
+execp = new
+execp_command = /usr/bin/iridium-tray audio
+execp_interval = 6
+execp_has_icon = 0
+execp_centered = 1
+execp_font = DejaVu Sans 8
+execp_font_color = #1D232B 100
+execp_background_id = 2
+execp_padding = 4 2
+execp_tooltip = Audio output (Speaker / Headphones / Bluetooth / Cast)
+execp_lclick_command = /usr/bin/iridium-y2-settings audio
+execp_rclick_command = /usr/bin/iridium-y2-settings audio
+
+# Executor 3: Bluetooth status / toggle
+execp = new
+execp_command = /usr/bin/iridium-tray bt
+execp_interval = 8
+execp_has_icon = 0
+execp_centered = 1
+execp_font = DejaVu Sans 8
+execp_font_color = #1D232B 100
+execp_background_id = 2
+execp_padding = 4 2
+execp_tooltip = Bluetooth headphones and speakers
+execp_lclick_command = /usr/bin/iridium-y2-settings bluetooth
+execp_rclick_command = /usr/bin/iridium-y2-settings bluetooth
+
+# Executor 4: Wi-Fi status
+execp = new
+execp_command = /usr/bin/iridium-tray wifi
+execp_interval = 8
+execp_has_icon = 0
+execp_centered = 1
+execp_font = DejaVu Sans 8
+execp_font_color = #1D232B 100
+execp_background_id = 2
+execp_padding = 4 2
+execp_tooltip = Wi-Fi connection settings
+execp_lclick_command = /usr/bin/iridium-y2-settings wifi
+execp_rclick_command = /usr/bin/iridium-y2-settings wifi
+
+# Executor 5: Y2 hardware, USB Rockbox fork & Library sync
+execp = new
+execp_command = /usr/bin/iridium-tray usb
+execp_interval = 30
+execp_has_icon = 0
+execp_centered = 1
+execp_font = DejaVu Sans Bold 8
+execp_font_color = #1764DC 100
+execp_background_id = 2
+execp_padding = 4 2
+execp_tooltip = Y2 Control Center (Brightness, USB fork, Library Sync)
+execp_lclick_command = /usr/bin/iridium-y2-settings usb
+execp_rclick_command = /usr/bin/iridium-ctl library-sync
+
 time1_format = %H:%M
-time1_font = DejaVu Sans Bold 11
+time1_font = DejaVu Sans Bold 10
 clock_font_color = #1D232B 100
-clock_padding = 6 0
+clock_padding = 4 0
 clock_background_id = 0
 clock_tooltip = %A %d %B

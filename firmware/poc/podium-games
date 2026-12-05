@@ -56,6 +56,22 @@ die() {
     exit 1
 }
 
+# manifest_name FILE: print the game's display title from its Manifest.plist.
+# Store bundles use either `name` or `Name` (the preserved archives use the
+# latter), and a few early bundles carry CFBundleDisplayName instead. Prints
+# nothing when none of them is present, so callers can fall back to the
+# bundle's directory name without rejecting a valid game.
+manifest_name() {
+    for key in name Name CFBundleDisplayName; do
+        value=$(xml_value "$1" "$key")
+        if [ -n "$value" ]; then
+            printf '%s\n' "$value"
+            return 0
+        fi
+    done
+    return 0
+}
+
 # xml_value FILE KEY: print the first <string> after <key>KEY</key> in an
 # Apple XML property list, with the predefined entities decoded. Prints
 # nothing when the key is absent. It reads the whole file first so a key and
@@ -224,7 +240,7 @@ install_one() {
     manifest=$tmp/bundle/Manifest.plist
     [ -f "$manifest" ] || die "$src has no Manifest.plist at its root"
 
-    name=$(xml_value "$manifest" name)
+    name=$(manifest_name "$manifest")
     [ -n "$name" ] || name=$(basename "$src" .ipg)
     guid=$(xml_value "$manifest" GUID)
     id=$(safe_id "${guid:-$name}")
@@ -273,7 +289,7 @@ each_manifest() {
 
 # print_game DIR: one tab-separated list row.
 print_game() {
-    name=$(xml_value "$1/Manifest.plist" name)
+    name=$(manifest_name "$1/Manifest.plist")
     [ -n "$name" ] || name=$(basename "$1")
     enc=no
     if is_encrypted "$1"; then enc=yes; fi
@@ -283,8 +299,12 @@ print_game() {
 # check_game DIR: verify one installed game and set FAILED on a defect.
 check_game() {
     m=$1/Manifest.plist
-    name=$(xml_value "$m" name)
-    [ -n "$name" ] || { echo "bad  $1: Manifest.plist has no name"; FAILED=1; return; }
+    name=$(manifest_name "$m")
+    # A preserved bundle may carry no title in its manifest. Its GUID, an
+    # executable and a safe path are what make it installable and runnable;
+    # the directory name is enough to report it, so a missing title is not a
+    # verification failure.
+    [ -n "$name" ] || name=$(basename "$1")
     exe=$(xml_value "$m" ExecutablePath)
     [ -n "$exe" ] || { echo "bad  $name: Manifest.plist has no ExecutablePath"; FAILED=1; return; }
     case "$exe" in
@@ -308,7 +328,7 @@ remove_one() {
     for m in "$dir"/*/Manifest.plist; do
         [ -f "$m" ] || continue
         d=${m%/Manifest.plist}
-        name=$(xml_value "$m" name)
+        name=$(manifest_name "$m")
         guid=$(xml_value "$m" GUID)
         if [ "$want" = "$(basename "$d")" ] || [ "$want" = "$guid" ] || \
            { [ -n "$name" ] && [ "$want" = "$name" ]; }; then

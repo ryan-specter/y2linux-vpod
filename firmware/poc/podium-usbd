@@ -15,21 +15,66 @@
 #
 # /data/podium/usb-auto-off (an empty file) turns disk mode off; podium-usb still
 # works by hand. Log: /data/podium/logs/usbd.log.
+#
+# /data/podium/usb-linux-disk (an empty file) forces Linux's disk mode with the
+# iPod's identity instead of the guest's own USB stack; it is the older switch
+# kept for a computer that cannot drive the guest's stack.
 set -u
 
 AUTO_OFF=/data/podium/usb-auto-off
 IDLE_USB_FILE=/data/podium/usb-when-idle
 MODE_FILE=/data/podium/mode
 STATE=/run/podium-usb.disk
+DISK_MODE_STATE=/run/podium-usb.disk-mode
+SCREEN_PID=/run/podium-usb.screen.pid
 RESUME=/run/podium-resume
 LOG=/data/podium/logs/usbd.log
 FUNC=/sys/kernel/config/usb_gadget/y2/functions/mass_storage.vpod
 FFS_FUNC=/sys/kernel/config/usb_gadget/y2/functions/ffs.ipod
 MSC_STATE=/run/podium-msc
 POLL=1
+GENFILE=/run/podium-usbd.gen
+PIDFILE=/run/podium-usbd.pid
 
 # Return 0 while either userspace FunctionFS or kernel mass_storage is active.
 disk_fn_exists() { [ -d "$FFS_FUNC" ] || [ -d "$FUNC" ]; }
+
+# Return 0 while the disk function is linked into the active configuration.
+# A function directory can outlive its link (a failed attach, a crash between
+# solo() and attach), and an export is only real when the computer sees it.
+disk_linked() {
+    [ -e "$GADGET/configs/c.1/mass_storage.vpod" ] ||
+    [ -e "$GADGET/configs/c.1/ffs.ipod" ]
+}
+
+# >>> adopt-export
+# Take over a disk export that a previous copy of this daemon started.
+#
+# A disk export outlives the daemon that began it, exactly as a real iPod
+# keeps its disk until the cable comes out. S90conduit starts a new copy of
+# this script on every start, and entering disk mode stops the selector, so
+# that new copy always starts with the selector gone and the port already
+# exporting. Without adoption it would sit with in_disk=0 and never end disk
+# mode on an eject, leaving the panel's notice and the computer's mount behind.
+#
+# Returns 0 when an export was adopted, 1 when there was none, and 2 when the
+# record described no export at all (the caller then restores Linux's port).
+adopt_export() {
+    [ -f "$STATE" ] || return 1
+    if ! disk_linked; then
+        log "a stale disk record had no disk function; restoring Linux's port"
+        rm -f "$STATE" "$DISK_MODE_STATE"
+        return 2
+    fi
+    in_disk=1
+    guest=$(cat "$DISK_MODE_STATE" 2>/dev/null || echo ipod)
+    seen_config=1
+    gone=0
+    log "disk mode ($guest) is already on the port; adopting it"
+    start_screen "$guest"
+    return 0
+}
+# <<< adopt-export
 
 # Return 0 if the host ejected LUN0 via SCSI START STOP UNIT (podium-msc).
 disk_ejected() {
@@ -55,10 +100,18 @@ udc_state() { cat /sys/class/udc/*/state 2>/dev/null | head -n1; }
 
 # 1 while a guest runs (the runtime exists).
 guest_running() {
-    for p in /proc/[0-9]*; do
-        [ "$(cat "$p/comm" 2>/dev/null)" = runner-y2 ] && return 0
-    done
-    return 1
+    # The runner's pid is remembered and checked with shell builtins, so a
+    # running guest costs no process per call; pidof (a scan of every process)
+    # runs only while no guest is known. Called many times a second.
+    if [ -n "${gpid:-}" ] && read -r gcomm 2>/dev/null < "/proc/$gpid/comm" &&
+       [ "$gcomm" = runner-y2 ]; then
+        return 0
+    fi
+    # No guest at the top of this main-loop pass: no new scan until the next.
+    [ -z "${gpid:-}" ] && [ "${gneg:-0}" = 1 ] && return 1
+    gpid=$(pidof runner-y2 2>/dev/null) || gpid=
+    gpid=${gpid%% *}
+    [ -n "$gpid" ]
 }
 
 # 1 while the Iridium selector is the foreground experience. The selector is
@@ -97,61 +150,361 @@ menu_share() {
     /usr/bin/iridium-vpod share >/dev/null 2>&1 || :
 }
 
-GADGET=/sys/kernel/config/usb_gadget/y2
+# Where the platform's configfs gadget lives. PODIUM_GADGET exists so a test can
+# point the presentation checks at a fixture instead of the real UDC.
+GADGET=${PODIUM_GADGET:-/sys/kernel/config/usb_gadget/y2}
 BRIDGE=/run/podium-usb-bridge
+# The one owner of the USB device controller (podium-port). Every transition
+# that binds, unbinds or takes the controller goes through it, so Linux's
+# gadget, Linux's disk export and the guest's bridge can never act at once.
+PORT=/usr/bin/podium-port
+# The owner's USB role choice, and where the daemon records that Linux's
+# sound-card role actually started (or could not start) on this build. The
+# PODIUM_* names exist so a test can point the presentation logic at fixtures.
+PRESENT_FILE=${PODIUM_PRESENT_FILE:-/data/podium/usb-present}
+PRESENT_FALLBACK=${PODIUM_PRESENT_FALLBACK:-/run/podium/usb-present}
+AUDIO_ON=${PODIUM_AUDIO_ON:-/run/podium-usb.audio}
+AUDIO_FAILED=${PODIUM_AUDIO_FAILED:-/run/podium-usb.audio-failed}
+DRIVE_IN_USE=/data/podium/drive-in-use
 RAW_MODULE=/data/podium/kmod/raw_gadget.ko
-# The guest's own USB (the runtime's bridge) is opt-in while it is being
-# finished: present, a connected computer talks to the iPod software's own
-# USB stack first (Linux's disk mode after 45 s without an answer). Absent
-# (the default), the computer gets Linux's disk mode with the iPod's identity
-# at once, which iTunes and libgpod sync like an iPod. The older switch
-# usb-linux-disk still forces Linux's disk mode.
-GUEST_BRIDGE=/data/podium/usb-guest-bridge
+# The guest's own USB (the runtime's bridge) is the default: a connected
+# computer talks to the iPod software's own USB stack, which shows its own
+# Connected screen and answers iTunes itself. The older switch usb-linux-disk
+# forces Linux's disk mode instead, which iTunes and libgpod also sync like
+# an iPod. The earlier opt-in marker usb-guest-bridge is no longer needed; a
+# player that still carries it is unaffected.
 LINUX_DISK=/data/podium/usb-linux-disk
+# USB over the network (Settings > Advanced > USB over network): the guest's
+# own USB is presented to a computer through USB/IP (podium-usbipd) instead
+# of the cable. The cable then stays Linux's own port (MTP, USB SSH) and this
+# daemon never gives it to the guest nor exports the disk over it.
+USB_NETWORK=/data/podium/flags/manual/usb_network
 
 BRIDGE_LOG=/data/podium/logs/usb-bridge.log
 VBUS=/sys/class/power_supply/y2-usb-presence/online
+# >>> guest-frames
+# The runtime's status log carries a "presents N" counter: the frames the
+# guest has drawn. It is how this daemon tells "the guest is running and its
+# screen is live, so leave it alone" from "the guest never got anywhere".
+GUEST_LOG=${PODIUM_GUEST_LOG:-/data/podium/run/runner.log}
 
-# The bridge log since the last enter_guest (its mark).
-since_enter() {
-    awk '/^-- enter/ { buf = "" } { buf = buf $0 "\n" } END { printf "%s", buf }' "$BRIDGE_LOG" 2>/dev/null
+# Frames the guest has presented, read from the runtime's status line
+# ("... presents N"). 0 when the log is missing or has no such line yet.
+guest_presents() {
+    n=$(awk '{ for (i = 1; i < NF; i++) if ($i == "presents") v = $(i + 1) + 0 }
+              END { print (v ? v : 0) }' "$GUEST_LOG" 2>/dev/null)
+    echo "${n:-0}"
 }
 
-# 1 when the bridge has taken the controller since enter_guest began (its
-# log outlives the runtime's).
-bridge_up() { since_enter | grep -q "controller is on"; }
+# 1 when the guest's frame counter differs from the session's baseline. A guest
+# that is presenting frames is alive and on its own screen even when its USB
+# stack has not answered the computer; falling back to Linux's disk mode then
+# stops and cold-boots it, which repaints the selector over the firmware and
+# then restarts the firmware - the on/off flicker during a USB session. The
+# test is "differs", not "grew": the runner truncates its log on every start,
+# so a firmware that restarts itself (or a runner restart inside the session)
+# brings the counter back down, and a "grew" test would call that guest dead.
+guest_presenting() {
+    [ "$(guest_presents)" -ne "${session_frames0:-0}" ] 2>/dev/null
+}
 
-# 1 while USB power is present (a computer or a charger on the cable).
-vbus() { [ "$(cat "$VBUS" 2>/dev/null)" = 1 ]; }
+# 1 once the guest has drawn any frame at all in this session. The iPod's
+# "Do not disconnect" screen is a still image, so a counter that stops
+# changing says nothing about whether the guest is alive: requiring a new
+# frame at the 45 s deadline used to cold-boot a healthy guest whose USB was
+# merely slow or broken, which is the menu/firmware flicker. Only a guest
+# that never drew once is treated as failed.
+guest_has_drawn() { [ "${session_seen_frames:-0}" = 1 ]; }
+# <<< guest-frames
+
+# >>> panel-notice
+# The panel's "Connected" notice is one process for one disk export. The
+# daemon that enters disk mode starts it; a daemon that adopts an export
+# (below) inherits the process it did not start, so the pid is also kept in a
+# file. is_screen() reads the process's command line rather than trusting the
+# pid alone: a pid that has been recycled by an unrelated process must never
+# be signalled.
+is_screen() {
+    [ -n "${1:-}" ] && [ -r "/proc/$1/cmdline" ] || return 1
+    case $(tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null) in
+    *podium-radio*) return 0 ;;
+    esac
+    return 1
+}
+
+# The pid of the notice that belongs to the current export, if it is alive.
+screen_pid() {
+    pid=${screen:-}
+    [ -n "$pid" ] || pid=$(cat "$SCREEN_PID" 2>/dev/null || :)
+    is_screen "$pid" || return 1
+    echo "$pid"
+}
+
+# End the notice, whoever started it. Called when disk mode ends; without the
+# pid file an adopted export would leave "Do not disconnect" on the panel
+# after the guest had already started again.
+stop_screen() {
+    pid=$(screen_pid) && kill "$pid" 2>/dev/null
+    rm -f "$SCREEN_PID"
+    screen=
+}
+
+# Show the notice for $1 unless this export already has one. A daemon that
+# adopts an export must not paint a second notice over the first.
+start_screen() {
+    screen_pid >/dev/null && return 0
+    podium-radio --usb "$1" > /dev/null 2>&1 &
+    screen=$!
+    echo "$screen" > "$SCREEN_PID" 2>/dev/null || :
+}
+# <<< panel-notice
+
+# The bridge log since the last enter_guest (its mark). grep and tail stream
+# the file; the awk that rebuilt every line into one string took a quarter of
+# the CPU on a 100k-line log, polled once a second during a session.
+since_enter() {
+    n=$(grep -n '^-- enter' "$BRIDGE_LOG" 2>/dev/null | tail -n 1 | cut -d: -f1)
+    tail -n +"${n:-1}" "$BRIDGE_LOG" 2>/dev/null
+}
+
+# Start a session in the bridge log: the previous sessions move to .1 and the
+# mark opens a new file. Only the lines after the last mark are ever read, so
+# this keeps the log the size of one session instead of growing for good.
+mark_session() {
+    mv -f "$BRIDGE_LOG" "$BRIDGE_LOG.1" 2>/dev/null || :
+    echo "-- enter $(date +%s)" >> "$BRIDGE_LOG"
+}
+
+# 1 when the bridge has put the guest on the bus since enter_guest began:
+# the runner logs that line only after RUN has succeeded (or after the UDC
+# core connected the gadget at bind time, when the cable was already in).
+# "controller is on" alone is not enough: on 2026-12-03 RUN failed (the
+# platform re-bound its gadget between INIT and RUN) while the log still said
+# "controller is on", so usbd read a dead bridge as the guest's own USB; the
+# computer then got Linux's empty fallback disk and the guest showed
+# charging for an hour.
+bridge_up() { since_enter | grep -q "the guest's driver runs: on the bus"; }
+
+# 1 while USB power is present (a computer or a charger on the cable). The
+# kernel's charger and USB supplies are read first because they keep updating
+# while a guest session has paused the platform's USB daemon; that daemon
+# writes y2-usb-presence, which can stay frozen at 1 after an unplug and keep
+# a guest in its "Do not disconnect" and charging screens. It is the fallback
+# for a kernel without the other supplies.
+vbus() {
+    vbus_seen=0
+    for f in /sys/class/power_supply/*/online; do
+        case "$f" in */y2-usb-presence/online) continue ;; esac
+        [ -r "$f" ] || continue
+        vbus_seen=1
+        [ "$(cat "$f" 2>/dev/null)" = 1 ] && return 0
+    done
+    [ "$vbus_seen" = 1 ] && return 1
+    # The platform's value is the only witness left, and it is the one a
+    # paused daemon can leave at 1 after an unplug. The battery's own status
+    # still updates: a discharging battery means the cable is out.
+    case "$(cat /sys/class/power_supply/BAT0/status 2>/dev/null)" in
+    Discharging)
+        [ "$(cat "$VBUS" 2>/dev/null)" = 1 ] && return 1
+        ;;
+    esac
+    [ "$(cat "$VBUS" 2>/dev/null)" = 1 ]
+}
 
 want_guest_bridge() {
-    # Native guest USB (direct raw-gadget bridge to retailOS / Rockbox USB stack)
-    # is on by default unless usb-linux-disk explicitly forces Linux disk mode.
-    [ ! -e "$LINUX_DISK" ]
+    # The guest's own USB stack is what a computer talks to, by default. That
+    # is the point of running the guest at all: the descriptors, the SCSI
+    # answers and the Apple vendor channel are the guest's own, so a host
+    # cannot tell the player from the hardware the guest was built for. A
+    # Linux disk export in front of it presents the same drive but answers as
+    # Linux, and only the guest implements what a sync host asks for.
+    #
+    # This used to be opt-in because the retail stack refused the 128 KiB
+    # reads macOS issues while mounting, which is a limit this daemon worked
+    # around by exporting the disk from Linux. That limit is gone: a Mac now
+    # reads 128 KiB and writes 8 KiB blocks through the guest's own stack for
+    # as long as its volume stays mounted (2026-12-04 bridge log).
+    #
+    # /data/podium/usb-linux-disk still forces the exported disk. It stays for
+    # a guest whose USB stack cannot answer a host at all (an older firmware,
+    # or a controller the bridge cannot map) and for rescuing a player whose
+    # guest will not enumerate. Nothing here takes the controller from a guest
+    # that is running: see guest_session().
+    [ ! -e "$LINUX_DISK" ] && ! usb_network
+}
+
+# True while the owner has moved the guest's USB to the network (see
+# USB_NETWORK). A physical guest session ends when this turns on, because the
+# guest's controller can be bound to one port at a time.
+usb_network() { [ -e "$USB_NETWORK" ]; }
+
+# The connection the owner chose in the Quick Menu: computer (a computer may
+# sync or mount this iPod), charge (power only: no USB function at all), dock
+# (an iAP accessory owns the port; the guest's own USB answers, never Linux's
+# disk), serial (the guest's accessory UART is tunnelled to an adapted cable)
+# or audio (a USB sound card role for a computer; needs the uac1 gadget
+# function). computer is the default.
+present_mode() {
+    # cat, not a redirection: the files are often absent, and ash prints a
+    # redirection error to the daemon's log before 2>/dev/null can apply.
+    m=$(cat "$PRESENT_FILE" 2>/dev/null | tr -d ' \t\r\n') || m=
+    [ -n "$m" ] || m=$(cat "$PRESENT_FALLBACK" 2>/dev/null | tr -d ' \t\r\n') || m=
+    case "$m" in computer|charge|dock|serial|audio) echo "$m" ;; *) echo computer ;; esac
+}
+
+# How long a failed sound-card start is remembered before it is retried. The
+# failure is a real one (the function did not come up), but it can be
+# transient (a module still busy after a rebind), so it must not disable a
+# working role until the next boot.
+AUDIO_RETRY=300
+
+# 1 when a recent sound-card start failed: the port presents as a computer
+# until the retry window passes. The marker holds the failure's time; a marker
+# that cannot be read, or is older than $AUDIO_RETRY, is removed so the role is
+# tried again. Read-write: it removes an expired marker and logs the retry.
+audio_role_blocked() {
+    [ -f "$AUDIO_FAILED" ] || return 1
+    t=$(cat "$AUDIO_FAILED" 2>/dev/null | tr -d ' \t\r\n')
+    case "$t" in ''|*[!0-9]*) rm -f "$AUDIO_FAILED"; return 1 ;; esac
+    now=$(date +%s)
+    if [ $((now - t)) -ge "$AUDIO_RETRY" ]; then
+        rm -f "$AUDIO_FAILED"
+        log "USB connection: retrying the sound-card role"
+        return 1
+    fi
+    return 0
+}
+
+# Start Linux's sound-card role. 0 = it is on (or already was), 1 = this build
+# cannot offer it. Whether it can is only known by trying: the module can be
+# present and still refuse to load. The failure is recorded in $AUDIO_FAILED
+# with its time, so audio_role_blocked() retries it later instead of pinning
+# the boot. Read-write: starts the role, logs, writes the marker.
+audio_role_start() {
+    [ -f "$AUDIO_ON" ] && return 0
+    if podium-usb audio on >> "$LOG" 2>&1; then
+        log "USB connection: sound card"
+        return 0
+    fi
+    log "USB connection: no sound-card function on this build; presenting as a computer"
+    date +%s > "$AUDIO_FAILED" 2>/dev/null || : > "$AUDIO_FAILED"
+    return 1
+}
+
+# The role this pass will actually offer ($1 = the wanted role). "audio" is
+# Linux's sound-card role, which needs the uac1 gadget function; after a failed
+# start the port falls back to the computer role (the guest's own USB, Linux's
+# disk when the guest is stopped). A role that cannot be offered must not hold
+# the port: without this every poll logged "not installed", the port stayed on
+# the platform's own gadget (ecm + MTP), and a running guest never got its
+# drive to the computer (2026-12-04). Read-only.
+present_effective() {
+    if [ "$1" = audio ] && audio_role_blocked; then echo computer
+    else echo "$1"; fi
+}
+
+# The port arbiter, when installed. Without it the daemon keeps its older
+# behaviour: the state files below still prevent the two known conflicts.
+port_do() { [ -x "$PORT" ] && "$PORT" "$@"; }
+port_check() { [ -x "$PORT" ] || return 0; "$PORT" check "$1" >/dev/null 2>&1; }
+port_why() { [ -x "$PORT" ] && "$PORT" check "$1" 2>&1 | sed 's/^refused: //'; }
+port_claim() { [ -x "$PORT" ] || return 0; "$PORT" claim "$1" "$2" "${3:-}" >/dev/null; }
+port_release() { [ -x "$PORT" ] && "$PORT" release "$1" >/dev/null 2>&1; }
+
+# 1 once a newer podium-usbd has started. S90conduit starts a copy at every
+# start of the conduit and a deployment starts one as well; each copy bumps
+# the generation, and the older loops exit by themselves instead of being
+# killed (the device rule). Two loops fight over disk mode and the port
+# (2026-12-03: pids 767 and 27512, both past their first poll).
+retired() { [ "$(cat "$GENFILE" 2>/dev/null)" != "$gen" ]; }
+
+# The guest never answered: leave its bridge and hand the drive to Linux's
+# disk mode so the computer can still mount and sync. Disk mode ends on the
+# next cable-out. $1 is the reason for the log.
+still_linux_disk() {
+    case "$(present_mode)" in
+    dock|serial)
+        # The port carries an accessory, not a computer. Linux's disk is the
+        # wrong device for an iAP dock (it would enumerate as a disk and the
+        # accessory would not speak to it), so none is presented; the guest
+        # keeps the port on its next start.
+        log "$1; the port stays the accessory's (no Linux disk)"
+        leave_guest
+        wait_unplug=1; bound_seen=0; out_polls=0
+        return 0
+        ;;
+    esac
+    log "$1; Linux's disk mode instead"
+    leave_guest
+    if enter "$mode"; then
+        in_disk=1; seen_config=0; gone=0; guest=$mode
+    else
+        wait_unplug=1; bound_seen=0; out_polls=0
+    fi
 }
 
 # The guest's own USB: give the USB controller to the runtime's bridge, so
 # the computer talks to the iPod software's (or Rockbox's) own USB stack and
 # the guest shows its own connected and syncing screens. Returns 1 when the
 # bridge cannot be used (then Linux's disk mode is used instead).
+#
+# The controller must be free before the bridge binds: the platform's USB
+# service daemon binds its own gadget ("y2") and rebinds it as soon as the
+# controller is free again, so it is paused (STOP) together with its
+# readiness supervisor for the whole session. The platform resumes in
+# leave_guest().
 enter_guest() {
     want_guest_bridge || return 1
     [ -e /dev/raw-gadget ] || insmod "$RAW_MODULE" 2>/dev/null
     [ -e /dev/raw-gadget ] || return 1
+    # A pre-attached bridge (the guest path below) is already the answer.
+    if [ -e "$BRIDGE" ] && bridge_up; then
+        log "the guest's own USB is already on ($1)"
+        # The copy that started the session has retired; its pid is dead or
+        # about to be, which the arbiter treats as a stale claim. Take the
+        # claim over so the port has a live owner.
+        port_claim guest "$1" $$ || log "could not take the port claim over (owner: $(port_why guest))"
+        # Still mark the session: the mark is the point from which the log is
+        # read, so a session that joins an attached bridge must not see the
+        # previous session's lines (they include its own disk-drop fallback).
+        mark_session
+        start_iap
+        return 0
+    fi
+    # A leftover Linux-visible guest identity (an older session, or a build
+    # from before the port was left to the bridge) keeps "y2" bound to the
+    # controller, so the raw gadget's RUN would fail with EINVAL for as long
+    # as it lasted. Take it off before claiming.
+    if [ -f /run/podium-usb.guest ]; then
+        podium-usb guest off >> "$LOG" 2>&1 || :
+        log "took Linux's guest identity off the port before the bridge"
+    fi
+    # One owner: a Linux disk export or another live guest session refuses
+    # this, instead of the two taking turns on the controller.
+    port_check guest || { log "the port is not free: $(port_why guest)"; return 1; }
+    port_claim guest "$1" $$ || { log "could not claim the USB port for the guest"; return 1; }
     log "computer connected: the guest's own USB ($1)"
-    echo "-- enter $(date +%s)" >> "$BRIDGE_LOG"
+    mark_session
     cat "$GADGET/UDC" > /run/podium-usb.udc
     # Y2Linux's service daemon restores its own gadget (MTP and the network)
-    # as soon as the controller is free, and its MTP responder serves the
-    # card: both pause while the guest has the port, which also leaves the
-    # guest the CPU. They go on when the guest's USB ends.
-    platform_pause STOP
+    # as soon as the controller is free, its readiness supervisor restarts it,
+    # and the MTP and SCSI responders serve the same card: all of them pause
+    # while the guest has the port, which also leaves the guest the CPU. Only
+    # the processes this call stopped are resumed afterwards.
+    port_do linux-pause || platform_pause STOP
+    # The daemon must not rebind its gadget while the bridge takes the
+    # controller: unbinding it here is what makes the raw gadget's
+    # register_driver succeed (it failed with EBUSY while "y2" stayed bound).
     echo "" > "$GADGET/UDC"                 # Linux lets go of the controller
     : > "$BRIDGE"
     # The bridge must take the controller within 20 s, or Linux gets it back.
     for _ in $(seq 1 20); do
         sleep 1
-        bridge_up && return 0
+        if bridge_up; then
+            start_iap
+            return 0
+        fi
+        retired && break
     done
     log "the bridge did not start; Linux takes the controller back"
     leave_guest
@@ -159,11 +512,13 @@ enter_guest() {
 }
 
 # Send $1 (STOP or CONT) to Y2Linux's USB services: the service daemon
-# (it rebinds its gadget) and the MTP responder.
+# (it binds its gadget), its readiness supervisor (it restarts the daemon),
+# and the MTP responder.
 platform_pause() {
     for p in /proc/[0-9]*; do
         case "$(tr '\0' ' ' 2>/dev/null < "$p/cmdline")" in
-        *"y2-platform service-daemon"*|*umtprd*) kill -"$1" "${p#/proc/}" 2>/dev/null;;
+        *"y2-platform service-daemon"*|*"platform-supervise"*|*umtprd*)
+            kill -"$1" "${p#/proc/}" 2>/dev/null;;
         esac
     done
 }
@@ -172,6 +527,7 @@ platform_pause() {
 # controller back to Linux's gadget. Retry briefly in case raw_gadget is still
 # releasing the UDC before resuming y2-platform.
 leave_guest() {
+    stop_iap
     rm -f "$BRIDGE"
     udc=$(cat /run/podium-usb.udc 2>/dev/null)
     [ -n "$udc" ] || udc=$(ls /sys/class/udc | head -1)
@@ -180,26 +536,62 @@ leave_guest() {
         [ "$(cat "$GADGET/UDC" 2>/dev/null)" = "$udc" ] && break
         echo "$udc" > "$GADGET/UDC" 2>/dev/null || :
     done
-    platform_pause CONT
+    port_do linux-resume || platform_pause CONT
+    port_release guest
     log "the guest's USB ended; Linux has the controller again"
 }
 
 # Enter disk mode for the guest of $1 (ipod or rockbox).
 enter() {
     drive=$(podium-drive path) || return 1
+    # Linux's disk export takes the controller and the volume: refuse while a
+    # guest session or the guest's bridge owns either.
+    port_check linux || { log "not entering disk mode: $(port_why linux)"; return 1; }
+    port_claim linux "$1" || { log "not entering disk mode: the port is not free"; return 1; }
+    # The platform's own gadget daemon (MTP, the USB network) rebinds y2 as
+    # soon as the controller looks free.  podium-usb applies the iPod ids and
+    # strings while the gadget is unbound; without this pause the daemon can
+    # put y2 back in between, and the computer then reads "Y2Linux / Y2" for
+    # a disk that claims to be an iPod (the disk also disappears with the
+    # network function).  enter_guest pauses the same two processes, and the
+    # disk export needs the same quiet port.
+    port_do linux-pause || platform_pause STOP
     log "computer connected: disk mode ($1) on $drive"
-    if [ "$1" = ipod ]; then podium-usb ipod on "$drive" >> "$LOG" 2>&1
-    else podium-usb disk on "$drive" >> "$LOG" 2>&1; fi || { log "disk mode failed"; return 1; }
-    podium-radio --usb "$1" > /dev/null 2>&1 &
-    screen=$!
+    # An export that is already on the port is adopted, never entered again:
+    # rebinding the gadget under a connected computer drops its mounted volume
+    # and, when the selector is still up, races the platform's own rebind.
+    if [ -f "$STATE" ] && disk_linked; then
+        log "disk mode is already on the port; adopting it"
+        start_screen "$1"
+        return 0
+    fi
+    # The mode goes with the disk: Linux's disk mode is standing in for that
+    # system, so the computer must get its identity and its SCSI answer (an
+    # Apple iPod for the retail software, Rockbox's own for a build), not
+    # Linux's device with a disk attached.
+    case "$1" in
+    ipod) podium-usb ipod on "$drive" >> "$LOG" 2>&1 ;;
+    *)    podium-usb disk on "$drive" "$1" >> "$LOG" 2>&1 ;;
+    esac || {
+        # The export stopped the selector before it failed. Release the port
+        # and start Iridium again: waiting for a cable unplug with the panel
+        # already stopped is the freeze users force-restart. podium-usb's own
+        # failure handler does this too; this covers a handler that cannot run.
+        log "disk mode failed; the port is Linux's again"
+        port_do linux-resume || platform_pause CONT
+        port_release linux
+        [ -x /etc/init.d/S90conduit ] &&
+            setsid /etc/init.d/S90conduit start </dev/null >/dev/null 2>&1 &
+        return 1
+    }
+    start_screen "$1"
     return 0
 }
 
 # Leave disk mode: drive check, cold boot, back into the guest.
 leave() {
     log "leaving disk mode ($1)"
-    [ -n "${screen:-}" ] && kill "$screen" 2>/dev/null
-    screen=
+    stop_screen
     # The computer may leave the FAT volume marked dirty (a pulled cable).
     [ -d "$FUNC" ] && echo "" > "$FUNC/lun.0/file" 2>/dev/null
     podium-drive check >> "$LOG" 2>&1 || log "drive check reported problems"
@@ -210,12 +602,15 @@ leave() {
     : > /data/podium/drive-in-use
     : > "$RESUME"
     podium-usb disk off >> "$LOG" 2>&1
+    port_do linux-resume || platform_pause CONT
+    port_release linux
 }
 
 # The port follows the experience: while an iPod system runs, the computer
-# sees that iPod and nothing of Linux (no MTP; the USB network only with
-# usb-keep-network); when it stops, MTP and the network come back. Wi-Fi SSH
-# is not affected.
+# sees that iPod and nothing of Linux (no MTP and no USB network, ever);
+# when it stops, MTP and the network come back. Wi-Fi SSH
+# is not affected: it is a separate listener on wlan0's address, and only USB
+# SSH goes away while the guest owns the port.
 #
 # The guest's own USB (the bridge) is opt-in: it needs
 # /data/podium/usb-guest-bridge. Without it a computer that connects during a
@@ -224,40 +619,283 @@ leave() {
 # (the old default) made macOS spin on "Loading..." when the guest's USB
 # stack did not reach RUN.
 guest_port() {
-    guest_running && iridium-vpod unshare >/dev/null 2>&1
+    # Only when the MTP share is mounted: running the whole iridium-vpod
+    # script every second during a guest session was most of this daemon's CPU.
+    guest_running && mountpoint -q /media/internal/music 2>/dev/null &&
+        iridium-vpod unshare >/dev/null 2>&1
     port_changed=0
+    # A charger or the sound-card role presents nothing to the guest: binding
+    # the Linux-visible iPod identity would make a charger enumerate as a
+    # computer, and would take the controller from the sound card.
+    case "$(present_mode)" in
+    charge|audio)
+        if [ -f /run/podium-usb.guest ]; then
+            podium-usb guest off >> "$LOG" 2>&1 && log "the port is Linux's again"
+            port_changed=1
+        fi
+        return 0
+        ;;
+    esac
     if guest_running && want_guest_bridge; then
-        [ -f /run/podium-usb.guest ] && return 0
-        podium-usb guest on >> "$LOG" 2>&1 && log "the port is the iPod system's"
-        port_changed=1
+        # The guest's own USB stack is the only thing that may appear on the
+        # port. It reaches the computer through the runtime's bridge, which
+        # takes the controller raw. Binding the platform gadget here (the old
+        # "iPod with no medium" identity, and a network/MTP composite for
+        # Rockbox) held the controller, so a cable plugged in during a guest
+        # session could never be handed to the bridge: the bridge logged
+        # "cannot connect ...: Invalid argument" once a second and the
+        # computer saw a Linux CDC/MTP device instead of the iPod. With no
+        # cable there is nothing to present; with one, the loop's
+        # guest_session gives the bridge the port.
+        if [ -f /run/podium-usb.guest ]; then
+            podium-usb guest off >> "$LOG" 2>&1 && log "the port is the guest's own USB; Linux's identity is off"
+            port_changed=1
+        fi
     elif [ -f /run/podium-usb.guest ] && ! guest_running; then
         podium-usb guest off >> "$LOG" 2>&1 && log "the port is Linux's again"
         port_changed=1
     fi
 }
 
-# One copy only: S90conduit starts this at every start of the conduit, and
-# start-stop-daemon cannot tell a running shell script by its executable.
-PIDFILE=/run/podium-usbd.pid
-if [ -f "$PIDFILE" ] && [ "$(cat "$PIDFILE")" != "$$" ] &&
-   grep -q podium-usbd "/proc/$(cat "$PIDFILE")/cmdline" 2>/dev/null; then
-    exit 0
+# One attempt at the guest's own USB: the bridge takes the controller, the
+# guest's driver answers, and the session lasts until the bridge ends (the
+# cable comes out, the guest stops, or the bridge's two missed polls end it).
+# Returns 1 when the bridge cannot start (the caller then uses Linux's disk
+# mode), 0 once the session has been handled, with the state globals set for
+# the next poll.
+#
+# USB power absent for 2 s is the cable out. The guest must answer within
+# 45 s and must not spin in a USB reset or bulk-IN error loop, or the host
+# gets Linux's disk mode instead (a disk Finder, iTunes and Apple Devices can
+# mount, rather than an iPod with no medium).
+# The iAP serial link (podium-iap): only the serial connection needs it. It
+# owns /run/podium/uart-path, which the guest runtime's UART model opens, and
+# hands that guest port to an adapted cable on 127.0.0.1:7421. Stopped with
+# the guest session so no bridge outlives the guest that was using it.
+start_iap() {
+    [ "$(present_mode)" = serial ] || return 0
+    [ -f /run/podium/iap.pid ] && return 0
+    command -v podium-iap >/dev/null 2>&1 || {
+        log "no podium-iap: the iAP serial cable is not available"
+        return 0
+    }
+    mkdir -p /run/podium 2>/dev/null || :
+    stem=${PODIUM_IAP_LISTEN:-7421}
+    podium-iap --listen "$stem" --path /run/podium/uart-path >> "$LOG" 2>&1 &
+    echo $! > /run/podium/iap.pid
+    log "the iAP serial cable is up on 127.0.0.1:$stem"
+}
+
+stop_iap() {
+    [ -f /run/podium/iap.pid ] || return 0
+    kill "$(cat /run/podium/iap.pid)" 2>/dev/null || :
+    rm -f /run/podium/iap.pid
+    log "the iAP serial cable is down"
+}
+
+guest_session() {
+    mode=$1
+    enter_guest "$mode" || return 1
+    session_frames0=$(guest_presents)
+    session_seen_frames=0
+    waited=0; answered=0; kept=0
+    left=0
+    # The guest owns the port until it exits or the owner hands it to Linux
+    # on purpose (`want_guest_bridge` goes false then). The bridge's own
+    # request disappearing is NOT the end of the session: on a real dock that
+    # is the computer leaving, and a computer that comes back must be offered
+    # the guest's USB again. Ending the session on the bridge used to make a
+    # mid-session plug-in go through the whole main-loop gauntlet again, and a
+    # guest that had booted without a cable was never picked up (2026-12-04).
+    while guest_running && want_guest_bridge; do
+        if [ ! -e "$BRIDGE" ]; then
+            [ "$left" = 1 ] || log "the computer left; the guest keeps the port until a computer plugs in again"
+            left=1
+            # Re-request inside the session, where the port is already claimed
+            # and the platform's gadget is already unbound, so the runtime's
+            # bridge can take the controller back the moment vbus returns.
+            if vbus && [ ! -e "$BRIDGE" ]; then
+                : > "$BRIDGE"
+                log "a computer is back; offering it the guest's USB"
+            fi
+            # Logged once per request, not once a second: a bridge that
+            # cannot take the controller keeps the request file, so the next
+            # iteration sees it and stays quiet.
+            sleep 1
+            continue
+        fi
+        [ "$left" = 0 ] || log "the computer is back on the guest's USB"
+        left=0
+        if retired; then
+            # A newer copy adopts a live bridge (enter_guest's pre-attached
+            # path). Tearing it down here gave the computer a disconnect in
+            # the middle of a sync, and the guest's USB stack did not answer
+            # again after the quick second start (2026-12-04 12:36). Only a
+            # guest that has stopped is taken off the port.
+            if [ -e "$BRIDGE" ] && guest_running; then
+                log "a newer podium-usbd took the conduit; the guest's session is left to it"
+            else
+                leave_guest
+                log "a newer podium-usbd took the conduit; exiting"
+            fi
+            exit 0
+        fi
+        sleep 1
+        waited=$((waited + 1))
+        [ "$(guest_presents)" -gt 0 ] && session_seen_frames=1
+        if [ "$answered" = 0 ] && bridge_up; then answered=1; fi
+        if [ "$answered" = 0 ] && [ "$waited" -ge 45 ]; then
+            if guest_has_drawn; then
+                # Its screen is live, so the guest is healthy and the fault is
+                # in its USB stack (or the bridge). Keep the session and log
+                # once: a cold boot would hide the fault and, worse, replace
+                # the owner's screen with the selector every 45 s.
+                [ "$kept" = 1 ] || log "the computer is not being answered; the guest is drawing, so its session stays"
+                kept=1
+            else
+                still_linux_disk "the guest did not answer the computer"
+                return 0
+            fi
+        fi
+        # grep -c always prints a count (0 included) but exits 1 on no match,
+        # so the count must not be followed by a second `echo 0`: that made
+        # the value "0\n0" and the comparison below fail every second.
+        resets=$(since_enter | grep -c "bus reset" 2>/dev/null) || :
+        # The guest's own disk could not be mapped onto this controller (a
+        # remap drop, or its bulk OUT endpoint failing to enable - the
+        # 2026-12-03 log). Do not stop the guest for this: a drawing guest is
+        # the owner's live screen, and cold-booting it every time the bridge
+        # reports the fault is exactly the selector/firmware flicker. Keep
+        # the session, say why once, and leave the explicit USB connection
+        # choice in the Quick Menu to hand the real drive to the computer.
+        # The guest's own USB stack can enumerate and still refuse the
+        # computer's SCSI commands (a Bulk-Only CSW with status 1). The
+        # computer then has a device with no usable disk and resets the
+        # port forever, while the guest sits on its own Do Not Disconnect
+        # screen. Give the computer Linux's disk with the guest's identity
+        # instead of leaving it in that loop: the sync host gets a disk it
+        # can mount, and the panel stops flipping between the selector and
+        # the guest. This is the one deliberate exception to keeping a
+        # drawing guest's session, and it is logged with the CSW line.
+        # A failed command alone is not that loop: a real iPod answers
+        # status 1 to commands it does not support or a write it cannot
+        # take, and the computer recovers with REQUEST SENSE. Taking the
+        # port for one such answer moved a Mac that had mounted the guest's
+        # volume onto Linux's disk mid-session (2026-12-04 13:55). Fall back
+        # only when refusals come with the computer resetting the port.
+        # An owner-facing rule, not a timeout: a running guest owns the USB
+        # port until it exits. Every fault below therefore keeps the session
+        # instead of stopping the guest, because taking the port means
+        # stopping the guest and cold-booting the selector over it - the
+        # flicker the guest experience must not have. The owner can hand the
+        # drive to Linux deliberately from the Quick Menu; nothing does it
+        # behind their back.
+        if [ "${resets:-0}" -ge 4 ] && since_enter | grep -q "SCSI CSW status"; then
+            [ "$kept" = 1 ] || log "the guest's USB refused the computer's disk commands; the guest keeps the port until it exits"
+            kept=1
+        fi
+        if since_enter | grep -q "mass-storage interface cannot be served" ||
+           since_enter | grep -qE "attr 0?2 .*failed"; then
+            [ "$kept" = 1 ] || log "the guest's disk interface cannot be served; the guest keeps the port until it exits"
+            kept=1
+        fi
+        if [ "$answered" = 0 ] && [ "$resets" -ge 6 ]; then
+            [ "$kept" = 1 ] || log "the computer is resetting the port; the guest keeps it until it exits"
+            kept=1
+        fi
+        # Only a controller-level failure (babble or a protocol error) is a
+        # reason to give the port back. A single transfer's "Input/output
+        # error" is transient: the bridge retries it, and treating it as fatal
+        # abandoned a live guest to disk mode, which cold-boots it and shows
+        # the selector again - the menu flashing on and off during a USB
+        # session. The stricter match also keeps a log line from another
+        # request from ending the session.
+        if since_enter | grep -qE "endpoint (0x)?8[0-9a-f]: .*(babble|protocol error|Babble)"; then
+            [ "$kept" = 1 ] || log "guest USB bulk-IN error; the guest keeps the port until it exits"
+            kept=1
+        fi
+    done
+    leave_guest
+    if [ "$answered" = 0 ] && ! guest_has_drawn; then
+        # The guest never answered (its USB stack did not reach RUN) and it
+        # never drew a frame either. Give the host the real disk instead of an
+        # iPod with no medium, which macOS shows as "Loading..." forever.
+        still_linux_disk "the guest did not answer"
+    else
+        configured=0; wait_unplug=1; bound_seen=0; out_polls=0
+    fi
+    return 0
+}
+
+# True while $1 is a live copy of this daemon. The first word of the process
+# command line is the script itself (/usr/bin/podium-usbd); an SSH shell whose
+# command string merely mentions the name, or a log reader, is not a daemon.
+# The earlier check matched any command line containing "podium-usbd", so a
+# stale pid file whose pid had been reused by the shell running the deployment
+# made the newly started copy exit; the older copy then retired itself on the
+# generation, and the player was left with no USB daemon at all.
+usbd_alive() {
+    [ -n "${1:-}" ] && [ -r "/proc/$1/cmdline" ] || return 1
+    case $(tr '\0' '\n' < "/proc/$1/cmdline" 2>/dev/null | head -n1) in
+    */podium-usbd|podium-usbd) return 0 ;;
+    esac
+    return 1
+}
+
+# One instance of this loop. S90conduit starts a copy at every start of the
+# conduit and a deployment starts one too; a newer copy bumps the generation
+# first, the older copies see it and exit by themselves (retired()), and this
+# copy waits for them before it owns the pid file, so a deployment hands the
+# port over cleanly instead of leaving two loops behind. A copy that does not
+# retire within five seconds is logged and left to the port arbiter rather
+# than keeping this copy from starting: no daemon is worse than two guarded
+# ones.
+gen=$(cat "$GENFILE" 2>/dev/null || echo 0)
+gen=$((gen + 1))
+echo "$gen" > "$GENFILE" 2>/dev/null || :
+old=$(cat "$PIDFILE" 2>/dev/null || :)
+if [ -n "$old" ] && [ "$old" != "$$" ] && usbd_alive "$old"; then
+    i=0
+    while [ "$i" -lt 50 ] && usbd_alive "$old"; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    usbd_alive "$old" && log "an older podium-usbd (pid $old) is still running; this copy takes over"
 fi
 echo $$ > "$PIDFILE"
 
 mkdir -p "${LOG%/*}"
-log "started"
+log "started (generation $gen)"
 
 # The drive is made once, here in the background, the first time a card is
 # in: half of the card's free space, or the size in MB written in
 # vpod-drive-size.txt on the card. The guest uses it from its next start.
 if ! podium-drive path > /dev/null 2>&1; then
+    # Never make a drive under a running guest: it may be using the very
+    # partition the creation formats, and a guest that starts before the drive
+    # exists is given one on its next start. A drive already marked in use
+    # must not be replaced either: the emulator would switch the guest from
+    # its folder disk to the new, empty drive and the library would vanish.
+    if [ -f "$DRIVE_IN_USE" ]; then
+        log "no readable vPod drive, but drive-in-use is set; not creating one"
+    elif pidof runner-y2 >/dev/null 2>&1; then
+        log "no drive and a guest is running; not creating one under it"
+    else
     # The card is mounted read-only first and made writable later.
     writable() { grep -q ' /media/sd [a-z0-9]* rw[, ]' /proc/mounts; }
     for _ in $(seq 1 60); do writable && break; sleep 1; done
     if writable; then
         size=$(tr -dc 0-9 < /media/sd/vpod-drive-size.txt 2>/dev/null)
         podium-drive create ${size:+"$size"} >> "$LOG" 2>&1 || log "no drive made"
+        # A freshly made drive has no library yet. Build one from the card and
+        # mark it usable, so the next guest start uses the full-size volume
+        # instead of the small folder disk. The scan is detached: it must not
+        # delay the USB port or the selector.
+        if [ -x /usr/bin/iridium-vpod ]; then
+            setsid /usr/bin/iridium-vpod sync </dev/null \
+                >> /data/podium/logs/vpod-mount.log 2>&1 &
+        fi
+    fi
     fi
 fi
 in_disk=0          # 1 while the computer has the drive
@@ -269,15 +907,24 @@ configured=0       # polls in "configured" outside disk mode
 bound_seen=0       # after an eject: the gadget has been bound again at least once
 out_polls=0        # after an eject: polls with the gadget bound and no computer
 screen=
+adopt_export
+adopted=$?
+[ "$adopted" = 2 ] && { podium-usb disk off >> "$LOG" 2>&1 || : ; }
 share_try=0
 last_guest_pid=
 last_mode=
+bridge_kept=0
+net_said=0         # "the guest's USB is on the network" was logged for this stretch
 while :; do
     sleep "$POLL"
+    # A deployment or a second S90conduit start retires this copy.
+    retired && { log "a newer podium-usbd took the conduit; exiting"; exit 0; }
     # Starting a guest (or switching guest mode) while USB is already connected
     # must present that newly started iPod system over USB without requiring an
     # unplug/replug first.
     cur_pid=$(pidof runner-y2 2>/dev/null || true)
+    # guest_running() reuses this answer for the rest of the pass.
+    gpid=${cur_pid%% *}; gneg=1
     cur_mode=$(cat "$MODE_FILE" 2>/dev/null || true)
     if { [ -n "$cur_pid" ] && [ "$cur_pid" != "$last_guest_pid" ]; } ||
        [ "$cur_mode" != "$last_mode" ]; then
@@ -285,6 +932,7 @@ while :; do
         bound_seen=0
         out_polls=0
         configured=0
+        bridge_kept=0
     fi
     last_guest_pid=$cur_pid
     last_mode=$cur_mode
@@ -319,6 +967,73 @@ while :; do
     fi
     bound_seen=0
     if [ "$in_disk" = 0 ]; then
+        # A guest samples the USB port while its USB stack boots, not only
+        # when a computer happens to finish enumerating Linux's fallback.
+        # Give the controller to the runtime's bridge as soon as a computer
+        # powers the port, before the guest's driver initialises: the bridge
+        # raises the cable, the guest sets USBCMD.RUN, and the computer then
+        # enumerates the guest itself. Waiting for Linux's gadget to finish
+        # enumerating ("configured") is already too late; the guest's USB
+        # task has started and it stalls on GET_DESCRIPTOR (retailOS 9.3.42).
+        # Charge only: no USB function at all, so the guest sees a charger
+        # (USB power, no host) exactly as it would on a wall charger. The
+        # gadget is unbound once and stays unbound for the session.
+        # The wanted role, before any attempt: the audio role is judged by
+        # whether it started (below), not by a guess about the build.
+        wanted=$(present_mode)
+        if [ "$wanted" = charge ] && [ ! -f /run/podium-usb.charge ]; then
+            podium-usb charge on >> "$LOG" 2>&1 && log "USB connection: charge only"
+        elif [ "$wanted" != charge ] && [ -f /run/podium-usb.charge ]; then
+            podium-usb charge off >> "$LOG" 2>&1 && log "USB connection: back to a data port"
+        fi
+        # USB audio: Linux's own sound-card role, which the guest cannot use;
+        # the guest is not given a host while it is selected. It is tried once
+        # per retry window (audio_role_start); a failure makes the port present
+        # as a computer instead of repeating the request every poll.
+        if [ "$wanted" = audio ] && [ ! -f "$AUDIO_ON" ] &&
+           ! audio_role_blocked; then
+            audio_role_start || :
+        elif [ "$wanted" != audio ] && [ -f "$AUDIO_ON" ]; then
+            podium-usb audio off >> "$LOG" 2>&1 && log "USB connection: sound card off"
+        fi
+        # A role change clears a remembered failure: the next request for the
+        # sound card (after the owner picked another role, or re-plugged) is a
+        # new attempt, not the old verdict.
+        if [ "$wanted" != audio ] && [ -f "$AUDIO_FAILED" ]; then
+            rm -f "$AUDIO_FAILED"
+        fi
+        present=$(present_effective "$wanted")
+        # The guest's USB is on the network: podium-usbipd owns it. The cable
+        # is Linux's (MTP, USB SSH) and must not fall through to the disk
+        # export below, which would stop the running guest.
+        if usb_network && guest_running; then
+            [ "$net_said" = 1 ] || log "the guest's USB is on the network; the cable stays Linux's"
+            net_said=1
+            continue
+        fi
+        net_said=0
+        if guest_running && want_guest_bridge && vbus && [ ! -e "$BRIDGE" ] &&
+           [ "$present" != charge ] && [ "$present" != audio ]; then
+            mode=$(cat "$MODE_FILE" 2>/dev/null)
+            case "$mode" in
+            ipod|rockbox|rockbox:*) ;;
+            *) mode= ;;
+            esac
+            case "$present:$mode" in
+            dock:rockbox*|serial:rockbox*)
+                log "$present needs the iPod software's iAP support; Rockbox has none"
+                mode=
+                ;;
+            esac
+            # No drive is needed to give the port to the guest: the runtime's
+            # bridge serves whatever disk the guest runs from (a vPod drive
+            # when there is one, its folder disk otherwise). Requiring one
+            # kept the guest's own USB off every player whose drive was made
+            # after the guest started.
+            if [ -n "$mode" ]; then
+                guest_session "$mode" && continue
+            fi
+        fi
         guest_port
         case "$state" in
         "not attached") configured=0; continue;;
@@ -332,6 +1047,9 @@ while :; do
         # experience: a computer that plugs in there gets the vPod disk as an
         # iPod, and the conduit is stopped for the same reason as in a guest
         # (the disk must have exactly one writer).
+        # An accessory or a charger on the port never gets Linux's iPod disk:
+        # a dock speaks iAP and a charger does not enumerate at all.
+        case "$present" in dock|serial|charge|audio) continue;; esac
         if menu_running; then
             idle_mode=$(idle_usb_mode)
             [ "$idle_mode" = mtp ] && continue
@@ -346,55 +1064,32 @@ while :; do
         mode=$(cat "$MODE_FILE" 2>/dev/null)
         case "$mode" in ipod|rockbox|rockbox:*) ;; *) continue;; esac
         podium-drive path > /dev/null && guest_running || continue
-        if enter_guest "$mode"; then
-            # Until the bridge ends (cable out: the runtime removes the file)
-            # or the guest stops; then Linux gets the controller back, and the
-            # cable must come out before the next time.
-            # USB power absent for 2 s is the cable out.
-            off=0; waited=0; answered=0
-            while [ -e "$BRIDGE" ] && guest_running && [ "$off" -lt 2 ]; do
-                sleep 1
-                waited=$((waited + 1))
-                if vbus; then off=0; else off=$((off + 1)); fi
-                # The guest must answer the computer within 25 s, and must not
-                # spin in a USB reset or bulk-IN error loop, or podium-msc takes over.
-                if [ "$answered" = 0 ]; then
-                    since_enter | grep -qE "guest: (data|USBCMD\.RUN)|endpoint .* enabled \([0-9]" && answered=1
-                    if [ "$waited" -ge 25 ] && [ "$answered" = 0 ]; then
-                        log "the guest did not answer the computer; Linux's disk mode instead"
-                        leave_guest
-                        enter "$mode" && { in_disk=1; seen_config=0; gone=0; guest=$mode; }
-                        continue 2
-                    fi
-                fi
-                resets=$(since_enter | grep -c "bus reset" 2>/dev/null || echo 0)
-                if [ "$waited" -le 25 ] && [ "$resets" -ge 3 ]; then
-                    log "guest USB reset loop ($resets resets); Linux's disk mode instead"
-                    leave_guest
-                    enter "$mode" && { in_disk=1; seen_config=0; gone=0; guest=$mode; }
-                    continue 2
-                fi
-                if since_enter | grep -qE "endpoint (0x)?8[0-9a-f]: .*(babble|protocol error|error|Babble)"; then
-                    log "guest USB bulk-IN error; Linux's disk mode instead"
-                    leave_guest
-                    enter "$mode" && { in_disk=1; seen_config=0; gone=0; guest=$mode; }
-                    continue 2
-                fi
-            done
-            leave_guest
-            if [ "$answered" = 0 ]; then
-                # The guest never answered the computer (its USB stack did not
-                # reach RUN). Give the host the real disk instead of an iPod
-                # with no medium, which macOS shows as "Loading..." forever.
-                log "the guest did not answer; Linux's disk mode instead"
-                if enter "$mode"; then
-                    in_disk=1; seen_config=0; gone=0; guest=$mode
-                else
-                    wait_unplug=1; bound_seen=0; out_polls=0
-                fi
+        # With the guest bridge off, a computer gets the exported disk at
+        # once.  Calling guest_session here would fail enter_guest(), then
+        # keep a drawing guest with no disk at all (the old fallback path),
+        # which is the state where Disk Utility sees a device but no usable
+        # volume.  The guest is stopped by enter() as it always is in disk
+        # mode; eject cold-boots it again.
+        if ! want_guest_bridge; then
+            if enter "$mode"; then
+                in_disk=1; seen_config=0; gone=0; guest=$mode
             else
-                configured=0; wait_unplug=1; bound_seen=0; out_polls=0
+                wait_unplug=1; bound_seen=0; out_polls=0
             fi
+            continue
+        fi
+        guest_session "$mode" && continue
+        # The bridge could not start. A running guest owns the port until it
+        # exits, so it is never stopped to make room for Linux's disk: that
+        # would cold-boot the selector over the firmware while the owner is
+        # using it. Keep the guest, say why once, and let the next replug try
+        # the bridge again.
+        if guest_running; then
+            if [ "$bridge_kept" = 0 ]; then
+                log "the guest's USB bridge did not start; the guest keeps the port (no disk fallback)"
+                bridge_kept=1
+            fi
+            wait_unplug=1; bound_seen=0; out_polls=0; configured=0
             continue
         fi
         if enter "$mode"; then

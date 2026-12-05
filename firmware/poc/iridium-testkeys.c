@@ -13,6 +13,8 @@
  *   up down pageup pagedown enter menu left right play power
  *   NAME*N          press it N times (e.g. down*3)
  *   hold:NAME:MS    hold it for MS milliseconds (e.g. hold:menu:2500)
+ *   down:NAME       press and keep it down (pair with up:NAME)
+ *   up:NAME         release a key pressed with down:NAME
  *   wait:MS         pause
  * Each press is 60 ms down, 120 ms between presses, like a quick finger.
  * Exit: on SIGTERM; the device is removed.
@@ -79,6 +81,14 @@ static void word(int fd, char *w)
         usleep((useconds_t)atoi(ms) * 1000);
         key_event(fd, code, 0);
         usleep(120000);
+        return;
+    }
+    if (!strncmp(w, "down:", 5) || !strncmp(w, "up:", 3)) {
+        int down = w[2] == 'w';
+        int code = code_of(w + (down ? 5 : 3));
+        if (code < 0) return;
+        key_event(fd, code, down ? 1 : 0);
+        usleep(20000);
         return;
     }
     int times = 1;

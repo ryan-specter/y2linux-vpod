@@ -24,15 +24,17 @@
 # the journal there says which steps are done.
 #
 # Environment (for tests): IRIDIUM_SPLIT_CARD (the card's disk, or an image),
-# IRIDIUM_FATMOVE, IRIDIUM_SPLIT_STATE.
+# IRIDIUM_FATMOVE, IRIDIUM_SPLIT_STATE, IRIDIUM_MKFS_FAT.
 set -u
 
 CARD=${IRIDIUM_SPLIT_CARD:-/dev/mmcblk1}
 FATMOVE=${IRIDIUM_FATMOVE:-/usr/bin/iridium-fatmove}
 STATE=${IRIDIUM_SPLIT_STATE:-/data/podium/split}
+MKFS=${IRIDIUM_MKFS_FAT:-/usr/bin/mkfs.fat}
+VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 ALIGN=8192              # 4 MiB: the card's erase blocks stay aligned
 HEAD=32768              # the iPod disk's FAT32 volume starts 16 MB in
-MIN_SIDE=1048576        # 512 MB: the least either side may keep (sectors)
+MIN_SIDE=${IRIDIUM_SPLIT_MIN_SIDE:-1048576}  # 512 MB default (sectors)
 
 die() { echo "iridium-split: $*" >&2; exit 1; }
 say() { echo "$*"; { echo "iridium-split: $*" > /dev/kmsg; } 2>/dev/null; return 0; }
@@ -171,6 +173,109 @@ not_mounted() {
 }
 
 case "${1:-}" in
+card-info)
+    [ -e "$CARD" ] || { echo "missing"; exit 0; }
+    secs=$(card_sectors 2>/dev/null || echo 0)
+    mb=$((secs / 2048))
+    p1=$(part 1)
+    p2=$(part 2)
+    if [ -n "$p1" ] && [ -n "$p2" ]; then
+        set -- $p1; l_s=$1 l_sz=$2
+        set -- $p2; b=$1 p2_t=$3
+        if [ "$p2_t" = "da" ] && [ "$b" = "$((l_s + l_sz))" ]; then
+            echo "split $mb"
+            exit 0
+        fi
+    fi
+    if [ -n "$p1" ]; then
+        echo "single $mb"
+    else
+        echo "unpartitioned $mb"
+    fi
+    ;;
+stage)
+    [ -e "$CARD" ] || die "no microSD card inserted"
+    case "$CARD" in /dev/mmcblk0*) die "refusing to partition internal storage $CARD";; esac
+    [ -x "$MKFS" ] || die "mkfs.fat is missing ($MKFS)"
+    pct=${2:-80}
+    not_mounted
+    L_START=$ALIGN
+    END=$(( ($(card_sectors) / ALIGN) * ALIGN ))
+    [ "$END" -gt $((L_START + MIN_SIDE * 2)) ] || die "card is too small to split"
+    nb=$(boundary "$pct") || exit 1
+    l_sz=$((nb - L_START))
+    v_sz=$((END - nb))
+    [ "$v_sz" -ge $((HEAD + 65536)) ] || die "vPod side too small"
+
+    say "staging card: Y2Linux $((l_sz / 2048)) MB, vPod $((v_sz / 2048)) MB"
+    printf 'label: dos\nstart=%d, size=%d, type=c\nstart=%d, size=%d, type=da\n' \
+        "$L_START" "$l_sz" "$nb" "$v_sz" | sfdisk -q "$CARD" || die "partitioning failed"
+    [ -b "$CARD" ] && { blockdev --rereadpt "$CARD" 2>/dev/null || partx -u "$CARD" 2>/dev/null || :; }
+
+    # 1. Format Partition 1 (Y2LINUX FAT32 for Linux apps & documents).
+    tmp1="${CARD%/*}/.fmt1.$$.tmp"
+    [ "$tmp1" = "/.fmt1.$$.tmp" ] && tmp1="/tmp/iridium-fmt1.$$.tmp"
+    rm -f "$tmp1"
+    truncate -s $((l_sz * 512)) "$tmp1" || die "truncate p1 failed"
+    "$MKFS" -F 32 -n Y2LINUX "$tmp1" >/dev/null || { rm -f "$tmp1"; die "mkfs.fat p1 failed"; }
+    put32 "$tmp1" 28 "$L_START"
+    put32 "$tmp1" $((6 * 512 + 28)) "$L_START"
+    if [ -b "${CARD}p1" ]; then
+        "$MKFS" -F 32 -n Y2LINUX "${CARD}p1" >/dev/null || die "mkfs.fat ${CARD}p1 failed"
+        put32 "${CARD}p1" 28 "$L_START"
+        put32 "${CARD}p1" $((6 * 512 + 28)) "$L_START"
+        rm -f "$tmp1"
+    else
+        bpb_val() { od -An -tu"$2" -j "$1" -N "$2" "$tmp1" | tr -d ' \n'; }
+        m1=$(( $(bpb_val 14 2) + $(bpb_val 16 1) * $(bpb_val 36 4) + $(bpb_val 13 1) ))
+        dd if="$tmp1" of="$CARD" bs=512 count="$m1" seek="$L_START" conv=notrunc,fsync 2>/dev/null || { rm -f "$tmp1"; die "write p1 failed"; }
+        rm -f "$tmp1"
+    fi
+
+    # 2. Initialize Partition 2 (vPod MBR + optional firmware + FAT32 IPOD volume).
+    vp_vol=$((v_sz - HEAD))
+    vp_hdr="/tmp/iridium-vphdr.$$.tmp"
+    vp_fat="/tmp/iridium-vpfat.$$.tmp"
+    rm -f "$vp_hdr" "$vp_fat"
+    truncate -s $((v_sz * 512)) "$vp_hdr" || die "truncate p2 mbr failed"
+    printf 'label: dos\nstart=63, size=%d, type=0\nstart=%d, size=%d, type=b\n' \
+        $((HEAD - 63)) "$HEAD" "$vp_vol" | sfdisk -q "$vp_hdr" || { rm -f "$vp_hdr"; die "sfdisk p2 failed"; }
+    if [ -s /data/podium/guest/firmware.bin ]; then
+        dd if=/data/podium/guest/firmware.bin of="$vp_hdr" bs=512 seek=63 conv=notrunc 2>/dev/null || :
+    fi
+    dd if="$vp_hdr" of="$CARD" bs=512 count="$HEAD" seek="$nb" conv=notrunc,fsync 2>/dev/null || { rm -f "$vp_hdr"; die "write p2 mbr failed"; }
+    rm -f "$vp_hdr"
+
+    truncate -s $((vp_vol * 512)) "$vp_fat" || die "truncate p2 fat failed"
+    "$MKFS" -F 32 -n IPOD "$vp_fat" >/dev/null || { rm -f "$vp_fat"; die "mkfs.fat p2 failed"; }
+    put32 "$vp_fat" 28 "$HEAD"
+    put32 "$vp_fat" $((6 * 512 + 28)) "$HEAD"
+    bpb2() { od -An -tu"$2" -j "$1" -N "$2" "$vp_fat" | tr -d ' \n'; }
+    m2=$(( $(bpb2 14 2) + $(bpb2 16 1) * $(bpb2 36 4) + $(bpb2 13 1) ))
+    dd if="$vp_fat" of="$CARD" bs=512 count="$m2" seek=$((nb + HEAD)) conv=notrunc,fsync 2>/dev/null || { rm -f "$vp_fat"; die "write p2 fat failed"; }
+    rm -f "$vp_fat"
+
+    if [ -b "${CARD}p2" ] && [ -x "$VPOD" ]; then
+        _mnt=/tmp/iridium-stage-mnt.$$
+        mkdir -p "$_mnt"
+        if IRIDIUM_VPOD_DEV="${CARD}p2" "$VPOD" mount "$_mnt" rw 0 0; then
+            mkdir -p "$_mnt/iPod_Control/Device" "$_mnt/iPod_Control/Music" "$_mnt/iPod_Control/iTunes" "$_mnt/Music" "$_mnt/Import"
+            if [ -x /usr/bin/podium-usb ]; then
+                /usr/bin/podium-usb write-sysinfo "$_mnt" >/dev/null 2>&1 || :
+            else
+                echo "iridium-split: podium-usb is missing; no SysInfo written" >&2
+            fi
+            for rb in /data/podium/disk/.rockbox*; do
+                [ -d "$rb" ] && cp -a "$rb" "$_mnt/" || :
+            done
+            sync
+            "$VPOD" umount "$_mnt" >/dev/null 2>&1 || :
+        fi
+        rmdir "$_mnt" 2>/dev/null || :
+    fi
+    sync
+    say "done: Y2Linux $((l_sz / 2048)) MB, vPod $((v_sz / 2048)) MB"
+    ;;
 status)
     layout
     echo "card $(( $(card_sectors) / 2048 ))"

@@ -48,6 +48,11 @@ ARCHIVE=${PODIUM_YOUTUBE_ARCHIVE:-$BASE/youtube-archive.txt}
 SAVED=${PODIUM_YOUTUBE_SAVED:-$BASE/youtube-playlists.tsv}
 LOG=${PODIUM_YOUTUBE_LOG:-$BASE/logs/youtube.log}
 DEST=${PODIUM_YOUTUBE_DEST:-/media/sd/Add-to-iPod}
+# The direct folder rebuild is a library write too. Advance the same marker
+# the emulator checks; otherwise a failed or partial rebuild leaves a stale
+# snapshot resumable. PODIUM_LIBRARY_BIN is for host tests.
+SYNC_STAMP=${PODIUM_SYNC_STAMP:-/data/podium/vpod-sync.stamp}
+LIBRARY=${PODIUM_LIBRARY_BIN:-/usr/bin/podium-library}
 YTDLP=${YTDLP:-}
 FFMPEG=${FFMPEG:-}
 # The public YouTube TV OAuth client. It is the limited-input client the TV
@@ -92,7 +97,7 @@ count_lines() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; 
 find_tools() {
     if [ -z "$YTDLP" ] || [ ! -x "$YTDLP" ]; then
         YTDLP=
-        for p in /data/bin/yt-dlp /usr/local/bin/yt-dlp /usr/bin/yt-dlp; do
+        for p in /data/podium/bin/yt-dlp /data/bin/yt-dlp /usr/local/bin/yt-dlp /usr/bin/yt-dlp; do
             [ -x "$p" ] && { YTDLP=$p; break; }
         done
         [ -n "$YTDLP" ] || YTDLP=$(command -v yt-dlp 2>/dev/null || :)
@@ -470,12 +475,18 @@ rebuild_library() {
         fi
     fi
     disk=${PODIUM_DISK_DIR:-/data/podium/disk}
-    if [ -x /usr/bin/podium-library ] && [ -d "$disk" ]; then
-        /usr/bin/podium-library --ingest "$DEST" \
+    if [ -x "$LIBRARY" ] && [ -d "$disk" ]; then
+        # Touch first: a failed writer must invalidate too.
+        : > "$SYNC_STAMP" 2>/dev/null || :
+        if "$LIBRARY" --ingest "$DEST" \
             --views "${PODIUM_VIEWS:-/data/podium/library-views}" \
             "$disk" "${PODIUM_MANIFEST:-/data/podium/library.manifest}" \
-            /media/sd/Music /media/sd/Audiobooks || warn "library rebuild failed"
-        say "library rebuilt"
+            /media/sd/Music /media/sd/Audiobooks; then
+            say "library rebuilt"
+        else
+            warn "library rebuild failed"
+            return 1
+        fi
     else
         say "the library is rebuilt at the next start, while the iPod system is stopped"
     fi
@@ -500,7 +511,9 @@ sync_cmd() {
     for url in "$@"; do
         sync_one "$url" "$limit" "$dry" || return 1
     done
-    [ "$rebuild" = 1 ] && [ "$dry" = 0 ] && rebuild_library
+    if [ "$rebuild" = 1 ] && [ "$dry" = 0 ]; then
+        rebuild_library || return 1
+    fi
     return 0
 }
 
@@ -580,7 +593,9 @@ download_playlist_cmd() {
         [ -n "$vid" ] || continue
         sync_one "https://www.youtube.com/watch?v=$vid" "" 0 || warn "failed track $vid"
     done
-    [ "$rebuild" = 1 ] && rebuild_library
+    if [ "$rebuild" = 1 ]; then
+        rebuild_library || return 1
+    fi
     return 0
 }
 

@@ -75,15 +75,22 @@ Where to put a flag:
 | --- | --- |
 | `ssh_no` | SSH off over USB and Wi-Fi |
 | `ssh_usb_no` | SSH on Wi-Fi, off over USB |
+| `ssh_on` | SSH on both, overriding the negative files |
+| `wifi_ssh_guest` | keep Wi-Fi SSH up while a vPod owns USB (only lifts the guest suppression; `ssh_no` wins) |
 | neither | SSH on both |
+
+An image built with `--ssh-on` also carries `wifi_ssh_guest`, so the owner
+can reach the player over Wi-Fi while a guest has the USB port. Wi-Fi SSH is
+a separate listener from the platform's USB one; the switch only decides
+whether `podium-flags` holds it down during a guest.
 
 The Wi-Fi listener is a second Dropbear bound to the current `wlan0` IPv4
 address (`-p <address>:22`), so the USB listener (`10.42.0.1:22`, the platform's
 `S50dropbear` supervisor) is independent and can be stopped without a
 firewall. The watcher rebinds the Wi-Fi listener if DHCP changes the address.
 The stock USB supervisor is restarted by `S90conduit` after a conduit restart;
-`S90conduit` checks `podium-flags allow usb` before restarting it, and the
-watcher re-applies the flags, so a flag is not undone.
+it runs `podium-flags apply` first, and the watcher re-applies the flags, so a
+flag is not undone.
 
 The watcher is single-instance: it takes `/run/podium-flags.lock` with an
 atomic `mkdir` (and cleans a stale lock once its pid is dead).
@@ -257,17 +264,17 @@ synthetic 320x240 frame.
 
 ### Guest runtime build
 
-The guest runtime is built from `firmware/.cache/poc/runner-src`; it is the
-program deployed at `/data/podium/guest/runner-y2`, not part of the flashable
-package. These flags are the ones the deployment image was built with, so a
-rebuild changes only the source edits:
+The guest runtime is built from `firmware/runner` by `tools/build-poc.sh`; it
+is the program deployed at `/data/podium/guest/runner-y2`, not part of the
+flashable package. These flags are the ones the deployment image was built
+with, so a rebuild changes only the source edits:
 
 ```sh
 CC=firmware/.cache/tools/arm-gnu-toolchain-*/bin/arm-none-linux-gnueabihf-gcc
 $CC -std=gnu99 -O2 -marm -march=armv7-a -static -D_FILE_OFFSET_BITS=64 \
-    -I firmware/.cache/poc/runner-src -Wall \
+    -I firmware/runner -Wall \
     -Wl,-Ttext-segment=0x20000000 -Wl,-z,noseparate-code \
-    -o firmware/.cache/poc/runner-y2 firmware/.cache/poc/runner-src/*.c
+    -o firmware/.cache/poc/runner-y2 firmware/runner/*.c
 ```
 
 ARM mode is required: a Thumb build (`-mthumb`) crashes with SIGSEGV right
@@ -331,7 +338,7 @@ sums and flash scripts.
 
 The package writes only BOOTIMG, RECOVERY, ANDROID and USRDATA. Put the player
 in boot-ROM mode (power off, hold both volume buttons, connect USB) and run
-`flash-mtkclient.sh` from the package with `MTK` pointing at the local
+`flash-mtkclient.py` from the package with `MTK` pointing at the local
 mtkclient.
 
 After boot, the panel shows the conduit screen. SSH is `root@10.42.0.1` over
@@ -467,9 +474,6 @@ fix.
 - The emulator front end does not decode audio. The guest runtime and vPod
   seed are part of the flashable package; `podium-emulator-test` remains only a
   development harness for the panel/input seam.
-- The guest has not yet reached its first frame; it is still in early boot.
-  The observed bad-pc stop at `0x50503530` and the JIT's low-memory assumption
-  are tracked as the next runtime work.
 
 ### Where a tick and a trap go: `TICK_PROF=1`
 

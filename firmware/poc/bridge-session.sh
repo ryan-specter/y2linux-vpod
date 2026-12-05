@@ -17,17 +17,25 @@ BRIDGE=/run/podium-usb-bridge
 [ -e /dev/raw-gadget ] || insmod /data/podium/kmod/raw_gadget.ko
 
 paused=
-for p in /proc/[0-9]*; do
-    case "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" in
-    *"y2-platform service-daemon"*|*umtprd*)
-        kill -STOP "${p#/proc/}" 2>/dev/null && paused="$paused ${p#/proc/}"
-        ;;
-    esac
-done
+if [ -x /usr/bin/podium-port ]; then
+    # The arbiter remembers what it stopped and resumes exactly that; the
+    # local list below is only the fallback for a player without it.
+    /usr/bin/podium-port linux-pause >/dev/null 2>&1 || :
+else
+    for p in /proc/[0-9]*; do
+        case "$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" in
+        *"y2-platform service-daemon"*|*umtprd*)
+            kill -STOP "${p#/proc/}" 2>/dev/null && paused="$paused ${p#/proc/}"
+            ;;
+        esac
+    done
+fi
 
 restore() {
     trap - EXIT INT TERM
     rm -f "$BRIDGE"
+    [ -x /usr/bin/podium-port ] && /usr/bin/podium-port linux-resume >/dev/null 2>&1 || :
+    for p in $paused; do kill -CONT "$p" 2>/dev/null || :; done
     # The runtime releases the controller when the marker goes; give it time,
     # then bind, retrying while another service holds it.
     i=0
@@ -36,7 +44,6 @@ restore() {
         sleep 1
         i=$((i + 1))
     done
-    for p in $paused; do kill -CONT "$p" 2>/dev/null; done
     echo "-- session over $(date +%s) (udc $(cat "$G/UDC" 2>/dev/null))" >> "$L"
 }
 trap restore EXIT INT TERM

@@ -33,6 +33,26 @@
 #   wireless-start ID        start the sender; "ok" when it is streaming;
 #                            also airplay:HOST:PORT, cast:HOST:PORT, dlna:URL
 #   wireless-stop            stop the sender
+#   present                  mode<TAB>guest: the USB connection the layer gives
+#                            the foreground guest (computer, charge, dock,
+#                            serial or audio) and that guest (ipod, rockbox,
+#                            rockbox:<id>)
+#   present-set MODE         store that choice; an accessory mode is refused for
+#                            a system without accessory support (Rockbox has no
+#                            iAP dock and no iAP serial accessory), and audio
+#                            only when the kernel's UAC1 gadget function is
+#                            installed
+#   acc-state                mic<TAB>on|off, fm<TAB>on|off and freq<TAB>kHz, one
+#                            line each: the HLE accessories the layer presents
+#   acc-mic on|off           present (or withdraw) the microphone accessory
+#   acc-fm on|off [KHZ]      present the FM radio accessory, optionally tuned
+#
+# The USB connection and accessory choices are read by the runtime and by the
+# USB daemon, so the menu only has to write them:
+#   /data/podium/usb-present        computer | charge | dock | serial | audio
+#   /data/podium/accessory/mic      on | off
+#   /data/podium/accessory/fm       on|off, then the frequency in kHz
+# When /data cannot be written the same files are kept under /run/podium.
 #
 # Per-fork extension state. The guest firmware, Reborn and Rockbox still keep
 # their own settings where they always have; this script only puts our added
@@ -69,15 +89,96 @@ mkdir -p "$PODIUM_CONFIG_DIR"
 PODIUM_WIRELESS_DIR=${PODIUM_WIRELESS_DIR:-"$PODIUM_CONFIG_DIR/wireless"}
 export PODIUM_CONFIG_DIR PODIUM_WIRELESS_DIR
 ROUTE="$PODIUM_CONFIG_DIR/audio-route"
+BT_PREF=${PODIUM_BT_PREF:-/data/bluetooth/preferred-audio}
 WPA="wpa_cli -i wlan0"
 
 ok() { echo ok; exit 0; }
 fail() { printf 'error\t%s\n' "$*"; exit 1; }
 
+# The USB connection and accessory state the runtime reads. They are plain
+# files so every process sees the same choice without a daemon in the middle.
+PRESENT_FILE=${PODIUM_PRESENT_FILE:-/data/podium/usb-present}
+ACC_DIR=${PODIUM_ACCESSORY_DIR:-/data/podium/accessory}
+
+# The foreground guest as the capability table names it. The mode file is the
+# same one the front end and the config directories use, so an accessory the
+# running system cannot drive is refused here rather than stored and ignored.
+guest_now() {
+    gmode=${PODIUM_MODE:-$(cat /data/podium/mode 2>/dev/null | tr -d '\r\n')}
+    case "$gmode" in
+    ipod) printf 'ipod\n';;
+    rockbox|rockbox:*) printf '%s\n' "$gmode";;
+    '') printf 'ipod\n';;
+    *) printf '%s\n' "$gmode";;
+    esac
+}
+
+# Write a small state file atomically, falling back to /run/podium when the
+# /data tree is not writable yet (an early boot) or in a host test tree.
+state_write() {
+    file=$1; shift
+    dir=${file%/*}
+    if ! { mkdir -p "$dir" 2>/dev/null && printf '%s\n' "$@" > "$file.new.$$" 2>/dev/null; }; then
+        rm -f "$file.new.$$" 2>/dev/null || :
+        file="/run/podium/${file#/data/podium/}"
+        dir=${file%/*}
+        mkdir -p "$dir" 2>/dev/null || :
+        printf '%s\n' "$@" > "$file.new.$$" 2>/dev/null || return 1
+    fi
+    mv -f "$file.new.$$" "$file" 2>/dev/null || { rm -f "$file.new.$$"; return 1; }
+    return 0
+}
+
+# First line of a state file, or the given default.
+state_read() {
+    val=$(sed -n 1p "$1" 2>/dev/null | tr -d ' \r') || :
+    [ -n "${val:-}" ] && printf '%s\n' "$val" || printf '%s\n' "$2"
+}
+
 # Run bluetoothctl for one command; it ends by itself in non-interactive use.
 # A headset that is off or out of range must not hold the menu for a minute:
-# each command is bounded, and bt-connect gives up after two attempts.
-btctl() { timeout 10 bluetoothctl "$@" 2>/dev/null; }
+# each command is bounded, and bt-connect gives up quickly.
+btctl() { timeout 8 bluetoothctl "$@" 2>/dev/null; }
+
+# Pair using a transient Just-Works agent session so BlueZ SSP/consent prompts
+# are answered immediately instead of hanging until timeout. Cleans up its FIFO
+# and child process on normal exit or signal (e.g. Menu cancel).
+bt_pair_agent() {
+    target=$1
+    btctl scan off >/dev/null || :
+    pdir=$(mktemp -d /tmp/btpair.XXXXXX) || return 1
+    fifo="$pdir/in"
+    out="$pdir/out"
+    mkfifo "$fifo" || { rm -rf "$pdir"; return 1; }
+    : > "$out"
+    bpid=
+    cleanup_pair() {
+        exec 3>&- 2>/dev/null || :
+        [ -n "${bpid:-}" ] && kill "$bpid" 2>/dev/null || :
+        wait "${bpid:-}" 2>/dev/null || :
+        rm -rf "$pdir"
+    }
+    trap 'cleanup_pair; exit 143' TERM INT HUP
+    timeout 12 bluetoothctl <"$fifo" >"$out" 2>&1 &
+    bpid=$!
+    exec 3>"$fifo"
+    printf 'power on\npairable on\nagent NoInputNoOutput\ndefault-agent\npair %s\n' "$target" >&3
+    i=0
+    while [ "$i" -lt 16 ]; do
+        if grep -qiE 'pairing successful|alreadyexists|already paired|authentication|failed' "$out" 2>/dev/null; then
+            printf 'quit\n' >&3 2>/dev/null || :
+            break
+        fi
+        kill -0 "$bpid" 2>/dev/null || break
+        printf 'yes\n' >&3 2>/dev/null || break
+        sleep 0.5
+        i=$((i + 1))
+    done
+    cleanup_pair
+    trap - TERM INT HUP
+    info=$(btctl info "$target")
+    [ "$(info_field "$info" Paired)" = yes ]
+}
 
 # Device facts from "bluetoothctl info": the value of one "Key: value" line.
 info_field() { printf '%s\n' "$1" | sed -n "s/^[[:space:]]*$2: //p" | head -n1; }
@@ -88,6 +189,22 @@ route_set() {
     mkdir -p "${ROUTE%/*}"
     if [ -n "$1" ]; then printf '%s\n' "$1" > "$ROUTE.new" && mv -f "$ROUTE.new" "$ROUTE"
     else rm -f "$ROUTE"; fi
+}
+
+# The capture devices this board has: card 0 exposes the MT6627 tuner as
+# "FM Capture" and nothing else. Without the MT6323 codec driver
+# (docs/MICROPHONE-RE.md) there is no analog microphone path at all, so the
+# menu says so instead of presenting an accessory that would record silence.
+mic_available() {
+    [ -n "${PODIUM_MIC_CAPTURE:-}" ] && return 0
+    [ -s "$ACC_DIR/mic.pcm" ] && return 0
+    arecord -l 2>/dev/null | grep -q 'capture' || return 1
+    ! arecord -l 2>/dev/null | grep -q 'FM Capture'
+}
+fm_available() {
+    [ -n "${PODIUM_FM_CAPTURE:-}" ] && return 0
+    [ -s "$ACC_DIR/fm.pcm" ] && return 0
+    arecord -l 2>/dev/null | grep -q 'FM Capture'
 }
 
 case "${1:-}" in
@@ -130,7 +247,7 @@ bt-connect)
     # Already connected: the menu may be re-entered after the radio daemon or
     # the headphones reconnected by themselves. Do not wait on connect again.
     if [ "$(info_field "$info" Connected)" = yes ]; then
-        mkdir -p /data/bluetooth && printf '%s\n' "$addr" > /data/bluetooth/preferred-audio
+        mkdir -p "${BT_PREF%/*}" && printf '%s\n' "$addr" > "$BT_PREF"
         route_set "bluealsa:DEV=$addr,PROFILE=a2dp"
         ok
     fi
@@ -140,16 +257,21 @@ bt-connect)
         info=
     fi
     if [ "$(info_field "$info" Paired)" != yes ]; then
-        btctl pair "$addr" | grep -q -iE 'pairing successful|already' || {
-            # The device may need a moment after discovery; one retry.
-            sleep 2
-            btctl pair "$addr" | grep -q -iE 'pairing successful|already' ||
+        bt_pair_agent "$addr" || {
+            # The device may need a moment after discovery; one bounded retry.
+            sleep 1
+            bt_pair_agent "$addr" ||
                 fail "pairing failed: put the headphones in pairing mode and try again"
         }
     fi
     btctl trust "$addr" >/dev/null
+    # Some headsets auto-connect A2DP immediately after pairing/trusting;
+    # avoid kicking a fresh link with a redundant connect call.
+    info=$(btctl info "$addr")
     connected=
+    [ "$(info_field "$info" Connected)" = yes ] && connected=1
     for _ in 1 2; do
+        [ -n "$connected" ] && break
         btctl connect "$addr" | grep -q -iE 'connection successful|already connected' && { connected=1; break; }
         # Some controllers connect the audio link but report the attempt as
         # failed. Ask BlueZ for the state before retrying or giving up.
@@ -160,8 +282,7 @@ bt-connect)
     [ -n "$connected" ] ||
         fail "the headphones did not connect. Turn them on, keep them near the player, and check they are not connected to a phone."
     # Y2Linux's radio daemon reconnects the preferred audio device at power-on.
-    # Y2Linux's radio daemon reconnects the preferred audio device at power-on.
-    mkdir -p /data/bluetooth && printf '%s\n' "$addr" > /data/bluetooth/preferred-audio
+    mkdir -p "${BT_PREF%/*}" && printf '%s\n' "$addr" > "$BT_PREF"
     route_set "bluealsa:DEV=$addr,PROFILE=a2dp"
     ok;;
 bt-disconnect)
@@ -173,7 +294,7 @@ bt-forget)
     addr=${2:-}; [ -n "$addr" ] || fail usage
     btctl remove "$addr" >/dev/null
     case "$(cat "$ROUTE" 2>/dev/null)" in *"$addr"*) route_set "";; esac
-    [ "$(cat /data/bluetooth/preferred-audio 2>/dev/null)" = "$addr" ] && rm -f /data/bluetooth/preferred-audio
+    [ "$(cat "$BT_PREF" 2>/dev/null)" = "$addr" ] && rm -f "$BT_PREF"
     ok;;
 route)
     if [ $# -ge 2 ]; then route_set "$2"; ok; fi
@@ -281,6 +402,58 @@ wireless-start)
 wireless-stop)
     /usr/bin/podium-wireless --stop >/dev/null 2>&1 || :
     ok;;
+present)
+    printf '%s\t%s\n' "$(state_read "$PRESENT_FILE" computer)" "$(guest_now)";;
+present-set)
+    m=${2:-}; [ -n "$m" ] || fail usage
+    case "$m" in computer|charge|dock|serial|audio) ;; *) fail "unknown USB connection: $m";; esac
+    guest=$(guest_now)
+    case "$m:$guest" in
+    dock:rockbox|dock:rockbox:*)
+        fail "Rockbox has no iAP dock support; choose Computer, Charger or a Rockbox build with accessory code";;
+    serial:rockbox|serial:rockbox:*)
+        fail "Rockbox has no iAP serial support; choose Computer or Charger for this build";;
+    esac
+    if [ "$m" = audio ]; then
+        # The Y2 becomes a USB sound card to a computer: that is the kernel's
+        # UAC1 gadget function, built out of tree for this kernel and not
+        # always installed. Refuse rather than store a role nothing can serve.
+        [ -d /sys/kernel/config/usb_gadget/y2/functions/uac1.usb0 ] ||
+        [ -f /data/podium/kmod/usb_f_uac1.ko ] ||
+            fail "USB audio needs the uac1 gadget function; it is not installed"
+    fi
+    state_write "$PRESENT_FILE" "$m" || fail "could not save the USB connection"
+    ok;;
+acc-state)
+    printf 'mic\t%s\n' "$(state_read "$ACC_DIR/mic" off)"
+    printf 'fm\t%s\n' "$(state_read "$ACC_DIR/fm" off)"
+    freq=$(sed -n 2p "$ACC_DIR/fm" 2>/dev/null | tr -d ' \r') || :
+    printf 'freq\t%s\n' "${freq:-98500}"
+    mic_available && printf 'mic_available\t1\n' || printf 'mic_available\t0\n'
+    fm_available && printf 'fm_available\t1\n' || printf 'fm_available\t0\n';;
+acc-mic)
+    case "${2:-}" in on|off) ;; *) fail usage;; esac
+    if [ "$2" = on ] && ! mic_available; then
+        fail "no microphone source: this board has only the FM tuner until the MT6323 codec driver is built (name one with PODIUM_MIC_CAPTURE or $ACC_DIR/mic.pcm)"
+    fi
+    state_write "$ACC_DIR/mic" "$2" || fail "could not save the microphone state"
+    ok;;
+acc-fm)
+    case "${2:-}" in on|off) ;; *) fail usage;; esac
+    if [ "$2" = on ] && ! fm_available; then
+        fail "no FM source: install the MT6627 firmware or name one with PODIUM_FM_CAPTURE or $ACC_DIR/fm.pcm"
+    fi
+    freq=${3:-}
+    if [ -z "$freq" ]; then
+        # Keep the tuned station when only the switch changes.
+        prev=$(sed -n 2p "$ACC_DIR/fm" 2>/dev/null | tr -d ' \r') || :
+        case "${prev:-}" in ''|*[!0-9]*) freq=98500;; *) freq=$prev;; esac
+    else
+        case "$freq" in *[!0-9]*) fail "the frequency must be in kHz";; esac
+        [ ${#freq} -ge 4 ] || fail "the frequency must be in kHz"
+    fi
+    state_write "$ACC_DIR/fm" "$2" "$freq" || fail "could not save the FM radio state"
+    ok;;
 usb-state)
     port="Linux (MTP/SSH)"
     [ -f /run/podium-usb.guest ] && port="Guest ($(cat /run/podium-usb.guest 2>/dev/null))"
@@ -330,60 +503,6 @@ usb-export)
 library-sync)
     /usr/bin/iridium-vpod sync >/dev/null 2>&1 || fail "stop the active iPod guest first or unmount USB disk"
     ok;;
-yt-state)
-    tool=missing
-    [ -x /data/bin/yt-dlp ] || command -v yt-dlp >/dev/null 2>&1 && tool=ready
-    if [ -s /data/podium/youtube-token.json ] || [ -s /data/podium/youtube-cookies.txt ]; then
-        auth=signed-in
-    else
-        auth=public-only
-    fi
-    saved=$(wc -l < /data/podium/youtube-playlists.tsv 2>/dev/null | tr -d ' ')
-    printf '%s\t%s\t%s\n' "$tool" "$auth" "${saved:-0}"
-    ;;
-yt-login)
-    [ -x /usr/bin/podium-ytauth ] || fail "podium-ytauth not installed"
-    setsid /usr/bin/podium-ytauth login >/data/podium/logs/youtube-login.log 2>&1 </dev/null &
-    ok;;
-yt-login-state)
-    if [ -s /data/podium/youtube-token.json ]; then
-        printf 'authorized\t\t\n'
-        exit 0
-    fi
-    lf=/run/podium/youtube-login.json
-    if [ ! -s "$lf" ]; then
-        printf 'idle\t\t\n'
-        exit 0
-    fi
-    awk '
-        {
-            st = ""; code = ""; url = "";
-            if (match($0, /"state":"[^"]*"/)) st = substr($0, RSTART + 9, RLENGTH - 10);
-            if (match($0, /"user_code":"[^"]*"/)) code = substr($0, RSTART + 13, RLENGTH - 14);
-            if (match($0, /"verification_url":"[^"]*"/)) url = substr($0, RSTART + 20, RLENGTH - 21);
-            gsub(/\\\//, "/", url);
-            printf "%s\t%s\t%s\n", (st ? st : "idle"), code, url;
-        }
-    ' "$lf"
-    ;;
-yt-playlists)
-    /usr/bin/podium-ytauth playlists 2>/dev/null || fail "Sign in first with Sign in with code"
-    ;;
-yt-dl-playlist)
-    [ -n "${2:-}" ] || fail usage
-    setsid /usr/bin/podium-youtube download-playlist "$2" --rebuild >/data/podium/logs/youtube-sync.log 2>&1 </dev/null &
-    ok;;
-yt-search)
-    [ -n "${2:-}" ] || fail usage
-    /usr/bin/podium-youtube search --rebuild "$2" >/dev/null 2>&1 || fail "YouTube search download failed"
-    ok;;
-yt-url)
-    [ -n "${2:-}" ] || fail usage
-    /usr/bin/podium-youtube sync --rebuild "$2" >/dev/null 2>&1 || fail "YouTube download failed"
-    ok;;
-yt-sync)
-    setsid /usr/bin/podium-youtube sync-saved >/data/podium/logs/youtube-sync.log 2>&1 </dev/null &
-    ok;;
 *)
-    sed -n '2,32p' "$0" >&2; exit 2;;
+    sed -n '2,52p' "$0" >&2; exit 2;;
 esac

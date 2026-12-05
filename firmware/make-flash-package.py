@@ -19,8 +19,9 @@ USRDATA. Preloader, LK, partition tables, NVRAM, calibration, PROTECT and
 SECCFG are never part of it.
 
 The package is made from files the owner supplies (the Y2Linux release, an
-iPod Video IPSW and the Rockbox zip) and contains software made from that
-IPSW: it is for the owner's own player and is not for redistribution.
+iPod Video IPSW, the Rockbox zips and the reviewed radio firmware). The
+images and blobs stay outside source control; the owner publishes them as
+release assets.
 
 Usage:
     python3 firmware/make-flash-package.py \\
@@ -28,12 +29,13 @@ Usage:
         --ipsw iPod_25.1.3.ipsw --rockbox rockbox-ipodvideo-4.0.zip --out DIR
 
 Writes DIR/<release>-vpod/ (the folder to load in SP Flash Tool, with
-flash-mtkclient.py and VPOD-FLASH.md) and DIR/<release>-vpod.zip (the same
-folder, for Updater CE). Needs debugfs and e2fsck (e2fsprogs).
+flash-mtkclient.py, install.md and VPOD-FLASH.md) and DIR/<release>-vpod.zip
+(the same folder, for Updater CE). Needs debugfs and e2fsck (e2fsprogs).
 """
 from __future__ import annotations
 
 import argparse
+import atexit
 import datetime
 import hashlib
 import importlib.util
@@ -43,15 +45,47 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
+
+import boot_image_check
 
 HERE = Path(__file__).resolve().parent
 # The reviewed radio firmware extracted from the owner's stock image. It is
 # kept outside git with the other large inputs; a package must carry it so a
 # flashed player has Wi-Fi, Bluetooth and FM without a later system.img copy.
 RADIO_CACHE = HERE / ".cache" / "radiofw"
+def stage_wifi_guest(ssh_on: bool, explicit: bool) -> bool:
+    """Whether this image carries the in-guest Wi-Fi SSH switch.
+
+    SSH over Wi-Fi does not use the USB port: the Wi-Fi Dropbear is a separate
+    listener, so a guest that takes the controller with its own USB stack still
+    leaves it reachable. Keeping it up is therefore part of "SSH on", not a
+    second developer mode. An image that leaves SSH off must not get the switch
+    by itself, because ssh_no wins; an explicit --wifi-ssh-guest pre-stages the
+    preference for an image whose owner enables SSH later.
+    """
+    return bool(explicit or ssh_on)
+
+
+# What a package is for. "iridium" is the full selector (every system, the
+# desktop and Reborn). A preset only fills defaults: the explicit flags below
+# still decide, so a firmware porter can combine a single system with their own
+# splash and still add another Rockbox build.
+EXPERIENCE_PRESETS = {
+    "iridium": {},
+    "ipod": {"single": "ipod", "systems": "ipod", "no_desktop": True, "no_reborn": True,
+             "no_remote": True, "no_packages": True},
+    "rockbox": {"single": "rockbox", "systems": "rockbox", "no_desktop": True, "no_reborn": True,
+                "no_remote": True, "no_packages": True},
+    "desktop": {"single": "desktop", "systems": "desktop", "no_reborn": True},
+}
+# The panel's native frame, and the contract file the selector reads at boot.
+PANEL_WIDTH = 480
+PANEL_HEIGHT = 360
+EXPERIENCE_FILE = "data/podium/experience"
 # Homebrew installs e2fsprogs (debugfs, e2fsck) keg-only on macOS.
 for _extra in ("/opt/homebrew/opt/e2fsprogs/sbin", "/usr/local/opt/e2fsprogs/sbin"):
     if os.path.isdir(_extra) and _extra not in os.environ.get("PATH", ""):
@@ -101,7 +135,7 @@ def package_files(release: Path, output: Path) -> list[Path]:
              if p.is_file() and output not in p.parents
              and "__pycache__" not in p.parts
              and p.suffix != ".pyc" and p.name not in {".DS_Store", "SHA256SUMS"}}
-    names.update({Path("VPOD-FLASH.md"), Path("flash-mtkclient.py")})
+    names.update({Path("install.md"), Path("VPOD-FLASH.md"), Path("flash-mtkclient.py")})
     return [output / name for name in sorted(names, key=lambda p: p.as_posix())]
 
 
@@ -177,6 +211,69 @@ def debugfs(image: Path, script: str) -> None:
         raise SystemExit("debugfs failed:\n" + "\n".join(errors[:20]))
 
 
+DESKTOP_RO_DIR = "opt/iridium/desktop-ro"
+
+
+def stage_desktop_ro(stage: Path, desktop_tar: Path) -> int:
+    """Stage the desktop paths that live in the system image.
+
+    The desktop root is split because the 800 MB data image cannot hold the
+    release plus the whole desktop.  These paths are mounted into the
+    desktop by iridium-desktop at session start.  Directories, regular
+    files and symlinks keep their modes; inject() recreates the symlinks in
+    the image.  Returns the number of staged files and symlinks.
+    """
+    import iridium_data
+    dest = stage / DESKTOP_RO_DIR
+    n = 0
+
+    def prepare_parent(target: Path) -> None:
+        """Create the target's parents and keep its mount path traversable."""
+        target.parent.mkdir(parents=True, exist_ok=True)
+        parent = target.parent
+        while parent != dest and parent != parent.parent:
+            os.chmod(parent, 0o755)
+            parent = parent.parent
+    with tarfile.open(desktop_tar) as t:
+        for m in t:
+            name = m.name[2:] if m.name.startswith("./") else m.name
+            if not name.startswith("desktop/"):
+                continue
+            inner = name[len("desktop/"):]
+            if not any(inner == p.rstrip("/") or inner.startswith(p)
+                       for p in iridium_data.DESKTOP_RO_PATHS):
+                continue
+            if any(inner == p.rstrip("/") or inner.startswith(p)
+                   for p in iridium_data.STRIP_PREFIXES):
+                continue
+            if inner in iridium_data.OVERLAY_FILES:
+                continue
+            target = dest / inner
+            prepare_parent(target)
+            if m.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+                os.chmod(target, m.mode & 0o7777)
+            elif m.isreg():
+                target.write_bytes(t.extractfile(m).read())
+                os.chmod(target, m.mode & 0o7777)
+                n += 1
+            elif m.issym():
+                if target.exists() or target.is_symlink():
+                    target.unlink()
+                target.symlink_to(m.linkname)
+                n += 1
+    for rel, mode in iridium_data.OVERLAY_FILES.items():
+        if not any(rel == p.rstrip("/") or rel.startswith(p)
+                   for p in iridium_data.DESKTOP_RO_PATHS):
+            continue
+        target = dest / rel
+        prepare_parent(target)
+        target.write_bytes((iridium_data.OVERLAY_DIR / rel).read_bytes())
+        os.chmod(target, mode)
+        n += 1
+    return n
+
+
 def inject(image: Path, stage: Path, stamp: str) -> int:
     """Put the staged vPod files into the system image. Returns the count."""
     cmds, dirs, n = [], set(), 0
@@ -201,11 +298,19 @@ def inject(image: Path, stage: Path, stamp: str) -> int:
                 cmds.append(f'sif "{d}" uid 0')
                 cmds.append(f'sif "{d}" gid 0')
 
-    for src in sorted(p for p in stage.rglob("*") if p.is_file()):
+    for src in sorted(p for p in stage.rglob("*") if p.is_file() or p.is_symlink()):
         rel = src.relative_to(stage).as_posix()
         # The system parts go to their places; /data parts go to the seed.
         dst = "/" + rel if not rel.startswith("data/") else "/usr/share/podium/seed/" + rel[len("data/"):]
         mkdirs(dst)
+        if src.is_symlink():
+            # Desktop trees use symlinks (for example usr/share/xkeyboard-config-2
+            # -> X11/xkb); copying the target as a regular file would duplicate
+            # it and change what the desktop sees.
+            cmds += [f'rm "{dst}"', f'symlink "{dst}" "{os.readlink(src)}"',
+                     f'sif "{dst}" mode 0120777', f'sif "{dst}" uid 0', f'sif "{dst}" gid 0']
+            n += 1
+            continue
         mode = 0o100755 if src.stat().st_mode & 0o111 else 0o100644
         cmds += [f'rm "{dst}"', f'write "{src}" "{dst}"', f'sif "{dst}" mode 0{mode:o}',
                  f'sif "{dst}" uid 0', f'sif "{dst}" gid 0']
@@ -236,20 +341,31 @@ def inject(image: Path, stage: Path, stamp: str) -> int:
     # Copy via host temp file rather than debugfs "ln" because debugfs "rm" frees the inode.
     if (stage / "usr/libexec/reborn-splash").is_file() and exists("/usr/libexec/reborn-splash") and not exists("/usr/libexec/reborn-splash.y2linux"):
         orig_splash = stage.parent / "reborn-splash.y2linux"
-        subprocess.run(["debugfs", "-R", f'dump "/usr/libexec/reborn-splash" "{orig_splash}"', str(image)],
+        patched_splash = stage.parent / "reborn-splash.iridium"
+        src_path = "/usr/libexec/reborn-splash.y2linux" if exists("/usr/libexec/reborn-splash.y2linux") else "/usr/libexec/reborn-splash"
+        subprocess.run(["debugfs", "-R", f'dump "{src_path}" "{orig_splash}"', str(image)],
                        capture_output=True, check=True)
-        cmds += [f'write "{orig_splash}" "/usr/libexec/reborn-splash.y2linux"',
-                 'sif "/usr/libexec/reborn-splash.y2linux" mode 0100755',
-                 'sif "/usr/libexec/reborn-splash.y2linux" uid 0',
-                 'sif "/usr/libexec/reborn-splash.y2linux" gid 0']
+        if not exists("/usr/libexec/reborn-splash.y2linux"):
+            cmds += [f'write "{orig_splash}" "/usr/libexec/reborn-splash.y2linux"',
+                     'sif "/usr/libexec/reborn-splash.y2linux" mode 0100755',
+                     'sif "/usr/libexec/reborn-splash.y2linux" uid 0',
+                     'sif "/usr/libexec/reborn-splash.y2linux" gid 0']
+        sys.path.insert(0, str(HERE / "poc"))
+        import patch_reborn_splash
+        patched_splash.write_bytes(patch_reborn_splash.patch_bytes(orig_splash.read_bytes()))
+        cmds += [f'rm "/usr/libexec/reborn-splash"',
+                 f'write "{patched_splash}" "/usr/libexec/reborn-splash"',
+                 'sif "/usr/libexec/reborn-splash" mode 0100755',
+                 'sif "/usr/libexec/reborn-splash" uid 0',
+                 'sif "/usr/libexec/reborn-splash" gid 0']
 
     # Ensure build-mode toggles from a previous Iridium image do not persist
-    # across opposite flags (--no-owner-key vs --ssh-on / --keep-usb-network).
+    # across opposite flags (--no-owner-key vs --ssh-on / --wifi-ssh-guest).
     stale_rms = [
         'rm "/usr/share/podium/owner_key.pub"',
         'rm "/usr/share/podium/ssh_on"',
         'rm "/usr/share/podium/seed/podium/flags/manual/ssh_no"',
-        'rm "/usr/share/podium/seed/podium/usb-keep-network"',
+        'rm "/usr/share/podium/seed/podium/flags/manual/wifi_ssh_guest"',
     ]
 
     # "rm" of a file that is not there yet is reported but harmless: run the
@@ -383,31 +499,38 @@ if __name__ == "__main__":
     sys.exit(main())
 '''
 
-GUIDE = """# Iridium for Innioasis Y2 (built on Y2Linux & Reborn): flashing
+GUIDE = """# Iridium for Innioasis Y2 (built on Y2Linux & Reborn): first install
 
-This folder is an Iridium release (built on Y2Linux {version} and including
-Reborn, with credits in Settings -> About this player and on the boot splash)
-whose system image carries the vPod compatibility layer (iPod software and
-Rockbox), Gemini Voice/AI desktop tools, and modular self-repair (`iridium-repair`),
-built {date} from your own IPSW and Rockbox zip. It is for your own player only.
+This folder is a public Iridium first-install image built on Y2Linux {version}
+and including Reborn, with credits in Settings -> About this player and on the
+boot splash. It {experience}. It contains the vPod compatibility layer (the 5.5G iPod software
+and Rockbox), the Iridium desktop, the reviewed radio firmware and the
+verified ARM `yt-dlp`. It contains no owner SSH key. The Classic 6G/7G iPod
+software is not supported.
 
 What is written: BOOTIMG, RECOVERY, ANDROID (Y2ROOT.img) and USRDATA
-(Y2DATA.img), the same partitions as the plain Y2Linux release. Preloader,
-LK, the partition tables, NVRAM, calibration, PROTECT and SECCFG are never
-written. Read the release's install.md first: the steps are the same.
+(Y2DATA.img). Preloader, LK, the partition tables, NVRAM, calibration,
+PROTECT and SECCFG are never written.
+
+## Before you flash
+
+- SP Flash Tool v5.2032 with its bundled `MTK_AllInOne_DA.bin`, and a USB cable.
+- This folder, including `SHA256SUMS`; verify it first.
+- Nothing else. No Innioasis firmware package and no `system.img` are needed:
+  the reviewed Wi-Fi, Bluetooth and FM files are already in Y2ROOT.img.
 
 ## SP Flash Tool (Windows/Linux)
 
 Download tab, **Download Only** (never Format All, Firmware Upgrade or Write
 Memory). Load one of:
 
-* `MT6582_preserve_data_scatter.txt`: BOOTIMG and ANDROID only. Keeps /data
-  (settings, Wi-Fi, the radio firmware). Use this on a player that already
-  runs Y2Linux.
-* `MT6582_Android_scatter.txt`: the first install; also writes RECOVERY and
-  a fresh USRDATA (erases /data).
+* `MT6582_Android_scatter.txt`: the first install; writes BOOTIMG, RECOVERY,
+  ANDROID and a fresh USRDATA (erases /data).
+* `MT6582_preserve_data_scatter.txt`: later updates; BOOTIMG and ANDROID only,
+  keeping /data (settings, library and installed radio firmware).
 
-Click Download, then connect the switched-off Y2.
+Exactly those rows must be ticked; every other row must be unticked. Click
+Download, then connect the switched-off Y2.
 
 ## Innioasis Updater CE
 
@@ -428,18 +551,123 @@ reads and checks the targets without writing.) It works in one connection:
 it reads each target first and stops, with nothing written, unless it holds
 what that partition holds; every write is read back and compared.
 
-## First start & updates
+## First start
 
 The Iridium boot splash crediting Y2Linux & Reborn gives way to the selector
-(iPod / Rockbox / Desktop / Reborn). The first start copies vPod runtime
-files to /data/podium and snapshots Iridium's modular overlay into
-/data/iridium/overlay via `iridium-repair`. The packaged radio firmware is
-verified and installed by `S90conduit` on that same start: Wi-Fi, Bluetooth
-and FM work after the first boot, with no `system.img` to copy to the
-player. If an upstream Y2Linux/Reborn OTA overwrites rootfs components while
-retaining /data, `iridium-repair` restores Iridium's layer automatically
-without deleting upstream Reborn tools or new trust keys.
+(iPod / Rockbox / Desktop / Reborn). The first start copies the seed to
+`/data/podium` and snapshots Iridium's modular overlay into
+`/data/iridium/overlay` via `iridium-repair`.
+
+The same start runs the radio installer. Y2ROOT.img carries the nine reviewed
+files at `/usr/share/podium/seed/podium/radiofw/` with their `SHA256SUMS`.
+`S90conduit` copies the folder to `/data/podium/radiofw`, verifies every
+digest, and runs `y2-platform firmware install`. If that installer is absent
+it copies the complete set to `/data/firmware/mt6582` and
+`/data/firmware/mt6582/mt6627/`, then restarts the connectivity service. A
+mismatched file stops the install rather than leaving a broken radio. No
+`system.img` copy from a computer is required.
+
+This exact image was built and checked on the host, not booted here. The
+first-boot radio install and the radio's live operation are the remaining
+hardware checks; the image does not depend on a later `system.img` transfer.
+
+The verified ARM `yt-dlp` is at `/data/podium/bin/yt-dlp`, so YouTube downloads
+work without a separate install. `ffmpeg` is not included; without it the tool
+saves YouTube's playable M4A stream but cannot re-encode or embed cover art.
+
+SSH is off by default. Remove the `ssh_no` flag from the card or
+`/data/podium/flags/manual` to enable the Wi-Fi listener. An image built with
+`--ssh-on` also carries the in-guest switch, so Wi-Fi SSH stays up while a
+firmware owns the USB port (the listener is independent of the gadget). An
+image whose SSH is off can pre-stage the guest switch with `--wifi-ssh-guest`;
+it takes effect once the owner enables SSH (removing `ssh_no`), and Settings >
+**Wi-Fi SSH in guest** toggles it. No owner key is included.
+
+## Updates
+
+From now on, use the updater in the Iridium menu. A root-only update keeps
+/data, including the installed radio files. If an upstream Y2Linux/Reborn OTA
+replaces rootfs components, `iridium-repair` restores Iridium's layer without
+deleting upstream Reborn tools or new trust keys.
+
+## Recovery
+
+If the first boot stops in the rescue screen, turn the player off and check
+that exactly BOOTIMG, RECOVERY, ANDROID and USRDATA were written. Never use
+Format All + Download, Firmware Upgrade or Write Memory. The recovery image and
+`recovery.md` in this folder are the way back without touching the preloader,
+NVRAM or calibration.
 """
+
+
+def write_splash(stage: Path, source: Path) -> None:
+    """Convert a 4:3 240p-360p image into the panel's raw boot splash.
+
+    The front end reads /data/podium/splash.fb as 480x360 little-endian BGRA,
+    the same byte order the panel takes, so the image is scaled here instead of
+    decoding a PNG in C. The source must be 4:3 within a pixel and 240-360
+    lines tall; larger 4:3 images are scaled down, never cropped. The original
+    is kept beside the raw frame for the owner. Pillow is imported only when a
+    splash is requested, so every other build needs no extra dependency.
+    """
+    try:
+        from PIL import Image
+    except ImportError as exc:      # the message names the one optional package
+        raise SystemExit("a splash image needs Pillow: python3 -m pip install pillow") from exc
+    with Image.open(source) as im:
+        w, h = im.size
+        if abs(w * 3 - h * 4) > 4 or not 240 <= h <= 360:
+            raise SystemExit(f"{source}: {w}x{h} is not a 4:3 image 240-360 lines tall")
+        frame = im.convert("RGB").resize((PANEL_WIDTH, PANEL_HEIGHT), Image.LANCZOS)
+    r, g, b = frame.split()
+    alpha = Image.new("L", frame.size, 255)
+    bgra = Image.merge("RGBA", (b, g, r, alpha)).tobytes()
+    dst = stage / "data/podium/splash.fb"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(bgra)
+    (stage / "data/podium/splash.png").write_bytes(source.read_bytes())
+
+
+def stage_experience(stage: Path, *, single: str, label: str | None, systems: str,
+                     desktop: bool, reborn: bool, splash: bool,
+                     features: dict[str, bool] | None = None) -> None:
+    """Write the experience contract the selector reads at boot.
+
+    The     file is key=value lines. Missing keys keep the full Iridium behaviour,
+    so a package without it is unchanged. `single` names the system to boot
+    straight into; the selector then offers that one entry, worded "Restart
+    <label>", instead of a system picker. `systems` is a comma list of allowed
+    modes: a mode matches whole or as the prefix before ':', which is how a
+    package hides a system it did not stage an image for. A lone `single`
+    narrows that list to its own mode, so the documented flag cannot leave a
+    picker behind. `desktop=no` also removes the desktop and VNC rows from
+    Settings. The file is a default the owner can edit on the player; the
+    next boot reads it.
+
+    `features` adds one yes/no line per build feature (remote, packages,
+    youtube, wireless). `remote=no` seals the firmware: podium-flags never
+    starts SSH, whatever flag files are present, and Settings shows no SSH or
+    VNC rows. The other keys only remove menu rows.
+    """
+    if single and not systems:
+        systems = single
+    path = stage / EXPERIENCE_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["# Written by the package builder. Edit on the player; read at boot."]
+    if single:
+        lines.append(f"single={single}")
+    if label:
+        lines.append(f"label={label}")
+    if systems:
+        lines.append(f"systems={systems}")
+    lines.append(f"desktop={'yes' if desktop else 'no'}")
+    lines.append(f"reborn={'yes' if reborn else 'no'}")
+    for key, on in (features or {}).items():
+        lines.append(f"{key}={'yes' if on else 'no'}")
+    if splash:
+        lines.append(f"splash=splash.fb")
+    path.write_text("\n".join(lines) + "\n")
+    path.chmod(0o644)
 
 
 def main() -> int:
@@ -459,8 +687,10 @@ def main() -> int:
                     help="public release: install no SSH key (owners add their own later)")
     ap.add_argument("--ssh-on", action="store_true",
                     help="keep SSH enabled on first boot (default: off, with the removable ssh_no flag)")
-    ap.add_argument("--keep-usb-network", action="store_true",
-                    help="development: keep the USB network (SSH) beside the drive in disk mode")
+    ap.add_argument("--wifi-ssh-guest", action="store_true",
+                    help="keep Wi-Fi SSH up while a vPod guest owns USB (implied by "
+                         "--ssh-on; on an SSH-off image this stages the preference for "
+                         "when the owner enables SSH)")
     ap.add_argument("--radio-firmware", type=Path, metavar="SYSTEM_IMG_OR_DIR",
                     help="the stock Innioasis system.img, or a directory of reviewed radio "
                          "files with SHA256SUMS; defaults to firmware/.cache/radiofw")
@@ -468,7 +698,8 @@ def main() -> int:
                     help="override the requirement that staged /data/podium/radiofw verify cleanly")
     ap.add_argument("--desktop-root", type=Path, metavar="TAR",
                     help="the Iridium desktop's root (a tar of ./desktop with numeric owners): "
-                         "the data image (Y2DATA.img) then carries it at /data/iridium/desktop")
+                         "Y2ROOT.img carries /usr/share and libLLVM under /opt/iridium/desktop-ro, "
+                         "and Y2DATA.img carries the writable rest at /data/iridium/desktop")
     ap.add_argument("--iridium-revision", type=int, default=1, metavar="N",
                     help="Iridium's revision on this Y2Linux release (1-99): the update "
                          "sequence is the release's plus N, so raise it for every build "
@@ -479,14 +710,87 @@ def main() -> int:
     ap.add_argument("--update-notes", default="", help="short notes shown with the update")
     ap.add_argument("--youtube-oauth", type=Path, metavar="JSON",
                     help="owner OAuth 2.0 client JSON staged at data/podium/youtube-oauth.json (0600)")
+    ap.add_argument("--experience", choices=sorted(EXPERIENCE_PRESETS), default="iridium",
+                    help="target experience; a preset fills the defaults below (default: iridium)")
+    ap.add_argument("--single", metavar="MODE",
+                    help="boot straight into MODE (ipod, rockbox, rockbox:<id>, desktop, linux); "
+                         "the menu then offers only 'Restart <label>'")
+    ap.add_argument("--label", metavar="TEXT",
+                    help="name shown on the Restart row and the boot splash")
+    ap.add_argument("--systems", metavar="LIST",
+                    help="comma list of modes this package may start (default: all installed)")
+    ap.add_argument("--no-desktop", action="store_true",
+                    help="hide and do not stage the Linux desktop (no VNC settings either)")
+    ap.add_argument("--no-reborn", action="store_true", help="hide Reborn from the selector")
+    remote = ap.add_mutually_exclusive_group()
+    remote.add_argument("--no-remote", action="store_true",
+                        help="seal the firmware: SSH and VNC can never be turned on, and no "
+                             "SSH key is installed (default for the ipod and rockbox presets)")
+    remote.add_argument("--remote", action="store_true",
+                        help="allow SSH and VNC even with a preset that seals them")
+    ap.add_argument("--no-packages", action="store_true",
+                    help="hide the desktop's package keeper (default for ipod and rockbox)")
+    ap.add_argument("--no-youtube", action="store_true",
+                    help="hide the YouTube downloader")
+    ap.add_argument("--no-wireless-audio", action="store_true",
+                    help="hide AirPlay/DLNA/Cast audio streaming")
+    ap.add_argument("--no-experience", action="store_true",
+                    help="stage no experience contract (the legacy full-Iridium behaviour)")
+    ap.add_argument("--splash", type=Path, metavar="IMAGE",
+                    help="a 4:3 240p-360p image shown until the packaged system boots")
+    ap.add_argument("--osos", type=Path, metavar="FILE",
+                    help="a decrypted, unpacked iPod OS image (0xFF byte 0x01) for a firmware porter")
+    ap.add_argument("--firmware", type=Path, metavar="FILE",
+                    help="the matching unpacked iPod firmware image, with --osos")
+    ap.add_argument("--identity", metavar="NAME",
+                    help="identity written for an unpacked firmware (default: detected from it)")
+    ap.add_argument("--package-name", metavar="NAME",
+                    help="folder and zip name (default: derived from the release); useful for a "
+                         "firmware package that is not called Iridium")
     args = ap.parse_args()
-    if not args.seed_dir and (not args.ipsw or not args.rockbox):
-        ap.error("pass either --seed-dir or both --ipsw and --rockbox")
+    preset = EXPERIENCE_PRESETS[args.experience]
+    single = args.single or preset.get("single", "")
+    systems = args.systems or preset.get("systems", "")
+    if single and not systems:
+        systems = single
+    # A preset hides the desktop for a firmware-only image, but an explicit
+    # --desktop-root is the stronger statement: the caller staged one on
+    # purpose, so include it unless --no-desktop says otherwise.
+    desktop = not (args.no_desktop or
+                   (preset.get("no_desktop", False) and not args.desktop_root))
+    reborn = not (args.no_reborn or preset.get("no_reborn", False))
+    # A firmware-only package carries no desktop, so its root is not staged.
+    desktop_root = args.desktop_root if desktop else None
+    remote_ok = args.remote or not (args.no_remote or preset.get("no_remote", False))
+    features = {
+        "remote": remote_ok,
+        "packages": desktop and not (args.no_packages or preset.get("no_packages", False)),
+        "youtube": not args.no_youtube,
+        "wireless": not args.no_wireless_audio,
+    }
+    if not remote_ok and (args.ssh_on or args.wifi_ssh_guest):
+        ap.error("--ssh-on/--wifi-ssh-guest need remote access: drop --no-remote "
+                 "(or pass --remote with this preset)")
+    if not remote_ok and args.no_experience:
+        ap.error("a sealed firmware needs its experience contract: drop --no-experience")
+    if not features["youtube"] and args.youtube_oauth:
+        ap.error("--youtube-oauth with --no-youtube stages a credential nothing uses")
+    ssh_on = remote_ok and (args.ssh_on or preset.get("ssh_on", False))
+    # A guest owns the USB port, so its session has no USB SSH. An image that
+    # keeps SSH on therefore also keeps the independent Wi-Fi listener up
+    # during a guest; an SSH-off image stays off unless the caller asks.
+    wifi_ssh_guest = stage_wifi_guest(
+        ssh_on, args.wifi_ssh_guest or preset.get("wifi_ssh_guest", False))
+    unpacked = bool(args.osos or args.firmware)
+    if unpacked != bool(args.osos and args.firmware):
+        ap.error("--osos and --firmware go together")
+    if not args.seed_dir and not args.ipsw and not unpacked and not args.rockbox:
+        ap.error("pass --seed-dir, or an iPod image (--ipsw, or --osos with --firmware), "
+                 "or --rockbox, or both")
+    if not args.seed_dir and not args.ipsw and not unpacked and single == "ipod":
+        ap.error("an ipod-only experience needs --ipsw or --osos/--firmware")
 
     release = args.release.resolve()
-    starts = check_release(release)
-    manifest = json.loads((release / "manifest.json").read_text())
-    version = manifest.get("release_version", "unknown")
     # Iridium-<version>-first-flash: handle both Y2Linux-*-first-install and
     # re-packaging an earlier Iridium-*-rN-first-flash input folder cleanly.
     name = re.sub(r"-r\d+-first-flash$", f"-r{args.iridium_revision}-first-flash", release.name)
@@ -494,9 +798,36 @@ def main() -> int:
         "-first-install", f"-r{args.iridium_revision}-first-flash")
     if name == release.name:
         name += f"-r{args.iridium_revision}-first-flash"
-    out = args.out.resolve() / name
-    if out.exists():
-        raise SystemExit(f"{out} exists: remove it first")
+    if args.package_name:
+        # A porter's package is not "Iridium"; keep the name safe for a folder
+        # and a zip, and refuse one that sanitises to nothing.
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", args.package_name).strip("-.")
+        if not name:
+            raise SystemExit("--package-name has no letters or digits")
+    out_root = args.out.resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+    final_out = out_root / name
+    final_zip = out_root / (name + ".zip")
+    if final_out.exists():
+        raise SystemExit(f"{final_out} exists: remove it first")
+    if final_zip.exists():
+        raise SystemExit(f"{final_zip} exists: remove it first")
+    # Build in a hidden sibling.  The folder and ZIP only receive their real
+    # names after boot_image_check has accepted every byte, so a failed
+    # verification cannot leave something a user might flash.
+    staging = Path(tempfile.mkdtemp(prefix=f".{name}.building-", dir=out_root))
+    out = staging / name
+    published = False
+
+    def _discard_staging() -> None:
+        if not published:
+            shutil.rmtree(staging, ignore_errors=True)
+
+    atexit.register(_discard_staging)
+
+    starts = check_release(release)
+    manifest = json.loads((release / "manifest.json").read_text())
+    version = manifest.get("release_version", "unknown")
 
     inst = load_installer()
     missing = [str(src) for src, _, _ in inst.BUILT if not src.exists()]
@@ -509,29 +840,53 @@ def main() -> int:
         if args.seed_dir:
             inst.stage_from_seed(stage, args.seed_dir)
         else:
-            osos, firmware = inst.from_ipsw(args.ipsw)
-            inst.put(stage, "data/podium/guest/osos.bin", osos, 0o644)
-            inst.put(stage, "data/podium/guest/firmware.bin", firmware, 0o644)
-            inst.put(stage, "data/podium/guest/identity",
-                     f"{inst.detect_ipsw_identity(firmware)}\n".encode(), 0o644)
-            inst.put(stage, "data/podium/rb/rockbox.bin", inst.from_rockbox(args.rockbox, stage), 0o644)
+            if args.ipsw:
+                osos, firmware = inst.from_ipsw(args.ipsw)
+            elif unpacked:
+                osos = args.osos.read_bytes()
+                firmware = args.firmware.read_bytes()
+            else:
+                osos = firmware = None
+            if osos is not None and firmware is not None:
+                inst.put(stage, "data/podium/guest/osos.bin", osos, 0o644)
+                inst.put(stage, "data/podium/guest/firmware.bin", firmware, 0o644)
+                identity = args.identity or inst.detect_ipsw_identity(firmware)
+                inst.put(stage, "data/podium/guest/identity",
+                         f"{identity}\n".encode(), 0o644)
+            if args.rockbox:
+                inst.put(stage, "data/podium/rb/rockbox.bin",
+                         inst.from_rockbox(args.rockbox, stage), 0o644)
         inst.stage_rockbox_builds(stage, args.rockbox_build)
         for src, rel, mode in inst.staged_files():
             inst.put(stage, rel, src.read_bytes(), mode)
-        splash_bin = Path(__file__).resolve().parent / "poc" / "iridium-splash"
-        if splash_bin.is_file():
-            inst.put(stage, "usr/libexec/reborn-splash", splash_bin.read_bytes(), 0o755)
+        if args.splash:
+            write_splash(stage, args.splash)
+        if not args.no_experience:
+            stage_experience(stage, single=single, label=args.label, systems=systems,
+                             desktop=desktop, reborn=reborn,
+                             splash=bool(args.splash), features=features)
         pub_key = Path(__file__).resolve().parent / "iridium-release.pub"
         if pub_key.is_file():
             inst.put(stage, "usr/share/podium/iridium-release.pub", pub_key.read_bytes(), 0o644)
-        if not args.no_owner_key:       # a public package carries nobody's key
+        # A public package carries nobody's key, and a sealed one has no SSH to
+        # use it with.
+        if not args.no_owner_key and remote_ok:
             inst.stage_owner_key(stage, args.key)
         # SSH is off by default. The flag is a normal file on the card/disk, so
         # it can be removed over MTP or disk mode when a developer needs SSH.
-        if args.ssh_on:
+        if ssh_on:
             inst.put(stage, "usr/share/podium/ssh_on", b"", 0o644)
         else:
             inst.put(stage, "data/podium/flags/manual/ssh_no", b"", 0o644)
+        # A guest owns the USB port, so its session has no USB SSH. Wi-Fi SSH
+        # during a guest is a developer aid (watching a sync or debugging a
+        # firmware that holds the port); a regular player leaves it off and
+        # can turn it on in Settings > Wi-Fi SSH in guest.
+        wifi_guest_path = stage / "data/podium/flags/manual/wifi_ssh_guest"
+        if wifi_ssh_guest:
+            inst.put(stage, "data/podium/flags/manual/wifi_ssh_guest", b"", 0o644)
+        elif wifi_guest_path.exists():
+            wifi_guest_path.unlink()
         radio_source = args.radio_firmware
         if radio_source is None and RADIO_CACHE.is_dir():
             radio_source = RADIO_CACHE
@@ -563,11 +918,12 @@ def main() -> int:
                 if not fpath.is_file() or sha256(fpath) != digest:
                     raise SystemExit(f"radio firmware verification failed: {fpath}")
             print("radiofw: SHA256SUMS verified")
-        if args.keep_usb_network:
-            inst.put(stage, "data/podium/usb-keep-network", b"", 0o644)
         if args.youtube_oauth:
             inst.put(stage, "data/podium/youtube-oauth.json",
                      args.youtube_oauth.read_bytes(), 0o600)
+        if desktop_root:
+            ro_files = stage_desktop_ro(stage, desktop_root.resolve())
+            print(f"desktop system-image split: {ro_files} files in /{DESKTOP_RO_DIR}")
         h = hashlib.sha256()
         for p in sorted(stage.rglob("*")):
             if p.is_file():
@@ -594,10 +950,13 @@ def main() -> int:
 
     # The desktop goes into the data image, so it is there at the first boot.
     data_note = None
-    if args.desktop_root:
+    if desktop_root:
         import iridium_data
-        a, b = iridium_data.build(release / "Y2DATA.img", args.desktop_root.resolve(), out / "Y2DATA.img")
-        data_note = f"{b} desktop entries at /data/iridium/desktop"
+        a, b = iridium_data.build(
+            release / "Y2DATA.img", desktop_root.resolve(), out / "Y2DATA.img",
+            iridium_data.DESKTOP_RO_PATHS)
+        data_note = (f"{b} desktop entries at /data/iridium/desktop; "
+                     f"/usr/share and libLLVM in the system image")
         print(f"Y2DATA.img: {a} release entries + {data_note}")
 
     # The repacked images differ in both digest and length from the release
@@ -624,18 +983,46 @@ def main() -> int:
         size = (out / f).stat().st_size
         rows.append(f"{part} {f} {hex(starts[part])} {hex(size)} {kind}")
     (out / "flash-mtkclient.py").write_text(MTKCLIENT.replace("%ROWS%", "\n".join(rows)))
-    (out / "VPOD-FLASH.md").write_text(GUIDE.format(version=version, date=datetime.date.today()))
+    guide = GUIDE.format(version=version, date=datetime.date.today(),
+                         experience=(f"boots straight into {single}. Hold Menu for 1.5 s "
+                                     f"to reach the Iridium menu, which offers Restart "
+                                     f"{args.label or single}, radio, networking, USB and SSH"
+                                     if single else
+                                     "starts the Iridium selector, where a system is chosen"))
+    # The upstream release folder carries its own install.md, whose radio step
+    # asks for a system.img copy. The Iridium image seeds that firmware itself,
+    # so replace the user-facing guide instead of leaving two contradictory
+    # instructions in the same folder.
+    (out / "install.md").write_text(guide)
+    (out / "VPOD-FLASH.md").write_text(guide)
 
     files = package_files(release, out)
     (out / "SHA256SUMS").write_text("".join(f"{sha256(p)}  {p.relative_to(out).as_posix()}\n" for p in files))
-    print(f"{out}: {n} vPod files in Y2ROOT.img ({stamp}), checks clean")
+    z = None
     if not args.no_zip:
         z = out.parent / (name + ".zip")
         with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
             for p in [*files, out / "SHA256SUMS"]:
                 if p.is_file():
                     zf.write(p, f"{name}/{p.relative_to(out).as_posix()}")
+    # Never hand a package to a flasher just because its hashes agree: the
+    # boot and recovery headers, payload boundaries, ramdisk and manifest must
+    # all describe the bytes that are actually in the folder.
+    try:
+        boot_image_check.verify(release, out, z)
+    except boot_image_check.CheckError as exc:
+        raise SystemExit("boot-image verification failed:\n" + str(exc))
+    out.rename(final_out)
+    out = final_out
+    if z:
+        z.rename(final_zip)
+        z = final_zip
+    published = True
+    shutil.rmtree(staging, ignore_errors=True)
+    print(f"{out}: {n} vPod files in Y2ROOT.img ({stamp}), checks clean")
+    if z:
         print(f"{z}: {z.stat().st_size / 1e6:.0f} MB")
+    print("boot images: BOOTIMG and RECOVERY verified at the byte level")
     if args.update_key:
         # The same three images, signed for the update channel.
         upd = out.parent / name.replace("-first-flash", "-update")

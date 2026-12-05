@@ -1,11 +1,12 @@
 #!/bin/sh
 # fetch-youtube-tools: put the ARM yt-dlp the player runs into the build cache.
 #
-# Downloads yt-dlp's own ARMv7 release (a static program, no Python on the
-# player) from its GitHub releases, checks it against the SHA-256 digest the
+# Downloads yt-dlp's own ARMv7 release (a single-file program, no Python on
+# the player) from its GitHub releases, checks it against the SHA-256 digest the
 # same API publishes, and installs it at
 # firmware/.cache/media-tools/yt-dlp. install-vpod.py and
-# make-flash-package.py stage that file as /data/bin/yt-dlp when it exists.
+# make-flash-package.py stage that file as /data/podium/bin/yt-dlp when it
+# exists, inside the seed that S90conduit installs on first boot.
 #
 # ffmpeg is not fetched: there is no upstream static ARMv7 build whose digest
 # this script can check. Put one in /data/bin/ffmpeg yourself if you want
@@ -83,4 +84,4 @@ print(json.load(open(sys.argv[1])).get("tag_name", "unknown"))
 PY
 )
 echo "fetch-youtube-tools: $dest ($version)"
-echo "fetch-youtube-tools: the package builders now stage it as /data/bin/yt-dlp"
+echo "fetch-youtube-tools: the package builders now stage it as /data/podium/bin/yt-dlp"

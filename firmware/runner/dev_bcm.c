@@ -200,8 +200,10 @@ static void send_scanout(void) {
     uint32_t bpp = bcm.scan_format == VC_FORMAT_RGBA32 ? 4 : 2;
     if (!g_dev_replay && bcm.scan_width && bcm.scan_height && bcm.scan_width <= 1024 &&
         bcm.scan_stride >= bcm.scan_width * bpp &&
-        (uint64_t)bcm.scan_addr + (uint64_t)bcm.scan_stride * bcm.scan_height <= BCM_MEM_SIZE)
+        (uint64_t)bcm.scan_addr + (uint64_t)bcm.scan_stride * bcm.scan_height <= BCM_MEM_SIZE) {
+        g_frame_presented = 1;
         frameout_send(bcm_mem + bcm.scan_addr, bcm.scan_width, bcm.scan_height, bcm.scan_stride, bpp);
+    }
 }
 
 /* After a snapshot load the firmware draws only when the screen changes:

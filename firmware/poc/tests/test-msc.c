@@ -17,6 +17,12 @@ static void run_req_sense(msc_ctx_t *ctx, int lun_idx, uint8_t *sense_out) {
 }
 
 int main(void) {
+    /* The FunctionFS strings write returns EINVAL if the table has any byte
+     * after the last string. The inner language record used to be padded to
+     * 14 bytes, leaving one trailing byte; this keeps that regression out. */
+    assert(sizeof(struct msc_ffs_strings) == 29);
+    assert(offsetof(struct msc_ffs_strings, lang0.str1) == 18);
+
     char tmpdir[] = "/tmp/podium-msc-test-XXXXXX";
     assert(mkdtemp(tmpdir) != NULL);
 

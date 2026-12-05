@@ -1,0 +1,268 @@
+#!/bin/sh
+# iridium-library: keep one iPod library for every experience.
+#
+# The vPod data volume is the library store: iPod_Control/Music holds the
+# files and iPod_Control/iTunes/iTunesDB is the index the retail iPod software
+# reads. Rockbox and its forks read the same folder tree; Reborn and the
+# desktop see it through iridium-vpod's bind mount; MTP serves the same path.
+#
+# This service adds the missing half of drag-and-drop:
+#
+#   * files put in <vPod>/Import (by a file manager, MTP, or a downloader) are
+#     moved into iPod_Control/Music/F00;
+#   * the existing files are scanned in place and iTunesDB is rebuilt with the
+#     exact paths, without copying or renaming anything;
+#   * Art.../Album/Genre/All symlink views are refreshed on the Linux side.
+#
+# It never writes while a guest runtime is active: the guest owns the volume
+# then (podium-usbd / iridium-vpod unshare it), and changing the database
+# underneath the running iPod would be unsafe. The watcher simply waits for
+# the next menu/desktop interval.
+#
+# Usage: iridium-library [sync|watch|status|stop]
+# Log:   /data/podium/logs/library.log
+set -u
+
+SHARE=${IRIDIUM_SHARE:-/media/internal/music}
+DESKTOP_VPOD=${IRIDIUM_DESKTOP_VPOD:-/data/iridium/desktop/media/iPod}
+REBORN_VPOD=${IRIDIUM_REBORN_VPOD:-/data/music/iPod}
+VIEWS=${IRIDIUM_VIEWS:-/data/music/views}
+MANIFEST=${IRIDIUM_MANIFEST:-/data/podium/library.manifest}
+STATE=${IRIDIUM_LIBRARY_STATE:-/data/podium/library-broker.tsv}
+# Advanced whenever this service actually writes a volume. A guest snapshot
+# from before the write must not resume over the rebuilt iTunesDB; the drive's
+# block-device mtime cannot show the change. The watcher leaves the marker
+# alone on passes where the builder skipped its work.
+SYNC_STAMP=${IRIDIUM_SYNC_STAMP:-/data/podium/vpod-sync.stamp}
+BACKUP=${IRIDIUM_BACKUP:-/data/podium/backup}
+RUN=${IRIDIUM_RUN:-/data/podium/run}
+LOG=${IRIDIUM_LIBRARY_LOG:-/data/podium/logs/library.log}
+PIDFILE="$RUN/library.pid"
+LOCK="$RUN/library.lock"
+TOOL=${PODIUM_LIBRARY_BIN:-/usr/bin/podium-library}
+
+log() {
+    mkdir -p "${LOG%/*}" 2>/dev/null || :
+    echo "$(date '+%F %T') $*" >> "$LOG"
+}
+
+# The vPod data volume, wherever the current experience exposes it.
+find_mount() {
+    for d in "$SHARE" "$DESKTOP_VPOD" "$REBORN_VPOD"; do
+        if [ -d "$d/iPod_Control/Music" ] || [ -d "$d/Music" ]; then
+            printf '%s\n' "$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+guest_running() {
+    pidof runner-y2 >/dev/null 2>&1 && return 0
+    pidof podium-emulator >/dev/null 2>&1 && return 0
+    return 1
+}
+
+# Take the single writer lock. A watcher and a menu action must never rebuild
+# the same database at once. The lock is a directory, atomic on FAT/ext4.
+take_lock() {
+    mkdir -p "$RUN" 2>/dev/null || :
+    mkdir "$LOCK" 2>/dev/null
+}
+
+drop_lock() {
+    rmdir "$LOCK" 2>/dev/null || :
+}
+
+# Move supported files out of the import folder, distributing across F00..F49
+# so no single FAT32 folder gets thousands of entries. A failed move leaves
+# the source file untouched for the next pass.
+import_drop() {
+    mount=$1
+    imp="$mount/Import"
+    mkdir -p "$imp" "$mount/Music" "$mount/iPod_Control/Music" 2>/dev/null || return 0
+    idx=0
+    find "$imp" -type f 2>/dev/null | while IFS= read -r f; do
+        base=${f##*/}
+        case "$base" in
+            *.mp3|*.MP3|*.m4a|*.M4A|*.m4b|*.M4B|*.wav|*.WAV) ;;
+            *) continue ;;
+        esac
+        [ -s "$f" ] || continue
+        bucket=$(printf 'F%02d' $((idx % 50)))
+        idx=$((idx + 1))
+        destdir="$mount/iPod_Control/Music/$bucket"
+        mkdir -p "$destdir" 2>/dev/null || continue
+        target="$destdir/$base"
+        if [ -e "$target" ]; then
+            target="$destdir/$(date +%s)-$base"
+        fi
+        if mv -f "$f" "$target" 2>/dev/null; then
+            log "imported $base -> $bucket"
+        else
+            log "could not import $base"
+        fi
+    done
+    # Remove the now-empty nested folders from a dragged folder; never remove
+    # the Import folder itself, which is the visible drop target.
+    find "$imp" -mindepth 1 -type d -empty -delete 2>/dev/null || :
+}
+
+backup_db() {
+    db="$1/iPod_Control/iTunes/iTunesDB"
+    [ -s "$db" ] || return 0
+    mkdir -p "$BACKUP" 2>/dev/null || return 0
+    cp -f "$db" "$BACKUP/iTunesDB.$(date +%Y%m%d-%H%M%S)" 2>/dev/null || return 0
+    # Keep the five newest backups. ls -t is available in the platform shell.
+    ls -1t "$BACKUP"/iTunesDB.* 2>/dev/null | tail -n +6 | while IFS= read -r old; do
+        rm -f "$old"
+    done
+}
+
+# Rebuild one mounted volume. A zero-byte database (the state left by an
+# interrupted sync) is always forced, otherwise the writer's signature skip
+# would preserve the empty file.
+sync_one() {
+    if [ "$#" -gt 0 ]; then
+        mount=$1
+    else
+        mount=$(find_mount) || {
+            log "no vPod data volume is mounted"
+            return 3
+        }
+    fi
+    [ -d "$mount/iPod_Control/Music" ] || [ -d "$mount/Music" ] || return 3
+    if guest_running; then
+        log "guest is running; library is left alone"
+        return 0
+    fi
+    if ! take_lock; then
+        return 0
+    fi
+    trap 'drop_lock' EXIT HUP INT TERM
+    mkdir -p "$VIEWS" "${MANIFEST%/*}" "${STATE%/*}" 2>/dev/null || :
+    # A file in Import means this pass is about to move media even if the
+    # builder's signature check later decides the index is unchanged.
+    import_had=$(find "$mount/Import" -type f 2>/dev/null | head -n 1 || :)
+    import_drop "$mount"
+    backup_db "$mount"
+    db="$mount/iPod_Control/iTunes/iTunesDB"
+    db_before=$(stat -c %y "$db" 2>/dev/null || echo missing)
+    force=
+    [ -s "$db" ] || force=--force
+    log "scanning $mount"
+    # The builder needs at least one root; pass the three shared music
+    # folders explicitly. A missing folder is skipped by the builder's walk,
+    # so the service works on a volume that has only one of them.
+    if "$TOOL" $force --in-place --views "$VIEWS" --state "$STATE" \
+        "$mount" "$MANIFEST" \
+        "$mount/Music" "$mount/Audiobooks" "$mount/iPod_Control/Music" >> "$LOG" 2>&1; then
+        db_after=$(stat -c %y "$db" 2>/dev/null || echo missing)
+        if [ -n "$import_had" ] || [ "$db_before" != "$db_after" ]; then
+            : > "$SYNC_STAMP" 2>/dev/null || :
+        fi
+        count=$(( $(find "$mount/iPod_Control/Music" -type f 2>/dev/null | wc -l) + \
+                  $(find "$mount/Music" -type f 2>/dev/null | wc -l) ))
+        log "library updated: $count files"
+        drop_lock
+        trap - EXIT HUP INT TERM
+        return 0
+    fi
+    # A failed build may have written a partial database: invalidate the
+    # snapshot even though the marker's normal job is successful updates.
+    : > "$SYNC_STAMP" 2>/dev/null || :
+    log "library update failed"
+    drop_lock
+    trap - EXIT HUP INT TERM
+    return 1
+}
+
+watch() {
+    mkdir -p "$RUN" 2>/dev/null || :
+    if [ -s "$PIDFILE" ]; then
+        old=$(cat "$PIDFILE" 2>/dev/null)
+        if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
+            log "watcher already running (pid $old)"
+            return 0
+        fi
+    fi
+    echo $$ > "$PIDFILE"
+    log "watcher started"
+    trap 'log "watcher stopped"; rm -f "$PIDFILE"; exit 0' HUP INT TERM
+    while :; do
+        if mount=$(find_mount); then
+            if ! guest_running; then
+                sync_one "$mount" >/dev/null 2>&1 || :
+            fi
+        fi
+        sleep 5
+    done
+}
+
+stop_watch() {
+    [ -s "$PIDFILE" ] || return 0
+    pid=$(cat "$PIDFILE" 2>/dev/null)
+    case "$pid" in
+        ''|*[!0-9]*) rm -f "$PIDFILE"; return 0 ;;
+    esac
+    # Only stop the pid we wrote, and only if it is still our script. This
+    # avoids the process-name pattern traps that can hit the caller.
+    cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
+    case "$cmd" in
+        *iridium-library*watch*)
+            kill "$pid" 2>/dev/null || :
+            sleep 1
+            kill -9 "$pid" 2>/dev/null || :
+            ;;
+    esac
+    rm -f "$PIDFILE"
+}
+
+status() {
+    mount=$(find_mount) || {
+        echo "library: vPod volume not mounted"
+        return 1
+    }
+    db="$mount/iPod_Control/iTunes/iTunesDB"
+    art="$mount/iPod_Control/Artwork/ArtworkDB"
+    echo "mount: $mount"
+    cnt=$(( $(find "$mount/iPod_Control/Music" -type f 2>/dev/null | wc -l) + \
+            $(find "$mount/Music" -type f 2>/dev/null | wc -l) ))
+    echo "music files: $cnt"
+    if [ -s "$db" ]; then
+        echo "iTunesDB: $(wc -c < "$db") bytes"
+    else
+        echo "iTunesDB: missing or empty"
+    fi
+    if [ -s "$art" ]; then
+        echo "ArtworkDB: $(wc -c < "$art") bytes"
+    else
+        echo "ArtworkDB: none"
+    fi
+    echo "views: $VIEWS"
+    if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
+        echo "watcher: running (pid $(cat "$PIDFILE"))"
+    else
+        echo "watcher: stopped"
+    fi
+}
+
+case "${1:-status}" in
+    sync)
+        shift
+        sync_one "$@"
+        ;;
+    watch)
+        watch
+        ;;
+    stop)
+        stop_watch
+        ;;
+    status|"")
+        status
+        ;;
+    *)
+        echo "usage: $0 [sync [MOUNT]|watch|status|stop]" >&2
+        exit 2
+        ;;
+esac

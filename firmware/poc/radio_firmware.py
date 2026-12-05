@@ -7,11 +7,11 @@ to start that from a "Firmware" folder over MTP. Without that GUI the vPod
 does it: this module extracts the reviewed files at package build time, and
 S90conduit hands them to Y2Linux's installer at the next start.
 
-The files are proprietary. They are read from the owner's image when the
-owner builds a package for their own player, never stored in this project
-and never redistributed. EXPECTED lists the SHA-256 that Y2Linux's installer
-accepts for each file (the same values are compiled into y2-platform); a
-file with any other content is refused here as well.
+The files are proprietary. They are read from the owner's stock image at
+package build time and staged only into the package; this project's source
+control holds none of them. EXPECTED lists the SHA-256 that Y2Linux's
+installer accepts for each file (the same values are compiled into
+y2-platform); a file with any other content is refused here as well.
 """
 import hashlib
 import struct
@@ -116,7 +116,9 @@ def extract(system_img: Path, dest: Path) -> list:
         sums = []
         for name, (path, digest) in EXPECTED.items():
             out = dest / name
-            subprocess.run(["debugfs", "-R", f"dump {path} {out}", str(image)],
+            # A build root can contain spaces; debugfs splits its -R command
+            # itself, so the destination has to be quoted as one argument.
+            subprocess.run(["debugfs", "-R", f'dump {path} "{out}"', str(image)],
                            capture_output=True, check=False)
             if not out.exists():
                 raise SystemExit(f"{system_img}: no {path}")
@@ -126,7 +128,7 @@ def extract(system_img: Path, dest: Path) -> list:
                 raise SystemExit(f"{system_img}: {path} is not the reviewed file (sha256 {got})")
             sums.append(f"{digest}  {name}\n")
         lib = Path(tmp) / "libcustom_nvram.so"
-        subprocess.run(["debugfs", "-R", f"dump {CUSTOM_LIBRARY[0]} {lib}", str(image)],
+        subprocess.run(["debugfs", "-R", f'dump {CUSTOM_LIBRARY[0]} "{lib}"', str(image)],
                        capture_output=True, check=False)
         if not lib.exists() or hashlib.sha256(lib.read_bytes()).hexdigest() != CUSTOM_LIBRARY[1]:
             raise SystemExit(f"{system_img}: {CUSTOM_LIBRARY[0]} is missing or not the reviewed file")

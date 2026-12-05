@@ -1,0 +1,339 @@
+#!/bin/sh
+# iridium-tweaks - install and compose guest word-patch tweaks.
+#
+# A tweak is a directory or .itweak zip with:
+#   manifest       id=..., name=..., version=..., optional guest_sha256=...
+#   patches.txt    one "ADDRESS ORIGINAL REPLACEMENT" word patch per line
+#
+# The runtime already applies checked word patches to the guest image at load
+# (IMAGE_PATCHES). This tool keeps the stock patch file untouched and composes
+# a second file from it plus every enabled tweak. The front end prefers that
+# composed file, so disabling a tweak never requires rewriting the guest image.
+#
+# State lives in /data/podium/tweaks: one directory per package and an
+# "enabled/<id>" marker. Package ids are restricted to a safe filename
+# alphabet; absolute or parent-relative archive members are refused before
+# extraction. This is a local trusted-file store, not a network repository:
+# there is no signing key or remote index yet. The runtime still checks every
+# patch's ORIGINAL word against the installed firmware, so a tweak for another
+# firmware build is refused rather than applied partially.
+#
+# Usage:
+#   iridium-tweaks list [--tsv]
+#   iridium-tweaks install [--force] FILE|DIR
+#   iridium-tweaks install-dir DIR
+#   iridium-tweaks enable|disable|toggle ID
+#   iridium-tweaks remove ID
+#   iridium-tweaks apply
+#   iridium-tweaks verify
+#   iridium-tweaks status
+#
+# Environment overrides are for tests and recovery:
+#   IRIDIUM_TWEAK_STATE, IRIDIUM_BASE_PATCHES, IRIDIUM_ACTIVE_PATCHES,
+#   IRIDIUM_GUEST_OSOS
+#
+# Exit status: 0 success, 1 operation/verification failure, 2 usage error.
+set -eu
+
+PROG=iridium-tweaks
+STATE=${IRIDIUM_TWEAK_STATE:-/data/podium/tweaks}
+BASE=${IRIDIUM_BASE_PATCHES:-/data/podium/guest/osos.patches}
+ACTIVE=${IRIDIUM_ACTIVE_PATCHES:-/data/podium/guest/osos.tweaks.patches}
+GUEST=${IRIDIUM_GUEST_OSOS:-/data/podium/guest/osos.bin}
+WORK=
+
+usage() {
+    cat <<'EOF'
+Usage:
+  iridium-tweaks list [--tsv]
+  iridium-tweaks install [--force] FILE|DIR
+  iridium-tweaks install-dir DIR
+  iridium-tweaks enable|disable|toggle ID
+  iridium-tweaks remove ID
+  iridium-tweaks apply
+  iridium-tweaks verify
+  iridium-tweaks status
+EOF
+    exit 2
+}
+
+# die: one diagnostic line, then exit 1.
+die() {
+    echo "$PROG: $*" >&2
+    exit 1
+}
+
+cleanup() {
+    [ -z "$WORK" ] || rm -rf "$WORK"
+}
+trap cleanup EXIT HUP INT TERM
+
+# manifest_get FILE KEY: print the first value for KEY, empty if absent.
+manifest_get() {
+    sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" 2>/dev/null | head -n 1
+}
+
+# safe_id ID: true when ID is a safe package directory name. "enabled" is
+# reserved for the marker directory and must never become a package id.
+safe_id() {
+    case "$1" in
+        ''|.|..|enabled|*[!A-Za-z0-9._-]*) return 1 ;;
+    esac
+    return 0
+}
+
+# validate_patches FILE: refuse malformed word lines before installing.
+# The runtime also checks each ORIGINAL against the actual guest image.
+validate_patches() {
+    file=$1
+    [ -f "$file" ] || die "patches.txt is missing"
+    count=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=$(printf '%s\n' "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        case "$line" in
+            ''|\#*) continue ;;
+        esac
+        # shellcheck disable=SC2086
+        set -- $line
+        [ "$#" -ge 3 ] || die "patch line has fewer than three words: $line"
+        a=$1; old=$2; new=$3
+        case "$a$old$new" in
+            *[!0-9A-Fa-f]*) die "patch line is not hexadecimal: $line" ;;
+        esac
+        [ "${#a}" -le 8 ] && [ "${#old}" -le 8 ] && [ "${#new}" -le 8 ] ||
+            die "patch word is wider than 32 bits: $line"
+        count=$((count + 1))
+    done < "$file"
+    [ "$count" -gt 0 ] || die "patches.txt has no patch lines"
+}
+
+# unpack SRC DEST: copy a directory, or list a zip for traversal and extract it.
+unpack() {
+    src=$1
+    dest=$2
+    if [ -d "$src" ]; then
+        mkdir -p "$dest"
+        cp -R "$src"/. "$dest"/ || die "cannot read $src"
+        return 0
+    fi
+    [ -f "$src" ] || die "$src is not a file or directory"
+    unzip -lq "$src" > "$WORK/listing" 2>/dev/null || die "$src is not a zip archive"
+    awk '$1 ~ /^[0-9]+$/ && NF >= 4 {
+             $1 = $2 = $3 = ""
+             sub(/^ +/, "")
+             print
+         }' "$WORK/listing" > "$WORK/members"
+    if grep -Eq '(^/|(^|/)\.\.(/|$))' "$WORK/members"; then
+        die "$src contains an absolute or parent-relative path"
+    fi
+    mkdir -p "$dest"
+    unzip -q "$src" -d "$dest" || die "cannot extract $src"
+}
+
+# install_one SRC: verify one package and make it active.
+install_one() {
+    src=$1
+    rm -rf "$WORK/pkg" "$WORK/new"
+    unpack "$src" "$WORK/pkg"
+    bundle=$WORK/pkg
+    manifest=$bundle/manifest
+    [ -f "$manifest" ] || die "$src has no manifest"
+    id=$(manifest_get "$manifest" id)
+    safe_id "$id" || die "$src has an unsafe or missing id"
+    name=$(manifest_get "$manifest" name)
+    [ -n "$name" ] || name=$id
+    version=$(manifest_get "$manifest" version)
+    [ -n "$version" ] || version=0
+    guest_sha=$(manifest_get "$manifest" guest_sha256)
+    validate_patches "$bundle/patches.txt"
+    if [ -n "$guest_sha" ]; then
+        [ -f "$GUEST" ] || die "$id needs $GUEST, which is not installed"
+        got=$(sha256sum "$GUEST" | awk '{print $1}')
+        [ "$got" = "$guest_sha" ] || die "$id was built for a different iPod firmware"
+    fi
+    dest=$STATE/$id
+    if [ -e "$dest" ] && [ "${FORCE:-0}" != 1 ]; then
+        die "$id is already installed (use --force to replace it)"
+    fi
+    mkdir -p "$WORK/new" "$STATE/enabled"
+    cp "$manifest" "$WORK/new/manifest"
+    cp "$bundle/patches.txt" "$WORK/new/patches.txt"
+    printf '%s\n' "$name" > "$WORK/new/name"
+    printf '%s\n' "$version" > "$WORK/new/version"
+    [ ! -f "$bundle/README" ] || cp "$bundle/README" "$WORK/new/README"
+    rm -rf "$dest"
+    mv "$WORK/new" "$dest"
+    [ -e "$STATE/enabled/$id" ] || : > "$STATE/enabled/$id"
+    apply_patches
+    echo "installed $id ($name $version)"
+}
+
+# apply_patches: write BASE plus every enabled package, or remove the composed
+# file so the front end falls back to the stock BASE. Atomic replace keeps a
+# guest start from reading a half-written patch list.
+apply_patches() {
+    mkdir -p "$(dirname "$ACTIVE")"
+    tmp=$ACTIVE.new.$$
+    : > "$tmp"
+    count=0
+    if [ -f "$BASE" ]; then
+        cat "$BASE" >> "$tmp" || die "cannot read $BASE"
+    fi
+    if [ -d "$STATE/enabled" ]; then
+        for marker in "$STATE/enabled"/*; do
+            [ -e "$marker" ] || continue
+            id=${marker##*/}
+            patches=$STATE/$id/patches.txt
+            [ -f "$patches" ] || continue
+            printf '\n# tweak: %s\n' "$id" >> "$tmp"
+            cat "$patches" >> "$tmp" || die "cannot read $patches"
+            count=$((count + 1))
+        done
+    fi
+    if [ "$count" -eq 0 ]; then
+        rm -f "$tmp" "$ACTIVE"
+        echo "no enabled tweaks; stock patches remain active"
+        return 0
+    fi
+    chmod 0644 "$tmp"
+    mv "$tmp" "$ACTIVE"
+    echo "composed $count tweak(s) into $ACTIVE"
+}
+
+# list_packages TSV: print one installed package per line.
+list_packages() {
+    tsv=${1:-0}
+    [ -d "$STATE" ] || return 0
+    for dir in "$STATE"/*; do
+        [ -d "$dir" ] || continue
+        id=${dir##*/}
+        [ "$id" = enabled ] && continue
+        [ -f "$dir/manifest" ] || continue
+        name=$(cat "$dir/name" 2>/dev/null || printf '%s' "$id")
+        version=$(cat "$dir/version" 2>/dev/null || printf '0')
+        if [ -e "$STATE/enabled/$id" ]; then on=on; else on=off; fi
+        if [ "$tsv" = 1 ]; then
+            printf '%s\t%s\t%s\t%s\n' "$id" "$name" "$version" "$on"
+        else
+            printf '%-24s %-32s %-10s %s\n' "$id" "$name" "$version" "$on"
+        fi
+    done
+}
+
+# require_installed ID: fail unless the package directory has a manifest.
+require_installed() {
+    safe_id "$1" || die "unsafe id: $1"
+    [ -f "$STATE/$1/manifest" ] || die "$1 is not installed"
+}
+
+CMD=${1:-}
+[ -n "$CMD" ] || usage
+shift || true
+
+case "$CMD" in
+    list)
+        tsv=0
+        [ "${1:-}" = "--tsv" ] && tsv=1
+        list_packages "$tsv"
+        ;;
+    install)
+        FORCE=0
+        if [ "${1:-}" = "--force" ]; then FORCE=1; shift; fi
+        [ "$#" -eq 1 ] || usage
+        WORK=$(mktemp -d "${TMPDIR:-/tmp}/$PROG.XXXXXX") || die "cannot create a work directory"
+        install_one "$1"
+        ;;
+    install-dir)
+        [ "$#" -eq 1 ] || usage
+        [ -d "$1" ] || die "$1 is not a directory"
+        WORK=$(mktemp -d "${TMPDIR:-/tmp}/$PROG.XXXXXX") || die "cannot create a work directory"
+        found=0
+        for p in "$1"/*; do
+            [ -e "$p" ] || continue
+            if [ -d "$p" ] && [ -f "$p/manifest" ]; then
+                install_one "$p"
+                found=$((found + 1))
+            elif [ -f "$p" ]; then
+                case "$p" in
+                    *.itweak) install_one "$p"; found=$((found + 1)) ;;
+                esac
+            fi
+        done
+        [ "$found" -gt 0 ] || die "no tweak packages in $1"
+        ;;
+    enable|disable|toggle)
+        [ "$#" -eq 1 ] || usage
+        id=$1
+        require_installed "$id"
+        mkdir -p "$STATE/enabled"
+        case "$CMD" in
+            enable)  : > "$STATE/enabled/$id" ;;
+            disable) rm -f "$STATE/enabled/$id" ;;
+            toggle)
+                if [ -e "$STATE/enabled/$id" ]; then
+                    rm -f "$STATE/enabled/$id"
+                else
+                    : > "$STATE/enabled/$id"
+                fi
+                ;;
+        esac
+        apply_patches
+        echo "$id is $([ -e "$STATE/enabled/$id" ] && echo on || echo off)"
+        ;;
+    remove)
+        [ "$#" -eq 1 ] || usage
+        id=$1
+        require_installed "$id"
+        rm -rf "$STATE/$id" "$STATE/enabled/$id"
+        apply_patches
+        echo "removed $id"
+        ;;
+    apply)
+        apply_patches
+        ;;
+    verify)
+        [ -d "$STATE" ] || { echo "no tweaks installed"; exit 0; }
+        failed=0
+        for dir in "$STATE"/*; do
+            [ -d "$dir" ] || continue
+            id=${dir##*/}
+            [ "$id" = enabled ] && continue
+            if [ ! -f "$dir/manifest" ] || [ ! -f "$dir/patches.txt" ]; then
+                echo "bad  $id: manifest or patches.txt is missing" >&2
+                failed=1
+                continue
+            fi
+            if validate_patches "$dir/patches.txt"; then
+                echo "ok   $id"
+            else
+                failed=1
+            fi
+        done
+        [ "$failed" -eq 0 ] || exit 1
+        ;;
+    status)
+        installed=0
+        enabled=0
+        if [ -d "$STATE" ]; then
+            for dir in "$STATE"/*; do
+                [ -d "$dir" ] || continue
+                [ "${dir##*/}" = enabled ] && continue
+                [ -f "$dir/manifest" ] && installed=$((installed + 1))
+            done
+            for marker in "$STATE/enabled"/*; do
+                [ -e "$marker" ] && enabled=$((enabled + 1))
+            done
+        fi
+        echo "installed: $installed"
+        echo "enabled:   $enabled"
+        echo "state:     $STATE"
+        echo "base:      $BASE"
+        echo "active:    $([ -f "$ACTIVE" ] && echo "$ACTIVE" || echo none)"
+        ;;
+    -h|--help|help)
+        usage
+        ;;
+    *)
+        usage
+        ;;
+esac

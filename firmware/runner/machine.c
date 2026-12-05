@@ -12,12 +12,14 @@
 #include <linux/fs.h>
 #include <sys/ioctl.h>
 #include "dev.h"
+#include "disk_extent.h"
 #include "dram_backing.h"
 #include "frameout.h"
 #include "hle.h"
 #include "rb_root.h"
 #include "usb_bridge.h"
 #include "privtrap.h"
+#include "image_patch.h"
 #include "pv.h"
 #include "jit.h"
 #include "vdisk.h"
@@ -33,6 +35,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
+#include <sys/statvfs.h>
 
 #ifndef RUNNER_TMP
 #define RUNNER_TMP "/data/local/tmp/"
@@ -46,6 +49,7 @@
 #define IRAM_END    (GUEST_IRAM_BASE + GUEST_IRAM_SIZE)
 #define NOR_SIZE    0x100000u
 #define NOR_HW_REVISION_OFF 0x405c
+#define NOR_MIRROR  0x20000000u     /* the flash again, after the remap too */
 #define HW_REVISION 0x000b0005u     /* iPod video 5G; IPOD_HWVR changes it (0x000b0010: 5.5G) */
 #define SNAP_MAGIC  0x32534e43u     /* "CNS2": with the COP state and the build stamp */
 /* A snapshot fits only the runner build that saved it: the device state is
@@ -152,6 +156,9 @@ int mach_mem_read(uint32_t addr, int size, uint32_t *val) {
     uint8_t *p;
     if (!dev_remapped() && addr < LOW_WINDOW) {         /* NOR flash */
         if (addr + (uint32_t)size <= NOR_SIZE) memcpy(&v, nor_buf + addr, (size_t)size);
+    } else if (addr >= NOR_MIRROR && addr - NOR_MIRROR + (uint32_t)size <= NOR_SIZE) {
+        /* The flash's permanent mirror: Rockbox reads its USB serial here. */
+        memcpy(&v, nor_buf + (addr - NOR_MIRROR), (size_t)size);
     } else if (dev_decode(addr)) {
         dev_access(addr, 0, &v, size);
     } else if ((p = ram_ptr(addr, (uint32_t)size)) != NULL) {
@@ -253,24 +260,68 @@ int mach_cold_boot(void) { return g_cold_boot; }
 
 int mach_disk_fd(void) { return g_r ? g_r->disk_fd : -1; }
 
-/* Read sectors of the disk image itself (no virtual disk): 0 on success. */
-int mach_disk_read_raw(uint64_t lba, uint32_t n, uint8_t *buf) {
-    int fd = mach_disk_fd();
-    return fd >= 0 && pread(fd, buf, (size_t)n * 512, (off_t)(lba * 512)) == (ssize_t)n * 512 ? 0 : -1;
+/* Load the disk's extent map once, at the first read: DISK_EXTENTS=<file>
+ * names sectors that come from another store (the firmware partition from the
+ * internal MMC while the library stays on the card, see disk_extent.h). A
+ * guest without the variable, or with a map that names nothing usable, reads
+ * and writes the disk exactly as before. */
+static void extent_map_once(void) {
+    static int loaded;
+    if (loaded) return;
+    loaded = 1;
+    disk_extent_load(getenv("DISK_EXTENTS"));
 }
 
+/* Read sectors as they are on the disk, with no swap of the Rockbox folders:
+ * 0 on success. Both disk kinds serve it, so the Rockbox folder exchange
+ * (rb_root) can read the root directory of a folder disk too. */
+int mach_disk_read_raw(uint64_t lba, uint32_t n, uint8_t *buf) {
+    if (vdisk_active()) {
+        if (lba >= vdisk_sectors()) return -1;
+        vdisk_read(lba, n, buf);
+        return 0;
+    }
+    extent_map_once();
+    int fd = mach_disk_fd();
+    if (fd < 0 || pread(fd, buf, (size_t)n * 512, (off_t)(lba * 512)) != (ssize_t)n * 512)
+        return -1;
+    disk_extent_apply_read(lba, n, buf);
+    return 0;
+}
+
+/* The disk as it is stored. The guest's own /.rockbox mapping (rb_root) is
+ * NOT applied here: the IDE model applies it after its write overlay, because
+ * a sector the guest wrote is held in the overlay in the disk's unswapped
+ * form and would otherwise undo the mapping on the next read. */
 void mach_disk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
     static int log = -1;                                /* DISK_LOG=1: each read of the firmware */
     if (log < 0) log = getenv("DISK_LOG") != NULL;
     if (log) fprintf(stderr, "disk: read %llu +%u\n", (unsigned long long)lba, n);
-    if (vdisk_active()) { vdisk_read(lba, n, buf); return; }
+    if (vdisk_active()) {
+        vdisk_read(lba, n, buf);
+        return;
+    }
+    extent_map_once();
     int fd = mach_disk_fd();
     memset(buf, 0, (size_t)n * 512);
     if (fd >= 0 && pread(fd, buf, (size_t)n * 512, (off_t)(lba * 512)) < 0)
         fprintf(stderr, "ide: read error at sector %llu\n", (unsigned long long)lba);
-    if (!g_dev_replay) {
-        rb_root_read(lba, n, buf);              /* this Rockbox build's own /.rockbox */
-    }
+    disk_extent_apply_read(lba, n, buf);
+}
+
+/* Write sectors through to the drive, then mirror the ones an extent maps
+ * into that extent's store. The disk is written first and always: a store is
+ * a stand-in for those bytes, not a replacement for the drive, so a host that
+ * writes the firmware partition still leaves the card consistent. Returns 0
+ * on success; a write the kernel refused is reported by the caller. */
+int mach_disk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
+    extent_map_once();
+    int fd = mach_disk_fd();
+    int rc = 0;
+    if (fd >= 0 && pwrite(fd, buf, (size_t)n * 512, (off_t)(lba * 512)) < 0)
+        rc = -1;
+    disk_extent_write(lba, n, buf);
+    return rc;
 }
 
 uint64_t mach_disk_sectors(void) {
@@ -302,7 +353,8 @@ int runner_open_vdisk(struct runner *r) {
     (void)r;
     const char *root = getenv("VDISK");
     struct statfs fs;
-    struct vdisk_config cfg = { root, getenv("VDISK_FIRMWARE"), getenv("VDISK_MANIFEST"), 0, 0 };
+    struct vdisk_config cfg = { root, getenv("VDISK_FIRMWARE"), getenv("VDISK_MANIFEST"),
+                                getenv("VDISK_MANIFEST_EXTRA"), 0, 0 };
     if (!root) return -1;
     if (getenv("VDISK_SIZE_MB")) {
         cfg.size_bytes = strtoull(getenv("VDISK_SIZE_MB"), NULL, 0) << 20;
@@ -314,30 +366,44 @@ int runner_open_vdisk(struct runner *r) {
     if (vdisk_open(&cfg)) return -1;
     fprintf(stderr, "vdisk: %s, %llu MB, layout %08x\n", root,
             (unsigned long long)(vdisk_sectors() >> 11), vdisk_layout_id());
+    /* A Rockbox build keeps its own folder (.rockbox-<id>) on the disk and
+     * must see it as /.rockbox. The exchange reads through the folder disk as
+     * well (mach_disk_read_raw), so a fork on a player without a drive still
+     * gets its own folder. A missing folder is reported, never shared. */
+    if (rb_root_init() == RB_ROOT_MISSING) return RUNNER_EXIT_FORK_ROOT;
     return 0;
 }
 
-static void overlay_file(int save) {
+/* Load (save=0) or save (save=1) the written sectors to the overlay file.
+ * 1 when the file was read or written, 0 when there is nothing to do or the
+ * file could not be: the caller's log must say what happened, not what was
+ * intended (a folder disk or an image has no overlay file, and a full or
+ * unwritable /data must not read as a save). */
+static int overlay_file(int save) {
     const char *path = getenv("VDISK_OVERLAY");
     uint32_t head[2] = { OVERLAY_MAGIC, vdisk_layout_id() }, got[2];
-    if (!path || !vdisk_active()) return;
+    if (!path || !vdisk_active()) return 0;
     if (save) {
         char tmp[512];
         snprintf(tmp, sizeof tmp, "%s.tmp", path);
         FILE *f = fopen(tmp, "wb");
-        if (!f) return;
+        if (!f) return 0;
         int bad = snap_rw(f, head, sizeof head, 1) || ide_overlay_snapshot(f, 1);
+        /* The file is the guest disk's edits: a host that installs a plugin
+         * over USB must not lose them to a power cut just after the save. */
+        if (fdatasync(fileno(f)) != 0) bad = 1;
         if (fclose(f) != 0) bad = 1;
-        if (!bad) rename(tmp, path);
-        return;
+        if (bad) return 0;
+        return rename(tmp, path) == 0;
     }
     FILE *f = fopen(path, "rb");
-    if (!f) return;
+    if (!f) return 0;
     if (!snap_rw(f, got, sizeof got, 0) && got[0] == head[0] && got[1] == head[1] && !ide_overlay_snapshot(f, 0))
         fprintf(stderr, "vdisk: the written sectors of %s\n", path);
     else
         fprintf(stderr, "vdisk: %s is for another layout, ignored\n", path);
     fclose(f);
+    return 1;
 }
 
 /* ---------- snapshot ----------
@@ -345,12 +411,37 @@ static void overlay_file(int save) {
  * state. If snap.bin is there at the start, the runner continues from it.
  * With DRAM in RAM, the snapshot copies DRAM to and from the file. */
 
-/* save != 0: DRAM to guest-dram.bin, else back. Returns 0 on success. */
+/* Remove every part of a snapshot. A partial write must never be left next
+ * to another file that it would be resumed with. */
+static void snap_remove(void) {
+    unlink(rpath("snap.bin"));
+    unlink(rpath("snap.bin.tmp"));
+    unlink(rpath("guest-dram.bin"));
+    unlink(rpath("guest-dram.bin.tmp"));
+}
+
+/* Bytes free where the snapshot goes, 0 when it cannot be asked. A snapshot
+ * that cannot fit must be skipped rather than attempted: see snapshot_save. */
+static uint64_t snap_free_bytes(void) {
+    struct statvfs st;
+    const char *tmp = getenv("RUNNER_TMP");
+    if (!tmp || !*tmp || statvfs(tmp, &st) != 0) return 0;
+    return (uint64_t)st.f_bavail * (uint64_t)st.f_frsize;
+}
+
+/* The space snap.bin needs beside the DRAM copy: IRAM, the device state and
+ * the COP. 4.4 MB measured on the 64 MB guest; 8 MB bounds it. */
+#define SNAP_SIDE_MAX (8u << 20)
+
+/* save != 0: DRAM to guest-dram.bin, else back. Returns 0 on success. A save
+ * goes through a temporary name and is renamed when complete, so a short
+ * write cannot replace the file an older snap.bin is paired with. */
 static int dram_copy(int save) {
-    FILE *f = fopen(rpath("guest-dram.bin"), save ? "wb" : "rb");
+    FILE *f = fopen(rpath(save ? "guest-dram.bin.tmp" : "guest-dram.bin"), save ? "wb" : "rb");
     if (!f) return -1;
     int bad = snap_rw(f, (void *)(uintptr_t)GUEST_DRAM_BASE, GUEST_DRAM_SIZE, save);
     if (fclose(f) != 0) bad = 1;
+    if (save && !bad && rename(rpath("guest-dram.bin.tmp"), rpath("guest-dram.bin")) != 0) bad = 1;
     return bad ? -1 : 0;
 }
 
@@ -360,6 +451,7 @@ static void snapshot_save(const struct arm_cpu *c, const struct vcpu *v) {
     const char *base = (dir && *dir) ? dir : RUNNER_TMP;
     if (!strncmp(base, "/run/", 5)) {
         fprintf(stderr, "snapshot: skipped on tmpfs %s\n", base);
+        snap_remove();
         return;
     }
     if (statfs(base, &fs) == 0 && (uint64_t)fs.f_bavail * (uint64_t)fs.f_bsize < (96ULL << 20)) {
@@ -370,9 +462,26 @@ static void snapshot_save(const struct arm_cpu *c, const struct vcpu *v) {
     uint32_t magic = SNAP_MAGIC;
     FILE *f;
     g_snap_saved = 1;
+    /* The DRAM copy is the whole guest RAM (64 MB here). /data is a 753 MB
+     * partition that also holds the guest images, the mode file and the
+     * settings that never reached the vPod drive; a snapshot that cannot
+     * fit does not merely fail, it fills it, and the next start cannot
+     * write its mode or its logs. Check first and cold boot instead: the
+     * disk is the state that matters. */
+    uint64_t need = (uint64_t)GUEST_DRAM_SIZE + SNAP_SIDE_MAX;
+    uint64_t free_bytes = snap_free_bytes();
+    if (free_bytes < need) {
+        fprintf(stderr, "snapshot: needs %llu MB, %llu MB free: cold boot next start\n",
+                (unsigned long long)(need >> 20), (unsigned long long)(free_bytes >> 20));
+        snap_remove();
+        return;
+    }
     for (int i = 0; i < 16; i++) ctx.r[i] = c->r[i];
     ctx.cpsr = c->cpsr;
-    if (!(f = fopen(rpath("snap.bin.tmp"), "wb"))) return;
+    if (!(f = fopen(rpath("snap.bin.tmp"), "wb"))) {
+        snap_remove();
+        return;
+    }
     struct vcpu vv = *v;
     char build[sizeof g_build];
     uint64_t guest_us = cpu_guest_time_us();
@@ -390,14 +499,17 @@ static void snapshot_save(const struct arm_cpu *c, const struct vcpu *v) {
         else fsync(g_dram.fd);
     }
     if (bad) {
-        fprintf(stderr, "snapshot: write error; removing partial files\n");
-        unlink(rpath("snap.bin.tmp"));
-        unlink(rpath("guest-dram.bin"));
+        fprintf(stderr, "snapshot: write error\n");
+        snap_remove();
         return;
     }
-    char tmp[512];
-    snprintf(tmp, sizeof tmp, "%s", rpath("snap.bin.tmp"));
-    rename(tmp, rpath("snap.bin"));
+    /* snap.bin is the marker: it is renamed last, after the DRAM file it
+     * describes is in place under its final name. */
+    if (rename(rpath("snap.bin.tmp"), rpath("snap.bin")) != 0) {
+        fprintf(stderr, "snapshot: write error\n");
+        snap_remove();
+        return;
+    }
     fprintf(stderr, "snapshot saved (pc=%08x cpsr=%08x)\n", c->r[15], vcpu_cpsr(v, c));
 }
 
@@ -418,7 +530,10 @@ static int snapshot_load(void) {
              !cpu_cop_snapshot(f, 0);
     fclose(f);
     if (ok && g_dram.ram && dram_copy(0)) ok = 0;
-    if (!ok) fprintf(stderr, "snapshot: snap.bin is not usable, ignored\n");
+    if (!ok) {
+        fprintf(stderr, "snapshot: snap.bin is not usable, ignored\n");
+        snap_remove();
+    }
     return ok;
 }
 
@@ -497,59 +612,64 @@ struct runner *runner_create(void) {
 }
 
 /* ---------- image patches ----------
- * IMAGE_PATCHES=<file>: word patches applied to the guest image when it is
- * loaded, before the paravirtual and trap rewriting. This is how host
- * features hook into the guest firmware without changing the image file.
+ * IMAGE_PATCHES=<file>: word patches applied to the copy of the guest image
+ * in DRAM when it is loaded, before the paravirtual and trap rewriting. This
+ * is how host features hook into a firmware without changing the image file:
+ * the player's installed firmware is never written.
  *
- * File format, one patch per line:
- *     ADDRESS  ORIGINAL  REPLACEMENT   # why
- * all three hexadecimal 32-bit values; ADDRESS is the guest address of a
- * word in the image (the image is linked at 0). Blank lines and lines
- * starting with '#' are ignored.
- *
- * Every ORIGINAL is checked before anything is written. If any word differs
- * (a patch file for another firmware build) no patch is applied and the
- * reason is logged: a partial patch set could leave the firmware in a state
- * no one tested. A snapshot resume does not re-apply patches; the saved
- * memory already contains them. */
-#define MAX_IMAGE_PATCHES 256
-
+ * The set is all-or-nothing (image_patch.c): a word that does not match the
+ * firmware actually installed refuses the whole set, so a retail revision, a
+ * re-signed distribution or another model boots exactly as its maker shipped
+ * it instead of half-patched. A snapshot resume does not re-apply patches;
+ * the saved memory already contains them. */
 static void image_patches_apply(uint32_t *image, size_t bytes) {
     const char *path = getenv("IMAGE_PATCHES");
-    struct { uint32_t addr, old, new_; } patch[MAX_IMAGE_PATCHES];
-    char line[256];
-    int count = 0, lineno = 0;
-    FILE *f;
+    char why[IMAGE_PATCH_WHY], applied[256] = {0};
+    struct stat st;
+    int count;
 
     if (!path || !*path) return;
-    if (!(f = fopen(path, "r"))) {
-        fprintf(stderr, "patches: cannot open %s\n", path);
+    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+        /* A directory holds one set per firmware build (image_patch.h). The
+         * one that matches is applied; a build with no set boots unmodified,
+         * which is how a modified or retail distribution behaves. */
+        count = image_patch_apply_dir(path, image, bytes, applied, sizeof applied, why, sizeof why);
+        if (count < 0) {
+            fprintf(stderr, "patches: %s; none applied\n", why);
+            return;
+        }
+        if (count > 0)
+            fprintf(stderr, "patches: %d applied from %s/%s\n", count, path, applied);
+        else
+            fprintf(stderr, "patches: %s; the firmware boots unmodified\n", why);
         return;
     }
-    while (fgets(line, sizeof line, f)) {
-        unsigned long a, o, w;
-        lineno++;
-        char *s = line + strspn(line, " \t");
-        if (*s == '#' || *s == '\n' || !*s) continue;
-        if (sscanf(s, "%lx %lx %lx", &a, &o, &w) != 3 || (a & 3) || a + 4 > bytes || count == MAX_IMAGE_PATCHES) {
-            fprintf(stderr, "patches: %s:%d is not a valid patch; none applied\n", path, lineno);
-            fclose(f);
-            return;
-        }
-        patch[count].addr = (uint32_t)a;
-        patch[count].old = (uint32_t)o;
-        patch[count].new_ = (uint32_t)w;
-        count++;
+    count = image_patch_apply(image, bytes, path, why, sizeof why);
+    if (count < 0) {
+        fprintf(stderr, "patches: %s; none applied (another firmware build?)\n", why);
+        return;
     }
-    fclose(f);
-    for (int i = 0; i < count; i++)
-        if (image[patch[i].addr / 4] != patch[i].old) {
-            fprintf(stderr, "patches: %08x holds %08x, expected %08x; none applied (another firmware build?)\n",
-                    patch[i].addr, image[patch[i].addr / 4], patch[i].old);
-            return;
-        }
-    for (int i = 0; i < count; i++) image[patch[i].addr / 4] = patch[i].new_;
-    fprintf(stderr, "patches: %d applied from %s\n", count, path);
+    if (count > 0)
+        fprintf(stderr, "patches: %d applied from %s\n", count, path);
+}
+
+static size_t identity_line(const char *path, char *out, size_t n);
+
+/* Put the player's FireWire GUID where the flash holds it (low word, then
+ * high, at 0x4034 on the Video). Rockbox builds its USB serial from exactly
+ * these 8 bytes; with a blank flash it presented "3000...0", so a computer saw
+ * a different iPod under Rockbox than under the retail OS and Linux. A
+ * nor.bin dumped from a real iPod keeps its own value. */
+static void nor_identity(void) {
+    char guid[20];
+    uint32_t w[2];
+    memcpy(w, nor_buf + 0x4034, 8);
+    if (w[0] || w[1]) return;
+    if (identity_line("/data/podium/firewire-guid", guid, sizeof guid) != 16) return;
+    uint64_t g = strtoull(guid, NULL, 16);
+    w[0] = (uint32_t)g;
+    w[1] = (uint32_t)(g >> 32);
+    memcpy(nor_buf + 0x4034, w, 8);
 }
 
 int runner_load_osos(struct runner *r, const char *path) {
@@ -564,6 +684,7 @@ int runner_load_osos(struct runner *r, const char *path) {
     }
     uint32_t rev = hw_revision();
     memcpy(nor_buf + NOR_HW_REVISION_OFF, &rev, 4);
+    nor_identity();
 
     /* main() made sure that no host mapping uses a guest address range */
     if (mmap((void *)(uintptr_t)GUEST_IRAM_BASE, GUEST_IRAM_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC,
@@ -650,7 +771,10 @@ int mach_probe_hit(uint32_t pc, uint32_t lr) {
 int runner_load_disk(struct runner *r, const char *path) {
     r->disk_fd = open(path, O_RDWR);
     if (r->disk_fd < 0) return -1;
-    rb_root_init();                         /* ROCKBOX_ROOT: a Rockbox build's own folder */
+    /* ROCKBOX_ROOT: a Rockbox build's own folder. A build whose folder is not
+     * on the disk must not start on the stock one; the front end turns this
+     * exit code into a message instead of a silently shared /.rockbox. */
+    if (rb_root_init() == RB_ROOT_MISSING) return RUNNER_EXIT_FORK_ROOT;
     return 0;
 }
 
@@ -737,6 +861,57 @@ static int qboot_load(struct arm_cpu *cpu, struct vcpu *v) {
     return 1;
 }
 
+/* Read the first line of a /data/podium identity file into out, keeping only
+ * the characters allowed in it (upper-case letters and digits). Returns the
+ * length kept, 0 when the file is missing or empty. */
+static size_t identity_line(const char *path, char *out, size_t n) {
+    char raw[64];
+    size_t k = 0;
+    FILE *f = fopen(path, "r");
+    out[0] = 0;
+    if (!f) return 0;
+    if (fgets(raw, sizeof raw, f)) {
+        for (const char *c = raw; *c && k + 1 < n; c++) {
+            char u = (*c >= 'a' && *c <= 'z') ? (char)(*c - 32) : *c;
+            if ((u >= '0' && u <= '9') || (u >= 'A' && u <= 'Z')) out[k++] = u;
+        }
+    }
+    out[k] = 0;
+    fclose(f);
+    return k;
+}
+
+/* Put the player's identity into the boot ROM's handoff block, the way a real
+ * iPod's ROM copies it out of its own flash. The firmware reads its serial
+ * (+0x18), its FireWire GUID (+0x38, low word then high) and its model number
+ * (+0x98) from here: the GUID becomes the USB iSerialNumber and the
+ * FireWireGUID that iTunes, Finder and libgpod key an iPod on, and the serial
+ * and model fill its SysInfoExtended. Left zero, the guest presented
+ * "0000000000000000", which a Mac does not take for a usable iPod. The values
+ * come from the same files Linux's own iPod presentation uses, so the guest's
+ * USB and Linux's alternative sync mode are one iPod to a computer. */
+static void handoff_identity(uint8_t *blk) {
+    char serial[16], guid[20], model[16];
+    const char *board = "iPod M25";                     /* the Video family's boot ROM name */
+    memcpy(blk + 0x08, board, strlen(board));
+    if (identity_line("/data/podium/apple-serial", serial, sizeof serial) >= 11)
+        memcpy(blk + 0x18, serial, strlen(serial));
+    if (identity_line("/data/podium/firewire-guid", guid, sizeof guid) == 16) {
+        uint64_t g = strtoull(guid, NULL, 16);
+        uint32_t lo = (uint32_t)g, hi = (uint32_t)(g >> 32);
+        memcpy(blk + 0x38, &lo, 4);
+        memcpy(blk + 0x3c, &hi, 4);
+    } else {
+        fprintf(stderr, "identity: no FireWire GUID in /data/podium/firewire-guid; the guest's USB serial is zero\n");
+    }
+    /* The same model numbers Linux's identity profiles report for the Video. */
+    snprintf(model, sizeof model, "%s", hw_revision() == 0x000b0010u ? "MA450" : "MA002");
+    memcpy(blk + 0x98, model, strlen(model));
+    memcpy(blk + 0x88, "1.00    ", 8);                  /* measured on hardware, meaning unknown */
+    fprintf(stderr, "identity: serial %s guid %s model %s\n", serial[0] ? serial : "-",
+            guid[0] ? guid : "-", model);
+}
+
 /* cold boot: what the boot ROM leaves in IRAM for the firmware */
 static void cold_boot_iram(void) {
     uint32_t *iw = (uint32_t *)(uintptr_t)GUEST_IRAM_BASE, *gw = (uint32_t *)(uintptr_t)GUEST_DRAM_BASE;
@@ -747,12 +922,14 @@ static void cold_boot_iram(void) {
     }
     iw[blk / 4 + 0x04 / 4] = 0x100;                       /* SysInfo length */
     iw[blk / 4 + 0x84 / 4] = hw_revision();
+    handoff_identity((uint8_t *)iw + blk);
     iw[blk / 4 + 0xe0 / 4] = GUEST_DRAM_SIZE;             /* SDRAM size */
     iw[(0x4001ff18 - GUEST_IRAM_BASE) / 4] = 0x53797349;  /* "IsyS" */
     iw[(0x4001ff1c - GUEST_IRAM_BASE) / 4] = 0x4001fe00;  /* pointer to the block */
 }
 
 static void on_term(int sig);
+static void on_shutdown(int sig);
 
 void runner_run(struct runner *r) {
     struct arm_cpu cpu;
@@ -764,6 +941,8 @@ void runner_run(struct runner *r) {
     sa.sa_flags = SA_ONSTACK | SA_RESTART;              /* it can come while guest code runs natively */
     sigemptyset(&sa.sa_mask);
     sigaction(SIGTERM, &sa, NULL);
+    sa.sa_handler = on_shutdown;
+    sigaction(SIGUSR2, &sa, NULL);
     memset(&cpu, 0, sizeof cpu);
     if (g_have_snap) {
         for (int i = 0; i < 16; i++) cpu.r[i] = g_snap_ctx.r[i];
@@ -785,7 +964,19 @@ void runner_run(struct runner *r) {
     cpu_run(&cpu, &v);
 }
 
+/* Remove any saved hibernation snapshot so the next start cold-boots from
+ * the freshly committed disk state rather than restoring stale RAM. */
+static void drop_snapshots(void) {
+    snap_remove();
+}
+
+void mach_disk_sync(void) {
+    if (g_r && g_r->disk_fd >= 0)
+        fdatasync(g_r->disk_fd);
+}
+
 void runner_destroy(struct runner *r) {
+    mach_disk_sync();
     if (r->disk_fd >= 0) close(r->disk_fd);
     free(r);
 }
@@ -797,6 +988,8 @@ void runner_destroy(struct runner *r) {
 /* KEY_LOG=1: the time from a key to the next present */
 static int g_key_log = -1;
 static uint64_t g_key_ns;                               /* the host time of a key that no present answered */
+/* Set by poll_input() when a key arrives, consumed by the sleep loop. */
+static volatile int g_key_wake;
 
 static uint64_t host_ns(void) {
     struct timespec ts;
@@ -843,10 +1036,45 @@ void mach_key_log_present(void) {
  * The app uses SIGTERM: su kept the stdin of a runner open for about two
  * minutes after its app was gone. */
 static volatile sig_atomic_t g_hibernate;
+static volatile sig_atomic_t g_shutdown_requested;
 
 static void on_term(int sig) {
     (void)sig;
     g_hibernate = 1;                                    /* the next housekeeping saves and exits */
+}
+
+static void on_shutdown(int sig) {
+    (void)sig;
+    g_shutdown_requested = 1;                           /* next PMU GOSTDBY exits after syncing disk */
+}
+
+void mach_request_reboot(void) {
+    overlay_file(1);
+    mach_disk_sync();
+    drop_snapshots();
+    fprintf(stderr, "runner: guest requested reboot\n");
+    fflush(stderr);
+    _exit(75);
+}
+
+void mach_request_poweroff(void) {
+    static time_t last_log;
+    const char *env = getenv("EXIT_ON_POWEROFF");
+    int allow_exit = g_shutdown_requested || (env && atoi(env) != 0);
+
+    overlay_file(1);
+    mach_disk_sync();
+    if (allow_exit) {
+        drop_snapshots();
+        fprintf(stderr, "runner: guest powered off cleanly\n");
+        fflush(stderr);
+        _exit(0);
+    }
+    time_t now = time(NULL);
+    if (now - last_log >= 10) {
+        last_log = now;
+        fprintf(stderr, "pmu: OOCC1 GOSTDBY (guest standby/poweroff)\n");
+    }
 }
 
 static void poll_input(void) {
@@ -874,6 +1102,7 @@ static void poll_input(void) {
         wheel_key(buf[i]);
         pressed = 1;
     }
+    if (n > 0) g_key_wake = 1;
     if (n > 0 && g_key_log && !g_key_ns) g_key_ns = host_ns();
 }
 
@@ -917,9 +1146,41 @@ static void guest_power_poll(void) {
     snprintf(last_state, sizeof(last_state), "%s", state);
 }
 
+/* 1 once since the last call if a key arrived while the core was asleep. */
+int mach_key_wake(void) {
+    int r = g_key_wake;
+    g_key_wake = 0;
+    return r;
+}
+
+/* The guest's disk writes live in the RAM overlay until it sleeps: a Rockbox
+ * plugin installed over USB, a settings file, the tag database. Save them at
+ * most every 30 s and only when a sector changed, so an install is on flash
+ * soon after the computer has written it and a player that loses power (or a
+ * guest that never sleeps) does not drop it. The save is a file write of the
+ * sectors that changed, never of the disk; overlay_file() stores the volume's
+ * layout id with them, so a stale file is never replayed onto another volume.
+ * A quiet guest writes nothing, so playback does not arm this at all. */
+static void overlay_checkpoint(void) {
+    static unsigned long long next_ms;
+    /* A disk with no overlay file (a folder disk, an image) keeps its writes
+     * elsewhere: there is nothing to save and nothing to say. */
+    if (!getenv("VDISK_OVERLAY") || !ide_overlay_dirty()) return;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    unsigned long long now = (unsigned long long)ts.tv_sec * 1000ULL +
+                             (unsigned long long)ts.tv_nsec / 1000000ULL;
+    if (now < next_ms) return;
+    next_ms = now + 30000ULL;
+    if (overlay_file(1))
+        fprintf(stderr, "vdisk: the written sectors are saved\n");
+}
+
 void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
     poll_input();
+    serial_tick();              /* the accessory UART link, when a bridge is up */
     usb_bridge_poll();          /* the guest's USB controller, when the port is ours */
+    overlay_checkpoint();       /* the disk edits, saved while the guest runs */
     bcm_frame_poll(cpu_guest_time_us());
     guest_power_poll();
     if (!g_snap_saved && g_frame_presented && getenv("SNAPSHOT")) snapshot_save(c, v);
@@ -928,6 +1189,7 @@ void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
             snapshot_save(c, v);
             overlay_file(1);
         }
+        mach_disk_sync();
         fprintf(stderr, "runner: hibernated\n");
         exit(0);
     }

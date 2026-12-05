@@ -1,0 +1,117 @@
+# USB/IP link between the vPod, this computer and the Mac
+
+The vPod presents the iPod over a real USB cable. USB/IP carries that same
+device over TCP so a second computer can import it without a cable, which is
+how a Mac can mount and initialise the vPod while the player sits next to
+another machine.
+
+This is a runbook, not a claim that the link is up. State on 2026-12-05:
+
+| Piece | State |
+|---|---|
+| Physical port on this computer | **working**: `05ac:1209`, iSerial `000A2709203608FA`, `96.5G` disk with `[mac]` APM, iProduct `iPod` |
+| This host's kernel modules | **present but not loaded**: `vhci_hcd`, `usbip_host` and the other USB/IP modules are in `/lib/modules/<release>/kernel/drivers/usb/usbip/`; loading them needs root (`modprobe`) |
+| This host's `usbip` tool | **not installed**: no `usbip` in `PATH`, and installing the package needs root |
+| Mac `ryans-air` (`192.168.1.173`) | SSH answers, but only publickey/password; this host has no authorized key, and macOS has no native USB/IP client |
+| Player exporting its own emulated USB | **kernel half staged 2026-12-05**: `usbip-core.ko` and `usbip-vudc.ko` are built for the running 9.3.42 kernel, staged in `/data/podium/kmod` and loaded; `/sys/class/udc/usbip-vudc.0` exists. **Userspace daemon still missing**: the rootfs has no `usbip`/`usbipd` and no `libudev`, so nothing serves the vudc over TCP yet |
+
+### Staged 2026-12-05
+
+The player-side kernel modules were built from the running release's
+configuration and the pinned ARM toolchain:
+
+```sh
+firmware/poc/kmod/kernel/build-modules.sh \
+  firmware/.cache/rel/Y2Linux-1.0.0-beta.9.3.42-first-install \
+  /tmp/empty-patches /var/tmp/kmod-build
+```
+
+`/var/tmp` is deliberate: the kernel's top Makefile refuses a source path that
+contains spaces, and this workspace's path has them. The output carries
+`vermagic 6.18.56-y2linux-1.0.0-beta.9.3.42 SMP ARMv7`; `usbip-core.ko` is
+SHA-256 `0253282108ca9f28f27a8f3c7b6204364643fc79fa36bf73cb4fc7a64af11624`
+and `usbip-vudc.ko` is
+`48069a470900e44b5077d7ca8dfc709040484e6e36d538ddb465dcd3d986a53b`. They are
+staged in `firmware/.cache/kmod/` with `SHA256SUMS.usbip` and on the player in
+`/data/podium/kmod/`.
+
+Loading them with `insmod` adds `usbip-vudc.0` beside `musb-hdrc.4.auto` in
+`/sys/class/udc`; the guest bridge still binds the real controller, so the live
+Mac session is untouched. The kernel has no module unloading, so a load lasts
+until the next reboot.
+
+The next blocker is on the player, not the kernel: `tools/usb/usbip` needs
+libudev, which the rootfs does not carry. A static cross-build (or a small
+export daemon) is what turns `usbip-vudc.0` into a TCP-exported device. The host
+also still needs its `usbip` package and `vhci_hcd`/`usbip_host` loaded; the Mac
+has no native USB/IP client. `tools/test-all` reports these separately and now
+reports the player's kernel-support item as present with the daemon named as
+the missing part.
+
+`tools/test-all` probes these four prerequisites on every full run and prints a
+`usb-ip:` verdict with one `[ok]` or `[missing]` line per item; the same object
+is written to `report.json` as `usb_ip`. A missing prerequisite is reported,
+never treated as a test failure. The Mac item is attempted only when
+`Y2_MAC_USER` (and optionally `Y2_MAC_KEY`) names a credential; the probe does
+not guess a login from the local account. When this table and a run disagree,
+the run is the observation.
+
+## Export the physical port (Linux host)
+
+`usbip bind` detaches the device from its normal driver; everything that had
+it open loses it. Do this on the machine the cable is plugged into.
+
+```sh
+sudo pacman -S usbip                     # Arch/CachyOS; other distros: usbip package
+sudo modprobe usbip_host vhci_hcd
+usbip list -l                            # find the bus id, e.g. 7-1.1
+sudo usbip bind -b 7-1.1
+```
+
+## Import it on another Linux machine
+
+```sh
+sudo modprobe vhci_hcd
+sudo usbip attach -r 192.168.1.253 -b 7-1.1   # this host's LAN address
+usbip port                                    # the imported device and its port
+lsusb -d 05ac: ; lsblk -o NAME,SIZE,LABEL,MODEL
+```
+
+Detach and restore the exporting host when done:
+
+```sh
+sudo usbip detach -p 00       # on the importing machine
+sudo usbip unbind -b 7-1.1    # on the exporting machine
+```
+
+## The Mac
+
+macOS has no USB/IP client in the box, so the Mac leg needs a client (for
+example a Homebrew USB/IP client or a commercial USB-over-IP product) or a
+physical cable. Once a client is installed, it attaches to the exporting
+host's TCP port 3240 exactly like the Linux `attach` above. Without a
+credential for the Mac (`~/.ssh` has no key it accepts), this host cannot run
+that step, and the Mac's `system_profiler SPUSBDataType` / `diskutil list`
+cannot be read back from here.
+
+## Export the player's own emulated USB
+
+The guest's USB is a gadget, not a host device, so `usbip-host` cannot export
+it. The design is `usbip-vudc`: a virtual USB device controller the guest's
+raw-gadget bridge binds, whose traffic `usbip` carries over TCP. The kernel
+module is not in the Y2 build; `firmware/poc/kmod/kernel/build-modules.sh`
+already names `USBIP_VUDC`, so an out-of-tree build is the step, followed by
+loading it and binding the bridge to the virtual controller instead of
+`musb-hdrc.4.auto`.
+
+## Security
+
+`usbip` has no authentication or encryption. Bind only on a trusted network,
+never expose port 3240 to the internet, and prefer an SSH tunnel:
+
+```sh
+ssh -N -L 3240:127.0.0.1:3240 user@192.168.1.253
+```
+
+Then attach to `127.0.0.1`. Unbinding the device while a filesystem is mounted
+over it is a data-loss risk; unmount on the importing machine first.

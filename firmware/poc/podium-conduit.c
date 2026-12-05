@@ -29,9 +29,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -40,7 +43,9 @@
 #include "podium-ui-font.h"
 #include "iridium-brightness.h"
 #include "iridium-click.h"
+#include "iridium-inputs.h"
 #include "iridium-volume.h"
+#include "iridium-theme.h"
 
 #define PANEL_PATH "/dev/fb0"
 #define EMULATOR_PATH "/usr/bin/podium-emulator"
@@ -48,7 +53,16 @@
 #define REBORN_BIN "/usr/bin/reborn"
 #define REBORN_HELPER "/usr/bin/podium-reborn"
 #define DESKTOP_TOOL "/usr/bin/iridium-desktop"     /* the desktop's launcher */
+#define DESKTOP_STORAGE_TOOL "/usr/bin/iridium-desktop-storage"
 #define DESKTOP_ROOT "/data/iridium/desktop"        /* its own Alpine root */
+#define MERGED_PKG_ROOT "/run/iridium/desktop-root" /* MicroSD overlayfs desktop root */
+#define PKG_APK DESKTOP_ROOT "/sbin/apk"            /* Alpine's package keeper */
+#define PKG_DB DESKTOP_ROOT "/lib/apk/db/installed" /* the installed-package database */
+#define MERGED_PKG_DB MERGED_PKG_ROOT "/lib/apk/db/installed"
+#define APK_DB_CACHE "/data/iridium/apk-installed.db"
+#define DESKTOP_STORAGE_IMG "/media/sd/.iridium/desktop-storage.img"
+#define PKG_MAX 32768                              /* cached repository packages */
+#define PKG_INSTALLED_MAX 2048
 #define IRIDIUM_STATE "/data/iridium"               /* Iridium's settings */
 #define BACKLIGHT_PATH "/sys/class/backlight/y2-backlight/brightness"
 /* SSH off on both paths (podium-flags reads both). The menu writes the copy
@@ -60,6 +74,17 @@
 static int ssh_is_off(void)
 {
     return access(SSH_OFF_FLAG, F_OK) == 0 || access(SSH_OFF_FLAG_DATA, F_OK) == 0;
+}
+
+/* Wi-Fi SSH while a vPod guest owns the USB port. A guest session has no USB
+ * SSH (the guest's own USB stack is on that port), so this is the route a
+ * developer uses to watch a sync or debug a firmware; it is off by default,
+ * because a regular player should not stay reachable over Wi-Fi while a
+ * firmware runs. podium-flags applies the file within two seconds. */
+#define WIFI_GUEST_FLAG "/data/podium/flags/manual/wifi_ssh_guest"
+static int wifi_guest_on(void)
+{
+    return access(WIFI_GUEST_FLAG, F_OK) == 0;
 }
 static int click_enabled(void);
 #define LOG_PATH "/data/podium/logs/conduit.log"
@@ -173,12 +198,21 @@ struct inputs {
 
 /* Set when SIGTERM/SIGINT arrives; the main loop checks it at safe points. */
 static volatile sig_atomic_t stop_requested;
+/* Set when SIGUSR1 arrives (e.g. from iridium-vncd for on-demand desktop). */
+static volatile sig_atomic_t wake_next_mode;
 
 /* Record a stop request without doing work in the signal handler. */
 static void on_stop(int signo)
 {
     (void)signo;
     stop_requested = 1;
+}
+
+/* Interrupt selector polling cleanly so main() re-checks NEXT_MODE_FILE. */
+static void on_wake(int signo)
+{
+    (void)signo;
+    wake_next_mode = 1;
 }
 
 /* Write a line to the conduit log and to stderr; never blocks the panel. */
@@ -298,6 +332,28 @@ static int panel_open(struct panel *p)
         p->mem = NULL;
         return -1;
     }
+    /* Ensure fbdev scanout is unblanked and active after DRM splash teardown. */
+    int bfd = open("/sys/class/graphics/fb0/blank", O_WRONLY | O_CLOEXEC);
+    if (bfd >= 0) {
+        if (write(bfd, "0\n", 2) < 0) { /* best effort */ }
+        close(bfd);
+    }
+    /* Restore panel backlight if a exiting guest/DRM handoff left it at 0. */
+    int blfd = open(BACKLIGHT_PATH, O_RDWR | O_CLOEXEC);
+    if (blfd >= 0) {
+        char bbuf[16] = {0};
+        ssize_t bn = read(blfd, bbuf, sizeof(bbuf) - 1);
+        if (bn <= 0 || atoi(bbuf) <= 0) {
+            char lvl[16];
+            unsigned scaled = brightness_scale(32);
+            int ln = snprintf(lvl, sizeof(lvl), "%u\n", scaled ? scaled : 16u);
+            lseek(blfd, 0, SEEK_SET);
+            if (write(blfd, lvl, (size_t)ln) < 0) { /* best effort */ }
+        }
+        close(blfd);
+    }
+    var.activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
+    ioctl(p->fd, FBIOPUT_VSCREENINFO, &var);
     return 0;
 }
 
@@ -411,6 +467,14 @@ static void inputs_open(struct inputs *in)
             continue;
         memset(name, 0, sizeof(name));
         ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name);
+        /* A Bluetooth audio device's AVRCP node is the speaker's keypad, not
+         * this player's: its Back must not move the selector (see
+         * iridium-inputs.h). */
+        if (!iridium_input_is_own(fd, name)) {
+            logline("input %s: %s (a Bluetooth device's keys; ignored)", path, name);
+            close(fd);
+            continue;
+        }
         in->fd[in->count] = fd;
         snprintf(in->name[in->count], sizeof(in->name[in->count]), "%s", name);
         logline("input %s: %s", path, name);
@@ -440,6 +504,95 @@ struct system { char label[24], detail[24], mode[48]; };
 #define MAX_SYSTEMS 12
 static struct system SYSTEMS[MAX_SYSTEMS];
 static int N_SYSTEMS;
+
+/* The experience a package was built for, read from /data/podium/experience:
+ * key=value lines written by the builder (docs/EXPERIENCES.md). A missing
+ * file means the full Iridium selector, so an older package is unchanged.
+ * `single` names the system to boot straight into; `systems` limits what the
+ * menu may offer; `desktop`/`reborn` remove what a firmware-only package did
+ * not stage, including the VNC rows. */
+#define EXPERIENCE_FILE "/data/podium/experience"
+static char xp_single[48];     /* mode to start at power-on, empty for the selector */
+static char xp_label[24];      /* its name on the Restart row */
+static char xp_systems[160];   /* comma list of allowed modes, empty for every one */
+static int xp_desktop = 1;     /* the desktop (and its VNC settings) is present */
+static int xp_reborn = 1;      /* Reborn is present */
+/* Feature switches chosen in the builder (docs/EXPERIENCES.md, "Features").
+ * A sealed firmware turns these off: the rows disappear from the menu and
+ * the services they would start never run. Each defaults to on, so a
+ * contract written before these keys existed keeps the full Iridium menu. */
+static int xp_remote = 1;      /* SSH and VNC may be turned on */
+static int xp_packages = 1;    /* the desktop's package keeper is offered */
+static int xp_youtube = 1;     /* the YouTube downloader is offered */
+static int xp_wireless = 1;    /* AirPlay/DLNA/Cast audio streaming is offered */
+
+/* Read the experience contract. Called once before the first systems_scan(),
+ * because the scan filters the list. A malformed line is ignored rather than
+ * fatal: an unreadable contract must not leave a player with no system. */
+static void experience_load(void)
+{
+    FILE *f = fopen(EXPERIENCE_FILE, "re");
+    if (!f)
+        return;
+    char line[200];
+    while (fgets(line, sizeof(line), f)) {
+        char *eq = strchr(line, '=');
+        if (!eq || line[0] == '#')
+            continue;
+        *eq = 0;
+        char *value = eq + 1;
+        value[strcspn(value, "\r\n")] = 0;
+        if (strcmp(line, "single") == 0)
+            snprintf(xp_single, sizeof(xp_single), "%s", value);
+        else if (strcmp(line, "label") == 0)
+            snprintf(xp_label, sizeof(xp_label), "%s", value);
+        else if (strcmp(line, "systems") == 0)
+            snprintf(xp_systems, sizeof(xp_systems), "%s", value);
+        else if (strcmp(line, "desktop") == 0)
+            xp_desktop = strcmp(value, "no") != 0;
+        else if (strcmp(line, "reborn") == 0)
+            xp_reborn = strcmp(value, "no") != 0;
+        else if (strcmp(line, "remote") == 0)
+            xp_remote = strcmp(value, "no") != 0;
+        else if (strcmp(line, "packages") == 0)
+            xp_packages = strcmp(value, "no") != 0;
+        else if (strcmp(line, "youtube") == 0)
+            xp_youtube = strcmp(value, "no") != 0;
+        else if (strcmp(line, "wireless") == 0)
+            xp_wireless = strcmp(value, "no") != 0;
+    }
+    fclose(f);
+}
+
+/* Whether the experience allows a mode. A list entry matches the mode whole
+ * or as the prefix before ':' ("rockbox" allows "rockbox:podbox"), so a
+ * package can allow every build of a fork without naming each id. */
+static int experience_allows(const char *mode)
+{
+    if (!xp_systems[0])
+        return 1;
+    char list[sizeof(xp_systems)];
+    snprintf(list, sizeof(list), "%s", xp_systems);
+    for (char *tok = strtok(list, ","); tok; tok = strtok(NULL, ",")) {
+        size_t n = strlen(tok);
+        if (n && strncmp(mode, tok, n) == 0 && (mode[n] == 0 || mode[n] == ':'))
+            return 1;
+    }
+    return 0;
+}
+
+/* Say what the package asked for, once per start, so a log answers "why is
+ * this system first" without reading /data/podium by hand. */
+static void experience_log(void)
+{
+    if (!xp_single[0] && !xp_systems[0] && xp_desktop && xp_reborn &&
+        xp_remote && xp_packages && xp_youtube && xp_wireless)
+        return;      /* the full selector: nothing to explain */
+    logline("experience: single=%s label=%s systems=%s desktop=%d reborn=%d "
+            "remote=%d packages=%d youtube=%d wireless=%d",
+            xp_single[0] ? xp_single : "(selector)", xp_label, xp_systems,
+            xp_desktop, xp_reborn, xp_remote, xp_packages, xp_youtube, xp_wireless);
+}
 /* The account the desktop login accepted (set by the selector). */
 static char desktop_user[32];
 
@@ -499,10 +652,19 @@ static void systems_scan(void)
     }
     free(names);
     /* "linux" stays the stored mode of Reborn, so a remembered choice from
-     * an older menu still starts it. */
-    system_add("Reborn", "Music player", "linux");
-    if (access(DESKTOP_TOOL, X_OK) == 0 && access(DESKTOP_ROOT "/usr/bin/Xorg", X_OK) == 0)
+     * an older menu still starts it. A firmware-only package hides it. */
+    if (xp_reborn)
+        system_add("Reborn", "Music player", "linux");
+    if (xp_desktop && access(DESKTOP_TOOL, X_OK) == 0 &&
+        access(DESKTOP_ROOT "/usr/bin/Xorg", X_OK) == 0)
         system_add("Desktop", "LXDE", "desktop");
+    /* Keep only what this package was built to start. The copy is in place,
+     * so a filtered entry leaves no hole behind. */
+    int kept = 0;
+    for (int i = 0; i < N_SYSTEMS; i++)
+        if (experience_allows(SYSTEMS[i].mode))
+            SYSTEMS[kept++] = SYSTEMS[i];
+    N_SYSTEMS = kept;
 }
 
 /* Milliseconds on the monotonic clock. */
@@ -535,6 +697,14 @@ static int system_index(const char *name)
     for (int i = 0; i < N_SYSTEMS; i++)
         if (strcmp(SYSTEMS[i].mode, name) == 0)
             return i;
+    /* "rockbox:<id>" names one build of a family ("--single rockbox:podbox").
+     * The exact mode wins above; this prefix rule matches the one
+     * experience_allows() uses for --systems. */
+    for (int i = 0; i < N_SYSTEMS; i++) {
+        size_t n = strlen(SYSTEMS[i].mode);
+        if (n && strncmp(name, SYSTEMS[i].mode, n) == 0 && name[n] == ':')
+            return i;
+    }
     return -1;
 }
 
@@ -636,19 +806,22 @@ static void autoboot_toggle(void)
  * the panel in one step, so a redraw never flickers. Text uses the
  * anti-aliased Source Sans 3 tables of podium-ui-font.h. */
 
-/* Colours (0xRRGGBB). Light ground and dark text, as on the iPod's own
- * menus; the selection is the one saturated colour on the screen. */
-#define UI_GROUND        0xF4F5F7u
-#define UI_INK           0x16181Cu
-#define UI_INK_SOFT      0x5D636Cu      /* values on the right, help text */
-#define UI_INK_OFF       0xA3A8B0u      /* rows that cannot be chosen now */
-#define UI_BAR_TOP       0xF1F2F4u      /* the title bar, a soft vertical gradient */
-#define UI_BAR_BOTTOM    0xD6D9DEu
-#define UI_BAR_RULE      0x9EA3AAu
-#define UI_SEL_TOP       0x4C95FFu      /* the selected row's bar */
-#define UI_SEL_BOTTOM    0x1764DCu
-#define UI_ON_SEL        0xFFFFFFu
-#define UI_FOOT          0xE6E8EBu
+/* Colours (0xRRGGBB) from the active Light or Dark palette (iridium-theme.h).
+ * Dark mode matches the Remote VNC hardware panel (#0E1117 base) and switches
+ * automatically at local sundown/sunrise unless pinned in Settings. */
+#define UI_GROUND        (iridium_theme_current()->ground)
+#define UI_INK           (iridium_theme_current()->ink)
+#define UI_INK_SOFT      (iridium_theme_current()->ink_soft)      /* values on the right, help text */
+#define UI_INK_OFF       (iridium_theme_current()->ink_off)       /* rows that cannot be chosen now */
+#define UI_BAR_TOP       (iridium_theme_current()->bar_top)       /* the title bar, a soft vertical gradient */
+#define UI_BAR_BOTTOM    (iridium_theme_current()->bar_bottom)
+#define UI_BAR_RULE      (iridium_theme_current()->bar_rule)
+#define UI_SEL_TOP       (iridium_theme_current()->sel_top)       /* the selected row's bar */
+#define UI_SEL_BOTTOM    (iridium_theme_current()->sel_bottom)
+#define UI_ON_SEL        (iridium_theme_current()->on_sel)
+#define UI_FOOT          (iridium_theme_current()->foot)
+#define UI_FIELD         (iridium_theme_current()->field)
+#define UI_ROW_DIV       (iridium_theme_current()->row_div)
 
 #define UI_TITLE_H       40             /* title bar height, px */
 #define UI_ROW_H         42             /* list row height */
@@ -684,6 +857,11 @@ static void ui_present(const struct panel *p)
             for (int x = 0; x < ui.w; x++)
                 row[x] = (uint16_t)pixel_value(p, src[x]);
         }
+    }
+    struct fb_var_screeninfo var;
+    if (p->fd >= 0 && ioctl(p->fd, FBIOGET_VSCREENINFO, &var) == 0) {
+        var.activate = FB_ACTIVATE_NOW;
+        ioctl(p->fd, FBIOPAN_DISPLAY, &var);
     }
 }
 
@@ -816,15 +994,19 @@ enum row_kind {
     ROW_SYSTEM,         /* starts SYSTEMS[arg] */
     ROW_OPEN,           /* opens screen arg */
     ROW_TOOL,           /* runs tool arg */
+    ROW_TWEAK,          /* toggles the tweak at index arg */
     ROW_NOTE,           /* text only: never selectable */
 };
-enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_HELP, SCREEN_SETTINGS };
+enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_PACKAGES, SCREEN_TWEAKS, SCREEN_HELP, SCREEN_SETTINGS };
 enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_QUICK, TOOL_USB, TOOL_YOUTUBE,
                TOOL_SSH_SHOW, TOOL_SSH_NEW,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_UPDATE,
-               TOOL_BRIGHTNESS, TOOL_CLICK, TOOL_SSH_TOGGLE, TOOL_VNC, TOOL_VNC_MODE,
-               TOOL_VNC_SHOW, TOOL_DESKTOP_PASSWORD, TOOL_GEMINI, TOOL_REPAIR,
-               TOOL_ABOUT, TOOL_IPSW, TOOL_STORAGE, TOOL_FIREFOX };
+               TOOL_BRIGHTNESS, TOOL_THEME, TOOL_TIMEZONE, TOOL_CLICK, TOOL_SSH_TOGGLE,
+               TOOL_WIFI_GUEST,
+               TOOL_VNC, TOOL_VNC_MODE, TOOL_VNC_SHOW, TOOL_DESKTOP_PASSWORD,
+               TOOL_RB_USB, TOOL_REPAIR, TOOL_ABOUT, TOOL_IPSW, TOOL_STORAGE, TOOL_LIBRARY,
+               TOOL_FIREFOX, TOOL_PKG_BROWSE, TOOL_PKG_SEARCH, TOOL_PKG_INSTALLED,
+               TOOL_PKG_UPDATE, TOOL_PKG_UPGRADE, TOOL_TWEAKS_INSTALL, TOOL_TWEAKS_APPLY };
 
 struct row {
     char label[40];
@@ -894,6 +1076,24 @@ static int drive_is_mac(void)
                     mac = 1;
         }
     }
+    /* A card's vPod partition is a whole iPod disk. Disk Utility normally
+     * formats its inner data volume, leaving the outer table and firmware
+     * alone, so the outer sector alone cannot answer this question. */
+    uint8_t inner[1024], sig[2];
+    off_t base = (off_t)32768 * 512;
+    if (!mac && pread(fd, inner, sizeof inner, base) == (ssize_t)sizeof inner) {
+        if (inner[0] == 'E' && inner[1] == 'R')
+            mac = 1;
+        else if (inner[512] == 'P' && inner[513] == 'M')
+            mac = 1;
+        else if (inner[510] == 0x55 && inner[511] == 0xAA)
+            for (int i = 0; i < 4; i++)
+                if (inner[446 + i * 16 + 4] == 0xAF)
+                    mac = 1;
+    }
+    if (!mac && pread(fd, sig, sizeof sig, base + 1024) == (ssize_t)sizeof sig &&
+        sig[0] == 'H' && (sig[1] == '+' || sig[1] == 'X'))
+        mac = 1;
     close(fd);
     return mac;
 }
@@ -902,6 +1102,84 @@ static int drive_is_mac(void)
 static const char *const NO_DRIVE_TOOLS =
     "This needs the drive tools, which are not on this player yet. "
     "For now, format or update from a computer while the player is in disk mode.";
+
+/* ---- Tweaks: local word-patch packages ----
+ * The store is a directory of packages under /data/podium/tweaks; the
+ * iridium-tweaks helper owns validation, composition and the enabled marker.
+ * The menu only reads the package names for display and asks the helper to
+ * toggle them, so the shell tool remains the single owner of the format. */
+#define TWEAK_STATE "/data/podium/tweaks"
+#define MAX_TWEAKS 12
+#define TWEAK_NAME_MAX 40
+static char tweak_ids[MAX_TWEAKS][64];
+static char tweak_names[MAX_TWEAKS][TWEAK_NAME_MAX];
+static int tweak_on[MAX_TWEAKS];
+static int tweak_n;
+
+/* Read the installed package directories into the menu's small table. */
+static void tweaks_scan(void)
+{
+    tweak_n = 0;
+    DIR *d = opendir(TWEAK_STATE);
+    if (!d)
+        return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL && tweak_n < MAX_TWEAKS) {
+        char path[300], name[TWEAK_NAME_MAX] = {0};
+        if (de->d_name[0] == '.' || !strcmp(de->d_name, "enabled"))
+            continue;
+        snprintf(path, sizeof(path), "%s/%s/manifest", TWEAK_STATE, de->d_name);
+        if (access(path, F_OK) != 0)
+            continue;
+        snprintf(path, sizeof(path), "%s/%s/name", TWEAK_STATE, de->d_name);
+        FILE *f = fopen(path, "re");
+        if (f) {
+            if (fgets(name, sizeof(name), f))
+                name[strcspn(name, "\r\n")] = 0;
+            fclose(f);
+        }
+        if (!name[0])
+            snprintf(name, sizeof(name), "%s", de->d_name);
+        snprintf(tweak_ids[tweak_n], sizeof(tweak_ids[tweak_n]), "%s", de->d_name);
+        snprintf(tweak_names[tweak_n], sizeof(tweak_names[tweak_n]), "%s", name);
+        snprintf(path, sizeof(path), "%s/enabled/%s", TWEAK_STATE, de->d_name);
+        tweak_on[tweak_n] = access(path, F_OK) == 0;
+        tweak_n++;
+    }
+    closedir(d);
+}
+
+/* Run the tweak helper without a shell, so a package id can never become a
+ * command. Returns its exit status, or -1 if it could not start. */
+static int run_tweaks(const char *a, const char *b)
+{
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (b)
+            execl("/usr/bin/iridium-tweaks", "iridium-tweaks", a, b, (char *)NULL);
+        else
+            execl("/usr/bin/iridium-tweaks", "iridium-tweaks", a, (char *)NULL);
+        _exit(127);
+    }
+    if (pid < 0)
+        return -1;
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR)
+            return -1;
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+/* Toggle one tweak by index; the helper rebuilds the composed patch file. */
+static int tweak_toggle(int i)
+{
+    if (i < 0 || i >= tweak_n)
+        return -1;
+    int st = run_tweaks("toggle", tweak_ids[i]);
+    logline("conduit: tweak %s toggle status %d", tweak_ids[i], st);
+    return st;
+}
 
 static int desktop_vnc_mode_is_remote(void)
 {
@@ -926,6 +1204,71 @@ static void toggle_desktop_vnc_mode(void)
     }
 }
 
+static char pkg_root[256] = DESKTOP_ROOT;
+
+/* Active APK installed database: live SD overlay if mounted, else cached DB
+ * when the SD desktop container exists, else the internal desktop root. */
+static const char *pkg_db_path(void)
+{
+    if (access(MERGED_PKG_DB, R_OK) == 0)
+        return MERGED_PKG_DB;
+    if ((access("/media/sd/.iridium/desktop.img", F_OK) == 0 ||
+         access(DESKTOP_STORAGE_IMG, F_OK) == 0) &&
+        access(APK_DB_CACHE, R_OK) == 0)
+        return APK_DB_CACHE;
+    return PKG_DB;
+}
+
+/* The package screen's status lines are cheap and read only local files; the
+ * APK code itself is below the page helpers. */
+static int package_available(void)
+{
+    return access(PKG_APK, X_OK) == 0 &&
+           access(DESKTOP_ROOT "/etc/apk/repositories", R_OK) == 0;
+}
+
+/* Number of package names in APK's installed database. */
+static int package_installed_count(void)
+{
+    char line[256];
+    int n = 0;
+    FILE *f = fopen(pkg_db_path(), "re");
+    if (!f)
+        return 0;
+    while (fgets(line, sizeof(line), f))
+        if (line[0] == 'P' && line[1] == ':')
+            n++;
+    fclose(f);
+    return n;
+}
+
+/* Free writable space in MiB for the desktop & APK: delegates to the MicroSD
+ * overlay helper so gigabytes on /media/sd are reported instead of tiny /data. */
+static int package_free_mb(void)
+{
+    if (access(DESKTOP_STORAGE_TOOL, X_OK) == 0) {
+        FILE *fp = popen(DESKTOP_STORAGE_TOOL " free-mb 2>/dev/null", "r");
+        if (fp) {
+            char buf[32] = {0};
+            int ok = fgets(buf, sizeof(buf), fp) != NULL;
+            int rc = pclose(fp);
+            if (ok && rc == 0) {
+                long mb = strtol(buf, NULL, 10);
+                if (mb >= 0)
+                    return mb > 99999 ? 99999 : (int)mb;
+            }
+        }
+    }
+    struct statvfs st;
+    if (statvfs(DESKTOP_ROOT, &st) != 0 || st.f_frsize == 0)
+        return 0;
+    unsigned long long bytes = (unsigned long long)st.f_bavail * st.f_frsize;
+    unsigned long long mb = bytes / (1024ULL * 1024ULL);
+    return mb > 99999 ? 99999 : (int)mb;
+}
+
+static void packages_page(struct panel *p, struct inputs *in, int action);
+
 /* Build screen id into m. mac: the drive is Mac-formatted. */
 static void menu_build(struct menu *m, int id, int mac)
 {
@@ -933,13 +1276,26 @@ static void menu_build(struct menu *m, int id, int mac)
     if (id == SCREEN_HOME) {
         m->title = "Iridium";
         for (int i = 0; i < N_SYSTEMS; i++) {
-            int rockbox = !strncmp(SYSTEMS[i].mode, "rockbox", 7);
-            if (rockbox && mac)
+            /* A targeted package carries only the systems it staged. The
+             * contract's systems list is authoritative here as well as at
+             * power-on, so a retailOS-only image never offers another
+             * firmware, Reborn or the desktop. */
+            if (!experience_allows(SYSTEMS[i].mode))
                 continue;
-            menu_add(m, SYSTEMS[i].label, SYSTEMS[i].detail, ROW_SYSTEM, i);
+            /* A single-system package keeps the menu for its extras, so the
+             * one row reads Restart <firmware> instead of looking like a
+             * picker with a single choice. */
+            char restart[40];
+            const char *label = SYSTEMS[i].label;
+            if (xp_single[0] && strcmp(SYSTEMS[i].mode, xp_single) == 0) {
+                snprintf(restart, sizeof(restart), "Restart %s",
+                         xp_label[0] ? xp_label : SYSTEMS[i].label);
+                label = restart;
+            }
+            menu_add(m, label, SYSTEMS[i].detail, ROW_SYSTEM, i);
         }
         if (mac)
-            menu_add(m, "Rockbox needs a Windows-formatted drive", NULL, ROW_NOTE, 0);
+            menu_add(m, "Rockbox reads Mac format read-only", NULL, ROW_NOTE, 0);
         menu_add(m, "Tools", NULL, ROW_OPEN, SCREEN_TOOLS);
         menu_add(m, "Settings", NULL, ROW_OPEN, SCREEN_SETTINGS);
         menu_add(m, "Help", NULL, ROW_OPEN, SCREEN_HELP);
@@ -947,46 +1303,106 @@ static void menu_build(struct menu *m, int id, int mac)
         m->title = "Tools";
         menu_add(m, "Quick Access", "All controls", ROW_TOOL, TOOL_QUICK);
         menu_add(m, "USB & Sync", "iPod/Library", ROW_TOOL, TOOL_USB);
-        menu_add(m, "YouTube Music", "Search/Sync", ROW_TOOL, TOOL_YOUTUBE);
+        if (xp_youtube)
+            menu_add(m, "YouTube Music", "Search/Sync", ROW_TOOL, TOOL_YOUTUBE);
         menu_add(m, "Wi-Fi", NULL, ROW_TOOL, TOOL_WIFI);
         menu_add(m, "Bluetooth", NULL, ROW_TOOL, TOOL_BLUETOOTH);
-        menu_add(m, "Wireless audio", "AirPlay/DLNA", ROW_TOOL, TOOL_WIRELESS);
+        menu_add(m, "Quick Menu", "USB, accessories, audio", ROW_TOOL, TOOL_QUICK);
+        if (xp_wireless)
+            menu_add(m, "Wireless audio", "AirPlay/DLNA", ROW_TOOL, TOOL_WIRELESS);
+        if (access("/usr/bin/iridium-tweaks", X_OK) == 0)
+            menu_add(m, "Tweaks", "Patches", ROW_OPEN, SCREEN_TWEAKS);
+        if (xp_packages && package_available())
+            menu_add(m, "Packages", "APK", ROW_OPEN, SCREEN_PACKAGES);
         menu_add(m, "Install iPod software", "IPSW", ROW_TOOL, TOOL_IPSW);
         if (access(DESKTOP_TOOL, X_OK) == 0)
             menu_add(m, "Install Firefox", access(IRIDIUM_STATE "/firefox-installed", F_OK) == 0
                      ? "Installed" : "Wi-Fi", ROW_TOOL, TOOL_FIREFOX);
         if (access("/usr/bin/iridium-repair", X_OK) == 0 || access(IRIDIUM_STATE "/repair.sh", X_OK) == 0)
             menu_add(m, "System self-repair", "Overlay", ROW_TOOL, TOOL_REPAIR);
-        struct row *r = menu_add(m, "Format drive for Windows", "Not yet", ROW_TOOL, TOOL_FORMAT_WIN);
+        if (access("/usr/bin/iridium-rbroot", X_OK) == 0) {
+            char rbpref[24] = "default";
+            FILE *rf = fopen(IRIDIUM_STATE "/rb-usb-fork", "re");
+            if (rf) {
+                if (fgets(rbpref, sizeof(rbpref), rf))
+                    rbpref[strcspn(rbpref, "\r\n \t")] = 0;
+                fclose(rf);
+            }
+            menu_add(m, "Rockbox USB fork", rbpref[0] ? rbpref : "default", ROW_TOOL, TOOL_RB_USB);
+        }
+        if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/bin/mkfs.fat", X_OK) == 0) {
+            menu_add(m, "Format drive for Windows", "FAT32", ROW_TOOL, TOOL_FORMAT_WIN);
+        } else {
+            struct row *r = menu_add(m, "Format drive for Windows", "Not yet", ROW_TOOL, TOOL_FORMAT_WIN);
+            r->enabled = 0;
+            r->reason = NO_DRIVE_TOOLS;
+        }
+        struct row *r = menu_add(m, "Format drive for Mac", "Not yet", ROW_TOOL, TOOL_FORMAT_MAC);
         r->enabled = 0;
         r->reason = NO_DRIVE_TOOLS;
-        r = menu_add(m, "Format drive for Mac", "Not yet", ROW_TOOL, TOOL_FORMAT_MAC);
-        r->enabled = 0;
-        r->reason = NO_DRIVE_TOOLS;
-        r = menu_add(m, "Update Rockbox builds", "Not yet", ROW_TOOL, TOOL_UPDATE);
-        r->enabled = 0;
-        r->reason = NO_DRIVE_TOOLS;
+        if (access("/usr/bin/iridium-rbupdate", X_OK) == 0) {
+            menu_add(m, "Update Rockbox builds", "Wi-Fi", ROW_TOOL, TOOL_UPDATE);
+        } else {
+            r = menu_add(m, "Update Rockbox builds", "Not yet", ROW_TOOL, TOOL_UPDATE);
+            r->enabled = 0;
+            r->reason = NO_DRIVE_TOOLS;
+        }
+    } else if (id == SCREEN_TWEAKS) {
+        m->title = "Tweaks";
+        tweaks_scan();
+        if (!tweak_n)
+            menu_add(m, "No tweaks installed", NULL, ROW_NOTE, 0);
+        for (int i = 0; i < tweak_n; i++)
+            menu_add(m, tweak_names[i], tweak_on[i] ? "On" : "Off", ROW_TWEAK, i);
+        menu_add(m, "Install from SD card", "Tweaks/*.itweak", ROW_TOOL, TOOL_TWEAKS_INSTALL);
+        menu_add(m, "Rebuild patch set", NULL, ROW_TOOL, TOOL_TWEAKS_APPLY);
+        menu_add(m, "Applies at next iPod start", NULL, ROW_NOTE, 0);
+    } else if (id == SCREEN_PACKAGES) {
+        char value[24];
+        m->title = "Packages";
+        if (!package_available()) {
+            menu_add(m, "Alpine packages are not available", NULL, ROW_NOTE, 0);
+            menu_add(m, "Install Iridium's desktop first", NULL, ROW_NOTE, 0);
+        } else {
+            menu_add(m, "Browse available packages", NULL, ROW_TOOL, TOOL_PKG_BROWSE);
+            menu_add(m, "Search packages", NULL, ROW_TOOL, TOOL_PKG_SEARCH);
+            snprintf(value, sizeof(value), "%d", package_installed_count());
+            menu_add(m, "Installed packages", value, ROW_TOOL, TOOL_PKG_INSTALLED);
+            menu_add(m, "Update package lists", "Wi-Fi", ROW_TOOL, TOOL_PKG_UPDATE);
+            menu_add(m, "Upgrade installed packages", "All", ROW_TOOL, TOOL_PKG_UPGRADE);
+            snprintf(value, sizeof(value), "%d MB free", package_free_mb());
+            menu_add(m, "Desktop storage", value, ROW_NOTE, 0);
+            menu_add(m, "Packages go in the desktop", NULL, ROW_NOTE, 0);
+        }
     } else if (id == SCREEN_SETTINGS) {
         char value[24];
         m->title = "Settings";
         snprintf(value, sizeof(value), "%d%%", (brightness_setting() * 100 + 16) / 32);
         menu_add(m, "Brightness", value, ROW_TOOL, TOOL_BRIGHTNESS);
+        iridium_theme_label(value, sizeof(value));
+        menu_add(m, "Appearance", value, ROW_TOOL, TOOL_THEME);
+        iridium_tz_label(value, sizeof(value));
+        menu_add(m, "Time zone", value, ROW_TOOL, TOOL_TIMEZONE);
         menu_add(m, "Click", click_enabled() ? "Vibrate" : "Off", ROW_TOOL, TOOL_CLICK);
         menu_add(m, "Start last system at power-on", access(AUTOBOOT_FILE, F_OK) == 0 ? "On" : "Off",
                  ROW_TOOL, TOOL_AUTOSTART);
-        menu_add(m, "SSH", ssh_is_off() ? "Off" : "On", ROW_TOOL, TOOL_SSH_TOGGLE);
-        menu_add(m, "SSH login", "Show", ROW_TOOL, TOOL_SSH_SHOW);
-        menu_add(m, "New SSH password", NULL, ROW_TOOL, TOOL_SSH_NEW);
-        if (access(DESKTOP_TOOL, X_OK) == 0) {
-            menu_add(m, "Desktop display", desktop_vnc_mode_is_remote() ? "Remote VNC" : "On-device",
-                     ROW_TOOL, TOOL_VNC_MODE);
-            menu_add(m, "Remote desktop (VNC)", access(IRIDIUM_STATE "/vnc-off", F_OK) == 0 ? "Off" : "On",
-                     ROW_TOOL, TOOL_VNC);
-            menu_add(m, "VNC password", "Show", ROW_TOOL, TOOL_VNC_SHOW);
+        if (xp_remote) {
+            menu_add(m, "SSH", ssh_is_off() ? "Off" : "On", ROW_TOOL, TOOL_SSH_TOGGLE);
+            menu_add(m, "Wi-Fi SSH in guest", wifi_guest_on() ? "On" : "Off", ROW_TOOL, TOOL_WIFI_GUEST);
+            menu_add(m, "SSH login", "Show", ROW_TOOL, TOOL_SSH_SHOW);
+            menu_add(m, "New SSH password", NULL, ROW_TOOL, TOOL_SSH_NEW);
+        }
+        if (access("/usr/bin/iridium-library", X_OK) == 0)
+            menu_add(m, "Rebuild music library", "iTunesDB", ROW_TOOL, TOOL_LIBRARY);
+        if (xp_desktop && access(DESKTOP_TOOL, X_OK) == 0) {
+            if (xp_remote) {
+                menu_add(m, "Desktop display", desktop_vnc_mode_is_remote() ? "Remote VNC" : "On-device",
+                         ROW_TOOL, TOOL_VNC_MODE);
+                menu_add(m, "Remote desktop (VNC)", access(IRIDIUM_STATE "/vnc-off", F_OK) == 0 ? "Off" : "On",
+                         ROW_TOOL, TOOL_VNC);
+                menu_add(m, "VNC password", "Show", ROW_TOOL, TOOL_VNC_SHOW);
+            }
             menu_add(m, "Desktop password", "Change", ROW_TOOL, TOOL_DESKTOP_PASSWORD);
-            if (access("/usr/bin/iridium-voice", X_OK) == 0)
-                menu_add(m, "Gemini AI", access(IRIDIUM_STATE "/gemini-off", F_OK) == 0 ? "Off" : "On",
-                         ROW_TOOL, TOOL_GEMINI);
         }
         if (access(SPLIT_TOOL, X_OK) == 0)
             menu_add(m, "Storage", "Card split", ROW_TOOL, TOOL_STORAGE);
@@ -994,39 +1410,85 @@ static void menu_build(struct menu *m, int id, int mac)
     }
 }
 
-/* The help page's lines. A line starting with '#' is a heading. */
-static const char *const HELP[] = {
-    "#Buttons",
-    "Wheel: move. Center: open or start.",
-    "Menu: back. Power: hold switch.",
-    "#Back to this screen",
-    "Inside any system, hold Menu for 2 s.",
-    "Reborn is the Y2's own music player.",
-    "Desktop: Leave desktop, or hold Menu",
-    "and Play together for 2 s.",
-    "#Desktop",
-    "Menu, Play, Left, Right: move the",
-    "pointer. Wheel: scroll. Center: click.",
-    "Hold Center: right click, keyboard.",
-    "#Settings",
-    "Brightness, click, SSH, remote desktop",
-    "and passwords. A file named ssh_no on",
-    "the SD card also turns SSH off.",
-    "#Quick Access",
-    "Press Left and Right together inside a",
-    "system for Wi-Fi, Bluetooth, USB & Sync.",
-    "#Computer",
-    "Plug in USB: the vPod drive appears as",
-    "an iPod. Eject it on the computer first.",
-    "#Rescue",
-    "Hold Menu while this screen appears to",
-    "stop auto-start. Hold Power 10 s to",
-    "restart the player.",
-    "#Rockbox builds",
-    "Each build keeps its own settings and",
-    "themes; music is shared by all of them.",
+/* The help page's lines. A line starting with '#' is a heading. `need`
+ * names the parts of the experience a line applies to, so a firmware-only
+ * package never explains Reborn, the desktop or Rockbox builds it does not
+ * carry. The visible list is built once after the contract is read. */
+enum help_need {
+    HELP_ALWAYS = 0,
+    HELP_REBORN = 1u << 0,
+    HELP_DESKTOP = 1u << 1,
+    HELP_ROCKBOX = 1u << 2,
+    HELP_PACKAGES = 1u << 3,
+    HELP_REMOTE = 1u << 4,     /* SSH and VNC are part of this firmware */
+};
+struct help_line { const char *text; unsigned need; };
+static const struct help_line HELP[] = {
+    { "#Buttons", HELP_ALWAYS },
+    { "Wheel: move. Center: open or start.", HELP_ALWAYS },
+    { "Menu: back. Power: hold switch.", HELP_ALWAYS },
+    { "#Back to this screen", HELP_ALWAYS },
+    { "Inside any system, hold Menu for 1.5 s.", HELP_ALWAYS },
+    { "Reborn is the Y2's own music player.", HELP_REBORN },
+    { "Desktop: Leave desktop, or hold Menu", HELP_DESKTOP },
+    { "and Play together for 2 s.", HELP_DESKTOP },
+    { "#Desktop", HELP_DESKTOP },
+    { "Menu, Play, Left, Right: move the", HELP_DESKTOP },
+    { "pointer. Wheel: scroll. Center: click.", HELP_DESKTOP },
+    { "Hold Center: right click, keyboard.", HELP_DESKTOP },
+    { "#Settings", HELP_ALWAYS },
+    { "Brightness, dark mode, time zone, click,", HELP_ALWAYS },
+    { "SSH. A file named ssh_no on", HELP_REMOTE },
+    { "the SD card also turns SSH off.", HELP_REMOTE },
+    { "VNC is under Settings when installed.", HELP_DESKTOP | HELP_REMOTE },
+    { "#Quick Access", HELP_ALWAYS },
+    { "Press Left and Right together inside a", HELP_ALWAYS },
+    { "system for Wi-Fi, Bluetooth, USB & Sync.", HELP_ALWAYS },
+    { "#Packages", HELP_PACKAGES },
+    { "Browse, search or remove Alpine", HELP_PACKAGES },
+    { "packages using MicroSD desktop storage.", HELP_PACKAGES },
+    { "Update lists before looking for new ones.", HELP_PACKAGES },
+    { "#Computer", HELP_ALWAYS },
+    { "Plug in USB: the vPod drive appears as", HELP_ALWAYS },
+    { "an iPod. Eject it on the computer first.", HELP_ALWAYS },
+    { "#Rescue", HELP_ALWAYS },
+    { "Hold Menu while this screen appears to", HELP_ALWAYS },
+    { "stop auto-start. Hold Power 10 s to", HELP_ALWAYS },
+    { "restart the player.", HELP_ALWAYS },
+    { "#Rockbox builds", HELP_ROCKBOX },
+    { "Each build keeps its own settings and", HELP_ROCKBOX },
+    { "themes; music is shared by all of them.", HELP_ROCKBOX },
 };
 #define N_HELP (int)(sizeof(HELP) / sizeof(HELP[0]))
+
+/* The lines this package should show, in order, and their count. */
+static const struct help_line *HELP_VISIBLE[N_HELP];
+static int N_HELP_VISIBLE;
+
+/* Whether a line's subject is present in this experience. */
+static int help_need_met(unsigned need)
+{
+    if ((need & HELP_REBORN) && !xp_reborn)
+        return 0;
+    if ((need & HELP_DESKTOP) && !xp_desktop)
+        return 0;
+    if ((need & HELP_PACKAGES) && (!xp_desktop || !xp_packages))
+        return 0;
+    if ((need & HELP_REMOTE) && !xp_remote)
+        return 0;
+    if ((need & HELP_ROCKBOX) && !experience_allows("rockbox"))
+        return 0;
+    return 1;
+}
+
+/* Build the visible help list; call once after experience_load(). */
+static void help_prepare(void)
+{
+    N_HELP_VISIBLE = 0;
+    for (int i = 0; i < N_HELP; i++)
+        if (help_need_met(HELP[i].need))
+            HELP_VISIBLE[N_HELP_VISIBLE++] = &HELP[i];
+}
 
 /* Draw the help page from line first. */
 static void help_render(struct panel *p, int first)
@@ -1034,14 +1496,15 @@ static void help_render(struct panel *p, int first)
     ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
     ui_title_bar("Help");
     int y = UI_TITLE_H + 26;
-    for (int i = first; i < N_HELP && y < ui.h - 6; i++) {
-        if (HELP[i][0] == '#') {
+    for (int i = first; i < N_HELP_VISIBLE && y < ui.h - 6; i++) {
+        const char *text = HELP_VISIBLE[i]->text;
+        if (text[0] == '#') {
             if (i != first)
                 y += 8;                                 /* more space above a heading than below */
-            ui_text(&UI_ROW, UI_PAD, y, HELP[i] + 1, UI_INK, ui.w - 2 * UI_PAD);
+            ui_text(&UI_ROW, UI_PAD, y, text + 1, UI_INK, ui.w - 2 * UI_PAD);
             y += 28;
         } else {
-            ui_text(&UI_SMALL, UI_PAD, y, HELP[i], UI_INK_SOFT, ui.w - 2 * UI_PAD);
+            ui_text(&UI_SMALL, UI_PAD, y, text, UI_INK_SOFT, ui.w - 2 * UI_PAD);
             y += 24;
         }
     }
@@ -1209,6 +1672,8 @@ static int key_press(struct inputs *in, int timeout_ms)
         return -1;
     if (stop_requested)
         return -1;
+    if (wake_next_mode)
+        return -2;
     for (int i = 0; i < in->count; i++) {
         struct input_event ev[64];
         if (!(fds[i].revents & POLLIN))
@@ -1440,7 +1905,7 @@ static int text_entry(struct panel *p, struct inputs *in, const char *title, con
         /* the field */
         int fy = UI_TITLE_H + 22;
         ui_fill(UI_PAD, fy, ui.w - 2 * UI_PAD, 44, UI_BAR_RULE);
-        ui_fill(UI_PAD + 1, fy + 1, ui.w - 2 * UI_PAD - 2, 42, 0xFFFFFFu);
+        ui_fill(UI_PAD + 1, fy + 1, ui.w - 2 * UI_PAD - 2, 42, UI_FIELD);
         size_t k;
         for (k = 0; k < n && k < sizeof(shown) - 1; k++)
             shown[k] = secret ? '*' : out[k];
@@ -1511,6 +1976,764 @@ static int run_with_input(const char *cmd, const char *text)
     fprintf(f, "%s\n", text);
     int st = pclose(f);
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+/* ---- Packages: the Alpine package keeper ----
+ *
+ * APK lives inside the desktop's Alpine root, not on the Y2Linux host. We
+ * chroot only for the command, with the same pseudo-filesystems the desktop
+ * mounts around a session; the host's network namespace is shared, so Wi-Fi
+ * works from the menu. Nothing is downloaded or installed until the owner
+ * confirms it on the panel. */
+struct pkg_entry {
+    char name[96];
+    char version[48];
+    unsigned char installed;
+};
+
+static struct pkg_entry pkg_available[PKG_MAX];
+static int pkg_available_n;
+static struct pkg_entry pkg_installed[PKG_INSTALLED_MAX];
+static int pkg_installed_n;
+static int pkg_available_loaded;
+static int pkg_installed_loaded;
+static char pkg_error[512];
+
+struct pkg_mount {
+    const char *rel, *type, *data;
+    unsigned long flags;
+    int active;
+};
+static struct pkg_mount pkg_mounts[] = {
+    { "/proc",     "proc",     NULL,                 MS_NOSUID | MS_NOEXEC | MS_NODEV, 0 },
+    { "/sys",      "sysfs",    NULL,                 MS_NOSUID | MS_NOEXEC | MS_NODEV, 0 },
+    { "/dev",      "devtmpfs", "mode=0755",         MS_NOSUID,                        0 },
+    { "/dev/pts",  "devpts",   "mode=620,ptmxmode=666", 0,                            0 },
+    { "/dev/shm",  "tmpfs",    "mode=1777",          MS_NOSUID | MS_NODEV,             0 },
+    { "/run",      "tmpfs",    "mode=755,size=8m",   MS_NOSUID | MS_NODEV,             0 },
+    { "/tmp",      "tmpfs",    "mode=1777,size=64m", MS_NOSUID | MS_NODEV,             0 },
+};
+#define N_PKG_MOUNTS (int)(sizeof(pkg_mounts) / sizeof(pkg_mounts[0]))
+
+/* Mount what APK and package scripts expect. Existing desktop mounts are
+ * left alone; only what this operation mounted is released afterwards. */
+/* Mount the MicroSD desktop overlay (if available) plus kernel/tmp filesystems
+ * APK expects. Existing desktop mounts are left alone; only what this
+ * operation mounted is released afterwards. */
+static void pkg_mounts_on(void)
+{
+    snprintf(pkg_root, sizeof(pkg_root), "%s", DESKTOP_ROOT);
+    if (access(DESKTOP_STORAGE_TOOL, X_OK) == 0) {
+        FILE *fp = popen(DESKTOP_STORAGE_TOOL " mount 2>/dev/null", "r");
+        if (fp) {
+            char line[256] = {0};
+            int got = fgets(line, sizeof(line), fp) != NULL;
+            int rc = pclose(fp);
+            if (got && rc == 0) {
+                line[strcspn(line, "\r\n")] = 0;
+                if (line[0] == '/' && access(line, F_OK) == 0)
+                    snprintf(pkg_root, sizeof(pkg_root), "%s", line);
+            }
+        }
+    }
+    for (int i = 0; i < N_PKG_MOUNTS; i++) {
+        struct pkg_mount *m = &pkg_mounts[i];
+        char path[280];
+        snprintf(path, sizeof(path), "%s%s", pkg_root, m->rel);
+        mkdir(path, 0755);
+        if (mount(m->type, path, m->type, m->flags, m->data) == 0)
+            m->active = 1;
+        else if (errno != EBUSY)
+            logline("conduit: package mount %s failed: %s", path, strerror(errno));
+    }
+}
+
+static void pkg_mounts_off(void)
+{
+    for (int i = N_PKG_MOUNTS - 1; i >= 0; i--) {
+        struct pkg_mount *m = &pkg_mounts[i];
+        if (!m->active)
+            continue;
+        char path[280];
+        snprintf(path, sizeof(path), "%s%s", pkg_root, m->rel);
+        if (umount2(path, MNT_DETACH) != 0)
+            logline("conduit: package unmount %s failed: %s", path, strerror(errno));
+        m->active = 0;
+    }
+    if (access(DESKTOP_STORAGE_TOOL, X_OK) == 0) {
+        if (system(DESKTOP_STORAGE_TOOL " umount >/dev/null 2>&1") != 0) {
+            /* best-effort overlay release and installed DB sync */
+        }
+    }
+    snprintf(pkg_root, sizeof(pkg_root), "%s", DESKTOP_ROOT);
+}
+
+/* Make terminal output safe for the small panel font. Escape sequences and
+ * control characters from APK's progress display are dropped. */
+static void pkg_clean(const char *in, char *out, size_t len)
+{
+    size_t n = 0;
+    if (!len)
+        return;
+    while (*in && n + 1 < len) {
+        unsigned char c = (unsigned char)*in++;
+        if (c == 0x1b) {                     /* an ANSI escape sequence */
+            if (*in == '[') {
+                in++;
+                while (*in && !(*in >= 0x40 && *in <= 0x7e))
+                    in++;
+                if (*in)
+                    in++;
+            }
+            continue;
+        }
+        if (c == '\r' || c == '\n' || c == '\t')
+            c = ' ';
+        if (c < 32 || c > 126 || (c == ' ' && (n == 0 || out[n - 1] == ' ')))
+            continue;
+        out[n++] = (char)c;
+    }
+    while (n && out[n - 1] == ' ')
+        n--;
+    out[n] = 0;
+}
+
+/* The last few hundred printable characters of a command's output. */
+static void pkg_tail(const char *in, char *out, size_t len)
+{
+    if (!in) {
+        if (len)
+            out[0] = 0;
+        return;
+    }
+    size_t n = strlen(in);
+    const char *start = n > 420 ? in + n - 420 : in;
+    pkg_clean(start, out, len);
+}
+
+static void pkg_busy_render(struct panel *p, const char *title, const char *out, int frame)
+{
+    char tail[220], dots[8];
+    pkg_tail(out, tail, sizeof(tail));
+    int n = frame / 2 % 4;
+    snprintf(dots, sizeof(dots), "%.*s", n, "...");
+    ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
+    ui_title_bar(title);
+    ui_text(&UI_ROW, UI_PAD, UI_TITLE_H + 54, "Working", UI_INK, ui.w - 2 * UI_PAD);
+    ui_text(&UI_ROW, UI_PAD + ui_text_width(&UI_ROW, "Working"), UI_TITLE_H + 54,
+            dots, UI_SEL_BOTTOM, 40);
+    ui_text(&UI_SMALL, UI_PAD, UI_TITLE_H + 84,
+            "Keep the player on. Wi-Fi may be needed.", UI_INK_SOFT, ui.w - 2 * UI_PAD);
+    if (tail[0])
+        ui_text(&UI_SMALL, UI_PAD, UI_TITLE_H + 116, tail, UI_INK, ui.w - 2 * UI_PAD);
+    ui_text(&UI_SMALL, UI_PAD, ui.h - 16, "This can take a minute.", UI_INK_SOFT,
+            ui.w - 2 * UI_PAD);
+    ui_present(p);
+}
+
+/* Run the desktop's APK and collect its combined output. The child gets the
+ * pseudo-filesystems above, stdin from /dev/null, and no inherited signal
+ * handlers. timeout_ms is a hard stop for a network operation (0: none). */
+static int apk_capture(char *const argv[], char **out, size_t cap, struct panel *p,
+                       const char *title, int timeout_ms)
+{
+    int fds[2], status = 0, timed_out = 0, reaped = 0;
+    pid_t pid;
+    long long started, last_draw = 0;
+
+    *out = calloc(1, cap ? cap : 1);
+    if (!*out)
+        return -1;
+    if (!package_available()) {
+        snprintf(*out, cap, "The desktop's APK is not installed.");
+        return 127;
+    }
+    pkg_mounts_on();
+    if (pipe(fds) != 0) {
+        snprintf(*out, cap, "Could not create a pipe: %s", strerror(errno));
+        pkg_mounts_off();
+        return -1;
+    }
+    pid = fork();
+    if (pid < 0) {
+        snprintf(*out, cap, "Could not start APK: %s", strerror(errno));
+        close(fds[0]);
+        close(fds[1]);
+        pkg_mounts_off();
+        return -1;
+    }
+    if (pid == 0) {
+        int nullfd;
+        close(fds[0]);
+        dup2(fds[1], STDOUT_FILENO);
+        dup2(fds[1], STDERR_FILENO);
+        close(fds[1]);
+        nullfd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        if (nullfd >= 0) {
+            dup2(nullfd, STDIN_FILENO);
+            close(nullfd);
+        }
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGINT, SIG_DFL);
+        if (chroot(pkg_root) != 0 || chdir("/") != 0) {
+            dprintf(STDERR_FILENO, "Cannot enter the desktop root: %s\n", strerror(errno));
+            _exit(127);
+        }
+        setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 1);
+        setenv("HOME", "/root", 1);
+        setenv("LANG", "C", 1);
+        setenv("TERM", "dumb", 1);
+        execv("/sbin/apk", argv);
+        dprintf(STDERR_FILENO, "Cannot run /sbin/apk: %s\n", strerror(errno));
+        _exit(127);
+    }
+    close(fds[1]);
+    fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL, 0) | O_NONBLOCK);
+    started = now_ms();
+    for (;;) {
+        char tmp[2048];
+        ssize_t got;
+        struct pollfd pfd = { fds[0], POLLIN, 0 };
+        int ready = poll(&pfd, 1, 200);
+
+        while ((got = read(fds[0], tmp, sizeof(tmp))) > 0) {
+            size_t used = strlen(*out);
+            if (used + (size_t)got < cap) {
+                memcpy(*out + used, tmp, (size_t)got);
+                (*out)[used + (size_t)got] = 0;
+            }
+        }
+        if (ready > 0 && (pfd.revents & (POLLHUP | POLLERR))) {
+            /* The child closed the pipe; the loop below still reaps it. */
+        }
+        if (p && now_ms() - last_draw >= 250) {
+            pkg_busy_render(p, title, *out, (int)((now_ms() - started) / 100));
+            last_draw = now_ms();
+        }
+        pid_t done = waitpid(pid, &status, WNOHANG);
+        if (done == pid) {
+            reaped = 1;
+            while ((got = read(fds[0], tmp, sizeof(tmp))) > 0) {
+                size_t used = strlen(*out);
+                if (used + (size_t)got < cap) {
+                    memcpy(*out + used, tmp, (size_t)got);
+                    (*out)[used + (size_t)got] = 0;
+                }
+            }
+            break;
+        }
+        if (stop_requested) {
+            kill(pid, SIGTERM);
+            break;
+        }
+        if (timeout_ms > 0 && now_ms() - started > timeout_ms) {
+            timed_out = 1;
+            kill(pid, SIGTERM);
+            break;
+        }
+    }
+    close(fds[0]);
+    if (!reaped) {
+        for (int i = 0; i < 30; i++) {
+            pid_t done = waitpid(pid, &status, WNOHANG);
+            if (done == pid) { reaped = 1; break; }
+            if (done < 0 && errno != EINTR) break;
+            usleep(100000);
+        }
+        if (!reaped) {
+            kill(pid, SIGKILL);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+                ;
+            reaped = 1;
+        }
+    }
+    pkg_mounts_off();
+    if (timed_out)
+        return 124;
+    if (stop_requested)
+        return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+/* Load the package names APK says are installed. This is the database APK
+ * itself maintains, so it is available without spending a network call. */
+static void pkg_load_installed(void)
+{
+    char line[256], name[sizeof(pkg_installed[0].name)] = {0};
+    FILE *f;
+
+    if (pkg_installed_loaded)
+        return;
+    pkg_installed_n = 0;
+    f = fopen(pkg_db_path(), "re");
+    if (f) {
+        while (fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (line[0] == 'P' && line[1] == ':') {
+                snprintf(name, sizeof(name), "%s", line + 2);
+            } else if (line[0] == 'V' && line[1] == ':' && name[0] &&
+                       pkg_installed_n < PKG_INSTALLED_MAX) {
+                struct pkg_entry *e = &pkg_installed[pkg_installed_n++];
+                snprintf(e->name, sizeof(e->name), "%s", name);
+                snprintf(e->version, sizeof(e->version), "%s", line + 2);
+                e->installed = 1;
+                name[0] = 0;
+            }
+        }
+        fclose(f);
+    }
+    pkg_installed_loaded = 1;
+}
+
+/* Mark the available packages that the installed database knows. */
+static void pkg_mark_installed(void)
+{
+    pkg_load_installed();
+    for (int i = 0; i < pkg_available_n; i++) {
+        pkg_available[i].installed = 0;
+        for (int j = 0; j < pkg_installed_n; j++) {
+            if (strcmp(pkg_available[i].name, pkg_installed[j].name) == 0) {
+                pkg_available[i].installed = 1;
+                break;
+            }
+        }
+    }
+}
+
+/* APK prints repository entries as name-version. The version starts at the
+ * last '-' before a digit, which handles names such as apk-tools-3.0.9-r0. */
+static int pkg_split(char *line, char **name, char **version)
+{
+    size_t n = strlen(line);
+    for (size_t i = n; i > 1; i--) {
+        if (line[i - 1] == '-' && isdigit((unsigned char)line[i])) {
+            line[i - 1] = 0;
+            *name = line;
+            *version = line + i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Read the repository index once. The list is large (about 27k entries), so
+ * it stays in memory until the owner asks for new package lists. */
+static int pkg_load_available(struct panel *p)
+{
+    char *out = NULL, *save = NULL, *line;
+    int st;
+    char *argv[] = { "apk", "search", "--all", NULL };
+
+    if (pkg_available_loaded)
+        return 0;
+    pkg_error[0] = 0;
+    st = apk_capture(argv, &out, 8 * 1024 * 1024, p, "Packages", 60000);
+    pkg_available_n = 0;
+    if (out) {
+        for (line = strtok_r(out, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+            char *name, *version;
+            line[strcspn(line, "\r")] = 0;
+            if (!line[0] || strchr(line, ' '))
+                continue;                    /* an error/progress line, not a package */
+            if (!pkg_split(line, &name, &version) || !name[0] || !version[0])
+                continue;
+            if (strlen(name) >= sizeof(pkg_available[0].name) ||
+                strlen(version) >= sizeof(pkg_available[0].version))
+                continue;
+            if (pkg_available_n >= PKG_MAX)
+                break;
+            struct pkg_entry *e = &pkg_available[pkg_available_n++];
+            snprintf(e->name, sizeof(e->name), "%s", name);
+            snprintf(e->version, sizeof(e->version), "%s", version);
+            e->installed = 0;
+        }
+    }
+    if (pkg_available_n) {
+        pkg_available_loaded = 1;
+        pkg_mark_installed();
+    } else {
+        pkg_tail(out, pkg_error, sizeof(pkg_error));
+        if (!pkg_error[0])
+            snprintf(pkg_error, sizeof(pkg_error),
+                     st == 0 ? "No package lists are available. Update package lists first."
+                             : "APK could not read the package lists. Check Wi-Fi.");
+    }
+    free(out);
+    return pkg_available_n ? 0 : (st == 0 ? -1 : st);
+}
+
+static const char *pkg_installed_version(const char *name)
+{
+    pkg_load_installed();
+    for (int i = 0; i < pkg_installed_n; i++)
+        if (strcmp(pkg_installed[i].name, name) == 0)
+            return pkg_installed[i].version;
+    return NULL;
+}
+
+static int pkg_matches(const char *name, const char *query)
+{
+    if (!query || !query[0])
+        return 1;
+    size_t n = strlen(query);
+    for (const char *p = name; *p; p++)
+        if (strncasecmp(p, query, n) == 0)
+            return 1;
+    return 0;
+}
+
+/* Draw one page of the browser. Package names can be long, so the version
+ * gets the right-hand column and the name is truncated before it. */
+static void pkg_list_render(struct panel *p, const struct pkg_entry *list, const int *hits,
+                            int n, int sel, const char *title)
+{
+    int rows = (ui.h - UI_TITLE_H - 28) / UI_ROW_H;
+    int first = sel - rows / 2;
+    if (first > n - rows) first = n - rows;
+    if (first < 0) first = 0;
+    ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
+    ui_title_bar(title);
+    for (int i = first; i < n && i < first + rows; i++) {
+        const struct pkg_entry *e = &list[hits[i]];
+        int y = UI_TITLE_H + (i - first) * UI_ROW_H;
+        int on = i == sel;
+        if (on) {
+            ui_vgrad(0, y, ui.w, UI_ROW_H, UI_SEL_TOP, UI_SEL_BOTTOM);
+            ui_fill(6, y + 19, 4, 7, UI_ON_SEL);
+        } else if (e->installed) {
+            ui_fill(6, y + 19, 4, 7, UI_SEL_BOTTOM);
+        }
+        int right = ui.w - UI_PAD;
+        int vw = ui_text_width(&UI_SMALL, e->version);
+        if (vw > ui.w / 2)
+            vw = ui.w / 2;
+        ui_text(&UI_SMALL, right - vw, y + 27, e->version,
+                on ? UI_ON_SEL : UI_INK_SOFT, vw + 1);
+        int maxw = right - vw - 14 - UI_PAD;
+        ui_text(&UI_ROW, UI_PAD, y + 29, e->name, on ? UI_ON_SEL : UI_INK, maxw);
+    }
+    if (first + rows < n)
+        for (int k = 0; k < 10; k++)
+            for (int x = 0; x < ui.w; x++)
+                ui_blend(x, UI_TITLE_H + rows * UI_ROW_H - 10 + k, UI_GROUND, (unsigned)(k * 22));
+    char line[96];
+    snprintf(line, sizeof(line), "%d-%d of %d", first + 1,
+             first + rows < n ? first + rows : n, n);
+    ui_text(&UI_SMALL, UI_PAD, ui.h - 16, line, UI_INK_SOFT, ui.w / 2);
+    int mw = ui_text_width(&UI_SMALL, "Open: Center. Back: Menu.");
+    if (mw < ui.w - 2 * UI_PAD)
+        ui_text(&UI_SMALL, ui.w - UI_PAD - mw, ui.h - 16, "Open: Center. Back: Menu.",
+                UI_INK_SOFT, mw + 1);
+    ui_present(p);
+}
+
+static int pkg_confirm(struct panel *p, struct inputs *in, const char *title, const char *text)
+{
+    message_render(p, title, text);
+    return page_wait(in) == KEY_ENTER;
+}
+
+static void pkg_show_result(struct panel *p, struct inputs *in, const char *title,
+                            const char *out, int status)
+{
+    char tail[300], text[420];
+    pkg_tail(out, tail, sizeof(tail));
+    if (status == 124)
+        snprintf(text, sizeof(text), "APK stopped after waiting too long. It may have finished; open the package list to check.");
+    else if (status == 127)
+        snprintf(text, sizeof(text), "APK could not start. Install Iridium's desktop first.");
+    else if (status == 0)
+        snprintf(text, sizeof(text), "Finished. %s", tail[0] ? tail : "The package manager is done.");
+    else
+        snprintf(text, sizeof(text), "APK reported an error. %s",
+                 tail[0] ? tail : "No details were returned. Check Wi-Fi and free space.");
+    logline("conduit: packages: %s: %s", title, tail[0] ? tail : "(no output)");
+    message_render(p, title, text);
+    page_wait(in);
+}
+
+/* Install or upgrade one package, after the owner confirms it. */
+static void pkg_install_page(struct panel *p, struct inputs *in, const struct pkg_entry *e)
+{
+    char title[64], text[420];
+    const char *installed = pkg_installed_version(e->name);
+    char *out = NULL;
+    char *argv[] = { "apk", "add", "--no-cache", (char *)e->name, NULL };
+
+    if (package_free_mb() < 12) {
+        message_render(p, "Packages",
+                       "There is not enough free space in desktop storage for another package. "
+                       "Remove some packages or free card space first.");
+        page_wait(in);
+        return;
+    }
+    snprintf(title, sizeof(title), "Install %.40s", e->name);
+    if (installed)
+        snprintf(text, sizeof(text),
+                 "%s is installed (%s). APK will reinstall it or upgrade it with the repository version"
+                 " (%s). Center: install. Menu: cancel.",
+                 e->name, installed, e->version);
+    else
+        snprintf(text, sizeof(text),
+                 "Install %s %s? It will be stored in desktop storage (MicroSD overlay when available). "
+                 "Center: install. Menu: cancel.",
+                 e->name, e->version);
+    if (!pkg_confirm(p, in, title, text))
+        return;
+    int status = apk_capture(argv, &out, 64 * 1024, p, title, 300000);
+    if (status == 0) {
+        pkg_installed_loaded = 0;
+        pkg_load_installed();
+        pkg_mark_installed();
+        logline("conduit: package installed: %s", e->name);
+    }
+    pkg_show_result(p, in, title, out, status);
+    free(out);
+}
+
+/* Return 1 when removing name would break APK or the desktop runtime. */
+static int pkg_is_core(const char *name)
+{
+    static const char *const exact[] = {
+        "apk-tools", "busybox", "openbox", "lxsession", "sudo",
+        "ca-certificates", "zlib", "libgcc", "libstdc++", "scanelf", "openssl",
+    };
+    static const char *const prefixes[] = {
+        "musl", "alpine-", "xorg-server", "libcrypto", "libssl",
+    };
+    if (!name || !*name)
+        return 1;
+    for (size_t i = 0; i < sizeof(exact) / sizeof(exact[0]); i++)
+        if (strcmp(name, exact[i]) == 0)
+            return 1;
+    for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++)
+        if (strncmp(name, prefixes[i], strlen(prefixes[i])) == 0)
+            return 1;
+    return 0;
+}
+
+/* Remove one non-core installed package after confirmation. Returns 1 on success. */
+static int pkg_uninstall_page(struct panel *p, struct inputs *in, const struct pkg_entry *e)
+{
+    char title[64], text[420];
+    char *out = NULL;
+    char *argv[] = { "apk", "del", (char *)e->name, NULL };
+
+    snprintf(title, sizeof(title), "Uninstall %.38s", e->name);
+    if (pkg_is_core(e->name)) {
+        snprintf(text, sizeof(text),
+                 "%s is a core desktop or package-manager package and cannot be removed here.",
+                 e->name);
+        message_render(p, title, text);
+        page_wait(in);
+        return 0;
+    }
+    snprintf(text, sizeof(text),
+             "Uninstall %s (%s)? Unused dependencies installed for it may also be removed. "
+             "Center: uninstall. Menu: cancel.",
+             e->name, e->version[0] ? e->version : "installed");
+    if (!pkg_confirm(p, in, title, text))
+        return 0;
+    int status = apk_capture(argv, &out, 64 * 1024, p, title, 300000);
+    if (status == 0) {
+        pkg_installed_loaded = 0;
+        pkg_load_installed();
+        pkg_mark_installed();
+        logline("conduit: package uninstalled: %s", e->name);
+    }
+    pkg_show_result(p, in, title, out, status);
+    free(out);
+    return status == 0;
+}
+
+/* Present install directly for absent packages, or Reinstall/Uninstall for installed ones. */
+static void pkg_action_page(struct panel *p, struct inputs *in, const struct pkg_entry *e)
+{
+    const char *installed = e->installed ? (e->version[0] ? e->version : "installed")
+                                         : pkg_installed_version(e->name);
+    if (!installed) {
+        pkg_install_page(p, in, e);
+        return;
+    }
+    int core = pkg_is_core(e->name);
+    int sel = 0;
+    for (;;) {
+        const char *labels[2] = { "Reinstall / Upgrade", "Uninstall package" };
+        const char *values[2] = { e->version[0] ? e->version : installed,
+                                  core ? "Protected" : "Remove" };
+        ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
+        ui_title_bar(e->name);
+        for (int i = 0; i < 2; i++) {
+            int y = UI_TITLE_H + i * UI_ROW_H;
+            int on = (i == sel);
+            int enabled = (i == 0 || !core);
+            uint32_t ink = on ? UI_ON_SEL : (enabled ? UI_INK : UI_INK_OFF);
+            if (on)
+                ui_vgrad(0, y, ui.w, UI_ROW_H, UI_SEL_TOP, UI_SEL_BOTTOM);
+            int right = ui.w - UI_PAD;
+            int vw = ui_text_width(&UI_SMALL, values[i]);
+            ui_text(&UI_SMALL, right - vw, y + 27, values[i],
+                    on ? UI_ON_SEL : UI_INK_SOFT, vw + 1);
+            ui_text(&UI_ROW, UI_PAD, y + 29, labels[i], ink, right - vw - 14 - UI_PAD);
+        }
+        char info[128];
+        snprintf(info, sizeof(info), "Installed: %s (%s)", installed,
+                 core ? "core package protected" : "removable");
+        ui_text(&UI_SMALL, UI_PAD, UI_TITLE_H + 2 * UI_ROW_H + 22, info,
+                UI_INK_SOFT, ui.w - 2 * UI_PAD);
+        ui_text(&UI_SMALL, UI_PAD, ui.h - 16,
+                "Wheel: choose. Center: open. Menu: back.", UI_INK_SOFT, ui.w - 2 * UI_PAD);
+        ui_present(p);
+        int key = key_press(in, 1000);
+        if (key < 0 || key == KEY_BACK)
+            return;
+        if (key == KEY_UP || key == KEY_DOWN || key == KEY_LEFT || key == KEY_RIGHT ||
+            key == KEY_PAGEUP || key == KEY_PAGEDOWN) {
+            sel = 1 - sel;
+        } else if (key == KEY_ENTER) {
+            if (sel == 0) {
+                pkg_install_page(p, in, e);
+                return;
+            }
+            if (core) {
+                message_render(p, e->name,
+                               "Core system and desktop packages cannot be uninstalled safely.");
+                page_wait(in);
+            } else {
+                pkg_uninstall_page(p, in, e);
+                return;
+            }
+        }
+    }
+}
+
+/* Browse all packages, or the installed set, and install or remove from the list. */
+static void pkg_browse(struct panel *p, struct inputs *in, const char *query, int installed_only)
+{
+    const struct pkg_entry *list;
+    int n;
+
+    if (installed_only) {
+        pkg_load_installed();
+        list = pkg_installed;
+        n = pkg_installed_n;
+    } else if (pkg_load_available(p) != 0) {
+        message_render(p, "Packages", pkg_error[0] ? pkg_error : "APK did not return a package list.");
+        page_wait(in);
+        return;
+    } else {
+        list = pkg_available;
+        n = pkg_available_n;
+    }
+    if (n == 0) {
+        message_render(p, installed_only ? "Installed packages" : "Packages",
+                       installed_only ? "No packages are installed yet." : "No packages are available.");
+        page_wait(in);
+        return;
+    }
+    int hits_cap = installed_only ? PKG_INSTALLED_MAX : n;
+    int *hits = calloc((size_t)(hits_cap > 0 ? hits_cap : 1), sizeof(*hits));
+    if (!hits)
+        return;
+    int count = 0;
+    for (int i = 0; i < n && count < hits_cap; i++)
+        if (pkg_matches(list[i].name, query))
+            hits[count++] = i;
+    if (count == 0) {
+        message_render(p, "Packages", "No package matches that search. Try a shorter name.");
+        page_wait(in);
+        free(hits);
+        return;
+    }
+    const char *title = installed_only ? "Installed" : (query && query[0] ? "Search" : "Packages");
+    int sel = 0;
+    for (;;) {
+        pkg_list_render(p, list, hits, count, sel, title);
+        int key = key_press(in, 1000);
+        if (key < 0) {
+            free(hits);
+            return;
+        }
+        if (key == KEY_BACK) {
+            free(hits);
+            return;
+        }
+        if (key == KEY_UP) sel = (sel - 1 + count) % count;
+        else if (key == KEY_DOWN) sel = (sel + 1) % count;
+        else if (key == KEY_PAGEUP || key == KEY_LEFT)
+            sel = sel - 6 < 0 ? 0 : sel - 6;
+        else if (key == KEY_PAGEDOWN || key == KEY_RIGHT)
+            sel = sel + 6 >= count ? count - 1 : sel + 6;
+        else if (key == KEY_ENTER) {
+            struct pkg_entry chosen = list[hits[sel]];
+            pkg_action_page(p, in, &chosen);
+            if (installed_only) {
+                pkg_installed_loaded = 0;
+                pkg_load_installed();
+                list = pkg_installed;
+                n = pkg_installed_n;
+                count = 0;
+                for (int i = 0; i < n && count < hits_cap; i++)
+                    if (pkg_matches(list[i].name, query))
+                        hits[count++] = i;
+                if (count == 0) {
+                    free(hits);
+                    return;
+                }
+                if (sel >= count)
+                    sel = count - 1;
+            } else {
+                pkg_mark_installed();
+            }
+        }
+    }
+}
+
+static void packages_page(struct panel *p, struct inputs *in, int action)
+{
+    if (!package_available()) {
+        message_render(p, "Packages", "The desktop's Alpine package keeper is not installed.");
+        page_wait(in);
+        return;
+    }
+    if (action == TOOL_PKG_BROWSE) {
+        pkg_browse(p, in, "", 0);
+    } else if (action == TOOL_PKG_SEARCH) {
+        char query[64] = {0};
+        int got = text_entry(p, in, "Search packages",
+                             "Wheel picks a letter. Right: search. Menu: back.",
+                             query, sizeof(query), 0);
+        if (got > 0)
+            pkg_browse(p, in, query, 0);
+    } else if (action == TOOL_PKG_INSTALLED) {
+        pkg_browse(p, in, "", 1);
+    } else if (action == TOOL_PKG_UPDATE) {
+        char *out = NULL;
+        char *argv[] = { "apk", "update", NULL };
+        int status = apk_capture(argv, &out, 64 * 1024, p, "Package lists", 180000);
+        pkg_available_loaded = 0;
+        pkg_installed_loaded = 0;
+        pkg_show_result(p, in, "Package lists", out, status);
+        free(out);
+    } else if (action == TOOL_PKG_UPGRADE) {
+        if (package_free_mb() < 16) {
+            message_render(p, "Upgrade packages",
+                           "There is not enough free space to upgrade safely. Free some space first.");
+            page_wait(in);
+            return;
+        }
+        if (!pkg_confirm(p, in, "Upgrade packages",
+                         "Upgrade all installed Alpine packages? This needs Wi-Fi and can take "
+                         "a few minutes. Center: upgrade. Menu: cancel."))
+            return;
+        char *out = NULL;
+        char *argv[] = { "apk", "upgrade", "--no-cache", NULL };
+        int status = apk_capture(argv, &out, 128 * 1024, p, "Upgrade packages", 600000);
+        pkg_available_loaded = 0;
+        pkg_installed_loaded = 0;
+        pkg_show_result(p, in, "Upgrade packages", out, status);
+        free(out);
+    }
 }
 
 /* 1 if name is a plain account name (safe on a command line). */
@@ -1645,35 +2868,105 @@ static void about_page(struct panel *p, struct inputs *in)
     page_wait(in);
 }
 
-/* Settings > Gemini AI: shows status/Companion URL and toggles enable flag. */
-static void gemini_page(struct panel *p, struct inputs *in)
+/* Choose which Rockbox fork a computer sees at /.rockbox in USB disk mode. */
+static void rb_usb_page(struct panel *p, struct inputs *in)
 {
-    char ip[96], st[256], text[512];
-    int off = access(IRIDIUM_STATE "/gemini-off", F_OK) == 0;
-    run_capture("ip -4 -o addr show 2>/dev/null | awk '$2 != \"lo\" {sub(\"/.*\", \"\", $4); print $4; exit}'",
-                ip, sizeof(ip));
-    run_capture("/usr/bin/iridium-voice status 2>&1 | tr '\\n' ' '", st, sizeof(st));
-    snprintf(text, sizeof(text),
-             "Gemini Voice & AI: %s. Companion web setup: http://%s:7420/setup. %s "
-             "Center: turn %s. Menu: back.",
-             off ? "Off" : "On",
-             ip[0] ? ip : "player-ip",
-             st[0] ? st : "",
-             off ? "On" : "Off");
-    message_render(p, "Gemini AI", text);
-    if (page_wait(in) == KEY_ENTER) {
-        int next_off = !off;
-        flag_set(IRIDIUM_STATE "/gemini-off", next_off);
-        if (next_off) {
-            if (system("killall -TERM iridium-voice >/dev/null 2>&1") != 0) { /* ignore */ }
-        } else {
-            if (system("mkdir -p /run/iridium /data/podium/logs && "
-                       "(pidof iridium-voice >/dev/null || "
-                       "setsid /usr/bin/iridium-voice daemon --port 7420 </dev/null >>/data/podium/logs/voice.log 2>&1 &)") != 0) {
-                /* best effort */
-            }
+    char list_out[512] = "", cur[48] = "default";
+    FILE *rf = fopen(IRIDIUM_STATE "/rb-usb-fork", "re");
+    if (rf) {
+        if (fgets(cur, sizeof(cur), rf)) cur[strcspn(cur, "\r\n \t")] = 0;
+        fclose(rf);
+    }
+    run_capture("dev=$(/usr/bin/podium-drive path 2>/dev/null) && [ -n \"$dev\" ] && /usr/bin/iridium-rbroot list \"$dev\" 2>/dev/null",
+                list_out, sizeof(list_out));
+
+    struct menu m;
+    memset(&m, 0, sizeof(m));
+    m.title = "Rockbox USB fork";
+    menu_add(&m, "default", strcmp(cur, "default") == 0 ? "Active" : NULL, ROW_TOOL, 0);
+    for (int i = 0; i < N_SYSTEMS; i++) {
+        if (!strncmp(SYSTEMS[i].mode, "rockbox:", 8)) {
+            const char *id = SYSTEMS[i].mode + 8;
+            menu_add(&m, id, strcmp(cur, id) == 0 ? "Active" : NULL, ROW_TOOL, 0);
         }
     }
+    for (char *lp = list_out; lp && *lp; ) {
+        char *nl = strchr(lp, '\n');
+        if (nl) *nl++ = 0;
+        lp[strcspn(lp, "\r\t ")] = 0;
+        if (lp[0] && strcmp(lp, "default") != 0) {
+            int seen = 0;
+            for (int i = 0; i < m.n; i++)
+                if (strcmp(m.rows[i].label, lp) == 0) seen = 1;
+            if (!seen) menu_add(&m, lp, strcmp(cur, lp) == 0 ? "Active" : NULL, ROW_TOOL, 0);
+        }
+        lp = nl;
+    }
+
+    int sel = 0;
+    for (;;) {
+        menu_render(p, &m, sel, -1, 0);
+        int key = key_press(in, 1000);
+        if (key < 0 || key == KEY_BACK) return;
+        if (key == KEY_UP || key == KEY_PAGEUP) sel = menu_step(&m, sel, -1);
+        else if (key == KEY_DOWN || key == KEY_PAGEDOWN) sel = menu_step(&m, sel, 1);
+        else if (key == KEY_ENTER) {
+            char cmd[128], res[256];
+            snprintf(cmd, sizeof(cmd), "/usr/bin/iridium-rbroot pref '%s' 2>&1", m.rows[sel].label);
+            run_capture(cmd, res, sizeof(res));
+            snprintf(res, sizeof(res), "USB disk mode will show '%s' at /.rockbox.", m.rows[sel].label);
+            message_render(p, "Rockbox USB fork", res);
+            page_wait(in);
+            return;
+        }
+    }
+}
+
+/* Format partition 2 of the vPod drive as clean FAT32 after explicit consent. */
+static void format_win_page(struct panel *p, struct inputs *in)
+{
+    message_render(p, "Format drive for Windows",
+                   "Erase all music and data on the vPod drive and format as FAT32? "
+                   "Internal Y2Linux storage stays untouched. Center: erase & format. Menu: cancel.");
+    if (page_wait(in) != KEY_ENTER)
+        return;
+    message_render(p, "Format drive for Windows", "Formatting vPod partition as FAT32...");
+    char out[512] = "";
+    int rc = run_capture("/usr/bin/iridium-format-vpod 2>&1 | tail -n 2", out, sizeof(out));
+    message_render(p, "Format drive for Windows",
+                   rc == 0 ? "vPod drive formatted as FAT32 (IPOD)." : (out[0] ? out : "Format failed."));
+    page_wait(in);
+}
+
+/* Settings > Rebuild music library: ask the library service for one fresh
+ * scan and database build. The service owns the writer lock and refuses while
+ * a guest is running; the page only reports that one-line answer so a user
+ * never has to learn a shell command for a routine repair. */
+static void library_page(struct panel *p, struct inputs *in)
+{
+    char out[512] = "";
+    message_render(p, "Music library", "Rebuilding iTunesDB and the tag views...");
+    int rc = run_capture("/usr/bin/iridium-library sync 2>&1 | tail -n 3", out, sizeof(out));
+    message_render(p, "Music library", rc == 0
+        ? "The library was scanned and iTunesDB is current."
+        : (out[0] ? out : "The library could not be rebuilt. Start the iPod system and try again."));
+    page_wait(in);
+}
+
+/* Update stock Rockbox over Wi-Fi using iridium-rbupdate. */
+static void rb_update_page(struct panel *p, struct inputs *in)
+{
+    message_render(p, "Update Rockbox builds",
+                   "Download the latest Rockbox build over Wi-Fi and update /.rockbox? "
+                   "Music files are kept. Center: update. Menu: cancel.");
+    if (page_wait(in) != KEY_ENTER)
+        return;
+    message_render(p, "Update Rockbox builds", "Downloading and verifying Rockbox build...");
+    char out[512] = "";
+    int rc = run_capture("/usr/bin/iridium-rbupdate default 2>&1 | tail -n 2", out, sizeof(out));
+    message_render(p, "Update Rockbox builds",
+                   rc == 0 ? "Rockbox updated cleanly." : (out[0] ? out : "Update failed (check Wi-Fi)."));
+    page_wait(in);
 }
 
 /* Tools > System self-repair: verifies modular overlay and repairs OTA drift. */
@@ -1723,6 +3016,22 @@ static void ssh_toggle(struct panel *p, struct inputs *in)
     logline("conduit: SSH off (%s)", SSH_OFF_FLAG);
 }
 
+/* Settings > Wi-Fi SSH in guest. Off by default. Turning it on keeps the Wi-Fi
+ * listener up while a vPod firmware owns the USB port, where USB SSH is
+ * impossible; the flags watcher applies it within two seconds. */
+static void wifi_guest_toggle(struct panel *p, struct inputs *in)
+{
+    int on = !wifi_guest_on();
+    flag_set(WIFI_GUEST_FLAG, on);
+    logline("conduit: Wi-Fi SSH during guests %s", on ? "on" : "off");
+    message_render(p, on ? "Wi-Fi SSH in guest: on" : "Wi-Fi SSH in guest: off",
+                   on ? "SSH stays reachable on the Wi-Fi address while a firmware runs. "
+                        "USB SSH is off then. Menu: back."
+                      : "SSH is off on Wi-Fi while a firmware runs, and USB SSH is off then "
+                        "too. Menu: back.");
+    page_wait(in);
+}
+
 /* Settings > Storage: how the microSD card is shared between Y2Linux (its
  * files, Reborn's music, the desktop's apps) and the vPod drive. Two bars
  * show each side's size and use; the wheel moves the vPod share in 5% steps;
@@ -1732,10 +3041,70 @@ static void ssh_toggle(struct panel *p, struct inputs *in)
  * the card is mounted, keeping every file. */
 static void storage_page(struct panel *p, struct inputs *in)
 {
-    char out[512];
+    char info[128] = "", out[512] = "";
+    long card_mb = 0;
+    message_render(p, "Storage", "Inspecting microSD card...");
+    run_capture(SPLIT_TOOL " card-info 2>/dev/null", info, sizeof(info));
+    if (!strncmp(info, "missing", 7)) {
+        message_render(p, "Storage",
+                       "No microSD card detected. Iridium starts and runs from internal storage. "
+                       "Insert a microSD card and reopen Storage to allocate Y2Linux apps and vPod music.");
+        page_wait(in);
+        return;
+    }
+    if ((!strncmp(info, "single ", 7) || !strncmp(info, "unpartitioned ", 14)) &&
+        sscanf(strchr(info, ' ') + 1, "%ld", &card_mb) == 1 && card_mb > 0) {
+        int want = 80;
+        for (;;) {
+            char line[96];
+            long nvp = card_mb * want / 100, nlin = card_mb - nvp;
+            ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
+            ui_title_bar("Prepare microSD card");
+            int x = UI_PAD, w = ui.w - 2 * UI_PAD, y = UI_TITLE_H + 52, h = 30;
+            int split = w * (100 - want) / 100;
+            ui_fill(x, y, w, h, UI_BAR_RULE);
+            ui_fill(x + 1, y + 1, split - 1, h - 2, UI_FOOT);
+            ui_vgrad(x + split, y + 1, w - split - 1, h - 2, UI_SEL_TOP, UI_SEL_BOTTOM);
+            snprintf(line, sizeof(line), "Media / vPod share: %d%% of %.1f GB card", want, card_mb / 1024.0);
+            ui_text(&UI_ROW, x, y - 14, line, UI_INK, w);
+            snprintf(line, sizeof(line), "Y2Linux apps & docs:  %.1f GB", nlin / 1024.0);
+            ui_text(&UI_SMALL, x, y + h + 26, line, UI_INK, w);
+            snprintf(line, sizeof(line), "vPod / Music pool:    %.1f GB", nvp / 1024.0);
+            ui_text(&UI_SMALL, x, y + h + 50, line, UI_INK, w);
+            ui_text(&UI_SMALL, UI_PAD, ui.h - 16, "Wheel: adjust. Center: stage card. Menu: back.",
+                    UI_INK_SOFT, ui.w - 2 * UI_PAD);
+            ui_present(p);
+            int key = key_press(in, 1000);
+            if (key < 0 || key == KEY_BACK) return;
+            if (key == KEY_UP || key == KEY_PAGEUP || key == KEY_LEFT) want -= 5;
+            else if (key == KEY_DOWN || key == KEY_PAGEDOWN || key == KEY_RIGHT) want += 5;
+            else if (key == KEY_ENTER) break;
+            want = want < 10 ? 10 : want > 90 ? 90 : want;
+        }
+        char text[512], cmd[64];
+        snprintf(text, sizeof(text),
+                 "Format the microSD card only (internal storage is untouched): %.1f GB for Y2Linux apps/docs "
+                 "and %.1f GB for vPod/Music. Center: restart & prepare card. Menu: cancel.",
+                 (card_mb - card_mb * want / 100) / 1024.0, (card_mb * want / 100) / 1024.0);
+        message_render(p, "Prepare microSD?", text);
+        if (page_wait(in) != KEY_ENTER) return;
+        int fd = open(SPLIT_REQUEST, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        int n = snprintf(cmd, sizeof(cmd), "stage %d\n", want);
+        if (fd < 0 || write(fd, cmd, (size_t)n) != n) {
+            if (fd >= 0) close(fd);
+            message_render(p, "Storage", "Could not save card request.");
+            page_wait(in);
+            return;
+        }
+        fsync(fd); close(fd);
+        message_render(p, "Storage", "Restarting to stage microSD card...");
+        sync();
+        if (system("/sbin/reboot") != 0) logline("conduit: reboot failed");
+        return;
+    }
+
     long card = 0, lin = 0, lin_used = -1, vp = 0, vp_used = -1;
     int pct = 0;
-    message_render(p, "Storage", "Reading the card...");
     if (run_capture(SPLIT_TOOL " status 2>&1", out, sizeof(out)) != 0 ||
         sscanf(out, "card %ld linux %ld %ld vpod %ld %ld vpod_percent %d",
                &card, &lin, &lin_used, &vp, &vp_used, &pct) < 6) {
@@ -1908,6 +3277,32 @@ static void ipsw_page(struct panel *p, struct inputs *in)
     page_wait(in);
 }
 
+/* Force the display back through the desktop helper's blank/unblank cycle
+ * after the desktop process returns.
+ *
+ * Xorg's fbdev driver can leave the DSI panel parked with no valid scanout
+ * when the session ends, which shows as coloured static even though the menu
+ * is already in /dev/fb0. The helper owns the exact sequence and a
+ * ten-second debounce, so a clean exit that already reset the panel is not
+ * reset a second time. This is synchronous; a missing helper is ignored
+ * because the menu still renders on fb0 and a later session can recover it.
+ */
+static void reset_panel_after_desktop(void)
+{
+    pid_t pid = fork();
+    if (pid == 0) {
+        execl(DESKTOP_TOOL, DESKTOP_TOOL, "reset-panel", (char *)NULL);
+        _exit(127);
+    }
+    if (pid > 0) {
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+            ;
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+            logline("conduit: panel reset helper failed (status 0x%x)", status);
+    }
+}
+
 /* Hand the panel to the desktop for user and wait for the way back (log
  * out, the Iridium icon, or Menu held 2 s). Same contract as run_reborn:
  * 1 when the menu should show again, 0 when the conduit is stopping. */
@@ -1948,25 +3343,128 @@ static int run_desktop(struct panel *p, const char *user)
         break;
     }
     logline("conduit: desktop returned (status 0x%x)", status);
-    int bfd = open("/sys/class/graphics/fb0/blank", O_WRONLY | O_CLOEXEC);
-    if (bfd >= 0) {
-        if (write(bfd, "0\n", 2) < 0) { /* best effort */ }
-        close(bfd);
-    }
+    reset_panel_after_desktop();
     if (panel_open(p) < 0)
         logline("conduit: panel did not come back: %s", strerror(errno));
     backlight_menu();
     return !stop_requested;
 }
 
+/* Write text atomically to path using a sibling .new staging file. */
+static int write_text_atomic(const char *path, const char *text)
+{
+    char tmp[300];
+    snprintf(tmp, sizeof(tmp), "%s.new", path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0)
+        return -1;
+    size_t len = strlen(text);
+    int ok = write(fd, text, len) == (ssize_t)len;
+    close(fd);
+    if (!ok || rename(tmp, path) != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+/* Cycle Appearance mode: Auto (Dark/Light by sundown) -> Dark -> Light -> Auto. */
+static void toggle_theme_mode(void)
+{
+    const char *cur = iridium_theme_mode();
+    const char *next = strcmp(cur, "auto") == 0 ? "dark"
+                     : strcmp(cur, "dark") == 0 ? "light" : "auto";
+    iridium_theme_set(next);
+}
+
+/* Scrollable list of time zone presets; saving updates /data/iridium/timezone,
+ * tz-lat (for solar sundown), /etc/TZ when writable, and live TZ state. */
+static void timezone_page(struct panel *p, struct inputs *in)
+{
+    char tz[96] = "", path[256];
+    snprintf(path, sizeof(path), "%s/timezone", iridium_theme_state_dir());
+    iridium_theme_read_line(path, tz, sizeof(tz));
+    if (!tz[0])
+        iridium_theme_read_line("/etc/TZ", tz, sizeof(tz));
+    if (!tz[0])
+        snprintf(tz, sizeof(tz), "%s", IRIDIUM_TZ_PRESETS[0].posix_tz);
+
+    int current = -1;
+    for (int i = 0; i < IRIDIUM_TZ_COUNT; i++) {
+        if (strcmp(tz, IRIDIUM_TZ_PRESETS[i].posix_tz) == 0) {
+            current = i;
+            break;
+        }
+    }
+    int sel = current >= 0 ? current : 0;
+    int rows = (ui.h - UI_TITLE_H - 28) / UI_ROW_H;
+    for (;;) {
+        int first = sel - rows / 2;
+        if (first > IRIDIUM_TZ_COUNT - rows)
+            first = IRIDIUM_TZ_COUNT - rows;
+        if (first < 0)
+            first = 0;
+        ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
+        ui_title_bar("Time zone");
+        for (int i = first; i < IRIDIUM_TZ_COUNT && i < first + rows; i++) {
+            int y = UI_TITLE_H + (i - first) * UI_ROW_H;
+            int on = (i == sel);
+            if (on)
+                ui_vgrad(0, y, ui.w, UI_ROW_H, UI_SEL_TOP, UI_SEL_BOTTOM);
+            int right = ui.w - UI_PAD;
+            const char *tag = (i == current) ? "Current" : "";
+            int vw = tag[0] ? ui_text_width(&UI_SMALL, tag) : 0;
+            if (vw > 0) {
+                ui_text(&UI_SMALL, right - vw, y + 27, tag,
+                        on ? UI_ON_SEL : UI_INK_SOFT, vw + 1);
+                right -= vw + 14;
+            }
+            ui_text(&UI_ROW, UI_PAD, y + 29, IRIDIUM_TZ_PRESETS[i].label,
+                    on ? UI_ON_SEL : UI_INK, right - UI_PAD);
+        }
+        time_t now = time(NULL);
+        struct tm tm;
+        char foot[80];
+        memset(&tm, 0, sizeof(tm));
+        localtime_r(&now, &tm);
+        snprintf(foot, sizeof(foot), "Local %02d:%02d  Center: set. Menu: back.",
+                 tm.tm_hour, tm.tm_min);
+        ui_text(&UI_SMALL, UI_PAD, ui.h - 16, foot, UI_INK_SOFT, ui.w - 2 * UI_PAD);
+        ui_present(p);
+        int key = key_press(in, 1000);
+        if (key < 0 || key == KEY_BACK)
+            return;
+        if (key == KEY_UP || key == KEY_PAGEUP || key == KEY_LEFT)
+            sel = (sel - 1 + IRIDIUM_TZ_COUNT) % IRIDIUM_TZ_COUNT;
+        else if (key == KEY_DOWN || key == KEY_PAGEDOWN || key == KEY_RIGHT)
+            sel = (sel + 1) % IRIDIUM_TZ_COUNT;
+        else if (key == KEY_ENTER) {
+            const struct iridium_tz_preset *z = &IRIDIUM_TZ_PRESETS[sel];
+            char line[112];
+            mkdir(iridium_theme_state_dir(), 0755);
+            snprintf(line, sizeof(line), "%s\n", z->posix_tz);
+            snprintf(path, sizeof(path), "%s/timezone", iridium_theme_state_dir());
+            write_text_atomic(path, line);
+            write_text_atomic("/etc/TZ", line);
+            snprintf(line, sizeof(line), "%s\n", z->lat);
+            snprintf(path, sizeof(path), "%s/tz-lat", iridium_theme_state_dir());
+            write_text_atomic(path, line);
+            iridium_tz_apply();
+            iridium_theme_invalidate();
+            logline("conduit: time zone set to %s (%s)", z->label, z->posix_tz);
+            return;
+        }
+    }
+}
+
 /* Run the home screen until a system is chosen; returns its index in
  * SYSTEMS, or -1 when a stop was requested. allow_timeout: continue into
  * the remembered system by itself (only at power-on, never after returning
  * from a guest). */
-static int selector(struct panel *p, struct inputs *in, int allow_timeout)
+static int selector(struct panel *p, struct inputs *in, int allow_timeout, int open_packages)
 {
     struct menu m;
-    int screen = SCREEN_HOME, home_sel = 0;
+    int screen = open_packages ? SCREEN_PACKAGES : SCREEN_HOME, home_sel = 0;
     int mac = drive_is_mac();
     int remembered = mode_remembered();
     long long started_ms = now_ms();
@@ -1976,14 +3474,16 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout)
         return remembered >= 0 ? remembered : 0;
     backlight_menu();
     allow_timeout = allow_timeout && access(AUTOBOOT_FILE, F_OK) == 0;
-    menu_build(&m, SCREEN_HOME, mac);
+    menu_build(&m, screen, mac);
     int sel = menu_step(&m, -1, 1);
-    for (int i = 0; i < m.n; i++)
-        if (m.rows[i].kind == ROW_SYSTEM && m.rows[i].arg == remembered)
-            sel = i;
+    if (screen == SCREEN_HOME)
+        for (int i = 0; i < m.n; i++)
+            if (m.rows[i].kind == ROW_SYSTEM && m.rows[i].arg == remembered)
+                sel = i;
     /* The remembered system may be hidden (Rockbox on a Mac drive): then
      * nothing starts by itself. */
-    int counting = allow_timeout && remembered >= 0 && m.rows[sel].kind == ROW_SYSTEM &&
+    int counting = !open_packages && allow_timeout && remembered >= 0 &&
+                   m.rows[sel].kind == ROW_SYSTEM &&
                    m.rows[sel].arg == remembered && !menu_held(in);
     long long deadline = started_ms + SELECT_TIMEOUT_MS;
 
@@ -2005,6 +3505,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout)
                         counting ? (int)(left * 1000 / SELECT_TIMEOUT_MS) : 0);
 
         int key = key_press(in, counting ? 50 : 1000);
+        if (key == -2 || wake_next_mode)
+            return -2;
         if (key < 0)
             return -1;
         if (key == 0)
@@ -2016,7 +3518,7 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout)
             if (key == KEY_UP || key == KEY_PAGEUP)
                 sel = sel > 0 ? sel - 1 : 0;
             else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
-                sel = sel < N_HELP - 1 ? sel + 1 : sel;
+                sel = sel < N_HELP_VISIBLE - 1 ? sel + 1 : sel;
             else if (key == KEY_BACK || key == KEY_ENTER) {
                 screen = SCREEN_HOME;
                 menu_build(&m, screen, mac);
@@ -2041,6 +3543,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout)
                 while ((key = key_press(in, 1000)) == 0 || key == KEY_UP || key == KEY_DOWN ||
                        key == KEY_PAGEUP || key == KEY_PAGEDOWN)
                     ;
+                if (key == -2 || wake_next_mode)
+                    return -2;
                 if (key < 0)
                     return -1;
                 continue;
@@ -2066,6 +3570,16 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout)
                     menu_build(&m, screen, mac);
                     sel = menu_step(&m, -1, 1);
                 }
+            } else if (r->kind == ROW_TWEAK) {
+                int at = sel;
+                if (tweak_toggle(r->arg) == 0) {
+                    menu_build(&m, screen, mac);
+                    if (at < m.n)
+                        sel = at;
+                } else {
+                    message_render(p, "Tweaks", "That tweak could not be changed. Check the package and try again.");
+                    page_wait(in);
+                }
             } else if (r->kind == ROW_TOOL) {
                 int at = sel;
                 if (r->arg == TOOL_WIFI)
@@ -2079,6 +3593,10 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout)
                 else if (r->arg == TOOL_USB)
                     run_radio_page(in, "usb");
                 else if (r->arg == TOOL_YOUTUBE)
+                    /* One launcher decides what the row means: the radio
+                     * program opens the native screen or reports that it is
+                     * not installed. Two independent exec paths were how the
+                     * Quick Menu and Tools drifted apart before. */
                     run_radio_page(in, "youtube");
                 else if (r->arg == TOOL_SSH_SHOW)
                     ssh_page(p, in, 0);
@@ -2088,10 +3606,16 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout)
                     autoboot_toggle();
                 else if (r->arg == TOOL_BRIGHTNESS)
                     brightness_page(p, in);
+                else if (r->arg == TOOL_THEME)
+                    toggle_theme_mode();
+                else if (r->arg == TOOL_TIMEZONE)
+                    timezone_page(p, in);
                 else if (r->arg == TOOL_CLICK)
                     write_setting(CLICK_SETTING, click_enabled() ? "off\n" : "haptic\n");
                 else if (r->arg == TOOL_SSH_TOGGLE)
                     ssh_toggle(p, in);
+                else if (r->arg == TOOL_WIFI_GUEST)
+                    wifi_guest_toggle(p, in);
                 else if (r->arg == TOOL_VNC)
                     flag_set(IRIDIUM_STATE "/vnc-off", access(IRIDIUM_STATE "/vnc-off", F_OK) != 0);
                 else if (r->arg == TOOL_VNC_MODE)
@@ -2100,8 +3624,12 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout)
                     vnc_page(p, in);
                 else if (r->arg == TOOL_DESKTOP_PASSWORD)
                     desktop_password_page(p, in);
-                else if (r->arg == TOOL_GEMINI)
-                    gemini_page(p, in);
+                else if (r->arg == TOOL_RB_USB)
+                    rb_usb_page(p, in);
+                else if (r->arg == TOOL_FORMAT_WIN)
+                    format_win_page(p, in);
+                else if (r->arg == TOOL_UPDATE)
+                    rb_update_page(p, in);
                 else if (r->arg == TOOL_REPAIR)
                     repair_page(p, in);
                 else if (r->arg == TOOL_ABOUT)
@@ -2110,8 +3638,27 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout)
                     firefox_page(p, in);
                 else if (r->arg == TOOL_STORAGE)
                     storage_page(p, in);
+                else if (r->arg == TOOL_LIBRARY)
+                    library_page(p, in);
                 else if (r->arg == TOOL_IPSW)
                     ipsw_page(p, in);
+                else if (r->arg == TOOL_PKG_BROWSE || r->arg == TOOL_PKG_SEARCH ||
+                         r->arg == TOOL_PKG_INSTALLED || r->arg == TOOL_PKG_UPDATE ||
+                         r->arg == TOOL_PKG_UPGRADE)
+                    packages_page(p, in, r->arg);
+                else if (r->arg == TOOL_TWEAKS_INSTALL) {
+                    int st = run_tweaks("install-dir", "/media/sd/Tweaks");
+                    message_render(p, "Tweaks", st == 0
+                        ? "Installed. Start the iPod system to apply."
+                        : "No package was installed. Put .itweak files in SD Card/Tweaks and try again.");
+                    page_wait(in);
+                } else if (r->arg == TOOL_TWEAKS_APPLY) {
+                    int st = run_tweaks("apply", NULL);
+                    message_render(p, "Tweaks", st == 0
+                        ? "Patch set rebuilt. Start the iPod system to apply it."
+                        : "The patch set could not be rebuilt.");
+                    page_wait(in);
+                }
                 menu_build(&m, screen, mac);    /* values may have changed */
                 sel = at;
             }
@@ -2169,8 +3716,10 @@ static int run_reborn(struct panel *p)
     return !stop_requested;
 }
 
-/* Start the emulator if it is installed; the conduit stays as supervisor. */
-static int run_emulator(void)
+/* Start the emulator if it is installed; the conduit stays as supervisor.
+ * Releases the conduit's framebuffer mapping beforehand and reopens it on exit
+ * so KMS/fbdev scanout and backlight state are always restored cleanly. */
+static int run_emulator(struct panel *p)
 {
     pid_t pid;
     int status;
@@ -2181,29 +3730,97 @@ static int run_emulator(void)
     /* The guest's disk must have no other writer: MTP's view of it goes. */
     if (system("/usr/bin/iridium-vpod unshare >/dev/null 2>&1") != 0)
         logline("conduit: the vPod drive's MTP folder did not unmount");
+    /* The disk's SysInfo is what a sync host reads. Make it name the model
+     * the USB port presents before the guest opens the volume; a full library
+     * sync is too slow to run here. */
+    int refresh = system("/usr/bin/iridium-vpod refresh-identity >/dev/null 2>&1");
+    if (refresh != 0) {
+        int code = WIFEXITED(refresh) ? WEXITSTATUS(refresh) : -1;
+        logline("conduit: the disk's SysInfo did not refresh (status %d)", code);
+        /* Exit 2 is a volume another writer still has, and the usual cause is
+         * a computer on the cable with the volume mounted - exactly when the
+         * owner wants the guest to start. Refusing the launch there kept the
+         * panel on the menu for as long as a sync host was attached, which is
+         * not what the hardware does: the record on the disk was written by
+         * an earlier launch, and once the guest owns the port the computer
+         * writes *through the guest*, so there is one writer, not two. Say
+         * what happened and start anyway; a launch that cannot even read the
+         * record is still a launch the owner asked for. */
+        if (code == 2)
+            logline("conduit: another writer holds the volume; starting on the SysInfo already on the disk");
+    }
+    panel_close(p);
     logline("conduit: starting %s", EMULATOR_PATH);
     pid = fork();
     if (pid < 0) {
         logline("conduit: fork failed: %s", strerror(errno));
+        panel_open(p);
         return -1;
     }
     if (pid == 0) {
         execl(EMULATOR_PATH, EMULATOR_PATH, PANEL_PATH, (char *)NULL);
         _exit(127);
     }
-    if (waitpid(pid, &status, 0) < 0) {
-        if (errno == EINTR && stop_requested) {
-            kill(pid, SIGTERM);
-            while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
-                ;
-            logline("conduit: emulator stopped on request");
-        } else {
-            logline("conduit: wait failed: %s", strerror(errno));
+    for (;;) {
+        pid_t done = waitpid(pid, &status, 0);
+        if (done == pid) {
+            logline("conduit: emulator exited status 0x%x", status);
+            break;
         }
-    } else {
-        logline("conduit: emulator exited status 0x%x", status);
+        if (done < 0 && errno == EINTR) {
+            if (stop_requested) {
+                kill(pid, SIGTERM);
+                while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+                    ;
+                logline("conduit: emulator stopped on request");
+                break;
+            }
+            continue;
+        }
+        logline("conduit: wait failed: %s", strerror(errno));
+        break;
     }
+    if (panel_open(p) < 0)
+        logline("conduit: panel did not come back: %s", strerror(errno));
     return 0;
+}
+
+/* Whether another process already owns the panel: the runtime's emulator (a
+ * guest whose screen is up), Reborn, or a second selector. A restart of the
+ * conduit (S90conduit after a guest, the platform's readiness supervisor, an
+ * install/repair) used to open the panel and draw the menu on top of a live
+ * guest, which the owner sees as the Iridium menu flashing over the firmware.
+ * The process list is the truth here: state files only say what was asked for,
+ * not what is on screen. */
+static int panel_owned_by_another(void)
+{
+    DIR *d = opendir("/proc");
+    if (!d)
+        return 0;
+    pid_t self = getpid();
+    int found = 0;
+    struct dirent *e;
+    while (!found && (e = readdir(d))) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9')
+            continue;
+        if ((pid_t)atol(e->d_name) == self)
+            continue;
+        char path[64], comm[32] = {0};
+        snprintf(path, sizeof(path), "/proc/%s/comm", e->d_name);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        ssize_t n = read(fd, comm, sizeof(comm) - 1);
+        close(fd);
+        if (n <= 0)
+            continue;
+        comm[strcspn(comm, "\r\n")] = 0;
+        if (strcmp(comm, "podium-emulator") == 0 || strcmp(comm, "runner-y2") == 0 ||
+            strcmp(comm, "podium-reborn") == 0 || strcmp(comm, "podium-conduit") == 0)
+            found = 1;
+    }
+    closedir(d);
+    return found;
 }
 
 /* Entry point: prepare state, draw, then serve input until terminated. */
@@ -2217,6 +3834,16 @@ int main(void)
     mkdir("/data/podium", 0700);
     mkdir("/data/podium/logs", 0700);
     signal(SIGPIPE, SIG_IGN);
+    iridium_tz_apply();
+    experience_load();
+    experience_log();        /* once per start, not on every systems_scan() */
+    help_prepare();          /* the help page follows the same contract */
+
+    /* Never draw the selector over a system that is already on the panel. */
+    if (panel_owned_by_another()) {
+        logline("conduit: another player owns the panel; not drawing over it");
+        return 0;
+    }
 
     /* Install a flag-only handler. poll() returns EINTR and the loop stops at
      * a safe point; run_emulator forwards the request to its child. */
@@ -2225,6 +3852,8 @@ int main(void)
     sigemptyset(&action.sa_mask);
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGINT, &action, NULL);
+    action.sa_handler = on_wake;
+    sigaction(SIGUSR1, &action, NULL);
 
     memset(&in, 0, sizeof(in));
     logline("conduit: starting on %s", PANEL_PATH);
@@ -2251,6 +3880,11 @@ int main(void)
          * and comes back as a real iPod does after a sync, without the
          * selector. */
         int resume = first && unlink(RESUME_FILE) == 0;
+        /* A single-system package starts that system at power-on, whether or
+         * not auto-start was stored: it is the whole experience. Leaving the
+         * guest still lands on the menu, where the only system row restarts
+         * it and Tools/Settings/Help stay available. */
+        int single = xp_single[0] ? system_index(xp_single) : -1;
         if (first && panel.fd >= 0 && ui_open(&panel) == 0)
             storage_result(&panel, &in);
         int confirm = first && update_pending() ? system_index("linux") : -1;
@@ -2260,26 +3894,44 @@ int main(void)
          * (see NEXT_MODE_FILE): that experience starts next, without the
          * selector. Ignored on the first pass, where the file could only be
          * a leftover from a session that ended badly. */
-        int next = -1;
-        if (!first) {
+        int next = -1, want_packages = 0, vnc_ondemand = 0;
+        if (!first || wake_next_mode) {
+            wake_next_mode = 0;
             FILE *nf = fopen(NEXT_MODE_FILE, "re");
             if (nf) {
                 char m[48] = {0};
                 if (fgets(m, sizeof m, nf)) {
                     m[strcspn(m, "\r\n")] = 0;
-                    next = system_index(m);
+                    if (strcmp(m, "packages") == 0)
+                        want_packages = 1;
+                    else if (strcmp(m, "desktop-vnc") == 0) {
+                        next = system_index("desktop");
+                        vnc_ondemand = 1;
+                    } else
+                        next = system_index(m);
                 }
                 fclose(nf);
             }
             unlink(NEXT_MODE_FILE);
-            if (next >= 0)
+            if (want_packages)
+                logline("conduit: opening packages (asked for by the desktop)");
+            else if (vnc_ondemand && next >= 0)
+                logline("conduit: starting desktop for incoming VNC connection");
+            else if (next >= 0)
                 logline("conduit: next %s (asked for by the desktop)", SYSTEMS[next].mode);
         }
+        int autostart = first && (resume || access(AUTOBOOT_FILE, F_OK) == 0) && remembered >= 0
+                            ? remembered
+                            : first && single >= 0 ? single : -1;
         int choice = next >= 0 ? next
                      : confirm >= 0 ? confirm
-                     : (first && (resume || access(AUTOBOOT_FILE, F_OK) == 0) && remembered >= 0)
-                         ? remembered
-                         : selector(&panel, &in, first);
+                     : autostart >= 0 ? autostart
+                     : selector(&panel, &in, first, want_packages);
+        want_packages = 0;
+        if (choice == -2) {
+            wake_next_mode = 0;
+            continue;
+        }
         if (choice < 0)
             break;
         mode_store(choice);
@@ -2293,16 +3945,15 @@ int main(void)
             continue;
         }
         if (strcmp(SYSTEMS[choice].mode, "desktop") == 0) {
-            /* Auto-start never skips the login: without a user from the
-             * selector, ask now. */
-            if (!desktop_user[0] && access(AUTOLOGIN_FILE, F_OK) == 0) {
-                /* Power-on straight into the desktop: the first account, no
-                 * password prompt. The selector still asks when this file is
-                 * absent, so a shared device keeps its login. */
+            /* Auto-start never skips the login unless autologin or an authenticated
+             * on-demand VNC session woke us: without a user from the selector, pick
+             * the first account here (VNC still checks /root/.vnc/passwd). */
+            if (!desktop_user[0] && (vnc_ondemand || access(AUTOLOGIN_FILE, F_OK) == 0)) {
                 char users[8][32];
                 if (desktop_users(users, 8) > 0)
                     snprintf(desktop_user, sizeof desktop_user, "%s", users[0]);
             }
+            vnc_ondemand = 0;
             if (!desktop_user[0] && (ui_open(&panel) < 0 ||
                 desktop_login(&panel, &in, desktop_user, sizeof(desktop_user)) <= 0)) {
                 if (stop_requested)
@@ -2315,9 +3966,13 @@ int main(void)
             inputs_drain(&in);
             continue;
         }
-        if (run_emulator() < 0) {
-            logline("conduit: emulator handoff failed; staying in self-test");
-            break;
+        if (run_emulator(&panel) < 0) {
+            /* The refresh refused the launch because another writer still has
+             * the volume. Keep the menu usable instead of dropping to the
+             * self-test screen; the user can retry after the writer leaves. */
+            logline("conduit: emulator handoff refused; staying on the menu");
+            inputs_drain(&in);
+            continue;
         }
         inputs_drain(&in);
     }

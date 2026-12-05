@@ -16,6 +16,7 @@
  * The firmware cannot boot without the PMU: it starts an A/D conversion and
  * waits for the ready flag with no timeout.
  */
+#include "acc.h"
 #include "dev.h"
 #include "usb_bridge.h"
 #include <fcntl.h>
@@ -29,7 +30,17 @@
 
 #define PMU_I2C_ADDR    0x08
 #define PMU_NUM_REGS    0x40
-#define PMU_OOCS        0x08    /* on-off / charger status: bit 2 USB power ok, bit 3 ext charger */
+/* Register 0x08 is OOCC1 (write-only operating control: bit 0 enters
+ * standby / power-off). The retail firmware polls it for the charger/VBUS
+ * status, and the datasheet's OOCS register (0x01) reads the same value,
+ * so both see the live state.
+ * Bit 2 is USB power present (active high); bit 3 would be the 30-pin
+ * adapter/FireWire input, which this board does not have and the model
+ * never sets. */
+#define PMU_OOCS          0x08  /* read: on-off / charger status (bit 2 USB power present) */
+#define PMU_OOCS_DATASHEET 0x01  /* the datasheet's OOCS address (read-only) */
+#define PMU_OOCC1         0x08  /* write: output/operating control 1 */
+#define PMU_OOCC1_GOSTDBY 0x01  /* bit 0: enter standby / cut system power */
 #define PMU_RTCSC       0x0a    /* seconds, minutes, hours, weekday, day, month, year: BCD */
 #define PMU_RTCMN       0x0b
 #define PMU_RTCHR       0x0c
@@ -72,7 +83,11 @@ static struct {
  *     gauge here. Its transfer function is taken from that firmware's own
  *     gauge (the filled columns of its battery icon, measured on battery
  *     power), because the subtractive offset is not documented.
- * Other channels read full scale: an open input, i.e. no accessory. */
+ * Channel 4 (PMU_MUX_ACCESSORY) is the accessory-detect input. With nothing
+ * plugged in it is an open circuit and reads the full scale, which is how a
+ * guest concludes there is no accessory; while acc.c presents one, the
+ * accessory's contact pulls it towards ground (acc_detect_counts()).
+ * Every other channel reads full scale: an open input. */
 
 #define PMU_MUX_ACCESSORY    0x4
 #define PMU_DIVIDER_FULL_MV  6000u    /* channel 2: millivolts at 1024 counts */
@@ -128,6 +143,9 @@ static uint16_t pmu_adc_sample(unsigned mux) {
         return (uint16_t)(cell_mv(pmu.percent) * 1024u / PMU_DIVIDER_FULL_MV);
     case PMU_MUX_ADCIN1_SUBTR:
         return subtractive_raw(pmu.percent);
+    case PMU_MUX_ACCESSORY:
+        /* The accessory's detect contact, or an open input with none. */
+        return acc_detect_counts();
     default:
         return PMU_ADC_FULL_SCALE;   /* open circuit: no accessory */
     }
@@ -201,21 +219,34 @@ static void usb_pin_init(void) {
 }
 
 void power_set(unsigned percent, char state) {
-    int ext;
+    int cable;
 
     usb_pin_init();
     pmu.percent = (uint8_t)(percent > 100 ? 100 : percent);
-    ext = (state != 'u') || usb_bridge_vbus();
-    /* Keep PCF50605 OOCS (0x08) synchronized with external USB/charger presence
-     * alongside GPIO L4/L5 so PMU-polling firmwares reflect live power state. */
-    pmu.regs[PMU_OOCS] = (uint8_t)(0x04 | (ext ? 0x08 : 0));
+    /* The saved platform state can be stale while a guest session has paused
+     * the platform's power daemon: a cable that is out must never keep the
+     * guest charging. Read the live switch once, so the state and the pins
+     * cannot disagree if the cable changes between two reads. */
+    cable = usb_bridge_cable();
+    if (!cable)
+        state = 'u';
+    /* Keep PCF50605 OOCS (0x08) synchronized with the cable alongside GPIO
+     * L4/L5 so PMU-polling firmwares reflect live power state. Bit 2 is USB
+     * power present: set while the cable is in ('c' or 'f') and clear when
+     * it is out, so a battery-powered board reports no charger. Bit 3 is the
+     * 30-pin adapter/FireWire input, which this board does not have: while
+     * the model set it, the retail firmware read a USB cable as a FireWire
+     * charger and answered it with "FireWire connections are not supported"
+     * instead of its USB connection screen. */
+    pmu.regs[PMU_OOCS] = state != 'u' ? 0x04 : 0;
     /* L4 high only while the USB bridge holds the port: a host is attached
      * exactly then. */
     gpio_set_input(POWER_PORT, USB_BIT, usb_bridge_vbus());
-    /* L5 low while there is external power, including while the bridge holds
-     * the port (USB power is present either way). */
-    gpio_set_input(POWER_PORT, USB_POWER_BIT,
-                   state == 'u' && !usb_bridge_vbus());
+    /* L5 low while USB power (VBUS) is present, which is exactly while
+     * the cable is in: a computer or a charger. The live switch, not the
+     * saved state or this bridge, so an unplug or an eject leaves the
+     * guest reading USB power only while the cable really powers it. */
+    gpio_set_input(POWER_PORT, USB_POWER_BIT, !cable);
     /* L3 is the FireWire power input. This board has none, and asserting it
      * makes the retail firmware treat the cable as FireWire. */
     gpio_set_input(POWER_PORT, FIREWIRE_BIT, 1);
@@ -237,6 +268,21 @@ void power_set(unsigned percent, char state) {
 static uint64_t power_poll_us;          /* next poll, guest microseconds */
 static int power_last_percent = -1;     /* applied last, to skip rewrites */
 static char power_last_state;
+
+/* The next host-battery poll in guest microseconds (0 before the first one).
+ * The device tick includes it in the earliest deadline so a cached hint never
+ * skips the battery update. */
+uint64_t power_next_deadline_us(void) { return power_poll_us; }
+
+/* After a snapshot load, a guest reset or any guest-clock jump: the host
+ * battery may have changed while the guest was not running, and the guest's
+ * PMU registers were reloaded or reset. Poll on the next tick and rewrite
+ * the current level even when the host value itself did not change. */
+void power_resume(void) {
+    power_poll_us = 0;
+    power_last_percent = -1;
+    power_last_state = 0;
+}
 
 /* Read a small file into buf (NUL terminated). Returns the length, or -1
  * when the file is missing or empty. */
@@ -275,6 +321,22 @@ static int host_battery(int *percent, char *state) {
     char buf[64];
     const char *v;
 
+    /* The live switch decides first: a cable that is out is no charger,
+     * whatever the saved state still says, and the guest keeps the level
+     * it already shows. This is the unplug the guest notices without any
+     * readable platform state (power.json can be stale or gone). */
+    if (!usb_bridge_cable()) {
+        *percent = pmu.percent;
+        *state = 'u';
+        /* The level must follow the battery while the cable is out, not the
+         * last level the guest happened to see: read the kernel's gauge
+         * before falling back to the level already applied. */
+        if (read_small(HOST_BATTERY_DIR "/capacity", buf, sizeof buf) > 0) {
+            int c = atoi(buf);
+            if (c >= 0 && c <= 100) *percent = c;
+        }
+        return 0;
+    }
     if (read_small(HOST_POWER_JSON, json, sizeof json) > 0 &&
         (v = json_battery_field(json, "percent")) && *v >= '0' && *v <= '9') {
         *percent = atoi(v);
@@ -388,6 +450,7 @@ static void pmu_rtc_write(uint8_t reg, uint8_t value) {
 
 static uint8_t pmu_read_reg(uint8_t reg) {
     if (reg >= PMU_NUM_REGS) return 0;          /* no such register */
+    if (reg == PMU_OOCS_DATASHEET) return pmu.regs[PMU_OOCS];   /* the datasheet's OOCS */
     if (reg >= PMU_RTCSC && reg <= PMU_RTCYR) return pmu_rtc_read(reg);
     return pmu.regs[reg];           /* the ID register (0x00) reads 0, not 0x24 */
 }
@@ -395,6 +458,13 @@ static uint8_t pmu_read_reg(uint8_t reg) {
 static void pmu_write_reg(uint8_t reg, uint8_t value) {
     if (reg >= PMU_NUM_REGS) return;
     if (reg >= PMU_RTCSC && reg <= PMU_RTCYR) { pmu_rtc_write(reg, value); return; }
+    if (reg == PMU_OOCC1) {
+        /* Writes go to write-only OOCC1 without overwriting read-only OOCS
+         * status bits (VBUS/charger presence maintained by power_set). */
+        if ((value & PMU_OOCC1_GOSTDBY) && !g_dev_replay)
+            mach_request_poweroff();
+        return;
+    }
     pmu.regs[reg] = value;
     if (reg == PMU_ADCC2 && (value & PMU_ADCC2_START)) pmu_adc_start();
 }
@@ -523,7 +593,7 @@ static void i2c_write_byte(uint32_t off, uint8_t value) {
 void i2c_reset(void) {
     memset(i2c_regs, 0, sizeof i2c_regs);
     memset(&pmu, 0, sizeof pmu);
-    power_set(71, 'f');                             /* until the app sends its state: power, 71 % */
+    power_set(71, 'f');                /* until the app sends its state; a cable that is out wins: 'u' */
     memset(&codec, 0, sizeof codec);
 }
 
@@ -546,10 +616,7 @@ int i2c_snapshot(FILE *f, int save) {
         snap_rw(f, &codec, sizeof codec, save))
         return -1;
     if (!save) {
-        /* Force immediate battery/power re-sync on resume instead of waiting
-         * until a stale snapshot timestamp catches up. */
-        power_poll_us = 0;
-        power_last_percent = -1;
+        power_resume();
         if (codec.sent) mach_volume(codec.left_cb, codec.right_cb);   /* the app gets it again */
     }
     return 0;

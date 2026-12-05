@@ -21,7 +21,17 @@
  * endian, stereo, 44100 Hz) to the file, AUDIO_OUT=- to stdout. stdout is
  * non-blocking: if the reader is slow, samples are lost, but the guest does
  * not stop. Without AUDIO_OUT the samples are counted only.
+ *
+ * Capture: the RX FIFO carries the accessory that acc.c presents (the Y2's
+ * microphone or the FM tuner). It is read as 32-bit words, two 16-bit samples
+ * in one word, the same packing the TX side uses (format 0x70), left sample
+ * in the low half. The FIFO answers only while IISCONFIG enables RX, and it
+ * always has a sample ready, because an underrun repeats the last frame
+ * rather than leaving the guest waiting: a recorder that reads fewer samples
+ * than real time is worse than one that repeats 23 us of audio. With no
+ * accessory presented every read is 0, exactly as before this model existed.
  */
+#include "acc.h"
 #include "dev.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -40,6 +50,7 @@
 
 #define IIS_FIFO_CFG_TXCLR  (1u << 8)       /* self-clearing */
 #define IIS_FIFO_CFG_RXCLR  (1u << 12)
+#define IIS_RX_FIFO_EN      (1u << 28)      /* RX FIFO enable: the twin of the TX bit 29 */
 #define IIS_TX_FREE_SHIFT   16
 #define IIS_TX_FIFO_DEPTH   16u             /* 32-bit entries */
 
@@ -147,6 +158,12 @@ static void click_mix(int16_t *pcm, uint32_t frames) {
 }
 
 void i2s_out(const void *pcm, uint32_t len) {
+    /* Whole S16_LE stereo frames only. A guest's DMA transfer or a byte-wide
+     * CPU write to the FIFO can end in the middle of a frame, and the pipe
+     * reader (aplay) has no way to resynchronise: one 1-3 byte write leaves
+     * every later sample off by that many bytes, which is heard as constant
+     * static. Cutting here covers both the DMA path and the click mix. */
+    len &= ~3u;
     if (g_dev_replay || !len) return;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -166,8 +183,12 @@ void i2s_out(const void *pcm, uint32_t len) {
     pcm_write(pcm, len);
 }
 
-/* Samples to the audio output as they are, and to the tee file. */
+/* One buffer of samples to the audio output and the tee file. len is cut to
+ * whole 4-byte frames again here, because the click's idle path and any other
+ * caller must not be able to shift the reader's frame alignment either. */
 static void pcm_write(const void *pcm, uint32_t len) {
+    len &= ~3u;
+    if (!len) return;
     tee_out(pcm, len);
     if (g_out_fd == -2) out_open();
     g_bytes_out += len;
@@ -206,6 +227,10 @@ static void direct_flush(void) {
 void i2s_reset(void) {
     memset(&i2s, 0, sizeof i2s);
     g_direct_n = 0;
+    /* A reset ends whatever the guest was recording: drop the cached
+     * accessory state and close its source, so the next session re-reads the
+     * menu's files and cannot inherit samples from the previous run. */
+    acc_reset();
 }
 
 /* I2S_TRACE=1: per status period, count accesses to each I2S register
@@ -247,9 +272,18 @@ void i2s_access(uint32_t off, int is_write, uint32_t *value, int size) {
     case IIS_FIFO_CFG:                          /* the TX FIFO is always empty */
         *value = (i2s.regs[off / 4] & ~(0x3fu << IIS_TX_FREE_SHIFT)) | IIS_TX_FIFO_DEPTH << IIS_TX_FREE_SHIFT;
         break;
-    case IIS_FIFO_WR: case IIS_FIFO_RD:
-        *value = 0;
+    case IIS_FIFO_WR:
+        *value = 0;                             /* a write-only port reads as 0 */
         break;
+    case IIS_FIFO_RD: {
+        /* Capture: one 32-bit word is a stereo frame, left in the low half. */
+        int16_t frame[2];
+        if ((i2s.regs[IIS_CONFIG / 4] & IIS_RX_FIFO_EN) && acc_capture_frame(frame))
+            *value = (uint32_t)(uint16_t)frame[0] | ((uint32_t)(uint16_t)frame[1] << 16);
+        else
+            *value = 0;
+        break;
+    }
     default:
         *value = i2s.regs[off / 4];
         break;

@@ -1,0 +1,166 @@
+#!/bin/sh
+# Checks the Quick Menu's USB-connection and accessory work where no player is
+# needed: the podium-radio-ctl verbs against a temporary state tree, and the
+# menu page driven with scripted keys against a stand-in ctl.
+#
+# What it proves: the state files are written where the runtime reads them, an
+# accessory the foreground guest cannot drive is refused instead of stored, and
+# the menu both refuses that choice and sends a supported one to the ctl.
+#
+# Usage: sh firmware/poc/tests/test-present.sh
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+poc="$here/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "PASS: $*"; }
+
+ctlsh="$poc/podium-radio-ctl"
+mkdir -p "$tmp/config" "$tmp/ui1" "$tmp/ui2"
+
+# --- the action layer -------------------------------------------------------
+sh -n "$ctlsh" || fail "podium-radio-ctl has a syntax error"
+
+# A guest that speaks only mass storage: every accessory role must be refused.
+run_ctl() {          # run_ctl MODE VERB [ARG...]
+    mode=$1; shift
+    PODIUM_MODE="$mode" PODIUM_CONFIG_DIR="$tmp/config" \
+    PODIUM_PRESENT_FILE="$tmp/usb-present" PODIUM_ACCESSORY_DIR="$tmp/acc" \
+    PODIUM_MIC_CAPTURE="${PODIUM_MIC_CAPTURE-alsa:test-mic}" \
+    PODIUM_FM_CAPTURE="${PODIUM_FM_CAPTURE-alsa:test-fm}" \
+        "$ctlsh" "$@"
+}
+
+run_ctl rockbox present > "$tmp/present.txt" || fail "present failed"
+grep -qx "computer	rockbox" "$tmp/present.txt" ||
+    fail "present does not report the default connection and the guest"
+
+if run_ctl rockbox present-set dock > "$tmp/dock.txt" 2>&1; then
+    fail "Rockbox was allowed an iAP dock"
+fi
+grep -q "^error	.*iAP" "$tmp/dock.txt" || fail "the refusal does not name iAP"
+[ -e "$tmp/usb-present" ] && fail "a refused choice was stored anyway"
+
+if run_ctl "rockbox:podbox" present-set audio > "$tmp/audio.txt" 2>&1; then
+    fail "a Rockbox fork was allowed a USB-audio role"
+fi
+grep -q "^error	.*audio" "$tmp/audio.txt" || fail "the audio refusal is unclear"
+
+# The adapted serial cable is an iAP role too: a mass-storage-only guest has no
+# use for it, and a stored choice would arm a port nothing drives.
+if run_ctl rockbox present-set serial > "$tmp/serial.txt" 2>&1; then
+    fail "Rockbox was allowed the iAP serial cable"
+fi
+grep -q "^error	.*iAP serial" "$tmp/serial.txt" || fail "the serial refusal is unclear"
+
+# The iPod software drives both accessory roles.
+run_ctl ipod present-set dock > /dev/null || fail "the iPod software was refused an iAP dock"
+[ "$(cat "$tmp/usb-present")" = dock ] || fail "the dock choice was not stored"
+run_ctl ipod present > "$tmp/present2.txt" || fail "present failed after the change"
+grep -qx "dock	ipod" "$tmp/present2.txt" || fail "present does not report the stored choice"
+run_ctl ipod present-set serial > /dev/null || fail "the iPod software was refused the iAP cable"
+[ "$(cat "$tmp/usb-present")" = serial ] || fail "the serial choice was not stored"
+run_ctl ipod present > "$tmp/present3.txt" || fail "present failed after the cable choice"
+grep -qx "serial	ipod" "$tmp/present3.txt" || fail "present does not report the cable"
+
+# Plain connections work for every guest.
+run_ctl rockbox present-set charge > /dev/null || fail "a Rockbox guest was refused a charger"
+[ "$(cat "$tmp/usb-present")" = charge ] || fail "the charger choice was not stored"
+
+# Accessories, including the frequency line the runtime reads.
+run_ctl rockbox acc-mic on > /dev/null || fail "acc-mic on failed"
+[ "$(cat "$tmp/acc/mic")" = on ] || fail "the microphone state was not stored"
+run_ctl rockbox acc-fm on 101700 > /dev/null || fail "acc-fm on failed"
+[ "$(sed -n 1p "$tmp/acc/fm")" = on ] || fail "the FM switch was not stored"
+[ "$(sed -n 2p "$tmp/acc/fm")" = 101700 ] || fail "the frequency was not stored"
+run_ctl rockbox acc-state > "$tmp/acc.txt" || fail "acc-state failed"
+grep -qx "mic	on" "$tmp/acc.txt" || fail "acc-state misses the microphone"
+grep -qx "fm	on" "$tmp/acc.txt" || fail "acc-state misses the FM radio"
+grep -qx "freq	101700" "$tmp/acc.txt" || fail "acc-state misses the frequency"
+grep -qx "mic_available	1" "$tmp/acc.txt" || fail "acc-state misses the microphone device"
+grep -qx "fm_available	1" "$tmp/acc.txt" || fail "acc-state misses the FM device"
+run_ctl rockbox acc-fm off > /dev/null || fail "acc-fm off failed"
+[ "$(sed -n 1p "$tmp/acc/fm")" = off ] || fail "the FM switch was not cleared"
+[ "$(sed -n 2p "$tmp/acc/fm")" = 101700 ] || fail "switching the radio dropped the station"
+run_ctl rockbox acc-fm on 12 > /dev/null 2>&1 && fail "a kHz value of 12 was accepted"
+pass "ctl state and capability gating"
+
+# --- the menu page ----------------------------------------------------------
+cc -O2 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -I"$poc" \
+    -o "$tmp/podium-radio" "$poc/podium-radio.c" -lm -lpthread ||
+    fail "podium-radio does not build on the host"
+
+# A stand-in for the ctl script: it records every verb the menu asks for and
+# answers in the same format, so no radio or panel hardware is needed.
+cat > "$tmp/ctl" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$PODIUM_TEST_LOG"
+case "$1" in
+present)   printf 'computer\t%s\n' "${PODIUM_TEST_GUEST:-rockbox}" ;;
+acc-state) printf 'mic\toff\nfm\t%s\nfreq\t98500\n' "${PODIUM_TEST_FM:-off}" ;;
+route)     printf 'speaker\n' ;;
+*)         echo ok ;;
+esac
+EOF
+chmod 755 "$tmp/ctl"
+
+menu() {             # menu KEYS LOGFILE UIDIR GUEST [FM]
+    PODIUM_RADIO_TEST="$3" PODIUM_RADIO_CTL="$tmp/ctl" PODIUM_TEST_LOG="$2" \
+    PODIUM_TEST_GUEST="$4" PODIUM_TEST_FM="${5:-off}" PODIUM_RADIO_KEYS="$1" \
+        "$tmp/podium-radio" ||
+        fail "podium-radio exited non-zero for keys $1"
+}
+
+# Top page: Connect FM is row 0 and USB connection row 1. Down once and
+# select opens the connection page; Down twice there reaches the iAP dock row.
+# The guest is Rockbox, so the page must explain and store nothing. Back, back.
+: > "$tmp/log1"
+menu "dsddsbb" "$tmp/log1" "$tmp/ui1" rockbox
+grep -qx "present" "$tmp/log1" || fail "the page never asked for the connection"
+grep -qx "acc-state" "$tmp/log1" || fail "the page never asked for the accessory state"
+grep -q "^present-set" "$tmp/log1" && fail "the menu stored a choice for Rockbox"
+[ -s "$tmp/ui1/001.ppm" ] || fail "the page drew nothing"
+pass "menu refuses an unsupported accessory"
+
+# Down once reaches Charger, which Rockbox can use: the ctl must be called.
+: > "$tmp/log2"
+menu "dsdsbb" "$tmp/log2" "$tmp/ui2" rockbox
+grep -qx "present-set charge" "$tmp/log2" || fail "the charger choice never reached the ctl"
+pass "menu sends a supported connection to the ctl"
+
+# The same two Downs on the iPod software reach the dock row and select it, so
+# the refusal above is the guest check and not a row the keys never reached.
+mkdir -p "$tmp/ui3"
+: > "$tmp/log3"
+menu "dsddsbb" "$tmp/log3" "$tmp/ui3" ipod
+grep -qx "present-set dock" "$tmp/log3" || fail "the dock row is unreachable for the iPod software"
+pass "menu offers the dock to the iPod software"
+
+# Three Downs reach the adapted-cable row: Rockbox is refused there, and the
+# iPod software can choose it.
+mkdir -p "$tmp/ui4" "$tmp/ui5"
+: > "$tmp/log4"
+menu "dsdddsbb" "$tmp/log4" "$tmp/ui4" rockbox
+grep -q "^present-set" "$tmp/log4" && fail "the menu stored the iAP cable for Rockbox"
+: > "$tmp/log5"
+menu "dsdddsbb" "$tmp/log5" "$tmp/ui5" ipod
+grep -qx "present-set serial" "$tmp/log5" || fail "the cable row is unreachable for the iPod software"
+pass "menu offers the iAP cable to the iPod software only"
+
+# With the radio remote attached the top page must not offer a radio of its
+# own: the firmware's Radio menu is the radio then. Row 0 says so and does
+# nothing (no acc-fm verb), and the rest of the page keeps its place, so the
+# connection page is still one Down away.
+mkdir -p "$tmp/ui6" "$tmp/ui7"
+: > "$tmp/log6"
+menu "sb" "$tmp/log6" "$tmp/ui6" ipod on
+grep -q "^acc-fm" "$tmp/log6" && fail "the page still offers a radio while the remote is attached"
+: > "$tmp/log7"
+menu "dsbb" "$tmp/log7" "$tmp/ui7" ipod on
+grep -qx "present" "$tmp/log7" || fail "the connection page moved when the radio row changed"
+pass "menu hands the radio to the firmware once the remote is attached"
+
+echo "test-present: ok"

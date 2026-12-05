@@ -1,0 +1,43 @@
+/* Iridium desktop launcher theme: light ground + Iridium blue, sized cleanly for 480x360. */
+* {
+    background-color: #F4F5F7;
+    text-color: #16181C;
+    font: "DejaVu Sans 10";
+}
+window {
+    width: 390px;
+    border: 1px;
+    border-color: #D0D5DD;
+    border-radius: 6px;
+    padding: 8px;
+}
+inputbar {
+    background-color: #FFFFFF;
+    border: 1px;
+    border-color: #9EA3AA;
+    border-radius: 4px;
+    padding: 6px;
+    children: [prompt, entry];
+}
+prompt {
+    text-color: #1764DC;
+    padding: 0 6px 0 2px;
+}
+listview {
+    lines: 8;
+    columns: 1;
+    scrollbar: false;
+    margin: 6px 0 0 0;
+}
+element {
+    padding: 6px 8px;
+    border-radius: 4px;
+}
+element selected {
+    background-color: #1764DC;
+    text-color: #FFFFFF;
+}
+element-icon {
+    size: 20px;
+    margin: 0 8px 0 0;
+}

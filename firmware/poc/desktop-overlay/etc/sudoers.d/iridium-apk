@@ -1,0 +1,4 @@
+# Let the desktop account install, remove and inspect Alpine packages from
+# LXTerminal without a root password.  This is deliberately limited to the
+# package manager: it is not a general-purpose sudo rule.
+iridium ALL=(root) NOPASSWD: /sbin/apk

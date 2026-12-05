@@ -15,6 +15,7 @@
 #define IRQ_IDE      23
 #define IRQ_DMA_B    26
 #define IRQ_DMA_A    27
+#define IRQ_SER0     36      /* high bank, bit 4: the 30-pin connector's UART */
 #define IRQ_I2C      40      /* high bank, bit 8: on this machine it is the click wheel */
 
 /* ---- services of the machine (machine.c) ---- */
@@ -42,6 +43,12 @@ int mach_page0(void);
 
 /* File descriptor of the disk image, or -1 */
 int mach_disk_fd(void);
+/* Flush dirty backing-disk writes to storage (no-op for virtual folder disks). */
+void mach_disk_sync(void);
+/* Handle guest hardware system reset (DEV_RS): syncs disk, drops snapshots, and exits 75. */
+void mach_request_reboot(void);
+/* Handle guest PMU standby/power-off (OOCC1 GOSTDBY): syncs disk and exits cleanly if requested or configured. */
+void mach_request_poweroff(void);
 /* The disk (machine.c): read n sectors (zeros on an error), the size in
  * sectors (0: unknown) */
 void mach_disk_read(uint64_t lba, uint32_t n, uint8_t *buf);
@@ -74,9 +81,13 @@ void mach_volume(uint32_t left_cb, uint32_t right_cb);
 
 /* Guest time in microseconds (cpu.c) */
 uint64_t cpu_guest_time_us(void);
-/* The same value, read once per batch: see cpu_refresh_guest_time(). */
+/* The same value, refreshed at the 64-instruction checks and each tick: see
+ * cpu_refresh_guest_time(). */
 uint64_t cpu_guest_time_us_cached(void);
 void cpu_refresh_guest_time(void);
+/* Credit interpreted guest code with the host time since the last credit and
+ * refresh the cached guest time in one host-clock read (cpu.c). */
+void cpu_credit_and_refresh(void);
 
 /* The guest reads the microsecond clock (cpu.c): a wait loop on it lets
  * guest time make up its lag */
@@ -86,6 +97,11 @@ void cpu_clock_poll(void);
 
 void dev_reset(void);
 void arc_reset_state(void);
+/* Cable out: drop the port and every transfer the guest still had armed, and
+ * leave only the B-session-end status. See dev_arc.c for why the interrupt
+ * status must be cleared too. */
+void arc_disconnect(void);
+void arc_irq_report(void);
 
 /* 1 if addr is in a device address range (not RAM) */
 int dev_decode(uint32_t addr);
@@ -117,11 +133,32 @@ int  intc_cpu_irq(void);            /* 1 if an enabled IRQ line is active */
 int  intc_cop_irq(void);            /* the same for the COP's enable masks */
 int  intc_cpu_fiq(void);            /* 1 if an enabled FIQ line is active (CPU_INT_PRIORITY) */
 int  intc_cop_fiq(void);
+/* Lowest active enabled line, for the per-line delivery counters that name an
+ * interrupt storm in the runner log. -1 when none is active. */
+int  intc_cpu_irq_line(void);
+int  intc_cpu_fiq_line(void);
+void intc_note_line(int line);      /* one delivery of this line */
+void intc_line_report(void);        /* print and reset the per-line counts */
 void dev_set_core(int core);        /* 0 = CPU, 1 = COP: the core of the next accesses */
 
 /* timers */
 void timers_tick(uint64_t now_us);
 uint64_t timers_next_deadline_us(void);
+/* The earliest armed deadline in guest microseconds, or 0 when unknown.
+ * timers_tick_fast() lets the 64-instruction check skip a full tick without
+ * paying timers_tick()'s register-saving prologue; the tick still checks its
+ * own hint for direct callers. */
+extern uint64_t timers_hint_us;
+static inline void timers_tick_fast(uint64_t now_us) {
+    if (now_us >= timers_hint_us) timers_tick(now_us);
+}
+/* 1 once since the last call if an enabled hardware timer's deadline passed.
+ * A sleeping PP502x core wakes on the timer even when its interrupt is masked
+ * in the interrupt controller, so the sleep loop needs this separate signal. */
+int  timers_wake(void);
+/* SLEEP_TRACE: print the timer and interrupt-controller state that decides
+ * whether a sleeping core can wake. No effect on the guest. */
+void timers_debug(const char *tag, uint64_t now_us);
 void timers_resume(uint32_t usec_now);   /* after a capture or snapshot load: continue from this clock value */
 uint32_t timers_usec(void);
 int  timers_clock_was_read(void);
@@ -139,6 +176,11 @@ void wheel_key(char c);
  * the lift, units per packet (defaults, or WHEEL_UNITS, WHEEL_STEP_US,
  * WHEEL_LIFT_US, WHEEL_PACKET) */
 void wheel_config(uint32_t units, uint32_t step_us, uint32_t lift_us, uint32_t per_packet);
+
+/* The guest's accessory UART link (dev_soc.c): drain bytes the bridge on
+ * /run/podium/uart-path has sent, for a guest polling the 16550. */
+void serial_tick(void);
+void serial_status(char *buf, int len);
 
 void dev_status(char *buf, int len);
 uint64_t bcm_presents(void);        /* surfaces presented so far */
@@ -178,6 +220,8 @@ void power_set(unsigned percent, char state);
  * now_us is guest time in microseconds. Side effects: PMU ADC value and the
  * external-power pin levels. */
 void power_tick(uint64_t now_us);
+uint64_t power_next_deadline_us(void);   /* 0 before the first poll */
+void power_resume(void);                /* a clock jump: poll on the next tick */
 void gpio_reset(void);
 int  gpio_snapshot(FILE *f, int save);
 
@@ -198,6 +242,7 @@ void ide_tick(uint64_t now_us);             /* complete a DMA command whose time
 uint64_t ide_next_deadline_us(void);        /* 0 if nothing is pending */
 int  ide_snapshot(FILE *f, int save);
 int  ide_overlay_snapshot(FILE *f, int save);
+int  ide_overlay_dirty(void);   /* written sectors changed since the last save */
 
 void bcm_reset(void);
 int  bcm_access(uint32_t addr, int is_write, uint32_t *value, int size);

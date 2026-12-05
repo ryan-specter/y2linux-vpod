@@ -1,33 +1,232 @@
 #!/bin/sh
-# iridium-desktop-storage: locate the active desktop rootfs directory.
+# iridium-desktop-storage: put the Iridium desktop, and the Alpine packages
+# installed into it, on the microSD card instead of the small /data partition.
+#
+# This kernel has no overlayfs, and the card is FAT32, so the desktop root is
+# an ext4 image on the card mounted directly over /data/iridium/desktop.
+# Everything that already uses that path (the desktop session, the package
+# menu, podium-usb) sees the same tree, with gigabytes free; the original
+# directory stays underneath as a fallback and is copied into the image once.
+#
+# Layout:
+#   /data/iridium/desktop          mountpoint; the image is mounted here
+#   /data/iridium/desktop.base     the original root, used before migration
+#   /media/sd/.iridium/desktop.img ext4 image on the card (not media space)
+#   /run/iridium/desktop-img       temporary mount while copying the first time
 #
 # Usage:
-#   iridium-desktop-storage active-root   print the desktop root directory
-#   iridium-desktop-storage status        print active root and free space
-set -eu
+#   iridium-desktop-storage ensure-image   create the image if absent & room exists
+#   iridium-desktop-storage mount          mount it (copying once); print the root
+#   iridium-desktop-storage sync-db        cache APK's database and free MiB
+#   iridium-desktop-storage umount         sync and release the image when idle
+#   iridium-desktop-storage active-root    print the root path without mounting
+#   iridium-desktop-storage free-mb        print writable storage free space in MiB
+#   iridium-desktop-storage status         human-readable summary
+set -u
+umask 022
 
-SD_ROOT=/media/sd/.iridium/desktop
-DATA_ROOT=/data/iridium/desktop
+ROOT=${IRIDIUM_DESKTOP_ROOT:-/data/iridium/desktop}
+BASE=${IRIDIUM_DESKTOP_BASE:-/data/iridium/desktop.base}
+SD_DIR=${IRIDIUM_SD_DIR:-/media/sd}
+IMG=${IRIDIUM_DESKTOP_IMG:-$SD_DIR/.iridium/desktop-storage.img}
+TEMP=${IRIDIUM_DESKTOP_TEMP:-/run/iridium/desktop-img}
+KMOD=${IRIDIUM_KMOD:-/data/podium/kmod}
+RUN_DIR=${IRIDIUM_DESKTOP_RUN:-/run/iridium}
+STATE_DIR=${IRIDIUM_STATE:-/data/iridium}
+LOG=${IRIDIUM_DESKTOP_LOG:-/data/podium/logs/desktop.log}
+APK_DB_CACHE="$STATE_DIR/apk-installed.db"
+FREE_CACHE="$STATE_DIR/desktop-sd-free-mb"
+LOOP_FILE="$RUN_DIR/desktop.loop"
 
-active_root() {
-    if [ -f "$SD_ROOT/etc/os-release" ]; then
-        printf '%s\n' "$SD_ROOT"
-    else
-        printf '%s\n' "$DATA_ROOT"
-    fi
+# Leave at least 1 GiB on the card for Music, Videos, Photos and the vPod.
+SD_RESERVE_MB=${IRIDIUM_SD_RESERVE_MB:-1024}
+MAX_IMG_MB=${IRIDIUM_DESKTOP_MAX_MB:-3072}
+
+log() {
+    mkdir -p "$(dirname "$LOG")" 2>/dev/null || :
+    echo "$(date '+%F %T') desktop-storage: $*" >> "$LOG" 2>/dev/null || :
 }
 
-case "${1:-active-root}" in
-active-root)
-    active_root
-    ;;
+dir_free_mb() {
+    df -Pm "$1" 2>/dev/null | awk 'NR == 2 { print $4 + 0 }'
+}
+
+sd_available() {
+    [ -d "$SD_DIR" ] || return 1
+    [ "${IRIDIUM_SD_ALLOW_DIR:-0}" = 1 ] && return 0
+    mountpoint -q "$SD_DIR" 2>/dev/null
+}
+
+mounted() {
+    mountpoint -q "$ROOT" 2>/dev/null
+}
+
+target_img_mb() {
+    sd_available || { echo 0; return 1; }
+    avail=$(dir_free_mb "$SD_DIR")
+    [ -n "$avail" ] || avail=0
+    usable=$((avail - SD_RESERVE_MB))
+    if [ "$usable" -lt 256 ]; then
+        echo 0
+        return 1
+    fi
+    if [ -n "${IRIDIUM_DESKTOP_IMG_MB:-}" ]; then
+        sz=$IRIDIUM_DESKTOP_IMG_MB
+        [ "$sz" -gt "$usable" ] && sz=$usable
+        [ "$sz" -gt 3584 ] && sz=3584
+        echo "$sz"
+        return 0
+    fi
+    sz=$((usable * 70 / 100))
+    [ "$sz" -lt 256 ] && sz=256
+    [ "$sz" -gt "$MAX_IMG_MB" ] && sz=$MAX_IMG_MB
+    [ "$sz" -gt 3584 ] && sz=3584
+    echo "$sz"
+}
+
+ensure_modules() {
+    [ -e /dev/loop-control ] || [ ! -f "$KMOD/loop.ko" ] || \
+        insmod "$KMOD/loop.ko" max_loop=8 2>/dev/null || :
+    [ -e /dev/loop-control ]
+}
+
+ensure_image() {
+    [ -f "$IMG" ] && return 0
+    sd_available || return 1
+    sz=$(target_img_mb) || return 1
+    [ "$sz" -ge 256 ] || return 1
+    mkdir -p "$(dirname "$IMG")" || return 1
+    log "creating ${sz}M ext4 image at $IMG"
+    cnt=$(( (sz + 3) / 4 ))
+    tmp="$IMG.new"
+    rm -f "$tmp"
+    dd if=/dev/zero of="$tmp" bs=4M count="$cnt" >/dev/null 2>&1 || { rm -f "$tmp"; return 1; }
+    mkfs=""
+    for m in /sbin/mkfs.ext4 /usr/sbin/mkfs.ext4 /usr/bin/mkfs.ext4; do
+        [ -x "$m" ] && { mkfs=$m; break; }
+    done
+    [ -n "$mkfs" ] || { rm -f "$tmp"; return 1; }
+    "$mkfs" -q -F -L IRIDIUM-DESKTOP -m 0 "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; return 1; }
+    mv -f "$tmp" "$IMG" || { rm -f "$tmp"; return 1; }
+    printf '%s\n' "$((sz - 64))" > "$FREE_CACHE" 2>/dev/null || :
+    return 0
+}
+
+sync_db() {
+    mkdir -p "$STATE_DIR" 2>/dev/null || :
+    src="$ROOT/lib/apk/db/installed"
+    if [ -f "$src" ]; then
+        cp -f "$src" "$APK_DB_CACHE.new" 2>/dev/null && mv -f "$APK_DB_CACHE.new" "$APK_DB_CACHE"
+    fi
+    if mounted; then
+        fmb=$(dir_free_mb "$ROOT")
+        [ -n "$fmb" ] && printf '%s\n' "$fmb" > "$FREE_CACHE.new" && mv -f "$FREE_CACHE.new" "$FREE_CACHE"
+    fi
+    return 0
+}
+
+do_mount() {
+    if mounted; then
+        echo "$ROOT"
+        return 0
+    fi
+    if ! sd_available || ! ensure_modules || ! ensure_image; then
+        echo "$ROOT"
+        return 0
+    fi
+    mkdir -p "$RUN_DIR" "$TEMP" "$ROOT" || { echo "$ROOT"; return 0; }
+    if mountpoint -q "$TEMP" 2>/dev/null; then
+        umount "$TEMP" 2>/dev/null || umount -l "$TEMP" 2>/dev/null || :
+    fi
+    loop=$(losetup -f 2>/dev/null) || loop=""
+    if [ -z "$loop" ] || ! losetup "$loop" "$IMG" 2>/dev/null; then
+        [ -n "$loop" ] && losetup -d "$loop" 2>/dev/null || :
+        log "no loop device for $IMG; using $ROOT"
+        echo "$ROOT"
+        return 0
+    fi
+    if ! mount -t ext4 -o rw,noatime "$loop" "$TEMP" 2>/dev/null; then
+        losetup -d "$loop" 2>/dev/null || :
+        log "could not mount $IMG; using $ROOT"
+        echo "$ROOT"
+        return 0
+    fi
+    if [ ! -f "$TEMP/.iridium-image" ]; then
+        # First use: copy the existing desktop into the image. Keep BASE as a
+        # fallback; the image is mounted over ROOT only after the copy.
+        log "copying the desktop into $IMG"
+        if [ -d "$ROOT" ] && [ -n "$(ls -A "$ROOT" 2>/dev/null)" ]; then
+            cp -a "$ROOT/." "$TEMP/" 2>>"$LOG" || {
+                log "copy failed; keeping the internal desktop"
+                umount "$TEMP" 2>/dev/null || umount -l "$TEMP" 2>/dev/null || :
+                losetup -d "$loop" 2>/dev/null || :
+                echo "$ROOT"
+                return 0
+            }
+        fi
+        touch "$TEMP/.iridium-image" 2>/dev/null || :
+    fi
+    umount "$TEMP" 2>/dev/null || umount -l "$TEMP" 2>/dev/null || :
+    if ! mount -t ext4 -o rw,noatime "$loop" "$ROOT" 2>/dev/null; then
+        losetup -d "$loop" 2>/dev/null || :
+        log "could not mount $IMG at $ROOT; using the internal desktop"
+        echo "$ROOT"
+        return 0
+    fi
+    echo "$loop" > "$LOOP_FILE"
+    sync_db
+    log "mounted $IMG at $ROOT"
+    echo "$ROOT"
+    return 0
+}
+
+do_umount() {
+    sync_db
+    # A live desktop session owns the image.
+    if [ -f "$RUN_DIR/session.pid" ] && kill -0 "$(cat "$RUN_DIR/session.pid" 2>/dev/null)" 2>/dev/null; then
+        return 0
+    fi
+    if mounted; then
+        umount "$ROOT" 2>/dev/null || umount -l "$ROOT" 2>/dev/null || :
+    fi
+    if [ -f "$LOOP_FILE" ]; then
+        losetup -d "$(cat "$LOOP_FILE")" 2>/dev/null || :
+        rm -f "$LOOP_FILE"
+    fi
+    return 0
+}
+
+do_active_root() {
+    echo "$ROOT"
+}
+
+do_free_mb() {
+    if mounted; then
+        dir_free_mb "$ROOT"
+        return 0
+    fi
+    if [ -f "$IMG" ] && [ -s "$FREE_CACHE" ] && sd_available; then
+        cat "$FREE_CACHE"
+        return 0
+    fi
+    dir_free_mb "$ROOT"
+}
+
+case "${1:-}" in
+ensure-image) ensure_image ;;
+mount)        do_mount ;;
+sync-db)      sync_db ;;
+umount)       do_umount ;;
+active-root)  do_active_root ;;
+free-mb)      do_free_mb ;;
 status)
-    root=$(active_root)
-    printf 'root\t%s\n' "$root"
-    df -h "$root" 2>/dev/null | awk 'NR == 2 { printf "free\t%s\n", $4 }' || :
+    echo "root=$ROOT"
+    echo "mounted=$(mounted && echo yes || echo no)"
+    echo "free_mb=$(do_free_mb)"
+    if [ -f "$IMG" ]; then echo "sd_image=$IMG"; else echo "sd_image=pending"; fi
     ;;
 *)
-    echo "usage: iridium-desktop-storage [active-root|status]" >&2
+    sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

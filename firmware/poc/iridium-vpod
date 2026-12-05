@@ -24,25 +24,42 @@
 #                                              mount uses the drive). A mount
 #                                              inside the SD card's tree made
 #                                              the responder drop the SD card.
+#   iridium-vpod bind DIR                      bind an already-mounted vPod
+#                                              volume at the MTP share, so
+#                                              the desktop's iPod and MTP see
+#                                              the same files with one loop
+#                                              device. DIR must be mounted.
 #   iridium-vpod unshare                       take that folder away again
 #   iridium-vpod bind DIR                      prepare standard media folders under DIR
 #   iridium-vpod sync                          ingest Add-to-iPod into the volume and
 #                                              rebuild SysInfo, iTunesDB and views
 #                                              without duplicating tracks
+#   iridium-vpod refresh-identity              write the selected model's SysInfo
+#                                              into the volume; exit 2 means another
+#                                              owner still has it, so no guest
 #
 # Only one read-write user at a time: "mount" and disk mode take the MTP
 # share away first, and "share" refuses while anything else has the drive.
 #
 # It refuses when an iPod system runs or when the drive is on USB (disk
 # mode). Exit status 0 on success; 1 when it did nothing (no drive, no loop
-# support, refused). Log: /data/podium/logs/vpod-mount.log.
+# support, refused); 2 when another owner still has the volume, which means a
+# guest must not be started. Log: /data/podium/logs/vpod-mount.log.
 set -u
 umask 022
 
-DEV=${IRIDIUM_VPOD_DEV:-/dev/mmcblk1p2}
+DEV=${IRIDIUM_VPOD_DEV:-}
+if [ -z "$DEV" ] && [ -x /usr/bin/podium-drive ]; then
+    DEV=$(/usr/bin/podium-drive path 2>/dev/null || :)
+fi
+DEV=${DEV:-/dev/mmcblk1p2}
 KMOD=${IRIDIUM_KMOD:-/data/podium/kmod}
 RUN=/run/iridium
 LOG=/data/podium/logs/vpod-mount.log
+# A snapshot older than this file must not resume: touch it before the volume
+# is modified so a failed or interrupted sync still invalidates cached guest
+# library state. The marker is on /data, whose files do carry an mtime.
+SYNC_STAMP=/data/podium/vpod-sync.stamp
 
 # One line to the log with the time.
 log() { echo "$(date '+%F %T') vpod: $*" >> "$LOG"; }
@@ -50,11 +67,181 @@ log() { echo "$(date '+%F %T') vpod: $*" >> "$LOG"; }
 # The state file that remembers which loop device serves DIR.
 state_of() { echo "$RUN/vpod$(echo "$1" | tr '/' '_').loop"; }
 
-# The byte offset of partition 2 (its start sector at byte 470 of the
-# drive's own MBR, little-endian) times 512; nothing when there is none.
+# Non-zero when a FAT boot sector begins at byte offset $1 of the vPod
+# device. The card partition may be a bare FAT volume or a whole iPod disk.
+has_fat_at() {
+    [ -b "$DEV" ] || [ -f "$DEV" ] || return 1
+    skip=$(( $1 / 512 ))
+    sig=$(dd if="$DEV" bs=512 skip="$skip" count=1 2>/dev/null | od -An -tx1 -j 510 -N 2 | tr -d ' \n')
+    [ "$sig" = 55aa ] || return 1
+    dd if="$DEV" bs=512 skip="$skip" count=1 2>/dev/null | tr -d '\000' | grep -q FAT
+}
+
+# Non-zero when an HFS+ volume header begins at $1 + 1024. A Mac format
+# leaves the header there for a bare volume and for an inner data partition.
+has_hfs_at() {
+    [ -b "$DEV" ] || [ -f "$DEV" ] || return 1
+    skip=$(( $1 / 512 + 2 ))
+    sig=$(dd if="$DEV" bs=512 skip="$skip" count=1 2>/dev/null | od -An -tx1 -j 0 -N 2 | tr -d ' \n')
+    case "$sig" in
+        482b|4858) return 0 ;;
+    esac
+    return 1
+}
+
+# Read a little-endian or big-endian integer from a file at a byte offset.
+# BusyBox has no structured disk reader; od plus awk assembles the bytes.
+le16_at() { od -An -tu1 -j "$2" -N 2 "$1" 2>/dev/null | awk '{print $1 + $2 * 256}'; }
+le32_at() {
+    od -An -tu1 -j "$2" -N 4 "$1" 2>/dev/null |
+        awk '{print $1 + $2 * 256 + $3 * 65536 + $4 * 16777216}'
+}
+le64_at() {
+    od -An -tu1 -j "$2" -N 8 "$1" 2>/dev/null |
+        awk '{print $1 + $2*256 + $3*65536 + $4*16777216 + $5*4294967296 + $6*1099511627776 + $7*281474976710656 + $8*72057594037927936}'
+}
+be16_at() { od -An -tu1 -j "$2" -N 2 "$1" 2>/dev/null | awk '{print $1 * 256 + $2}'; }
+be32_at() {
+    od -An -tu1 -j "$2" -N 4 "$1" 2>/dev/null |
+        awk '{print $1*16777216 + $2*65536 + $3*256 + $4}'
+}
+
+# Bytes covered by the HFS+ volume whose primary header is at $2 + 1024.
+# The volume header's block size and block count are big-endian at offsets
+# 40 and 44. An Apple Partition Map may leave a few sectors after the HFS+
+# volume, and the kernel's HFS+ driver expects the alternate volume header
+# at the end of the *device* it is given, so a loop over the whole partition
+# without a size limit fails with "invalid secondary volume header". The
+# size returned here is the loop's sizelimit; it is what makes the alternate
+# header land at the volume's real end.
+hfs_volume_bytes() {
+    _hv_dev=$1 _hv_base=$2
+    _hv_hdr=$(dd if="$_hv_dev" bs=1 skip=$((_hv_base + 1024 + 40)) count=8 2>/dev/null |
+        od -An -tx1 | tr -d ' \n')
+    [ "${#_hv_hdr}" = 16 ] || return 1
+    case "$_hv_hdr" in *[!0-9a-f]*) return 1 ;; esac
+    _hv_bs=$(printf '%s' "$_hv_hdr" | cut -c1-8)
+    _hv_blocks=$(printf '%s' "$_hv_hdr" | cut -c9-16)
+    _hv_size=$((0x$_hv_bs * 0x$_hv_blocks))
+    [ "$_hv_size" -gt 0 ] || return 1
+    # A truncated image or an APM that lies about the volume size must not
+    # make mount fail with a size larger than the backing device. Clamp to
+    # the device, which is the best evidence of where it really ends.
+    if [ -b "$_hv_dev" ]; then
+        _hv_end=$(blockdev --getsize64 "$_hv_dev" 2>/dev/null || :)
+    else
+        _hv_end=$(wc -c < "$_hv_dev" 2>/dev/null || :)
+    fi
+    if [ -n "$_hv_end" ] && [ "$_hv_size" -gt "$_hv_end" ]; then
+        _hv_size=$_hv_end
+    fi
+    echo "$_hv_size"
+}
+
+# The byte offset of the data volume inside a whole iPod disk. Mac-formatted
+# iPods use an Apple Partition Map or a GPT; Windows-formatted iPods use an
+# MBR with FAT32. HFS+ is preferred over FAT32 so a firmware or free
+# partition cannot be mistaken for the music volume.
+partition_base() {
+    _pb_dev=$DEV
+    [ -b "$_pb_dev" ] || [ -f "$_pb_dev" ] || return 1
+    _pb_tmp=$(mktemp) || return 1
+    dd if="$_pb_dev" of="$_pb_tmp" bs=512 count=1 2>/dev/null || { rm -f "$_pb_tmp"; return 1; }
+    _pb_sig=$(od -An -tx1 -j 510 -N 2 "$_pb_tmp" 2>/dev/null | tr -d ' \n')
+    _pb_hfs=
+    _pb_fat=
+    if [ "$_pb_sig" = 55aa ] && [ "$(od -An -tu1 -j 450 -N 1 "$_pb_tmp" 2>/dev/null | tr -d ' ')" = 238 ]; then
+        _pb_gpt=$(mktemp) || { rm -f "$_pb_tmp"; return 1; }
+        dd if="$_pb_dev" of="$_pb_gpt" bs=512 skip=1 count=1 2>/dev/null || { rm -f "$_pb_tmp" "$_pb_gpt"; return 1; }
+        if [ "$(dd if="$_pb_gpt" bs=1 count=8 2>/dev/null)" = "EFI PART" ]; then
+            _pb_lba=$(le64_at "$_pb_gpt" 72)
+            _pb_num=$(le32_at "$_pb_gpt" 80)
+            _pb_sz=$(le32_at "$_pb_gpt" 84)
+            _pb_i=0
+            while [ "$_pb_i" -lt "$_pb_num" ] && [ "$_pb_i" -lt 128 ]; do
+                _pb_e=$(mktemp) || break
+                dd if="$_pb_dev" of="$_pb_e" bs=1 skip=$((_pb_lba * 512 + _pb_i * _pb_sz)) count=128 2>/dev/null || :
+                _pb_type=$(od -An -tx1 -j 0 -N 16 "$_pb_e" 2>/dev/null | tr -d ' \n')
+                _pb_start=$(le64_at "$_pb_e" 32)
+                case "$_pb_type" in
+                005346480000aa11aa1100306543ecac) _pb_hfs=$((_pb_start * 512)) ;;
+                ebd0a0a2b9e5443387c068b6b72699c7) [ -n "$_pb_fat" ] || _pb_fat=$((_pb_start * 512)) ;;
+                esac
+                rm -f "$_pb_e"
+                _pb_i=$((_pb_i + 1))
+            done
+        fi
+        rm -f "$_pb_gpt"
+    fi
+    if [ "$(dd if="$_pb_tmp" bs=1 count=2 2>/dev/null)" = ER ]; then
+        _pb_bs=$(be16_at "$_pb_tmp" 2)
+        [ -n "$_pb_bs" ] && [ "$_pb_bs" -gt 0 ] || _pb_bs=512
+        _pb_map=$(mktemp) || { rm -f "$_pb_tmp"; return 1; }
+        dd if="$_pb_dev" of="$_pb_map" bs=1 skip=$_pb_bs count=$_pb_bs 2>/dev/null || :
+        if [ "$(dd if="$_pb_map" bs=1 count=2 2>/dev/null)" = PM ]; then
+            _pb_num=$(be32_at "$_pb_map" 4)
+            _pb_i=1
+            while [ "$_pb_i" -le "$_pb_num" ] && [ "$_pb_i" -lt 64 ]; do
+                _pb_e=$(mktemp) || break
+                dd if="$_pb_dev" of="$_pb_e" bs=1 skip=$((_pb_i * _pb_bs)) count=$_pb_bs 2>/dev/null || :
+                _pb_type=$(dd if="$_pb_e" bs=1 skip=48 count=32 2>/dev/null | tr -d '\000\n\r')
+                _pb_start=$(be32_at "$_pb_e" 8)
+                case "$_pb_type" in
+                Apple_HFS|Apple_HFSX) _pb_hfs=$((_pb_start * _pb_bs)) ;;
+                esac
+                rm -f "$_pb_e"
+                _pb_i=$((_pb_i + 1))
+            done
+        fi
+        rm -f "$_pb_map"
+    fi
+    if [ "$_pb_sig" = 55aa ]; then
+        _pb_i=0
+        while [ "$_pb_i" -lt 4 ]; do
+            _pb_type=$(od -An -tu1 -j $((446 + _pb_i * 16 + 4)) -N 1 "$_pb_tmp" 2>/dev/null | tr -d ' ')
+            _pb_start=$(le32_at "$_pb_tmp" $((446 + _pb_i * 16 + 8)))
+            case "$_pb_type" in
+            175) _pb_hfs=$((_pb_start * 512)) ;;
+            11|12) [ -n "$_pb_fat" ] || _pb_fat=$((_pb_start * 512)) ;;
+            esac
+            _pb_i=$((_pb_i + 1))
+        done
+    fi
+    rm -f "$_pb_tmp"
+    if [ -n "$_pb_hfs" ] && has_hfs_at "$_pb_hfs"; then
+        echo "$_pb_hfs"
+        return 0
+    fi
+    if [ -n "$_pb_fat" ] && has_fat_at "$_pb_fat"; then
+        echo "$_pb_fat"
+        return 0
+    fi
+    return 1
+}
+
+# The byte offset of the data volume: 0 for a bare block volume, otherwise
+# the partition found above. A drive file is always a whole iPod disk, so a
+# boot sector at offset 0 there is not treated as a volume.
 offset() {
-    dd if="$DEV" bs=512 count=1 2>/dev/null | od -An -tu1 -j 470 -N 4 |
-        awk '{ v = $1 + $2 * 256 + $3 * 65536 + $4 * 16777216; if (v > 0) print v * 512 }'
+    if [ -b "$DEV" ] && { has_fat_at 0 || has_hfs_at 0; }; then
+        echo 0
+        return 0
+    fi
+    partition_base
+}
+
+# The file-system name at byte offset $1: vfat or hfsplus. The HFS+ driver
+# is a loadable module on this kernel; a missing one makes the mount fail
+# with a useful log line instead of treating a Mac-formatted drive as empty.
+volume_fs() {
+    [ -n "${1:-}" ] || return 1
+    if has_fat_at "$1"; then
+        echo vfat
+    elif has_hfs_at "$1"; then
+        echo hfsplus
+    else
+        return 1
+    fi
 }
 
 # 1 while an iPod system (the runtime) runs.
@@ -74,12 +261,42 @@ do_mount() {
     [ -e /dev/loop-control ] || { log "no loop support"; return 1; }
     off=$(offset)
     [ -n "$off" ] || { log "no data volume on the vPod drive"; return 1; }
+    fs=$(volume_fs "$off") || { log "no FAT or HFS+ volume at offset $off"; return 1; }
     mkdir -p "$RUN" "$dir"
+    if [ "$fs" = hfsplus ]; then
+        # The kernel's HFS+ driver refuses writes to a journaled volume (the
+        # format Disk Utility makes by default), and its write path is not a
+        # safe place to put a music library. A Mac-formatted volume is read
+        # by Linux, Reborn, the desktop and Rockbox; only the guest or the
+        # Mac writes it. Request ro deliberately instead of asking for a
+        # write that the kernel would turn into a read-only mount.
+        [ "$mode" = rw ] && log "HFS+ is mounted read-only from Linux"
+        mode=ro
+        opts="ro,noatime"
+        # util-linux's mount loop setup supports a byte sizelimit; BusyBox
+        # losetup on this player does not. The HFS+ alternate volume header
+        # is at the volume's end, which can be a few sectors before the APM
+        # partition's end, so the loop must be bounded to the volume size.
+        size=$(hfs_volume_bytes "$DEV" "$off") || {
+            log "could not read the HFS+ volume size at offset $off"
+            return 1
+        }
+        if mount -t "$fs" -o "$opts,loop,offset=$off,sizelimit=$size" "$DEV" "$dir"; then
+            loop=$(awk -v d="$dir" '$2 == d { print $1; exit }' /proc/mounts)
+            [ -n "$loop" ] && echo "$loop" > "$(state_of "$dir")"
+            log "mounted at $dir ($mode, $loop, hfs size $size)"
+            return 0
+        fi
+        log "the HFS+ volume did not mount at $dir"
+        return 1
+    fi
     loop=$(losetup -f) || return 1
     if [ "$mode" = rw ]; then losetup -o "$off" "$loop" "$DEV"; else losetup -r -o "$off" "$loop" "$DEV"; fi || return 1
-    opts="$mode,noatime,uid=$uid,gid=$gid,fmask=0022,dmask=0022,utf8,shortname=mixed"
-    [ "$mode" = rw ] && opts="$opts,flush"
-    if mount -t vfat -o "$opts" "$loop" "$dir"; then
+    if [ "$fs" = vfat ]; then
+        opts="$mode,noatime,uid=$uid,gid=$gid,fmask=0022,dmask=0022,utf8,shortname=mixed"
+        [ "$mode" = rw ] && opts="$opts,flush"
+    fi
+    if mount -t "$fs" -o "$opts" "$loop" "$dir"; then
         echo "$loop" > "$(state_of "$dir")"
         log "mounted at $dir ($mode, $loop)"
         return 0
@@ -92,7 +309,9 @@ do_mount() {
 do_umount() {
     dir=$1
     st=$(state_of "$dir")
-    sync
+    # No global sync here: it waits for every dirty page on the player, so a
+    # library scan or a desktop image copy on the card held guest launches for
+    # minutes. umount flushes this filesystem before it returns.
     if mountpoint -q "$dir" 2>/dev/null; then
         umount "$dir" 2>/dev/null || umount -l "$dir"
     fi
@@ -111,7 +330,111 @@ do_umount() {
     return 0
 }
 
+# Write the selected model's SysInfo and checkpoint plist into the volume.
+# The USB presentation already comes from the same identity, so a sync host
+# reads one device. This is deliberately not a library sync: the guest launch
+# path calls it and it must finish in well under a second. It creates no music
+# folders, does not rebuild iTunesDB and does not touch the library views.
+refresh_identity() {
+    [ -x /usr/bin/podium-usb ] || { log "no podium-usb; SysInfo not refreshed"; return 1; }
+    # Another owner is a reason not to start the guest, not merely to skip the
+    # refresh: the guest would open a volume that something else still has.
+    busy && { log "identity refresh refused: the volume has another user"; return 2; }
+    # The serial names the model, so a profile change must not leave the old
+    # model's number in the file the runner hands to the firmware.
+    /usr/bin/podium-usb serial heal >/dev/null 2>&1 || :
+    if mountpoint -q "$SHARE" 2>/dev/null; then
+        do_umount "$SHARE"
+        mountpoint -q "$SHARE" 2>/dev/null && {
+            log "the MTP share is still mounted; refusing the guest"
+            return 2
+        }
+    fi
+    dir=$RUN/identity
+    mkdir -p "$dir" || return 1
+    # A Mac-formatted volume has no writable Linux path: journaled HFS+ is
+    # read-only in this kernel, and forcing a write would risk the Mac's
+    # journal. The Mac/iTunes owns SysInfo on such a drive. Compare what is
+    # there (so a matching launch is a no-op) and let the guest start; a
+    # missing SysInfo is repaired by the next Mac sync, not by Linux.
+    _id_fs=$(volume_fs "$(offset 2>/dev/null)" 2>/dev/null || :)
+    if [ "$_id_fs" = hfsplus ]; then
+        if ! do_mount "$dir" ro 0 0; then
+            rmdir "$dir" 2>/dev/null || :
+            return 1
+        fi
+        if [ -f "$dir/iPod_Control/Device/SysInfo" ]; then
+            log "HFS+ SysInfo is Mac-owned; leaving it alone"
+        else
+            log "HFS+ has no SysInfo yet; the next Mac sync will create it"
+        fi
+        do_umount "$dir"
+        rmdir "$dir" 2>/dev/null || :
+        return 0
+    fi
+    # Compare under a read-only mount. A launch that changes nothing must not
+    # dirty the FAT, rewrite files, or invalidate the guest's snapshot.
+    if ! do_mount "$dir" ro 0 0; then
+        rmdir "$dir" 2>/dev/null || :
+        return 1
+    fi
+    tmp=$(mktemp -d) || {
+        do_umount "$dir"; rmdir "$dir" 2>/dev/null || :
+        return 1
+    }
+    if ! /usr/bin/podium-usb write-sysinfo "$tmp" >/dev/null 2>&1; then
+        rm -rf "$tmp"
+        do_umount "$dir"
+        rmdir "$dir" 2>/dev/null || :
+        log "could not build the identity files; SysInfo not refreshed"
+        return 1
+    fi
+    same=0
+    if cmp -s "$tmp/iPod_Control/Device/SysInfo" "$dir/iPod_Control/Device/SysInfo" &&
+       cmp -s "$tmp/iPod_Control/Device/SysInfoExtended" "$dir/iPod_Control/Device/SysInfoExtended"; then
+        same=1
+    fi
+    rm -rf "$tmp"
+    do_umount "$dir"
+    if mountpoint -q "$dir" 2>/dev/null; then
+        log "the volume is still mounted after the identity check"
+        return 2
+    fi
+    if [ "$same" -eq 1 ]; then
+        rmdir "$dir" 2>/dev/null || :
+        log "SysInfo already names the selected model"
+        return 0
+    fi
+    # The volume is about to change: a guest snapshot older than this write
+    # must not resume with its cached FAT state.
+    touch "$SYNC_STAMP" || {
+        rmdir "$dir" 2>/dev/null || :
+        log "cannot mark the volume change; SysInfo not refreshed"
+        return 1
+    }
+    if ! do_mount "$dir" rw 0 0; then
+        rmdir "$dir" 2>/dev/null || :
+        log "the volume did not mount for the identity write"
+        return 1
+    fi
+    /usr/bin/podium-usb write-sysinfo "$dir" >/dev/null 2>&1
+    rc=$?
+    do_umount "$dir"
+    if mountpoint -q "$dir" 2>/dev/null; then
+        log "the volume is still mounted after the refresh; refusing the guest"
+        return 2
+    fi
+    rmdir "$dir" 2>/dev/null || :
+    if [ "$rc" -eq 0 ]; then
+        log "SysInfo refreshed for the selected model"
+    else
+        log "SysInfo refresh failed (status $rc)"
+    fi
+    return $rc
+}
+
 SHARE=${IRIDIUM_VPOD_SHARE:-/media/internal/music}
+GAMES_TOOL=${IRIDIUM_GAMES:-/usr/bin/podium-games}
 
 # 0 when anything other than the MTP share has the volume mounted (the
 # state files of do_mount), or an iPod system or the desktop runs.
@@ -129,8 +452,12 @@ busy() {
 
 # Prepare standard shared media folders inside a mounted volume directory.
 prepare_dirs() {
-    mkdir -p "$1/Music" "$1/Audiobooks" "$1/Videos" "$1/Photos" "$1/Add-to-iPod" \
-             "$1/iPod_Control/Music" "$1/iPod_Control/Device" "$1/iPod_Control/iTunes" 2>/dev/null || :
+    # Do not create a Games directory here. The installer chooses Games or
+    # Games_RO from the saved model identity; an empty Games folder would make
+    # auto choose the Video layout on a Classic drive.
+    mkdir -p "$1/Music" "$1/Audiobooks" "$1/Videos" "$1/Photos" \
+             "$1/Add-to-iPod" "$1/iPod_Control/Music" \
+             "$1/iPod_Control/Device" "$1/iPod_Control/iTunes" 2>/dev/null || :
 }
 
 # Sync /media/sd/Add-to-iPod and the vPod volume's own Music/Audiobooks/iPod_Control
@@ -139,9 +466,36 @@ do_sync() {
     guest_running && { log "sync refused while an iPod system is running"; return 1; }
     [ -f /run/podium-usb.disk ] && { log "sync refused while USB disk mode is active"; return 1; }
 
+    # Invalidate a guest snapshot before the first write. A block device's
+    # inode mtime does not change, so a failed sync would otherwise look
+    # older than a snapshot that still describes the previous library.
+    : > "$SYNC_STAMP" 2>/dev/null || :
+
+    # A Mac-formatted volume is a first-class vPod, not a reason to fall back
+    # to the folder disk. Mount it read-only and mark the real drive usable:
+    # retailOS gets the drive itself (its own HFS+ driver writes it), and
+    # Rockbox gets the generated FAT view from the same mount. Linux must not
+    # rewrite iTunesDB or move files here: the Mac owns the library, and the
+    # journal is not writable through this kernel driver.
+    _sync_fs=$(volume_fs "$(offset 2>/dev/null)" 2>/dev/null || :)
+    if [ "$_sync_fs" = hfsplus ]; then
+        mnt=/run/iridium/vpod-sync
+        do_mount "$mnt" ro 0 0 || return 1
+        if [ -f "$mnt/iPod_Control/iTunes/iTunesDB" ]; then
+            log "HFS+ library is Mac-owned; keeping its database"
+        else
+            log "HFS+ volume has no iTunesDB yet; the Mac will create it"
+        fi
+        : > /data/podium/drive-in-use
+        : > /data/podium/drive-mac
+        do_umount "$mnt"
+        log "the Mac-formatted drive is the guests' library"
+        return 0
+    fi
+
     mnt=
     temp_mnt=0
-    if grep -q " $SHARE vfat rw" /proc/mounts 2>/dev/null; then
+    if mountpoint -q "$SHARE" 2>/dev/null && [ -w "$SHARE" ]; then
         mnt=$SHARE
     elif ! busy && grep -q " /media/sd vfat rw" /proc/mounts 2>/dev/null && do_mount "$SHARE" rw 0 0; then
         # Leave $SHARE mounted as the active MTP share when free.
@@ -153,6 +507,22 @@ do_sync() {
     fi
 
     prepare_dirs "$mnt"
+    _vol_fs=$(volume_fs "$(offset 2>/dev/null)" 2>/dev/null || :)
+    # First shared-library start: move the owner's free-range card music onto
+    # the vPod volume when the volume has no music yet. The folder disk used
+    # to be the only library; once both guests use the real drive there must
+    # be one copy. An existing vPod library is never overwritten. HFS+ is
+    # included: Rockbox reads it through the read-only virtual-FAT view.
+    if [ -d /media/sd/Music ] &&
+       [ -n "$(find /media/sd/Music -type f 2>/dev/null | head -n 1)" ] &&
+       [ -z "$(find "$mnt/Music" "$mnt/iPod_Control/Music" -type f 2>/dev/null | head -n 1)" ]; then
+        log "moving the card's Music folder into the vPod library"
+        mkdir -p "$mnt/Music"
+        for f in /media/sd/Music/*; do
+            [ -e "$f" ] || continue
+            mv -f "$f" "$mnt/Music/" 2>/dev/null || log "could not move $f"
+        done
+    fi
     [ -x /usr/bin/podium-usb ] && /usr/bin/podium-usb write-sysinfo "$mnt" >/dev/null 2>&1 || :
 
     # Move audio dropped on the microSD card (/media/sd/Add-to-iPod) onto the
@@ -171,6 +541,22 @@ do_sync() {
         done
     fi
 
+    # A game bundle dropped in either Games folder is an ordinary .ipg zip.
+    # The installer's auto layout follows the saved USB identity; a failed
+    # bundle is logged and never blocks music from reaching the drive.
+    if [ -x "$GAMES_TOOL" ]; then
+        for g in /media/sd/Games/* "$mnt/Games"/*; do
+            [ -e "$g" ] || continue
+            case "$g" in
+                *.ipg|*.IPG) ;;
+                *) [ -d "$g" ] || continue ;;
+            esac
+            "$GAMES_TOOL" --root "$mnt" --layout auto install "$g" >> "$LOG" 2>&1 || \
+                log "game install failed: $g"
+        done
+    fi
+
+    ok=1
     if [ -x /usr/bin/podium-library ]; then
         roots=""
         for r in "$mnt/Music" "$mnt/Audiobooks" "$mnt/iPod_Control/Music"; do
@@ -184,17 +570,30 @@ do_sync() {
                 # shellcheck disable=SC2086
                 /usr/bin/podium-library --force --ingest "$mnt/Add-to-iPod" \
                     --views /data/podium/library-views \
-                    "$mnt" /data/podium/vpod-volume.manifest $roots >> "$LOG" 2>&1 || :
+                    "$mnt" /data/podium/vpod-volume.manifest $roots >> "$LOG" 2>&1 || ok=0
             else
                 log "views skipped: $SHARE unavailable"
                 # shellcheck disable=SC2086
                 /usr/bin/podium-library --force --ingest "$mnt/Add-to-iPod" \
-                    "$mnt" /data/podium/vpod-volume.manifest $roots >> "$LOG" 2>&1 || :
+                    "$mnt" /data/podium/vpod-volume.manifest $roots >> "$LOG" 2>&1 || ok=0
             fi
+            [ "$ok" = 1 ] || log "library build failed; the drive is not marked usable"
         fi
     fi
 
     sync
+    # Only a successful build makes the real drive the guests' library. The
+    # separate Mac marker lets the front end keep Rockbox on its virtual FAT
+    # view when the volume is HFS+ and Rockbox cannot read it natively.
+    if [ "$ok" = 1 ]; then
+        : > /data/podium/drive-in-use
+        _vfs=$(volume_fs "$(offset 2>/dev/null)" 2>/dev/null || :)
+        if [ "$_vfs" = hfsplus ]; then
+            : > /data/podium/drive-mac
+        else
+            rm -f /data/podium/drive-mac 2>/dev/null || :
+        fi
+    fi
     [ "$temp_mnt" = 1 ] && do_umount "$mnt"
     log "synced library on $mnt"
     return 0
@@ -208,6 +607,21 @@ share)
     do_mount "$SHARE" rw 0 0
     exit $?
     ;;
+bind)
+    [ -n "${2:-}" ] || exit 2
+    mountpoint -q "$2" 2>/dev/null || { log "$2 is not mounted; not binding"; exit 1; }
+    mountpoint -q "$SHARE" 2>/dev/null && exit 0
+    mkdir -p "$SHARE"
+    # A bind mount has the same files, permissions and writeback as DIR: it
+    # is not a second loop device, so the desktop and MTP cannot disagree
+    # about which filesystem is authoritative.
+    if mount --bind "$2" "$SHARE"; then
+        log "bound $2 at $SHARE"
+        exit 0
+    fi
+    log "could not bind $2 at $SHARE"
+    exit 1
+    ;;
 unshare)
     mountpoint -q "$SHARE" 2>/dev/null || { rm -f "$(state_of "$SHARE")"; exit 0; }
     do_umount "$SHARE"
@@ -215,8 +629,9 @@ unshare)
     ;;
 bind)   [ -n "${2:-}" ] || exit 2; prepare_dirs "$2" ;;
 sync)   do_sync ;;
+refresh-identity) refresh_identity ;;
 mount)  [ -n "${2:-}" ] || exit 2; do_mount "$2" "${3:-ro}" "${4:-0}" "${5:-0}" ;;
 umount) [ -n "${2:-}" ] || exit 2; do_umount "$2" ;;
 offset) offset ;;
-*)      sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+*)      sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

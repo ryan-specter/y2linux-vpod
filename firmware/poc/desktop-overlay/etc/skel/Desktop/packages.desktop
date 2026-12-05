@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Package manager
+Comment=Leave the desktop and browse Alpine packages
+Exec=/usr/bin/iridium-switch packages
+Icon=system-software-install
+Terminal=false
+Categories=System;PackageManager;

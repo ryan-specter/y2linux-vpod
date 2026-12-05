@@ -7,6 +7,7 @@ struct vdisk_config {
     const char *root;           /* the folder of the FAT32 volume (read only, writes go to the overlay) */
     const char *firmware;       /* the firmware partition: the Firmware-* file of the IPSW */
     const char *manifest;       /* NULL, or lines "path in the volume<TAB>host file": more files */
+    const char *manifest_extra; /* NULL, or a second such list, added after the first */
     uint64_t size_bytes;        /* the disk size */
     uint64_t free_bytes;        /* the free space the volume shows */
 };

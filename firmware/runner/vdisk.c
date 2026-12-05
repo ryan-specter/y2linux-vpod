@@ -470,6 +470,11 @@ int vdisk_open(const struct vdisk_config *cfg) {
     if (!vd.root) goto fail;
     scan(cfg->root, vd.root);
     read_manifest(cfg->manifest);
+    /* A second list, because two independent things add files to a generated
+     * volume: the library index and the Rockbox builds installed on the
+     * internal storage. One environment variable would force one of them to
+     * belong to the other. */
+    read_manifest(cfg->manifest_extra);
     make_sfns(vd.root);
     vd.alloc_end = 2;
     if (allocate(vd.root) || make_dir(vd.root)) goto fail;
@@ -589,9 +594,54 @@ static void read_volume(uint32_t v, uint8_t *s) {
     if (fd >= 0 && pread(fd, s, SECTOR, (off_t)off) < 0) memset(s, 0, SECTOR);
 }
 
+/* Serve a whole read from one file when all of it lies in one contiguous
+ * cluster run: one pread instead of one per sector. A tag database build
+ * reads every file in the library, and the per-sector path made that tens of
+ * thousands of syscalls per track; this path is what makes the library
+ * reachable at the rate the card allows.
+ * Inputs: v is the first sector in the volume, n the count, buf the buffer.
+ * Returns 1 when the whole request was served, 0 when the caller must fall
+ * back to the per-sector path. */
+static int read_volume_run(uint32_t v, uint32_t n, uint8_t *buf) {
+    if (v < RESERVED) return 0;                         /* boot sector and FSInfo: synthesised */
+    uint32_t f = v - RESERVED;
+    if (f < NFATS * vd.fat_sectors) return 0;            /* the FAT: synthesised */
+    uint32_t d = f - NFATS * vd.fat_sectors;
+    uint32_t c = d / vd.spc + 2;
+    if (c >= vd.alloc_end) return 0;
+    struct run *r = find_run(c);
+    if (!r) return 0;
+    uint64_t off = (uint64_t)(c - r->first) * cluster_bytes() + (uint64_t)(d % vd.spc) * SECTOR;
+    uint64_t bytes = (uint64_t)n * SECTOR;
+    if (bytes == 0) return 1;
+    /* The last byte must still be in this run: a read that crosses into the
+     * next file would return that file's data. */
+    uint32_t last = r->first + (uint32_t)((off + bytes - 1) / cluster_bytes());
+    if (last >= r->first + r->n) return 0;
+    struct node *node = r->node;
+    if (node->is_dir) {
+        if (off + bytes > (uint64_t)node->nclusters * cluster_bytes()) return 0;
+        memcpy(buf, node->dir + off, (size_t)bytes);
+        return 1;
+    }
+    if (off + bytes > node->size) return 0;
+    int fd = host_fd(node);
+    if (fd < 0) return 0;
+    return pread(fd, buf, (size_t)bytes, (off_t)off) == (ssize_t)bytes;
+}
+
 void vdisk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
     memset(buf, 0, (size_t)n * SECTOR);
     if (!vd.active) return;
+    /* The common case first: a run of sectors inside one file or one firmware
+     * region, served by one read. The per-sector path below stays for a read
+     * that starts on a boundary sector or crosses two files. */
+    if (lba >= PART_LBA && lba < vd.sectors &&
+        read_volume_run((uint32_t)(lba - PART_LBA), n, buf))
+        return;
+    if (lba >= FW_LBA && lba + n <= FW_LBA + vd.fw_sectors &&
+        pread(vd.fw_fd, buf, (size_t)n * SECTOR, (off_t)((lba - FW_LBA) * SECTOR)) == (ssize_t)n * SECTOR)
+        return;
     for (uint32_t i = 0; i < n; i++) {
         uint64_t a = lba + i;
         uint8_t *s = buf + (size_t)i * SECTOR;

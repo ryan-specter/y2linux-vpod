@@ -145,8 +145,10 @@ The daemon must be running and its endpoint file descriptors open before `UDC`
 is written, or enumeration stalls. To restore the console, `echo "" > UDC` on
 the `ipod` gadget, rebind `y2`, or replug the cable.
 
-Until that daemon exists, the honest status of host-visible storage is: not
-implemented, and not implementable with the kernel's own functions.
+That daemon now exists (`usb_bridge.c`, driven by `podium-usbd`), so the
+host-visible path is implemented through raw-gadget rather than the kernel's
+own functionfs mass-storage function. The next section records the first
+native Mac mount and write.
 
 ## 6. The disk-mode restart loop, and what fixed it
 
@@ -181,7 +183,96 @@ One test rule follows from the same area: eject the disk with the SCSI `eject`
 command (or the desktop's Eject), never with a USB port power-off. The latter
 switches the host port off, and this board does not re-power it on its own.
 
-## 7. Status
+## 7. A mounted Mac, and the command-block race
+
+The bridge now carries a real macOS mount of the running guest's disk. Two
+failures had to be fixed after enumeration:
+
+- The host's `GET_MAX_LUN` was answered by the bridge after a timeout, but the
+guest's own answer was still in flight. A late guest answer is discarded by
+request serial, so it cannot be sent as the answer to the next control request.
+The host still gets `0` even when the guest never answers, which is what lets
+macOS start its mass-storage driver.
+- Bulk-Only alternates a 31-byte command block with a data phase whose length
+the guest announces with its TD. A command block that arrived while the guest
+was moving between phases could be handed to a 512-byte data TD: the guest saw
+31 bytes of a 512-byte phase and answered with a status-1 CSW (residue 481),
+and macOS removed the disk. The fix is not to drop by TD length: the guest
+posts its TDs in protocol order, so the oldest queued host packet is delivered
+to the oldest TD and a short packet is reported when their lengths differ. A
+31-byte CBW can legitimately complete a 16 KiB TD as a short transfer, and the
+following data stays queued for the guest's next TD. A bus reset clears both
+queues, so an unprimed command block cannot resurface in the next session. The
+bridge also logs a failed CSW (`SCSI CSW status ...`) so a guest that refuses a
+command is visible in the log rather than looking like a dead cable.
+
+A cable-out is a transfer teardown, not only a port bit. The guest can be
+between a command block and its data phase when the computer goes away; if the
+controller leaves `USBSTS.INT`, the endpoint-complete bits, `SETUPSTAT`,
+`EPSTATUS` or an armed TD behind, retailOS's USB task spins on the
+level-triggered IRQ with interrupts masked. It then stays on its "Do not
+disconnect" screen, uses a whole core and heats the board (observed at 93% CPU,
+70 C and ~64k IRQs/s). `arc_disconnect()` drops PORTSC, clears those status
+registers and both transfer queues, and leaves only the B-session-end status
+for the guest's unplug handler. The host test covers an armed IN pipe, an
+armed OUT pipe, a queued command block and a clean reconnect.
+
+When the guest's USB still refuses the host's disk commands, `podium-usbd`
+switches once to Linux's disk mode with the guest's identity instead of leaving
+the computer in a reset loop. The fallback pauses the platform's gadget daemon
+while `podium-usb` applies the iPod ids and strings; without that pause the
+daemon rebinds `Y2Linux / Y2` between the unlink and the bind, and the computer
+sees a network device with no disk. Ejecting the volume leaves disk mode, cold
+boots the guest, and gives the port back to its USB stack.
+
+Verified on 2026-12-04 with a Mac, through the retail guest's own SCSI path:
+`diskutil list` showed `Apple_partition_scheme`, `Apple_MDFW` and
+`Apple_HFS IPOD` on `disk5`; after `fsck_hfs` reported the volume OK,
+`diskutil mount disk5s3` gave `/Volumes/IPOD` (96 GiB free), a 19-byte file
+written under `Import/` read back with the same bytes
+(`md5 5a3387113226f7671bf1c548efd0edaf`), and `diskutil eject disk5` reported
+the disk ejected. The Y2's Wi-Fi stopped answering during the repair, so the
+on-player copy was not re-read over SSH. The earlier 2026-12-03 test used the
+Linux fallback's `FDisk_partition_scheme` / `DOS_FAT_32 IPOD` and `disk5s2`;
+that remains a separate path, not the native result.
+
+### A CSW from before a bus reset
+
+A firmware that is in the middle of a command when the computer resets the bus
+still finishes it and queues the CSW. Sent later, that CSW became the answer
+to the computer's first command of the next session: TEST UNIT READY got a CSW
+carrying the interrupted READ's tag and residue (`SCSI CSW status 1, residue
+24576` right after `to guest: bus reset`). macOS treats that as a phase error
+and recovers with another reset, the next command fails the same way, and the
+log fills with EP 0x82 stall/timeout errors and resets every one or two
+seconds; the guest's stall attempts then meet a busy endpoint (`usb_ep_set_halt
+returned -11` in the kernel log). The controller model now treats the device
+as unconfigured from a bus reset until the next SET_CONFIGURATION: IN data the
+guest queues in that window completes to the guest and is logged as `IN 0x82:
+N bytes queued before SET_CONFIGURATION; dropped`, never sent.
+`test-usb-in-chunks` (`run_csw_after_reset`) covers it.
+
+### Short data, then a stall
+
+A device that has less to send than the computer asked for sends what it has,
+stalls bulk-IN, and sends the CSW once the computer clears the halt. The Apple
+identity pages always end this way: 252 bytes for an allocation of 255. The
+guest's data and its stall reach the bridge one after the other, but the data
+is still in flight on the Y2's controller (the endpoint worker's synchronous
+write, or the FIFO) when the stall arrives, and musb refuses a halt on a busy
+endpoint (`-EAGAIN`). The halt was then never set, the guest never got the
+clear it waits for before its CSW, and the computer timed out on every page.
+`usb_bridge_ep_stall()` now waits, up to 250 ms, for the endpoint's queued
+write to finish and retries `-EAGAIN` before setting the halt, so the order on
+the wire is data, stall, CSW, as on a real iPod.
+
+The bridge logs the identity read page by page (`CBW INQUIRY evpd 1 page
+0xNN`, `INQUIRY page 0xNN: the guest answered N bytes (header)`, `CSW status S
+residue R`) and keeps the payloads of pages `0xC2` onward, joined in page
+order, as `/run/podium/checkpoint-guest.xml`, so the identity the guest gave a
+computer can be compared with SysInfo and the USB serial (see USB-SYNC.md).
+
+## 8. Status
 
 | Piece | State |
 |---|---|
@@ -191,11 +282,17 @@ switches the host port off, and this board does not re-power it on its own.
 | `dev_arc.c` controller model | written: queue heads, transfer descriptors, priming, setup, reset, cable pin |
 | `usb_bridge.c` host bridge | written on `/dev/raw-gadget`; takes the UDC when `/run/podium-usb-bridge` exists |
 | Runner wiring | the USB page decodes to `arc_access`; `usb_bridge_poll()` runs in housekeeping |
-| On-device enumeration | not yet tried: taking the UDC costs the USB console |
+| On-device enumeration | live 2026-12-04: a Mac enumerated the retail guest's APM and mounted, wrote and ejected its HFS+ volume; the Y2's Wi-Fi listener dropped during the host repair |
 | Disk-mode presentation | working on the vPod partition; restart loop fixed (section 6) |
-| Guest's own USB stack on the port | not yet exercised |
+| Guest's own USB stack on the port | mounted on macOS on 2026-12-04: `diskutil mount disk5s3` gave `/Volumes/IPOD`, a small write/readback passed, and `diskutil eject disk5` ejected the disk. The same runner (md5 `7a15...`) enumerated again after a power cycle and served INQUIRY, TEST UNIT READY, READ CAPACITY, a one-block READ(10) and MODE SENSE, then the cable dropped. Cable-out now tears down the guest's USB status and transfers (`arc_disconnect`), and the guest runs under the 1.04 GHz thermal ceiling. A Finder/iTunes database sync, a large write and a real host mount after the change are still unverified |
+| The iPod's second configuration | the guest presents it itself (149 bytes: audio control, audio streaming with the isochronous endpoint in alternate setting 1, and HID). The bridge reserves every endpoint number an alternate setting declares before it assigns any, so the HID pipe cannot be given `0x81` and hand a host two endpoints at one address; an interface the controller cannot serve is dropped rather than shipped malformed (host-tested) |
+| Apple's identity channels | the guest's own SCSI EVPD pages (`0xC0`, `0xC2`+) and Apple's vendor read (`0x40`, `wValue` 2, 4 KiB chunks) are forwarded to the guest and logged with the chunk and length; the charging form of `0x40` is acknowledged by the bridge |
+| A host on the port vs the simulated accessory | the FM remote is withdrawn and the connector's detect contact opens while a host is on the guest's USB port; it returns when the host leaves (host-tested) |
+| Port ownership while a guest runs | the guest keeps the port until it exits: no fault path stops it to hand the computer Linux's disk. `/data/podium/usb-linux-disk` and the Quick Menu row are the only deliberate handovers |
+| Port ownership (one owner, guest exclusive) | `podium-port`, host-tested |
+| Interfaces the controller cannot serve | dropped whole, header rewritten, host-tested |
 
-## 8. Open questions
+## 9. Open questions
 
 - Whether the guest's USB stack initialises against the model without a real
   cable event first. The model raises the connect pin and `PORTSC`/`USBSTS`

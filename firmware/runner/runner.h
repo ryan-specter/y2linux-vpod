@@ -19,6 +19,11 @@
 #define GUEST_IRAM_BASE   0x40000000u
 #define GUEST_IRAM_SIZE   0x00020000u   /* 128 KB */
 
+/* Exit status of a runner that was asked for a Rockbox build whose own
+ * /.rockbox-<id> folder is not on the disk. The front end shows it as a
+ * message; the build is never started on the stock /.rockbox. */
+#define RUNNER_EXIT_FORK_ROOT 78
+
 struct runner;
 
 struct runner *runner_create(void);

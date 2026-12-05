@@ -99,7 +99,7 @@ static void test_musb_remap(void)
         7, 5, 0x84, 0x03, 0x00, 0x02, 4,
     };
     struct usb_bridge_ep_map maps[8];
-    int n = usb_bridge_remap_config(cfg, sizeof(cfg), udc, 4, maps, 8);
+    int n = usb_bridge_remap_config(cfg, sizeof(cfg), udc, 4, maps, 8, 0);
     assert(n == 3);
 
     /* Bulk OUT 0x02 must remap to host 0x01 (the only OUT slot) and patch cfg[20]. */
@@ -120,6 +120,183 @@ static void test_musb_remap(void)
     assert(patched_mps == maps[2].maxpacket);
     if (maps[2].host_addr == 0x83)
         assert(patched_mps == 64);
+}
+
+/* The iPod's USB enumeration has two configurations: 1 is the disk alone, 2 is
+ * the "iPod USB interface" a sync host selects to get audio and the HID pipe
+ * that carries the accessory protocol. Configuration 2 is where a constrained
+ * controller can silently produce something a host refuses, because the audio
+ * streaming endpoint (0x81) lives in alternate setting 1 and is never
+ * remapped: an alt 0 endpoint must not be given that number, or the host reads
+ * a configuration with two endpoints at one address. */
+static void test_ipod_second_configuration(void)
+{
+    /* The player's own controller table: ep1in/ep1out, ep2in, ep3in/ep3out,
+     * ep4in and ep5in, all bulk and interrupt capable at 512 bytes. */
+    struct usb_bridge_ep_cap udc[6] = {
+        { .addr = 1, .type_bulk = 1, .type_int = 1, .dir_in = 1, .maxpacket = 512 },
+        { .addr = 1, .type_bulk = 1, .type_int = 1, .dir_out = 1, .maxpacket = 512 },
+        { .addr = 2, .type_bulk = 1, .type_int = 1, .dir_in = 1, .maxpacket = 512 },
+        { .addr = 3, .type_bulk = 1, .type_int = 1, .dir_in = 1, .maxpacket = 512 },
+        { .addr = 4, .type_bulk = 1, .type_int = 1, .dir_in = 1, .maxpacket = 512 },
+        { .addr = 5, .type_bulk = 1, .type_int = 1, .dir_in = 1, .maxpacket = 512 },
+    };
+    /* Configuration 2 as a retail iPod declares it: audio control, audio
+     * streaming (alt 0 without endpoints, alt 1 with the isochronous pipe) and
+     * the HID interface. Class-specific audio descriptors are not needed to
+     * exercise the mapping and are left out. */
+    uint8_t cfg[] = {
+        9, 2, 0, 0, 3, 2, 4, 0xc0, 250,
+        9, 4, 0, 0, 0, 0x01, 0x01, 0x00, 0,      /* audio control */
+        9, 4, 1, 0, 0, 0x01, 0x02, 0x00, 0,      /* audio streaming, alt 0 */
+        9, 4, 1, 1, 1, 0x01, 0x02, 0x00, 0,      /* audio streaming, alt 1 */
+        7, 5, 0x81, 0x01, 0xc0, 0x00, 4,         /*   isochronous IN 192 B */
+        9, 4, 2, 0, 1, 0x03, 0x00, 0x00, 0,      /* HID */
+        7, 5, 0x82, 0x03, 0x40, 0x00, 1,         /*   interrupt IN 64 B */
+    };
+    cfg[2] = (uint8_t)(sizeof cfg & 0xff);
+    cfg[3] = (uint8_t)(sizeof cfg >> 8);
+
+    struct usb_bridge_ep_map maps[4];
+    int n = usb_bridge_remap_config(cfg, sizeof cfg, udc, 6, maps, 4, 1);
+    assert(n == 1);
+    assert(cfg[4] == 3);                       /* three interfaces, as a real iPod */
+    assert(cfg[38] == 0x81);                   /* the audio endpoint keeps its address */
+    assert(maps[0].guest_addr == 0x82);
+    assert(maps[0].host_addr == 0x82);         /* and the HID pipe does not reuse 0x81 */
+    assert(maps[0].maxpacket == 64);
+    assert(cfg[54] == 0x82);
+
+    /* On a controller whose only IN endpoint is address 1, the HID pipe cannot
+     * be served without taking the audio endpoint's number, so that interface
+     * is dropped: a configuration with two endpoints at 0x81 is one a host may
+     * refuse whole, and a valid configuration without HID is worth more than
+     * that. */
+    struct usb_bridge_ep_cap small[2] = {
+        { .addr = 1, .type_bulk = 1, .type_int = 1, .dir_in = 1, .maxpacket = 512 },
+        { .addr = 1, .type_bulk = 1, .type_int = 1, .dir_out = 1, .maxpacket = 512 },
+    };
+    uint8_t cfg2[sizeof cfg];
+    memcpy(cfg2, cfg, sizeof cfg);
+    cfg2[2] = (uint8_t)(sizeof cfg2 & 0xff);
+    cfg2[3] = (uint8_t)(sizeof cfg2 >> 8);
+    n = usb_bridge_remap_config(cfg2, sizeof cfg2, small, 2, maps, 4, 1);
+    assert(n == 0);
+    assert(cfg2[4] == 2);                      /* audio control and audio streaming */
+    assert(((int)cfg2[2] | ((int)cfg2[3] << 8)) == 43);
+}
+
+/* A controller with one bulk IN and one bulk OUT cannot serve a Mass Storage
+ * interface plus a HID interrupt ENDPOINT IN. The HID interface is dropped
+ * whole, so the host gets a disk it can mount instead of two interfaces whose
+ * second endpoint never enables (the 2026-12-03 failure: "the host's kernel
+ * gets the interfaces but no SCSI disk"). */
+static void test_drop_unservable_interface(void)
+{
+    struct usb_bridge_ep_cap udc[2] = {
+        { .addr = 1, .type_bulk = 1, .type_int = 1, .dir_in = 1, .maxpacket = 512 },
+        { .addr = 2, .type_bulk = 1, .type_int = 1, .dir_out = 1, .maxpacket = 512 },
+    };
+    uint8_t cfg[] = {
+        9, 2, 39, 0, 2, 1, 0, 0x80, 250,   /* 2 interfaces */
+        9, 4, 0, 0, 2, 0x08, 0x06, 0x50, 0,/* Mass Storage */
+        7, 5, 0x82, 0x02, 0x00, 0x02, 0,   /* Bulk IN 512 */
+        7, 5, 0x01, 0x02, 0x00, 0x02, 0,   /* Bulk OUT 512 */
+        9, 4, 1, 0, 1, 0x03, 0x00, 0x00, 0,/* HID */
+        7, 5, 0x83, 0x03, 0x08, 0x00, 10,  /* Int IN 8 */
+    };
+    struct usb_bridge_ep_map maps[8];
+    int n = usb_bridge_remap_config(cfg, sizeof(cfg), udc, 2, maps, 8, 0);
+
+    assert(n == 2);
+    assert(cfg[4] == 1);                       /* the HID interface is gone */
+    assert(((int)cfg[2] | ((int)cfg[3] << 8)) == 9 + 9 + 7 + 7);
+    assert(maps[0].iface == 0);
+    assert(maps[1].iface == 0);
+}
+
+/* Nothing servable: the host gets a configuration with no interfaces, which
+ * is a device it can identify and leave alone, rather than dead endpoints. */
+static void test_drop_everything(void)
+{
+    struct usb_bridge_ep_cap udc[1] = {
+        { .addr = 1, .type_bulk = 1, .dir_out = 1, .maxpacket = 512 },
+    };
+    uint8_t cfg[] = {
+        9, 2, 25, 0, 1, 1, 0, 0x80, 250,
+        9, 4, 0, 0, 1, 0x03, 0x00, 0x00, 0,
+        7, 5, 0x81, 0x03, 0x08, 0x00, 10,  /* Int IN: the only slot is OUT */
+    };
+    struct usb_bridge_ep_map maps[8];
+    int n = usb_bridge_remap_config(cfg, sizeof(cfg), udc, 1, maps, 8, 0);
+
+    assert(n == 0);
+    assert(cfg[4] == 0);
+    assert(((int)cfg[2] | ((int)cfg[3] << 8)) == 9);
+}
+
+/* Rockbox's USB keypad mode presents one interface: a HID boot keyboard with
+ * an 8-byte interrupt IN report every 10 ms. It has to survive the mapping
+ * untouched — an interface dropped here is a keyboard the computer never sees,
+ * which is what "USB Keypad Mode: Multimedia" with dead buttons looks like. */
+static void test_keypad_hid_only(void)
+{
+    struct usb_bridge_ep_cap udc[3] = {
+        { .addr = 1, .type_bulk = 1, .type_int = 1, .dir_in = 1, .maxpacket = 512 },
+        { .addr = 1, .type_bulk = 1, .type_int = 1, .dir_out = 1, .maxpacket = 512 },
+        { .addr = 2, .type_bulk = 1, .type_int = 1, .dir_in = 1, .maxpacket = 64 },
+    };
+    uint8_t cfg[] = {
+        9, 2, 25, 0, 1, 1, 0, 0x80, 50,
+        9, 4, 0, 0, 1, 0x03, 0x01, 0x01, 0,  /* HID, boot subclass, keyboard */
+        7, 5, 0x81, 0x03, 0x08, 0x00, 10,    /* Int IN, 8 bytes, 10 ms */
+    };
+    struct usb_bridge_ep_map maps[4];
+    int n = usb_bridge_remap_config(cfg, sizeof(cfg), udc, 3, maps, 4, 0);
+
+    assert(n == 1);
+    assert(cfg[4] == 1);
+    assert(((int)cfg[2] | ((int)cfg[3] << 8)) == 25);
+    assert(maps[0].guest_addr == 0x81);
+    assert(maps[0].host_addr == 0x81);      /* ep1 IN serves it as it is */
+    assert((maps[0].attr & 0x03) == 0x03);  /* still interrupt */
+    assert(maps[0].maxpacket == 8);
+    assert(maps[0].interval == 10);
+    assert(cfg[9 + 9 + 2] == 0x81);         /* the host reads the same address */
+}
+
+/* The guest writes a full-speed configuration (bulk 64). The Y2's musb port
+ * runs at high speed, where 64-byte bulk packets are invalid; the bridge must
+ * raise served bulk endpoints to 512 on a high-speed init while leaving the
+ * guest's own full-speed view alone. */
+static void test_high_speed_bulk(void)
+{
+    struct usb_bridge_ep_cap udc[2] = {
+        { .addr = 1, .type_bulk = 1, .dir_in = 1, .maxpacket = 512 },
+        { .addr = 1, .type_bulk = 1, .dir_out = 1, .maxpacket = 512 },
+    };
+    uint8_t cfg[] = {
+        9, 2, 32, 0, 1, 1, 0, 0x80, 250,
+        9, 4, 0, 0, 2, 0x08, 0x06, 0x50, 0,
+        7, 5, 0x81, 0x02, 0x00, 0x40, 0,   /* Bulk IN 64 */
+        7, 5, 0x01, 0x02, 0x00, 0x40, 0,   /* Bulk OUT 64 */
+    };
+    struct usb_bridge_ep_map maps[4];
+    int n = usb_bridge_remap_config(cfg, sizeof(cfg), udc, 2, maps, 4, 1);
+
+    assert(n == 2);
+    assert(((int)cfg[22] | ((int)cfg[23] << 8)) == 512);
+    assert(((int)cfg[29] | ((int)cfg[30] << 8)) == 512);
+    assert(maps[0].maxpacket == 512);
+    assert(maps[1].maxpacket == 512);
+
+    /* A full-speed port keeps the guest's descriptors as they are. */
+    cfg[22] = 0x40; cfg[23] = 0;
+    cfg[29] = 0x40; cfg[30] = 0;
+    n = usb_bridge_remap_config(cfg, sizeof(cfg), udc, 2, maps, 4, 0);
+    assert(n == 2);
+    assert(maps[0].maxpacket == 64);
+    assert(maps[1].maxpacket == 64);
 }
 
 static void test_arc_vbus_and_reset(void)
@@ -212,9 +389,99 @@ static void test_arc_in_segmentation(void)
     assert(g_in_writes.count == 2);
 }
 
+/* The computer must see the guest's own functions and nothing else. The
+ * bridge may drop an interface whose endpoints cannot be served and renumber
+ * endpoints, but it never adds a function the guest did not declare, and a
+ * surviving interface keeps the guest's own class, subclass and protocol —
+ * which is what makes a retail firmware enumerate as an iPod, Rockbox as its
+ * disk and keyboard, and any future firmware as whatever it presents. */
+static int iface_triples(const uint8_t *cfg, unsigned len, uint8_t out[][3], int max)
+{
+    int n = 0;
+    unsigned i = 0;
+
+    while (i + 2 <= len && cfg[i] >= 2 && i + cfg[i] <= len) {
+        if (cfg[i + 1] == 4 && i + 8 < len && n < max) {   /* INTERFACE */
+            out[n][0] = cfg[i + 5];
+            out[n][1] = cfg[i + 6];
+            out[n][2] = cfg[i + 7];
+            n++;
+        }
+        i += cfg[i];
+    }
+    return n;
+}
+
+static void test_never_adds_a_function(void)
+{
+    struct usb_bridge_ep_cap udc[2] = {
+        { .addr = 1, .type_bulk = 1, .dir_in = 1, .maxpacket = 512 },
+        { .addr = 2, .type_bulk = 1, .dir_out = 1, .maxpacket = 512 },
+    };
+    /* Three guest functions: a disk, a HID keyboard the endpoint slots cannot
+     * serve, and a vendor interface with no endpoints. */
+    uint8_t cfg[] = {
+        9, 2, 62, 0, 3, 1, 0, 0x80, 250,
+        9, 4, 0, 0, 2, 0x08, 0x06, 0x50, 0,
+        7, 5, 0x81, 0x02, 0x00, 0x02, 0,
+        7, 5, 0x01, 0x02, 0x00, 0x02, 0,
+        9, 4, 1, 0, 1, 0x03, 0x00, 0x00, 0,
+        7, 5, 0x82, 0x03, 0x08, 0x00, 10,
+        9, 4, 2, 0, 0, 0xff, 0x00, 0x00, 0,
+    };
+    uint8_t declared[8][3], host[8][3];
+    struct usb_bridge_ep_map maps[8];
+    int nd = iface_triples(cfg, sizeof(cfg), declared, 8);
+    int n = usb_bridge_remap_config(cfg, sizeof(cfg), udc, 2, maps, 8, 0);
+    unsigned total = (unsigned)cfg[2] | ((unsigned)cfg[3] << 8);
+    int nh = iface_triples(cfg, total, host, 8);
+
+    assert(nd == 3);
+    assert(n == 2);                            /* the disk and the vendor interface */
+    assert(cfg[4] == 2);                       /* never more than the guest's */
+    assert(nh == 2);
+    /* The disk survives byte for byte. */
+    int disk = 0, hid = 0, vendor = 0;
+    for (int i = 0; i < nh; i++) {
+        if (host[i][0] == 0x08 && host[i][1] == 0x06 && host[i][2] == 0x50) disk++;
+        if (host[i][0] == 0x03) hid++;
+        if (host[i][0] == 0xff) vendor++;
+    }
+    assert(disk == 1);
+    assert(vendor == 1);                       /* a function with no endpoints maps whole */
+    assert(hid == 0);                          /* the unservable keyboard is dropped, not faked */
+    /* Every function the computer sees was declared by the guest. */
+    for (int i = 0; i < nh; i++) {
+        int found = 0;
+        for (int j = 0; j < nd; j++)
+            if (host[i][0] == declared[j][0] && host[i][1] == declared[j][1] &&
+                host[i][2] == declared[j][2]) found = 1;
+        assert(found);
+    }
+}
+
+/* The eject grace is a millisecond contract: a RUN clear shorter than two
+ * seconds is a transient (a reset, a probe that gave the port back) and must
+ * not stop the session. A comparison in the wrong unit once expired after one
+ * poll, and the computer saw the disconnect. */
+static void test_eject_grace(void)
+{
+    assert(!usb_bridge_eject_is_due(0, 123456));       /* no clear seen */
+    assert(!usb_bridge_eject_is_due(10000, 11999));    /* 1 ms short */
+    assert(usb_bridge_eject_is_due(10000, 12000));     /* exactly the grace */
+    assert(usb_bridge_eject_is_due(10000, 12600));     /* the poll after */
+}
+
 int main(void)
 {
     test_musb_remap();
+    test_ipod_second_configuration();
+    test_never_adds_a_function();
+    test_eject_grace();
+    test_drop_unservable_interface();
+    test_drop_everything();
+    test_keypad_hid_only();
+    test_high_speed_bulk();
     test_arc_vbus_and_reset();
     test_arc_in_segmentation();
     printf("test-usb-remap: ok\n");

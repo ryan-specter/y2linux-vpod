@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+Comment=Desk calculator
+Exec=galculator
+Icon=accessories-calculator
+Terminal=false
+Categories=Utility;Calculator;

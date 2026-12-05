@@ -55,6 +55,20 @@ chmod +x "$tmp/bin/yt-dlp"
 export PATH="$tmp/bin:$PATH"
 export PODIUM_YOUTUBE_DIR="$tmp/base"
 export PODIUM_YOUTUBE_DEST="$tmp/dest"
+export PODIUM_DISK_DIR="$tmp/disk"
+export PODIUM_VIEWS="$tmp/views"
+export PODIUM_MANIFEST="$tmp/library.manifest"
+export PODIUM_SYNC_STAMP="$tmp/sync.stamp"
+export PODIUM_LIBRARY_BIN="$tmp/podium-library"
+mkdir -p "$tmp/disk/iPod_Control/iTunes" "$tmp/views"
+cat > "$tmp/podium-library" <<'LIB'
+#!/bin/sh
+[ "${FAIL_LIBRARY:-0}" = 1 ] && exit 1
+echo "$*" > "$LIBRARY_LOG"
+exit 0
+LIB
+chmod +x "$tmp/podium-library"
+export LIBRARY_LOG="$tmp/library.args"
 
 # 1. Without a sign-in the tool still lists and downloads public material.
 "$tool" list "https://www.youtube.com/playlist?list=PL1" > "$tmp/list.txt" ||
@@ -91,7 +105,17 @@ fi
 "$tool" sync-saved liked > "$tmp/saved.txt" || fail "sync-saved failed"
 [ "$(ls "$tmp/dest" | wc -l | tr -d ' ')" = 2 ] || fail "sync-saved fetched unexpected files"
 
-# 6. Status names the tools and the sign-in.
+# 6. --rebuild goes through the direct folder writer when no vPod helper is
+# present, and advances the snapshot marker. A failed writer reports failure.
+"$tool" sync --rebuild "https://www.youtube.com/playlist?list=PL1" > "$tmp/rebuild.txt" ||
+    fail "rebuild exited non-zero with a working library tool"
+[ -f "$tmp/sync.stamp" ] || fail "rebuild did not advance the sync marker"
+[ -s "$tmp/library.args" ] || fail "the library tool was not called"
+if FAIL_LIBRARY=1 "$tool" sync --rebuild "https://www.youtube.com/playlist?list=PL1" >/dev/null 2>&1; then
+    fail "a failed library rebuild reported success"
+fi
+
+# 7. Status names the tools and the sign-in.
 "$tool" status > "$tmp/status.txt" || fail "status failed"
 grep -q "signed in" "$tmp/status.txt" || fail "status does not report the sign-in"
 grep -q "yt-dlp:" "$tmp/status.txt" || fail "status does not report yt-dlp"

@@ -14,16 +14,24 @@
 #   - /data/podium/powerlink-off exists
 #   - an established TCP session on port 22 (SSH) or 7420 (companion UI) exists
 #   - a Bluetooth audio sink / ACL link is connected on hci0
+#   - /data/podium/flags/manual/wifi_ssh_guest exists: Wi-Fi is kept up, so
+#     the owner can reach the player while a guest runs (Bluetooth may sleep)
 set -u
 
 POWER_FILE=${PODIUM_POWERLINK_STATE:-/run/podium/guest-power}
 OFF_FLAG=${PODIUM_POWERLINK_OFF:-/data/podium/powerlink-off}
+WIFI_GUEST_FLAG=${PODIUM_WIFI_GUEST_FLAG:-/data/podium/flags/manual/wifi_ssh_guest}
+WIFI_GUEST_CARD=${PODIUM_WIFI_GUEST_CARD:-/media/sd/wifi_ssh_guest}
+WIFI_GUEST_DISK=${PODIUM_WIFI_GUEST_DISK:-/data/podium/flags/disk/wifi_ssh_guest}
 LOG=${PODIUM_POWERLINK_LOG:-/data/podium/logs/powerlink.log}
 PIDFILE=${PODIUM_POWERLINK_PID:-/run/podium-powerlink.pid}
 POLL=${PODIUM_POWERLINK_POLL:-5}
 TCP_PROC=${PODIUM_POWERLINK_TCP:-/proc/net/tcp}
 TCP6_PROC=${PODIUM_POWERLINK_TCP6:-/proc/net/tcp6}
 Y2RADIO=${PODIUM_Y2RADIO:-/usr/sbin/y2-radio}
+# The Bluetooth sysfs root is overridable so a host test can present an empty
+# tree; the player uses the kernel's own path.
+BT_SYSFS=${PODIUM_BT_SYSFS:-/sys/class/bluetooth}
 
 # Append one timestamped line to powerlink.log, capped at ~64 KiB.
 log() {
@@ -48,13 +56,19 @@ has_active_net_session() {
 
 # Return 0 if a Bluetooth audio sink or active hci0 ACL connection exists.
 has_bt_audio_connected() {
-    for d in /sys/class/bluetooth/hci0/hci0:*; do
+    for d in "$BT_SYSFS"/hci0/hci0:*; do
         [ -e "$d" ] && return 0
     done
     if command -v bluetoothctl >/dev/null 2>&1; then
         timeout 2 bluetoothctl devices Connected 2>/dev/null | grep -q "^Device " && return 0
     fi
     return 1
+}
+
+# Return 0 when the owner's in-guest Wi-Fi SSH switch is present. The card
+# copy is live, and the disk copy is imported by podium-flags; both count.
+wifi_guest_switch() {
+    [ -f "$WIFI_GUEST_FLAG" ] || [ -f "$WIFI_GUEST_CARD" ] || [ -f "$WIFI_GUEST_DISK" ]
 }
 
 # Return 0 when radios must remain untouched despite guest idle state.
@@ -71,7 +85,7 @@ wifi_is_on() {
 }
 
 bt_is_on() {
-    [ -d /sys/class/bluetooth/hci0 ]
+    [ -d "$BT_SYSFS/hci0" ]
 }
 
 # Single-instance guard.
@@ -107,6 +121,14 @@ while :; do
             bt_was_on=0
             wifi_is_on && wifi_was_on=1
             bt_is_on && bt_was_on=1
+            if wifi_guest_switch && [ "$wifi_was_on" = 1 ]; then
+                # The owner keeps Wi-Fi SSH up during guests. Powering Wi-Fi
+                # off here would make the player unreachable until the guest
+                # wakes; Bluetooth can still sleep.
+                log "guest idle >=60s: Wi-Fi kept up (wifi_ssh_guest)"
+                wifi_was_on=0
+                slept=1
+            fi
             if [ "$wifi_was_on" = 1 ] || [ "$bt_was_on" = 1 ]; then
                 log "guest idle >=60s: sleeping radios (wifi=$wifi_was_on bt=$bt_was_on)"
                 [ "$wifi_was_on" = 1 ] && "$Y2RADIO" wifi off >/dev/null 2>&1 || :

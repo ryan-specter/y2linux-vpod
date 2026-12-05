@@ -21,6 +21,7 @@ firmware/poc/podium-emulator
 firmware/poc/podium-library
 firmware/poc/podium-msc
 firmware/poc/podium-radio
+firmware/poc/podium-iap
 firmware/poc/podium-reborn
 firmware/poc/podium-wireless
 firmware/poc/podium-ytauth
@@ -34,3 +35,66 @@ firmware/poc/iridium-testkeys
 firmware/poc/iridium-ipsw
 firmware/poc/iridium-fatmove
 firmware/poc/iridium-rbroot
+# Desktop overlay ELFs and additional built tools
+firmware/poc/iridium-ctld
+firmware/poc/iridium-vncd
+firmware/poc/iridium-youtube
+firmware/poc/iridium-youtube-ctl
+firmware/poc/mkfs.fat
+firmware/poc/desktop-overlay/usr/bin/iridium-ctl
+firmware/poc/desktop-overlay/usr/bin/iridium-y2-settings
+firmware/poc/desktop-overlay/usr/bin/iridium-youtube-desktop
+firmware/poc/desktop-overlay/usr/bin/rofi
+
+# Local reference trees, unpacked inputs and raw captures. These are inputs to
+# the engineering, never part of the product repository; the same rules are
+# kept in .git/info/exclude for this workstation.
+/*-main/
+/*-master/
+/iPod_*/
+/iPodClickWheel*/
+/ipod-*/
+/qemu-*/
+/rom*/
+/PodEmu-master/
+/clicky-master/
+/wifi-enabled-system-rom-for-y2/
+/320-fm*/
+/*.html
+/iPodLinux-SVN-master/
+/podzilla2-master/
+/catch?us?up*on*all*of*this.md
+/Implement*All*of*This*.md*
+/reports/apple-serial-lookup/
+
+# Local archives and device images.
+/*.7z
+/*.zip
+/*.img
+/*.ipsw
+/*.iso
+/*.dmg
+/*.AppImage
+/*.bin
+/*.elf
+
+# Local credentials and SSH material.
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+known_hosts
+authorized_keys
+credentials*
+secrets*
+passwords*
+
+# Local build scratch and logs.
+firmware/.tmp/
+firmware/.venv/
+*.log
+tools/ipod-sync/ipod-sync

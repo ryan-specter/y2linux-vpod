@@ -815,8 +815,13 @@ int jit_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, str
         if (ret & EXIT_INTERWORK) load_pc(c, c->r[15]);
         if (ret & EXIT_LINK) {                          /* patch the exit to the next block */
             jit_n_link++;
+            /* lookup() can flush the translation cache and reset g_code_free
+             * back to g_code; skip patching when a flush invalidated link_site
+             * so newly translated code is never overwritten. */
+            uint64_t flushes_before = jit_n_flushes;
             struct block *next = lookup(c->r[15], env->direct);
-            if (next && g_ctx.link_site >= g_code && g_ctx.link_site < g_code_free) {
+            if (next && jit_n_flushes == flushes_before &&
+                g_ctx.link_site >= g_code && g_ctx.link_site < g_code_free) {
                 *g_ctx.link_site = b_insn(0xe, g_ctx.link_site, next->chain);
                 __builtin___clear_cache((char *)g_ctx.link_site, (char *)(g_ctx.link_site + 1));
             }

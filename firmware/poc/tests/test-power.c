@@ -1,0 +1,150 @@
+/* Host unit test for the guest's power sense (dev_i2c.c + dev_gpio.c, with
+ * the bridge's real live USB switch from usb_bridge.c).
+ *
+ * The power pins and the PMU's charger status must follow the platform's
+ * live USB switch: an unplug clears the guest's charging even while the
+ * saved platform state still says "Charging", and the runtime's own
+ * detector (power_tick -> host_battery) must notice it with no readable
+ * platform state at all. The PMU's OOCS bit 2 is USB power present (set
+ * while the cable is in), readable at the retail firmware's 0x08 and the
+ * datasheet's 0x01.
+ *
+ * Build and run with test-power.sh (no player, no root).
+ */
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "dev.h"
+#include "usb_bridge.h"
+
+/* The I2C controller's register offsets (dev_i2c.c): CTRL, the 7-bit
+ * address, and the byte registers, 4 bytes apart. */
+#define I2C_CTRL      0x00u
+#define I2C_ADDR      0x04u
+#define I2C_DATA(n)   (0x0cu + 4u * (n))
+#define I2C_CTRL_SEND 0x80u
+#define I2C_CTRL_READ 0x20u
+
+/* The GPIO input registers (dev_gpio.c): INPUT_VAL at 0x30, port B in
+ * the first group and port L in the third. */
+#define GPIO_B_INPUT  0x34u
+#define GPIO_L_INPUT  0x13cu
+
+/* ---- stubs for the runner services the models call ---- */
+int g_dev_replay;
+static int poweroffs;
+
+uint32_t mach_mem_read(uint32_t addr, int size, uint32_t *val)
+{
+    (void)addr;
+    (void)size;
+    if (val) *val = 0;
+    return 0;
+}
+void mach_mem_write(uint32_t addr, int size, uint32_t val)
+{
+    (void)addr;
+    (void)size;
+    (void)val;
+}
+void intc_set_irq(int line, int level) { (void)line; (void)level; }
+void mach_volume(uint32_t left_cb, uint32_t right_cb) { (void)left_cb; (void)right_cb; }
+void mach_request_poweroff(void) { poweroffs++; }
+uint64_t cpu_guest_time_us(void) { return 0; }
+uint32_t dev_access_pc(void) { return 0; }
+int snap_rw(FILE *f, void *p, size_t n, int save) { (void)f; (void)p; (void)n; (void)save; return 0; }
+void backlight_dim_pin(int level) { (void)level; }
+void backlight_pins(int enable, int led) { (void)enable; (void)led; }
+
+/* Plug or unplug the simulated cable through the bridge's own override,
+ * which the real usb_bridge_cable() reads. */
+static void cable(int in) { assert(setenv("PODIUM_USB_CABLE", in ? "1" : "0", 1) == 0); }
+
+/* One guest-style PMU read through the I2C controller: write the register
+ * number, then read one byte (SEND starts the transfer, READ selects the
+ * direction; the controller clears SEND itself). */
+static uint32_t pmu_reg(uint32_t reg) {
+    uint32_t v, ctrl, out = 0xdeadbeefu;
+
+    v = 0x10;                               /* PMU address 0x08, write */
+    i2c_access(I2C_ADDR, 1, &v, 1);
+    v = reg;                                /* the register number */
+    i2c_access(I2C_DATA(0), 1, &v, 1);
+    ctrl = I2C_CTRL_SEND;                   /* one byte */
+    i2c_access(I2C_CTRL, 1, &ctrl, 1);
+
+    v = 0x11;                               /* PMU address 0x08, read */
+    i2c_access(I2C_ADDR, 1, &v, 1);
+    ctrl = I2C_CTRL_SEND | I2C_CTRL_READ;    /* one byte, read */
+    i2c_access(I2C_CTRL, 1, &ctrl, 1);
+    i2c_access(I2C_DATA(0), 0, &out, 1);
+    return out & 0xffu;
+}
+
+/* A guest that writes one transaction to the PMU: the register number,
+ * then the value (the controller writes each following byte to the next
+ * register, so OOCC1 is 0x08 and the second byte is its value). */
+static void pmu_write(uint32_t reg, uint32_t value) {
+    uint32_t v, ctrl;
+
+    v = 0x10;                               /* PMU address 0x08, write */
+    i2c_access(I2C_ADDR, 1, &v, 1);
+    v = reg;                                /* the register number */
+    i2c_access(I2C_DATA(0), 1, &v, 1);
+    v = value;                              /* its value */
+    i2c_access(I2C_DATA(1), 1, &v, 1);
+    ctrl = I2C_CTRL_SEND | 0x02;            /* SEND, two bytes (len-1 = 1) */
+    i2c_access(I2C_CTRL, 1, &ctrl, 1);
+}
+
+static void expect_powered(int charging) {
+    assert((gpio_read(GPIO_B_INPUT) & 0x01) == (charging ? 0u : 1u));  /* B0: 0 = charging */
+    assert((gpio_read(GPIO_L_INPUT) & 0x20) == 0u);                  /* L5: USB power */
+    assert((gpio_read(GPIO_L_INPUT) & 0x08) != 0u);                  /* L3: never FireWire */
+    assert(pmu_reg(0x08) == 0x04u);                                  /* OOCS: USB power */
+    assert(pmu_reg(0x01) == 0x04u);                                  /* the datasheet's OOCS too */
+}
+
+static void expect_unplugged(void) {
+    assert((gpio_read(GPIO_B_INPUT) & 0x01) != 0u);                   /* B0: not charging */
+    assert((gpio_read(GPIO_L_INPUT) & 0x20) != 0u);                   /* L5: no USB power */
+    assert((gpio_read(GPIO_L_INPUT) & 0x08) != 0u);                   /* L3: never FireWire */
+    assert(pmu_reg(0x08) == 0x00u);                                   /* OOCS: no USB power */
+    assert(pmu_reg(0x01) == 0x00u);
+}
+
+int main(void) {
+    /* The saved state says "Charging" while the cable is out: the model
+     * must report no charger and not charging. */
+    cable(0);
+    i2c_reset();                             /* power_set(71,'f') at boot */
+    expect_unplugged();
+    power_set(70, 'c');
+    expect_unplugged();
+
+    /* The runtime's own detector must see the unplug with no readable
+     * platform state: power_tick -> host_battery returns the live switch's
+     * 'u' (with the level the guest already shows), and the pins clear. */
+    power_tick(0);
+    expect_unplugged();
+
+    /* The cable is in and the battery is charging. */
+    cable(1);
+    power_set(70, 'c');
+    expect_powered(1);
+
+    /* Full: powered, not charging. */
+    power_set(100, 'f');
+    expect_powered(0);
+
+    /* A guest that writes OOCC1 bit 0 powers off without disturbing the
+     * OOCS status (the write goes to the write-only register). */
+    pmu_write(0x08, 0x01);                   /* OOCC1, GOSTDBY */
+    assert(poweroffs == 1);
+    assert(pmu_reg(0x08) == 0x04u);
+
+    puts("test-power: ok");
+    return 0;
+}

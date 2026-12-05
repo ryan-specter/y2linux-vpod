@@ -1,0 +1,239 @@
+#!/bin/sh
+# podium-port: one owner of the USB device controller at a time.
+#
+# A Y2 has one USB device controller (musb-hdrc) and one port. Three pieces
+# want it, and only one may have it: Linux's composite gadget (MTP and the USB
+# network), Linux's mass-storage export of the vPod drive, and the vPod guest's
+# own USB stack through the runtime's raw-gadget bridge. When two of them act
+# at once the computer sees a half-bound gadget, the controller hands out
+# EBUSY, or the drive gets two writers. The 2026-12-03 sessions showed both
+# symptoms: a runner's bridge losing the controller to a platform daemon that
+# rebound its gadget, and a second USB daemon re-entering disk mode under a
+# guest that had just started.
+#
+# This program is the single place that decides who owns the port. Every other
+# program asks it; none of them writes the owner file itself. The state is one
+# small file so a shell script, the menu and the daemon agree without sharing
+# memory:
+#
+#   /run/podium-usb.owner     owner=guest|linux|free, mode=..., pid=..., since=...
+#
+# A guest owner is live only while its pid exists. A dead pid is a stale claim
+# from a crashed or killed session and is taken over (the same 30-minute idea
+# the device lock uses, but measured in seconds because a USB session is
+# short).
+#
+# Usage:
+#   podium-port status                  owner, mode and pid, one line
+#   podium-port claim guest MODE PID    the guest's own USB takes the port
+#   podium-port claim linux MODE        Linux's gadget or disk export takes it
+#   podium-port release guest|linux     give it back
+#   podium-port check guest|linux       exit 0 when that owner may act now
+#   podium-port linux-pause             stop the platform's USB responders
+#   podium-port linux-resume            let those responders run again
+#
+# Exit status: 0 allowed/done, 3 refused (someone else owns the port),
+# 4 usage or state error. Refusals print the reason for the log.
+set -u
+
+RUN=${PODIUM_RUN_DIR:-/run}
+OWNER=$RUN/podium-usb.owner
+LOCK=$RUN/podium-usb.owner.lock
+PAUSED=$RUN/podium-usb.paused
+BRIDGE=${PODIUM_BRIDGE_FILE:-/run/podium-usb-bridge}
+DISK=${PODIUM_DISK_STATE:-/run/podium-usb.disk}
+GADGET=${PODIUM_GADGET_DIR:-/sys/kernel/config/usb_gadget/y2}
+STALE_SECONDS=${PODIUM_PORT_STALE:-20}
+
+say() { printf '%s\n' "$*"; }
+refuse() { say "$*"; exit 3; }
+
+# The lock is a directory: mkdir is atomic on every filesystem this runs on.
+# A lock older than STALE_SECONDS is left by a killed process and is removed.
+lock_take() {
+    i=0
+    while ! mkdir "$LOCK" 2>/dev/null; do
+        age=$(($(date +%s) - $(stat -c %Y "$LOCK" 2>/dev/null || echo 0)))
+        if [ "$age" -gt "$STALE_SECONDS" ]; then
+            rm -rf "$LOCK" 2>/dev/null || :
+            continue
+        fi
+        i=$((i + 1))
+        [ "$i" -lt 40 ] || return 1
+        sleep 0.05
+    done
+    return 0
+}
+lock_drop() { rmdir "$LOCK" 2>/dev/null || :; }
+
+# Read one field of the owner file; empty when it is absent.
+owner_field() {
+    sed -n "s/^$1=//p" "$OWNER" 2>/dev/null | head -n1 | tr -d '\r'
+}
+
+owner_now() {
+    o=$(owner_field owner)
+    [ -n "$o" ] || o=free
+    printf '%s\n' "$o"
+}
+
+# 1 when the recorded guest session is still running.
+guest_alive() {
+    p=$(owner_field pid)
+    case "${p:-}" in ''|*[!0-9]*) return 1;; esac
+    kill -0 "$p" 2>/dev/null
+}
+
+owner_write() {
+    o=$1 m=$2 p=$3
+    tmp="$OWNER.new.$$"
+    {
+        printf 'owner=%s\n' "$o"
+        printf 'mode=%s\n' "$m"
+        printf 'pid=%s\n' "$p"
+        printf 'since=%s\n' "$(date +%s)"
+    } > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    mv -f "$tmp" "$OWNER" 2>/dev/null || { rm -f "$tmp"; return 1; }
+}
+
+cmd_status() {
+    [ -f "$OWNER" ] || { printf 'free\n'; return 0; }
+    o=$(owner_now)
+    m=$(owner_field mode) p=$(owner_field pid)
+    if [ "$o" = guest ] && ! guest_alive; then
+        printf 'free stale-guest %s\n' "${p:--}"
+        return 0
+    fi
+    printf '%s %s %s\n' "$o" "${m:--}" "${p:--}"
+}
+
+allow_guest() {
+    if [ -e "$DISK" ] && [ "$(owner_now)" != guest ]; then
+        say "refused: the vPod drive is on USB (disk mode)"
+        return 3
+    fi
+    o=$(owner_now)
+    if [ "$o" = guest ] && guest_alive; then
+        p=$(owner_field pid)
+        if [ "${1:-}" = "" ] || [ "$p" = "$1" ]; then
+            return 0
+        fi
+        say "refused: guest session $p owns the port"
+        return 3
+    fi
+    return 0
+}
+
+allow_linux() {
+    if [ "$(owner_now)" = guest ] && guest_alive; then
+        say "refused: guest session $(owner_field pid) owns the port"
+        return 3
+    fi
+    if [ -e "$BRIDGE" ]; then
+        say "refused: the guest's USB bridge holds the controller"
+        return 3
+    fi
+    return 0
+}
+
+cmd_claim() {
+    kind=${1:-} arg=${2:-} pid=${3:-}
+    case "$kind" in guest|linux) ;; *) say "usage: podium-port claim guest|linux MODE [PID]"; exit 4;; esac
+    [ -n "$arg" ] || { say "claim needs a mode"; exit 4; }
+    lock_take || { say "refused: the owner file is locked"; exit 4; }
+    if [ "$kind" = guest ]; then
+        allow_guest "$pid" || { lock_drop; exit 3; }
+    else
+        allow_linux || { lock_drop; exit 3; }
+    fi
+    owner_write "$kind" "$arg" "$pid" || { lock_drop; say "error: cannot write $OWNER"; exit 4; }
+    lock_drop
+    say "$kind $arg"
+}
+
+cmd_release() {
+    kind=${1:-}
+    case "$kind" in guest|linux) ;; *) say "usage: podium-port release guest|linux"; exit 4;; esac
+    lock_take || exit 4
+    o=$(owner_now)
+    case "$o:$kind" in
+    free:*|"$kind":*) rm -f "$OWNER" 2>/dev/null || :;;
+    esac
+    lock_drop
+    say "$o"
+}
+
+cmd_check() {
+    kind=${1:-}
+    case "$kind" in
+    guest) allow_guest "" ;;
+    linux) allow_linux ;;
+    *) say "usage: podium-port check guest|linux"; exit 4;;
+    esac
+}
+
+# The platform's USB responders: the service daemon (it binds the "y2" gadget),
+# its readiness supervisor (it restarts the daemon), the MTP responder, and
+# this project's own SCSI/EVPD responder. All of them would take the controller
+# or the vPod volume back while a guest owns it, so all of them stop for the
+# session and only the ones this call stopped are resumed afterwards.
+linux_pids() {
+    for p in /proc/[0-9]*; do
+        cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null) || continue
+        case "$cmd" in
+        *"y2-platform service-daemon"*|*platform-supervise*|*umtprd*|*podium-msc*)
+            printf '%s %s\n' "${p#/proc/}" "$cmd"
+            ;;
+        esac
+    done
+}
+
+# /proc/PID/stat field 3 is the process state; T means stopped. Remember only
+# the processes this call actually stopped, so a resume never starts something
+# that was stopped for another reason.
+cmd_linux_pause() {
+    # Keep a list an earlier pause wrote: those processes are already stopped,
+    # and overwriting the file would leave them stopped with nothing to resume
+    # them (MTP and the USB network stayed dead until a reboot).
+    : > "$PAUSED.new"
+    if [ -f "$PAUSED" ]; then
+        while read -r old; do
+            case "${old:-}" in ''|*[!0-9]*) continue;; esac
+            printf '%s\n' "$old" >> "$PAUSED.new"
+        done < "$PAUSED"
+    fi
+    linux_pids | while read -r pid cmd; do
+        st=$(sed -n '1s/^[^)]*) \([A-Za-z]\).*/\1/p' "/proc/$pid/stat" 2>/dev/null)
+        [ "$st" = T ] && continue
+        grep -qx "$pid" "$PAUSED.new" 2>/dev/null && continue
+        if kill -STOP "$pid" 2>/dev/null; then
+            printf '%s\n' "$pid" >> "$PAUSED.new"
+        fi
+    done
+    mv -f "$PAUSED.new" "$PAUSED" 2>/dev/null || rm -f "$PAUSED.new"
+    say "linux paused"
+}
+
+cmd_linux_resume() {
+    if [ -f "$PAUSED" ]; then
+        while read -r pid; do
+            case "${pid:-}" in ''|*[!0-9]*) continue;; esac
+            kill -CONT "$pid" 2>/dev/null || :
+        done < "$PAUSED"
+        rm -f "$PAUSED"
+    fi
+    say "linux resumed"
+}
+
+case "${1:-}" in
+status)      cmd_status ;;
+claim)       shift; cmd_claim "$@" ;;
+release)     shift; cmd_release "$@" ;;
+check)       shift; cmd_check "$@" ;;
+linux-pause) cmd_linux_pause ;;
+linux-resume) cmd_linux_resume ;;
+*)
+    sed -n '2,40p' "$0" >&2
+    exit 4
+    ;;
+esac

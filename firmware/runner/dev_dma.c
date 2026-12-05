@@ -107,6 +107,18 @@ static uint64_t audio_lead_us(void) {
     return (uint64_t)lead;
 }
 
+/* How late a buffer may start and still continue the stream, in
+ * microseconds: AUDIO_LATE_US, default 30 ms (see audio_start). */
+static uint64_t audio_late_us(void) {
+    static long late = -1;
+    if (late < 0) {
+        const char *e = getenv("AUDIO_LATE_US");
+        late = e ? atol(e) : 30000;
+        if (late < 0) late = 0;
+    }
+    return (uint64_t)late;
+}
+
 static void audio_start(int b, int n, uint32_t count) {
     struct dma_chan *c = &dma[b].chan[n];
     static uint8_t buf[0x10000];
@@ -134,7 +146,16 @@ static void audio_start(int b, int n, uint32_t count) {
                     (unsigned long long)(now / 1000), (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
         }
     }
-    if (g_audio_free_at && now < g_audio_free_at + play) start = g_audio_free_at;
+    /* A start that comes a little late still continues the stream: the
+     * samples of the previous buffer are already in the host's output
+     * buffer (about 370 ms), so nothing is missing, and the timeline must
+     * not lose the late time. Rockbox plays in 2-4 ms pieces and its next
+     * start came 5-8 ms after the end every ~50 ms: with the old rule (late
+     * by less than one buffer) each of those restarted the stream and the
+     * output ran at 93% of real time. Later than AUDIO_LATE_US (30 ms) it
+     * is a new start, as before. */
+    if (g_audio_free_at && now < g_audio_free_at + (play > audio_late_us() ? play : audio_late_us()))
+        start = g_audio_free_at;
     else g_audio_frac = 0;                              /* the stream stopped: a new start */
     g_audio_frac = ((uint64_t)count * 1000000u + g_audio_frac) % I2S_BYTES_PER_SEC;
     if (mach_ram_read(c->ram_addr, buf, count)) memset(buf, 0, count);
@@ -182,19 +203,14 @@ static void audio_stop(int b, int n) {
     audio_update_next();
 }
 
-/* Bytes a transfer moves. An audio chunk is the whole 16-bit size field,
- * not the word-aligned part of it: the guest's FIQ advances its buffer
- * pointer by ((CMD & 0xffff) + 4) and its chunk need not be a multiple of
- * 4 (Rockbox asks for 44100>>6 = 689 bytes, then the rest of its 1 KiB
- * buffer: 335). Reading the masked count leaves one byte behind on every
- * chunk, so each later chunk starts one byte further from the sample grid
- * and the stereo pairs after it are misaligned: that is the static Rockbox
- * and its forks played while the Apple firmware (4608-byte chunks, a
- * multiple of 4) was clean. Other peripherals move whole words, as before. */
+/* Bytes a transfer moves. On the PP502x, I2S DMA lengths are 32-bit word
+ * aligned (bits [1:0] of DMA_CMD[15:0] are cleared in dma_access() when an
+ * I2S transfer is armed), so both the guest FIQ's read-back of DMA_CMD and
+ * the DMA engine itself advance by the same 4-byte stereo frame multiple
+ * (for Rockbox, 688 + 336 = 1024 instead of 689 + 335). That prevents
+ * partial-frame pipe writes or EAGAIN drops from shifting S16_LE alignment
+ * into static noise while keeping the guest buffer pointer exact. */
 static uint32_t dma_bytes(const struct dma_chan *c) {
-    if ((c->cmd & DMA_CMD_WAIT_REQ) &&
-        ((c->cmd & DMA_CMD_REQ_MASK) >> DMA_CMD_REQ_SHIFT) == DMA_REQ_I2S)
-        return (c->cmd & 0xffffu) + 4;
     return (c->cmd & DMA_CMD_SIZE) + 4;
 }
 
@@ -340,14 +356,18 @@ void dma_access(int b, uint32_t off, int is_write, uint32_t *value) {
     struct dma_chan *c = &s->chan[n];
     uint32_t reg = off % DMA_CHANNEL_STRIDE;
     if (is_write) {
-        uint32_t prev;
         switch (reg) {
-        case DMA_CMD:
-            prev = c->cmd;
-            c->cmd = *value;
-            if ((*value & DMA_CMD_START) && !(prev & DMA_CMD_START)) dma_run(b, (int)n);
-            else if (!(*value & DMA_CMD_START)) audio_stop(b, (int)n);
+        case DMA_CMD: {
+            uint32_t prev = c->cmd;
+            uint32_t v = *value;
+            if ((v & DMA_CMD_WAIT_REQ) &&
+                ((v & DMA_CMD_REQ_MASK) >> DMA_CMD_REQ_SHIFT) == DMA_REQ_I2S)
+                v &= ~3u; /* Hardware I2S DMA moves 32-bit stereo frames; mask bits [1:0] on write so guest read-back matches. */
+            c->cmd = v;
+            if ((v & DMA_CMD_START) && !(prev & DMA_CMD_START)) dma_run(b, (int)n);
+            else if (!(v & DMA_CMD_START)) audio_stop(b, (int)n);
             break;
+        }
         case DMA_RAM_ADDR: c->ram_addr = *value; break;
         case DMA_RAM_DESC: c->ram_desc = *value; break;
         case DMA_PER_ADDR: c->per_addr = *value; break;

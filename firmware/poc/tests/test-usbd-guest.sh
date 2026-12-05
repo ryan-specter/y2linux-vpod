@@ -1,0 +1,118 @@
+#!/bin/sh
+# test-usbd-guest: the guest-session policy leaves a live guest alone.
+#
+# Why: when a computer is on the cable and the guest's own USB stack does not
+# answer, the daemon used to stop the guest and hand the drive to Linux's disk
+# mode. That cold-boots the guest, so the selector repaints over the firmware
+# and the firmware starts again - the Iridium menu flashing on and off during
+# a USB session. The guest's frame counter is the evidence that separates a
+# healthy guest with a USB fault from a guest that never got anywhere, and it
+# is what decides the fallback. This test runs the daemon's own helpers and
+# its own guest_session, with the runtime and the bridge stubbed.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+src=$here/../podium-usbd
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# Exactly the code the daemon runs, not a copy: the marked block and the
+# session function are extracted from the installed script.
+sed -n '/^# >>> guest-frames/,/^# <<< guest-frames/p' "$src" > "$tmp/frames.sh"
+awk '/^guest_session\(\) \{/ { p = 1 } p { print } p && /^\}$/ { exit }' "$src" > "$tmp/session.sh"
+[ -s "$tmp/frames.sh" ] || fail "the frame helpers are not marked in podium-usbd"
+grep -q 'session_frames0' "$tmp/session.sh" || fail "guest_session does not read the frame counter"
+
+export PODIUM_GUEST_LOG=$tmp/runner.log
+# shellcheck disable=SC1090
+. "$tmp/frames.sh"
+
+frames() { echo "runner: clock 1000 presents $1" >> "$PODIUM_GUEST_LOG"; }
+
+[ "$(guest_presents)" = 0 ] || fail "a missing log must read as 0 frames"
+frames 12
+[ "$(guest_presents)" = 12 ] || fail "the newest presents value was not read"
+session_frames0=12
+guest_presenting && fail "an unchanged counter must not count as presenting"
+frames 13
+guest_presenting || fail "a new frame must count as presenting"
+
+# ---- the policy, with the runtime and bridge stubbed ----
+BRIDGE=$tmp/bridge
+: > "$BRIDGE"
+vbus() { return 0; }          # a computer stays on the cable
+bridge_up() { return 1; }     # its stack never reaches RUN in this test
+retired() { return 1; }
+since_enter() { :; }          # no bridge log lines
+still_linux_disk() { echo "$1" >> "$tmp/fallback"; }
+enter_guest() { return 0; }
+leave_guest() { :; }
+want_guest_bridge() { return 0; }   # the owner has not handed the port to Linux
+log() { echo "$*" >> "$tmp/log"; }  # the daemon's log file is not this test's
+count=0
+guest_running() { count=$((count + 1)); [ "$count" -lt 60 ]; }
+sleep() { :; }
+# shellcheck disable=SC1090
+. "$tmp/session.sh"
+
+# A guest that draws nothing and never answers still gets the fallback.
+: > "$PODIUM_GUEST_LOG"
+: > "$tmp/fallback"
+count=0
+guest_session ipod || fail "the session returned nonzero"
+grep -q "did not answer" "$tmp/fallback" || fail "an unresponsive guest must fall back"
+
+# A guest that is drawing keeps its session, even with no answer and with the
+# computer resetting the port: no fallback, so no cold boot and no repainted
+# selector.
+i=0
+sleep() { i=$((i + 1)); echo "runner: clock 1000 presents $((100 + i))" >> "$PODIUM_GUEST_LOG"; }
+frames 100
+: > "$tmp/fallback"
+count=0
+guest_session ipod || fail "the session returned nonzero while drawing"
+[ ! -s "$tmp/fallback" ] || fail "a drawing guest was handed to Linux's disk mode: $(cat "$tmp/fallback")"
+
+# A still screen is not a dead guest: the iPod's own connected notice does not
+# animate. Once the guest has drawn a frame, the 45 s deadline must not
+# cold-boot it just because the counter stopped moving.
+frames 100
+sleep() { :; }
+: > "$tmp/fallback"
+count=0
+guest_session ipod || fail "the session returned nonzero with a still screen"
+[ ! -s "$tmp/fallback" ] || fail "a still but drawn guest was handed to Linux's disk mode: $(cat "$tmp/fallback")"
+
+# A guest whose disk interface cannot be mapped is not stopped either. Its
+# screen is live, and the owner can choose the USB connection in the Quick
+# Menu; stopping it here is what repainted the selector over the firmware.
+since_enter() { echo "cfg drop: the guest's mass-storage interface cannot be served; the computer will see no disk"; }
+: > "$tmp/fallback"; : > "$tmp/log"
+frames 101
+count=0
+guest_session ipod || fail "the session returned nonzero after a dropped disk interface"
+[ ! -s "$tmp/fallback" ] || fail "a drawing guest with a dropped disk interface was handed to Linux's disk"
+grep -q "keeps the port until it exits" "$tmp/log" ||
+    fail "the kept session was not reported"
+
+# A mid-session plug-in: the computer leaves (the runtime's bridge stops and
+# removes its request) while the guest keeps running, then a cable comes back.
+# The guest owns the port, so the session must keep it and offer it again; it
+# used to end with the bridge, and a cable plugged in later then had to pass
+# the whole main-loop gauntlet again - the 2026-12-04 report that a guest
+# booted without a cable was never picked up.
+: > "$tmp/log"; : > "$BRIDGE"
+hp=0
+vbus() { [ "$hp" -ge 4 ]; }     # nothing on the cable for the first seconds
+sleep() { :; }
+guest_running() { hp=$((hp + 1)); [ "$hp" = 2 ] && rm -f "$BRIDGE"; [ "$hp" -lt 20 ]; }
+count=0
+guest_session ipod || fail "the session returned nonzero across a replug"
+[ -e "$BRIDGE" ] || fail "the session did not offer the port again after a replug"
+grep -q "the computer left; the guest keeps the port" "$tmp/log" ||
+    fail "the computer's departure was not reported"
+grep -q "a computer is back" "$tmp/log" ||
+    fail "the return of a computer was not offered to the guest"
+
+echo "test-usbd-guest: ok"

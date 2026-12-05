@@ -1,0 +1,111 @@
+#!/bin/sh
+# iridium-format-vpod — format ONLY partition 2 (the FAT32 data volume) of
+# the vPod disk as clean FAT32 ("IPOD") for Windows / Rockbox / RetailOS.
+#
+# Preserves MBR and partition 1 (iPod firmware partition) untouched, refuses
+# internal eMMC (/dev/mmcblk0*) unconditionally, initializes iPod_Control,
+# Music, Import, and the installed guest's SysInfo (model, serial and
+# FireWire GUID), removes any stale guest snapshot, and triggers
+# iridium-library sync.
+set -eu
+
+MKFS=${IRIDIUM_MKFS_FAT:-/usr/bin/mkfs.fat}
+VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
+LIB=${IRIDIUM_LIBRARY:-/usr/bin/iridium-library}
+KMOD=${IRIDIUM_KMOD:-/data/podium/kmod}
+DEV=${IRIDIUM_FORMAT_IMG:-}
+
+die() { echo "iridium-format-vpod: $*" >&2; exit 1; }
+
+[ -x "$MKFS" ] || die "mkfs.fat is not installed at $MKFS"
+if [ -z "$DEV" ]; then
+    DEV=$(/usr/bin/podium-drive path 2>/dev/null) || DEV=/dev/mmcblk1p2
+fi
+[ -b "$DEV" ] || [ -f "$DEV" ] || die "no vPod drive at $DEV"
+
+# Never touch internal eMMC partitions under any circumstances.
+case "$DEV" in
+/dev/mmcblk0*) die "refusing to format internal storage $DEV" ;;
+esac
+
+# Read partition 2 LBA start (offset 470) and sector count (offset 474) from MBR.
+le32_at() {
+    dd if="$1" bs=1 skip="$2" count=4 2>/dev/null | od -An -tu1 |
+        awk '{ printf "%.0f\n", $1 + $2*256 + $3*65536 + $4*16777216 }'
+}
+put_le32() {
+    val=$3
+    b0=$((val & 255))
+    b1=$(((val >> 8) & 255))
+    b2=$(((val >> 16) & 255))
+    b3=$(((val >> 24) & 255))
+    printf "\\$(printf '%03o' $b0)\\$(printf '%03o' $b1)\\$(printf '%03o' $b2)\\$(printf '%03o' $b3)" |
+        dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+}
+
+ptype=$(dd if="$DEV" bs=1 skip=466 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')
+case "$ptype" in
+0b|0c|06|0e) ;;
+*) die "partition 2 is not a DOS/FAT volume (type=$ptype)" ;;
+esac
+
+part_lba=$(le32_at "$DEV" 470)
+part_secs=$(le32_at "$DEV" 474)
+[ "${part_lba:-0}" -gt 0 ] && [ "${part_secs:-0}" -ge 65536 ] ||
+    die "invalid partition 2 geometry (start=$part_lba secs=$part_secs)"
+
+if [ -x "$VPOD" ] && [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ]; then
+    "$VPOD" unshare >/dev/null 2>&1 || :
+fi
+
+if [ -e /dev/loop-control ] || insmod "$KMOD/loop.ko" max_loop=8 2>/dev/null; then
+    :
+fi
+
+if [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ] && [ -e /dev/loop-control ] && [ "$(id -u)" = 0 ]; then
+    loop=$(losetup -f) || die "no free loop device"
+    cleanup_loop() { losetup -d "$loop" 2>/dev/null || :; }
+    trap cleanup_loop EXIT
+    losetup -o $((part_lba * 512)) "$loop" "$DEV" || die "losetup failed"
+    "$MKFS" -F 32 -n IPOD "$loop" >/dev/null || die "mkfs.fat failed"
+    cleanup_loop
+    trap - EXIT
+else
+    # Sparse scratch formatting (works without loop devices or root privileges).
+    tmp_fat="${DEV}.fat32.tmp.$$"
+    rm -f "$tmp_fat"
+    trap 'rm -f "$tmp_fat"' EXIT
+    truncate -s $((part_secs * 512)) "$tmp_fat" || die "truncate scratch failed"
+    "$MKFS" -F 32 -n IPOD "$tmp_fat" >/dev/null || die "mkfs.fat failed"
+    put_le32 "$tmp_fat" 28 "$part_lba"
+    put_le32 "$tmp_fat" $((6 * 512 + 28)) "$part_lba"
+    bpb() { od -An -tu"$2" -j "$1" -N "$2" "$tmp_fat" | tr -d ' \n'; }
+    spc=$(bpb 13 1); rsv=$(bpb 14 2); nfat=$(bpb 16 1); fatsz=$(bpb 36 4)
+    meta=$((rsv + nfat * fatsz + spc))
+    dd if="$tmp_fat" of="$DEV" bs=512 count="$meta" seek="$part_lba" conv=notrunc,fsync 2>/dev/null ||
+        die "writing FAT32 metadata failed"
+    rm -f "$tmp_fat"
+    trap - EXIT
+fi
+
+rm -f /data/podium/snap.bin /data/podium/rb-usb-swap.state /data/podium/library-broker.tsv 2>/dev/null || :
+
+mnt=/tmp/iridium-fmt-$$
+mkdir -p "$mnt"
+if [ -x "$VPOD" ] && [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ] && IRIDIUM_VPOD_DEV="$DEV" "$VPOD" mount "$mnt" rw 0 0; then
+    mkdir -p "$mnt/iPod_Control/Device" "$mnt/iPod_Control/Music" "$mnt/iPod_Control/iTunes" \
+             "$mnt/Music" "$mnt/Import"
+    if [ -x /usr/bin/podium-usb ]; then
+        /usr/bin/podium-usb write-sysinfo "$mnt" >/dev/null 2>&1 || :
+    else
+        echo "iridium-format-vpod: podium-usb is missing; no SysInfo written" >&2
+    fi
+    sync
+    "$VPOD" umount "$mnt" >/dev/null 2>&1 || :
+fi
+rmdir "$mnt" 2>/dev/null || :
+
+if [ -x "$LIB" ] && [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ]; then
+    "$LIB" sync >/dev/null 2>&1 || :
+fi
+echo "ok	FAT32 formatted ($DEV)"

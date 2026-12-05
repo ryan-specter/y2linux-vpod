@@ -18,6 +18,7 @@
  * starts from the same disk. Set DISK_WRITE=1 to write the image.
  */
 #include "dev.h"
+#include "machine.h"
 #include "rb_root.h"
 #include <stdlib.h>
 #include <string.h>
@@ -87,25 +88,43 @@ static const uint16_t identify_data[256] = {
 
 /* ---------- disk with a write overlay ---------- */
 
-#define OVERLAY_SLOTS 8192              /* 4 MB of written sectors */
-static struct { uint64_t key; uint8_t *data; } overlay[OVERLAY_SLOTS];   /* key = lba + 1 */
+#define OVERLAY_SLOTS 65536             /* 32 MB of written sectors (RAM) */
+#define OVERLAY_BUCKETS 2048u           /* power of two: four slots per bucket on average */
+/* Written sectors, chained by bucket. Open addressing was the obvious first
+ * shape, but its probes run through the whole table once a workload fills it,
+ * and a workload that fills it is exactly the one that matters: a firmware
+ * writing its tag database. Every read of a sector that is NOT in the overlay
+ * then cost a scan of thousands of empty slots, which is what made a Rockbox
+ * database commit heat the board and stop the panel. A chain costs one step
+ * per entry in its bucket whatever the load, and nothing is ever deleted, so
+ * the chain never needs relinking. */
+static struct { uint64_t key; uint8_t *data; uint32_t next; } overlay[OVERLAY_SLOTS];   /* key = lba + 1 */
+static uint32_t overlay_bucket[OVERLAY_BUCKETS];   /* first slot + 1, 0 = empty */
 static unsigned overlay_used;
 static int disk_write_through = -1;
+/* 1 once a sector was written since the overlay file was last saved. The file
+ * is stale then: the guest's disk edits (a computer's plugin install over USB,
+ * a settings change) live only in RAM, so machine.c saves them while a host
+ * session runs instead of waiting for the guest to sleep. */
+static int overlay_stale;
+/* Set when a write could not be stored (the overlay is full or the disk
+ * refused it). The command that wrote it then ends with an error, so the
+ * guest reports a failed write to its user or to a computer over USB
+ * instead of acknowledging data that was thrown away. */
+static int write_failed;
 
 static uint8_t *overlay_find(uint64_t lba, int create) {
-    unsigned i = (unsigned)((lba * 2654435761u) % OVERLAY_SLOTS);
-    for (unsigned n = 0; n < OVERLAY_SLOTS; n++, i = (i + 1) % OVERLAY_SLOTS) {
-        if (overlay[i].key == lba + 1) return overlay[i].data;
-        if (!overlay[i].key) {
-            if (!create || overlay_used >= OVERLAY_SLOTS - 1) return NULL;
-            overlay[i].data = malloc(512);
-            if (!overlay[i].data) return NULL;
-            overlay[i].key = lba + 1;
-            overlay_used++;
-            return overlay[i].data;
-        }
-    }
-    return NULL;
+    unsigned b = (unsigned)((lba * 2654435761u) >> 13) & (OVERLAY_BUCKETS - 1u);
+    for (uint32_t s = overlay_bucket[b]; s; s = overlay[s - 1].next)
+        if (overlay[s - 1].key == lba + 1) return overlay[s - 1].data;
+    if (!create || overlay_used >= OVERLAY_SLOTS) return NULL;
+    unsigned s = overlay_used;
+    if ((overlay[s].data = malloc(512)) == NULL) return NULL;
+    overlay[s].key = lba + 1;
+    overlay[s].next = overlay_bucket[b];
+    overlay_bucket[b] = s + 1;
+    overlay_used++;
+    return overlay[s].data;
 }
 
 /* host time in disk reads, and the sectors read: for the status line */
@@ -127,29 +146,67 @@ static void disk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
     mach_disk_read(lba, n, buf);
     g_read_ns += mono_ns() - t0;
     g_read_sectors += n;
-    if (!overlay_used) return;
-    for (uint32_t i = 0; i < n; i++) {
-        uint8_t *o = overlay_find(lba + i, 0);
-        if (o) memcpy(buf + (size_t)i * 512, o, 512);
-    }
+    if (overlay_used)
+        for (uint32_t i = 0; i < n; i++) {
+            uint8_t *o = overlay_find(lba + i, 0);
+            if (o) memcpy(buf + (size_t)i * 512, o, 512);
+        }
+    /* Last, so the guest's own .rockbox mapping also covers a sector the guest
+     * wrote: the overlay keeps the disk's unswapped form of that sector. */
+    rb_root_read(lba, n, buf);
 }
 
 static void disk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
     if (disk_write_through < 0) disk_write_through = getenv("DISK_WRITE") != NULL;
-    if (disk_write_through) {
+    /* A zeroed sector 0 is never a partition table.  The retail software
+     * writes one when its disk driver initialises against this virtual
+     * drive; after that the drive has no MBR, so the same software's USB
+     * task answers every SCSI command with a failure, the computer resets
+     * the port, and the guest's audio stutters under the reset loop.  Keep
+     * the valid table that is already on the disk: boot code, the 0x55AA
+     * signature and both partitions are the layout the computer and the
+     * guest's own library use. */
+    if (lba == 0 && n == 1 && !g_dev_replay) {
+        static const uint8_t zero[512];
         int fd = mach_disk_fd();
+        if (fd >= 0 && memcmp(buf, zero, sizeof zero) == 0) {
+            uint8_t old[512];
+            if (pread(fd, old, sizeof old, 0) == (ssize_t)sizeof old &&
+                old[510] == 0x55 && old[511] == 0xaa) {
+                static int said;
+                if (!said) {
+                    said = 1;
+                    fprintf(stderr, "ide: ignored the guest's zeroed MBR write; "
+                                    "the disk's partition table is kept\n");
+                }
+                return;
+            }
+        }
+    }
+    if (disk_write_through) {
         uint8_t *copy;
         const uint8_t *out = rb_root_write(lba, n, buf, &copy);   /* undo the .rockbox exchange */
-        if (fd >= 0 && pwrite(fd, out, (size_t)n * 512, (off_t)(lba * 512)) < 0)
+        if (mach_disk_write(lba, n, out) < 0) {
             fprintf(stderr, "ide: write error at sector %llu\n", (unsigned long long)lba);
+            write_failed = 1;
+        }
         free(copy);
         return;
     }
+    uint8_t *copy;
+    const uint8_t *out = rb_root_write(lba, n, buf, &copy);   /* undo the .rockbox exchange */
     for (uint32_t i = 0; i < n; i++) {
         uint8_t *o = overlay_find(lba + i, 1);
-        if (o) memcpy(o, buf + (size_t)i * 512, 512);
-        else fprintf(stderr, "ide: write overlay is full, sector %llu dropped\n", (unsigned long long)(lba + i));
+        if (o) memcpy(o, out + (size_t)i * 512, 512);
+        else {
+            static int said;
+            if (!said++) fprintf(stderr, "ide: write overlay is full from sector %llu; the write fails\n",
+                                 (unsigned long long)(lba + i));
+            write_failed = 1;
+        }
     }
+    overlay_stale = 1;
+    free(copy);
 }
 
 /* ---------- drive ---------- */
@@ -253,6 +310,7 @@ void ide_tick(uint64_t now_us) {
     if (!ide.done_pending || now_us < ide.done_at) return;
     ide.done_pending = 0;
     ide.status = READY_STAT | SEEK_STAT;
+    if (write_failed) { write_failed = 0; ide.status = READY_STAT | ERR_STAT; ide.error = ABRT_ERR; }
     ide_set_irq();
 }
 
@@ -305,6 +363,7 @@ static void pio_write_done(void) {
         ide.pio_cmd = PIO_NONE;
         ide.data_pos = ide.data_end = 0;
         ide.status = READY_STAT | SEEK_STAT;
+        if (write_failed) { write_failed = 0; ide.status = READY_STAT | ERR_STAT; ide.error = ABRT_ERR; }
     }
     ide_set_irq();
 }
@@ -364,6 +423,14 @@ static void ide_exec_cmd(uint8_t cmd) {
     case 0xec:                          /* IDENTIFY DEVICE: 512 bytes, PIO */
         memcpy(ide.io_buffer, identify_data, sizeof identify_data);   /* 512 bytes */
         identify_size(mach_disk_sectors());
+        /* Word 217, the nominal media rotation rate: 1 says the drive does
+         * not rotate. This disk is flash, and a firmware that reads the word
+         * can skip the spin-up and spin-down waits it would apply to a hard
+         * drive - which is the one place a guest's power management is a bad
+         * fit for the card. Every other word stays a real iPod drive's,
+         * because the software also checks the model string and the geometry. */
+        ide.io_buffer[434] = 1;
+        ide.io_buffer[435] = 0;
         ide.status = READY_STAT | SEEK_STAT | DRQ_STAT;
         ide.data_pos = 0;
         ide.data_end = sizeof identify_data;
@@ -392,9 +459,13 @@ static void ide_exec_cmd(uint8_t cmd) {
         if (!ide_set_features()) ide_abort_command();
         set_dsc = 1;
         break;
-    case 0xe0: case 0xe1: case 0xe2: case 0xe6:         /* standby, idle, sleep */
+    case 0xe0: case 0xe2: case 0xe6:         /* standby immediate, standby, sleep */
+        if (!g_dev_replay && disk_write_through > 0) mach_disk_sync();
+        break;
+    case 0xe1:                          /* idle immediate */
         break;
     case 0xe3: case 0xe7: case 0xea:    /* IDLE, FLUSH CACHE (EXT) */
+        if (!g_dev_replay && disk_write_through > 0) mach_disk_sync();
         set_dsc = 1;
         break;
     case 0xe5:                          /* CHECK POWER MODE: active */
@@ -536,6 +607,7 @@ int ide_overlay_snapshot(FILE *f, int save) {
         for (unsigned i = 0; i < OVERLAY_SLOTS; i++)
             if (overlay[i].key && (snap_rw(f, &overlay[i].key, sizeof overlay[i].key, 1) ||
                                    snap_rw(f, overlay[i].data, 512, 1))) return -1;
+        overlay_stale = 0;
         return 0;
     }
     for (uint32_t i = 0; i < n; i++) {
@@ -547,3 +619,5 @@ int ide_overlay_snapshot(FILE *f, int save) {
     }
     return 0;
 }
+
+int ide_overlay_dirty(void) { return overlay_stale; }

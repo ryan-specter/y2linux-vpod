@@ -45,9 +45,12 @@ A click-wheel game and Rockbox preservation platform as well as a player.
 
 - Systems: iPod (retailOS), Rockbox (stock 4.0), installed Rockbox builds,
   Reborn (the Y2's own player) and Desktop (LXDE-style, with a login). A
-  Mac-formatted (HFS+) iPod drive shows only the iPod software and the Linux
-  experiences: Rockbox cannot use HFS+.
+  Mac-formatted (HFS+) iPod drive is mounted by Linux through a loadable HFS+
+  module; Rockbox plays it through a read-only generated FAT view, while
+  FAT32 is still required for Rockbox writes.
 - Tools: Wi-Fi, Bluetooth, wireless audio, format the iPod drive (Windows
-  FAT32 / Mac HFS+), update Rockbox builds over Wi-Fi.
-- Settings: brightness, click, auto-start, SSH, remote desktop, passwords.
+  FAT32; Mac HFS+ with Disk Utility), rebuild the music library, update
+  Rockbox builds over Wi-Fi.
+- Settings: brightness, click, auto-start, SSH, remote desktop, passwords,
+  library rebuild.
 - Help: button combinations, rescue, what each system is.

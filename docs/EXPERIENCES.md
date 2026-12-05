@@ -1,0 +1,280 @@
+# Targeted experiences
+
+One flash can carry the full Iridium selector, or it can carry one experience
+and nothing else. The package builder decides which:
+
+| Experience | Boots into | The Iridium menu is for |
+| --- | --- | --- |
+| `iridium` | the selector: iPod software, Rockbox builds, Reborn, Desktop | choosing a system and every tool |
+| `ipod` | the iPod software, straight away | radio, networking, USB, SSH, Restart iPod |
+| `rockbox` | Rockbox (or one named build), straight away | the same, and Restart Rockbox |
+| `desktop` | the Linux desktop, straight away | the same, and Restart Desktop |
+
+The point of the narrower ones is a firmware package that behaves like a
+dedicated device: someone porting an iPod firmware gets a Y2 image that starts
+their firmware, shows their splash, and keeps the Iridium menu only for the
+parts a real iPod never had — Wi-Fi, Bluetooth, FM radio, USB control, SSH and
+the player's own tools. No desktop, no Reborn, no picker.
+
+## Building one
+
+`firmware/iridium-build.py` is the desktop builder. It chooses the experience,
+checks the inputs, and calls `firmware/make-flash-package.py`; the package
+format, image checks and partition set are the same as the full Iridium build.
+
+```sh
+# The full selector (the release image)
+python3 firmware/iridium-build.py --experience iridium \
+    --release firmware/.cache/rel/Y2Linux-1.0.0-beta.9.3.53-first-install \
+    --ipsw firmware/.cache/ipod/iPod_25.1.3.ipsw \
+    --rockbox firmware/.cache/rockbox/rockbox-ipodvideo-4.0.zip \
+    --rockbox-build "podbox=firmware/.cache/rockbox/podbox-ipodvideo-5g.zip=PodBox" \
+    --desktop-root firmware/.cache/iridium/desktop-root.tar \
+    --out firmware/out/iridium
+
+# iPod software only, boots straight in, the porter's splash until it is up
+python3 firmware/iridium-build.py --experience ipod \
+    --release ... --ipsw firmware/.cache/ipod/iPod_25.1.3.ipsw \
+    --label "iPod" --splash artwork/splash.png \
+    --out firmware/out/my-ipod
+
+# A decrypted, unpacked pair from a firmware project
+python3 firmware/iridium-build.py --experience ipod \
+    --release ... --unpacked osos.bin firmware.bin --identity 2.0.5 \
+    --out firmware/out/my-firmware
+
+# A Rockbox fork for porting work
+python3 firmware/iridium-build.py --experience rockbox \
+    --release ... --rockbox my-rockbox-ipodvideo.zip \
+    --rockbox-build "fork=my-rockbox-ipodvideo.zip=MyRockbox|A fork" \
+    --label MyRockbox --out firmware/out/my-rockbox
+```
+
+`--dry-run` validates the folders, images, splash and radio set, prints the
+exact builder command and builds nothing. Every path is a normal path for the
+computer running it, so the same command works on Linux, macOS and Windows
+(with Python 3 and `e2fsprogs`; `debugfs` and `e2fsck` are the only external
+programs, as for the full build).
+
+### The GUI
+
+```sh
+python3 firmware/iridium-build-gui.py
+```
+
+It serves a form on `127.0.0.1:8765`, opens it in the browser, and runs the
+same command line as the CLI, so a package built from the form and one built
+from the shell are identical. The form has every field the CLI has — release,
+iPod image or unpacked pair, Rockbox zips, splash, label, allowed systems,
+desktop and Reborn toggles, radio firmware, SSH, owner key — and shows the
+build log as it runs. Nothing is uploaded: the server binds loopback only.
+
+## What the flags mean
+
+| Flag | Effect |
+| --- | --- |
+| `--experience` | a preset: `iridium`, `ipod`, `rockbox`, `desktop` |
+| `--single MODE` | boot straight into `MODE`; the menu then offers `Restart <label>` |
+| `--label TEXT` | the name on the Restart row (and the package summary) |
+| `--systems LIST` | comma list of modes the menu may start; empty means every installed one |
+| `--no-desktop` | hide the desktop and its VNC settings, and do not stage the desktop root |
+| `--no-reborn` | hide Reborn |
+| `--no-remote` | seal the firmware: SSH and VNC can never run (default for `ipod` and `rockbox`) |
+| `--remote` | allow SSH and VNC in an `ipod` or `rockbox` build (development) |
+| `--no-packages` | hide the desktop's package keeper (default for `ipod` and `rockbox`) |
+| `--no-youtube` | hide the YouTube downloader |
+| `--no-wireless-audio` | hide AirPlay/DLNA/Cast streaming |
+| `--no-experience` | stage no contract at all (the old full-selector behaviour) |
+| `--splash IMAGE` | a 4:3 240p–360p image shown until the packaged system boots |
+| `--osos`, `--firmware` | an already-decrypted, unpacked iPod OS and firmware pair |
+| `--identity NAME` | the identity written for an unpacked pair (otherwise detected) |
+| `--radio-firmware DIR` | the reviewed Wi-Fi/BT/FM files; defaults to `firmware/.cache/radiofw` |
+| `--no-radio-firmware` | development only: build without the radio files |
+
+### Features: what the finished player may do
+
+Most packages are vPod players: one iPod system, no desktop, no Reborn, and no
+way into Linux. The `ipod` and `rockbox` presets are therefore **sealed**: the
+contract says `remote=no`, so `podium-flags` never starts SSH on Wi-Fi or USB
+and `iridium-desktop` never serves VNC, whatever `ssh_on`, `ssh_no` or Settings
+files are present, and no owner SSH key is installed. `--ssh-on` or
+`--wifi-ssh-guest` with a sealed build is refused at build time. Pass
+`--remote` for a development build of the same experience.
+
+Wi-Fi, Bluetooth and FM stay in every build: they are the point of the
+player, and the guests reach them through their own menus (the Rockbox
+plugins, and the retailOS Settings rows described in `docs/GUEST-MENUS.md`).
+
+There is deliberately no flag that keeps the USB network beside disk mode: an
+iPod presentation never carries one, so a package cannot ask for it.
+
+The presets only fill defaults. `--experience ipod` plus `--systems ipod,desktop`
+and no `--no-desktop` is a valid build: it starts the iPod software and leaves
+the desktop reachable from the menu. Anything the flags do not say keeps the
+behaviour of the full Iridium build.
+
+## The contract on the player
+
+The builder writes `/data/podium/experience` into the first-boot seed; the
+selector reads it once at start. It is a plain text file, so an owner can edit
+it on the player and the next boot follows it.
+
+```text
+# Written by the package builder. Edit on the player; read at boot.
+single=rockbox
+label=MyRockbox
+systems=rockbox
+desktop=no
+reborn=no
+remote=no
+packages=no
+youtube=yes
+wireless=yes
+splash=splash.fb
+```
+
+| Key | Meaning |
+| --- | --- |
+| `single` | mode started at power-on; an unknown mode is ignored |
+| `label` | text after `Restart` on the menu's one system row |
+| `systems` | allowed modes; an entry matches whole or as the prefix before `:` |
+| `desktop` | `no` removes the Desktop row, the VNC settings and the desktop login path |
+| `reborn` | `no` removes Reborn |
+| `remote` | `no` seals the player: no SSH or VNC, and no SSH or VNC rows in Settings or Help |
+| `packages` | `no` removes the package keeper |
+| `youtube` | `no` removes the YouTube downloader row |
+| `wireless` | `no` removes the AirPlay/DLNA/Cast row |
+| `splash` | file name under `/data/podium` for the image behind the boot screen |
+
+A missing feature key means `yes`, so contracts written before these keys
+existed keep every feature.
+
+A package without the file behaves exactly as before: the full selector,
+remembered system, auto-start switch, desktop and VNC settings.
+
+### What single mode looks like
+
+At power-on the chosen system starts without the selector. Inside the guest
+the player's own gestures stay available: **holding Back** (the Menu key,
+`KEY_BACK`/`KEY_MENU`/`KEY_ESC`) for 1.5 s returns to the Iridium menu, and
+**Left + Right together** opens the Quick Menu over the guest, which is where
+USB connection, microphone, FM radio and the wireless tools live. On the Y2's
+wheel these are the same buttons the guest sees as previous/next, and the guest
+is sent their releases when the chord opens the menu, so it does not see a
+stuck key.
+
+Both host gestures obey the guest's hold switch. While the firmware shows its
+padlock, Left + Right and the 1.5 s Menu hold do nothing in the host, and a
+menu request from a firmware hook is refused. Every key is still delivered to
+the guest, so its own hold policy remains exactly 1:1: retailOS ignores what it
+normally ignores, while Rockbox or a fork keeps whichever controls its settings
+allow. Clearing the lock does not complete a chord that began under it; both
+keys must be pressed again. This is what stops a pocketed player from opening
+Bluetooth settings or leaving the guest.
+
+The menu now has one system row reading **Restart <label>**, plus Tools,
+Settings and Help. Tools still has Quick Access, USB & Sync, YouTube Music,
+Wi-Fi, Bluetooth, wireless audio and the install/repair rows, so the firmware
+keeps the features a real iPod did not have. There is no picker to get lost in;
+leaving the menu starts the firmware again.
+
+## The splash
+
+`--splash` takes a 4:3 image between 320×240 and 480×360. The builder converts
+it once, on the computer, to the panel's raw 480×360 little-endian BGRA frame
+and stages it as `/data/podium/splash.fb` (the original is kept beside it as
+`splash.png`). The front end draws it behind its loading text from the moment
+the packaged system is selected until the guest's first frames arrive, so a
+firmware package shows its own identity rather than the generic Iridium
+loading screen. The Iridium title bar and progress line stay: they are the
+player's own chrome and they report progress honestly.
+
+The image is never cropped. A 4:3 source scales to the panel exactly; anything
+else is refused with its size in the message. This is the vPod boot screen, not
+the kernel's boot logo: the kernel splash is part of the Y2Linux release and is
+not changed by a package build.
+
+## Firmware porting
+
+Two kinds of input are accepted for the iPod software:
+
+1. **An `.ipsw`.** The builder extracts the OS and firmware images itself, as
+   for every Iridium image.
+2. **An unpacked pair.** `--osos OSOS --firmware FIRMWARE` writes the two
+   images exactly as given, plus an identity line. This is the path for a
+   project that decrypts and unpacks a firmware itself: no IPSW is needed, and
+   the pair is not re-encrypted or rewritten. `--identity` names the model
+   (otherwise the builder detects it from the firmware image the same way it
+   does for an IPSW).
+
+The rest of the guest — CPU, memory map, panel, click wheel, audio, disk, USB
+controller — is the vPod runtime, which is in every image. A firmware that
+uses a hardware feature the runtime does not model will show the same limits
+as in the full Iridium build: that is a property of the runtime, not of the
+package.
+
+6G/7G Classic software is encrypted and is not supported; a Classic 7G image
+must be decrypted by its owner before it can be passed as `--unpacked`, and the
+runtime's Classic support is a separate, unfinished piece of work.
+
+## Radio firmware is inside the image
+
+Every package carries the nine reviewed Wi-Fi, Bluetooth and FM files in the
+first-boot seed at `/usr/share/podium/seed/podium/radiofw/`. `S90conduit`
+copies them to `/data/podium/radiofw`, verifies `SHA256SUMS`, and installs them
+through the platform's own installer (or copies the set itself and restarts
+the connectivity service). A freshly flashed player therefore never needs a
+`system.img` transfer, whether it is the full Iridium image or a firmware-only
+one. The builder refuses a package whose radio set is missing or altered;
+`--no-radio-firmware` exists for development builds and says so in its output.
+
+## What the build checks
+
+The builder runs the same checks as the full image, and they are the reason a
+package is not published until they pass:
+
+- `radiofw/SHA256SUMS` verifies file by file.
+- The staged framework is hashed into a stamp, so the same inputs give the
+  same vPod stamp.
+- `Y2ROOT.img` is injected with `debugfs` and checked with `e2fsck -fn`.
+- `BOOTIMG` and `RECOVERY` are verified at the byte level against the release
+  (headers, payload boundaries, ramdisk, manifest), including the update
+  sequence when `--update-key` is used.
+- The folder's `SHA256SUMS` covers every file, and the zip is made only after
+  those checks pass.
+
+Verified for this work on the host: an `ipod` package built from the 9.3.53
+release, the 5.5G IPSW and a test splash contains `single=ipod`,
+`systems=ipod`, `desktop=no`, `reborn=no`; the staged `splash.fb` is 691,200
+bytes and byte-identical to the builder's conversion; the OS, firmware and
+identity files are present; no desktop tree is staged; `sha256sum -c` and
+`e2fsck -fn` pass; and both boot images verify.
+
+A `rockbox` package built the same way (9.3.53 release, the 4.0 zip, a
+320x240 test splash, label `TestBox`) carries
+`single=rockbox`, `label=TestBox`, `systems=rockbox`, `desktop=no`,
+`reborn=no`, `splash=splash.fb` in
+`/usr/share/podium/seed/podium/experience`; its `splash.fb` is 691,200 bytes
+and byte-identical to the conversion; its nine radio files plus `SHA256SUMS`
+verify from the seed; the package's own `SHA256SUMS` verifies; both images pass
+`e2fsck -fn`; and neither the seed nor `Y2DATA.img` contains a desktop or
+Reborn tree. The GUI was exercised on the host too: the form serves every field
+(`experience`, `release`, `out`, `ipsw`, `osos`, `firmware`, `splash`, `label`,
+`systems`, the toggles), a POST builds the same command line as the CLI, and
+its log page reports the dry run's output and exit status.
+
+**Not checked here:** this package was not flashed or booted. The first boot,
+the selector reading the contract, the custom splash on the panel, and the
+Restart row are hardware checks for the owner. The full image's 9.3.53 boot is
+likewise still a hardware check (`docs/IRIDIUM-FLASH.md`).
+
+## Limits worth knowing
+
+- A targeted build is still a whole Y2Linux image. "iPod only" means the menu
+  hides the other systems and the desktop tree is not staged; it does not
+  shrink the kernel or remove every unused binary from the release.
+- The menu's Quick Access page opens over a guest with Left+Right held
+  together. The gesture is the player's, not the firmware's, and it works the
+  same in every experience.
+- The experience file is a default, not a lock: an owner with SSH can edit it.
+  A package for a locked-down device needs its own policy above this layer.

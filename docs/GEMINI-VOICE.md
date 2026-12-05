@@ -6,7 +6,6 @@ Iridium includes a lightweight Gemini assistant (`iridium-voice`) and a Node.js 
 
 - `iridium-voice` is a single static ARMv7 C binary (~434 KB on disk, under 5 MB RSS when idle) with zero external runtime dependencies beyond `curl` + CA certificates.
 - It uses X11 raw Unix sockets for focus inspection and **X11 XTEST** (`XTestFakeInput`) for text injection, so voice typing works identically in both **Xvfb (`remote`)** VNC sessions and **Xorg (`mirror`)** panel sessions, with fallback to `iridium-pointer`'s `uinput` `/run/iridium/type.fifo`.
-- Interactive terminal AI sessions use Node.js 24 (`NODE_OPTIONS=--max-old-space-size=384`) and `@google/gemini-cli` stored on the SD card apps volume (`/media/sd/.iridium/apps.img`, mounted at `/opt/apps`).
 
 ## Connecting Your Google Account
 
@@ -41,12 +40,13 @@ The Y2 SoC ALSA card 0 exposes `00-00` Headphone/Speaker Playback and `00-02` FM
 - **Built-in Companion Web UI (`http://<player-ip>:7420`)** works everywhere out of the box using your phone's or laptop's microphone (or text box) over Wi-Fi.
 - **On-device local recording** activates automatically whenever a USB-C OTG microphone (`snd-usb-audio`) or Bluetooth HFP/SCO capture PCM appears in `/proc/asound/pcm` (explicitly ignoring the dummy FM DAI).
 
-## Node.js, npm, Gemini CLI, and `freebuff` on ARMv7
+## Gemini CLI removed
 
-The desktop environment includes Node.js 24 (`nodejs`) and `npm` preinstalled inside `/data/iridium/desktop`, with `/opt/apps/npm-global/bin` wired into `PATH` via `/etc/profile.d/iridium-node.sh` and `ENV`.
-
-- **`gemini` (`@google/gemini-cli`):** JavaScript CLI requiring Node >= 20; installed onto the SD apps volume (`/opt/apps/npm-global`) via `iridium-desktop install-gemini-cli` (no native addon compilation required when `--omit=optional` is used). Launch via `gemini` in terminal or the **Gemini Voice & AI** desktop launcher (`iridium-ai`).
-- **`freebuff` note (32-bit ARMv7 limit):** upstream `freebuff` only distributes 64-bit native binaries (`x64` and `arm64`, `"cpu": ["x64", "arm64"]` on npm) and cannot execute natively on 32-bit `armv7l` MT6582 Linux. On Iridium, `/usr/local/bin/freebuff` prints a clear explanation of this 64-bit platform limit and offers **Google Gemini CLI (`gemini`)**, **Iridium AI (`iridium-ai`)**, or an interactive SSH bridge to a workstation (`IRIDIUM_FREEBUFF_HOST=user@host freebuff`).
+The Google Node.js Gemini CLI and its browser-login support are no longer
+installed. The native Iridium AI client above remains a separate feature and
+uses the API-key/Companion setup, not the removed CLI. `freebuff` now offers the
+native client or an `IRIDIUM_FREEBUFF_HOST` SSH bridge only. The desktop keeps
+the generic `xdg-open` launcher because other applications can use it.
 
 ## Hardware Volume Buttons
 

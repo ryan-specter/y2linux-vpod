@@ -15,7 +15,10 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-cc -O2 -Wall -Wextra -Werror -std=gnu99 "$here/../podium-ytauth.c" -lssl -lcrypto -o "$tmp/podium-ytauth"
+# OpenSSL 4 deprecates SSL_set1_host, which this device helper still uses for
+# its pinned host check; the production build suppresses that one warning class.
+cc -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations -std=gnu99 \
+    "$here/../podium-ytauth.c" -lssl -lcrypto -o "$tmp/podium-ytauth"
 
 fx="$tmp/fixtures"
 mkdir -p "$fx"

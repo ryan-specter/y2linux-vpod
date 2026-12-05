@@ -43,13 +43,18 @@ runtime boots it the way it boots retailOS; only the image and the disk
 contents differ. Rockbox keeps its own `.rockbox` folder on the virtual disk
 and reads the same music from the microSD through the manifest.
 
-Performance target: at least the original hardware's speed. Measured on the Y2
-today (single A7 core, Linux 6.18):
+Performance target: at least the original hardware's speed. The last complete
+measurement on a 9.3.42 image (single A7 core, Linux 6.18) reached:
 
 - cold boot to the first iPod frame: 9 s;
 - music playback: 172 KB/s of PCM against 176.4 KB/s real time over 20 s,
   0 bytes dropped, ALSA played 20.04 s in 20 s;
 - idle CPU ≈ 1 %, playback ≈ 3 % of one core at the lowest clock.
+
+Later profiling of the same runtime found the guest clock at about 43% of wall
+time and 76-80 KB/s of PCM, so real-time playback is still open rather than a
+property of every build. The 9.3.53 image has not been measured on hardware;
+see `firmware/poc/README.md` ("Open: real time") for the per-trap costs.
 
 Remaining overhead and the order it is removed in:
 
@@ -91,27 +96,30 @@ recovery base:
 
 ## 4. Docking: acting as an iPod over USB
 
-Car stereos and docks talk to an iPod with the iPod Accessory Protocol.
-Over USB the accessory is the host and the iPod is the device. Y2Linux's USB
-gadget (configfs, already used for networking and MTP) can present the Y2 as
-an iPod:
+Car stereos and docks talk to an iPod with the iPod Accessory Protocol. Over
+USB the accessory is the host and the iPod is the device, so **the guest's own
+USB stack answers it**: in the iAP dock connection the runtime's raw-gadget
+bridge gives the guest the controller 1:1, and the guest presents its own
+descriptors, mass storage and HID interfaces. The layer does not stand between
+them.
 
-- a HID function carrying iAP1 packets (and the iAP2 link layer where the
-  head unit asks for it);
-- a USB Audio Class 1 function streaming 44.1 kHz stereo, fed from the same
-  PCM the iPod mode plays;
-- the device descriptor and identity of an iPod Video.
+The accessory conversation itself runs on the 30-pin connector's UART, which
+the Y2 does not have. An adapted cable carries it (`docs/USB-ACCESS.md`), and
+`podium-iap` relays the guest's UART model to that cable byte for byte. The
+layer carries the frames and counts them; the protocol's commands and device
+semantics stay with the guest and the accessory, because inventing them would
+be a claim no dock here can verify.
 
-A host-side service, `podium-iap`, answers the accessory: identification,
-lingo negotiation, track and playlist browsing (from the iPod library the
-Y2 already builds), playback control (forwarded to the running guest as the
-same wheel and button commands the front end sends) and now-playing data.
-Docking is selected per connection: when a head unit enumerates the gadget,
-`podium-iap` takes over the USB function set; when a computer connects,
-networking and MTP stay as they are. Authentication-coprocessor checks
-required by newer head units cannot be satisfied without Apple's chip; the
-service supports head units that accept unauthenticated iAP1 and reports the
-refusal otherwise.
+What the layer does control is **which role the port presents**, chosen in
+Iridium Quick Menu › USB connection and stored in `/data/podium/usb-present`:
+computer, charger, iAP dock, iAP cable or USB sound card. Rockbox and its forks
+are refused the iAP roles and the sound-card role, because they cannot drive
+them; the menu says so instead of storing the choice. One owner at a time is
+enforced by `podium-port` (section 12 and `docs/USB-ACCESS.md`).
+
+Authentication-coprocessor checks required by newer head units cannot be
+satisfied without Apple's chip; the guest reports the refusal itself, since it
+is the device the head unit is talking to.
 
 ## 5. Extensibility of the iPod software
 
@@ -140,8 +148,8 @@ modes add or remove functions instead of replacing the link:
 
 | Function | Status | Purpose |
 |---|---|---|
-| USB network (`ecm.usb0`) | always on | SSH and maintenance; stays up in every mode |
-| MTP (`ffs.mtp`) | always on | the Y2's internal music partition and the whole microSD (where the music library lives) |
+| USB network (`ecm.usb0`) | Linux's own presentation only | SSH and maintenance; removed from every iPod presentation, because no iPod carries a network adapter |
+| MTP (`ffs.mtp`) | Linux's own presentation only | the whole microSD, and the vPod volume at Internal Storage while the selector mounts it; removed from every iPod presentation, because it is a second view of the same card |
 | Userspace iPod / Mass Storage (`ffs.ipod` via `podium-msc`; kernel `mass_storage.vpod` fallback) | `podium-usb ipod on` / `disk on` | single-LUN Apple Checkpoint EVPD iPod Sync or two-LUN removable disk (`vPod Media` + `Y2Linux`), host eject detection |
 | HID (`usb_f_hid.ko`) | module built, not yet loaded on the device | iPod accessory protocol for docks and head units |
 | USB audio (`usb_f_uac1.ko`) | module built, not yet loaded on the device | audio out to a car or dock |
@@ -152,7 +160,17 @@ modes add or remove functions instead of replacing the link:
   (`firmware/poc/kmod/gadget/`), which this kernel accepts because module
   versioning and signing are off.
 - While the drive is exported the iPod system is stopped: the computer and the
-  guest must never write the same FAT file system at once.
+  guest must never write the same FAT file system at once. (When the **guest's**
+  own USB stack holds the port it is the guest that serves the disk, so the
+  computer sees `/.rockbox` for the running build and can edit it; see
+  `docs/STORAGE.md`.)
+- A presentation this build cannot offer never holds the port. `audio` needs
+  the `uac1` gadget function; `podium-usbd` tries the role once, and when
+  `podium-usb audio on` fails (the module is not in the image, or the kernel
+  refuses it) it logs `no sound-card function on this build; presenting as a
+  computer` and gives the port to the guest's bridge, so a running firmware
+  still reaches the host. The owner's stored choice stays `audio`;
+  `/run/podium-usb.audio-failed` records the session's answer.
 - Adding or removing a function needs the gadget unbound and bound again, so
   the computer sees one disconnect and reconnect (about two seconds); the SSH
   link returns by itself.
@@ -161,7 +179,17 @@ modes add or remove functions instead of replacing the link:
   the table and the host-by-host behaviour are in `USB-SYNC.md`.
 - `ssh_no` and `ssh_usb_no`, files on the card or in `/data/podium`, turn SSH
   off entirely or keep it on Wi-Fi only; the second leaves the USB port to the
-  guest. Both take effect at the next conduit start.
+  guest. `ssh_on` overrides both, and `ssh_no` wins over `wifi_ssh_guest`.
+  The watcher applies them within about two seconds, without a conduit
+  restart.
+- SSH is two independent listeners: the platform's USB one and a Wi-Fi
+  Dropbear bound to `wlan0`'s current address. While the guest runs its own
+  USB stack (the raw-gadget bridge, retailOS or a Rockbox fork) and presents
+  the iPod to a computer, the Wi-Fi listener keeps its address; only USB SSH
+  goes away. It stays up during the guest when `wifi_ssh_guest` is present
+  (an `--ssh-on` image carries it; Settings > Wi-Fi SSH in guest toggles it;
+  `ssh_on` overrides the gate); without it the watcher holds the listener
+  down, so a regular player is not reachable while a firmware runs.
 - **Guest idle radio power link (`podium-powerlink`)**: the runner exports
   `/run/podium/guest-power` (`active`, `screen-off-playing`, `idle` after 60 s
   with backlight off and no audio DMA). `podium-powerlink` turns Wi-Fi and
@@ -214,7 +242,7 @@ minus 8912896), after reading each target to confirm it holds a boot image
 or an ext4 file system. A Y2Linux update over Wi-Fi replaces the system
 image and removes the vPod.
 
-## 11. Bluetooth, Wi-Fi and the audio output (the radio menu)
+## 11. Bluetooth, Wi-Fi and the audio output (Iridium Quick Menu)
 
 The iPod software has no radios, so these are Linux functions with a Linux
 menu, `podium-radio`, drawn on the panel over the guest while the guest keeps
@@ -234,6 +262,26 @@ of a plugin from the same Rockbox build). The runtime passes the request to
 the front end as frame-stream event 4, and the front end starts the menu,
 stops drawing guest frames and forwarding keys, and redraws the guest when
 the menu closes.
+
+The host overlay is subordinate to the guest's hold switch. A padlock on the
+firmware's screen means the Quick Menu chord, the Menu-hold exit and a menu
+request from an injected hook are all refused; button events still reach the
+guest unchanged, so retailOS, Rockbox and their forks keep their own hold
+behavior (including any controls a Rockbox setting deliberately leaves
+enabled). The chord state is cleared while held, so unlocking with a finger
+still on the wheel cannot complete a gesture started in a pocket.
+
+**A paired audio device's keys are not the player's.** BlueZ publishes an
+AVRCP node for a connected speaker or headset, and it carries that device's
+media keys - including Back, which an iPod reads as Menu. The front ends open
+the player's controls once, at start, and used to take *every* evdev node: a
+Soundbox connecting its audio mid-song sent a Back, the front end read it as
+the Menu hold that leaves a guest, and the vPod dropped to the selector; the
+same node's Power could flick the hold switch and leave the wheel inert. Both
+`podium-emulator` and `podium-conduit` now skip a node on the Bluetooth bus
+(or one named `(AVRCP)`, for a stack that reports it on a virtual bus) and log
+that they did, so the speaker's buttons never reach the iPod
+(`firmware/poc/iridium-inputs.h`).
 
 Every action goes through `podium-radio-ctl`, a shell script over Y2Linux's
 own radio stack (y2-radio, BlueZ, BlueALSA, wpa_supplicant on wlan0 with
@@ -258,10 +306,30 @@ guest nothing; samples written during the switch are dropped. If the
 headphones go away, playback moves to the Y2's own output and the
 headphones are tried again every 10 s.
 
+Since the USB connection and the HLE accessories joined it, the menu is
+**Iridium Quick Menu**. Its top page carries **Connect FM** / **Disconnect
+FM** in one row: it attaches the virtual iPod Radio Remote, FM capabilities
+and all, which is what makes a retail firmware add its own Radio menu; the
+same row is on the USB connection page, with the tuned frequency beside it.
+That page offers computer, charger, iAP dock, iAP cable and USB audio, and its
+accessory rows present or withdraw the microphone and the radio the layer
+feeds into the guest's line input. A choice a guest cannot drive is refused
+with the reason, and a missing capture device or tuner shows in the row
+instead of a switch that does nothing (`docs/USB-ACCESS.md`,
+`docs/FM-RADIO.md`).
+
 `PODIUM_RADIO_TEST=<dir> PODIUM_RADIO_CTL=<stand-in> PODIUM_RADIO_KEYS=<keys>`
 runs the menu on a computer: it draws into PPM files and replays keys.
 
 ## 12. The vPod drive on the microSD card, and USB disk mode
+
+The one USB port has one owner at a time. `podium-port` keeps that decision
+(`/run/podium-usb.owner`) and both USB daemons ask it before binding, unbinding
+or taking the controller; a guest session or a running bridge refuses Linux's
+disk export, and a disk export refuses the guest. `podium-port linux-pause`
+stops only the platform processes that would take the controller back and
+`linux-resume` restarts only the ones it stopped. `docs/USB-ACCESS.md` §1 has
+the details.
 
 The iPod software and Rockbox run on one real iPod disk kept as a file in a
 reserved place on the card, `/media/sd/.vpod/iPod.img` (`podium-drive`):
@@ -272,24 +340,45 @@ card, whose files cannot be larger; or the size in MB written in
 `vpod-drive-size.txt` on the card). The front end then boots the guest on
 the drive with write-through, so what the guest writes is on the drive.
 
-When a computer connects while a guest runs, `podium-usbd` stops the guest
-and gives the computer the drive: with the iPod software as an iPod Video
-(Apple's USB ids 05ac:1209 and SCSI identity, so iTunes syncs music, videos,
-podcasts and games), with Rockbox as a plain USB disk (drag and drop). MTP
-is taken out of the USB device meanwhile (it shows the same card), and so
-is the USB network unless `/data/podium/usb-keep-network` exists
-(development; packages built with `--keep-usb-network` set it). The panel
-says it is connected. Ejecting the drive on the computer, or pulling the
-cable, ends disk mode: the drive's FAT is checked, the guest starts cold
-(its library changed) and goes straight back into the same system.
-`/data/podium/usb-auto-off` turns the automatic switch off; `podium-usb`
-still switches by hand.
+When a computer connects while a guest runs, the guest's own USB stack is
+what the computer sees first: the runtime's raw-gadget bridge gives the
+guest the controller, so the firmware presents its own iPod (the retail
+software's `Connected` screen and its own SCSI answers, or Rockbox's own
+disk) and the computer talks to the software whose library it is. If the
+guest's stack never answers and the guest never drew a frame, Linux's disk
+mode takes over with that system's identity: Apple's USB and SCSI identity
+for the retail software (so iTunes syncs music, videos, podcasts and games),
+Rockbox's own for a build (drag and drop). `/data/podium/usb-linux-disk`
+forces Linux's disk mode immediately for a computer that cannot drive the
+guest's stack. MTP is taken out of the USB device whenever the port presents
+an iPod (it shows the same card), and so is the USB network, always: it is
+Linux's SSH and no iPod presents one, so a computer must not find a network
+adapter on an iPod's port. Ejecting the drive on the computer, or pulling the
+cable, ends disk mode: the drive's FAT is checked, the snapshot is dropped,
+and the guest starts cold (its library changed) and goes straight back into
+the same system. `/data/podium/usb-auto-off` turns the automatic switch off;
+`podium-usb` still switches by hand.
+
+With no guest running, the selector follows `/data/podium/usb-when-idle`:
+`ipod` (the default) exports the vPod drive as the player's iPod, so a
+computer that plugs in at the menu mounts a real iPod volume without a
+guest being started; `disk` presents the same disk as a plain USB disk, and
+`mtp` leaves the platform's MTP and USB network on the port. Entering the
+idle disk stops the selector (one writer on the FAT volume) and shows the
+panel's `Connected` notice; the host's eject or a cable-out brings the
+selector back. A `podium-usbd` started while that export is already on the
+port adopts it rather than exporting a second time, so replacing the daemon
+does not disturb the computer's mount.
 
 ## The vPod drive and MTP
 
-When no iPod system runs, a computer gets MTP (the SD card) and, through
-the desktop or Reborn, the player itself reaches the vPod drive. The vPod
-drive is not an MTP storage yet. `iridium-vpod share` can mount it at
+When no iPod system runs and the idle presentation is `mtp` (or the desktop
+or Reborn is in front), a computer gets MTP (the SD card) and, through the
+desktop or Reborn, the player itself reaches the vPod drive, which the
+selector mounts at the responder's "Internal Storage" path. The default idle
+presentation is `ipod` instead: the vPod drive as a mass-storage iPod, which
+needs no MTP helper on the computer and leaves the card to one client. With
+MTP, `iridium-vpod share` can mount the drive at
 `/media/internal/music`, the path of the MTP responder's "Internal Storage",
 but the responder (umtprd 1.9.1, configured by the platform in
 `/run/y2/umtprd.conf`) reads its storages only when it starts: that storage

@@ -36,6 +36,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -189,12 +190,18 @@ struct __attribute__((packed)) msc_ffs_descs {
     } hs_descs;
 };
 
+/* FunctionFS v2 strings table. The inner language record must be packed too:
+ * without it the compiler rounds the 2-byte language code plus the 11-byte
+ * NUL-terminated "Apple iPod" up to 14 bytes, and the kernel rejects the
+ * table because one padding byte is left after the last string (EINVAL).
+ * The exact layout is 16-byte header, 2-byte language code, 11-byte string:
+ * 29 bytes, no padding. */
 struct __attribute__((packed)) msc_ffs_strings {
     struct usb_functionfs_strings_head head;
     struct {
         __le16 code;
         char str1[11];
-    } lang0;
+    } __attribute__((packed)) lang0;
 };
 
 #ifndef PODIUM_MSC_TEST

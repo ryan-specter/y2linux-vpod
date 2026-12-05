@@ -1,0 +1,219 @@
+# The FM radio remote in the guest's Radio menu
+
+The iPod Video's 30-pin connector carries a serial port, and the iPod Radio
+Remote is an accessory that speaks the accessory protocol (iAP) over it. When
+it declares the **RF Tuner lingo (0x07)** during identification, the firmware
+makes its **Radio** menu available: the tuner screen then sets the band, the
+frequency and the mode, reads the signal level and shows RDS text. The remote's
+own headphones are its FM antenna.
+
+This layer presents that accessory to the guest from the Y2's FM tuner, so a
+retail firmware in `PODIUM_GUEST=retail` sees an iPod radio remote with no
+cable attached.
+
+## Where it sits
+
+| Part | What it is |
+|---|---|
+| `firmware/runner/dev_soc.c` | the guest's SER0 (16550 at 0x70006000, IRQ 36): the guest's bytes go to the accessory, the accessory's packets come back |
+| `firmware/runner/dock.c` | the accessory itself: framing, identification, the RF Tuner lingo, RDS, seek |
+| `firmware/runner/acc.c` | the platform's tuner audio: the capture source carries the tuner's sound to the guest's PCM like the microphone path |
+| `firmware/poc/podium-radio.c` | the Wireless menu: its **FM radio** row writes the FM state file, which is what presents the accessory |
+
+When the guest's UART has an **external** accessory on its link
+(`/run/podium/uart-path`, published by `podium-iap`), that accessory is in
+charge of the port and the built-in remote stays silent. Without one the
+built-in remote answers, so a plain player has the radio remote with no
+adapter and no cable.
+
+## Connect FM in the Quick Menu
+
+The Quick Menu (hold Left and Right in either system) has one top-level row
+for this whole layer: **Connect FM** when the remote is not attached,
+**Disconnect FM** when it is. The row calls `podium-radio-ctl acc-fm on|off`,
+which writes the same state file the Wireless menu writes, so the two
+switches always agree.
+
+The row is deliberately more than an audio source. Turning it on attaches the
+virtual accessory below, and that attachment is what makes the retail
+firmware add its own **Radio** item to its main menu. The panel confirms it
+with "The radio remote is connected. Open Radio in the iPod menus." The USB
+connection page has the same FM row, with the frequency beside it.
+
+`podium-radio-ctl acc-state` is what the rows read: `mic`, `fm`, `freq` and
+`fm_available`, one per line. The frequency row retunes with
+`acc-fm on KHZ`; a value outside 87,500-108,000 kHz is refused, and switching
+the row off keeps the last station so switching it on again returns to it.
+
+## When the guest sees it
+
+The accessory is attached when either is true:
+
+- the **FM state is on**: `/data/podium/accessory/fm` (or
+  `PODIUM_ACCESSORY_DIR/fm`), line 1 `on`. Two owner-facing switches write
+  it: the Quick Menu's **Connect FM** row and the Wireless menu's FM radio
+  row. Both go through `podium-radio-ctl`, so they cannot disagree. Line 2
+  is the frequency in kHz, which the remote reads when it attaches, and the
+  same file is what `acc.c`'s capture reads, so the sound and the remote
+  follow each other,
+- the platform's **3.5mm jack has a plug**, read from
+  `/sys/class/switch/h2w/state` bit 1 (`SW_HEADPHONE_INSERT`);
+  `PODIUM_DOCK_JACK=0|1` simulates it.
+
+The accessory never writes line 1. The firmware's radio app powers its
+*tuner* through **SetTunerCtrl**, which is this accessory's own state (the
+answer to **GetTunerCtrl** and the gate on the tuning commands), and that
+write keeps the menu's switch as it was: turning the tuner off leaves the
+remote attached, as a real remote is, and the frequency the menu recorded
+survives the tuner's power-on. Only the menu's own row off (or a pulled
+plug) removes the accessory.
+
+When `/run/podium/uart-path` is published (`PODIUM_UART` is set), another
+accessory owns the port and this built-in remote withdraws without a word,
+neither presenting itself nor answering the guest; the link's accessory is
+the one the guest sees.
+
+A real remote's presence also pulls the connector's accessory-detect contact;
+`acc_detect_counts()` presents it whenever the remote is attached, so the
+firmware's accessory manager notices the remote even if its own radio rows
+are off. Detaching removes the detect contact and the accessory is silent
+until it returns.
+
+The identification runs when the accessory attaches: it sends **StartIDPS**
+(0x38), then **IdentifyDeviceLingoes** (0x13) with the lingo mask naming
+General (0x00) and RF Tuner (0x07), and finally **EndIDPS** (0x3B). The
+guest's ACKs advance the steps immediately; a guest that ignores a step gets
+the next one after 350 ms, because older firmware knows no IDPS and only
+sends IdentifyDeviceLingoes itself. The firmware that configured its port
+after the accessory attached restarts the identification when it writes its
+line format, so either boot order ends identified.
+
+## The protocol on the wire
+
+Frames are `0xFF 0x55 length lingo command data checksum`, where the
+checksum makes the sum of the length byte through the data zero, so a frame
+that does not add up is dropped whole. A length byte that cannot be a frame
+(under 2 or over 253) drops the sync pair instead; the frame behind it is
+not swallowed.
+
+The RF Tuner lingo's commands (their exact IDs):
+
+| ID | Command | Direction |
+|---|---|---|
+| 0x01/0x02 | GetTunerCaps / RetTunerCaps | the firmware asks, the accessory answers |
+| 0x03/0x04 | GetTunerCtrl / RetTunerCtrl | the power bit |
+| 0x05 | SetTunerCtrl | the firmware powers the tuner (bit 0); raw RDS (bit 2) is refused |
+| 0x06/0x07/0x08 | GetTunerBand / RetTunerBand / SetTunerBand | Table 3-109: FM EU/US (0x01), Japan (0x02), wide (0x03) |
+| 0x09/0x0A/0x0B | GetTunerFreq / RetTunerFreq / SetTunerFreq | kHz, four big-endian bytes; the answer adds the level |
+| 0x0C/0x0D/0x0E | GetTunerMode / RetTunerMode / SetTunerMode | Table 3-116 bits |
+| 0x0F/0x10/0x11 | GetTunerSeekRssi / Ret / Set | the seek threshold |
+| 0x12/0x13 | TunerSeekStart / TunerSeekDone | the seek's operation, then its result |
+| 0x14/0x15 | GetTunerStatus / RetTunerStatus | the status bits, cleared once read |
+| 0x16/0x17/0x18 | Get/Ret/SetStatusNotifyMask | which status changes notify |
+| 0x19 | StatusChangeNotify | the status bits that changed |
+| 0x1A/0x1B | GetRdsReadyStatus / Ret | Table 3-140: RadioText (0x04) and service name (0x40000000) ready |
+| 0x1C/0x1D | GetRdsData / RetRdsData | a data type, then a character set and the text |
+| 0x1E/0x1F/0x20 | Get/Ret/SetRdsNotifyMask | Table 3-150 |
+| 0x21 | RdsReadyNotify | the data instead of the status change |
+
+The capabilities answer declares FM band EU/US, tuner power control, status
+notifications, 100 kHz FM resolution, seek, RDS, RSSI and the stereo source
+indicator; it does not declare AM or HD radio, and the HD seek operations
+(0x09-0x10) are refused with the bad-parameter status.
+
+The mode follows the protocol's bits: FM resolution (bits 1:0, 100 kHz),
+seeking (bit 2), forced mono (bit 4), stereo blend (bit 5) and deemphasis
+(bit 6). The status bits are RDS data ready (bit 0), RSSI changed (bit 1) and
+stereo (bit 2); the protocol clears them once reported.
+
+A seek walks the platform's station list by 100 kHz steps and stops on the
+first station that satisfies it; with none in that direction it wraps once to
+the band's other edge, and with none at all it stays where it was. Table
+3-123 gives the operations exactly: 0x01 seeks up from the band's start,
+0x02 down from its end, 0x03 up from the current frequency, 0x04 down from
+it, and 0x05-0x08 are the same four seeking *with* the RSSI threshold
+(those four stop only on a station whose level reaches
+SetTunerSeekRssi); without the threshold any station counts as a valid
+signal. The HD operations 0x09-0x10 are refused with the bad-parameter
+status. The accessory answers the seek start, then sends TunerSeekDone with
+the new frequency and level.
+
+## The platform's contract
+
+Two files beside the microphone state (`acc.h`), in
+`/data/podium/accessory` (`PODIUM_ACCESSORY_DIR`):
+
+```
+fm    line 1: on | off        the tuner power, shared with the Wireless menu
+      line 2: frequency, kHz
+rds   optional, written by the platform's radio daemon:
+        station <khz> <rssi>  a station it found; the seek walks these
+        rt <text>             RadioText of the tuned station
+        psn <name>            its Program Service Name
+        stereo 0 | 1          the source is stereo
+        rssi <0-255>          the tuned channel's level
+```
+
+The accessory writes the FM file when the firmware powers the tuner or tunes
+it (through a temporary file and a rename, so a reader never sees a half
+state), and re-reads both files every 250 ms. A field the radio daemon did
+not write keeps its value, and a change the firmware has not heard about yet
+becomes a status bit or an RDS notification, whichever mask it enabled.
+
+The **sound** is the platform's capture path: `acc.c` feeds the tuner's audio
+into the guest's PCM as 44.1 kHz stereo, repeating the last frame on an
+underrun so the guest's timing and its recording clock are undisturbed. The
+menu's FM row starts that capture (`acc_present()` turns on with the same
+file the remote reads); the sound comes from whatever capture device the
+platform provides (`/data/podium/accessory/fm-device`, an ALSA capture PCM),
+not from this emulation, and the test checks that the capture path follows
+the menu's row. Tuning the real MT6627 is the Y2 radio service's job; this
+layer records the requested frequency and presents the accessory, it cannot
+scan the air itself.
+
+## What it cannot do
+
+- **Authentication.** Every RF Tuner command requires authentication in the
+  protocol, and a real remote has Apple's authentication chip. This accessory
+  declares the unauthenticated option (device ID 0). A firmware whose
+  accessory policy requires authentication then refuses the RF Tuner lingo, so
+  its Radio menu never appears and the accessory only sees ACK 0x04 or
+  nothing at all. No software can stand in for the chip.
+- **HD radio.** The tuner is FM only; HD data, HD seeks and HD program
+  services are refused, as the capability answer says.
+- **Raw RDS mode.** Parsed RadioText and service name only; setting the raw
+  mode is refused.
+- **Tuning the hardware.** No I2C tuning path exists on this board; the
+  frequency in the file labels what the platform's capture carries. If the
+  platform's radio service tunes, the label and the sound agree; if it does
+  not, the guest's tuner screen moves while the sound stays silent, which
+  the log shows as a capture without a source.
+- **A real iOS device.** This is a 30-pin accessory for the iPod firmware,
+  not an iOS accessory; iOS devices do not use this lingo set.
+
+## Checking it
+
+The Quick Menu row itself is checked by `test-present.sh`, which compiles the
+menu, replays keys and asserts that the USB connection page is reached (the
+Connect FM row is row 0, so the page is one row down) and that a supported
+connection reaches the ctl.
+
+`firmware/poc/tests/test-dock.sh` compiles `dock.c` and `acc.c` with the
+host compiler and plays the guest's side by hand: framing and its errors,
+the identification and its answers, the capabilities, every tuner command and
+the state file (including the frequency the menu recorded surviving a
+power-on), RDS text and its two notification paths, a seek that stops on a
+station, one that uses a re-read station list and one that is refused, the
+3.5mm jack alone, a power-off that *keeps* the remote, the menu's row off
+that removes it, the capture path following the menu, the snapshot, and
+silence while detached, and the car-stereo profile (62 packets of checks
+in all, `test-dock.sh`, 2026-12-03). `tools/build-poc.sh` builds the runner
+with these files (exit 0, 2026-12-03).
+
+`sh -n` checks the script and `test-accessory.sh`/`test-power.sh` still
+pass with `acc.c` calling the remote's presentation. What is **not** checked
+anywhere: the UART's registers and interrupt line (dev_soc.c needs the whole
+machine to link, so only its syntax is checked on the host), and any run
+against a real retail firmware in `PODIUM_GUEST=retail` with the Y2's FM
+hardware, so the Radio menu appearing, the sound on a player and the
+authentication refusal are unverified.

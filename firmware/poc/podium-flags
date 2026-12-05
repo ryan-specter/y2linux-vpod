@@ -6,12 +6,17 @@
 # A small watcher applies the switches without a reboot:
 #
 #   ssh_on       recovery override: SSH on Wi-Fi and USB, ignoring the
-#                negative flags (also keeps the USB network in disk mode)
+#                negative flags
 #   ssh_no       SSH off over both Wi-Fi and USB
 #   ssh_usb_no   SSH on Wi-Fi, off over USB
+#   wifi_ssh_guest
+#                keep Wi-Fi SSH on while a vPod guest owns the USB port;
+#                ssh_no still wins, and an image built with --ssh-on
+#                carries it
 #   (none)       SSH on Wi-Fi and USB
 #
-# ssh_on wins over both negatives. ssh_no wins over ssh_usb_no. Files in
+# ssh_on wins over both negatives. ssh_no wins over ssh_usb_no and over
+# wifi_ssh_guest. Files in
 # /data/podium/flags/manual work as well
 # for a shell without a card. The iPod disk's files are imported when USB disk
 # mode releases the disk (podium-usb disk off), because the player kernel has
@@ -19,9 +24,18 @@
 #
 # The watcher only manages Dropbear: the platform's USB supervisor
 # (S50dropbear) and a separate Wi-Fi listener bound to wlan0's address. It
-# never touches the USB gadget, MTP or the guest. With
+# never touches the USB gadget, MTP or the guest. The two listeners are
+# independent: the guest's own USB stack (the bridge, retailOS or a Rockbox
+# fork) taking the USB port never affects the Wi-Fi Dropbear, which binds
+# wlan0's current address. With
 # /data/ssh/password-auth (podium-ssh), both listeners accept passwords and
 # keys; without it they keep the platform's key-only policy.
+#
+# A guest that owns the USB port has no USB SSH by definition: the port is the
+# guest's own device. Wi-Fi SSH during such a session is a separate switch
+# (wifi_ssh_guest): an image built with --ssh-on carries it, and Settings >
+# Wi-Fi SSH in guest writes it. It only lifts the guest suppression; ssh_no
+# always wins, so turning SSH off cannot leave a listener reachable.
 #
 # Usage: podium-flags apply|watch|status|allow usb|allow wifi|import-disk [DEV]
 # Exit: apply/status/allow 0 on success, 1 when the queried interface is off;
@@ -65,6 +79,21 @@ log()
 present()
 {
     [ -e "$CARD/$1" ] || [ -e "$DISK/$1" ] || [ -e "$MANUAL/$1" ]
+}
+
+# 1 while a vPod guest runs. The guest takes the USB port, so USB SSH cannot
+# exist then; this selects the Wi-Fi policy for the session.
+guest_running() {
+    # The runner's pid is remembered and checked with shell builtins, so a
+    # running guest costs no process per call; pidof (a scan of every process)
+    # runs only while no guest is known. Called many times a second.
+    if [ -n "${gpid:-}" ] && read -r gcomm 2>/dev/null < "/proc/$gpid/comm" &&
+       [ "$gcomm" = runner-y2 ]; then
+        return 0
+    fi
+    gpid=$(pidof runner-y2 2>/dev/null) || gpid=
+    gpid=${gpid%% *}
+    [ -n "$gpid" ]
 }
 
 wifi_ip()
@@ -243,34 +272,65 @@ start_usb()
     fi
 }
 
+# Whether this firmware was built without remote access (builder feature
+# "remote", written as remote=no in /data/podium/experience). A sealed build
+# never runs SSH: no file on the drive or SD card can turn it back on, which
+# is the point of building it that way.
+sealed()
+{
+    grep -qx 'remote=no' /data/podium/experience 2>/dev/null
+}
+
 apply()
 {
     no=0
     usb_no=0
     force=0
+    guest=0
     present ssh_on && force=1
+    if sealed; then
+        force=0
+        no=1
+    fi
     if [ "$force" = 0 ]; then
+        sealed && no=1
         present ssh_no && no=1
         present ssh_usb_no && usb_no=1
     fi
+    guest_running && guest=1
+    # A guest owns the USB port, so its session cannot have USB SSH: never
+    # start the USB listener under it (that listener's readiness path is one
+    # of the things that wants the platform gadget).
+    [ "$guest" = 1 ] && usb_no=1
+    # Wi-Fi SSH during a guest is opt-in. Off for a regular player, on with
+    # wifi_ssh_guest for an owner watching a sync or debugging a firmware that
+    # holds the port. ssh_on is the recovery override and wins.
+    # The switch only lifts the guest suppression: a guest without it holds
+    # the Wi-Fi listener down. ssh_no always wins, so SSH off means off even
+    # during a guest; ssh_on is the recovery override.
+    wifi_no=$no
+    [ "$guest" = 1 ] && [ "$force" = 0 ] && ! present wifi_ssh_guest && wifi_no=1
 
-    if [ "$no" = 1 ]; then
-        stop_wifi
-        stop_usb
-        mode=none
-    elif [ "$usb_no" = 1 ]; then
-        stop_usb
-        start_wifi
-        mode=wifi
-    else
-        start_usb
-        start_wifi
+    wifi_on=0
+    [ "$wifi_no" = 0 ] && wifi_on=1
+    usb_on=1
+    { [ "$no" = 1 ] || [ "$usb_no" = 1 ]; } && usb_on=0
+
+    if [ "$wifi_on" = 1 ]; then start_wifi; else stop_wifi; fi
+    if [ "$usb_on" = 1 ]; then start_usb; else stop_usb; fi
+    if [ "$wifi_on" = 1 ] && [ "$usb_on" = 1 ]; then
         mode=both
+    elif [ "$wifi_on" = 1 ]; then
+        mode=wifi
+    elif [ "$usb_on" = 1 ]; then
+        mode=usb
+    else
+        mode=none
     fi
 
     old=$(cat "$MODE_FILE" 2>/dev/null || echo unknown)
     if [ "$old" != "$mode" ]; then
-        log "mode $old -> $mode (ssh_no=$no ssh_usb_no=$usb_no)"
+        log "mode $old -> $mode (ssh_no=$no ssh_usb_no=$usb_no guest=$guest wifi_ssh_guest=$(present wifi_ssh_guest && echo yes || echo no))"
         printf '%s\n' "$mode" > "$MODE_FILE" 2>/dev/null || :
     fi
 }
@@ -278,9 +338,12 @@ apply()
 status()
 {
     printf 'card=%s\n' "$CARD"
+    printf 'remote=%s\n' "$(sealed && echo sealed || echo allowed)"
     printf 'ssh_on=%s\n' "$(present ssh_on && echo yes || echo no)"
     printf 'ssh_no=%s\n' "$(present ssh_no && echo yes || echo no)"
     printf 'ssh_usb_no=%s\n' "$(present ssh_usb_no && echo yes || echo no)"
+    printf 'guest=%s\n' "$(guest_running && echo running || echo stopped)"
+    printf 'wifi_ssh_guest=%s\n' "$(present wifi_ssh_guest && echo yes || echo no)"
     printf 'wifi_ip=%s\n' "$(wifi_ip)"
     printf 'password_auth=%s\n' "$(password_auth && echo yes || echo no)"
     printf 'wifi_ssh=%s\n' "$(wifi_alive && echo running || echo stopped)"
@@ -309,10 +372,10 @@ import_disk()
         return 1
     fi
     mkdir -p "$DISK" 2>/dev/null || return 1
-    rm -f "$DISK/ssh_on" "$DISK/ssh_no" "$DISK/ssh_usb_no"
+    rm -f "$DISK/ssh_on" "$DISK/ssh_no" "$DISK/ssh_usb_no" "$DISK/wifi_ssh_guest"
     for f in $out; do
         case "$f" in
-        ssh_on|ssh_no|ssh_usb_no) : > "$DISK/$f" ;;
+        ssh_on|ssh_no|ssh_usb_no|wifi_ssh_guest) : > "$DISK/$f" ;;
         esac
     done
     log "disk: imported ${out:-no flags} from $dev"
@@ -372,14 +435,21 @@ status)
 allow)
     case "${2:-}" in
     usb)
-        present ssh_on && exit 0
+        sealed && exit 1
+        if present ssh_on; then
+            guest_running && exit 1
+            exit 0
+        fi
         present ssh_no && exit 1
         present ssh_usb_no && exit 1
+        guest_running && exit 1
         exit 0
         ;;
     wifi)
+        sealed && exit 1
         present ssh_on && exit 0
         present ssh_no && exit 1
+        guest_running && ! present wifi_ssh_guest && exit 1
         exit 0
         ;;
     *)
