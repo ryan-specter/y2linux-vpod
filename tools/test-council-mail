@@ -116,6 +116,14 @@ rc=$?
 [ "$rc" -eq 0 ] || fail "woken tick returned $rc"
 [ -f "$T/ssh.args" ] && fail "a woken tick woke another peer"
 
+# 3d. a lock left by a dead tick is reclaimed instead of wedging the scheduler.
+mkdir -p "$T/firmware/.cache/council/lock"
+echo 999999 >"$T/firmware/.cache/council/lock/pid"
+HOME=$T/home PATH="$T/bin:/usr/bin:/bin" VPOD_COUNCIL_MACHINE=linux VPOD_COUNCIL_DRY=1 \
+	sh "$T/tools/council" tick >"$T/dry" 2>"$T/err"
+grep -q "stale lock" "$T/firmware/.cache/council/council.log" || fail "a dead tick's lock was not reclaimed"
+[ -d "$T/firmware/.cache/council/lock" ] && fail "the reclaimed lock was left behind"
+
 # 4. a newer mail note must not hide the previous tick's question.
 printf '# linux: older tick\n\nQuestion: the open marker\n' >"$T/comms/20261205T050000Z-linux-older.md"
 touch -t 202612050900 "$T/comms/20261205T050000Z-linux-older.md"
