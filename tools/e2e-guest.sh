@@ -18,13 +18,17 @@
 # one manual step it needs. Everything else runs unattended.
 #
 # Usage:
-#   tools/e2e-guest.sh [--host root@ADDR] [--modes "ipod rockbox"]
+#   tools/e2e-guest.sh [--host root@ADDR] [--modes "ipod rockbox"] [--all]
 #                      [--keys "MeqCPB"] [--no-restart] [--timeout S]
 #
 # --host runs every step over SSH (the player's Wi-Fi listener); without it the
 #         script runs on the player itself.
 # --modes  guest selections to test, written to /data/podium/mode. "rockbox"
 #          is the stock build; "rockbox:<id>" names one installed fork.
+# --all    test every guest the player carries: the retail firmware, the stock
+#          Rockbox build, and each installed fork found as /data/podium/disk/
+#          .rockbox-<id>. Discovery happens on the player, so a newly installed
+#          firmware is covered by the next run without editing this script.
 # --keys   the key sequence sent to the guest. Each byte is one press of the
 #          runtime's key list (M menu, C select, B back, F forward, P play,
 #          e/q wheel down/up). Default "MeqCPB".
@@ -39,6 +43,7 @@ set -u
 
 HOST=
 MODES="ipod rockbox"
+ALL=0
 KEYS="MeqCPB"
 RESTART=1
 TIMEOUT=90
@@ -51,6 +56,7 @@ while [ $# -gt 0 ]; do
     case $1 in
     --host) HOST=$2; shift 2 ;;
     --modes) MODES=$2; shift 2 ;;
+    --all) ALL=1; shift ;;
     --keys) KEYS=$2; shift 2 ;;
     --no-restart) RESTART=0; shift ;;
     --timeout) TIMEOUT=$2; shift 2 ;;
@@ -97,6 +103,17 @@ if [ -n "$held" ]; then
         fail "the device lock belongs to another job: $held"
     fi
     echo "e2e-guest: taking over a stale lock: $held"
+fi
+# --all resolves on the player, after the lock, so the list reflects the
+# firmware that is actually installed and cannot be stale in this checkout.
+if [ "$ALL" = 1 ]; then
+    MODES=$(dev 'm="ipod rockbox"; for d in /data/podium/disk/.rockbox-*; do
+                     [ -d "$d" ] || continue
+                     m="$m rockbox:${d##*/.rockbox-}"
+                 done
+                 echo $m')
+    [ -n "$MODES" ] || fail "cannot list the installed guest modes"
+    echo "e2e-guest: --all found: $MODES"
 fi
 LOCK_OWNER="e2e-guest ${MODES%% *} $$"
 
@@ -158,6 +175,15 @@ run_mode() {
     _checks=0 _bad=0
     echo
     echo "== $_mode =="
+    # The bridge log is appended to for the life of the data partition, so a
+    # descriptor anywhere in it may belong to an earlier boot. Everything this
+    # mode claims to have done is read from lines written after this mark.
+    _usb0=$(dev 'wc -l < /data/podium/logs/usb-bridge.log 2>/dev/null' || echo 0)
+    case $_usb0 in *[!0-9]*|'') _usb0=0 ;; esac
+    # The spin guard is logged before it stops a guest, and the emulator log
+    # also outlives a mode, so only lines written during this mode count.
+    _emu0=$(dev 'wc -l < /data/podium/logs/emulator.log 2>/dev/null' || echo 0)
+    case $_emu0 in *[!0-9]*|'') _emu0=0 ;; esac
     if [ "$RESTART" = 1 ]; then
         stop_guest
         stop_conduit
@@ -269,21 +295,41 @@ run_mode() {
     # guards against; the guard logs before it stops one, so look for it.
     _irq1=$(irq_total); case ${_irq1:-0} in *[!0-9]*|'') _irq1=0 ;; esac
     _checks=$((_checks + 1))
-    if dev "grep -q 'is spinning' /data/podium/logs/emulator.log 2>/dev/null" >/dev/null 2>&1; then
+    if dev "tail -n +$((_emu0 + 1)) /data/podium/logs/emulator.log 2>/dev/null | grep -q 'is spinning'" >/dev/null 2>&1; then
         echo "  FAIL  the runtime reported a spinning guest"
         _bad=$((_bad + 1))
     else
         echo "  ok    no spin report (interrupts $_irq0 -> $_irq1)"
     fi
 
-    # USB: a device descriptor in the bridge log is the only proof a computer
-    # enumerated the guest. Without a host on the cable there is nothing to
-    # read, and saying so is more useful than a green tick.
+    # USB: a descriptor written after this mode started is the only proof a
+    # computer enumerated *this* guest. Without a host on the cable there is
+    # nothing to read, and saying so is more useful than a green tick.
     _checks=$((_checks + 1))
-    if dev "grep -q 'device descriptor' /data/podium/logs/usb-bridge.log 2>/dev/null" >/dev/null 2>&1; then
-        echo "  ok    a computer enumerated the guest (bridge log)"
+    _desc=$(dev "tail -n +$((_usb0 + 1)) /data/podium/logs/usb-bridge.log 2>/dev/null | grep -m1 'guest device descriptor'" || true)
+    if [ -n "$_desc" ]; then
+        echo "  ok    a computer enumerated this boot: ${_desc##*guest device descriptor }"
     else
-        echo "  SKIP  USB enumeration: no computer on the cable for this run"
+        echo "  SKIP  USB enumeration: no computer enumerated this boot"
+    fi
+
+    # A guest that answers the host through the bridge reports its SCSI round
+    # trip every five seconds. A slow first data phase is the number an owner
+    # feels as a lagging mount, so it is checked rather than only logged; 100 ms
+    # is ten times the measured ~1.3 ms and still catches a wedged transfer.
+    _checks=$((_checks + 1))
+    _lat=$(dev "tail -n +$((_usb0 + 1)) /data/podium/logs/usb-bridge.log 2>/dev/null | grep 'scsi timing:' | tail -1" || true)
+    _latms=$(printf '%s' "$_lat" | sed -n 's/.*to first data \([0-9][0-9]*\).*/\1/p')
+    if [ -z "$_lat" ]; then
+        echo "  SKIP  SCSI latency: the host sent no commands this boot"
+    elif [ -z "$_latms" ]; then
+        echo "  FAIL  SCSI timing line is unparseable: $_lat"
+        _bad=$((_bad + 1))
+    elif [ "$_latms" -gt 100 ]; then
+        echo "  FAIL  SCSI first-data latency ${_latms} ms exceeds 100 ms"
+        _bad=$((_bad + 1))
+    else
+        echo "  ok    SCSI first-data latency ${_latms} ms"
     fi
 
     echo "  $((_checks - _bad))/$_checks checks passed"

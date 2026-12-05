@@ -1,0 +1,109 @@
+#!/bin/sh
+# panel-shot: capture the player's live panel as a PNG.
+#
+# The panel is the only place a guest's rendering can be seen without a camera:
+# the front end composites the guest's frames into /dev/fb0, so a copy of that
+# buffer is exactly what the owner is looking at. This script reads it (over
+# SSH with --host, or locally on the player) and converts it on the calling
+# machine, because the player has no image tools.
+#
+# Usage:
+#   tools/panel-shot OUT.png [--host root@ADDR] [--width W] [--height H]
+#                    [--bpp 32] [--format bgra]
+#
+# --format is the byte order in one pixel: bgra (the panel's native order),
+#         rgba, or bgrx when alpha is unused. bpp defaults to 32; a 16-bit
+#         panel would need a different reader and is refused rather than
+#         silently misread.
+#
+# Exit status: 0 when a PNG was written, 1 when the framebuffer could not be
+# read, 2 on bad arguments. It never writes to the panel and needs no device
+# lock: reading the framebuffer does not stop or reconfigure a guest.
+set -u
+
+OUT=
+HOST=
+WIDTH=480
+HEIGHT=360
+BPP=32
+FORMAT=bgra
+KEY=${PANEL_KEY:-$HOME/.ssh/y2_ed25519}
+
+usage() {
+    sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
+    exit 2
+}
+
+while [ $# -gt 0 ]; do
+    case $1 in
+    --host) HOST=$2; shift 2 ;;
+    --width) WIDTH=$2; shift 2 ;;
+    --height) HEIGHT=$2; shift 2 ;;
+    --bpp) BPP=$2; shift 2 ;;
+    --format) FORMAT=$2; shift 2 ;;
+    -h|--help) usage ;;
+    -*) echo "panel-shot: unknown option $1" >&2; usage ;;
+    *) OUT=$1; shift ;;
+    esac
+done
+
+[ -n "$OUT" ] || usage
+[ "$BPP" = 32 ] || { echo "panel-shot: only a 32-bit panel is implemented (got $BPP)" >&2; exit 2; }
+case $FORMAT in bgra|rgba|bgrx) : ;; *) echo "panel-shot: unknown --format $FORMAT" >&2; exit 2 ;; esac
+
+BYTES=$((WIDTH * HEIGHT * 4))
+TMP=$(mktemp "${TMPDIR:-/tmp}/panel-shot.XXXXXX") || exit 1
+trap 'rm -f "$TMP"' EXIT HUP INT TERM
+
+# A short read is a failure: a partially copied framebuffer would look like a
+# torn screen rather than a capture fault.
+if [ -n "$HOST" ]; then
+    env -u LD_PRELOAD ssh -i "$KEY" -o ConnectTimeout=8 -o BatchMode=yes "$HOST" \
+        "dd if=/dev/fb0 bs=$BYTES count=1 2>/dev/null" >"$TMP" || exit 1
+else
+    dd if=/dev/fb0 bs="$BYTES" count=1 2>/dev/null >"$TMP" || exit 1
+fi
+GOT=$(wc -c <"$TMP" | tr -d ' ')
+[ "$GOT" = "$BYTES" ] || {
+    echo "panel-shot: read $GOT of $BYTES bytes from /dev/fb0" >&2
+    exit 1
+}
+
+exec python3 - "$TMP" "$OUT" "$WIDTH" "$HEIGHT" "$FORMAT" <<'PY'
+"""Convert a panel framebuffer dump into an 8-bit PNG without Pillow."""
+import struct
+import sys
+import zlib
+
+raw_path, out_path, width, height, fmt = sys.argv[1:6]
+width, height = int(width), int(height)
+raw = open(raw_path, "rb").read()
+
+# One row per PNG scanline, each prefixed with filter type 0 (none). The
+# RGB channel order is chosen by --format: the panel writes BGRA, so a plain
+# copy would swap red and blue.
+rows = []
+for y in range(height):
+    line = raw[y * width * 4:(y + 1) * width * 4]
+    out = bytearray()
+    for x in range(width):
+        b, g, r = line[x * 4], line[x * 4 + 1], line[x * 4 + 2]
+        if fmt == "rgba":
+            r, b = b, r
+        out += bytes((r, g, b))
+    rows.append(b"\x00" + bytes(out))
+
+
+def chunk(tag, data):
+    return (struct.pack(">I", len(data)) + tag + data
+            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+
+
+png = (b"\x89PNG\r\n\x1a\n"
+       + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+       + chunk(b"IDAT", zlib.compress(b"".join(rows), 6))
+       + chunk(b"IEND", b""))
+with open(out_path, "wb") as f:
+    f.write(png)
+print(f"panel-shot: {out_path} ({width}x{height})")
+PY

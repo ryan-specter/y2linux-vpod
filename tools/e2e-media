@@ -1,0 +1,355 @@
+#!/bin/sh
+# e2e-media: the guest's screens, measured, without a hand on the device.
+#
+# The host tests and e2e-guest prove the guest runs and that keys reach it.
+# Neither looks at what the owner looks at, and neither measures what the guest
+# costs. This suite boots the retail firmware, drives its main menu with the
+# same key bytes a button press produces, captures the panel after every step,
+# and records the guest's CPU and the hottest thermal zone while it sits idle.
+#
+# A capture is checked two ways: the PNG must be big enough to be a drawn
+# screen (a blank panel compresses to almost nothing), and two different
+# screens must not produce the same image. That catches a bridge that presents
+# one stale frame forever, which a frame counter alone cannot.
+#
+# Usage:
+#   tools/e2e-media [--host root@ADDR] [--out DIR] [--mode ipod]
+#                   [--idle SECONDS] [--timeout S] [--keep]
+#
+# --out     where the PNGs and a result.txt go (default:
+#           docs/evidence/media-<UTC> when run from the checkout).
+# --idle    how long CPU is sampled at the main menu (default 8 s).
+# --keep    leave the tool's cable-out simulation in place after the run. By
+#           default the cable switch file is removed, which returns the guest
+#           to the state the hardware is in.
+#
+# Exit status: 0 every check passed, 1 a check failed, 2 a setup error. It
+# takes /data/podium/LOCK (a guest restart and the USB cable switch), writes
+# only /run/podium/usb-cable-sim, the key fifo and its own output folder, and
+# never touches a partition, the firmware or the platform daemons.
+set -u
+
+HOST=
+OUT=
+MODE=ipod
+IDLE=8
+TIMEOUT=90
+KEEP=0
+KEY=${E2E_KEY:-$HOME/.ssh/y2_ed25519}
+LOCK=/data/podium/LOCK
+CABLE=/run/podium/usb-cable-sim
+FIFO=/data/podium/run/keys.fifo
+CHECKSUM=
+
+usage() { sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 2; }
+
+while [ $# -gt 0 ]; do
+    case $1 in
+    --host) HOST=$2; shift 2 ;;
+    --out) OUT=$2; shift 2 ;;
+    --mode) MODE=$2; shift 2 ;;
+    --idle) IDLE=$2; shift 2 ;;
+    --timeout) TIMEOUT=$2; shift 2 ;;
+    --keep) KEEP=1; shift ;;
+    -h|--help) usage ;;
+    *) echo "e2e-media: unknown argument $1" >&2; usage ;;
+    esac
+done
+
+# Every device command goes through one place, so a local run and an SSH run
+# take exactly the same path.
+dev() {
+    if [ -n "$HOST" ]; then
+        env -u LD_PRELOAD ssh -i "$KEY" -o ConnectTimeout=8 -o BatchMode=yes \
+            "$HOST" "$@"
+    else
+        sh -c "$*"
+    fi
+}
+
+if [ -n "$HOST" ]; then
+    dev 'test -d /data/podium' >/dev/null 2>&1 || {
+        echo "e2e-media: QUEUED: $HOST is not reachable as a player; nothing attempted"
+        exit 0
+    }
+elif [ ! -d /data/podium ]; then
+    echo "e2e-media: QUEUED: run this on the player or pass --host root@ADDR" >&2
+    exit 0
+fi
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+if [ -z "$OUT" ]; then
+    OUT="$HERE/../docs/evidence/media-$(date -u +%Y%m%d-%H%M%S)"
+fi
+mkdir -p "$OUT" || exit 2
+RESULT="$OUT/result.txt"
+: >"$RESULT"
+note() { echo "$*" | tee -a "$RESULT"; }
+
+checks=0
+bad=0
+ok() { checks=$((checks + 1)); note "  ok    $*"; }
+bad_check() { checks=$((checks + 1)); bad=$((bad + 1)); note "  FAIL  $*"; }
+
+# The lock is what keeps two jobs from restarting the guest at once. A lock
+# younger than 30 minutes belongs to someone else.
+now=$(date +%s)
+held=$(dev 'cat /data/podium/LOCK 2>/dev/null' || true)
+if [ -n "$held" ]; then
+    set -- $held
+    at=${3:-0}
+    case $at in *[!0-9]*) at=0 ;; esac
+    if [ $((now - at)) -lt 1800 ]; then
+        echo "e2e-media: the device lock belongs to another job: $held" >&2
+        exit 2
+    fi
+    echo "e2e-media: taking over a stale lock: $held"
+fi
+dev "echo 'e2e-media $MODE $$ $now' > $LOCK" >/dev/null || {
+    echo "e2e-media: cannot take the lock" >&2
+    exit 2
+}
+
+cleanup() {
+    if [ "$KEEP" = 0 ]; then
+        dev "rm -f $CABLE" >/dev/null 2>&1 || true
+    fi
+    dev "rm -f $LOCK" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT HUP INT TERM
+
+# ---- the device's own numbers -------------------------------------------
+
+frames() {
+    dev "grep -o 'presents [0-9]*' /data/podium/run/runner.log 2>/dev/null | tail -1 | cut -d' ' -f2" || true
+}
+guest_pid() { dev 'pidof runner-y2 2>/dev/null | cut -d" " -f1' || true; }
+# CPU busy percent from /proc/stat over the given window. The guest runs in
+# this kernel's user time, so this is the guest's own cost plus the runtime's.
+cpu_busy() {
+    dev "a=\$(head -1 /proc/stat); sleep $1; b=\$(head -1 /proc/stat);
+         set -- \$a; shift; ia=\$4; ta=0; for v in \$@; do ta=\$((ta+v)); done
+         set -- \$b; shift; ib=\$4; tb=0; for v in \$@; do tb=\$((tb+v)); done
+         echo \$(( (tb-ta-ib+ia) * 100 / (tb-ta) ))" 2>/dev/null || true
+}
+# Hottest zone in whole degrees Celsius; the board reports millidegrees.
+temp_c() {
+    dev 'for f in /sys/class/thermal/thermal_zone*/temp; do cat $f 2>/dev/null; done |
+         sort -n | tail -1' 2>/dev/null | awk '{ if ($1 > 1000) printf "%d", $1/1000; else printf "%d", $1 }'
+}
+
+key() { dev "printf '%s' '$1' > $FIFO" >/dev/null 2>&1 || true; }
+# A letter alone is a press with no release, which the front end treats as a
+# held key (and a held Menu leaves the guest). Every letter is a pair.
+tap() { key "$1"; sleep 1; key "$(echo "$1" | tr 'A-Z' 'a-z')"; sleep 1; }
+
+# Grab one frame; quiet and unchecked, for the navigation loop that captures
+# several times per step.
+capture() {
+    _name=$1
+    if [ -n "$HOST" ]; then
+        "$HERE/panel-shot" "$OUT/$_name.png" --host "$HOST" >/dev/null 2>&1
+    else
+        "$HERE/panel-shot" "$OUT/$_name.png" >/dev/null 2>&1
+    fi
+}
+
+# The y of the selection bar, in rows of the menu's text grid (24 px at the
+# firmware's 240-line layout). A frame with no bar prints -1. This is how the
+# suite knows which row it is about to open instead of counting wheel steps
+# from a cursor position it cannot see.
+panel_row() {
+    python3 - "$1" <<'PY'
+import struct
+import sys
+import zlib
+
+data = open(sys.argv[1], "rb").read()
+i, width, height, idat = 8, 0, 0, b""
+while i < len(data):
+    length = struct.unpack(">I", data[i:i + 4])[0]
+    tag, body = data[i + 4:i + 8], data[i + 8:i + 8 + length]
+    i += 12 + length
+    if tag == b"IHDR":
+        width, height = struct.unpack(">II", body[:8])
+    elif tag == b"IDAT":
+        idat += body
+
+raw = zlib.decompress(idat)
+stride = width * 3 + 1          # our writer uses filter 0 on every row
+bar = -1
+for y in range(height):
+    row = raw[y * stride + 1:(y + 1) * stride]
+    blue = sum(1 for x in range(width)
+               if row[x * 3 + 2] > 180 and row[x * 3] < 90 and row[x * 3 + 1] > 80)
+    if blue > width // 3:
+        bar = y               # the first row of the bar is its top edge
+        break
+print(-1 if bar < 0 else bar * 240 // height // 24)
+PY
+}
+
+# Walk the wheel to the top, then down to the wanted row, checking the bar
+# after every step. The cursor is not where the last screen left it (a fresh
+# retail boot starts on Photos), so a count of steps would land on the wrong
+# entry; this reads the screen instead.
+goto_row() {
+    _want=$1 _i=0 _steps=0
+    while [ "$_i" -lt 8 ]; do key q; sleep 1; _i=$((_i + 1)); done
+    capture _nav
+    _row=$(panel_row "$OUT/_nav.png")
+    while [ "$_row" != "$_want" ] && [ "$_steps" -lt 8 ]; do
+        if [ "$_row" -lt "$_want" ]; then key e; else key q; fi
+        sleep 1; _steps=$((_steps + 1))
+        capture _nav
+        _row=$(panel_row "$OUT/_nav.png")
+    done
+    [ "$_row" = "$_want" ]
+}
+
+# Open the row the panel says is selected. Select is sent as a press and a
+# release; a press that lands during the menu's own animation can be dropped,
+# so the frame before and after are compared and the press is repeated once.
+# Only a changed frame counts as opened, so a highlighted row can never pass
+# for its submenu.
+open_row() {
+    goto_row "$1" || return 1
+    # A wheel step animates the highlight, so a frame taken immediately after
+    # one differs from the settled menu and would "prove" that Select opened
+    # something. Wait for two identical frames before pressing.
+    _tries=0
+    sleep 2
+    capture _open_pre
+    while [ "$_tries" -lt 5 ]; do
+        sleep 2
+        capture _open_pre2
+        cmp -s "$OUT/_open_pre.png" "$OUT/_open_pre2.png" && break
+        mv "$OUT/_open_pre2.png" "$OUT/_open_pre.png"
+        _tries=$((_tries + 1))
+    done
+    tap C
+    sleep 2
+    capture _open_post
+    if cmp -s "$OUT/_open_pre.png" "$OUT/_open_post.png"; then
+        tap C
+        sleep 2
+        capture _open_post
+    fi
+    ! cmp -s "$OUT/_open_pre.png" "$OUT/_open_post.png"
+}
+
+shot() {
+    _name=$1
+    capture "$_name" || { bad_check "capture $_name"; return 1; }
+    _bytes=$(wc -c <"$OUT/$_name.png" | tr -d ' ')
+    # A drawn iPod screen is tens of KB of PNG; a blank or single-colour panel
+    # compresses to a few hundred bytes.
+    if [ "$_bytes" -lt 2000 ]; then
+        bad_check "$_name looks blank (${_bytes} B)"
+        return 1
+    fi
+    ok "$_name captured (${_bytes} B)"
+    return 0
+}
+
+# Two screens that differ in content must not produce the same file. The same
+# encoder runs on both, so identical bytes mean identical pixels.
+differ() {
+    if cmp -s "$OUT/$1.png" "$OUT/$2.png"; then
+        bad_check "$1 and $2 are the same screen"
+    else
+        ok "$1 and $2 differ"
+    fi
+}
+
+# ---- boot ----------------------------------------------------------------
+
+echo "e2e-media: mode=$MODE out=$OUT"
+for p in podium-emulator runner-y2 aplay; do
+    dev "for d in /proc/[0-9]*; do
+            [ \"\$(cat \$d/comm 2>/dev/null)\" = $p ] && kill -9 \${d#/proc/} 2>/dev/null
+         done" >/dev/null 2>&1 || true
+done
+dev '/etc/init.d/S90conduit stop >/dev/null 2>&1' >/dev/null 2>&1 || true
+dev 'rm -f /data/podium/run/runner.log' >/dev/null 2>&1 || true
+dev "printf '%s' '$MODE' > /data/podium/mode" >/dev/null || { echo "e2e-media: cannot write the mode" >&2; exit 2; }
+dev '/etc/init.d/S90conduit start </dev/null >/dev/null 2>&1' >/dev/null 2>&1 || true
+
+i=0; f=0
+while [ "$i" -lt "$TIMEOUT" ]; do
+    sleep 1; i=$((i + 1)); f=$(frames); f=${f:-0}
+    case $f in *[!0-9]*|'') f=0 ;; esac
+    [ "$f" -gt 0 ] && break
+done
+[ "$f" -gt 0 ] || { echo "e2e-media: no frame after ${TIMEOUT}s" >&2; exit 1; }
+ok "first frame after ${i}s (presents $f, pid $(guest_pid))"
+
+# The computer is on the cable in this lab, and the retail firmware then shows
+# its "Do not disconnect" screen instead of its menu. A real owner unplugs to
+# use the player; the cable switch does the same for the guest without a hand.
+dev "printf 0 > $CABLE" >/dev/null 2>&1 || true
+sleep 3
+
+# ---- menu and screens ----------------------------------------------------
+
+# Main menu rows as the bar reads them: 1 Music, 2 Photos, 3 Videos,
+# 4 Extras, 5 Settings, 6 Shuffle Songs. (The bar sits one text row below the
+# title, so the first entry is 1, not 0.) Every screen below is opened from a
+# row the panel itself confirms, so a cursor that starts on Photos cannot
+# silently turn the Photos check into a Music check.
+if goto_row 1; then ok "the menu bar reached row 1 (Music)"; else bad_check "could not reach row 1"; fi
+shot 01-main-menu
+
+if open_row 2; then ok "Photos opened (the screen changed)"; else bad_check "Photos did not open"; fi
+shot 02-photos
+differ 01-main-menu 02-photos
+tap M          # leave Photos; the menu is what the row walk must start on
+
+if open_row 3; then ok "Videos opened (the screen changed)"; else bad_check "Videos did not open"; fi
+shot 03-videos
+differ 01-main-menu 03-videos
+tap M          # leave Videos
+
+if goto_row 1; then ok "the menu bar reached row 1 again"; else bad_check "could not return to row 1"; fi
+capture 06-home-again
+if cmp -s "$OUT/01-main-menu.png" "$OUT/06-home-again.png"; then
+    ok "returning to row 1 reproduces the first main-menu frame exactly"
+else
+    bad_check "the same row produced a different frame"
+fi
+if open_row 1; then ok "Music opened (the screen changed)"; else bad_check "Music did not open"; fi
+shot 04-music
+differ 01-main-menu 04-music
+tap M          # back to the menu, where idle and wake are measured
+
+# ---- what an idle guest costs -------------------------------------------
+
+busy=$(cpu_busy "$IDLE"); busy=${busy:-999}
+temp=$(temp_c); temp=${temp:-999}
+note "  ..    idle: CPU ${busy}% over ${IDLE}s, hottest zone ${temp} C"
+# The interpreter is the guest's CPU, so 100% is one full core. The retail
+# firmware idles far below that (measured 13% on this board); 60% catches a
+# spin that has not yet tripped the runtime's own guard.
+if [ "$busy" -lt 60 ]; then ok "idle CPU ${busy}% is below 60%"; else bad_check "idle CPU ${busy}% at or above 60%"; fi
+if [ "$temp" -lt 65 ]; then ok "hottest zone ${temp} C is below 65 C"; else bad_check "hottest zone ${temp} C at or above 65 C"; fi
+
+# ---- wake from an idle screen -------------------------------------------
+# The firmware turns its own backlight off after its timeout. A key must bring
+# the screen back; the time to the next presented frame is the wake latency an
+# owner feels.
+sleep 3
+t0=$(date +%s)
+tap e
+woke=0; j=0
+while [ "$j" -lt 10 ]; do
+    sleep 1; j=$((j + 1))
+    p=$(frames); p=${p:-0}
+    case $p in *[!0-9]*|'') p=0 ;; esac
+    [ "$p" -gt "$f" ] && { woke=1; break; }
+done
+t1=$(date +%s)
+if [ "$woke" = 1 ]; then ok "a key repainted the guest in $((t1 - t0))s"; else bad_check "no repaint after a key for 10s"; fi
+
+note ""
+note "e2e-media: $((checks - bad))/$checks checks passed; images in $OUT"
+[ "$bad" -eq 0 ]

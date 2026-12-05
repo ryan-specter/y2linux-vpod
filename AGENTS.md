@@ -91,8 +91,10 @@ We are writing this codebase to be read and overseen by humans.
 - Large binaries live outside git (`firmware/.cache/`, `firmware/out/`).
 
 ## 6. Build and verification
-- Reproducible entry points only: `firmware/build-package.py`, `tools/y2` and
-  `tools/test-all` (the automated host/build/live test runner).
+- Reproducible entry points only: `firmware/build-package.py`, `tools/y2`,
+  `tools/test-all` (the automated host/build/live test runner), and
+  `tools/e2e-guest` / `tools/e2e-media` (the guest suites: firmware boots, keys,
+  panel captures and power, with `tools/panel-shot` as the capture primitive).
 - A change is done when its smallest relevant check passes (hash check, ext4
   check, syntax check, build). Report what was not checked.
 
@@ -220,6 +222,39 @@ cannot be delivered stays in `comms/` and names the reason. Never put a
 credential in a note.
 
 ### Handoff log (newest first; one line per change that is live on the player)
+
+- 2026-12-05 14:1x Buffy (Linux + Y2 over Wi-Fi SSH; **no binary deployed, no
+  flash**; the suites take and release `/data/podium/LOCK` themselves): **the
+  guest's own screens are now a test, and the test reads the panel instead of
+  counting key presses.** `tools/panel-shot` copies `/dev/fb0` (480x360,
+  32-bit, stride 1920) to a PNG from any host over SSH. `tools/e2e-media` boots
+  the retail firmware, finds the selected row by decoding the highlight bar out
+  of the frame, opens Music/Photos/Videos from that row, requires a *stable*
+  before-frame and then a different frame after Select (an animation settle is
+  what makes this honest: the first version passed a highlighted menu off as
+  the Photos screen), and records idle CPU, the hottest zone and the repaint
+  after a key. `tools/e2e-guest` gains `--all` (discovers `ipod`, `rockbox` and
+  every installed `.rockbox-<id>` on the player), a per-boot USB check (only a
+  descriptor written after the boot counts; it used to grep a log that outlives
+  a boot), a SCSI first-data latency check (fails above 100 ms) and a per-boot
+  spin check (the old one could fail on a previous boot's line). Checks:
+  `sh -n` on both scripts; `tools/e2e-media` **17/17**, idle **11% CPU**,
+  hottest **46 C**, repaint **4 s**; `tools/e2e-guest --all` found
+  `ipod rockbox rockbox:podbox rockbox:rockpod`. Panel evidence:
+  `docs/evidence/media-20261205-141342/`: Photos lists only Slideshow
+  Settings/TV Out/TV Signal, Videos lists Video Playlists/Movies/Music
+  Videos/Video Podcasts/Video Settings, Music lists Playlists/Artists/Albums/…
+  The volume has no `Photos/Photo Database` and no movie entry, so nothing
+  plays yet. With a computer on the cable the retail firmware sits on "Do not
+  disconnect"; `/run/podium/usb-cable-sim` = 0 returns it to its menu, which is
+  what the suite uses. **Seen once, not reproduced:** entering Videos drew "The
+  currently attached accessory is not supported by this iPod" over the menu
+  while the emulated FM remote was attached and keys had been sent without
+  their releases; the same path with the remote attached and press/release key
+  pairs opened Videos normally, so it is recorded as a transient, not a fix.
+  **Not verified:** photo display or slideshow with real content, video
+  playback and its decode cost, platform suspend/resume (only the repaint is
+  timed), battery drain over a run, and any Windows host.
 
 - 2026-12-05 12:1x Buffy (live on the Y2 over Wi-Fi SSH; lock taken and
   released; **deployed** `/usr/bin/podium-msc` md5

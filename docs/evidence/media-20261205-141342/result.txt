@@ -1,0 +1,20 @@
+  ok    first frame after 8s (presents 4, pid 8643)
+  ok    the menu bar reached row 1 (Music)
+  ok    01-main-menu captured (34944 B)
+  ok    Photos opened (the screen changed)
+  ok    02-photos captured (23299 B)
+  ok    01-main-menu and 02-photos differ
+  ok    Videos opened (the screen changed)
+  ok    03-videos captured (42923 B)
+  ok    01-main-menu and 03-videos differ
+  ok    the menu bar reached row 1 again
+  ok    returning to row 1 reproduces the first main-menu frame exactly
+  ok    Music opened (the screen changed)
+  ok    04-music captured (44134 B)
+  ok    01-main-menu and 04-music differ
+  ..    idle: CPU 11% over 8s, hottest zone 46 C
+  ok    idle CPU 11% is below 60%
+  ok    hottest zone 46 C is below 65 C
+  ok    a key repainted the guest in 4s
+
+e2e-media: 17/17 checks passed; images in /home/deck/Downloads/iPod Classic 7G OS on Innioasis Y2 atop Y2Linux instead of reborn with ability to add patches and tweaks in a cydia like fashion to iPod OS and support for 360p resolution with upscaling of assets/tools/../docs/evidence/media-20261205-141342
