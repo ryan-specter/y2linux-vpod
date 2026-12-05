@@ -1,0 +1,69 @@
+#!/bin/sh
+# mac-ipod-check: report what macOS sees of the connected vPod, without
+# depending on a human-granted UI permission.
+#
+# The kernel and disk layers need no TCC grant: a mounted IPOD volume, the
+# Apple iPod SCSI driver and the device's INQUIRY identity are all readable
+# from a normal SSH session. The Finder/Music *UI* tree needs Accessibility
+# (error -1728) and screenshots need Screen Recording; both are optional here.
+# When either is denied this script prints one line naming the exact privacy
+# entry and still exits 0, so a timer or daemon calling it keeps running
+# instead of stalling on a dialog or crash-looping.
+#
+# Usage: mac-ipod-check [--ui]
+#   --ui   also try the Finder UI tree (may report ui=blocked)
+# Exit: 0 always for a completed report, 2 for bad usage.
+
+set -u
+MOUNT=/Volumes/IPOD
+WANT_UI=0
+[ "${1:-}" = "--ui" ] && WANT_UI=1
+
+say() { printf '%s\n' "$*"; }
+
+say "utc=$(date -u +%FT%TZ)"
+if [ -d "$MOUNT" ] && mount | grep -q "on $MOUNT "; then
+    say "volume=mounted path=$MOUNT"
+else
+    say "volume=absent path=$MOUNT"
+fi
+
+# The whole-disk node and its APM children come from the guest's SCSI LUN.
+disk=$(diskutil list 2>/dev/null | awk '/Apple_HFS +IPOD/ {print $NF; exit}')
+say "disk=${disk:-none}"
+
+# com_apple_driver_iPodSBC is the Apple SCSI driver that makes the volume an
+# iPod rather than a generic USB disk. Its presence is kernel-side evidence.
+if ioreg -w0 -l -c com_apple_driver_iPodSBC 2>/dev/null | grep -q "Product Identification"; then
+    say "ipod_driver=present"
+else
+    say "ipod_driver=absent"
+fi
+
+if [ -f "$MOUNT/iPod_Control/iTunes/iTunesDB" ]; then
+    hdr=$(xxd -l 4 -p "$MOUNT/iPod_Control/iTunes/iTunesDB" 2>/dev/null)
+    say "itunesdb=${hdr:-unreadable}"
+else
+    say "itunesdb=absent"
+fi
+
+[ "$WANT_UI" = 1 ] || exit 0
+
+# UI automation is best-effort. `with timeout` is native AppleScript, so a
+# missing Accessibility grant cannot block the caller.
+ui=$(osascript \
+    -e 'with timeout of 4 seconds' \
+    -e 'tell application "System Events" to tell process "Finder" to get name of window 1' \
+    -e 'end timeout' 2>&1)
+case "$ui" in
+*"-1728"*|*"assistive access"*)
+    say "ui=blocked permission=Accessibility entry=sshd-keygen-wrapper (System Settings > Privacy & Security > Accessibility)"
+    ;;
+*"-1743"*|*"not allowed to send Apple events"*)
+    say "ui=blocked permission=Automation entry=sshd-keygen-wrapper -> System Events (System Settings > Privacy & Security > Automation)"
+    ;;
+*)
+    say "ui=ok window=$ui"
+    ;;
+esac
+exit 0
