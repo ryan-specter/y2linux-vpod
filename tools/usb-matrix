@@ -313,7 +313,13 @@ case "$MODE" in
 physical)
 	"$HERE/player-presence" --local >/dev/null 2>&1 || {
 		"$HERE/player-presence" --local 2>&1 | sed 's/^/usb-matrix: /'
-		queue_notice "physical pass needs the Y2 on this host"
+		# Name the host that can run it instead of treating "not here" as
+		# "nowhere": the Mac may forward the cable job to the Linux box.
+		found=$("$HERE/player-presence" --find 2>&1)
+		printf '%s\n' "$found" | sed 's/^/usb-matrix: /'
+		holder=$(printf '%s\n' "$found" | sed -n 's/^HOLDER=//p' | head -1)
+		case $holder in ''|none) holder=none ;; esac
+		queue_notice "physical pass needs the Y2 on this host; holder=${holder}"
 	}
 	;;
 *)
