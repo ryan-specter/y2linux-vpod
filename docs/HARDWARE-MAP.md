@@ -43,6 +43,13 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0xC50001BC` | ENDPTCOMPLETE | W1C completion bits; OUT bit n, IN bit 16+n | code | `ENDPTCOMPLETE` in `firmware/runner/dev_arc.c` |
 | `0x30000000` | BCM2722 host ports | write/read pointer, data port and control for two ports, 64 KB apart; all chip memory and every display call goes through them | code | `0x30000000: a write pointer` in `firmware/runner/dev_bcm.c` |
 | `0x10000400` | VideoCore doorbell (chip address) | reached through the data port; the GL command FIFO flush writes 0xA5A50002 here after updating its 24 KB ring | doc | `**`0xA5A50002`** (literal `0x27f00c`) to chip address` in `docs/RENDERING-PATHS.md` |
+| `0x10000000` | DRAM (Video guest) | 64 MiB; bit 26 is an alias (0x14000000 is the same memory) and the firmware forms both forms | code | `ALIAS_BIT26 0x04000000u` in `firmware/runner/machine.c` |
+| `0x90000000` | DRAM uncached alias | bit 31 set: the same DRAM without caching; 44 firmware sites form it with orr #0x80000000 | code | `ALIAS_UNCACHED 0x80000000u` in `firmware/runner/machine.c` |
+| `0xF000F000` | remap unit | logical then physical word per window; slot 3 (+0x18/+0x1c) puts the last MiB of DRAM at 0x18000000 | code | `0xf000f000u` in `firmware/runner/dev_soc.c` |
+| `0x4001FF1C` | boot handoff pointer | "IsyS" at 0x4001ff18, then the address of the handoff block (0x4001fe00) | code | `0x4001ff1c` in `firmware/runner/machine.c` |
+| `0x4001FEE0` | handoff SDRAM size | bytes of DRAM at block +0xe0, read at firmware 0x13e8; 64-128 MiB encodes as 64 MiB and 128 MiB or more panics | code | `SDRAM size` in `firmware/runner/machine.c` |
+| `0x40006000` | memory layout descriptor | 0x90 bytes in IRAM: +0x20 DRAM total, +0x24/+0x28 heap floor, +0x2c twelve exception stacks; saved to DRAM 0x14983060 | doc | `0x40006000` in `docs/MEMORY-EXTENSION.md` |
+| `0x18000000` | top-MiB window | 1 MiB logical window onto the last MiB of DRAM, set up by firmware 0xdf0c0 and 0xdaab8; not mapped by the runner today | doc | `0x18000000` in `docs/MEMORY-EXTENSION.md` |
 
 ## Register bits that change behaviour
 
