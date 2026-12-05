@@ -46,6 +46,9 @@ Linux)
 	;;
 *) DEF_MACHINE=unknown ;;
 esac
+# cron and systemd start us with almost no environment; the agent CLIs and the
+# key paths below are relative to HOME, so it must never be empty under set -u.
+HOME=${HOME:-/root}
 MACHINE=${VPOD_COUNCIL_MACHINE:-$DEF_MACHINE}
 MINUTES=${VPOD_COUNCIL_MINUTES:-30}
 LOCK="$STATE/lock"
@@ -105,33 +108,32 @@ next_task() {
 	grep -vE '^[[:space:]]*(#|$)' "$TASKS" 2>/dev/null
 }
 
-# One SSH command that actually works on this machine's outbound paths.
+# One peer per tick, so the loop is circular without ping-ponging: the Linux
+# host alternates between the Mac and the player (which cannot reach out at
+# all), the Mac calls the Linux host, and the player leaves a request file a
+# host reads. Each connection is key-only and bounded.
 trigger_peer() {
 	[ "${VPOD_COUNCIL_PEER:-}" = 1 ] && return 0
-	local target
 	case $MACHINE in
-	linux) target=mac ;;
-	mac) target=linux ;;
-	*) target= ;;
+	linux) if [ $((counter % 2)) -eq 0 ]; then peer=mac; else peer=player; fi ;;
+	mac) peer=linux ;;
+	*) peer=none ;;
 	esac
-	if [ -z "$target" ]; then
-		# The player cannot reach a host; leave a request a host will read.
-		printf '%s %s asks for a tick\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MACHINE" \
-			> "$COMMS/peer-request-$MACHINE"
-		log "peer request written (no outbound ssh from $MACHINE)"
-		return 0
-	fi
-	# Pull channel: hosts reach the player, and each other, by key.
-	if [ "$target" = mac ]; then
-		VPOD_COUNCIL_PEER=1 timeout 900 ssh -o BatchMode=yes -o ConnectTimeout=8 \
-			-i "$HOME/.ssh/mac_ed25519" ryan@192.168.1.173 \
-			'cd ~/y2linux-vpod && tools/council tick' >> "$LOG" 2>&1
-	else
-		VPOD_COUNCIL_PEER=1 timeout 900 ssh -o BatchMode=yes -o ConnectTimeout=8 \
-			-i "$HOME/.ssh/y2_ed25519" root@192.168.1.108 \
-			'/data/podium/bin/council tick' >> "$LOG" 2>&1
-	fi
-	log "peer $target tick returned $?"
+	case $peer in
+	mac) VPOD_COUNCIL_PEER=1 timeout 900 ssh -o BatchMode=yes -o ConnectTimeout=8 \
+		-i "$HOME/.ssh/mac_ed25519" ryan@192.168.1.173 \
+		'cd ~/y2linux-vpod && tools/council tick' >> "$LOG" 2>&1 ;;
+	linux) VPOD_COUNCIL_PEER=1 timeout 900 ssh -o BatchMode=yes -o ConnectTimeout=8 \
+		-i "$HOME/.ssh/iridium_linux_ed25519" deck@192.168.1.253 \
+		'cd ~/iridium && tools/council tick' >> "$LOG" 2>&1 ;;
+	player) VPOD_COUNCIL_PEER=1 timeout 900 ssh -o BatchMode=yes -o ConnectTimeout=8 \
+		-i "$HOME/.ssh/y2_ed25519" root@192.168.1.108 \
+		'/data/podium/bin/council tick' >> "$LOG" 2>&1 ;;
+	*) printf '%s %s asks for a tick\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MACHINE" \
+		> "$COMMS/peer-request-$MACHINE"
+		log "peer request written (no outbound ssh to a host from $MACHINE)" ;;
+	esac
+	[ "$peer" = none ] || log "peer $peer tick returned $?"
 }
 
 run_agent() {
