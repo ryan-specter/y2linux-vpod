@@ -102,6 +102,15 @@ not patched to make our side easier (docs/COMPATIBILITY-LAYER.md).
 EOF
 		;;
 	esac
+	# House rule that outlives any single task: an unattended session runs while
+	# someone may be asleep in the next room.
+	cat <<'EOF'
+
+House rules: audio played through the player during a test stays at low volume;
+a test that needs audible output says why in comms/ and uses the quietest level
+that proves the result. Never flash, repartition or write a protected partition
+without the owner's explicit go-ahead for that action.
+EOF
 }
 
 next_task() {
