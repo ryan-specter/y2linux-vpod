@@ -145,11 +145,7 @@ trigger_peer() {
 	fi
 	host=$(peer_host "$peer") || { log "peer $peer has no address"; return 0; }
 	key=$(peer_key "$peer") || { log "peer $peer has no key"; return 0; }
-	case $peer in
-	mac) remote='cd ~/y2linux-vpod && tools/council tick' ;;
-	linux) remote='cd ~/iridium && tools/council tick' ;;
-	player) remote='/data/podium/bin/council tick' ;;
-	esac
+	remote=$(peer_tick "$peer") || { log "peer $peer has no tick command"; return 0; }
 	VPOD_COUNCIL_PEER=1 timeout 900 ssh -o BatchMode=yes -o ConnectTimeout=8 \
 		-o IdentitiesOnly=yes -i "$key" "$host" "$remote" >> "$LOG" 2>&1
 	log "peer $peer tick returned $?"
@@ -300,7 +296,7 @@ cmd_install() {
 Description=Iridium council tick
 [Service]
 Type=oneshot
-ExecStart=$HERE/council tick --jitter
+ExecStart="$HERE/council" tick --jitter
 Nice=10
 EOF
 		cat > "$HOME/.config/systemd/user/vpod-council.timer" <<EOF
@@ -388,6 +384,9 @@ cmd_doctor() {
 	printf 'machine=%s os=%s claude=%s\n' "$MACHINE" "$(uname -s)" \
 		"$(command -v claude || echo none)"
 	for name in $(peer_all); do
+		# Probing this machine over its own Wi-Fi address with a key another
+		# machine holds would always say "unreachable"; report it as local.
+		[ "$name" = "$MACHINE" ] && { echo "$name local"; continue; }
 		host=$(peer_host "$name") || continue
 		key=$(peer_key "$name") || continue
 		if timeout 10 ssh -o BatchMode=yes -o ConnectTimeout=6 -o IdentitiesOnly=yes \

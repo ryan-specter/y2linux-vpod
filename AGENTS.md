@@ -198,6 +198,28 @@ credential in a note.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-05 05:2x Buffy (repository + Linux scheduler + Mac tree; player still
+  offline; third audit pass): **the Linux timer can now actually start a tick.**
+  Its unit carried an unquoted `ExecStart=/home/deck/Downloads/iPod Classic 7G…`
+  so systemd tried to exec `/home/deck/Downloads/iPod` and every scheduled run
+  died with 203/EXEC; manual ticks were the only ones that ever ran. The unit is
+  written as `ExecStart="$HERE/council" tick --jitter`, reinstalled and
+  daemon-reloaded, and `systemctl --user show` now parses the full path (see the
+  entry's check below). A woken peer no longer wakes another one back:
+  `tools/peers` owns the remote tick command and stamps `VPOD_COUNCIL_PEER=1`,
+  so each scheduled run is one hop. `council doctor` reports its own machine as
+  local instead of probing a Wi-Fi address with a key it does not hold, and a
+  bare `mailbox mark` at a terminal asks for names instead of blocking on stdin.
+  Both new checks are now part of the automated suite:
+  `firmware/poc/tests/test-council-mail.sh` and `test-mailbox.sh` run under
+  `tools/test-all` (2/2 passed with `--only`). The Mac's three saved tick notes
+  from 02xx/03xx are committed; one 04:31 Mac note was deleted during the sync
+  before it was committed and is not in the record. **Not verified:** a real
+  agent tick answering a live note (the next timer run will use the fixed
+  unit, but it was not waited for), and anything on the player, which has no
+  `mailbox`, `council` or `peers` and whose cron path `/data/podium/bin/council`
+  does not exist yet.
+
 - 2026-12-05 05:1x Buffy (repository + Mac tree; player still offline; second
   audit pass): **peer wake actually fires now, and a host with no agent cannot
   eat the mail.** The second audit found the `tools/peers` source line was never

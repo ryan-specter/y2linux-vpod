@@ -43,3 +43,15 @@ peer_key() {
 }
 
 peer_all() { echo "linux mac player"; }
+
+# peer_tick prints the remote command that runs one scheduled session. It owns
+# the checkout path as well as the address, and stamps the wake flag so a woken
+# peer does not wake another one back (bounded to one hop per scheduled run).
+peer_tick() {
+	case $1 in
+	mac) echo "cd ~/y2linux-vpod && VPOD_COUNCIL_PEER=1 tools/council tick" ;;
+	linux) echo "cd ~/iridium && VPOD_COUNCIL_PEER=1 tools/council tick" ;;
+	player) echo "VPOD_COUNCIL_PEER=1 /data/podium/bin/council tick" ;;
+	*) return 1 ;;
+	esac
+}

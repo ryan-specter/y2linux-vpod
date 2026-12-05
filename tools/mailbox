@@ -175,10 +175,14 @@ cmd_inbox() {
 	else
 		echo "no notes for $MACHINE" >&2
 	fi
+	rm -f "$list" "$out"
 }
 
 # mark records the notes the caller read with --peek, after its work succeeded.
 cmd_mark() {
+	# A bare `mark` at a terminal would wait on stdin forever; ask for the names
+	# or --all instead.
+	if [ $# -eq 0 ] && [ -t 0 ]; then usage; fi
 	[ -f "$seen" ] || : >"$seen"
 	if [ "${1:-}" = "--all" ]; then
 		for f in "$COMMS"/*-to-"$MACHINE"*.md; do
