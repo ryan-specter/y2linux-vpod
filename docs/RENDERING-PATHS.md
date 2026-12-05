@@ -19,7 +19,7 @@ accelerator can take over without changing what the firmware produces.
 | 2D UI (fills, images, glyphs, outlines) | ARM, software, RGB565 in a DRAM back buffer | frame flush: surface write + *present* | works: `dev_bcm.c` models create and present |
 | Artwork scaling | ARM, software (`0x186420`) | same frame flush | works (part of the 2D frame) |
 | 3D (OpenGL ES 2.0 front end) | ARM records commands; the VideoCore executes them | command FIFO in chip memory + doorbell `0xA5A50002` | **does not work**: nothing executes the FIFO, and the doorbell resets the model's interface |
-| Video playback | VideoCore programs (`h264dec.vll`, …) | text commands + overlay region | not traced here (see `RUNTIME-HAL.md` §4) |
+| Video playback | VideoCore programs (`h264dec.vll`, …) | text commands + overlay region | does not work: the model runs no VideoCore program; see `VIDEO-PIPELINE.md` |
 
 **Narrowest interface for 2D:** the VideoCore display channel: *create surface*
 (opcode 8), the bulk write of the changed rows, and *present* (opcode 3).
