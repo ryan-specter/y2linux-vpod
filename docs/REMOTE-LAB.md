@@ -26,14 +26,34 @@ without going through the Linux workstation.
 
 - Linux Claude Code: `/home/deck/.local/bin/claude` (2.1.337).
 - Mac Claude Code: `~/.local/bin/claude` (2.1.337), installed with the native
-  installer; `~/.zshenv` puts `~/.local/bin` on the non-interactive path. The
-  Mac copy is installed but not signed in: `claude -p` returns `Not logged in ·
-  Please run /login`. Run `claude` once at the Mac's desktop and complete the
-  browser sign-in; the login is user-specific and is not copied from the Linux.
-- Freebuff: the Linux AppImage and the Mac `/Applications/Freebuff.app` are GUI
-  clients. The Mac can drive the Linux workstation's Claude CLI over SSH with
-  `ssh iridium-linux '~/.local/bin/claude -p "..."'`; there is no headless
-  Freebuff command to run over SSH.
+  installer; `~/.zshenv` puts `~/.local/bin` on the non-interactive path. It is
+  signed in. On macOS the credential lives in the login keychain (generic
+  password, service `Claude Code-credentials`, account `ryan`), not in a dotfile,
+  and **an SSH session starts with that keychain locked**, which is why the CLI
+  answers `Not logged in · Please run /login` over SSH even though the desktop is
+  signed in. Unlock it once per session and the same command reaches the API:
+
+  ```sh
+  ssh mac 'read -r P; security unlock-keychain -p "$P" \
+      ~/Library/Keychains/login.keychain-db' < /path/to/keychain-password
+  ```
+
+  Do not put that password in a tracked file. Verify with `claude -p`; the reply
+  to a working login is a model answer or a quota message, never `Not logged in`.
+- **Both machines share one Claude account, so they share the 5-hour window.** A
+  long Linux session can leave the Mac answering `You've hit your 5-hour limit ·
+  resets <time>`; that is quota, not a broken login. Read the reset time from the
+  message before retrying, and prefer one machine at a time for long jobs.
+- Freebuff CLI: the Linux AppImage and the Mac Homebrew install
+  `/opt/homebrew/bin/freebuff` (0.2.38) are the same client. Non-interactive SSH
+  PATHs on the Mac do not include `/opt/homebrew/bin` (`claude` resolves because
+  `~/.zshenv` adds `~/.local/bin`), so use the absolute path. The Mac CLI is
+  signed in: its token is a keychain item with service `freebuff-cli` that
+  points at `~/.config/manicode/credentials.json`, and `freebuff doctor` runs
+  headless and reports the client version. There is no `-p`/`--print`; the CLI
+  is a TUI, so drive it in `tmux` on the machine that owns the login. From the
+  Linux workstation, its own CLI is the one already signed in:
+  `ssh iridium-linux '~/.local/bin/claude -p "..."'`.
 
   The Freebuff TUI can still be driven over SSH inside tmux, which is how two
   agents hand work to each other:
@@ -59,8 +79,8 @@ ssh mac '~/.local/bin/claude -p "review docs/REMOTE-LAB.md"'
 ssh iridium-linux '~/.local/bin/claude -p "review docs/REMOTE-LAB.md"'
 ```
 
-The Mac side returns `Not logged in` until the owner signs in there; the Linux
-side already has its own login.
+Both sides are signed in; over SSH the Mac needs its keychain unlocked first, as
+above, and both share one Claude quota window.
 
 ## Git
 
@@ -137,6 +157,20 @@ workstation for USB and SCSI traces. Capture the bridge log with:
 ```sh
 ssh y2pod 'cat /data/podium/logs/usb-bridge.log' | tools/usb-trace.py --check
 ```
+
+## Host-side checks from the workstation
+
+`tools/test-all` ends each run with the USB/IP prerequisite table, and its Mac
+line is also the only automated check that the *host* side of the USB work is
+reachable. The runner never guesses a login, so name the credential:
+
+```sh
+Y2_MAC_USER=ryan Y2_MAC_KEY=~/.ssh/mac_ed25519 tools/test-all --only live
+```
+
+That turns the Mac line into `[ok]`; the remaining `[missing]` line is the
+player's `usbip`/`usbipd` userspace daemon, which the rootfs still lacks. Use
+the same two variables for `ssh mac`-free scripts.
 
 On macOS, read the device agent with `/usr/bin/log`, not `log`: in zsh `log` is
 a builtin and swallows the predicate arguments. A source-list AppleScript over

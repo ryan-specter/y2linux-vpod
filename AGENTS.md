@@ -82,6 +82,34 @@ agent, so any agent can pick up and ship any work immediately without waiting on
 another agent. Coordinate live hardware access through `/data/podium/LOCK` and
 the handoff log below.
 
+### Skills and prompt protocol (every agent, every prompt)
+
+Every task here is worked through `.agents/skills/vpod-mission/SKILL.md`, and
+that applies to humans, AI CLIs on any of our machines, and subagents alike. It
+is not advisory: it decides the order of work and what "done" means.
+
+- **The chain:** mission (which workstream and what it unblocks) -> goal (the
+done-criterion, written before any edit) -> ponytail (the smallest complete
+  change, skipped parts and risks named) -> deep-research (external facts from
+  sources, dated) -> reverse-engineer-anything (claims about shipped binaries,
+  firmware or host agents carry a file/offset, call path or trace) ->
+  impeccable (anything a person sees meets the interface floor, checked in the
+  rendered result). Higher entries win a disagreement.
+- **Delegation:** a prompt to another agent or developer starts with the two-line
+  preamble in that skill. An agent that receives a prompt without it applies the
+  protocol anyway and says what the prompt omitted, so compliance does not depend
+  on the sender.
+- **Installing tools:** the owner has authorised installing whatever a task needs
+  to analyse or verify (skills, disassemblers, USB and SCSI tooling, research
+  sources). Prefer the existing install, record what was added and why, and keep
+  large assets out of git: the repository carries the protocol and the ponytail
+  set, the user-level `~/.agents/skills/` carries the big ones (`impeccable`,
+  `reverse-engineer-anything`, `find-skills`). A missing skill is reported, never
+  silently skipped.
+- **Cadence:** work is committed as it lands, with the check that proved it in
+  the handoff log. A long-running effort leaves the next agent a runnable next
+  step, not a summary.
+
 **The device lock.** Before anything that stops the guest, restarts the
 conduit, changes the USB gadget, takes the USB port (disk mode, the USB
 bridge), repartitions, or flashes:
@@ -132,6 +160,23 @@ new file is 0644), then `mv`; never overwrite a running binary in place. Note
 what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
+
+- 2026-12-05 01:58 Buffy (**docs and harness configuration only; no deploy**):
+  **the Mac's two AI logins are real, and the host suite is green end to end.**
+  The Mac's Claude credential is a login-keychain item (`Claude Code-credentials`,
+  account `ryan`, created 01:22) and its Freebuff CLI is
+  `/opt/homebrew/bin/freebuff` 0.2.38 with a `freebuff-cli` keychain item. The
+  earlier "not signed in" reading came from an SSH session whose login keychain
+  was locked, not from a missing login: after `security unlock-keychain` in that
+  session `claude -p` answers, and it answers with the same `5-hour limit` as the
+  Linux, so both machines share one quota window. This supersedes the 01:36
+  entry's claim that the Mac Claude is unsigned and its Freebuff GUI-only.
+  `tools/test-all`: 42/42 host tests pass, the ARM build passes, the live player
+  is healthy, and the USB/IP table is 3/4 - the Mac leg reports `[ok]` with
+  `Y2_MAC_USER=ryan Y2_MAC_KEY=~/.ssh/mac_ed25519`. The one remaining gap is the
+  player's `usbip`/`usbipd` userspace daemon; the kernel's vudc support is
+  present. Docs: `docs/REMOTE-LAB.md`. **Not verified:** a Mac login from a fresh
+  SSH session without the unlock, Music's iPod source list, and a full sync.
 
 - 2026-12-05 01:36 Buffy (Mac copy synced; Y2 live over Wi-Fi SSH; **no
   deploy**): **the Mac has the working tree, the host setup was replayed on

@@ -1,0 +1,75 @@
+---
+name: vpod-mission
+description: "Use for every task in this repository, before the first tool call and before every reply or delegation prompt. Enforces the mandatory skill chain (mission, goal, ponytail, deep-research, reverse-engineer-anything, impeccable), the preamble that must be prefixed to every prompt between agents and developers, the evidence rules for claims about the shipped device, and the definition of done. Applies to humans, AI CLIs and subagents equally, recursively."
+metadata:
+  version: "1"
+---
+
+# vPod mission protocol
+
+This repository has one mission: make Iridium run the iPod software on the Y2
+well enough to ship, with modular extensions for modern wireless features and
+USB/iTunes sync that a Mac and a Linux host both accept without argument.
+
+Every task inside it is worked through six skills. None of them is optional and
+none is a one-off: the chain is applied to each prompt an agent receives, each
+prompt an agent sends to another agent, and each handoff between developers.
+
+## The chain, in order
+
+Work top to bottom. When two skills disagree, the higher one wins.
+
+| # | Skill | What it forces here |
+|---|---|---|
+| 1 | **mission** | Name which mission workstream the task serves and what it unblocks. A task that serves none is declined in one line, not done. |
+| 2 | **goal** | Write the done-criterion before touching code: the exact behaviour, the check that shows it, and what stays unverified. No code before the criterion exists. |
+| 3 | **ponytail** | The smallest complete change: reuse what exists, no new abstraction or option nobody asked for, finish the callers and tests it breaks, report what was skipped and the risk. |
+| 4 | **deep-research** | Any external fact (a protocol, a firmware format, a host's behaviour, a library) is established from sources or from the device itself, with the source named and the date noted. No recalled claim about behaviour ships as fact. |
+| 5 | **reverse-engineer-anything** | Any claim about a shipped binary, firmware image, IPSW or host agent is evidence-backed: file, offset, call path or trace. Static evidence never gets described as observed execution. |
+| 6 | **impeccable** | Anything a person sees or touches — panel UI, menus, settings, the guest's own screens, this project's docs — meets the interface floor: real hierarchy, no placeholder craft, checked in the rendered result. |
+
+`ponytail` has levels (`lite`, `full`, `ultra`); this repository runs `full`
+unless a task says otherwise, because the Y2 is a live device with a real owner.
+
+## The preamble: every prompt, both directions
+
+Every prompt to an agent — a subagent, another AI CLI on another machine, or a
+developer picking up the work — starts with these two lines verbatim:
+
+```
+Apply .agents/skills/vpod-mission/SKILL.md (chain: mission, goal, ponytail,
+deep-research, reverse-engineer-anything, impeccable). State the done-criterion
+before editing, keep the diff the smallest complete one, and evidence every
+claim with a file/offset, a trace or a command output.
+```
+
+An agent that receives a prompt without it applies the protocol anyway and says
+which part the prompt was missing. That is what makes the application recursive:
+the rule does not depend on the sender remembering it.
+
+## Done
+
+A task is done when all of these hold, and the reply says which ones were not
+reached:
+
+- the done-criterion from step 2 is met and its check was actually run;
+- the smallest relevant check passes (`firmware/build-package.py`,
+  `tools/y2`, `tools/test-all`, or the narrower test the change touches);
+- anything deployed to the player lists its md5 in the handoff log in
+  `AGENTS.md`, and nothing was flashed without the owner's go-ahead for that
+  action;
+- what was not verified is named, including any check that could not run.
+
+A change that cannot be verified yet is still committed, with the gap written
+down. Silence about a gap is the only real failure.
+
+## Where the skills live
+
+The repository carries this protocol and the ponytail set under
+`.agents/skills/` (mirrored in `.claude/skills/` for Claude Code). The large
+skills are installed per user, not vendored: `~/.agents/skills/` holds
+`ponytail`, `impeccable`, `reverse-engineer-anything`, `find-skills`,
+`mobile-app-ui-design` and `oil-ui` on the Linux workstation. An agent that
+finds a skill missing reports the gap and continues with the protocol's rules
+rather than silently dropping the step. `find-skills` is the tool for
+installing another one; the owner has authorised installing what a task needs.
