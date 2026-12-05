@@ -50,6 +50,8 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x4001FEE0` | handoff SDRAM size | bytes of DRAM at block +0xe0, read at firmware 0x13e8; 64-128 MiB encodes as 64 MiB and 128 MiB or more panics | code | `SDRAM size` in `firmware/runner/machine.c` |
 | `0x40006000` | memory layout descriptor | 0x90 bytes in IRAM: +0x20 DRAM total, +0x24/+0x28 heap floor, +0x2c twelve exception stacks; saved to DRAM 0x14983060 | doc | `0x40006000` in `docs/MEMORY-EXTENSION.md` |
 | `0x18000000` | top-MiB window | 1 MiB logical window onto the last MiB of DRAM, set up by firmware 0xdf0c0 and 0xdaab8; not mapped by the runner today | doc | `0x18000000` in `docs/MEMORY-EXTENSION.md` |
+| `0xC30001FC` | ATA command/status | retail disk driver writes the command byte here last (driver block +0x48); a command the storage service lacks is aborted and logged | doc | ``+0x48` command/status `0xC30001FC`` in `docs/DISK-MAINTENANCE.md` |
+| `0xC30003F8` | ATA control/alt status | device control and alternate status, driver block +0x50 | doc | ``+0x50` control `0xC30003F8`` in `docs/DISK-MAINTENANCE.md` |
 
 ## Register bits that change behaviour
 
