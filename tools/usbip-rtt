@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""usbip-rtt: time the USB/IP control-plane round trip to a usbipd, no root.
+
+    tools/usbip-rtt HOST [PORT] [COUNT]      defaults: 3240, 50 samples
+
+Each sample opens a TCP connection, sends OP_REQ_DEVLIST, reads the reply to
+EOF and closes. It prints two figures in milliseconds as min / median / p95:
+
+  connect   TCP three-way handshake only: the network (or tunnel) floor
+  devlist   request sent -> last reply byte: one USB/IP round trip including
+            the daemon's per-connection fork and its sysfs walk
+
+The difference between two paths' medians (for example direct vs. through an
+SSH tunnel) is the latency that path adds per USB/IP exchange. It does not
+measure URB traffic: an import (OP_REQ_IMPORT) makes the daemon write the
+socket into usbip-host's sysfs, which is root-only, so the data plane is out
+of reach without privilege. docs/USB-TRANSPORTS.md explains how to read it.
+"""
+import socket
+import statistics
+import struct
+import sys
+import time
+
+# USB/IP protocol version 1.1.1 and the device-list request code, both
+# big-endian on the wire (kernel Documentation/usb/usbip_protocol.rst).
+USBIP_VERSION = 0x0111
+OP_REQ_DEVLIST = 0x8005
+
+
+def sample(host, port):
+    """Return (connect_ms, devlist_ms, reply_bytes) for one fresh connection."""
+    t0 = time.perf_counter()
+    s = socket.create_connection((host, port), timeout=10)
+    t1 = time.perf_counter()
+    # Nagle would hold the 8-byte request back; a real client sends it at once.
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    s.sendall(struct.pack(">HHI", USBIP_VERSION, OP_REQ_DEVLIST, 0))
+    got = b""
+    while True:
+        chunk = s.recv(65536)
+        if not chunk:
+            break
+        got += chunk
+    t2 = time.perf_counter()
+    s.close()
+    # The reply header echoes the version, code 0x0005 and status 0.
+    if len(got) < 12 or struct.unpack(">HHI", got[:8]) != (USBIP_VERSION, 0x0005, 0):
+        raise SystemExit(f"usbip-rtt: unexpected reply {got[:12].hex()}")
+    return (t1 - t0) * 1e3, (t2 - t1) * 1e3, len(got)
+
+
+def summary(values):
+    """Format min / median / p95 of a list of milliseconds."""
+    v = sorted(values)
+    p95 = v[min(len(v) - 1, int(round(0.95 * (len(v) - 1))))]
+    return f"{v[0]:.2f} / {statistics.median(v):.2f} / {p95:.2f}"
+
+
+def main():
+    """Parse arguments, take the samples and print the two summaries."""
+    if len(sys.argv) < 2:
+        raise SystemExit(__doc__)
+    host = sys.argv[1]
+    port = int(sys.argv[2]) if len(sys.argv) > 2 else 3240
+    count = int(sys.argv[3]) if len(sys.argv) > 3 else 50
+    rows = [sample(host, port) for _ in range(count)]
+    print(f"target {host}:{port}  samples {count}  reply {rows[0][2]} bytes")
+    print(f"connect ms  min/median/p95  {summary([r[0] for r in rows])}")
+    print(f"devlist ms  min/median/p95  {summary([r[1] for r in rows])}")
+
+
+if __name__ == "__main__":
+    main()
