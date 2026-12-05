@@ -3,7 +3,7 @@
 # an address or key is changed in one place.
 #
 #   . tools/peers
-#   peer_host mac      -> ryan@192.168.1.173
+#   peer_host mac      -> ryan@192.168.1.217
 #   peer_dir  mac      -> /Users/ryan/y2linux-vpod/comms
 #   peer_key  mac      -> $HOME/.ssh/mac_ed25519
 #
@@ -16,7 +16,7 @@
 peer_host() {
 	case $1 in
 	linux) echo "deck@192.168.1.253" ;;
-	mac) echo "ryan@192.168.1.173" ;;
+	mac) echo "ryan@192.168.1.217" ;;
 	player) echo "root@192.168.1.108" ;;
 	*) return 1 ;;
 	esac
