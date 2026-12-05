@@ -242,6 +242,13 @@ cmd_mark() {
 		sort -u "$seen" -o "$seen"
 		return 0
 	fi
+	# Names given as arguments are marked as well; stdin is read only when no
+	# names are given, so `mark NOTE...` can no longer succeed while marking nothing.
+	if [ $# -gt 0 ]; then
+		for n in "$@"; do basename "$n"; done >>"$seen"
+		sort -u "$seen" -o "$seen"
+		return 0
+	fi
 	while IFS= read -r n; do
 		[ -n "$n" ] && printf '%s\n' "$n" >>"$seen"
 	done
@@ -273,6 +280,10 @@ cmd_selftest() {
 	first=$(VPOD_MAILBOX_MACHINE=mac VPOD_MAILBOX_COMMS=$tmp/peer-mac VPOD_MAILBOX_STATE=$tmp/s4 "$0" inbox --peek | grep "^===" | head -1)
 	second=$(VPOD_MAILBOX_MACHINE=mac VPOD_MAILBOX_COMMS=$tmp/peer-mac VPOD_MAILBOX_STATE=$tmp/s4 "$0" inbox --peek | grep "^===" | sed -n 2p)
 	[ "$first" \> "$second" ] || { echo "inbox is not newest-first"; rm -rf "$tmp"; exit 1; }
+	# mark by argument records the note
+	VPOD_MAILBOX_MACHINE=mac VPOD_MAILBOX_COMMS=$tmp/peer-mac VPOD_MAILBOX_STATE=$tmp/s5 "$0" mark "$note" </dev/null
+	VPOD_MAILBOX_MACHINE=mac VPOD_MAILBOX_COMMS=$tmp/peer-mac VPOD_MAILBOX_STATE=$tmp/s5 "$0" inbox --peek 2>/dev/null \
+		| grep -q "^=== $(basename "$note") ===" && { echo "mark NOTE did not mark it"; rm -rf "$tmp"; exit 1; }
 	# reply names its note and is delivered
 	VPOD_MAILBOX_COMMS=$tmp "$0" reply mac "$(basename "$note")" "answer" >/dev/null || { echo "reply failed"; rm -rf "$tmp"; exit 1; }
 	ls "$tmp"/peer-mac/*-reply-linux-to-mac-*.md >/dev/null 2>&1 || { echo "reply not delivered"; rm -rf "$tmp"; exit 1; }
