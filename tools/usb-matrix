@@ -43,16 +43,21 @@ rows="$tmp/rows"
 row() { printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" >> "$rows"; }
 
 # --- what each host can do, as observed now -------------------------------
-linux_tools=$(command -v usbip usbipd 2>/dev/null | tr '\n' ' ')
+# busybox command -v takes one operand and ignores the rest, so loop.
+linux_tools=$(for t in usbip usbipd; do command -v "$t" 2>/dev/null; done | tr '\n' ' ')
 linux_mods=$(lsmod 2>/dev/null | awk '/^(vhci_hcd|usbip_host|usbip_core)/ {print $1}' | tr '\n' ' ')
 linux_attach_w=no
-if [ -w /sys/devices/platform/vhci_hcd.0/attach ] 2>/dev/null; then linux_attach_w=yes; fi
+if [ -w /sys/devices/platform/vhci_hcd.0/attach ] 2>/dev/null; then
+	linux_attach_w=yes
+elif timeout 10 docker info >/dev/null 2>&1; then
+	linux_attach_w="yes (via docker)"
+fi
 
 y2_mods=$(y2 'lsmod 2>/dev/null | awk "/^usbip/ {print \$1}" | tr "\n" " "' 2>/dev/null)
-y2_tools=$(y2 'command -v usbip usbipd 2>/dev/null | tr "\n" " "' 2>/dev/null)
+y2_tools=$(y2 'for t in usbip usbipd; do command -v "$t" 2>/dev/null; done | tr "\n" " "' 2>/dev/null)
 y2_udc=$(y2 'ls /sys/class/udc 2>/dev/null | tr "\n" " "' 2>/dev/null)
 
-mac_tools=$(mac 'command -v usbip usbipd 2>/dev/null | tr "\n" " "' 2>/dev/null)
+mac_tools=$(mac 'for t in usbip usbipd; do command -v "$t" 2>/dev/null; done | tr "\n" " "' 2>/dev/null)
 
 # --- player -> linux: the daemon the player already runs -------------------
 # This is a real cross-host exchange even though no device is bound: the
@@ -106,7 +111,7 @@ else
 fi
 
 # --- physical device host pairs ------------------------------------------
-row "linux" "player" "direct usbip (physical device)" "pending" "player has no vhci_hcd and no usbipd (modules: ${y2_mods:-none}); a client needs CONFIG_USBIP_VHCI_HCD built for 6.18.56-y2linux"
+row "linux" "player" "direct usbip (physical device)" "pending" "player runs usbipd as a server (tools: ${y2_tools:-none}; modules: ${y2_mods:-none}) but has no vhci_hcd client and no usbip_host to bind the vudc, so nothing is exportable yet"
 row "mac" "linux" "direct usbip (physical device)" "pending" "macOS has no USB/IP stack (tools: ${mac_tools:-none}); needs a userspace client or a Linux VM on the Mac"
 row "linux" "mac" "direct usbip (physical device)" "pending" "macOS has no vhci client (tools: ${mac_tools:-none})"
 row "player" "mac" "direct usbip (vudc attach)" "pending" "macOS has no vhci client"
@@ -133,7 +138,9 @@ else
 	row "virtual" "linux" "local loopback (calibration)" "pending" "host clock lacks nanosecond precision"
 fi
 
-measured=$(awk -F'\t' '$4 == "measured"' "$rows" | wc -l | tr -d ' ')
+# A local file write is a calibration, not network or bus traffic: leave it out
+# of the cross-host count.
+measured=$(awk -F'\t' '$4 == "measured" && $3 !~ /loopback/' "$rows" | wc -l | tr -d ' ')
 
 # --- privilege hunt -------------------------------------------------------
 # Settled first, because every device row below depends on it. Each probe keeps
@@ -167,7 +174,7 @@ if [ -n "$(command -v docker)" ] && timeout 10 docker info >/dev/null 2>&1; then
 	c=$(timeout 240 docker run --rm --privileged --net=host -v /sys:/sys -v /dev:/dev \
 		debian:bookworm bash -c '
 		export PATH=$PATH:/usr/sbin
-		apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq usbip >/dev/null 2>&1 || { echo APT_FAIL; exit 1; }
+		command -v usbip >/dev/null 2>&1 || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq usbip >/dev/null 2>&1; } || { echo APT_FAIL; exit 1; }
 		usbip attach -r "$1" -d usbip-vudc.0 2>&1; echo "rc=$?"
 		sleep 2; usbip port 2>&1 | sed -n "1,6p"
 		ls /dev/sd* 2>&1 | head -2
@@ -218,7 +225,7 @@ fi
 	echo
 	echo "## Measured so far"
 	echo
-	echo "$measured row(s) answered over the network in this run."
+	echo "$measured cross-host row(s) carry a measured number from this run."
 	echo
 	echo "## Automatic resume"
 	echo
