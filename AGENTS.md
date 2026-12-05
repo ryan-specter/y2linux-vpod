@@ -212,13 +212,21 @@ credential in a note.
   bare `mailbox mark` at a terminal asks for names instead of blocking on stdin.
   Both new checks are now part of the automated suite:
   `firmware/poc/tests/test-council-mail.sh` and `test-mailbox.sh` run under
-  `tools/test-all` (2/2 passed with `--only`). The Mac's three saved tick notes
-  from 02xx/03xx are committed; one 04:31 Mac note was deleted during the sync
-  before it was committed and is not in the record. **Not verified:** a real
-  agent tick answering a live note (the next timer run will use the fixed
-  unit, but it was not waited for), and anything on the player, which has no
-  `mailbox`, `council` or `peers` and whose cron path `/data/podium/bin/council`
-  does not exist yet.
+  `tools/test-all` (2/2 passed with `--only`). **A real scheduled tick then ran
+  under the repaired unit** (`systemctl --user start`, result `success`, exit
+  0): it completed task 5, wrote
+  `comms/20261205T045411Z-linux-Find-every-disk-maintenance-routine-in-t.md`,
+  and its peer wake reached for the player and logged the true
+  `ssh: connect to host 192.168.1.108 port 22: No route to host` (exit 255)
+  instead of failing silently. The Mac's question `20261205T045202Z-note-mac-to-linux-2427824213.md`
+  arrived after that tick had composed its prompt and stayed **unseen**, which
+  is the intended behaviour: the next tick will read and answer it, nothing was
+  swallowed. The Mac's three saved tick notes from 02xx/03xx are committed; one
+  04:31 Mac note was deleted during the sync before it was committed and is not
+  in the record. **Not verified:** a tick that answers a live note end to end
+  (the question is queued unseen for the next run), and anything on the player,
+  which has no `mailbox`, `council` or `peers` and whose cron path
+  `/data/podium/bin/council` does not exist yet.
 
 - 2026-12-05 05:1x Buffy (repository + Mac tree; player still offline; second
   audit pass): **peer wake actually fires now, and a host with no agent cannot
