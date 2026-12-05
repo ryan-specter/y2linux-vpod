@@ -133,6 +133,29 @@ what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-05 01:36 Buffy (Mac copy synced; Y2 live over Wi-Fi SSH; **no
+  deploy**): **the Mac has the working tree, the host setup was replayed on
+  the cable, and the SCSI trace is now measurable.** The Mac's
+  `~/y2linux-vpod` is at `e405be1` from the Linux tree and tracks the bare
+  `iridium-linux:y2linux-vpod.git` (`~/y2linux-vpod.git` on the Linux, `lab`
+  remote, `master:main`); the Mac branch is `main`. GitHub `main` is still
+  `cfd6761`: the Linux `gh` login is not readable from a non-interactive shell
+  (`gh auth status` hangs; `gh auth token` returns nothing), so the force push
+  is pending and the 01:15 "force-pushed" note was optimistic.
+  A simulated unplug/replug (3 s out, 2 s in, lock held) left the guest alive;
+  macOS remounted `/Volumes/IPOD` and `AMPDevicesAgent` logged `iPod disk
+  appeared` -> `mounted` -> `disk mode enabled (prefs)` -> `ipod connected`.
+  Music's AppleScript timed out over SSH even though Music is idle, consistent
+  with a macOS automation-permission prompt (not proven), so the iPod source
+  list was not confirmed programmatically. `tools/usb-trace.py` parses the 2.1 MB bridge log: 9,627
+  CBWs, 6,979 reads (245.9 MiB), 1,282 writes (134.4 MiB), 41 VPD pages, full
+  discovery/mount coverage, **no** FORMAT UNIT/MODE SELECT/LBA 0-3 writes.
+  Host initialisation is designed, not implemented: `docs/USB-TRACE.md`,
+  `docs/USB-FORMAT.md`, `docs/REMOTE-LAB.md`. Mac Claude Code is installed but
+  not signed in; the Mac Freebuff is GUI-only. **Not verified:** Music's iPod
+  source, a full sync, a host erase/initialise, USB/IP host export and the
+  GitHub push.
+
 - 2026-12-05 01:15 Freebuff (live on the Y2 over Wi-Fi SSH; **deployed**
   `/usr/bin/podium-usb` md5 `7863d8a90b621cb9f868d677ace11d93`;
   `iridium-repair snapshot` taken; lock free; Mac on the cable): **the Video
@@ -149,8 +172,9 @@ what you deployed in the log below.
   exit 0. **Not verified:** Music's iPod source, a replug, a sync, and the
   USB/IP daemon (libudev-zero still cannot enumerate `/sys/class/udc`).
   **Also:** Linux sshd enabled, Mac/Linux/Y2 keys exchanged, Claude Code
-  2.1.337 installed on the Mac, and the work is force-pushed to `main` for the
-  Mac clone; `docs/REMOTE-LAB.md` has the commands.
+  2.1.337 installed on the Mac; the local commit was not on GitHub yet (see
+  the 01:36 entry), and the Mac copy was taken from the Linux tree;
+  `docs/REMOTE-LAB.md` has the commands.
 
 - 2026-12-05 00:46 Freebuff (live on the Y2 over Wi-Fi SSH; **staged and loaded**
   `usbip-core.ko` and `usbip-vudc.ko`, md5 of the built copies in
