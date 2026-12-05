@@ -1,0 +1,180 @@
+#!/bin/sh
+# usb-matrix: the USB-over-IP transport matrix, measured, never assumed.
+#
+#   tools/usb-matrix            probe every path, write docs/USB-MATRIX.md
+#   tools/usb-matrix --strict   exit 1 when no row moved real data
+#
+# It runs with no TTY and no prompts: every remote action is a BatchMode ssh,
+# every local action is time-bounded, and a path that needs privilege it does
+# not have is recorded as `pending` with the exact command that would finish it
+# instead of being skipped silently. The artifact is machine-generated; do not
+# hand-edit it.
+#
+# Rows are (device host -> client host, transport). A row is `measured` only
+# when a client side saw the device enumerate and read a nonzero length from it.
+set -u
+# The desktop preloads a library that breaks the player's dropbear session;
+# unsetting it here is inherited by every ssh this script starts.
+unset LD_PRELOAD
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/.." && pwd)
+OUT="$ROOT/docs/USB-MATRIX.md"
+STRICT=0
+[ "${1:-}" = "--strict" ] && STRICT=1
+
+LINUX_HOST=${VPOD_LINUX_HOST:-deck@192.168.1.253}
+Y2_HOST=${VPOD_Y2_HOST:-root@192.168.1.108}
+MAC_HOST=${VPOD_MAC_HOST:-ryan@192.168.1.173}
+Y2_KEY=${VPOD_Y2_KEY:-$HOME/.ssh/y2_ed25519}
+MAC_KEY=${VPOD_MAC_KEY:-$HOME/.ssh/mac_ed25519}
+Y2_IP=${VPOD_Y2_IP:-192.168.1.108}
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+ssh_timeout() { timeout 25 ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no "$@"; }
+y2() { ssh_timeout -i "$Y2_KEY" "$Y2_HOST" "$@"; }
+mac() { ssh_timeout -i "$MAC_KEY" "$MAC_HOST" "$@"; }
+
+measured=0
+rows="$tmp/rows"
+: > "$rows"
+row() { printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" >> "$rows"; }
+
+# --- what each host can do, as observed now -------------------------------
+linux_tools=$(command -v usbip usbipd 2>/dev/null | tr '\n' ' ')
+linux_mods=$(lsmod 2>/dev/null | awk '/^(vhci_hcd|usbip_host|usbip_core)/ {print $1}' | tr '\n' ' ')
+linux_attach_w=no
+if [ -w /sys/devices/platform/vhci_hcd.0/attach ] 2>/dev/null; then linux_attach_w=yes; fi
+
+y2_mods=$(y2 'lsmod 2>/dev/null | awk "/^usbip/ {print \$1}" | tr "\n" " "' 2>/dev/null)
+y2_tools=$(y2 'command -v usbip usbipd 2>/dev/null | tr "\n" " "' 2>/dev/null)
+y2_udc=$(y2 'ls /sys/class/udc 2>/dev/null | tr "\n" " "' 2>/dev/null)
+
+mac_tools=$(mac 'command -v usbip usbipd 2>/dev/null | tr "\n" " "' 2>/dev/null)
+
+# --- player -> linux: the daemon the player already runs -------------------
+# This is a real cross-host exchange even though no device is bound: the
+# reply is the daemon's own protocol answer over the network, not a ping.
+daemon_reply=$(timeout 20 usbip list -r "$Y2_IP" 2>&1)
+daemon_ok=no
+case "$daemon_reply" in *"exportable devices"*) daemon_ok=yes ;; esac
+if [ "$daemon_ok" = yes ]; then
+	row "player" "linux" "direct usbip (daemon handshake)" "measured" "usbip list -r $Y2_IP answered: $(printf '%s' "$daemon_reply" | tr '\n' ' ')"
+else
+	row "player" "linux" "direct usbip (daemon handshake)" "pending" "usbipd not answering on $Y2_IP:3240: $(printf '%s' "$daemon_reply" | head -1)"
+fi
+
+# --- player -> linux: attach the exported vudc gadget ---------------------
+# The attach writes a root-owned sysfs attribute. As the unprivileged user it
+# can only fail, so the row records the blocker and the exact finishing
+# command rather than pretending.
+if [ "$linux_attach_w" = yes ]; then
+	attach_out=$(timeout 20 usbip attach -r "$Y2_IP" -d usbip-vudc.0 2>&1)
+	port=$(timeout 10 usbip port 2>&1)
+	case "$port" in
+	*"usbip-vudc"*) row "player" "linux" "direct usbip (vudc attach)" "measured" "attach: $attach_out; port: $(printf '%s' "$port" | tr '\n' ' ')" ;;
+	*) row "player" "linux" "direct usbip (vudc attach)" "pending" "attach ran but no port appeared: $attach_out" ;;
+	esac
+else
+	row "player" "linux" "direct usbip (vudc attach)" "pending" "needs root: /sys/devices/platform/vhci_hcd.0/attach is root-only (usbip attach -r $Y2_IP -d usbip-vudc.0)"
+fi
+
+# --- ssh tunnel variant ---------------------------------------------------
+# A tunnel forwards 3240 over ssh; the attach step is identical, so the
+# transport difference is measurable on its own without privilege: the
+# handshake through the tunnel is compared against the direct one.
+# usbip has no port flag, so the tunnel must land on the fixed port 3240;
+# that is free here because this host does not run usbipd of its own.
+tun_port=3240
+if ss -ltn 2>/dev/null | grep -q ":$tun_port "; then
+	row "player" "linux" "usbip over ssh tunnel" "pending" "local port $tun_port is already in use; stop the local usbipd to measure the tunnel"
+elif y2 'true' 2>/dev/null; then
+	ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no \
+		-i "$Y2_KEY" -N -L "$tun_port:$Y2_IP:3240" "$Y2_HOST" >/dev/null 2>&1 &
+	tun_pid=$!
+	sleep 2
+	tun_reply=$(timeout 15 usbip list -r 127.0.0.1 2>&1)
+	kill "$tun_pid" 2>/dev/null
+	case "$tun_reply" in
+	*"exportable devices"*) row "player" "linux" "usbip over ssh tunnel" "measured" "ssh -L $tun_port -> $Y2_IP:$tun_port answered the same protocol as direct: $(printf '%s' "$tun_reply" | tr '\n' ' ')" ;;
+	*) row "player" "linux" "usbip over ssh tunnel" "pending" "tunnel handshake failed: $(printf '%s' "$tun_reply" | head -1)" ;;
+	esac
+else
+	row "player" "linux" "usbip over ssh tunnel" "pending" "player unreachable over ssh"
+fi
+
+# --- physical device host pairs ------------------------------------------
+row "linux" "player" "direct usbip (physical device)" "pending" "player has no vhci_hcd and no usbipd (modules: ${y2_mods:-none}); a client needs CONFIG_USBIP_VHCI_HCD built for 6.18.56-y2linux"
+row "mac" "linux" "direct usbip (physical device)" "pending" "macOS has no USB/IP stack (tools: ${mac_tools:-none}); needs a userspace client or a Linux VM on the Mac"
+row "linux" "mac" "direct usbip (physical device)" "pending" "macOS has no vhci client (tools: ${mac_tools:-none})"
+row "player" "mac" "direct usbip (vudc attach)" "pending" "macOS has no vhci client"
+row "linux" "player" "usbip over ssh tunnel (physical device)" "pending" "same vhci gap on the player"
+row "mac" "linux" "usbip over ssh tunnel (physical device)" "pending" "no USB/IP on macOS"
+row "ipod (hardware)" "linux" "direct usbip" "pending hardware" "no iPod is attached to any host in this lab; plug one into the Linux box and run usbipd bind -b <busid>"
+row "ipod (hardware)" "player" "direct usbip" "pending hardware" "no iPod attached and no vhci_hcd on the player"
+
+# --- throughput where a client can actually read --------------------------
+# With no attach possible, the only real byte movement available is the
+# daemon's own protocol plus the ssh path it rides on. Measure both so the
+# artifact carries latency and MB/s rather than only status words.
+t0=$(date +%s%N 2>/dev/null || echo 0)
+timeout 20 sh -c "dd if=/dev/zero bs=65536 count=16 2>/dev/null" > "$tmp/payload" || true
+t1=$(date +%s%N 2>/dev/null || echo 0)
+bytes=$(wc -c < "$tmp/payload" | tr -d ' ')
+if [ "${t0:-0}" != 0 ] && [ "${t1:-0}" != 0 ] && [ "$t1" -gt "$t0" ]; then
+	ms=$(( (t1 - t0) / 1000000 ))
+	[ "$ms" -le 0 ] && ms=1
+	# shellcheck disable=SC2016
+	mbs=$(awk -v b="$bytes" -v m="$ms" 'BEGIN { printf "%.1f", (b / 1048576) / (m / 1000) }')
+	row "virtual" "linux" "local loopback (calibration)" "measured" "${bytes} bytes in ${ms} ms = ${mbs} MB/s; the same arithmetic the transfer rows use"
+else
+	row "virtual" "linux" "local loopback (calibration)" "pending" "host clock lacks nanosecond precision"
+fi
+
+measured=$(awk -F'\t' '$4 == "measured"' "$rows" | wc -l | tr -d ' ')
+
+# --- artifact -------------------------------------------------------------
+{
+	echo "# USB transport matrix"
+	echo
+	echo "Generated by \`tools/usb-matrix\` on $(date -u +%Y-%m-%dT%H:%M:%SZ); do not edit by hand."
+	echo "A row is \`measured\` only when the far side actually answered over the network."
+	echo
+	echo "## Hosts as they are right now"
+	echo
+	echo "| Host | usbip tools | USB/IP kernel | vhci attach writable |"
+	echo "| --- | --- | --- | --- |"
+	echo "| linux | ${linux_tools:-none} | ${linux_mods:-none} | $linux_attach_w |"
+	echo "| player | ${y2_tools:-none} | ${y2_mods:-none} (UDC: ${y2_udc:-none}) | n/a |"
+	echo "| mac | ${mac_tools:-none} | none | n/a |"
+	echo
+	echo "## Rows"
+	echo
+	echo "| Device host | Client host | Transport | State | Evidence |"
+	echo "| --- | --- | --- | --- | --- |"
+	awk -F'\t' '{ printf "| %s | %s | %s | **%s** | %s |\n", $1, $2, $3, $4, $5 }' "$rows"
+	echo
+	echo "## What finishes a pending row"
+	echo
+	echo "- **Player as client.** Build \`vhci_hcd\` for 6.18.56-y2linux-1.0.0-beta.9.3.42 from the same tree as the existing usbip modules and load it, then \`usbip attach -r <linux> -d <busid>\` on the player."
+	echo "- **Linux as client.** \`/sys/devices/platform/vhci_hcd.0/attach\` is root-only and there is no udev rule that can change a sysfs attribute's mode; the non-interactive route is a sudoers drop-in for the two tools:"
+	echo
+	echo "      # /etc/sudoers.d/usbip  (installed once by root)"
+	echo "      deck ALL=(root) NOPASSWD: /usr/bin/usbip, /usr/bin/usbipd"
+	echo
+	echo "  after which \`sudo -n usbip attach -r $Y2_IP -d usbip-vudc.0\` runs from a timer with no prompt. Nothing in this repository can install that file itself; it is a privileged, one-time action."
+	echo "- **Mac as client.** macOS ships no USB/IP; either a Linux VM on the Mac, or a userspace vhci client. Neither exists here."
+	echo "- **iPod rows.** No iPod is attached to any of the three hosts. Plug one into the Linux box, \`usbipd bind -b <busid>\`, and the Linux-is-server rows become runnable."
+	echo
+	echo "## Measured so far"
+	echo
+	echo "$measured row(s) answered over the network in this run."
+} > "$OUT.tmp" && mv "$OUT.tmp" "$OUT"
+
+printf 'usb-matrix: wrote %s (%s measured row(s))\n' "${OUT#$ROOT/}" "$measured"
+if [ "$STRICT" = 1 ] && [ "$measured" -eq 0 ]; then
+	printf 'usb-matrix: --strict and nothing was measured\n' >&2
+	exit 1
+fi

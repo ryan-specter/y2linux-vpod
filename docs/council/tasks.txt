@@ -19,3 +19,5 @@ auto	Baseline click-wheel games: name the rendering path a retail game uses, mea
 auto	Grow the hardware map from one perfected function: pick a function this tree implements, list every address/bit/opcode it depends on, and add rows to hardware/ipod-map.tsv with the file and literal text that prove each. Run tools/hwmap check and doc; record in comms/ which rows were already there and which you added.
 auto	Audit the hardware map for lies: find every row graded `doc` whose function is already implemented, and either upgrade its grade with the code that proves it or delete the row. Report the before/after counts in comms/.
 mac	From the Mac, verify the layer against the map: read hardware/ipod-map.tsv, pick the USB rows, and check each against a live attach of the player (descriptors, endpoints, the SCSI commands the firmware answers). Write the differences to comms/ as facts, not opinions.
+
+auto	Run tools/usb-matrix and act on its artifact: read docs/USB-MATRIX.md, and for every row marked pending that is not waiting on root or hardware, fix the cause and rerun. Record the before/after measured count in comms/. Do not hand-edit the artifact.
