@@ -1,20 +1,88 @@
 # Lab status and device handoff
 
-Updated: 2026-12-05 (UTC)
+Updated: 2026-12-05 11:39Z
 
-## Native iTunesDB work
+## iTunes/Finder sync acceptance
+
+The vPod is **ready for a host sync on the disk side**, but **no iTunes or
+Finder library sync has been observed**. The Y2 is still on the Linux host.
+The Mac runs macOS 27.2 with Music and Finder, no iTunes (macOS 27 uses Finder
+for iPod sync), and no `/Volumes/IPOD`; it has no iPod on its USB bus. Music's scripting
+dictionary has no sync or update command. Finder's device sync is a GUI action,
+so a real host transfer cannot be started from this Linux session.
+
+No claim below says a host wrote a track to the Y2.
+
+### Evidence measured this pass
+
+| Check | Observed |
+| --- | --- |
+| Linux USB presence | `PRESENT=yes HOLDER=linux ROLE=host DEVICE=05ac:1209 iPod BUSID=7-1.1 SERIAL=000A2709203608FA HOW=linux-sysfs` |
+| Linux mount | `/run/media/deck/IPOD /dev/sdb3 hfsplus ro,nosuid,nodev,relatime,umask=22,uid=1000,gid=1000,nls=utf8` |
+| HFS+ check, unmounted | `fsck_hfs 540.1-Linux`; extents, catalog, multi-linked files, catalog hierarchy, extended attributes, bitmap and volume information all checked; `** The volume IPOD appears to be OK.`; exit 0 |
+| Volume header | `48 2b 00 04 80 00 00 00 ...` at byte 1024; non-journaled; volume name `IPOD` |
+| Native database | 116,494 bytes; bytes `0x10..0x13 = 0d 00 00 00`; sha256 `206d7ee13679506c3f91e47b38af573e6d54395ddc402c143a81ed6c717a17a6` |
+| Database parse | `version=13 tracks=148 playlists=1`; first track id 100 `Grunt` |
+| Clean remount | unmounted, checked, remounted read-only; the same sha256 and 148-track parse remained |
+| iTunesPrefs | 100 bytes, magic `frpd`; byte `0x1F = 01` (disk use enabled), so the agent should keep the volume mounted |
+| SysInfo | `BoardHwName: iPod M25`, `pszSerialNumber: 8K729182V9R`, `ModelNumStr: MA450`, FireWire GUID `0x000A2709203608FA` |
+| Library files | 61 regular files under `iPod_Control/Music` at the time of the count |
+| Database shape test | `firmware/poc/tests/test-itunesdb.sh` -> `test-itunesdb: ok` (libgpod in a container parsed the writer's fresh database) |
+| Host writer on a disposable copy | `tools/ipod-sync/ipod-sync /tmp/vpod-sync-proof ...` -> `added ... :iPod_Control:Music:F00:libgpod274507.mp3`, `library written: 149 tracks`; the copy's database then read `version 0x30` |
+| Resume detector | `tools/sync-resume --check` on a writable test mount -> `SYNC_READY`, then `SYNC_WAITING`, then `SYNC_OBSERVED` after a changed database; on the real read-only mount -> `SYNC_BLOCKED mount-read-only` |
+
+The disposable-copy result is **host-library-writer compatibility, not an
+iTunes sync**. It also shows why the native writer exists: libgpod upgrades that
+copy to database version `0x30`; the device's database stays `0x0d`. The copy
+was under `/tmp`, never on `/dev/sdb3`.
+
+### What is not verified
+
+- No Finder or iTunes host copied a track to the Y2.
+- No host rewrote the device's `iTunesDB`; its sha256 is unchanged from the
+  pre-sync read.
+- No eject/replug cycle through a Mac, no Finder device-selection, no Music
+  library sync, and no player-side playback of an iTunes-written track.
+- The retail firmware's own database parser was not exercised this pass.
+
+### Single blocking human action
+
+Move the Y2's USB cable from the Linux host to the Mac and leave it attached.
+Then open Finder, select the iPod in Locations, open its Music pane, choose the
+library or playlist, and click Apply/Sync. The Mac must be the host because
+Finder is the macOS 27 sync surface; Music alone has no sync command. Do not
+erase the device if Finder offers to restore it before the existing library has
+been backed up.
+
+This is recorded in `comms/20261205T113900Z-sync-blocker-linux-to-mac.md` and is
+the action the autonomous loop is waiting for.
+
+## Resume rule and automatic detection
+
+`tools/sync-resume` is read-only until the volume is both present and
+read-write. It is called at the start of every `tools/council tick`, on the
+machine that owns the device:
+
+- absent: `SYNC_QUEUED device-absent`;
+- present but no database mount: `SYNC_BLOCKED no-mount`;
+- mounted read-only: `SYNC_BLOCKED mount-read-only` (the current Linux result);
+- mounted read-write: records `db=<sha256> files=<n> bytes=<n>` and prints
+  `SYNC_READY`; on a later tick, a changed database or file count prints
+  `SYNC_OBSERVED` and appends the before/after line to
+  `firmware/.cache/player-presence/sync-observed.log`.
+
+`SYNC_OBSERVED` proves a host changed the database or file count; it is not by
+itself proof of a completed Finder sync. The loop cannot click Finder's Sync
+button; the human action above supplies that step. The detector does not mount,
+unmount, open raw USB, restart a guest or take `/data/podium/LOCK`.
+
+## Native database work
 
 `tools/itunesdb-add-track.py` writes a track into the original version `0x0d`
-database instead of letting libgpod upgrade it to `0x30`. Before the hardware
-move it produced a 148-track database with id `247` and
-`:iPod_Control:Music:F00:sync-proof.mp3`, and the device copy re-opened as
-`version=13 tracks=148` with libgpod.
-
-**Outstanding and UNVERIFIED:** the clean unmount/remount re-read of that
-database was interrupted when the Y2 was moved. Do not mark it done, and do not
-infer firmware-side enumeration from the libgpod read: the retail firmware's
-own library UI/parser was not exercised in that pass. The device-side
-unmount/remount proof remains the next device task.
+database instead of letting libgpod upgrade it to `0x30`. The device copy now
+re-opens as `version=13 tracks=148` after a clean read-only unmount/remount.
+The retail firmware's own library UI/parser has still not been exercised on
+this copy, so firmware-side enumeration is not claimed.
 
 ## Presence gate
 
@@ -38,79 +106,22 @@ player is absent.
 
 ## Machines as last observed
 
-- **linux**: the Y2 enumerated read-only on this host as `05ac:1209 iPod`
-  (sysfs); no mount, raw USB open, guest restart or lock claim was performed.
-- **mac**: no iPod in `ioreg`; the absent-host dry-run is exercised there.
-- **player**: SSH reachable and `/data/podium/LOCK` reported free; the player
-  was not modified or restarted.
+- **linux**: Y2 enumerated as `05ac:1209 iPod` on bus 7, busid `7-1.1`; the
+  HFS+ volume is mounted read-only at `/run/media/deck/IPOD`. No raw USB open,
+  guest restart or lock claim was performed.
+- **mac**: macOS 27.2 with Music and Finder; no iTunes app and no
+  `/Volumes/IPOD`; no iPod in `ioreg`. `tools/mac-ipod-check` at 11:40:25Z
+  reported `volume=absent`, `disk=none`, `ipod_driver=absent`, `usb=none none
+  serial=none`, `itunesdb=absent`, exit 0. `com.apple.Music.sdef` has no sync
+  or update command.
+- **player**: the earlier handoff reported SSH reachable and `/data/podium/LOCK`
+  free; it was not modified or restarted this pass.
 
-## Resume rule
+## Configured peers and scheduler
 
-When the Y2 is on a host, run `tools/player-presence --local` first. If it says
-`PRESENT=yes`, the native-database unmount/remount re-read may resume on that
-host; if it says `PRESENT=no`, leave the queued state and forward the job to the
-holder rather than mounting, opening raw USB or taking the lock.
-
-## Configured peers and reachability (2026-12-05 11:09Z)
-
-`tools/peers` names exactly three lab correspondents on Linux and on the Mac:
-
-| Peer | Address | This pass |
-| --- | --- | --- |
-| linux | `deck@192.168.1.253` | present: Y2 on this host's USB bus |
-| mac | `ryan@192.168.1.173` | absent: no iPod in `ioreg`; gate queued |
-| player | `root@192.168.1.108` | self, SSH reachable, `/data/podium/LOCK` free |
-
-The names `y2` (`10.42.0.1`), `y2wifi` and `y2pod` (`192.168.1.108`) all resolve
-to the same player; the Mac's `iridium-linux` and `y2pod` are the same
-Linux/player pair. The repo scan found only `.108`, `.173` and `.253`. **No
-fourth lab peer exists.** The GitHub `origin` is a Git remote, not a peer.
-
-All three configured peers were reachable during this audit, so none is
-recorded as unreachable. If a future check fails, record the failed command and
-its output here rather than omitting that peer. The player's `/etc/crontabs/root`
-has one 30-minute `council tick --jitter` entry with `crond` running; it is the
-device itself and was not invoked.
-
-## Mac absent-host scheduler proof
-
-The Mac has one launchd agent and no crontab:
-
-```text
-com.vpod.council
-  ProgramArguments = /Users/ryan/y2linux-vpod/tools/council tick --jitter
-  RunAtLoad = true
-  StartInterval = 1800
-launchctl list: 34314  0  com.vpod.council
-crontab -l: no crontab for ryan
-```
-
-That is a single one-shot every 1800 seconds, not a `KeepAlive` retry loop. At
-11:09Z it declined before any device I/O:
-
-```text
-tools/player-presence --local
-PRESENT=no
-HOLDER=none
-STATE=queued
-presence_rc=3
-
-tools/usb-matrix --physical 0
-usb-matrix: PEER_linux=present
-usb-matrix: HOLDER=linux
-usb-matrix: QUEUED mode=physical reason=physical pass needs the Y2 on this host; holder=linux
-usb-matrix: no mount, raw USB open, guest restart or /data/podium/LOCK claim was attempted
-matrix_rc=0
-
-tools/e2e-guest.sh --no-restart
-e2e-guest: QUEUED: no local /data/podium and no --host; run this on the player or pass --host root@ADDR
-e2e_rc=0
-
-mount | grep -i ipod: no-ipod-mount
-queue: 2026-12-05T11:09:50Z  usb-matrix  mode=physical  reason=...holder=linux
-```
-
-The gate is before `ensure_image`, `physical_pass`, the docker/ssh attach and the
-e2e lock claim, so the absent path cannot mount, open raw USB, restart a guest or
-claim the lock. The next launchd run may repeat the queued check after 1800 s; it
-cannot hot-loop.
+`tools/peers` names exactly three lab correspondents: linux `deck@192.168.1.253`,
+mac `ryan@192.168.1.173`, and player `root@192.168.1.108`. The Mac's
+`com.vpod.council` launchd agent runs `tools/council tick --jitter` at load and
+every 1800 seconds; the player's `/etc/crontabs/root` has one 30-minute council
+entry. The Linux host has the same council tick; the sync detector runs there
+before the task rotation.

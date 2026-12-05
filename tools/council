@@ -199,6 +199,13 @@ cmd_tick() {
 		fi
 	fi
 
+	# Detect a newly attached/read-write-ready player and record the pre-sync
+	# baseline before any agent session can spend the tick elsewhere. This is
+	# read-only and exits 0 whether the device is absent, read-only or ready.
+	if [ -x "$HERE/sync-resume" ]; then
+		"$HERE/sync-resume" --check >> "$LOG" 2>&1 || true
+	fi
+
 	counter=0
 	[ -f "$STATE/counter" ] && counter=$(cat "$STATE/counter" 2>/dev/null || echo 0)
 	tasks=$(next_task)

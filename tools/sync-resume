@@ -1,0 +1,108 @@
+#!/bin/sh
+# sync-resume: detect a holder and the host sync window, without faking a sync.
+#
+#   tools/sync-resume --check
+#
+# The council runs this on every tick. It is deliberately read-only until the
+# device is both present and mounted read-write:
+#
+#   * no Y2 on this host      -> SYNC_QUEUED device-absent (exit 0)
+#   * present but not mounted -> SYNC_BLOCKED no-mount (exit 0)
+#   * mounted read-only       -> SYNC_BLOCKED mount-read-only (exit 0)
+#   * mounted read-write      -> SYNC_READY with a baseline, or SYNC_OBSERVED
+#                                when the database/files changed since the
+#                                baseline.
+#
+# It does not mount, unmount, open raw USB, restart a guest or take the podium
+# lock. It never invokes a sync engine or a GUI; the human action is recorded in
+# docs/STATUS.md and the peer note. `SYNC_OBSERVED` is evidence of host writes,
+# not proof of a completed Finder/iTunes library sync.
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/.." 2>/dev/null || echo /data/podium)
+PRESENCE="$HERE/player-presence"
+STATE_DIR=${VPOD_SYNC_STATE_DIR:-$ROOT/firmware/.cache/player-presence}
+STATE="$STATE_DIR/sync-state"
+OBSERVED="$STATE_DIR/sync-observed.log"
+MOUNT=${VPOD_SYNC_MOUNT:-}
+
+mkdir -p "$STATE_DIR" 2>/dev/null || { STATE_DIR=${TMPDIR:-/tmp}/player-presence; mkdir -p "$STATE_DIR"; STATE="$STATE_DIR/sync-state"; OBSERVED="$STATE_DIR/sync-observed.log"; }
+
+# find_mount prints the first mounted volume that actually carries the iPod
+# database. /Volumes is macOS; the other two are Linux udisks mount roots.
+find_mount() {
+	[ -n "$MOUNT" ] && [ -f "$MOUNT/iPod_Control/iTunes/iTunesDB" ] && { echo "$MOUNT"; return 0; }
+	for m in /Volumes/IPOD /Volumes/* /run/media/*/IPOD /media/*/IPOD; do
+		[ -f "$m/iPod_Control/iTunes/iTunesDB" ] && { echo "$m"; return 0; }
+	done
+	return 1
+}
+
+hash_file() {
+	if command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$1" | awk '{print $1}'
+	else
+		sha256sum "$1" | awk '{print $1}'
+	fi
+}
+
+# state holds one line: DB=<sha> FILES=<n> BYTES=<n>
+write_state() {
+	printf 'DB=%s FILES=%s BYTES=%s\n' "$1" "$2" "$3" >"$STATE"
+}
+
+check() {
+	if ! "$PRESENCE" --local >/dev/null 2>&1; then
+		echo "SYNC_QUEUED device-absent"
+		echo "STATE=queued"
+		exit 0
+	fi
+	mount=$(find_mount) || {
+		echo "SYNC_BLOCKED no-mount (present but no volume with iPod_Control/iTunes/iTunesDB)"
+		exit 0
+	}
+	db="$mount/iPod_Control/iTunes/iTunesDB"
+	if [ ! -w "$db" ]; then
+		echo "SYNC_BLOCKED mount-read-only mount=$mount"
+		echo "reason=host mounts HFS+ read-only; no host write is attempted"
+		exit 0
+	fi
+	music="$mount/iPod_Control/Music"
+	if [ -d "$music" ]; then
+		files=$(find "$music" -type f 2>/dev/null | wc -l | tr -d ' ')
+		bytes=$(du -sk "$music" 2>/dev/null | awk '{print $1 * 1024}')
+	else
+		files=0; bytes=0
+	fi
+	now=$(hash_file "$db")
+	if [ ! -f "$STATE" ]; then
+		write_state "$now" "$files" "$bytes"
+		echo "SYNC_READY mount=$mount db=$now files=$files bytes=$bytes"
+		echo "baseline=recorded; run the Finder/Music sync now, then run this check again"
+		exit 0
+	fi
+	old=$(sed -n 's/^DB=\([^ ]*\).*/\1/p' "$STATE" | head -1)
+	old_files=$(sed -n 's/.*FILES=\([^ ]*\).*/\1/p' "$STATE" | head -1)
+	if [ "$old" != "$now" ] || [ "$old_files" != "$files" ]; then
+		printf '%s old_db=%s new_db=%s old_files=%s new_files=%s\n' \
+			"$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$old" "$now" "$old_files" "$files" \
+			>>"$OBSERVED" 2>/dev/null || true
+		write_state "$now" "$files" "$bytes"
+		echo "SYNC_OBSERVED mount=$mount before=$old after=$now files_before=$old_files files_after=$files"
+		exit 0
+	fi
+	echo "SYNC_WAITING mount=$mount db=$now files=$files (unchanged since baseline)"
+	exit 0
+}
+
+case "${1:---check}" in
+--check|--run) check ;;
+-h|--help)
+	sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
+	;;
+*)
+	echo "usage: $0 --check" >&2
+	exit 2
+	;;
+esac

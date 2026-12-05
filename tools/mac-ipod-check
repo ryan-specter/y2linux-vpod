@@ -53,9 +53,24 @@ say "usb=${usb_vendor:-none} ${usb_product:-none} serial=${usb_serial:-none}"
 
 if [ -f "$MOUNT/iPod_Control/iTunes/iTunesDB" ]; then
     hdr=$(xxd -l 4 -p "$MOUNT/iPod_Control/iTunes/iTunesDB" 2>/dev/null)
-    say "itunesdb=${hdr:-unreadable}"
+    ver=$(xxd -s 16 -l 4 -p "$MOUNT/iPod_Control/iTunes/iTunesDB" 2>/dev/null)
+    say "itunesdb=${hdr:-unreadable} version=${ver:-unknown}"
 else
     say "itunesdb=absent"
+fi
+
+# Byte 0x1F of the 100-byte frpd record is the disk-use flag. A zero makes
+# the macOS discovery agent eject the volume, so a mounted-but-ejected iPod
+# must be reported separately from a missing database.
+if [ -f "$MOUNT/iPod_Control/iTunes/iTunesPrefs" ]; then
+    pref=$(xxd -s 31 -l 1 -p "$MOUNT/iPod_Control/iTunes/iTunesPrefs" 2>/dev/null)
+    case "$pref" in
+    00) say "itunesprefs=disk-use-off" ;;
+    "") say "itunesprefs=unreadable" ;;
+    *)  say "itunesprefs=disk-use-on" ;;
+    esac
+else
+    say "itunesprefs=absent"
 fi
 
 [ "$WANT_UI" = 1 ] || exit 0

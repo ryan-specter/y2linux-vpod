@@ -135,7 +135,14 @@ Preloader, LK, the partition table, NVRAM, calibration, `PROTECT_*` and
   are in this build, but they were not re-measured on 9.3.53.
 - The iPod software's own USB "Connected / Do not disconnect" screens are
   still in progress; the fallback is Linux disk mode with the iPod identity.
-- Real iTunes/Finder sync on a Mac or Windows PC has not been repeated here.
+- **No real iTunes/Finder sync on a Mac or Windows PC has been observed.** As
+  of 2026-12-05T11:39Z the Y2 is on the Linux host with its HFS+ volume mounted
+  read-only; the Mac has no `/Volumes/IPOD` and no iPod on its USB bus. The
+  current device database is native `0x0d`, 148 tracks, sha256
+  `206d7ee13679506c3f91e47b38af573e6d54395ddc402c143a81ed6c717a17a6`, and
+  `iTunesPrefs` byte `0x1F` is `1`; `test-itunesdb` passes. The outstanding
+  action is to attach the Y2 to the Mac and run Finder's iPod sync; see
+  `docs/STATUS.md`.
 - The Classic 6G/7G software is encrypted and is not supported.
 - AirPlay receiver discovery from the player is still less reliable than a
   manual `airplay:HOST:PORT`; DLNA to the living-room TV was verified earlier.

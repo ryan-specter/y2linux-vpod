@@ -5,6 +5,34 @@ live at a time, and the owner sees the same thing either way: an iPod that
 iTunes, Finder, the Apple Devices app, Rhythmbox, Strawberry or gtkpod will
 sync.
 
+## Current sync evidence (2026-12-05 11:39Z)
+
+This is the only current sync claim in this document; the dated table rows
+below are historical observations, not a new transfer.
+
+- The Y2 is on the Linux host as `05ac:1209`, busid `7-1.1`, serial
+  `000A2709203608FA`; `/dev/sdb3` is mounted at `/run/media/deck/IPOD` with
+  `ro` options.
+- `fsck.hfsplus -n` (hfsprogs 540.1-Linux, unmounted) checked the extents,
+  catalog, multi-linked files, catalog hierarchy, extended attributes, bitmap
+  and volume information, and ended `** The volume IPOD appears to be OK.`
+- The native database is 116,494 bytes, version `0x0d`, sha256
+  `206d7ee13679506c3f91e47b38af573e6d54395ddc402c143a81ed6c717a17a6`, and
+  parses as `version=13 tracks=148 playlists=1`. The hash and parse survived a
+  clean read-only unmount/remount. `iTunesPrefs` has `frpd`, 100 bytes, and
+  byte `0x1F = 01` (disk use enabled).
+- `test-itunesdb` -> `test-itunesdb: ok`. A libgpod writer on a disposable
+  `/tmp` copy added a track and rewrote that copy as database version `0x30`;
+  the real device database was not changed.
+- **No iTunes or Finder sync has been observed.** The Mac runs macOS 27.2 with
+  Finder, no iTunes app, no `/Volumes/IPOD`, and no iPod on its USB bus.
+  Music's scripting dictionary has no sync command; macOS uses Finder for iPod
+  sync. The exact human action is the single one in `docs/STATUS.md`: move the
+  cable to the Mac and use Finder's iPod Music pane. `tools/sync-resume`
+  currently reports `SYNC_BLOCKED mount-read-only` on Linux; on a writable
+  mount it records `SYNC_READY` and detects later database/file changes as
+  `SYNC_OBSERVED`.
+
 | Path | Who answers the computer | When |
 |---|---|---|
 | The guest's own USB stack | the running firmware, through the controller model and the raw-gadget bridge | the guest runs and its driver reaches `USBCMD.RUN` |
@@ -370,12 +398,12 @@ write, or when the Mac must see Rockbox's own changes.
 
 | Piece | State |
 |---|---|
-| Linux disk mode with a per-model Apple identity | working on the device; used for sync today |
-| The database's shape | verified with libgpod 0.8.3, the library sync tools use (`firmware/poc/tests/test-itunesdb.sh`) |
+| Linux disk mode with a per-model Apple identity | working on the device for disk access; no host sync was observed in the 2026-12-05 pass (current evidence above) |
+| The database's shape | current device copy parses as native `0x0d`, 148 tracks, sha256 `206d7ee1...`; `firmware/poc/tests/test-itunesdb.sh` passed on 2026-12-05 |
 | Identity profiles (`video` … `nano5`) | live: `auto` follows the installed Video 5.5G (`0x1209`, MA450, UpdaterFamilyID 20 from its Checkpoint); the serial names the model, the GUID is stable across models |
 | Power model without FireWire | in this tree; fixes the retail firmware's FireWire notice (not yet re-tested on hardware) |
-| Guest's own USB: controller model and bridge | live 2026-12-04: the guest answered the Mac's device, config and string descriptors, both mass-storage endpoints (0x82/0x01) enabled, its SCSI disk served repeated 64-block READ(10) phases with no status-1 CSW after the runner's TD walk became `ARC_TD_MAX` (4096), and the Mac mounted the HFS+ volume, wrote and read a file through it, then ejected the disk. The Y2 was power-cycled and the `7a15...` runner enumerated again on 2026-12-04 (five SCSI commands served) before the cable dropped. Cable-out now tears down the guest's USB interrupt and transfer state (`arc_disconnect`), so the old "Do not disconnect" spin and 64 kHz IRQ storm do not recur; the thermal guard caps the guest at 1.04 GHz. A Finder/iTunes database sync and the 16 KiB write phase are still unverified |
-| The firmware's own Connected / Do not disconnect screens | live on 2026-12-04: retailOS draws its own Do not disconnect screen while the Mac owns the disk, and the Mac lists the guest's APM as `Apple_partition_map`, `Apple_MDFW` and `Apple_HFS IPOD`. The Mac then ran `fsck_hfs -y` on the dirty HFS+ volume; it completed with `The volume IPOD appears to be OK`, mounted `/Volumes/IPOD`, wrote and read back a file, and ejected the disk. The Y2's Wi-Fi stopped answering during the repair; a Finder/iTunes database sync and a large write are not verified |
+| Guest's own USB: controller model and bridge | Historical 2026-12-04 (not a sync): live, the guest answered the Mac's device, config and string descriptors, both mass-storage endpoints (0x82/0x01) enabled, its SCSI disk served repeated 64-block READ(10) phases with no status-1 CSW after the runner's TD walk became `ARC_TD_MAX` (4096), and the Mac mounted the HFS+ volume, wrote and read a file through it, then ejected the disk. The Y2 was power-cycled and the `7a15...` runner enumerated again on 2026-12-04 (five SCSI commands served) before the cable dropped. Cable-out now tears down the guest's USB interrupt and transfer state (`arc_disconnect`), so the old "Do not disconnect" spin and 64 kHz IRQ storm do not recur; the thermal guard caps the guest at 1.04 GHz. A Finder/iTunes database sync and the 16 KiB write phase are still unverified |
+| The firmware's own Connected / Do not disconnect screens | Historical 2026-12-04 (not a sync): retailOS draws its own Do not disconnect screen while the Mac owns the disk, and the Mac lists the guest's APM as `Apple_partition_map`, `Apple_MDFW` and `Apple_HFS IPOD`. The Mac then ran `fsck_hfs -y` on the dirty HFS+ volume; it completed with `The volume IPOD appears to be OK`, mounted `/Volumes/IPOD`, wrote and read back a file, and ejected the disk. The Y2's Wi-Fi stopped answering during the repair; a Finder/iTunes database sync and a large write are not verified |
 | Rockbox USB storage / HID mode | Rockbox owns the same port when its driver runs; its screen and mass-storage class depend on the same bridge |
 | Tag tree and drop-folder ingest | in this tree; exercised on a workstation |
 | One owner of the controller (`podium-port`) | in this tree; its own test passes on a workstation, not yet exercised on the player |
