@@ -91,7 +91,10 @@ commits. After the first clone, use `git pull --rebase` before editing and
 
 The Mac has no GitHub credential in its login keychain yet (a
 `git credential-osxkeychain` lookup for `github.com` returns nothing), which is
-why the clone came from the Linux tree rather than GitHub.
+why the clone came from the Linux tree rather than GitHub. The Mac's git
+identity is currently a leftover `github-actions[bot]`; set `user.name` and
+`user.email` to the owner's before committing there. The clone is a read-only
+mirror for this work.
 
 ### Publishing through the Mac
 
