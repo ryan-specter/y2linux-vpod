@@ -1,7 +1,9 @@
 # Cross-host USB-over-IP passes that actually moved a device.
 #
-# Written by hand or by `tools/usb-matrix --physical` when that pass runs; read
-# by `tools/usb-matrix` on every regeneration so a measured result survives the
+# Written only by `tools/usb-matrix --physical BUSID` or `tools/usb-matrix
+# --gadget` when that pass actually moved bytes; never by hand. Both passes
+# replace their own previous row, so the latest pass wins. Read by
+# `tools/usb-matrix` on every regeneration so a measured result survives the
 # timer that rewrites docs/USB-MATRIX.md. One row per pass, tab-separated:
 #
 #   server  client  transport  device  enumerate_ms  MB/s  raw evidence

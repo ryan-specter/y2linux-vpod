@@ -29,26 +29,38 @@ The player side explains it:
     usbip bind -b usbip-vudc.0
     usbip: error: device with the specified bus ID does not exist
 
-`lsmod` on the player shows `usbip_core` and `usbip_vudc` only: **`usbip_host`
-is not built or loaded**, so the vUDC platform device is not a bindable USB/IP
-export and the daemon has nothing to serve. `usbipd --device --daemon` runs, but
-without that driver the export list is empty by construction.
+`usbip_host` **has since been built and loaded** (md5
+`c37b02b73fedbc53c9928e9c7faa7519`, vermagic matching the running kernel), and
+the vUDC still does not bind. The reason is not a missing driver: this usbip
+2.0 build carries vUDC code only in `usbip_list.c`; `usbip list -l --device`
+enumerates no gadget and `usbipd --device` cannot serve one, so the raw errors
+above stand even with `usbip_host` loaded. The vUDC design is dead in this
+build; do not spend another session on it.
 
-## The one remaining piece
+## What works instead
 
-Build `usbip-host.ko` for `6.18.56-y2linux-1.0.0-beta.9.3.42` (same kernel tree
-and pinned toolchain as `firmware/poc/kmod/usbip/build-usbip.sh`), confirm the
-kernel config has `CONFIG_USBIP_HOST`, deploy it to `/data/podium/kmod`, load it,
-then `usbip bind -b usbip-vudc.0`. After that the client command above attaches
-an 8 MiB mass-storage LUN (`/data/podium/usbip/export.img`) and the matrix
-records a real read with measured MB/s. That is the only thing between this lab
-and a proven cross-host USB path.
+A `dummy_hcd` device on the Linux box is a real USB device on a real (virtual)
+bus, so it can be exported and attached like hardware. `tools/usb-matrix
+--gadget` builds a configfs mass-storage gadget with its LUN on a host
+path that outlives the container (`/var/tmp/vpod-lun/lun.img`), exports it,
+attaches it on the player and reads 8 MiB back through the transport. Measured
+on 2026-12-05: 1100 ms attach-to-node, 8388608 bytes in 2.942 s = **2.72 MB/s**,
+recorded as `virtual-gadget` in `docs/USB-MEASUREMENTS.tsv` and rendered by the
+runner in `docs/USB-MATRIX.md`. It is a real transfer over the network and it is
+**not** hardware; the row says so.
 
-Until then every device row stays `pending`, and no MB/s figure for USB traffic
-is claimed anywhere.
+The block driver on the player cannot be used for this: its kernel has HIGHMEM
+and `vhci_hcd` is not a DMA host, and `usb-storage` rejects that combination
+("USB Mass Storage not supported on this host controller"). `tools/usb-bulk-client.c`
+therefore speaks Bulk-Only Transport (INQUIRY, READ CAPACITY, READ(10)) over the
+same bulk endpoints and times the data phase itself.
 
 ## Automatic resume
 
-`tools/council` runs `tools/usb-matrix` on its 30-minute timer (task in
-`docs/council/tasks.txt`), so a loaded module, a plugged-in device or a fixed
-attach is picked up with no human action and the artifact is rewritten.
+`tools/council` runs `tools/usb-matrix` as one of its tasks (timer every 30
+minutes; with the current task list the matrix comes round about every 7.5
+hours), so a loaded module, a plugged-in device or a fixed attach is picked up
+with no human action and the artifact is rewritten. The player's USB/IP pieces
+start from `/etc/init.d/S91usbip` (versioned at `tools/S91usbip`); the image has
+no systemd. A full reboot has not been exercised, and the player went offline
+during the 2026-12-05 bulk work, so reboot survival is still unproved.

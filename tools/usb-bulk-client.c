@@ -52,9 +52,10 @@ static int bot(int fd, const uint8_t *cb, int cb_len, void *data, unsigned len,
 {
 	uint8_t cbw[31] = { 'U', 'S', 'B', 'C' };
 	static uint32_t tag = 1;
+	uint32_t mytag = tag++; /* a new tag per attempt, so a stale CSW cannot match */
 	int r;
 
-	memcpy(cbw + 4, &tag, 4);
+	memcpy(cbw + 4, &mytag, 4);
 	memcpy(cbw + 8, &len, 4);
 	cbw[12] = data_in ? 0x80 : 0x00;
 	cbw[14] = (uint8_t)cb_len;
@@ -92,7 +93,6 @@ static int bot(int fd, const uint8_t *cb, int cb_len, void *data, unsigned len,
 			return -1;
 		}
 	}
-	tag++;
 	return 0;
 }
 

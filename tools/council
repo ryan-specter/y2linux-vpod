@@ -114,7 +114,10 @@ EOF
 }
 
 next_task() {
-	grep -vE '^[[:space:]]*(#|$)' "$TASKS" 2>/dev/null
+	# Honour the machine column: a task written for linux must not run on the
+	# Mac (docker and the gadget live on the Linux box). auto and any run anywhere.
+	awk -F'\t' -v m="$MACHINE" '!/^[[:space:]]*(#|$)/ && ($1 == "auto" || $1 == "any" || $1 == m) { sub(/^[^\t]*\t/, ""); print }' \
+		"$TASKS" 2>/dev/null
 }
 
 # One peer per tick, so the loop is circular without ping-ponging: the Linux
@@ -187,7 +190,9 @@ cmd_tick() {
 	[ "$n" -gt 0 ] || { log "tick: no tasks"; return 0; }
 	idx=$((counter % n))
 	line=$(printf '%s\n' "$tasks" | sed -n "$((idx + 1))p")
-	task=$(printf '%s' "$line" | cut -f2-)
+	# next_task already removed the machine column; cutting again would eat the
+	# first word of the task.
+	task=$line
 	variant=$((counter % 3))
 
 	prev=""

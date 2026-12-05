@@ -2,7 +2,11 @@
 # usb-matrix: the USB-over-IP transport matrix, measured, never assumed.
 #
 #   tools/usb-matrix            probe every path, write docs/USB-MATRIX.md
-#   tools/usb-matrix --strict   exit 1 when no row moved real data
+#   tools/usb-matrix --gadget   export a dummy_hcd mass-storage gadget, attach it
+#                               on the player and read 8 MiB through usbip
+#   tools/usb-matrix --physical BUSID  same, for a real device plugged into Linux
+#   tools/usb-matrix --strict   fails on a plain regeneration, which measures
+#                               nothing; use it with one of the passes above
 #
 # It runs with no TTY and no prompts: every remote action is a BatchMode ssh,
 # every local action is time-bounded, and a path that needs privilege it does
@@ -37,7 +41,7 @@ case "${1:-}" in
 --strict) STRICT=1 ;;
 --physical) MODE=physical; BUSID=${2:-} ;;
 --gadget) MODE=gadget ;;
-*) echo "usage: $0 [--strict | --physical BUSID]" >&2; exit 2 ;;
+*) echo "usage: $0 [--strict] [--physical BUSID | --gadget]" >&2; exit 2 ;;
 esac
 [ "$MODE" = physical ] && [ -z "$BUSID" ] && { echo "--physical needs a busid (see usbip list -l)" >&2; exit 2; }
 
@@ -76,6 +80,15 @@ physical_pass() {
 	name=$(usbip list -l 2>/dev/null | awk -v b="$busid" 'index($0, "busid " b " (") {getline; sub(/^ +/,""); print; exit}')
 	# The listing ends with the same id the row already carries.
 	name=${name% " ($id)"}
+	# A synthetic device belongs in --gadget. Writing one into a physical row
+	# would put a gadget in the headline, so the HCD is checked first.
+	devname=${busid%%:*}
+	hcd=$(readlink -f "/sys/bus/usb/devices/usb$(cat "/sys/bus/usb/devices/$devname/busnum" 2>/dev/null)" 2>/dev/null)
+	case "$hcd" in
+	*dummy_hcd*|*vhci*)
+		echo "busid $busid is on a virtual HCD ($hcd); use --gadget for synthetic devices" >&2
+		return 2 ;;
+	esac
 	ensure_image || { echo "cannot build the usbip client image" >&2; return 3; }
 	docker rm -f usbip-share >/dev/null 2>&1
 	docker run -d --name usbip-share --privileged --net=host -v /sys:/sys -v /dev:/dev "$USBIP_IMAGE" \
@@ -126,14 +139,18 @@ else
   echo 'n/a (no bulk interface seen)'
 fi" 2>/dev/null)
 	printf '%s\n' "$mbs" | tail -3
+	bulkraw=$(printf '%s' "$mbs" | tr '\n' ' ')
 	n=$(printf '%s' "$mbs" | sed -n 's/.*MBps=\([0-9.]*\).*/\1/p' | head -1)
 	[ -n "$n" ] && mbs=$n || mbs=$(printf '%s' "$mbs" | tail -1)
 	[ -n "$mbs" ] || mbs="n/a (probe failed)"
+	# Replace this device's own row and nothing else: another physical device's
+	# pass must not be erased by this one.
 	if [ -f "$MEAS" ]; then
-		awk -F'\t' '$3 !~ /^direct usbip \(physical device\)/' "$MEAS" > "$MEAS.new" && mv "$MEAS.new" "$MEAS"
+		awk -F'\t' -v id="($id)" '{ if ($3 ~ /^direct usbip \(physical device\)/ && index($4, id)) next; print }' \
+			"$MEAS" > "$MEAS.new" && mv "$MEAS.new" "$MEAS"
 	fi
 	printf 'linux\tplayer\tdirect usbip (physical device)\t%s (%s)\t%s\t%s\t%s\n' \
-		"${name:-unknown}" "$id" "$ms" "$mbs" "usbip bind -b $busid on the Linux box, usbipd -D; player attached it and its bus showed $dev after $ms ms; interface class read from $dev*/bInterfaceClass; /data/podium/bin/usb-bulk-client <node> 8 when class 08; device unbound afterwards" \
+		"${name:-unknown}" "$id" "$ms" "$mbs" "usbip bind -b $busid on the Linux box, usbipd -D; player attached it and its bus showed $dev after $ms ms; interface class read from $dev*/bInterfaceClass; client: ${bulkraw:-not run (no class 08)}; device unbound afterwards" \
 		>> "$MEAS"
 	echo "recorded $name ($id) enumerated on the player in $ms ms"
 	exec "$0"
@@ -142,10 +159,10 @@ fi" 2>/dev/null)
 # --- synthetic bulk pass ---------------------------------------------------
 # There is no storage device in the lab, so the bulk path is exercised with a
 # gadget the Linux box presents to itself through dummy_hcd: a real USB device
-# on a real (virtual) bus, exported by usbip and attached by the player, which
-# lets the player's own usb-storage driver move bytes over the network. The row
-# says virtual so nobody mistakes it for hardware. The player's kernel builds
-# sd/usb-storage in, so no module work is needed on that side.
+# on a real (virtual) bus, exported by usbip and attached by the player. The
+# player's usb-storage refuses the vhci HCI (no DMA on a HIGHMEM kernel), so
+# tools/usb-bulk-client speaks Bulk-Only Transport over the same endpoints. The
+# row says virtual so nobody mistakes it for hardware.
 gadget_pass() {
 	ensure_image || { echo "cannot build the usbip client image" >&2; return 3; }
 	docker rm -f gadget-share >/dev/null 2>&1
@@ -189,9 +206,16 @@ sleep 240' >/dev/null 2>&1 || { echo "gadget container would not start" >&2; ret
 export PATH=$PATH:/usr/sbin:/usr/local/bin
 read t0 _ < /proc/uptime
 usbip attach -r 192.168.1.253 -b BUSID 2>&1; echo attach_rc=$?
-sleep 1
-for d in /sys/bus/usb/devices/*/; do [ "$(cat $d/idVendor 2>/dev/null)$(cat $d/idProduct 2>/dev/null)" = 1d6b0104 ] && N=/dev/bus/usb/$(printf %03d $(cat $d/busnum))/$(printf %03d $(cat $d/devnum)); done
+# attach-to-node, polled at 100 ms: a fixed sleep would be counted as latency.
+i=0
+while [ $i -lt 100 ]; do
+  for d in /sys/bus/usb/devices/*/; do
+    [ "$(cat $d/idVendor 2>/dev/null)$(cat $d/idProduct 2>/dev/null)" = 1d6b0104 ] && N=/dev/bus/usb/$(printf %03d $(cat $d/busnum))/$(printf %03d $(cat $d/devnum)) && break 2
+  done
+  i=$((i+1)); sleep 0.1
+done
 read t1 _ < /proc/uptime
+echo "node=$N"
 [ -n "$N" ] || { echo NO_NODE; usbip detach -p 00 >/dev/null 2>&1; exit 0; }
 awk -v a=$t0 -v b=$t1 'BEGIN{printf "ms=%d\n",(b-a)*1000}'
 ok=
@@ -201,6 +225,7 @@ for try in 1 2 3; do
   sleep 1
 done
 [ -n "$ok" ] || printf '%s\n' "$res"
+usbip port 2>&1 | head -4
 usbip detach -p 00 2>&1 | head -1
 EOS
 )
@@ -317,7 +342,7 @@ if ss -ltn 2>/dev/null | grep -q ":$tun_port "; then
 	row "player" "linux" "usbip over ssh tunnel" "pending" "local port $tun_port is already in use; stop the local usbipd to measure the tunnel"
 elif y2 'true' 2>/dev/null; then
 	ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no \
-		-i "$Y2_KEY" -N -L "$tun_port:$Y2_IP:3240" "$Y2_HOST" >/dev/null 2>&1 &
+		-i "$Y2_KEY" -N -L "$tun_port:$Y2_IP:3240" "$Y2_HOST" >/dev/null 2>"$tmp/tun.err" &
 	tun_pid=$!
 	sleep 2
 	tun_reply=$(timeout 15 usbip list -r 127.0.0.1 2>&1)
@@ -325,10 +350,10 @@ elif y2 'true' 2>/dev/null; then
 	case "$tun_reply" in
 	*"no exportable devices"*) row "player" "linux" "usbip over ssh tunnel" "reachable" "the tunnel carried the protocol and the daemon exported nothing: $(printf '%s' "$tun_reply" | tr '\n' ' ')" ;;
 	*"exportable devices"*) row "player" "linux" "usbip over ssh tunnel" "measured" "ssh -L $tun_port -> $Y2_IP:$tun_port answered the same protocol as direct: $(printf '%s' "$tun_reply" | tr '\n' ' ')" ;;
-	*) row "player" "linux" "usbip over ssh tunnel" "pending" "tunnel handshake failed: $(printf '%s' "$tun_reply" | head -1)" ;;
+	*) row "player" "linux" "usbip over ssh tunnel" "pending" "tunnel handshake: ${tun_reply:-ssh: $(head -1 "$tmp/tun.err" 2>/dev/null)}" ;;
 	esac
 else
-	row "player" "linux" "usbip over ssh tunnel" "pending" "player unreachable over ssh"
+	row "player" "linux" "usbip over ssh tunnel" "pending" "ssh to $Y2_HOST failed: $(y2 'true' 2>&1 | head -1)"
 fi
 
 # --- relay variant --------------------------------------------------------
@@ -339,7 +364,7 @@ if ss -ltn 2>/dev/null | grep -q ":$tun_port "; then
 	row "player" "linux" "usbip over ssh relay (mac hop)" "pending" "local port $tun_port is in use; cannot open the relay leg"
 elif mac 'true' 2>/dev/null; then
 	ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no \
-		-i "$MAC_KEY" -N -L "$tun_port:$Y2_IP:3240" "$MAC_HOST" >/dev/null 2>&1 &
+		-i "$MAC_KEY" -N -L "$tun_port:$Y2_IP:3240" "$MAC_HOST" >/dev/null 2>"$tmp/relay.err" &
 	relay_pid=$!
 	sleep 3
 	relay_reply=$(timeout 15 usbip list -r 127.0.0.1 2>&1)
@@ -347,10 +372,10 @@ elif mac 'true' 2>/dev/null; then
 	case "$relay_reply" in
 	*"no exportable devices"*) row "player" "linux" "usbip over ssh relay (mac hop)" "reachable" "the daemon answered through the Mac hop with nothing exported: $(printf '%s' "$relay_reply" | tr '\n' ' ')" ;;
 	*"exportable devices"*) row "player" "linux" "usbip over ssh relay (mac hop)" "measured" "answered through the Mac hop: $(printf '%s' "$relay_reply" | tr '\n' ' ')" ;;
-	*) row "player" "linux" "usbip over ssh relay (mac hop)" "pending" "relay leg failed: $(printf '%s' "$relay_reply" | head -1)" ;;
+	*) row "player" "linux" "usbip over ssh relay (mac hop)" "pending" "relay handshake: ${relay_reply:-ssh: $(head -1 "$tmp/relay.err" 2>/dev/null)}" ;;
 	esac
 else
-	row "player" "linux" "usbip over ssh relay (mac hop)" "pending" "mac unreachable over ssh"
+	row "player" "linux" "usbip over ssh relay (mac hop)" "pending" "ssh to $MAC_HOST failed: $(mac 'true' 2>&1 | head -1)"
 fi
 
 # --- recorded cross-host passes ------------------------------------------
@@ -453,9 +478,9 @@ if [ -s "$bulk" ]; then
 	awk -F'\t' '{ printf "| %s | %s | %s |\n", $1, $2, $3 }' "$bulk"
 	if ! awk -F'\t' '$3 == "physical" { found=1 } END { exit !found }' "$bulk"; then
 		echo
-		echo "No physical mass-storage interface is attached to any of the three hosts;"
-		echo "the only class-08 device present is the virtual gadget, and no MB/s below"
-		echo "comes from physical hardware."
+		echo "No physical mass-storage interface is attached to any host that answered;"
+		echo "a host missing from the table above did not answer, so its bus was not scanned."
+		echo "The only class-08 device seen is virtual, and no MB/s below is hardware."
 	fi
 else
 	echo "None found on any host."
@@ -469,7 +494,7 @@ echo
 	echo
 	echo "## What finishes a pending row"
 	echo
-	echo "- **Player as client.** Done: \`vhci_hcd\`, \`usbip_host\` and \`usbipd\` are built for 6.18.56-y2linux-1.0.0-beta.9.3.42 and start from \`/etc/init.d/S91usbip\` (no systemd on this image). The player attaches remote devices today. What still fails is the block driver: \`usb-storage\` refuses the vhci controller ("not supported on this host controller") because the kernel has HIGHMEM and vhci is not a DMA host, so a bulk read is driven from userspace by \`tools/usb-bulk-client.c\`."
+	echo "- **Player as client.** Built: \`vhci_hcd\`, \`usbip_host\` and \`usbipd\` for 6.18.56-y2linux-1.0.0-beta.9.3.42, started from \`/etc/init.d/S91usbip\` (no systemd on this image; source in \`tools/S91usbip\`). The host table above says whether the player is answering right now; when it does, it attaches remote devices. What still fails is the block driver: \`usb-storage\` refuses the vhci controller ("not supported on this host controller") because the kernel has HIGHMEM and vhci is not a DMA host, so a bulk read is driven from userspace by \`tools/usb-bulk-client.c\`."
 	echo "- **Linux as client.** \`/sys/devices/platform/vhci_hcd.0/attach\` is root-only and there is no udev rule that can change a sysfs attribute's mode; the non-interactive route is a sudoers drop-in for the two tools:"
 	echo
 	echo "      # /etc/sudoers.d/usbip  (installed once by root)"
@@ -482,8 +507,8 @@ echo
 	echo "## Recorded cross-host passes"
 	echo
 	if [ -f "$MEAS" ]; then
-		echo "Every figure below comes from the raw column of \`docs/USB-MEASUREMENTS.tsv\`,"
-		echo "which a pass writes only after it moved a real device."
+		echo "Every row below comes from \`docs/USB-MEASUREMENTS.tsv\`. A row with a figure"
+		echo "was written only after a pass moved a device; a blocked row keeps its raw error."
 		echo
 		echo "| Server | Client | Transport | Device | Enumerate ms | MB/s |"
 		echo "| --- | --- | --- | --- | --- | --- |"
@@ -496,8 +521,8 @@ echo
 		echo "</details>"
 		if [ "${has_mbs:-no}" = no ]; then
 			echo
-			echo "Throughput is still unmet: no physical bulk device is attached to any host"
-			echo "and the player's vUDC export does not serve, so no MB/s figure exists yet."
+			echo "Throughput is still unmet: no physical bulk device is attached to any host,"
+			echo "and the virtual gadget has no MB/s figure in the TSV, so none is claimed."
 			echo "A pass over a mass-storage device records one automatically."
 		else
 			echo
@@ -522,9 +547,10 @@ echo
 	echo
 	echo "## Automatic resume"
 	echo
-	echo "The council timer runs \`tools/usb-matrix\` every 30 minutes (task in"
-	echo "\`docs/council/tasks.txt\`), so a device plugged in, a sudoers grant or a"
-	echo "working container attach is picked up with no human action. The artifact is"
+	echo "The council runs \`tools/usb-matrix\` as one of its tasks (\`docs/council/tasks.txt\`,"
+	echo "timer every 30 minutes, so the matrix comes round about every 7.5 hours at the"
+	echo "current list length), so a device plugged in, a sudoers grant or a working"
+	echo "container attach is picked up with no human action. The artifact is"
 	echo "rewritten in place each pass; the git diff is the record of what changed."
 	echo
 	echo "The player has no systemd. Its USB/IP modules and daemon start from"

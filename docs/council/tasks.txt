@@ -21,5 +21,5 @@ auto	Audit the hardware map for lies: find every row graded `doc` whose function
 mac	From the Mac, verify the layer against the map: read hardware/ipod-map.tsv, pick the USB rows, and check each against a live attach of the player (descriptors, endpoints, the SCSI commands the firmware answers). Write the differences to comms/ as facts, not opinions.
 
 auto	Run tools/usb-matrix and act on its artifact: read docs/USB-MATRIX.md, and for every row marked pending that is not waiting on root or hardware, fix the cause and rerun. Record the before/after measured count in comms/. Do not hand-edit the artifact.
-any	If `usbip list -l` shows a mass-storage device, run `tools/usb-matrix --physical <busid>` so the measured row and its MB/s are recorded by the runner itself; never run it against a keyboard, mouse, touchpad or hub.
-any	When no physical bulk device exists, run `tools/usb-matrix --gadget` so the virtual transport row is re-measured on this tick. The figure must come from the runner, never be typed by hand, and the row must never be described as hardware.
+linux	If `usbip list -l` shows a mass-storage device, run `tools/usb-matrix --physical <busid>` so the measured row and its MB/s are recorded by the runner itself; never run it against a keyboard, mouse, touchpad or hub.
+linux	When no physical bulk device exists, run `tools/usb-matrix --gadget` so the virtual transport row is re-measured on this tick. The figure must come from the runner, never be typed by hand, and the row must never be described as hardware.

@@ -189,6 +189,27 @@ what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-05 05:2x Buffy (repository-only; the player is still offline): the
+  second audit closed the ways the matrix could lie. `--physical` now refuses a
+  busid whose HCD is `dummy_hcd`/`vhci_hcd` (a gadget can no longer be written
+  as hardware) and replaces only that device's own row, so a storage pass cannot
+  erase the Logitech `046d:c548` row; the physical MB/s path calls the BOT client
+  and pastes its capacity/bytes line into the raw column instead of computing
+  `8/elapsed`. The gadget pass measures attach-to-node by polling at 100 ms (the
+  old fixed 1 s sleep was inside the reported number), echoes the real
+  `/dev/bus/usb/BBB/DDD` node, and pastes `usbip port`. Tunnel and relay rows now
+  keep the ssh/usbip error instead of an empty string or prose. The BOT client
+  advances its CBW tag on every attempt. `tools/council` honours the machine
+  column (linux-only gadget/physical tasks no longer run on the Mac) and no
+  longer cuts the first word off a task. `docs/USB-MATRIX-NOTES.md` and
+  `docs/USB-IP-LINK.md` were reconciled with reality: `usbip_host` is built and
+  loaded, the vUDC path is dead in this usbip build, the working bulk path is
+  the dummy_hcd gadget at 2.72 MB/s. The artifact now says the matrix comes
+  round about every 7.5 hours (15 tasks, 30-minute timer), not every 30 minutes.
+  The tag-fix client builds (md5 `8890bcb9…`) but is **not deployed or
+  measured**, because the player is unreachable; the recorded figures stand on
+  the earlier client.
+
 - 2026-12-05 04:5x Buffy (player went offline during the work; see the end of
   this entry): the audit pass made the measurement fail closed. `usb-bulk-client`
   now checks the CSW signature and tag, requires every data phase to return the

@@ -5,15 +5,17 @@ device over TCP so a second computer can import it without a cable, which is
 how a Mac can mount and initialise the vPod while the player sits next to
 another machine.
 
-This is a runbook, not a claim that the link is up. State on 2026-12-05:
+This is a runbook, not a claim that the link is up. State on 2026-12-05 05:00
+(the player is offline at the time of writing; see the last row):
 
 | Piece | State |
 |---|---|
 | Physical port on this computer | **working**: `05ac:1209`, iSerial `000A2709203608FA`, `96.5G` disk with `[mac]` APM, iProduct `iPod` |
-| This host's kernel modules | **present but not loaded**: `vhci_hcd`, `usbip_host` and the other USB/IP modules are in `/lib/modules/<release>/kernel/drivers/usb/usbip/`; loading them needs root (`modprobe`) |
-| This host's `usbip` tool | **not installed**: no `usbip` in `PATH`, and installing the package needs root |
-| Mac `ryans-air` (`192.168.1.173`) | SSH answers, but only publickey/password; this host has no authorized key, and macOS has no native USB/IP client |
-| Player exporting its own emulated USB | **kernel half staged 2026-12-05**: `usbip-core.ko` and `usbip-vudc.ko` are built for the running 9.3.42 kernel, staged in `/data/podium/kmod` and loaded; `/sys/class/udc/usbip-vudc.0` exists. **Userspace daemon still missing**: the rootfs has no `usbip`/`usbipd` and no `libudev`, so nothing serves the vudc over TCP yet |
+| This host's kernel modules | **loaded on demand in a container**: the `usbip` client image (`vpod-usbip-client:1`) has the tools and runs privileged, so nothing needs root on the desktop itself |
+| This host's `usbip` tool | **available in the container** (`/usr/sbin/usbip`, `/usr/sbin/usbipd`); the host PATH still has none, and the matrix never installs per tick |
+| Mac `ryans-air` (`192.168.1.173`) | SSH answers; macOS has no native USB/IP client, so it can only relay TCP |
+| Player exporting its own emulated USB | **dead end in this userspace**: `usbip-core`, `usbip-host`, `usbip-vudc` and `vhci-hcd` are all built for 9.3.42 and loaded, but this usbip 2.0 build has no vUDC serving code (`usbip list -l --device` lists nothing; `usbip bind -b usbip-vudc.0` answers "device with the specified bus ID does not exist"). The working bulk path is a `dummy_hcd` gadget exported from Linux and attached by the player: `tools/usb-matrix --gadget` |
+| Player today | **offline since the 2026-12-05 bulk work**: ping answered slowly, then SSH banner timeouts, then no route. It needs a physical restart before any further USB/IP test |
 
 ### Staged 2026-12-05
 
@@ -47,7 +49,9 @@ both binaries are static and need nothing from the image's library set.
 `firmware/poc/usbip/usbip-export.sh` then creates a file-backed mass-storage
 gadget on `usbip-vudc.0` and starts `usbipd --device`, which listens on TCP 3240.
 
-Two properties of the virtual controller explain what a client sees:
+**Correction (2026-12-05):** the following two properties are read from the
+vUDC design, which this usbip build cannot serve at all; they are kept only as
+a record of why that path was abandoned.
 
 - `usbip list -r <player>` answers `no exportable devices` even when everything
   is correct. A vudc device only appears on a bus once a client attaches, so the
