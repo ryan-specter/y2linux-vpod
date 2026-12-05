@@ -220,6 +220,25 @@ credential in a note.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-05 10:5x Buffy (Mac + player; lock taken and released; no binary
+  deploy): **Finder shows the iPod as a device and its library took a real
+  libgpod track.** A guest restart (`S90conduit restart`) produced a fresh USB
+  attachment (`0x05ac/1209/0002`, Apple iPod, serial `000A2709203608FA`) and a
+  registered `com_apple_driver_iPodSBCNub`; Finder's sidebar, rebuilt with
+  `killall Finder`, lists `iPod` with an Eject button in Locations
+  (`finder_ipod_rows=3`). No new `ClearNotReadyStatus` line appeared because
+  the fresh attach was ready immediately; the last line is 10:24:21 `drive
+  READY, sense data 0x02/0x3A/0x00`. libgpod 0.8.3 added track id 199
+  `Dirichlet Sync Proof` at `:iPod_Control:Music:F00:libgpod543646.mp3`
+  (49025 bytes, sha256 `35a991e3…`); the device iTunesDB (sha256 `4b47aedf…`)
+  re-opened with 148 tracks after the commit, after unmount/mount and after a
+  second guest restart, and the Mac read the file with `afinfo` (MPG3, 1 ch,
+  44100 Hz, 3.03 s). `tools/mac-ipod-check --ui` reports
+  driver/volume/USB/Finder in one run and exits 0 with
+  `ui=blocked permission=Accessibility ...` when osascript is denied;
+  `tools/ipod-lib-sync.c` reproduces the library write. The player note is
+  `/data/podium/comms/20261205T105141Z-note-linux-to-mac-262561516275.md`.
+
 - 2026-12-05 05:2x Buffy (repository + Linux scheduler + Mac tree; player still
   offline; third audit pass): **the Linux timer can now actually start a tick.**
   Its unit carried an unquoted `ExecStart=/home/deck/Downloads/iPod Classic 7G…`
