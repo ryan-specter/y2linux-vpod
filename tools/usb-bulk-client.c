@@ -67,8 +67,11 @@ static int bot(int fd, const uint8_t *cb, int cb_len, void *data, unsigned len,
 	}
 	if (len && data) {
 		r = bulk(fd, data_in ? EP_IN : EP_OUT, data, len, 20000);
-		if (r < 0) {
-			fprintf(stderr, "data phase failed: %d\n", r);
+		if (r != (int)len) {
+			/* A short transfer is not a smaller read: the CSW that follows
+			 * would be out of step, so it fails here instead. */
+			fprintf(stderr, "data phase short: got %d of %u for opcode 0x%02x\n",
+				r, len, cb[0]);
 			return -1;
 		}
 	}
@@ -79,6 +82,10 @@ static int bot(int fd, const uint8_t *cb, int cb_len, void *data, unsigned len,
 			fprintf(stderr, "CSW failed: %d\n", r);
 			return -1;
 		}
+		if (memcmp(csw, "USBS", 4) != 0 || memcmp(csw + 4, cbw + 4, 4) != 0) {
+			fprintf(stderr, "bad CSW signature or tag for opcode 0x%02x\n", cb[0]);
+			return -1;
+		}
 		if (csw[12] != 0) {
 			fprintf(stderr, "CSW status %u for opcode 0x%02x\n",
 				csw[12], cb[0]);
@@ -87,6 +94,21 @@ static int bot(int fd, const uint8_t *cb, int cb_len, void *data, unsigned len,
 	}
 	tag++;
 	return 0;
+}
+
+/* The first command after a fresh usbip attach sometimes loses its data phase
+ * or comes back short; retry the command a few times before declaring failure,
+ * so a transport hiccup does not become a wrong number. */
+static int bot_try(int fd, const uint8_t *cb, int cb_len, void *data,
+		   unsigned len, int data_in)
+{
+	int i;
+	for (i = 0; i < 5; i++) {
+		if (bot(fd, cb, cb_len, data, len, data_in) == 0)
+			return 0;
+		usleep(200000);
+	}
+	return -1;
 }
 
 static double now(void)
@@ -101,7 +123,7 @@ int main(int argc, char **argv)
 	const char *path = argc > 1 ? argv[1] : NULL;
 	int mib = argc > 2 ? atoi(argv[2]) : 8;
 	uint8_t cdb[16];
-	uint8_t buf[8];
+	uint8_t buf[64];
 	/* The READ(10) data must be consumed, or the next CSW reads the payload. */
 	static uint8_t data[CHUNK];
 	unsigned iface = 0;
@@ -125,12 +147,12 @@ int main(int argc, char **argv)
 
 	memset(cdb, 0, sizeof cdb);
 	cdb[0] = 0x12; cdb[4] = 36;		/* INQUIRY */
-	if (bot(fd, cdb, 6, buf, 36, 1) < 0)
+	if (bot_try(fd, cdb, 6, buf, 36, 1) < 0)
 		return 3;
 
 	memset(cdb, 0, sizeof cdb);
 	cdb[0] = 0x25;				/* READ CAPACITY(10) */
-	if (bot(fd, cdb, 10, buf, 8, 1) < 0)
+	if (bot_try(fd, cdb, 10, buf, 8, 1) < 0)
 		return 3;
 	{
 		uint32_t last = ((uint32_t)buf[0] << 24) | (buf[1] << 16) |
@@ -151,7 +173,7 @@ int main(int argc, char **argv)
 		cdb[5] = lba & 0xff;
 		cdb[7] = (CHUNK / 512) >> 8;
 		cdb[8] = (CHUNK / 512) & 0xff;
-		if (bot(fd, cdb, 10, data, CHUNK, 1) < 0)
+		if (bot_try(fd, cdb, 10, data, CHUNK, 1) < 0)
 			return 4;
 		bytes += CHUNK;
 	}

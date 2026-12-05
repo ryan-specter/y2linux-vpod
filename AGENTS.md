@@ -189,6 +189,28 @@ what you deployed in the log below.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-05 04:5x Buffy (player went offline during the work; see the end of
+  this entry): the audit pass made the measurement fail closed. `usb-bulk-client`
+  now checks the CSW signature and tag, requires every data phase to return the
+  exact length it asked for (a short READ is a failure, never a smaller read),
+  uses a 64-byte buffer for the 36-byte INQUIRY, and retries a command five
+  times before giving up. `--physical` no longer computes `8/elapsed`: a
+  class-08 device is read through the same BOT client and the MB/s comes from
+  bytes the client actually moved, while a non-storage device reports
+  `n/a (no bulk interface seen)`. Both passes replace their previous row instead
+  of appending, so a 30-minute tick cannot grow the TSV. `has_mbs` now needs a
+  number (the old `case` treated `n/a (no bulk interface seen)` as a figure),
+  the count line says what it counts, iPod rows read
+  `pending (hardware not present)`, and `--strict` only fails on a plain
+  regeneration. The boot unit is versioned at `tools/S91usbip`. **The player
+  dropped off Wi-Fi while the stricter client was being retested** (`ping` came
+  back at 342 ms, then SSH banner timeouts, then no route); it is unreachable
+  and needs a physical restart. So the committed figures (1100 ms, 2.72 MB/s)
+  stand on the earlier client (md5 `9b6a7996529e5ae210193adca70ad472`), and the
+  stricter client (md5 `7a11528865ecd890c75d28c64ef3f3cf` plus the retry build)
+  is deployed on the player but **not** verified against hardware. The physical
+  rewrite is likewise unexercised. No reboot test was possible.
+
 - 2026-12-05 04:0x Buffy (live on the Y2 over Wi-Fi SSH; lock taken and
   released): **the matrix now carries a cross-host throughput figure measured
   through the transport, and it is machine-written.** `tools/usb-matrix --gadget`
@@ -196,7 +218,7 @@ what you deployed in the log below.
   LUN on a host directory that outlives the container (`/var/tmp/vpod-lun`),
   binds it (`usbip bind -b 11-1`), serves it with `usbipd -D`, attaches it on the
   player, finds the device node by VID:PID in sysfs, reads 8 MiB through the
-  bulk endpoints and appends the row. Measured: enumerate 1119 ms, 8388608 bytes
+  bulk endpoints and replaces the virtual-gadget row with the latest pass. Measured: enumerate 1119 ms, 8388608 bytes
   in 3.074 s = **2.60 MB/s**, labelled `virtual-gadget`, never hardware.
   `usb-storage` cannot run on the player for this device: the kernel has HIGHMEM
   and `vhci_hcd` is not a DMA host, and `drivers/usb/storage/usb.c` rejects that
@@ -207,7 +229,7 @@ what you deployed in the log below.
   INQUIRY, READ CAPACITY (16384 x 512), then READ(10) in 64 KiB chunks timed
   with `CLOCK_MONOTONIC`; the raw capacity and `bytes=... MBps=` lines are in
   the TSV and the artifact. **The Y2 has no systemd**, so reboot survival is
-  `/etc/init.d/S91usbip` (rcS runs every `S??*`): it insmods usbip_core,
+  `/etc/init.d/S91usbip` (rcS runs every `S??*`; source in `tools/S91usbip`): it insmods usbip_core,
   usbip_host, usbip_vudc and vhci_hcd from `/data/podium/kmod` and starts
   `usbipd`. Running the unit after killing the daemon brought the daemon back;
   the modules could not be unloaded to prove a cold module load because this

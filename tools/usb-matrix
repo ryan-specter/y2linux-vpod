@@ -106,21 +106,34 @@ done" 2>&1)
 	# Whether a throughput figure is even possible is a fact about the device's
 	# interfaces (class 08 is mass storage), not an assumption. A storage device
 	# is read for 8 MiB through the tunnel and timed; anything else reports n/a.
+	# usb-storage rejects the vhci HCI (no DMA, HIGHMEM kernel), so a class-08
+	# device is read through the same BOT client the gadget pass uses and the
+	# figure comes from bytes the client actually moved. Nothing is derived
+	# from the requested size.
 	mbs=$(y2 "d=$dev
 if ls \$d*/bInterfaceClass >/dev/null 2>&1 && grep -qx 08 \$d*/bInterfaceClass; then
-  sd=\$(ls /dev/sd? 2>/dev/null | head -1)
-  [ -n \"\$sd\" ] || { echo 'n/a (storage, no block node)'; exit 0; }
-  a=\$(date +%s%N 2>/dev/null || echo 0); b=\$(date +%s%N 2>/dev/null || echo 0)
-  read r0 _ < /proc/uptime
-  dd if=\$sd of=/dev/null bs=1M count=8 2>/dev/null
-  read r1 _ < /proc/uptime
-  awk -v a=\$r0 -v b=\$r1 'BEGIN{ t=b-a; if (t<=0) {print \"n/a\"} else printf \"%.2f\", (8/t) }'
+  f=\$(basename \$d)
+  b=\$(cat /sys/bus/usb/devices/\$f/busnum); n=\$(cat /sys/bus/usb/devices/\$f/devnum)
+  node=/dev/bus/usb/\$(printf %03d \$b)/\$(printf %03d \$n)
+  ok=
+  for try in 1 2 3; do
+    res=\$(/data/podium/bin/usb-bulk-client \$node 8 2>&1)
+    case \"\$res\" in *\"bytes=\"*) ok=1; printf '%s\\n' \"\$res\"; break ;; esac
+    sleep 1
+  done
+  [ -n \"\$ok\" ] || { printf '%s\\n' \"\$res\"; echo 'n/a (bulk read failed)'; }
 else
-  echo 'n/a (no bulk interface)'
-fi" 2>/dev/null | tail -1)
+  echo 'n/a (no bulk interface seen)'
+fi" 2>/dev/null)
+	printf '%s\n' "$mbs" | tail -3
+	n=$(printf '%s' "$mbs" | sed -n 's/.*MBps=\([0-9.]*\).*/\1/p' | head -1)
+	[ -n "$n" ] && mbs=$n || mbs=$(printf '%s' "$mbs" | tail -1)
 	[ -n "$mbs" ] || mbs="n/a (probe failed)"
+	if [ -f "$MEAS" ]; then
+		awk -F'\t' '$3 !~ /^direct usbip \(physical device\)/' "$MEAS" > "$MEAS.new" && mv "$MEAS.new" "$MEAS"
+	fi
 	printf 'linux\tplayer\tdirect usbip (physical device)\t%s (%s)\t%s\t%s\t%s\n' \
-		"${name:-unknown}" "$id" "$ms" "$mbs" "LUN /var/tmp/vpod-lun/lun.img; usbip bind -b $busid on the Linux box, usbipd -D; player attached it and its bus showed $dev after $ms ms; interface classes were read from $dev before any throughput claim; device unbound afterwards" \
+		"${name:-unknown}" "$id" "$ms" "$mbs" "usbip bind -b $busid on the Linux box, usbipd -D; player attached it and its bus showed $dev after $ms ms; interface class read from $dev*/bInterfaceClass; /data/podium/bin/usb-bulk-client <node> 8 when class 08; device unbound afterwards" \
 		>> "$MEAS"
 	echo "recorded $name ($id) enumerated on the player in $ms ms"
 	exec "$0"
@@ -210,7 +223,7 @@ EOS
 		awk -F'\t' '$3 !~ /^virtual-gadget/' "$MEAS" > "$MEAS.new" && mv "$MEAS.new" "$MEAS"
 	fi
 	printf 'linux\tplayer\tvirtual-gadget (dummy_hcd + f_mass_storage)\tIridium mass storage (1d6b:0104) as busid %s\t%s\t%s\t%s\n' \
-		"$busid" "$ms" "$mbs" "usbip bind -b $busid on the Linux box, usbipd -D; player: usbip attach -r 192.168.1.253 -b $busid; /data/podium/bin/usb-bulk-client <node> 8; $(printf '%s' "$out" | tr '\n' ' ')" \
+		"$busid" "$ms" "$mbs" "LUN /var/tmp/vpod-lun/lun.img; usbip bind -b $busid on the Linux box, usbipd -D; player: usbip attach -r 192.168.1.253 -b $busid; /data/podium/bin/usb-bulk-client <node> 8; $(printf '%s' "$out" | tr '\n' ' ')" \
 		>> "$MEAS"
 	echo "recorded virtual gadget: ${ms} ms to enumerate, ${mbs} MB/s over the transport"
 	exec "$0"
@@ -342,9 +355,9 @@ fi
 
 # --- recorded cross-host passes ------------------------------------------
 # A measured pass needs a device to move, so it cannot run on every tick. The
-# committed record below is what a pass wrote; this loop re-emits it as a
-# measured row every time the artifact is regenerated, so the timer cannot erase
-# it, and every figure in it stays traceable to the raw column.
+# committed record below is what a pass wrote. The artifact renders it once, in
+# the table at the bottom, so the timer cannot erase it and no figure is
+# presented twice.
 # The TSV is the only rendering: a pass appears once, in the table below, and
 # never again as a row, so the artifact cannot drift into two versions of the
 # same measurement. Only the live probes above add rows.
@@ -354,7 +367,7 @@ if [ -f "$MEAS" ]; then
 	while IFS="$(printf '\t')" read -r srv cli tr dev ms mbs raw; do
 		case "$srv" in '#'*|"") continue ;; esac
 		[ "$srv" = linux ] && [ "$cli" = player ] && m_linux_player=yes
-		case "$mbs" in n/a|"") ;; *) has_mbs=yes ;; esac
+		case "$mbs" in ''|*[!0-9.]*) ;; *) has_mbs=yes ;; esac
 	done < "$MEAS"
 fi
 
@@ -365,8 +378,8 @@ row "linux" "mac" "direct usbip (physical device)" "pending" "macOS has no vhci 
 row "player" "mac" "direct usbip (vudc attach)" "pending" "macOS has no vhci client"
 row "linux" "player" "usbip over ssh tunnel (physical device)" "pending" "not measured: a tunnel needs a free local 3240 on the player and an export to carry; run it once the direct pass is green"
 row "mac" "linux" "usbip over ssh tunnel (physical device)" "pending" "no USB/IP on macOS"
-row "ipod (hardware)" "linux" "direct usbip" "pending hardware" "no iPod is attached to any host in this lab; plug one into the Linux box and run usbipd bind -b <busid>"
-row "ipod (hardware)" "player" "direct usbip" "pending hardware" "no iPod is attached anywhere; the player's vhci_hcd client is loaded, so this row runs as soon as one is exported"
+row "ipod (hardware)" "linux" "direct usbip" "pending (hardware not present)" "no iPod is attached to any host in this lab; plug one into the Linux box and run usbipd bind -b <busid>"
+row "ipod (hardware)" "player" "direct usbip" "pending (hardware not present)" "no iPod is attached anywhere; the player's vhci_hcd client is loaded, so this row runs as soon as one is exported"
 
 # --- throughput where a client can actually read --------------------------
 # A local file write is not a USB transport and its MB/s only invites a wrong
@@ -505,7 +518,7 @@ echo
 	echo
 	echo "## Measured so far"
 	echo
-	echo "$measured cross-host row(s) carry a measured number from this run."
+	echo "$measured cross-host row(s) carry a number produced by a real pass."
 	echo
 	echo "## Automatic resume"
 	echo
@@ -513,12 +526,18 @@ echo
 	echo "\`docs/council/tasks.txt\`), so a device plugged in, a sudoers grant or a"
 	echo "working container attach is picked up with no human action. The artifact is"
 	echo "rewritten in place each pass; the git diff is the record of what changed."
+	echo
+	echo "The player has no systemd. Its USB/IP modules and daemon start from"
+	echo "\`/etc/init.d/S91usbip\`, versioned in this repository at \`tools/S91usbip\`;"
+	echo "rcS runs every \`S??*\` there at boot. A full player reboot has not been"
+	echo "exercised, and this kernel cannot unload modules (CONFIG_MODULE_UNLOAD=n),"
+	echo "so only the daemon half of the unit has been proved."
 } > "$OUT.tmp" && mv "$OUT.tmp" "$OUT"
 
 printf 'usb-matrix: wrote %s (%s measured row(s))\n' "${OUT#$ROOT/}" "$measured"
 # --strict passes only when this invocation moved a device, and only --physical
 # can; rows re-emitted from the committed record measured nothing now.
-if [ "$STRICT" = 1 ] && { [ "$MODE" != physical ] || [ "$measured" -eq 0 ]; }; then
-	printf 'usb-matrix: --strict and nothing was measured in this run\n' >&2
+if [ "$STRICT" = 1 ]; then
+	printf 'usb-matrix: --strict needs --physical <busid> or --gadget, which measure; a plain regeneration measures nothing\n' >&2
 	exit 1
 fi

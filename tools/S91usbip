@@ -1,0 +1,20 @@
+#!/bin/sh
+# USB/IP on the Y2: there is no systemd on this image, so this S-script is the
+# enabled unit. rcS runs every /etc/init.d/S??* at boot, and re-running it is
+# harmless. Install with:
+#   ssh root@<player> 'cat > /etc/init.d/S91usbip' < tools/S91usbip
+#   ssh root@<player> 'chmod 755 /etc/init.d/S91usbip'
+# The module files are the ones built by firmware/poc/kmod and deployed to
+# /data/podium/kmod.
+K=/data/podium/kmod
+for m in usbip_core usbip_host usbip_vudc vhci_hcd; do
+	grep -q "^$m " /proc/modules && continue
+	case $m in
+		usbip_core) f=usbip-core.ko ;;
+		usbip_host) f=usbip-host.ko ;;
+		usbip_vudc) f=usbip-vudc.ko ;;
+		vhci_hcd) f=vhci-hcd.ko ;;
+	esac
+	insmod "$K/$f" 2>/dev/null || modprobe "$m" 2>/dev/null
+done
+pidof usbipd >/dev/null || /usr/sbin/usbipd -D
