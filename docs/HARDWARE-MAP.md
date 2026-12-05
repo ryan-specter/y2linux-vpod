@@ -52,6 +52,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x18000000` | top-MiB window | 1 MiB logical window onto the last MiB of DRAM, set up by firmware 0xdf0c0 and 0xdaab8; not mapped by the runner today | doc | `0x18000000` in `docs/MEMORY-EXTENSION.md` |
 | `0xC30001FC` | ATA command/status | retail disk driver writes the command byte here last (driver block +0x48); a command the storage service lacks is aborted and logged | doc | ``+0x48` command/status `0xC30001FC`` in `docs/DISK-MAINTENANCE.md` |
 | `0xC30003F8` | ATA control/alt status | device control and alternate status, driver block +0x50 | doc | ``+0x50` control `0xC30003F8`` in `docs/DISK-MAINTENANCE.md` |
+| `0x70006000` | SER0 dock UART | 16550 on the 30-pin connector's serial pins; 0x20 bytes, registers 4 bytes apart (reg = (off >> 2) & 7) | code | `SER0 at 0x70006000` in `firmware/runner/dock.h` |
 
 ## Register bits that change behaviour
 
@@ -65,12 +66,18 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x100` | OTGSC.ID | 1 = B-device (peripheral); the firmware checks it before acting as a device | code | `OTGSC_ID` in `firmware/runner/dev_arc.c` |
 | `0x200` | OTGSC.AVV | A-VBUS valid; the retail USB power sense reads this | code | `OTGSC_AVV` in `firmware/runner/dev_arc.c` |
 | `0x400` | OTGSC.ASV | A-session valid | code | `OTGSC_ASV` in `firmware/runner/dev_arc.c` |
+| `0x70006004 bit 0` | SER0 IER receive-data interrupt enable | 1 = raise IRQ 36 while RBR holds data; DLAB=1 makes this offset the divisor latch high byte | code | `(soc.serial_regs[1] & 0x01)` in `firmware/runner/dev_soc.c` |
+| `0x7000600C bit 7` | SER0 LCR divisor latch access | 1 = offsets 0x00/0x04 address the baud divisor; a write of LCR with bit 7 clear means the line format is set | code | `if (reg == 3 && !(v & 0x80)) dock_guest_configured();` in `firmware/runner/dev_soc.c` |
+| `0x70006008` | SER0 IIR interrupt identification | 0x04 = received data available; 0x01 = no interrupt pending | code | `? 0x04 : 0x01;` in `firmware/runner/dev_soc.c` |
+| `0x70006014` | SER0 LSR line status | bit 0 DR (byte waiting); 0x60 = THRE|TEMT, the transmitter is always empty | code | `case 5: return 0x60 |` in `firmware/runner/dev_soc.c` |
+| `0x70006018` | SER0 MSR modem status | 0xB0 = DCD|DSR|CTS held asserted (bits 7, 5, 4) | code | `case 6: return 0xb0;` in `firmware/runner/dev_soc.c` |
 
 ## Interrupts
 
 | Address | Name | Meaning | Grade | Evidence |
 | --- | --- | --- | --- | --- |
 | `20` | USB OTG interrupt | level-triggered controller IRQ raised from USBSTS/USBINTR and OTGSC bits | code | `intc_set_irq(IRQ_USB` in `firmware/runner/dev_arc.c` |
+| `36` | SER0 receive interrupt | high bank bit 4; level, asserted while IER bit 0 is set and a received byte waits | code | `high bank, bit 4: the 30-pin connector's UART` in `firmware/runner/dev.h` |
 
 ## NOR flash and identity offsets
 
@@ -120,6 +127,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `/sys/class/udc/usbip-vudc.0` | virtual UDC | the interface USB/IP exports the gadget through | code | `usbip-vudc.0` in `AGENTS.md` |
 | `usbipd tcp 3240` | export daemon | the player's own usbipd; usb-matrix probes it on 3240 (no passing row in USB-MEASUREMENTS yet) | code | `usbipd not answering on` in `tools/usb-matrix` |
 | `/sys/devices/platform/vhci_hcd.0/attach` | attach switch | root-only sysfs write behind `usbip attach`, which usb-matrix runs on the player | code | `usbip attach -r` in `tools/usb-matrix` |
+| `/run/podium/uart-path` | dock UART host link | first line names a PTY, file or Unix socket that carries SER0's bytes; retried every 2 s; absent = the built-in FM remote answers | code | `f = fopen("/run/podium/uart-path", "re");` in `firmware/runner/dev_soc.c` |
 
 ## Adding to this map
 

@@ -739,10 +739,10 @@ void wheel_key(char c) {
  * docs/USB-ACCESS.md describes the wiring and why the Y2's own USB port
  * cannot be that cable.
  *
- * Received bytes wait in a small FIFO; the guest polls LSR/IIR and reads RBR.
- * The model raises no UART interrupt: the firmware this runs polls the port,
- * and inventing an IRQ number the PP502x may not use would be a device fact
- * this file cannot support.
+ * Received bytes wait in a small FIFO; the guest reads LSR/IIR and RBR. The
+ * receive interrupt (IRQ_SER0, high bank bit 4) is raised by serial_tick()
+ * while IER bit 0 is set and a byte is waiting, as a 16550 does; a firmware
+ * that polls instead leaves IER bit 0 clear and never sees it.
  */
 #define SERIAL_FIFO 512
 #define SERIAL_OPEN_NS 2000000000ull
