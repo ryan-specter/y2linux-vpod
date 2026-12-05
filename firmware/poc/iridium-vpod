@@ -350,6 +350,9 @@ refresh_identity() {
             return 2
         }
     fi
+    # Nothing else holds the volume now: mark it clean before the guest (and the
+    # next computer) sees it, so a pull without an eject costs this launch, not a host.
+    /usr/bin/podium-drive check >> "$LOG" 2>&1 || log "drive check reported problems"
     dir=$RUN/identity
     mkdir -p "$dir" || return 1
     # A Mac-formatted volume has no writable Linux path: journaled HFS+ is

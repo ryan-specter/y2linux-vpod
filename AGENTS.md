@@ -223,6 +223,29 @@ credential in a note.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-05 18:50 Mac Claude (interactive, owner present; live on the Y2 over
+  Wi-Fi SSH; **deployed** `/usr/sbin/fsck.hfsplus` md5
+  `822a4e9e7a84e9d8965e34c78873f6b4`, `/usr/bin/podium-drive` md5
+  `ea22e77d913958557c5d283bbb3bd5df`, `/usr/bin/iridium-vpod` md5
+  `219ef1f30314b7088cce7c1b6583f279`; guest not stopped, no lock needed):
+  **the player now marks its HFS+ volume clean itself.** Cause of the vPod
+  dropping out of Finder/Music/Rhythmbox: a pull without an eject leaves
+  kHFSVolumeUnmountedBit (0x100) clear; macOS then repairs on every attach
+  (65.6 s at 01:29Z, AMPDevicesAgent asserted meanwhile) and Linux mounts
+  read-only. `podium-drive check` was meant to fix it but the image had no
+  fsck.hfsplus and exited 0. Now: fsck.hfsplus built by
+  `firmware/poc/hfsprogs/build-fsck-hfsplus.sh` (reproducible md5);
+  `check` runs `-q` (flag only) and `-fy` when dirty, leaves a journaled
+  volume to the host, and reports a missing binary; `refresh-identity`
+  runs it at every guest launch after the busy gate. Checked on the player
+  on a dirty image: `80000000 -> 80000100`, second run a no-op; Apple
+  fsck_hfs hfs-753.41.1 reports the repaired image OK. The live volume was
+  `80000100` (clean) after a Mac eject at 18:44Z, so it was not repaired.
+  Freebuff is out of every automated workflow (owner decision, d14f9ea).
+  **Not verified:** a real unejected pull followed by a guest launch, the
+  repair time on the 103 GB volume, the guest-path log line at 18:36:38
+  "the guest's USB refused the computer's disk commands".
+
 - 2026-12-05 16:40 Claude (live; LOCK `claude vpod-format-scratch`): **the guest
   is running on a TEST DRIVE, not the library.** Cause of "guest and computer
   don't see each other" today: `/run/podium/usb-cable-sim` held `0` since 15:29

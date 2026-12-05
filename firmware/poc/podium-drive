@@ -672,10 +672,22 @@ check)
     base=$(volume_base "$drive") || die "no volume in $drive"
     fs=$(volume_type "$drive" "$base") || die "unknown file system in $drive"
     if [ "$fs" = hfsplus ]; then
-        command -v fsck.hfsplus > /dev/null || { echo "podium-drive: no fsck.hfsplus; check skipped"; exit 0; }
+        # Silence here once left every unejected pull dirty: macOS then spent a
+        # minute repairing on each attach and Linux mounted the volume read-only.
+        command -v fsck.hfsplus > /dev/null || { echo "podium-drive: no fsck.hfsplus; HFS+ clean flag not checked"; exit 2; }
         _hfs_loop=$(loop_attach "$drive" "$base") || die "no loop device"
-        fsck.hfsplus -f "$_hfs_loop" > /dev/null 2>&1
-        rc=$?
+        if fsck.hfsplus -q "$_hfs_loop" > /dev/null 2>&1; then
+            rc=0                                # unmounted cleanly: only the flag was read
+        elif [ $(( $(od -An -tu1 -j1030 -N1 "$_hfs_loop") & 32 )) -ne 0 ]; then
+            # Journaled (0x2000): this fsck does not replay a journal; the host does, in seconds.
+            echo "podium-drive: journaled HFS+ left dirty; leaving it to the host"; rc=0
+        else
+            # A host pulled it without ejecting: repair now, as macOS would on its next attach.
+            echo "podium-drive: HFS+ not cleanly unmounted; repairing"
+            fsck.hfsplus -fy "$_hfs_loop" > /dev/null 2>&1
+            rc=$?
+            echo "podium-drive: HFS+ repair finished (rc=$rc)"
+        fi
         losetup -d "$_hfs_loop"
         exit $((rc > 1 ? rc : 0))
     fi
