@@ -173,7 +173,7 @@ keys must be pressed again. This is what stops a pocketed player from opening
 Bluetooth settings or leaving the guest.
 
 The menu now has one system row reading **Restart <label>**, plus Tools,
-Settings and Help. Tools still has Quick Access, USB & Sync, YouTube Music,
+Settings and Help. Tools still has Quick Access, USB settings, YouTube Music,
 Wi-Fi, Bluetooth, wireless audio and the install/repair rows, so the firmware
 keeps the features a real iPod did not have. There is no picker to get lost in;
 leaving the menu starts the firmware again.

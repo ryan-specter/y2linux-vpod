@@ -1178,6 +1178,10 @@ static void usb_identity_page(void)
     }
 }
 
+/* The port's settings page shows its own connection-type row, and the
+ * connection-type page is the one that owns the roles; each opens the other. */
+static void present_page(void);
+
 static void usb_page(void)
 {
     int sel = 0;
@@ -1197,7 +1201,12 @@ static void usb_page(void)
 
         add(it, &n, 0, 0, port, "USB port");
         add(it, &n, 0, 0, serial, "Apple serial");
-        add(it, &n, 1, 's', NULL, "Sync library now");
+        /* What the port does with a cable is a setting, not a top-level
+         * choice: it lives here with the rest of the port's page. */
+        add(it, &n, 1, 'r', NULL, "Connection type");
+        /* Rebuilding the library is one job with one door: Iridium > vPod
+         * Drive > Rebuild music library. A second row here was a second
+         * answer to the same question, and the two drifted apart before. */
         add(it, &n, 1, 'm', strcmp(pref, "linux") == 0 ? "Linux Disk" : "Native iPod",
             "On connect, use");
         add(it, &n, 1, 'i', ident, "iPod model");
@@ -1209,11 +1218,11 @@ static void usb_page(void)
         }
         add(it, &n, 1, 'q', NULL, "Done");
 
-        int k = choose("USB & Sync", it, n, &sel);
+        int k = choose("USB settings", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
             return;
-        if (it[k].tag == 's' && act("Sync Library", "Updating iTunesDB & views...", NULL, "library-sync", NULL, NULL))
-            message("Sync Library", "Library updated.", 1800);
+        if (it[k].tag == 'r')
+            present_page();
         else if (it[k].tag == 'm')
             act("USB Mode", "Switching preference...", NULL, "usb-prefer",
                 strcmp(pref, "linux") == 0 ? "guest" : "linux", NULL);
@@ -1402,18 +1411,17 @@ static void top_page(void)
             add(it, &n, 1, 0, "Open it there", "Radio");
         else
             add(it, &n, 1, 'f', "Off", "Connect FM");
-        /* The roles page keeps charger, iAP dock, iAP cable and USB audio;
-         * "Connect to computer" below is the one-press path for syncing, so
-         * this row says what it is for rather than repeating it. */
-        add(it, &n, 1, 'c', NULL, "USB roles");
-        /* The owner's whole sync workflow in one press: the connection page
-         * keeps the other roles (charger, iAP dock, cable, sound card), but
-         * connecting to a computer should not need a page of choices. */
+        /* One press is the sync workflow: a page of choices in front of a
+         * cable is what made the old menu feel like a control panel. The
+         * other roles and the disk exports live behind "USB settings", which
+         * is the single page about the port (2026-12-06: three rows here -
+         * USB roles, Connect to computer, USB & Sync - were three doors into
+         * the same subject, and the owner could not tell which one to use). */
         add(it, &n, 1, 'C', NULL, "Connect to computer");
+        add(it, &n, 1, 'u', NULL, "USB settings");
         add(it, &n, 1, 'b', NULL, "Bluetooth");
         add(it, &n, 1, 'w', NULL, "Wi-Fi");
         add(it, &n, 1, 's', NULL, "Wireless audio");
-        add(it, &n, 1, 'u', NULL, "USB & Sync");
         add(it, &n, 1, 'y', NULL, "YouTube Music");
         add(it, &n, 1, 'a', route, "Music plays on");
         add(it, &n, 1, 'q', NULL, "Done");

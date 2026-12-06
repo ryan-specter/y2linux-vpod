@@ -1331,7 +1331,7 @@ static void menu_build(struct menu *m, int id, int mac)
         m->title = "vPod Drive";
         if (access(SPLIT_TOOL, X_OK) == 0)
             menu_add(m, "Set up microSD card", "Size", ROW_TOOL, TOOL_STORAGE);
-        menu_add(m, "USB & Sync", "Computer", ROW_TOOL, TOOL_USB);
+        menu_add(m, "USB settings", "Computer", ROW_TOOL, TOOL_USB);
         if (access("/usr/bin/iridium-library", X_OK) == 0)
             menu_add(m, "Rebuild music library", "iTunesDB", ROW_TOOL, TOOL_LIBRARY);
         if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/bin/mkfs.fat", X_OK) == 0)

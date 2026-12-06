@@ -114,20 +114,22 @@ menu() {             # menu KEYS LOGFILE UIDIR GUEST [FM]
         fail "podium-radio exited non-zero for keys $1"
 }
 
-# Top page: Connect FM is row 0 and USB connection row 1. Down once and
-# select opens the connection page; Down twice there reaches the iAP dock row.
-# The guest is Rockbox, so the page must explain and store nothing. Back, back.
+# Top page: Connect FM is row 0, Connect to computer row 1, USB settings row 2.
+# USB settings > Connection type is the page that owns the roles; Down twice
+# there reaches the iAP dock row. The guest is Rockbox, so the page must
+# explain and store nothing, and the connect row must not have been the one
+# the keys hit.
 : > "$tmp/log1"
-menu "dsddsbb" "$tmp/log1" "$tmp/ui1" rockbox
+menu "ddssddsbb" "$tmp/log1" "$tmp/ui1" rockbox
 grep -qx "present" "$tmp/log1" || fail "the page never asked for the connection"
 grep -qx "acc-state" "$tmp/log1" || fail "the page never asked for the accessory state"
 grep -q "^present-set" "$tmp/log1" && fail "the menu stored a choice for Rockbox"
 [ -s "$tmp/ui1/001.ppm" ] || fail "the page drew nothing"
 pass "menu refuses an unsupported accessory"
 
-# Down once reaches Charger, which Rockbox can use: the ctl must be called.
+# One Down reaches Charger, which Rockbox can use: the ctl must be called.
 : > "$tmp/log2"
-menu "dsdsbb" "$tmp/log2" "$tmp/ui2" rockbox
+menu "ddssdsbb" "$tmp/log2" "$tmp/ui2" rockbox
 grep -qx "present-set charge" "$tmp/log2" || fail "the charger choice never reached the ctl"
 pass "menu sends a supported connection to the ctl"
 
@@ -135,26 +137,28 @@ pass "menu sends a supported connection to the ctl"
 # the refusal above is the guest check and not a row the keys never reached.
 mkdir -p "$tmp/ui3"
 : > "$tmp/log3"
-menu "dsddsbb" "$tmp/log3" "$tmp/ui3" ipod
+menu "ddssddsbb" "$tmp/log3" "$tmp/ui3" ipod
 grep -qx "present-set dock" "$tmp/log3" || fail "the dock row is unreachable for the iPod software"
 pass "menu offers the dock to the iPod software"
 
-# Three Downs reach the adapted-cable row: Rockbox is refused there, and the
-# iPod software can choose it.
+# The adapted-cable row is two pages in: Quick Menu > USB settings >
+# Connection type > iAP cable. Rockbox is refused there, the iPod software can
+# choose it.
 mkdir -p "$tmp/ui4" "$tmp/ui5"
 : > "$tmp/log4"
-menu "dsdddsbb" "$tmp/log4" "$tmp/ui4" rockbox
+menu "ddssdddsbb" "$tmp/log4" "$tmp/ui4" rockbox
 grep -q "^present-set" "$tmp/log4" && fail "the menu stored the iAP cable for Rockbox"
 : > "$tmp/log5"
-menu "dsdddsbb" "$tmp/log5" "$tmp/ui5" ipod
+menu "ddssdddsbb" "$tmp/log5" "$tmp/ui5" ipod
 grep -qx "present-set serial" "$tmp/log5" || fail "the cable row is unreachable for the iPod software"
 pass "menu offers the iAP cable to the iPod software only"
 
-# The one-press connection: two Downs reach "Connect to computer" and select
-# runs the ctl verb that makes the port a computer's iPod.
+# The one-press connection: one Down reaches "Connect to computer" (the radio
+# row is first) and select runs the ctl verb that makes the port a computer's
+# iPod. There is exactly one such row, so a second path cannot drift.
 : > "$tmp/log8"
 mkdir -p "$tmp/ui8"
-menu "ddsb" "$tmp/log8" "$tmp/ui8" ipod
+menu "dsb" "$tmp/log8" "$tmp/ui8" ipod
 grep -qx "connect-computer" "$tmp/log8" || fail "the connect-to-computer row never reached the ctl"
 pass "menu connects the player to a computer in one press"
 
@@ -167,7 +171,7 @@ mkdir -p "$tmp/ui6" "$tmp/ui7"
 menu "sb" "$tmp/log6" "$tmp/ui6" ipod on
 grep -q "^acc-fm" "$tmp/log6" && fail "the page still offers a radio while the remote is attached"
 : > "$tmp/log7"
-menu "dsbb" "$tmp/log7" "$tmp/ui7" ipod on
+menu "ddssddsb" "$tmp/log7" "$tmp/ui7" ipod on
 grep -qx "present" "$tmp/log7" || fail "the connection page moved when the radio row changed"
 pass "menu hands the radio to the firmware once the remote is attached"
 

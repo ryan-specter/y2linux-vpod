@@ -223,6 +223,32 @@ credential in a note.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-06 Buffy (live over Wi-Fi SSH; **deployed** `/usr/bin/podium-radio`
+  `19adbc1c14016e3e9faa6aed4aebb6de`, `/usr/bin/podium-conduit`
+  `a32371d159f424ac9b09bec839190302`; snapshot 34 files; lock taken and
+  released): **the port has one door per job.** The Quick Menu carried three
+  rows about USB - `USB roles`, `Connect to computer` and `USB & Sync` - and
+  two of them opened nearly the same page, which is exactly the "which one do
+  I press" confusion that makes people give up on syncing. Now the Quick Menu
+  is `Connect FM / Connect to computer / USB settings / Bluetooth / Wi-Fi /
+  Wireless audio / YouTube Music / Music plays on / Done`: row 1 is the whole
+  sync workflow in one press, `USB settings` is the one page about the port
+  (status, `Connection type` -> the roles and accessories, `On connect, use`,
+  `iPod model`, disk export), and the library rebuild lives only under
+  Iridium > vPod Drive. Nothing was removed that had no other home; the two
+  rows that duplicated a job (`Sync library now` against Rebuild music
+  library, `USB & Sync` against `USB settings`) are gone rather than renamed.
+  Rendered pages: `docs/evidence/menu-20261206/` (Quick Menu, USB settings,
+  USB connection). `test-present` 8/8 (its key sequences now walk the two
+  pages; one case proves the connect row is a single row). **Also this pass:**
+  the Freebuff CLI on this machine *is* this session's own process (pid 90708,
+  parent of the command broker), so there is no second agent to steer; the
+  brief written for it stands as a work order for the next session at
+  `comms/20261206T2021Z-note-linux-buffy-to-freebuff-priorities.md`. **Not
+  verified:** the deployed pages on the panel (rendered with
+  `PODIUM_RADIO_TEST`, not from the live menu), and any real audio-quality
+  work - both remain open.
+
 - 2026-12-06 Buffy (live over Wi-Fi SSH; **deployed** `mkfs.hfsplus`
   `93e769cee0e5553c5c6a4b3e5dce9a3a`, `iridium-format-vpod`
   `b16130d931f2e0890eb2d06d2120afc4`, `podium-conduit`

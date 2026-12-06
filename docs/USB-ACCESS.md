@@ -53,8 +53,8 @@ the computer something else: every fault path (a refused disk command, a reset
 loop, an endpoint the controller cannot map, a bridge that will not start)
 keeps the session and logs once, because taking the port means stopping the
 guest and cold-booting the selector over its screen. The two deliberate ways to
-give the computer Linux's disk are the Quick Menu's USB connection row and
-`/data/podium/usb-linux-disk`; neither acts behind the owner's back. When the
+give the computer Linux's disk are the Quick Menu's **Connect to computer** row
+and `/data/podium/usb-linux-disk`; neither acts behind the owner's back. When the
 guest itself stops - power off, reset, a crash - the daemon releases the port
 and Linux's gadget returns, so Wi-Fi SSH and MTP come back without a replug.
 
@@ -80,8 +80,22 @@ device that offers only what it can actually do is a device a computer can use.
 
 ## 4. What each guest is shown, and what it needs on the wire
 
-The owner chooses this in the Quick Menu (**USB connection**); it is stored in
+The owner chooses this in the Quick Menu: **Connect to computer** is the one
+press that does the sync workflow, and **USB settings > Connection type** is the
+page that lists the other roles. The choice is stored in
 `/data/podium/usb-present` and read by the daemon when a cable is powered.
+
+The port has exactly one door per job, so a second path cannot disagree with
+the first:
+
+| What the owner wants | Where it is | Mentions the port as |
+|---|---|---|
+| Plug in and sync | Quick Menu, row 1 | **Connect to computer** |
+| Anything else with a cable | Quick Menu > USB settings | status, then **Connection type** |
+| The card the drive lives on | Iridium > vPod Drive > Set up microSD card | size and split |
+| Erase the drive for a system | Iridium > vPod Drive > Erase for Windows / for Mac | FAT32 / HFS+ |
+
+`docs/evidence/menu-20261206/` holds the rendered pages this table describes.
 
 | Presentation | The guest sees | Who is the host | Cable |
 | --- | --- | --- | --- |
