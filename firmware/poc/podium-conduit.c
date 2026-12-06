@@ -34,6 +34,7 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -194,6 +195,7 @@ struct inputs {
     char last[48];
     int marker_x;
     int marker_y;
+    long long opened_us;   /* wall clock at open, in evdev's time base */
 };
 
 /* Set when SIGTERM/SIGINT arrives; the main loop checks it at safe points. */
@@ -459,6 +461,9 @@ static void inputs_open(struct inputs *in)
     in->count = 0;
     in->marker_x = 228;
     in->marker_y = 280;
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    in->opened_us = (long long)tv.tv_sec * 1000000 + tv.tv_usec;
 
     for (int i = 0; i < MAX_INPUTS; i++) {
         snprintf(path, sizeof(path), "/dev/input/event%d", i);
@@ -622,7 +627,9 @@ static void systems_scan(void)
     for (int i = 0; i < n; i++) {
         const char *id = names[i]->d_name;
         char path[160], text[96] = {0}, mode[48];
-        if (id[0] != '.' && strlen(id) <= 32 &&
+        /* "stock" is podium-rbview's view of the stock build, which is
+         * already the Rockbox row above: listing it showed one build twice. */
+        if (id[0] != '.' && strlen(id) <= 32 && strcmp(id, "stock") != 0 &&
             strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == strlen(id)) {
             snprintf(path, sizeof(path), ROCKBOX_BUILDS "/%s/rockbox.bin", id);
             if (access(path, R_OK) == 0) {
@@ -997,7 +1004,8 @@ enum row_kind {
     ROW_TWEAK,          /* toggles the tweak at index arg */
     ROW_NOTE,           /* text only: never selectable */
 };
-enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_PACKAGES, SCREEN_TWEAKS, SCREEN_HELP, SCREEN_SETTINGS };
+enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_PACKAGES, SCREEN_TWEAKS, SCREEN_HELP, SCREEN_SETTINGS,
+                 SCREEN_DRIVE };
 enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_QUICK, TOOL_USB, TOOL_YOUTUBE,
                TOOL_SSH_SHOW, TOOL_SSH_NEW,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_UPDATE,
@@ -1098,10 +1106,6 @@ static int drive_is_mac(void)
     return mac;
 }
 
-/* Why the drive tools are not on this player yet. */
-static const char *const NO_DRIVE_TOOLS =
-    "This needs the drive tools, which are not on this player yet. "
-    "For now, format or update from a computer while the player is in disk mode.";
 
 /* ---- Tweaks: local word-patch packages ----
  * The store is a directory of packages under /data/podium/tweaks; the
@@ -1296,18 +1300,18 @@ static void menu_build(struct menu *m, int id, int mac)
         }
         if (mac)
             menu_add(m, "Rockbox reads Mac format read-only", NULL, ROW_NOTE, 0);
-        menu_add(m, "Tools", NULL, ROW_OPEN, SCREEN_TOOLS);
+        /* One row per job: radios, the vPod's drive, software, settings.
+         * Each screen is reachable from here only, so nothing is listed
+         * twice (2026-12-06 clean-up). */
+        menu_add(m, "Wi-Fi & Bluetooth", "Audio, USB", ROW_TOOL, TOOL_QUICK);
+        menu_add(m, "vPod Drive", "microSD", ROW_OPEN, SCREEN_DRIVE);
+        menu_add(m, "Apps & Software", NULL, ROW_OPEN, SCREEN_TOOLS);
         menu_add(m, "Settings", NULL, ROW_OPEN, SCREEN_SETTINGS);
         menu_add(m, "Help", NULL, ROW_OPEN, SCREEN_HELP);
     } else if (id == SCREEN_TOOLS) {
-        m->title = "Tools";
-        menu_add(m, "Quick Access", "All controls", ROW_TOOL, TOOL_QUICK);
-        menu_add(m, "USB & Sync", "iPod/Library", ROW_TOOL, TOOL_USB);
+        m->title = "Apps & Software";
         if (xp_youtube)
             menu_add(m, "YouTube Music", "Search/Sync", ROW_TOOL, TOOL_YOUTUBE);
-        menu_add(m, "Wi-Fi", NULL, ROW_TOOL, TOOL_WIFI);
-        menu_add(m, "Bluetooth", NULL, ROW_TOOL, TOOL_BLUETOOTH);
-        menu_add(m, "Quick Menu", "USB, accessories, audio", ROW_TOOL, TOOL_QUICK);
         if (xp_wireless)
             menu_add(m, "Wireless audio", "AirPlay/DLNA", ROW_TOOL, TOOL_WIRELESS);
         if (access("/usr/bin/iridium-tweaks", X_OK) == 0)
@@ -1315,11 +1319,27 @@ static void menu_build(struct menu *m, int id, int mac)
         if (xp_packages && package_available())
             menu_add(m, "Packages", "APK", ROW_OPEN, SCREEN_PACKAGES);
         menu_add(m, "Install iPod software", "IPSW", ROW_TOOL, TOOL_IPSW);
+        if (access("/usr/bin/iridium-rbupdate", X_OK) == 0)
+            menu_add(m, "Update Rockbox builds", "Wi-Fi", ROW_TOOL, TOOL_UPDATE);
         if (access(DESKTOP_TOOL, X_OK) == 0)
             menu_add(m, "Install Firefox", access(IRIDIUM_STATE "/firefox-installed", F_OK) == 0
                      ? "Installed" : "Wi-Fi", ROW_TOOL, TOOL_FIREFOX);
         if (access("/usr/bin/iridium-repair", X_OK) == 0 || access(IRIDIUM_STATE "/repair.sh", X_OK) == 0)
             menu_add(m, "System self-repair", "Overlay", ROW_TOOL, TOOL_REPAIR);
+    } else if (id == SCREEN_DRIVE) {
+        /* Everything about the microSD drive the vPod uses as its disk. */
+        m->title = "vPod Drive";
+        if (access(SPLIT_TOOL, X_OK) == 0)
+            menu_add(m, "Set up microSD card", "Size", ROW_TOOL, TOOL_STORAGE);
+        menu_add(m, "USB & Sync", "Computer", ROW_TOOL, TOOL_USB);
+        if (access("/usr/bin/iridium-library", X_OK) == 0)
+            menu_add(m, "Rebuild music library", "iTunesDB", ROW_TOOL, TOOL_LIBRARY);
+        if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/bin/mkfs.fat", X_OK) == 0)
+            menu_add(m, "Erase for Windows", "FAT32", ROW_TOOL, TOOL_FORMAT_WIN);
+        /* The Mac volume is made on the player, so a Mac is not needed to set
+         * the card up; the row appears only when the formatter is installed. */
+        if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/sbin/mkfs.hfsplus", X_OK) == 0)
+            menu_add(m, "Erase for Mac", "HFS+", ROW_TOOL, TOOL_FORMAT_MAC);
         if (access("/usr/bin/iridium-rbroot", X_OK) == 0) {
             char rbpref[24] = "default";
             FILE *rf = fopen(IRIDIUM_STATE "/rb-usb-fork", "re");
@@ -1328,25 +1348,9 @@ static void menu_build(struct menu *m, int id, int mac)
                     rbpref[strcspn(rbpref, "\r\n \t")] = 0;
                 fclose(rf);
             }
-            menu_add(m, "Rockbox USB fork", rbpref[0] ? rbpref : "default", ROW_TOOL, TOOL_RB_USB);
+            menu_add(m, "Rockbox folder on USB", rbpref[0] ? rbpref : "default", ROW_TOOL, TOOL_RB_USB);
         }
-        if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/bin/mkfs.fat", X_OK) == 0) {
-            menu_add(m, "Format drive for Windows", "FAT32", ROW_TOOL, TOOL_FORMAT_WIN);
-        } else {
-            struct row *r = menu_add(m, "Format drive for Windows", "Not yet", ROW_TOOL, TOOL_FORMAT_WIN);
-            r->enabled = 0;
-            r->reason = NO_DRIVE_TOOLS;
-        }
-        struct row *r = menu_add(m, "Format drive for Mac", "Not yet", ROW_TOOL, TOOL_FORMAT_MAC);
-        r->enabled = 0;
-        r->reason = NO_DRIVE_TOOLS;
-        if (access("/usr/bin/iridium-rbupdate", X_OK) == 0) {
-            menu_add(m, "Update Rockbox builds", "Wi-Fi", ROW_TOOL, TOOL_UPDATE);
-        } else {
-            r = menu_add(m, "Update Rockbox builds", "Not yet", ROW_TOOL, TOOL_UPDATE);
-            r->enabled = 0;
-            r->reason = NO_DRIVE_TOOLS;
-        }
+        menu_add(m, "A Mac erases it in Finder", NULL, ROW_NOTE, 0);
     } else if (id == SCREEN_TWEAKS) {
         m->title = "Tweaks";
         tweaks_scan();
@@ -1392,8 +1396,6 @@ static void menu_build(struct menu *m, int id, int mac)
             menu_add(m, "SSH login", "Show", ROW_TOOL, TOOL_SSH_SHOW);
             menu_add(m, "New SSH password", NULL, ROW_TOOL, TOOL_SSH_NEW);
         }
-        if (access("/usr/bin/iridium-library", X_OK) == 0)
-            menu_add(m, "Rebuild music library", "iTunesDB", ROW_TOOL, TOOL_LIBRARY);
         if (xp_desktop && access(DESKTOP_TOOL, X_OK) == 0) {
             if (xp_remote) {
                 menu_add(m, "Desktop display", desktop_vnc_mode_is_remote() ? "Remote VNC" : "On-device",
@@ -1404,8 +1406,6 @@ static void menu_build(struct menu *m, int id, int mac)
             }
             menu_add(m, "Desktop password", "Change", ROW_TOOL, TOOL_DESKTOP_PASSWORD);
         }
-        if (access(SPLIT_TOOL, X_OK) == 0)
-            menu_add(m, "Storage", "Card split", ROW_TOOL, TOOL_STORAGE);
         menu_add(m, "About this player", NULL, ROW_TOOL, TOOL_ABOUT);
     }
 }
@@ -1697,6 +1697,12 @@ static int key_press(struct inputs *in, int timeout_ms)
                 take = 1;
             else if (e->value == 1 && !strcmp(in->name[i], "y2-testkeys"))
                 take = 1;                       /* a test keypad has no stuck keys */
+            /* Only the press reported as the device opens is suspect; any
+             * later one is the owner's. Requiring a release for every key
+             * after boot made the first click on each row do nothing. */
+            else if (e->value == 1 &&
+                     (long long)e->time.tv_sec * 1000000 + e->time.tv_usec > in->opened_us + 500000)
+                take = 1;
             if (!take)
                 continue;
             if (e->code == KEY_VOLUMEUP || e->code == KEY_VOLUMEDOWN) {
@@ -2932,9 +2938,32 @@ static void format_win_page(struct panel *p, struct inputs *in)
         return;
     message_render(p, "Format drive for Windows", "Formatting vPod partition as FAT32...");
     char out[512] = "";
-    int rc = run_capture("/usr/bin/iridium-format-vpod 2>&1 | tail -n 2", out, sizeof(out));
+    int rc = run_capture("/usr/bin/iridium-format-vpod --yes 2>&1 | tail -n 2", out, sizeof(out));
     message_render(p, "Format drive for Windows",
                    rc == 0 ? "vPod drive formatted as FAT32 (IPOD)." : (out[0] ? out : "Format failed."));
+    page_wait(in);
+}
+
+/* Erase the vPod drive as a Mac-formatted iPod: the data volume becomes a
+ * fresh HFS+ volume named IPOD and the partition is marked as one, so a Mac
+ * mounts it as an iPod disk without asking to initialise it. The firmware
+ * partition and the card's other partition are untouched, as in the Windows
+ * erase, and the volume is empty: the owner's music and games were on it, so
+ * the consent screen counts them. */
+static void format_mac_page(struct panel *p, struct inputs *in)
+{
+    message_render(p, "Erase for Mac",
+                   "Erase all music and data on the vPod drive and set it up as a Mac-formatted "
+                   "iPod (HFS+)? Internal Y2Linux storage stays untouched. "
+                   "Center: erase & format. Menu: cancel.");
+    if (page_wait(in) != KEY_ENTER)
+        return;
+    message_render(p, "Erase for Mac", "Formatting the vPod drive as HFS+...");
+    char out[512] = "";
+    int rc = run_capture("/usr/bin/iridium-format-vpod --mac --yes 2>&1 | tail -n 2", out, sizeof(out));
+    message_render(p, "Erase for Mac",
+                   rc == 0 ? "The vPod drive is a fresh Mac-formatted iPod (IPOD)."
+                           : (out[0] ? out : "Format failed."));
     page_wait(in);
 }
 
@@ -3048,7 +3077,7 @@ static void storage_page(struct panel *p, struct inputs *in)
     if (!strncmp(info, "missing", 7)) {
         message_render(p, "Storage",
                        "No microSD card detected. Iridium starts and runs from internal storage. "
-                       "Insert a microSD card and reopen Storage to allocate Y2Linux apps and vPod music.");
+                       "Insert a microSD card, then choose vPod Drive > Set up microSD card.");
         page_wait(in);
         return;
     }
@@ -3185,6 +3214,63 @@ static void storage_page(struct panel *p, struct inputs *in)
     sync();
     if (system("/sbin/reboot") != 0)
         logline("conduit: reboot failed");
+}
+
+/* 1 when a microSD card is in the slot. The vPod's drive lives on the card,
+ * as an iPod's disk does, so a guest never starts without one. */
+static int vpod_card_present(void)
+{
+    char info[64] = "";
+    if (access(SPLIT_TOOL, X_OK) != 0)
+        return access("/dev/mmcblk1", F_OK) == 0;
+    run_capture(SPLIT_TOOL " card-info 2>/dev/null", info, sizeof(info));
+    return info[0] && strncmp(info, "missing", 7) != 0;
+}
+
+/* First use of a card: one that is not yet split for the vPod is offered
+ * the set-up once (its CID is remembered, so "Not now" sticks). The same
+ * flow stays in vPod Drive > Set up microSD card. */
+#define CARDS_SEEN "/data/podium/cards-seen"
+static void card_onboarding(struct panel *p, struct inputs *in)
+{
+    char info[64] = "", cid[64] = "", line[80];
+    if (access(SPLIT_TOOL, X_OK) != 0)
+        return;
+    run_capture(SPLIT_TOOL " card-info 2>/dev/null", info, sizeof(info));
+    if (strncmp(info, "single ", 7) != 0 && strncmp(info, "unpartitioned ", 14) != 0)
+        return;
+    FILE *f = fopen("/sys/block/mmcblk1/device/cid", "re");
+    if (f) {
+        if (!fgets(cid, sizeof(cid), f))
+            cid[0] = 0;
+        fclose(f);
+    }
+    cid[strcspn(cid, "\r\n")] = 0;
+    if (!cid[0])
+        return;
+    f = fopen(CARDS_SEEN, "re");
+    if (f) {
+        while (fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (!strcmp(line, cid)) {
+                fclose(f);
+                return;
+            }
+        }
+        fclose(f);
+    }
+    f = fopen(CARDS_SEEN, "ae");
+    if (f) {
+        fprintf(f, "%s\n", cid);
+        fclose(f);
+    }
+    logline("conduit: new microSD card %s (%s): offering set-up", cid, info);
+    message_render(p, "New microSD card",
+                   "The vPod keeps its music and iPod data on the microSD card, like an iPod's "
+                   "own drive. Set this card up now and choose how much of it the vPod gets. "
+                   "Center: set up. Menu: not now (vPod Drive > Set up microSD card).");
+    if (page_wait(in) == KEY_ENTER)
+        storage_page(p, in);
 }
 
 /* Tools > Install Firefox: the full web browser for the desktop, put on the
@@ -3473,6 +3559,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
     if (ui_open(p) < 0)
         return remembered >= 0 ? remembered : 0;
     backlight_menu();
+    if (!open_packages)
+        card_onboarding(p, in);
     allow_timeout = allow_timeout && access(AUTOBOOT_FILE, F_OK) == 0;
     menu_build(&m, screen, mac);
     int sel = menu_step(&m, -1, 1);
@@ -3628,6 +3716,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
                     rb_usb_page(p, in);
                 else if (r->arg == TOOL_FORMAT_WIN)
                     format_win_page(p, in);
+                else if (r->arg == TOOL_FORMAT_MAC)
+                    format_mac_page(p, in);
                 else if (r->arg == TOOL_UPDATE)
                     rb_update_page(p, in);
                 else if (r->arg == TOOL_REPAIR)
@@ -3719,13 +3809,25 @@ static int run_reborn(struct panel *p)
 /* Start the emulator if it is installed; the conduit stays as supervisor.
  * Releases the conduit's framebuffer mapping beforehand and reopens it on exit
  * so KMS/fbdev scanout and backlight state are always restored cleanly. */
-static int run_emulator(struct panel *p)
+static int run_emulator(struct panel *p, const char *label)
 {
     pid_t pid;
     int status;
 
     if (access(EMULATOR_PATH, X_OK) != 0)
         return 0;
+
+    /* Answer the click at once: the drive hand-off and the SysInfo check
+     * below can take seconds on a large card, and a menu that stays put
+     * reads as a click that was missed. */
+    if (ui_open(p) == 0) {
+        ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
+        ui_title_bar(label);
+        const char *msg = "Starting...";
+        ui_text(&UI_ROW, (ui.w - ui_text_width(&UI_ROW, msg)) / 2, ui.h / 2, msg,
+                UI_INK, ui.w - 2 * UI_PAD);
+        ui_present(p);
+    }
 
     /* The guest's disk must have no other writer: MTP's view of it goes. */
     if (system("/usr/bin/iridium-vpod unshare >/dev/null 2>&1") != 0)
@@ -3966,7 +4068,18 @@ int main(void)
             inputs_drain(&in);
             continue;
         }
-        if (run_emulator(&panel) < 0) {
+        if (!vpod_card_present()) {
+            logline("conduit: no microSD card; %s not started", SYSTEMS[choice].mode);
+            if (ui_open(&panel) == 0) {
+                message_render(&panel, SYSTEMS[choice].label,
+                               "The vPod's drive is the microSD card. Insert one, then start "
+                               "again; a new card is set up from vPod Drive.");
+                page_wait(&in);
+            }
+            inputs_drain(&in);
+            continue;
+        }
+        if (run_emulator(&panel, SYSTEMS[choice].label) < 0) {
             /* The refresh refused the launch because another writer still has
              * the volume. Keep the menu usable instead of dropping to the
              * self-test screen; the user can retry after the writer leaves. */

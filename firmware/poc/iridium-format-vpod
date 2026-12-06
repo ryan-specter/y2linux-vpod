@@ -1,6 +1,8 @@
 #!/bin/sh
-# iridium-format-vpod — format ONLY partition 2 (the FAT32 data volume) of
-# the vPod disk as clean FAT32 ("IPOD") for Windows / Rockbox / RetailOS.
+# iridium-format-vpod — format ONLY partition 2 (the data volume) of the vPod
+# disk as a clean empty iPod volume, for the system the owner picked:
+#   (default) FAT32 ("IPOD") — Windows, macOS, Rockbox and the iPod software;
+#   --mac     HFS+ ("IPOD")    — a Mac-formatted iPod, created on the player.
 #
 # Preserves MBR and partition 1 (iPod firmware partition) untouched, refuses
 # internal eMMC (/dev/mmcblk0*) unconditionally, initializes iPod_Control,
@@ -10,6 +12,25 @@
 set -eu
 
 MKFS=${IRIDIUM_MKFS_FAT:-/usr/bin/mkfs.fat}
+# The Mac volume is made on the player, because the owner may have no Mac at
+# hand when the card is set up; the same Apple tool the Mac uses, ported.
+MKFS_HFS=${IRIDIUM_MKFS_HFS:-/usr/sbin/mkfs.hfsplus}
+MAC=0
+YES=${IRIDIUM_FORMAT_CONFIRM:-}
+for a in "$@"; do
+    case "$a" in
+    --mac) MAC=1 ;;
+    --yes) YES=yes ;;
+    esac
+done
+# This erases the owner's music, games and settings. The menu asks for consent
+# on the panel and passes --yes; a bare command line (a probe, a habit, a
+# copied line in a log) gets a refusal instead of a format. Two different
+# mistakes in one evening: reading a state and meaning to read it.
+if [ "$YES" != yes ]; then
+    echo "iridium-format-vpod: refusing to erase: pass --yes when you mean to format the vPod drive" >&2
+    exit 2
+fi
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 LIB=${IRIDIUM_LIBRARY:-/usr/bin/iridium-library}
 KMOD=${IRIDIUM_KMOD:-/data/podium/kmod}
@@ -43,26 +64,89 @@ put_le32() {
         dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
 }
 
-ptype=$(dd if="$DEV" bs=1 skip=466 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')
-case "$ptype" in
-0b|0c|06|0e) ;;
-*) die "partition 2 is not a DOS/FAT volume (type=$ptype)" ;;
-esac
+# Two shapes reach this tool, and which one decides everything below. A drive
+# *file* (or a card laid out by the host tools) carries an MBR with the
+# firmware partition first and the data volume second. The card's own vPod
+# partition is a whole filesystem with no table inside it: the runtime takes
+# the firmware from the internal MMC there, so there is nothing to subdivide.
+# Reading an MBR from a bare volume finds no signature and used to be reported
+# as "partition 2 is not a DOS/FAT volume", which refused the erase on exactly
+# the layout this player ships with.
+WHOLE=0
+if [ "$(dd if="$DEV" bs=1 skip=510 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')" != 55aa ]; then
+    WHOLE=1
+fi
 
-part_lba=$(le32_at "$DEV" 470)
-part_secs=$(le32_at "$DEV" 474)
-[ "${part_lba:-0}" -gt 0 ] && [ "${part_secs:-0}" -ge 65536 ] ||
-    die "invalid partition 2 geometry (start=$part_lba secs=$part_secs)"
+ptype=$(dd if="$DEV" bs=1 skip=466 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')
+if [ "$WHOLE" = 1 ]; then
+    ptype=whole
+fi
+if [ "$MAC" = 1 ]; then
+    # A Mac erase starts from either an iPod volume (re-erase) or the FAT32
+    # volume a fresh card carries (the first erase); anything else is not an
+    # iPod disk and is left alone.
+    case "$ptype" in
+    0b|0c|06|0e|af|whole) ;;
+    *) die "partition 2 is not an iPod data volume (type=$ptype)" ;;
+    esac
+    [ -x "$MKFS_HFS" ] || die "mkfs.hfsplus is not installed at $MKFS_HFS"
+else
+    case "$ptype" in
+    0b|0c|06|0e|whole) ;;
+    af) die "the drive is a Mac-formatted iPod; choose Erase for Mac, or Erase for Windows to make it FAT32" ;;
+    *) die "partition 2 is not a DOS/FAT volume (type=$ptype); erase for Mac first, or erase for Windows" ;;
+    esac
+fi
+
+if [ "$WHOLE" = 1 ]; then
+    # The volume is the whole device: no offset, no geometry, no MBR to edit.
+    part_lba=0
+    part_secs=$(( $( [ -b "$DEV" ] && { cat "/sys/class/block/${DEV##*/}/size" 2>/dev/null || echo 0; } || stat -c %s "$DEV" ) / 512 ))
+    [ "${part_secs:-0}" -ge 65536 ] || die "the drive is too small to hold an iPod volume"
+else
+    part_lba=$(le32_at "$DEV" 470)
+    part_secs=$(le32_at "$DEV" 474)
+    [ "${part_lba:-0}" -gt 0 ] && [ "${part_secs:-0}" -ge 65536 ] ||
+        die "invalid partition 2 geometry (start=$part_lba secs=$part_secs)"
+fi
 
 if [ -x "$VPOD" ] && [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ]; then
     "$VPOD" unshare >/dev/null 2>&1 || :
 fi
 
-if [ -e /dev/loop-control ] || insmod "$KMOD/loop.ko" max_loop=8 2>/dev/null; then
+if [ "$MAC" = 0 ] && { [ -e /dev/loop-control ] || insmod "$KMOD/loop.ko" max_loop=8 2>/dev/null; }; then
     :
 fi
 
-if [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ] && [ -e /dev/loop-control ] && [ "$(id -u)" = 0 ]; then
+if [ "$MAC" = 1 ] && [ "$WHOLE" = 1 ]; then
+    # A bare volume is formatted in place: mkfs writes its own layout and the
+    # kernel's size ioctls answer for a block device.
+    rm -f /data/podium/snap.bin 2>/dev/null || :
+    "$MKFS_HFS" -v IPOD "$DEV" >/dev/null || die "mkfs.hfsplus failed on $DEV"
+elif [ "$MAC" = 1 ]; then
+    # HFS+ cannot be made in place through this kernel in a way that is worth
+    # the risk (no loop device for a partition offset), so the volume is made
+    # in a sparse scratch file and copied in. Only the blocks the formatter
+    # wrote are not holes, and dd's conv=sparse turns the holes into seeks, so
+    # the copy is metadata-sized rather than volume-sized on the card.
+    tmp_hfs="${DEV}.hfs.tmp.$$"
+    rm -f "$tmp_hfs"
+    trap 'rm -f "$tmp_hfs"' EXIT
+    truncate -s $((part_secs * 512)) "$tmp_hfs" || die "truncate scratch failed"
+    "$MKFS_HFS" -v IPOD "$tmp_hfs" >/dev/null || die "mkfs.hfsplus failed"
+    if [ $((part_lba % 2048)) -eq 0 ]; then
+        dd if="$tmp_hfs" of="$DEV" bs=1M seek=$((part_lba / 2048)) conv=sparse,notrunc,fsync 2>/dev/null ||
+            die "writing the HFS+ volume failed"
+    else
+        dd if="$tmp_hfs" of="$DEV" bs=512 seek="$part_lba" conv=sparse,notrunc,fsync 2>/dev/null ||
+            die "writing the HFS+ volume failed"
+    fi
+    # The partition type a Mac expects for HFS+; the map itself is unchanged.
+    printf '\257' | dd of="$DEV" bs=1 seek=466 conv=notrunc 2>/dev/null ||
+        die "writing the partition type failed"
+    rm -f "$tmp_hfs"
+    trap - EXIT
+elif [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ] && [ -e /dev/loop-control ] && [ "$(id -u)" = 0 ]; then
     loop=$(losetup -f) || die "no free loop device"
     cleanup_loop() { losetup -d "$loop" 2>/dev/null || :; }
     trap cleanup_loop EXIT
@@ -108,4 +192,8 @@ rmdir "$mnt" 2>/dev/null || :
 if [ -x "$LIB" ] && [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ]; then
     "$LIB" sync >/dev/null 2>&1 || :
 fi
-echo "ok	FAT32 formatted ($DEV)"
+if [ "$MAC" = 1 ]; then
+    echo "ok\tHFS+ formatted ($DEV)"
+else
+    echo "ok\tFAT32 formatted ($DEV)"
+fi

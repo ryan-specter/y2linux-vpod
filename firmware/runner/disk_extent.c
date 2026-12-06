@@ -23,6 +23,13 @@
  * installed image. A store marked `w` mirrors writes because it is the
  * authority for those sectors.
  *
+ * A read-only store that is small enough is read into memory once, at load:
+ * the firmware image is a few megabytes, the player has gigabytes of RAM, and
+ * the boot ROM reads the firmware partition on every start, so the fastest
+ * place for it is RAM. A store that is too large, is not a regular file, or
+ * cannot be allocated is served from its file exactly as before, which is the
+ * fallback path and never an error.
+ *
  * Limits, deliberately: 8 extents, and an extent never merges with its
  * neighbour, because the map is a handful of hand-written lines and a merged
  * table would hide which hardware a sector really came from.
@@ -39,6 +46,10 @@
 
 #define SECTOR 512u
 #define MAX_EXTENTS 8
+/* The largest read-only store kept in RAM. The firmware image is ~5 MB; the
+ * cap leaves room for a future two-image layout without risking the guest's
+ * own 64 MB on a player that is also running the desktop. */
+#define RAM_STORE_MAX (32u * 1024u * 1024u)
 
 struct extent {
     uint64_t start;          /* first disk sector */
@@ -47,6 +58,8 @@ struct extent {
     int fd;
     int writable;            /* opened read-write: writes mirror into it */
     int warned;              /* the one log line for a skipped write */
+    uint8_t *mem;            /* read-only store held in RAM, or NULL */
+    size_t mem_len;          /* its length in bytes */
     char path[256];
 };
 
@@ -61,8 +74,41 @@ void disk_extent_close(void)
     for (int i = 0; i < nextents; i++) {
         if (ext[i].fd >= 0) close(ext[i].fd);
         ext[i].fd = -1;
+        free(ext[i].mem);
+        ext[i].mem = NULL;
+        ext[i].mem_len = 0;
     }
     nextents = 0;
+}
+
+/* Try to hold a read-only store in RAM. Returns 1 when it is resident.
+ *
+ * Everything here is optional: a store that is not a regular file, is bigger
+ * than RAM_STORE_MAX, or cannot be read stays on its descriptor and is served
+ * by pread() exactly as before. The firmware partition is the case that
+ * matters - it is small, fixed for a boot, and read in full by the boot ROM.
+ */
+static int mem_store(struct extent *e)
+{
+    struct stat st;
+    if (fstat(e->fd, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+    if (st.st_size <= 0 || (unsigned long long)st.st_size > RAM_STORE_MAX) return 0;
+    size_t len = (size_t)st.st_size;
+    uint8_t *buf = malloc(len);
+    if (!buf) return 0;
+    size_t got = 0;
+    while (got < len) {
+        ssize_t r = pread(e->fd, buf + got, len - got, (off_t)got);
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    if (got != len) {
+        free(buf);
+        return 0;
+    }
+    e->mem = buf;
+    e->mem_len = len;
+    return 1;
 }
 
 int disk_extent_active(void) { return nextents > 0; }
@@ -120,10 +166,16 @@ int disk_extent_load(const char *path)
         e->store_lba = store_lba;
         e->fd = fd;
         e->writable = writable;
+        e->mem = NULL;
+        e->mem_len = 0;
         snprintf(e->path, sizeof e->path, "%s", store);
-        fprintf(stderr, "disk extent: sectors %llu..%llu from %s+%llu (%s)\n",
+        /* Only a read-only store is held in RAM: a writable one is the
+         * authority for its sectors and must see its own writes. */
+        int resident = writable ? 0 : mem_store(e);
+        fprintf(stderr, "disk extent: sectors %llu..%llu from %s+%llu (%s%s)\n",
                 (unsigned long long)start, (unsigned long long)(start + sectors - 1),
-                store, (unsigned long long)store_lba, writable ? "read-write" : "read-only");
+                store, (unsigned long long)store_lba, writable ? "read-write" : "read-only",
+                resident ? ", in RAM" : "");
     }
     fclose(f);
     return nextents;
@@ -148,7 +200,12 @@ void disk_extent_apply_read(uint64_t lba, uint32_t n, uint8_t *buf)
         int64_t off = extent_offset(e, first);
         if (off < 0) continue;
         size_t bytes = (size_t)count * SECTOR;
-        ssize_t got = pread(e->fd, buf + (size_t)(first - lba) * SECTOR, bytes, (off_t)off);
+        uint8_t *dst = buf + (size_t)(first - lba) * SECTOR;
+        if (e->mem && (uint64_t)off + bytes <= e->mem_len) {
+            memcpy(dst, e->mem + (size_t)off, bytes);
+            continue;
+        }
+        ssize_t got = pread(e->fd, dst, bytes, (off_t)off);
         if (got < 0 || (size_t)got != bytes) {
             /* Keep whatever the disk answered for the part the store could
              * not: a short store means its tail is still on the disk. */

@@ -8,8 +8,11 @@
 # it read-only. This builds the checker from Apple's diskdev_cmds, Linux port
 # 540.1.linux3 (the tarball Debian still carries), with the pinned toolchain.
 #
-# Usage: build-fsck-hfsplus.sh
-# Output: firmware/.cache/hfsprogs-build/out/fsck.hfsplus
+# Usage: build-fsck-hfsplus.sh [--host]
+# Output: firmware/.cache/hfsprogs-build/out/{fsck,mkfs}.hfsplus
+#         with --host: firmware/.cache/hfsprogs-build/out-host/mkfs.hfsplus,
+#         the same sources built for this machine, so the erase flow can be
+#         exercised against an image here instead of on the player.
 #
 # The source uses C blocks (-fblocks), which GCC lacks, so clang compiles it
 # against the pinned GCC toolchain's sysroot and links with its ld. Three
@@ -55,18 +58,52 @@ static inline int sysctlbyname(const char *n, void *o, size_t *ol, void *v, size
 { (void)n; (void)o; (void)ol; (void)v; (void)vl; errno = ENOSYS; return -1; }
 H
 echo 'typedef unsigned char uuid_t[16];' > "$S/compat/uuid/uuid.h"
+# The formatter's only libcrypto use is SHA-1 (for the volume UUID); a static
+# ARM libcrypto is far more than that, so the tree carries the three calls it
+# makes and the link line drops -lcrypto.
+mkdir -p "$S/compat/openssl"
+cp "$HERE/compat/openssl/sha.h" "$S/compat/openssl/sha.h"
+cp "$HERE/compat/sha1.c" "$S/src/newfs_hfs.tproj/sha1.c"
+M="$S/src/newfs_hfs.tproj/Makefile.lnx"
+sed -i -e 's/^CFILES = hfs_endian.c makehfs.c newfs_hfs.c$/CFILES = hfs_endian.c makehfs.c newfs_hfs.c sha1.c/' \
+       -e 's/ -lcrypto$//' "$M"
+grep -q sha1.c "$M" || { echo "newfs_hfs makefile patch did not apply" >&2; exit 1; }
+grep -q lcrypto "$M" && { echo "newfs_hfs still links libcrypto" >&2; exit 1; }
 U="$S/src/fsck_hfs.tproj/utilities.c"
 sed -i -e '/^void print_to_mem(int type/a static va_list fsck_no_ap; /* DO_STR never reads it */' \
        -e '/print_to_mem(DO_STR/s/, NULL)/, fsck_no_ap)/' "$U"
 [ "$(grep -c fsck_no_ap "$U")" = 4 ] || { echo "va_list patch did not apply" >&2; exit 1; }
 
+HOST_BUILD=0
+[ "${1:-}" = "--host" ] && HOST_BUILD=1
+
 cd "$S/src"
+if [ "$HOST_BUILD" = 1 ]; then
+    export CC="clang" CFLAGS="-O2 -fblocks -I$S/compat -I$S/src/BlocksRunTime -I$S/src/include -D_FILE_OFFSET_BITS=64 -DLINUX=1 -DBSD=1 -DDEBUG_BUILD=0 -Wno-everything" LDFLAGS=""
+    AR=ar
+fi
+export CC_ARM_OR_HOST=1
+if [ "$HOST_BUILD" = 0 ]; then
 export CC="clang --target=arm-none-linux-gnueabihf --sysroot=$TC/arm-none-linux-gnueabihf/libc --gcc-toolchain=$TC --ld-path=$TC/bin/arm-none-linux-gnueabihf-ld -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard"
 export CFLAGS="-Os -fblocks -I$S/compat -I$S/src/BlocksRunTime -I$S/src/include -D_FILE_OFFSET_BITS=64 -DLINUX=1 -DBSD=1 -DDEBUG_BUILD=0 -DVERSION=\\\"$VER\\\" -Wno-everything"
 export LDFLAGS="-static -L$S/src/BlocksRunTime"
 export AR="$TC/bin/arm-none-linux-gnueabihf-ar"
+fi
 make -s -C BlocksRunTime -f Makefile.lnx
-make -s -C fsck_hfs.tproj -f Makefile.lnx
+[ "$HOST_BUILD" = 1 ] || make -s -C fsck_hfs.tproj -f Makefile.lnx
+# The formatter ships in the same tree, and "Erase for Mac" needs it on the
+# player: an HFS+ volume has to be created there, because the owner may have
+# no Mac at hand when they set the card up.
+make -s -C newfs_hfs.tproj -f Makefile.lnx
+if [ "$HOST_BUILD" = 1 ]; then
+    mkdir -p "$WORK/out-host"
+    cp newfs_hfs.tproj/newfs_hfs "$WORK/out-host/mkfs.hfsplus"
+    "$WORK/out-host/mkfs.hfsplus" 2>&1 | head -2 || :
+    exit 0
+fi
 "$TC/bin/arm-none-linux-gnueabihf-strip" -o "$OUT/fsck.hfsplus" fsck_hfs.tproj/fsck_hfs
-file "$OUT/fsck.hfsplus" | grep -q 'ARM.*statically linked' || { echo "not a static ARM binary" >&2; exit 1; }
-md5sum "$OUT/fsck.hfsplus"
+"$TC/bin/arm-none-linux-gnueabihf-strip" -o "$OUT/mkfs.hfsplus" newfs_hfs.tproj/newfs_hfs
+for b in fsck.hfsplus mkfs.hfsplus; do
+    file "$OUT/$b" | grep -q 'ARM.*statically linked' || { echo "$b is not a static ARM binary" >&2; exit 1; }
+    md5sum "$OUT/$b"
+done

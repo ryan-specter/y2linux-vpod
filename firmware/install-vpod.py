@@ -130,10 +130,17 @@ BUILT = [
     # loop: the vPod drive's music volume for Reborn and the desktop; uinput:
     # the desktop's wheel pointer; fuse + overlay: MicroSD desktop storage
     (CACHE / "kmod" / "loop.ko", "data/podium/kmod/loop.ko", 0o644),
+    # hfsplus loads the UTF-8 table by name at mount; the kernel lacks it.
+    (CACHE / "kmod" / "nls_utf8.ko", "data/podium/kmod/nls_utf8.ko", 0o644),
     (CACHE / "kmod" / "hfsplus.ko", "data/podium/kmod/hfsplus.ko", 0o644),
     (CACHE / "kmod" / "uinput.ko", "data/podium/kmod/uinput.ko", 0o644),
     (CACHE / "kmod" / "fuse.ko", "data/podium/kmod/fuse.ko", 0o644),
     (CACHE / "kmod" / "overlay.ko", "data/podium/kmod/overlay.ko", 0o644),
+    # podium-drive check marks the HFS+ volume clean after an unejected pull.
+    (CACHE / "hfsprogs-build" / "out" / "fsck.hfsplus", "usr/sbin/fsck.hfsplus", 0o755),
+    # "Erase for Mac" makes the volume on the player, so the formatter the Mac
+    # itself uses ships with the image; without it the Mac erase row is hidden.
+    (CACHE / "hfsprogs-build" / "out" / "mkfs.hfsplus", "usr/sbin/mkfs.hfsplus", 0o755),
 ]
 if (POC / "iridium-panel").exists():
     BUILT.append((POC / "iridium-panel", "usr/bin/iridium-panel", 0o755))

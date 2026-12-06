@@ -223,6 +223,47 @@ credential in a note.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-06 Buffy (live over Wi-Fi SSH; **deployed** `mkfs.hfsplus`
+  `93e769cee0e5553c5c6a4b3e5dce9a3a`, `iridium-format-vpod`
+  `b16130d931f2e0890eb2d06d2120afc4`, `podium-conduit`
+  `19287772301c5798525b3dea301ba4a0`, runner `d15738b7f9a15dbbdfd6c10e6649f301`;
+  snapshot 34 files; **OWNER-VISIBLE DATA LOSS, see the first item**):
+  **(1) I erased the vPod drive.** Probing the new "whole partition or MBR"
+  branch, I ran `/usr/bin/iridium-format-vpod` with no arguments, which is the
+  Windows erase, and it formatted `/dev/mmcblk1p2` (96.5 GB, FAT32 "IPOD").
+  The library that was on it is gone from the file system; the card's
+  `/media/sd/Music` (43 files, 300 MB) was not touched. The partition was only
+  given new FAT metadata, so the audio clusters may still be recoverable by a
+  file carver reading `/dev/mmcblk1p2` read-only (do not write to that
+  partition before a recovery attempt); the player's library otherwise needs
+  re-syncing from the owner's computer. Guarded now: the tool refuses unless
+  `--yes` (or `IRIDIUM_FORMAT_CONFIRM=yes`) is passed, the conduit passes it
+  only after its consent screen, and `test-format-mac` proves a run without it
+  leaves the image byte-identical.
+  **(2) Erase for Mac exists.** `mkfs.hfsplus` is built from the same Apple
+  source as `fsck.hfsplus` (the only libcrypto use was SHA-1 for the volume
+  UUID, so `firmware/poc/hfsprogs/compat/` carries those three calls;
+  `build-fsck-hfsplus.sh --host` builds both for this machine so the flow is
+  testable here). `iridium-format-vpod --mac` makes an empty HFS+ "IPOD"
+  volume: in place for the card's whole-partition drive, and through a sparse
+  scratch copy (only metadata is written) for an MBR drive file, where it also
+  sets partition 2's type to `0xAF`. `vPod Drive > Erase for Mac` calls it, and
+  ships when `/usr/sbin/mkfs.hfsplus` is present.
+  **(3) The erase was also broken on this player's layout.** The card'
+  vPod drive is a whole partition with no MBR inside it, so the tool read type
+  `0x00` and refused with "not a DOS/FAT volume" - both erases were dead on
+  the layout the image ships. `iridium-format-vpod` now tells the two shapes
+  apart by the MBR signature and formats in place when there is none.
+  **(4) Firmware in RAM.** The runner's extent map is what serves the firmware
+  partition from `/data/podium/guest/firmware.bin` on the MMC; read-only stores
+  up to 32 MB are now read once at load and served from memory ("in RAM" in the
+  extent line), with the file as the fallback. Verified by `test-extents`.
+  **(5) Packages.** `firmware/out/iridium-{ipod,rockbox,podbox,rockpod}` built
+  and each verified with `sha256sum -c`, `e2fsck -fn` and the `single=` line
+  read back out of the image. **Not verified:** either erase on hardware (only
+  the host image test), the Mac volume being mounted by an actual Mac, and the
+  RAM-resident firmware boot timing on the player.
+
 - 2026-12-06 Buffy (live over Wi-Fi SSH; **deployed** `podium-emulator`
   `1a757210c834be845a09283adfd90a5e`, `/data/podium/guest/runner-y2`
   `687e6137521c46d7eed1aeb7d95570c9`, `podium-radio`
