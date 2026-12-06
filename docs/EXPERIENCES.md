@@ -288,6 +288,12 @@ forks' plugins come from. Verified on every package: `sha256sum -c`, a clean
 contract line read back out of the root image (`single=ipod`,
 `single=rockbox`, `single=rockbox:podbox`, `single=rockbox:rockpod`).
 
+Every package carries the firmware in the root image (the boot ROM image and
+its firmware partition bytes are on the internal MMC, so they never depend on
+the card) and the read-only firmware partition is served from RAM once the
+guest starts. Re-flashing the same package, or installing an IPSW from the
+Tools page, replaces the firmware without touching the card's music.
+
 RepoClay, RepriseOS, revisionOS and revaliOS need their firmware images
 before a package can be built for them; the same command with their osos and
 firmware files is all it takes.

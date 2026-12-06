@@ -10,6 +10,30 @@ The card has two partitions:
    table, the firmware partition (sector 63) and the FAT32 volume that
    iTunes, the iPod software and Rockbox use, 16 MB in.
 
+## First setup, and setting the drive up for one computer
+
+A card that has never held an iPod disk is set up on the player itself: the
+first boot offers **vPod Drive > Set up microSD card**, which shows the split
+between the card's ordinary storage (Linux apps, documents, the media a music
+player on the Linux side sees) and the vPod's own disk, and does the
+formatting. Nothing needs a computer first.
+
+Once the drive exists, **vPod Drive** offers one erase per system, and the two
+produce different, complete iPod disks:
+
+- **Erase for Windows** makes a FAT32 volume named `IPOD`. Windows, macOS,
+  Rockbox and the iPod software all mount it; it is the safe default.
+- **Erase for Mac** makes an HFS+ volume named `IPOD` on the player, using
+  Apple's own formatter, and marks the partition as one. A Mac then mounts it
+  as an iPod without offering to initialise it, and Linux reads it (the
+  player's own repair keeps the clean bit set). Rockbox cannot read HFS+, so
+  the front end builds it a FAT view of the same music.
+
+Both erase every file on the drive and ask for consent on the panel first;
+neither touches the card's ordinary storage, and neither writes the firmware
+partition. A command line run refuses unless `--yes` is passed, so a probe or
+a copied shell line cannot erase a library by accident.
+
 ## Changing the split
 
 **Settings → Storage** shows both sides and how much of each is used. The
