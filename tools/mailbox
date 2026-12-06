@@ -153,7 +153,7 @@ cmd_send() {
 	[ $# -ge 2 ] || usage
 	peer=$1; shift
 	peer_all | tr ' ' '\n' | grep -qx "$peer" || { echo "unknown peer: $peer" >&2; exit 2; }
-	if [ "${REPLY_TO:-}" != "" ] && [ ! -f "$COMMS/$REPLY_TO" ]; then
+	if [ "${REPLY_TO:-}" != "" ] && [ ! -f "$COMMS/${REPLY_TO##*/}" ]; then
 		# A typo would create a thread pointing at nothing; warn, still send.
 		echo "warning: $REPLY_TO is not in this machine's comms/, so the reply names a note it cannot show" >&2
 	fi
