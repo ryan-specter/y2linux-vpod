@@ -230,6 +230,26 @@ n = band.size // 64
 blocks = [float(np.mean(band[i * n:(i + 1) * n])) for i in range(64)] if n else [0.0]
 peak_ratio = float(max(blocks) / max(1e-20, float(np.median(blocks))))
 
+# Dropouts: the listening end's view of a stutter. Windows of 10 ms whose
+# level falls far below the recording's own median are silence inside the
+# music - a gap the ear hears as a click or a break in the song.
+stride = max(1, int(rate * 0.010))
+wins = [float(np.sqrt(np.mean(samples[i:i + stride] ** 2)))
+        for i in range(0, max(0, samples.size - stride), stride)]
+gaps, run_start = [], None
+if wins:
+    floor = max(np.median(wins), 1e-9) * 10 ** (-25 / 20.0)
+    for i, w in enumerate(wins):
+        if w < floor:
+            run_start = i if run_start is None else run_start
+        elif run_start is not None:
+            gaps.append((i - run_start) * stride / float(rate) * 1000.0)
+            run_start = None
+    if run_start is not None:
+        gaps.append((len(wins) - run_start) * stride / float(rate) * 1000.0)
+gaps = [g for g in gaps if g >= 20.0]
+longest_gap = max(gaps) if gaps else 0.0
+
 clipped = float(np.mean(np.abs(samples) > 0.999)) if samples.size else 0.0
 
 # The verdict is about shape, not loudness: the check is deliberately quiet, so
@@ -239,6 +259,8 @@ if clipped > 0.001:
     verdict, code = "clipped", 1
 elif rms_db < -55:
     verdict, code = "silence", 2
+elif longest_gap > 80.0:
+    verdict, code = "stutter", 1
 elif flatness > 0.40 and peak_ratio < 6:
     verdict, code = "noise", 1
 else:
@@ -252,6 +274,7 @@ lines = [
     "flatness     %.3f (1.0 is white noise, music is far below)" % flatness,
     "peak/median  %.1f (music peaks somewhere, hiss does not)" % peak_ratio,
     "clipping     %.3f%% of samples at full scale" % (clipped * 100.0),
+    "dropouts     %d over %s s, longest %.0f ms" % (len(gaps), secs, longest_gap),
     "verdict      %s%s" % (verdict,
         " (very quiet; raise the device a little for the next check)"
         if verdict == "music" and rms_db < -40 else ""),
@@ -262,6 +285,9 @@ with open(report, "w") as f:
 sys.stdout.write(text)
 if verdict == "noise":
     sys.stdout.write("the device is playing noise: this is a hiss, not the song\n")
+elif verdict == "stutter":
+    sys.stdout.write("the recording breaks: %d dropout(s), longest %.0f ms\n"
+                     % (len(gaps), longest_gap))
 elif verdict == "clipped":
     sys.stdout.write("the capture clipped: lower --gain (or the device's level) and run it again\n")
 elif verdict == "music":

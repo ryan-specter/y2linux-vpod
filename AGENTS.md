@@ -278,7 +278,22 @@ credential in a note.
   `docs/evidence/audio-20261206-mic/`). Not proven: the noise branch on a real
   hiss (the defect was already fixed), and the room's own music can satisfy
   the verdict - the operator must keep the room quiet, as `docs/TESTING.md`
-  says.
+  says. The same report counts dropouts (10 ms windows far below the
+  recording's own median): a real song played on the player at 15% gave
+  **0 dropouts over 12 s, longest 0 ms**, RMS -29.6 dBFS, verdict music - so
+  the metric reads a clean playback as clean.
+  **Stutter and gapless are not measured yet, and the blockers are on the
+  player:** the card's p2 is claimed by the USB export so Linux cannot mount
+  it to put music on it (`mount` answers EBUSY with no holder in /sys and no
+  open fd; only a reboot cleared it once), `/media/sd` (p1) is not mounted
+  after a reboot (the boot leaves the rootfs visible there and `/` is 100%
+  full), and retailOS on a scratch FAT32 image with a three-track library
+  still logged `guest requested reboot; restarting` about every 20 s until
+  the front end stopped it - the drive it was given had no music until
+  `podium-library` was run on an in-place Music folder (it indexes files that
+  already live on the volume; it does not copy them in). Fix those three and
+  the loop is: sync real tracks, play one, `tools/audio-mic-check --seconds
+  30`, then repeat with load (SSH churn and key presses) while recording.
 
 - 2026-12-06 Buffy (live over Wi-Fi SSH; **deployed** `/usr/bin/podium-radio`
   `19adbc1c14016e3e9faa6aed4aebb6de`, `/usr/bin/podium-conduit`
