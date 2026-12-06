@@ -186,6 +186,13 @@ static int vc_gencmd_known(const char *cmd) {
  * unknown command gets the firmware's own error text. Returns the reply
  * length with the NUL. */
 static uint32_t vc_handle_gencmd(const char *cmd, char *reply, uint32_t reply_max) {
+    /* Powering the VideoCore down, the retail firmware (osos 0x289478) waits
+     * at 0x28947c-0x2894a0 until the handshake word reads magic with state 0,
+     * the chip's "stopped". Without it the firmware spins there for good:
+     * the panel freezes and the USB disk answers nothing but "not ready".
+     * Its restart writes START there again, which bcm_wrote() answers. */
+    if (!strcmp(cmd, "power_control videocore 0"))
+        st32(bcm_mem + BCMA_HANDSHAKE, BCM_HS_MAGIC);
     if (vc_gencmd_known(cmd)) reply[0] = '\0';
     else snprintf(reply, reply_max, "error=1 error_msg=\"Command not registered\"");
     fprintf(stderr, "vc: gencmd \"%s\" -> \"%s\"\n", cmd, reply);

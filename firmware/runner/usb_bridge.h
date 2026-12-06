@@ -18,6 +18,7 @@ void usb_bridge_log(const char *fmt, ...);
 
 /* 1 while the bridge holds the port: the guest sees a cable (GPIO L4). */
 int usb_bridge_vbus(void);
+int usb_bridge_take_touch(void);    /* 1 once after a computer is connected */
 
 /* 1 while the platform senses USB power on the port (a computer or a
  * charger), 0 when the cable is out (GPIO L5). Live in the kernel, so a

@@ -140,6 +140,10 @@ void gpio_set_input(unsigned port, unsigned bit, int level) {
     if (level) gpio.low[port] &= (uint8_t)~(1u << bit);
     else gpio.low[port] |= (uint8_t)(1u << bit);
     check(port);
+    if ((port == 11 || (port == 0 && bit == 4)) && getenv("GPIO_TRACE"))
+        fprintf(stderr, "gpio: %c%u=%d en %02x lev %02x stat %02x in %02x t %llu ms\n", 'A' + port, bit, level,
+                gpio.int_en[port], gpio.int_lev[port], gpio.int_stat[port], input(port),
+                (unsigned long long)(cpu_guest_time_us() / 1000));
 }
 
 /* The hold switch: GPIO A bit 5, low = hold on (Rockbox: button_hold() of

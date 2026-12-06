@@ -1102,6 +1102,7 @@ static void poll_input(void) {
         nonblock = 1;
     }
     if (pressed) { wheel_key(0); pressed = 0; }         /* release the button of the last call */
+    if (usb_bridge_take_touch()) { wheel_key('T'); g_key_wake = 1; }
     n = read(0, buf, sizeof buf);
     if (n == 0 && on_eof) g_hibernate = 1;
     if (n <= 0) {

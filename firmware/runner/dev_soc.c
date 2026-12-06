@@ -699,6 +699,10 @@ void wheel_key(char c) {
     if (c && !g_trace_key_seen) g_trace_key_seen = 1;
     if (wheel_hold_key(c)) return;
     if (c == 'H') { gpio_toggle_hold(); return; }       /* the hold switch */
+    if (c == 'T') {                                     /* a finger rests on the wheel and lifts: no movement */
+        if (!soc.wheel_touched && !soc.wheel_queue) wheel_touch(0, cpu_guest_time_us());
+        return;
+    }
     if (c == 'L' || c == 'U') {                         /* hold on / off, absolute */
         gpio_set_hold(c == 'L');
         /* The firmware re-reads the hold switch when it handles a click-wheel
@@ -1005,6 +1009,13 @@ void dev_access(uint32_t addr, int is_write, uint32_t *value, int size) {
                 if (!is_write && reg == 0x28 && (soc.dev_regs[0x20 / 4] & 0x80000000u))
                     v |= 0x80u;
             } else if (is_write) {
+                /* XMB_RAM_CFG (0x7000003c): bit 22 asks the SDRAM to enter
+                 * self-refresh and bit 30 acknowledges it. The retail deep
+                 * sleep (copied to IRAM, 0x40000528/0x40000530) sets 22 and
+                 * waits for 30, and on wake clears 22 and waits for 30 to
+                 * clear (0x40000628/0x40000640). A modelled array switches
+                 * at once, so the acknowledgement follows the request. */
+                if (reg == 0x3c) v = (v & ~0x40000000u) | ((v & 0x00400000u) << 8);
                 soc.dev_regs[reg / 4] = v;
             } else {
                 v = soc.dev_regs[reg / 4];

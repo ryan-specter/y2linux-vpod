@@ -223,6 +223,41 @@ credential in a note.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-06 00:10 Mac Claude (interactive, owner asked for autonomous work with
+  simulated input; lock `mac-claude ...` taken and released; guest restarted
+  several times, the Mac's IPOD volume ejected before each test): **a guest
+  that slept after a sync no longer hangs, and a replug into a sleeping guest
+  mounts on the Mac in about 4 s.** Owner report: "USB reinserted after eject
+  from Mac but vPod retailOS guest didn't respond". Three layer fixes, no
+  firmware patch: (1) `dev_bcm.c`: on gencmd `power_control videocore 0` the
+  handshake word 0x1F0 now reads 0xA5A50000 ("stopped"); retailOS waits for it
+  at osos 0x28947c-0x2894a0 (magic 0xA5A5 loaded at 0x2892fc). Before, the CPU
+  spun there forever: presents froze, every TEST UNIT READY took 8 s and failed.
+  (2) `dev_soc.c`: XMB_RAM_CFG (0x7000003c) bit 30 now follows bit 22, the
+  SDRAM self-refresh request/acknowledge of the retail deep sleep (IRAM copy:
+  sets 22 and waits for 30 at 0x40000528/0x40000530, clears and waits for 30
+  to clear at 0x40000628/0x40000640). Runner CPU in deep sleep 25% -> 2%.
+  (3) `usb_bridge.c`/`machine.c`/`dev_soc.c`: when the bridge takes the port
+  for a computer it queues key byte `T`, a wheel touch with no movement
+  (`wheel_touch(0)`); the cable's GPIO edges alone woke the guest only into its
+  charging state (`display_control ... power=2`, no USBCMD.RUN). Also
+  `dev_gpio.c`: GPIO_TRACE logs port L and A4 changes with INT_EN/LEV/STAT.
+  Verified on the player with `/run/podium/usb-cable-sim` and key bytes written
+  to the runner's stdin pipe: awake replug mounts (493 commands in 5 s, 0
+  refused); deep-sleep replug: USBCMD.RUN 598 ms after the cable, IPOD mounted
+  ~4 s; a `T` while awake leaves the panel byte-identical. Host tests: test-usb,
+  test-usb-remap (+in-chunks), test-usb-presentation ok. Deployed runner md5
+  `f5a61eba883b05414c678c3b0a1ecdf0` to `/data/podium/guest/runner-y2` and
+  `/usr/bin/runner-y2` with `iridium-repair snapshot`; previous known-good kept
+  as `/data/podium/guest/runner-y2.cd52`. The running guest (started 00:0x)
+  still has SLEEP_TRACE/GPIO_TRACE set from a test wrapper; the next start
+  drops them. **Not fixed:** after a USB wake from deep sleep retailOS does not
+  restart the VideoCore (no set_vll_dir/freeze=0), so the panel keeps its last
+  frame instead of "Do not disconnect" while the Mac has the disk; a wheel
+  wake does restart it. Not verified: a real cable pull/replug by hand, Finder
+  device view, Rockbox and other guests on this runner, the FireWire/accessory
+  notices the owner saw before "Do not disconnect".
+
 - 2026-12-05 19:10 Mac Claude (interactive, owner present; lock taken
   19:06 and released 19:09; **deployed** `/data/podium/guest/runner-y2` and
   `/usr/bin/runner-y2` md5 `cd523264be48f06a131344be8bb6b5ec`;

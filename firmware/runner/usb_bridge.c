@@ -357,6 +357,7 @@ int usb_bridge_cable(void) {
  * L5, the power model's USB-power pin, is not set here: dev_i2c.c owns
  * the power pins, and one pin with two owners is how the two sides drift
  * apart. */
+static volatile int g_touch;          /* a wheel touch to wake the guest, see bridge_start() */
 static void cable(int in) {
     gpio_set_input(11, 4, in);
     gpio_set_input(0, 4, !in);
@@ -1508,6 +1509,13 @@ static void bridge_start(void) {
     g_udc_n = 0;
     g_bus = 0;
     cable(1);
+    /* A sleeping iPod wakes when a computer is plugged in. The guest's
+     * deep sleep only leaves on an interrupt it armed, and the cable's GPIO
+     * edges alone wake it into its charging state, not into USB. Ask the
+     * guest thread for one wheel touch (a finger that rests on the wheel and
+     * lifts without moving it): no menu changes, and the
+     * firmware wakes fully and starts its USB driver. */
+    g_touch = 1;
     arc_connect(1);
     usb_bridge_log("the guest's USB controller is on %s (%s speed); cable in, waiting for the guest's driver",
                    UDC_DEVICE, init.speed == USB_SPEED_FULL ? "full" : "high");
@@ -1881,6 +1889,7 @@ void usb_bridge_guest_run(int run) {
 }
 
 int usb_bridge_vbus(void) { return g_fd >= 0; }
+int usb_bridge_take_touch(void) { int t = g_touch; g_touch = 0; return t; }
 void usb_bridge_ctrl_in(const uint8_t *data, uint32_t len) { answer(ANS_IN, data, len); }
 void usb_bridge_ctrl_ack(void) { answer(ANS_ACK, NULL, 0); }
 void usb_bridge_ctrl_stall(void) { answer(ANS_STALL, NULL, 0); }
