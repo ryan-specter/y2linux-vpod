@@ -97,6 +97,12 @@ We are writing this codebase to be read and overseen by humans.
   panel captures and power, with `tools/panel-shot` as the capture primitive).
 - A change is done when its smallest relevant check passes (hash check, ext4
   check, syntax check, build). Report what was not checked.
+- **Audio is verified with a microphone, at a low volume.** A log can show a
+  healthy byte rate while the speaker emits a hiss, so audio work ends with
+  `tools/audio-mic-check` (real music only, never a synthetic tone; output set
+  low and held there while recording; the check refuses to judge a room where
+  this computer is playing). Quiet is a requirement, not a nicety: people live
+  next to the player.
 
 ## 7. More than one agent on one player
 
@@ -261,6 +267,18 @@ credential in a note.
   layout, not playback. Also open: the guest volume mapping logs
   `65535/5700 cB -> Bluetooth 0%` (the codec volume path, separate from
   this), and `iridium-vpod mount` leaves its loops attached.
+  **Audio is now judged from the air, quietly:** new `tools/audio-mic-check`
+  plays real music at 15% (re-applied every second so a guest's codec write
+  cannot raise it), records this computer's microphone and reports
+  music/noise/silence/clipped/unmeasured; it refuses to run while this
+  computer is playing on an audible output, sets the mic gain to 30%, flags a
+  clipped capture and stops a player an earlier run left going. Verified with
+  a real track on the player (`Bicep - Glue`, WAV, 15%): RMS -39.7 dBFS,
+  flatness 0.050, peak/median 572.9, verdict music (report in
+  `docs/evidence/audio-20261206-mic/`). Not proven: the noise branch on a real
+  hiss (the defect was already fixed), and the room's own music can satisfy
+  the verdict - the operator must keep the room quiet, as `docs/TESTING.md`
+  says.
 
 - 2026-12-06 Buffy (live over Wi-Fi SSH; **deployed** `/usr/bin/podium-radio`
   `19adbc1c14016e3e9faa6aed4aebb6de`, `/usr/bin/podium-conduit`

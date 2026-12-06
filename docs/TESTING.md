@@ -103,6 +103,41 @@ generated binaries. Use it for an implementation loop; use a single run for a
 hand-off or a check before deploying. `--iterations N` repeats the same suite
 to expose flakiness.
 
+## Audio is judged with a microphone, quietly
+
+Logs can report a healthy byte rate while what leaves the speaker is a hiss,
+a buzz or nothing at all, so playback is not "verified" until it has been
+recorded. `tools/audio-mic-check` plays real music on the player at a low
+level, records it with this computer's microphone and reports whether the
+recording is music, noise, silence, a clipped capture or an unmeasured run
+(exit 0/1/2/3). Every test, repair and iteration on audio ends with it.
+
+```sh
+# the device already plays a track (the usual check after a guest starts one)
+tools/audio-mic-check --seconds 8
+
+# or let the check play a real WAV on the player itself
+tools/audio-mic-check --seconds 8 --play /media/sd/.check.wav
+```
+
+Rules it enforces or asks for:
+
+- **Quiet.** Output is set to 15% (capped at 40%) before anything plays and
+  re-applied every second while recording, so a guest's own codec write, a
+  volume key or a route change cannot raise the device under the recording.
+  Nothing in the tool turns the player up; people live next to it.
+- **No synthetic tones.** The source is a real song, always.
+- **A quiet room.** The microphone hears the room, so the check refuses to run
+  while this computer is playing audio on an audible output (mute it for the
+  duration, or pass `--allow-room` knowingly). An operator must also make sure
+  nothing else in the room is playing; a recording that matches no known
+  source cannot identify one.
+- **An honest capture.** The microphone gain is set to 30% by default; a
+  clipped capture is reported as such rather than judged.
+
+The report lands next to the recording (`capture.wav` and `report.txt`), so a
+check leaves the evidence that decided it.
+
 ## Adding a test
 
 Add an executable `firmware/poc/tests/test-<area>.sh` (or `.py`) that exits 0 on

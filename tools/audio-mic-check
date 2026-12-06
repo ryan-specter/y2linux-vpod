@@ -1,0 +1,270 @@
+#!/bin/sh
+# Judge the player's audio by listening to it from outside: play real music at
+# a low level and record it with this computer's microphone.
+#
+# Why the microphone is mandatory: the guest's own logs can say "180 KB/s of
+# audio" while what leaves the speaker is noise, a buzz or silence. Only a
+# recording of the air in front of the device says whether a person hears the
+# song. Tests, repairs and iterations on playback therefore all end here.
+#
+# Why the volume stays low: the device sits where people are, so every check
+# plays quietly (15% by default) and the level is re-applied twice a second
+# while recording - a guest that writes its own codec volume cannot raise it
+# mid-check. Nothing in this tool turns the player up.
+#
+# Usage:
+#   tools/audio-mic-check [--host USER@HOST] [--seconds N] [--plain N]
+#                         [--play FILE] [--out DIR] [--device ALSA_DEV]
+#
+#   --host     the player over SSH (default root@192.168.1.229)
+#   --seconds  capture length in seconds (default 8)
+#   --plain    output level as a percentage, 1..100 (default 15; capped at 40)
+#   --play     a real music file *on the player* to play during the capture,
+#              e.g. "/media/sd/Music/Bicep - Glue.mp3". Omit to record whatever
+#              the device is already playing, so a guest's own playback can be
+#              judged without starting anything.
+#   --out      directory for the recording and its report (default
+#              docs/evidence/audio-<UTC stamp>)
+#   --identity SSH key for the player (default ~/.ssh/y2_ed25519 when present)
+#   --device   local capture device (default "default"; see `arecord -l`)
+#   --gain     microphone level in percent (default 30; a clipped capture
+#              cannot be judged, and at 100% the capsule overloads)
+#   --allow-room  record even though this computer is playing audio (the
+#              microphone would hear that as well; off by default)
+#
+# The verdict is one of: music, noise, silence, quiet. Exit status is 0 for
+# music, 1 for noise, 2 for silence/quiet, and 3 when the capture or the
+# analysis could not run at all - never a pass for an unmeasured run.
+#
+# Analysis (see the python block at the end): the recording's level, its
+# spectral flatness (how close the spectrum is to uniform - broadband noise is
+# flat, music is not) and how far its loudest band stands above the median.
+# A hiss is flat and strong; a song is flat nowhere and peaks somewhere.
+set -u
+
+HOST=root@192.168.1.229
+SECONDS_CAP=8
+PLAIN=15
+PLAY=
+OUT=
+DEVICE=default
+IDENTITY=$HOME/.ssh/y2_ed25519
+GAIN=30
+ALLOW_ROOM=0
+
+die() { echo "audio-mic-check: $*" >&2; exit 3; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --host) HOST=${2:?--host needs a value}; shift 2 ;;
+        --seconds) SECONDS_CAP=${2:?--seconds needs a value}; shift 2 ;;
+        --plain) PLAIN=${2:?--plain needs a value}; shift 2 ;;
+        --play) PLAY=${2:?--play needs a value}; shift 2 ;;
+        --out) OUT=${2:?--out needs a value}; shift 2 ;;
+        --identity) IDENTITY=${2:?--identity needs a value}; shift 2 ;;
+        --device) DEVICE=${2:?--device needs a value}; shift 2 ;;
+        --gain) GAIN=${2:?--gain needs a value}; shift 2 ;;
+        --allow-room) ALLOW_ROOM=1; shift ;;
+        -h|--help) sed -n '3,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) die "unknown option $1" ;;
+    esac
+done
+
+case "$SECONDS_CAP" in ''|*[!0-9]*) die "--seconds must be a whole number" ;; esac
+[ "$SECONDS_CAP" -ge 1 ] && [ "$SECONDS_CAP" -le 120 ] ||
+    die "--seconds must be between 1 and 120"
+case "$PLAIN" in ''|*[!0-9]*) die "--plain must be a whole number" ;; esac
+[ "$PLAIN" -ge 1 ] || die "--plain must be at least 1%"
+# The cap is the point of the tool: a check must never surprise the room.
+[ "$PLAIN" -gt 40 ] && PLAIN=40
+
+command -v arecord >/dev/null 2>&1 || die "no arecord on this computer"
+command -v ffmpeg >/dev/null 2>&1 || die "no ffmpeg on this computer"
+python3 -c 'import numpy' 2>/dev/null || die "python3 needs numpy for the analysis"
+
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+[ -n "$OUT" ] || OUT="docs/evidence/audio-$stamp"
+mkdir -p "$OUT" || die "cannot create $OUT"
+wav="$OUT/capture.wav"
+report="$OUT/report.txt"
+
+if [ -f "$IDENTITY" ]; then
+    ssh="ssh -i $IDENTITY -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10"
+else
+    ssh="ssh -o BatchMode=yes -o ConnectTimeout=10"
+fi
+# One SSH call per action keeps the player's shell out of the record.
+$ssh "$HOST" true 2>/dev/null || die "cannot reach $HOST over SSH"
+# A player left running by an earlier check would start talking under this one.
+$ssh "$HOST" "pkill -f 'aplay.*mic-check' 2>/dev/null" >/dev/null 2>&1 || true
+
+# Every output the player may use is set, so a route change during the check
+# cannot open a full-volume one. A Bluetooth sink keeps its own level in
+# bluealsa and is not touched here: keep the headset's own volume low instead.
+level() {
+    $ssh "$HOST" "for c in Master PCM Speaker Headphone; do
+        amixer -q sset \"\$c\" '$PLAIN'% 2>/dev/null
+    done"
+    return 0
+}
+
+# Start quiet: the player is told its level before anything plays, so no track
+# starts at the volume it had last time.
+level
+
+play_pid=
+if [ -n "$PLAY" ]; then
+    $ssh "$HOST" "test -f '$PLAY'" 2>/dev/null || die "no such file on the player: $PLAY"
+    # aplay decodes nothing but raw f32 here, so the player's own decoder must
+    # not be assumed: ffmpeg on the player? Use aplay only for wav. For mp3 the
+    # guest or a player on the device plays it; this tool plays WAV/raw only.
+    case "$PLAY" in
+        *.wav|*.WAV)
+            $ssh "$HOST" "aplay -q -B 120000 '$PLAY'" >/dev/null 2>&1 &
+            play_pid=$!
+            ;;
+        *)
+            die "only a WAV can be played here: pass a .wav on the player, or start the song on the device itself and omit --play"
+            ;;
+    esac
+fi
+
+# The microphone hears the room, not only the player. A computer playing music
+# next to it would be judged instead of the device, so that case is refused
+# unless the caller knows and says so.
+# A muted or suspended output is not heard, so muting the computer for the
+# duration (and restoring it after) is the normal way to prepare a check; only
+# a stream on an audible output is a contamination.
+audible_streams() {
+    pactl list short sink-inputs 2>/dev/null | while read -r idx sink rest; do
+        case " $(audible_sinks) " in
+            *" $sink "*) echo "$idx $sink $rest" ;;
+        esac
+    done
+}
+audible_sinks() {
+    pactl list sinks 2>/dev/null | awk '
+        /^Sink #[0-9]+/ { id = substr($2, 2) ; mute[id] = 0 ; down[id] = 0 }
+        /Mute: yes/ { mute[id] = 1 }
+        /State: SUSPENDED/ { down[id] = 1 }
+        END { for (i in mute) if (!mute[i] && !down[i]) print i }'
+}
+if [ "$ALLOW_ROOM" = 0 ] && command -v pactl >/dev/null 2>&1; then
+    loud=$(audible_streams)
+    if [ -n "$loud" ]; then
+        echo "$loud" | sed 's/^/  /' >&2
+        die "this computer is playing audio, so the microphone would hear it; mute it or pass --allow-room"
+    fi
+fi
+
+# The microphone level is set once, before recording: a capsule at 100% clips on
+# a device that is only a metre away, and a clipped capture proves nothing.
+for card in 1 0; do
+    amixer -q -c "$card" sset Capture "$GAIN%" 2>/dev/null && break
+done
+
+# Record first, then let the player go, so the start of the song is captured.
+arecord -q -D "$DEVICE" -f S16_LE -r 44100 -c 2 -d "$SECONDS_CAP" "$wav" &
+rec_pid=$!
+
+# Keep the level down for the whole capture: a guest's codec write, a volume
+# key or a Bluetooth fallback must not raise the device under the recording.
+(
+    while kill -0 "$rec_pid" 2>/dev/null; do
+        level
+        sleep 1
+    done
+) &
+
+wait "$rec_pid"
+rec_rc=$?
+# Stop the player's own player, not only the SSH call that started it: a
+# backgrounded ssh returns while aplay keeps going, and the next check would
+# record the tail of this one.
+if [ -n "$play_pid" ]; then
+    kill "$play_pid" 2>/dev/null
+    wait "$play_pid" 2>/dev/null
+    $ssh "$HOST" "pkill -f 'aplay.*$(basename "$PLAY")' 2>/dev/null" >/dev/null 2>&1
+fi
+[ "$rec_rc" -eq 0 ] || die "the microphone capture failed (arecord rc=$rec_rc)"
+[ -s "$wav" ] || die "the microphone recorded nothing"
+
+python3 - "$wav" "$report" "$SECONDS_CAP" "$PLAIN" <<'PY'
+import sys, wave
+import numpy as np
+
+wav, report, secs, plain = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+with wave.open(wav, "rb") as w:
+    rate, chans, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
+    raw = w.readframes(w.getnframes())
+if width != 2:
+    print("audio-mic-check: the capture is not 16-bit PCM", file=sys.stderr)
+    sys.exit(3)
+samples = np.frombuffer(raw, dtype="<i2").astype(np.float64) / 32768.0
+if chans > 1:
+    samples = samples.reshape(-1, chans).mean(axis=1)
+
+rms = float(np.sqrt(np.mean(samples ** 2))) if samples.size else 0.0
+rms_db = 20 * np.log10(rms) if rms > 0 else -120.0
+peak_db = 20 * np.log10(float(np.max(np.abs(samples)))) if samples.size else -120.0
+
+# Spectral flatness over the whole capture: the ratio of the geometric to the
+# arithmetic mean of the power spectrum. Uniform noise approaches 1, music sits
+# far below it because its energy lives in a few bands.
+win = 4096
+frames = max(1, samples.size // win)
+spec = np.zeros(win // 2 + 1)
+for i in range(frames):
+    seg = samples[i * win:(i + 1) * win]
+    if seg.size < win:
+        break
+    spec += np.abs(np.fft.rfft(seg * np.hanning(win))) ** 2
+spec = spec / max(1, frames)
+band = spec[win // 200: win // 2 - 1]          # 200 Hz .. 20 kHz of the bins
+band = np.maximum(band, 1e-20)
+flatness = float(np.exp(np.mean(np.log(band))) / np.mean(band)) if band.size else 1.0
+
+# How far the loudest third-octave-ish stretch stands above the median: music
+# has structure, hiss does not.
+n = band.size // 64
+blocks = [float(np.mean(band[i * n:(i + 1) * n])) for i in range(64)] if n else [0.0]
+peak_ratio = float(max(blocks) / max(1e-20, float(np.median(blocks))))
+
+clipped = float(np.mean(np.abs(samples) > 0.999)) if samples.size else 0.0
+
+# The verdict is about shape, not loudness: the check is deliberately quiet, so
+# a faithful but soft recording is a pass. Level only separates sound from
+# absence, and clipping (which destroys the shape) is its own failure.
+if clipped > 0.001:
+    verdict, code = "clipped", 1
+elif rms_db < -55:
+    verdict, code = "silence", 2
+elif flatness > 0.40 and peak_ratio < 6:
+    verdict, code = "noise", 1
+else:
+    verdict, code = "music", 0
+
+lines = [
+    "audio-mic-check  " + sys.argv[0].rsplit("/", 1)[-1],
+    "capture      %s (%s s, %d Hz, %d ch, %d bit)" % (wav, secs, rate, chans, width * 8),
+    "output level %s%% (re-applied every second while recording)" % plain,
+    "level        RMS %.1f dBFS, peak %.1f dBFS" % (rms_db, peak_db),
+    "flatness     %.3f (1.0 is white noise, music is far below)" % flatness,
+    "peak/median  %.1f (music peaks somewhere, hiss does not)" % peak_ratio,
+    "clipping     %.3f%% of samples at full scale" % (clipped * 100.0),
+    "verdict      %s%s" % (verdict,
+        " (very quiet; raise the device a little for the next check)"
+        if verdict == "music" and rms_db < -40 else ""),
+]
+text = "\n".join(lines) + "\n"
+with open(report, "w") as f:
+    f.write(text)
+sys.stdout.write(text)
+if verdict == "noise":
+    sys.stdout.write("the device is playing noise: this is a hiss, not the song\n")
+elif verdict == "clipped":
+    sys.stdout.write("the capture clipped: lower --gain (or the device's level) and run it again\n")
+elif verdict == "music":
+    sys.stdout.write("the microphone hears music, not broadband noise\n")
+sys.exit(code)
+PY
