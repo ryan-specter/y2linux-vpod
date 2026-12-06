@@ -17,8 +17,9 @@
  * Supported: MP3 (ID3v2.2-2.4 tags; duration from the Xing/Info or VBRI
  * header, else constant bit rate), MP4 audio (.m4a/.m4b: mvhd duration,
  * ilst tags, sample rate from the mp4a entry) and WAV (PCM header). Files in
- * folders whose name starts with '.' and LOST.DIR are skipped. Video is not
- * listed yet: the guest cannot decode it.
+ * folders whose name starts with '.' and LOST.DIR are skipped. MP4 video
+ * (.m4v/.mp4, same parser) is listed as a movie; whether the guest can play
+ * it is a separate question (docs/VIDEO-PIPELINE.md).
  *
  * The scan is skipped when a signature of the found files (count, sizes,
  * modification times) matches the one stored by the last build, so a normal
@@ -61,7 +62,9 @@
 #define MAC_EPOCH 2082844800u     /* seconds from 1904 (iPod dates) to 1970 */
 #define FIRST_TRACK_ID 100
 
-enum { MEDIA_MUSIC = 1, MEDIA_AUDIOBOOK = 8 };
+/* iTunesDB media-type bits (mhit+0xd0): the value picks the menu a track is
+ * listed under. Values from libgpod 0.8.3 itdb.h (Itdb_Mediatype). */
+enum { MEDIA_MUSIC = 1, MEDIA_MOVIE = 2, MEDIA_AUDIOBOOK = 8 };
 
 /* One track as the database records it. Strings are UTF-8 here and are
  * converted to UTF-16 when written. */
@@ -375,6 +378,11 @@ static void add_file(const char *path, const char *name, uint32_t size, uint32_t
         t->type_code = book ? "M4B " : "M4A ";
         t->type_text = book ? "AAC audio book file" : "AAC audio file";
         if (book) t->media = MEDIA_AUDIOBOOK;
+    } else if (!strcasecmp(dot, ".m4v") || !strcasecmp(dot, ".mp4")) {
+        /* A video file is always listed under Videos > Movies. */
+        ok = mp4_read(f, t) == 0 && t->ms > 0;
+        strcpy(t->ext, "M4V"); t->type_code = "M4V "; t->type_text = "MPEG-4 video file";
+        t->media = MEDIA_MOVIE;
     } else if (!strcasecmp(dot, ".wav")) {
         ok = wav_read(f, t) == 0 && t->ms > 0;
         strcpy(t->ext, "WAV"); t->type_code = "WAV "; t->type_text = "WAV audio file";
@@ -502,7 +510,9 @@ static void mhit(struct buf *b, uint32_t id, const struct track *t, const char *
     zero(b, 0xa4 - 0x84);
     int spoken = t->media == MEDIA_AUDIOBOOK;
     u8(b, 2); u8(b, spoken); u8(b, spoken); u8(b, 0); /* 0xa4: no artwork, skip on shuffle, remember position */
-    zero(b, 0xd0 - 0xa8);
+    zero(b, 8);                                      /* 0xa8: second database id */
+    u8(b, 0); u8(b, t->media == MEDIA_MOVIE);        /* 0xb0: lyrics flag, movie flag */
+    zero(b, 0xd0 - 0xb2);
     u32(b, t->media);                                /* 0xd0: media type */
     rec_header_end(b, at, 0xf4);
     mhod_string(b, 1, t->title);
@@ -637,7 +647,8 @@ static int supported(const char *name)
 {
     const char *dot = strrchr(name, '.');
     return dot && (!strcasecmp(dot, ".mp3") || !strcasecmp(dot, ".m4a") ||
-                   !strcasecmp(dot, ".m4b") || !strcasecmp(dot, ".wav"));
+                   !strcasecmp(dot, ".m4b") || !strcasecmp(dot, ".wav") ||
+                   !strcasecmp(dot, ".m4v") || !strcasecmp(dot, ".mp4"));
 }
 
 /* Copy src to dst in 64 KiB blocks. Returns 0 on success, -1 when either
@@ -795,9 +806,7 @@ static void sig_walk(const char *dir, int depth)
         struct stat st;
         if (snprintf(p, sizeof(p), "%s/%s", dir, e->d_name) >= (int)sizeof(p) || stat(p, &st)) continue;
         if (S_ISDIR(st.st_mode)) { sig_walk(p, depth + 1); continue; }
-        const char *dot = strrchr(e->d_name, '.');
-        if (!dot || (strcasecmp(dot, ".mp3") && strcasecmp(dot, ".m4a") && strcasecmp(dot, ".m4b") && strcasecmp(dot, ".wav")))
-            continue;
+        if (!supported(e->d_name)) continue;
         sig_mix(p, strlen(p));
         sig_mix(&st.st_size, sizeof(st.st_size));
         sig_mix(&st.st_mtime, sizeof(st.st_mtime));

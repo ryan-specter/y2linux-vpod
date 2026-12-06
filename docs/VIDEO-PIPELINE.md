@@ -28,9 +28,12 @@ where a host decoder can take over without changing what the panel shows.
 | Scaling to panel or TV | VideoCore (`mp_region ... mode=letterbox/fill`) | `0x163b98`, `0x164bd0`, `0x1f9354` | does not exist |
 | TV out | VideoCore DAC (`display_control %d dac=1 encoding=%d`) | `0x163b98` | not modelled |
 
-**Decode rate of the ARM model for a 320x240 file: not measured.** No movie
-could be played, because the library on the player has no movie entry (task
-"media fixtures" in `docs/council/tasks.txt`). What the code says the run
+**Decode rate of the ARM model for a 320x240 file: not measured.** On
+2026-12-05 the library had no movie entry. Since 2026-12-06 `podium-library`
+lists `.m4v`/`.mp4` files as movies (media type 2 at `mhit+0xd0`, movie flag
+at `+0xb1`; libgpod 0.8.3 parses the entry), so the fixture exists. The run
+itself is still owed: at 15:26Z the player came up on USB only as the MediaTek
+preloader (`0e8d:2000`) and stayed there, with no SSH on Wi-Fi or USB. What the code says the run
 would show: the ARM side does not decode video at all, and the model refuses
 the command that starts playback (`firmware/runner/dev_bcm.c`
 `vc_gencmd_names` has no `mp_*` entry, so `mp_selectplay` gets
@@ -124,9 +127,18 @@ freeze=N`. No `mp_*` command was sent, as expected with no movie to open.
 
 ## Next step (runnable)
 
-Measure, don't infer: generate a 320x240 H.264 Baseline `.m4v` with a silent
-AAC track (silent, so the test needs no audible output), give
-`podium-library` a `Movies` root that writes media type `0x02`, boot the guest
+Measure, don't infer. The fixture is a generator, not a blob (silent AAC, so
+the test needs no audible output; 300 frames at 30 fps):
+
+```sh
+ffmpeg -f lavfi -i testsrc2=size=320x240:rate=30 -f lavfi -i anullsrc=r=44100:cl=stereo \
+  -t 10 -c:v libx264 -profile:v baseline -level 3.0 -pix_fmt yuv420p -b:v 600k \
+  -c:a aac -b:a 128k -movflags +faststart -metadata title="Test Pattern 320x240" \
+  test-320x240.m4v
+```
+
+Put it in any library root `podium-library` scans (it is listed under Videos >
+Movies by its extension), boot the guest
 on the folder disk with `PODIUM_DISK_IMAGE` unset and `drive-in-use` absent,
 open Videos → Movies → the file with `tools/e2e-media`'s key path, and read
 `runner.log` for the `vc: gencmd "mp_selectplay …"` line and the reply. The
