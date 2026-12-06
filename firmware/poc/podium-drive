@@ -64,11 +64,11 @@
 #                                  fit before the data volume.
 set -u
 
-CARD=/media/sd
-DRIVE=$CARD/.vpod/iPod.img
-SCRATCH=/data/podium/drive-scratch   # optional: path of a test drive to use instead
-PARTITION=/dev/mmcblk1p2     # the card's vPod partition, when it has one
-FIRMWARE=/data/podium/guest/firmware.bin
+CARD=${PODIUM_CARD:-/media/sd}
+DRIVE=${PODIUM_DRIVE_IMG:-$CARD/.vpod/iPod.img}
+SCRATCH=${PODIUM_DRIVE_SCRATCH:-/data/podium/drive-scratch}   # optional test drive
+PARTITION=${PODIUM_PARTITION:-/dev/mmcblk1p2}   # the card's vPod partition
+FIRMWARE=${PODIUM_FIRMWARE:-/data/podium/guest/firmware.bin}
 ROCKBOX_SRC=/data/podium/disk/.rockbox
 FW_LBA=63
 PART_LBA=32768           # 16 MB: room for the firmware partition, aligned
@@ -763,10 +763,38 @@ firmware-map)
     # the bytes still answer - and it keeps the card for the library. The map
     # is written empty on every failure, because a stale map from an earlier
     # firmware would point the runtime at a file that has since changed.
+    _fm_drive=$(drive_path) || die "no drive"
     _fm_out=${2:-/run/podium/disk-extents}
     mkdir -p "$(dirname "$_fm_out")" 2>/dev/null || true
     : > "$_fm_out" || die "cannot write $_fm_out"
     [ -f "$FIRMWARE" ] || die "no firmware at $FIRMWARE"
+    # Only a disk with a partition table has a firmware partition at sector 63
+    # to stand in for. The card's vPod partition can be a whole FAT32 or HFS+
+    # volume with no table inside it (Erase for Windows/Mac make that shape),
+    # and its own metadata - boot sector, FAT, root directory, HFS+ allocation
+    # file - lives in those same sectors. Serving them from the firmware file
+    # replaced the guest's file system with firmware bytes: directories, file
+    # chains and then the music inside them read back as noise (owner report,
+    # 2026-12-06: songs became hiss with the music faintly behind it). A drive
+    # without a table keeps its bytes and reads the firmware from the MMC.
+    # A partition table and a file system's boot sector both end in 0x55AA, so
+    # the signature alone cannot tell them apart; a FAT volume's own BPB (or an
+    # HFS+ volume header one kilobyte in) says the drive is the file system.
+    _fm_byte() {        # byte at OFFSET as two hex digits
+        dd if="$_fm_drive" bs=1 skip="$1" count="${2:-1}" 2>/dev/null |
+            od -An -tx1 | tr -d ' \n'
+    }
+    _fm_bare=0
+    [ "$(_fm_byte 82 5)" = 4641543332 ] && _fm_bare=1     # "FAT32"
+    [ "$(_fm_byte 54 3)" = 464154 ] && _fm_bare=1         # "FAT" (12/16)
+    [ "$(_fm_byte 1024 2)" = 482b ] && _fm_bare=1         # "H+" volume header
+    if [ "$_fm_bare" = 1 ] ||
+       [ "$(_fm_byte 510 2)" != 55aa ]; then
+        echo "podium-drive: the drive is one file system with no partition table;" \
+             "its sectors are its own" >&2
+        echo "$_fm_out"
+        exit 0
+    fi
     set -- $(wc -c < "$FIRMWARE") || die "cannot size $FIRMWARE"
     _fm_sectors=$(( ($1 + 511) / 512 ))
     [ "$_fm_sectors" -gt $((PART_LBA - FW_LBA)) ] && \

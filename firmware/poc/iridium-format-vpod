@@ -99,10 +99,39 @@ else
 fi
 
 if [ "$WHOLE" = 1 ]; then
-    # The volume is the whole device: no offset, no geometry, no MBR to edit.
-    part_lba=0
-    part_secs=$(( $( [ -b "$DEV" ] && { cat "/sys/class/block/${DEV##*/}/size" 2>/dev/null || echo 0; } || stat -c %s "$DEV" ) / 512 ))
-    [ "${part_secs:-0}" -ge 65536 ] || die "the drive is too small to hold an iPod volume"
+    # A bare volume has no table, and an iPod disk needs one: the runtime
+    # serves the firmware partition at sector 63 from the internal MMC, and
+    # the guest's own file system must not live under it. Formatting at offset
+    # 0 put the FAT and root directory inside that range, so the firmware
+    # bytes replaced them and every song read back as noise (2026-12-06).
+    # This writes the layout a real iPod has: firmware partition first, the
+    # data volume at 32768.
+    # A block device reports its size in the kernel's sysfs; an image file is
+    # sized with wc, because the player's BusyBox has no stat.
+    if [ -b "$DEV" ]; then
+        total=$(cat "/sys/class/block/${DEV##*/}/size" 2>/dev/null || echo 0)
+    else
+        total=$(( $(wc -c < "$DEV") / 512 ))
+    fi
+    [ "${total:-0}" -ge 98304 ] || die "the drive is too small to hold an iPod volume"
+    part_lba=32768
+    part_secs=$((total - part_lba))
+    dd if=/dev/zero of="$DEV" bs=512 count=1 conv=notrunc 2>/dev/null || die "cannot write the partition table"
+    # Entry 1: the firmware partition the guest looks for at sector 63. Its
+    # type is 0x00 (empty) on an iPod's disk and its bytes come from the MMC.
+    entry() {           # entry START_SECTOR TYPE SECTORS STATUS
+        printf "$(printf '\\%03o' "$4")\\000\\000\\000" | dd of="$DEV" bs=1 seek="$1" conv=notrunc 2>/dev/null
+        printf "$(printf '\\%03o' "$3")\\000\\000\\000" | dd of="$DEV" bs=1 seek="$(( $1 + 4 ))" conv=notrunc 2>/dev/null
+        put_le32 "$DEV" $(( $1 + 8 )) "$2"
+        put_le32 "$DEV" $(( $1 + 12 )) "$5"
+    }
+    entry 446 63 0 0 32705
+    # The data volume: FAT32 for Windows and Linux, HFS+ for a Mac.
+    if [ "$MAC" = 1 ]; then p2type=175; else p2type=11; fi
+    entry 462 "$part_lba" "$p2type" 0 "$part_secs"
+    printf '\125\252' | dd of="$DEV" bs=1 seek=510 conv=notrunc 2>/dev/null ||
+        die "cannot write the partition table signature"
+    sync
 else
     part_lba=$(le32_at "$DEV" 470)
     part_secs=$(le32_at "$DEV" 474)
@@ -118,12 +147,7 @@ if [ "$MAC" = 0 ] && { [ -e /dev/loop-control ] || insmod "$KMOD/loop.ko" max_lo
     :
 fi
 
-if [ "$MAC" = 1 ] && [ "$WHOLE" = 1 ]; then
-    # A bare volume is formatted in place: mkfs writes its own layout and the
-    # kernel's size ioctls answer for a block device.
-    rm -f /data/podium/snap.bin 2>/dev/null || :
-    "$MKFS_HFS" -v IPOD "$DEV" >/dev/null || die "mkfs.hfsplus failed on $DEV"
-elif [ "$MAC" = 1 ]; then
+if [ "$MAC" = 1 ]; then
     # HFS+ cannot be made in place through this kernel in a way that is worth
     # the risk (no loop device for a partition offset), so the volume is made
     # in a sparse scratch file and copied in. Only the blocks the formatter

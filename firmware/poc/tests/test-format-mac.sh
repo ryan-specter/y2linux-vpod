@@ -113,8 +113,39 @@ IRIDIUM_FORMAT_SLICE_TEST=1 IRIDIUM_FORMAT_IMG="$whole" IRIDIUM_MKFS_HFS="$mkfs"
 IRIDIUM_MKFS_FAT=/bin/false IRIDIUM_VPOD=/nonexistent IRIDIUM_LIB=/nonexistent \
     sh "$poc/iridium-format-vpod" --mac --yes >/dev/null 2>&1 ||
     fail "erase for Mac refused a whole-partition drive"
-[ "$(dd if="$whole" bs=1 skip=1024 count=2 2>/dev/null)" = "H+" ] ||
-    fail "a whole-partition drive got no HFS+ volume header"
+# The drive must now carry an iPod's layout: a table, a firmware partition at
+# sector 63 and the data volume at 32768 - the firmware extent covers 63.. and
+# must not sit on top of the file system's own metadata.
+[ "$(dd if="$whole" bs=1 skip=510 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "55aa" ] ||
+    fail "the erased drive has no partition table"
+[ "$(dd if="$whole" bs=1 skip=466 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "af" ] ||
+    fail "the data partition is not marked HFS+"
+[ "$(dd if="$whole" bs=1 skip=470 count=4 2>/dev/null | od -An -tu4 | tr -d ' \n')" = "32768" ] ||
+    fail "the data partition does not start at sector 32768"
+hdr=$(( (32768 + 2) * 512 ))
+[ "$(dd if="$whole" bs=1 skip=$hdr count=2 2>/dev/null)" = "H+" ] ||
+    fail "a whole-partition drive got no HFS+ volume header in its data partition"
 pass "erase for Mac formats the card's whole-partition drive"
+
+# The same bare drive erased for Windows gets the same table with a FAT32 data
+# partition, which is the layout a guest's firmware extent can coexist with.
+if command -v mkfs.fat >/dev/null 2>&1; then
+    win="$tmp/whole-win.img"
+    truncate -s 64M "$win"
+    IRIDIUM_FORMAT_SLICE_TEST=1 IRIDIUM_FORMAT_IMG="$win" IRIDIUM_MKFS_HFS="$mkfs" \
+    IRIDIUM_MKFS_FAT="$(command -v mkfs.fat)" IRIDIUM_VPOD=/nonexistent IRIDIUM_LIB=/nonexistent \
+        sh "$poc/iridium-format-vpod" --yes >/dev/null 2>&1 ||
+        fail "erase for Windows refused a whole-partition drive"
+    [ "$(dd if="$win" bs=1 skip=510 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "55aa" ] ||
+        fail "the Windows erase wrote no partition table"
+    [ "$(dd if="$win" bs=1 skip=466 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "0b" ] ||
+        fail "the Windows data partition is not FAT32"
+    [ "$(dd if="$win" bs=1 skip=470 count=4 2>/dev/null | od -An -tu4 | tr -d ' \n')" = "32768" ] ||
+        fail "the Windows data partition does not start at sector 32768"
+    bpb=$(( 32768 * 512 ))
+    [ "$(dd if="$win" bs=1 skip=$((bpb + 82)) count=5 2>/dev/null)" = "FAT32" ] ||
+        fail "the Windows erase wrote no FAT32 volume at 32768"
+    pass "erase for Windows gives a bare drive the iPod layout"
+fi
 
 echo "test-format-mac: ok"

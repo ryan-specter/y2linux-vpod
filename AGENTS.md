@@ -223,6 +223,45 @@ credential in a note.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-06 Buffy (live on the Y2 over Wi-Fi SSH; lock taken and released;
+  **deployed** `/usr/bin/podium-drive` md5 `dcd4ce1448f4f7edf2766e6f19117082`
+  and `/usr/bin/iridium-format-vpod` md5 `a3f8d1d844576c6184a8bd1925cc7eb3`
+  with `iridium-repair snapshot`): **songs played as hiss because the
+  firmware extent sat on top of the volume's allocation table.** The card's
+  vPod partition was formatted as a whole FAT32 volume (sector 0 is the boot
+  sector; the map, `mkfs.fat`, wrote it that way and `iridium-format-vpod`'s
+  whole-drive path did too), while the runtime beside it served sectors
+  63..27222 from `/data/podium/guest/firmware.bin`. Measured on the drive:
+  the FAT begins at sector 64 and the FAT is 24,704 sectors long, so the
+  *entire first FAT* - the one the guest resolves every cluster chain
+  through - was firmware bytes. Names still listed (the root directory sits
+  past 49,472) and files started, then read the wrong clusters: the owner
+  heard the song faintly behind noise. Two fixes: `podium-drive
+  firmware-map` now writes an empty map when sector 0 is a file system's own
+  boot sector (`FAT32`/`FAT`, or the `H+` volume header one kilobyte in - a
+  FAT boot sector also ends 0x55AA, so the signature alone is not the test),
+  and `iridium-format-vpod`'s whole-drive path now writes the iPod's layout -
+  a table with the firmware partition at 63 and the data volume at 32768 -
+  before formatting, for both Windows and Mac; the Mac path no longer
+  formats in place. Tests: new `firmware/poc/tests/test-firmware-map.sh`
+  (a tabled drive keeps its extent, a bare FAT32 with 0x55AA gets none, a
+  missing firmware still fails) and `test-format-mac.sh` gained the MBR,
+  type, sector and volume-header assertions for both erases (5+1 pass).
+  Live: `firmware-map` now leaves `/run/podium/disk-extents` empty and logs
+  `the drive is one file system with no partition table; its sectors are
+  its own`. **Not verified:** music playing cleanly after a fresh sync -
+  the drive was empty (the earlier erase) and the card's block device could
+  not be mounted for a test import (`Can't open blockdev`, no holder in
+  /sys, no lock, after `podium-usb disk off` had already dropped disk mode;
+  two stale loops over `/dev/mmcblk1p2` left by `iridium-vpod mount` were
+  detached first, and `podium-msc` held the device until the second
+  `disk off`). Sync from the Mac or Finder once more and play a track;
+  a scratch FAT32 image built by the new layout played audio only as far as
+  a reboot loop (a blank drive's documented behaviour), so it proved the
+  layout, not playback. Also open: the guest volume mapping logs
+  `65535/5700 cB -> Bluetooth 0%` (the codec volume path, separate from
+  this), and `iridium-vpod mount` leaves its loops attached.
+
 - 2026-12-06 Buffy (live over Wi-Fi SSH; **deployed** `/usr/bin/podium-radio`
   `19adbc1c14016e3e9faa6aed4aebb6de`, `/usr/bin/podium-conduit`
   `a32371d159f424ac9b09bec839190302`; snapshot 34 files; lock taken and

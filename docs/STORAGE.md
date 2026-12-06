@@ -29,6 +29,16 @@ produce different, complete iPod disks:
   player's own repair keeps the clean bit set). Rockbox cannot read HFS+, so
   the front end builds it a FAT view of the same music.
 
+The table is not decoration: the runtime serves the firmware partition's
+sectors from the internal MMC, and those sectors must belong to the firmware
+partition and nothing else. A drive formatted *as* a whole volume (no table,
+the file system at sector 0) puts its boot sector, allocation table and root
+directory inside that range, so the firmware bytes replaced the guest's own
+file system: songs started, then played as noise with the music faintly behind
+it, because every cluster chain was resolved through firmware data. Both erases
+therefore write the iPod's layout on a bare drive, and the extent generator
+refuses to map a drive whose sector 0 is a file system rather than a table.
+
 Both erase every file on the drive and ask for consent on the panel first;
 neither touches the card's ordinary storage, and neither writes the firmware
 partition. A command line run refuses unless `--yes` is passed, so a probe or
