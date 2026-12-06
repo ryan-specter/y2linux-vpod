@@ -223,6 +223,146 @@ credential in a note.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-06 Buffy (live over Wi-Fi SSH; **deployed** `podium-emulator`
+  `1a757210c834be845a09283adfd90a5e`, `/data/podium/guest/runner-y2`
+  `687e6137521c46d7eed1aeb7d95570c9`, `podium-radio`
+  `bf3b01ab65215809681dcbaafc026b1e`, `podium-radio-ctl`
+  `5bddeca34a6dcc03aeb5964cd639d768`; `iridium-repair snapshot` 34 files;
+  lock not needed for the measurement, guest stopped and restarted under it):
+  **the guest now gets the CPU before anything else on the box, the Quick
+  Menu connects a computer in one press, and four firmware-only packages are
+  built.** (1) *Scheduling.* The platform starts services with `RLIMIT_NICE`
+  0, so `setpriority()` silently clamped every guest-favouring nice to 0 - the
+  runner had asked for -10 since it was written and never got it. The front
+  end now raises its own limit and sets the runner (nice -10) and itself
+  (-5) above the ordinary load, and the runner no longer pins the lowest core
+  (0) but the lowest core *above* the boot CPU, where the platform's
+  housekeeping does not compete (`runner: core 1`, `runner: nice -10`,
+  `Cpus_allowed_list: 1`). Not SCHED_FIFO: an RT guest that spins would
+  starve sshd and the spin guard, and the only way back would be a
+  power-cycle. Measured A/B on Rockbox playing a 320 kbit/s track under 12 CPU
+  hogs, a dd write, `find /`, three framebuffer reads and a file copy: worst
+  audio gap 132 ms -> 35 ms in the first run and 43/59/51 -> 23/22/35 ms in
+  the others, 0 KB lost in every run (`firmware/poc/tests/prio-ab.sh`,
+  `measure-guest-priority.sh`). (2) *Connect to computer.* A Quick Menu row
+  clears the Linux-disk preference and sets the port to the computer in one
+  press, with a message saying to eject before unplugging
+  (`podium-radio-ctl connect-computer`, proven by `test-present`). The old
+  "USB connection" row is now "USB roles" so the two do not read as the same
+  thing. (3) *Packages.* `firmware/out/iridium-{ipod,rockbox,podbox,rockpod}`
+  each boot one firmware and hide the rest, the desktop and Reborn; verified
+  per package with `sha256sum -c`, `e2fsck -fn` on the data image, byte-level
+  boot images, and the contract (`single=`) read back out of the root image.
+  (4) *Card setup already exists* in the conduit (Storage, and the first-boot
+  prompt with the share slider); a Quick Menu card page was written, proved by
+  test and then deleted because it duplicated that wizard - the menu should
+  not grow a second path to the same job. **Not verified:** the panel's Quick
+  Menu drawing the new row (the behaviour is covered by `test-present` only),
+  the four packages booted on hardware (no flash was performed), and the
+  scheduling numbers on a real Bluetooth audio sink or with SSH saturating the
+  link.
+
+- 2026-12-06 19:55 Claude (live over Wi-Fi 192.168.1.229; lock taken and
+  released): **owner decision: Claude steers Freebuff directly again** (this
+  replaces the 12-05 "Freebuff out of automation" rule for this work). Brief
+  and file ownership split: comms/20261206T1955Z-note-linux-claude-to-freebuff-brief.md.
+  **Deployed** `/data/podium/guest/runner-y2` md5 `614361cd089306cdaef3963a06c65eb4`
+  (previous kept as `runner-y2.f5a6`) = dev_bcm.c VideoCore fix: surfaces and
+  heap reset on `power_control videocore 0`. Cause of the owner's "guest
+  crash" (screen frozen, play/pause dead, clicks still sounding): retailOS
+  makes 2 new 320x240 surfaces after each backlight wake; the 8 slots filled
+  after 4 sleeps ("vc: no room for a 320x240 surface" x92 in 18 min). Test
+  `firmware/poc/tests/test-vc-sleep.sh` (aborts on the old code). **Deployed**
+  `/usr/bin/podium-conduit` md5 `4cb25f74a571592d82e9ec247db60d5b` (prev
+  `.prev-1b8b`, since moved to /data/podium by Buffy for space): first press
+  after boot no longer discarded, "Starting..." before the slow launch steps,
+  menu regrouped (Wi-Fi & Bluetooth / vPod Drive / Apps & Software /
+  Settings / Help), microSD onboarding once per card CID
+  (/data/podium/cards-seen), guests refuse to start with no card. Snapshot
+  taken. Screens captured over SSH (Home, vPod Drive) look right. NOTE:
+  Freebuff's uncommitted main.c edits change the runner build; do not deploy
+  a runner built from this tree until that work lands.
+
+- 2026-12-06 19:1x Buffy (live on the Y2 over Wi-Fi SSH; lock `buffy
+  media-live` taken and released; **deployed** `/usr/bin/podium-library` md5
+  `7609071f3cb19e810352837b1512885d` with `iridium-repair snapshot`, so the
+  repair baseline keeps it): **a movie can be listed at all now.** The
+  player's binary predated the `.m4v/.mp4` support in `podium-library.c`
+  (`strings` showed only `.m4a`), so `Videos > Movies` could never hold
+  anything and `--ingest` of a dropped video moved nothing while reporting
+  `0 tracks`; the 15:50 image carries the same older build because the
+  artifact is not rebuilt before a package is made. After the deploy,
+  `podium-library --force /data/podium/disk <manifest> /data/podium/disk/Music`
+  prints `1 tracks` and the manifest gains
+  `Music/Podium Test Pattern.m4v<TAB>/data/podium/disk/Music/Podium Test Pattern.m4v`.
+  **Photo slideshow, reproduced and explained without a model change:** the
+  owner's card volume has `Photos/Photo Database` (35,552 B) and `Thumbs/`
+  (23.3 MB) but **no `Photos/Full Resolution/`**, so every photo the database
+  names has no original to decode and the screen is blank whatever the
+  VideoCore model does; `iridium-vpod sync` does not say so. **Also found:**
+  (1) `iridium-vpod sync` returns at "HFS+ volume has no iTunesDB yet; the Mac
+  will create it" *before* ingesting `<drive>/Add-to-iPod`, so a freshly
+  formatted drive never receives a dropped movie; it should build the library
+  when `<drive>/Music` or `Add-to-iPod` has files. (2) The guest's `runtime
+  tmp` is `/media/sd/.vpod/run/ipod` on the card's FAT32 root, and a guest
+  killed during a save leaves `guest-dram.bin.tmp`/`snap.bin.tmp` there (both
+  ignored on load; the 64 MB DRAM copy is written to the card, not /data).
+  (3) `scp` to a new name under `/usr/bin` fails with "Failure" after ~255 KB
+  on this rootfs (`df` reports 0 available from reserved blocks while root can
+  still write ~400 KB); staging on `/data` and `cp` from there worked, and a
+  truncated `.new` must never be `mv`'d into place - check `md5sum` first.
+  **Deploy trap seen:** the guest's `/usr/bin/podium-conduit.prev-1b8b` was
+  moved to `/data/podium/` to make room; the live conduit is unaffected.
+  Live: retailOS booted from the card, listed and played the Mac's library
+  (Now Playing 18 of 107, track and progress on screen). **Key input:** the
+  test keypad's 60 ms `enter` often does nothing on the first-run language and
+  menu screens while `hold:enter:200` (or repeated presses) opens the row -
+  the same margin the owner describes as "click several times"; the wheel
+  words (`e`/`q`) work. **Not verified:** photo display or a slideshow with a
+  full-resolution original (the card has none; the folder-disk fixture with
+  one was staged but the guest's first-run wizard used the whole session),
+  video playback (the owner's library has no movie), any game, and a package
+  rebuilt with this `podium-library`.
+
+- 2026-12-06 Claude (player was unbootable; **FLASHED with the owner's
+  go-ahead**, mtkclient full first-flash incl. USRDATA, so /data is reset;
+  microSD untouched): package
+  `firmware/out/iridium-2026-12-06/Iridium-1.0.0-beta.9.3.53-r6-first-flash`
+  built with `iridium-build.py --experience iridium --ssh-on --wifi-ssh-guest`
+  (owner key included; 4.0 + PodBox + RockPod + desktop + radio firmware).
+  Seeded runner md5 `f5a61eba883b05414c678c3b0a1ecdf0` (the last deployed
+  one); podium-drive `ea22e77d`, iridium-vpod `219ef1f3`. `install-vpod.py`
+  now also stages `/usr/sbin/fsck.hfsplus` (it was deployed live 12-05 but
+  missing from the package). SHA256SUMS and `e2fsck -fn` clean. Flash via
+  `.cache/mtk-venv/bin/python flash-mtkclient.py .cache/mtkclient` (system
+  python lacks pycryptodomex).
+  **r7 (same day, reflashed):** the owner still saw the "copy system.img"
+  prompt on r6: Y2DATA had no /data/firmware, so `y2-platform firmware
+  status` read Missing until S90conduit's seed copy ran. `make-flash-package.py`
+  now writes the nine verified radio files into Y2DATA.img at
+  /firmware/mt6582 (+ mt6627/ FM), root 0644 (`install_radio_firmware`);
+  S90conduit's install stays as the repair path. Package
+  `Iridium-1.0.0-beta.9.3.53-r7-first-flash`. Not verified yet: status Ready
+  on the player at first boot.
+  **Regression found after the r7 flash (owner: "USB integration regressed",
+  microSD drive unused):** every cached module except hfsplus was built for
+  9.3.42; the 9.3.53 kernel refuses them ("version magic"), so raw_gadget
+  (guest USB bridge: "the guest's USB bridge did not start") and loop
+  (vPod drive: "no loop support", no drive-in-use) never loaded; nls_utf8.ko
+  was never cached at all. The old player had hand-built 9.3.53 modules on
+  /data that no repo or cache held. Fixed: build-modules.sh rebuilt into
+  .cache/kmod (old copies in .cache/kmod/old-9342; build from a path without
+  spaces), nls_utf8 added to install-vpod.py, and make-flash-package.py now
+  refuses any staged .ko whose vermagic is not the release kernel. **Live
+  (lock taken/released):** 9.3.53 modules in /data/podium/kmod (old in
+  /data/podium/kmod.old-9342), `iridium-vpod sync` mounted the 103 GB HFS+
+  drive and set drive-in-use + drive-mac, conduit restarted; the Linux PC
+  then saw the guest's own 05ac:1209 "iPod", serial 000A2709203608FA, sda3
+  hfsplus IPOD 96.4G. fuse.ko/overlay.ko cannot load on this kernel
+  (backing_file_*/exportfs_* are not built in) - not a regression, they
+  never loaded on 9.3.53. Package `...-r9-first-flash` carries all of this;
+  r6-r8 lack the modules - do not flash them.
+
 - 2026-12-06 00:10 Mac Claude (interactive, owner asked for autonomous work with
   simulated input; lock `mac-claude ...` taken and released; guest restarted
   several times, the Mac's IPOD volume ejected before each test): **a guest

@@ -1402,7 +1402,14 @@ static void top_page(void)
             add(it, &n, 1, 0, "Open it there", "Radio");
         else
             add(it, &n, 1, 'f', "Off", "Connect FM");
-        add(it, &n, 1, 'c', NULL, "USB connection");
+        /* The roles page keeps charger, iAP dock, iAP cable and USB audio;
+         * "Connect to computer" below is the one-press path for syncing, so
+         * this row says what it is for rather than repeating it. */
+        add(it, &n, 1, 'c', NULL, "USB roles");
+        /* The owner's whole sync workflow in one press: the connection page
+         * keeps the other roles (charger, iAP dock, cable, sound card), but
+         * connecting to a computer should not need a page of choices. */
+        add(it, &n, 1, 'C', NULL, "Connect to computer");
         add(it, &n, 1, 'b', NULL, "Bluetooth");
         add(it, &n, 1, 'w', NULL, "Wi-Fi");
         add(it, &n, 1, 's', NULL, "Wireless audio");
@@ -1425,6 +1432,14 @@ static void top_page(void)
                               : "The radio remote is connected. Open Radio in the "
                                 "iPod menus; this menu hands the radio over to it.",
                         2500);
+        }
+        if (it[k].tag == 'C') {
+            if (act("Connect to computer", "Making the player appear as an iPod...",
+                    NULL, "connect-computer", NULL, NULL))
+                message("Connect to computer",
+                        "Plug the cable in now. The computer sees an iPod and "
+                        "the player shows Do not disconnect; eject it before "
+                        "unplugging.", 4000);
         }
         if (it[k].tag == 'c')
             present_page();

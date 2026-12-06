@@ -66,11 +66,38 @@ int main(int argc, char **argv) {
      * and the guest firmware programs a large one: a thread that migrated to
      * another core saw the counter jump by years, so guest timer deadlines
      * landed in the far future and the firmware slept through its menus.
-     * One core for the whole run keeps the virtual counter continuous. */
+     * One core for the whole run keeps the virtual counter continuous.
+     *
+     * Which core: the lowest one the front end allows above CPU 0. CPU 0 is
+     * where the handheld delivers the Wi-Fi, Bluetooth, storage and system
+     * timer interrupts, so a guest pinned there loses its audio deadline to
+     * interrupt work whenever anything else on the handheld is busy. The
+     * front end already narrows the mask to CPUs 1 and up (podium-emulator
+     * guest_schedule()); a runner started alone keeps the whole mask and the
+     * same rule picks core 1. RUNNER_CPU names a core for a measurement. */
     cpu_set_t set;
+    int core = 0;
+    if (sched_getaffinity(0, sizeof set, &set) == 0) {
+        int fallback = -1;
+        for (int i = 0; i < CPU_SETSIZE; i++) {
+            if (!CPU_ISSET(i, &set))
+                continue;
+            if (fallback < 0)
+                fallback = i;
+            if (i > 0) {
+                core = i;
+                break;
+            }
+        }
+        if (core == 0 && fallback > 0)
+            core = fallback;
+    }
+    if (getenv("RUNNER_CPU"))
+        core = atoi(getenv("RUNNER_CPU"));
     CPU_ZERO(&set);
-    CPU_SET(0, &set);
+    CPU_SET(core, &set);
     if (sched_setaffinity(0, sizeof set, &set)) perror("runner: sched_setaffinity");
+    fprintf(stderr, "runner: core %d\n", core);
     allow_page0();
     if (argc < 2) {
         fprintf(stderr, "usage: %s <osos.bin> [disk.img]\n", argv[0]);
@@ -92,8 +119,16 @@ int main(int argc, char **argv) {
         perror("runner: execv");
         return 1;
     }
+    /* The platform's service limit (RLIMIT_NICE 0) clamps every negative nice
+     * to zero without an error, so prio.h's -10 had never applied on this
+     * handheld and the guest shared its core at the weight of an SSH command.
+     * Root may raise the limit; a runner started by the front end inherits it
+     * from podium-emulator's guest_schedule(). */
+    struct rlimit nl = { 20, 20 };
+    if (setrlimit(RLIMIT_NICE, &nl)) perror("runner: setrlimit RLIMIT_NICE");
     int nice = runner_nice_value(getenv("RUNNER_NICE"));
     if (setpriority(PRIO_PROCESS, 0, nice)) perror("runner: setpriority");
+    fprintf(stderr, "runner: nice %d\n", nice);
     struct runner *r = runner_create();
     /* the disk first: a snapshot fits only its layout */
     int disk = 0;

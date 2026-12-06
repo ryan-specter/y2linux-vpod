@@ -433,6 +433,39 @@ small native write are therefore confirmed; a Finder/iTunes DB sync and a
 16 KiB write remain open. The ARM programs build from source
 (`tools/build-poc.sh`); their behaviour on the player is the missing half.
 
+## 6. When the computer does not show the iPod
+
+The port has one owner: while a guest runs, the firmware's own USB stack is
+what the computer enumerates, and the layer never adds a function of its own
+(no network adapter, no second disk). Two things go wrong most often.
+
+**The port is still set to another role.** A charger, an iAP dock or USB audio
+choice leaves no mass-storage interface for a computer to mount. Quick Menu >
+Connect to computer sets the port to the guest's own USB in one press and
+clears the Linux disk-mode override (`/data/podium/usb-linux-disk`) that would
+otherwise present a generic drive instead of an iPod. The USB connection page
+keeps the other roles for when they are wanted.
+
+**The Mac's connection agent has not run.** Finder and Music discover an iPod
+through Disk Arbitration, which starts when one of them looks at the port. If
+the player does not appear in Finder, open Music, or the TV app for video, and
+leave it in front for a few seconds; the device appears without a replug. A
+computer that already saw the device and ejected it needs the cable put back,
+because an ejected volume is not re-scanned by itself.
+
+Eject before unplugging. A pull without an eject leaves the HFS+ volume's
+"unmounted" bit clear, and a Mac then repairs the whole library the next time
+it attaches — minutes of `fsck_hfs` instead of an immediate mount. The player
+repairs that flag itself at the next guest launch (`podium-drive check`, which
+runs `fsck.hfsplus -q` and `-fy` only when the volume is dirty), and again
+when Linux disk mode ends, so a single pull costs one launch rather than every
+host. The volume is journaled HFS+ on a Mac-formatted drive, which this kernel
+mounts read-only; the repair therefore runs on the raw volume, never through a
+mount.
+
+Never use `udisksctl power-off`: it switches the computer's USB port off, and
+the player only comes back after a replug.
+
 ### Host check for the guest's own USB
 
 The guest path needs a computer on the cable; it cannot be exercised from the

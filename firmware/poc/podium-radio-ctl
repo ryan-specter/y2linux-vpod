@@ -404,6 +404,17 @@ wireless-stop)
     ok;;
 present)
     printf '%s\t%s\n' "$(state_read "$PRESENT_FILE" computer)" "$(guest_now)";;
+connect-computer)
+    # One action for "make this player appear on my computer": the port
+    # becomes a computer's iPod (the guest's own USB stack, which is what a
+    # Mac's Finder and iTunes expect), and the Linux disk-mode override is
+    # cleared so a stale flag cannot turn the port into a generic drive
+    # instead. Nothing else is touched: the accessories stay as they are, and
+    # the layer withdraws the simulated dock on its own while a host is on
+    # the port.
+    rm -f /data/podium/usb-linux-disk
+    state_write "$PRESENT_FILE" computer || fail "could not save the USB connection"
+    ok;;
 present-set)
     m=${2:-}; [ -n "$m" ] || fail usage
     case "$m" in computer|charge|dock|serial|audio) ;; *) fail "unknown USB connection: $m";; esac

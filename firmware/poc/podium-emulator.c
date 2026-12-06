@@ -38,6 +38,7 @@
 #include <linux/input.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #ifdef __ARM_NEON
 #include <arm_neon.h>
@@ -51,6 +52,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
@@ -113,6 +115,8 @@ static time_t temp_checked;
 #define THERMAL_SAMPLES  3      /* three samples five seconds apart: 15 s */
 static char g_os_detail[48] = "Retail OS";
 static void logline(const char *fmt, ...);   /* the front end's log (defined below) */
+static void guest_nice(int value);           /* scheduling weight (defined below) */
+#define FRONT_NICE (-5)                      /* front end, and the sinks it forks */
 
 /* Read the selected guest from PODIUM_MODE or MODE_FILE ("rockbox" selects
  * Rockbox; anything else, or nothing, the iPod software) and resolve the
@@ -3362,6 +3366,75 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
     }
 }
 
+/* The guest is an RTOS: its audio buffer, USB bridge and firmware timers all
+ * run on guest deadlines, and every other job on the handheld (an SSH
+ * session, a test suite, a Bluetooth encode, a library scan) competes for the
+ * same four cores. Two things give the guest the machine's attention:
+ *
+ *   - This process is narrowed to CPUs 1 and up. CPU 0 carries the Wi-Fi,
+ *     Bluetooth, storage and system-timer interrupts (about 10 M of them a
+ *     minute while idle on this handheld), so a guest on it loses an audio
+ *     deadline to interrupt work as soon as the radio or the card is busy.
+ *     The runtime takes its own fixed core from this mask (firmware/runner/
+ *     main.c), and the front end drains the guest's 370 ms audio pipe, which
+ *     is only useful if the front end is scheduled too.
+ *   - The front end, and the aplay sinks it forks, run at a small raised
+ *     weight. The runtime raises its own more (prio.h, RUNNER_NICE -10),
+ *     because its audio buffer is the one that must never run dry.
+ *
+ * Both are nice levels and a mask, not SCHED_FIFO. A guest that spun under
+ * real-time policy could starve sshd and this front end's own spin guard,
+ * and the player would need a power cycle to get back; a weight boost cannot
+ * do that and still takes nearly every share of a contended core.
+ * PODIUM_GUEST_PRIO=0 turns both off, for an A/B measurement or a debugging
+ * session that wants stock scheduling. */
+static int guest_prio_enabled(void)
+{
+    const char *off = getenv("PODIUM_GUEST_PRIO");
+    return !(off && !atoi(off));
+}
+/* The platform starts its services with RLIMIT_NICE 0 (init's `ulimit -e`),
+ * and setpriority() below that limit is silently clamped to zero: the -10 that
+ * firmware/runner/prio.h documents had never applied on this player. Root may
+ * lift the limit, and every child inherits it, so the runtime gets a real
+ * boost with the front end's. */
+static void guest_rlimit_nice(void)
+{
+    struct rlimit rl = { 20, 20 };
+
+    if (setrlimit(RLIMIT_NICE, &rl) != 0)
+        logline("schedule: could not raise RLIMIT_NICE: %s", strerror(errno));
+}
+/* Give this process a scheduling weight. Affinity is inherited across fork,
+ * so a child called here keeps the front end's core set. */
+static void guest_nice(int value)
+{
+    if (!guest_prio_enabled())
+        return;
+    guest_rlimit_nice();
+    if (setpriority(PRIO_PROCESS, 0, value) != 0)
+        logline("schedule: nice %d failed: %s", value, strerror(errno));
+}
+/* Raise the front end and move it off CPU 0, where the radio and storage
+ * interrupts are delivered. A single-core machine keeps every core. */
+static void guest_schedule(void)
+{
+    cpu_set_t set;
+    long n;
+
+    if (!guest_prio_enabled())
+        return;
+    guest_nice(FRONT_NICE);
+    n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 2)
+        return;
+    CPU_ZERO(&set);
+    for (long i = 1; i < n; i++)
+        CPU_SET((int)i, &set);
+    if (sched_setaffinity(0, sizeof(set), &set) != 0)
+        logline("schedule: could not keep the guest off CPU 0: %s", strerror(errno));
+}
+
 int main(int argc, char **argv)
 {
     const char *framebuffer = DEFAULT_PANEL;
@@ -3403,6 +3476,7 @@ int main(int argc, char **argv)
     mkdir("/data/podium/logs", 0700);
     mkdir("/data/podium/run", 0700);
     mkdir("/run/podium", 0755);
+    guest_schedule();
     /* Purge leftover uncompressed DRAM backing files on /data so /data stays writable. */
     unlink("/data/podium/run/guest-dram.bin");
     unlink("/data/podium/run/rockbox/guest-dram.bin");

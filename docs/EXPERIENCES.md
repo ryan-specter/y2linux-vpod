@@ -268,6 +268,30 @@ the selector reading the contract, the custom splash on the panel, and the
 Restart row are hardware checks for the owner. The full image's 9.3.53 boot is
 likewise still a hardware check (`docs/IRIDIUM-FLASH.md`).
 
+## The packages built today
+
+One first-flash package per firmware, all from Y2Linux 9.3.53 with the
+verified radio firmware and remote access (SSH) on:
+
+| package | boots | other systems offered |
+|---------|-------|-----------------------|
+| `firmware/out/iridium-ipod` | the 5.5G iPod software | none |
+| `firmware/out/iridium-rockbox` | Rockbox 4.0 | Rockbox, PodBox, RockPod |
+| `firmware/out/iridium-podbox` | PodBox | Rockbox, PodBox |
+| `firmware/out/iridium-rockpod` | RockPod | Rockbox, RockPod |
+
+Each carries `desktop=no reborn=no`, so the internal desktop, VNC and Reborn
+never appear in its menu, and each menu row is the one system's **Restart
+<label>**. A Rockbox package also carries the stock 4.0 folder, which the
+forks' plugins come from. Verified on every package: `sha256sum -c`, a clean
+`e2fsck -fn` on the data image, byte-level `BOOTIMG`/`RECOVERY`, and the
+contract line read back out of the root image (`single=ipod`,
+`single=rockbox`, `single=rockbox:podbox`, `single=rockbox:rockpod`).
+
+RepoClay, RepriseOS, revisionOS and revaliOS need their firmware images
+before a package can be built for them; the same command with their osos and
+firmware files is all it takes.
+
 ## Limits worth knowing
 
 - A targeted build is still a whole Y2Linux image. "iPod only" means the menu

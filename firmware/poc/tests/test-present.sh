@@ -150,6 +150,14 @@ menu "dsdddsbb" "$tmp/log5" "$tmp/ui5" ipod
 grep -qx "present-set serial" "$tmp/log5" || fail "the cable row is unreachable for the iPod software"
 pass "menu offers the iAP cable to the iPod software only"
 
+# The one-press connection: two Downs reach "Connect to computer" and select
+# runs the ctl verb that makes the port a computer's iPod.
+: > "$tmp/log8"
+mkdir -p "$tmp/ui8"
+menu "ddsb" "$tmp/log8" "$tmp/ui8" ipod
+grep -qx "connect-computer" "$tmp/log8" || fail "the connect-to-computer row never reached the ctl"
+pass "menu connects the player to a computer in one press"
+
 # With the radio remote attached the top page must not offer a radio of its
 # own: the firmware's Radio menu is the radio then. Row 0 says so and does
 # nothing (no acc-fm verb), and the rest of the page keeps its place, so the
