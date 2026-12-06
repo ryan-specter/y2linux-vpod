@@ -50,20 +50,42 @@ the file offset. They were found by disassembling the image as ARM
 | `20`/`24`/`25`/`30`/`34`/`35`/`C8`/`CA` reads and writes | `0x226AD8`, `0x227BFC`.. | - | - | implemented | same |
 
 There is **no defragmentation command**: defragmenting is ordinary reads and
-writes, which already work. There is no `90` EXECUTE DIAGNOSTICS, `70` SEEK or
+writes, which already work. The image also has "Disk Spinup"/"Disk Spindown" (`0x213DC6`/`0x213DD8`) and
+"CacheSpinupDrive"/"PredictiveCacheSpinup" (`0x211F84`/`0x212410`) channel
+names. Spin-up has no ATA command of its own: the next read wakes the drive,
+and reads already work. There is no `90` EXECUTE DIAGNOSTICS, `70` SEEK or
 IDLE/STANDBY with a timer (`E2`/`E3`) builder in the image; the storage service
 answers those anyway.
 
-## What is not yet known
+## Who calls them (static search, 2026-12-06)
 
-- **Which routine calls the SMART, verify and recalibrate builders, and when.**
-  The disk interface reaches them through virtual calls whose slot offsets are
-  shared by many classes, so a static caller search is ambiguous. The string
-  `diskscan` (`0x1792`) suggests a surface-scan diagnostic, but no call path ties
-  it to `40`/`D4` yet.
-- **Whether the image tolerates an abort.** If a routine treats an aborted
-  SMART or verify as a failing disk, the user would see a disk error; nothing in
-  the live logs shows that has happened.
+- **Only virtual entry points.** Each of `0x22682C`, `0x2273E4`, `0x226CB0`,
+  `0x226AEC`, `0x227A54` appears in the image exactly once, as a word in the
+  ATA vtable (`0x676B18`, `0x676AFC`, `0x676B20`, `0x676B24`, `0x676B2C`), and
+  is never a direct branch target. The vendor builders `0x2271CC` and
+  `0x227930` are branched to only from their own wrappers (`0x1733B4`,
+  `0x173494`).
+- **Disk interface slots.** Wrapper vtable `0x66AF54` forwards `+0x10` to
+  verify, `+0x2C` to recalibrate, `+0x38` to SMART READ DATA, `+0x3C` to
+  READ LOG, `+0x44` to EXECUTE OFF-LINE, `+0x68`/`+0x6C` to the vendor
+  builders. Its only reference is `0x170FE8`, used by `0x170F2C`, which builds
+  the interface on the stack and passes it to the block-device constructor
+  `0x18472C` (stored at `+0x1C`, class vtable `0x66BBAC`).
+- **No caller found.** A scan of the whole image for "load `[obj+0x1C]`, load
+  its vtable, call one of those slots" gives six sites (`0x132E1C`, `0x144588`,
+  `0x15941C`, `0x15B850`, `0x18BB58`, `0x1B7940`). None matches the builders'
+  arguments (verify takes LBA and count; SMART DATA a buffer, null returns
+  `4000`; SMART EXEC one subcommand), so each is another class's slot. The
+  block-device class itself never dispatches through `+0x1C` on those slots.
+  Static search therefore finds no routine that reaches recalibrate, verify,
+  SMART or the vendor commands. A path through a copied pointer is not ruled
+  out. The string `diskscan` (`0x1792`) still has no tie to them.
+- **What an abort returns.** Recalibrate sets a 10,000 ms timeout
+  (`0x2268A4` = `0x2710`) and tail-calls the shared execute/status routine
+  `0x226628`, so an aborted command comes back to the caller as a return code.
+  With no caller identified, whether that code would be shown as a disk error is
+  unknown. Settling it needs a runtime trace: a watch on the command register
+  `0xC30001FC` for `10`/`40`/`42`/`B0` during a sync and a diagnostic-mode run.
 
 ## Live evidence
 
