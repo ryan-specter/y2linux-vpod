@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""ssh-echo-rtt: time one small message out and back through an open SSH channel.
+
+    tools/ssh-echo-rtt COUNT -- SSH-ARGS...      e.g.
+    tools/ssh-echo-rtt 200 -- -i ~/.ssh/mac_ed25519 ryan@192.168.1.217
+    tools/ssh-echo-rtt 200 --                     (no SSH: local `cat`, the floor)
+
+It runs `ssh -T SSH-ARGS cat` once, then writes 16 bytes and waits for the same
+16 to come back, COUNT times on that one channel. The first 5 exchanges are
+warm-up and are dropped. It prints min / median / p95 / max in milliseconds.
+
+This is what each USB/IP URB pays on a tunnel that is already up (one request,
+one reply, one channel), without root: docs/USB-TRANSPORTS.md uses it for the
+SSH-tunnel rows. It does not include the channel open, which a tunnelled
+attach pays once.
+"""
+import statistics
+import subprocess
+import sys
+import time
+
+MSG = b"0123456789abcde\n"  # 16 bytes: a USB/IP header is 48, so same order
+WARMUP = 5  # first exchanges include ssh's own key exchange tail and buffers
+
+
+def main():
+    """Parse COUNT -- SSH-ARGS, run the echo loop, print the percentiles."""
+    if len(sys.argv) < 3 or sys.argv[2] != "--":
+        sys.exit(__doc__)
+    count = int(sys.argv[1])
+    ssh_args = sys.argv[3:]
+    cmd = ["ssh", "-T", "-o", "BatchMode=yes", *ssh_args, "cat"] if ssh_args else ["cat"]
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+    times = []
+    for i in range(count + WARMUP):
+        t0 = time.perf_counter()
+        p.stdin.write(MSG)
+        got = b""
+        while len(got) < len(MSG):
+            chunk = p.stdout.read(len(MSG) - len(got))
+            if not chunk:
+                sys.exit("channel closed after %d exchanges" % i)
+            got += chunk
+        if i >= WARMUP:
+            times.append((time.perf_counter() - t0) * 1000)
+    p.stdin.close()
+    p.wait()
+    times.sort()
+    p95 = times[min(len(times) - 1, int(len(times) * 0.95))]
+    print("echo ms  min/median/p95/max  %.2f / %.2f / %.2f / %.2f  (n=%d)"
+          % (times[0], statistics.median(times), p95, times[-1], len(times)))
+
+
+if __name__ == "__main__":
+    main()
