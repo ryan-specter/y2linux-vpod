@@ -247,13 +247,18 @@ void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf) {
         if (dir >= 0) { scan_dir(s, &m.dirs[dir]); continue; }
         for (int v = 0; v < m.nmovies; v++) {
             if (m.movies[v].cluster != cluster) continue;
+            /* A repeat read of the same movie's first cluster is the guest
+             * opening it again (a second play): it counts as a read for the
+             * select guard even though the path is unchanged, and the trace
+             * says so instead of leaving the identity implicit. */
             m.serial++;
             m.opened_serial = m.serial;
-            if (!strcmp(m.opened, m.movies[v].path)) break;
+            int again = m.opened[0] && !strcmp(m.opened, m.movies[v].path);
             snprintf(m.opened, sizeof m.opened, "%s", m.movies[v].path);
             char host[1024];
             host_path(host, sizeof host, m.opened);
-            fprintf(stderr, "media: the guest read %s -> %s\n", m.opened, host);
+            fprintf(stderr, "media: the guest %s %s -> %s\n",
+                    again ? "re-read" : "read", m.opened, host);
             break;
         }
     }

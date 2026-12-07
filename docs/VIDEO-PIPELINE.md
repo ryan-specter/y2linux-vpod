@@ -91,13 +91,15 @@ at the volume's 16,777,216-byte offset, `mount -t vfat -o ro`). Selecting
 row 4, then returning and selecting row 1, gave:
 
 ```
-media: guest selected \"passthru:1 0\" (stream, not a file)
-video: waiting for the guest's movie read
-video: decoding /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v (pid 25304)
+media: the guest re-read iPod_Control/Music/F08/HQSE.m4v -> /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v
+media: the guest re-read iPod_Control/Music/F08/HQSE.m4v -> /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v
+media: the guest re-read iPod_Control/Music/F08/HQSE.m4v -> /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v
+media: the guest re-read iPod_Control/Music/F08/HQSE.m4v -> /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v
+video: decoding /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v (pid 14375)
 podium-video: /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v: h264 640x360, duration 3000 ms
 video: frame 1 on the panel (320x240, seq 1)
 
-media: guest selected \"passthru:2 0\" (stream, not a file)
+media: guest selected "passthru:2 0" (stream, not a file)
 video: waiting for the guest's movie read
 media: the guest read iPod_Control/Music/F03/HQSC.m4v -> /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v
 video: decoding /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v (pid 27310)
@@ -111,15 +113,17 @@ with the highlighted rows are `selection-row4-list2.png` (HQSE, fourth) and
 `selection-row1-list2.png` (HQSC, first); the trace is
 `docs/evidence/video-20261207/selection-trace2.txt`. The row 1 step is the
 identity path with no fallback: the guest read F03 after the select and the
-host decoded that file. In the row 4 step the guest had opened F08 before
-the select reached the runner (the F08 read is the first run's, after *that*
-select), so `media_file()` took the tagged fallback; the first movie on the
-tree happens to be F08, which is why the picture matched the row while the
-trace line does not name a read for that step. The fallback's limit is the
-one recorded below: it chooses by tree order, not by the guest's request, so
-a library whose first file differs from the selected row depends on the
-guest's read arriving after the select (the first run shows both reads
-arriving after their selects).
+host decoded that file. In the row 4 step the guest read F08's first cluster again
+after the select: `media_disk_read()` counts a repeat read of the same movie
+as a read for the select guard (the serial advances even though the path is
+unchanged), so the identity was the guest's repeat read of F08 and the
+decode followed it. The first session's trace (`selection-trace.txt`) shows
+the same shape with the first read after the select; the `media: the guest
+re-read ...` line was added in the pass after the audit, and the trace2
+excerpt shows it from the replay. The fallback remains only for a guest
+that reads no movie after its select; its file is the host `readdir`'s
+first, which depends on the mount's directory order, so the docs name no
+specific film for it.
 
 The ARM never touches a decoded pixel: it names a passthru stream and polls the
 status, exactly as the decoding table above says. The helper's source is

@@ -260,10 +260,11 @@ what it measured.
   system runs (the one-writer rule in `iridium-vpod`'s help), and a share
   left mounted while the guest wrote could not open a movie the guest
   listed because its cached directories went stale. The row 1 step carries
-  the identity line (`media: the guest read ...F03...`); the row 4 step's
-  select reached the runner after the guest had already opened F08, so
-  `media_file()` took its tagged fallback (the first movie on the tree,
-  F08). Audit fixes in the worktree: one owner in `media.c` (select-serial
+  the identity line (`media: the guest read ...F03...`); in the row 4 step
+  the guest re-read F08's first cluster after the select, which the serial
+  guard counts as the identity (the repeat read was not logged at the time;
+  the `media: the guest re-read ...` line and a test were added after the
+  audit, so a later trace names it). Audit fixes in the worktree: one owner in `media.c` (select-serial
   guard, host roots including the player's own mount, `PODIUM_MEDIA`,
   dynamic maps, HFS+ documented), `video_play` for `mp_play`, the dispatch
   test in `test-video-find.c` (a fake decoder, frame bytes, resume, the

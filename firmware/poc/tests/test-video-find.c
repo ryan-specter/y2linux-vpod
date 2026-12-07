@@ -164,6 +164,26 @@ int main(void)
     assert(media_serial() > 0);                   /* the video service waits on this */
     assert(media_current(out, sizeof out) == 0 && strcmp(out, chosen->host) == 0);
 
+    /* a repeat read of the chosen movie's first cluster is the guest opening
+     * it again: the serial advances even though the path is unchanged, so a
+     * select made before the repeat takes it as this select's identity (the
+     * live row-4 step) */
+    setenv("PODIUM_MEDIA", disk, 1);
+    media_init();
+    feed(0);
+    feed(PART_LBA);
+    feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors);
+    feed(cluster_lba(ipod_n));
+    feed(cluster_lba(music_n));
+    feed(cluster_lba(f08_n));
+    feed(cluster_lba(chosen));                    /* the first read: serial 1 */
+    int s1 = media_serial();
+    media_select("passthru:9 0");                 /* a select after it */
+    feed(cluster_lba(chosen));                    /* the guest opens it again */
+    assert(media_serial() > s1);
+    assert(media_file(out, sizeof out) == 0);
+    assert(strcmp(out, chosen->host) == 0);       /* the repeat is the identity */
+
     /* the music file's data in the same folder is not a movie */
     setenv("PODIUM_MEDIA", empty, 1);
     media_init();
@@ -177,7 +197,8 @@ int main(void)
     assert(media_file(out, sizeof out) < 0);
 
     /* the tagged fallback: a guest that read no movie file gets the first
-     * movie on the tree, here a flat one */
+     * movie on the host's directory listing, here a flat one; the docs do not
+     * promise which movie that is on the player, only that it is logged */
     put(only, "only.mp4");
     setenv("PODIUM_MEDIA", only, 1);
     media_init();
