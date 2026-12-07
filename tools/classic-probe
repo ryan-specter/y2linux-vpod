@@ -89,9 +89,9 @@ BLOCK_NAMES = {
     0x38400B00: "USB_OTG_OUTEP",
 }
 
-INFO_STRUCT = struct.Struct("<IHHI I I I I I I I I")
+INFO_STRUCT = struct.Struct("<IHHIIIIIIIII")
 EVENT_STRUCT = struct.Struct("<IHHIIII")
-SNAP_HDR_STRUCT = struct.Struct("<IHHIIIIIIII")
+SNAP_HDR_STRUCT = struct.Struct("<IHHIIIIIIIII")
 SNAP_BLK_STRUCT = struct.Struct("<II")
 TRAC_HDR_STRUCT = struct.Struct("<IHHIII")
 
@@ -294,14 +294,15 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def unmount_ipod_mount(mount: Path) -> None:
+def unmount_ipod_mount(mount: Path) -> bool:
     subprocess.run(["sync"], check=True)
-    r = subprocess.run(["umount", str(mount)], check=False, stderr=subprocess.DEVNULL)
-    if r.returncode != 0:
+    subprocess.run(["umount", str(mount)], check=False, stderr=subprocess.DEVNULL)
+    if os.path.ismount(mount):
         blk = find_ipod_blockdev()
         if blk:
             subprocess.run(["udisksctl", "unmount", "--no-user-interaction", "-b", f"{blk}1"],
                            check=False)
+    return not os.path.ismount(mount)
 
 
 def safe_eject_ipod(mount: Optional[Path]) -> None:
@@ -468,6 +469,7 @@ def cmd_install(args: argparse.Namespace) -> int:
     if h_src != h_dst:
         raise RuntimeError(f"SHA-256 mismatch after copy ({h_src} != {h_dst})")
     print(f"Installed {dst} ({src.stat().st_size} B, sha256={h_dst[:16]}...)")
+    print("RepriseOS loads extensions at boot; turn HW Probe on in Settings > Extensions.")
     if args.reboot:
         req = mount / "iPod_Control/Device/RepriseReboot1.req"
         req.parent.mkdir(parents=True, exist_ok=True)
@@ -490,6 +492,8 @@ def cmd_mode(args: argparse.Namespace) -> int:
             (ddir / "mode.txt").write_text(flag_line)
             subprocess.run(["sync"], check=True)
             print(f"Wrote {ddir / 'mode.txt'}: {flag_line.strip()}")
+            print("Applies at the next boot or disk-mode exit; "
+                  "`mode live` switches the running session.")
             return 0
         usb = LibUsbClient()
         usb.open()
@@ -507,8 +511,8 @@ def cmd_mode(args: argparse.Namespace) -> int:
         want = 2 if target == "live" else 1
         if target == "live":
             mount = find_ipod_mount()
-            if mount is not None:
-                unmount_ipod_mount(mount)
+            if mount is not None and not unmount_ipod_mount(mount):
+                raise RuntimeError(f"could not unmount {mount}; refusing to switch configuration")
         else:
             # Ensure Charge-Only is disabled before restoring Config 1 MSC.
             try:
@@ -650,6 +654,8 @@ def cmd_pull(args: argparse.Namespace) -> int:
         print(f"No {snap_p} found yet")
     if trac_p.is_file():
         raw = trac_p.read_bytes()
+        if len(raw) < TRAC_HDR_STRUCT.size:
+            raise RuntimeError(f"short trace: {len(raw)} B, need {TRAC_HDR_STRUCT.size}")
         (out_dir / "trace.bin").write_bytes(raw)
         magic, ver, _res, ts, cnt, dropped = TRAC_HDR_STRUCT.unpack_from(raw, 0)
         if magic != MAGIC_TRAC:

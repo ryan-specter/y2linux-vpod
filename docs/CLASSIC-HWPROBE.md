@@ -19,8 +19,8 @@ Measured on the attached 120 GB Classic (`lsusb -v -d 05ac:1261`,
 | config 1 | one interface, class 8/6/80 (mass storage, SCSI, bulk-only), two bulk endpoints |
 | config 2 | `iPod USB Interface`: audio control, audio streaming (two alternate settings), HID |
 
-The extension binds two hook sites: the vendor read call after
-`bmRequestType 0xC0`, and the no-data setup dispatch. Both read the 8-byte
+Among its ten hooks, the extension binds the vendor read call after
+`bmRequestType 0xC0` and the no-data setup dispatch. Both read the 8-byte
 setup packet at `usb_context+0x90`; the vendor read's data buffer pointer is at
 `usb_context+0xB4`. Its requests are in the vendor range above Apple's own
 `0x40`.
@@ -37,11 +37,11 @@ setup packet at `usb_context+0x90`; the vendor read's data buffer pointer is at
 
 `PEEK` accepts DRAM (`0x08000000..0x0C000000`), IRAM
 (`0x22000000..0x22040000`), the boot ROM window when it is mapped, and the
-peripheral window. It refuses a range that contains a read-to-clear register
-(VIC address, ATA data FIFO, wheel RX, UART RX, I2C data), so a probe cannot
-consume data the running firmware has not seen. A snapshot stores a sentinel
-word for a clock-gated block and for each side-effecting register instead of
-reading it.
+peripheral window. It refuses a range that contains a known read-to-clear
+register (VIC address, ATA PIO data, wheel RX, UART RX, I2C data). A snapshot
+stores a sentinel word for each side-effecting register instead of reading it,
+and never reads a block whose clock gate has not been proven: LCD, GPIO, DMAC0,
+I2C0 and the ATA block carry a `0xDEAD0C10` word instead.
 
 ## Charge-only
 
@@ -82,7 +82,10 @@ python3 tools/classic-probe install --reboot
 `install` copies to `/Reprise/Extensions/hwprobe.rvx`, checks the SHA-256,
 writes `iPod_Control/Device/RepriseReboot1.req` when asked, and can eject.
 RepriseOS loads extensions at boot, so a copy made while the OS is running is
-not loaded until the next start.
+not loaded until the next start, and an installed extension is **off until it
+is turned on in Settings > Extensions**. The extension allocates a 48 KiB event
+ring and an 8 KiB snapshot buffer; if either allocation fails it still loads,
+but the affected path reports no data.
 
 ## Host commands
 
@@ -104,10 +107,13 @@ not loaded until the next start.
 - A copy of an earlier build was installed in `Reprise/Extensions` while the OS
   was already running. A `ping` in that session returned
   `libusb error -9: Pipe error`: the stock vendor handler stalls a request it
-  does not answer, and the extension does not exist in that running session.
+  does not answer, and the extension was not loaded in that running session
+  (extensions load at boot and are off until enabled).
+- The rebuilt extension has not been copied yet: the unit was unplugged
+  before the copy. It needs one reconnect, `install`, Settings > Extensions
+  enabled, and a reboot.
 - Not yet observed on hardware: the `PING` reply, charge-only blocking the
-  mass-storage configuration, and a decoded on-device snapshot or trace. Those
-  need one reboot with the extension present.
+  mass-storage configuration, and a decoded on-device snapshot or trace.
 
 ## Limits
 

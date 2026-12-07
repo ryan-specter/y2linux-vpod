@@ -77,7 +77,7 @@ struct hwprobe_info {
     uint32_t snap_addr;   /* DRAM base address of latest snapshot */
     uint32_t snap_bytes;  /* byte length of latest snapshot */
     uint32_t snap_count;  /* total snapshots captured */
-    uint32_t reserved;    /* zero / alignment padding to 40 bytes */
+    uint32_t reserved;    /* zero; the record is 44 bytes */
 };
 
 /* One 24-byte logic-analyzer event in the lock-free DRAM ring. */

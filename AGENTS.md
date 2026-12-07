@@ -248,8 +248,8 @@ what it measured.
   Classic was unplugged at 21:15 and is still absent, and the Y2 is in the
   MediaTek preloader with no SSH): the Classic instrument is now an extension
   plus a host tool, not a bench harness. `tools/classic-hwprobe` builds
-  `hwprobe.rvx` (sha256 `df4e30ea…`, 5,188 B, md5
-  `747562449ddc2998911d3f5b7cf3822b`): it answers EP0 vendor requests
+  `hwprobe.rvx` (sha256 `5f1ee398…`, 5,048 B, md5
+  `898214c937405c8d6cf2d7ab807f8e1d`): it answers EP0 vendor requests
   `0xD0` PING (40-byte info: magic "VPOD", 1 MHz timestamp, ring level,
   dropped count, trace mask, peek cursor, snapshot address/size/count),
   `0xD1` SET_ADDR, `0xD2` PEEK (64 bytes, read-only, refuses any range that
@@ -266,12 +266,14 @@ what it measured.
   not consume what it wrote, PEEK could read a data FIFO or cleared interrupt,
   and the display hook returned the log call's value instead of Apple's.
   Checks: `make -C tools/classic-hwprobe check` PASS,
-  `firmware/poc/tests/test-hwprobe.sh` PASS, `tools/hwmap check` 119 rows 0
-  defects, `tools/hwmap doc` regenerated. **Not deployed:** an earlier build
-  (sha256 `e59f9689…`, 5,072 B) sits in the unit's `Reprise/Extensions` from
-  20:49; the rebuilt `df4e30ea…` could not be copied because the unit was
-  unplugged, so the running OS predates both. Next: reconnect, `classic-probe
-  install`, reboot into RepriseOS (extensions load at start), then
+  `firmware/poc/tests/test-hwprobe.sh` PASS (it now decodes a synthetic info
+  record, snapshot and event), `tools/hwmap check` 119 rows 0 defects,
+  `tools/hwmap doc` regenerated. **Not deployed:** an earlier build (sha256
+  `e59f9689…`, 5,072 B) sits in the unit's `Reprise/Extensions` from 20:49;
+  the rebuilt `5f1ee398…` could not be copied because the unit was unplugged,
+  so the running OS predates both. Next: reconnect, `classic-probe install`,
+  **turn HW Probe on in Settings > Extensions** (an installed extension is
+  off until enabled), reboot into RepriseOS (extensions load at start), then
   `classic-probe ping` must return magic `VPOD`; only then are charge-only and
   the snapshot/trace paths verified on hardware. The Y2 half is blocked
   outside this work: it enumerated `0e8d:2000 MT65xx Preloader` at 21:16 and

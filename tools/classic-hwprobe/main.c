@@ -47,7 +47,6 @@ static uint32_t peek_addr = 0x2203FE00u;
 static uint32_t mode_flags;
 static uint32_t audio_ticks;
 static volatile uint32_t ui_flush_pending;
-static int charge_only_setting;
 
 /* Local byte copy helper so no libc/libgcc dependency is emitted. */
 static void bytes_copy(void *dst, const void *src, uint32_t n) {
@@ -100,7 +99,7 @@ static int is_side_effect_reg(uint32_t a);
 
 /* Return 1 if [addr, addr + len) lies strictly within a known readable region
  * (skipping unmapped gaps and side-effecting read-to-clear registers). */
-static int addr_is_safe_read(uint32_t addr, uint32_t len, int single_peek) {
+static int addr_is_safe_read(uint32_t addr, uint32_t len) {
     if (!len || addr + len < addr) return 0;
     uint32_t end = addr + len;
 
@@ -124,17 +123,15 @@ static int addr_is_safe_read(uint32_t addr, uint32_t len, int single_peek) {
         return 0;
     }
     /* MMIO: 0x38000000..0x3D000000 */
-    if (addr >= 0x38000000u && end <= 0x3D000000u) {
-        if (single_peek) return 1;
-        return 1;
-    }
+    if (addr >= 0x38000000u && end <= 0x3D000000u) return 1;
     return 0;
 }
 
 /* Safe word-wide check for generic snapshot ranges to avoid read-to-clear side effects. */
 static int is_side_effect_reg(uint32_t a) {
     if (a == 0x38E00F00u || a == 0x38E01F00u) return 1; /* PL192 VICADDRESS */
-    if (a == 0x38700054u) return 1;                      /* ATA data FIFO */
+    if (a == 0x38700054u) return 1;                      /* ATA PIO data */
+    if (a == 0x3870007Cu) return 1;                      /* ATA PIO read data */
     if (a == 0x3C200018u) return 1;                      /* ClickWheel RX data */
     if (a == 0x3CC00020u || a == 0x3CC04020u ||
         a == 0x3CC08020u || a == 0x3CC0C020u) return 1;  /* UART URXH */
@@ -145,7 +142,9 @@ static int is_side_effect_reg(uint32_t a) {
 struct snap_spec {
     uint32_t base;
     uint32_t len;
-    uint32_t gate_reg; /* 0 = always clocked; else 0x3C500048/4C where bit=1 means gated off */
+    /* Nonzero when this block's clock gate has not been proven from the OS:
+     * the block is recorded as not-read instead of being touched. */
+    uint32_t gate_reg;
     uint32_t gate_bit;
 };
 
@@ -187,16 +186,17 @@ static uint32_t capture_snapshot(void) {
             count = i;
             break;
         }
-        int gated = snap_specs[i].gate_reg &&
-                    ((*(volatile const uint32_t *)snap_specs[i].gate_reg) & snap_specs[i].gate_bit);
+        /* Reading an unclocked peripheral can abort the guest, and the gate
+         * polarity has not been proven here. Record the block, do not touch it. */
+        int unproven = snap_specs[i].gate_reg != 0u;
         struct hwprobe_snap_blk blk = { .base_addr = base, .byte_len = len };
         bytes_copy(snap_buf + off, &blk, (uint32_t)sizeof(blk));
         off += (uint32_t)sizeof(blk);
         for (uint32_t p = 0; p < len; p += 4u) {
             uint32_t a = base + p;
-            uint32_t w = gated ? 0xDEAD0C10u
-                               : is_side_effect_reg(a) ? 0xDEAD0001u
-                                                       : *(volatile const uint32_t *)a;
+            uint32_t w = unproven ? 0xDEAD0C10u
+                                  : is_side_effect_reg(a) ? 0xDEAD0001u
+                                                          : *(volatile const uint32_t *)a;
             bytes_copy(snap_buf + off + p, &w, 4u);
         }
         off += len;
@@ -242,7 +242,7 @@ static void write_file_atomic(const char *name, const void *data, uint32_t len) 
 }
 
 static void flush_to_disk(void) {
-    capture_snapshot();
+    /* No capture here: a snapshot is only taken when the host asks for one. */
     if (snap_buf && snap_bytes) {
         write_file_atomic("snapshot.bin", snap_buf, snap_bytes);
     }
@@ -259,7 +259,7 @@ static void flush_to_disk(void) {
          * written: a short write leaves the rest for the next flush. */
         uint32_t out_n = n < max_ev ? n : max_ev;
         struct rv_file *f = NULL;
-        rv_file_delete(self, "trace.bin");
+        if (out_n) rv_file_delete(self, "trace.bin");
         if (out_n && rv_file_open(self, "trace.bin", RV_FILE_WRITE, &f) == RV_OK && f) {
             struct hwprobe_trace_hdr th = {
                 .magic = HWPROBE_MAGIC_TRAC,
@@ -359,7 +359,7 @@ static uint32_t on_usb_vendor_read(uint32_t usb, uint32_t inout_len_ptr,
         uint16_t widx = (uint16_t)(setup[4] | ((uint16_t)setup[5] << 8));
         if (wval || widx) peek_addr = ((uint32_t)wval << 16) | widx;
         uint32_t n = req_len;
-        if (!addr_is_safe_read(peek_addr, n, 1)) return 0u;
+        if (!addr_is_safe_read(peek_addr, n)) return 0u;
         if (((peek_addr | n) & 3u) == 0u) {
             for (uint32_t i = 0; i < n; i += 4u) {
                 uint32_t w = *(volatile const uint32_t *)(uintptr_t)(peek_addr + i);
@@ -404,7 +404,7 @@ static uint32_t on_usb_nodata(uint32_t usb, const void *next) {
 
     if (bm == 0x40u && breq == HWPROBE_REQ_SET_ADDR) {
         uint32_t addr = ((uint32_t)wval << 16) | widx;
-        if (!addr_is_safe_read(addr, 4u, 1)) return 0u;
+        if (!addr_is_safe_read(addr, 4u)) return 0u;
         peek_addr = addr;
         return 1u;
     }
@@ -455,12 +455,12 @@ static uint32_t on_wheel(uint32_t a, uint32_t b, uint32_t c, const void *next) {
 }
 
 static uint32_t on_ui_msg(uint32_t queue, uint32_t msg_ptr, const void *next) {
-    uint32_t r = rv_hook_next(next, queue, msg_ptr, 0, 0, 0, 0);
-    if (r && msg_ptr) {
+    /* The message is valid on entry; Apple may free it inside the handler. */
+    if (msg_ptr) {
         const uint32_t *m = (const uint32_t *)(uintptr_t)msg_ptr;
         log_event(HWPROBE_EV_UI_MSG, 0, m[0], m[1], m[2], m[3]);
     }
-    return r;
+    return rv_hook_next(next, queue, msg_ptr, 0, 0, 0, 0);
 }
 
 static uint32_t on_audio_out(uint32_t samples, uint32_t frames, uint32_t context,
@@ -506,13 +506,11 @@ static uint32_t on_disk_mode_exit(const void *next) {
 static void poll_tick(void *arg) {
     (void)arg;
     if (ui_flush_pending) flush_to_disk();
-    if (!snap_count) capture_snapshot();
 }
 
 static void setting_changed(uint16_t key) {
     if (key == KEY_CHARGE_ONLY || key == RV_SETTING_KEY_ALL) {
-        charge_only_setting = rv_setting_get_int(self, KEY_CHARGE_ONLY) ? 1 : 0;
-        if (charge_only_setting) mode_flags |= HWPROBE_FLAG_CHARGE_ONLY;
+        if (rv_setting_get_int(self, KEY_CHARGE_ONLY)) mode_flags |= HWPROBE_FLAG_CHARGE_ONLY;
         else mode_flags &= ~HWPROBE_FLAG_CHARGE_ONLY;
         if (key == RV_SETTING_KEY_ALL) read_host_mode_file();
     }

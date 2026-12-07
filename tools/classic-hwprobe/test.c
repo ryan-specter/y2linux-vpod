@@ -40,7 +40,7 @@ static void test_ring_push_drain_wrap(void) {
 }
 
 static void test_wire_sizes_fit_ep0_dma(void) {
-    assert(sizeof(struct hwprobe_info) <= 64u);
+    assert(sizeof(struct hwprobe_info) == 44u);
     assert(2u * sizeof(struct hwprobe_event) == 48u);
     assert(sizeof(struct hwprobe_snap_hdr) == 44u);
     assert(sizeof(struct hwprobe_snap_blk) == 8u);
