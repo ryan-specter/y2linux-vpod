@@ -106,3 +106,6 @@ firmware/.venv/
 /local/
 *.credentials.md
 tools/ipod-sync/ipod-sync
+
+# A capture killed mid-run leaves its scratch copy beside the output.
+.panel-shot.*

@@ -506,9 +506,15 @@ enter_guest() {
         fi
         retired && break
     done
-    log "the bridge did not start; Linux takes the controller back"
-    leave_guest
-    return 1
+    	# A test's run-time cable switch outlives the test when the test is killed,
+	# and then it holds the guest's USB down while a real computer waits. The
+	# bare timeout below reads as a firmware fault, so name the switch.
+	if [ -f /run/podium/usb-cable-sim ]; then
+		log "the cable switch /run/podium/usb-cable-sim=$(cat /run/podium/usb-cable-sim 2>/dev/null) keeps the guest's USB down; remove it"
+	fi
+	log "the bridge did not start; Linux takes the controller back"
+	leave_guest
+	return 1
 }
 
 # Send $1 (STOP or CONT) to Y2Linux's USB services: the service daemon
