@@ -117,7 +117,32 @@ The panel showed the row 4 clip's solid blue (`selection-row4-blue2.png`)
 and the row 1 clip's solid red (`selection-row1-red2.png`); the Movies lists
 with the highlighted rows are `selection-row4-list2.png` (HQSE, fourth) and
 `selection-row1-list2.png` (HQSC, first); the trace is
-`docs/evidence/video-20261207/selection-trace2.txt`. The row 1 step is the
+`docs/evidence/video-20261207/selection-trace2.txt`.
+
+**The chain build on the player (2026-12-07 05:25 UTC).** The build that
+follows a folder's cluster chain (runner md5
+`925686c9e78a338f617212e353bd968a`) was booted once on the player and played
+Movies row 1 (HQSC, F03). With no platform share mount while the guest ran,
+the host read the fresh read-only volume at `/mnt/ipod` again:
+
+```
+media: the guest re-read iPod_Control/Music/F03/HQSC.m4v -> /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v   (x8)
+video: decoding /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v (pid 1312)
+podium-video: /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v: h264 640x360, duration 3000 ms
+video: frame 1 on the panel (320x240, seq 1)
+...
+video: decoder ended after 60 frames
+```
+
+The panel is the clip's solid red (`chain-run-row1-red.png`), the list is
+`chain-run-movies-list.png`, and the trace is
+`docs/evidence/video-20261207/chain-run-20261207.txt`. The card's `Music`
+folder is one 32 KiB cluster (51 entries; 1024 entries per cluster), so this
+run covers the ordinary single-cluster path on the new binary; a
+later-cluster selection is covered by the host test's three-cluster fixture,
+not by this card. The guest hit the known movie-teardown hang and was
+stopped; the player was restored (mode `ipod`, drive-in-use, share mount,
+selector on screen). The row 1 step is the
 identity path with no fallback: the guest read F03 after the select and the
 host decoded that file. In the row 4 step the guest read F08's first cluster again
 after the select: `media_disk_read()` counts a repeat read of the same movie

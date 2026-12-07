@@ -1,0 +1,23 @@
+2026-12-07 ~05:25 UTC: the chain build (runner md5 925686c9e78a338f617212e353bd968a)
+booted from the Iridium selector on the player. The platform share mount was
+absent while the guest ran (the one-writer rule), so the host used a fresh
+read-only mount of the data volume at /mnt/ipod (loop at the 16,777,216-byte
+offset). Movies row 1 is HQSC (F03), the solid red clip.
+
+media: the guest re-read iPod_Control/Music/F03/HQSC.m4v -> /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v   (x8)
+video: decoding /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v (pid 1312)
+podium-video: /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v: h264 640x360, duration 3000 ms
+video: frame 1 on the panel (320x240, seq 1)
+video: frame 15 on the panel (320x240, seq 15)
+video: frame 30 on the panel (320x240, seq 30)
+video: frame 45 on the panel (320x240, seq 45)
+video: frame 60 on the panel (320x240, seq 60)
+video: decoder ended after 60 frames
+
+Panel: chain-run-row1-red.png (solid red), list with row 1 highlighted:
+chain-run-movies-list.png.
+
+The card's Music folder is one 32 KiB cluster (51 entries, 1024 entries per
+cluster), so this run exercises the chain build on the ordinary single-cluster
+path; later-cluster resolution is covered by the host test's three-cluster
+fixture, not by this card.

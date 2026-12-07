@@ -264,12 +264,16 @@ what it measured.
   levels), then the exact host file, and a pre-select read still failing the
   guard; its negative case follows the chain through the second FAT copy, so
   both copies are exercised. `test-video-find.sh` and `test-vc-blank.sh`
-  pass, the cross-build is this md5. The live card was not re-run for this: its 32 KiB clusters hold 1024
-  entries and its Music folder has 51 directory entries (one cluster), so
-  a two-cluster folder would need about 970 more entries; the host test is
-  the coverage, not a live claim. **Open:** the automatic read-only reader
-  mount for the decoder belongs to the conduit's drive lifecycle
-  (`docs/VIDEO-PIPELINE.md` "What remains" 4).
+  pass, the cross-build is this md5. The build was also booted once on the
+  player and played Movies row 1 (HQSC) to 60 decoded frames of the solid
+  red clip through `/mnt/ipod` (`docs/evidence/video-20261207/chain-run-*`),
+  so the new binary's media path is live-proven on the ordinary path; the
+  card's Music folder is one 32 KiB cluster (51 entries, 1024 per cluster),
+  so a later-cluster selection is the host test's coverage, not this card's.
+  The guest hit the known movie-teardown hang and was stopped; mode `ipod`,
+  drive-in-use, the share mount and the selector were restored. **Open:**
+  the automatic read-only reader mount for the decoder belongs to the
+  conduit's drive lifecycle (`docs/VIDEO-PIPELINE.md` "What remains" 4).
 
 - 2026-12-07 04:55 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
   movie-proof2` taken and released; `/data/podium/guest/runner-y2` and
