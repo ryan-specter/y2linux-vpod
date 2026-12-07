@@ -1251,10 +1251,10 @@ static uint32_t guest_str(uint32_t addr, char *buf, size_t n)
  * answer, and blocking its UI forever is worse than a failed query. Returns the
  * length copied, or -1 when the tool could not be run. */
 #define RADIO_CTL_DEFAULT "/usr/bin/podium-radio-ctl"
-static int run_radio_ctl(char *const argv[], char *out, size_t cap)
+static int run_radio_ctl(char *const argv[], char *out, size_t cap, int timeout_ms)
 {
     const char *tool = getenv("VPOD_RADIO_CTL");
-    int fds[2], status = 0, n = 0, copied, timed_out = 1;
+    int fds[2], status = 0, n = 0, timed_out = 1, code;
     size_t used = 0;
     pid_t pid;
     struct pollfd pfd;
@@ -1281,7 +1281,7 @@ static int run_radio_ctl(char *const argv[], char *out, size_t cap)
     close(fds[1]);
     pfd.fd = fds[0];
     pfd.events = POLLIN;
-    while (used + 1 < cap && poll(&pfd, 1, 3000) > 0) {
+    while (used + 1 < cap && poll(&pfd, 1, timeout_ms) > 0) {
         n = (int)read(fds[0], out + used, cap - 1 - used);
         if (n <= 0) {
             timed_out = 0;
@@ -1295,11 +1295,30 @@ static int run_radio_ctl(char *const argv[], char *out, size_t cap)
     }
     waitpid(pid, &status, 0);
     out[used] = 0;
-    copied = (int)used;
-    if (WIFEXITED(status) && WEXITSTATUS(status) == 127) {
+    if (!WIFEXITED(status)) {
         return -1;
     }
-    return copied;
+    code = WEXITSTATUS(status);
+    if (code == 127) {
+        return -1;
+    }
+    /* A tool that failed without a word to say would otherwise read as an
+     * empty but successful answer, which a menu shows as "no devices". */
+    if (code != 0 && used == 0) {
+        return -2;
+    }
+    return (int)used;
+}
+
+/* Copy an answer into the guest's reply buffer, byte by byte through the bus
+ * so the write goes wherever guest memory is mapped. */
+static void reply_write(uint32_t ptr, const char *buf, int len)
+{
+    int i;
+
+    for (i = 0; i < len; i++) {
+        bus_write(&m, ptr + (uint32_t)i, 1, (uint32_t)(unsigned char)buf[i]);
+    }
 }
 
 /* Guest call 0x101: ask Linux for radio data, the contract every guest Wi-Fi
@@ -1314,18 +1333,18 @@ static int run_radio_ctl(char *const argv[], char *out, size_t cap)
 static int32_t radio_data(uint32_t block)
 {
     uint32_t w[6] = { 0, 0, 0, 0, 0, 0 };
-    char req[128], out[4096];
-    char secs[12];
-    int i, len;
+    char req[128], out[4096], secs[12];
+    size_t cap;
+    int i, len, timeout = 3000;
     char *args[4];
-    char *const *argv = args;
 
     for (i = 0; i < 6; i++) {
         if (ram_read(&m, block + (uint32_t)i * 4u, 4, &w[i]) != 0) {
             return -1;
         }
     }
-    if (w[4] == 0 || w[4] > sizeof(out)) {
+    cap = w[4] < sizeof(out) ? w[4] : sizeof(out) - 1;
+    if (cap == 0) {
         return -1;
     }
     req[0] = 0;
@@ -1341,12 +1360,28 @@ static int32_t radio_data(uint32_t block)
         req[i] = 0;
     }
     args[0] = (char *)"podium-radio-ctl";
+    args[1] = NULL;
     args[2] = NULL;
     args[3] = NULL;
     switch (w[0]) {
     case 2: args[1] = (char *)"bt-state"; break;
-    case 3: snprintf(secs, sizeof(secs), "%u", w[1] > 60 ? 60 : w[1]);
-            args[1] = (char *)"bt-scan"; args[2] = secs; break;
+    case 3: {
+            /* The seconds are the request text, not a register: the contract
+             * carries the scan length in the request buffer. */
+            unsigned s = (unsigned)atoi(req);
+
+            if (s == 0) {
+                s = 10;
+            }
+            if (s > 60) {
+                s = 60;
+            }
+            snprintf(secs, sizeof(secs), "%u", s);
+            args[1] = (char *)"bt-scan";
+            args[2] = secs;
+            timeout = (int)s * 1000 + 4000;   /* a scan needs its own time */
+            break;
+        }
     case 4: case 5:
             if (!req[0] || strchr(req, '\n')) {
                 return -1;
@@ -1360,22 +1395,19 @@ static int32_t radio_data(uint32_t block)
     case 8: args[1] = (char *)"wifi-scan"; break;
     default: return -1;
     }
-    len = run_radio_ctl((char *const *)argv, out, w[4] < sizeof(out) ? w[4] : sizeof(out));
+    len = run_radio_ctl(args, out, cap, timeout);
     if (len < 0) {
-        const char *err = "error\tno radio control\n";
+        const char *err = len == -1 ? "error\tno radio control\n"
+                                    : "error\tradio control failed\n";
 
         len = (int)strlen(err);
         if ((uint32_t)len > w[4]) {
             len = (int)w[4];
         }
-        for (i = 0; i < len; i++) {
-            bus_write(&m, w[3] + (uint32_t)i, 1, (uint32_t)(unsigned char)err[i]);
-        }
+        reply_write(w[3], err, len);
         return len;
     }
-    for (i = 0; i < len; i++) {
-        bus_write(&m, w[3] + (uint32_t)i, 1, (uint32_t)(unsigned char)out[i]);
-    }
+    reply_write(w[3], out, len);
     return len;
 }
 
@@ -1648,6 +1680,33 @@ static int selftest(void)
               got == (int32_t)strlen(err) &&
               memcmp(m.dram + 0x3400, err, strlen(err)) == 0);
         unsetenv("VPOD_RADIO_CTL");
+
+        /* A tool that echoes its arguments proves the mapping: the checks
+         * above pass for any verb, so this is what catches a wrong one. */
+        {
+            const char *fake = "/tmp/vpod-radio-selftest.sh";
+            FILE *f = fopen(fake, "w");
+
+            check("radio: a temporary tool is writable", f != NULL);
+            if (f) {
+                fprintf(f, "#!/bin/sh\necho \"$@\"\n");
+                fclose(f);
+                chmod(fake, 0755);
+                setenv("VPOD_RADIO_CTL", fake, 1);
+                got = radio_data(blk);
+                check("radio: BT_STATE runs bt-state",
+                      got == 9 && memcmp(m.dram + 0x3400, "bt-state", 8) == 0);
+                ram_write(&m, blk, 4, 3);            /* BT_SCAN, request "7" */
+                ram_write(&m, blk + 4, 4, DRAM_BASE + 0x3500);
+                ram_write(&m, blk + 8, 4, 1);
+                ram_write(&m, DRAM_BASE + 0x3500, 1, '7');
+                got = radio_data(blk);
+                check("radio: BT_SCAN passes the requested seconds",
+                      got == 10 && memcmp(m.dram + 0x3400, "bt-scan 7", 9) == 0);
+                unsetenv("VPOD_RADIO_CTL");
+                remove(fake);
+            }
+        }
     }
 
     printf("selftest: %s (%d failed)\n", self_fail ? "FAIL" : "PASS", self_fail);

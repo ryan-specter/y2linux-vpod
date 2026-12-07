@@ -27,8 +27,9 @@ out, exactly as the Iridium menu does from `/data/podium/experience`.
 | Linux side of every action (`podium-radio-ctl` verbs, `y2-radiod`) | shipped |
 | Data hypercall `0x101` (below) | **shipped in the Classic machine** (`classic.c`,
   `radio_data`): operations 2, 3, 4, 5, 6, 7 and 8 answer from
-  `podium-radio-ctl` through separate argv entries (no shell), in a
-  3-second window; 9 and 12 (join, text entry) are refused on purpose so a
+  `podium-radio-ctl` through separate argv entries (no shell): a query gets 3 s,
+  a scan the seconds its request asks for plus 4 s, and a tool that fails
+  without output answers `error<TAB>radio control failed`; 9 and 12 (join, text entry) are refused on purpose so a
   passphrase stays out of guest memory, and 1, 10, 11 have no control verb
   yet. It answers synchronously, so the `-2` ticket path is unused here. |
 | Native Rockbox list plugin (`iridium.rock`) | specified here; needs the Rockbox 4.0 plugin headers |
