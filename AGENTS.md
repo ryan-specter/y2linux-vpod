@@ -244,6 +244,24 @@ the end of a session: a later agent must be able to see what ran, when, and
 what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
+- 2026-12-07 22:00 Buffy (host build only; **not deployed**: the Y2 is
+off/preloader and unreachable — only `05ac:1223` on USB, Wi-Fi
+192.168.1.229 and 10.42.0.1 down): **the Classic front end no longer hands
+the panel to a blank first guest frame.** On the Y2 the splash was followed
+by black (`docs/evidence/classic-20261207/reprise-boot2.png`); the guest's
+first frames were all black while its boot path idled, and `frame_seen`
+stopped the status screen at the first one. `fifo_message()` now counts
+consecutive frames with at least 1% lit pixels, hands over only after two of
+them, accepts a dark UI (>=16 lit pixels) after 30 s, never accepts a fully
+black frame, logs the suppression once, and sets `visible_seen` only when the
+frame is actually presented; the splash's bar bounces 84..98 and its footer
+says "No frame yet; hold Menu to return" after 45 s. Checks: `cc
+-fsyntax-only` rc 0, `tools/build-poc.sh` rc 0 (ARM `podium-emulator`,
+129,708 B, 21:59). **Not verified on the Y2** — no live frame path ran, and
+the guest still has not painted. Next: power the Y2, confirm Wi-Fi SSH,
+deploy the 21:59 binary, boot the Classic guest, capture the panel and
+`/data/podium/run/runner.log`; add one-shot `disp_compose`/`lcd_wdata_word`
+traces if it still idles without a frame.
 - 2026-12-07 21:30 Buffy (host only; **no live action this pass**: the attached
   Classic was unplugged at 21:15 and is still absent, and the Y2 is in the
   MediaTek preloader with no SSH): the Classic instrument is now an extension

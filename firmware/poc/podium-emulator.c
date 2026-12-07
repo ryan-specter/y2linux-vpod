@@ -91,6 +91,19 @@
 #define ROCKBOX_TMP "/data/podium/run/rockbox/"
 #define CLASSIC_REPRISE "/data/podium/guest/classic/reprise.bin"
 #define CLASSIC_OSOS    "/data/podium/guest/classic/osos-2.0.5.body"
+#define CLASSIC_DISK_IMAGE "/media/sd/.vpod/classic-disk.img"
+
+/* Boot-screen handover policy. The guest's first frames can be black while
+ * its boot path runs; the status screen owns the panel until the guest has
+ * painted, not merely until it has sent a frame. See fifo_message(). */
+#define BOOT_FRAME_FRACTION    100u  /* 1% of the guest frame has pixels */
+#define BOOT_VISIBLE_FRAMES    2     /* consecutive frames before handover */
+#define BOOT_DARK_GRACE_S      30    /* then a small icon is enough */
+#define BOOT_DARK_MIN_PIXELS   16
+#define BOOT_HINT_S            45    /* say the guest has not drawn yet */
+#define BOOT_PROGRESS_CREEP_TO  90
+#define BOOT_PROGRESS_MIN       84
+#define BOOT_PROGRESS_MAX       98
 enum guest_mode { MODE_IPOD, MODE_ROCKBOX };
 static enum guest_mode g_mode = MODE_IPOD;
 static int g_classic = 0;
@@ -152,6 +165,16 @@ static void mode_read(void)
             g_classic = 1;
             snprintf(g_os_name, sizeof(g_os_name), !strcmp(text, "reprise") ? "RepriseOS" : "iPod Classic");
             snprintf(g_os_detail, sizeof(g_os_detail), "OS 2.0.5");
+            return;
+        }
+        /* A plain "ipod" selection is the Classic guest whenever its image is
+         * installed: the project targets the 6G/7G software, and falling
+         * through here would start the Video OS image instead. A Video-only
+         * install keeps the older behaviour because the access() fails. */
+        if (access(CLASSIC_REPRISE, R_OK) == 0) {
+            g_classic = 1;
+            snprintf(g_os_name, sizeof(g_os_name), "iPod");
+            snprintf(g_os_detail, sizeof(g_os_detail), "Classic 2.0.5");
             return;
         }
         int idfd = open("/data/podium/guest/identity", O_RDONLY | O_CLOEXEC);
@@ -487,6 +510,13 @@ struct runtime {
     int fifo_fd;
     int started;
     int frame_seen;
+    /* A frame arrived (frame_seen) versus a frame with something on it. The
+     * boot status screen must stay up while the guest paints black, or the
+     * panel goes dark with no explanation. */
+    int visible_seen;
+    int visible_frames;      /* consecutive frames with content */
+    time_t first_frame_at;   /* when the guest first presented anything */
+    int blank_logged;        /* the suppression line is written once */
     pid_t audio_pid;        /* the ALSA sink process, or 0 when there is none */
     int audio_read_fd;      /* the read end of the guest's PCM pipe, kept for re-routing */
     char audio_device[160]; /* the ALSA PCM the sink plays to now */
@@ -2379,8 +2409,38 @@ static int fifo_message(struct panel *panel, struct surface *surface,
         }
     }
     runtime->frame_seen = 1;
+    if (!runtime->first_frame_at)
+        runtime->first_frame_at = time(NULL);
+    /* A guest in its boot path can present entirely black frames before it
+     * has drawn anything. Letting the first one through blanks the panel over
+     * the status screen, which is the "starting then black" the owner sees.
+     * Count consecutive frames with real content instead, so a boot logo does
+     * not hand the panel over just before the black gap that follows it. */
+    if (!runtime->visible_seen) {
+        size_t lit = 0;
+        for (size_t i = 0; i < (size_t)SOURCE_WIDTH * SOURCE_HEIGHT; i++)
+            if (rgb[i]) lit++;
+        int content = lit >= (size_t)SOURCE_WIDTH * SOURCE_HEIGHT / BOOT_FRAME_FRACTION;
+        /* A dark screen with one small icon is still the guest's screen; after
+         * the grace period a few lit pixels are enough, so a legitimate dark
+         * UI is not hidden for ever. A completely black frame never is. */
+        int grace = lit >= BOOT_DARK_MIN_PIXELS &&
+                    time(NULL) - runtime->first_frame_at >= BOOT_DARK_GRACE_S;
+        runtime->visible_frames = content ? runtime->visible_frames + 1 : 0;
+        if (runtime->visible_frames < BOOT_VISIBLE_FRAMES && !grace) {
+            if (!runtime->blank_logged) {
+                logline("frame: guest frame has no content yet (%zu lit pixels); keeping the boot screen",
+                        lit);
+                runtime->blank_logged = 1;
+            }
+            return 1;
+        }
+    }
     if (hal_panel_dark())       /* the backlight is off: skip the scaling work */
         return 1;
+    /* Accepted for the panel: the branches below either present it now or
+     * hand it to the presenter/radio, so the boot screen is done. */
+    runtime->visible_seen = 1;
     if (radio.pid > 0) {        /* the menu owns the panel; keep latest source for restore on close */
         expand_565_to_xrgb(surface->source, rgb, SOURCE_WIDTH * SOURCE_HEIGHT);
         return 1;
@@ -3069,19 +3129,33 @@ static int runner_start(struct runtime *runtime)
                     fprintf(stderr, "emulator: the shared drive is Mac-formatted and "
                                     "cannot be mounted; Rockbox keeps its card library\n");
                 }
+            } else if (g_classic && g_mode == MODE_IPOD &&
+                       access(CLASSIC_DISK_IMAGE, R_OK | W_OK) == 0) {
+                /* Classic retail/Reprise guests use a 4 KiB-sector MBR with their own
+                 * resource partition rather than the 5G Video firmware extent file. */
+                image = CLASSIC_DISK_IMAGE;
             } else {
                 image = drive;
                 /* Sector 63..N of the drive answer from the internal MMC; every
                  * other sector is the card's own. The guest parses one disk. */
-                setenv("DISK_EXTENTS", "/run/podium/disk-extents", 1);
+                if (!g_classic || g_mode != MODE_IPOD)
+                    setenv("DISK_EXTENTS", "/run/podium/disk-extents", 1);
             }
         }
+        if (!image && g_classic && g_mode == MODE_IPOD &&
+            access(CLASSIC_DISK_IMAGE, R_OK | W_OK) == 0)
+            image = CLASSIC_DISK_IMAGE;
         if (image && !getenv("PODIUM_DISK_OVERLAY"))
             setenv("DISK_WRITE", "1", 1);
         const char *classic_osos = access(CLASSIC_REPRISE, R_OK) == 0 ? CLASSIC_REPRISE : CLASSIC_OSOS;
         const char *osos = getenv("PODIUM_OSOS") ? getenv("PODIUM_OSOS")
                            : g_mode == MODE_ROCKBOX ? g_rockbox_image
                            : g_classic ? classic_osos : DEFAULT_OSOS;
+        /* Say which machine and image this start uses: the two guests look
+         * alike on the panel and in the USB descriptors, so the log is what
+         * tells a Classic boot from a Video one after the fact. */
+        logline("guest: %s (%s machine) image %s", g_os_name,
+                g_classic ? "Classic S5L8702" : "iPod Video PP5022", osos);
         const char *runner = getenv("PODIUM_RUNNER") ? getenv("PODIUM_RUNNER") : DEFAULT_RUNNER;
         const char *folder_disk = getenv("PODIUM_DISK") ? getenv("PODIUM_DISK") : DEFAULT_DISK;
         char folder_db[4096] = "";
@@ -3129,10 +3203,11 @@ static int runner_start(struct runtime *runtime)
         /* Hooks into the guest firmware are word patches the runtime applies
          * at load (see the patch file's header); the image stays unmodified. */
         if (g_mode == MODE_ROCKBOX) {
-            /* Rockbox runs its own two-core start-up (both cores from
-             * power-on), has privileged instructions throughout its image,
-             * and none of the retailOS-specific stubs or patches apply. */
-            setenv("COP_AT_RESET", "1", 1);
+            /* Rockbox runs its own start-up, has privileged instructions
+             * throughout its image, and none of the retailOS-specific stubs or
+             * patches apply. Only the dual-core PP502x Video build has a COP. */
+            if (!g_classic)
+                setenv("COP_AT_RESET", "1", 1);
             setenv("CODE_RANGES", "image", 1);
             setenv("PV", "0", 1);
             setenv("EXIT_ON_POWEROFF", "1", 1);
@@ -3481,6 +3556,7 @@ int main(int argc, char **argv)
     char last_state = 0;
     time_t battery_next = 0;
     int progress = 0;
+    int progress_dir = 1;
     int guest_running = 0;
     int boot_timeout = DEFAULT_BOOT_TIMEOUT;
     time_t guest_started = 0;
@@ -3541,7 +3617,7 @@ int main(int argc, char **argv)
         setenv("WHEEL_LIFT_US", "20000", 1);
     else if (g_mode == MODE_IPOD && !getenv("WHEEL_LIFT_US"))
         setenv("WHEEL_LIFT_US", "40000", 1);
-    const char *snap_tag = "ipod";
+    const char *snap_tag = g_classic ? "classic" : "ipod";
     if (g_mode == MODE_ROCKBOX) {
         const char *rb = getenv("ROCKBOX_ROOT");
         if (rb && strncmp(rb, ".rockbox-", 9) == 0 && rb[9])
@@ -3866,14 +3942,25 @@ int main(int argc, char **argv)
         /* Without a guest frame, keep the status screen alive. A progress bar
          * that creeps forward tells the user the process is running during a
          * long interpreter boot; it is not a measured percentage. */
-        if (guest_running && !runtime.frame_seen) {
+        if (guest_running && !runtime.visible_seen) {
             time_t now = time(NULL);
             if (now != last_splash) {
                 last_splash = now;
-                if (progress < 90)
+                if (progress < BOOT_PROGRESS_CREEP_TO) {
                     progress++;
-                splash_render(&panel, boot_heading, g_os_detail,
-                              "Hold Menu to return to Iridium", progress);
+                } else {
+                    /* Indeterminate: the bar keeps moving so a slow boot is
+                     * visibly alive, and it is not read as a measured 90%. */
+                    progress += progress_dir;
+                    if (progress >= BOOT_PROGRESS_MAX)
+                        progress_dir = -1;
+                    else if (progress <= BOOT_PROGRESS_MIN)
+                        progress_dir = 1;
+                }
+                const char *hint = time(NULL) - guest_started >= BOOT_HINT_S
+                    ? "No frame yet; hold Menu to return"
+                    : "Hold Menu to return to Iridium";
+                splash_render(&panel, boot_heading, g_os_detail, hint, progress);
             }
         }
 
@@ -3895,7 +3982,12 @@ int main(int argc, char **argv)
                 logline("runner: guest requested reboot; restarting");
                 clear_runner_snapshots(runtime.tmp);
                 runtime.frame_seen = 0;
+                runtime.visible_seen = 0;
+                runtime.visible_frames = 0;
+                runtime.first_frame_at = 0;
+                runtime.blank_logged = 0;
                 progress = 0;
+                progress_dir = 1;
                 last_percent = -1;
                 last_state = 0;
                 snprintf(boot_heading, sizeof(boot_heading), "Restarting %s", g_os_name);
