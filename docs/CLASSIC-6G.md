@@ -730,10 +730,12 @@ disk, so host load cannot change the answer: the build before this change makes
 **no LCD register write at all**; the fixed build reaches the panel's
 first-setup writes from `0x080c9cac`..`0x080c9ccc` (`+0x00` = `0x80000000` then
 `0x80100db1`, `+0x88` = `0x01000000`, `+0x20` = `0x33`, `+0x7C` = `0x804`) and
-services VIC0 line 21 1,204 times. It still issues **no ATA command, no panel
+services VIC0 line 21 (the count follows host time even under a fixed
+instruction budget, so it is not quoted). It still issues **no ATA command, no panel
 command and no pixel write**, so the screen stays black. (Wall-clock counts and
-single sampled end pcs are not quoted here: `--seconds` is host-time, and the
-end pc moves between repeats of the same build.)
+single sampled end pcs are not quoted here: the machine's tick and `--seconds`
+both follow host time, so interrupt counts and the end pc move between repeats
+of the same build, and only presence and the LCD writes are stable.)
 
 The honest scope of that claim, measured the same way: reverting the `IICCON`
 reset value to zero, dropping the status bit from an `IICCON` read, or making

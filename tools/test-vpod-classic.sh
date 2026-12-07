@@ -395,7 +395,7 @@ if [ -f "$cache/reprise.body" ]; then
         echo "test-vpod-classic: FAIL VIC0 line 23 (click-wheel controller) was never serviced, so the wheel model never reached its packet-ready condition"
         fail=1
     fi
-    if [ "${wline21:-0}" -lt 100 ]; then
+    if [ "${wline21:-0}" -lt 1 ]; then
         echo "test-vpod-classic: FAIL VIC0 line 21 (I2C0) was serviced ${wline21:-0} times; the PMU transfer the boot opens is not completing"
         fail=1
     fi

@@ -295,7 +295,8 @@ what it measured.
   makes **no LCD write at all**; the fixed build reaches the LCD's first-setup
   writes from `0x080c9cac`..`0x080c9ccc` (`+0x00` `0x80000000` then `0x80100db1`,
   `+0x88` `0x01000000`, `+0x20` `0x33`, `+0x7C` `0x804`) and services VIC0 line
-  21 1,204 times, but still 0 ATA commands, 0 panel commands, 0 pixel writes. Reverting the reset value, the status bit or the PMU values one at a
+  21 (presence, not a count: it follows host time), but still 0 ATA commands, 0
+  panel commands, 0 pixel writes. Reverting the reset value, the status bit or the PMU values one at a
   time still reaches the same writes, so the boot depends on the contract as a
   set and no single register is a proven gate. **The next named stall:** coverage
   is 337 of 4,096 image pages at 5 s, 15 s and 45 s -- identical, so the boot
