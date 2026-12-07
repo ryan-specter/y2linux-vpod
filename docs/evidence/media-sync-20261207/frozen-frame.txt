@@ -1,0 +1,31 @@
+# The frozen frame, measured
+
+The panel showed an unchanged menu after Center on Videos, so the screenshot
+alone cannot tell "frozen" from "still". These are the counter readings that
+do, taken over SSH at about 01:24Z on 2026-12-07 (the player's clock read
+01:24). The same command was run twice, three seconds apart.
+
+```
+$ tail -1 /data/podium/logs/emulator.log
+present: frames=7320 gpu=0 avg_latency_us=13993 avg_cpu_us=6018
+
+(3 s later)
+
+$ tail -1 /data/podium/logs/emulator.log
+present: frames=7320 gpu=0 avg_latency_us=13993 avg_cpu_us=6018
+
+$ ps -o %cpu=,time= -p 3118
+43.3 00:14:23
+```
+
+The present counter did not advance while the guest was meant to be redrawing,
+and later key writes produced no change. `43.3` is `ps`'s CPU percentage at that
+reading, not a claim about the instant of the freeze.
+
+`panel-videos-menu2.png` in this folder is the frame the panel held.
+
+A later fresh guest went straight to Videos and did not freeze; it opened the
+Videos menu and listed the movies (`panel-videos-only-open.png`,
+`panel-videos-movies.png`). This reading therefore belongs to the session that
+had opened a photo and returned to the menu; it is not evidence of a Videos
+defect.

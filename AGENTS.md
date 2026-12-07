@@ -246,27 +246,38 @@ what it measured.
 ### Handoff log (newest first; one line per change that is live on the player)
 
 - 2026-12-07 01:30 Buffy (live over Wi-Fi 192.168.1.229 and the Mac
-  192.168.1.217; lock taken for the media test and gone by the end; no binary
-  deployed): **the synced photos render on the player; opening Videos wedges
-  the guest and only a conduit stop/start recovers it.** iOpenPod 2.1.4 wrote
+  192.168.1.217; lock taken for the media test and released; no binary
+  deployed): **the synced photos render on the player.** iOpenPod 2.1.4 wrote
   a 191,028-byte iTunesDB with 141 tracks (14 of them `.m4v` under
   `iPod_Control/Music`), `Photos/Photo Database` (311,596 B, 240 photos, paths
   `:Full Resolution:iOpenPod:<hash>.png`) and 418 full-resolution PNGs under
   `Photos/Full Resolution/iOpenPod/`. The Mac's eject was honoured: the guest
-  left its "Do not disconnect." screen and returned to its own menu. **Photos
-  passed on the panel:** `Photos` now lists `Photo Library`, it drew the
-  240-photo grid, and Center on the first photo drew that photo full-screen
-  (`docs/evidence/media-sync-20261207/panel-photo-library.png`,
-  `panel-photo-open.png`). **Videos is not tested:** moving to `Videos` worked,
-  but pressing Center produced no screen change and the runner stopped
-  presenting frames (counter frozen at 7320) at 43% CPU with every later key
-  ignored; the menu frame was a held image, so the guest had wedged. Recovery:
-  `S90conduit stop` (the script's own safe-stop path), then a detached
-  `S90conduit start`; the selector is back on pid 19855
-  (`panel-recovered.png`). **Not verified:** the Videos list or playback, any
-  game (none was synced), music playback (141 tracks are listed in the DB but
-  no track was played), and whether the wedge comes from leaving the photo
-  viewer or from entering Videos - the two happened in that order.
+  left its "Do not disconnect." screen and returned to its own menu. iOpenPod's
+  own transaction journal was still `state: publishing` when the Mac was
+  ejected; the volume reads correctly, but that is how it was left. **Photos
+  passed on the panel:** `Photos` now lists `Photo Library`, it drew a grid of
+  the photos it lists, and Center on the first photo drew that photo
+  full-screen (`docs/evidence/media-sync-20261207/panel-photo-library.png`,
+  `panel-photo-open.png`).
+
+- 2026-12-07 01:31 Buffy (same session; lock released; no binary deployed):
+  **Videos lists all 14 synced movies on a fresh guest; choosing one gives a
+  black screen; the earlier freeze followed the photo viewer, not Videos.**
+  Fresh guest, straight to `Videos`: the menu drew Video Playlists / Movies /
+  Music Videos / Video Podcasts / Video Settings, and `Movies` listed 14 rows
+  (HQSC/HQSE) with movie icons (`panel-videos-only-open.png`,
+  `panel-videos-movies.png`). Center on the first movie gave a black panel
+  while `present:` kept advancing (120 -> 240) at 28% CPU, so the VideoCore
+  handover has no picture; Menu returned to the Videos menu
+  (`panel-video-play.png`, `panel-video-exit.png`). The freeze happened only
+  in the session that had opened a photo and returned to the menu: frames
+  stopped at 7320 and keys were ignored (`panel-videos-menu2.png`,
+  `frozen-frame.txt`), and a `S90conduit stop` + detached `start` recovered the
+  selector (`panel-recovered.png`). The simulated-cable switch used for the
+  isolation run was removed. **Not verified:** playback (no VideoCore
+  application draws), any game (none was synced), music playback (141 tracks
+  are listed but none was played), and the exact photo-viewer exit that
+  precedes the freeze.
 
 - 2026-12-07 01:10 Buffy (live over Wi-Fi 192.168.1.229 and the Mac
   192.168.1.217; read-only, no lock): **the Mac now enumerates the guest's own
