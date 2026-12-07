@@ -1,0 +1,1513 @@
+/* vPod Classic: the S5L8702 machine, in vPod's own code.
+ *
+ * No emulator in the loop. The guest ARM image is loaded the way the S5L8702
+ * boot ROM loads it (two scatter segments), then executed by interp.c. That
+ * makes this build run on any host, so device bring-up can be measured here
+ * instead of on the player.
+ *
+ * The device set is deliberately conservative: a register file for blocks
+ * whose behaviour is not modelled yet, with every first touch logged. A boot
+ * that stops is then a list of addresses to implement, not a black screen.
+ *
+ * Usage: vpod-classic <body> [--disk <img>] [--seconds N] [--max-insns N]
+ *                      [--trace] [--dump] [--selftest]
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "interp.h"
+#include "privtrap.h"
+
+#define KIB(x) ((uint32_t)(x) * 1024u)
+
+/* --- S5L8702 map ------------------------------------------------------- */
+#define DRAM_BASE      0x08000000u
+#define DRAM_UNCACHED  0x88000000u
+#define DRAM_SIZE      (64u << 20)
+#define IRAM0_BASE     0x22000000u
+#define IRAM1_BASE     0x22020000u
+#define IRAM_SIZE      KIB(128)
+#define NOR_BASE       0x20000000u
+
+#define VIC0_BASE      0x38E00000u
+#define VIC1_BASE      0x38E01000u
+
+#define TIMER_BASE     0x3C700000u
+#define TIMER_STRIDE   0x20u
+#define TIMER_MEM_SIZE 0x11Cu
+#define TIMER_TSTAT    0x118u
+
+#define CLK_BASE       0x3C500000u
+#define I2C0_BASE      0x3C600000u
+#define GPIO_BASE      0x3CF00000u
+#define RTC_BASE       0x3D200000u
+
+#define ATA_BASE       0x38700000u
+#define LCD_BASE       0x38300000u
+#define LCD_WIN_BASE   0x39200000u
+#define LCD_WIN_SIZE   (1u << 20)
+#define DMAC0_BASE     0x38200000u
+#define DMAC1_BASE     0x39900000u
+#define DMAC_SIZE      0x1000u
+
+/* PL192 VIC: 32 sources per controller here. */
+#define VIC_NREGS      0x400u
+#define VIC_VECTADDR   0x100u
+#define VIC_VECTCNTL   0x200u
+
+/* ATA controller register offsets (S5L8702). */
+#define ATA_IRQSTAT    0x00u
+#define ATA_IRQMASK    0x04u
+#define ATA_COMMAND    0x08u
+#define ATA_CONTROL    0x0Cu
+#define ATA_TBUF_START 0x20u
+#define ATA_XFR_NUM    0x24u
+#define ATA_SBUF_START 0x28u
+#define ATA_PIO_DTR    0x54u
+#define ATA_PIO_FED    0x58u
+#define ATA_PIO_SCR    0x5Cu
+#define ATA_PIO_LLR    0x60u
+#define ATA_PIO_LMR    0x64u
+#define ATA_PIO_LHR    0x68u
+#define ATA_PIO_DVR    0x6Cu
+#define ATA_PIO_CSD    0x70u
+#define ATA_PIO_DAD    0x74u
+#define ATA_PIO_READY  0x78u
+#define ATA_PIO_RDATA  0x7Cu
+#define ATA_CMD_START  0x01u
+#define ATA_CMD_STOP   0x02u
+
+/* PCF50635 registers used before the display comes up. */
+#define PMU_GPIOSTAT   0x87
+#define PMU_ADCC1      0x54
+#define PMU_ADCS1      0x55
+#define PMU_ADCS2      0x56
+#define PMU_ADCS3      0x57
+#define PMU_ADC_BATTERY 844
+
+/* I2C controller registers. */
+#define IICCON   0x00u
+#define IICSTAT  0x04u
+#define IICADD   0x08u
+#define IICDS    0x0Cu
+#define IICUNK10 0x10u
+#define IICUNK14 0x14u
+#define IICUNK18 0x18u
+#define IICSTAT2 0x20u
+
+#define MAX_REGS 4096
+
+struct reg {
+    uint32_t addr;
+    uint32_t val;
+};
+
+struct classic {
+    uint8_t *dram;
+    uint8_t *iram0;
+    uint8_t *iram1;
+    uint8_t *nor;
+
+    int disk;
+    uint64_t disk_size;
+    uint64_t insn;
+
+    /* VIC */
+    uint32_t vic[2][VIC_NREGS / 4];
+    uint32_t raw[2];
+
+    /* timers */
+    struct {
+        uint32_t con, cmd, data0, data1, pre, cnt;
+    } tim[8];
+    uint32_t tstat;
+    uint64_t timer_acc;      /* ECLK ticks, scaled */
+
+    /* I2C */
+    uint32_t iiccon, iicstat, iicadd, iicds, iicstat2, iicunk14, iicunk18;
+    int i2c_busy, i2c_addr_pending, i2c_reg_pending, i2c_read_mode;
+    int i2c_byte_done;
+    uint8_t i2c_dev, i2c_reg;
+    uint8_t pmu[256];
+
+    /* ATA */
+    uint32_t ata_reg[0x100 / 4];
+    uint8_t ata_sec[512];
+    uint32_t ata_pos;
+    uint8_t ata_out[512];
+    uint32_t ata_outpos;
+    int ata_read, ata_drq;
+    uint32_t ata_lba, ata_nsec;
+    int ata_irq;
+
+    /* DMAC */
+    uint32_t dmac[2][DMAC_SIZE / 4];
+
+    /* Everything not modelled yet: writes are kept, reads return them. */
+    struct reg regs[MAX_REGS];
+    int nregs;
+
+    uint32_t unknown[64];
+    int nunknown;
+    int trace;
+
+    int nor_touched;
+    uint32_t stop_pc;
+    uint64_t fault_insn;     /* instruction count at the first unmapped access */
+    int dump;                /* print the pc ring at the first fault */
+    int stopped;
+    char stop_why[160];
+};
+
+static struct classic m;
+static struct arm_cpu *cur_cpu;    /* for the fault dump only */
+
+/* --- small helpers ----------------------------------------------------- */
+
+static void note(struct classic *c, const char *fmt, ...)
+{
+    va_list ap;
+
+    if (c->stopped) {
+        return;
+    }
+    va_start(ap, fmt);
+    vsnprintf(c->stop_why, sizeof(c->stop_why), fmt, ap);
+    va_end(ap);
+    c->stopped = 1;
+}
+
+static struct reg *reg_slot(struct classic *c, uint32_t addr, int create)
+{
+    int i;
+
+    for (i = 0; i < c->nregs; i++) {
+        if (c->regs[i].addr == addr) {
+            return &c->regs[i];
+        }
+    }
+    if (!create || c->nregs == MAX_REGS) {
+        return NULL;
+    }
+    c->regs[c->nregs].addr = addr;
+    c->regs[c->nregs].val = 0;
+    return &c->regs[c->nregs++];
+}
+
+static void log_unknown(struct classic *c, uint32_t addr, int write, uint32_t val)
+{
+    int i;
+
+    for (i = 0; i < c->nunknown; i++) {
+        if (c->unknown[i] == (addr & ~3u)) {
+            return;
+        }
+    }
+    if (c->nunknown < (int)(sizeof(c->unknown) / sizeof(c->unknown[0]))) {
+        c->unknown[c->nunknown++] = addr & ~3u;
+    }
+    if (c->nunknown == 1) {
+        c->fault_insn = c->insn;
+    }
+    if (c->nunknown == 1 && c->dump) {
+        /* The path that produced a bad pointer matters more than the address:
+         * print the interpreted pcs that led here, oldest first. */
+        unsigned i;
+
+        fprintf(stderr, "vpod: last %u pcs before the first unmapped access:\n",
+                64u);
+        for (i = INTERP_PC_RING - 64; i < INTERP_PC_RING; i++) {
+            uint32_t pc = interp_pc_ring[(interp_pc_ring_i + i) % INTERP_PC_RING];
+
+            if (!pc) {
+                continue;
+            }
+            fprintf(stderr, "  %08" PRIx32 "%s", pc & ~1u,
+                    (pc & 1u) ? " (irq)" : "");
+            if ((i % 4) == 3) {
+                fputc('\n', stderr);
+            }
+        }
+        fputc('\n', stderr);
+        if (cur_cpu) {
+            int k;
+
+            fprintf(stderr, "  regs:");
+            for (k = 0; k < 15; k++) {
+                fprintf(stderr, " r%d=%08" PRIx32, k, cur_cpu->r[k]);
+            }
+            fprintf(stderr, "\n  next pc=%08" PRIx32 " cpsr=%08" PRIx32 "\n",
+                    cur_cpu->r[15], cur_cpu->cpsr);
+        }
+    }
+    fprintf(stderr, "vpod: unmapped %s 0x%08" PRIx32 " = 0x%08" PRIx32
+            " (pc 0x%08" PRIx32 ")\n", write ? "write" : "read", addr, val,
+            m.stop_pc);
+}
+
+/* --- memory ------------------------------------------------------------ */
+
+static int ram_read(struct classic *c, uint32_t a, int size, uint32_t *out)
+{
+    const uint8_t *p = NULL;
+
+    if (a >= DRAM_BASE && a < DRAM_BASE + DRAM_SIZE) {
+        p = c->dram + (a - DRAM_BASE);
+    } else if (a >= DRAM_UNCACHED && a < DRAM_UNCACHED + DRAM_SIZE) {
+        p = c->dram + (a - DRAM_UNCACHED);
+    } else if (a >= IRAM0_BASE && a < IRAM0_BASE + IRAM_SIZE) {
+        p = c->iram0 + (a - IRAM0_BASE);
+    } else if (a < IRAM_SIZE) {
+        p = c->iram0 + a;               /* page 0 is IRAM0 */
+    } else if (a >= IRAM1_BASE && a < IRAM1_BASE + IRAM_SIZE) {
+        p = c->iram1 + (a - IRAM1_BASE);
+    } else if (a >= NOR_BASE && a < NOR_BASE + KIB(1024)) {
+        p = c->nor + (a - NOR_BASE);
+        if (!c->nor_touched) {
+            c->nor_touched = 1;
+            fprintf(stderr, "vpod: first NOR read 0x%08" PRIx32 " (pc 0x%08"
+                    PRIx32 ")\n", a, m.stop_pc);
+        }
+    }
+    if (!p || (a & (size - 1))) {
+        return -1;
+    }
+    *out = 0;
+    memcpy(out, p, size);
+    return 0;
+}
+
+static int ram_write(struct classic *c, uint32_t a, int size, uint32_t v)
+{
+    uint8_t *p = NULL;
+
+    if (a >= DRAM_BASE && a < DRAM_BASE + DRAM_SIZE) {
+        p = c->dram + (a - DRAM_BASE);
+    } else if (a >= DRAM_UNCACHED && a < DRAM_UNCACHED + DRAM_SIZE) {
+        p = c->dram + (a - DRAM_UNCACHED);
+    } else if (a >= IRAM0_BASE && a < IRAM0_BASE + IRAM_SIZE) {
+        p = c->iram0 + (a - IRAM0_BASE);
+    } else if (a < IRAM_SIZE) {
+        p = c->iram0 + a;
+    } else if (a >= IRAM1_BASE && a < IRAM1_BASE + IRAM_SIZE) {
+        p = c->iram1 + (a - IRAM1_BASE);
+    } else if (a >= NOR_BASE && a < NOR_BASE + KIB(1024)) {
+        return 0;
+    }
+    if (!p || (a & (size - 1))) {
+        return -1;
+    }
+    memcpy(p, &v, size);
+    return 0;
+}
+
+/* --- VIC (PL192 compatible) -------------------------------------------- */
+
+static void vic_raise(struct classic *c, int which, unsigned line)
+{
+    if (line < 32) {
+        c->raw[which] |= 1u << line;
+    }
+}
+
+static uint32_t vic_status(struct classic *c, int which)
+{
+    uint32_t en = c->vic[which][0x10 / 4];
+    uint32_t sel = c->vic[which][0x0C / 4];
+
+    return c->raw[which] & en & ~sel;
+}
+
+static uint32_t vic_irq(struct classic *c)
+{
+    /* VIC1 is an input to VIC0, line 31. */
+    if (vic_status(c, 1)) {
+        vic_raise(c, 0, 31);
+    }
+    return vic_status(c, 0);
+}
+
+static uint32_t vic_vectaddr(struct classic *c, int which, int *source)
+{
+    uint32_t en = c->vic[which][0x10 / 4];
+    uint32_t raw = c->raw[which] & en;
+    int i, best = -1;
+    unsigned pri = 32;
+
+    *source = -1;
+    for (i = 0; i < 32; i++) {
+        uint32_t cntl = c->vic[which][VIC_VECTCNTL / 4 + i];
+
+        if (!(raw & (1u << i)) || !(cntl & 0x20)) {
+            continue;
+        }
+        if ((unsigned)(cntl & 0x1f) < pri) {
+            pri = cntl & 0x1f;
+            best = i;
+        }
+    }
+    if (best < 0) {
+        return c->vic[which][0x34 / 4];
+    }
+    *source = best;
+    return c->vic[which][VIC_VECTADDR / 4 + best];
+}
+
+static uint32_t vic_read(struct classic *c, int which, uint32_t off, int *handled)
+{
+    uint32_t *v = c->vic[which];
+
+    *handled = 1;
+    switch (off) {
+    case 0x00: return vic_status(c, which);
+    case 0x04: return 0;
+    case 0x08: return c->raw[which];
+    case 0x0C: return v[0x0C / 4];
+    case 0x10: return v[0x10 / 4];
+    case 0x14: return v[0x10 / 4];
+    case 0x18: return v[0x18 / 4];
+    case 0x1C: return v[0x18 / 4];
+    case 0x20: return v[0x20 / 4];
+    case 0x30: {
+        int source;
+        uint32_t a = vic_vectaddr(c, which, &source);
+
+        /* Vectored ack: the write to VECTADDR (and a read here) retires the
+         * source being serviced, which is what deasserts a level line. */
+        if (source >= 0) {
+            c->raw[which] &= ~(1u << source);
+        }
+        return a;
+    }
+    case 0x34: return v[0x34 / 4];
+    default:
+        if (off >= VIC_VECTADDR && off < VIC_VECTCNTL) {
+            return v[off / 4];
+        }
+        if (off >= VIC_VECTCNTL && off < 0x280) {
+            return v[off / 4];
+        }
+        *handled = 0;
+        return 0;
+    }
+}
+
+static void vic_write(struct classic *c, int which, uint32_t off, uint32_t val,
+                      int *handled)
+{
+    uint32_t *v = c->vic[which];
+
+    *handled = 1;
+    switch (off) {
+    case 0x0C: v[0x0C / 4] = val; break;
+    case 0x10: v[0x10 / 4] |= val; break;
+    case 0x14: v[0x10 / 4] &= ~val; break;
+    case 0x18: v[0x18 / 4] |= val; c->raw[which] |= val; break;
+    case 0x1C: v[0x18 / 4] &= ~val; c->raw[which] &= ~val; break;
+    case 0x20: v[0x20 / 4] = val; break;
+    case 0x30: break;                      /* write clears the current IRQ */
+    case 0x34: v[0x34 / 4] = val; break;
+    default:
+        if (off >= VIC_VECTADDR && off < 0x280) {
+            v[off / 4] = val;
+        } else {
+            *handled = 0;
+        }
+        break;
+    }
+}
+
+/* --- timers ------------------------------------------------------------- */
+
+static void timer_advance(struct classic *c, uint32_t insns)
+{
+    /* One guest instruction is one CPU cycle. Treat the core as 80 MHz and
+     * the timer ECLK as 12 MHz: 3 timer ticks per 20 instructions, kept as a
+     * fraction so short batches do not lose time. */
+    uint64_t scaled = c->timer_acc + (uint64_t)insns * 3u;
+    uint64_t ticks = scaled / 20u;
+    int i;
+
+    c->timer_acc = scaled % 20u;
+    if (!ticks) {
+        goto levels;
+    }
+    for (i = 0; i < 8; i++) {
+        uint32_t cmd = c->tim[i].cmd;
+        uint32_t limit = c->tim[i].data0;
+        uint64_t step, hits;
+
+        if (!(cmd & 1) || limit == 0) {
+            continue;
+        }
+        step = (uint64_t)ticks / ((c->tim[i].pre & 0xff) + 1);
+        if (!step) {
+            continue;
+        }
+        c->tim[i].cnt += (uint32_t)step;
+        if (c->tim[i].cnt < limit) {
+            continue;
+        }
+        hits = c->tim[i].cnt / limit;
+        c->tim[i].cnt %= limit;
+        (void)hits;
+        /* The counter keeps running whether or not the interrupt is enabled;
+         * INT_EN only decides whether the match is signalled. */
+        if (i < 4) {
+            c->tim[i].con |= 1u << 16;
+        } else {
+            c->tstat |= 1u << (24u - 8u * (uint32_t)(i - 4));
+        }
+
+    }
+    levels:
+    /* Level lines, recomputed after every advance: a cleared channel status
+     * (or a disabled interrupt) drops the VIC line instead of leaving it
+     * asserted for ever. */
+    c->raw[0] &= ~((1u << 8) | (1u << 7));
+    for (i = 0; i < 8; i++) {
+        uint32_t con = c->tim[i].con;
+        uint32_t stat = (i < 4) ? ((con >> 16) & 7u)
+                                : ((c->tstat >> (24u - 8u * (uint32_t)(i - 4))) & 0xffu);
+
+        if ((con & (1u << 12)) && stat) {
+            vic_raise(c, 0, i < 4 ? 8 : 7);
+        }
+    }
+}
+
+static uint32_t timer_read(struct classic *c, uint32_t off, int *handled)
+{
+    int ch = (int)(off / TIMER_STRIDE);
+
+    *handled = 1;
+    if (off == TIMER_TSTAT) {
+        return c->tstat;
+    }
+    if (ch > 7) {
+        *handled = 0;
+        return 0;
+    }
+    switch (off % TIMER_STRIDE) {
+    case 0x00: return c->tim[ch].con;
+    case 0x04: return c->tim[ch].cmd;
+    case 0x08: return c->tim[ch].data0;
+    case 0x0C: return c->tim[ch].data1;
+    case 0x10: return c->tim[ch].pre;
+    case 0x14: return c->tim[ch].cnt;
+    default: *handled = 0; return 0;
+    }
+}
+
+static void timer_write(struct classic *c, uint32_t off, uint32_t val,
+                        int *handled)
+{
+    int ch = (int)(off / TIMER_STRIDE);
+
+    *handled = 1;
+    if (off == TIMER_TSTAT) {
+        c->tstat &= ~val;
+        return;
+    }
+    if (ch > 7) {
+        *handled = 0;
+        return;
+    }
+    switch (off % TIMER_STRIDE) {
+    case 0x00: {
+        uint32_t stat = c->tim[ch].con & 0x000f0000u;
+
+        c->tim[ch].con = (val & ~0x000f0000u) | stat;
+        if (val & (1u << 16)) {
+            c->tim[ch].con &= ~(val & (1u << 16));
+        }
+        break;
+    }
+    case 0x04:
+        c->tim[ch].cmd = val;
+        if (val & 2) {
+            c->tim[ch].cnt = 0;
+        }
+        break;
+    case 0x08: c->tim[ch].data0 = val; break;
+    case 0x0C: c->tim[ch].data1 = val; break;
+    case 0x10: c->tim[ch].pre = val; break;
+    case 0x14: c->tim[ch].cnt = val; break;
+    default: *handled = 0; break;
+    }
+}
+
+/* --- I2C and the PMU ---------------------------------------------------- */
+
+static void i2c_byte(struct classic *c);
+
+static void pmu_write(struct classic *c, uint8_t reg, uint8_t val)
+{
+    c->pmu[reg] = val;
+    if (reg == PMU_ADCC1 && (val & 1)) {
+        c->pmu[PMU_ADCS1] = (PMU_ADC_BATTERY >> 2) & 0xff;
+        c->pmu[PMU_ADCS2] = 0;
+        c->pmu[PMU_ADCS3] = 0x80 | (PMU_ADC_BATTERY & 3);
+    }
+}
+
+static void i2c_start(struct classic *c, int read)
+{
+    c->i2c_read_mode = read;
+    c->i2c_addr_pending = 1;
+    c->i2c_busy = 1;
+    c->i2c_byte_done = 0;
+    c->iicstat2 |= 0x1000 | 0x100;
+    c->iicstat &= ~1u;                  /* ACK */
+    i2c_byte(c);                        /* the address is clocked on START */
+}
+
+static void i2c_stop(struct classic *c)
+{
+    c->i2c_busy = 0;
+    c->iicstat &= ~0x20u;
+    c->iicstat2 |= 0x2000 | 0x100;
+}
+
+/* One byte clocked by the guest: IICDS is the byte. */
+static void i2c_byte(struct classic *c)
+{
+    uint8_t data = (uint8_t)c->iicds;
+
+    if (c->i2c_addr_pending) {
+        c->i2c_dev = (uint8_t)(data >> 1);
+        c->i2c_addr_pending = 0;
+        c->i2c_reg_pending = !c->i2c_read_mode;
+        c->i2c_byte_done = 1;
+        c->iicstat2 |= 0x100;
+        return;
+    }
+    if (!c->i2c_read_mode) {
+        if (c->i2c_reg_pending) {
+            /* first byte after a write address: the register index */
+            c->i2c_reg_pending = 0;
+            c->i2c_reg = data;
+            c->i2c_byte_done = 1;
+            c->iicstat2 |= 0x100;
+            return;
+        }
+        if (c->i2c_dev == 0x73) {
+            pmu_write(c, c->i2c_reg, data);
+            c->i2c_reg++;
+        }
+        /* the codec accepts writes; nothing in it is modelled yet */
+        c->i2c_byte_done = 1;
+        c->iicstat2 |= 0x100;
+        return;
+    }
+    if (c->i2c_dev == 0x73) {
+        c->iicds = c->pmu[c->i2c_reg++];
+    } else {
+        c->iicds = 0;
+    }
+    c->i2c_byte_done = 1;
+    c->iicstat2 |= 0x100;
+}
+
+static uint32_t i2c_read(struct classic *c, uint32_t off)
+{
+    switch (off) {
+    case IICCON:
+        /* bit 4 reads as "the byte clocked out/in", which is what every
+         * driver polls after setting it to go. */
+        return c->iiccon | (c->i2c_byte_done ? 0x10u : 0u);
+    case IICSTAT: return c->iicstat;
+    case IICADD: return c->iicadd;
+    case IICDS: return c->iicds;
+    case IICUNK10: return 0;
+    case IICUNK14: return c->iicunk14;
+    case IICUNK18: return c->iicunk18;
+    case IICSTAT2: return c->iicstat2;
+    default: return 0;
+    }
+}
+
+static void i2c_write(struct classic *c, uint32_t off, uint32_t val)
+{
+    switch (off) {
+    case IICCON:
+        c->iiccon = val & ~0x10u;
+        if (val & 0x10) {
+            c->i2c_byte_done = 0;
+            i2c_byte(c);
+        }
+        break;
+    case IICSTAT: {
+        uint32_t mode = val & 0xf0u;
+
+        c->iicstat = (c->iicstat & 0x0fu) | (val & 0xf0u);
+        if (!(val & 0x10)) {
+            if (c->i2c_busy) {
+                i2c_stop(c);
+            }
+            break;
+        }
+        switch (mode) {
+        case 0xf0: i2c_start(c, 0); break;
+        case 0xb0: i2c_start(c, 1); break;
+        case 0xd0:
+        case 0x90: i2c_stop(c); break;
+        default: break;
+        }
+        break;
+    }
+    case IICADD: c->iicadd = val; break;
+    case IICDS: c->iicds = val; break;
+    case IICUNK14: c->iicunk14 = val; break;
+    case IICUNK18: c->iicunk18 = val; break;
+    default: break;
+    }
+}
+
+/* --- ATA ---------------------------------------------------------------- */
+
+static void ata_irq_set(struct classic *c)
+{
+    c->ata_irq = 1;
+    vic_raise(c, 0, 29);
+}
+
+static void ata_status(struct classic *c, uint32_t *st)
+{
+    *st = 0x40;                          /* DRDY */
+    if (c->ata_drq) {
+        *st |= 0x08;                     /* DRQ */
+    }
+}
+
+static void ata_load_sector(struct classic *c)
+{
+    off_t off = (off_t)c->ata_lba * 512;
+
+    memset(c->ata_sec, 0, sizeof(c->ata_sec));
+    if (c->disk >= 0 && off >= 0 && (uint64_t)off + 512 <= c->disk_size) {
+        if (pread(c->disk, c->ata_sec, sizeof(c->ata_sec), off) !=
+            (ssize_t)sizeof(c->ata_sec)) {
+            memset(c->ata_sec, 0, sizeof(c->ata_sec));
+        }
+    }
+    c->ata_pos = 0;
+}
+
+static void ata_identify(struct classic *c)
+{
+    uint16_t *w = (uint16_t *)c->ata_sec;
+    uint32_t sectors = (uint32_t)(c->disk_size / 512);
+    const char *model = "vPod Classic Disk";
+    int i;
+
+    memset(c->ata_sec, 0, sizeof(c->ata_sec));
+    for (i = 0; i < 20 && model[i]; i += 2) {
+        w[27 + i / 2] = (uint16_t)model[i] |
+                        (uint16_t)((model[i + 1] ? model[i + 1] : ' ') << 8);
+    }
+    w[49] = 1 << 9;                      /* LBA supported */
+    w[60] = (uint16_t)sectors;
+    w[61] = (uint16_t)(sectors >> 16);
+    w[83] = 1 << 14;                     /* LBA48 */
+    w[100] = (uint16_t)sectors;
+    w[101] = (uint16_t)(sectors >> 16);
+    c->ata_pos = 0;
+    c->ata_drq = 1;
+    c->ata_read = 1;
+}
+
+static void ata_command(struct classic *c, uint32_t cmd)
+{
+    c->ata_lba = (c->ata_reg[ATA_PIO_LLR / 4] & 0xff) |
+                 ((c->ata_reg[ATA_PIO_LMR / 4] & 0xff) << 8) |
+                 ((c->ata_reg[ATA_PIO_LHR / 4] & 0xff) << 16) |
+                 ((c->ata_reg[ATA_PIO_DVR / 4] & 0x0f) << 24);
+    c->ata_nsec = c->ata_reg[ATA_PIO_SCR / 4] & 0xff;
+    if (c->ata_nsec == 0) {
+        c->ata_nsec = 256;
+    }
+    switch (cmd) {
+    case 0xEC:
+        ata_identify(c);
+        break;
+    case 0x20:
+    case 0x24:
+        c->ata_read = 1;
+        c->ata_drq = 1;
+        ata_load_sector(c);
+        break;
+    case 0x30:
+    case 0x34:
+        c->ata_read = 0;
+        c->ata_outpos = 0;
+        c->ata_drq = 1;
+        break;
+    case 0xE7:
+    case 0xEA:
+    case 0xE0:
+    case 0xE1:
+    case 0xEF:
+    case 0x91:
+        c->ata_drq = 0;
+        break;
+    default:
+        c->ata_drq = 0;
+        if (c->trace) {
+            fprintf(stderr, "vpod: ata command 0x%02" PRIx32 " not modelled\n", cmd);
+        }
+        break;
+    }
+    ata_irq_set(c);
+}
+
+static uint32_t ata_read_reg(struct classic *c, uint32_t off)
+{
+    uint32_t st;
+
+    switch (off) {
+    case ATA_IRQSTAT: return c->ata_irq ? 1u : 0u;
+    case ATA_IRQMASK: return c->ata_reg[ATA_IRQMASK / 4];
+    case ATA_PIO_FED: return 0;
+    case ATA_PIO_CSD:
+    case ATA_PIO_DAD:
+        ata_status(c, &st);
+        return st;
+    case ATA_PIO_READY:
+        return 1;
+    case ATA_PIO_RDATA: {
+        uint32_t v = 0;
+
+        if (!c->ata_read || !c->ata_drq) {
+            return 0;
+        }
+        v = (uint32_t)c->ata_sec[c->ata_pos] |
+            ((uint32_t)c->ata_sec[c->ata_pos + 1] << 8) |
+            ((uint32_t)c->ata_sec[c->ata_pos + 2] << 16) |
+            ((uint32_t)c->ata_sec[c->ata_pos + 3] << 24);
+        c->ata_pos += 4;
+        if (c->ata_pos >= 512) {
+            if (--c->ata_nsec == 0) {
+                c->ata_drq = 0;
+            } else {
+                c->ata_lba++;
+                ata_load_sector(c);
+            }
+        }
+        return v;
+    }
+    default:
+        return c->ata_reg[off / 4];
+    }
+}
+
+static void ata_write_reg(struct classic *c, uint32_t off, uint32_t val)
+{
+    switch (off) {
+    case ATA_IRQSTAT:
+        c->ata_irq = 0;
+        c->raw[0] &= ~(1u << 29);
+        break;
+    case ATA_IRQMASK:
+        c->ata_reg[off / 4] = val;
+        break;
+    case ATA_COMMAND:
+        c->ata_reg[off / 4] = val;
+        if (val & ATA_CMD_START) {
+            /* DMA is not modelled yet: record it so the trace names it. */
+            c->ata_reg[off / 4] &= ~ATA_CMD_START;
+            if (c->trace) {
+                fprintf(stderr, "vpod: ata dma start xfr=%u dst=0x%08" PRIx32
+                        "\n", c->ata_reg[ATA_XFR_NUM / 4],
+                        c->ata_reg[ATA_TBUF_START / 4]);
+            }
+        }
+        if (val & ATA_CMD_STOP) {
+            c->ata_reg[off / 4] &= ~ATA_CMD_STOP;
+        }
+        break;
+    case ATA_PIO_DTR: {
+        if (c->ata_read || !c->ata_drq) {
+            break;
+        }
+        c->ata_out[c->ata_outpos++] = (uint8_t)val;
+        c->ata_out[c->ata_outpos++] = (uint8_t)(val >> 8);
+        c->ata_out[c->ata_outpos++] = (uint8_t)(val >> 16);
+        c->ata_out[c->ata_outpos++] = (uint8_t)(val >> 24);
+        if (c->ata_outpos >= 512) {
+            off_t o = (off_t)c->ata_lba * 512;
+
+            if (c->disk >= 0 && (uint64_t)o + 512 <= c->disk_size) {
+                if (pwrite(c->disk, c->ata_out, 512, o) != 512) {
+                    fprintf(stderr, "vpod: disk write failed: %s\n",
+                            strerror(errno));
+                }
+            }
+            c->ata_outpos = 0;
+            if (--c->ata_nsec == 0) {
+                c->ata_drq = 0;
+            } else {
+                c->ata_lba++;
+            }
+        }
+        break;
+    }
+    case ATA_PIO_CSD:
+        c->ata_reg[off / 4] = val;
+        ata_command(c, val & 0xff);
+        break;
+    case ATA_PIO_LLR:
+    case ATA_PIO_LMR:
+    case ATA_PIO_LHR:
+    case ATA_PIO_DVR:
+    case ATA_PIO_SCR:
+    case ATA_PIO_FED:
+    case ATA_PIO_DAD:
+        c->ata_reg[off / 4] = val;
+        break;
+    default:
+        c->ata_reg[off / 4] = val;
+        break;
+    }
+}
+
+/* --- PL080 DMA ---------------------------------------------------------- */
+
+static void dma_run(struct classic *c, int which, int ch)
+{
+    uint32_t base = 0x100u + (uint32_t)ch * 0x20u;
+    uint32_t src = c->dmac[which][(base + 0x00) / 4];
+    uint32_t dst = c->dmac[which][(base + 0x04) / 4];
+    uint32_t ctl = c->dmac[which][(base + 0x0C) / 4];
+    uint32_t len = (ctl & 0xfff) + 1;
+    uint32_t i;
+    int src_inc = !!(ctl & (1u << 26));
+    int dst_inc = !!(ctl & (1u << 27));
+
+    for (i = 0; i < len; i++) {
+        uint32_t v = 0;
+
+        if (ram_read(c, src, 1, &v) != 0) {
+            v = 0;
+        }
+        if (ram_write(c, dst, 1, v & 0xff) != 0) {
+            break;
+        }
+        if (src_inc) {
+            src++;
+        }
+        if (dst_inc) {
+            dst++;
+        }
+    }
+    c->dmac[which][(base + 0x10) / 4] &= ~1u;
+    c->dmac[which][0x04 / 4] |= 1u << ch;   /* INTTCSTATUS */
+    c->dmac[which][0x00 / 4] |= 1u << ch;   /* IRQSTATUS */
+    vic_raise(c, 0, which == 0 ? 16 : 17);
+}
+
+/* --- device dispatch ---------------------------------------------------- */
+
+static int dev_read(uint32_t a, int size, uint32_t *out)
+{
+    uint32_t off, v = 0;
+    int handled = 0;
+    struct reg *r;
+
+    if (a >= VIC0_BASE && a < VIC0_BASE + 0x1000) {
+        v = vic_read(&m, 0, a - VIC0_BASE, &handled);
+    } else if (a >= VIC1_BASE && a < VIC1_BASE + 0x1000) {
+        v = vic_read(&m, 1, a - VIC1_BASE, &handled);
+    } else if (a >= TIMER_BASE && a < TIMER_BASE + TIMER_MEM_SIZE) {
+        v = timer_read(&m, a - TIMER_BASE, &handled);
+    } else if (a >= I2C0_BASE && a < I2C0_BASE + 0x1000) {
+        v = i2c_read(&m, a - I2C0_BASE);
+        handled = 1;
+    } else if (a >= ATA_BASE && a < ATA_BASE + 0x100) {
+        v = ata_read_reg(&m, a - ATA_BASE);
+        handled = 1;
+    } else if (a >= DMAC0_BASE && a < DMAC0_BASE + DMAC_SIZE) {
+        off = a - DMAC0_BASE;
+        v = m.dmac[0][off / 4];
+        handled = 1;
+    } else if (a >= DMAC1_BASE && a < DMAC1_BASE + DMAC_SIZE) {
+        off = a - DMAC1_BASE;
+        v = m.dmac[1][off / 4];
+        handled = 1;
+    } else if (a >= LCD_BASE && a < LCD_BASE + 0x1000) {
+        /* Both iPod drivers spin on the status bits; report ready. */
+        v = 0xffffu;
+        handled = 1;
+    } else if (a >= LCD_WIN_BASE && a < LCD_WIN_BASE + LCD_WIN_SIZE) {
+        v = 0;
+        handled = 1;
+    } else if (a >= CLK_BASE && a < CLK_BASE + 0x1000) {
+        off = a - CLK_BASE;
+        r = reg_slot(&m, a, 1);
+        v = r ? r->val : 0;
+        handled = 1;
+        (void)off;
+    } else if (a >= GPIO_BASE && a < GPIO_BASE + 0x1000) {
+        r = reg_slot(&m, a, 1);
+        v = r ? r->val : 0;
+        handled = 1;
+    } else if (a >= RTC_BASE && a < RTC_BASE + 0x1000) {
+        r = reg_slot(&m, a, 1);
+        v = r ? r->val : 0;
+        handled = 1;
+    }
+
+    if (!handled) {
+        log_unknown(&m, a, 0, 0);
+        *out = 0;
+        return 0;
+    }
+    if (size < 4) {
+        v >>= (a & 3u) * 8u;
+        v &= (size == 1) ? 0xffu : 0xffffu;
+    }
+    *out = v;
+    return 0;
+}
+
+static int dev_write(uint32_t a, int size, uint32_t val)
+{
+    uint32_t off;
+    int handled = 0;
+    struct reg *r;
+
+    if (size < 4) {
+        uint32_t cur = 0;
+        uint32_t shift = (a & 3u) * 8u;
+        uint32_t mask = (size == 1) ? 0xffu : 0xffffu;
+
+        dev_read(a & ~3u, 4, &cur);
+        val = (cur & ~(mask << shift)) | ((val & mask) << shift);
+        a &= ~3u;
+    }
+
+    if (a >= VIC0_BASE && a < VIC0_BASE + 0x1000) {
+        vic_write(&m, 0, a - VIC0_BASE, val, &handled);
+    } else if (a >= VIC1_BASE && a < VIC1_BASE + 0x1000) {
+        vic_write(&m, 1, a - VIC1_BASE, val, &handled);
+    } else if (a >= TIMER_BASE && a < TIMER_BASE + TIMER_MEM_SIZE) {
+        timer_write(&m, a - TIMER_BASE, val, &handled);
+    } else if (a >= I2C0_BASE && a < I2C0_BASE + 0x1000) {
+        i2c_write(&m, a - I2C0_BASE, val);
+        handled = 1;
+    } else if (a >= ATA_BASE && a < ATA_BASE + 0x100) {
+        ata_write_reg(&m, a - ATA_BASE, val);
+        handled = 1;
+    } else if (a >= DMAC0_BASE && a < DMAC0_BASE + DMAC_SIZE) {
+        off = a - DMAC0_BASE;
+        m.dmac[0][off / 4] = val;
+        if (off >= 0x100 && (off & 0x1f) == 0x10 && (val & 1)) {
+            dma_run(&m, 0, (int)((off - 0x100) / 0x20));
+        }
+        if (off == 0x08) {
+            m.dmac[0][0x04 / 4] &= ~val;
+            m.dmac[0][0x00 / 4] &= ~val;
+            if (!m.dmac[0][0x04 / 4]) {
+                m.raw[0] &= ~(1u << 16);
+            }
+        }
+        handled = 1;
+    } else if (a >= DMAC1_BASE && a < DMAC1_BASE + DMAC_SIZE) {
+        off = a - DMAC1_BASE;
+        m.dmac[1][off / 4] = val;
+        if (off >= 0x100 && (off & 0x1f) == 0x10 && (val & 1)) {
+            dma_run(&m, 1, (int)((off - 0x100) / 0x20));
+        }
+        if (off == 0x08) {
+            m.dmac[1][0x04 / 4] &= ~val;
+            m.dmac[1][0x00 / 4] &= ~val;
+            if (!m.dmac[1][0x04 / 4]) {
+                m.raw[0] &= ~(1u << 17);
+            }
+        }
+        handled = 1;
+    } else if (a >= LCD_BASE && a < LCD_BASE + 0x1000) {
+        r = reg_slot(&m, a, 1);
+        if (r) {
+            r->val = val;
+        }
+        handled = 1;
+    } else if (a >= LCD_WIN_BASE && a < LCD_WIN_BASE + LCD_WIN_SIZE) {
+        handled = 1;
+    } else if ((a >= CLK_BASE && a < CLK_BASE + 0x1000) ||
+               (a >= GPIO_BASE && a < GPIO_BASE + 0x1000) ||
+               (a >= RTC_BASE && a < RTC_BASE + 0x1000)) {
+        r = reg_slot(&m, a, 1);
+        if (r) {
+            r->val = val;
+        }
+        handled = 1;
+    }
+
+    if (!handled) {
+        log_unknown(&m, a, 1, val);
+        return 0;
+    }
+    return 0;
+}
+
+/* --- CPU plumbing ------------------------------------------------------- */
+
+static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
+{
+    (void)ctx;
+    if (ram_read(&m, a, size, val) == 0) {
+        return 0;
+    }
+    return dev_read(a, size, val);
+}
+
+static int bus_write(void *ctx, uint32_t a, int size, uint32_t val)
+{
+    (void)ctx;
+    if (ram_write(&m, a, size, val) == 0) {
+        return 0;
+    }
+    return dev_write(a, size, val);
+}
+
+static int fetch(void *ctx, uint32_t pc, uint32_t *word)
+{
+    (void)ctx;
+    if (ram_read(&m, pc, 4, word) != 0) {
+        uint32_t v = 0;
+
+        if (dev_read(pc, 4, &v) != 0) {
+            return 0;
+        }
+        *word = v;
+    }
+    return 1;
+}
+
+static uint32_t guest_str(uint32_t addr, char *buf, size_t n)
+{
+    size_t i;
+
+    for (i = 0; i + 1 < n; i++) {
+        uint32_t ch = 0;
+
+        if (ram_read(&m, addr + (uint32_t)i, 1, &ch) != 0) {
+            break;
+        }
+        buf[i] = (char)ch;
+        if (!ch) {
+            break;
+        }
+    }
+    buf[n - 1] = 0;
+    return (uint32_t)i;
+}
+
+static void semihost(void *ctx, struct arm_cpu *c)
+{
+    uint32_t op = c->r[0];
+
+    (void)ctx;
+    switch (op) {
+    case 0x03: {                        /* SYS_WRITEC */
+        char ch[2] = { 0, 0 };
+
+        guest_str(c->r[1], ch, sizeof(ch));
+        fputc(ch[0], stderr);
+        break;
+    }
+    case 0x04: {                        /* SYS_WRITE0 */
+        char buf[512];
+
+        guest_str(c->r[1], buf, sizeof(buf));
+        fprintf(stderr, "guest: %s", buf);
+        break;
+    }
+    case 0x05: {                        /* SYS_WRITE */
+        char buf[256];
+        uint32_t len = c->r[3] < sizeof(buf) - 1 ? c->r[3] : sizeof(buf) - 1;
+        uint32_t i;
+
+        for (i = 0; i < len; i++) {
+            uint32_t ch = 0;
+
+            ram_read(&m, c->r[2] + i, 1, &ch);
+            buf[i] = (char)ch;
+        }
+        buf[len] = 0;
+        fprintf(stderr, "%s", buf);
+        c->r[0] = len;
+        break;
+    }
+    case 0x18:                          /* SYS_EXIT */
+        note(&m, "guest exit %" PRIu32, c->r[1]);
+        break;
+    default:
+        if (m.trace) {
+            fprintf(stderr, "vpod: semihost op 0x%" PRIx32 "\n", op);
+        }
+        break;
+    }
+}
+
+static const struct arm_bus bus = {
+    .read = bus_read,
+    .write = bus_write,
+    .ctx = &m,
+};
+
+/* mach_* is the runner's PP502x page-0 hook; this machine has no page 0
+ * remap, so the interpreter must never treat page 0 as direct. */
+/* Weak: the PP502x runner's machine.c provides the real one, and a build that
+ * links both must not fail. */
+__attribute__((weak)) int mach_page0(void)
+{
+    return 0;
+}
+
+/* --- image loading ------------------------------------------------------ */
+
+static uint8_t *read_file(const char *path, size_t *len)
+{
+    FILE *f = fopen(path, "rb");
+    long n;
+    uint8_t *p;
+
+    if (!f) {
+        fprintf(stderr, "vpod: %s: %s\n", path, strerror(errno));
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_END) != 0 || (n = ftell(f)) < 0 ||
+        fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    p = malloc((size_t)n);
+    if (!p || fread(p, 1, (size_t)n, f) != (size_t)n) {
+        free(p);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    *len = (size_t)n;
+    return p;
+}
+
+/* The OSOS body is scatter-loaded: the first 0xAE48 bytes go to IRAM0 at
+ * 0x22000000, the rest to DRAM at 0x08000000. */
+static int load_body(const uint8_t *body, size_t len)
+{
+    const size_t split = 0xAE48;
+
+    if (len < split) {
+        fprintf(stderr, "vpod: body too short (%zu)\n", len);
+        return -1;
+    }
+    memcpy(m.iram0, body, split);
+    if (len - split > DRAM_SIZE) {
+        fprintf(stderr, "vpod: body too large (%zu)\n", len);
+        return -1;
+    }
+    memcpy(m.dram, body + split, len - split);
+    return 0;
+}
+
+/* --- device self-test ---------------------------------------------------
+ * Drives the blocks through the same entry points the guest uses, so their
+ * contracts are checked without a guest. This is what the boot window does
+ * not reach yet. Returns the number of failed checks. */
+static int self_fail;
+
+static void check(const char *what, int ok)
+{
+    printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok) {
+        self_fail++;
+    }
+}
+
+static int selftest(void)
+{
+    uint8_t got[512];
+    uint32_t i, v;
+
+    /* ATA: IDENTIFY through the task file, read back through RDATA. */
+    m.ata_reg[ATA_PIO_SCR / 4] = 1;
+    ata_write_reg(&m, ATA_PIO_CSD, 0xEC);
+    check("ata: IDENTIFY asserts DRQ", m.ata_drq == 1);
+    for (i = 0; i < 512; i += 4) {
+        v = ata_read_reg(&m, ATA_PIO_RDATA);
+        got[i] = (uint8_t)v;
+        got[i + 1] = (uint8_t)(v >> 8);
+        got[i + 2] = (uint8_t)(v >> 16);
+        got[i + 3] = (uint8_t)(v >> 24);
+    }
+    check("ata: IDENTIFY word 49 has LBA support (0x0200)",
+          got[98] == 0x00 && got[99] == 0x02);
+    check("ata: IDENTIFY word 60 is the low sector count",
+          got[120] == (uint8_t)((m.disk_size / 512) & 0xff) &&
+          got[121] == (uint8_t)((m.disk_size / 512) >> 8));
+
+    if (m.disk >= 0) {
+        uint8_t disk[512];
+
+        ata_write_reg(&m, ATA_PIO_LLR, 0);
+        ata_write_reg(&m, ATA_PIO_LMR, 0);
+        ata_write_reg(&m, ATA_PIO_LHR, 0);
+        ata_write_reg(&m, ATA_PIO_DVR, 0);
+        ata_write_reg(&m, ATA_PIO_SCR, 1);
+        ata_write_reg(&m, ATA_PIO_CSD, 0x20);
+        for (i = 0; i < 512; i += 4) {
+            v = ata_read_reg(&m, ATA_PIO_RDATA);
+            got[i] = (uint8_t)v;
+            got[i + 1] = (uint8_t)(v >> 8);
+            got[i + 2] = (uint8_t)(v >> 16);
+            got[i + 3] = (uint8_t)(v >> 24);
+        }
+        memset(disk, 0, sizeof(disk));
+        if (pread(m.disk, disk, sizeof(disk), 0) != (ssize_t)sizeof(disk)) {
+            memset(disk, 0, sizeof(disk));
+        }
+        check("ata: sector 0 read matches the disk image",
+              memcmp(disk, got, sizeof(disk)) == 0);
+    }
+
+    /* I2C: write the PMU hold-switch register, then read it back. The address
+     * is clocked by START, as on the controller; IICDS is loaded first. */
+    i2c_write(&m, IICDS, 0x73 << 1);
+    i2c_write(&m, IICSTAT, 0xf0);        /* START, transmit */
+    check("i2c: address byte reports done", (i2c_read(&m, IICCON) & 0x10) != 0);
+    i2c_write(&m, IICDS, 0x87);
+    i2c_write(&m, IICCON, 0x10);         /* register index */
+    i2c_write(&m, IICDS, 0x02);
+    i2c_write(&m, IICCON, 0x10);         /* data */
+    check("i2c: PMU register 0x87 takes the write", m.pmu[0x87] == 0x02);
+    i2c_write(&m, IICSTAT, 0xd0);        /* STOP */
+    i2c_write(&m, IICDS, 0x73 << 1);     /* select the register again */
+    i2c_write(&m, IICSTAT, 0xf0);
+    i2c_write(&m, IICDS, 0x87);
+    i2c_write(&m, IICCON, 0x10);
+    i2c_write(&m, IICSTAT, 0xd0);
+    i2c_write(&m, IICDS, (0x73 << 1) | 1);
+    i2c_write(&m, IICSTAT, 0xb0);        /* START, receive */
+    i2c_write(&m, IICCON, 0x10);         /* clock the data byte out */
+    check("i2c: PMU register 0x87 reads back", i2c_read(&m, IICDS) == 0x02);
+    i2c_write(&m, IICSTAT, 0x90);        /* STOP */
+
+    /* Timer B: count, match, assert VIC8, clear, deassert. */
+    memset(&m.tim[1], 0, sizeof(m.tim[1]));
+    m.tim[1].con = 1u << 12;
+    m.tim[1].cmd = 1;
+    m.tim[1].data0 = 100;
+    m.timer_acc = 0;
+    timer_advance(&m, 2000);
+    check("timer: DATA0 match sets INT0", (m.tim[1].con & (1u << 16)) != 0);
+    check("timer: match raises VIC0 line 8", (m.raw[0] & (1u << 8)) != 0);
+    m.tim[1].con &= ~(1u << 16);
+    timer_advance(&m, 20);
+    check("timer: cleared status drops VIC0 line 8", (m.raw[0] & (1u << 8)) == 0);
+    m.tim[1].cmd = 0;
+
+    /* PL080: channel copy, terminal count, clear. */
+    memset(m.dmac[0], 0, sizeof(m.dmac[0]));
+    m.dmac[0][0x100 / 4] = DRAM_BASE + 0x1000;   /* source */
+    m.dmac[0][0x104 / 4] = DRAM_BASE + 0x2000;   /* destination */
+    m.dmac[0][0x10C / 4] = 3;                    /* four bytes */
+    m.dmac[0][0x110 / 4] = 1;                    /* enable */
+    dma_run(&m, 0, 0);
+    check("dma: four bytes copied",
+          m.dram[0x2000] == m.dram[0x1000] &&
+          m.dram[0x2003] == m.dram[0x1003]);
+    check("dma: terminal count set", (m.dmac[0][0x04 / 4] & 1u) != 0);
+    check("dma: IRQSTATUS set and VIC0 line 16 raised",
+          (m.dmac[0][0x00 / 4] & 1u) != 0 && (m.raw[0] & (1u << 16)) != 0);
+    dev_write(DMAC0_BASE + 0x08, 4, 1);          /* INTTCCLEAR */
+    check("dma: clear drops the status and the line",
+          (m.dmac[0][0x04 / 4] & 1u) == 0 && (m.raw[0] & (1u << 16)) == 0);
+
+    printf("selftest: %s (%d failed)\n", self_fail ? "FAIL" : "PASS", self_fail);
+    return self_fail ? 1 : 0;
+}
+
+/* --- main --------------------------------------------------------------- */
+
+static void report(void)
+{
+    printf("vpod-classic: %" PRIu64 " instructions (%.1f M)\n",
+           m.insn, (double)m.insn / 1e6);
+    if (m.nunknown) {
+        printf("vpod-classic: first unmapped at instruction %" PRIu64 "\n",
+               m.fault_insn);
+    }
+    if (m.stopped) {
+        printf("vpod-classic: stopped: %s\n", m.stop_why);
+    } else {
+        printf("vpod-classic: still running\n");
+    }
+    if (m.nunknown) {
+        int i;
+
+        printf("vpod-classic: first unmapped accesses:\n");
+        for (i = 0; i < m.nunknown; i++) {
+            printf("  0x%08" PRIx32 "\n", m.unknown[i]);
+        }
+    }
+}
+
+int main(int argc, char **argv)
+{
+    const char *body = NULL, *disk = NULL;
+    double seconds = 5.0;
+    uint64_t max_insns = 0;
+    struct arm_cpu cpu;
+    struct vcpu v;
+    size_t len = 0;
+    uint8_t *img;
+    int i, selftest_only = 0;
+
+    memset(&m, 0, sizeof(m));
+    m.disk = -1;
+
+    for (i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--disk") && i + 1 < argc) {
+            disk = argv[++i];
+        } else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) {
+            seconds = atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--max-insns") && i + 1 < argc) {
+            max_insns = strtoull(argv[++i], NULL, 0);
+        } else if (!strcmp(argv[i], "--trace")) {
+            m.trace = 1;
+        } else if (!strcmp(argv[i], "--dump")) {
+            m.dump = 1;
+        } else if (!strcmp(argv[i], "--selftest")) {
+            selftest_only = 1;
+        } else if (argv[i][0] != '-') {
+            body = argv[i];
+        } else {
+            fprintf(stderr, "vpod: unknown option %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (!body && !selftest_only) {
+        fprintf(stderr, "usage: vpod-classic <body> [--disk img] "
+                "[--seconds N] [--max-insns N] [--trace] [--dump]\n"
+                "       vpod-classic --selftest [--disk img]\n");
+        return 2;
+    }
+
+    m.dram = calloc(1, DRAM_SIZE);
+    m.iram0 = calloc(1, IRAM_SIZE);
+    m.iram1 = calloc(1, IRAM_SIZE);
+    m.nor = calloc(1, KIB(1024));
+    if (!m.dram || !m.iram0 || !m.iram1 || !m.nor) {
+        fprintf(stderr, "vpod: out of memory\n");
+        return 1;
+    }
+    if (getenv("VPOD_NOR_FF")) {
+        memset(m.nor, 0xff, KIB(1024));
+    }
+    m.pmu[PMU_GPIOSTAT] = 0x02;         /* hold switch off: input allowed */
+    m.pmu[PMU_ADCS1] = (PMU_ADC_BATTERY >> 2) & 0xff;
+    m.pmu[PMU_ADCS3] = 0x80 | (PMU_ADC_BATTERY & 3);
+
+    if (disk && (m.disk = open(disk, O_RDWR)) >= 0) {
+        struct stat st;
+
+        if (fstat(m.disk, &st) == 0) {
+            m.disk_size = (uint64_t)st.st_size;
+        }
+    } else if (disk) {
+        fprintf(stderr, "vpod: %s: %s\n", disk, strerror(errno));
+    }
+
+    if (selftest_only) {
+        return selftest();
+    }
+
+    img = read_file(body, &len);
+    if (!img) {
+        return 1;
+    }
+    if (load_body(img, len) != 0) {
+        free(img);
+        return 1;
+    }
+    free(img);
+
+    memset(&cpu, 0, sizeof(cpu));
+    cur_cpu = &cpu;
+    interp_pc_ring_on = m.dump;
+    vcpu_reset(&v, VCPU_SVC | VCPU_I | VCPU_F);
+    cpu.r[15] = IRAM0_BASE;
+    cpu.r[13] = IRAM0_BASE + IRAM_SIZE;
+
+    {
+        struct interp_env env = {
+            .bus = &bus,
+            .fetch = fetch,
+            .semihost = semihost,
+            .ctx = &m,
+            .direct = NULL,
+            .need_stop = NULL,
+            .page0_alias = 0,
+            .irq_ready = NULL,
+        };
+        struct timespec t0, t1;
+        double elapsed;
+
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        for (;;) {
+            struct interp_run run = { .budget = 4096 };
+            int r;
+
+            m.stop_pc = cpu.r[15];
+            if (m.stopped) {
+                break;
+            }
+            if (max_insns && m.insn >= max_insns) {
+                note(&m, "instruction limit");
+                break;
+            }
+            r = interp_run(&v, &cpu, &env, &run);
+            m.insn += run.n;
+            timer_advance(&m, run.n);
+            if (r == INTERP_STOP) {
+                uint32_t insn = 0;
+
+                fetch(&m, cpu.r[15], &insn);
+                note(&m, "unemulated instruction 0x%08" PRIx32 " at 0x%08"
+                     PRIx32, insn, cpu.r[15]);
+                break;
+            }
+            if (r == INTERP_ERROR) {
+                note(&m, "invalid instruction at 0x%08" PRIx32, cpu.r[15]);
+                break;
+            }
+            if (vic_irq(&m) && vcpu_irq_enabled(&v)) {
+                /* The line stays asserted until the guest acks it through
+                 * VECTADDR or clears the peripheral's own status. */
+                vcpu_take_irq(&v, &cpu);
+            }
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            elapsed = (double)(t1.tv_sec - t0.tv_sec) +
+                      (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
+            if (elapsed >= seconds) {
+                note(&m, "time limit");
+                break;
+            }
+        }
+    }
+
+    report();
+    return 0;
+}
