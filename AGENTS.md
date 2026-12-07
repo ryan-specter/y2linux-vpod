@@ -245,6 +245,29 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-07 01:30 Buffy (live over Wi-Fi 192.168.1.229 and the Mac
+  192.168.1.217; lock taken for the media test and gone by the end; no binary
+  deployed): **the synced photos render on the player; opening Videos wedges
+  the guest and only a conduit stop/start recovers it.** iOpenPod 2.1.4 wrote
+  a 191,028-byte iTunesDB with 141 tracks (14 of them `.m4v` under
+  `iPod_Control/Music`), `Photos/Photo Database` (311,596 B, 240 photos, paths
+  `:Full Resolution:iOpenPod:<hash>.png`) and 418 full-resolution PNGs under
+  `Photos/Full Resolution/iOpenPod/`. The Mac's eject was honoured: the guest
+  left its "Do not disconnect." screen and returned to its own menu. **Photos
+  passed on the panel:** `Photos` now lists `Photo Library`, it drew the
+  240-photo grid, and Center on the first photo drew that photo full-screen
+  (`docs/evidence/media-sync-20261207/panel-photo-library.png`,
+  `panel-photo-open.png`). **Videos is not tested:** moving to `Videos` worked,
+  but pressing Center produced no screen change and the runner stopped
+  presenting frames (counter frozen at 7320) at 43% CPU with every later key
+  ignored; the menu frame was a held image, so the guest had wedged. Recovery:
+  `S90conduit stop` (the script's own safe-stop path), then a detached
+  `S90conduit start`; the selector is back on pid 19855
+  (`panel-recovered.png`). **Not verified:** the Videos list or playback, any
+  game (none was synced), music playback (141 tracks are listed in the DB but
+  no track was played), and whether the wedge comes from leaving the photo
+  viewer or from entering Videos - the two happened in that order.
+
 - 2026-12-07 01:10 Buffy (live over Wi-Fi 192.168.1.229 and the Mac
   192.168.1.217; read-only, no lock): **the Mac now enumerates the guest's own
   iPod and mounts its volume; the Finder device view needs Music or TV opened
@@ -253,11 +276,18 @@ what it measured.
   READ(10)/WRITE(10) (op 0x28/0x2a). On the Mac: `disk5s2` FAT32 `IPOD` mounted
   read-write, `iPod_Control/iTunes/iTunesDB` 21,056 B at 01:01 and 25,190 B at
   01:06, 39 files in `Music`, `Photos/`, `Videos/` and `Add-to-iPod/` empty, no
-  `Games` or `Games_RO` yet. The sync in progress is **iOpenPod**'s: it added
-  `iOpenPodSysInfoAuthority`, `IC-Info.sidb`, `iOpenPod/volume-icon.png` and a
-  `.bak` set beside the library. The guest panel shows its own "Do not
-  disconnect." screen (`docs/evidence/hang-20261207/panel-mac2.png`) and
-  `/data/podium/usb-present` is `computer`. **Owner-reported:** macOS shows the
+  `Games` or `Games_RO` yet. The sync in progress is **iOpenPod 2.1.4**'s: it
+  added `iOpenPodSysInfoAuthority`, `IC-Info.sidb`, `iOpenPod/volume-icon.png`
+  and a `.bak` set beside the library. By 01:10 it had moved the live iTunesDB
+  and play counts to `.bak` while it rewrote the library, so a library count
+  taken mid-sync is meaningless (the volume held 796 MB). **The guest's
+  `/data/podium/disk` is the mount point, not the volume:** while the Mac owns
+  p2, Linux cannot mount it and that path shows a stale tree from 19:30
+  (20,114-byte iTunesDB), so a guest-side write must wait for the eject; the
+  runner itself serves `/dev/mmcblk1p2` raw to the guest's USB stack. The guest
+  panel shows its own "Do not disconnect." screen
+  (`docs/evidence/hang-20261207/panel-mac2.png`) and `/data/podium/usb-present`
+  is `computer`. **Owner-reported:** macOS shows the
   device only after **Music** or **TV** has been opened. Observed:
   `AMPDeviceDiscoveryAgent` (pid 699) and the two apps' cache extensions were
   running; which process actually makes Finder claim the device was not
@@ -269,7 +299,10 @@ what it measured.
   `Photos/Photo Database` plus `Full Resolution/`; a folder of JPEGs alone
   lists nothing, and `firmware/poc/make-photos.py <photos> <disk>` writes both.
   Videos are listed only after `podium-library` indexes `.m4v`/`.mp4` entries
-  into iTunesDB. **New this pass:** `tools/journal` and its rule (above) and
+  into iTunesDB. The Mac has `python3` but no `ffmpeg`; the guest has neither,
+  so the photo database is built on the Mac from a folder of originals (thumbs
+  are skipped without ffmpeg). **New this pass:** `tools/journal` and its rule
+  (above) and
   `firmware/poc/tests/test-journal.sh` (4/4). **Not verified:** no game, photo
   or video has been synced or played yet - all three folders were empty at
   01:06Z while the sync was still in progress.
