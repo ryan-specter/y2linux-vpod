@@ -1,0 +1,13 @@
+id = "hwprobe"
+name = "HW Probe"
+description = "Read-only S5L8702 MMIO snapshotter, logic-analyzer ring, and USB Charge-Only mode controller."
+version = "0.1.0"
+author = "vPod"
+license = "GPL-3.0-only"
+api = "2.4"
+stability = "alpha"
+category = "system"
+
+[[module]]
+name = "main"
+trigger = "always"

@@ -244,6 +244,79 @@ the end of a session: a later agent must be able to see what ran, when, and
 what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
+- 2026-12-07 21:30 Buffy (host only; **no live action this pass**: the attached
+  Classic was unplugged at 21:15 and is still absent, and the Y2 is in the
+  MediaTek preloader with no SSH): the Classic instrument is now an extension
+  plus a host tool, not a bench harness. `tools/classic-hwprobe` builds
+  `hwprobe.rvx` (sha256 `df4e30ea…`, 5,188 B, md5
+  `747562449ddc2998911d3f5b7cf3822b`): it answers EP0 vendor requests
+  `0xD0` PING (40-byte info: magic "VPOD", 1 MHz timestamp, ring level,
+  dropped count, trace mask, peek cursor, snapshot address/size/count),
+  `0xD1` SET_ADDR, `0xD2` PEEK (64 bytes, read-only, refuses any range that
+  contains a read-to-clear register), `0xD3` DRAIN_RING (two 24-byte events)
+  and `0xD4` CONTROL (snapshot, trace mask, clear, charge-only, flush). It
+  binds the vendor-read and no-data setup sites, logs each setup packet, and
+  declines `SET_CONFIGURATION(1)` while charge-only is set so config 1 (mass
+  storage) never enumerates and configuration 2 plus EP0 stay live. Charge-only
+  is set by `mode.txt`, the Settings row, or a live `0xD4`; a flush writes
+  `snapshot.bin`/`trace.bin` in its data folder and also runs before the OS
+  releases the volumes for disk mode. `tools/classic-probe` drives it
+  (ping/peek/snapshot/stream/mode/control/pull/install). Fixed in this pass:
+  the trace header counted unread events while writing fewer, the flush did
+  not consume what it wrote, PEEK could read a data FIFO or cleared interrupt,
+  and the display hook returned the log call's value instead of Apple's.
+  Checks: `make -C tools/classic-hwprobe check` PASS,
+  `firmware/poc/tests/test-hwprobe.sh` PASS, `tools/hwmap check` 119 rows 0
+  defects, `tools/hwmap doc` regenerated. **Not deployed:** an earlier build
+  (sha256 `e59f9689…`, 5,072 B) sits in the unit's `Reprise/Extensions` from
+  20:49; the rebuilt `df4e30ea…` could not be copied because the unit was
+  unplugged, so the running OS predates both. Next: reconnect, `classic-probe
+  install`, reboot into RepriseOS (extensions load at start), then
+  `classic-probe ping` must return magic `VPOD`; only then are charge-only and
+  the snapshot/trace paths verified on hardware. The Y2 half is blocked
+  outside this work: it enumerated `0e8d:2000 MT65xx Preloader` at 21:16 and
+  has no USB network or Wi-Fi SSH; no flash was attempted here.
+- 2026-12-07 19:23 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
+  classic-truth` taken and **released**; **deployed** `/usr/bin/podium-emulator`,
+  `/data/podium/bin/podium-emulator` and
+  `/data/iridium/overlay/usr/bin/podium-emulator` md5
+  `13fef4e5ae37ecc6ce5bc0d85e8cd413` with the overlay `MANIFEST` line 7 rewritten
+  to its sha256 `0196d3c3…` (rollback `/data/podium/bin/podium-emulator.prev`),
+  and the instrumented runner to `/data/podium/guest/runner-y2` and
+  `/data/podium/bin/runner-y2` md5 `e26505cedf2655dd24532b3a609a260f`): **the
+  reason `reprise` showed the Video firmware was a stale front end, not the mode
+  file — the installed `podium-emulator` carried no Classic support at all, so
+  the Classic branch could not run and the run booted `guest/osos.bin` on the
+  PP5022 model.** Measured before the fix: the runner's own command line was
+  `runner-y2 /data/podium/guest/osos.bin`, `IPOD_HWVR=0x000b0010`, PP5022 DRAM at
+  `0x10000000`; `strings /usr/bin/podium-emulator` held zero occurrences of
+  `Classic 2.0.5`/`reprise`. After deploying the current build with
+  `PODIUM_MODE=reprise` the same check reads
+  `runner-y2 /data/podium/guest/classic/reprise.bin`, `VPOD_MACHINE=classic`,
+  `IPOD_HWVR=0x00130300`, `/memfd:s5l_dram` at `0x08000000`, and the front end
+  paints its own "Starting RepriseOS / OS 2.0.5" splash: **the Classic machine
+  boots the Classic 2.0.5 body.** What that guest then does is measured, not
+  assumed: it writes the LCD block (`0x38300000`), the DISP layers
+  (`0x38900000`), DMAC0 channel setups and the wheel scan, takes 24,839 IRQs in
+  24 s (VIC0 lines 8/16/21), and then sleeps in the WFI idle at `0x22003b6c`
+  (`mcr p15,0,r0,c7,c0,4`) for the rest of the run. Nothing in 64 MiB of DRAM
+  changes over 6 s and no panel pixel is ever written, so the OS is not
+  rendering: open item 0 in `docs/CLASSIC-6G.md`, untouched by this fix. New
+  instrument, kept and bounded: `VPOD_TRACE` now logs one `s5l8702 rd 0x… -> 0x…`
+  line per distinct peripheral address (with `(not modelled)` when the machine
+  has no register there) and one `s5l8702 ata wr +0x… <= 0x…` line per task-file
+  store, because the task file is byte wide and those stores bypassed the
+  word-level write trace. With them the boot's whole disk traffic is
+  `+0x00`=1, `+0x00`=0, `+0x0C`=1, `+0x0C`=0, `+0x00`=1, `+0x18`=0x40, then no
+  status read and no command — the wait after that config write is the named
+  next step. Checks: `tools/build-poc.sh` rc=0 (twice), deployed md5s read back
+  from the unit, `tools/test-vpod-classic.sh` PASS (58 self-test checks), player
+  left sane (conduit 21108, no guest, `drive-in-use` present, lock removed, 64.7
+  MB free). **Not verified:** any Classic frame on the panel, and therefore none
+  of the four Video-path features (wheel, audio, fast navigation, USB
+  passthrough) is exercised on the Classic path; the wheel controller does answer
+  the driver's scan (`+0x18` read `0x8000023a`), but that is a register value, not
+  a working wheel.
 - 2026-12-07 16:50 Buffy (host analysis plus live runs on the player over Wi-Fi
   192.168.1.229; lock `buffy reprise-gate` taken and **released**; **deployed**
   `/usr/bin/podium-emulator` md5 `6d7d7b671481cfad81f41b0254bcd232` and
