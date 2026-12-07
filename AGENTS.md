@@ -4175,3 +4175,14 @@ The payload's `r6` is a word from the OS's table walk (`ldr r6,[r0],#4` at
 to rebase. With both fixed a 30 M run completes with 689 IRQs and the guest
 finishes boot into its idle loop at IRAM `0x22003b70` (`mcr p15,c7,c0,4`, wait
 for interrupt). Next: model WFI so the idle loop sleeps and the timers deliver.
+
+The guest parks in `mcr p15,0,r0,c7,c0,4` (WFI) at IRAM `0x22003b70` with
+CPSR `0x60000000` (IRQs enabled) and timer1 armed (CON `0x1040` = INT_EN,
+DATA0 6000 ECLK = 500 us). It was not blocked: the core was busy-executing the
+loop's nops, so 30 M instructions bought 689 ticks. `cp15_op` now decodes WFI and
+`wfi_sleep` advances the timers to the next match without charging the
+instruction budget, and `irq_ready` ends a batch at the wait when a line is
+pending. Results: 30 M run → 35,532 IRQs / 1.39 G idle cycles; `--seconds 15` →
+1.91 M IRQs and stop reason `time limit`; the 10 M milestone reads 288 instead of
+189 because delivery is no longer delayed by a batch. `VPOD_TIMERS=1` dumps the
+CPSR, VIC and timer state at the end of a run. Next wall is events, not time.

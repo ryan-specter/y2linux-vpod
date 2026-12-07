@@ -291,6 +291,72 @@ if [ -f "$cache/reprise.body" ]; then
     esac
 fi
 
+# The guest finishes bringing itself up and parks in its own idle loop at IRAM
+# 0x22003b70: mcr p15,0,r0,c7,c0,4 (wait for interrupt) inside a backward
+# branch, with IRQs enabled (CPSR I=0) and timer 1 armed (CON bit 12, compare
+# 6000 ECLK ticks = 500 us). Busy-executing that loop made the instruction
+# budget the only clock the machine had. WFI now sleeps the way the core does:
+# the timers advance and the core wakes on the line, so the guest covers real
+# time and the interrupt path runs into the thousands rather than the hundreds.
+if [ -f "$cache/reprise.body" ]; then
+    set -- --seconds 3 --bootinfo --flat --dump --servicemap
+    [ -f "$disk" ] && set -- "$@" --disk "$disk"
+    VPOD_STORE_WATCH=0x38e02008 VPOD_STORE_RANGE=0x3c700020:4 \
+        "$tmp/vpod-classic" "$cache/reprise.body" "$@" \
+        >"$tmp/idle.out" 2>"$tmp/idle.err" || true
+    wirq=$(sed -n 's/^vpod-classic: IRQs taken \([0-9][0-9]*\).*/\1/p' "$tmp/idle.out")
+    wstop=$(sed -n 's/^vpod-classic: stopped: \(.*\)/\1/p' "$tmp/idle.out")
+    wsleep=$(sed -n 's/^vpod-classic: WFI sleeps \([0-9][0-9]*\).*/\1/p' "$tmp/idle.out")
+    wread=$(sed -n 's/^  0x38e00f00  4B read *\([0-9][0-9]*\).*/\1/p' "$tmp/idle.out" | head -1)
+    wack=$(sed -n 's/^  0x38e02008  4B write *\([0-9][0-9]*\).*/\1/p' "$tmp/idle.out" | head -1)
+    wclr=$(sed -n 's/^  0x38e00f00  4B write *\([0-9][0-9]*\).*/\1/p' "$tmp/idle.out" | head -1)
+    echo "test-vpod-classic: reprise idle: stopped ${wstop:-none}, IRQs ${wirq:-none}, WFI sleeps ${wsleep:-none}, source reads ${wread:-none}, acks ${wack:-none}, clears ${wclr:-none}"
+
+    if [ "${wstop:-}" != "time limit" ]; then
+        echo "test-vpod-classic: FAIL the WFI run did not end on its time limit (\"${wstop:-nothing}\")"
+        fail=1
+    fi
+    if [ -z "${wirq:-}" ] || [ "$wirq" -le 10000 ]; then
+        echo "test-vpod-classic: FAIL the sleeping guest took ${wirq:-0} IRQs, still in the hundreds"
+        fail=1
+    fi
+    if [ -z "${wsleep:-}" ] || [ "$wsleep" -le 10000 ]; then
+        echo "test-vpod-classic: FAIL the core slept ${wsleep:-0} times, so WFI is not modelled"
+        fail=1
+    fi
+    for w in "$wread" "$wack" "$wclr"; do
+        if [ -z "$w" ] || [ "$w" -le 10000 ]; then
+            echo "test-vpod-classic: FAIL per-source servicing is still in the hundreds (reads $wread, acks $wack, clears $wclr)"
+            fail=1
+        fi
+    done
+    # One interrupt can be in flight when the run is cut off, so the ack count
+    # may lead the source clear by one; more than that is a lost acknowledge.
+    if [ "$(( ${wread:-0} - ${wack:-0} ))" -gt 1 ] ||
+        [ "$(( ${wack:-0} - ${wread:-0} ))" -gt 1 ] ||
+        [ "$(( ${wack:-0} - ${wclr:-0} ))" -gt 1 ] ||
+        [ "$(( ${wclr:-0} - ${wack:-0} ))" -gt 1 ]; then
+        echo "test-vpod-classic: FAIL the interrupt contract broke: reads $wread, acks $wack, clears $wclr"
+        fail=1
+    fi
+    if ! grep -q 'store 4@0x38e02008' "$tmp/idle.err"; then
+        echo "test-vpod-classic: FAIL VPOD_STORE_WATCH did not see the interrupt acknowledge"
+        fail=1
+    fi
+    if ! grep -q 'first store into 0x3c700020' "$tmp/idle.err"; then
+        echo "test-vpod-classic: FAIL VPOD_STORE_RANGE did not see the timer status clear"
+        fail=1
+    fi
+    if ! grep -q 'before the time limit' "$tmp/idle.err"; then
+        echo "test-vpod-classic: FAIL the pc ring was not dumped for the time-limited run"
+        fail=1
+    fi
+    if grep -q 'unmapped fetch' "$tmp/idle.err"; then
+        echo "test-vpod-classic: FAIL the sleeping guest fetched unmapped memory"
+        fail=1
+    fi
+fi
+
 if [ -f "$cache/osos-2.0.5.body" ]; then
     set -- --max-insns 18930000 --bootinfo --flat
     [ -f "$disk" ] && set -- "$@" --disk "$disk"

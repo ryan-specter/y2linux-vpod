@@ -125,14 +125,23 @@
 #define VIC_VECTADDR   0x100u
 #define VIC_VECTCNTL   0x200u
 
-/* ATA controller register offsets (S5L8702). */
-#define ATA_IRQSTAT    0x00u
-#define ATA_IRQMASK    0x04u
+/* ATA controller register offsets (S5L8702). The block is not a task file at
+ * +0: control is 0x00 (bit 0 enable, bit 1 clocked down), the soft reset is
+ * 0x0c, the interrupt latch 0x10 (write one to clear, 0x14 its mask), and the
+ * device registers start at 0x54. The boot writes exactly these (0x18 CFG,
+ * 0x0c SWRST twice, 0x00 CONTROL) and nothing else happens, so a map that
+ * puts the latch at 0x00 answers the driver's enable read with a zero and the
+ * disk is never probed at all. */
+#define ATA_CONTROL    0x00u
+#define ATA_STATUS     0x04u
 #define ATA_COMMAND    0x08u
-#define ATA_CONTROL    0x0Cu
-#define ATA_TBUF_START 0x20u
-#define ATA_XFR_NUM    0x24u
-#define ATA_SBUF_START 0x28u
+#define ATA_SWRST      0x0Cu
+#define ATA_IRQSTAT    0x10u
+#define ATA_IRQMASK    0x14u
+#define ATA_CFG        0x18u
+#define ATA_XFR_NUM    0x34u
+#define ATA_TBUF_START 0x3Cu
+#define ATA_SBUF_START 0x44u
 #define ATA_PIO_DTR    0x54u
 #define ATA_PIO_FED    0x58u
 #define ATA_PIO_SCR    0x5Cu
@@ -208,6 +217,8 @@ struct classic {
                  * 0x3c700100, which is channel 8's CON. */
     uint32_t tstat;
     uint64_t timer_acc;      /* ECLK ticks, scaled */
+    uint64_t wfi_sleeps;     /* WFI instructions the core slept through */
+    uint64_t idle_cycles;    /* cycles the core slept, not instructions */
 
     /* I2C */
     uint32_t iiccon, iicstat, iicadd, iicds, iicstat2, iicunk14, iicunk18;
@@ -218,9 +229,13 @@ struct classic {
 
     /* ATA */
     uint32_t ata_reg[0x100 / 4];
-    uint8_t ata_sec[512];
+    /* The Classic's disk has 4096-byte logical sectors: its partition table
+     * counts them (the FAT32 volume begins at LBA 23381, byte 95,768,576).
+     * IDENTIFY itself is still one 512-byte block, hence ata_len. */
+    uint8_t ata_sec[4096];
+    uint32_t ata_len;
     uint32_t ata_pos;
-    uint8_t ata_out[512];
+    uint8_t ata_out[4096];
     uint32_t ata_outpos;
     int ata_read, ata_drq;
     uint32_t ata_lba, ata_nsec;
@@ -482,6 +497,10 @@ static int ram_write(struct classic *c, uint32_t a, int size, uint32_t v)
 /* One MCR/MRC. Returns 1 when the instruction executed, 0 when this machine
  * has no model for that coprocessor or register (the interpreter then stops
  * and the caller reports the instruction and its pc). */
+static uint32_t vic_irq(struct classic *c);
+static void timer_advance(struct classic *c, uint32_t insns);
+static void wfi_sleep(struct classic *c);
+
 static int cp15_op(void *ctx, struct arm_cpu *c, uint32_t insn)
 {
     struct classic *cl = ctx;
@@ -517,7 +536,15 @@ static int cp15_op(void *ctx, struct arm_cpu *c, uint32_t insn)
     case 3: reg = &cl->cp15.dacr; break;
     case 5: reg = &cl->cp15.fsr[op2 & 1u]; break;
     case 6: reg = &cl->cp15.far[op2 & 1u]; break;
-    case 7:                     /* cache maintenance: accepted, no effect */
+    case 7:                     /* cache maintenance, and WFI */
+        if (!read && op1 == 0 && op2 == 4 && crm == 0) {
+            wfi_sleep(cl);
+            handled = 1;
+            break;
+        }
+        val = 0;
+        handled = 1;
+        break;
     case 8:                     /* TLB maintenance: accepted, no effect */
         val = 0;
         handled = 1;
@@ -591,6 +618,16 @@ static uint32_t vic_irq(struct classic *c)
         vic_raise(c, 0, 31);
     }
     return vic_status(c, 0);
+}
+
+/* The interpreter asks this before it runs the rest of a batch past a
+ * privileged instruction. While the core sleeps at WFI the pending line is the
+ * reason to stop: the batch ends there and the main loop takes the interrupt,
+ * instead of executing the idle loop's nops first and delaying the wakeup. */
+static int irq_ready_cb(void *ctx)
+{
+    (void)ctx;
+    return vic_irq(&m) != 0;
 }
 
 /* Highest-priority enabled source with a vector programmed, or -1. */
@@ -800,6 +837,47 @@ static void timer_advance(struct classic *c, uint32_t insns)
     }
 }
 
+/* WFI (mcr p15,0,Rd,c7,c0,4): the core stops until an interrupt. Real silicon
+ * retires no instructions while it waits, so the timers are advanced here and
+ * the instruction budget is not charged; the guest's own time still passes,
+ * which is what makes thousands of ticks reachable instead of the idle loop
+ * consuming the run. Bounded per call so a guest parked with every timer
+ * stopped still returns to a deliverable state. */
+static void wfi_sleep(struct classic *c)
+{
+    int i, pass;
+
+    c->wfi_sleeps++;
+    for (pass = 0; pass < 64 && !vic_irq(c); pass++) {
+        uint64_t soonest = 0, step;
+
+        for (i = 0; i < 8; i++) {
+            uint32_t limit = c->tim[i].data0;
+            uint64_t ticks;
+
+            if (!(c->tim[i].cmd & 1) || limit == 0) {
+                continue;
+            }
+            ticks = limit > c->tim[i].cnt ? limit - c->tim[i].cnt : 1;
+            step = ticks * (uint64_t)((c->tim[i].pre & 0xff) + 1) * 20u / 3u;
+            if (!step) {
+                step = 1;
+            }
+            if (!soonest || step < soonest) {
+                soonest = step;
+            }
+        }
+        if (!soonest) {
+            soonest = 20;       /* no channel running: one ECLK tick */
+        }
+        if (soonest > 400000u) {
+            soonest = 400000u;  /* a 0xffffffff compare is not a wakeup */
+        }
+        c->idle_cycles += soonest;
+        timer_advance(c, (uint32_t)soonest);
+    }
+}
+
 static uint32_t timer_read(struct classic *c, uint32_t off, int *handled)
 {
     int ch = (int)(off / TIMER_STRIDE);
@@ -998,6 +1076,7 @@ static void i2c_write(struct classic *c, uint32_t off, uint32_t val)
 static void ata_irq_set(struct classic *c)
 {
     c->ata_irq = 1;
+    c->ata_reg[ATA_IRQSTAT / 4] |= 1u;   /* command-complete latch */
     vic_raise(c, 0, 29);
 }
 
@@ -1011,12 +1090,12 @@ static void ata_status(struct classic *c, uint32_t *st)
 
 static void ata_load_sector(struct classic *c)
 {
-    off_t off = (off_t)c->ata_lba * 512;
+    off_t off = (off_t)c->ata_lba * 4096;
 
+    c->ata_len = 4096;
     memset(c->ata_sec, 0, sizeof(c->ata_sec));
-    if (c->disk >= 0 && off >= 0 && (uint64_t)off + 512 <= c->disk_size) {
-        if (pread(c->disk, c->ata_sec, sizeof(c->ata_sec), off) !=
-            (ssize_t)sizeof(c->ata_sec)) {
+    if (c->disk >= 0 && off >= 0 && (uint64_t)off + 4096 <= c->disk_size) {
+        if (pread(c->disk, c->ata_sec, 4096, off) != 4096) {
             memset(c->ata_sec, 0, sizeof(c->ata_sec));
         }
     }
@@ -1026,10 +1105,11 @@ static void ata_load_sector(struct classic *c)
 static void ata_identify(struct classic *c)
 {
     uint16_t *w = (uint16_t *)c->ata_sec;
-    uint32_t sectors = (uint32_t)(c->disk_size / 512);
+    uint32_t sectors = (uint32_t)(c->disk_size / 4096);
     const char *model = "vPod Classic Disk";
     int i;
 
+    c->ata_len = 512;               /* IDENTIFY is one 512-byte block */
     memset(c->ata_sec, 0, sizeof(c->ata_sec));
     for (i = 0; i < 20 && model[i]; i += 2) {
         w[27 + i / 2] = (uint16_t)model[i] |
@@ -1038,6 +1118,11 @@ static void ata_identify(struct classic *c)
     w[49] = 1 << 9;                      /* LBA supported */
     w[60] = (uint16_t)sectors;
     w[61] = (uint16_t)(sectors >> 16);
+    /* 4096-byte logical sectors: word 106 bits 14:13 (multiple logical
+     * sectors per physical sector, size above 256 words) and the size in
+     * words at 117, the pairing a 4K-native ATA device reports. */
+    w[106] = 0x6000;
+    w[117] = 4096 / 2;
     /* shortcut: 28-bit LBA only; add LBA48 (word 83 bit 14) together with
      * the high task-file registers, when an image above 128 GiB matters. */
     c->ata_pos = 0;
@@ -1047,6 +1132,10 @@ static void ata_identify(struct classic *c)
 
 static void ata_command(struct classic *c, uint32_t cmd)
 {
+    /* VPOD_ATA_TRACE: name every command, LBA and count, so a boot that
+     * never reads the disk can be told from one that reads the wrong place. */
+    int ata_trace = getenv("VPOD_ATA_TRACE") != NULL;
+
     c->ata_lba = (c->ata_reg[ATA_PIO_LLR / 4] & 0xff) |
                  ((c->ata_reg[ATA_PIO_LMR / 4] & 0xff) << 8) |
                  ((c->ata_reg[ATA_PIO_LHR / 4] & 0xff) << 16) |
@@ -1054,6 +1143,10 @@ static void ata_command(struct classic *c, uint32_t cmd)
     c->ata_nsec = c->ata_reg[ATA_PIO_SCR / 4] & 0xff;
     if (c->ata_nsec == 0) {
         c->ata_nsec = 256;
+    }
+    if (ata_trace) {
+        fprintf(stderr, "ata: command %02" PRIx32 " lba %u count %u\n",
+                cmd, c->ata_lba, c->ata_nsec);
     }
     switch (cmd) {
     case 0xEC:
@@ -1089,12 +1182,33 @@ static void ata_command(struct classic *c, uint32_t cmd)
     ata_irq_set(c);
 }
 
+/* VPOD_ATA_TRACE also names the control-path register values, so a probe that
+ * stops before any command can be read back as the sequence it was. */
+static int ata_tr(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        on = getenv("VPOD_ATA_TRACE") != NULL;
+    }
+    return on;
+}
+
 static uint32_t ata_read_reg(struct classic *c, uint32_t off)
 {
-    uint32_t st;
+    uint32_t st, v;
 
     switch (off) {
-    case ATA_IRQSTAT: return c->ata_irq ? 1u : 0u;
+    case ATA_CONTROL:
+        /* Bit 1 is the clock-down status: it reads set as soon as the block is
+         * disabled, which is the condition a power-down loop spins on. */
+        v = (c->ata_reg[0] & 1u) ? (c->ata_reg[0] & ~2u)
+                                : (c->ata_reg[0] | 2u);
+        if (ata_tr()) {
+            fprintf(stderr, "ata: rd +0x00 = 0x%08" PRIx32 "\n", v);
+        }
+        return v;
+    case ATA_IRQSTAT: return c->ata_reg[ATA_IRQSTAT / 4];
     case ATA_IRQMASK: return c->ata_reg[ATA_IRQMASK / 4];
     case ATA_PIO_FED: return 0;
     case ATA_PIO_CSD:
@@ -1102,7 +1216,9 @@ static uint32_t ata_read_reg(struct classic *c, uint32_t off)
         ata_status(c, &st);
         return st;
     case ATA_PIO_READY:
-        return 1;
+        /* Bit 1: a cycle may always start, because the model completes inside
+         * the access that begins it. Bit 0: a data word is waiting. */
+        return 2u | ((c->ata_read && c->ata_drq) ? 1u : 0u);
     case ATA_PIO_RDATA: {
         uint32_t v = 0;
 
@@ -1114,7 +1230,7 @@ static uint32_t ata_read_reg(struct classic *c, uint32_t off)
             ((uint32_t)c->ata_sec[c->ata_pos + 2] << 16) |
             ((uint32_t)c->ata_sec[c->ata_pos + 3] << 24);
         c->ata_pos += 4;
-        if (c->ata_pos >= 512) {
+        if (c->ata_pos >= c->ata_len) {
             if (--c->ata_nsec == 0) {
                 c->ata_drq = 0;
             } else {
@@ -1131,10 +1247,32 @@ static uint32_t ata_read_reg(struct classic *c, uint32_t off)
 
 static void ata_write_reg(struct classic *c, uint32_t off, uint32_t val)
 {
+    if (ata_tr()) {
+        fprintf(stderr, "ata: wr +0x%02" PRIx32 " = 0x%08" PRIx32 "\n", off,
+                val);
+    }
     switch (off) {
+    case ATA_CONTROL:
+        c->ata_reg[0] = val & 3u;
+        if (!(val & 1u)) {
+            c->ata_drq = 0;             /* disabled: no data window */
+        }
+        break;
+    case ATA_SWRST:
+        c->ata_reg[ATA_SWRST / 4] = val;
+        if (val & 1u) {
+            c->ata_drq = 0;
+            c->ata_read = 0;
+            c->ata_reg[ATA_IRQSTAT / 4] = 0;
+            c->raw[0] &= ~(1u << 29);
+        }
+        break;
     case ATA_IRQSTAT:
-        c->ata_irq = 0;
-        c->raw[0] &= ~(1u << 29);
+        c->ata_reg[ATA_IRQSTAT / 4] &= ~val;
+        if (!c->ata_reg[ATA_IRQSTAT / 4]) {
+            c->ata_irq = 0;
+            c->raw[0] &= ~(1u << 29);
+        }
         break;
     case ATA_IRQMASK:
         c->ata_reg[off / 4] = val;
@@ -1162,11 +1300,11 @@ static void ata_write_reg(struct classic *c, uint32_t off, uint32_t val)
         c->ata_out[c->ata_outpos++] = (uint8_t)(val >> 8);
         c->ata_out[c->ata_outpos++] = (uint8_t)(val >> 16);
         c->ata_out[c->ata_outpos++] = (uint8_t)(val >> 24);
-        if (c->ata_outpos >= 512) {
-            off_t o = (off_t)c->ata_lba * 512;
+        if (c->ata_outpos >= 4096) {
+            off_t o = (off_t)c->ata_lba * 4096;
 
-            if (c->disk >= 0 && (uint64_t)o + 512 <= c->disk_size) {
-                if (pwrite(c->disk, c->ata_out, 512, o) != 512) {
+            if (c->disk >= 0 && (uint64_t)o + 4096 <= c->disk_size) {
+                if (pwrite(c->disk, c->ata_out, 4096, o) != 4096) {
                     fprintf(stderr, "vpod: disk write failed: %s\n",
                             strerror(errno));
                 }
@@ -2415,16 +2553,17 @@ static int selftest(void)
     }
     check("ata: IDENTIFY word 49 has LBA support (0x0200)",
           got[98] == 0x00 && got[99] == 0x02);
-    check("ata: IDENTIFY word 60 is the low sector count",
-          got[120] == (uint8_t)((m.disk_size / 512) & 0xff) &&
-          got[121] == (uint8_t)((m.disk_size / 512) >> 8));
+    check("ata: IDENTIFY word 60 counts 4 KiB sectors",
+          got[120] == (uint8_t)((m.disk_size / 4096) & 0xff) &&
+          got[121] == (uint8_t)((m.disk_size / 4096) >> 8));
 
-    if (m.disk >= 0) {
-        uint8_t disk[512];
-
-        ata_write_reg(&m, ATA_PIO_LLR, 0);
-        ata_write_reg(&m, ATA_PIO_LMR, 0);
-        ata_write_reg(&m, ATA_PIO_LHR, 0);
+    if (m.disk >= 0 && m.disk_size >= (uint64_t)23382 * 4096) {
+        /* The Classic's partition table addresses 4096-byte sectors: LBA
+         * 23381 is the FAT32 volume's boot sector. Reading it through the
+         * task file proves the translation the guest's mount depends on. */
+        ata_write_reg(&m, ATA_PIO_LLR, 23381 & 0xff);
+        ata_write_reg(&m, ATA_PIO_LMR, (23381 >> 8) & 0xff);
+        ata_write_reg(&m, ATA_PIO_LHR, (23381 >> 16) & 0xff);
         ata_write_reg(&m, ATA_PIO_DVR, 0);
         ata_write_reg(&m, ATA_PIO_SCR, 1);
         ata_write_reg(&m, ATA_PIO_CSD, 0x20);
@@ -2435,12 +2574,9 @@ static int selftest(void)
             got[i + 2] = (uint8_t)(v >> 16);
             got[i + 3] = (uint8_t)(v >> 24);
         }
-        memset(disk, 0, sizeof(disk));
-        if (pread(m.disk, disk, sizeof(disk), 0) != (ssize_t)sizeof(disk)) {
-            memset(disk, 0, sizeof(disk));
-        }
-        check("ata: sector 0 read matches the disk image",
-              memcmp(disk, got, sizeof(disk)) == 0);
+        check("ata: LBA 23381 x 4 KiB is the FAT32 boot sector",
+              got[510] == 0x55 && got[511] == 0xaa &&
+              memcmp(got + 0x52, "FAT32   ", 8) == 0);
     }
 
     /* I2C: write the PMU hold-switch register, then read it back. The address
@@ -2781,10 +2917,43 @@ static void mmu_summary(void)
     }
 }
 
+/* VPOD_TIMERS=1 prints the interrupt path at the end of a run. A guest parked
+ * in a wait-for-interrupt loop looks the same whether a source this machine
+ * never raises is missing, the guest stopped its own timer, or the core has
+ * IRQs masked, and the three need different fixes. */
+static void dump_irq_state(void)
+{
+    int i;
+
+    if (!getenv("VPOD_TIMERS")) {
+        return;
+    }
+    fprintf(stderr, "vpod: cpsr 0x%08" PRIx32 " I=%d F=%d\n",
+            cur_cpu ? cur_cpu->cpsr : 0,
+            cur_cpu ? (int)((cur_cpu->cpsr >> 7) & 1) : 0,
+            cur_cpu ? (int)((cur_cpu->cpsr >> 6) & 1) : 0);
+    fprintf(stderr, "vpod: vic0 raw 0x%08" PRIx32 " enable 0x%08" PRIx32
+            " select 0x%08" PRIx32 "\n", m.raw[0], m.vic[0][0x10 / 4],
+            m.vic[0][0x0C / 4]);
+    fprintf(stderr, "vpod: vic1 raw 0x%08" PRIx32 " enable 0x%08" PRIx32 "\n",
+            m.raw[1], m.vic[1][0x10 / 4]);
+    for (i = 0; i < 8; i++) {
+        fprintf(stderr, "vpod: timer%d con 0x%08" PRIx32 " cmd %" PRIu32
+                " data0 %" PRIu32 " pre %" PRIu32 " cnt %" PRIu32 "\n", i,
+                m.tim[i].con, m.tim[i].cmd, m.tim[i].data0,
+                m.tim[i].pre & 0xff, m.tim[i].cnt);
+    }
+}
+
 static void report(void)
 {
     printf("vpod-classic: %" PRIu64 " instructions (%.1f M)\n",
            m.insn, (double)m.insn / 1e6);
+    if (m.wfi_sleeps) {
+        printf("vpod-classic: WFI sleeps %" PRIu64 ", idle cycles %" PRIu64
+               " (cycles the core slept, not instructions)\n",
+               m.wfi_sleeps, m.idle_cycles);
+    }
     if (m.nunknown) {
         printf("vpod-classic: first unmapped access at instruction %" PRIu64 "\n",
                m.unmapped_insn);
@@ -3049,7 +3218,7 @@ int main(int argc, char **argv)
             .direct = NULL,
             .need_stop = NULL,
             .page0_alias = 0,
-            .irq_ready = NULL,
+            .irq_ready = irq_ready_cb,
         };
         struct timespec t0, t1;
         double elapsed;
@@ -3115,11 +3284,18 @@ int main(int argc, char **argv)
                       (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
             if (elapsed >= seconds) {
                 note(&m, "time limit");
+                /* A time-limited run is now the useful one (the guest sleeps
+                 * through its idle loop), so the ring is worth dumping for it
+                 * as well and not only for an unemulated instruction. */
+                if (m.dump) {
+                    dump_pc_ring("the time limit");
+                }
                 break;
             }
         }
     }
 
+    dump_irq_state();
     report();
     return 0;
 }

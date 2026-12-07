@@ -459,3 +459,54 @@ clear at `0x38e02008` written 689 — against 189 for each at the 10 M milestone
 finished bringing itself up and is idle. That is the next thing to model — the
 machine executes the idle loop instead of sleeping and letting its timers raise
 the next interrupt.
+
+### The idle wall was WFI, and the machine was burning the budget in it
+
+**What the guest is doing at `0x22003b70`.** The loop is
+`0x22003b64..0x22003b80`: four `mov r0,r0` slots, then
+`mcr p15,0,r0,c7,c0,4` at `0x22003b70` (wait for interrupt), four more nops and
+`b` back into the pair. At the stop the core state says the wait is honest and
+deliverable:
+
+    CPSR          0x60000000   I=0 F=0, IRQs and FIQs enabled
+    VIC0 enable   0x21a3010f   raw 0x00000000
+    timer1 CON    0x00001040   bit 12 INT_EN set, CMD 3 (run + manual update)
+    timer1 DATA0  6000         ECLK ticks, i.e. 500 us at 12 MHz
+    timer1 CNT    4284         running, wrapping at the compare
+
+So the guest is not masked and not blocked: one timer channel at 2 kHz is the
+only wakeup it expects while idle, and it is armed.
+
+**Why nothing happened anyway.** The core spent whole 4096-instruction batches
+executing that loop's nops, and the tick arrived every
+`6000 * 20 / 3` = 40,000 instructions, so the run's 30 M budget bought 689 ticks
+and no guest time to speak of: the instruction counter, not the guest's clock,
+was what ended the run.
+
+**The fix is the hardware's behaviour.** `mcr p15,0,r0,c7,c0,4` is now decoded in
+`cp15_op` (op1 0, op2 4, crm 0, a write) and calls `wfi_sleep`, which advances
+the timers to the earliest scheduled match and returns — the core is asleep, so
+no instruction is retired and none is charged to the budget, exactly as the
+silicon does. The interpreter's `irq_ready` hook is wired to the VIC line, so a
+batch ends at the wait when an interrupt is pending and the main loop takes it
+there and then instead of finishing the batch first.
+
+**What that buys.** With the machine no longer spinning:
+
+- `--max-insns 30000000`: **35,532 IRQs**, WFI sleeps 35,198, 1,393,691,462 idle
+  cycles (~17.8 s of guest time), VIC reads 35,531, acks 35,531, clears 35,531.
+- `--seconds 15`: **1,906,710 IRQs**, 783.9 M instructions, stop reason
+  **time limit**, reads 1,906,710 / acks 1,906,709 / clears 1,906,709.
+- The 10 M milestone moves from 189 to 288 interrupts for the same budget,
+  because a pending line is no longer held off until the end of a batch.
+
+The interrupt contract still holds at the new depth: one `0x38e00f00` read, one
+`0x38e02008` acknowledge and one `0x38e00f00` write per interrupt, with at most
+one in flight when a run is cut off.
+
+**What is left.** The guest is now time-driven but still has nothing to do
+between ticks: it is idle at its own idle task, servicing the 2 kHz tick, and
+`VPOD_TIMERS=1` shows the timer's status being cleared every time
+(`0x3c700020` written once per tick). The next wall is therefore not time but
+events — the click wheel and the render pump, whose signalled line 18 owner is
+still unmodelled.
