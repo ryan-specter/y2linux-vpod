@@ -270,9 +270,10 @@ what it measured.
   after all of it: 4.0 billion instructions (~100 s of guest time), 102,415
   interrupts, zero panel frames, zero ATA commands, zero `guest:` log lines** —
   the boot finishes peripheral init and idles at `0x22003b70`. The named next
-  step is open item 0 in `docs/CLASSIC-6G.md`: model one of the peripherals the
-  boot probes and this machine answers with zeros (SHA1 `0x38000000`, USB OTG
-  `0x38400000`, display `0x38900000`) and watch for the first `guest:` line.
+  step is open item 0 in `docs/CLASSIC-6G.md`, corrected by measurement: the
+  boot touches none of `0x38000000` / `0x38400000` / `0x38900000` (159 distinct
+  MMIO addresses in a 6 s run), so the next session starts from the boot's own
+  code and the 159 addresses it does touch, not from those peripherals.
   Checks: `tools/test-vpod-classic.sh` PASS (55 self-test checks with a disk,
   including the four new panel checks and the 4 KiB FAT32 read); `tools/hwmap
   check` 111 rows, all sources agree; `tools/hwmap doc` regenerated.
