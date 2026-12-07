@@ -74,7 +74,7 @@ deterministic:
   privileged instruction,
 - at instruction 151,533 both use their own data as a pointer: the first
   unmapped read is `0x31205344`, the four bytes `"DS 1"` of the RTXC banner at
-  `0x220089a8` (`"RTXC v3.2b for ARM and Thumb - ARM ADS 1.0.1 ..."`), which
+  `0x220089ac` (`"RTXC v3.2b for ARM and Thumb - ARM ADS 1.0.1 ..."`), which
   sits at `0x220089d0`,
 - the object pointer `0x220089d0` arrives through `0x083cf200` -> `0x083cf288`
   -> `0x083cf160`; the last function is the ARM C++ virtual-base idiom:
@@ -121,6 +121,15 @@ table built at run time, and the accessor is a call through that table. The
 boot stops because the table is empty, not because the HLE maps memory
 wrongly. The next step is to follow service `0x1b` from `0x22004658`: its
 return value and the first store it should make into `0x08a19bec`.
+
+Two corrections to the earlier description. The words at `0x08a19bec` are
+a table of Thumb code pointers **in the file image only**: at run time that
+range is `.bss`, cleared by the C startup, so the section above describes
+the linked image, not what the kernel sees. The banner literal begins at
+`0x220089ac`; the failing read lands at `0x220089d0`, its `"DS 1"`. And
+service `0x1b` being the filler of the table is an inference from the
+argument it is handed, not an observed store: no run has yet seen `0x1b`
+write to `0x08a19bec` or seen its return value.
 
 Next experiments, in order:
 

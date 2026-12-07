@@ -1099,28 +1099,36 @@ static void stack_scan(struct arm_cpu *c)
     fputc('\n', stderr);
 }
 
-static void store_hit(uint32_t addr, uint32_t val)
+static void dump_state(const char *why)
+{
+    int r;
+
+    fprintf(stderr, "  %s:", why);
+    for (r = 0; r < 15; r++) {
+        fprintf(stderr, " r%d=%08" PRIx32, r, cur_cpu->r[r]);
+    }
+    fputc('\n', stderr);
+    stack_scan(cur_cpu);
+}
+
+static void store_hit(uint32_t addr, int size, uint32_t val)
 {
     uint32_t old = 0;
     int i;
 
     for (i = 0; i < store_watch_n; i++) {
-        if (addr != store_watch[i]) {
+        /* Any store that touches the watched word counts, not just a
+         * full-width one: a strb/strh is exactly the store worth seeing. */
+        if (addr + (uint32_t)size <= store_watch[i] ||
+            store_watch[i] + 4u <= addr) {
             continue;
         }
-        ram_read(&m, addr, 4, &old);
-        fprintf(stderr, "vpod: store 0x%08" PRIx32 " = 0x%08" PRIx32
-                " (was 0x%08" PRIx32 ") at pc 0x%08" PRIx32 "\n",
-                addr, val, old, cur_cpu ? cur_cpu->r[15] : 0);
+        ram_read(&m, store_watch[i], 4, &old);
+        fprintf(stderr, "vpod: store %d@0x%08" PRIx32 " = 0x%08" PRIx32
+                " (word was 0x%08" PRIx32 ") at pc 0x%08" PRIx32 "\n",
+                size, addr, val, old, cur_cpu ? cur_cpu->r[15] : 0);
         if (cur_cpu) {
-            int r;
-
-            fprintf(stderr, "  regs:");
-            for (r = 0; r < 15; r++) {
-                fprintf(stderr, " r%d=%08" PRIx32, r, cur_cpu->r[r]);
-            }
-            fputc('\n', stderr);
-            stack_scan(cur_cpu);
+            dump_state("regs");
         }
         return;
     }
@@ -1156,8 +1164,8 @@ static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
 static int bus_write(void *ctx, uint32_t a, int size, uint32_t val)
 {
     (void)ctx;
-    if (size == 4 && store_watch_n) {
-        store_hit(a, val);
+    if (store_watch_n) {
+        store_hit(a, size, val);
     }
     if (ram_write(&m, a, size, val) == 0) {
         return 0;
@@ -1186,15 +1194,9 @@ static int fetch(void *ctx, uint32_t pc, uint32_t *word)
 
     (void)ctx;
     if (bt_pc && cur_cpu && pc == bt_pc && bt_hits < 3) {
-        int r;
-
         bt_hits++;
-        fprintf(stderr, "vpod: bt at pc 0x%08" PRIx32 "\n  regs:", bt_pc);
-        for (r = 0; r < 15; r++) {
-            fprintf(stderr, " r%d=%08" PRIx32, r, cur_cpu->r[r]);
-        }
-        fputc('\n', stderr);
-        stack_scan(cur_cpu);
+        fprintf(stderr, "vpod: bt at pc 0x%08" PRIx32 "\n", bt_pc);
+        dump_state("regs");
     }
     if (ram_read(&m, pc, 4, word) == 0) {
         return 1;
