@@ -1071,6 +1071,61 @@ static int dev_write(uint32_t a, int size, uint32_t val)
 
 static int watch_on;
 
+/* Bring-up probes. VPOD_STORE_WATCH is a comma-separated list of addresses;
+ * a store to one logs the writer's PC and a stack scan. VPOD_BT is a PC; the
+ * first few executions there log the register set and the same stack scan.
+ * Both are evidence tools for the boot, not part of the machine's contract. */
+static uint32_t store_watch[8];
+static int store_watch_n;
+static uint32_t bt_pc;
+static int bt_hits;
+
+static void stack_scan(struct arm_cpu *c)
+{
+    uint32_t sp = c->r[13];
+    int i;
+
+    fprintf(stderr, "  bt:");
+    for (i = 0; i < 64; i++) {
+        uint32_t v = 0;
+
+        if (ram_read(&m, sp + (uint32_t)i * 4u, 4, &v) != 0) {
+            break;
+        }
+        if (v >= 0x08000000u && v < 0x09000000u) {
+            fprintf(stderr, " %08" PRIx32, v);
+        }
+    }
+    fputc('\n', stderr);
+}
+
+static void store_hit(uint32_t addr, uint32_t val)
+{
+    uint32_t old = 0;
+    int i;
+
+    for (i = 0; i < store_watch_n; i++) {
+        if (addr != store_watch[i]) {
+            continue;
+        }
+        ram_read(&m, addr, 4, &old);
+        fprintf(stderr, "vpod: store 0x%08" PRIx32 " = 0x%08" PRIx32
+                " (was 0x%08" PRIx32 ") at pc 0x%08" PRIx32 "\n",
+                addr, val, old, cur_cpu ? cur_cpu->r[15] : 0);
+        if (cur_cpu) {
+            int r;
+
+            fprintf(stderr, "  regs:");
+            for (r = 0; r < 15; r++) {
+                fprintf(stderr, " r%d=%08" PRIx32, r, cur_cpu->r[r]);
+            }
+            fputc('\n', stderr);
+            stack_scan(cur_cpu);
+        }
+        return;
+    }
+}
+
 /* Bring-up probe (VPOD_WATCH=1): name the load that produces a pointer into
  * the RTXC data block, which is how the first bad object pointer is built. */
 static void watch_load(uint32_t addr, uint32_t val)
@@ -1101,6 +1156,9 @@ static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
 static int bus_write(void *ctx, uint32_t a, int size, uint32_t val)
 {
     (void)ctx;
+    if (size == 4 && store_watch_n) {
+        store_hit(a, val);
+    }
     if (ram_write(&m, a, size, val) == 0) {
         return 0;
     }
@@ -1127,6 +1185,17 @@ static int fetch(void *ctx, uint32_t pc, uint32_t *word)
     uint32_t v = 0;
 
     (void)ctx;
+    if (bt_pc && cur_cpu && pc == bt_pc && bt_hits < 3) {
+        int r;
+
+        bt_hits++;
+        fprintf(stderr, "vpod: bt at pc 0x%08" PRIx32 "\n  regs:", bt_pc);
+        for (r = 0; r < 15; r++) {
+            fprintf(stderr, " r%d=%08" PRIx32, r, cur_cpu->r[r]);
+        }
+        fputc('\n', stderr);
+        stack_scan(cur_cpu);
+    }
     if (ram_read(&m, pc, 4, word) == 0) {
         return 1;
     }
@@ -1448,6 +1517,18 @@ int main(int argc, char **argv)
     memset(&m, 0, sizeof(m));
     m.disk = -1;
     watch_on = getenv("VPOD_WATCH") != NULL;
+    if (getenv("VPOD_STORE_WATCH")) {
+        char *copy = strdup(getenv("VPOD_STORE_WATCH"));
+        char *tok = strtok(copy, ",");
+
+        while (tok && store_watch_n < (int)(sizeof(store_watch) / sizeof(*store_watch))) {
+            store_watch[store_watch_n++] = (uint32_t)strtoul(tok, NULL, 0);
+            tok = strtok(NULL, ",");
+        }
+    }
+    if (getenv("VPOD_BT")) {
+        bt_pc = (uint32_t)strtoul(getenv("VPOD_BT"), NULL, 0);
+    }
 
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--disk") && i + 1 < argc) {

@@ -102,6 +102,26 @@ that installs the larger object has not run.
 PC, which is how the accessor was located: `0x083cf288` is called with the
 kernel block read from the global at `0x220046a0`.
 
+Two more probes answer the rest. `VPOD_STORE_WATCH=<addr,...>` logs the writer
+of a word with its registers and a stack scan; `VPOD_BT=<pc>` does the same on
+the first executions of a PC.
+
+- The writer that zeroes `0x08a19be0` is the C runtime's own `.bss` clear, at
+  pc `0x22000298`: `memset(0x08a19bd4, 0, 0x1215cc)`, with `r2 = 0`. So
+  `0x08a19bec` sits 0x18 bytes inside `.bss`, the table must be built at run
+  time, and the image bytes there belong to the previous section and are
+  correctly discarded. The loader is not at fault.
+- The accessor is entered from `0x083cf220` with `r0 = r1 = 0x22008998`,
+  `r2 = 0x1b`, `r3 = 0x08a19fec`, return `0x083cf224`. The startup hands the
+  same `0x08a19bec` to kernel service `0x1b` at `0x22004658`, so that service
+  is what should populate the table; when the accessor runs it is still zero.
+
+So the object's first word is not a vtable pointer but the address of a
+table built at run time, and the accessor is a call through that table. The
+boot stops because the table is empty, not because the HLE maps memory
+wrongly. The next step is to follow service `0x1b` from `0x22004658`: its
+return value and the first store it should make into `0x08a19bec`.
+
 Next experiments, in order:
 
 1. Find the caller that stores that global where a `this` pointer is later
