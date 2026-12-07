@@ -259,8 +259,10 @@ what it measured.
   `.new`/fsync/verify/rename/sync. Checks: `make -C tools/classic-hwprobe
   check` PASS; `firmware/poc/tests/test-hwprobe.sh` PASS (v1/v2/truncated/
   window/dropped/install failure/directory-fsync fallback); `tools/hwmap check`
-  120 rows. **Not verified:** no install, ping, charge-only or trace on the
-  Classic, and no Y2 frame. Next: finish the installer so `/dev/sda2` mounts,
+  120 rows. An install attempt against the one mounted Apple volume found an
+  iPod Video (M25/MA450), not the Classic; the probe and its reboot request
+  were removed and no Reprise tree remains. **Not verified:** no install on the
+  Classic, no ping, charge-only or trace, and no Y2 frame. Next: finish the installer so `/dev/sda2` mounts,
   then `classic-probe install --reboot`, enable HW Probe, and require `ping`
   magic `VPOD`; for the Y2, restore SSH and deploy the 4Kn runner
   `0d816e70…` plus the front end.
