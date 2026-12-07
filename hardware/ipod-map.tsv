@@ -93,3 +93,6 @@ mmio-0x38700000-ATA	mmio	0x38700000	ATA	CE-ATA host: task file at +0x54, command
 mmio-0x38200000-DMAC0	mmio	0x38200000	PL080 DMAC0	channels at +0x100 + 0x20, terminal count at +0x04, IRQ 16	firmware/runner/classic.c	0x38200000u	code
 irq-8-TIMER	irq	8	TIMER	16-bit timer channels A-D share VIC0 line 8	firmware/runner/classic.c	(1u << 8) | (1u << 7)	code
 irq-29-ATA	irq	29	ATA	disk controller interrupt on VIC0 line 29	firmware/runner/classic.c	vic_raise(c, 0, 29)	code
+usb-05ac-1245	usb	05ac:1245	Classic recovery mode	iPod Recovery; bcdDevice 0.01; 64-byte endpoint 0; high speed	docs/CLASSIC-6G.md	05ac:1245	live
+usb-dfu-interface	usb	0xFE/1/2	DFU interface	application specific / DFU / mode 2, no endpoints	docs/CLASSIC-6G.md	0xFE/1/2	live
+usb-dfu-functional	usb	0x03	DFU functional descriptor	bmAttributes 0x03; wDetachTimeout 10 ms; wTransferSize 2048; bcdDFUVersion 1.00	docs/CLASSIC-6G.md	wTransferSize 2048	live

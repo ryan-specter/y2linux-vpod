@@ -182,3 +182,24 @@ native guest execution and no frame output, so the menu does not start it.
   - `0x05`: Volume+/Volume- and accessory identification (`0x30` emitted on entering `0x2F`; `0x04`/`0x08` Volume Up press/release; `0x01`/`0x02` Volume Down press/release).
   - `0x06`: Button-release edge transition register paired with `0x05`.
 - **Host Mapping**: Y2 headset jack events, physical Volume+/- buttons, and Bluetooth AVRCP media keys map directly into registers `0x04`–`0x06` + external GPIO IRQ without emulating the physical IC's ~5 s idle-sleep release delay.
+
+## The boot ROM as a real device presents it
+
+A Classic in its recovery mode, read over USB on 2026-12-07:
+
+| field | value |
+|---|---|
+| id | `05ac:1245` |
+| bcdDevice | 0.01 |
+| bcdUSB / speed | 2.00 / high speed |
+| bMaxPacketSize0 | 64 |
+| manufacturer | Apple Computer, Inc. |
+| product | iPod Recovery |
+| serial | 87020000000001 |
+| interface | 0xFE/1/2 (application specific, DFU, mode 2), no endpoints |
+| DFU descriptor | bmAttributes 0x03, wDetachTimeout 10 ms, wTransferSize 2048, bcdDFUVersion 1.00 |
+
+The serial begins `8702`, the part family the machine models, so this is the
+boot ROM of the same silicon the Classic machine targets, presenting itself
+with no vendor requests typed, no endpoints and a 2048-byte transfer size.
+This is the identity a machine in DFU mode has to answer with.

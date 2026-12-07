@@ -108,6 +108,9 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `vendor 0x40` | Apple vendor read | EP0 IN, wValue 0x02, wIndex = 4 KiB chunk; forwarded to the guest and logged (OUT 0x40 is the charging request, answered by the bridge) | code | `apple: vendor read wValue` in `firmware/runner/usb_bridge.c` |
 | `EVPD 0xC0` | Checkpoint page directory | lists the Checkpoint pages (each >= 0xC2); podium-msc serves it, the bridge path logs the guest's | code | `Page 0xC0 lists supported checkpoint page codes` in `firmware/poc/podium-msc.c` |
 | `EVPD 0xC2+` | Checkpoint pages | SysInfoExtended XML in 248-byte pages from 0xC2, at most 62 (0xE9 is the 40th) | code | `>= 0xC2 (up to 62 pages)` in `firmware/poc/podium-msc.c` |
+| `05ac:1245` | Classic recovery mode | iPod Recovery; bcdDevice 0.01; 64-byte endpoint 0; high speed | live | `05ac:1245` in `docs/CLASSIC-6G.md` |
+| `0xFE/1/2` | DFU interface | application specific / DFU / mode 2, no endpoints | live | `0xFE/1/2` in `docs/CLASSIC-6G.md` |
+| `0x03` | DFU functional descriptor | bmAttributes 0x03; wDetachTimeout 10 ms; wTransferSize 2048; bcdDFUVersion 1.00 | live | `wTransferSize 2048` in `docs/CLASSIC-6G.md` |
 
 ## SCSI commands the firmware answers
 
