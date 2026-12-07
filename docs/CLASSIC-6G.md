@@ -61,7 +61,7 @@ guest uses.
 | Everything else | a register file that keeps writes and logs the first touch of every unmodelled address, with the PC | both images, every run |
 
 The first access the machine cannot serve is evidence, not a crash: the run
-prints the last 512 interpreted PCs and the register set at that moment, then
+prints the last 64 interpreted PCs and the register set at that moment, then
 the addresses in first-touch order.
 
 ### What the images do today
@@ -121,10 +121,12 @@ table built at run time, and the accessor is a call through that table. The
 run does not stop because the table is empty, not because the HLE maps memory
 wrongly: the accessor takes the null path and the guest keeps running.
 
-Service `0x1b` is now followed. `0x22004658` calls it, and the call registers
-rather than fills: `mov r0, #0x1b` with `r1` one of the four handoff words at
-`0x22008998` (`0x08a19bec`, `0x08a19bec`, `0x22010f70`, `0x08a19fec`), then
-services `0x17`, `0x12` and `0x11` take the others. The table word
+Service `0x1b` is now followed. `0x22004658` calls it, and the service is a
+user of the table, not its writer: `mov r0, #0x1b` with `r1` one of the four
+handoff words at `0x22008998` (`0x08a19bec`, `0x08a19bec`, `0x22010f70`,
+`0x08a19fec`), then services `0x17`, `0x12` and `0x11` take the others, and the
+service reads through the word (`ldr r0,[r4]`, `ldr r0,[r0,#-12]` at
+`0x083e1b1c`/`0x083e1b24`) before it does anything else. The table word
 `0x08a19bec` takes **exactly one store in a 2,000,000-instruction run and
 exactly one in a 20,000,000-instruction run**: the startup's clear at IRAM pc
 `0x22000294` (`0x08b3ee55` -> 0). So nothing rebuilds it, and the guest is
@@ -255,18 +257,19 @@ the table it is being asked to create: `0x083e1b18` dereferences
 Two further facts close the alternatives. The bytes the image carries at
 `0x08a19bec` are Thumb code pointers (`0x08b3ee55`, `0x08b3edea`, ...), not a
 vtable header: shrinking the clear to stop exactly at the table on a copy of
-the image (`0x12244c` -> `0xe88`) does not help, and the first fault moves
-*earlier*, to instruction 3,381. And nothing writes the table after the
-clear: a store watch on `0x08a19bec` records exactly one store, from the clear
-at `0x22000294`, and a store watch on the global `0x220046a0` records none, so
-that pointer is static data.
+the image (`0x12244c` -> `0xe88`) does not help, and the first unmapped access
+moves *earlier*, to instruction 3,381. And nothing writes the table after the
+clear: a store watch on `0x08a19bec` records exactly one store, from the clear's
+loop body at `0x22000294` (`memclr` entered at `0x22000284`, called from
+`0x2200483c`: one clear, described in two places above), and a store watch on
+the global `0x220046a0` records none, so that pointer is static data.
 
 What the machine therefore lacks is boot-ROM pre-initialisation: on hardware
 the word at `0x08a19be0` and the structure it heads exist before `0x22003a44`
 clears that range. The smallest addition is to model the ROM's write of that
 one word and the table it points into at load time, with the values taken
-from a real device in recovery mode (its DFU upload can read memory) rather
-than invented here. Nothing in the guest can supply them: its own startup
+from a real device running its boot ROM rather than invented here. The DFU port
+cannot supply them: it has no address parameter (see Instruments). Nothing in the guest can supply them: its own startup
 clears the range and its first kernel call reads it.
 
 ## Instruments
@@ -289,16 +292,20 @@ and the pc of the first access, and it counts the blocks past its table so a cap
 cannot read as a total. The
 RepriseOS body with a 2,000,007-instruction budget reports exactly one unserviced
 block before its first unmapped access: `0x31205300`, read twice from pc
-`0x083cf16c`. That is not a stop, and it is a pointer read rather than a
-peripheral: the accessor checks the slot it read and skips the call, so the
-firmware needs no unmodelled device to get that far and what is missing is
-boot-path state, not a driver. Everything reached afterwards is the walk through
+`0x083cf16c`. That is not a stop: this machine answers an unmapped read with 0,
+so the accessor's null check passes and the guest runs on. On silicon the same
+read would data-abort unless the region is mapped, which is why the tolerance
+belongs to this machine's rule and not to the guest. The access is a pointer
+read rather than a peripheral (the pointer is banner text, above), so no
+unmodelled device stands in the way at that point; the cause is upstream state
+(inference), and where the fill destination below comes from is the open
+question. Everything reached afterwards is the walk through
 the uninitialised pointer, and it is reported apart: 255 blocks are listed and
 2,605,339 more are counted as dropped, because the table holds 256 and a cap must
 not read as a total.
 
 Where the run actually ends, measured: at 200,000, 2,000,000, 8,000,000 and
-20,000,000 instructions the last batch begins at pc `0x0802dd48`, inside the
+20,000,000 instructions the guest is at pc `0x0802dd48` when the budget ends, inside the
 fill routine at `0x0802dd44`, and the unmapped-access count grows with the
 budget (21,496; 2,621,496; 11,288,154; 28,621,496). So the body spins in that
 fill. The fill is a zero pattern (`r1 = 0`, `str r1,[r0],#4`, stride `r3`,

@@ -13,7 +13,7 @@
  *                      [--trace] [--dump] [--devmap] [--selftest]
  *
  * --devmap lists the 0x100 blocks the firmware reached that this machine
- * cannot service, split at the first fault (see the report).
+ * cannot service, split at the first unmapped access (see the report).
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -174,7 +174,7 @@ struct classic {
         uint32_t reads;
         uint32_t writes;
         uint32_t fetches; /* failed code fetches into the block */
-        uint8_t before;   /* 1 when it was reached before the first fault */
+        uint8_t before;   /* 1 when reached before the first unmapped access */
     } devmap[256];
     int ndevmap;
     uint32_t devmap_dropped; /* blocks past the table, so a cap cannot look like a total */
@@ -185,7 +185,7 @@ struct classic {
     int nor_touched;
     uint32_t stop_pc;
     uint64_t fault_insn;     /* instruction count at the first unmapped access */
-    int dump;                /* print the pc ring at the first fault */
+    int dump;          /* print the pc ring at the first unmapped access */
     int stopped;
     char stop_why[160];
 };
@@ -1214,9 +1214,9 @@ static void devmap_hit_kind(uint32_t addr, enum devmap_kind kind)
     m.devmap[m.ndevmap].reads = kind == DEVMAP_READ ? 1 : 0;
     m.devmap[m.ndevmap].writes = kind == DEVMAP_WRITE ? 1 : 0;
     m.devmap[m.ndevmap].fetches = kind == DEVMAP_FETCH ? 1 : 0;
-    /* The wall is what the list is for: what was reached before it is the
-     * machine's real gap, and what comes after is the guest wandering through
-     * uninitialised pointers. */
+    /* What was reached before the first unserviced access is the machine's
+     * gap; what comes after is the guest walking a pointer built from data the
+     * image does not contain, and those blocks are noise. */
     m.devmap[m.ndevmap].before = m.fault_insn == 0 ? 1 : 0;
     m.ndevmap++;
 }
@@ -1229,7 +1229,7 @@ static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
     (void)ctx;
     rc = ram_read(&m, a, size, val);
     if (rc != 0) {
-        /* Recorded before dev_read, because dev_read logs the first fault and
+        /* Recorded before dev_read, because dev_read logs the first access and
          * that would file the wall's own access under "after" it. dev_read
          * serves every block through the register fallback, so a data access
          * only counts as unserviced when the address names no modelled window
@@ -1903,12 +1903,9 @@ static void report(void)
     if (m.nunknown) {
         printf("vpod-classic: first unmapped access at instruction %" PRIu64 "\n",
                m.fault_insn);
-        /* That access is not a stop: the guest can null-check what it read and
-         * run on, so the report names where the last batch began. A report that
-         * only named the first access would read as though the run stopped
-         * there, which is the mistake the 0x31205344 row made. */
-        printf("vpod-classic: last batch started at pc 0x%08" PRIx32 "\n",
-               m.stop_pc);
+        /* Not a stop: this machine answers an unmapped read with 0, so an
+         * accessor can null-check it and run on. Name where the budget ended. */
+        printf("vpod-classic: budget ended at pc 0x%08" PRIx32 "\n", m.stop_pc);
     }
     if (m.stopped) {
         printf("vpod-classic: stopped: %s\n", m.stop_why);
@@ -1925,10 +1922,10 @@ static void report(void)
     if (m.ndevmap) {
         int i, pass;
 
-        /* Two lists, because they answer different questions. Before the
-         * first fault is the machine's real gap: what it must have to get
-         * further. After it, the guest is walking an uninitialised pointer and
-         * the blocks it names are noise. */
+        /* Two lists, because they answer different questions. Before the first
+         * unmapped access is the machine's real gap: what it must have to get
+         * further. After it, the guest is walking a bad pointer and the blocks
+         * it names are noise. */
         for (pass = 1; pass >= 0; pass--) {
             int shown = 0;
 
@@ -1940,7 +1937,7 @@ static void report(void)
             if (!shown) {
                 continue;
             }
-            printf("vpod-classic: unserviced blocks %s the first fault (%d):\n",
+            printf("vpod-classic: unserviced blocks %s the first unmapped access (%d):\n",
                    pass ? "before" : "after", shown);
             for (i = 0; i < m.ndevmap; i++) {
                 if (m.devmap[i].before != pass) {

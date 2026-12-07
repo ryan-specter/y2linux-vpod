@@ -10,8 +10,8 @@
 #                boot window does not reach them yet;
 #   guest run    both images must execute the budget and must not get stuck
 #                earlier than the documented first unmapped access, and the
-#                report must say where the last batch began: the access itself
-#                is not a stop. A run that gets further is a pass: the access
+#                report must say where the budget ended: the access itself is
+#                not a stop. A run that gets further is a pass: the access
 #                moving means progress, and docs/CLASSIC-6G.md is what gets
 #                updated, not this test.
 set -eu
@@ -58,9 +58,9 @@ for img in osos-2.0.5 reprise; do
 
     n=$(sed -n 's/^vpod-classic: \([0-9]*\) instructions.*/\1/p' "$tmp/$img.out")
     at=$(sed -n 's/^vpod-classic: first unmapped access at instruction \([0-9]*\).*/\1/p' "$tmp/$img.out")
-    pc=$(sed -n 's/^vpod-classic: last batch started at pc \(0x[0-9a-f]*\).*/\1/p' "$tmp/$img.out")
+    pc=$(sed -n 's/^vpod-classic: budget ended at pc \(0x[0-9a-f]*\).*/\1/p' "$tmp/$img.out")
     wall=$(sed -n '/first unmapped accesses:/{n;s/^  //;p;q;}' "$tmp/$img.out")
-    echo "test-vpod-classic: $img: $n instructions, first unmapped $wall at $at, last batch at $pc"
+    echo "test-vpod-classic: $img: $n instructions, first unmapped $wall at $at, ended at $pc"
 
     if [ -z "$n" ] || [ "$n" -lt 2000000 ]; then
         echo "test-vpod-classic: FAIL $img executed only ${n:-0} instructions"
@@ -71,17 +71,24 @@ for img in osos-2.0.5 reprise; do
         fail=1
     fi
     if [ -z "$pc" ]; then
-        echo "test-vpod-classic: FAIL $img did not report where its last batch began"
+        echo "test-vpod-classic: FAIL $img did not report where its budget ended"
         fail=1
     fi
+    # The run must end in the image's own code (DRAM or IRAM), not at a
+    # constant: a report that printed 0 would otherwise satisfy the parse.
+    case "$pc" in
+    0x08*|0x22*) ;;
+    *) echo "test-vpod-classic: FAIL $img ended at ${pc:-nothing}, outside the image"
+       fail=1 ;;
+    esac
     if [ -n "$wall" ] && [ "$wall" != "0x31205344" ]; then
         echo "test-vpod-classic: NOTE first unmapped access moved to $wall at $at (progress; update docs/CLASSIC-6G.md)"
     fi
-    if [ -n "$first" ] && [ "$first" != "$at/$wall" ]; then
-        echo "test-vpod-classic: FAIL images disagree ($first vs $at/$wall)"
+    if [ -n "$first" ] && [ "$first" != "$at/$wall/$pc" ]; then
+        echo "test-vpod-classic: FAIL images disagree ($first vs $at/$wall/$pc)"
         fail=1
     fi
-    first="$at/$wall"
+    first="$at/$wall/$pc"
 done
 
 [ "$fail" = 0 ] && echo "test-vpod-classic: PASS"

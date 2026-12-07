@@ -250,18 +250,20 @@ what it measured.
   access, because the guest does not stop there.** Measured on the Reprise
   body: the read at instruction 151,533 (`0x31205344`, the four bytes `"DS 1"`
   of the RTXC banner at `0x220089d0`, loaded at pc `0x083cf29c` from
-  `this = 0x22008998`) is a C++ vtable probe the guest null-checks and skips;
-  every budget from 200,000 to 20,000,000 ends in the zero fill at
-  `0x0802dd44` (last batch pc `0x0802dd48`, destination `0x4487059c`, called
-  from the destructor frame at `0x083ac228`), and the unmapped-access count
-  grows with the budget (21,496 to 28,621,496). The startup clears the table
+  `this = 0x22008998`) is a C++ vtable probe: this machine answers the unmapped
+  read with 0, so the accessor's null check passes and the guest runs on; every
+  budget from 200,000 to 20,000,000 ends in the zero fill at `0x0802dd44` (the
+  guest is at pc `0x0802dd48` when the budget ends, destination `0x4487059c`,
+  called from the destructor frame at `0x083ac228`), and the unmapped-access
+  count grows with the budget (21,496 to 28,621,496). The startup clears the table
   word `0x08a19bec` exactly once (IRAM pc `0x22000294`, `0x08b3ee55` -> 0) and
   nothing rebuilds it; service `0x1b` registers the handoff words, it does not
-  fill the table. The report now names the pc where the last batch began and
+  write the table. The report now names the pc where the budget ended and
   counts unmapped *accesses* rather than distinct addresses, and the test fails
-  when that line is removed. Check: `tools/test-vpod-classic.sh` PASS (32
-  checks, both images, `last batch at 0x0802dd48`), `tools/hwmap check` 0
-  defects (83 rows), and the mutant without the line fails its parse.
+  when that line is removed or names an address outside the image. Check:
+  `tools/test-vpod-classic.sh` PASS (32 checks, both images, `ended at
+  0x0802dd48`), `tools/hwmap check` 0 defects (83 rows), and the mutant without
+  the line fails its parse.
 
 - 2026-12-07 12:20 Buffy (host build only; no player restart, no lock; not yet
   in `tools/build-poc.sh` or the flash package): **the Classic machine is in
