@@ -1,7 +1,8 @@
 /* The host movie service behind the VideoCore media-player commands.
  *
- * The retail player names a file with "mp_selectplay" and starts it with
- * "mp_play"; the chip's own mplayer.vll would decode it. This model has no
+ * The retail player names the stream with "mp_selectplay" and starts
+ * decoding on that select (it does not send "mp_play"); the chip's own
+ * mplayer.vll would decode it. This model has no
  * VideoCore code, so the runner spawns podium-video (a host decoder built on
  * libavcodec) and sends its frames to the app. See dev_bcm.c for the text
  * commands and podium-video.c for the decoder. */

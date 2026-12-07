@@ -83,14 +83,17 @@ Each item names the layer's part, not a rewrite.
 ## Status against that list (2026-12-07)
 
 - **Display:** the retailOS 2D UI and, since 2026-12-07, retailOS video through
-  the host movie service (`docs/VIDEO-PIPELINE.md`) reach the panel; Rockbox
+  the host movie service (`docs/VIDEO-PIPELINE.md`, which plays the first movie
+  on the tree; the guest's distinct selection is not honored yet) reach the
+  panel; Rockbox
   renders through the same framebuffer path. The movie OSD is not composited
   and the retailOS photo slideshow still needs its `slideshow.vll` service.
 - **Memory beyond 64 MB:** design only (`docs/MEMORY-EXTENSION.md`); the guest
   still sees 64 MiB.
-- **Track counts:** the largest synced library so far is 141 tracks, 14 movies
-  and 240 photos; no host-side cap was hit and the iTunesDB format allows more,
-  but the guest heap is the practical limit until the memory extension exists.
+- **Track counts:** the largest synced library so far is 141 tracks, seven
+  movie rows and 240 photos; no host-side cap was hit, but the limit was not
+  tested beyond that, and the guest heap is the practical limit until the
+  memory extension exists.
 - **Games/3D:** no iPod game bundle or RepriseOS image is in this tree; the
   Rockbox plugin path (Doom, PictureFlow, the 3D demos) is present but the
   current folder disk is incomplete and Doom/Quake lack their data.

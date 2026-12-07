@@ -1,0 +1,191 @@
+/* The host stand-in for mplayer.vll: decode one movie, write panel frames.
+ *
+ * The retailOS hands a movie to the VideoCore with "mp_selectplay" (the
+ * retail player does not send "mp_play") and the chip's own mplayer.vll then
+ * decodes and paints the panel. This runner models the chip but runs no
+ * VideoCore code, so the retail player used to get no picture at all. This
+ * program stands where mplayer stands: the runner spawns it for the file the
+ * player named, and passes
+ * its frames to the panel through frameout.c.
+ *
+ * Frames go to the named pipe as 16-byte headers (magic "IPV1", width,
+ * height, sequence) and RGB565 pixels, 320x240, the panel's size. The clip
+ * is looped: the one synced movie is 1.1 s long, too short to watch or to
+ * capture, and a decoder service that stops at EOF would leave the panel on
+ * a held frame. The runner reports the elapsed time modulo the duration, so
+ * the retail player's progress bar loops with the picture.
+ *
+ * Audio is not decoded: the panel is the output this service is for, and
+ * the retail player sets the movie's volume to 0 (mp_setvol 0).
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/imgutils.h>
+#include <libswscale/swscale.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define PANEL_W 320
+#define PANEL_H 240
+#define FRAME_MAGIC 0x31565049u             /* "IPV1" */
+#define FRAME_HDR 16u
+#define FRAME_MS 66                         /* about 15 frames a second */
+
+static volatile sig_atomic_t g_stop;
+
+static void on_term(int sig) { (void)sig; g_stop = 1; }
+
+static long long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void put32(uint8_t *p, unsigned v) { put16(p, v); put16(p + 2, v >> 16); }
+
+/* one whole message, so a reader never sees half a frame */
+static int write_all(int fd, const void *data, size_t len) {
+    const uint8_t *p = data;
+    while (len) {
+        ssize_t n = write(fd, p, len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        p += n;
+        len -= (size_t)n;
+    }
+    return 0;
+}
+
+/* Duration for the runner. Written once, before the first frame. */
+static void write_meta(const char *path, long long duration_ms) {
+    char buf[128];
+    int n = snprintf(buf, sizeof buf, "duration_ms=%lld\nwidth=%d\nheight=%d\n",
+                     duration_ms, PANEL_W, PANEL_H);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) return;
+    (void)write_all(fd, buf, (size_t)n);
+    close(fd);
+}
+
+/* Decode the file once, from start to EOF. Returns 0, or -1 when the file
+ * cannot be opened or has no video stream. */
+static int play_once(const char *path, int out, const char *meta, int first,
+                     long long *duration_ms) {
+    AVFormatContext *fmt = NULL;
+    AVCodecContext *codec = NULL;
+    struct SwsContext *sws = NULL;
+    AVPacket *pkt = NULL;
+    AVFrame *frame = NULL;
+    uint8_t rgb[PANEL_W * PANEL_H * 2];
+    int ret = -1, stream;
+
+    if (avformat_open_input(&fmt, path, NULL, NULL) < 0) {
+        fprintf(stderr, "podium-video: cannot open %s\n", path);
+        return -1;
+    }
+    if (avformat_find_stream_info(fmt, NULL) < 0) goto out;
+    const AVCodec *dec = NULL;
+    stream = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, &dec, 0);
+    if (stream < 0 || !dec) {
+        fprintf(stderr, "podium-video: %s has no video stream\n", path);
+        goto out;
+    }
+    codec = avcodec_alloc_context3(dec);
+    pkt = av_packet_alloc();
+    frame = av_frame_alloc();
+    if (!codec || !pkt || !frame) goto out;
+    if (avcodec_parameters_to_context(codec, fmt->streams[stream]->codecpar) < 0) goto out;
+    if (avcodec_open2(codec, dec, NULL) < 0) {
+        fprintf(stderr, "podium-video: decoder refused %s\n", path);
+        goto out;
+    }
+    sws = sws_getContext(codec->width, codec->height, codec->pix_fmt,
+                         PANEL_W, PANEL_H, AV_PIX_FMT_RGB565LE,
+                         SWS_BILINEAR, NULL, NULL, NULL);
+    if (!sws) goto out;
+    *duration_ms = fmt->duration > 0 ? fmt->duration / (AV_TIME_BASE / 1000) : 0;
+    if (first && meta) write_meta(meta, *duration_ms);
+    fprintf(stderr, "podium-video: %s: %s %dx%d, duration %lld ms\n", path,
+            dec->name, codec->width, codec->height, *duration_ms);
+
+    uint32_t seq = 0;
+    long long next = now_ms();
+    ret = 0;
+    for (;;) {
+        if (g_stop) break;
+        ret = av_read_frame(fmt, pkt);
+        if (ret < 0) break;                          /* EOF */
+        if (pkt->stream_index == stream) {
+            if (avcodec_send_packet(codec, pkt) < 0) { av_packet_unref(pkt); continue; }
+            while (!g_stop && avcodec_receive_frame(codec, frame) == 0) {
+                uint8_t hdr[FRAME_HDR] = {0};
+                uint8_t *dst[4] = { rgb };
+                int stride[4] = { PANEL_W * 2 };
+                sws_scale(sws, (const uint8_t *const *)frame->data, frame->linesize,
+                          0, codec->height, dst, stride);
+                put32(hdr, FRAME_MAGIC);
+                put16(hdr + 4, PANEL_W);
+                put16(hdr + 6, PANEL_H);
+                put32(hdr + 8, ++seq);
+                if (write_all(out, hdr, sizeof hdr) < 0 ||
+                    write_all(out, rgb, sizeof rgb) < 0)
+                    { ret = -1; av_frame_unref(frame); goto out; }
+                av_frame_unref(frame);
+                next += FRAME_MS;
+                long long wait = next - now_ms();
+                if (wait > 0) usleep((useconds_t)(wait * 1000));
+                else next = now_ms();
+            }
+            av_packet_unref(pkt);
+        } else {
+            av_packet_unref(pkt);
+        }
+        if (ret < 0 && ret != AVERROR_EOF) break;
+    }
+    ret = 0;
+out:
+    sws_freeContext(sws);
+    av_frame_free(&frame);
+    av_packet_free(&pkt);
+    avcodec_free_context(&codec);
+    avformat_close_input(&fmt);
+    return ret;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 3) {
+        fprintf(stderr, "usage: podium-video <movie> <frame-fifo> [meta-file]\n");
+        return 2;
+    }
+    const char *path = argv[1], *fifo = argv[2], *meta = argc > 3 ? argv[3] : NULL;
+    struct sigaction sa = {0};
+    sa.sa_handler = on_term;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    signal(SIGPIPE, SIG_IGN);
+
+    int out = open(fifo, O_WRONLY);
+    if (out < 0) {
+        fprintf(stderr, "podium-video: cannot open %s\n", fifo);
+        return 1;
+    }
+    long long duration = 0;
+    if (play_once(path, out, meta, 1, &duration) < 0) {
+        fprintf(stderr, "podium-video: %s did not decode\n", path);
+        close(out);
+        return 1;
+    }
+    while (!g_stop) {
+        if (play_once(path, out, NULL, 0, &duration) < 0) break;
+    }
+    close(out);
+    return 0;
+}

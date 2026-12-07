@@ -204,12 +204,13 @@ build has `games/doom.rock`, `quake.rock`, `duke3d.rock`, `wolf3d.rock`,
 `demos/pictureflow.rock`, `cube.rock`, `demystify.rock`, `plasma.rock` and
 `fractals.rock`. Doom and Quake need their game data (`doom.wad`, `pak0.pak`)
 in the plugin's search path; none was found on the disk, so those two are
-data-blocked, not runtime-blocked. PictureFlow needs album art to show covers
-but renders its own flow without it.
+data-blocked, not runtime-blocked. PictureFlow needs album art to show covers;
+whether it renders its flow with none was not verified.
 
 The current folder disk reports "Installation incomplete" when the selector
-starts its Rockbox, PodBox or RockPod builds; the disk's `.rockbox` (Version
-4.0) and the selector's builds are not a matching set. Until that set is
+starts its Rockbox, PodBox or RockPod builds; whether the disk's `.rockbox`
+(Version 4.0) and the selector's builds form a matching set was not
+established. Until that is
 rebuilt, PictureFlow and the 3D demos could not be re-run in the 2026-12-07
 pass. No iPod Classic 7G runtime or RepriseOS image is in this tree, so its
 CoverFlow/games path is not tested here.

@@ -177,10 +177,12 @@ static const char *const vc_gencmd_names[] = {
 };
 
 static int vc_gencmd_known(const char *cmd) {
-    /* The media player's commands (mplayer.vll): mp_selectplay, mp_play,
-     * mp_pause, mp_stop, mp_seek, mp_step, mp_region, mp_get_status,
-     * mp_get_stats, mp_setvol, mp_ff, mp_rewind, mp_paint. The host movie
-     * service answers them; see vc_handle_gencmd(). */
+    /* The media player's commands (mplayer.vll). The host service answers
+     * mp_selectplay, mp_play, mp_pause, mp_stop, mp_get_status and
+     * mp_get_stats. The other commands the retail player may send (mp_seek,
+     * mp_ff, mp_rewind, mp_step, mp_region, mp_setvol, mp_paint) are accepted
+     * as successful no-ops so the player keeps its state machine, but seek
+     * and ff/rewind do not move the host decoder yet. */
     if (!strncmp(cmd, "mp_", 3)) return 1;
     size_t n = strcspn(cmd, " \t");
     for (size_t i = 0; i < sizeof vc_gencmd_names / sizeof vc_gencmd_names[0]; i++)

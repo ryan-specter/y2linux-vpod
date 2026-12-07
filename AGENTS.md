@@ -247,8 +247,9 @@ what it measured.
 
 - 2026-12-07 02:58 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
   video-sync` taken and released; runner-y2 md5
-  `1bae69fb38897c4a7d0868a3e9d251b3` deployed): **retailOS video now plays on
-  the panel.** The retail player sends `load_application mplayer.vll`
+  `1bae69fb38897c4a7d0868a3e9d251b3` deployed): **retailOS video plays on the
+  panel (the first movie on the tree; every test row is one clip, so a distinct
+  selection is not honored yet).** The retail player sends `load_application mplayer.vll`
   (`task=1`), presents a 33x33 handover (held), then `mp_selectplay
   passthru:0 0` (no path) and polls `mp_get_status`; the host `podium-video`
   decodes the card's H.264 from a read-only `/mnt/ipod` mount (640x360,
@@ -260,8 +261,9 @@ what it measured.
   `mkfifo`). `dev_bcm.c` answers only `mplayer.vll` with a task, fails every
   other `load_application`, and no longer answers `ss_selectplay`: the photo
   slideshow's `ss_*` service does not exist and its commands now fail. **The
-  photo slideshow still goes black** (the guest presents the black region
-  before the handover; no slideshow service paints it again), and the movie
+  photo slideshow still goes black** (the model has no slideshow service, and
+  the guest's black region appears before any hold the model could take; the
+  ordering was not traced), and the movie
   OSD is not composited. Rockbox movie evidence from earlier stands; the
   current folder disk says "Installation incomplete" for the selector's
   Rockbox/PodBox/RockPod builds, so PictureFlow/cube were not re-run. Tests:

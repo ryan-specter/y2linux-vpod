@@ -11,9 +11,11 @@ where a host decoder can take over without changing what the panel shows.
   starts `0xe00` into that image). The guest names its VideoCore program
   folder with `set_vll_dir /Resources/VideoCore/Library`.
 - **Evidence grade:** static, from disassembly and the resource volume's
-  files (2026-12-05, Linux workstation), plus one live fact: the panel
-  captures of 2026-12-05 14:13 (`docs/evidence/media-20261205-141342/`). No
-  movie has been played in Iridium yet, because the library holds none.
+  files (2026-12-05, Linux workstation), plus live traces: the 2026-12-05
+  menu captures (`docs/evidence/media-20261205-141342/`) and the 2026-12-07
+  movie run (`docs/evidence/video-20261207/`). The movie decodes on the host
+  and reaches the panel; the select carries no path, so the host plays the
+  first movie on the tree (see the caveat below).
 
 ## Summary
 
@@ -21,15 +23,16 @@ where a host decoder can take over without changing what the panel shows.
 |---|---|---|---|
 | Videos / Movies menus | ARM (retail UI) | live panel: Videos lists Video Playlists, Movies, Music Videos, Video Podcasts, Video Settings | **works**, but every list is empty |
 | Choosing the file, transport controls | ARM, text commands to the VideoCore | `mp_*` senders below | **works**: the model answers `mp_selectplay`/`mp_play`/`mp_pause`/`mp_stop`/`mp_get_status`/`mp_get_stats`; the host service decodes (2026-12-07) |
-| MP4 container demux | ARM keeps atom tables; samples are handed to the VideoCore on request | atom tables `0x1c955c`, `0x1ca110`; `passthruhandler.vll` exports `pds_m_mp_get_frame` | **observed**: the ARM sends `mp_selectplay passthru:0 0` (no path); the host plays the same movie from the card |
+| MP4 container demux | ARM keeps atom tables; samples are handed to the VideoCore on request | atom tables `0x1c955c`, `0x1ca110`; `passthruhandler.vll` exports `pds_m_mp_get_frame` | **observed**: the ARM sends `mp_selectplay passthru:0 0` (no path); the host plays the first movie on the card |
 | H.264 / MPEG-4 decode | **VideoCore** (`h264dec.vll`, `mpg4dec.vll`) | resource volume, below | **works through the host**: `podium-video` (FFmpeg/libavcodec) decodes the card's H.264 and sends 320x240 RGB565 frames to the front end (2026-12-07) |
 | Movie audio (AAC) | VideoCore (`aacdec.vll`) | `mp_get_stats audio`, `mp_setvol` | **not yet**: the host decoder emits video only; `mp_setvol` is accepted and the movie is silent |
 | Audio/video sync | VideoCore (`mplayer.vll`) | its stats: `last_frame_time`, `lost_frame_assert_*` | **host clock**: `video_elapsed_ms` feeds `mp_get_status`; the guest's end-of-film handling is untested |
 | Scaling to panel or TV | VideoCore (`mp_region ... mode=letterbox/fill`) | `0x163b98`, `0x164bd0`, `0x1f9354` | **host scaling**: the decoder emits 320x240; the front end scales it to the 480x360 panel; `mp_region` is accepted but not applied |
 | TV out | VideoCore DAC (`display_control %d dac=1 encoding=%d`) | `0x163b98` | not modelled |
 
-**Decode rate of the ARM model for a 320x240 file: measured on 2026-12-07.**
-The library holds 14 movies (the seven synced `.m4v` were replaced with one
+**The movie path: measured on 2026-12-07.**
+The Movies list shows seven rows (the seven synced movie files were replaced
+with one
 H.264 Constrained Baseline/AAC clip, 640x360, 34 frames, 1.133 s, md5
 `252755f07d4a08b19fd0fdcf584a8849`) and the card was mounted read-only on the
 player at `/mnt/ipod` (loop offset 16,777,216). Videos -> Movies -> the first
@@ -47,8 +50,19 @@ vc: gencmd "mp_get_status" -> "duration=1133 elapsed=1104 paused=0 state=playing
 
 The panel showed the clip (`docs/evidence/video-20261207/retail-movie3.png`),
 the host helper `podium-video` ran as a process, and frames kept arriving. The
-ARM never touches a decoded pixel: it names a passthru stream and polls the
-status, exactly as the decoding table above says. The OSD surfaces the movie
+trace is abridged: the select lines are from the first attempt, before the
+fifo fallback; the frames and status are from the run that decoded
+(`docs/evidence/video-20261207/retail-movie3.log.txt`). The `passthru:0 0`
+select carries no path, so `find_movie()` played the **first** movie on the
+tree. Every test row is that one clip, so the panel showed the selected row's
+file in this library, but a library with distinct movies would play the wrong
+one; honoring the guest's stream identity is the next step.
+
+The ARM never touches a decoded pixel: it names a passthru stream and polls the
+status, exactly as the decoding table above says. The helper's source is
+`firmware/poc/podium-video.c`; it builds against
+libavformat/libavcodec/libswscale and runs from `/data/podium/bin/podium-video`
+on the player. The OSD surfaces the movie
 player presents (33x33) are held or skipped while the host service owns the
 panel, so the movie is full-screen and the iPod overlay (progress bar, chapter
 markers) is **not composited yet**.
@@ -212,3 +226,9 @@ when the player exits. `audio_enable` is the ARM's, not the movie's.
    `-video2.png`); the current folder disk reports "Installation incomplete"
    for the selector's Rockbox builds, so PictureFlow and the 3D demos were not
    re-run in this pass.
+6. **Honor the selected movie.** The passthru select identifies a stream, not
+   a file, so the host cannot yet tell which row was chosen. `find_movie()`
+   plays the first movie on the tree; the fixture library hides this because
+   every row is one clip. The passthru handler's stream messages
+   (`pds_m_mp_selectplay`, `pds_m_mp_get_frame`) are the interface that would
+   name it without changing the firmware.

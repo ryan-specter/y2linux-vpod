@@ -102,7 +102,10 @@ static int find_movie(char *out, size_t out_len) {
             struct stat st;
             if (stat(path, &st) != 0) continue;
             if (S_ISREG(st.st_mode)) {
-                if (is_movie(e->d_name)) { snprintf(out, out_len, "%s", path); closedir(d); return 0; }
+                if (is_movie(e->d_name)) {
+                int n = snprintf(out, out_len, "%s", path);
+                if (n > 0 && (size_t)n < out_len) { closedir(d); return 0; }
+            }
                 continue;
             }
             if (!S_ISDIR(st.st_mode)) continue;
@@ -112,9 +115,11 @@ static int find_movie(char *out, size_t out_len) {
             while ((se = readdir(sub))) {
                 if (se->d_name[0] == '.') continue;
                 if (is_movie(se->d_name)) {
-                    snprintf(out, out_len, "%s/%s", path, se->d_name);
-                    closedir(sub); closedir(d);
-                    return 0;
+                    int n = snprintf(out, out_len, "%s/%s", path, se->d_name);
+                    if (n > 0 && (size_t)n < out_len) {
+                        closedir(sub); closedir(d);
+                        return 0;
+                    }
                 }
             }
             closedir(sub);
@@ -140,8 +145,8 @@ static int resolve(const char *guest, char *out, size_t out_len) {
     };
     for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
         if (!roots[i] || !*roots[i]) continue;
-        snprintf(out, out_len, "%s%s", roots[i], rel);
-        if (access(out, R_OK) == 0) return 0;
+        int n = snprintf(out, out_len, "%s%s", roots[i], rel);
+        if (n > 0 && (size_t)n < out_len && access(out, R_OK) == 0) return 0;
     }
     /* the same file may sit flat in the test folder */
     const char *base = strrchr(rel, '/');
@@ -261,7 +266,10 @@ unsigned video_frames(void) { return (unsigned)g_frames; }
 int video_duration_ms(void) { return g_duration; }
 
 int video_elapsed_ms(void) {
-    if (!g_active && !g_eof) return 0;
+    /* At the end of the film the player shows the full duration, not a clock
+     * that keeps running past it (the decoder has already stopped). */
+    if (g_eof) return g_duration;
+    if (!g_active) return 0;
     long long e = (g_paused ? g_paused_at : now_ms()) - g_started - g_paused_total;
     if (e < 0) e = 0;
     /* the decoder loops the short clip; the player's clock loops with it */

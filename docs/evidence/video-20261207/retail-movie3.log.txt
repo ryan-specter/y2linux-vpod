@@ -1,0 +1,29 @@
+retailOS 5.5G movie run, 2026-12-07, runner.log excerpts.
+Card mounted read-only at /mnt/ipod; Videos -> Movies -> the first row.
+
+First attempt: the select reached the movie, but the conduit tmp refused the
+fifo and no decoder started.
+
+  vc: gencmd "load_application mplayer.vll" -> "task=1"
+  vc: held the handover frame after load_application (33x33)
+  vc: gencmd "mp_selectplay passthru:0 0" -> ""
+  video: selected "0"
+  video: passthru has no path; playing /mnt/ipod/iPod_Control/Music/F17/HQSE.m4v
+  video: cannot make /media/sd/.vpod/run/ipod/video.fifo: No such file or directory
+
+Second attempt, after the fifo fallback: the decoder ran and frames reached
+the panel. The captured tail begins at the decoder's first frame line; the
+select lines (same commands as above) scrolled past in the same log.
+
+  podium-video: /mnt/ipod/iPod_Control/Music/F17/HQSE.m4v: h264 640x360, duration 1133 ms
+  video: frame 45 on the panel (320x240, seq 45)
+  video: frame 60 on the panel (320x240, seq 60)
+  video: frame 75 on the panel (320x240, seq 75)
+  video: frame 90 on the panel (320x240, seq 90)
+  video: frame 105 on the panel (320x240, seq 105)
+  video: frame 120 on the panel (320x240, seq 120)
+  video: frame 135 on the panel (320x240, seq 135)
+  video: frame 150 on the panel (320x240, seq 150)
+  vc: gencmd "mp_get_status" -> "duration=1133 elapsed=1104 paused=0 state=playing"
+
+Panel proof: retail-movie3.png in this directory.

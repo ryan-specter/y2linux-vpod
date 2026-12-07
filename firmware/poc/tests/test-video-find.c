@@ -34,7 +34,7 @@ int main(void)
     assert(mkdtemp(root) != NULL);
     setenv("PODIUM_MEDIA", root, 1);
 
-    char out[1024], path[1024];
+    char out[1024], path[2048];
     assert(find_movie(out, sizeof out) < 0);          /* nothing to play */
 
     put(root, "notes.txt");                           /* not a movie */
@@ -59,6 +59,15 @@ int main(void)
     snprintf(path, sizeof path, "%s/notes.txt", root);
     unlink(path);
     rmdir(root);
+
+    /* At the end of the film the status clock reports the full duration and
+     * does not keep running past it; an idle service reports zero. */
+    g_duration = 1133;
+    g_eof = 1;
+    assert(video_elapsed_ms() == 1133);
+    g_eof = 0;
+    assert(video_elapsed_ms() == 0);
+
     puts("test-video-find: ok");
     return 0;
 }
