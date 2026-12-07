@@ -171,8 +171,10 @@ int main(void)
     present(photo);
     assert(sends == 9);
 
-    /* the media-player transport: mp_pause 1 pauses, mp_pause 0 and mp_play
-     * resume, and a bare mp_pause toggles. */
+    /* The media-player transport: mp_pause 1 pauses, mp_pause 0 and mp_play
+     * resume, and a bare mp_pause toggles. The video service is stubbed here,
+     * so this checks the command dispatch only; the visible pause on the
+     * panel was not captured (the guest's pause key sent no mp_pause). */
     stub_paused = 0;
     gencmd("mp_pause 1");
     assert(video_paused() == 1);

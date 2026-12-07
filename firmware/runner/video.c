@@ -179,6 +179,8 @@ int video_start(void) {
     if (g_active) return 0;                 /* already decoding; mp_play resumes it */
     video_stop();
     if (resolve(g_guest, g_file, sizeof g_file) < 0) {
+        /* shortcut: the passthru select carries no path, so the first .m4v on
+         * the tree plays; upgrade when the passthru stream identity lands. */
         if (find_movie(g_file, sizeof g_file) < 0) {
             fprintf(stderr, "video: cannot find \"%s\" on the host\n", g_guest);
             return -1;

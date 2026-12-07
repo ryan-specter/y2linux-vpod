@@ -26,7 +26,7 @@ where a host decoder can take over without changing what the panel shows.
 | MP4 container demux | ARM keeps atom tables; samples are handed to the VideoCore on request | atom tables `0x1c955c`, `0x1ca110`; `passthruhandler.vll` exports `pds_m_mp_get_frame` | **observed**: the ARM sends `mp_selectplay passthru:0 0` (no path); the host plays the first movie on the card |
 | H.264 / MPEG-4 decode | **VideoCore** (`h264dec.vll`, `mpg4dec.vll`) | resource volume, below | **works through the host**: `podium-video` (FFmpeg/libavcodec) decodes the card's H.264 and sends 320x240 RGB565 frames to the front end (2026-12-07) |
 | Movie audio (AAC) | VideoCore (`aacdec.vll`) | `mp_get_stats audio`, `mp_setvol` | **not yet**: the host decoder emits video only; `mp_setvol` is accepted and the movie is silent |
-| Audio/video sync | VideoCore (`mplayer.vll`) | its stats: `last_frame_time`, `lost_frame_assert_*` | **host clock**: `video_elapsed_ms` feeds `mp_get_status`; the guest's end-of-film handling is untested |
+| Audio/video sync | VideoCore (`mplayer.vll`) | its stats: `last_frame_time`, `lost_frame_assert_*` | **host clock**: `video_elapsed_ms` feeds `mp_get_status`; the once-playing helper reaches `state=eof` with `elapsed=1133` and the guest restarts the movie, but the guest's own end screen was not captured |
 | Scaling to panel or TV | VideoCore (`mp_region ... mode=letterbox/fill`) | `0x163b98`, `0x164bd0`, `0x1f9354` | **host scaling**: the decoder emits 320x240; the front end scales it to the 480x360 panel; `mp_region` is accepted but not applied |
 | TV out | VideoCore DAC (`display_control %d dac=1 encoding=%d`) | `0x163b98` | not modelled |
 
