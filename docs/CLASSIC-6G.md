@@ -199,7 +199,21 @@ A Classic in its recovery mode, read over USB on 2026-12-07:
 | interface | 0xFE/1/2 (application specific, DFU, mode 2), no endpoints |
 | DFU descriptor | bmAttributes 0x03, wDetachTimeout 10 ms, wTransferSize 2048, bcdDFUVersion 1.00 |
 
-The serial begins `8702`, the part family the machine models, so this is the
-boot ROM of the same silicon the Classic machine targets, presenting itself
+The serial begins `8702`, the prefix the Classic parts are numbered under,
+which is consistent with this being the boot ROM of the same silicon; the
+serial alone does not prove it. What it presents
 with no vendor requests typed, no endpoints and a 2048-byte transfer size.
 This is the identity a machine in DFU mode has to answer with.
+
+### What is missing to present anything over USB
+
+The machine has no USB device controller: `classic.c` contains no USB or DFU
+code at all, so these descriptors are recorded but nothing answers them. The
+smallest addition is a `dev_usb_s5l.c` seam beside the other device files,
+holding an endpoint-0 handler that answers the captured identity above
+(`05ac:1245`, product 2 `iPod Recovery`, serial 3 `87020000000001`, one
+configuration with interface class 0xFE subclass 1 protocol 2 and no
+endpoints, DFU functional descriptor with `wTransferSize 2048`), plus a
+selftest that reads those descriptors back through the same path a host
+would. That work does not depend on the 151,533 wall and should not wait
+for it; the wall is a separate track.
