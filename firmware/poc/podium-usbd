@@ -94,6 +94,18 @@ idle_usb_mode() {
 
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 
+# >>> cable-switch
+# A test's run-time cable switch (read by the runtime's usb_bridge_cable)
+# outlives a killed test and then holds the guest's USB down. The failure is a
+# bare timeout, so name the switch when one is present and off; only "0" can
+# cause this. CABLE_SWITCH lets the test use a scratch path.
+CABLE_SWITCH=${CABLE_SWITCH:-/run/podium/usb-cable-sim}
+cable_switch_hint() {
+	[ "$(cat "$CABLE_SWITCH" 2>/dev/null)" = 0 ] || return 0
+	log "the cable switch $CABLE_SWITCH=0 keeps the guest's USB down; remove it"
+}
+# <<< cable-switch
+
 # The USB controller's state: "configured" when a computer uses the device,
 # "not attached" without a cable.
 udc_state() { cat /sys/class/udc/*/state 2>/dev/null | head -n1; }
@@ -506,12 +518,7 @@ enter_guest() {
         fi
         retired && break
     done
-    	# A test's run-time cable switch outlives the test when the test is killed,
-	# and then it holds the guest's USB down while a real computer waits. The
-	# bare timeout below reads as a firmware fault, so name the switch.
-	if [ -f /run/podium/usb-cable-sim ]; then
-		log "the cable switch /run/podium/usb-cable-sim=$(cat /run/podium/usb-cable-sim 2>/dev/null) keeps the guest's USB down; remove it"
-	fi
+	cable_switch_hint
 	log "the bridge did not start; Linux takes the controller back"
 	leave_guest
 	return 1
@@ -1099,6 +1106,7 @@ while :; do
         # the bridge again.
         if guest_running; then
             if [ "$bridge_kept" = 0 ]; then
+                cable_switch_hint
                 log "the guest's USB bridge did not start; the guest keeps the port (no disk fallback)"
                 bridge_kept=1
             fi

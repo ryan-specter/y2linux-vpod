@@ -229,25 +229,31 @@ credential in a note.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
-- 2026-12-07 00:58 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
-  usb-to-mac` taken and released): **the dead panel was a dead conduit, and the
-  USB-to-Mac failure was a stale test switch.** The panel showed "Returning to
-  Iridium / Saving settings and state..." with nothing running: `podium-conduit`
-  had exited (its last log line is `conduit: stopped`), so the framebuffer kept
-  the exit splash and no process could replace it. `S90conduit start` detached
+- 2026-12-07 00:58 Buffy (live over Wi-Fi 192.168.1.229; the conduit restart
+  at 00:51 was done **before** a lock was written - a mistake against the lock
+  rule - then lock `buffy usb-to-mac` covered the USB work and was released):
+  **the dead panel was a dead conduit, and a stale test switch was holding the
+  guest's USB down on this host.** The panel showed "Returning to Iridium /
+  Saving settings and state..." with nothing running: `podium-conduit` had
+  exited (its last log line is `conduit: stopped`), so the framebuffer kept the
+  exit splash and no process could replace it. `S90conduit start` detached
   restored the selector, and Center started retailOS to its own menu (Music /
   Photos / Videos / Extras / Settings / Shuffle Songs); evidence in
-  `docs/evidence/hang-20261207/`. **The USB blocker:** `/run/podium/usb-cable-sim`
-  held `0`, the run-time switch a test uses to hide the cable. With it present,
-  `usb_bridge_cable()` answers "no cable" whatever the hardware says, so the
-  guest's USB task never starts and `podium-usbd` gives the controller back 22 s
-  after every attach (`usbd.log` 00:52:01 and 00:52:25, "the bridge did not
-  start"). It was removed; the cable then left this PC (`y2-usb-presence` 0,
-  battery discharging), so the guest is at its menu ready for the Mac. In the
-  tree, not deployed: `podium-usbd` now names a lingering cable switch in its
-  log when the bridge times out, instead of a bare timeout (`test-usbd-guest`
-  ok). **Not verified:** the Mac enumerating the guest and a Finder/Music sync;
-  the Mac is unreachable from this host (`192.168.1.217` no route).
+  `docs/evidence/hang-20261207/`. **The USB failure seen here:**
+  `/run/podium/usb-cable-sim` held `0`, the run-time switch a test uses to hide
+  the cable. With it present, `usb_bridge_cable()` answers "no cable" whatever
+  the hardware says, so the guest's USB task never starts and `podium-usbd`
+  gives the controller back 22 s after every attach (`usbd.log` 00:52:01 and
+  00:52:25, "the bridge did not start"). It was removed. The owner's connection
+  role is `computer` (`/data/podium/usb-present`), so the bridge is not skipped
+  for charge/audio. The cable then left this PC (`y2-usb-presence` 0, battery
+  discharging), so the guest is at its menu ready for the Mac. In the tree, not
+  deployed: `podium-usbd` names a lingering switch - only when its value is
+  `0` - at both bridge-failure paths, instead of a bare timeout, and
+  `test-usbd-guest` covers the `0`, `1`, empty and missing cases. **Not
+  verified:** the next attach is the first test of the removal; the Mac never
+  enumerated here and no Finder/Music sync was observed. The Mac is unreachable
+  from this host (`192.168.1.217` no route).
 
 - 2026-12-07 Buffy (live earlier over Wi-Fi 192.168.1.229, then **the player
   dropped off Wi-Fi and USB for the rest of the session** and did not come

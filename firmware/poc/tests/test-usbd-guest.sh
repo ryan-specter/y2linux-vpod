@@ -38,6 +38,28 @@ guest_presenting && fail "an unchanged counter must not count as presenting"
 frames 13
 guest_presenting || fail "a new frame must count as presenting"
 
+# ---- the cable-switch hint ----
+# A killed suite can leave the run-time cable switch off; the daemon must name
+# it at a bridge timeout, and must stay silent for any other value.
+sed -n '/^# >>> cable-switch/,/^# <<< cable-switch/p' "$src" > "$tmp/cable.sh"
+[ -s "$tmp/cable.sh" ] || fail "the cable-switch helper is not marked in podium-usbd"
+CABLE_SWITCH=$tmp/sim
+log() { echo "$*" >> "$tmp/log"; }
+# shellcheck disable=SC1090
+. "$tmp/cable.sh"
+: > "$tmp/log"; printf 0 > "$tmp/sim"
+cable_switch_hint
+grep -q '=0 keeps the guest' "$tmp/log" || fail "an off cable switch was not named at a bridge timeout"
+: > "$tmp/log"; printf 1 > "$tmp/sim"
+cable_switch_hint
+[ ! -s "$tmp/log" ] || fail "a present-cable switch was reported as the cause"
+: > "$tmp/log"; : > "$tmp/sim"
+cable_switch_hint
+[ ! -s "$tmp/log" ] || fail "an empty cable switch was reported as the cause"
+: > "$tmp/log"; rm -f "$tmp/sim"
+cable_switch_hint
+[ ! -s "$tmp/log" ] || fail "a missing cable switch was reported as the cause"
+
 # ---- the policy, with the runtime and bridge stubbed ----
 BRIDGE=$tmp/bridge
 : > "$BRIDGE"
