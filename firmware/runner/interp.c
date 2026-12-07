@@ -302,6 +302,11 @@ static int exec_single(struct ictx *x, uint32_t insn) {
     struct arm_cpu *c = x->c;
     uint32_t pc = x->pc;
     unsigned rn = (insn >> 16) & 0xf, rd = (insn >> 12) & 0xf;
+    /* interp.h promises that while a bus access runs, r15 is the address of
+     * the instruction making it. Set it before the access: a machine that
+     * reports which pc reached a register otherwise names the instruction
+     * before it, which is why the device map used to cite a mov. */
+    c->r[15] = pc;
     int byte = (insn >> 22) & 1, size = byte ? 1 : 4;
     uint32_t off = (insn & 0x02000000u) ? shift_imm(c, insn, pc) : insn & 0xfff;
     uint32_t base = RD_REG(c, rn, pc);
@@ -374,6 +379,23 @@ static int exec_misc(struct ictx *x, struct vcpu *v, uint32_t insn) {
         uint32_t t = c->r[insn & 0xf];
         c->r[14] = pc + 4;
         branch_exchange(c, t);
+        return INTERP_OK;
+    }
+    /* SMULBB / SMULBT / SMULTB / SMULTT: the ARMv5TE signed halfword
+     * multiply. Bits 6 and 5 pick the half of the first and second operand.
+     * The modelled core is an ARM926EJ-S, so the DSP multiply exists on it and
+     * the firmware's integer paths use it (first hit at 0x08056060); leaving
+     * it unimplemented stops a run that is otherwise healthy. Rd = pc is
+     * unpredictable in the architecture, so it stays a stop. */
+    if ((insn & 0x0ff00090u) == 0x01600080u) {
+        unsigned rd = (insn >> 16) & 0xf, rs = (insn >> 8) & 0xf, rm = insn & 0xf;
+        uint32_t a = c->r[rm], b = c->r[rs];
+        int32_t x = (insn & 0x20) ? (int32_t)(int16_t)(a >> 16) : (int32_t)(int16_t)a;
+        int32_t y = (insn & 0x40) ? (int32_t)(int16_t)(b >> 16) : (int32_t)(int16_t)b;
+
+        if (rd == 15) return INTERP_STOP;
+        c->r[rd] = (uint32_t)(x * y);
+        c->r[15] = pc + 4;
         return INTERP_OK;
     }
     if ((insn & 0x0fff0ff0u) == 0x016f0f10u) {              /* CLZ */

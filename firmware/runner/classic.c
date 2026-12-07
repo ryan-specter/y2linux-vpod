@@ -10,8 +10,8 @@
  * that stops is then a list of addresses to implement, not a black screen.
  *
  * Usage: vpod-classic <body> [--disk <img>] [--seconds N] [--max-insns N]
- *                      [--flat] [--bootinfo] [--trace] [--dump] [--devmap]
- *                      [--selftest]
+ *                      [--flat] [--bootinfo] [--servicemap] [--trace]
+ *                      [--dump] [--devmap] [--selftest]
  *
  * --devmap lists the 0x100 blocks the firmware reached that this machine
  * cannot service, split at the first unmapped access (see the report).
@@ -47,11 +47,65 @@
 
 #define VIC0_BASE      0x38E00000u
 #define VIC1_BASE      0x38E01000u
+/* The interrupt-pending block behind the two controller pages. The guest's
+ * IRQ path writes one bit per serviced source to +0x08 (for a VIC0 source) or
+ * +0x0C (VIC1), which is a write-1-to-clear of that source: see the dispatcher
+ * at IRAM 0x4e4c (`add r6,r4,#268` = +0x10C from 0x38E01F00) and 0x4e70
+ * (`str r0,[r6]` with r0 = 1 << source). */
+#define EDGEIC_BASE    0x38E02000u
+#define EDGEIC_SIZE    0x1000u
 
 #define TIMER_BASE     0x3C700000u
 #define TIMER_STRIDE   0x20u
 #define TIMER_MEM_SIZE 0x11Cu
 #define TIMER_TSTAT    0x118u
+
+/* The memory interface unit. The guest reaches one register in it, +0x00,
+ * from live DRAM 0x082b3460: `ldr r2,[pc,#0x50]` (literal 0x38100000 at
+ * 0x082b34b8), `ldr r1,[r2]`, `bic r1,r1,#7`, then `str r1,[r2]` with the low
+ * three bits set to 1, 3 or 5 by the caller's argument. It is a read-modify-
+ * write of a configuration word that preserves every other bit, so the only
+ * behaviour the model has to provide is that the word reads back as written.
+ * Nothing in the image tests a bit of it, so no other meaning is invented. */
+#define MIU_BASE       0x38100000u
+#define MIU_SIZE       0x1000u
+
+/* The click-wheel controller, and the first input device the boot touches. The
+ * driver's init at live DRAM 0x0806dc88 clears bits [15:0], [18:16], 19 and 22
+ * of +0x00, writes 7 to +0x14, sets bit 0 of +0x10, writes 240000 to +0x08 and
+ * sets bits 20 and 21 of +0x00; its event path at 0x08364514 writes
+ * 0x80000000 | arg>>1 to +0x1C, sets bit 0 of +0x04 and then tests bit 3 of
+ * +0x0C, returning when that bit is clear (`tst r0,#8; popeq` at 0x08364534).
+ * So the machine the image describes is: the registers hold what was written
+ * and no wheel event is pending until one is raised. Nothing here invents a
+ * meaning for a bit; an event source (a real knob, or an injected one) is what
+ * would set +0x0C's event bit later. */
+#define WHEEL_BASE     0x3C200000u
+#define WHEEL_SIZE     0x100u
+
+/* The serial port and the external interrupt controller, both named in the
+ * SoC map this machine follows: 0x3cc00000 is the UART (`UARTC_BASE_ADDR`)
+ * and 0x39a00000 is the EIC (`EIC_BASE` / `SYSALV_BASE`). The boot writes the
+ * UART's control, config, interrupt, divisor and FIFO registers (+0x00 = 3,
+ * +0x04 = 0x405, +0x0c = 1, +0x10 = 0x170, +0x28 = 0x0c, from live DRAM
+ * 0x08364a64) and reads the EIC's status words (+0x8c, +0x98, +0xac, +0xcc,
+ * +0xec, from live DRAM 0x08361fc4). Neither access in the image tests a bit
+ * of what it reads, so both are modelled as registers that return what was
+ * written; nothing about a bit's meaning is invented, and an access outside
+ * these windows is still refused by name. */
+/* The clock divider block at 0x38500000 (`SM1_BASE` in the SoC map). The boot
+ * computes a divider and writes it to +0x1000 (IRAM 0x23b4 `str r0,[r1]`, r1
+ * from the literal pool) right before it programs the GPIO pins that select
+ * the same clock, and never reads it back: a register that returns what was
+ * written is the whole of what the image asks of it. */
+#define SM1_BASE       0x38500000u
+#define SM1_SIZE       0x2000u   /* the divider lives at +0x1000, so the
+                                  * window has to reach past it */
+
+#define UART0_BASE     0x3CC00000u
+#define UART0_SIZE     0x1000u
+#define EIC_BASE       0x39A00000u
+#define EIC_SIZE       0x1000u
 
 #define CLK_BASE       0x3C500000u
 #define I2C0_BASE      0x3C600000u
@@ -148,7 +202,10 @@ struct classic {
     /* timers */
     struct {
         uint32_t con, cmd, data0, data1, pre, cnt;
-    } tim[8];
+    } tim[9];   /* the block has at least nine channels: the guest's tick
+                 * dispatcher at IRAM 0x26d4 builds each channel's control
+                 * address as 0x3c700020 + n*0x20 for n = 4..7, and n = 7 is
+                 * 0x3c700100, which is channel 8's CON. */
     uint32_t tstat;
     uint64_t timer_acc;      /* ECLK ticks, scaled */
 
@@ -198,6 +255,26 @@ struct classic {
 
     /* ARM926 system control registers (see cp15_op) */
     struct cp15_state cp15;
+
+    /* The source each controller handed out on the last read of its 0xF00
+     * register, so the matching acknowledgement retires that line (-1: none
+     * outstanding). */
+    int vic_latch[2];
+
+    /* Per-region service map: every memory-mapped access the machine handled,
+     * with the width, the direction, the pc that made it and how often. RAM is
+     * served by definition and is not recorded; this is the device map. */
+    struct svc_rec {
+        uint32_t addr;    /* word-aligned address */
+        uint32_t pc;      /* pc of the first access */
+        uint32_t count;
+        uint8_t width;    /* 1, 2 or 4 bytes */
+        uint8_t write;
+    } svc[192];
+    int nsvc;
+    uint32_t svc_dropped;
+    int svc_on;
+    int svc_quiet;      /* 1 while the machine reads for a write's merge */
 
     int nor_touched;
     uint32_t stop_pc;
@@ -519,6 +596,45 @@ static int vic_best(struct classic *c, int which)
     return best;
 }
 
+/* The source the core is servicing now: the highest-priority enabled and
+ * asserted line, or 32 when none is pending (past the last of the 32 lines).
+ *
+ * This is what the register at VIC+0xF00 must return on this SoC, and the
+ * guest's own code is the proof: the IRQ dispatcher shifts 1 by the value
+ * (`lsl r0,r0,r5` at IRAM 0x4e6c) and indexes a four-byte-per-entry table with
+ * it (`add r0,r0,r5,lsl #2` at 0x4e54, `ldr r1,[r0,#8]`, `blxne r1`). It also
+ * writes zero to every per-source vector address (0x38e00100 onward, at
+ * 0x4ec0..0x4eec), so an address could not survive to be returned anyway. A
+ * machine that answers this read with a vector address gives a shift of a
+ * harmless zero and an index of a wild address.
+ *
+ * Priority is the low five bits of the source's VECTCNTL when that register is
+ * armed (bit 5), lower value first; unarmed sources sort after armed ones, by
+ * line number, which is the deterministic order when nothing sets priority. */
+static int vic_current_source(struct classic *c, int which)
+{
+    uint32_t pend = c->raw[which] & c->vic[which][0x10 / 4];
+    unsigned best_pri = 33;
+    int i, best = -1;
+
+    if (!pend) {
+        return 32;
+    }
+    for (i = 0; i < 32; i++) {
+        uint32_t cntl = c->vic[which][VIC_VECTCNTL / 4 + i];
+        unsigned pri = (cntl & 0x20u) ? (cntl & 0x1fu) : 32u;
+
+        if (!(pend & (1u << i))) {
+            continue;
+        }
+        if (pri < best_pri) {
+            best_pri = pri;
+            best = i;
+        }
+    }
+    return best;
+}
+
 static uint32_t vic_vectaddr(struct classic *c, int which)
 {
     int best = vic_best(c, which);
@@ -549,12 +665,11 @@ static uint32_t vic_read(struct classic *c, int which, uint32_t off, int *handle
          * the write retires it. */
         return vic_vectaddr(c, which);
     case 0xF00:
-        /* PL192 vector address register (VIC0+0xF00, VIC1+0xF00). The boot
-         * code's IRQ prologue reads it and branches through the value, then
-         * writes it as the acknowledgement; without this register the served
-         * line never drops and the core takes the interrupt again the moment
-         * the handler returns. */
-        return vic_vectaddr(c, which);
+        /* The register at VIC+0xF00: reading it returns the source being
+         * serviced and latches it, so the acknowledgement below retires the
+         * line that was actually serviced even if another asserts meanwhile. */
+        c->vic_latch[which] = vic_current_source(c, which);
+        return c->vic_latch[which] < 32 ? (uint32_t)c->vic_latch[which] : 32u;
     case 0x34: return v[0x34 / 4];
     default:
         if (off >= VIC_VECTADDR && off < VIC_VECTCNTL) {
@@ -590,16 +705,15 @@ static void vic_write(struct classic *c, int which, uint32_t off, uint32_t val,
         break;
     }
     case 0x34: v[0x34 / 4] = val; break;
-    case 0xF00: {
-        /* Write-to-acknowledge: retiring the highest-priority source that has
-         * a vector programmed, the same rule as the 0x30 write above. */
-        int source = vic_best(c, which);
-
-        if (source >= 0) {
-            c->raw[which] &= ~(1u << source);
+    case 0xF00:
+        /* Write-to-acknowledge. The guest writes 0x01010101 here immediately
+         * after the service it read above (IRAM 0x4e74/0x4e78); the value is
+         * not used, and the latched source is what gets retired. */
+        if (c->vic_latch[which] >= 0 && c->vic_latch[which] < 32) {
+            c->raw[which] &= ~(1u << c->vic_latch[which]);
+            c->vic_latch[which] = -1;
         }
         break;
-    }
     default:
         if (off >= VIC_VECTADDR && off < 0x280) {
             v[off / 4] = val;
@@ -675,7 +789,7 @@ static uint32_t timer_read(struct classic *c, uint32_t off, int *handled)
     if (off == TIMER_TSTAT) {
         return c->tstat;
     }
-    if (ch > 7) {
+    if (ch > 8) {
         *handled = 0;
         return 0;
     }
@@ -700,7 +814,7 @@ static void timer_write(struct classic *c, uint32_t off, uint32_t val,
         c->tstat &= ~val;
         return;
     }
-    if (ch > 7) {
+    if (ch > 8) {
         *handled = 0;
         return;
     }
@@ -1103,16 +1217,46 @@ static void dma_run(struct classic *c, int which, int ch)
 
 /* --- device dispatch ---------------------------------------------------- */
 
+static void svc_hit(uint32_t a, int size, int write);
+
 static int dev_read(uint32_t a, int size, uint32_t *out)
 {
     uint32_t off, v = 0;
     int handled = 0;
     struct reg *r;
 
+    svc_hit(a, size, 0);
     if (a >= VIC0_BASE && a < VIC0_BASE + 0x1000) {
         v = vic_read(&m, 0, a - VIC0_BASE, &handled);
     } else if (a >= VIC1_BASE && a < VIC1_BASE + 0x1000) {
         v = vic_read(&m, 1, a - VIC1_BASE, &handled);
+        /* Case 0xF00 sets a latch; the edge block's clear below relies on it. */
+    } else if (a >= EDGEIC_BASE && a < EDGEIC_BASE + EDGEIC_SIZE) {
+        /* Interrupt-pending block: the pending bits are cleared by writing
+         * 1s to +0x08 / +0x0C, so a read-back is only the last value written. */
+        r = reg_slot(&m, a, 1);
+        v = r ? r->val : 0;
+        handled = 1;
+    } else if (a >= MIU_BASE && a < MIU_BASE + MIU_SIZE) {
+        r = reg_slot(&m, a, 1);
+        v = r ? r->val : 0;
+        handled = 1;
+    } else if (a >= WHEEL_BASE && a < WHEEL_BASE + WHEEL_SIZE) {
+        r = reg_slot(&m, a, 1);
+        v = r ? r->val : 0;
+        handled = 1;
+    } else if (a >= SM1_BASE && a < SM1_BASE + SM1_SIZE) {
+        r = reg_slot(&m, a, 1);
+        v = r ? r->val : 0;
+        handled = 1;
+    } else if (a >= UART0_BASE && a < UART0_BASE + UART0_SIZE) {
+        r = reg_slot(&m, a, 1);
+        v = r ? r->val : 0;
+        handled = 1;
+    } else if (a >= EIC_BASE && a < EIC_BASE + EIC_SIZE) {
+        r = reg_slot(&m, a, 1);
+        v = r ? r->val : 0;
+        handled = 1;
     } else if (a >= TIMER_BASE && a < TIMER_BASE + TIMER_MEM_SIZE) {
         v = timer_read(&m, a - TIMER_BASE, &handled);
     } else if (a >= I2C0_BASE && a < I2C0_BASE + 0x1000) {
@@ -1175,15 +1319,94 @@ static int dev_write(uint32_t a, int size, uint32_t val)
         uint32_t shift = (a & 3u) * 8u;
         uint32_t mask = (size == 1) ? 0xffu : 0xffffu;
 
+        /* The merge read is the machine's own, not the guest's: keep it out of
+         * the service map so a byte store is not also counted as a read. */
+        m.svc_quiet = 1;
         dev_read(a & ~3u, 4, &cur);
+        m.svc_quiet = 0;
         val = (cur & ~(mask << shift)) | ((val & mask) << shift);
         a &= ~3u;
     }
+    svc_hit(a, size, 1);
 
     if (a >= VIC0_BASE && a < VIC0_BASE + 0x1000) {
         vic_write(&m, 0, a - VIC0_BASE, val, &handled);
     } else if (a >= VIC1_BASE && a < VIC1_BASE + 0x1000) {
         vic_write(&m, 1, a - VIC1_BASE, val, &handled);
+    } else if (a >= EDGEIC_BASE && a < EDGEIC_BASE + EDGEIC_SIZE) {
+        /* Write-1-to-clear of source bits: +0x08 retires VIC0 sources, +0x0C
+         * VIC1. The guest does this once per serviced interrupt, with the bit
+         * the source number selects (IRAM 0x4e70 / 0x4e78), so it is the
+         * second half of the acknowledgement the controller expects. */
+        off = a - EDGEIC_BASE;
+        if ((off == 0x08u || off == 0x0Cu) && val) {
+            int which = off == 0x0Cu;
+            int i;
+
+            for (i = 0; i < 32; i++) {
+                if (val & (1u << i)) {
+                    m.raw[which] &= ~(1u << i);
+                }
+            }
+            if (m.vic_latch[which] >= 0 && (val & (1u << m.vic_latch[which]))) {
+                m.vic_latch[which] = -1;
+            }
+        }
+        r = reg_slot(&m, a, 1);
+        if (r) {
+            r->val = val;
+        }
+        handled = 1;
+    } else if (a >= MIU_BASE && a < MIU_BASE + MIU_SIZE) {
+        r = reg_slot(&m, a, 1);
+        if (r) {
+            r->val = val;
+        }
+        handled = 1;
+    } else if ((a >= UART0_BASE && a < UART0_BASE + UART0_SIZE) ||
+               (a >= EIC_BASE && a < EIC_BASE + EIC_SIZE) ||
+               (a >= SM1_BASE && a < SM1_BASE + SM1_SIZE)) {
+        r = reg_slot(&m, a, 1);
+        if (r) {
+            r->val = val;
+        }
+        handled = 1;
+    } else if (a >= WHEEL_BASE && a < WHEEL_BASE + WHEEL_SIZE) {
+        /* The scan handshake the driver waits on. It writes bit 0 of +0x14 to
+         * start a scan (0x08364338/0x08364368) and then polls bit 0 of +0x14
+         * for the controller to clear it (0x08364350) and bit 0 of +0x0C for a
+         * result (0x0836435c) before reading the position from +0x18. A
+         * controller that accepts the start and never reports back is not a
+         * machine the image can drive: it spins there for ever. So a started
+         * scan completes at once with no movement, which is what a wheel with
+         * nothing on it reports, and +0x0C bit 0 is the ready that goes with
+         * it. The event path's command (+0x04 bit 0, 0x08364520) completes the
+         * same way, with bit 3 of +0x0C, which is the bit that path tests at
+         * 0x08364534. Position (+0x18) stays 0: no touch has happened, and an
+         * injected event later is what would set it. */
+        struct reg *busy, *stat;
+
+        off = a - WHEEL_BASE;
+        r = reg_slot(&m, a, 1);
+        if (r) {
+            r->val = val;
+        }
+        if (off == 0x14u && (val & 1u)) {
+            busy = reg_slot(&m, WHEEL_BASE + 0x14u, 1);
+            stat = reg_slot(&m, WHEEL_BASE + 0x0Cu, 1);
+            if (busy) {
+                busy->val = val & ~1u;
+            }
+            if (stat) {
+                stat->val |= 1u;
+            }
+        } else if (off == 0x04u && (val & 1u)) {
+            stat = reg_slot(&m, WHEEL_BASE + 0x0Cu, 1);
+            if (stat) {
+                stat->val |= 8u;
+            }
+        }
+        handled = 1;
     } else if (a >= TIMER_BASE && a < TIMER_BASE + TIMER_MEM_SIZE) {
         timer_write(&m, a - TIMER_BASE, val, &handled);
     } else if (a >= I2C0_BASE && a < I2C0_BASE + 0x1000) {
@@ -1255,6 +1478,14 @@ static int watch_on;
  * Both are evidence tools for the boot, not part of the machine's contract. */
 static uint32_t store_watch[8];
 static int store_watch_n;
+/* VPOD_DUMP=addr:len dumps live memory as little-endian words when the run
+ * ends. The guest decompresses and relocates its own code into DRAM, so the
+ * bytes it executes are not the bytes at the same file offset: reading the
+ * machine against the image needs the machine's memory, not the file's. */
+static uint32_t dump_addr, dump_len;
+/* VPOD_PC_SAMPLE=n prints the pc every n instructions: a boot trace you can
+ * read, for telling a guest that is working from one that has walked off. */
+static uint64_t pc_sample, pc_sample_last;
 static uint32_t bt_pc;
 static int bt_hits;
 
@@ -1410,9 +1641,45 @@ static int bus_write(void *ctx, uint32_t a, int size, uint32_t val)
     }
 }
 
+/* Record one device access in the service map. Keyed by address, width and
+ * direction, so a byte read of a register and a word write of it are separate
+ * facts; the pc is the first one that reached it. */
+static void svc_hit(uint32_t a, int size, int write)
+{
+    int i;
+    uint32_t addr = a & ~3u;
+
+    if (!m.svc_on || m.svc_quiet) {
+        return;
+    }
+    for (i = 0; i < m.nsvc; i++) {
+        if (m.svc[i].addr == addr && m.svc[i].width == (uint8_t)size &&
+            m.svc[i].write == (uint8_t)write) {
+            m.svc[i].count++;
+            return;
+        }
+    }
+    if (m.nsvc >= (int)(sizeof(m.svc) / sizeof(m.svc[0]))) {
+        m.svc_dropped++;
+        return;
+    }
+    m.svc[m.nsvc].addr = addr;
+    m.svc[m.nsvc].pc = cur_cpu ? cur_cpu->r[15] : 0;
+    m.svc[m.nsvc].count = 1;
+    m.svc[m.nsvc].width = (uint8_t)size;
+    m.svc[m.nsvc].write = (uint8_t)write;
+    m.nsvc++;
+}
+
 static int is_device(uint32_t a)
 {
     return (a >= VIC0_BASE && a < VIC0_BASE + 0x2000) ||
+           (a >= EDGEIC_BASE && a < EDGEIC_BASE + EDGEIC_SIZE) ||
+           (a >= MIU_BASE && a < MIU_BASE + MIU_SIZE) ||
+           (a >= WHEEL_BASE && a < WHEEL_BASE + WHEEL_SIZE) ||
+           (a >= SM1_BASE && a < SM1_BASE + SM1_SIZE) ||
+           (a >= UART0_BASE && a < UART0_BASE + UART0_SIZE) ||
+           (a >= EIC_BASE && a < EIC_BASE + EIC_SIZE) ||
            (a >= TIMER_BASE && a < TIMER_BASE + TIMER_MEM_SIZE) ||
            (a >= I2C0_BASE && a < I2C0_BASE + 0x1000) ||
            (a >= ATA_BASE && a < ATA_BASE + 0x100) ||
@@ -2214,6 +2481,38 @@ static void report(void)
         printf("vpod-classic: %d unmapped accesses (%d not printed)\n",
                m.noise, m.noise - 32);
     }
+    if (dump_len) {
+        uint32_t o;
+
+        fprintf(stderr, "vpod: live memory 0x%08" PRIx32 "..0x%08" PRIx32
+                " (little-endian words):\n", dump_addr, dump_addr + dump_len);
+        for (o = 0; o < dump_len; o += 4) {
+            uint32_t w = 0;
+
+            if (ram_read(&m, dump_addr + o, 4, &w) != 0) {
+                fprintf(stderr, "  %08" PRIx32 "  --------\n", dump_addr + o);
+                continue;
+            }
+            fprintf(stderr, "  %08" PRIx32 "  %08" PRIx32 "\n",
+                    dump_addr + o, w);
+        }
+    }
+    if (m.svc_on) {
+        int i;
+
+        printf("vpod-classic: service map: %d region(s), one per address, width and direction:\n",
+               m.nsvc);
+        for (i = 0; i < m.nsvc; i++) {
+            printf("  0x%08" PRIx32 "  %uB %s  %8" PRIu32 "  first pc 0x%08" PRIx32 "\n",
+                   m.svc[i].addr, (unsigned)m.svc[i].width,
+                   m.svc[i].write ? "write" : "read ", m.svc[i].count,
+                   m.svc[i].pc);
+        }
+        if (m.svc_dropped) {
+            printf("vpod-classic: %" PRIu32 " further regions not listed (table full)\n",
+                   m.svc_dropped);
+        }
+    }
     if (m.ndevmap) {
         int i, pass;
 
@@ -2272,6 +2571,7 @@ int main(int argc, char **argv)
 
     memset(&m, 0, sizeof(m));
     m.disk = -1;
+    m.vic_latch[0] = m.vic_latch[1] = -1;
     watch_on = getenv("VPOD_WATCH") != NULL;
     if (getenv("VPOD_STORE_WATCH")) {
         char *copy = strdup(getenv("VPOD_STORE_WATCH"));
@@ -2284,6 +2584,17 @@ int main(int argc, char **argv)
     }
     if (getenv("VPOD_BT")) {
         bt_pc = (uint32_t)strtoul(getenv("VPOD_BT"), NULL, 0);
+    }
+    if (getenv("VPOD_PC_SAMPLE")) {
+        pc_sample = strtoull(getenv("VPOD_PC_SAMPLE"), NULL, 0);
+    }
+    if (getenv("VPOD_DUMP")) {
+        char *sep = strchr(getenv("VPOD_DUMP"), ':');
+
+        dump_addr = (uint32_t)strtoul(getenv("VPOD_DUMP"), NULL, 0);
+        if (sep) {
+            dump_len = (uint32_t)strtoul(sep + 1, NULL, 0);
+        }
     }
 
     for (i = 1; i < argc; i++) {
@@ -2301,6 +2612,8 @@ int main(int argc, char **argv)
             m.dump = 1;
         } else if (!strcmp(argv[i], "--bootinfo")) {
             bootinfo = 1;
+        } else if (!strcmp(argv[i], "--servicemap")) {
+            m.svc_on = 1;
         } else if (!strcmp(argv[i], "--flat")) {
             flat = 1;
         } else if (!strcmp(argv[i], "--selftest")) {
@@ -2315,7 +2628,7 @@ int main(int argc, char **argv)
     if (!body && !selftest_only) {
         fprintf(stderr, "usage: vpod-classic <body> [--disk img] "
                 "[--seconds N] [--max-insns N] [--flat] [--bootinfo] "
-                "[--trace] [--dump] [--devmap]\n"
+                "[--servicemap] [--trace] [--dump] [--devmap]\n"
                 "       vpod-classic --selftest [--disk img]\n");
         return 2;
     }
@@ -2407,6 +2720,11 @@ int main(int argc, char **argv)
             }
             r = interp_run(&v, &cpu, &env, &run);
             m.insn += run.n;
+            if (pc_sample && m.insn / pc_sample != pc_sample_last) {
+                pc_sample_last = m.insn / pc_sample;
+                fprintf(stderr, "vpod: sample %" PRIu64 " insn pc 0x%08" PRIx32
+                        "\n", m.insn, cpu.r[15]);
+            }
             timer_advance(&m, run.n);
             if (r == INTERP_STOP) {
                 uint32_t insn = 0;

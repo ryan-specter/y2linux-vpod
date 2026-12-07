@@ -4063,3 +4063,32 @@ calibration real hardware needs, anything the user asked for.
 | **lite** | Build what was asked. Name the smaller option in one line and let the user pick. |
 | **full** | The rules above. Default. |
 | **ultra** | Also question the request: before building, push back on any part the need does not justify. |
+
+## 2026-12-07 14:55Z - Buffy (deck): vPod Classic clears the interrupt wall
+
+The emulated Classic now runs instead of storming IRQs. Cause: `VIC+0xF00` was
+answered with the programmed vector address, and the guest's dispatcher uses it
+as a *source number* (`lsl r0,r0,r5` at IRAM `0x4e6c`, table index at `0x4e54`)
+— so every interrupt dispatched to source 0 and retired source 0 while the real
+line stayed asserted. The model now returns and latches the asserted source,
+acks it on write, and retires per-source bits through `0x38e02008`/`0x38e0200c`.
+Measured at 10 M instructions on both bodies: 189 IRQs, 189 source reads, 189
+acks, 189 per-source clears — enforced in `tools/test-vpod-classic.sh`.
+
+Along the way: timer block has nine channels (`0x3c700100` is channel 8's
+control), MIU `0x38100000`, clock divider `0x38500000`, UART `0x3cc00000`, EIC
+`0x39a00000` and the click-wheel controller `0x3c200000` are modelled from the
+live code that touches them, `--servicemap` reports address/width/direction/
+count/first-pc for every device access, `VPOD_DUMP` reads live memory (the guest
+relocates its own code, so file offsets are not what it executes), SMULxy is
+implemented, and `exec_single` now puts the accessed pc in r15 as `interp.h`
+promises.
+
+Reached: the idle loop `0x22003b58`..`0x22003b80` at 3 M; the click-wheel event
+wait `0x08364350` at 10 M (where an injected event would go: position `+0x18`,
+ready `+0x0c` bit 0). Open and located: a branch to `0x08b89734` and a NOP slide
+through zeroed DRAM at ~18.5 M, and the driver's 2000-tick wait returning
+immediately so the wheel task busy-polls. Flat runs need `--bootinfo` (SysInfo
+is machine state; without it the allocator reads DRAM size 0 and faults one
+instruction past the gate). Nothing was flashed and the attached unit was not
+touched.

@@ -56,13 +56,17 @@ entry points, so a block is checked even when the guest does not reach it.
 | Load model | the whole body at DRAM base with pc at offset 0 and every other register zero (`--flat`). The guest's own loader copies the IRAM segment; the machine does not place it | both images, every run |
 | Memory | 64 MiB DRAM plus its uncached alias at `0x88000000`, 2 x 128 KiB IRAM, page 0 aliased to IRAM, 1 MiB NOR window | both images, every run |
 | CP15 | ARM926EJ-S system registers: c0 identification, c1 control, c2 translation table base, c3 domain access, c5/c6 fault status and address, c7/c8 maintenance (accepted, no effect), c9 TCM, c13 PID and context. A register outside that set is refused by name, never answered with a zero | both images, every run |
-| VIC0 / VIC1 | PL192 register set, software interrupts, per-source vectors, the vector address register at `+0xF00` (read returns the serviced vector, write acknowledges it), VIC1 daisy-chained into VIC0 line 31 | self-test, both flat runs |
-| Timers | 8 channels (A-D 16-bit, E-H 32-bit), prescaler, DATA0 match, level IRQ 8 and 7 | self-test, both flat runs |
+| VIC0 / VIC1 | PL192 register set, software interrupts, per-source vectors, the register at `+0xF00` (read returns and latches the number of the serviced source, write acknowledges it), VIC1 daisy-chained into VIC0 line 31 | self-test, both flat runs |
+| Timers | 9 channels (A-D 16-bit, E-H 32-bit, and channel 8's registers), prescaler, DATA0 match, level IRQ 8 and 7 | self-test, both flat runs |
 | I2C0 + PMU | byte-level controller with byte-done in `IICCON` bit 4; PCF50635 register file, hold switch off, battery ADC ready | self-test (write and read-back of `GPIOSTAT`) |
 | ATA | task file, IDENTIFY, PIO read/write, IRQ 29, disk-backed | self-test (IDENTIFY words, sector 0 against the image) |
 | PL080 DMA | channel copy, terminal-count status, `INTTCCLEAR`, IRQ 16 / 17 | self-test |
-| Everything else | a register file that keeps writes and logs the first touch of every unmodelled address, with the PC | both images, every run |
-
+| Edge/pending block at `0x38e02000` | write-1-to-clear of a serviced source per controller: `+0x08` VIC0, `+0x0c` VIC1 | every interrupt |
+| Memory interface unit `0x38100000` | config word at `+0x00` that returns what was written; the boot read-modify-writes bits `[2:0]` of it | both flat runs |
+| Clock divider `0x38500000` | divider register at `+0x1000`, written once before the GPIO clock mux | both flat runs |
+| Serial port `0x3cc00000` | control, config, interrupt, divisor and FIFO registers held as written | both flat runs |
+| EIC `0x39a00000` | status words held as written; read in the tick path | both flat runs |
+| Click wheel `0x3c200000` | scan handshake (`+0x14`, `+0x0c`, `+0x04`, `+0x18`) and the register file behind it; reports a completed scan with no movement | both flat runs |
 The first access the machine cannot serve is evidence, not a crash: the run
 prints the last 64 interpreted PCs and the register set at that moment, then
 the addresses in first-touch order.
@@ -94,38 +98,108 @@ identical to the instruction at every checkpoint, so one column is enough.
 
 | measurement | value |
 |---|---|
-| flat run with a 3,000,000-instruction budget | 3,000,240 instructions executed |
-| startup gate `0x083899b8` first executed | instruction 2,449,111 without a boot-info block, 2,414,428 with one — reached either way |
-| IRQs taken in that run | 1,346 |
-| first unserved peripheral | `0x38100000`, at instruction 2,153,374 (one read, one write) |
+| flat run, 3,000,000-instruction budget | 3,000,003 instructions executed |
+| startup gate `0x083899b8` first executed | instruction 2,414,428 with the boot-info block, 2,449,111 without it |
+| IRQs taken in that run | 14 |
 | CP15 control register at the end | `0x00001005` — MMU, D cache and I cache enabled |
 | translation table base | `0x2200c000`, in IRAM0 |
 | 1 MiB sections mapped identity | `0x08000000`, `0x22000000`, `0x38300000`, `0x38100000`, `0x38700000`, `0x38e00000`, `0x39900000`, `0x39a00000` |
 | NOR at `0x20000000` | a fault: the guest never maps NOR |
-| budget ends at pc | `0x22002f90` |
-| scatter run, same budget | 2,000,007 instructions, first unmapped access at 151,533 |
+| budget ends at pc | `0x22003b70`, inside the idle loop |
+| milestone run, 10,000,000-instruction budget | 189 IRQs, every one read and acknowledged; no address the machine does not model |
+| milestone run ends at pc | `0x083d2460` |
+| scatter run, 2,000,000-instruction budget | 2,000,007 instructions, first unmapped access at 151,533 |
 
 Identity mapping is the condition that makes everything below the gate
 readable: with the table the guest installs, every address this machine serves
 is also the address the guest meant, so a peripheral window it cannot model is
 a real gap in the model and not a translation artefact.
 
-### What the map still lacks, in the order the guest reaches it
+The flat passes in `tools/test-vpod-classic.sh` carry `--bootinfo`, which
+presents the SysInfo block the boot ROM fills. Without it the guest's own
+allocator reads the DRAM size as zero and faults at instruction 2,449,175, one
+instruction past the gate; with it the same image runs on past peripheral init.
+It is part of the machine, not a trace option.
 
-1. `0x38100000`, one read and one write at pc `0x082b3468`, instruction
-   2,153,374. This is the first thing after the gate the machine cannot serve.
-   The read returns 0 today, so the guest continues; whether it is a clock,
-   reset or bus configuration register is not established.
-2. `0x39a00000`, 138,909 reads and 92,605 writes in a 20,000,000-instruction
-   run, first at pc `0x22002f08`. The guest spends the rest of the budget in
-   this loop.
-3. `0x38e02008`, written exactly once per interrupt (46,302 writes against
-   46,303 IRQs). The IRQ path acknowledges there, and the machine does not
-   model that block, so the serviced VIC line is not the one being retired and
-   the core re-enters the handler: the IRQ count (one per batch) reads like a
-   storm rather than a tick. Identifying that register is what the interrupt
-   path needs next. It is recorded as an open question in `comms/`, not as a
-   fact here.
+### The interrupt wall, and what it actually was
+
+The storm is gone, and its cause was a wrong answer, not a missing block. The
+IRQ dispatcher at IRAM `0x4e1c` reads the register at `VIC+0xF00` into `r5`
+(`ldr r5,[r4]` at `0x4e50`), shifts 1 by it (`lsl r0,r0,r5` at `0x4e6c`), and
+indexes a four-byte-per-entry handler table with it (`add r0,r0,r5,lsl #2` at
+`0x4e54`). The machine was answering that read with the programmed vector
+address, which the guest's own VIC setup has zeroed (`0x38e00100` onward, at
+`0x4ec0`..`0x4eec`), so `r5` was always 0: every interrupt dispatched to
+handler 0, retired source 0 and left the real source asserted. 46,302
+interrupts in 20,000,000 instructions, one per dispatch batch, was that loop.
+
+What the register returns here is the number of the source being serviced, and
+the read latches it so the acknowledgement retires the line that was actually
+served:
+
+- read `VIC+0xF00` → the highest-priority enabled source that is asserted, or
+  32 when none is (priority is the low five bits of that source's `VECTCNTL`
+  where bit 5 arms it, lower first; otherwise by line number);
+- write `VIC+0xF00` → acknowledge the latched source (the guest writes
+  `0x01010101` there at `0x4e78`);
+- write `0x38e02008` bit *n* → retire VIC0 source *n*; `0x38e0200c` does the
+  same for VIC1 (the guest writes `1<<source` at `0x4e70`, and the block behind
+  the two controllers is documented in the SoC map as the edge/pending block).
+
+Measured, on both images, in the 10,000,000-instruction milestone run: **189
+IRQs, 189 reads of `0x38e00f00`, 189 writes of it, 189 writes of
+`0x38e02008`** — one source read, one acknowledgement and one per-source clear
+per interrupt. That equality is now an assertion in
+`tools/test-vpod-classic.sh`, so a return of the storm, or an acknowledgement
+that stops retiring the line, fails the test instead of merely looking odd in a
+report.
+
+The second half of the same fix: the timer block has **nine** channels, not
+eight. The guest's tick dispatcher at IRAM `0x26d4` builds each control address
+as `0x3c700020 + n*0x20` for `n = 4..7`, and the last of those is `0x3c700100`
+— channel 8's control register. Channel 8's registers exist and read back; its
+status is not signalled, because the same routine's clear mask is
+`4 << ((n-3)*8)` (`0x26e8`..`0x26f4`), which is zero on that iteration: a status
+bit the image has no way to clear must not be raised.
+
+### Where the guest gets to
+
+**The idle loop**, `0x22003b58`..`0x22003b80`: four nops, `mcr p15,0,r0,c7,c0,4`
+(drain write buffer), four nops, branch back to `0x3b5c`. The flat 3,000,000
+run ends there, and every interrupt returns into it. That is the milestone the
+gate leads to: the guest has finished its early peripheral work and is waiting
+for work rather than spinning on a device.
+
+**The click-wheel event wait**, `0x08364350`..`0x08364384`: the driver writes
+bit 0 of `+0x14` to start a scan, polls it for the controller to clear it
+(`0x08364350`), polls bit 0 of `+0x0C` for a result (`0x0836435c`), reads the
+position from `+0x18` and returns. The 10,000,000 run reaches it and stops
+there, reading the wheel status 34,140 times. The scan handshake is modelled
+(`+0x14` bit 0 completes at once with no movement, `+0x0C` bit 0 as the ready,
+`+0x04` bit 0 answering with `+0x0C` bit 3, position 0), which is what took the
+loop from 401,974 writes of `+0x14` in 8,000,000 instructions to 16 in
+10,000,000: a controller that accepted a start and never reported back was not
+a machine the image could drive.
+
+This is the state the mission wants the machine in — parked in the wheel
+driver, waiting for input, with the input path identified down to the register
+(`+0x18` position, `+0x0C` bit 0 ready) an injected event would use.
+
+### What is still open, named and located
+
+1. At about 18,500,000 instructions the guest branches to `0x08b89734` and
+   executes zero-filled DRAM from there, advancing four bytes per instruction.
+   Measured end pcs: `0x083bcf70` at 18.5 M, `0x08b89734` at 19 M,
+   `0x08f51734` at 20 M, `0x0ad91734` at 28 M. The branch target is a pointer
+   the machine still builds wrong; the run past it is a NOP slide, not code.
+   The milestone and the test stay well inside the working window at 10 M.
+2. The wheel task polls at roughly one status read per 220 instructions. The
+   driver's own timeout wait (2000 ticks, `0x0836437c`) returns immediately, so
+   a wait that should block does not. That is the kernel's wait, the next
+   kernel-side gap rather than a device one.
+3. `0x39a00000` (EIC) is read 756 times per 189 ticks in the tick path and
+   nothing in the image tests a bit of what it reads; it is modelled as a
+   register that returns what was written, which is honest but shallow.
 
 ### What was measured about the guest's own startup, and still holds
 
@@ -245,6 +319,8 @@ boot path asked:
 | `--devmap` | the `0x100` blocks the firmware reached that the machine cannot service, split at the first unmapped access, so the list reads as a worklist instead of noise |
 | `VPOD_BT=<pc>` | the first executions of one pc, with the instruction count, which is how "the gate is reached" is stated rather than inferred |
 | `VPOD_WATCH`, `VPOD_STORE_WATCH` | loads from a range, and stores to one word, with the pc and a stack scan |
+| `--servicemap` | every device access with its width, direction, count and the pc that first made it, which is how the map in this document is measured rather than inferred |
+| `VPOD_DUMP=<addr>:<len>` | live memory at the end of the run. The guest decompresses and relocates its own code into DRAM, so bytes at a file offset are not the bytes it executes: reading its code needs this |
 
 `--devmap` counts the blocks past its table, so a cap cannot read as a total.
 An unserved read still returns 0 and the guest continues: that tolerance is

@@ -59,8 +59,19 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x3C600000` | I2C0 | IICCON/IICSTAT/IICADD/IICDS, byte ready in IICCON bit 4 | code | `0x3C600000u` in `firmware/runner/classic.c` |
 | `0x38700000` | ATA | CE-ATA host: task file at +0x54, command at +0x70, IRQ 29 | code | `0x38700000u` in `firmware/runner/classic.c` |
 | `0x38200000` | PL080 DMAC0 | channels at +0x100 + 0x20, terminal count at +0x04, IRQ 16 | code | `0x38200000u` in `firmware/runner/classic.c` |
-| `0x38E00F00` | VIC0 vector address | PL192 vector address register: a read returns the vector of the highest-priority serviced source, a write acknowledges it; the IRQ prologue reads it and branches through the value | code | `case 0xF00:` in `firmware/runner/classic.c` |
+| `0x38E00F00` | VIC0 source number and acknowledge | the register at +0xF00 returns the number of the source being serviced, which the IRQ dispatcher shifts into a bit mask and indexes a table with, and a write to it acknowledges that source | code | `vic_current_source(` in `firmware/runner/classic.c` |
 | `0x38E01F00` | VIC1 vector address | the same register in the second controller, 0x1000 above VIC0's; the boot code's handler references both | code | `case 0xF00:` in `firmware/runner/classic.c` |
+| `0x38E02000` | interrupt-pending block behind the two VIC pages | write-1-to-clear of a serviced source: +0x08 retires VIC0 sources, +0x0C VIC1; the IRQ dispatcher writes 1<<source there after servicing it | code | `0x38E02000u` in `firmware/runner/classic.c` |
+| `0x38100000` | memory interface unit | config word at +0x00, read-modify-written with bits [2:0] set to 1, 3 or 5 while every other bit is preserved | code | `0x38100000u` in `firmware/runner/classic.c` |
+| `0x38500000` | clock divider | divider written at +0x1000 just before the GPIO pins that select the same clock | code | `0x38500000u` in `firmware/runner/classic.c` |
+| `0x3C200000` | click-wheel controller | scan handshake: +0x14 bit 0 starts a scan and the controller clears it, +0x0C bit 0 is the result ready, +0x0C bit 3 answers a command written to +0x04 bit 0, +0x18 is the position | code | `The scan handshake the driver waits on` in `firmware/runner/classic.c` |
+| `0x3CC00000` | serial port | control, config, interrupt, divisor and FIFO registers the boot programs | code | `0x3CC00000u` in `firmware/runner/classic.c` |
+| `0x39A00000` | external interrupt controller (SYSALV) | status words read by the boot at +0x8c, +0x98, +0xac, +0xcc and +0xec | code | `0x39A00000u` in `firmware/runner/classic.c` |
+| `0x3C700100` | timer channel 8 control | ninth timer channel: the tick dispatcher builds each control address as 0x3c700020 + n*0x20, and its last iteration is 0x3c700100 | code | `0x3c700100` in `firmware/runner/classic.c` |
+| `0x38300000` | LCD controller classic | S5L8702 16/32-bit TFT command/data port (WCMD +0x00, WDATA +0x10) | doc | `LCD_WCMD +0x00` in `docs/CLASSIC-HOOK-MAP.md` |
+| `0x3C7000B4` | TimerE TECNT | 1 MHz microsecond counter (+0xB4 in 0x3C700000) polled by Rockbox udelay | doc | `polled by Rockbox` in `docs/CLASSIC-HOOK-MAP.md` |
+| `0x3CA00000` | I2S0 classic | S5L8702 I2S audio interface fed via PL080 DMAC0 | doc | `IIS TX/RX FIFO & control` in `docs/CLASSIC-HOOK-MAP.md` |
+| `0x08B3C000` | RepriseOS CFW base | relocated CFW payload tail copied from reprise.body file offset 0x00a23d00 | doc | `reprise.body[0x00a23d00..0x00a38f44]` in `docs/CLASSIC-HOOK-MAP.md` |
 
 ## Register bits that change behaviour
 
@@ -88,6 +99,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `36` | SER0 receive interrupt | high bank bit 4; level, asserted while IER bit 0 is set and a received byte waits | code | `high bank, bit 4: the 30-pin connector's UART` in `firmware/runner/dev.h` |
 | `8` | TIMER | 16-bit timer channels A-D share VIC0 line 8 | code | `(1u << 8) | (1u << 7)` in `firmware/runner/classic.c` |
 | `29` | ATA | disk controller interrupt on VIC0 line 29 | code | `vic_raise(c, 0, 29)` in `firmware/runner/classic.c` |
+| `23` | WHEEL classic | S5L8702 clickwheel interrupt on VIC0 line 23 | doc | `IRQ 23.` in `docs/CLASSIC-HOOK-MAP.md` |
 
 ## NOR flash and identity offsets
 

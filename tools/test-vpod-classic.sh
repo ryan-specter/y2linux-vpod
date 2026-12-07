@@ -14,6 +14,21 @@
 #                not a stop. A run that gets further is a pass: the access
 #                moving means progress, and docs/CLASSIC-6G.md is what gets
 #                updated, not this test.
+#                Past the gate the flat run is also held to the interrupt
+#                contract: it must reach the click-wheel event wait at
+#                0x08364350, take no interrupt faster than one per 500
+#                instructions, and acknowledge every one of them through the
+#                modelled VIC+0xF00 source register plus the per-source clear
+#                behind the controller (one read, one write and one clear per
+#                interrupt). It must also touch no address the machine does
+#                not model, because an unmodelled address is a zero the guest
+#                is reading as data.
+#
+# The flat pass carries --bootinfo, which is the SysInfo block the boot ROM
+# fills for the guest: without it the guest's own allocator reads the DRAM size
+# as zero and faults at instruction 2,449,175, one instruction past the startup
+# gate. With it the same image runs on past peripheral init, so it is part of
+# the machine being modelled, not a trace option.
 #
 # The body carries its own loader: the code at DRAM offset 0 copies the IRAM
 # segment out of DRAM and jumps to it. So the load model is not a preference.
@@ -61,6 +76,7 @@ else
 fi
 
 first=
+mfirst=
 
 for img in osos-2.0.5 reprise; do
     body="$cache/$img.body"
@@ -112,7 +128,7 @@ for img in osos-2.0.5 reprise; do
     # did otherwise look the same in the report.
     set -- --max-insns $flatbudget
     [ -f "$disk" ] && set -- "$@" --disk "$disk"
-    VPOD_BT=$gate "$tmp/vpod-classic" "$body" "$@" --flat \
+    VPOD_BT=$gate "$tmp/vpod-classic" "$body" "$@" --flat --bootinfo \
         >"$tmp/$img-flat.out" 2>"$tmp/$img-flat.err"
 
     fn=$(sed -n 's/^vpod-classic: \([0-9]*\) instructions.*/\1/p' "$tmp/$img-flat.out")
@@ -149,6 +165,75 @@ for img in osos-2.0.5 reprise; do
     *) echo "test-vpod-classic: FAIL $img flat ended at ${fpc:-nothing}, outside the image"
        fail=1 ;;
     esac
+
+    # Milestone run. 0x08364350 is the click-wheel driver's event wait: it is
+    # reached only after the controller answers a scan, so its break proves the
+    # boot got past peripheral init instead of stalling on a device. The same
+    # run carries --servicemap, so the interrupt behaviour is measured: a
+    # workable machine reads the serviced source once and acknowledges it once
+    # per interrupt, so those counts must equal the IRQ count exactly. A storm
+    # shows up as an IRQ count near the instruction count; a line that never
+    # drops shows up as acks far below the IRQs, or no IRQs at all.
+    wheelpc=0x08364350
+    mile=10000000
+    set -- --max-insns $mile
+    [ -f "$disk" ] && set -- "$@" --disk "$disk"
+    VPOD_BT=$wheelpc "$tmp/vpod-classic" "$body" "$@" --flat --bootinfo \
+        --servicemap \
+        >"$tmp/$img-mile.out" 2>"$tmp/$img-mile.err"
+
+    mirq=$(sed -n 's/^vpod-classic: IRQs taken \([0-9]*\).*/\1/p' "$tmp/$img-mile.out")
+    mpc=$(sed -n 's/^vpod-classic: budget ended at pc \(0x[0-9a-f]*\).*/\1/p' "$tmp/$img-mile.out")
+    whit=$(grep -c 'bt at pc' "$tmp/$img-mile.err" || true)
+    munm=$(grep -c 'first unmapped access' "$tmp/$img-mile.out" || true)
+    ackr=$(sed -n 's/^  0x38e00f00  4B read *\([0-9][0-9]*\).*/\1/p' "$tmp/$img-mile.out" | head -1)
+    ackw=$(sed -n 's/^  0x38e00f00  4B write *\([0-9][0-9]*\).*/\1/p' "$tmp/$img-mile.out" | head -1)
+    edge=$(sed -n 's/^  0x38e02008  4B write *\([0-9][0-9]*\).*/\1/p' "$tmp/$img-mile.out" | head -1)
+    wheel=$(sed -n 's/^  0x3c20000c  4B read *\([0-9][0-9]*\).*/\1/p' "$tmp/$img-mile.out" | head -1)
+    echo "test-vpod-classic: $img milestone: IRQs ${mirq:-none}, source reads ${ackr:-none}, acks ${ackw:-none}, per-source clears ${edge:-none}, wheel status ${wheel:-none}, ended at ${mpc:-none}"
+
+    if [ "${whit:-0}" = 0 ]; then
+        echo "test-vpod-classic: FAIL $img never reached the click-wheel wait at $wheelpc"
+        fail=1
+    fi
+    if [ "${munm:-0}" != 0 ]; then
+        echo "test-vpod-classic: FAIL $img read an address the machine does not model inside $mile instructions"
+        fail=1
+    fi
+    if [ -z "$mirq" ] || [ "$mirq" -lt 100 ]; then
+        echo "test-vpod-classic: FAIL $img took ${mirq:-0} IRQs, too few to be real timer ticks"
+        fail=1
+    fi
+    if [ -n "$mirq" ] && [ "$mirq" -gt $((mile / 500)) ]; then
+        echo "test-vpod-classic: FAIL $img took $mirq IRQs in $mile instructions (storm: more than one per 500)"
+        fail=1
+    fi
+    if [ -z "$ackr" ] || [ "$ackr" != "$mirq" ]; then
+        echo "test-vpod-classic: FAIL $img read the serviced source ${ackr:-0} times for $mirq IRQs (expected one each)"
+        fail=1
+    fi
+    if [ -z "$ackw" ] || [ "$ackw" != "$mirq" ]; then
+        echo "test-vpod-classic: FAIL $img acknowledged ${ackw:-0} of $mirq IRQs through +0xF00"
+        fail=1
+    fi
+    if [ -z "$edge" ] || [ "$edge" != "$mirq" ]; then
+        echo "test-vpod-classic: FAIL $img cleared ${edge:-0} per-source bits for $mirq IRQs"
+        fail=1
+    fi
+    if [ -z "$wheel" ] || [ "$wheel" -lt 1 ]; then
+        echo "test-vpod-classic: FAIL $img never read the click-wheel status register"
+        fail=1
+    fi
+    case "$mpc" in
+    0x08*|0x22*) ;;
+    *) echo "test-vpod-classic: FAIL $img milestone run ended at ${mpc:-nothing}, outside the image"
+       fail=1 ;;
+    esac
+    if [ -n "$mfirst" ] && [ "$mfirst" != "$mirq/$mpc/$wheel" ]; then
+        echo "test-vpod-classic: FAIL images disagree past the gate ($mfirst vs $mirq/$mpc/$wheel)"
+        fail=1
+    fi
+    mfirst="$mirq/$mpc/$wheel"
 done
 
 # --bootinfo must actually reach the machine: the block changes the guest's
