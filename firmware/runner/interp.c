@@ -444,12 +444,33 @@ static int exec(struct ictx *x, struct vcpu *v, uint32_t insn) {
     case 6:
         return INTERP_STOP;                                 /* coprocessor load/store */
     default:
+        /* MCR/MRC (bits 27-24 = 1110, bit 4 = 1): the machine's coprocessor
+         * model runs it if it has one. A CP15 read is a real value the guest
+         * branches on, so handing it back to the host is not an option off
+         * the target. */
+        if ((insn & 0x0f000010u) == 0x0e000010u) {
+            if (x->env->coprocessor && x->env->coprocessor(x->env->ctx, c, insn)) {
+                x->slow |= SLOW_PRIV;
+                c->r[15] = pc + 4;
+                return INTERP_OK;
+            }
+            return INTERP_STOP;
+        }
+        /* MCRR/MRRC (bits 27-24 = 1100, bit 4 = 1): two host registers. */
+        if ((insn & 0x0fe00000u) == 0x0c400000u) {
+            if (x->env->coprocessor && x->env->coprocessor(x->env->ctx, c, insn)) {
+                x->slow |= SLOW_PRIV;
+                c->r[15] = pc + 4;
+                return INTERP_OK;
+            }
+            return INTERP_STOP;
+        }
         if ((insn & 0x0f000000u) == 0x0f000000u) {          /* SWI */
             x->slow |= SLOW_PRIV;
             vcpu_take_swi(v, c);
             return INTERP_OK;
         }
-        return INTERP_STOP;                                 /* coprocessor */
+        return INTERP_STOP;                                 /* coprocessor load/store */
     }
 }
 

@@ -272,6 +272,45 @@ what it measured.
   `87020000000001`). **Open:** bootrom state layout for this
   revision, a ClassicB/C unit to compare, and a `makedfu` kind for Classics.
 
+- 2026-12-07 14:29 Buffy (host build only; no player access, no lock, nothing
+  flashed and nothing deployed): **the Classic machine reaches the startup gate,
+  and the wall was our loader, not the image and not missing boot state.** The
+  body carries its own loader: the code at DRAM offset 0 copies the IRAM segment
+  out of DRAM base and jumps to it, and the machine was pre-placing that segment
+  (`0xAE48` at IRAM, the rest at DRAM base), so the copier read its source from
+  DRAM offset `0xAE48` — which is where the 151,533 banner-text read and every
+  conclusion drawn from it came from. `--flat` loads the whole body at DRAM base
+  with pc and sp zero; both bodies then execute `0x083899b8` at instruction
+  2,449,111, take 1,346 IRQs in 3,000,240 instructions, write CP15 c1
+  `0x00001005` (MMU, D and I cache) and TTB `0x2200c000`, and their first-level
+  descriptors are identity sections for DRAM, IRAM0, `0x38300000`, `0x38100000`,
+  `0x38700000`, `0x38e00000`, `0x39900000` and `0x39a00000` (NOR faults), so
+  every window this machine serves is the address the guest meant. The gate is
+  reached with and without `--bootinfo`, so the cold-boot block was not the
+  missing piece once the load model was right. Added with it: an ARM926 CP15
+  register file (c0, c1, c2, c3, c5, c6, c7, c8, c9, c13; a register outside
+  that set is refused by name rather than answered with a zero) behind a new
+  `coprocessor` seam in the interpreter, so a CP15 read returns its value
+  instead of ending the run; the PL192 vector-address register at `+0xF00`
+  (read returns the serviced vector, write acknowledges), which the IRQ prologue
+  branches through and which stops `0x38e00f00`/`0x38e01f00` being unserved; an
+  `IRQs taken` report line; and a first-level descriptor probe. Post-gate
+  worklist, in the order the guest reaches it: `0x38100000` (one read and one
+  write at pc `0x082b3468`, instruction 2,153,374), `0x39a00000` (138,909 reads
+  and 92,605 writes over 20,000,000 instructions; the budget ends spinning at
+  `0x22002f90`), and `0x38e02008`, written exactly once per interrupt — the
+  acknowledge this machine does not model, which is why the IRQ count reads as a
+  storm rather than a tick; it is left an open question, not a fact, in
+  `comms/20261207T1429Z-note-linux-to-qemu-classic-gate-reached.md` (pointer at
+  `qemu-ipod-classic-main/COMMS-FROM-VPOD.md`, for the peer agents that asked).
+  Check: `tools/test-vpod-classic.sh` PASS (43 selftest checks; both images,
+  both load models — flat reaches the gate, IRQs 1,346, SCTLR `0x00001005` MMU
+  on, 9 identity sections), `tools/hwmap check` 85 rows 0 defects (two new rows
+  for the VIC `+0xF00` registers), `tools/hwmap doc` regenerated.
+  **Not verified:** the real unit's SysInfo and HwVr (DFU still cannot read
+  memory), what `0x38100000`, `0x39a00000` and `0x38e02008` are, whether the IRQ
+  rate is a storm or a tick, and anything on the player — this is a host build.
+
 - 2026-12-07 15:15 Buffy (host build only; no player access, no lock, nothing
   flashed): **the Classic machine can present the ROM's cold-boot block, and the
   block alone does not unblock the guest.** `--bootinfo` writes the block the

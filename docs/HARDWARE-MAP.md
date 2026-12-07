@@ -59,6 +59,8 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x3C600000` | I2C0 | IICCON/IICSTAT/IICADD/IICDS, byte ready in IICCON bit 4 | code | `0x3C600000u` in `firmware/runner/classic.c` |
 | `0x38700000` | ATA | CE-ATA host: task file at +0x54, command at +0x70, IRQ 29 | code | `0x38700000u` in `firmware/runner/classic.c` |
 | `0x38200000` | PL080 DMAC0 | channels at +0x100 + 0x20, terminal count at +0x04, IRQ 16 | code | `0x38200000u` in `firmware/runner/classic.c` |
+| `0x38E00F00` | VIC0 vector address | PL192 vector address register: a read returns the vector of the highest-priority serviced source, a write acknowledges it; the IRQ prologue reads it and branches through the value | code | `case 0xF00:` in `firmware/runner/classic.c` |
+| `0x38E01F00` | VIC1 vector address | the same register in the second controller, 0x1000 above VIC0's; the boot code's handler references both | code | `case 0xF00:` in `firmware/runner/classic.c` |
 
 ## Register bits that change behaviour
 

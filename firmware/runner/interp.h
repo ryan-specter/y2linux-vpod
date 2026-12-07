@@ -29,6 +29,11 @@ struct interp_env {
     int (*fetch)(void *ctx, uint32_t pc, uint32_t *word);
     /* semihosting call (svc 0x123456, as a trap word) */
     void (*semihost)(void *ctx, struct arm_cpu *c);
+    /* coprocessor data instruction (MCR/MRC/MCRR/MRRC): 1 if the machine
+     * executed it, 0 if it has no model for that coprocessor or register.
+     * NULL: none are executed here. The machine owns the register file, so a
+     * CP15 read returns its value instead of ending the run. */
+    int (*coprocessor)(void *ctx, struct arm_cpu *c, uint32_t insn);
     void *ctx;
     /* 65536 entries, one for each 64 KB block of the guest address space.
      * 1: the host has guest RAM at the same address, so the interpreter

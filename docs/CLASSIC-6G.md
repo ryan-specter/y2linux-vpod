@@ -19,7 +19,7 @@ in the vPod runtime alongside the existing PP5022 (`5G`/`5.5G`) machine model.
 | Internal SRAM | `0x22000000`–`0x2203FFFF` | 256 KiB SRAM holding RTXC kernel state, thunks, and audio mailboxes |
 | Peripheral MMIO | `0x38000000`–`0x3FFFFFFF` | 128 MiB SoC peripheral register window |
 
-- **CPU**: Single ARM926EJ-S (ARMv5TEJ) with MMU disabled in retail software (CP15 cache/TCM/ID operations only). Unlike PP5022, there is no secondary COP core or inter-core mailbox.
+- **CPU**: Single ARM926EJ-S (ARMv5TEJ). Its boot path enables the MMU and both caches (control register `0x00001005`) and installs a table of identity sections at `0x2200c000`, so translation is on but changes no address; see section 3. Unlike PP5022, there is no secondary COP core or inter-core mailbox.
 - **Firmware Container & Encryption**: `osos` images use `IMG1` (`0x8702`) wrappers encrypted with AES-128-CBC under the chip family GID key in the hardware AES engine (`0x38C00000`). The companion `rsrc` (`crsr`) resource FAT filesystem is unencrypted. Plaintext decryption runs on physical S5L8702 silicon during owner bring-up.
 
 ## 2. SoC Peripherals vs. PP5022
@@ -40,21 +40,24 @@ in the vPod runtime alongside the existing PP5022 (`5G`/`5.5G`) machine model.
 ## 3. The vPod Classic machine
 
 `firmware/runner/classic.c` is the S5L8702 machine. It is part of vPod, not a
-second emulator: the image is loaded the way the boot ROM loads it and executed
-by the same ARM interpreter the PP502x machine uses, so the machine builds and
-runs on any host and can be measured without the player.
+second emulator: the body is placed at DRAM base and executed by the same ARM
+interpreter the PP502x machine uses, so the machine builds and runs on any host
+and can be measured without the player. It is the guest's own loader that moves
+code into IRAM — see the load-model section below, which is the correction that
+made the boot path reach its gate.
 
-Implemented here, with what exercises each block today. The guest run reaches
-only the first two rows in the measured window; the others are covered by
-`vpod-classic --selftest`, which drives them through the same entry points the
-guest uses.
+Implemented here, with what exercises each block. The flat run reaches the
+startup gate and then drives the VIC, timers, I2C/PMU, ATA and DMA paths from
+the guest itself; `vpod-classic --selftest` also drives them through the same
+entry points, so a block is checked even when the guest does not reach it.
 
 | Block | What the machine does | Exercised by |
 |---|---|---|
-| Scatter loader | `[0, 0xAE48)` to IRAM at `0x22000000`, the rest to DRAM at `0x08000000`, entry `0x22000000` | both images, every run |
+| Load model | the whole body at DRAM base with pc at offset 0 and every other register zero (`--flat`). The guest's own loader copies the IRAM segment; the machine does not place it | both images, every run |
 | Memory | 64 MiB DRAM plus its uncached alias at `0x88000000`, 2 x 128 KiB IRAM, page 0 aliased to IRAM, 1 MiB NOR window | both images, every run |
-| VIC0 / VIC1 | PL192 register set, software interrupts, vectored addresses, VIC1 daisy-chained into VIC0 line 31 | self-test (timer and DMA lines, ack and clear) |
-| Timers | 8 channels (A-D 16-bit, E-H 32-bit), prescaler, DATA0 match, level IRQ 8 and 7 | self-test |
+| CP15 | ARM926EJ-S system registers: c0 identification, c1 control, c2 translation table base, c3 domain access, c5/c6 fault status and address, c7/c8 maintenance (accepted, no effect), c9 TCM, c13 PID and context. A register outside that set is refused by name, never answered with a zero | both images, every run |
+| VIC0 / VIC1 | PL192 register set, software interrupts, per-source vectors, the vector address register at `+0xF00` (read returns the serviced vector, write acknowledges it), VIC1 daisy-chained into VIC0 line 31 | self-test, both flat runs |
+| Timers | 8 channels (A-D 16-bit, E-H 32-bit), prescaler, DATA0 match, level IRQ 8 and 7 | self-test, both flat runs |
 | I2C0 + PMU | byte-level controller with byte-done in `IICCON` bit 4; PCF50635 register file, hold switch off, battery ADC ready | self-test (write and read-back of `GPIOSTAT`) |
 | ATA | task file, IDENTIFY, PIO read/write, IRQ 29, disk-backed | self-test (IDENTIFY words, sector 0 against the image) |
 | PL080 DMA | channel copy, terminal-count status, `INTTCCLEAR`, IRQ 16 / 17 | self-test |
@@ -64,153 +67,85 @@ The first access the machine cannot serve is evidence, not a crash: the run
 prints the last 64 interpreted PCs and the register set at that moment, then
 the addresses in first-touch order.
 
+### The load model, and why the earlier wall was ours
+
+The body carries its own loader. The code at body offset 0 copies the IRAM
+segment out of DRAM base and jumps to it; the machine is not supposed to place
+that segment. Until 2026-12-07 this machine did place it — the first `0xAE48`
+bytes at IRAM `0x22000000`, the rest at DRAM base — which is a different
+program: the guest's copier then reads its source from DRAM offset 0xAE48
+instead of offset 0.
+
+That is the whole difference. In the flat model both images execute the
+startup gate at `0x083899b8`, take interrupts and turn the MMU on; in the
+scatter model both die at instruction 151,533 using the four bytes `"DS 1"` of
+the RTXC banner at `0x220089d0` as an object pointer, which is what the earlier
+sections of this document describe. Nothing about the images was wrong and no
+boot-path state was missing: the loader was.
+
+The scatter model is kept as `--flat`'s opposite number so a change that
+degrades it is visible, and because its numbers are the ones the older
+sections quote.
+
 ### What the images do today
 
-Measured with `tools/test-vpod-classic.sh` over a 2,000,000-instruction budget
-(the run stops between batches, so it reports a few more), both images,
-deterministic:
+Measured with `tools/test-vpod-classic.sh` on 2026-12-07. Both bodies are
+identical to the instruction at every checkpoint, so one column is enough.
 
-- both execute the budget with no invalid instruction and no unemulated
-  privileged instruction,
-- at instruction 151,533 both use their own data as a pointer: the first
-  unmapped read is `0x31205344`, the four bytes `"DS 1"` at `0x220089d0`, 0x24
-  bytes into the RTXC banner that starts at `0x220089ac` (`"RTXC v3.2b for ARM
-  and Thumb - ARM ADS 1.0.1 ..."`),
-- the object at `0x22008998` arrives through `0x083cf200` -> `0x083cf288`
-  -> `0x083cf160`; the last function is the ARM C++ virtual-base idiom:
-  `ldr r0,[this]` (vptr), `ldr r0,[vptr,#-12]`, `add r0,r0,this`, then a field
-  at `+52`. A constructed object would have a DRAM vptr there, not text.
+| measurement | value |
+|---|---|
+| flat run with a 3,000,000-instruction budget | 3,000,240 instructions executed |
+| startup gate `0x083899b8` first executed | instruction 2,449,111 without a boot-info block, 2,414,428 with one — reached either way |
+| IRQs taken in that run | 1,346 |
+| first unserved peripheral | `0x38100000`, at instruction 2,153,374 (one read, one write) |
+| CP15 control register at the end | `0x00001005` — MMU, D cache and I cache enabled |
+| translation table base | `0x2200c000`, in IRAM0 |
+| 1 MiB sections mapped identity | `0x08000000`, `0x22000000`, `0x38300000`, `0x38100000`, `0x38700000`, `0x38e00000`, `0x39900000`, `0x39a00000` |
+| NOR at `0x20000000` | a fault: the guest never maps NOR |
+| budget ends at pc | `0x22002f90` |
+| scatter run, same budget | 2,000,007 instructions, first unmapped access at 151,533 |
 
-The retail 2.0.5 body and the Reprise body do this identically, so the image is
-not the variable: something the boot path expects to have been set up before
-entry is missing, and a slot that should name a constructed object still holds
-the address of a string. NOR is never read before that access, so a missing
-`SysCfg` block is not the cause; filling the NOR window with `0xFF` changes
-nothing.
+Identity mapping is the condition that makes everything below the gate
+readable: with the table the guest installs, every address this machine serves
+is also the address the guest meant, so a peripheral window it cannot model is
+a real gap in the model and not a translation artefact.
 
-The object behind the pointer is exactly `0x38` bytes: two vtable pointers
-(`0x08a19bec`, whose entries are Thumb code), three more pointers, and a
-36-byte version field that ends at `0x220089d0`. The accessor reads
-`this->0x38`, the first byte after the object, which in the image is the next
-symbol, the compiler string `"DS 1.0.1 Nov-17-00 Key: 23971"`. The startup
-hands the same address to RTXC kernel service `0x1b` at `0x22004658`, so it is
-the handoff block (see the boot-path section for the current reading), not an object of the class the accessor was
-compiled for: either the call is given the wrong static type, or a boot step
-that installs the larger object has not run.
+### What the map still lacks, in the order the guest reaches it
 
-`VPOD_WATCH=1` prints every load from, or of, `0x22008900..0x22008a00` with its
-PC, which is how the accessor was located: `0x083cf288` is called with the
-kernel block read from the global at `0x220046a0`.
+1. `0x38100000`, one read and one write at pc `0x082b3468`, instruction
+   2,153,374. This is the first thing after the gate the machine cannot serve.
+   The read returns 0 today, so the guest continues; whether it is a clock,
+   reset or bus configuration register is not established.
+2. `0x39a00000`, 138,909 reads and 92,605 writes in a 20,000,000-instruction
+   run, first at pc `0x22002f08`. The guest spends the rest of the budget in
+   this loop.
+3. `0x38e02008`, written exactly once per interrupt (46,302 writes against
+   46,303 IRQs). The IRQ path acknowledges there, and the machine does not
+   model that block, so the serviced VIC line is not the one being retired and
+   the core re-enters the handler: the IRQ count (one per batch) reads like a
+   storm rather than a tick. Identifying that register is what the interrupt
+   path needs next. It is recorded as an open question in `comms/`, not as a
+   fact here.
 
-Two more probes answer the rest. `VPOD_STORE_WATCH=<addr,...>` logs the writer
-of a word with its registers and a stack scan; `VPOD_BT=<pc>` does the same on
-the first executions of a PC.
+### What was measured about the guest's own startup, and still holds
 
-- The writer that zeroes `0x08a19be0` is the C runtime's own `.bss` clear, at
-  pc `0x22000298`: `memset(0x08a19bd4, 0, 0x1215cc)`, with `r2 = 0`. So
-  `0x08a19bec` sits 0x18 bytes inside `.bss`, the table must be built at run
-  time, and the image bytes there belong to the previous section and are
-  correctly discarded. The loader is not at fault.
-- The accessor is entered from `0x083cf220` with `r0 = r1 = 0x22008998`,
-  `r2 = 0x1b`, `r3 = 0x08a19fec`, return `0x083cf224`. The startup hands the
-  same `0x08a19bec` to kernel service `0x1b` at `0x22004658`, so that service
-  is what should populate the table; when the accessor runs it is still zero.
+These came from the scatter run and are properties of the image, not of the
+loader, so they stand:
 
-So the object's first word is not a vtable pointer but the address of a
-table built at run time, and the accessor is a call through that table. The run
-does not stop there, but not because the table is empty: this machine answers
-the unmapped field read with 0, so the accessor takes the null path and the
-guest keeps running. The empty table is why the field it read is banner text.
+- the entry is `b 0x22008968`; `sp` comes from the word at `0x22008978` (zero
+  in the image, so it falls back to `0x22010b70`), then `b 0x22003a28`;
+- the C runtime clears IRAM (`memclr(0x2200af98, 0x57dc)`) and DRAM
+  (`memclr(0x08a18d64, 0x12244c)`), from literals linked into the image at
+  `0x22004844`/`0x22004848` and `0x22004854`/`0x22004858`;
+- the five words at `0x22008998` are the runtime's handoff area, and kernel
+  services 27, 23, 18, 17 and 1 are handed them from `0x22004640`;
+- the table word `0x08a19bec` takes exactly one store per run (the clear) and
+  no rebuild in the window measured, under the scatter model.
 
-Service `0x1b` is now followed. `0x22004658` calls it, and the service is a
-user of the table, not its writer: `mov r0, #0x1b` with `r1` one of the four
-handoff words at `0x22008998` (`0x08a19bec`, `0x08a19bec`, `0x22010f70`,
-`0x08a19fec`), then services `0x17`, `0x12` and `0x11` take the others, and the
-service reads through the word (`ldr r0,[r4]`, `ldr r0,[r0,#-12]` at
-`0x083e1b1c`/`0x083e1b24`) before it does anything else. The table word
-`0x08a19bec` takes **exactly one store in a 2,000,000-instruction run and
-exactly one in a 20,000,000-instruction run**: the startup's clear at IRAM pc
-`0x22000294` (`0x08b3ee55` -> 0). So nothing rebuilds it, and the guest is
-not waiting on that service to do it.
-
-### The boot information block, and what supplying it changed
-
-The firmware reads its hardware version from a block the boot ROM leaves at the
-top of IRAM1, and vPod does not run that ROM, so the block was zero in every run
-above. `--bootinfo` writes the cold-boot block: a `0x100`-byte SysInfo at
-`0x2203fe00` (HwVr `0x00130300` at `+0x84`, DRAM size `0x04000000` at `+0xe0`,
-DRAM base `0x08000000` at `+0xe4`), the cold warm-boot tag `"----"` at
-`0x2203ff00`, `"IsyS"` at `0x2203ff18` and a pointer to the SysInfo at
-`0x2203ff1c`. Six selftest checks assert each field, and a mutant with HwVr
-`0x00130200` fails the first of them. The value is an assumption about the real
-unit, whose SysCfg reports `0x00130100` — a different field, which the startup
-gate rejects.
-
-What it changes, measured on both bodies: nothing before the fault. The first
-unmapped access is still `0x31205344` at instruction 151,533, the fill entry
-still receives the same registers, and the budget still ends at pc
-`0x0802dd48`. What it changes after: unmapped accesses at 2,000,000
-instructions fall from 2,621,496 to 4,034, so the guest reads the block and its
-store path changes, but the startup gate at `0x083899b8` is still never
-executed. Starting the same run at DRAM `0x08000000` instead of IRAM0
-`0x22000000` does not reach it either: the first unmapped access moves to
-instruction 27,569 and the budget ends at `0x220001a4`. So neither the block nor
-the entry point accounts for the gate, and the remaining named difference from a
-model that does reach it is the fault rule — this machine returns 0 for an
-unmapped access where the firmware would abort — and what an entry at DRAM
-expects to find in IRAM. Both are open.
-
-### What the clear actually covers, read from the image
-
-The entry point is `b 0x22008968`, which loads `sp` from the word at
-`0x22008978` (zero in the image, so it falls back to `0x220089a8` =
-`0x22010b70`) and branches to `0x22003a28`. The five words at
-`0x22008998` are therefore the C runtime's handoff area, not a kernel
-object: two pointers to `0x08a19bec`, then `0x22010f70`, `0x08a19fec` and
-`0x22010b70` (the stack top the entry uses).
-
-The clear is `memclr(0x08a18d64, 0x12244c)`, called from `0x2200483c`;
-both bounds are literals linked into the image, at IRAM `0x22004854` and
-`0x22004858`. (`0x08a19bd4` and `0x1215cc` were register values taken
-mid-loop, not the bounds; an earlier note that read them as computed was
-wrong.) The
-pointer the accessor uses, `0x08a19bec`, is 0x18 bytes inside the cleared
-range, and the cleared range begins exactly 0x18 bytes before it: the
-range 0x08a19bec..0x08a19fec is 0x400 bytes, the next handoff word.
-
-That the handoff words are the cause is now disproved. A copy of the image
-with both DRAM words moved above the cleared range (`0x0A000000` and
-`0x0A000400`) still reaches its first unmapped access at instruction 151,533
-reading `0x31205344`, so the clear's bounds do not come from them and that
-access does not move with them.
-
-What is established: the guest's own startup clears the range that contains
-the table, nothing ever rebuilds the table (one store, measured), and the
-accessor then reads `this+0x38`. The bounds are literals, so there is nothing
-left to derive there; see the boot-path section for what the clear then breaks.
-
-Two corrections to the earlier description. The words at `0x08a19bec` are
-a table of Thumb code pointers **in the file image only**: at run time that
-range is `.bss`, cleared by the C startup, so the section above describes
-the linked image, not what the kernel sees. The banner literal begins at
-`0x220089ac`; the failing read lands at `0x220089d0`, its `"DS 1"`. And
-service `0x1b` being the filler of the table is an inference from the
-argument it is handed, not an observed store: no run has yet seen `0x1b`
-write to `0x08a19bec` or seen its return value.
-
-Next experiments, in order:
-
-1. Find the caller that stores that global where a `this` pointer is later
-   read, by watching stores of `0x220046a0`'s value and the first `this` use.
-2. Compare the same slot in the retail 2.0.5 body: it fails identically, so the
-   answer is in the shared boot path, not in either image.
-3. After that wall, the next blocks the boot needs are the LCD command port and
-   compositor, and ATA enumeration (the machine already answers the disk).
-
-`tools/build-poc.sh` builds the machine for the Y2
-(`firmware/.cache/poc/vpod-classic`, static armhf, 477 KB) and the installer
-places it at `/usr/bin/vpod-classic`. It is not on the boot path yet: it has no
-native guest execution and no frame output, so the menu does not start it.
+Under the flat model that accessor is never reached with banner text, so the
+earlier conclusion drawn from it — that a boot step must install a kernel
+object before the first service call — has no support left. It described the
+scatter run.
 
 ## 4. Headset Remote / Accessory Chip (I2C `0x72`)
 
@@ -256,99 +191,63 @@ selftest that reads those descriptors back through the same path a host
 would. That work does not depend on the 151,533 access and should not wait
 for it; it is a separate track.
 
-### The boot path end to end, and why the table cannot be built
+### The boot path, as measured
 
 ```
-0x22000000  b 0x22008968
+0x08000000  entry under the flat load: the body's own loader copies the IRAM
+            segment out of DRAM base and jumps to 0x22008968
 0x22008968  ldr sp,[0x22008978] (=0) ; ldreq sp,[0x220089a8] (=0x22010b70)
-0x22008974  b 0x22003a28
-0x22003a28  push ; bl 0x2200897c (load address) ; bl 0x22004808
-0x22004808  memclr(0x2200af98, 0x57dc)     IRAM
-0x2200483c  memclr(0x08a18d64, 0x12244c)   DRAM: the C runtime .bss
-0x22003a48  bl 0x22004640                  register memory regions
-0x22004640  r0=27 arg [0x2200899c]=0x08a19bec
-0x22004660  r0=23 arg [0x22008998]=0x08a19bec
-0x22004670  r0=18 arg [0x220089a0]=0x22010f70
-0x22004684  r0=17 arg [0x220089a4]=0x08a19fec
-0x220036a0  ldr pc,[pc,#-4] -> 0x083e1b18
-0x083e1b1c  ldr r0,[r4]        r4 = 0x22008998, so r0 = 0x08a19bec
-0x083e1b24  ldr r0,[r0,#-12]   reads 0x08a19be0, inside the .bss just cleared
+0x22003a28  b 0x22003a28: bl 0x2200897c (load address) ; bl 0x22004808
+0x22004808  memclr(0x2200af98, 0x57dc)    IRAM
+0x2200483c  memclr(0x08a18d64, 0x12244c)  DRAM: the C runtime .bss
+0x22003a48  bl 0x22004640                 hand the runtime's words to
+                                          kernel services 27, 23, 18, 17, 1
+            CP15 c1 <- 0x00001005, c2 <- 0x2200c000: MMU and both caches on,
+            with identity sections for every window the guest uses
+0x083899b8  the startup gate, first executed at instruction 2,449,111
+0x082b3468  the first peripheral the machine does not model: 0x38100000
+0x22002f08  the loop the measured budget ends in, touching 0x39a00000
 ```
 
-The clear bounds are literals the firmware itself links in: `0x22004844` =
-`0x2200af98`, `0x22004848` = `0x57dc`, `0x22004854` = `0x08a18d64`,
-`0x22004858` = `0x12244c`. So the range that holds the table is `.bss` by the
-guest's own definition, and the first kernel service call is already a user of
-the table it is being asked to create: `0x083e1b18` dereferences
-`[0x08a19bec-12]` before any service can write anything.
+The earlier account in this document asked how the boot path could build its
+kernel table when the C runtime clears the range that holds it. That question
+came from the scatter run, where the guest was already executing a program
+built from the wrong bytes; under the flat load the accessor that read the
+banner is never reached, so the question is not answered — it stops being the
+thing in the way. What is in the way is the three blocks listed above, in the
+order the guest reaches them.
 
-Two further facts close the alternatives. The bytes the image carries at
-`0x08a19bec` are Thumb code pointers (`0x08b3ee55`, `0x08b3edea`, ...), not a
-vtable header: shrinking the clear to stop exactly at the table on a copy of
-the image (`0x12244c` -> `0xe88`) does not help, and the first unmapped access
-moves *earlier*, to instruction 3,381. And nothing writes the table after the
-clear: a store watch on `0x08a19bec` records exactly one store, and it lands in
-the `memclr` fill loop at `0x22000294` (`memclr` entered at `0x220002d4`,
-reached by `bne 0x220002d4` at `0x2200483c` with the bounds `0x08a18d64` and
-`0x12244c`; this is the one clear described above, not a second one), and a
-store watch on the global `0x220046a0` records none, so that pointer is static
-data.
-
-The address `0x08a19bec` appears in the image exactly twice, both times as data
-in the handoff area (`0x22008998`, `0x2200899c`); outside those two data words
-the pattern appears nowhere, literal pools included. That does not prove no code
-can compute the address from another base, so the supported statement is the
-weaker one: no code in the image names the table directly, and no write reaches
-it in 20,000,000 instructions, so any writer would have to compute it and none
-does in this run. A load-time model of the table cannot work, because the
-guest's own clear covers it: `0x08a18d64 + 0x12244c = 0x08b3b1b0`, and
-`0x08a19bec` is inside that range, so anything written there at load is zeroed
-by `0x22000294` before the first reader. Two possibilities remain: the real boot
-path does not clear the range the image's literals name, or a guest phase
-reached through the handoff pointer writes the table before its first reader.
-Measured, nothing writes it in 20,000,000 instructions, and the reader runs
-before any such phase; settling it needs a boot-ROM trace or a running device,
-not a guess from the image. The DFU port cannot supply it: it has no address
-parameter (see Instruments).
+The DFU port cannot help with any of them. It is the boot ROM's own interface:
+it identifies the device and reports its state, every block number returns the
+same 64 bytes, and DFU 1.1 has no address parameter, so it cannot read memory.
+The values below come from the machine, not from the attached player.
 
 ## Instruments
 
-`tools/classic-dfu` is the read-only instrument for a Classic sitting in DFU mode.
-It prints the descriptors the boot ROM reports, the DFU state, and the block the
-upload request returns, and it never sends a firmware write. Measured on the
-attached player (05ac:1245, serial 87020000000001): the functional descriptor
+`tools/classic-dfu` is the read-only instrument for a Classic in DFU mode. It
+prints the descriptors the boot ROM reports, the DFU state and the block an
+upload returns, and it never sends a firmware write. Measured on the attached
+player (`05ac:1245`, serial `87020000000001`): the functional descriptor
 declares download and upload, a 10 ms detach timeout and a 2048-byte transfer
 size; the upload answers a fixed 64-byte block for every size asked, and only
-sporadically. DFU 1.1 has no address parameter, so this port identifies the
-device and reports its state; it cannot read memory, which means it cannot supply
-the boot-path values or host instrumentation that running code on the device
-would. An image that the boot ROM has not signed cannot start there at all, so
-the figures below come from the runner, not from the player.
+sporadically.
 
-`--devmap` is the profile instrument: for a runner run it prints the windows it
-can hold that the machine could not service, with read, write and fetch counts
-and the pc of the first access, and it counts the blocks past its table so a cap
-cannot read as a total. The
-RepriseOS body with a 2,000,007-instruction budget reports exactly one unserviced
-block before its first unmapped access: `0x31205300`, read twice from pc
-`0x083cf16c`. That is not a stop: this machine answers an unmapped read with 0,
-so the accessor's null check passes and the guest runs on. On silicon the same
-read would data-abort unless the region is mapped, which is why the tolerance
-belongs to this machine's rule and not to the guest. The access is a pointer
-read rather than a peripheral (the pointer is banner text, above), so no
-unmodelled device stands in the way at that point; the cause is upstream state
-(inference), and where the fill destination below comes from is the open
-question. Everything reached afterwards is the walk through
-the uninitialised pointer, and it is reported apart: 255 blocks are listed and
-2,605,339 more are counted as dropped, because the table holds 256 and a cap must
-not read as a total.
+`vpod-classic` carries the machine's own instruments, each one a question the
+boot path asked:
 
-Where the run actually ends, measured: at 200,000, 2,000,000, 8,000,000 and
-20,000,000 instructions the guest is at pc `0x0802dd48` when the budget ends,
-inside the fill routine at `0x0802dd44`, and the unmapped-access count grows
-with the budget (21,496; 2,621,496; 11,288,154; 28,621,496). So the body spins
-in that
-fill. The fill is a zero pattern (`r1 = 0`, `str r1,[r0],#4`, stride `r3`,
-`subs r4,r4,#65536` / `bhi`) reached from the frame at `0x083ac228`
-(`bl 0x083cf248`, argument `sp`), with the first store landing at `0x4487059c`. That destination is the open
-question in comms/, not a map row: the machine maps nothing at `0x44800000`.
+| instrument | what it answers |
+|---|---|
+| `--flat` | load the body the way the guest's own loader expects, instead of pre-placing the IRAM segment |
+| `--bootinfo` | supply the cold-boot block a ROM would leave at the top of IRAM1 (SysInfo, warm-boot tag, `"IsyS"`), to separate "the guest needs ROM state" from everything else. It is not needed to reach the gate |
+| report line `IRQs taken` | whether the interrupt path runs at all, and how often |
+| report line `CP15 SCTLR ... TTB ... (MMU ...)` | whether the guest turned translation on, and where its table is |
+| first-level descriptor probe | whether each modelled window is the address the guest meant, or a translation artefact |
+| `--devmap` | the `0x100` blocks the firmware reached that the machine cannot service, split at the first unmapped access, so the list reads as a worklist instead of noise |
+| `VPOD_BT=<pc>` | the first executions of one pc, with the instruction count, which is how "the gate is reached" is stated rather than inferred |
+| `VPOD_WATCH`, `VPOD_STORE_WATCH` | loads from a range, and stores to one word, with the pc and a stack scan |
+
+`--devmap` counts the blocks past its table, so a cap cannot read as a total.
+An unserved read still returns 0 and the guest continues: that tolerance is
+this machine's rule, not the guest's, and it is why a run can look healthy
+while walking a pointer the image does not contain. The flat model is the one
+whose stops mean something.

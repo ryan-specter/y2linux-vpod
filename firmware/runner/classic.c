@@ -10,7 +10,8 @@
  * that stops is then a list of addresses to implement, not a black screen.
  *
  * Usage: vpod-classic <body> [--disk <img>] [--seconds N] [--max-insns N]
- *                      [--trace] [--dump] [--devmap] [--selftest]
+ *                      [--flat] [--bootinfo] [--trace] [--dump] [--devmap]
+ *                      [--selftest]
  *
  * --devmap lists the 0x100 blocks the firmware reached that this machine
  * cannot service, split at the first unmapped access (see the report).
@@ -112,6 +113,19 @@
 
 #define MAX_REGS 4096
 
+/* The ARM926EJ-S system-control registers, kept as a register file (see
+ * cp15_op for what is modelled and what deliberately is not). */
+struct cp15_state {
+    uint32_t sctlr;     /* c1: control register (MMU, caches, alignment) */
+    uint32_t ttb;       /* c2,c0: translation table base */
+    uint32_t dacr;      /* c3,c0: domain access control */
+    uint32_t fsr[2];    /* c5: data / instruction fault status */
+    uint32_t far[2];    /* c6: data / instruction fault address */
+    uint32_t tcm;       /* c9,c1: TCM configuration, kept for read-back */
+    uint32_t fcse;      /* c13,c0: fast context switch PID */
+    uint32_t context;   /* c13,c1: context ID */
+};
+
 struct reg {
     uint32_t addr;
     uint32_t val;
@@ -182,8 +196,12 @@ struct classic {
     int trace;
     int devmap_on;            /* record the blocks this machine cannot service */
 
+    /* ARM926 system control registers (see cp15_op) */
+    struct cp15_state cp15;
+
     int nor_touched;
     uint32_t stop_pc;
+    uint64_t irqs;              /* IRQs actually taken by the core */
     uint64_t unmapped_insn;     /* instruction count at the first unmapped access */
     int dump;          /* print the pc ring at the first unmapped access */
     int stopped;
@@ -340,6 +358,119 @@ static int ram_write(struct classic *c, uint32_t a, int size, uint32_t v)
     return 0;
 }
 
+/* --- CP15: the ARM926EJ-S system control registers ----------------------
+ *
+ * The boot code reads and writes the core's system registers before it does
+ * anything else: the control register (c1) for MMU, caches and alignment, the
+ * translation table base (c2), domain access control (c3), the fault status
+ * and address (c5/c6), cache and TLB maintenance (c7/c8), the TCM setup (c9)
+ * and the fast-context-switch PID and context ID (c13).
+ *
+ * This is a register file, not an MMU. Retail software runs with translation
+ * off, so a table base is stored and read back and never walked, and a cache
+ * maintenance write is accepted and has no effect. The reset value of the
+ * control register is 0 (MMU off, both caches off), which is the state this
+ * machine models; if the guest turns MMU or cache bits on, the value is kept
+ * so the report can show that it asked, rather than silently behaving as if
+ * memory were translated. A register this file does not know is not guessed:
+ * the op returns 0 and the run stops naming the exact CRn/op1/op2/pc, which is
+ * the next thing to model.
+ */
+/* ARM926EJ-S identification, as the core reports it through c0: implementer
+ * 0x41 (ARM), architecture 6, part 0x926, revision 5. */
+#define ARM926_MAIN_ID  0x41069265u
+/* Cache type: 16 KiB 4-way set-associative instruction and data caches, the
+ * S5L8702 core's configuration. */
+#define ARM926_CACHE_TYPE 0x0f0f0f0fu
+
+/* One MCR/MRC. Returns 1 when the instruction executed, 0 when this machine
+ * has no model for that coprocessor or register (the interpreter then stops
+ * and the caller reports the instruction and its pc). */
+static int cp15_op(void *ctx, struct arm_cpu *c, uint32_t insn)
+{
+    struct classic *cl = ctx;
+    unsigned coproc = (insn >> 8) & 15u;
+    unsigned op1 = (insn >> 21) & 7u;
+    unsigned read = (insn >> 20) & 1u;
+    unsigned crn = (insn >> 16) & 15u;
+    unsigned rt = (insn >> 12) & 15u;
+    unsigned op2 = (insn >> 5) & 7u;
+    unsigned crm = insn & 15u;
+    uint32_t *reg = NULL;
+    uint32_t val = 0;
+    int handled = 0;
+
+    if (coproc != 15u) {
+        return 0;               /* only CP15 is modelled here */
+    }
+    switch (crn) {
+    case 0:                     /* identification space: read only */
+        if (!read) {
+            return 1;           /* a write to the ID space is ignored */
+        }
+        if (op1 == 0 && op2 == 0) {
+            val = ARM926_MAIN_ID;
+            handled = 1;
+        } else if (op1 == 0 && op2 == 1) {
+            val = ARM926_CACHE_TYPE;
+            handled = 1;
+        }
+        break;
+    case 1: reg = &cl->cp15.sctlr; break;
+    case 2: reg = &cl->cp15.ttb; break;
+    case 3: reg = &cl->cp15.dacr; break;
+    case 5: reg = &cl->cp15.fsr[op2 & 1u]; break;
+    case 6: reg = &cl->cp15.far[op2 & 1u]; break;
+    case 7:                     /* cache maintenance: accepted, no effect */
+    case 8:                     /* TLB maintenance: accepted, no effect */
+        val = 0;
+        handled = 1;
+        break;
+    case 9:
+        if (crm == 1u) {
+            reg = &cl->cp15.tcm;
+        }
+        break;
+    case 13:
+        if (op2 == 0) {
+            reg = &cl->cp15.fcse;
+        } else if (op2 == 1) {
+            reg = &cl->cp15.context;
+        }
+        break;
+    case 15:                    /* test registers: reads are zero */
+        val = 0;
+        handled = 1;
+        break;
+    default:
+        break;
+    }
+    if (reg) {
+        handled = 1;
+        if (read) {
+            val = *reg;
+        } else {
+            /* c1 bits 16-31 are SBZ on this core: keeping them would make a
+             * read-back claim a mode the core cannot enter. */
+            *reg = c->r[rt] & (crn == 1u ? 0x0000ffffu : 0xffffffffu);
+            return 1;
+        }
+    }
+    if (!handled) {
+        /* A register this file does not know is not guessed at: the run stops
+         * and names the exact operation and pc, which is the next thing to
+         * model rather than a plausible zero that hides the gap. */
+        fprintf(stderr, "vpod: unmodelled CP15 %s c%u,c%u,%u (op1 %u) "
+                "at pc 0x%08" PRIx32 "\n", read ? "read" : "write", crn,
+                crm, op2, op1, cur_cpu ? cur_cpu->r[15] : 0);
+        return 0;
+    }
+    if (read && rt != 15u) {
+        c->r[rt] = val;
+    }
+    return 1;
+}
+
 /* --- VIC (PL192 compatible) -------------------------------------------- */
 
 static void vic_raise(struct classic *c, int which, unsigned line)
@@ -417,6 +548,13 @@ static uint32_t vic_read(struct classic *c, int which, uint32_t off, int *handle
         /* PL192: a read returns the serviced vector and has no side effect;
          * the write retires it. */
         return vic_vectaddr(c, which);
+    case 0xF00:
+        /* PL192 vector address register (VIC0+0xF00, VIC1+0xF00). The boot
+         * code's IRQ prologue reads it and branches through the value, then
+         * writes it as the acknowledgement; without this register the served
+         * line never drops and the core takes the interrupt again the moment
+         * the handler returns. */
+        return vic_vectaddr(c, which);
     case 0x34: return v[0x34 / 4];
     default:
         if (off >= VIC_VECTADDR && off < VIC_VECTCNTL) {
@@ -452,6 +590,16 @@ static void vic_write(struct classic *c, int which, uint32_t off, uint32_t val,
         break;
     }
     case 0x34: v[0x34 / 4] = val; break;
+    case 0xF00: {
+        /* Write-to-acknowledge: retiring the highest-priority source that has
+         * a vector programmed, the same rule as the 0x30 write above. */
+        int source = vic_best(c, which);
+
+        if (source >= 0) {
+            c->raw[which] &= ~(1u << source);
+        }
+        break;
+    }
     default:
         if (off >= VIC_VECTADDR && off < 0x280) {
             v[off / 4] = val;
@@ -1284,7 +1432,8 @@ static int fetch(void *ctx, uint32_t pc, uint32_t *word)
     (void)ctx;
     if (bt_pc && cur_cpu && pc == bt_pc && bt_hits < 3) {
         bt_hits++;
-        fprintf(stderr, "vpod: bt at pc 0x%08" PRIx32 "\n", bt_pc);
+        fprintf(stderr, "vpod: bt at pc 0x%08" PRIx32 " after %" PRIu64
+                " instructions\n", bt_pc, m.insn);
         dump_state("regs");
     }
     if (ram_read(&m, pc, 4, word) == 0) {
@@ -1629,7 +1778,16 @@ static void write_bootinfo(void)
 }
 
 /* The OSOS body is scatter-loaded: the first 0xAE48 bytes go to IRAM0 at
- * 0x22000000, the rest to DRAM at 0x08000000. */
+ * 0x22000000, the rest to DRAM at 0x08000000. This is what the boot ROM does
+ * with an IMG1 body before it jumps to it, and it is the model every run in
+ * docs/CLASSIC-6G.md used until --flat.
+ *
+ * --flat is the other load model: the whole body goes to DRAM at 0x08000000
+ * and nothing is written to IRAM. It exists because a second model of this
+ * device reaches the startup gate with exactly that layout, and the two
+ * layouts are different programs: the flat one starts at body offset 0, the
+ * scatter one at body offset 0xAE48. Comparing them is how the load model
+ * stops being an assumption. */
 static int load_body(const uint8_t *body, size_t len)
 {
     const size_t split = 0xAE48;
@@ -1644,6 +1802,17 @@ static int load_body(const uint8_t *body, size_t len)
         return -1;
     }
     memcpy(m.dram, body + split, len - split);
+    return 0;
+}
+
+/* Flat load: the body at DRAM base, IRAM left as the allocation made it. */
+static int load_body_flat(const uint8_t *body, size_t len)
+{
+    if (len > DRAM_SIZE) {
+        fprintf(stderr, "vpod: body too large (%zu)\n", len);
+        return -1;
+    }
+    memcpy(m.dram, body, len);
     return 0;
 }
 
@@ -1917,6 +2086,30 @@ static int selftest(void)
     m.ndevmap = 0;
     m.devmap_dropped = 0;
 
+    /* CP15: what the core reports and what it keeps. These are the system
+     * registers the boot path reads before anything else, so they are checked
+     * through the same entry point the guest uses. */
+    {
+        struct arm_cpu cc;
+
+        memset(&cc, 0, sizeof cc);
+        check("cp15: c0,c0,0 reads the ARM926EJ-S main ID",
+              cp15_op(&m, &cc, 0xee100f10u) && cc.r[0] == ARM926_MAIN_ID);
+        cc.r[1] = 0x00001005u;  /* MMU, D cache, I cache */
+        /* mcr p15, 0, r1, c1, c0, 0: Rt is bits 15:12, so the word carries 1. */
+        check("cp15: c1 accepts a control write",
+              cp15_op(&m, &cc, 0xee011f10u) && m.cp15.sctlr == 0x00001005u);
+        memset(&cc, 0, sizeof cc);
+        check("cp15: c1 reads back what was written",
+              cp15_op(&m, &cc, 0xee110f10u) && cc.r[0] == 0x00001005u);
+        memset(&cc, 0, sizeof cc);
+        check("cp15: an unmodelled register is refused, not zeroed",
+              cp15_op(&m, &cc, 0xee140f10u) == 0);
+        check("cp15: cache maintenance is accepted with no effect",
+              cp15_op(&m, &cc, 0xee070f15u) == 1);
+        m.cp15.sctlr = 0;
+    }
+
     /* The boot information block (--bootinfo): what the ROM would leave. */
     memset(m.iram1, 0xaa, IRAM_SIZE);
     write_bootinfo();
@@ -1939,6 +2132,52 @@ static int selftest(void)
 
 /* --- main --------------------------------------------------------------- */
 
+/* Where the guest's own mapping points. When the MMU is off this prints
+ * nothing. When it is on, the windows this machine models are only being
+ * exercised with the addresses the guest meant if their first-level
+ * descriptors are identity sections; a descriptor of any other kind means
+ * every access below the gate is at the wrong address and the run must not be
+ * read as firmware behaviour. Each probe is the 1 MiB section the model cares
+ * about: DRAM, NOR, IRAM0, and the peripheral windows the boot path reached. */
+static void mmu_summary(void)
+{
+    static const uint32_t probes[] = {
+        DRAM_BASE, NOR_BASE, IRAM0_BASE, LCD_BASE, 0x38100000u,
+        ATA_BASE, VIC0_BASE, DMAC1_BASE, 0x39a00000u,
+    };
+    unsigned i;
+
+    if (!(m.cp15.sctlr & 1u)) {
+        return;
+    }
+    printf("vpod-classic: first-level descriptors, TTB 0x%08" PRIx32 ":\n",
+           m.cp15.ttb);
+    for (i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) {
+        uint32_t desc = 0;
+        uint32_t va = probes[i] & 0xfff00000u;
+
+        if (ram_read(&m, m.cp15.ttb + (va >> 20) * 4u, 4, &desc) != 0) {
+            printf("  0x%08" PRIx32 "  (no descriptor: TTB is not in memory)\n", va);
+            continue;
+        }
+        switch (desc & 3u) {
+        case 2:                 /* section: 1 MiB, physical base in bits 31:20 */
+            printf("  0x%08" PRIx32 " -> section 0x%08" PRIx32 "%s\n", va,
+                   desc & 0xfff00000u,
+                   (desc & 0xfff00000u) == va ? " (identity)" : "");
+            break;
+        case 1:                 /* coarse page table: 4 KiB pages */
+            printf("  0x%08" PRIx32 " -> coarse table 0x%08" PRIx32 "\n", va,
+                   desc & 0xfffffc00u);
+            break;
+        default:
+            printf("  0x%08" PRIx32 " -> fault (descriptor 0x%08" PRIx32 ")\n",
+                   va, desc);
+            break;
+        }
+    }
+}
+
 static void report(void)
 {
     printf("vpod-classic: %" PRIu64 " instructions (%.1f M)\n",
@@ -1951,6 +2190,18 @@ static void report(void)
      * can null-check it and run on. Say where the budget ended either way, so
      * the two facts cannot be read as one. */
     printf("vpod-classic: budget ended at pc 0x%08" PRIx32 "\n", m.stop_pc);
+    /* How many IRQs the core actually took. A second model of this device
+     * reports thousands in the same window on the same image, so the count is
+     * the first number that tells whether the two are running the same boot
+     * path; it is reported whether or not the guest gets far. */
+    printf("vpod-classic: IRQs taken %" PRIu64 "\n", m.irqs);
+    /* What the guest asked the core for. Translation base 0 with control bit 0
+     * clear means it never enabled the MMU, which is what retail software
+     * does and why this machine can model memory without a page walker. */
+    printf("vpod-classic: CP15 SCTLR 0x%08" PRIx32 " TTB 0x%08" PRIx32
+           " (MMU %s)\n", m.cp15.sctlr, m.cp15.ttb,
+           (m.cp15.sctlr & 1u) ? "on" : "off");
+    mmu_summary();
     if (m.stopped) {
         printf("vpod-classic: stopped: %s\n", m.stop_why);
     } else {
@@ -2012,6 +2263,7 @@ int main(int argc, char **argv)
     const char *body = NULL, *disk = NULL;
     double seconds = 5.0;
     uint64_t max_insns = 0;
+    int flat = 0;
     struct arm_cpu cpu;
     struct vcpu v;
     size_t len = 0;
@@ -2049,6 +2301,8 @@ int main(int argc, char **argv)
             m.dump = 1;
         } else if (!strcmp(argv[i], "--bootinfo")) {
             bootinfo = 1;
+        } else if (!strcmp(argv[i], "--flat")) {
+            flat = 1;
         } else if (!strcmp(argv[i], "--selftest")) {
             selftest_only = 1;
         } else if (argv[i][0] != '-') {
@@ -2060,7 +2314,8 @@ int main(int argc, char **argv)
     }
     if (!body && !selftest_only) {
         fprintf(stderr, "usage: vpod-classic <body> [--disk img] "
-                "[--seconds N] [--max-insns N] [--trace] [--dump]\n"
+                "[--seconds N] [--max-insns N] [--flat] [--bootinfo] "
+                "[--trace] [--dump] [--devmap]\n"
                 "       vpod-classic --selftest [--disk img]\n");
         return 2;
     }
@@ -2098,7 +2353,7 @@ int main(int argc, char **argv)
     if (!img) {
         return 1;
     }
-    if (load_body(img, len) != 0) {
+    if ((flat ? load_body_flat(img, len) : load_body(img, len)) != 0) {
         free(img);
         return 1;
     }
@@ -2112,14 +2367,22 @@ int main(int argc, char **argv)
     cur_cpu = &cpu;
     interp_pc_ring_on = m.dump;
     vcpu_reset(&v, VCPU_SVC | VCPU_I | VCPU_F);
-    cpu.r[15] = IRAM0_BASE;
-    cpu.r[13] = IRAM0_BASE + IRAM_SIZE;
+    if (flat) {
+        /* The reset state a raw body is started from: pc at the DRAM base,
+         * every other register including sp zero, IRQ and FIQ masked, SVC. */
+        cpu.r[15] = DRAM_BASE;
+        cpu.r[13] = 0;
+    } else {
+        cpu.r[15] = IRAM0_BASE;
+        cpu.r[13] = IRAM0_BASE + IRAM_SIZE;
+    }
 
     {
         struct interp_env env = {
             .bus = &bus,
             .fetch = fetch,
             .semihost = semihost,
+            .coprocessor = cp15_op,
             .ctx = &m,
             .direct = NULL,
             .need_stop = NULL,
@@ -2161,6 +2424,7 @@ int main(int argc, char **argv)
                 /* The line stays asserted until the guest acks it through
                  * VECTADDR or clears the peripheral's own status. */
                 vcpu_take_irq(&v, &cpu);
+                m.irqs++;
             }
             clock_gettime(CLOCK_MONOTONIC, &t1);
             elapsed = (double)(t1.tv_sec - t0.tv_sec) +

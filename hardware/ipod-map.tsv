@@ -96,3 +96,5 @@ irq-29-ATA	irq	29	ATA	disk controller interrupt on VIC0 line 29	firmware/runner/
 usb-05ac-1245	usb	05ac:1245	Classic recovery mode	iPod Recovery; bcdDevice 0.01; 64-byte endpoint 0; high speed	docs/CLASSIC-6G.md	05ac:1245	live
 usb-dfu-interface	usb	0xFE/1/2	DFU interface	application specific / DFU / mode 2, no endpoints	docs/CLASSIC-6G.md	0xFE/1/2	live
 usb-dfu-functional	usb	0x03	DFU functional descriptor	bmAttributes 0x03; wDetachTimeout 10 ms; wTransferSize 2048; bcdDFUVersion 1.00	docs/CLASSIC-6G.md	wTransferSize 2048	live
+mmio-0x38E00F00-VIC0-vector-address	mmio	0x38E00F00	VIC0 vector address	PL192 vector address register: a read returns the vector of the highest-priority serviced source, a write acknowledges it; the IRQ prologue reads it and branches through the value	firmware/runner/classic.c	case 0xF00:	code
+mmio-0x38E01F00-VIC1-vector-address	mmio	0x38E01F00	VIC1 vector address	the same register in the second controller, 0x1000 above VIC0's; the boot code's handler references both	firmware/runner/classic.c	case 0xF00:	code

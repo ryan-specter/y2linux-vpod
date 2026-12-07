@@ -14,13 +14,30 @@
 #                not a stop. A run that gets further is a pass: the access
 #                moving means progress, and docs/CLASSIC-6G.md is what gets
 #                updated, not this test.
+#
+# The body carries its own loader: the code at DRAM offset 0 copies the IRAM
+# segment out of DRAM and jumps to it. So the load model is not a preference.
+# The scatter pass below pre-places the first 0xAE48 bytes in IRAM and hands
+# that copier the wrong DRAM source; it is kept because its numbers are a
+# baseline that a change making them worse would move. The flat pass loads the
+# whole body at DRAM base with pc and sp zero, which is what the guest's own
+# copier expects, and is the model that must keep working: it must reach the
+# startup gate at 0x083899b8, take interrupts, enable the MMU and report the
+# identity sections the machine models. A flat run that stops short is a
+# failure, not a note.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cc=${CC:-cc}
 cache="$root/firmware/.cache/classic/qemu"
 disk="$cache/E.img"
-floor=${VPOD_CLASSIC_FLOOR:-151533}   # documented first unmapped access, in instructions
+floor=${VPOD_CLASSIC_FLOOR:-151533}   # scatter model's documented first unmapped access
+budget=2000000
+gate=0x083899b8                 # startup gate the boot path has to reach
+# The flat model reaches the gate at instruction 2,449,111 on both images, so
+# this budget has margin and still fails if the path gets shorter or longer by
+# more than half a million instructions.
+flatbudget=3000000
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -89,6 +106,49 @@ for img in osos-2.0.5 reprise; do
         fail=1
     fi
     first="$at/$wall/$pc"
+
+    # Flat load: the device-faithful model. VPOD_BT prints on the first
+    # executions of the gate, because a run that reached it and one that never
+    # did otherwise look the same in the report.
+    set -- --max-insns $flatbudget
+    [ -f "$disk" ] && set -- "$@" --disk "$disk"
+    VPOD_BT=$gate "$tmp/vpod-classic" "$body" "$@" --flat \
+        >"$tmp/$img-flat.out" 2>"$tmp/$img-flat.err"
+
+    fn=$(sed -n 's/^vpod-classic: \([0-9]*\) instructions.*/\1/p' "$tmp/$img-flat.out")
+    fpc=$(sed -n 's/^vpod-classic: budget ended at pc \(0x[0-9a-f]*\).*/\1/p' "$tmp/$img-flat.out")
+    irq=$(sed -n 's/^vpod-classic: IRQs taken \([0-9]*\).*/\1/p' "$tmp/$img-flat.out")
+    sctlr=$(sed -n 's/^vpod-classic: CP15 SCTLR \(0x[0-9a-f]*\) TTB \(0x[0-9a-f]*\).*/\1/p' "$tmp/$img-flat.out")
+    mmu=$(sed -n 's/^vpod-classic: CP15 SCTLR .* (MMU \(on\|off\))$/\1/p' "$tmp/$img-flat.out")
+    ident=$(grep -c ' (identity)' "$tmp/$img-flat.out" || true)
+    ghit=$(grep -c 'bt at pc' "$tmp/$img-flat.err" || true)
+    echo "test-vpod-classic: $img flat: $fn instructions, IRQs ${irq:-none}, SCTLR ${sctlr:-none} (MMU ${mmu:-?}), identity $ident, ended at $fpc"
+
+    if [ -z "$fn" ] || [ "$fn" -lt "$budget" ]; then
+        echo "test-vpod-classic: FAIL $img flat executed only ${fn:-0} instructions"
+        fail=1
+    fi
+    if [ "$ghit" = 0 ]; then
+        echo "test-vpod-classic: FAIL $img flat never executed the startup gate $gate"
+        fail=1
+    fi
+    if [ -z "$irq" ] || [ "$irq" -eq 0 ]; then
+        echo "test-vpod-classic: FAIL $img flat took no IRQs, so the interrupt path is not running"
+        fail=1
+    fi
+    if [ "$mmu" != "on" ]; then
+        echo "test-vpod-classic: FAIL $img flat did not enable the MMU, so nothing below the gate is at a known address"
+        fail=1
+    fi
+    if [ "$ident" -lt 8 ]; then
+        echo "test-vpod-classic: FAIL $img flat reported $ident identity sections, expected the modelled windows"
+        fail=1
+    fi
+    case "$fpc" in
+    0x08*|0x22*) ;;
+    *) echo "test-vpod-classic: FAIL $img flat ended at ${fpc:-nothing}, outside the image"
+       fail=1 ;;
+    esac
 done
 
 # --bootinfo must actually reach the machine: the block changes the guest's

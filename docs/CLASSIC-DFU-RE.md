@@ -93,8 +93,10 @@ signature check. That is a much more tractable problem, and it is the one open.
    later revision of the same SoC, which would point at a revision-specific
    difference rather than a broken payload.
 3. `makedfu` accepts `n3g`, `n4g` and `n5g` only; booting anything of ours will
-   need a classic kind (and, for RepriseOS, the scatter load and the boot
-   information block described in `docs/CLASSIC-6G.md`).
+   need a classic kind (and, for RepriseOS, the flat load described in
+   `docs/CLASSIC-6G.md`: the body goes flat at `0x08000000` and starts with pc
+   and sp zero, because the guest's own loader moves the IRAM segment itself.
+   The boot-information block is not needed to reach the startup gate).
 
 Until one of those lands, the device itself cannot supply the memory map; the
 runner remains the only place the firmware executes, and everything mapped from
