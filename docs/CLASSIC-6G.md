@@ -185,7 +185,76 @@ This is the state the mission wants the machine in — parked in the wheel
 driver, waiting for input, with the input path identified down to the register
 (`+0x18` position, `+0x0C` bit 0 ready) an injected event would use.
 
+### The screen path, and the disk it needs
+
+The machine now has a panel behind its LCD port, because the port's status
+contract was wrong in a way that made a picture impossible.
+
+**The status read stopped the guest dead.** The LCD port's read handler answered
+every offset with `0xffff`. Bit 4 of `+0x1C` is the write-FIFO busy flag, so a
+guest that polls it never sees it clear — and the panel init's write loop is
+exactly that poll. The image touches the panel four times (`+0x00`, `+0x88`,
+`+0x20`, `+0x7C`) and then nothing, at 20, 100 and 300 million instructions.
+`+0x1C` now reads `0x0106` and the low two bits of `+0x8C` read zero, which is
+the panel's own idle state; the self test asserts both (`panel: status reads
+0x0106 (idle, write FIFO clear)`).
+
+**The panel model.** `panel_cmd()`/`panel_data()` implement the command set the
+driver emits: a command byte at `+0x04`, parameters and pixels at `+0x40..0x5C`,
+`0x2A`/`0x2B` window set from big-endian byte pairs, `0x2C` memory write, `0x28`
+/`0x29` display off/on. Pixels are 16-bit RGB565 into a 320x240 image, one
+pixel per access. A window whose last cell has been written completes a frame:
+it is counted, announced (`panel: frame N ... lit M`) and, with
+`VPOD_FRAMES=<dir>`, written out as a PPM — the picture a host can look at. An
+unknown command swallows its parameters rather than treating them as pixels,
+because a parameter count we do not know is not a pixel stream.
+
+The self test drives the whole path through the same entry points: a 2x2 window
+written as four pixels must land at the right cells and complete exactly one
+frame.
+
+**The disk was unreachable, for two separate reasons.** The first is the sector
+size: the Classic's disk addresses 4096-byte logical sectors — the image's
+partition table says the FAT32 volume starts at LBA 23381, which is byte
+95,768,576 only if the unit is 4 KiB — while the ATA model translated every LBA
+with 512, so every read landed one eighth of the way in. The model now serves
+4096-byte sectors, `IDENTIFY` counts them (word 60) and reports the size in
+words at 117, and the self test reads the FAT32 boot sector through the task
+file (`ata: LBA 23381 x 4 KiB is the FAT32 boot sector`).
+
+The second is the register map. The controller is not a task file at `+0`:
+control is `+0x00`, soft reset `+0x0C`, the interrupt latch `+0x10` (write one
+to clear), its mask `+0x14`, config `+0x18`, the device registers from `+0x54`.
+With the latch at `+0x00`, as the model had it, the driver's enable read
+answered with a zero and the disk was never probed at all. `VPOD_ATA_TRACE=1`
+now names the driver's whole sequence — enable, clock-down, disable, soft reset,
+enable, config — which the model answers as the hardware does.
+
+**What that added up to, measured.** With the disk, the panel, the corrected
+ATA block and 100 seconds of guest time (4.0 billion instructions, 102,415
+interrupts) the guest still writes no pixel: `panel: frame` never appears. It
+also issues **no ATA command at all**, and its own semihosting debug channel —
+127 `svc #0x123456` sites, now trapped so they reach the host — never executes
+a single line. So the boot is not failing at the screen and not failing at the
+disk: it finishes its peripheral init and sits in its idle loop (`0x22003b70`)
+with a working tick, never starting the code that would mount the volume and
+draw. That is the next wall, and it is named in the list below.
+
 ### What is still open, named and located
+
+0. **The boot's own UI never starts.** Measured, not guessed: in 4.0 billion
+   instructions the guest issues no ATA command, no panel command after its
+   four init writes, and no semihosting line, while its tick runs (102,415
+   interrupts, most of them returning into `0x22003b70`). The semihosting
+   sites are trapped now, so the first `guest:` line will say where the boot
+   thinks it is; none has appeared, which means the code that prints is never
+   entered. Probing the boot block changes the path — with `VPOD_HWVR=0x00130100`
+   the run ends at `0x0835e958`, which is data, so that value sends this body
+   into a fault rather than further — and the default `0x00130300` idles. The
+   candidates are the peripherals the boot checks and this machine answers with
+   zeros (the SHA1 block at `0x38000000`, USB OTG at `0x38400000`, the display
+   controller at `0x38900000`), and the next step is to model one of them and
+   watch for the first `guest:` line, not to guess at the UI's own code.
 
 1. **The region is real code, and it comes from the body.** The `bl` at
    `0x0817a88c` encodes `0x08b3d788` directly; four more call sites target the

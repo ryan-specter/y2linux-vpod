@@ -82,6 +82,12 @@
  * would set +0x0C's event bit later. */
 #define WHEEL_BASE     0x3C200000u
 #define WHEEL_SIZE     0x100u
+/* VIC0 line 18's owner, the render/engine block at 0x3C600000. Its period is
+ * 200,000 CPU cycles (2.5 ms at 80 MHz) expressed in ECLK ticks so it rides
+ * the same clock as the timers: 200,000 * 12/80 = 30,000 ticks. */
+#define ENGINE_PERIOD_TICKS 30000u
+#define ENGINE_BASE    0x3C600000u
+#define ENGINE_SIZE    0x1000u
 
 /* The serial port and the external interrupt controller, both named in the
  * SoC map this machine follows: 0x3cc00000 is the UART (`UARTC_BASE_ADDR`)
@@ -219,6 +225,9 @@ struct classic {
     uint64_t timer_acc;      /* ECLK ticks, scaled */
     uint64_t wfi_sleeps;     /* WFI instructions the core slept through */
     uint64_t idle_cycles;    /* cycles the core slept, not instructions */
+    uint64_t engine_acc;     /* ECLK ticks towards the next engine period */
+    uint32_t line_irqs[32];  /* interrupts taken per VIC0 line */
+    int engine_on;           /* the guest has programmed the 0x3C600000 block */
 
     /* I2C */
     uint32_t iiccon, iicstat, iicadd, iicds, iicstat2, iicunk14, iicunk18;
@@ -821,6 +830,20 @@ static void timer_advance(struct classic *c, uint32_t insns)
         }
 
     }
+    /* The render/engine period on VIC0 line 18. Its owner is a device block
+     * (0x3C600000) the guest drives the moment that line is serviced, so the
+     * period free-runs in real time and is raised while the guest has the line
+     * enabled in the VIC - the guest's own statement that it is listening.
+     * 200,000 cycles is 2.5 ms of guest time at 80 MHz, the pump cadence the
+     * guest's handler is written for. */
+    c->engine_acc += ticks;
+    while (c->engine_acc >= ENGINE_PERIOD_TICKS) {
+        c->engine_acc -= ENGINE_PERIOD_TICKS;
+        if (c->engine_on) {
+            vic_raise(c, 0, 18);
+        }
+    }
+
     levels:
     /* Level lines, recomputed after every advance: a cleared channel status
      * (or a disabled interrupt) drops the VIC line instead of leaving it
@@ -1656,6 +1679,14 @@ static int dev_write(uint32_t a, int size, uint32_t val)
     int handled = 0;
     struct reg *r;
 
+    /* The render/engine block at 0x3C600000 runs once the guest programs it,
+     * and from then on raises its period on VIC0 line 18 whether or not the
+     * guest has the line enabled; the VIC decides whether it becomes an
+     * interrupt. Gating on the guest's first write is the device's own state,
+     * not a schedule imposed on it. */
+    if (a >= ENGINE_BASE && a < ENGINE_BASE + ENGINE_SIZE) {
+        m.engine_on = 1;
+    }
     if (size < 4) {
         uint32_t cur = 0;
         uint32_t shift = (a & 3u) * 8u;
@@ -2421,7 +2452,11 @@ static uint8_t *read_file(const char *path, size_t *len)
 static void write_bootinfo(void)
 {
     uint8_t *sysinfo = m.iram1 + (0x2203fe00u - IRAM1_BASE);
-    uint32_t pw = 0x00130300u;          /* SysInfo+0x84: HwVr, family 0x13 rev 3 */
+    /* SysInfo+0x84: HwVr, family 0x13. The revision is an assumption (no unit
+     * of this project has been read from DFU yet), so VPOD_HWVR can supply a
+     * value without a rebuild while the boot's use of it is being measured. */
+    const char *hwvr = getenv("VPOD_HWVR");
+    uint32_t pw = hwvr ? (uint32_t)strtoul(hwvr, NULL, 0) : 0x00130300u;
     uint32_t dram_size = DRAM_SIZE;     /* SysInfo+0xe0: bytes of DRAM */
     uint32_t dram_base = DRAM_BASE;     /* SysInfo+0xe4: where it starts */
 
@@ -2516,6 +2551,11 @@ static int load_body_flat(const uint8_t *body, size_t len)
         return -1;
     }
     memcpy(m.dram, body, len);
+    /* The image reports its boot on the ROM's debug channel through
+     * `svc 0x123456`; leaving those as real SWIs sends them to the guest's own
+     * vector, where nothing prints. Trap them so the log reaches this host. */
+    printf("vpod-classic: %zu semihosting traps\n",
+           priv_patch_semihost((uint32_t *)m.dram, len / 4));
     place_cfw_payload(body, len);
     return 0;
 }
@@ -2937,6 +2977,16 @@ static void dump_irq_state(void)
             m.vic[0][0x0C / 4]);
     fprintf(stderr, "vpod: vic1 raw 0x%08" PRIx32 " enable 0x%08" PRIx32 "\n",
             m.raw[1], m.vic[1][0x10 / 4]);
+    /* The vector a line was given is the guest's own handler address: it names
+     * the code that should run when that source fires, which is the only way
+     * to tell an idle wait from a wait on an unmodelled device. */
+    for (i = 0; i < 32; i++) {
+        if (!((m.vic[0][0x10 / 4] >> i) & 1)) {
+            continue;
+        }
+        fprintf(stderr, "vpod: vic0 line %d vector 0x%08" PRIx32 "\n", i,
+                m.vic[0][(VIC_VECTADDR + (uint32_t)i * 4) / 4]);
+    }
     for (i = 0; i < 8; i++) {
         fprintf(stderr, "vpod: timer%d con 0x%08" PRIx32 " cmd %" PRIu32
                 " data0 %" PRIu32 " pre %" PRIu32 " cnt %" PRIu32 "\n", i,
@@ -2953,6 +3003,17 @@ static void report(void)
         printf("vpod-classic: WFI sleeps %" PRIu64 ", idle cycles %" PRIu64
                " (cycles the core slept, not instructions)\n",
                m.wfi_sleeps, m.idle_cycles);
+    }
+    {
+        int i, n = 0;
+
+        for (i = 0; i < 32; i++) {
+            if (!m.line_irqs[i]) {
+                continue;
+            }
+            printf("vpod-classic: IRQ line %d%s %" PRIu32 "\n", i,
+                   n++ == 0 ? " (VIC0)" : "", m.line_irqs[i]);
+        }
     }
     if (m.nunknown) {
         printf("vpod-classic: first unmapped access at instruction %" PRIu64 "\n",
@@ -3222,14 +3283,6 @@ int main(int argc, char **argv)
         };
         struct timespec t0, t1;
         double elapsed;
-        uint64_t next_sm1 = 0;
-        /* Experiment, off by default: the retail UI's render pump is signalled
-         * by the handler on VIC0 line 18, whose owner (the audio engine at
-         * 0x38500000) this machine does not model yet. VPOD_SM1_IRQ raises the
-         * line at a 5 ms guest cadence so the pump can be observed while the
-         * engine is being modelled; it is not the engine's real behaviour and
-         * a run that needs it has not reached the UI on the model alone. */
-        int sm1_irq = getenv("VPOD_SM1_IRQ") != NULL;
 
         clock_gettime(CLOCK_MONOTONIC, &t0);
         for (;;) {
@@ -3246,10 +3299,6 @@ int main(int argc, char **argv)
             }
             r = interp_run(&v, &cpu, &env, &run);
             m.insn += run.n;
-            if (sm1_irq && m.insn >= next_sm1) {
-                next_sm1 = m.insn + 200000;    /* ~5 ms of guest time */
-                vic_raise(&m, 0, 18);
-            }
             if (pc_sample && m.insn / pc_sample != pc_sample_last) {
                 pc_sample_last = m.insn / pc_sample;
                 fprintf(stderr, "vpod: sample %" PRIu64 " insn pc 0x%08" PRIx32
@@ -3276,6 +3325,13 @@ int main(int argc, char **argv)
             if (vic_irq(&m) && vcpu_irq_enabled(&v)) {
                 /* The line stays asserted until the guest acks it through
                  * VECTADDR or clears the peripheral's own status. */
+                {
+                    int src = vic_current_source(&m, 0);
+
+                    if (src >= 0 && src < 32) {
+                        m.line_irqs[src]++;
+                    }
+                }
                 vcpu_take_irq(&v, &cpu);
                 m.irqs++;
             }

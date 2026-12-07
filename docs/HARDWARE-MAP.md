@@ -17,6 +17,12 @@ whatever offset, bit or opcode the change depended on becomes a row with the
 evidence that settled it. A row whose grade is still `doc` after the function
 ships is a lie in waiting and should be upgraded or deleted.
 
+## CPU, memory and peripheral windows
+
+| Address | Name | Meaning | Grade | Evidence |
+| --- | --- | --- | --- | --- |
+| `svc #0x123456` | host debug channel | semihosting call: r0 selects the operation, 0x04 writes the NUL-terminated string at r1 to the host's stderr | code | `PRIV_SEMIHOST 0xef123456u` in `firmware/runner/privtrap.h` |
+
 ## Memory-mapped registers
 
 | Address | Name | Meaning | Grade | Evidence |
@@ -57,7 +63,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x38E01000` | VIC1 | second PL192, daisy-chained into VIC0 line 31 | code | `0x38E01000u` in `firmware/runner/classic.c` |
 | `0x3C700000` | timers | 8 channels at 0x20 stride, CON/CMD/DATA0/DATA1/PRE/CNT, TSTAT at +0x118 | code | `0x3C700000u` in `firmware/runner/classic.c` |
 | `0x3C600000` | I2C0 | IICCON/IICSTAT/IICADD/IICDS, byte ready in IICCON bit 4 | code | `0x3C600000u` in `firmware/runner/classic.c` |
-| `0x38700000` | ATA | CE-ATA host: task file at +0x54, command at +0x70, IRQ 29 | code | `0x38700000u` in `firmware/runner/classic.c` |
+| `0x38700000` | ATA | CE-ATA host: control at +0x00 (bit 0 enable, bit 1 clocked down), soft reset +0x0C, IRQ latch +0x10 (write one to clear), mask +0x14, config +0x18, task file at +0x54, command at +0x70, READY +0x78, IRQ 29; 4096-byte logical sectors | code | `0x38700000u` in `firmware/runner/classic.c` |
 | `0x38200000` | PL080 DMAC0 | channels at +0x100 + 0x20, terminal count at +0x04, IRQ 16 | code | `0x38200000u` in `firmware/runner/classic.c` |
 | `0x38E00F00` | VIC0 source number and acknowledge | the register at +0xF00 returns the number of the source being serviced, which the IRQ dispatcher shifts into a bit mask and indexes a table with, and a write to it acknowledges that source | code | `vic_current_source(` in `firmware/runner/classic.c` |
 | `0x38E01F00` | VIC1 vector address | the same register in the second controller, 0x1000 above VIC0's; the boot code's handler references both | code | `case 0xF00:` in `firmware/runner/classic.c` |
@@ -68,10 +74,21 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x3CC00000` | serial port | control, config, interrupt, divisor and FIFO registers the boot programs | code | `0x3CC00000u` in `firmware/runner/classic.c` |
 | `0x39A00000` | external interrupt controller (SYSALV) | status words read by the boot at +0x8c, +0x98, +0xac, +0xcc and +0xec | code | `0x39A00000u` in `firmware/runner/classic.c` |
 | `0x3C700100` | timer channel 8 control | ninth timer channel: the tick dispatcher builds each control address as 0x3c700020 + n*0x20, and its last iteration is 0x3c700100 | code | `0x3c700100` in `firmware/runner/classic.c` |
-| `0x38300000` | LCD controller classic | S5L8702 16/32-bit TFT command/data port (WCMD +0x04, STATUS +0x1C, WDATA +0x40) | doc | `LCD_WCMD +0x04` in `docs/CLASSIC-HOOK-MAP.md` |
-| `0x3C7000B4` | TimerE TECNT | 1 MHz microsecond counter (+0xB4 in 0x3C700000) polled by Rockbox udelay | doc | `polled by Rockbox` in `docs/CLASSIC-HOOK-MAP.md` |
-| `0x3CA00000` | I2S0 classic | S5L8702 I2S audio interface fed via PL080 DMAC0 | doc | `IIS TX/RX FIFO & control` in `docs/CLASSIC-HOOK-MAP.md` |
+| `0x38300000` | LCD controller classic | S5L8702 TFT port: +0x04 WCMD, +0x1C STATUS (bit 1 ready, bit 4 busy), +0x40..+0x5C WDATA FIFO, +0x70 FR_GO | code | `#define LCD_BASE` in `firmware/runner/s5l8702.c` |
+| `0x3C7000B4` | TimerE TECNT | 1 MHz microsecond counter (+0xB4 in 0x3C700000) polled for delays | code | `1 MHz` in `firmware/runner/s5l8702.c` |
+| `0x3CA00000` | I2S0 classic | S5L8702 I2S audio TX interface (+0x10 FIFO, +0x40 CLKDIV) fed via PL080 DMAC0 | code | `#define I2S0_BASE` in `firmware/runner/s5l8702.c` |
 | `0x08B3C000` | RepriseOS CFW base | relocated CFW payload tail: the body carries it appended after the stock OS image and the loader places it here, above the OS BSS end 0x08b3b1b0 | code | `0x08b3c000u` in `firmware/runner/classic.c` |
+| `0x38900000` | DISP composer classic | S5L8702 5-layer display pipeline (+0x08 enable, +0x58 layer descriptors, +0x214 geometry) | code | `#define DISP_BASE` in `firmware/runner/s5l8702.c` |
+| `0x3C300000` | SPI0 bootflash controller | S5L8702 SPI0 NOR flash controller (+0x08 status ready bits 0x3E00, +0x10 RXDATA, +0x20 TXDATA) | code | `#define SPI0_BASE` in `firmware/runner/s5l8702.c` |
+| `0x3CE00000` | SPI1 controller | S5L8702 SPI port 1 (+0x08 status 0x3E00) | code | `#define SPI1_BASE` in `firmware/runner/s5l8702.c` |
+| `0x3D200000` | SPI2 controller | S5L8702 SPI port 2 (+0x08 status 0x3E00) | code | `#define SPI2_BASE` in `firmware/runner/s5l8702.c` |
+| `0x3C800000` | Watchdog / reset classic | S5L8702 watchdog/reset register (+0x00 bit 20 triggers reboot) | code | `#define WDT_BASE` in `firmware/runner/s5l8702.c` |
+| `0x38400000` | USB OTG DWC2 classic | S5L8702 Synopsys DWC2 OTG controller (+0x10 GRSTCTL bit 31 AHB idle) | code | `#define USB_OTG_BASE` in `firmware/runner/s5l8702.c` |
+| `0x3CF00144` | GPIO hold switch classic | S5L8702 PDAT10 bit 6 (+0x144) active-high hold switch state and PDAT14 bit 7 (+0x1C4) | code | `s5l8702_set_hold` in `firmware/runner/s5l8702.c` |
+| `0x38300000` | LCD panel command port | command byte at +0x04, parameters and pixels at +0x40..+0x5C; 0x2A/0x2B set the window from big-endian byte pairs, 0x2C starts a memory write, 0x28/0x29 display off/on; 320x240 RGB565, one pixel per 16-bit access | code | `case 0x2cu:` in `firmware/runner/classic.c` |
+| `0x38300000+0x1C` | LCD status | idle status reads 0x0106, so the write-FIFO busy bit (4) is clear and the guest can send; +0x8C bits 1:0 read zero | code | `panel: status reads 0x0106 (idle, write FIFO clear)` in `firmware/runner/classic.c` |
+| `0x38700000` | ATA controller registers | control at +0x00 (bit 0 enable, bit 1 clocked down), soft reset +0x0C, IRQ latch +0x10 (write one to clear), mask +0x14, config +0x18, DMA count +0x34, buffer start +0x3C, device registers from +0x54 | code | `ATA controller register offsets` in `firmware/runner/classic.c` |
+| `0x38700000` | disk logical sector | the Classic's disk addresses 4096-byte logical sectors: the image's FAT32 volume starts at LBA 23381 x 4096 = byte 95,768,576 | code | `LBA 23381 x 4 KiB is the FAT32 boot sector` in `firmware/runner/classic.c` |
 
 ## Register bits that change behaviour
 
@@ -99,7 +116,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `36` | SER0 receive interrupt | high bank bit 4; level, asserted while IER bit 0 is set and a received byte waits | code | `high bank, bit 4: the 30-pin connector's UART` in `firmware/runner/dev.h` |
 | `8` | TIMER | 16-bit timer channels A-D share VIC0 line 8 | code | `(1u << 8) | (1u << 7)` in `firmware/runner/classic.c` |
 | `29` | ATA | disk controller interrupt on VIC0 line 29 | code | `vic_raise(c, 0, 29)` in `firmware/runner/classic.c` |
-| `23` | WHEEL classic | S5L8702 clickwheel interrupt on VIC0 line 23 | doc | `IRQ 23.` in `docs/CLASSIC-HOOK-MAP.md` |
+| `23` | WHEEL classic | S5L8702 clickwheel interrupt on VIC0 line 23 (+0x14 W1C ack bits 0..2, +0x18 packet) | code | `#define IRQ_WHEEL` in `firmware/runner/s5l8702.c` |
 
 ## NOR flash and identity offsets
 

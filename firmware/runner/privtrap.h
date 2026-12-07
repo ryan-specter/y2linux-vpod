@@ -31,4 +31,10 @@ uint32_t priv_decode(uint32_t word);
  * Returns the number of words changed. */
 size_t priv_patch(uint32_t *words, size_t n);
 
+/* Replace only `svc 0x123456`, the guest's call to the host's debug channel.
+ * A guest that runs its privileged instructions natively needs no other trap,
+ * but this one has to be taken or the firmware's own log is lost. Returns the
+ * number of words changed. */
+size_t priv_patch_semihost(uint32_t *words, size_t n);
+
 #endif

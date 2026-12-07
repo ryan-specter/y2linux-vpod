@@ -7,7 +7,13 @@
 
 /* payload = kind (3 bits) : data (13 bits). Kind 0 is not used: the Linux
  * kernel keeps UDF words with small immediates for breakpoints. */
-enum { KIND_MRS = 1, KIND_MSR_REG = 2, KIND_FIXED = 3 };
+enum {
+    KIND_MRS = 1,
+    KIND_MSR_REG = 2,
+    KIND_FIXED = 3,
+    KIND_MSR_IMM_CPSR = 4,  /* data = field_mask[3:0] << 8 | imm8 (rot == 0) */
+    KIND_MSR_IMM_SPSR = 5,  /* same encoding for SPSR */
+};
 
 /* exception returns: exact words only */
 static const uint32_t fixed_insn[] = {
@@ -34,6 +40,12 @@ uint32_t priv_encode(uint32_t insn) {
         unsigned rm = insn & 0xf, mask = (insn >> 16) & 0xf, r = (insn >> 22) & 1;
         return (rm == 15 || !mask) ? 0 : udf(KIND_MSR_REG, (r << 8) | (mask << 4) | rm);
     }
+    if ((insn & 0xffb0ff00u) == 0xe320f000u) {              /* msr cpsr|spsr_<fields>, #imm8 (rot == 0) */
+        unsigned mask = (insn >> 16) & 0xf, r = (insn >> 22) & 1;
+        /* Only trap writes touching c/x/s fields; flags-only APSR writes work in user mode. */
+        if (!(mask & 7u)) return 0;
+        return udf(r ? KIND_MSR_IMM_SPSR : KIND_MSR_IMM_CPSR, (mask << 8) | (insn & 0xffu));
+    }
     for (unsigned i = 0; i < N_FIXED; i++)
         if (insn == fixed_insn[i]) return udf(KIND_FIXED, i);
     return 0;
@@ -50,11 +62,28 @@ uint32_t priv_decode(uint32_t word) {
     case KIND_MSR_REG:
         if (data >> 9 || (data & 0xf) == 15 || !((data >> 4) & 0xf)) return 0;
         return 0xe120f000u | ((uint32_t)(data >> 8) << 22) | (((data >> 4) & 0xf) << 16) | (data & 0xf);
+    case KIND_MSR_IMM_CPSR:
+    case KIND_MSR_IMM_SPSR: {
+        unsigned mask = (data >> 8) & 0xf, r = (kind == KIND_MSR_IMM_SPSR) ? 1u : 0u;
+        if ((data >> 12) || !(mask & 7u)) return 0;
+        return 0xe320f000u | (r << 22) | (mask << 16) | (data & 0xffu);
+    }
     case KIND_FIXED:
         return data < N_FIXED ? fixed_insn[data] : 0;
     default:
         return 0;
     }
+}
+
+size_t priv_patch_semihost(uint32_t *words, size_t n) {
+    size_t count = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (words[i] == PRIV_SEMIHOST) {
+            words[i] = udf(KIND_FIXED, 5);      /* the svc entry above */
+            count++;
+        }
+    }
+    return count;
 }
 
 size_t priv_patch(uint32_t *words, size_t n) {

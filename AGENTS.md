@@ -245,6 +245,35 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-07 18:05 Buffy (host build only; no player restart, no lock, nothing
+  deployed or flashed): **the Classic machine now has a screen, and the two bugs
+  that would have kept it black are fixed — the guest itself still does not
+  paint, and that is now a measured statement about its boot, not about the
+  panel.** Fixed: the LCD port answered every read with `0xffff`, so the
+  write-FIFO busy bit (bit 4 of `+0x1C`) never cleared and the driver's write
+  loop could never proceed; `+0x1C` now reads `0x0106` and `+0x8C` reads zero in
+  bits 1:0, and the self test asserts both. Added the panel model behind that
+  port: commands at `+0x04`, parameters and pixels at `+0x40..0x5C`, `0x2A`/
+  `0x2B` window, `0x2C` write, `0x28`/`0x29` display off/on, RGB565 320x240,
+  one pixel per access, each completed window counted and written as a PPM with
+  `VPOD_FRAMES=<dir>`. Fixed the disk, twice: the Classic's disk uses 4096-byte
+  logical sectors (the image's FAT32 volume starts at LBA 23381 x 4096 = byte
+  95,768,576) while the model translated every LBA with 512, and the ATA
+  controller's registers were mis-mapped — control is `+0x00`, soft reset
+  `+0x0C`, the interrupt latch `+0x10` (write one to clear), mask `+0x14`,
+  config `+0x18`, task file `+0x54`, READY `+0x78` — so the driver's enable read
+  answered with a zero and the disk was never probed at all. Semihosting
+  (`svc 0x123456`, 127 sites) is now trapped to the host's stderr. **Measured
+  after all of it: 4.0 billion instructions (~100 s of guest time), 102,415
+  interrupts, zero panel frames, zero ATA commands, zero `guest:` log lines** —
+  the boot finishes peripheral init and idles at `0x22003b70`. The named next
+  step is open item 0 in `docs/CLASSIC-6G.md`: model one of the peripherals the
+  boot probes and this machine answers with zeros (SHA1 `0x38000000`, USB OTG
+  `0x38400000`, display `0x38900000`) and watch for the first `guest:` line.
+  Checks: `tools/test-vpod-classic.sh` PASS (47 self-test checks with a disk,
+  including the four new panel checks and the 4 KiB FAT32 read); `tools/hwmap
+  check` 109 rows, all sources agree; `tools/hwmap doc` regenerated.
+
 - 2026-12-07 16:00 Buffy (the DFU unit was driven over USB again: RAM-only, no
   flash, no NOR write, nothing to the player): **the exploit has not failed on
   the Classic; it has been aimed at the wrong mode.** Apple's own tables give the
