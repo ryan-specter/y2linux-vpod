@@ -133,15 +133,12 @@
  * puts the latch at 0x00 answers the driver's enable read with a zero and the
  * disk is never probed at all. */
 #define ATA_CONTROL    0x00u
-#define ATA_STATUS     0x04u
 #define ATA_COMMAND    0x08u
 #define ATA_SWRST      0x0Cu
 #define ATA_IRQSTAT    0x10u
 #define ATA_IRQMASK    0x14u
-#define ATA_CFG        0x18u
 #define ATA_XFR_NUM    0x34u
 #define ATA_TBUF_START 0x3Cu
-#define ATA_SBUF_START 0x44u
 #define ATA_PIO_DTR    0x54u
 #define ATA_PIO_FED    0x58u
 #define ATA_PIO_SCR    0x5Cu
@@ -1074,11 +1071,37 @@ static void i2c_write(struct classic *c, uint32_t off, uint32_t val)
 
 /* --- ATA ---------------------------------------------------------------- */
 
+/* VPOD_ATA_TRACE names the control-path register values and every command, so
+ * a probe that stops before any command can be read back as the sequence it
+ * was. One owner: the cached switch is also used by the register handlers. */
+static int ata_tr(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        on = getenv("VPOD_ATA_TRACE") != NULL;
+    }
+    return on;
+}
+
+/* The controller's line is asserted while an unmasked source is latched:
+ * completion sets bit 0 of IRQSTAT, the guest clears it through the same
+ * register, and IRQMASK decides whether either is visible on VIC0 29. */
+static void ata_update_irq(struct classic *c)
+{
+    if (c->ata_reg[ATA_IRQSTAT / 4] & c->ata_reg[ATA_IRQMASK / 4]) {
+        c->ata_irq = 1;
+        vic_raise(c, 0, 29);
+    } else {
+        c->ata_irq = 0;
+        c->raw[0] &= ~(1u << 29);
+    }
+}
+
 static void ata_irq_set(struct classic *c)
 {
-    c->ata_irq = 1;
     c->ata_reg[ATA_IRQSTAT / 4] |= 1u;   /* command-complete latch */
-    vic_raise(c, 0, 29);
+    ata_update_irq(c);
 }
 
 static void ata_status(struct classic *c, uint32_t *st)
@@ -1133,9 +1156,6 @@ static void ata_identify(struct classic *c)
 
 static void ata_command(struct classic *c, uint32_t cmd)
 {
-    /* VPOD_ATA_TRACE: name every command, LBA and count, so a boot that
-     * never reads the disk can be told from one that reads the wrong place. */
-    int ata_trace = getenv("VPOD_ATA_TRACE") != NULL;
 
     c->ata_lba = (c->ata_reg[ATA_PIO_LLR / 4] & 0xff) |
                  ((c->ata_reg[ATA_PIO_LMR / 4] & 0xff) << 8) |
@@ -1145,7 +1165,7 @@ static void ata_command(struct classic *c, uint32_t cmd)
     if (c->ata_nsec == 0) {
         c->ata_nsec = 256;
     }
-    if (ata_trace) {
+    if (ata_tr()) {
         fprintf(stderr, "ata: command %02" PRIx32 " lba %u count %u\n",
                 cmd, c->ata_lba, c->ata_nsec);
     }
@@ -1183,19 +1203,26 @@ static void ata_command(struct classic *c, uint32_t cmd)
     ata_irq_set(c);
 }
 
-/* VPOD_ATA_TRACE also names the control-path register values, so a probe that
- * stops before any command can be read back as the sequence it was. */
-static int ata_tr(void)
+/* The next data word, advancing the sector window. The data register is 16
+ * bits wide, so every access takes one word (a 32-bit access takes two). */
+static uint16_t ata_next_word(struct classic *c)
 {
-    static int on = -1;
+    uint16_t w = (uint16_t)(c->ata_sec[c->ata_pos] |
+                            ((uint16_t)c->ata_sec[c->ata_pos + 1] << 8));
 
-    if (on < 0) {
-        on = getenv("VPOD_ATA_TRACE") != NULL;
+    c->ata_pos += 2;
+    if (c->ata_pos >= c->ata_len) {
+        if (--c->ata_nsec == 0) {
+            c->ata_drq = 0;
+        } else {
+            c->ata_lba++;
+            ata_load_sector(c);
+        }
     }
-    return on;
+    return w;
 }
 
-static uint32_t ata_read_reg(struct classic *c, uint32_t off)
+static uint32_t ata_read_reg(struct classic *c, uint32_t off, int size)
 {
     uint32_t st, v;
 
@@ -1226,18 +1253,9 @@ static uint32_t ata_read_reg(struct classic *c, uint32_t off)
         if (!c->ata_read || !c->ata_drq) {
             return 0;
         }
-        v = (uint32_t)c->ata_sec[c->ata_pos] |
-            ((uint32_t)c->ata_sec[c->ata_pos + 1] << 8) |
-            ((uint32_t)c->ata_sec[c->ata_pos + 2] << 16) |
-            ((uint32_t)c->ata_sec[c->ata_pos + 3] << 24);
-        c->ata_pos += 4;
-        if (c->ata_pos >= c->ata_len) {
-            if (--c->ata_nsec == 0) {
-                c->ata_drq = 0;
-            } else {
-                c->ata_lba++;
-                ata_load_sector(c);
-            }
+        v = ata_next_word(c);
+        if (size >= 4 && c->ata_drq) {
+            v |= (uint32_t)ata_next_word(c) << 16;
         }
         return v;
     }
@@ -1246,8 +1264,11 @@ static uint32_t ata_read_reg(struct classic *c, uint32_t off)
     }
 }
 
-static void ata_write_reg(struct classic *c, uint32_t off, uint32_t val)
+static void ata_write_reg(struct classic *c, uint32_t off, uint32_t val, int size)
 {
+    int n = (size >= 4) ? 4 : 2;
+    int i;
+
     if (ata_tr()) {
         fprintf(stderr, "ata: wr +0x%02" PRIx32 " = 0x%08" PRIx32 "\n", off,
                 val);
@@ -1270,13 +1291,11 @@ static void ata_write_reg(struct classic *c, uint32_t off, uint32_t val)
         break;
     case ATA_IRQSTAT:
         c->ata_reg[ATA_IRQSTAT / 4] &= ~val;
-        if (!c->ata_reg[ATA_IRQSTAT / 4]) {
-            c->ata_irq = 0;
-            c->raw[0] &= ~(1u << 29);
-        }
+        ata_update_irq(c);
         break;
     case ATA_IRQMASK:
         c->ata_reg[off / 4] = val;
+        ata_update_irq(c);
         break;
     case ATA_COMMAND:
         c->ata_reg[off / 4] = val;
@@ -1297,10 +1316,12 @@ static void ata_write_reg(struct classic *c, uint32_t off, uint32_t val)
         if (c->ata_read || !c->ata_drq) {
             break;
         }
-        c->ata_out[c->ata_outpos++] = (uint8_t)val;
-        c->ata_out[c->ata_outpos++] = (uint8_t)(val >> 8);
-        c->ata_out[c->ata_outpos++] = (uint8_t)(val >> 16);
-        c->ata_out[c->ata_outpos++] = (uint8_t)(val >> 24);
+        if (c->ata_outpos + n > 4096) {
+            n = 4096 - (int)c->ata_outpos;   /* never split the sector buffer */
+        }
+        for (i = 0; i < n; i++) {
+            c->ata_out[c->ata_outpos++] = (uint8_t)(val >> (8 * i));
+        }
         if (c->ata_outpos >= 4096) {
             off_t o = (off_t)c->ata_lba * 4096;
 
@@ -1440,19 +1461,10 @@ static void panel_ppm(struct classic *c)
 /* Count the frame the last pixel of a window completed, and announce it. */
 static void panel_frame(struct classic *c)
 {
-    unsigned lit = 0;
-    unsigned i;
-
-    for (i = 0; i < PANEL_W * PANEL_H; i++) {
-        if (c->panel.fb[i]) {
-            lit++;
-        }
-    }
     c->panel.frames++;
-    c->panel.lit = lit;
     printf("panel: frame %u %dx%d window %d,%d..%d,%d lit %u%s\n",
            c->panel.frames, PANEL_W, PANEL_H, c->panel.x0, c->panel.y0,
-           c->panel.x1, c->panel.y1, lit,
+           c->panel.x1, c->panel.y1, c->panel.lit,
            c->panel.outdir[0] ? " written" : "");
     if (c->panel.outdir[0]) {
         panel_ppm(c);
@@ -1530,8 +1542,15 @@ static void panel_data(struct classic *c, uint32_t val)
     /* One pixel per access in the 16-bit frame mode the driver selects; a
      * wider store carries it in its low half. */
     if (c->panel.cx < PANEL_W && c->panel.cy < PANEL_H) {
-        c->panel.fb[c->panel.cy * PANEL_W + c->panel.cx] =
-            (uint16_t)(val & 0xffffu);
+        uint16_t *cell = &c->panel.fb[c->panel.cy * PANEL_W + c->panel.cx];
+        uint16_t px = (uint16_t)(val & 0xffffu);
+
+        if (!*cell && px) {
+            c->panel.lit++;
+        } else if (*cell && !px) {
+            c->panel.lit--;
+        }
+        *cell = px;
     }
     if (c->panel.cx >= c->panel.x1) {
         c->panel.cx = c->panel.x0;
@@ -1594,7 +1613,7 @@ static int dev_read(uint32_t a, int size, uint32_t *out)
         v = i2c_read(&m, a - I2C0_BASE);
         handled = 1;
     } else if (a >= ATA_BASE && a < ATA_BASE + 0x100) {
-        v = ata_read_reg(&m, a - ATA_BASE);
+        v = ata_read_reg(&m, a - ATA_BASE, size);
         handled = 1;
     } else if (a >= DMAC0_BASE && a < DMAC0_BASE + DMAC_SIZE) {
         off = a - DMAC0_BASE;
@@ -1756,7 +1775,7 @@ static int dev_write(uint32_t a, int size, uint32_t val)
         i2c_write(&m, a - I2C0_BASE, val);
         handled = 1;
     } else if (a >= ATA_BASE && a < ATA_BASE + 0x100) {
-        ata_write_reg(&m, a - ATA_BASE, val);
+        ata_write_reg(&m, a - ATA_BASE, val, size);
         handled = 1;
     } else if (a >= DMAC0_BASE && a < DMAC0_BASE + DMAC_SIZE) {
         off = a - DMAC0_BASE;
@@ -2536,6 +2555,13 @@ static int load_body_flat(const uint8_t *body, size_t len)
  * not reach yet. Returns the number of failed checks. */
 static int self_fail;
 
+/* Self-test shim: the checks drive 32-bit accesses unless a check says
+ * otherwise, so the width is written once here and not at every call. */
+static void ata_sw(struct classic *c, uint32_t off, uint32_t val)
+{
+    ata_write_reg(c, off, val, 4);
+}
+
 static void check(const char *what, int ok)
 {
     printf("%s %s\n", ok ? "ok  " : "FAIL", what);
@@ -2552,15 +2578,16 @@ static int selftest(void)
 
     /* ATA: IDENTIFY through the task file, read back through RDATA. */
     m.ata_reg[ATA_PIO_SCR / 4] = 1;
-    ata_write_reg(&m, ATA_PIO_CSD, 0xEC);
+    ata_sw(&m, ATA_PIO_CSD, 0xEC);
     check("ata: IDENTIFY asserts DRQ", m.ata_drq == 1);
     for (i = 0; i < 512; i += 4) {
-        v = ata_read_reg(&m, ATA_PIO_RDATA);
+        v = ata_read_reg(&m, ATA_PIO_RDATA, 4);
         got[i] = (uint8_t)v;
         got[i + 1] = (uint8_t)(v >> 8);
         got[i + 2] = (uint8_t)(v >> 16);
         got[i + 3] = (uint8_t)(v >> 24);
     }
+    check("ata: IDENTIFY completes after one 512-byte block", m.ata_drq == 0);
     check("ata: IDENTIFY word 49 has LBA support (0x0200)",
           got[98] == 0x00 && got[99] == 0x02);
     check("ata: IDENTIFY word 60 counts 4 KiB sectors",
@@ -2571,14 +2598,14 @@ static int selftest(void)
         /* The Classic's partition table addresses 4096-byte sectors: LBA
          * 23381 is the FAT32 volume's boot sector. Reading it through the
          * task file proves the translation the guest's mount depends on. */
-        ata_write_reg(&m, ATA_PIO_LLR, 23381 & 0xff);
-        ata_write_reg(&m, ATA_PIO_LMR, (23381 >> 8) & 0xff);
-        ata_write_reg(&m, ATA_PIO_LHR, (23381 >> 16) & 0xff);
-        ata_write_reg(&m, ATA_PIO_DVR, 0);
-        ata_write_reg(&m, ATA_PIO_SCR, 1);
-        ata_write_reg(&m, ATA_PIO_CSD, 0x20);
+        ata_sw(&m, ATA_PIO_LLR, 23381 & 0xff);
+        ata_sw(&m, ATA_PIO_LMR, (23381 >> 8) & 0xff);
+        ata_sw(&m, ATA_PIO_LHR, (23381 >> 16) & 0xff);
+        ata_sw(&m, ATA_PIO_DVR, 0);
+        ata_sw(&m, ATA_PIO_SCR, 1);
+        ata_sw(&m, ATA_PIO_CSD, 0x20);
         for (i = 0; i < 512; i += 4) {
-            v = ata_read_reg(&m, ATA_PIO_RDATA);
+            v = ata_read_reg(&m, ATA_PIO_RDATA, 4);
             got[i] = (uint8_t)v;
             got[i + 1] = (uint8_t)(v >> 8);
             got[i + 2] = (uint8_t)(v >> 16);
@@ -2587,6 +2614,35 @@ static int selftest(void)
         check("ata: LBA 23381 x 4 KiB is the FAT32 boot sector",
               got[510] == 0x55 && got[511] == 0xaa &&
               memcmp(got + 0x52, "FAT32   ", 8) == 0);
+
+        /* The same boot sector one word at a time. The data register is 16
+         * bits wide, so a halfword read advances exactly one word; a 32-bit
+         * read takes two. The expected values are the words of the bytes the
+         * 32-bit read above took, so this checks the width, not the media. */
+        ata_sw(&m, ATA_PIO_SCR, 1);
+        ata_sw(&m, ATA_PIO_CSD, 0x20);
+        v = ata_read_reg(&m, ATA_PIO_RDATA, 2);
+        check("ata: a 16-bit data read takes one word",
+              v == (uint32_t)(got[0] | (got[1] << 8)));
+        v = ata_read_reg(&m, ATA_PIO_RDATA, 2);
+        check("ata: the next 16-bit read takes the next word",
+              v == (uint32_t)(got[2] | (got[3] << 8)));
+        v = ata_read_reg(&m, ATA_PIO_RDATA, 4);
+        check("ata: a 32-bit data read takes two words",
+              v == (uint32_t)(got[4] | (got[5] << 8) | (got[6] << 16) |
+                              ((uint32_t)got[7] << 24)));
+
+        ata_sw(&m, ATA_PIO_CSD, 0x30);          /* write sectors */
+        m.ata_outpos = 0;
+        ata_write_reg(&m, ATA_PIO_DTR, 0xbeef, 2);
+        check("ata: a 16-bit data write stores one word",
+              m.ata_outpos == 2 && m.ata_out[0] == 0xef &&
+              m.ata_out[1] == 0xbe);
+        ata_write_reg(&m, ATA_PIO_DTR, 0x12345678, 4);
+        check("ata: a 32-bit data write stores two words",
+              m.ata_outpos == 6 && m.ata_out[2] == 0x78 &&
+              m.ata_out[5] == 0x12);
+        m.ata_outpos = 0;
     }
 
     /* I2C: write the PMU hold-switch register, then read it back. The address
@@ -2963,6 +3019,30 @@ static void report(void)
         printf("vpod-classic: WFI sleeps %" PRIu64 ", idle cycles %" PRIu64
                " (cycles the core slept, not instructions)\n",
                m.wfi_sleeps, m.idle_cycles);
+    }
+    /* VPOD_DUMP_MEM=dir: write the guest's RAM out, so an IRAM dispatcher or a
+     * handler the guest installed can be disassembled after the run instead of
+     * guessed at. */
+    if (getenv("VPOD_DUMP_MEM")) {
+        const char *d = getenv("VPOD_DUMP_MEM");
+        char p[256];
+        FILE *f;
+
+        snprintf(p, sizeof p, "%s/iram0.bin", d);
+        if ((f = fopen(p, "wb")) != NULL) {
+            fwrite(m.iram0, 1, IRAM_SIZE, f);
+            fclose(f);
+        }
+        snprintf(p, sizeof p, "%s/iram1.bin", d);
+        if ((f = fopen(p, "wb")) != NULL) {
+            fwrite(m.iram1, 1, IRAM_SIZE, f);
+            fclose(f);
+        }
+        snprintf(p, sizeof p, "%s/dram.bin", d);
+        if ((f = fopen(p, "wb")) != NULL) {
+            fwrite(m.dram, 1, DRAM_SIZE, f);
+            fclose(f);
+        }
     }
     {
         int i, n = 0;

@@ -190,17 +190,22 @@ driver, waiting for input, with the input path identified down to the register
 The machine now has a panel behind its LCD port, because the port's status
 contract was wrong in a way that made a picture impossible.
 
-**The status read stopped the guest dead.** The LCD port's read handler answered
-every offset with `0xffff`. Bit 4 of `+0x1C` is the write-FIFO busy flag, so a
-guest that polls it never sees it clear — and the panel init's write loop is
-exactly that poll. The image touches the panel four times (`+0x00`, `+0x88`,
-`+0x20`, `+0x7C`) and then nothing, at 20, 100 and 300 million instructions.
-`+0x1C` now reads `0x0106` and the low two bits of `+0x8C` read zero, which is
-the panel's own idle state; the self test asserts both (`panel: status reads
-0x0106 (idle, write FIFO clear)`).
+**The status contract was wrong.** The LCD port's read handler answered every
+offset with `0xffff`, so bit 4 of `+0x1C` — the write-FIFO busy flag — read as
+set and could never clear. `+0x1C` now reads `0x0106` and the low two bits of
+`+0x8C` read zero, which is the panel's own idle state; the self test asserts
+both (`panel: status reads 0x0106 (idle, write FIFO clear)`).
 
-**The panel model.** `panel_cmd()`/`panel_data()` implement the command set the
-driver emits: a command byte at `+0x04`, parameters and pixels at `+0x40..0x5C`,
+What has **not** been observed is the driver polling that bit: over a 4.0
+billion-instruction run the image's only panel accesses are four writes
+(`+0x00`, `+0x88`, `+0x20`, `+0x7C`) and no read of `+0x1C` at all. So the fix
+is a contract corrected to the part's idle state, not a proven cause of the
+missing picture; the measurement that would show it is the driver's own first
+read of the status port, which no run has reached.
+
+**The panel model.** `panel_cmd()`/`panel_data()` implement the panel's command
+set — the part's contract, not a stream this image has been seen to send: the
+image has written no command byte yet. A command byte goes to `+0x04`, parameters and pixels at `+0x40..0x5C`,
 `0x2A`/`0x2B` window set from big-endian byte pairs, `0x2C` memory write, `0x28`
 /`0x29` display off/on. Pixels are 16-bit RGB565 into a 320x240 image, one
 pixel per access. A window whose last cell has been written completes a frame:
