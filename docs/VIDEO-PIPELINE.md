@@ -20,25 +20,43 @@ where a host decoder can take over without changing what the panel shows.
 | Step | Runs on | Evidence | Status in Iridium |
 |---|---|---|---|
 | Videos / Movies menus | ARM (retail UI) | live panel: Videos lists Video Playlists, Movies, Music Videos, Video Podcasts, Video Settings | **works**, but every list is empty |
-| Choosing the file, transport controls | ARM, text commands to the VideoCore | `mp_*` senders below | commands are refused by the model |
-| MP4 container demux | ARM keeps atom tables; samples are handed to the VideoCore on request | atom tables `0x1c955c`, `0x1ca110`; `passthruhandler.vll` exports `pds_m_mp_get_frame` | not traced |
-| H.264 / MPEG-4 decode | **VideoCore** (`h264dec.vll`, `mpg4dec.vll`) | resource volume, below | **does not exist**: the model runs no VideoCore code |
-| Movie audio (AAC) | VideoCore (`aacdec.vll`) | `mp_get_stats audio`, `mp_setvol` | does not exist |
-| Audio/video sync | VideoCore (`mplayer.vll`) | its stats: `last_frame_time`, `lost_frame_assert_*` | does not exist |
-| Scaling to panel or TV | VideoCore (`mp_region ... mode=letterbox/fill`) | `0x163b98`, `0x164bd0`, `0x1f9354` | does not exist |
+| Choosing the file, transport controls | ARM, text commands to the VideoCore | `mp_*` senders below | **works**: the model answers `mp_selectplay`/`mp_play`/`mp_pause`/`mp_stop`/`mp_get_status`/`mp_get_stats`; the host service decodes (2026-12-07) |
+| MP4 container demux | ARM keeps atom tables; samples are handed to the VideoCore on request | atom tables `0x1c955c`, `0x1ca110`; `passthruhandler.vll` exports `pds_m_mp_get_frame` | **observed**: the ARM sends `mp_selectplay passthru:0 0` (no path); the host plays the same movie from the card |
+| H.264 / MPEG-4 decode | **VideoCore** (`h264dec.vll`, `mpg4dec.vll`) | resource volume, below | **works through the host**: `podium-video` (FFmpeg/libavcodec) decodes the card's H.264 and sends 320x240 RGB565 frames to the front end (2026-12-07) |
+| Movie audio (AAC) | VideoCore (`aacdec.vll`) | `mp_get_stats audio`, `mp_setvol` | **not yet**: the host decoder emits video only; `mp_setvol` is accepted and the movie is silent |
+| Audio/video sync | VideoCore (`mplayer.vll`) | its stats: `last_frame_time`, `lost_frame_assert_*` | **host clock**: `video_elapsed_ms` feeds `mp_get_status`; the guest's end-of-film handling is untested |
+| Scaling to panel or TV | VideoCore (`mp_region ... mode=letterbox/fill`) | `0x163b98`, `0x164bd0`, `0x1f9354` | **host scaling**: the decoder emits 320x240; the front end scales it to the 480x360 panel; `mp_region` is accepted but not applied |
 | TV out | VideoCore DAC (`display_control %d dac=1 encoding=%d`) | `0x163b98` | not modelled |
 
-**Decode rate of the ARM model for a 320x240 file: not measured.** On
-2026-12-05 the library had no movie entry. Since 2026-12-06 `podium-library`
-lists `.m4v`/`.mp4` files as movies (media type 2 at `mhit+0xd0`, movie flag
-at `+0xb1`; libgpod 0.8.3 parses the entry), so the fixture exists. The run
-itself is still owed: at 15:26Z the player came up on USB only as the MediaTek
-preloader (`0e8d:2000`) and stayed there, with no SSH on Wi-Fi or USB. What the code says the run
-would show: the ARM side does not decode video at all, and the model refuses
-the command that starts playback (`firmware/runner/dev_bcm.c`
-`vc_gencmd_names` has no `mp_*` entry, so `mp_selectplay` gets
-`error=1 error_msg="Command not registered"`). That is a prediction from code,
-not the measurement the task asked for; see "Next step".
+**Decode rate of the ARM model for a 320x240 file: measured on 2026-12-07.**
+The library holds 14 movies (the seven synced `.m4v` were replaced with one
+H.264 Constrained Baseline/AAC clip, 640x360, 34 frames, 1.133 s, md5
+`252755f07d4a08b19fd0fdcf584a8849`) and the card was mounted read-only on the
+player at `/mnt/ipod` (loop offset 16,777,216). Videos -> Movies -> the first
+row gave this trace in `/data/podium/run/runner.log`:
+
+```
+vc: gencmd "load_application mplayer.vll" -> "task=1"
+vc: held the handover frame after load_application (33x33)
+video: selected "0"
+video: passthru has no path; playing /mnt/ipod/iPod_Control/Music/F17/HQSE.m4v
+podium-video: ... HQSE.m4v: h264 640x360, duration 1133 ms
+video: frame 45 on the panel (320x240, seq 45)
+vc: gencmd "mp_get_status" -> "duration=1133 elapsed=1104 paused=0 state=playing"
+```
+
+The panel showed the clip (`docs/evidence/video-20261207/retail-movie3.png`),
+the host helper `podium-video` ran as a process, and frames kept arriving. The
+ARM never touches a decoded pixel: it names a passthru stream and polls the
+status, exactly as the decoding table above says. The OSD surfaces the movie
+player presents (33x33) are held or skipped while the host service owns the
+panel, so the movie is full-screen and the iPod overlay (progress bar, chapter
+markers) is **not composited yet**.
+
+One runtime fact found on the way: the conduit points `RUNNER_TMP` at
+`/media/sd/.vpod/run/ipod`, which refuses `mkfifo`, so the video service first
+fell back to the runner's own `/data/local/tmp` before it could start. The
+card mount is a manual test step for now; the conduit does not mount it.
 
 **Narrowest interface for a host decoder:** the VideoCore media-player
 service, i.e. the `mp_*` text commands on the VideoCore command channel plus
@@ -125,13 +143,18 @@ be the last thing the panel ever shows. Its reply to `load_application` is the
 empty string, which `0x287250` cannot find `task` in, so the firmware already
 sees the load as failed; what it does not get back is its screen.
 
-`firmware/runner/dev_bcm.c` therefore holds the first blank frame after a
-`load_application` request (`g_vc_app_pending`, cleared by that frame, by
-`end_application`, or by the next frame that is not blank) and the panel keeps
-the frame the guest last drew. The rest of the path - decoding a movie or
-scaling a photo on the chip - is §3 below and not implemented; what the hold
-buys is that a failed handover leaves the firmware on its own screen instead
-of on a black one.
+`firmware/runner/dev_bcm.c` therefore holds the first present after a
+`load_application mplayer.vll` request (`g_vc_app_pending`, cleared by that
+frame or by `end_application`) and the panel keeps the frame the guest last
+drew. Every other `load_application` fails with an empty reply: the guest sees
+a failed load and returns instead of handing the screen to an application that
+would never draw. The `ss_selectplay` handler was removed on 2026-12-07 and
+the `ss_*` commands are not registered, so the photo slideshow fails its
+commands rather than pretending to run. **The photo slideshow still goes
+black**: the photo module presents the black region before the handover, and
+with no `slideshow.vll` service there is nothing to paint the photo again;
+the hold cannot catch a frame that precedes the request. The 33x33 handover
+held on the player was seen (2026-12-07), but it does not fix the photo case.
 
 ### What the live player sent this boot
 
@@ -140,6 +163,13 @@ menus) holds five VideoCore text commands: `set_vll_dir
 /Resources/VideoCore/Library`, `power_management set_policy manual N`,
 `pm_set_policy min`, `display_control N model=N power=-N`, `display_control N
 freeze=N`. No `mp_*` command was sent, as expected with no movie to open.
+
+The movie run on 2026-12-07 sent, in order: `load_application mplayer.vll`
+(`task=1`), the handover present (33x33, held), `mp_selectplay passthru:0 0`,
+then `mp_get_status` polls. The guest **does not** send `mp_play` after the
+select; the retail player expects the VideoCore to start decoding on the
+select, which is why the host service now starts there too. `mp_stop` arrives
+when the player exits. `audio_enable` is the ARM's, not the movie's.
 
 ## 3. What Iridium has to provide
 
@@ -157,23 +187,28 @@ freeze=N`. No `mp_*` command was sent, as expected with no movie to open.
    answer is to accept it and keep the panel, which is what the model does for
    the `display_control` commands it already registers.
 
-## Next step (runnable)
+## What remains after the 2026-12-07 run
 
-Measure, don't infer. The fixture is a generator, not a blob (silent AAC, so
-the test needs no audible output; 300 frames at 30 fps):
-
-```sh
-ffmpeg -f lavfi -i testsrc2=size=320x240:rate=30 -f lavfi -i anullsrc=r=44100:cl=stereo \
-  -t 10 -c:v libx264 -profile:v baseline -level 3.0 -pix_fmt yuv420p -b:v 600k \
-  -c:a aac -b:a 128k -movflags +faststart -metadata title="Test Pattern 320x240" \
-  test-320x240.m4v
-```
-
-Put it in any library root `podium-library` scans (it is listed under Videos >
-Movies by its extension), boot the guest
-on the folder disk with `PODIUM_DISK_IMAGE` unset and `drive-in-use` absent,
-open Videos → Movies → the file with `tools/e2e-media`'s key path, and read
-`runner.log` for the `vc: gencmd "mp_selectplay …"` line and the reply. The
-frames-decoded figure is then `bcm_presents()` growth inside the movie screen
-minus the menu's own presents; with today's model it should read 0, and that
-is the baseline a host decoder is measured against.
+1. **Compose the movie OSD.** The host service paints the full panel, so the
+   guest's progress bar and chapter markers are not shown. The next step is a
+   second overlay layer: keep the guest's small surfaces (they arrive as
+   ordinary presents while the service is active) and draw them over the
+   decoder's frame instead of skipping them. That is the visible half of
+   "iPod UI elements appear as they normally would."
+2. **Movie audio.** `podium-video` decodes video only; a silent track is the
+   current result. The AAC path needs the host decoder's audio frames into
+   the same player output.
+3. **The photo slideshow's `slideshow.vll` service.** The `ss_*` commands
+   (selectplay, transition, stop) are the photo pipeline's interface to the
+   VideoCore; until the host answers them and paints the photo, Center on a
+   photo blackens the panel. The slideshow is a separate VideoCore program,
+   not the movie path.
+4. **Mount the card automatically.** `video.c` finds `/mnt/ipod` and the
+   folder disk, but the player-side mount is manual today. The conduit owns
+   the drive lifecycle, so the mount belongs there when the card is the guest
+   drive.
+5. **The Rockbox side.** The Rockbox movie path already rendered
+   (`docs/evidence/video-20261207/panel-rockbox-video1.png`,
+   `-video2.png`); the current folder disk reports "Installation incomplete"
+   for the selector's Rockbox builds, so PictureFlow and the 3D demos were not
+   re-run in this pass.

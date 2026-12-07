@@ -245,6 +245,29 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-07 02:58 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
+  video-sync` taken and released; runner-y2 md5
+  `1bae69fb38897c4a7d0868a3e9d251b3` deployed): **retailOS video now plays on
+  the panel.** The retail player sends `load_application mplayer.vll`
+  (`task=1`), presents a 33x33 handover (held), then `mp_selectplay
+  passthru:0 0` (no path) and polls `mp_get_status`; the host `podium-video`
+  decodes the card's H.264 from a read-only `/mnt/ipod` mount (640x360,
+  1133 ms) and frames reach the panel
+  (`docs/evidence/video-20261207/retail-movie3.png`), status `duration=1133
+  ... state=playing`. New host code in `firmware/runner/video.c` finds the
+  first movie in the media tree when the passthru select has no path, and
+  makes its fifo in a writable tmp (the conduit's `RUNNER_TMP` refuses
+  `mkfifo`). `dev_bcm.c` answers only `mplayer.vll` with a task, fails every
+  other `load_application`, and no longer answers `ss_selectplay`: the photo
+  slideshow's `ss_*` service does not exist and its commands now fail. **The
+  photo slideshow still goes black** (the guest presents the black region
+  before the handover; no slideshow service paints it again), and the movie
+  OSD is not composited. Rockbox movie evidence from earlier stands; the
+  current folder disk says "Installation incomplete" for the selector's
+  Rockbox/PodBox/RockPod builds, so PictureFlow/cube were not re-run. Tests:
+  `test-vc-blank.sh`, `test-video-find.sh` pass. Card mount was manual; the
+  selector is back on iPod, the lock and `usb-cable-sim` removed.
+
 - 2026-12-07 01:30 Buffy (live over Wi-Fi 192.168.1.229 and the Mac
   192.168.1.217; lock taken for the media test and released; no binary
   deployed): **the synced photos render on the player.** iOpenPod 2.1.4 wrote

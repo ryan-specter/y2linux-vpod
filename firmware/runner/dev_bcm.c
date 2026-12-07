@@ -19,6 +19,7 @@
 #include "dev.h"
 #include "frameout.h"
 #include "usb_bridge.h"
+#include "video.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -176,6 +177,11 @@ static const char *const vc_gencmd_names[] = {
 };
 
 static int vc_gencmd_known(const char *cmd) {
+    /* The media player's commands (mplayer.vll): mp_selectplay, mp_play,
+     * mp_pause, mp_stop, mp_seek, mp_step, mp_region, mp_get_status,
+     * mp_get_stats, mp_setvol, mp_ff, mp_rewind, mp_paint. The host movie
+     * service answers them; see vc_handle_gencmd(). */
+    if (!strncmp(cmd, "mp_", 3)) return 1;
     size_t n = strcspn(cmd, " \t");
     for (size_t i = 0; i < sizeof vc_gencmd_names / sizeof vc_gencmd_names[0]; i++)
         if (strlen(vc_gencmd_names[i]) == n && !strncmp(cmd, vc_gencmd_names[i], n)) return 1;
@@ -193,12 +199,35 @@ static int vc_gencmd_word(const char *cmd, const char *word) {
  * 0x1c7874 and 0x1f9158) and hands the screen over by presenting a blank
  * surface first; the chip's own application then draws over it. No such
  * application runs here, so that handover frame would leave the panel black
- * for good - what pressing Center on a photo and selecting a video both do.
- * The first blank frame after such a request is therefore kept off the panel
- * and the frame the guest last drew stays; the flag clears on that frame, on
- * "end_application", or on the next frame that is not blank, so a guest that
- * draws black on purpose is never held. */
+ * for good - what selecting a video does. The first present after such a
+ * request is therefore kept off the panel and the frame the guest last drew
+ * stays; the flag clears on that frame, on "end_application", or on the next
+ * frame that is not blank, so a guest that draws black on purpose is never
+ * held. The photo slideshow is not routed through this: it calls the ss_*
+ * service directly, which is not registered and fails its commands. */
 static int g_vc_app_pending;
+
+/* The file the retail player named with mp_selectplay. */
+static char g_mp_file[512];
+
+/* "mp_selectplay passthru:<file> <n>": the file may contain spaces, so the
+ * trailing argument is removed only when it is all digits. */
+static void mp_selectplay(const char *cmd) {
+    const char *p = cmd + strlen("mp_selectplay");
+    while (*p == ' ' || *p == '\t') p++;
+    if (!strncmp(p, "passthru:", 9)) p += 9;
+    while (*p == '"') p++;
+    snprintf(g_mp_file, sizeof g_mp_file, "%s", p);
+    char *end = g_mp_file + strlen(g_mp_file);
+    while (end > g_mp_file && (end[-1] == '"' || end[-1] == ' ')) *--end = 0;
+    char *sp = strrchr(g_mp_file, ' ');
+    if (sp && sp[1]) {
+        char *q = sp + 1;
+        while (*q >= '0' && *q <= '9') q++;
+        if (!*q) *sp = 0;
+    }
+    video_select(g_mp_file);
+}
 
 /* Channel type 1. A known command gets an empty string (success), an
  * unknown command gets the firmware's own error text. Returns the reply
@@ -218,33 +247,58 @@ static uint32_t vc_handle_gencmd(const char *cmd, char *reply, uint32_t reply_ma
          * The last frame stays on the panel (scan_*) until the next present. */
         memset(bcm.surface, 0, sizeof bcm.surface);
         bcm.vc_heap = VC_SURFACE_HEAP;
+        video_stop();
     }
-    if (vc_gencmd_word(cmd, "load_application")) g_vc_app_pending = 1;
-    else if (vc_gencmd_word(cmd, "end_application")) g_vc_app_pending = 0;
-    if (vc_gencmd_known(cmd)) reply[0] = '\0';
-    else snprintf(reply, reply_max, "error=1 error_msg=\"Command not registered\"");
+    reply[0] = '\0';
+    if (vc_gencmd_word(cmd, "load_application")) {
+        /* The firmware (osos 0x28921c) parses this reply for the key "task".
+         * An empty reply reads as a failed load and the caller returns before
+         * it hands the display over. Only mplayer.vll is answered here (by
+         * the host movie service); every other VideoCore application would
+         * leave the panel black forever, so its load fails and the guest
+         * keeps the screen it already drew. */
+        const char *app = cmd + strlen("load_application");
+        while (*app == ' ' || *app == '\t') app++;
+        if (!strncmp(app, "mplayer.vll", 11) && (app[11] == 0 || app[11] == ' ')) {
+            g_vc_app_pending = 1;
+            snprintf(reply, reply_max, "task=1");
+        } else {
+            g_vc_app_pending = 0;
+        }
+    } else if (vc_gencmd_word(cmd, "end_application")) {
+        g_vc_app_pending = 0;
+        video_stop();
+    } else if (vc_gencmd_word(cmd, "mp_selectplay")) {
+        /* The retail mplayer starts decoding on the select (it then polls
+         * mp_get_status); mp_play is only a resume there. The host decoder
+         * starts now, so the first status already reads "playing". */
+        mp_selectplay(cmd);
+        video_start();
+    } else if (vc_gencmd_word(cmd, "mp_play")) {
+        video_start();
+    } else if (vc_gencmd_word(cmd, "mp_pause")) {
+        video_pause(1);
+    } else if (vc_gencmd_word(cmd, "mp_stop")) {
+        video_stop();
+    } else if (vc_gencmd_word(cmd, "mp_get_status")) {
+        snprintf(reply, reply_max, "duration=%d elapsed=%d paused=%d state=%s",
+                 video_duration_ms(), video_elapsed_ms(), video_paused(), video_state());
+    } else if (vc_gencmd_word(cmd, "mp_get_stats")) {
+        snprintf(reply, reply_max,
+                 "last_frame_time=0 num_frame_buffers=2 last_displayed_frame=%u "
+                 "framenum_checksum=0 lost_frame_assert_displays=0 "
+                 "lost_frame_assert_overflow=0 lost_frame_assert_decoding=0 "
+                 "lost_frame_assert_starvation=0 lost_frame_assert_packet_order=0",
+                 video_frames());
+    } else if (!vc_gencmd_known(cmd)) {
+        snprintf(reply, reply_max, "error=1 error_msg=\"Command not registered\"");
+    }
     fprintf(stderr, "vc: gencmd \"%s\" -> \"%s\"\n", cmd, reply);
     return (uint32_t)strlen(reply) + 1;
 }
 
 static uint64_t g_presents;             /* surfaces shown: the guest's frame rate */
 uint64_t bcm_presents(void) { return g_presents; }
-
-/* 1 if no pixel of the surface carries colour. Alpha is ignored: an RGBA32
- * surface with opaque black pixels is blank, and a photo of a dark room is
- * not blank because it is not all one value. */
-static int vc_surface_blank(const struct vc_surface *s) {
-    uint32_t bpp = s->format == VC_FORMAT_RGBA32 ? 4 : 2;
-    for (uint32_t y = 0; y < s->height; y++) {
-        const uint8_t *row = bcm_mem + s->addr + (uint64_t)y * s->stride;
-        for (uint32_t x = 0; x < s->width; x++) {
-            if (bpp == 4 ? (row[x * 4] | row[x * 4 + 1] | row[x * 4 + 2])
-                         : (row[x * 2] | row[x * 2 + 1]))
-                return 0;
-        }
-    }
-    return 1;
-}
 
 /* the surface on the screen to the app (frameout.c) */
 static void send_scanout(void) {
@@ -269,10 +323,15 @@ static void bcm_scanout(const struct vc_surface *s) {
      * nobody will draw over it, so the panel keeps what the guest had */
     if (g_vc_app_pending) {
         g_vc_app_pending = 0;
-        if (vc_surface_blank(s)) {
-            fprintf(stderr, "vc: held the blank frame a VideoCore application would have drawn\n");
-            return;
-        }
+        /* The first present after load_application is the handover by
+         * contract, but the surface is not always all zero: the ARM can
+         * leave stale pixels or an opaque alpha in it. Testing for black
+         * let a nearly black handover replace the photo (owner report,
+         * 2026-12-07). The panel keeps the frame the guest last drew until
+         * the application presents its own first frame. */
+        fprintf(stderr, "vc: held the handover frame after load_application (%ux%u)\n",
+                s->width, s->height);
+        return;
     }
     bcm.scan_addr = s->addr;
     bcm.scan_width = s->width;
@@ -280,6 +339,10 @@ static void bcm_scanout(const struct vc_surface *s) {
     bcm.scan_stride = s->stride;
     bcm.scan_format = s->format;
     bcm.dirty = 1;
+    /* The chip's video overlay covers the 2D display while a movie plays.
+     * The host movie service paints the panel then, so a guest present does
+     * not overwrite it (the retail player's handover frame is blank). */
+    if (video_active()) return;
     /* each present goes to the app at once (frameout.c); frame.ppm stays
      * for the tools, at most four times per second */
     send_scanout();
@@ -393,6 +456,13 @@ static void vc_pump(int ch) {
             vc_ring_read(start, end, &rd, payload, padded);
         }
         vc_st16(ctrl + VC_CH_TX_RD, rd);            /* release the space before the answer */
+        /* The passthru media protocol is not text; log every message that is
+         * not a text command so the guest's own video path can be served. */
+        if (ch != VC_CH_GENCMD || opcode != 1) {
+            fprintf(stderr, "vc: msg ch=%d op=%u len=%u payload:", ch, opcode, len);
+            for (uint32_t i = 0; i < len && i < 48; i++) fprintf(stderr, " %02x", payload[i]);
+            fprintf(stderr, "\n");
+        }
         vc_dispatch(ch, seq, opcode, payload, len);
     }
     vc_st16(ctrl + VC_CH_TX_RD, rd);
@@ -529,6 +599,7 @@ void bcm_reset(void) {
         if (!bcm_mem || !bcm_ctrl) { perror("bcm: alloc"); exit(1); }
     }
     memset(&bcm, 0, sizeof bcm);
+    video_stop();
     g_vc_app_pending = 0;
     memset(bcm_mem, 0, BCM_MEM_SIZE);
     memset(bcm_ctrl, 0, BCM_CTRL_SIZE);
@@ -697,6 +768,7 @@ static int ppm_wanted(void) {
 void bcm_frame_poll(uint64_t now_us) {
     static uint64_t last;
     if (g_resend) { g_resend = 0; send_scanout(); }
+    video_poll();
     frameout_poll();
     usb_bridge_poll();                  /* the guest's USB controller on the real port */
     if (!bcm_mem || !bcm.dirty) return;

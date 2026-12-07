@@ -195,7 +195,26 @@ The Classic is a different machine, not a different theme:
 The storage half is done so that the day the S5L8702 runtime boots, the games
 are already where the OS expects them.
 
-## 6. Reproducing the checks
+## 6. Rockbox's own games and demos
+
+Rockbox is a second firmware, not an iPod game bundle: its games and demos are
+`.rock` plugins under `/.rockbox/rocks/`. On the player's folder disk the
+build has `games/doom.rock`, `quake.rock`, `duke3d.rock`, `wolf3d.rock`,
+`2048`, `brickmania`, `chessbox`, `chopper` and the rest, plus
+`demos/pictureflow.rock`, `cube.rock`, `demystify.rock`, `plasma.rock` and
+`fractals.rock`. Doom and Quake need their game data (`doom.wad`, `pak0.pak`)
+in the plugin's search path; none was found on the disk, so those two are
+data-blocked, not runtime-blocked. PictureFlow needs album art to show covers
+but renders its own flow without it.
+
+The current folder disk reports "Installation incomplete" when the selector
+starts its Rockbox, PodBox or RockPod builds; the disk's `.rockbox` (Version
+4.0) and the selector's builds are not a matching set. Until that set is
+rebuilt, PictureFlow and the 3D demos could not be re-run in the 2026-12-07
+pass. No iPod Classic 7G runtime or RepriseOS image is in this tree, so its
+CoverFlow/games path is not tested here.
+
+## 7. Reproducing the checks
 
 ```sh
 sh firmware/poc/tests/test-games.sh

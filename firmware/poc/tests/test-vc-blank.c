@@ -13,6 +13,20 @@
 /* Stubs for what dev_bcm.c reaches outside this test. */
 int g_dev_replay;
 static int sends;
+
+/* The movie service is exercised by its own test; the handover test needs
+ * the model linkable without it. */
+void video_select(const char *p) { (void)p; }
+int video_start(void) { return -1; }
+void video_stop(void) {}
+void video_pause(int on) { (void)on; }
+int video_paused(void) { return 0; }
+int video_active(void) { return 0; }
+unsigned video_frames(void) { return 0; }
+int video_duration_ms(void) { return 0; }
+int video_elapsed_ms(void) { return 0; }
+const char *video_state(void) { return "idle"; }
+void video_poll(void) {}
 static uint8_t last_frame[320 * 240 * 4];
 static uint32_t last_w, last_h, last_bpp;
 
@@ -84,9 +98,10 @@ int main(void)
     present(photo);
     assert(sends == 2);
 
-    /* the handover after "load_application": the panel keeps the drawn frame,
-     * and the guest still counts as alive */
-    gencmd("load_application video_playback");
+    /* the handover after "load_application mplayer.vll" (the one application
+     * this model serves): the panel keeps the drawn frame, and the guest
+     * still counts as alive */
+    gencmd("load_application mplayer.vll");
     uint64_t before = bcm_presents();
     fill_rgb565(photo, 0x0000);
     present(photo);
@@ -103,11 +118,32 @@ int main(void)
     present(photo);
     assert(sends == 4);
 
+    /* A handover surface can carry a stray coloured pixel; it is still the
+     * handover, so the panel must keep the frame before it. */
+    gencmd("load_application mplayer.vll");
+    fill_rgb565(photo, 0x0001);
+    present(photo);
+    assert(sends == 4);                 /* held: first present after the load */
+    fill_rgb565(photo, 0x4321);
+    present(photo);
+    assert(sends == 5);                 /* the application's first real frame */
+
     /* "end_application" drops the hold as well */
-    gencmd("load_application slideshow");
+    gencmd("load_application mplayer.vll");
     gencmd("end_application");
     present(photo);
-    assert(sends == 5);
+    assert(sends == 6);
+
+    /* The photo slideshow's ss_* service is not implemented; its commands
+     * fail, so the guest keeps its own screen instead of waiting on a
+     * slideshow that would never draw. Failing them must not disturb the
+     * next present. */
+    char ss_reply[128];
+    vc_handle_gencmd("ss_selectplay i:black?width=320&height=240", ss_reply, sizeof ss_reply);
+    assert(strstr(ss_reply, "error=1") != NULL);
+    fill_rgb565(photo, 0x4321);
+    present(photo);
+    assert(sends == 7);                 /* the photo's own frame still passes */
 
     /* an RGBA32 surface of opaque black is blank too */
     uint32_t shot = create_surface(160, 120, VC_FORMAT_RGBA32);
@@ -116,13 +152,23 @@ int main(void)
     for (uint32_t y = 0; y < s->height; y++)
         for (uint32_t x = 0; x < s->width; x++)
             bcm_mem[s->addr + (uint64_t)y * s->stride + x * 4 + 3] = 0xFF;  /* alpha only */
-    gencmd("load_application slideshow");
+    gencmd("load_application mplayer.vll");
     present(shot);
-    assert(sends == 5);                 /* held: black is black at any alpha */
+    assert(sends == 7);                 /* held: black is black at any alpha */
     s = &bcm.surface[shot - 1];
     bcm_mem[s->addr] = 0x10;            /* one coloured pixel */
     present(shot);
-    assert(sends == 6);
+    assert(sends == 8);
+
+    /* An application the host does not run (the photo slideshow) fails its
+     * load: the guest keeps its own screen and never hands the panel over.
+     * A pending ss_selectplay is dropped with it, so the next real frame the
+     * guest draws still reaches the app. */
+    gencmd("ss_selectplay i:black?width=320&height=240");
+    gencmd("load_application slideshow.vll");
+    fill_rgb565(photo, 0x4321);
+    present(photo);
+    assert(sends == 9);
 
     puts("test-vc-blank: ok");
     return 0;
