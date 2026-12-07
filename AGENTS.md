@@ -4140,3 +4140,10 @@ work is whichever OS path fills that slot, not the loader and not the decoder.
 
 Suite: `tools/test-vpod-classic.sh` PASS with the new payload assertions (both
 bodies, 43 device checks); `tools/hwmap check` 97 rows, 0 defects.
+
+Follow-up on the 18,925,208 wall: `VPOD_STORE_WATCH=0x0873e204` records exactly
+one store there, at pc `0x22000198` — the C runtime's clear — and the word it
+zeroed was `0x7473696c` (`list`). So the guest's own BSS clear covers image data
+at that address, and the later branch lands on zeros. The next piece of work is
+why the clear range reaches there (load length or image layout), not who fills
+the slot: the payload placement never touched it.
