@@ -244,6 +244,33 @@ the end of a session: a later agent must be able to see what ran, when, and
 what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
+- 2026-12-07 16:50 Buffy (host analysis plus live runs on the player over Wi-Fi
+  192.168.1.229; lock `buffy reprise-gate` taken and **released**; **deployed**
+  `/usr/bin/podium-emulator` md5 `6d7d7b671481cfad81f41b0254bcd232` and
+  `/usr/bin/podium-conduit` `4dcec4b56474885f6ccdcde531b239af`, rollbacks in
+  `/data/podium/bin/*.prev`): **the Classic startup gate now has a named input
+  and the guest takes it, and the reason it still does not paint is that the
+  machine cannot perform the reset the guest asks for.** The gate is
+  `0x083899B8` -> `0x080DB42C` -> `0x082B32E4`: the accessor returns
+  `*(u32 *)(0x08A1A330 + 0x84)`, that object is a 288-byte copy of the block
+  `0x082B3A74(24) = 0x2203FF00 + 24` points at, and the verdict wants
+  `(v >> 16) == 0x13 && (v & 0xffff) >= 0x300`. On the unit the record
+  (`"IsyS"` at `0x2203FF18`, pointer `0x2203FE00` at `0x2203FF1C`), the object's
+  `+0x84` and the cache at `0x089D3100` all read `0x00130300`, so the gate
+  returns 1; the reset that follows comes from `0x0835E934`, which writes the
+  watchdog and the `0xAA5` software-reset magic to `0x3C500050` and spins,
+  because `runner-y2` has no SoC reset to carry out. The front end's Classic
+  hardware-revision default is now `0x00130300` with the gate recorded in the
+  comment. Measured on the unit after the change: the LCD block takes its five
+  setup writes (`+0x00` `0x80000000` then `0x80100db1`, `+0x88` `0x01000000`,
+  `+0x20` `0x33`, `+0x7C` `0x804`), then `0xAA5`, `presents 0`; with a 364 MB
+  disk image attached the guest still issues 0 ATA commands. Checks:
+  `tools/build-poc.sh` rc=0, deployed md5s verified on the unit, the gate and
+  the record read out of the unit's own halt dump
+  (`/tmp/reprise_{dram,iram}.bin`). **Not verified:** a painting guest on the
+  panel - nothing has been seen painting yet, and the panel was not captured
+  this pass.
+
 
 - 2026-12-07 16:35 Buffy (host build plus a live run on the player over Wi-Fi
   192.168.1.229; lock taken and **released**; **deployed**

@@ -91,6 +91,10 @@ static int click_enabled(void);
 #define LOG_PATH "/data/podium/logs/conduit.log"
 /* The selector writes the chosen guest here; the emulator reads it. */
 #define MODE_FILE "/data/podium/mode"
+
+/* The Classic guest's image. Its presence is what puts the RepriseOS row in
+ * the list: the front end boots that file with the Classic SoC model. */
+#define CLASSIC_REPRISE "/data/podium/guest/classic/reprise.bin"
 #define POWER_STATE_PATH "/run/y2/power.json"
 /* With a remembered mode and no input, the selector continues after this. */
 #define SELECT_TIMEOUT_MS 3000
@@ -622,6 +626,11 @@ static void systems_scan(void)
 
     N_SYSTEMS = 0;
     system_add("iPod", "", "ipod");
+    /* The Classic image is a separate guest that the front end boots with its
+     * own SoC model; without the image the row would start nothing, so it
+     * follows the file rather than the build. */
+    if (access(CLASSIC_REPRISE, R_OK) == 0)
+        system_add("RepriseOS", "2.0.5", "reprise");
     system_add("Rockbox", "4.0", "rockbox");
     n = scandir(ROCKBOX_BUILDS, &names, NULL, alphasort);
     for (int i = 0; i < n; i++) {
@@ -1826,10 +1835,11 @@ static int page_wait(struct inputs *in)
     }
 }
 
-/* Run a command and put the last len-1 bytes of its output in out (newlines
- * become spaces). The tail is what reports a failure: a long progress log
- * must not push the error out of the message. Returns the command's exit
- * status, -1 if it did not run. */
+/* Run a command and put the last len-1 bytes of its output in out, newlines
+ * kept. The tail is what reports a failure: a long progress log must not
+ * push the error out of the message, and a page that shows the first lines
+ * takes the last line from that tail. Returns the command's exit status, -1
+ * if it did not run. */
 static int run_capture(const char *cmd, char *out, size_t len)
 {
     FILE *f = popen(cmd, "r");
@@ -1855,11 +1865,20 @@ static int run_capture(const char *cmd, char *out, size_t len)
     out[n] = 0;
     while (n && (out[n - 1] == '\n' || out[n - 1] == ' '))
         out[--n] = 0;
-    for (char *c = out; *c; c++)
-        if (*c == '\n')
-            *c = ' ';
     int st = pclose(f);
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+/* The last non-empty line of captured output: the line a tool ends with is
+ * its answer, and the panel shows the first lines, so a long progress log
+ * must not bury the verdict under them. */
+static const char *last_line(const char *s)
+{
+    const char *last = s;
+    for (const char *c = s; *c; c++)
+        if (*c == '\n' && c[1])
+            last = c + 1;
+    return last;
 }
 
 /* The Brightness page: a bar the wheel moves (1-32), applied live. Center
@@ -2134,6 +2153,13 @@ static void pkg_tail(const char *in, char *out, size_t len)
     pkg_clean(start, out, len);
 }
 
+/* The last non-empty line of a package command's output, cleaned the same
+ * way: it is the line that says whether the command finished. */
+static void pkg_last(const char *in, char *out, size_t len)
+{
+    pkg_clean(last_line(in ? in : ""), out, len);
+}
+
 static void pkg_busy_render(struct panel *p, const char *title, const char *out, int frame)
 {
     char tail[220], dots[8];
@@ -2375,7 +2401,7 @@ static int pkg_load_available(struct panel *p)
         pkg_available_loaded = 1;
         pkg_mark_installed();
     } else {
-        pkg_tail(out, pkg_error, sizeof(pkg_error));
+        pkg_last(out, pkg_error, sizeof(pkg_error));
         if (!pkg_error[0])
             snprintf(pkg_error, sizeof(pkg_error),
                      st == 0 ? "No package lists are available. Update package lists first."
@@ -2460,7 +2486,7 @@ static void pkg_show_result(struct panel *p, struct inputs *in, const char *titl
                             const char *out, int status)
 {
     char tail[300], text[420];
-    pkg_tail(out, tail, sizeof(tail));
+    pkg_last(out, tail, sizeof(tail));
     if (status == 124)
         snprintf(text, sizeof(text), "APK stopped after waiting too long. It may have finished; open the package list to check.");
     else if (status == 127)
@@ -2766,15 +2792,16 @@ static int plain_name(const char *name)
            strspn(name, "abcdefghijklmnopqrstuvwxyz0123456789_-") == strlen(name);
 }
 
-/* The desktop's accounts (iridium-desktop users), up to max; returns how
- * many. */
+/* The desktop's accounts (iridium-desktop users, one name per line), up to
+ * max; returns how many. Splits on any whitespace so a line-separated list
+ * works as well as a space-separated one. */
 static int desktop_users(char users[][32], int max)
 {
     char text[512];
     int n = 0;
     if (run_capture(DESKTOP_TOOL " users 2>/dev/null", text, sizeof(text)) != 0)
         return 0;
-    for (char *t = strtok(text, " "); t && n < max; t = strtok(NULL, " "))
+    for (char *t = strtok(text, " \t\r\n"); t && n < max; t = strtok(NULL, " \t\r\n"))
         if (plain_name(t))
             snprintf(users[n++], 32, "%s", t);
     return n;
@@ -2959,7 +2986,7 @@ static void format_win_page(struct panel *p, struct inputs *in)
     char out[512] = "";
     int rc = run_capture("/usr/bin/iridium-format-vpod --yes 2>&1", out, sizeof(out));
     message_render(p, "Format drive for Windows",
-                   rc == 0 ? "vPod drive is ready as a FAT32 iPod (IPOD)." : (out[0] ? out : "Format failed."));
+                   rc == 0 ? "vPod drive is ready as a FAT32 iPod (IPOD)." : (out[0] ? last_line(out) : "Format failed."));
     page_wait(in);
 }
 
@@ -2984,7 +3011,7 @@ static void format_mac_page(struct panel *p, struct inputs *in)
     int rc = run_capture("/usr/bin/iridium-format-vpod --mac --yes 2>&1", out, sizeof(out));
     message_render(p, "Erase for Mac",
                    rc == 0 ? "Fresh HFS+ volume (IPOD). The Mac sets up the iPod on its first connection."
-                           : (out[0] ? out : "Format failed."));
+                           : (out[0] ? last_line(out) : "Format failed."));
     page_wait(in);
 }
 
@@ -2997,9 +3024,12 @@ static void library_page(struct panel *p, struct inputs *in)
     char out[512] = "";
     message_render(p, "Music library", "Rebuilding iTunesDB and the tag views...");
     int rc = run_capture("/usr/bin/iridium-library sync 2>&1", out, sizeof(out));
-    message_render(p, "Music library", rc == 0
-        ? "The library was scanned and iTunesDB is current."
-        : (out[0] ? out : "The library could not be rebuilt. Start the iPod system and try again."));
+    if (rc == 0)
+        message_render(p, "Music library", out[0] ? last_line(out)
+            : "The library update finished; see the service log for details.");
+    else
+        message_render(p, "Music library", out[0] ? last_line(out)
+            : "The library was not rebuilt; see the service log.");
     page_wait(in);
 }
 
@@ -3015,7 +3045,7 @@ static void rb_update_page(struct panel *p, struct inputs *in)
     char out[512] = "";
     int rc = run_capture("/usr/bin/iridium-rbupdate default 2>&1", out, sizeof(out));
     message_render(p, "Update Rockbox builds",
-                   rc == 0 ? "Rockbox updated cleanly." : (out[0] ? out : "Update failed (check Wi-Fi)."));
+                   rc == 0 ? "Rockbox updated cleanly." : (out[0] ? last_line(out) : "Update failed (check Wi-Fi)."));
     page_wait(in);
 }
 
@@ -3030,21 +3060,21 @@ static void repair_page(struct panel *p, struct inputs *in)
     int rc = run_capture(cmd, out, sizeof(out));
     if (rc == 0) {
         snprintf(text, sizeof(text), "%s Modular overlay is intact. Menu: back.",
-                 out[0] ? out : "Iridium overlay verified.");
+                 out[0] ? last_line(out) : "Iridium overlay verified.");
         message_render(p, "System self-repair", text);
         page_wait(in);
         return;
     }
     snprintf(text, sizeof(text),
              "%s Center: run self-repair now (preserves Reborn updates and new trust keys). Menu: back.",
-             out[0] ? out : "Overlay drift detected.");
+             out[0] ? last_line(out) : "Overlay drift detected.");
     message_render(p, "System self-repair", text);
     if (page_wait(in) != KEY_ENTER)
         return;
     snprintf(cmd, sizeof cmd, "%s repair 2>&1", tool);
     rc = run_capture(cmd, out, sizeof(out));
     message_render(p, "System self-repair",
-                   out[0] ? out : (rc == 0 ? "Self-repair finished. Menu: back."
+                   out[0] ? last_line(out) : (rc == 0 ? "Self-repair finished. Menu: back."
                                           : "Self-repair did not finish. See Tools > Logs?"));
     page_wait(in);
 }
@@ -3160,7 +3190,7 @@ static void storage_page(struct panel *p, struct inputs *in)
     if (run_capture(SPLIT_TOOL " status 2>&1", out, sizeof(out)) != 0 ||
         sscanf(out, "card %ld linux %ld %ld vpod %ld %ld vpod_percent %d",
                &card, &lin, &lin_used, &vp, &vp_used, &pct) < 6) {
-        message_render(p, "Storage", out[0] ? out : "The card could not be read.");
+        message_render(p, "Storage", out[0] ? last_line(out) : "The card could not be read.");
         page_wait(in);
         return;
     }
@@ -3310,9 +3340,16 @@ static void firefox_page(struct panel *p, struct inputs *in)
         return;
     message_render(p, "Install Firefox", "Installing. This takes a few minutes...");
     int rc = run_capture(DESKTOP_TOOL " install-firefox 2>&1", out, sizeof(out));
+    char text[sizeof out + 64];
+    /* The status is the verdict; the last captured line is the evidence
+     * under it (the panel shows the first lines, so a long log would
+     * otherwise hide the line that says what failed). */
+    const char *tail = last_line(out);
+    snprintf(text, sizeof text, "%s%s%s",
+             rc == 0 ? "Firefox is installed." : "The installer did not finish.",
+             tail[0] ? " " : "", tail);
     logline("conduit: firefox: %s", out);
-    message_render(p, "Install Firefox",
-                   out[0] ? out : (rc == 0 ? "Firefox is installed." : "The installer did not finish."));
+    message_render(p, "Install Firefox", text);
     page_wait(in);
 }
 

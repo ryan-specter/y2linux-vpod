@@ -89,8 +89,11 @@
 #define MODE_FILE "/data/podium/mode"
 #define ROCKBOX_IMAGE "/data/podium/rb/rockbox.bin"
 #define ROCKBOX_TMP "/data/podium/run/rockbox/"
+#define CLASSIC_REPRISE "/data/podium/guest/classic/reprise.bin"
+#define CLASSIC_OSOS    "/data/podium/guest/classic/osos-2.0.5.body"
 enum guest_mode { MODE_IPOD, MODE_ROCKBOX };
 static enum guest_mode g_mode = MODE_IPOD;
+static int g_classic = 0;
 /* The Rockbox build: its image and snapshot directory. The stock build uses
  * ROCKBOX_IMAGE and ROCKBOX_TMP; a build <id> uses /data/podium/rb/<id>/
  * rockbox.bin, its own snapshot directory, and its own /.rockbox-<id>
@@ -142,17 +145,32 @@ static void mode_read(void)
         }
     }
     text[strcspn(text, "\r\n")] = 0;
+    g_classic = 0;
     g_mode = strncmp(text, "rockbox", 7) == 0 ? MODE_ROCKBOX : MODE_IPOD;
     if (g_mode == MODE_IPOD) {
+        if (!strcmp(text, "reprise") || !strcmp(text, "classic") || !strcmp(text, "ipod:classic")) {
+            g_classic = 1;
+            snprintf(g_os_name, sizeof(g_os_name), !strcmp(text, "reprise") ? "RepriseOS" : "iPod Classic");
+            snprintf(g_os_detail, sizeof(g_os_detail), "OS 2.0.5");
+            return;
+        }
+        int idfd = open("/data/podium/guest/identity", O_RDONLY | O_CLOEXEC);
+        if (idfd >= 0) {
+            char ib[32] = {0};
+            ssize_t r = read(idfd, ib, sizeof(ib) - 1);
+            close(idfd);
+            if (r > 0 && (!strncmp(ib, "classic", 7) || !strncmp(ib, "real", 4)))
+                g_classic = 1;
+        }
         snprintf(g_os_name, sizeof(g_os_name), "iPod");
-        snprintf(g_os_detail, sizeof(g_os_detail), "Retail OS");
+        snprintf(g_os_detail, sizeof(g_os_detail), g_classic ? "Classic 2.0.5" : "Retail OS");
         return;
     }
     snprintf(g_os_name, sizeof(g_os_name), "Rockbox");
     snprintf(g_os_detail, sizeof(g_os_detail), "Version 4.0");
     if (text[7] == ':' && text[8]) {
         const char *id = text + 8;
-        char image[128], label_path[160], lbuf[96] = {0}, root[64];
+        char image[128], label_path[160], mach_path[160], lbuf[96] = {0}, root[64];
         /* An id is a plain folder name: letters, digits and '-' only, so a
          * mode file can never point outside /data/podium/rb/. */
         if (strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789-") != strlen(id) || strlen(id) > 32) {
@@ -164,6 +182,9 @@ static void mode_read(void)
             logline("mode: %s is not installed; the stock build starts", image);
             return;
         }
+        snprintf(mach_path, sizeof(mach_path), "/data/podium/rb/%s/classic", id);
+        if (!strcmp(id, "ipod6g") || !strncmp(id, "classic", 7) || access(mach_path, F_OK) == 0)
+            g_classic = 1;
         snprintf(g_rockbox_image, sizeof(g_rockbox_image), "%s", image);
         snprintf(g_rockbox_tmp, sizeof(g_rockbox_tmp), "/data/podium/run/rockbox-%s/", id);
         snprintf(root, sizeof(root), ".rockbox-%s", id);
@@ -3057,8 +3078,10 @@ static int runner_start(struct runtime *runtime)
         }
         if (image && !getenv("PODIUM_DISK_OVERLAY"))
             setenv("DISK_WRITE", "1", 1);
+        const char *classic_osos = access(CLASSIC_REPRISE, R_OK) == 0 ? CLASSIC_REPRISE : CLASSIC_OSOS;
         const char *osos = getenv("PODIUM_OSOS") ? getenv("PODIUM_OSOS")
-                           : g_mode == MODE_ROCKBOX ? g_rockbox_image : DEFAULT_OSOS;
+                           : g_mode == MODE_ROCKBOX ? g_rockbox_image
+                           : g_classic ? classic_osos : DEFAULT_OSOS;
         const char *runner = getenv("PODIUM_RUNNER") ? getenv("PODIUM_RUNNER") : DEFAULT_RUNNER;
         const char *folder_disk = getenv("PODIUM_DISK") ? getenv("PODIUM_DISK") : DEFAULT_DISK;
         char folder_db[4096] = "";
@@ -3094,7 +3117,15 @@ static int runner_start(struct runtime *runtime)
                                 VPOD_SYNC_STAMP))
             fprintf(stderr, "emulator: the drive or its library is newer than the saved snapshot: cold boot\n");
         setenv("FRAMES_FIFO", runtime->fifo_path, 1);
-        setenv("IPOD_HWVR", getenv("PODIUM_HWVR") ? getenv("PODIUM_HWVR") : "0x000b0010", 1);
+        setenv("VPOD_MACHINE", g_classic ? "classic" : "video", 1);
+        /* The Classic body's early boot gates itself on a hardware-revision
+         * word: the function at guest 0x082B32E4 returns 0 unless the high
+         * half is 0x13 and the low half is at least 0x300, and its caller at
+         * 0x083899B8 answers 0 by clearing the watchdog and writing the
+         * software-reset magic 0xAA5 to CLKCON+0x50. A 9G-era 0x00130100
+         * fails that gate, so every boot resets itself; the value the player
+         * reports in its own identity line is 0x00130300. */
+        setenv("IPOD_HWVR", getenv("PODIUM_HWVR") ? getenv("PODIUM_HWVR") : (g_classic ? "0x00130300" : "0x000b0010"), 1);
         /* Hooks into the guest firmware are word patches the runtime applies
          * at load (see the patch file's header); the image stays unmodified. */
         if (g_mode == MODE_ROCKBOX) {
@@ -3105,6 +3136,8 @@ static int runner_start(struct runtime *runtime)
             setenv("CODE_RANGES", "image", 1);
             setenv("PV", "0", 1);
             setenv("EXIT_ON_POWEROFF", "1", 1);
+            unsetenv("IMAGE_PATCHES");
+        } else if (g_classic) {
             unsetenv("IMAGE_PATCHES");
         } else if (!getenv("IMAGE_PATCHES") && access(TWEAK_PATCHES, R_OK) == 0) {
             setenv("IMAGE_PATCHES", TWEAK_PATCHES, 1);

@@ -762,3 +762,36 @@ inherits the shape of the Classic code and nothing more, and the first task for
 it is a test, not another port. On the connected player the current tree was built,
 deployed and booted: it presents its own menu (`docs/evidence/classic-20261207/
 y2-ipod-menu.png`), which is the same runner the Classic machine builds from.
+
+### The startup gate, its exact input, and the reset the machine does not model (2026-12-07)
+
+The body does not stop by accident: it decides, and the decision is one function.
+
+- `0x083899B8` reads a value and passes it to `0x082B32E4`. That function returns 1
+  only when `(value >> 16) == 0x13` and `(value & 0xffff) >= 0x300`; otherwise the
+  caller answers with `0x082B3A44(3)` and falls into `0x0835E934`.
+- `0x0835E934` is not a hang: it stores 0 to the watchdog (`0x3C800000`), stores the
+  software-reset magic `0xAA5` to `0x3C500050` (the clock/reset block at
+  `0x3C500000` + `0x50`) and then spins at `0x0835E94C` (`mov r0,r0` ×4, `b #-24`).
+  That spin is only reachable if the reset never happens; on silicon the SoC
+  reboots there.
+- The value comes from `0x080DB42C`, a cached accessor: it returns
+  `*(u32 *)(0x08A1A330 + 0x84)` and caches it at `0x089D3100`, treating
+  `0x7FFFFFFF` as "not filled". The object at `0x08A1A330` is filled by
+  `0x08360668`, which asks `0x082B3A74(24)` for a record and copies **288 bytes**
+  from the record's pointer into the object.
+- `0x082B3A74(id)` is `0x2203FF00 + id`, so the gate reads the record at
+  **`0x2203FF18`**: the word `0x53797349` (`"IsyS"`) followed at
+  `0x2203FF1C` by a pointer to the 288-byte SysInfo copy. Byte `0x84` of that
+  copy is the hardware revision the gate compares. The machine writes both the
+  record and the copy, and a unit run now leaves the object's `+0x84` and the
+  cache at `0x00130300`, so the gate returns 1 there.
+
+What the unit then does is reset anyway, and that is the machine's gap rather
+than the guest's: `runner-y2` has no SoC reset, so the stub's spin parks the
+guest forever. Redirecting that spin to the body's entry on a copy of the image
+reaches the kernel's own idle loop and still no pixel, which says the reset is a
+reboot this machine cannot carry out, not a panic. The next step named by this
+measurement is to model the reset (re-enter the boot entry with RAM preserved,
+the way the boot ROM would) and to give the machine the ROM-side state the
+second stage expects.
