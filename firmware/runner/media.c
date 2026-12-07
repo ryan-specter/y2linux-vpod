@@ -38,10 +38,10 @@ static struct {
     /* The FAT sectors the guest read while following a folder's chain: the
      * entries for the low clusters that folders live in are in the first
      * sectors, so eight of them cover a library's directories.
-     * shortcut: a folder whose chain entries the guest never read stays
-     * unknown beyond its first cluster, and such a selection uses the
-     * fallback; raise FAT_CACHE or read the FAT directly if a real library
-     * hits that. */
+     * shortcut: a folder whose chain entries the guest never read, or whose
+     * chain runs past the 64-cluster walk bound, stays unknown beyond its
+     * first cluster, and such a selection uses the fallback; raise FAT_CACHE
+     * or read the FAT directly if a real library hits that. */
     struct { uint32_t sector; uint8_t bytes[512]; } fat[FAT_CACHE];
     int nfat;
     struct media_dir *dirs;     /* the folders seen so far, by first cluster */
@@ -290,7 +290,10 @@ void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf) {
             int slot = -1;
             for (int i = 0; i < m.nfat; i++) if (m.fat[i].sector == sec) { slot = i; break; }
             if (slot < 0 && m.nfat < FAT_CACHE) slot = m.nfat++;
-            if (slot < 0) slot = (int)(sec % FAT_CACHE);  /* replace one; the low sectors matter */
+            if (slot < 0) {                 /* keep the low sectors: folders live there */
+                slot = 0;
+                for (int i = 1; i < m.nfat; i++) if (m.fat[i].sector > m.fat[slot].sector) slot = i;
+            }
             m.fat[slot].sector = sec;
             memcpy(m.fat[slot].bytes, s, 512);
             continue;

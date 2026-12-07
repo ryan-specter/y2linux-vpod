@@ -13,9 +13,11 @@
  * movies use only that fallback for now. A folder is followed through its
  * whole cluster chain: the guest's own FAT-sector reads are kept, so an
  * entry in any later cluster of a full Music folder resolves to its file.
- * A folder whose chain entries the guest never read stays known only past
- * its first cluster (the FAT cache's limit, media.c), and such a selection
- * reaches the fallback.
+ * A folder whose chain FAT sectors the guest never read, or whose chain runs
+ * past the 64-cluster walk bound, stays unknown beyond its first cluster,
+ * and such a selection reaches the fallback. The fallback itself scans one
+ * folder level below its root (movies directly in a folder or in that
+ * folder's subfolders).
  */
 #ifndef MEDIA_H
 #define MEDIA_H

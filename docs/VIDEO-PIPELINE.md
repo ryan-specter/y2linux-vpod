@@ -329,13 +329,16 @@ movie's.
    recovery path in the runner or a teardown model is open.
 7. **Folders that span several clusters: resolved for the guest's reads.**
    `media.c` keeps the FAT sectors the guest reads while it follows a folder
-   and walks that folder's cluster chain, so an entry in any later cluster of
-   a full `Music` folder resolves to its own file, not the fallback. The host
-   test builds a three-cluster `Music` whose chosen folder entry is in the
-   last cluster, with no fallback movie reachable, and asserts the guest's
-   sectors resolve to that exact host file; it also asserts a pre-select read
-   cannot claim the identity. What remains fallback-only: an HFS+
-   (Mac-formatted) volume has no FAT folder table; a folder whose chain FAT
-   sectors the guest never read stays known only past its first cluster (the
-   8-sector cache noted in `media.c`); and a guest that reads no movie after
-   its select gets the first movie on the tree, tagged `shortcut:`.
+   and walks that folder's cluster chain (up to 64 clusters), so an entry in
+   a later cluster of a full `Music` folder resolves to its own file, not the
+   fallback. The host test builds a three-cluster `Music` whose chosen folder
+   entry is in the last cluster and, inside it, a two-cluster `Extra` whose
+   movie entry is in the second; the movie is two folders below `Music`, out
+   of the one-level fallback's reach. It asserts the guest's sectors resolve
+   to that exact host file and that a pre-select read cannot claim the
+   identity. What remains fallback-only: an HFS+ (Mac-formatted) volume has
+   no FAT folder table; a folder whose chain FAT sectors the guest never
+   read, or whose chain runs past the 64-cluster walk bound, stays unknown
+   beyond its first cluster (the 8-sector cache noted in `media.c`); and a
+   guest that reads no movie after its select gets the first movie on the
+   tree, tagged `shortcut:`.

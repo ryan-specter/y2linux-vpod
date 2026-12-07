@@ -10,9 +10,11 @@
  * select's identity, a folder or music read is not a movie, the tagged
  * fallback, and the status clock. A second disk has a Music folder whose
  * entries span three clusters with the chosen movie's folder entry in the
- * third: the guest's own FAT read lets the service follow the chain, and the
- * movie (two folders below Music) is out of the fallback's reach, so only the
- * guest's read can produce it. A pre-select read still must not.
+ * third, and that folder (Extra) spans two clusters with the movie's own
+ * entry in the second: the guest's own FAT reads let the service follow each
+ * chain, and the movie (two folders below Music) is out of the fallback's
+ * reach, so only the guest's read can produce it. A pre-select read still
+ * must not.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -297,10 +299,12 @@ int main(void)
 
     /* ---- a Music folder that spans several clusters ----
      * 31 filler files and the F08 folder make 34 entries in Music: three
-     * 512-byte clusters, with F08's own entry in the third. The chosen movie
-     * sits two folders below Music (F08/Extra), where the one-level fallback
-     * cannot reach it: without the guest's read there is no movie at all.
-     * The guest follows the chain by reading the folder's FAT sector. */
+     * 512-byte clusters, with F08's own entry in the third; Extra has 14
+     * fillers so the movie's own entry lands in its second cluster. The
+     * chosen movie sits two folders below Music (F08/Extra), where the
+     * one-level fallback cannot reach it: without the guest's read there is
+     * no movie at all. The guest follows each chain by reading the folder's
+     * FAT sector. */
     char disk2[1200], ipod2[1200], music2[1200], f08b[1200], extra2[1200];
     snprintf(disk2, sizeof disk2, "%s/disk2", base);
     assert(mkdir(disk2, 0755) == 0);
@@ -313,6 +317,11 @@ int main(void)
     mkdir_in(music2, "F08");
     mkdir_in(f08b, "Extra");
     put(extra2, "HQSE.m4v");
+    for (int i = 0; i < 14; i++) {                 /* push the movie's entry to Extra's second cluster */
+        char name[8];
+        snprintf(name, sizeof name, "B%02d", i);
+        put(extra2, name);
+    }
     for (int i = 0; i < 31; i++) {
         char name[8];
         snprintf(name, sizeof name, "A%02d", i);
@@ -333,6 +342,13 @@ int main(void)
         f08_at += 32;
     assert(f08_at + 32 <= (size_t)mu2->nclusters * 512);
     assert(f08_at >= 512);           /* F08's entry is not in the first cluster */
+    assert(ex2->nclusters >= 2);
+    size_t mv_at = 0;
+    while (mv_at + 32 <= (size_t)ex2->nclusters * 512 &&
+           memcmp(ex2->dir + mv_at, "HQSE", 4) != 0)
+        mv_at += 32;
+    assert(mv_at + 32 <= (size_t)ex2->nclusters * 512);
+    assert(mv_at >= 512);            /* the movie's own entry is in Extra's second cluster */
 
     setenv("PODIUM_MEDIA", disk2, 1);
     media_init();
@@ -348,8 +364,12 @@ int main(void)
     assert(media_file(out, sizeof out) < 0);
     feed(cluster_lba(mu2) + 2);                 /* F08's entry is here */
     assert(m.ndirs == dirs_before + 1);         /* learned from the later cluster */
-    feed(cluster_lba(fa2));
-    feed(cluster_lba(ex2));
+    feed(cluster_lba(fa2));                     /* F08: Extra's entry */
+    feed(cluster_lba(ex2));                     /* Extra, first cluster: fillers only */
+    assert(media_file(out, sizeof out) < 0);
+    feed(fat_lba(ex2->first));                  /* Extra's chain entry */
+    feed(cluster_lba(ex2) + 1);                 /* the movie's own entry is here */
+    assert(media_file(out, sizeof out) < 0);    /* learned, but not read yet */
     feed(cluster_lba(mv2));
     assert(media_file(out, sizeof out) == 0);
     assert(strcmp(out, mv2->host) == 0);
@@ -363,11 +383,13 @@ int main(void)
     feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors);
     feed(cluster_lba(ip2));
     feed(cluster_lba(mu2));
-    feed(fat_lba(mu2->first));
+    feed(fat_lba(mu2->first) + vd.fat_sectors); /* the second FAT copy */
     feed(cluster_lba(mu2) + 1);
     feed(cluster_lba(mu2) + 2);
     feed(cluster_lba(fa2));
     feed(cluster_lba(ex2));
+    feed(fat_lba(ex2->first) + vd.fat_sectors);
+    feed(cluster_lba(ex2) + 1);
     feed(cluster_lba(mv2));                     /* the old read: serial 1 */
     media_select("passthru:12 0");               /* this select is at serial 1 */
     assert(media_file(out, sizeof out) < 0);

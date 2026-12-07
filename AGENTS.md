@@ -247,7 +247,7 @@ what it measured.
 
 - 2026-12-07 05:12 Buffy (live over Wi-Fi 192.168.1.229; guest stopped,
   selector on screen; `/data/podium/guest/runner-y2` and
-  `/data/podium/bin/runner-y2` md5 `b04da89389edfe570f14b21649d8dd30`):
+  `/data/podium/bin/runner-y2` md5 `925686c9e78a338f617212e353bd968a`):
   **a movie whose entry sits in any later cluster of a full Music folder
   now resolves from the guest's own read.** `media.c` keeps the FAT sectors
   the guest reads while following a folder and walks that folder's cluster
@@ -257,12 +257,14 @@ what it measured.
   only a guest that reads no movie, an HFS+ volume, or a chain whose FAT
   sectors the guest never read (8-sector cache, noted in `media.c`).
   `test-video-find.c` builds a three-cluster `Music` (31 fillers + F08 = 34
-  entries) with F08's entry in the last cluster and the chosen movie two
-  folders below Music, out of the one-level fallback's reach: the test
-  shows `media_file()` failing until the guest's chain read, then the exact
-  host file, and a pre-select read still failing the guard;
-  `test-video-find.sh` and `test-vc-blank.sh` pass, the cross-build is this
-  md5. The live card was not re-run for this: its 32 KiB clusters hold 1024
+  entries) with F08's entry in the last cluster, and a two-cluster `Extra`
+  (14 fillers) with the chosen movie's own entry in the second; the movie is
+  two folders below Music, out of the one-level fallback's reach. The test
+  shows `media_file()` failing until the guest's chain reads (at both
+  levels), then the exact host file, and a pre-select read still failing the
+  guard; its negative case follows the chain through the second FAT copy, so
+  both copies are exercised. `test-video-find.sh` and `test-vc-blank.sh`
+  pass, the cross-build is this md5. The live card was not re-run for this: its 32 KiB clusters hold 1024
   entries and its Music folder has 51 directory entries (one cluster), so
   a two-cluster folder would need about 970 more entries; the host test is
   the coverage, not a live claim. **Open:** the automatic read-only reader
