@@ -217,3 +217,46 @@ endpoints, DFU functional descriptor with `wTransferSize 2048`), plus a
 selftest that reads those descriptors back through the same path a host
 would. That work does not depend on the 151,533 wall and should not wait
 for it; the wall is a separate track.
+
+### The boot path end to end, and why the table cannot be built
+
+```
+0x22000000  b 0x22008968
+0x22008968  ldr sp,[0x22008978] (=0) ; ldreq sp,[0x220089a8] (=0x22010b70)
+0x22008974  b 0x22003a28
+0x22003a28  push ; bl 0x2200897c (load address) ; bl 0x22004808
+0x22004808  memclr(0x2200af98, 0x57dc)     IRAM
+0x2200483c  memclr(0x08a18d64, 0x12244c)   DRAM: the C runtime .bss
+0x22003a48  bl 0x22004640                  register memory regions
+0x22004640  r0=27 arg [0x2200899c]=0x08a19bec
+0x22004660  r0=23 arg [0x22008998]=0x08a19bec
+0x22004670  r0=18 arg [0x220089a0]=0x22010f70
+0x22004684  r0=17 arg [0x220089a4]=0x08a19fec
+0x220036a0  ldr pc,[pc,#-4] -> 0x083e1b18
+0x083e1b1c  ldr r0,[r4]        r4 = 0x22008998, so r0 = 0x08a19bec
+0x083e1b24  ldr r0,[r0,#-12]   reads 0x08a19be0, inside the .bss just cleared
+```
+
+The clear bounds are literals the firmware itself links in: `0x22004844` =
+`0x2200af98`, `0x22004848` = `0x57dc`, `0x22004854` = `0x08a18d64`,
+`0x22004858` = `0x12244c`. So the range that holds the table is `.bss` by the
+guest's own definition, and the first kernel service call is already a user of
+the table it is being asked to create: `0x083e1b18` dereferences
+`[0x08a19bec-12]` before any service can write anything.
+
+Two further facts close the alternatives. The bytes the image carries at
+`0x08a19bec` are Thumb code pointers (`0x08b3ee55`, `0x08b3edea`, ...), not a
+vtable header: shrinking the clear to stop exactly at the table on a copy of
+the image (`0x12244c` -> `0xe88`) does not help, and the first fault moves
+*earlier*, to instruction 3,381. And nothing writes the table after the
+clear: a store watch on `0x08a19bec` records exactly one store, from the clear
+at `0x22000294`, and a store watch on the global `0x220046a0` records none, so
+that pointer is static data.
+
+What the machine therefore lacks is boot-ROM pre-initialisation: on hardware
+the word at `0x08a19be0` and the structure it heads exist before `0x22003a44`
+clears that range. The smallest addition is to model the ROM's write of that
+one word and the table it points into at load time, with the values taken
+from a real device in recovery mode (its DFU upload can read memory) rather
+than invented here. Nothing in the guest can supply them: its own startup
+clears the range and its first kernel call reads it.
