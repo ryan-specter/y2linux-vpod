@@ -10,7 +10,10 @@
  * that stops is then a list of addresses to implement, not a black screen.
  *
  * Usage: vpod-classic <body> [--disk <img>] [--seconds N] [--max-insns N]
- *                      [--trace] [--dump] [--selftest]
+ *                      [--trace] [--dump] [--devmap] [--selftest]
+ *
+ * --devmap lists the 0x100 blocks the firmware reached that this machine
+ * cannot service, split at the first fault (see the report).
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -161,19 +164,23 @@ struct classic {
 
     uint32_t unknown[64];
     int nunknown;
-    /* The device-access profile (--devmap): one record per 0x100 block the
-     * firmware touches, so a run reports which peripherals it actually uses
-     * and from where, rather than which ones the machine happens to model. */
+    /* The compatibility worklist (--devmap): one record per 0x100 block the
+     * firmware reached that this machine cannot service, with the pc of the
+     * first access. A block inside a modelled window is not recorded: the list
+     * is what still has to be built, not what already works. */
     struct devmap_rec {
         uint32_t block;   /* the access address rounded down to its block */
-        uint32_t pc;      /* the instruction that first touched it */
+        uint32_t pc;      /* the instruction that first reached it */
         uint32_t reads;
         uint32_t writes;
-    } devmap[64];
+        uint32_t fetches; /* failed code fetches into the block */
+        uint8_t before;   /* 1 when it was reached before the first fault */
+    } devmap[256];
     int ndevmap;
+    uint32_t devmap_dropped; /* blocks past the table, so a cap cannot look like a total */
     int noise;      /* unmapped accesses seen, so the report can stay short */
     int trace;
-    int devmap_on;            /* record device blocks and their access counts */
+    int devmap_on;            /* record the blocks this machine cannot service */
 
     int nor_touched;
     uint32_t stop_pc;
@@ -1179,28 +1186,44 @@ static int is_device(uint32_t a);
  * peripheral on this SoC uses, so a record names a window rather than one
  * register. An access inside a modelled peripheral is not recorded: the
  * profile is the compatibility layer's worklist, not a list of everything. */
-static void devmap_hit(uint32_t addr, int write)
+enum devmap_kind { DEVMAP_READ, DEVMAP_WRITE, DEVMAP_FETCH };
+
+static void devmap_hit_kind(uint32_t addr, enum devmap_kind kind)
 {
     uint32_t block = addr & ~0xffu;
     int i;
 
     for (i = 0; i < m.ndevmap; i++) {
         if (m.devmap[i].block == block) {
-            if (write) {
+            if (kind == DEVMAP_WRITE) {
                 m.devmap[i].writes++;
+            } else if (kind == DEVMAP_FETCH) {
+                m.devmap[i].fetches++;
             } else {
                 m.devmap[i].reads++;
             }
             return;
         }
     }
-    if (m.ndevmap < (int)(sizeof(m.devmap) / sizeof(m.devmap[0]))) {
-        m.devmap[m.ndevmap].block = block;
-        m.devmap[m.ndevmap].pc = cur_cpu ? cur_cpu->r[15] : 0;
-        m.devmap[m.ndevmap].reads = write ? 0 : 1;
-        m.devmap[m.ndevmap].writes = write ? 1 : 0;
-        m.ndevmap++;
+    if (m.ndevmap >= (int)(sizeof(m.devmap) / sizeof(m.devmap[0]))) {
+        m.devmap_dropped++;
+        return;
     }
+    m.devmap[m.ndevmap].block = block;
+    m.devmap[m.ndevmap].pc = cur_cpu ? cur_cpu->r[15] : 0;
+    m.devmap[m.ndevmap].reads = kind == DEVMAP_READ ? 1 : 0;
+    m.devmap[m.ndevmap].writes = kind == DEVMAP_WRITE ? 1 : 0;
+    m.devmap[m.ndevmap].fetches = kind == DEVMAP_FETCH ? 1 : 0;
+    /* The wall is what the list is for: what was reached before it is the
+     * machine's real gap, and what comes after is the guest wandering through
+     * uninitialised pointers. */
+    m.devmap[m.ndevmap].before = m.fault_insn == 0 ? 1 : 0;
+    m.ndevmap++;
+}
+
+static void devmap_hit(uint32_t addr, int write)
+{
+    devmap_hit_kind(addr, write ? DEVMAP_WRITE : DEVMAP_READ);
 }
 
 static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
@@ -1210,13 +1233,15 @@ static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
     (void)ctx;
     rc = ram_read(&m, a, size, val);
     if (rc != 0) {
-        rc = dev_read(a, size, val);
-        /* dev_read serves every block through the register fallback, so a data
-         * access only counts as unserviced when the address names no modelled
-         * window at all: that is the compatibility layer's gap, not a hit. */
+        /* Recorded before dev_read, because dev_read logs the first fault and
+         * that would file the wall's own access under "after" it. dev_read
+         * serves every block through the register fallback, so a data access
+         * only counts as unserviced when the address names no modelled window
+         * at all: that is the compatibility layer's gap, not a hit. */
         if (!is_device(a) && m.devmap_on) {
             devmap_hit(a, 0);
         }
+        rc = dev_read(a, size, val);
     }
     if (rc == 0 && size == 4) {
         watch_load(a, *val);
@@ -1235,7 +1260,7 @@ static int bus_write(void *ctx, uint32_t a, int size, uint32_t val)
     }
     {
         if (!is_device(a) && m.devmap_on) {
-            devmap_hit(a, 1);
+            devmap_hit(a, 1);        /* before dev_write logs the fault */
         }
         return dev_write(a, size, val);
     }
@@ -1278,7 +1303,7 @@ static int fetch(void *ctx, uint32_t pc, uint32_t *word)
      * for a window the machine has no model for, which is exactly what the
      * compatibility layer has to grow next. */
     if (m.devmap_on) {
-        devmap_hit(pc, 0);
+        devmap_hit_kind(pc, DEVMAP_FETCH);
     }
     log_unknown(&m, pc, 0, 0);
     return 0;
@@ -1811,18 +1836,34 @@ static int selftest(void)
         }
     }
 
-    /* The device profile: one record per block, both access kinds counted. */
+    /* The profile, through the real bus paths: a modelled window must not be
+     * recorded, an unmodelled one must, and the kinds must stay apart. */
     memset(m.devmap, 0, sizeof m.devmap);
     m.ndevmap = 0;
+    m.devmap_dropped = 0;
     m.devmap_on = 1;
-    devmap_hit(GPIO_BASE + 4, 0);
-    devmap_hit(GPIO_BASE + 8, 1);
-    devmap_hit(TIMER_BASE + 0x20, 1);
-    check("devmap: one record per block, both access kinds counted",
-          m.ndevmap == 2 && m.devmap[0].reads == 1 && m.devmap[0].writes == 1 &&
-          m.devmap[1].writes == 1);
+    m.nunknown = 0;                      /* this case starts before any fault */
+    m.fault_insn = 0;                    /* no fault recorded yet */
+    {
+        uint32_t ignored = 0;
+
+        (void)bus_read(&m, GPIO_BASE + 4, 4, &ignored);   /* modelled: silent */
+        (void)bus_write(&m, GPIO_BASE + 8, 4, 1);
+        (void)bus_read(&m, 0x31205300u, 4, &ignored);     /* no window: recorded */
+        (void)bus_write(&m, 0x31205304u, 4, 0);
+        devmap_hit_kind(0x31205344u, DEVMAP_FETCH);       /* a jump into the hole */
+        check("devmap: only unserviced blocks are recorded", m.ndevmap == 1);
+        check("devmap: reads, writes and fetches stay apart",
+              m.devmap[0].reads == 1 && m.devmap[0].writes == 1 &&
+              m.devmap[0].fetches == 1);
+        check("devmap: the address is rounded to its 0x100 block",
+              m.devmap[0].block == 0x31205300u);
+        check("devmap: a block reached before the first fault is marked so",
+              m.devmap[0].before == 1);
+    }
     m.devmap_on = 0;
     m.ndevmap = 0;
+    m.devmap_dropped = 0;
 
     printf("selftest: %s (%d failed)\n", self_fail ? "FAIL" : "PASS", self_fail);
     return self_fail ? 1 : 0;
@@ -1848,16 +1889,37 @@ static void report(void)
                m.noise, m.noise - 32);
     }
     if (m.ndevmap) {
-        int i;
+        int i, pass;
 
-        /* The compatibility layer's worklist: the windows this firmware
-         * actually touches, most-used first would hide the rare ones, so the
-         * order kept is the order of first contact. */
-        printf("vpod-classic: unserviced device windows (%d):\n", m.ndevmap);
-        for (i = 0; i < m.ndevmap; i++) {
-            printf("  0x%08" PRIx32 "  %6" PRIu32 " read  %6" PRIu32 " write  first at pc 0x%08" PRIx32 "\n",
-                   m.devmap[i].block, m.devmap[i].reads, m.devmap[i].writes,
-                   m.devmap[i].pc);
+        /* Two lists, because they answer different questions. Before the
+         * first fault is the machine's real gap: what it must have to get
+         * further. After it, the guest is walking an uninitialised pointer and
+         * the blocks it names are noise. */
+        for (pass = 1; pass >= 0; pass--) {
+            int shown = 0;
+
+            for (i = 0; i < m.ndevmap; i++) {
+                if (m.devmap[i].before == pass) {
+                    shown++;
+                }
+            }
+            if (!shown) {
+                continue;
+            }
+            printf("vpod-classic: unserviced blocks %s the first fault (%d):\n",
+                   pass ? "before" : "after", shown);
+            for (i = 0; i < m.ndevmap; i++) {
+                if (m.devmap[i].before != pass) {
+                    continue;
+                }
+                printf("  0x%08" PRIx32 "  %6" PRIu32 " read  %6" PRIu32 " write  %6" PRIu32 " fetch  first at pc 0x%08" PRIx32 "\n",
+                       m.devmap[i].block, m.devmap[i].reads, m.devmap[i].writes,
+                       m.devmap[i].fetches, m.devmap[i].pc);
+            }
+        }
+        if (m.devmap_dropped) {
+            printf("vpod-classic: %" PRIu32 " further blocks not listed (table full)\n",
+                   m.devmap_dropped);
         }
     }
     if (m.nunknown) {
