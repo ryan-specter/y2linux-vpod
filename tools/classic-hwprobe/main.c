@@ -7,8 +7,8 @@
  *  - Only reads DRAM, IRAM, MMIO (skipping read-to-clear registers), and mapped BootROM.
  *  - Serves live telemetry over USB EP0 vendor requests (`0xC0/0x40`, `0xD0..0xD4`)
  *    when the host selects Configuration 2 (Audio + HID) or suppresses Config 1 (MSC).
- *  - Automatically snapshots and flushes RAM trace/snapshot buffers to FAT32 before
- *    Disk Mode unmounts volumes, and polls `mode.txt` on boot and Disk Mode exit.
+ *  - Flushes the event ring to rotating FAT32 segments, writes the last
+ *    host-requested snapshot, and polls `mode.txt` on boot and Disk Mode exit.
  */
 
 #include "hwprobe_proto.h"
@@ -25,6 +25,7 @@
 #define KEY_CHARGE_ONLY 1u
 #define POLL_TIMER_MS   1000u
 #define SNAP_BUF_CAP    8192u
+#define TRACE_SEG_CAP   8192u
 
 /* Verified RetailOS 2.0.5 USB state struct offsets (see USB_HandleVendorDeviceRead). */
 #define USB_OFF_SETUP   0x90u
@@ -37,15 +38,23 @@ static struct hwprobe_event *ring_buf;
 static uint32_t ring_wr;
 static uint32_t ring_rd;
 static uint32_t ring_dropped;
+static uint32_t ring_gen;      /* bumped by CLEAR_RING; invalidates an in-flight flush */
 
 static uint8_t *snap_buf;
+static uint8_t snap_out[SNAP_BUF_CAP]; /* stable copy for the snapshot write */
 static uint32_t snap_bytes;
 static uint32_t snap_count;
+static uint32_t snap_dirty;
+static uint32_t snap_gen;
 
 static uint32_t trace_mask = HWPROBE_DEFAULT_MASK;
 static uint32_t peek_addr = 0x2203FE00u;
 static uint32_t mode_flags;
 static uint32_t audio_ticks;
+static uint32_t trace_seq;      /* monotonic on-disk segment number */
+static uint32_t poll_ticks;
+static uint32_t raw_bound;
+static volatile uint32_t flushing;
 static volatile uint32_t ui_flush_pending;
 
 /* Local byte copy helper so no libc/libgcc dependency is emitted. */
@@ -219,6 +228,8 @@ static uint32_t capture_snapshot(void) {
 
     snap_bytes = off;
     snap_count++;
+    snap_dirty = 1u;
+    snap_gen++;
     mode_flags |= HWPROBE_FLAG_SNAP_VALID;
     rv_irq_restore(state);
 
@@ -226,10 +237,24 @@ static uint32_t capture_snapshot(void) {
     return off;
 }
 
-static void write_file_atomic(const char *name, const void *data, uint32_t len) {
+/* `trace.N.bin`, N in 0 .. HWPROBE_TRACE_SEGS-1. The segment number is the
+ * low bits of the monotonic sequence, so a flush overwrites the oldest. */
+static void trace_seg_name(char *out, uint32_t seq) {
+    static const char hex[] = "0123456789abcdef";
+    const char *pfx = "trace.";
+    for (uint32_t i = 0; i < 6u; i++) out[i] = pfx[i];
+    out[6] = hex[seq & (HWPROBE_TRACE_SEGS - 1u)];
+    out[7] = '.';
+    out[8] = 'b';
+    out[9] = 'i';
+    out[10] = 'n';
+    out[11] = 0;
+}
+
+static int write_snapshot_file(const char *name, const void *data, uint32_t len) {
     struct rv_file *f = NULL;
     rv_file_delete(self, name);
-    if (rv_file_open(self, name, RV_FILE_WRITE, &f) != RV_OK || !f) return;
+    if (rv_file_open(self, name, RV_FILE_WRITE, &f) != RV_OK || !f) return 0;
     const uint8_t *p = (const uint8_t *)data;
     uint32_t pos = 0;
     while (pos < len) {
@@ -239,62 +264,105 @@ static void write_file_atomic(const char *name, const void *data, uint32_t len) 
         pos += chunk;
     }
     rv_file_close(self, f);
+    return pos == len;
 }
 
 static void flush_to_disk(void) {
-    /* No capture here: a snapshot is only taken when the host asks for one. */
-    if (snap_buf && snap_bytes) {
-        write_file_atomic("snapshot.bin", snap_buf, snap_bytes);
+    /* The timer and the disk-mode hook can both reach this; one writer keeps
+     * the ring read cursor and the segment sequence consistent. */
+    if (flushing) return;
+    flushing = 1u;
+    /* No capture here: a snapshot is only taken when the host asks for one.
+     * Copy it under the IRQ guard so a new capture cannot tear the write. */
+    if (snap_buf && snap_dirty && snap_bytes) {
+        uint32_t state = rv_irq_save();
+        uint32_t snap_len = snap_bytes;
+        uint32_t gen_copy = snap_gen;
+        bytes_copy(snap_out, snap_buf, snap_len);
+        rv_irq_restore(state);
+        if (write_snapshot_file("snapshot.bin", snap_out, snap_len)) {
+            /* A capture during the write leaves the dirty flag for the next
+             * flush instead of losing that newer snapshot. */
+            state = rv_irq_save();
+            if (snap_gen == gen_copy) snap_dirty = 0u;
+            rv_irq_restore(state);
+        }
     }
     if (ring_buf) {
         uint32_t state = rv_irq_save();
         uint32_t n = hwprobe_ring_used(ring_wr, ring_rd);
         uint32_t rd_copy = ring_rd;
+        uint32_t rd_start = rd_copy;
+        uint32_t gen_copy = ring_gen;
         uint32_t drop_copy = ring_dropped;
+        /* Read the first timestamp under the same guard as the cursor; a push
+         * could otherwise overwrite that slot before the header is built. */
+        uint32_t first_ts = n ? ring_buf[rd_copy & (HWPROBE_RING_CAP - 1u)].ts_us : 0u;
         rv_irq_restore(state);
 
-        uint32_t max_ev = (SNAP_BUF_CAP - (uint32_t)sizeof(struct hwprobe_trace_hdr)) /
+        uint32_t max_ev = (TRACE_SEG_CAP - (uint32_t)sizeof(struct hwprobe_trace_hdr)) /
                           (uint32_t)sizeof(struct hwprobe_event);
         /* Persist the oldest unread events, and only consume the ones that were
          * written: a short write leaves the rest for the next flush. */
         uint32_t out_n = n < max_ev ? n : max_ev;
-        struct rv_file *f = NULL;
-        if (out_n) rv_file_delete(self, "trace.bin");
-        if (out_n && rv_file_open(self, "trace.bin", RV_FILE_WRITE, &f) == RV_OK && f) {
+        if (out_n) {
+            char name[12];
+            trace_seg_name(name, trace_seq);
             struct hwprobe_trace_hdr th = {
                 .magic = HWPROBE_MAGIC_TRAC,
-                .version = 1u,
+                .version = 2u,
                 .reserved = 0u,
                 .ts_us = TIMER_E_CNT,
                 .count = out_n,
                 .dropped = drop_copy,
+                .seq = trace_seq,
+                .first_ts = first_ts,
             };
-            uint32_t written = 0;
-            if (rv_file_write(self, f, &th, (uint32_t)sizeof(th)) == RV_OK) {
-                while (written < out_n) {
-                    struct hwprobe_event ev;
-                    state = rv_irq_save();
-                    if (rd_copy == ring_wr) {
+            struct rv_file *f = NULL;
+            rv_file_delete(self, name);
+            if (rv_file_open(self, name, RV_FILE_WRITE, &f) == RV_OK && f) {
+                uint32_t written = 0;
+                if (rv_file_write(self, f, &th, (uint32_t)sizeof(th)) == RV_OK) {
+                    while (written < out_n) {
+                        struct hwprobe_event ev;
+                        state = rv_irq_save();
+                        /* A full ring advances its read cursor in the push
+                         * path; stop rather than persist an overwritten slot. */
+                        if (rd_copy == ring_wr || rd_copy < ring_rd) {
+                            rv_irq_restore(state);
+                            break;
+                        }
+                        ev = ring_buf[rd_copy & (HWPROBE_RING_CAP - 1u)];
+                        rd_copy++;
                         rv_irq_restore(state);
-                        break;
+                        if (rv_file_write(self, f, &ev, (uint32_t)sizeof(ev)) != RV_OK) break;
+                        written++;
                     }
-                    ev = ring_buf[rd_copy & (HWPROBE_RING_CAP - 1u)];
-                    rd_copy++;
-                    rv_irq_restore(state);
-                    if (rv_file_write(self, f, &ev, (uint32_t)sizeof(ev)) != RV_OK) break;
-                    written++;
                 }
-            }
-            rv_file_close(self, f);
-            if (written) {
-                state = rv_irq_save();
-                ring_rd = rd_copy;
-                rv_irq_restore(state);
+                rv_file_close(self, f);
+                if (written == out_n) {
+                    state = rv_irq_save();
+                    int committed = hwprobe_commit_read_gen(
+                        &ring_rd, rd_start, rd_copy, ring_gen, gen_copy);
+                    rv_irq_restore(state);
+                    if (committed) {
+                        trace_seq++;
+                    } else {
+                        /* A DRAIN_RING or a full-ring push moved the cursor
+                         * while the file was written; this copy is stale. */
+                        rv_file_delete(self, name);
+                    }
+                } else {
+                    /* A torn segment is worse than losing this flush: the
+                     * ring is unchanged, so the next flush retries it. */
+                    rv_file_delete(self, name);
+                }
             }
         }
     }
     ui_flush_pending = 0;
     mode_flags &= ~HWPROBE_FLAG_FLUSH_REQ;
+    flushing = 0u;
 }
 
 static void read_host_mode_file(void) {
@@ -322,6 +390,12 @@ static uint32_t on_usb_vendor_read(uint32_t usb, uint32_t inout_len_ptr,
     uint8_t breq = setup[1];
     uint32_t *inout_len = (uint32_t *)(uintptr_t)inout_len_ptr;
     uint8_t *ep0buf = *(uint8_t **)(uintptr_t)(usb + USB_OFF_EP0BUF);
+
+    log_event(HWPROBE_EV_USB_SETUP, (uint16_t)mode_flags,
+              ((uint32_t)setup[0] << 8) | setup[1],
+              (uint32_t)(setup[2] | (setup[3] << 8)),
+              (uint32_t)(setup[4] | (setup[5] << 8)),
+              (uint32_t)(setup[6] | (setup[7] << 8)));
 
     if (breq < HWPROBE_REQ_PING || breq > HWPROBE_REQ_CONTROL || !ep0buf || !inout_len) {
         return rv_hook_next(next, usb, inout_len_ptr, 0, 0, 0, 0);
@@ -422,6 +496,7 @@ static uint32_t on_usb_nodata(uint32_t usb, const void *next) {
             ring_wr = 0u;
             ring_rd = 0u;
             ring_dropped = 0u;
+            ring_gen++;
             rv_irq_restore(state);
             return 1u;
         }
@@ -479,6 +554,27 @@ static uint32_t on_display_gamma(uint32_t a, uint32_t b, uint32_t c, const void 
     return r;
 }
 
+/* Raw site 0: the BL to DisplayLayer_Commit at 0x08112530 in the installed
+ * Reprise image. Args are (layer, flags); a commit pushes that layer's pixels
+ * toward the display pipe, which is the closest observable step to GRAM that
+ * RepriseOS 2.4 exposes to an extension. */
+static uint32_t on_layer_commit(uint32_t layer, uint32_t flags, const void *next) {
+    log_event(HWPROBE_EV_DRAW, 1u, layer, flags,
+              *(volatile const uint32_t *)0x38900008u, 0);
+    return rv_hook_next(next, layer, flags, 0, 0, 0, 0);
+}
+
+/* The raw display site is bound after load, not from the descriptor: the
+ * address is specific to the installed Reprise build, and a mismatch must
+ * leave the rest of the probe loaded. */
+static struct rv_hook layer_commit_hook = {
+    .site = RV_RAW_SITE(0),
+    .handler = (void *)on_layer_commit,
+    .priority = 0,
+    .mode = RV_HOOK_MODE_FILTER,
+    .reserved = 0,
+};
+
 static uint32_t on_player_event(uint32_t player, uint32_t event, const void *next) {
     log_event(HWPROBE_EV_PLAYER, 0, player, event, 0, 0);
     return rv_hook_next(next, player, event, 0, 0, 0, 0);
@@ -492,6 +588,10 @@ static uint32_t on_hold_change(uint32_t a, uint32_t b, const void *next) {
 
 static void on_prepare_disk_mode(const void *next) {
     log_event(HWPROBE_EV_DISKMODE, 0, 1u, ring_wr, ring_dropped, 0);
+    /* A timer flush may still own the ring; let it finish (bounded) before the
+     * OS releases the volume, then do the one synchronous pre-unmount write. */
+    uint32_t start = TIMER_E_CNT;
+    while (flushing && (uint32_t)(TIMER_E_CNT - start) < 2000000u) { }
     flush_to_disk();
     rv_hook_next(next, 0, 0, 0, 0, 0, 0);
 }
@@ -505,7 +605,21 @@ static uint32_t on_disk_mode_exit(const void *next) {
 
 static void poll_tick(void *arg) {
     (void)arg;
-    if (ui_flush_pending) flush_to_disk();
+    if (!raw_bound) {
+        int32_t draw = rv_hook_bind(self, &layer_commit_hook);
+        log_event(HWPROBE_EV_BOOT, 2u, (uint32_t)draw, 0x08112530u, 0, 0);
+        raw_bound = 1u;
+    }
+    if (ui_flush_pending) {
+        flush_to_disk();
+        return;
+    }
+    /* Persist a nearly full ring without a host request: one 8 KiB segment
+     * every 10 s at most, so a long run still has its last minutes on disk. */
+    poll_ticks++;
+    if ((poll_ticks % 10u) == 0u &&
+        hwprobe_ring_used(ring_wr, ring_rd) >= (HWPROBE_RING_CAP * 3u / 4u))
+        flush_to_disk();
 }
 
 static void setting_changed(uint16_t key) {
@@ -517,6 +631,7 @@ static void setting_changed(uint16_t key) {
 }
 
 static void module_unload(void) {
+    if (raw_bound) rv_hook_unbind(self, &layer_commit_hook);
     rv_timer_cancel(self, &poll_timer);
     if (ring_buf) {
         rv_free(self, ring_buf);
@@ -562,6 +677,26 @@ static const struct rv_descriptor extension = {
 
 const struct rv_descriptor *rv_module_entry(rv_extension_handle handle) {
     self = handle;
+    raw_bound = 0;
+    trace_seq = 0;
+    ring_wr = 0;
+    ring_rd = 0;
+    ring_dropped = 0;
+    ring_gen = 0;
+    snap_bytes = 0;
+    snap_count = 0;
+    snap_dirty = 0;
+    snap_gen = 0;
+    poll_ticks = 0;
+    flushing = 0;
+    ui_flush_pending = 0;
+    /* The rotating buffer is the current boot's session only. */
+    for (uint32_t i = 0; i < HWPROBE_TRACE_SEGS; i++) {
+        char name[12];
+        trace_seg_name(name, i);
+        rv_file_delete(self, name);
+    }
+    rv_file_delete(self, "trace.bin");
     ring_buf = (struct hwprobe_event *)rv_alloc(
         handle, (uint32_t)(HWPROBE_RING_CAP * sizeof(struct hwprobe_event)));
     snap_buf = (uint8_t *)rv_alloc(handle, SNAP_BUF_CAP);

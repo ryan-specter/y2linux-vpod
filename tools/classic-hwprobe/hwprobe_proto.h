@@ -54,15 +54,21 @@ enum {
     HWPROBE_EV_DISKMODE  = 7u,
     HWPROBE_EV_HOLD      = 8u,
     HWPROBE_EV_SNAP      = 9u,
+    HWPROBE_EV_DRAW      = 10u, /* display layer commit / draw path */
 };
 
-#define HWPROBE_DEFAULT_MASK ((1u << HWPROBE_EV_BOOT) | (1u << HWPROBE_EV_USB_SETUP) | \
+#define     HWPROBE_DEFAULT_MASK ((1u << HWPROBE_EV_BOOT) | (1u << HWPROBE_EV_USB_SETUP) | \
                               (1u << HWPROBE_EV_WHEEL) | (1u << HWPROBE_EV_UI_MSG) | \
                               (1u << HWPROBE_EV_DISP) | (1u << HWPROBE_EV_PLAYER) | \
                               (1u << HWPROBE_EV_DISKMODE) | (1u << HWPROBE_EV_HOLD) | \
-                              (1u << HWPROBE_EV_SNAP))
+                              (1u << HWPROBE_EV_SNAP) | (1u << HWPROBE_EV_DRAW))
 
 #define HWPROBE_RING_CAP 2048u /* power of two: 48 KiB DRAM ring */
+
+/* On-disk trace segments. A flush writes the next segment and wraps, so the
+ * disk keeps the last HWPROBE_TRACE_SEGS flushes instead of one overwritten
+ * file. Must be a power of two; the host orders segments by `seq`. */
+#define HWPROBE_TRACE_SEGS 8u
 
 /* EP0 PING reply (`<= 64` bytes to fit Apple's EP0 control DMA buffer). */
 struct hwprobe_info {
@@ -112,14 +118,18 @@ struct hwprobe_snap_blk {
     uint32_t byte_len;    /* followed immediately by byte_len/4 uint32_t words */
 };
 
-/* On-disk trace file header (`trace.bin`, followed by count hwprobe_event). */
+/* On-disk trace segment header (`trace.N.bin`, followed by count events).
+ * Version 2 adds the rotation sequence and the first event's timestamp; a
+ * version 1 header (20 bytes) is still decoded by the host. */
 struct hwprobe_trace_hdr {
     uint32_t magic;       /* HWPROBE_MAGIC_TRAC */
-    uint16_t version;     /* 1 */
+    uint16_t version;     /* 2 */
     uint16_t reserved;
-    uint32_t ts_us;
+    uint32_t ts_us;       /* flush time */
     uint32_t count;
     uint32_t dropped;
+    uint32_t seq;         /* monotonic flush sequence, resets at boot */
+    uint32_t first_ts;    /* timestamp of the first event in this segment */
 };
 
 /* Pure inline ring and range helpers shared between firmware and host tests. */
@@ -149,6 +159,23 @@ static inline int hwprobe_push_event(struct hwprobe_event *ring,
     e->a3 = a3;
     (*wr)++;
     return 1;
+}
+
+/* Commit a flush's read cursor only if neither a full-ring push nor a
+ * DRAIN_RING consumer advanced it since the flush started. Call with
+ * interrupts off; returns 1 when the cursor moved. */
+static inline int hwprobe_commit_read(uint32_t *rd, uint32_t start, uint32_t end) {
+    if (*rd != start) return 0;
+    *rd = end;
+    return 1;
+}
+
+/* A CLEAR_RING bumps a generation; a flush that began before the clear must
+ * not commit its now-stale cursor. */
+static inline int hwprobe_commit_read_gen(uint32_t *rd, uint32_t start, uint32_t end,
+                                          uint32_t gen_now, uint32_t gen_start) {
+    if (gen_now != gen_start) return 0;
+    return hwprobe_commit_read(rd, start, end);
 }
 
 static inline uint32_t hwprobe_drain_events(const struct hwprobe_event *ring,

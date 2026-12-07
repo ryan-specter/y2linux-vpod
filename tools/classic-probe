@@ -5,7 +5,7 @@ Uses `ctypes` + `/usr/lib/libusb-1.0.so.0` directly so no extra Python packages
 are required. Supports live EP0 inspection in USB Configuration 2 (Audio+HID),
 on-the-fly Config 1 <-> Config 2 switching without powering off the USB port,
 Charge-Only toggling via USB control or `mode.txt`, and decoding on-disk
-`snapshot.bin` / `trace.bin` captures pulled from Disk Mode.
+`snapshot.bin` / `trace.N.bin` captures pulled from Disk Mode.
 """
 
 from __future__ import annotations
@@ -60,6 +60,7 @@ EVENT_NAMES = {
     7: "DISKMODE",
     8: "HOLD",
     9: "SNAP",
+    10: "DRAW",
 }
 
 BLOCK_NAMES = {
@@ -93,7 +94,8 @@ INFO_STRUCT = struct.Struct("<IHHIIIIIIIII")
 EVENT_STRUCT = struct.Struct("<IHHIIII")
 SNAP_HDR_STRUCT = struct.Struct("<IHHIIIIIIIII")
 SNAP_BLK_STRUCT = struct.Struct("<II")
-TRAC_HDR_STRUCT = struct.Struct("<IHHIII")
+TRAC_HDR_V1_STRUCT = struct.Struct("<IHHIII")
+TRAC_HDR_V2_STRUCT = struct.Struct("<IHHIIIII")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_RVX = REPO_ROOT / "firmware/.cache/classic/hwprobe.rvx"
@@ -298,9 +300,14 @@ def unmount_ipod_mount(mount: Path) -> bool:
     subprocess.run(["sync"], check=True)
     subprocess.run(["umount", str(mount)], check=False, stderr=subprocess.DEVNULL)
     if os.path.ismount(mount):
-        blk = find_ipod_blockdev()
-        if blk:
-            subprocess.run(["udisksctl", "unmount", "--no-user-interaction", "-b", f"{blk}1"],
+        # Unmount the node findmnt reports, not a guessed partition: the data
+        # volume is sda2 on a Classic, and unmounting sda1 would target the
+        # firmware partition.
+        out = subprocess.run(["findmnt", "-n", "-o", "SOURCE", "--target", str(mount)],
+                             capture_output=True, text=True, check=False)
+        src = out.stdout.strip()
+        if src:
+            subprocess.run(["udisksctl", "unmount", "--no-user-interaction", "-b", src],
                            check=False)
     return not os.path.ismount(mount)
 
@@ -416,6 +423,61 @@ def decode_events(raw: bytes) -> List[dict]:
     return events
 
 
+def decode_trace_segment(raw: bytes, name: str = "") -> dict:
+    """Decode one `trace.N.bin` (v2) or legacy `trace.bin` (v1) segment."""
+    if len(raw) < TRAC_HDR_V1_STRUCT.size:
+        raise RuntimeError(f"short trace {name}: {len(raw)} B")
+    magic = struct.unpack_from("<I", raw, 0)[0]
+    version = struct.unpack_from("<H", raw, 4)[0]
+    if magic != MAGIC_TRAC:
+        raise RuntimeError(f"bad trace magic 0x{magic:08x} in {name}")
+    if version == 2 and len(raw) < TRAC_HDR_V2_STRUCT.size:
+        raise RuntimeError(f"short v2 trace {name}: {len(raw)} B, need 28")
+    if version == 1:
+        _, _, _res, ts, cnt, dropped = TRAC_HDR_V1_STRUCT.unpack_from(raw, 0)
+        seq = None
+        first_ts = None
+        off = TRAC_HDR_V1_STRUCT.size
+    elif version == 2:
+        _, _, _res, ts, cnt, dropped, seq, first_ts = TRAC_HDR_V2_STRUCT.unpack_from(raw, 0)
+        off = TRAC_HDR_V2_STRUCT.size
+    else:
+        raise RuntimeError(f"trace {name}: unsupported version {version}")
+    avail = (len(raw) - off) // EVENT_STRUCT.size
+    n = min(cnt, avail)
+    return {
+        "file": name,
+        "version": version,
+        "ts_us": ts,
+        "count": n,
+        "header_count": cnt,
+        "truncated": n < cnt,
+        "dropped": dropped,
+        "seq": seq,
+        "first_ts": first_ts,
+        "events": decode_events(raw[off:off + n * EVENT_STRUCT.size]),
+    }
+
+
+def load_trace_segments(src_dir: Path) -> Tuple[List[dict], List[Tuple[int, int]]]:
+    """Read every trace segment and report sequence gaps.
+
+    Segments are ordered by `seq`; a legacy `trace.bin` has no sequence and is
+    returned first. A gap is a missing segment file; a first seq above 0 means
+    the file window already overwrote earlier flushes of the session.
+    """
+    segments = []
+    for p in sorted(src_dir.glob("trace.*.bin")):
+        segments.append(decode_trace_segment(p.read_bytes(), p.name))
+    legacy = src_dir / "trace.bin"
+    if legacy.is_file():
+        segments.append(decode_trace_segment(legacy.read_bytes(), legacy.name))
+    segments.sort(key=lambda s: (s["seq"] is not None, s["seq"] or 0))
+    seqs = [s["seq"] for s in segments if s["seq"] is not None]
+    gaps = [(a + 1, b - 1) for a, b in zip(seqs, seqs[1:]) if b - a > 1]
+    return segments, gaps
+
+
 def live_peek_range(usb: LibUsbClient, addr: int, length: int) -> bytes:
     out = bytearray()
     cur = addr
@@ -453,6 +515,41 @@ def print_snap_summary(snap: dict) -> None:
             print(f"  {b['name']:12s} @ {b['base']} ({b['len']:3d}B): {preview}")
 
 
+def install_extension(src: Path, dst: Path, expected_sha: str) -> str:
+    """Copy through .new, flush, verify, rename, then flush the directory.
+
+    The old file is untouched until the verified rename, so a failed copy or a
+    power loss cannot leave a partial hwprobe.rvx in Reprise/Extensions.
+    """
+    tmp = dst.with_name(dst.name + ".new")
+    try:
+        with src.open("rb") as fi, tmp.open("wb") as fo:
+            shutil.copyfileobj(fi, fo, 65536)
+            fo.flush()
+            os.fsync(fo.fileno())
+        actual = sha256_file(tmp)
+        if actual != expected_sha:
+            raise RuntimeError(f"SHA-256 mismatch after copy ({expected_sha} != {actual})")
+        os.replace(tmp, dst)
+        try:
+            dir_fd = os.open(dst.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            # FAT32 directories do not support fsync; the file fsync above and
+            # the caller's os.sync() are the durable steps there.
+            pass
+        return actual
+    except Exception:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+
+
 def cmd_install(args: argparse.Namespace) -> int:
     src = Path(args.rvx)
     if not src.is_file():
@@ -463,17 +560,16 @@ def cmd_install(args: argparse.Namespace) -> int:
     ext_dir = mount / "Reprise/Extensions"
     ext_dir.mkdir(parents=True, exist_ok=True)
     dst = ext_dir / "hwprobe.rvx"
-    shutil.copyfile(src, dst)
     h_src = sha256_file(src)
-    h_dst = sha256_file(dst)
-    if h_src != h_dst:
-        raise RuntimeError(f"SHA-256 mismatch after copy ({h_src} != {h_dst})")
-    print(f"Installed {dst} ({src.stat().st_size} B, sha256={h_dst[:16]}...)")
+    install_extension(src, dst, h_src)
+    os.sync()
+    print(f"Installed {dst} ({src.stat().st_size} B, sha256={h_src[:16]}...)")
     print("RepriseOS loads extensions at boot; turn HW Probe on in Settings > Extensions.")
     if args.reboot:
         req = mount / "iPod_Control/Device/RepriseReboot1.req"
         req.parent.mkdir(parents=True, exist_ok=True)
         req.write_bytes(b"RBR1")
+        os.sync()
         print(f"Wrote reboot request {req} (\"RBR1\")")
     if args.eject:
         safe_eject_ipod(mount)
@@ -485,7 +581,7 @@ def cmd_mode(args: argparse.Namespace) -> int:
     target = args.mode
     if target in ("charge-only", "normal"):
         flag_line = "charge-only\n" if target == "charge-only" else "msc\n"
-        mount = find_ipod_mount()
+        mount = Path(args.mount) if getattr(args, "mount", None) else find_ipod_mount()
         if mount is not None:
             ddir = mount / "Reprise/Data/Extensions/hwprobe"
             ddir.mkdir(parents=True, exist_ok=True)
@@ -643,7 +739,6 @@ def cmd_pull(args: argparse.Namespace) -> int:
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     snap_p = src_dir / "snapshot.bin"
-    trac_p = src_dir / "trace.bin"
     if snap_p.is_file():
         raw = snap_p.read_bytes()
         (out_dir / "snapshot.bin").write_bytes(raw)
@@ -652,19 +747,28 @@ def cmd_pull(args: argparse.Namespace) -> int:
         print_snap_summary(snap)
     else:
         print(f"No {snap_p} found yet")
-    if trac_p.is_file():
-        raw = trac_p.read_bytes()
-        if len(raw) < TRAC_HDR_STRUCT.size:
-            raise RuntimeError(f"short trace: {len(raw)} B, need {TRAC_HDR_STRUCT.size}")
-        (out_dir / "trace.bin").write_bytes(raw)
-        magic, ver, _res, ts, cnt, dropped = TRAC_HDR_STRUCT.unpack_from(raw, 0)
-        if magic != MAGIC_TRAC:
-            raise RuntimeError(f"bad trace magic 0x{magic:08x}")
-        evs = decode_events(raw[TRAC_HDR_STRUCT.size:])
-        (out_dir / "trace.jsonl").write_text("".join(json.dumps(e) + "\n" for e in evs))
-        print(f"Trace v{ver} ts={ts}us events={len(evs)} (hdr={cnt}, dropped={dropped})")
+    segments, gaps = load_trace_segments(src_dir)
+    if segments:
+        events = []
+        for seg in segments:
+            (out_dir / seg["file"]).write_bytes(
+                (src_dir / seg["file"]).read_bytes())
+            events.extend(seg["events"])
+        (out_dir / "trace.jsonl").write_text(
+            "".join(json.dumps(e) + "\n" for e in events))
+        seqs = [s["seq"] for s in segments if s["seq"] is not None]
+        span = f"seq {min(seqs)}..{max(seqs)}" if seqs else "legacy"
+        gap_text = f", gaps={gaps}" if gaps else ""
+        # `dropped` is cumulative in the extension; the newest segment carries
+        # the total, so summing segments would count the same drops repeatedly.
+        dropped = max((s["dropped"] for s in segments), default=0)
+        window = f", first={min(seqs)} (window overflow)" if seqs and min(seqs) > 0 else ""
+        truncated = sum(1 for s in segments if s.get("truncated"))
+        trunc_text = f", truncated={truncated}" if truncated else ""
+        print(f"Trace segments={len(segments)} ({span}) events={len(events)}"
+              f" dropped={dropped}{gap_text}{window}{trunc_text}")
     else:
-        print(f"No {trac_p} found yet")
+        print(f"No trace.*.bin in {src_dir} yet")
     return 0
 
 
@@ -681,6 +785,7 @@ def main() -> int:
 
     sp = sub.add_parser("mode", help="Switch USB config (live/msc) or Charge-Only mode")
     sp.add_argument("mode", choices=["live", "msc", "charge-only", "normal"])
+    sp.add_argument("--mount", default=None, help="Mounted iPod volume for the file-driven switch")
     sp.set_defaults(fn=cmd_mode)
 
     sp = sub.add_parser("ping", help="Query hwprobe.rvx status over USB EP0")

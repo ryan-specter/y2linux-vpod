@@ -11,3 +11,10 @@ category = "system"
 [[module]]
 name = "main"
 trigger = "always"
+
+[[site]]
+name = "display_layer_commit"
+address = 0x08112530
+kind = "call"
+expected = 0xEB0009AB
+argc = 2

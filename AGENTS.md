@@ -244,6 +244,52 @@ the end of a session: a later agent must be able to see what ran, when, and
 what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
+- 2026-12-07 22:48 Buffy (host build and host tests only; **not deployed**:
+  the Classic is in bootrom DFU `05ac:1223` with no mounted volume; the Y2
+  answers on its USB network at `10.42.0.1` but port 22 is closed because the
+  guest owns the gadget, and 5900 does not accept a read-only capture): **the
+  probe is ready for a RepriseOS 0.5.1 install.** `hwprobe.rvx` is 6,104 B,
+  sha256 `7261e481f023ff8c9266d23bed8fd2b6d879124a6b8eeb5953cebbd7df6f59fb`.
+  It writes eight rotating `trace.N.bin` segments (28-byte v2 header with
+  `seq`/`first_ts`, 75% ring auto-flush every 10 s, segments cleared at load),
+  binds the raw `DisplayLayer_Commit` site at runtime so a build mismatch only
+  omits `DRAW`, copies a stable snapshot under the IRQ guard, commits a flush
+  only if neither a drain nor `CLEAR_RING` moved the ring, waits for an
+  in-flight timer flush before the disk-mode release, and installs through
+  `.new`/fsync/verify/rename/sync. Checks: `make -C tools/classic-hwprobe
+  check` PASS; `firmware/poc/tests/test-hwprobe.sh` PASS (v1/v2/truncated/
+  window/dropped/install failure/directory-fsync fallback); `tools/hwmap check`
+  120 rows. **Not verified:** no install, ping, charge-only or trace on the
+  Classic, and no Y2 frame. Next: finish the installer so `/dev/sda2` mounts,
+  then `classic-probe install --reboot`, enable HW Probe, and require `ping`
+  magic `VPOD`; for the Y2, restore SSH and deploy the 4Kn runner
+  `0d816e70…` plus the front end.
+- 2026-12-07 22:45 Buffy (host build and unit test only; **not deployed**: the
+  player answers on its USB network at `10.42.0.1` but has no listener on 22 —
+  the guest owns the gadget and Wi-Fi `.229` is down — so there is no way in
+  without stopping the guest): **the Classic guest's disk was being served in
+  the wrong sector size, so it could never mount its volume and never had
+  fonts to draw with.** The Reprise resource volume is 4Kn: its partition table
+  puts the FAT32 boot sector at LBA 23381 x 4096 = byte 95,768,576, and
+  `classic-disk.img` is exactly 88,917 sectors of 4096 bytes. The on-device
+  runner answered every LBA with 512 bytes, which put each read one eighth of
+  the way into the volume; the folder volume and a card formatted elsewhere are
+  512-byte ones, so the size is now measured from the volume's own partition
+  table once (a BPB at `lba x 4096` means 4Kn, at `lba x 512` means 512) and
+  IDENTIFY words 106/117, the sector buffers, the PIO refill, the DMA sector
+  count and the 512-unit disk layer underneath all follow it. This is the
+  shared ATA contract, so Rockbox 6G/7G on the same machine gets the same fix;
+  a wrong size for a writable volume is the one way this model could corrupt
+  music, which is why the geometry is read rather than assumed. Checks:
+  `firmware/poc/tests/test-s5l8702.sh` PASS (the test now declares a 4Kn MBR/BPB,
+  asserts IDENTIFY word 106 `0x6000` and word 117 `2048`, and proves guest LBA 1
+  lands at disk-layer offset 4096), `tools/build-poc.sh` rc 0,
+  `tools/hwmap check` 120 rows 0 defects. **Not verified:** any Classic frame on
+  the panel, and therefore still nothing about the guest's USB presentation to
+  iTunes — the next session with the player needs the runner deployed (`runner-y2` md5
+  `0d816e70b60ef572341a2055e8ab3403`, built 22:36, which differs from the
+  flashed one), the guest started, `/data/podium/run/runner.log`
+  read for `ata cmd` lines and `presents`, and the panel captured.
 - 2026-12-07 22:00 Buffy (host build only; **not deployed**: the Y2 is
 off/preloader and unreachable — only `05ac:1223` on USB, Wi-Fi
 192.168.1.229 and 10.42.0.1 down): **the Classic front end no longer hands

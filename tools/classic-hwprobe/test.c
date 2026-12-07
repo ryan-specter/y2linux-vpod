@@ -44,7 +44,26 @@ static void test_wire_sizes_fit_ep0_dma(void) {
     assert(2u * sizeof(struct hwprobe_event) == 48u);
     assert(sizeof(struct hwprobe_snap_hdr) == 44u);
     assert(sizeof(struct hwprobe_snap_blk) == 8u);
-    assert(sizeof(struct hwprobe_trace_hdr) == 20u);
+    assert(sizeof(struct hwprobe_trace_hdr) == 28u);
+    assert((HWPROBE_TRACE_SEGS & (HWPROBE_TRACE_SEGS - 1u)) == 0u);
+    assert(sizeof(struct hwprobe_event) == 24u);
+    assert(HWPROBE_DEFAULT_MASK & (1u << HWPROBE_EV_DRAW));
+
+    /* A commit must not move a cursor another consumer already advanced. */
+    uint32_t rd = 4;
+    assert(hwprobe_commit_read(&rd, 4, 9) == 1);
+    assert(rd == 9);
+    rd = 6;
+    assert(hwprobe_commit_read(&rd, 4, 9) == 0);
+    assert(rd == 6);
+
+    /* A CLEAR_RING generation change also refuses the stale commit. */
+    rd = 4;
+    assert(hwprobe_commit_read_gen(&rd, 4, 9, 1, 1) == 1);
+    assert(rd == 9);
+    rd = 4;
+    assert(hwprobe_commit_read_gen(&rd, 4, 9, 2, 1) == 0);
+    assert(rd == 4);
 }
 
 int main(void) {
