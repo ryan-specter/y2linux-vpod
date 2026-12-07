@@ -359,9 +359,10 @@ movie's.
    fallback. The host test builds a three-cluster `Music` whose chosen folder
    entry is in the last cluster and, inside it, a two-cluster `Extra` whose
    movie entry is in the second; the movie is two folders below `Music`, out
-   of the one-level fallback's reach. It asserts the guest's sectors resolve
-   to that exact host file and that a pre-select read cannot claim the
-   identity. What remains fallback-only: an HFS+ (Mac-formatted) volume has
+   of the one-level fallback's reach. A flat `ZZZ.m4v` in Music's own last
+   cluster is what the fallback plays, and the test asserts the guest's read
+   beats it to the exact deep host file and that a pre-select read cannot
+   claim the identity. What remains fallback-only: an HFS+ (Mac-formatted) volume has
    no FAT folder table; a folder whose chain FAT sectors the guest never
    read, or whose chain runs past the 64-cluster walk bound, stays unknown
    beyond its first cluster (the 8-sector cache noted in `media.c`); and a

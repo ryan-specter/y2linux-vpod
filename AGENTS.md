@@ -258,11 +258,12 @@ what it measured.
   sectors the guest never read (8-sector cache, noted in `media.c`).
   `test-video-find.c` builds a three-cluster `Music` (31 fillers + F08 = 34
   entries) with F08's entry in the last cluster, and a two-cluster `Extra`
-  (14 fillers) with the chosen movie's own entry in the second; the movie is
-  two folders below Music, out of the one-level fallback's reach. The test
-  shows `media_file()` failing until the guest's chain reads (at both
-  levels), then the exact host file, and a pre-select read still failing the
-  guard; its negative case follows the chain through the second FAT copy, so
+  (14 fillers) with the chosen movie's own entry in the second. A flat
+  `ZZZ.m4v` in Music's own last cluster is what the tagged fallback plays;
+  the chosen movie two folders below Music is out of the fallback's reach.
+  The test shows `media_file()` returning that flat file until the guest's
+  chain reads (at both levels), then the exact deep host file, and a
+  pre-select read still not claiming the identity; its negative case follows the chain through the second FAT copy, so
   both copies are exercised. `test-video-find.sh` and `test-vc-blank.sh`
   pass, the cross-build is this md5. The build was also booted once on the
   player and played Movies row 1 (HQSC) to 60 decoded frames of the solid

@@ -11,10 +11,10 @@
  * fallback, and the status clock. A second disk has a Music folder whose
  * entries span three clusters with the chosen movie's folder entry in the
  * third, and that folder (Extra) spans two clusters with the movie's own
- * entry in the second: the guest's own FAT reads let the service follow each
- * chain, and the movie (two folders below Music) is out of the fallback's
- * reach, so only the guest's read can produce it. A pre-select read still
- * must not.
+ * entry in the second. A flat `ZZZ.m4v` in Music's own later cluster is what
+ * the tagged fallback plays; the chosen movie two folders below Music is out
+ * of the fallback's one-level reach, so only the guest's read can produce
+ * it. A pre-select read still must not.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -302,9 +302,9 @@ int main(void)
      * 512-byte clusters, with F08's own entry in the third; Extra has 14
      * fillers so the movie's own entry lands in its second cluster. The
      * chosen movie sits two folders below Music (F08/Extra), where the
-     * one-level fallback cannot reach it: without the guest's read there is
-     * no movie at all. The guest follows each chain by reading the folder's
-     * FAT sector. */
+     * one-level fallback cannot reach it: without the guest's read the
+     * fallback plays the flat ZZZ.m4v instead. The guest follows each chain
+     * by reading the folder's FAT sector. */
     char disk2[1200], ipod2[1200], music2[1200], f08b[1200], extra2[1200];
     snprintf(disk2, sizeof disk2, "%s/disk2", base);
     assert(mkdir(disk2, 0755) == 0);
@@ -327,6 +327,7 @@ int main(void)
         snprintf(name, sizeof name, "A%02d", i);
         put(music2, name);
     }
+    put(music2, "ZZZ.m4v");                        /* a flat movie in Music's own later cluster */
     struct vdisk_config cfg2 = { disk2, fw, NULL, NULL, 64ull << 20, 0 };
     assert(vdisk_open(&cfg2) == 0);
     struct node *ip2 = child(vd.root, "iPod_Control");
@@ -334,7 +335,8 @@ int main(void)
     struct node *fa2 = mu2 ? child(mu2, "F08") : NULL;
     struct node *ex2 = fa2 ? child(fa2, "Extra") : NULL;
     struct node *mv2 = ex2 ? child(ex2, "HQSE.m4v") : NULL;
-    assert(ip2 && mu2 && fa2 && ex2 && mv2);
+    struct node *flat = mu2 ? child(mu2, "ZZZ.m4v") : NULL;
+    assert(ip2 && mu2 && fa2 && ex2 && mv2 && flat);
     assert(mu2->nclusters >= 2);
     size_t f08_at = 0;
     while (f08_at + 32 <= (size_t)mu2->nclusters * 512 &&
@@ -349,6 +351,12 @@ int main(void)
         mv_at += 32;
     assert(mv_at + 32 <= (size_t)ex2->nclusters * 512);
     assert(mv_at >= 512);            /* the movie's own entry is in Extra's second cluster */
+    size_t flat_at = 0;
+    while (flat_at + 32 <= (size_t)mu2->nclusters * 512 &&
+           memcmp(mu2->dir + flat_at, "ZZZ", 3) != 0)
+        flat_at += 32;
+    assert(flat_at + 32 <= (size_t)mu2->nclusters * 512);
+    assert(flat_at >= 512);          /* a movie entry in Music's own later cluster */
 
     setenv("PODIUM_MEDIA", disk2, 1);
     media_init();
@@ -358,21 +366,25 @@ int main(void)
     feed(cluster_lba(ip2));
     feed(cluster_lba(mu2));                     /* the first cluster only */
     int dirs_before = m.ndirs;
-    assert(media_file(out, sizeof out) < 0);    /* no fallback movie exists */
+    assert(m.nmovies == 0);                     /* the parser has seen no movie entry */
+    /* the tagged fallback plays the flat ZZZ.m4v whenever the guest has not
+       read a movie, but not the deep chosen one */
+    assert(media_file(out, sizeof out) == 0 && strstr(out, "ZZZ.m4v"));
     feed(fat_lba(mu2->first));                  /* the guest follows the chain */
     feed(cluster_lba(mu2) + 1);
-    assert(media_file(out, sizeof out) < 0);
-    feed(cluster_lba(mu2) + 2);                 /* F08's entry is here */
+    assert(m.nmovies == 0);
+    feed(cluster_lba(mu2) + 2);                 /* F08's and ZZZ.m4v's entries */
     assert(m.ndirs == dirs_before + 1);         /* learned from the later cluster */
+    assert(m.nmovies >= 1);                     /* the flat movie, same cluster */
     feed(cluster_lba(fa2));                     /* F08: Extra's entry */
     feed(cluster_lba(ex2));                     /* Extra, first cluster: fillers only */
-    assert(media_file(out, sizeof out) < 0);
+    assert(media_file(out, sizeof out) == 0 && strstr(out, "ZZZ.m4v"));
     feed(fat_lba(ex2->first));                  /* Extra's chain entry */
     feed(cluster_lba(ex2) + 1);                 /* the movie's own entry is here */
-    assert(media_file(out, sizeof out) < 0);    /* learned, but not read yet */
-    feed(cluster_lba(mv2));
+    assert(media_file(out, sizeof out) == 0 && strstr(out, "ZZZ.m4v")); /* learned, not read */
+    feed(cluster_lba(mv2));                     /* the guest opens the chosen movie */
     assert(media_file(out, sizeof out) == 0);
-    assert(strcmp(out, mv2->host) == 0);
+    assert(strcmp(out, mv2->host) == 0);        /* the guest's read beats the fallback */
 
     /* a read from before the select is not this select's identity; with no
      * fallback movie reachable, the service reports none until the guest
@@ -392,7 +404,9 @@ int main(void)
     feed(cluster_lba(ex2) + 1);
     feed(cluster_lba(mv2));                     /* the old read: serial 1 */
     media_select("passthru:12 0");               /* this select is at serial 1 */
-    assert(media_file(out, sizeof out) < 0);
+    assert(media_file(out, sizeof out) == 0);
+    assert(strstr(out, "ZZZ.m4v") != NULL);     /* the stale read is not this select */
+    assert(strcmp(out, mv2->host) != 0);
     feed(cluster_lba(mv2));                     /* the guest opens it now */
     assert(media_file(out, sizeof out) == 0);
     assert(strcmp(out, mv2->host) == 0);
