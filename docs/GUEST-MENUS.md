@@ -25,7 +25,12 @@ out, exactly as the Iridium menu does from `/data/podium/experience`.
 | --- | --- |
 | Rockbox plugins `bluetooth.rock`, `wi-fi.rock`, `wireless.rock` | shipped; each opens the Linux radio menu over Rockbox (hypercall `0x100`) |
 | Linux side of every action (`podium-radio-ctl` verbs, `y2-radiod`) | shipped |
-| Data hypercall `0x101` (below) | specified here, not yet in the runner |
+| Data hypercall `0x101` (below) | **shipped in the Classic machine** (`classic.c`,
+  `radio_data`): operations 2, 3, 4, 5, 6, 7 and 8 answer from
+  `podium-radio-ctl` through separate argv entries (no shell), in a
+  3-second window; 9 and 12 (join, text entry) are refused on purpose so a
+  passphrase stays out of guest memory, and 1, 10, 11 have no control verb
+  yet. It answers synchronously, so the `-2` ticket path is unused here. |
 | Native Rockbox list plugin (`iridium.rock`) | specified here; needs the Rockbox 4.0 plugin headers |
 | retailOS Settings rows | hook points known (`RUNTIME-HAL.md` §4.1); row list not yet located |
 

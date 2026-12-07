@@ -15,12 +15,15 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1241,6 +1244,141 @@ static uint32_t guest_str(uint32_t addr, char *buf, size_t n)
     return (uint32_t)i;
 }
 
+/* Run the radio control script and copy its answer into out. The guest's
+ * arguments reach the tool as separate argv entries, never through a shell, so
+ * an SSID or address from guest memory cannot become a command. A tool that
+ * hangs is killed after three seconds: the guest asked for a synchronous
+ * answer, and blocking its UI forever is worse than a failed query. Returns the
+ * length copied, or -1 when the tool could not be run. */
+#define RADIO_CTL_DEFAULT "/usr/bin/podium-radio-ctl"
+static int run_radio_ctl(char *const argv[], char *out, size_t cap)
+{
+    const char *tool = getenv("VPOD_RADIO_CTL");
+    int fds[2], status = 0, n = 0, copied, timed_out = 1;
+    size_t used = 0;
+    pid_t pid;
+    struct pollfd pfd;
+
+    if (!tool) {
+        tool = RADIO_CTL_DEFAULT;
+    }
+    if (pipe(fds) != 0) {
+        return -1;
+    }
+    pid = fork();
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close(fds[0]);
+        dup2(fds[1], 1);
+        close(fds[1]);
+        execv(tool, argv);
+        _exit(127);
+    }
+    close(fds[1]);
+    pfd.fd = fds[0];
+    pfd.events = POLLIN;
+    while (used + 1 < cap && poll(&pfd, 1, 3000) > 0) {
+        n = (int)read(fds[0], out + used, cap - 1 - used);
+        if (n <= 0) {
+            timed_out = 0;
+            break;
+        }
+        used += (size_t)n;
+    }
+    close(fds[0]);
+    if (timed_out) {
+        kill(pid, SIGKILL);
+    }
+    waitpid(pid, &status, 0);
+    out[used] = 0;
+    copied = (int)used;
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 127) {
+        return -1;
+    }
+    return copied;
+}
+
+/* Guest call 0x101: ask Linux for radio data, the contract every guest Wi-Fi
+ * and Bluetooth menu uses (docs/GUEST-MENUS.md). The parameter block in guest
+ * RAM is {op, request, request_len, reply, reply_size, ticket}; r0 returns the
+ * reply length, -1 for an operation this machine does not answer. The answer
+ * is the control tool's own tab-separated lines, so the guest menus and the
+ * Linux menu read one implementation. Pair, join and the text entry operations
+ * are deliberately absent: joining needs a passphrase, and that always goes
+ * through the Linux entry screen so a password never sits in guest memory. */
+#define PV_CALL_RADIO_DATA 0x101u
+static int32_t radio_data(uint32_t block)
+{
+    uint32_t w[6] = { 0, 0, 0, 0, 0, 0 };
+    char req[128], out[4096];
+    char secs[12];
+    int i, len;
+    char *args[4];
+    char *const *argv = args;
+
+    for (i = 0; i < 6; i++) {
+        if (ram_read(&m, block + (uint32_t)i * 4u, 4, &w[i]) != 0) {
+            return -1;
+        }
+    }
+    if (w[4] == 0 || w[4] > sizeof(out)) {
+        return -1;
+    }
+    req[0] = 0;
+    if (w[1] && w[2]) {
+        for (i = 0; i < (int)sizeof(req) - 1 && (uint32_t)i < w[2]; i++) {
+            uint32_t ch = 0;
+
+            if (ram_read(&m, w[1] + (uint32_t)i, 1, &ch) != 0 || ch == 0) {
+                break;
+            }
+            req[i] = (char)ch;
+        }
+        req[i] = 0;
+    }
+    args[0] = (char *)"podium-radio-ctl";
+    args[2] = NULL;
+    args[3] = NULL;
+    switch (w[0]) {
+    case 2: args[1] = (char *)"bt-state"; break;
+    case 3: snprintf(secs, sizeof(secs), "%u", w[1] > 60 ? 60 : w[1]);
+            args[1] = (char *)"bt-scan"; args[2] = secs; break;
+    case 4: case 5:
+            if (!req[0] || strchr(req, '\n')) {
+                return -1;
+            }
+            args[1] = (char *)"bt-connect"; args[2] = req; break;
+    case 6: if (!req[0] || strchr(req, '\n')) {
+                return -1;
+            }
+            args[1] = (char *)"bt-forget"; args[2] = req; break;
+    case 7: args[1] = (char *)"wifi-state"; break;
+    case 8: args[1] = (char *)"wifi-scan"; break;
+    default: return -1;
+    }
+    len = run_radio_ctl((char *const *)argv, out, w[4] < sizeof(out) ? w[4] : sizeof(out));
+    if (len < 0) {
+        const char *err = "error\tno radio control\n";
+
+        len = (int)strlen(err);
+        if ((uint32_t)len > w[4]) {
+            len = (int)w[4];
+        }
+        for (i = 0; i < len; i++) {
+            bus_write(&m, w[3] + (uint32_t)i, 1, (uint32_t)(unsigned char)err[i]);
+        }
+        return len;
+    }
+    for (i = 0; i < len; i++) {
+        bus_write(&m, w[3] + (uint32_t)i, 1, (uint32_t)(unsigned char)out[i]);
+    }
+    return len;
+}
+
 static void semihost(void *ctx, struct arm_cpu *c)
 {
     uint32_t op = c->r[0];
@@ -1279,6 +1417,9 @@ static void semihost(void *ctx, struct arm_cpu *c)
     }
     case 0x18:                          /* SYS_EXIT */
         note(&m, "guest exit %" PRIu32, c->r[1]);
+        break;
+    case PV_CALL_RADIO_DATA:
+        c->r[0] = (uint32_t)radio_data(c->r[1]);
         break;
     default:
         if (m.trace) {
@@ -1487,6 +1628,27 @@ static int selftest(void)
     vic_write(&m, 0, 0x30, 0, &handled);
     check("vic: the VECTADDR write retires the line", (m.raw[0] & (1u << 9)) == 0);
     m.vic[0][0x10 / 4] &= ~(1u << 9);
+
+    /* The radio data call (0x101): a parameter block in guest DRAM, answered
+     * from the control tool's own output. */
+    {
+        const uint32_t blk = DRAM_BASE + 0x3000, rep = DRAM_BASE + 0x3400;
+        const char *err = "error\tno radio control\n";
+        int32_t got;
+
+        ram_write(&m, blk, 4, 99);                   /* unknown operation */
+        ram_write(&m, blk + 12, 4, rep);             /* reply pointer */
+        ram_write(&m, blk + 16, 4, 64);              /* reply size */
+        check("radio: an unknown operation returns -1", radio_data(blk) == -1);
+
+        ram_write(&m, blk, 4, 2);                    /* BT_STATE */
+        setenv("VPOD_RADIO_CTL", "/nonexistent/radio-ctl", 1);
+        got = radio_data(blk);
+        check("radio: a missing tool answers with an error line",
+              got == (int32_t)strlen(err) &&
+              memcmp(m.dram + 0x3400, err, strlen(err)) == 0);
+        unsetenv("VPOD_RADIO_CTL");
+    }
 
     printf("selftest: %s (%d failed)\n", self_fail ? "FAIL" : "PASS", self_fail);
     return self_fail ? 1 : 0;
