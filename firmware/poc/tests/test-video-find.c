@@ -68,6 +68,15 @@ int main(void)
     g_eof = 0;
     assert(video_elapsed_ms() == 0);
 
+    /* a clock past the duration is clamped to it, not wrapped */
+    g_duration = 1133;
+    g_active = 1;
+    g_started = now_ms() - 5000;
+    g_paused = 0;
+    g_paused_total = 0;
+    assert(video_elapsed_ms() == 1133);
+    g_active = 0;
+
     puts("test-video-find: ok");
     return 0;
 }

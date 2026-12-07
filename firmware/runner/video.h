@@ -34,5 +34,5 @@ void video_poll(void);
 unsigned video_frames(void);        /* frames put on the panel */
 int video_duration_ms(void);
 int video_elapsed_ms(void);
-const char *video_state(void);      /* playing, eof, idle */
+const char *video_state(void);      /* playing, suspended, eof, idle */
 #endif

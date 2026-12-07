@@ -22,7 +22,7 @@ where a host decoder can take over without changing what the panel shows.
 | Step | Runs on | Evidence | Status in Iridium |
 |---|---|---|---|
 | Videos / Movies menus | ARM (retail UI) | live panel: Videos lists Video Playlists, Movies, Music Videos, Video Podcasts, Video Settings | **works**, but every list is empty |
-| Choosing the file, transport controls | ARM, text commands to the VideoCore | `mp_*` senders below | **works**: the model answers `mp_selectplay`/`mp_play`/`mp_pause`/`mp_stop`/`mp_get_status`/`mp_get_stats`; the host service decodes (2026-12-07) |
+| Choosing the file, transport controls | ARM, text commands to the VideoCore | `mp_*` senders below | **partial**: the model answers `mp_selectplay`/`mp_play`/`mp_pause`/`mp_stop`/`mp_get_status`/`mp_get_stats` and resumes after a pause (host-tested), but the guest's row choice is not honored (the host plays the first `.m4v` on the tree) and seek/ff/rewind are accepted no-ops (2026-12-07) |
 | MP4 container demux | ARM keeps atom tables; samples are handed to the VideoCore on request | atom tables `0x1c955c`, `0x1ca110`; `passthruhandler.vll` exports `pds_m_mp_get_frame` | **observed**: the ARM sends `mp_selectplay passthru:0 0` (no path); the host plays the first movie on the card |
 | H.264 / MPEG-4 decode | **VideoCore** (`h264dec.vll`, `mpg4dec.vll`) | resource volume, below | **works through the host**: `podium-video` (FFmpeg/libavcodec) decodes the card's H.264 and sends 320x240 RGB565 frames to the front end (2026-12-07) |
 | Movie audio (AAC) | VideoCore (`aacdec.vll`) | `mp_get_stats audio`, `mp_setvol` | **not yet**: the host decoder emits video only; `mp_setvol` is accepted and the movie is silent |
@@ -54,15 +54,27 @@ trace is abridged: the select lines are from the first attempt, before the
 fifo fallback; the frames and status are from the run that decoded
 (`docs/evidence/video-20261207/retail-movie3.log.txt`). The `passthru:0 0`
 select carries no path, so `find_movie()` played the **first** movie on the
-tree. Every test row is that one clip, so the panel showed the selected row's
-file in this library, but a library with distinct movies would play the wrong
-one; honoring the guest's stream identity is the next step.
+tree. The highlighted first row is HQSC and the scan found HQSE (the library
+replaced every row with the same clip), so the picture is the fixture, not the
+selection; a library with distinct movies would play the wrong one. Honoring
+the guest's stream identity is the next step.
 
 The ARM never touches a decoded pixel: it names a passthru stream and polls the
 status, exactly as the decoding table above says. The helper's source is
 `firmware/poc/podium-video.c`; it builds against
 libavformat/libavcodec/libswscale and runs from `/data/podium/bin/podium-video`
-on the player. The OSD surfaces the movie
+on the player. It cross-builds with the Y2 toolchain and the host's FFmpeg
+9.1 headers (`arm-none-linux-gnueabihf-gcc -O2 -idirafter /usr/include -o
+podium-video firmware/poc/podium-video.c -lavformat -lavcodec -lswscale
+-lavutil -Wl,--allow-shlib-undefined`), linking against the player's ARM
+libraries copied into a local `-L` directory.
+
+The helper plays the movie once and exits; the runner then reports
+`state=eof` with `elapsed` clamped to the duration, and the retail player
+restarts the movie by itself (the 1.1 s fixture makes that visible). The host
+pause is SIGSTOP/SIGCONT; `mp_pause` parses its argument and `mp_play`
+resumes, but the on-panel pause key did not produce an `mp_pause` in this
+pass, so the guest's key mapping is not proven. The OSD surfaces the movie
 player presents (33x33) are held or skipped while the host service owns the
 panel, so the movie is full-screen and the iPod overlay (progress bar, chapter
 markers) is **not composited yet**.

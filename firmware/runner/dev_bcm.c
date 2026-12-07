@@ -277,9 +277,16 @@ static uint32_t vc_handle_gencmd(const char *cmd, char *reply, uint32_t reply_ma
         mp_selectplay(cmd);
         video_start();
     } else if (vc_gencmd_word(cmd, "mp_play")) {
+        video_pause(0);                 /* mp_play resumes; the select started it */
         video_start();
     } else if (vc_gencmd_word(cmd, "mp_pause")) {
-        video_pause(1);
+        /* mp_pause 1 pauses, mp_pause 0 resumes; no argument toggles, as the
+         * retail mplayer's own "already suspended"/"not suspended" errors do. */
+        const char *a = cmd + strlen("mp_pause");
+        while (*a == ' ' || *a == '\t') a++;
+        if (*a == '0') video_pause(0);
+        else if (*a == '1') video_pause(1);
+        else video_pause(!video_paused());
     } else if (vc_gencmd_word(cmd, "mp_stop")) {
         video_stop();
     } else if (vc_gencmd_word(cmd, "mp_get_status")) {

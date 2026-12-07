@@ -245,6 +245,25 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-07 03:45 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
+  movie-pause` taken and released; `/data/podium/guest/runner-y2` and
+  `/data/podium/bin/runner-y2` both md5
+  `faff65464a92dd3548eb5f8b1479bed9`; helper md5
+  `bf72038f7f035027e8323a71a93b6926`): **the movie ends and the clock stops
+  at the duration.** The helper now plays once (34 frames, 2.3 s in a direct
+  run; it exits, the runner reports `state=eof` with `elapsed=1133`, and the
+  retail player restarts the movie by itself). `mp_pause` parses its
+  argument and `mp_play` resumes; the dispatch is unit-tested, but the
+  on-panel pause key did not send `mp_pause`, so the guest's key mapping is
+  unproven. **The last two runner deploys had landed only in
+  `/data/podium/bin/` while the guest runs `/data/podium/guest/runner-y2`**;
+  both paths now carry the new binary, and the earlier status read the old
+  clock wrap until the guest copy was replaced. The selected row is HQSC and
+  the host still plays HQSE (first on the tree). Tests: `test-vc-blank.sh`,
+  `test-video-find.sh` pass, including the pause/resume and clamp
+  assertions. The card was mounted read-only for the run and is unmounted;
+  the sim removed, mode `ipod`, drive restored, selector on screen.
+
 - 2026-12-07 02:58 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
   video-sync` taken and released; runner-y2 md5
   `1bae69fb38897c4a7d0868a3e9d251b3` deployed): **retailOS video plays on the

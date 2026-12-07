@@ -26,4 +26,14 @@ select lines (same commands as above) scrolled past in the same log.
   video: frame 150 on the panel (320x240, seq 150)
   vc: gencmd "mp_get_status" -> "duration=1133 elapsed=1104 paused=0 state=playing"
 
-Panel proof: retail-movie3.png in this directory.
+Second run, once-playing helper (md5 bf72038f7f035027e8323a71a93b6926) and
+runner faff65464a92dd3548eb5f8b1479bed9 in /data/podium/guest/runner-y2:
+
+  vc: gencmd "mp_get_status" -> "duration=1133 elapsed=1133 paused=0 state=eof"
+  (repeated while the retail player decides what to do; it restarts the movie)
+
+The helper exited after 34 frames, 2.3 s, when run directly on the same file;
+under the guest the eof status above is the end of the film. The clip stays
+visible and the guest restarts it (retail-movie-replay.png).
+
+Panel proof: retail-movie3.png and retail-movie-once.png in this directory.

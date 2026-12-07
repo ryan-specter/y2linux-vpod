@@ -9,11 +9,9 @@
  * its frames to the panel through frameout.c.
  *
  * Frames go to the named pipe as 16-byte headers (magic "IPV1", width,
- * height, sequence) and RGB565 pixels, 320x240, the panel's size. The clip
- * is looped: the one synced movie is 1.1 s long, too short to watch or to
- * capture, and a decoder service that stops at EOF would leave the panel on
- * a held frame. The runner reports the elapsed time modulo the duration, so
- * the retail player's progress bar loops with the picture.
+ * height, sequence) and RGB565 pixels, 320x240, the panel's size. The movie
+ * plays once: when the last frame is written the helper exits, the runner
+ * marks the service eof, and the retail player's end-of-film screen runs.
  *
  * Audio is not decoded: the panel is the output this service is for, and
  * the retail player sets the movie's volume to 0 (mp_setvol 0).
@@ -182,9 +180,6 @@ int main(int argc, char **argv) {
         fprintf(stderr, "podium-video: %s did not decode\n", path);
         close(out);
         return 1;
-    }
-    while (!g_stop) {
-        if (play_once(path, out, NULL, 0, &duration) < 0) break;
     }
     close(out);
     return 0;

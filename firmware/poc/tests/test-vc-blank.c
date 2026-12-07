@@ -19,8 +19,9 @@ static int sends;
 void video_select(const char *p) { (void)p; }
 int video_start(void) { return -1; }
 void video_stop(void) {}
-void video_pause(int on) { (void)on; }
-int video_paused(void) { return 0; }
+static int stub_paused;
+void video_pause(int on) { stub_paused = on; }
+int video_paused(void) { return stub_paused; }
 int video_active(void) { return 0; }
 unsigned video_frames(void) { return 0; }
 int video_duration_ms(void) { return 0; }
@@ -169,6 +170,18 @@ int main(void)
     fill_rgb565(photo, 0x4321);
     present(photo);
     assert(sends == 9);
+
+    /* the media-player transport: mp_pause 1 pauses, mp_pause 0 and mp_play
+     * resume, and a bare mp_pause toggles. */
+    stub_paused = 0;
+    gencmd("mp_pause 1");
+    assert(video_paused() == 1);
+    gencmd("mp_pause 0");
+    assert(video_paused() == 0);
+    gencmd("mp_pause");
+    assert(video_paused() == 1);
+    gencmd("mp_play");
+    assert(video_paused() == 0);
 
     puts("test-vc-blank: ok");
     return 0;

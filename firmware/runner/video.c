@@ -176,7 +176,7 @@ static void read_meta(void) {
 }
 
 int video_start(void) {
-    if (g_active) return 0;                 /* mp_play after mp_selectplay */
+    if (g_active) return 0;                 /* already decoding; mp_play resumes it */
     video_stop();
     if (resolve(g_guest, g_file, sizeof g_file) < 0) {
         if (find_movie(g_file, sizeof g_file) < 0) {
@@ -272,8 +272,8 @@ int video_elapsed_ms(void) {
     if (!g_active) return 0;
     long long e = (g_paused ? g_paused_at : now_ms()) - g_started - g_paused_total;
     if (e < 0) e = 0;
-    /* the decoder loops the short clip; the player's clock loops with it */
-    if (g_duration > 0) e %= g_duration;
+    /* the movie plays once: the clock stops at the duration, it does not wrap */
+    if (g_duration > 0 && e > g_duration) e = g_duration;
     return (int)e;
 }
 
