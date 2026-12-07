@@ -4147,3 +4147,14 @@ zeroed was `0x7473696c` (`list`). So the guest's own BSS clear covers image data
 at that address, and the later branch lands on zeros. The next piece of work is
 why the clear range reaches there (load length or image layout), not who fills
 the slot: the payload placement never touched it.
+
+The 18,925,208 stop is **not** a clear: `VPOD_STORE_WATCH=0x0873e204` lands on
+pc `0x22000198` (`stmhs r0!,{r3,r4,r12,lr}` in the IRAM copy routine) with
+dest `0x0873e200`, src `0x087491a8`, len `0x002da0c0`, caller `0x2200476c`, and
+the relocator's pool holds `0x08000000` / `0x00a182e0` / `0x08a182e0` /
+`0x0000af98`. `dest+len = 0x08a182c0` is the image end. It is the boot relocation
+that moves the image down by the loader prefix; order, range and placement all
+check out against the loader's own literals (a/b/c excluded). The relocated
+`0x0873e204` is zeros in the image itself, so the `list` word was our
+pre-relocation placement. Do not "fix" the clear — find which OS init fills the
+callback slot the payload is given in `r6`.

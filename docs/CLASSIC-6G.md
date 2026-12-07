@@ -368,3 +368,48 @@ An unserved read still returns 0 and the guest continues: that tolerance is
 this machine's rule, not the guest's, and it is why a run can look healthy
 while walking a pointer the image does not contain. The flat model is the one
 whose stops mean something.
+
+### The 18.9 M wall is the guest's own relocation, not a clear (2026-12-07)
+
+`VPOD_STORE_WATCH=0x0873e204` fires once, and the pc is not a clear loop: it is
+`0x22000198`, the `stmhs r0!, {r3,r4,r12,lr}` inside the IRAM block-copy routine.
+Its arguments at that moment were
+
+    dest r0 = 0x0873e200   src r1 = 0x087491a8   len r2 = 0x002da0c0
+    caller   IRAM 0x2200476c (bl memmove), whose own caller is 0x08003a38
+
+and the caller's literal pool carries the numbers the routine works from:
+
+    IRAM 0x220047a8 = 0x22000000     IRAM 0x220047ac = 0x0000af98
+    IRAM 0x220047b0 = 0x2200af98     IRAM 0x220047c0 = 0x08000000
+    IRAM 0x220047c4 = 0x00a182e0     IRAM 0x220047c8 = 0x08a182e0
+
+`0x0873e200 + 0x2da0c0 = 0x08a182c0`, the image end the pool names as
+`0x08a182e0` minus one section, and `0x087491a8 - 0x0873e200 = 0xafa8`. So this
+is the boot relocation that pulls the image down by the loader prefix: we place
+the body at the DRAM base, the image therefore sits `0xaf98` too high, and the
+guest copies it to its linked addresses. The `0xaf98` relation is exact — the
+`bl 0x08b3d788` at `0x0817a88c` is `0xeb270bbd` at body `0x185824`.
+
+Consequences for the three candidates:
+
+- **(a) wrong clear/place order — excluded.** The write is a relocation copy,
+  and it happens before the relocated code runs, which is the correct order. We
+  never clear anything over the image.
+- **(b) range from a header we decode wrongly — excluded.** The range is the
+  image's own length, taken from the loader's own literal pool
+  (`0x00a182e0`), and its end lands exactly on the image end.
+- **(c) MMU/scatter placing a section at the wrong base — excluded.** The
+  destination `0x0873e200` is inside the image and matches the shifted image,
+  byte for byte.
+
+What remains is (d), and it is a property of the image: at the relocated
+address `0x0873e204` the body holds `00 00 00 00` (body offset `0x749198` and
+`0x7491a8` are both zero). The word `0x7473696c` (`list`) that the store
+overwrote was an artefact of our *pre-relocation* flat placement — body offset
+`0x73e204`, which the relocation then displaced; the shipped image has no code
+at `0x0873e204` at all. The payload is called with `r6 = 0x0873e204` by the OS
+at `0x0817a7ec`, and its Thumb path returns through a `pop {…,pc}` at
+`0x08b3e8e6` whose stacked value is `0x0873e204`, i.e. a callback target inside
+that zero region. The next question is therefore which OS init fills that
+callback slot, not why anything cleared it.
