@@ -182,6 +182,24 @@ static int vc_gencmd_known(const char *cmd) {
     return 0;
 }
 
+/* the command text starts with this whole word */
+static int vc_gencmd_word(const char *cmd, const char *word) {
+    size_t n = strlen(word);
+    return !strncmp(cmd, word, n) && (cmd[n] == '\0' || cmd[n] == ' ' || cmd[n] == '\t');
+}
+
+/* A VideoCore application paints the panel itself. The firmware asks for one
+ * with "load_application" (the photo slideshow, the video player: osos
+ * 0x1c7874 and 0x1f9158) and hands the screen over by presenting a blank
+ * surface first; the chip's own application then draws over it. No such
+ * application runs here, so that handover frame would leave the panel black
+ * for good - what pressing Center on a photo and selecting a video both do.
+ * The first blank frame after such a request is therefore kept off the panel
+ * and the frame the guest last drew stays; the flag clears on that frame, on
+ * "end_application", or on the next frame that is not blank, so a guest that
+ * draws black on purpose is never held. */
+static int g_vc_app_pending;
+
 /* Channel type 1. A known command gets an empty string (success), an
  * unknown command gets the firmware's own error text. Returns the reply
  * length with the NUL. */
@@ -191,8 +209,18 @@ static uint32_t vc_handle_gencmd(const char *cmd, char *reply, uint32_t reply_ma
      * the chip's "stopped". Without it the firmware spins there for good:
      * the panel freezes and the USB disk answers nothing but "not ready".
      * Its restart writes START there again, which bcm_wrote() answers. */
-    if (!strcmp(cmd, "power_control videocore 0"))
+    if (!strcmp(cmd, "power_control videocore 0")) {
         st32(bcm_mem + BCMA_HANDSHAKE, BCM_HS_MAGIC);
+        /* Power-off loses the chip's memory: the firmware creates its two
+         * frame surfaces again after every wake. Keeping the old ones filled
+         * all VC_MAX_SURFACES after four backlight sleeps, and from then on
+         * the screen froze ("no room for a 320x240 surface", 2026-12-06).
+         * The last frame stays on the panel (scan_*) until the next present. */
+        memset(bcm.surface, 0, sizeof bcm.surface);
+        bcm.vc_heap = VC_SURFACE_HEAP;
+    }
+    if (vc_gencmd_word(cmd, "load_application")) g_vc_app_pending = 1;
+    else if (vc_gencmd_word(cmd, "end_application")) g_vc_app_pending = 0;
     if (vc_gencmd_known(cmd)) reply[0] = '\0';
     else snprintf(reply, reply_max, "error=1 error_msg=\"Command not registered\"");
     fprintf(stderr, "vc: gencmd \"%s\" -> \"%s\"\n", cmd, reply);
@@ -201,6 +229,22 @@ static uint32_t vc_handle_gencmd(const char *cmd, char *reply, uint32_t reply_ma
 
 static uint64_t g_presents;             /* surfaces shown: the guest's frame rate */
 uint64_t bcm_presents(void) { return g_presents; }
+
+/* 1 if no pixel of the surface carries colour. Alpha is ignored: an RGBA32
+ * surface with opaque black pixels is blank, and a photo of a dark room is
+ * not blank because it is not all one value. */
+static int vc_surface_blank(const struct vc_surface *s) {
+    uint32_t bpp = s->format == VC_FORMAT_RGBA32 ? 4 : 2;
+    for (uint32_t y = 0; y < s->height; y++) {
+        const uint8_t *row = bcm_mem + s->addr + (uint64_t)y * s->stride;
+        for (uint32_t x = 0; x < s->width; x++) {
+            if (bpp == 4 ? (row[x * 4] | row[x * 4 + 1] | row[x * 4 + 2])
+                         : (row[x * 2] | row[x * 2 + 1]))
+                return 0;
+        }
+    }
+    return 1;
+}
 
 /* the surface on the screen to the app (frameout.c) */
 static void send_scanout(void) {
@@ -219,13 +263,23 @@ static int g_resend;
 
 static void bcm_scanout(const struct vc_surface *s) {
     g_presents++;
+    g_frame_presented = 1;              /* the guest is alive whether or not the frame is shown */
+    if (!g_dev_replay) mach_key_log_present();
+    /* the handover frame of a VideoCore application (see g_vc_app_pending):
+     * nobody will draw over it, so the panel keeps what the guest had */
+    if (g_vc_app_pending) {
+        g_vc_app_pending = 0;
+        if (vc_surface_blank(s)) {
+            fprintf(stderr, "vc: held the blank frame a VideoCore application would have drawn\n");
+            return;
+        }
+    }
     bcm.scan_addr = s->addr;
     bcm.scan_width = s->width;
     bcm.scan_height = s->height;
     bcm.scan_stride = s->stride;
     bcm.scan_format = s->format;
     bcm.dirty = 1;
-    if (!g_dev_replay) mach_key_log_present();
     /* each present goes to the app at once (frameout.c); frame.ppm stays
      * for the tools, at most four times per second */
     send_scanout();
@@ -475,6 +529,7 @@ void bcm_reset(void) {
         if (!bcm_mem || !bcm_ctrl) { perror("bcm: alloc"); exit(1); }
     }
     memset(&bcm, 0, sizeof bcm);
+    g_vc_app_pending = 0;
     memset(bcm_mem, 0, BCM_MEM_SIZE);
     memset(bcm_ctrl, 0, BCM_CTRL_SIZE);
     /* The chip starts with its firmware in operation and the interface

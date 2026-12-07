@@ -1,0 +1,126 @@
+/*
+ * Regression test for the VideoCore handover frame: retailOS hands the screen
+ * to a VideoCore application (photo slideshow, video player) by presenting a
+ * blank surface, and nothing in this model paints over it, so the panel would
+ * stay black for good. The model must keep the last drawn frame instead, and
+ * must still forward a blank frame the guest presents on purpose.
+ */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "../../runner/dev_bcm.c"
+
+/* Stubs for what dev_bcm.c reaches outside this test. */
+int g_dev_replay;
+static int sends;
+static uint8_t last_frame[320 * 240 * 4];
+static uint32_t last_w, last_h, last_bpp;
+
+void frameout_send(const uint8_t *p, uint32_t w, uint32_t h, uint32_t s, uint32_t b)
+{
+    sends++;
+    last_w = w; last_h = h; last_bpp = b;
+    assert((size_t)s * h <= sizeof last_frame);
+    memcpy(last_frame, p, (size_t)s * h);
+}
+void mach_key_log_present(void) {}
+void frameout_poll(void) {}
+void usb_bridge_poll(void) {}
+
+/* Ask the model for one surface of the given size and format. */
+static uint32_t create_surface(uint32_t w, uint32_t h, uint32_t format)
+{
+    uint8_t req[32] = {0}, reply[16];
+    uint32_t bpp = format == VC_FORMAT_RGBA32 ? 4 : 2;
+    req[4] = (uint8_t)format;
+    st32(req + 8, w); st32(req + 12, h); st32(req + 16, w * bpp);
+    vc_handle_gfx(VC_GFX_CREATE, req, sizeof req, reply);
+    return ld32(reply);
+}
+
+/* the chip address of a surface, from its handle */
+static uint32_t surface_addr(uint32_t handle) { return bcm.surface[handle - 1].addr; }
+
+static void fill_rgb565(uint32_t handle, uint16_t px)
+{
+    struct vc_surface *s = &bcm.surface[handle - 1];
+    for (uint32_t y = 0; y < s->height; y++)
+        for (uint32_t x = 0; x < s->width; x++)
+            st16(bcm_mem + s->addr + (uint64_t)y * s->stride + x * 2, px);
+}
+
+static void present(uint32_t handle)
+{
+    uint8_t req[32] = {0}, reply[16];
+    st32(req + 12, handle);
+    vc_handle_gfx(VC_GFX_PRESENT, req, sizeof req, reply);
+}
+
+static void gencmd(const char *cmd)
+{
+    char reply[128];
+    vc_handle_gencmd(cmd, reply, sizeof reply);
+}
+
+int main(void)
+{
+    bcm_reset();
+    uint32_t photo = create_surface(320, 240, VC_FORMAT_RGB565);
+    assert(photo != 0);
+    assert(surface_addr(photo) + 640u * 240u <= BCM_MEM_SIZE);
+
+    /* a drawn frame reaches the app */
+    fill_rgb565(photo, 0x1234);
+    present(photo);
+    assert(sends == 1 && last_w == 320 && last_h == 240 && last_bpp == 2);
+    assert(last_frame[0] == 0x34 && last_frame[1] == 0x12);
+
+    /* a blank frame with no VideoCore application asked for is the guest's
+     * own choice and still goes out */
+    fill_rgb565(photo, 0x0000);
+    present(photo);
+    assert(sends == 2);
+
+    /* the handover after "load_application": the panel keeps the drawn frame,
+     * and the guest still counts as alive */
+    gencmd("load_application video_playback");
+    uint64_t before = bcm_presents();
+    fill_rgb565(photo, 0x0000);
+    present(photo);
+    assert(sends == 2);
+    assert(bcm_presents() == before + 1);
+    assert(g_frame_presented);
+
+    /* the next real frame reaches the app, and the hold is spent: a black
+     * frame after it passes again */
+    fill_rgb565(photo, 0x4321);
+    present(photo);
+    assert(sends == 3);
+    fill_rgb565(photo, 0x0000);
+    present(photo);
+    assert(sends == 4);
+
+    /* "end_application" drops the hold as well */
+    gencmd("load_application slideshow");
+    gencmd("end_application");
+    present(photo);
+    assert(sends == 5);
+
+    /* an RGBA32 surface of opaque black is blank too */
+    uint32_t shot = create_surface(160, 120, VC_FORMAT_RGBA32);
+    assert(shot != 0);
+    struct vc_surface *s = &bcm.surface[shot - 1];
+    for (uint32_t y = 0; y < s->height; y++)
+        for (uint32_t x = 0; x < s->width; x++)
+            bcm_mem[s->addr + (uint64_t)y * s->stride + x * 4 + 3] = 0xFF;  /* alpha only */
+    gencmd("load_application slideshow");
+    present(shot);
+    assert(sends == 5);                 /* held: black is black at any alpha */
+    s = &bcm.surface[shot - 1];
+    bcm_mem[s->addr] = 0x10;            /* one coloured pixel */
+    present(shot);
+    assert(sends == 6);
+
+    puts("test-vc-blank: ok");
+    return 0;
+}

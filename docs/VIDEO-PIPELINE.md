@@ -101,6 +101,38 @@ the VideoCore side, the likely split is that the ARM walks the sample tables
 and serves compressed samples on request. That split is **unproven** until a
 trace shows the passthru messages.
 
+### The screen handover (photo viewer, video player)
+
+Both bugs the owner reports - the panel going black when Center is pressed on
+a full-screen photo, and when a video is selected - come from the same
+handover, and the handover is to code that does not exist here.
+
+| Step | Address | What it does |
+|---|---|---|
+| photo module | `0x16e8e8` | the only caller of `set_mode`; sets `[r4+0xa0/0xa1/0xac] = 1`, then `0x16d740`, `set_mode`, `0x16ebf4`, `0x16ced8`, `0x16f010`, `0x16d4b8(r4,1)` |
+| `set_mode` | `0x1c77b8` | modes 1/2/3 = 320x240 LCD, 720x480, 720x576 (display 0/2/3) |
+| slideshow start | `0x1c7874` | `[obj+24]` set: skip; else `load_lookup(9)` (`0x2890f0`), and if that is -1 `load_application(9)`; a failure returns at `0x1c78f8` |
+| black region | `0x1c7840` | `set_mode` sends `ss_selectplay i:black?width=%d&height=%d` **unconditionally**, even after the load failed |
+| video select | `0x164bd0` | `0x1f9158` first, then `mp_region display=%d fullscreen mode=%s` (`0x164c4c`, `letterbox`/`fill`) |
+| video start | `0x1f9158` | `load_lookup(4)`; if -1 `load_application(4)`; on -1 it returns at `0x1f91a0`, so no `mp_*` command is sent and nothing plays |
+| `load_application` | `0x28921c` | sends `load_application %s`, parses the reply with `0x287250` for the key `task` (`0x2892cc`); no key leaves `-1` |
+
+The application ids are the VideoCore programs (4 mplayer, 9 slideshow). The
+chip loads them itself and they paint the panel; the ARM only hands the screen
+over and then sends `ss_*`/`mp_*` commands. This model registers neither those
+commands nor the applications, so the handover frame - a blank surface - would
+be the last thing the panel ever shows. Its reply to `load_application` is the
+empty string, which `0x287250` cannot find `task` in, so the firmware already
+sees the load as failed; what it does not get back is its screen.
+
+`firmware/runner/dev_bcm.c` therefore holds the first blank frame after a
+`load_application` request (`g_vc_app_pending`, cleared by that frame, by
+`end_application`, or by the next frame that is not blank) and the panel keeps
+the frame the guest last drew. The rest of the path - decoding a movie or
+scaling a photo on the chip - is §3 below and not implemented; what the hold
+buys is that a failed handover leaves the firmware on its own screen instead
+of on a black one.
+
 ### What the live player sent this boot
 
 `/data/podium/run/runner.log` (player, 2026-12-05 14:2x, retailOS at its
