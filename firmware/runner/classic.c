@@ -1101,7 +1101,10 @@ static void stack_scan(struct arm_cpu *c)
         if (ram_read(&m, sp + (uint32_t)i * 4u, 4, &v) != 0) {
             break;
         }
-        if (v >= 0x08000000u && v < 0x09000000u) {
+        /* Return addresses in this image live in both DRAM and IRAM; a scan
+         * that accepts only DRAM returns nothing on the boot path. */
+        if ((v >= 0x08000000u && v < 0x09000000u) ||
+            (v >= 0x22000000u && v < 0x22040000u)) {
             fprintf(stderr, " %08" PRIx32, v);
         }
     }
