@@ -68,10 +68,10 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x3CC00000` | serial port | control, config, interrupt, divisor and FIFO registers the boot programs | code | `0x3CC00000u` in `firmware/runner/classic.c` |
 | `0x39A00000` | external interrupt controller (SYSALV) | status words read by the boot at +0x8c, +0x98, +0xac, +0xcc and +0xec | code | `0x39A00000u` in `firmware/runner/classic.c` |
 | `0x3C700100` | timer channel 8 control | ninth timer channel: the tick dispatcher builds each control address as 0x3c700020 + n*0x20, and its last iteration is 0x3c700100 | code | `0x3c700100` in `firmware/runner/classic.c` |
-| `0x38300000` | LCD controller classic | S5L8702 16/32-bit TFT command/data port (WCMD +0x00, WDATA +0x10) | doc | `LCD_WCMD +0x00` in `docs/CLASSIC-HOOK-MAP.md` |
+| `0x38300000` | LCD controller classic | S5L8702 16/32-bit TFT command/data port (WCMD +0x04, STATUS +0x1C, WDATA +0x40) | doc | `LCD_WCMD +0x04` in `docs/CLASSIC-HOOK-MAP.md` |
 | `0x3C7000B4` | TimerE TECNT | 1 MHz microsecond counter (+0xB4 in 0x3C700000) polled by Rockbox udelay | doc | `polled by Rockbox` in `docs/CLASSIC-HOOK-MAP.md` |
 | `0x3CA00000` | I2S0 classic | S5L8702 I2S audio interface fed via PL080 DMAC0 | doc | `IIS TX/RX FIFO & control` in `docs/CLASSIC-HOOK-MAP.md` |
-| `0x08B3C000` | RepriseOS CFW base | relocated CFW payload tail copied from reprise.body file offset 0x00a23d00 | doc | `reprise.body[0x00a23d00..0x00a38f44]` in `docs/CLASSIC-HOOK-MAP.md` |
+| `0x08B3C000` | RepriseOS CFW base | relocated CFW payload tail: the body carries it appended after the stock OS image and the loader places it here, above the OS BSS end 0x08b3b1b0 | code | `0x08b3c000u` in `firmware/runner/classic.c` |
 
 ## Register bits that change behaviour
 

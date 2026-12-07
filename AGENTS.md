@@ -4112,3 +4112,31 @@ the guest fetches `0x00000000` in DRAM. `dump_pc_ring()` is now shared by both.
 Suite unchanged and green: `tools/test-vpod-classic.sh` PASS on both bodies
 (189 IRQs, 189 source reads, 189 acks, 189 clears; gate, MMU identity sections
 and the scatter baseline intact). Nothing flashed; the attached unit untouched.
+
+## 2026-12-07 17:10Z - Buffy (deck): the payload is placed and runs; Thumb exists now
+
+The region at `0x08b3c000` is not a mystery and not a device read: the firmware
+body carries a payload appended after the stock OS image. The packaged image is
+a 0x800-byte header plus the body; the payload starts at container `0xa24500`,
+which is body offset `0xa23d00` (the stock image's length), appears there
+verbatim, links at `0x08b3c000` and carries that base in its own literals.
+`place_cfw_payload()` copies it before the jump, exactly as the loader does, and
+prints the byte count; a body with no tail is reported as carrying none.
+
+The run now passes `bl 0x08b3d788` at `0x0817a88c` and executes real code there:
+the payload's ARM entry calls back into the OS and branches through a
+long-branch veneer (`0x08b3ecf4`: `ldr ip,[pc,#0]` / `bx ip`) into its Thumb
+internals. Interrupts go from 189 to 412 by instruction 18,925,208.
+
+`interp.c` grew `exec_thumb16()`: the nineteen 16-bit arms of the ARMv5T table.
+Before it, the interpreter stopped on the T bit, which is why the entry function
+was a dead end. `VPOD_THUMB_TRACE=n` prints Thumb instructions with r0/r4/sp,
+which is how two decode mistakes (register field and PUSH/POP) were found.
+
+**New wall, named:** at 18,925,208 the guest fetches zeros at `0x0873e204` and
+walks them. That is OS BSS, so it is an unfilled callback slot: the OS hands the
+payload entry a structure (`r6`) whose callback is still zero. The next piece of
+work is whichever OS path fills that slot, not the loader and not the decoder.
+
+Suite: `tools/test-vpod-classic.sh` PASS with the new payload assertions (both
+bodies, 43 device checks); `tools/hwmap check` 97 rows, 0 defects.

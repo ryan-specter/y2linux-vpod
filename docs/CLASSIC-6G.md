@@ -187,32 +187,51 @@ driver, waiting for input, with the input path identified down to the register
 
 ### What is still open, named and located
 
-1. **The branch into unloaded DRAM, located.** At instruction ~18,924,300 the
-   guest executes `bl` at `0x0817a88c` whose encoded target is `0x08b3d788`,
-   and keeps fetching from there: every instruction is zero, so the pc advances
-   four bytes at a time (`0x08b3d788` at 18,924,231 samples, then `0x08b4d734`,
-   `0x08b61734`, `0x08f51734`, `0x0ad91734`). It is a direct call with a fixed
-   displacement, not a register or stack value, so the destination is a
-   link-time address. Four more call sites target the same neighbourhood
-   (`0x08b3c1c0`, `0x08b3d7f0`, `0x08b3d80c`, `0x08b3d844`), which is code, not
-   garbage.
-   The image cannot supply it. The runtime image is the body's tail:
-   `DRAM[0x08000000 + d] == body[0xAF98 + d]` holds at `0x0817a830`, at
-   `0x08364350` and at the end, and `0x08000000 + (0xA38F44 - 0xAF98)` is
-   `0x08a2dfac`, the body's last byte. So the raw image ends at `0x08a2dfac`,
-   and the guest's own C runtime clears `0x08a18d64` to `0x08b3b1b0`
-   (0x12244c bytes, IRAM pc `0x22000294`, instruction 2,010,214): everything
-   from the image end to `0x08b3b1b0` is deliberately zero, and `0x08b3d788`
-   sits 0x25d8 past even that.
-   Nothing fills it. `VPOD_STORE_RANGE` over `0x08a2dfb0..0x08afffb0` reports
-   exactly one store — the runtime's clear, at instruction 2,010,214 — and
-   `0x08b00000` / `0x08b3d700` read back as zero at 18.9 M. There is no disk
-   activity that could have loaded it (three register touches on the ATA block,
-   no PIO or DMA burst) and no NOR read.
-   So the producer is missing, not wrong: the region is a module area past
-   BSS that the image's code calls into and that some load path is supposed to
-   populate. Naming that path is the next piece of work; it is the one place
-   the thirty-million-instruction run cannot go.
+1. **The region is real code, and it comes from the body.** The `bl` at
+   `0x0817a88c` encodes `0x08b3d788` directly; four more call sites target the
+   same neighbourhood, and disassembling it shows a function prologue, so it is
+   code the OS calls by absolute address. It was never a corrupted register and
+   never a device read: the firmware body carries the bytes appended after the
+   stock OS image, and the loader copies them to the address they link at.
+   The arithmetic is exact. The packaged image is a 0x800-byte header plus the
+   body, and the header records the body length; the payload begins at container
+   offset `0xa24500`, which is body offset `0xa23d00` — the stock image's own
+   length. `body[0xa23d00:]` appears verbatim in the packaged file at
+   `0xa24500`, so the tail is not something to be decompressed or rebuilt: it
+   is a second segment that a loader places. It links at `0x08b3c000`, just
+   above the OS BSS end `0x08b3b1b0`, and carries that base in its own literals.
+   The machine now does what the loader does: `place_cfw_payload()` copies the
+   tail to `0x08b3c000` before the jump, and prints how many bytes it placed. A
+   body that is only the stock image is reported as carrying none, because the
+   split is the image's length, not the file's name.
+
+   **What the placement unlocked, measured.** The run now passes the call and
+   executes real code there: the payload's ARM entry (`0x08b3d788`) calls back
+   into the OS, then branches through a long-branch veneer (`0x08b3ecf4`, a
+   `ldr ip,[pc,#0]` / `bx ip` pair) into its own Thumb functions. Interrupts
+   rise from 189 to 412 by instruction 18,925,208, so the machine is no longer
+   sitting in the fill.
+
+   **The interpreter had to grow Thumb.** The crawler is an ARM926EJ-S and the
+   payload's internal functions are Thumb; before this the interpreter stopped
+   the moment the T bit was set, which is why the run could not leave the entry
+   function. `exec_thumb16()` now decodes all nineteen 16-bit forms of the
+   ARMv5T table — shifts, add/sub, the immediate and ALU groups, the
+   hi-register/BX group, the literal and sp-relative loads, the five
+   register-offset and two immediate load/store groups, ADR, the sp adjust,
+   LDMIA/STMIA, PUSH/POP, the conditional branch and SWI, B, and the two-halfword
+   BL. A form with no answer stops the run by name; nothing is executed as a
+   different form.
+
+   **The next wall, named.** At instruction 18,925,208 the guest fetches zeros
+   from `0x0873e204` and walks them until an unrelated word at `0x0873e234`
+   stops the run. That address is inside the OS image's own BSS, so this is a
+   function pointer that is still zero when the payload's entry calls it: the
+   OS hands the payload a structure (`r6`) whose callback slot has not been
+   filled. Nothing in the payload placement or the Thumb decode is wrong here;
+   the question is which OS path fills that slot, and that is the next piece of
+   work. Not 30 M instructions yet: 18,925,208 with 412 interrupts.
+
 2. The wheel task polls at roughly one status read per 220 instructions. The
    driver's own timeout wait (2000 ticks, `0x0836437c`) returns immediately, so
    a wait that should block does not. That is the kernel's wait, the next

@@ -2105,7 +2105,52 @@ static int load_body(const uint8_t *body, size_t len)
     return 0;
 }
 
-/* Flat load: the body at DRAM base, IRAM left as the allocation made it. */
+/* The CFW payload, and where the loader puts it. The packaged body carries it
+ * appended: the container is a 0x800-byte header plus the stock OSOS image,
+ * and anything past that image is payload. In the body that boundary is
+ * 0xa24500 - 0x800 = 0xa23d00, which is exactly the stock image's length, so a
+ * body no longer than that carries none. The payload links at 0x08b3c000,
+ * above the OS's BSS end 0x08b3b1b0, and the OS calls into it by absolute
+ * address (the first is `bl 0x08b3d788` at 0x0817a88c).
+ *
+ * Loading the body flat without this step is what left 0x08b3c000 zero and
+ * sent the run into the fill at 18.9 M instructions: the region is not part of
+ * the OS image and not device memory, it is a second segment the loader copies
+ * before the jump, so modelling the loader means copying it here. */
+#define CFW_PAYLOAD_BASE        0x08b3c000u
+#define CFW_PAYLOAD_BODY_OFFSET 0xa23d00u
+#define CFW_PAYLOAD_BYTES       0x000f0000u  /* the payload's reserved maximum */
+
+/* Copy the appended payload out of a body into the region it links at. Reports
+ * what it placed, so a run says whether a payload was present and how much of
+ * it fit. Leaves 0x08b3c000 untouched for a body that carries none. */
+static void place_cfw_payload(const uint8_t *body, size_t len)
+{
+    size_t n = len > CFW_PAYLOAD_BODY_OFFSET ? len - CFW_PAYLOAD_BODY_OFFSET : 0;
+    uint32_t at = CFW_PAYLOAD_BASE - DRAM_BASE;
+
+    if (n > CFW_PAYLOAD_BYTES) {
+        n = CFW_PAYLOAD_BYTES;
+    }
+    if (at >= DRAM_SIZE) {
+        fprintf(stderr, "vpod: CFW payload base 0x%08x is outside DRAM\n",
+                CFW_PAYLOAD_BASE);
+        return;
+    }
+    if (n == 0) {
+        fprintf(stderr, "vpod: body carries no CFW payload (%zu bytes)\n", len);
+        return;
+    }
+    if (at + n > DRAM_SIZE) {
+        n = DRAM_SIZE - at;
+    }
+    memcpy(m.dram + at, body + CFW_PAYLOAD_BODY_OFFSET, n);
+    fprintf(stderr, "vpod: placed %zu CFW payload bytes at 0x%08x\n", n,
+            CFW_PAYLOAD_BASE);
+}
+
+/* Flat load: the body at DRAM base, IRAM left as the allocation made it, and
+ * the appended CFW payload at its link address. */
 static int load_body_flat(const uint8_t *body, size_t len)
 {
     if (len > DRAM_SIZE) {
@@ -2113,6 +2158,7 @@ static int load_body_flat(const uint8_t *body, size_t len)
         return -1;
     }
     memcpy(m.dram, body, len);
+    place_cfw_payload(body, len);
     return 0;
 }
 
@@ -2773,6 +2819,11 @@ int main(int argc, char **argv)
                 fetch(&m, cpu.r[15], &insn);
                 note(&m, "unemulated instruction 0x%08" PRIx32 " at 0x%08"
                      PRIx32, insn, cpu.r[15]);
+                /* How the guest arrived decides whether the missing piece is
+                 * this instruction or the branch into it. */
+                if (m.dump) {
+                    dump_pc_ring("the unemulated instruction");
+                }
                 break;
             }
             if (r == INTERP_ERROR) {

@@ -1,4 +1,4 @@
-/* ARM interpreter for the guest (ARMv5, ARM state). See interp.h.
+/* ARM interpreter for the guest (ARMv5TE, ARM and Thumb state). See interp.h.
  *
  * Speed matters here: the runner interprets every IRQ handler and every
  * copy loop to a device. So the common instructions (data processing,
@@ -9,7 +9,9 @@
 #include "interp.h"
 #include "privtrap.h"
 #include "dev.h"
+#include <inttypes.h>
 #include <string.h>
+#include <stdlib.h>
 
 #define PAGE0_END   0x2000u         /* the host never maps guest page 0 */
 #define UDF_MASK    0xfff000f0u
@@ -496,28 +498,409 @@ static int exec(struct ictx *x, struct vcpu *v, uint32_t insn) {
     }
 }
 
+/* --- Thumb state --------------------------------------------------------
+ * The core is an ARM926EJ-S, so it runs Thumb, and the firmware uses it: the
+ * CFW payload's internal functions are Thumb and its ARM entry points reach
+ * them with BLX, so a machine that stops on the T bit stops the run as soon as
+ * the payload does real work. All 19 forms of the ARMv5T 16-bit table are
+ * decoded below; a form this model has no answer for stops, it is never run as
+ * something else.
+ *
+ * pc reads inside an instruction are address + 4, as in ARM state; the
+ * pc-relative forms (LDR literal, ADR) word-align that base. */
+
+/* next pc for a non-branching Thumb instruction */
+#define T_NEXT (pc + 2)
+
+/* a Thumb register operand, where r15 reads as the address of the
+ * instruction + 4 */
+#define T_R(n) ((n) == 15 ? pc + 4 : c->r[n])
+
+/* LSL/LSR/ASR/ROR of val by amount, with the carry-out; a shift of 32 or more
+ * is the whole register, and amount is already masked to 0..255 */
+static inline uint32_t thumb_shift(unsigned type, uint32_t val, unsigned amount, uint32_t *carry) {
+    if (type == 0) {
+        if (!amount) return val;
+        if (amount < 32) { *carry = (val >> (32 - amount)) & 1; return val << amount; }
+        *carry = amount == 32 ? val & 1 : 0;
+        return 0;
+    }
+    if (type == 1) {
+        if (!amount) return val;
+        if (amount < 32) { *carry = (val >> (amount - 1)) & 1; return val >> amount; }
+        *carry = amount == 32 ? val >> 31 : 0;
+        return 0;
+    }
+    if (type == 2) {
+        if (!amount) return val;
+        if (amount < 32) { *carry = (val >> (amount - 1)) & 1; return (uint32_t)((int32_t)val >> amount); }
+        *carry = val >> 31;
+        return (uint32_t)((int32_t)val >> 31);
+    }
+    amount &= 31;
+    if (!amount) { *carry = val >> 31; return val; }
+    *carry = (val >> (amount - 1)) & 1;
+    return ror32(val, amount);
+}
+
+/* N and Z from a result, C from carry, V untouched: the Thumb logical forms */
+static inline void set_nzc(struct arm_cpu *c, uint32_t res, uint32_t carry) {
+    c->cpsr = (c->cpsr & 0x1fffffffu) | (res & ARM_CPSR_N) | (res ? 0 : ARM_CPSR_Z) |
+              (carry << 29);
+}
+
+/* One 16-bit Thumb instruction. c->r[15] is left at the next instruction (or
+ * the branch target), and the flags are updated by the forms that set them. */
+static int exec_thumb16(struct ictx *x, struct vcpu *v, uint16_t op) {
+    struct arm_cpu *c = x->c;
+    uint32_t pc = x->pc;
+    unsigned rd = op & 7, rs = (op >> 3) & 7;
+    /* forms 3, 6, 11 and 12 take their register from bits 10-8, not 2-0 */
+    unsigned rd8 = (op >> 8) & 7;
+    uint32_t val, carry;
+
+    switch (op >> 13) {
+    case 0: {                                              /* forms 1 and 2 */
+        unsigned type = (op >> 11) & 3;
+
+        if (type == 3) {                                   /* 2: ADD/SUB */
+            unsigned imm_form = (op >> 10) & 1, sub = (op >> 9) & 1;
+            uint32_t a = c->r[rs];
+            uint32_t b = imm_form ? (uint32_t)((op >> 6) & 7) : c->r[(op >> 6) & 7];
+
+            c->r[rd] = sub ? adc_flags(c, a, ~b, 1, 1) : adc_flags(c, a, b, 0, 1);
+            c->r[15] = T_NEXT;
+            return INTERP_OK;
+        }
+        carry = (c->cpsr >> 29) & 1;                       /* 1: shifts */
+        val = thumb_shift(type, c->r[rs], (op >> 6) & 0x1f, &carry);
+        c->r[rd] = val;
+        set_nzc(c, val, carry);
+        c->r[15] = T_NEXT;
+        return INTERP_OK;
+    }
+    case 1: {                                              /* 3: MOV/CMP/ADD/SUB #imm */
+        unsigned kind = (op >> 11) & 3;
+        uint32_t imm = op & 0xff, a = c->r[rd8];
+
+        if (kind == 0) {
+            c->r[rd8] = imm;
+            set_nzc(c, imm, (c->cpsr >> 29) & 1);          /* MOV leaves C alone */
+        } else if (kind == 1) {
+            adc_flags(c, a, ~imm, 1, 1);
+        } else if (kind == 2) {
+            c->r[rd8] = adc_flags(c, a, imm, 0, 1);
+        } else {
+            c->r[rd8] = adc_flags(c, a, ~imm, 1, 1);
+        }
+        c->r[15] = T_NEXT;
+        return INTERP_OK;
+    }
+    case 2:
+        if ((op & 0xfc00) == 0x4000) {                     /* 4: ALU, all set NZ */
+            unsigned alu = (op >> 6) & 0xf;
+            uint32_t a = c->r[rd], b = c->r[rs];
+
+            carry = (c->cpsr >> 29) & 1;
+            switch (alu) {
+            case 0x0: val = a & b; set_nzc(c, val, carry); break;
+            case 0x1: val = a ^ b; set_nzc(c, val, carry); break;
+            case 0x2: case 0x3: case 0x4: case 0x7:        /* LSL, LSR, ASR, ROR */
+                val = thumb_shift(alu == 0x2 ? 0 : alu == 0x3 ? 1 : alu == 0x4 ? 2 : 3,
+                                  a, b & 0xff, &carry);
+                set_nzc(c, val, carry);
+                break;
+            case 0x5: val = adc_flags(c, a, b, carry, 1); break;    /* ADC */
+            case 0x6: val = adc_flags(c, a, ~b, carry, 1); break;   /* SBC */
+            case 0x8: val = a & b; adc_flags(c, val, 0, carry, 1); break;      /* TST */
+            case 0x9: val = adc_flags(c, 0, ~b, 1, 1); break;      /* NEG */
+            case 0xa: val = 0; adc_flags(c, a, ~b, 1, 1); break;   /* CMP */
+            case 0xb: val = 0; adc_flags(c, a, b, 0, 1); break;    /* CMN */
+            case 0xc: val = a | b; set_nzc(c, val, carry); break;
+            case 0xd: val = a * b; set_nzc(c, val, carry); break;  /* MUL */
+            case 0xe: val = a & ~b; set_nzc(c, val, carry); break;
+            default:  val = ~b; set_nzc(c, val, carry); break;
+            }
+            if (alu != 0x8 && alu != 0xa && alu != 0xb) c->r[rd] = val;
+            c->r[15] = T_NEXT;
+            return INTERP_OK;
+        }
+        if ((op & 0xfc00) == 0x4400) {                     /* 5: hi registers, BX */
+            unsigned kind = (op >> 8) & 3;
+            unsigned rdh = (op & 7) | ((op >> 4) & 8);      /* H1 is bit 7 */
+            unsigned rsh = rs | ((op >> 3) & 8);            /* H2 is bit 6 */
+
+            if (kind == 3) {                                /* BX / BLX */
+                uint32_t t = c->r[(op >> 3) & 0xf];
+
+                if (op & 0x80) {                            /* BLX Rm: the target is ARM */
+                    c->r[14] = (pc + 2) | 1;
+                    c->cpsr &= ~ARM_CPSR_T;
+                    c->r[15] = t & ~3u;
+                } else {
+                    branch_exchange(c, t);
+                }
+                return INTERP_OK;
+            }
+            if (kind == 1) {
+                adc_flags(c, T_R(rdh), ~T_R(rsh), 1, 1);     /* CMP, sets flags */
+            } else if (kind == 0) {
+                c->r[rdh < 15 ? rdh : 15] = T_R(rdh) + T_R(rsh);   /* ADD, no flags */
+            } else if (rdh < 15) {
+                c->r[rdh] = T_R(rsh);                       /* MOV, no flags */
+            }
+            c->r[15] = T_NEXT;
+            return INTERP_OK;
+        }
+        if ((op & 0xf800) == 0x4800) {                     /* 6: LDR Rd,[pc,#imm] */
+            uint32_t addr = ((pc + 4) & ~3u) + (uint32_t)(op & 0xff) * 4;
+
+            c->r[15] = pc;
+            if (mem_read(x, addr, 4, &val)) return INTERP_ERROR;
+            c->r[15] = T_NEXT;
+            if (rd8 == 15) load_pc(c, val);
+            else c->r[rd8] = val;
+            return INTERP_OK;
+        }
+        return INTERP_STOP;
+    case 3: {                                              /* 7/8/9: byte, half, word */
+        unsigned sel = (op >> 9) & 7;                       /* 5000..5fff */
+        int size = (sel == 0 || sel == 4) ? 4 : (sel == 1 || sel == 5) ? 2 : 1;
+        uint32_t addr;
+        int load = sel >= 4, signed_load = sel == 3 || sel == 7;
+
+        if (sel == 3 || sel == 7) size = 1;                 /* LDRSB, LDRSH read a byte/word below */
+        if (sel == 7) size = 2;
+        addr = c->r[(op >> 3) & 7] + c->r[(op >> 6) & 7];
+        c->r[15] = pc;
+        if (load) {
+            if (mem_read(x, addr, size, &val)) return INTERP_ERROR;
+            c->r[15] = T_NEXT;
+            if (signed_load) val = size == 1 ? (uint32_t)(int32_t)(int8_t)val
+                                            : (uint32_t)(int32_t)(int16_t)val;
+            if (rd == 15) load_pc(c, val);
+            else c->r[rd] = val;
+            return INTERP_OK;
+        }
+        if (mem_write(x, addr, size, c->r[rd])) return INTERP_ERROR;
+        c->r[15] = T_NEXT;
+        return INTERP_OK;
+    }
+    default: {
+        unsigned top = op >> 12;
+
+        if (top == 6 || top == 7) {                         /* 8/10: LDR(B)/STR(B) #imm */
+            int byte = top == 7, load = (op >> 11) & 1;
+            uint32_t addr = c->r[(op >> 3) & 7] + (uint32_t)((op >> 6) & 0x1f) * (byte ? 1 : 4);
+
+            c->r[15] = pc;
+            if (load) {
+                if (mem_read(x, addr, byte ? 1 : 4, &val)) return INTERP_ERROR;
+                c->r[15] = T_NEXT;
+                if (rd == 15) load_pc(c, val);
+                else c->r[rd] = val;
+                return INTERP_OK;
+            }
+            if (mem_write(x, addr, byte ? 1 : 4, c->r[rd])) return INTERP_ERROR;
+            c->r[15] = T_NEXT;
+            return INTERP_OK;
+        }
+        if (top == 8) {                                     /* 9: LDRH/STRH #imm */
+            int load = (op >> 11) & 1;
+            uint32_t addr = c->r[(op >> 3) & 7] + (uint32_t)((op >> 6) & 0x1f) * 2;
+
+            c->r[15] = pc;
+            if (load) {
+                if (mem_read(x, addr, 2, &val)) return INTERP_ERROR;
+                c->r[15] = T_NEXT;
+                if (rd == 15) load_pc(c, val);
+                else c->r[rd] = val;
+                return INTERP_OK;
+            }
+            if (mem_write(x, addr, 2, c->r[rd])) return INTERP_ERROR;
+            c->r[15] = T_NEXT;
+            return INTERP_OK;
+        }
+        if (top == 9) {                                     /* 11: LDR/STR [sp,#imm] */
+            int load = (op >> 11) & 1;
+            uint32_t addr = c->r[13] + (uint32_t)(op & 0xff) * 4;
+
+            c->r[15] = pc;
+            if (load) {
+                if (mem_read(x, addr, 4, &val)) return INTERP_ERROR;
+                c->r[15] = T_NEXT;
+                if (rd8 == 15) load_pc(c, val);
+                else c->r[rd8] = val;
+                return INTERP_OK;
+            }
+            if (mem_write(x, addr, 4, c->r[rd8])) return INTERP_ERROR;
+            c->r[15] = T_NEXT;
+            return INTERP_OK;
+        }
+        if (top == 0xa) {                                   /* 12: ADD Rd,pc,#imm */
+            c->r[rd8 < 15 ? rd8 : 15] = ((pc + 4) & ~3u) + (uint32_t)(op & 0xff) * 4;
+            c->r[15] = T_NEXT;
+            return INTERP_OK;
+        }
+        if ((op & 0xfe00) == 0xb400 || (op & 0xfe00) == 0xbc00) {
+            /* 14: PUSH/POP, bit 8 of the 9-bit register list selecting LR or
+             * pc. They share 0xbxxx with the sp adjust below, so they are
+             * decided first: reading push as an sp adjust walks the stack
+             * into the frame it was about to save. */
+            int load = (op & 0xfe00) == 0xbc00;
+            unsigned list = op & 0xff;
+            uint32_t addr = c->r[13], newpc = 0;
+            int wrote_pc = 0;
+
+            c->r[15] = pc;
+            if (load) {
+                for (unsigned i = 0; i < 8; i++) {
+                    if (!((list >> i) & 1)) continue;
+                    if (mem_read(x, addr, 4, &val)) return INTERP_ERROR;
+                    c->r[i] = val;
+                    addr += 4;
+                }
+                if (op & 0x100) {
+                    if (mem_read(x, addr, 4, &newpc)) return INTERP_ERROR;
+                    addr += 4;
+                    wrote_pc = 1;
+                }
+                c->r[13] = addr;
+            } else {
+                unsigned n = 0;
+
+                for (unsigned i = 0; i < 8; i++) n += (list >> i) & 1;
+                n += (op >> 8) & 1;
+                addr -= 4 * n;
+                c->r[13] = addr;
+                for (unsigned i = 0; i < 8; i++) {
+                    if (!((list >> i) & 1)) continue;
+                    if (mem_write(x, addr, 4, c->r[i])) return INTERP_ERROR;
+                    addr += 4;
+                }
+                if (op & 0x100) {
+                    if (mem_write(x, addr, 4, (pc + 2) | 1)) return INTERP_ERROR;
+                }
+            }
+            c->r[15] = T_NEXT;
+            if (wrote_pc) load_pc(c, newpc);
+            return INTERP_OK;
+        }
+        if (top == 0xb) {                                   /* 13: ADD/SUB sp,#imm */
+            uint32_t imm = (uint32_t)(op & 0x7f) * 4;
+
+            c->r[13] = (op & 0x80) ? c->r[13] - imm : c->r[13] + imm;
+            c->r[15] = T_NEXT;
+            return INTERP_OK;
+        }
+        if (top == 0xc) {                                   /* 14: LDMIA/STMIA */
+            unsigned base = (op >> 8) & 7, list = op & 0xff;
+            int load = (op >> 11) & 1;
+            uint32_t addr = c->r[base], newpc = 0;
+            int wrote_pc = 0;
+
+            for (unsigned i = 0; i < 8; i++) {
+                if (!((list >> i) & 1)) continue;
+                c->r[15] = pc;
+                if (load) {
+                    if (mem_read(x, addr, 4, &val)) return INTERP_ERROR;
+                    if (i == 7) { newpc = val; wrote_pc = 1; }
+                    else c->r[i] = val;
+                } else if (mem_write(x, addr, 4, c->r[i])) {
+                    return INTERP_ERROR;
+                }
+                addr += 4;
+            }
+            if (!((list >> base) & 1)) c->r[base] = addr;    /* write-back, unless loaded */
+            c->r[15] = T_NEXT;
+            if (wrote_pc) load_pc(c, newpc);
+            return INTERP_OK;
+        }
+        if (top == 0xd) {                                   /* 15/16: cond branch, SWI */
+            unsigned cond = (op >> 8) & 0xf;
+            int32_t off = (int32_t)(int8_t)(op & 0xff) * 2;
+
+            if (cond == 0xf) {                              /* SWI */
+                x->slow |= SLOW_PRIV;
+                vcpu_take_swi(v, c);
+                return INTERP_OK;
+            }
+            if (cond == 0xe) return INTERP_STOP;            /* undefined in ARMv5T */
+            c->r[15] = (cond_pass((cond << 28) | 0x0a000000u, c->cpsr))
+                       ? (uint32_t)((int32_t)pc + 4 + off) : T_NEXT;
+            return INTERP_OK;
+        }
+        if (top == 0xe) {                                   /* 18: B */
+            int32_t off = ((int32_t)(op << 21)) >> 20;      /* sign-extended 11-bit, in halfwords */
+            c->r[15] = (uint32_t)((int32_t)pc + 4 + off);
+            return INTERP_OK;
+        }
+        /* 19: BL, two halfwords. The first puts the high offset in LR; the
+         * second takes LR back, adds the low offset and leaves the return
+         * address (bit 0 set, still Thumb) in LR. */
+        if ((op & 0xf800) == 0xf000) {
+            c->r[14] = pc + 4 + ((uint32_t)((int32_t)(op << 21) >> 9));
+            c->r[15] = T_NEXT;
+            return INTERP_OK;
+        }
+        if ((op & 0xf800) == 0xf800) {
+            uint32_t target = c->r[14] + (uint32_t)((op & 0x7ff) << 1);
+
+            c->r[14] = (pc + 2) | 1;
+            c->r[15] = target & ~1u;
+            return INTERP_OK;
+        }
+        return INTERP_STOP;
+    }
+    }
+}
+
+/* VPOD_THUMB_TRACE=n prints the first n Thumb instructions with the registers
+ * a decode mistake shows up in first. A Thumb run that walks into data is not
+ * readable from a pc ring alone: the ring says where, not which field was
+ * read wrong. */
+static int interp_thumb_trace = -1;
+
 int interp_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, struct interp_run *run) {
     struct ictx x = { { ibus_read, ibus_write, 0 }, env, env->direct ? env->direct : g_no_direct, c, 0, 0 };
+
+    if (interp_thumb_trace < 0) {
+        const char *e = getenv("VPOD_THUMB_TRACE");
+
+        interp_thumb_trace = e ? atoi(e) : 0;
+    }
     uint32_t n = 0, idle = run->idle;
     int rc = INTERP_OK;
     x.bus.ctx = &x;
     if (!g_cond[0xe]) cond_init();
     run->stop = 0;
     while (n < run->budget) {
-        uint32_t pc = c->r[15], insn;
-        if (c->cpsr & ARM_CPSR_T) { rc = INTERP_STOP; break; }  /* Thumb is not interpreted */
-        if (is_direct(x.direct, pc, 4)) insn = *(const uint32_t *)(uintptr_t)pc;
-        else if (!env->fetch(env->ctx, pc, &insn)) { rc = INTERP_STOP; break; }
+        uint32_t pc = c->r[15], insn = 0;
+        int thumb = (c->cpsr & ARM_CPSR_T) != 0;
+
+        if (thumb) {
+            if (mem_read(&x, pc, 2, &insn)) { rc = INTERP_STOP; break; }
+        } else if (is_direct(x.direct, pc, 4)) {
+            insn = *(const uint32_t *)(uintptr_t)pc;
+        } else if (!env->fetch(env->ctx, pc, &insn)) {
+            rc = INTERP_STOP; break;
+        }
         x.pc = pc;
         x.slow = 0;
         if (interp_pc_ring_on) interp_pc_ring[interp_pc_ring_i++ % INTERP_PC_RING] = pc | (v->mode == VCPU_IRQ);
-        rc = exec(&x, v, insn);
+        if (thumb && interp_thumb_trace && interp_thumb_trace-- > 0) {
+            fprintf(stderr, "  thumb %08" PRIx32 ": %04x r0=%08" PRIx32
+                    " r4=%08" PRIx32 " sp=%08" PRIx32 "\n", pc, insn & 0xffff,
+                    c->r[0], c->r[4], c->r[13]);
+        }
+        rc = thumb ? exec_thumb16(&x, v, (uint16_t)insn) : exec(&x, v, insn);
         if (rc != INTERP_OK) { c->r[15] = pc; break; }
         n++;
         if (x.slow) {
             idle = 0;
-            /* a device write can stop the core, an MSR can unmask an IRQ */
-            if (((x.slow & SLOW_PRIV) && (!env->irq_ready || env->irq_ready(env->ctx))) ||
+            /* A device write or WFI can stop the core; an MSR can unmask an IRQ. */
+            if (((x.slow & SLOW_PRIV) && (!env->irq_ready || env->irq_ready(env->ctx) ||
+                                          (env->need_stop && env->need_stop(env->ctx)))) ||
                 ((x.slow & SLOW_WRITE) && (!env->need_stop || env->need_stop(env->ctx)))) {
                 run->stop = 1;
                 break;

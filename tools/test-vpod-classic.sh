@@ -236,6 +236,54 @@ for img in osos-2.0.5 reprise; do
     mfirst="$mirq/$mpc/$wheel"
 done
 
+# The CFW body carries a payload appended after the stock OS image, and the OS
+# calls into it by absolute branch (bl 0x08b3d788 at 0x0817a88c). The machine
+# places it the way the loader does, so a run past that call has to show the
+# placement, the interrupts that follow and no fetch of the fill the region used
+# to be. The split is a fact of the image, not of the file name: a body that is
+# only the stock OS image must be reported as carrying no payload.
+if [ -f "$cache/reprise.body" ]; then
+    psize=$(wc -c <"$cache/reprise.body")
+    pwant=$((psize - 0xa23d00))
+    set -- --max-insns 18930000 --bootinfo --flat
+    [ -f "$disk" ] && set -- "$@" --disk "$disk"
+    "$tmp/vpod-classic" "$cache/reprise.body" "$@" >"$tmp/payload.out" 2>"$tmp/payload.err" || true
+    pplaced=$(sed -n 's/^vpod: placed \([0-9][0-9]*\) CFW payload bytes at 0x08b3c000.*/\1/p' \
+        "$tmp/payload.err")
+    pirq=$(sed -n 's/^vpod-classic: IRQs taken \([0-9][0-9]*\).*/\1/p' "$tmp/payload.out")
+    pzero=$(sed -n 's/^vpod: first zero instruction at pc \(0x[0-9a-f]*\).*/\1/p' \
+        "$tmp/payload.err")
+    pfault=$(grep -c 'unmapped fetch' "$tmp/payload.err" || true)
+    echo "test-vpod-classic: reprise payload: placed ${pplaced:-none} of $pwant bytes, IRQs ${pirq:-none}, first zero fetch ${pzero:-none}"
+
+    if [ "${pplaced:-0}" != "$pwant" ]; then
+        echo "test-vpod-classic: FAIL the CFW payload was not placed (body has $pwant bytes past 0xa23d00)"
+        fail=1
+    fi
+    if [ -z "$pirq" ] || [ "$pirq" -le 189 ]; then
+        echo "test-vpod-classic: FAIL the run past the payload call took ${pirq:-0} IRQs, no more than the 10 M milestone"
+        fail=1
+    fi
+    if [ "${pfault:-0}" != 0 ]; then
+        echo "test-vpod-classic: FAIL the guest fetched an address the machine does not model"
+        fail=1
+    fi
+    case "$pzero" in
+    0x08b3d788) echo "test-vpod-classic: FAIL the guest still fetched the payload entry as zeros"
+                fail=1 ;;
+    esac
+fi
+
+if [ -f "$cache/osos-2.0.5.body" ]; then
+    set -- --max-insns 18930000 --bootinfo --flat
+    [ -f "$disk" ] && set -- "$@" --disk "$disk"
+    "$tmp/vpod-classic" "$cache/osos-2.0.5.body" "$@" >/dev/null 2>"$tmp/nopayload.err" || true
+    if ! grep -q 'body carries no CFW payload' "$tmp/nopayload.err"; then
+        echo "test-vpod-classic: FAIL the stock body was not recognised as carrying no payload"
+        fail=1
+    fi
+fi
+
 # --bootinfo must actually reach the machine: the block changes the guest's
 # store path, so the same budget must count a different number of unmapped
 # accesses with it than without. A dropped call in main leaves both numbers

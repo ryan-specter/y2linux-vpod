@@ -1,4 +1,4 @@
-/* ARM interpreter for the guest (ARMv5, ARM state).
+/* ARM interpreter for the guest (ARMv5TE, ARM and Thumb state).
  *
  * A trap into the runner costs about 40 us on the target (the vendor
  * kernel logs every signal). After a trap, cpu.c interprets the following
