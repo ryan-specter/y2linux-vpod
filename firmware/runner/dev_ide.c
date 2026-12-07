@@ -19,6 +19,7 @@
  */
 #include "dev.h"
 #include "machine.h"
+#include "media.h"
 #include "rb_root.h"
 #include <stdlib.h>
 #include <string.h>
@@ -154,6 +155,9 @@ static void disk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
     /* Last, so the guest's own .rockbox mapping also covers a sector the guest
      * wrote: the overlay keeps the disk's unswapped form of that sector. */
     rb_root_read(lba, n, buf);
+    /* The movie service learns which movie the guest selected from the
+     * folders and file clusters the guest itself reads (see media.c). */
+    media_disk_read(lba, n, buf);
 }
 
 static void disk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {

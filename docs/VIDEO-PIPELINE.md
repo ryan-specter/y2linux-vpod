@@ -13,51 +13,72 @@ where a host decoder can take over without changing what the panel shows.
 - **Evidence grade:** static, from disassembly and the resource volume's
   files (2026-12-05, Linux workstation), plus live traces: the 2026-12-05
   menu captures (`docs/evidence/media-20261205-141342/`) and the 2026-12-07
-  movie run (`docs/evidence/video-20261207/`). The movie decodes on the host
-  and reaches the panel; the select carries no path, so the host plays the
-  first movie on the tree (see the caveat below).
+  movie runs (`docs/evidence/video-20261207/`). The movie decodes on the host
+  and reaches the panel; the select names a passthru stream, not a file, so the
+  host learns the file from the guest's own disk read (see below).
 
 ## Summary
 
 | Step | Runs on | Evidence | Status in Iridium |
 |---|---|---|---|
 | Videos / Movies menus | ARM (retail UI) | live panel: Videos lists Video Playlists, Movies, Music Videos, Video Podcasts, Video Settings | **works**, but every list is empty |
-| Choosing the file, transport controls | ARM, text commands to the VideoCore | `mp_*` senders below | **partial**: the model answers `mp_selectplay`/`mp_play`/`mp_pause`/`mp_stop`/`mp_get_status`/`mp_get_stats` and resumes after a pause (host-tested), but the guest's row choice is not honored (the host plays the first `.m4v` on the tree) and seek/ff/rewind are accepted no-ops (2026-12-07) |
-| MP4 container demux | ARM keeps atom tables; samples are handed to the VideoCore on request | atom tables `0x1c955c`, `0x1ca110`; `passthruhandler.vll` exports `pds_m_mp_get_frame` | **observed**: the ARM sends `mp_selectplay passthru:0 0` (no path); the host plays the first movie on the card |
+| Choosing the file, transport controls | ARM, text commands to the VideoCore | `mp_*` senders below | **works for the guest's own selection**: the model answers `mp_selectplay`/`mp_play`/`mp_pause`/`mp_stop`/`mp_get_status`/`mp_get_stats`, resumes after a pause (host-tested), and plays the movie the guest opened (`media.c`, 2026-12-07); seek/ff/rewind are accepted no-ops |
+| MP4 container demux | ARM keeps atom tables; samples are handed to the VideoCore on request | atom tables `0x1c955c`, `0x1ca110`; `passthruhandler.vll` exports `pds_m_mp_get_frame` | **observed**: the ARM sends `mp_selectplay passthru:N 0` (a stream index, no path) and then opens the movie; the host plays that file |
 | H.264 / MPEG-4 decode | **VideoCore** (`h264dec.vll`, `mpg4dec.vll`) | resource volume, below | **works through the host**: `podium-video` (FFmpeg/libavcodec) decodes the card's H.264 and sends 320x240 RGB565 frames to the front end (2026-12-07) |
 | Movie audio (AAC) | VideoCore (`aacdec.vll`) | `mp_get_stats audio`, `mp_setvol` | **not yet**: the host decoder emits video only; `mp_setvol` is accepted and the movie is silent |
 | Audio/video sync | VideoCore (`mplayer.vll`) | its stats: `last_frame_time`, `lost_frame_assert_*` | **host clock**: `video_elapsed_ms` feeds `mp_get_status`; the once-playing helper reaches `state=eof` with `elapsed=1133` and the guest restarts the movie, but the guest's own end screen was not captured |
 | Scaling to panel or TV | VideoCore (`mp_region ... mode=letterbox/fill`) | `0x163b98`, `0x164bd0`, `0x1f9354` | **host scaling**: the decoder emits 320x240; the front end scales it to the 480x360 panel; `mp_region` is accepted but not applied |
 | TV out | VideoCore DAC (`display_control %d dac=1 encoding=%d`) | `0x163b98` | not modelled |
 
-**The movie path: measured on 2026-12-07.**
-The Movies list shows seven rows (the seven synced movie files were replaced
-with one
-H.264 Constrained Baseline/AAC clip, 640x360, 34 frames, 1.133 s, md5
-`252755f07d4a08b19fd0fdcf584a8849`) and the card was mounted read-only on the
-player at `/mnt/ipod` (loop offset 16,777,216). Videos -> Movies -> the first
-row gave this trace in `/data/podium/run/runner.log`:
+**The movie selection: measured on 2026-12-07.**
+The card held seven named movies, all H.264 640x360, 3.0 s, visually distinct:
+row 1 (`F03/HQSC.m4v`) is a solid red clip and row 4 (`F08/HQSE.m4v`) is a
+solid blue one (the other five are red). The card was mounted read-only at
+`/mnt/ipod` (loop offset 16,777,216), and the guest ran the runner with md5
+`65fdb50faec97a8bafe628137ce323ed`.
+
+Selecting the **first** row played its own red clip and selecting the
+**fourth** row played its own blue clip, in the same guest session. The runner
+log (`docs/evidence/video-20261207/selection-trace.txt`; panel captures
+`selection-row1-*.png`, `selection-row4-*.png`):
 
 ```
-vc: gencmd "load_application mplayer.vll" -> "task=1"
-vc: held the handover frame after load_application (33x33)
-video: selected "0"
-video: passthru has no path; playing /mnt/ipod/iPod_Control/Music/F17/HQSE.m4v
-podium-video: ... HQSE.m4v: h264 640x360, duration 1133 ms
-video: frame 45 on the panel (320x240, seq 45)
-vc: gencmd "mp_get_status" -> "duration=1133 elapsed=1104 paused=0 state=playing"
+media: guest selected "passthru:0 0"
+video: waiting for the guest's movie read
+vc: gencmd "mp_selectplay passthru:0 0" -> ""
+media: the guest read iPod_Control/Music/F03/HQSC.m4v -> /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v
+video: decoding /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v (pid 13416)
+podium-video: /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v: h264 640x360, duration 3000 ms
+video: frame 1 on the panel (320x240, seq 1)
+
+media: guest selected "passthru:1 0"
+video: waiting for the guest's movie read
+vc: gencmd "mp_selectplay passthru:1 0" -> ""
+media: the guest read iPod_Control/Music/F08/HQSE.m4v -> /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v
+video: decoding /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v (pid 14153)
+podium-video: /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v: h264 640x360, duration 3000 ms
+video: frame 1 on the panel (320x240, seq 1)
 ```
 
-The panel showed the clip (`docs/evidence/video-20261207/retail-movie3.png`),
-the host helper `podium-video` ran as a process, and frames kept arriving. The
-trace is abridged: the select lines are from the first attempt, before the
-fifo fallback; the frames and status are from the run that decoded
-(`docs/evidence/video-20261207/retail-movie3.log.txt`). The `passthru:0 0`
-select carries no path, so `find_movie()` played the **first** movie on the
-tree. The highlighted first row is HQSC and the scan found HQSE (the library
-replaced every row with the same clip), so the picture is the fixture, not the
-selection; a library with distinct movies would play the wrong one. Honoring
-the guest's stream identity is the next step.
+The select payload names a passthru **stream**, not a file: its first number
+rose from 0 to 1 for the second movie played in the session, both rows have
+the same payload shape, and the second number is the start position. The
+identity is therefore the guest's own disk read: the retail player opens the
+movie it chose right after the select, and the host follows the FAT volume
+through the guest's IDE reads (`media.c` records the movie whose first cluster
+is read) and only then starts the decoder. `video_start` arms a short wait
+(300 ms); the guest's read, not the select, starts the film. A guest that
+reads no movie file falls back to the first movie on the mounted tree with an
+explicit log line (`media: the guest opened no movie; falling back to ...`),
+tagged `shortcut:` in `media.c`; that path is not the selection path.
+
+An earlier build with the same parser started the decoder on the select,
+before the guest's read arrived: row 4 played a red first-hit clip (F17) even
+though the guest went on to open the blue F08 file, and the same red picture
+is the before capture `selection-before-fallback.png`. The wait closes that
+race; the trace of the corrected run is the one above. The passthru stream
+number is not used as an identity, and no directory scan decides the file
+when the guest reads one.
 
 The ARM never touches a decoded pixel: it names a passthru stream and polls the
 status, exactly as the decoding table above says. The helper's source is
@@ -194,8 +215,10 @@ The movie run on 2026-12-07 sent, in order: `load_application mplayer.vll`
 (`task=1`), the handover present (33x33, held), `mp_selectplay passthru:0 0`,
 then `mp_get_status` polls. The guest **does not** send `mp_play` after the
 select; the retail player expects the VideoCore to start decoding on the
-select, which is why the host service now starts there too. `mp_stop` arrives
-when the player exits. `audio_enable` is the ARM's, not the movie's.
+select, so the host service arms the decode there and starts it when the
+guest's own movie read arrives (a 300 ms wait, then the tagged fallback).
+`mp_stop` arrives when the player exits. `audio_enable` is the ARM's, not the
+movie's.
 
 ## 3. What Iridium has to provide
 
@@ -238,9 +261,8 @@ when the player exits. `audio_enable` is the ARM's, not the movie's.
    `-video2.png`); the current folder disk reports "Installation incomplete"
    for the selector's Rockbox builds, so PictureFlow and the 3D demos were not
    re-run in this pass.
-6. **Honor the selected movie.** The passthru select identifies a stream, not
-   a file, so the host cannot yet tell which row was chosen. `find_movie()`
-   plays the first movie on the tree; the fixture library hides this because
-   every row is one clip. The passthru handler's stream messages
-   (`pds_m_mp_selectplay`, `pds_m_mp_get_frame`) are the interface that would
-   name it without changing the firmware.
+6. **The retail movie teardown can hang the guest.** After the second movie
+   ended in the 2026-12-07 run, the guest's CPU sat at `0xa0598` with keys
+   ignored (the same class as the photo viewer's exit freeze) although the
+   runner and decoder were healthy. The movie selection is not involved; a
+   recovery path in the runner or a teardown model is open.

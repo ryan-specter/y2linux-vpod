@@ -1,9 +1,12 @@
+#define _GNU_SOURCE
 /*
- * Regression test for the retail mplayer's passthru select: "mp_selectplay
- * passthru:0 0" names no file, so the host movie service plays the first
- * movie in the media tree instead. This checks the discovery, including the
- * one level of iPod_Control/Music/xx subdirectories, and that a tree with no
- * movie is refused.
+ * The movie the guest chose: the retail select names no file ("mp_selectplay
+ * passthru:0 0"), so the identity comes from the guest's own disk reads. This
+ * builds a virtual iPod disk with two movies, feeds the service the sectors
+ * the guest reads when it resolves the path and opens one movie, and checks
+ * that the host plays that file and not the first one on the tree. It also
+ * checks that a folder read or a music file's data is not a movie, the tagged
+ * fallback when no read is seen, and the status clock.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -11,6 +14,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "media.c"
+#include "vdisk.c"
 #include "video.c"
 
 void frameout_send(const uint8_t *p, uint32_t w, uint32_t h, uint32_t s, uint32_t b)
@@ -18,47 +23,139 @@ void frameout_send(const uint8_t *p, uint32_t w, uint32_t h, uint32_t s, uint32_
     (void)p; (void)w; (void)h; (void)s; (void)b;
 }
 
+static struct node *child(struct node *dir, const char *name)
+{
+    for (struct node *c = dir->child; c; c = c->next)
+        if (!strcmp(c->name, name)) return c;
+    return NULL;
+}
+
+static void mkdir_in(const char *parent, const char *name)
+{
+    char p[1024];
+    snprintf(p, sizeof p, "%s/%s", parent, name);
+    assert(mkdir(p, 0755) == 0);
+}
+
 static void put(const char *dir, const char *name)
 {
-    char path[1024];
-    snprintf(path, sizeof path, "%s/%s", dir, name);
-    FILE *f = fopen(path, "wb");
+    char p[1024];
+    snprintf(p, sizeof p, "%s/%s", dir, name);
+    FILE *f = fopen(p, "wb");
     assert(f != NULL);
     fputs("x", f);
     fclose(f);
 }
 
+/* the disk sector holding a folder's or file's first cluster */
+static uint64_t cluster_lba(const struct node *n)
+{
+    return PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors +
+           (uint64_t)(n->first - 2) * vd.spc;
+}
+
+/* one disk read, as the IDE model would serve it to the guest, and what the
+ * movie service sees of it */
+static void feed(uint64_t lba)
+{
+    uint8_t b[512];
+    vdisk_read(lba, 1, b);
+    media_disk_read(lba, 1, b);
+}
+
 int main(void)
 {
-    char root[] = "/tmp/video-find.XXXXXX";
-    assert(mkdtemp(root) != NULL);
-    setenv("PODIUM_MEDIA", root, 1);
+    char base[] = "/tmp/video-find.XXXXXX";
+    assert(mkdtemp(base) != NULL);
+    char disk[1024], ipod[1024], music[1024], f03[1024], f08[1024], fw[1024];
+    char empty[1024], only[1024], deep[1024], deep_f03[1024];
+    snprintf(disk, sizeof disk, "%s/disk", base);
+    snprintf(empty, sizeof empty, "%s/empty", base);
+    snprintf(only, sizeof only, "%s/only", base);
+    snprintf(deep, sizeof deep, "%s/deep", base);
+    assert(mkdir(disk, 0755) == 0);
+    assert(mkdir(empty, 0755) == 0);
+    assert(mkdir(only, 0755) == 0);
+    assert(mkdir(deep, 0755) == 0);
+    snprintf(ipod, sizeof ipod, "%s/iPod_Control", disk);
+    snprintf(music, sizeof music, "%s/Music", ipod);
+    snprintf(f03, sizeof f03, "%s/F03", music);
+    snprintf(f08, sizeof f08, "%s/F08", music);
+    mkdir_in(disk, "iPod_Control");
+    mkdir_in(ipod, "Music");
+    mkdir_in(music, "F03");
+    mkdir_in(music, "F08");
+    put(f03, "HQSC.m4v");
+    put(f08, "HQSE.m4v");
+    put(f08, "song.mp3");
+    snprintf(fw, sizeof fw, "%s/fw.bin", base);
+    FILE *f = fopen(fw, "wb");
+    assert(f != NULL);
+    fputc(0, f);
+    fclose(f);
 
-    char out[1024], path[2048];
-    assert(find_movie(out, sizeof out) < 0);          /* nothing to play */
+    struct vdisk_config cfg = { disk, fw, NULL, NULL, 64ull << 20, 0 };
+    assert(vdisk_open(&cfg) == 0);
+    struct node *ipod_n = child(vd.root, "iPod_Control");
+    struct node *music_n = ipod_n ? child(ipod_n, "Music") : NULL;
+    struct node *f03_n = music_n ? child(music_n, "F03") : NULL;
+    struct node *f08_n = music_n ? child(music_n, "F08") : NULL;
+    struct node *first = f03_n ? child(f03_n, "HQSC.m4v") : NULL;
+    struct node *chosen = f08_n ? child(f08_n, "HQSE.m4v") : NULL;
+    struct node *song = f08_n ? child(f08_n, "song.mp3") : NULL;
+    assert(ipod_n && music_n && f03_n && f08_n && first && chosen && song);
+    assert(strcmp(first->host, chosen->host) != 0);
 
-    put(root, "notes.txt");                           /* not a movie */
-    assert(find_movie(out, sizeof out) < 0);
+    char out[1024];
+    /* no media tree and no read: nothing to play */
+    setenv("PODIUM_MEDIA", empty, 1);
+    media_init();
+    assert(media_serial() == 0);
+    assert(media_file(out, sizeof out) < 0);
 
-    put(root, "clip.mp4");                            /* a movie at the root */
-    assert(find_movie(out, sizeof out) == 0);
-    assert(strstr(out, "/clip.mp4") != NULL);
-    snprintf(path, sizeof path, "%s/clip.mp4", root);
-    unlink(path);
+    /* the guest's own path lookup and open: the MBR, the volume's boot
+     * sector, the root folder, the folders down to the movie, and finally
+     * the movie's first cluster */
+    feed(0);                                                     /* MBR */
+    feed(PART_LBA);                                              /* boot sector */
+    feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors); /* root, cluster 2 */
+    feed(cluster_lba(ipod_n));
+    feed(cluster_lba(music_n));
+    feed(cluster_lba(f08_n));
+    assert(media_file(out, sizeof out) < 0);      /* a folder read is not a movie */
+    feed(cluster_lba(chosen));
+    assert(media_file(out, sizeof out) == 0);
+    assert(strcmp(out, "/mnt/ipod/iPod_Control/Music/F08/HQSE.m4v") == 0);
+    assert(strcmp(out, first->host) != 0);
+    assert(media_serial() > 0);          /* the video service waits on this */
 
-    char sub[1024];                                   /* F03/HQSC.m4v */
-    snprintf(sub, sizeof sub, "%s/F03", root);
-    assert(mkdir(sub, 0755) == 0);
-    put(sub, "HQSC.m4v");
-    assert(find_movie(out, sizeof out) == 0);
+    /* the music file's data in the same folder is not a movie */
+    media_init();
+    feed(0);
+    feed(PART_LBA);
+    feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors);
+    feed(cluster_lba(ipod_n));
+    feed(cluster_lba(music_n));
+    feed(cluster_lba(f08_n));
+    feed(cluster_lba(song));
+    assert(media_file(out, sizeof out) < 0);
+
+    /* the tagged fallback: a guest that read no movie file gets the first
+     * movie on the tree, here a flat one */
+    put(only, "only.mp4");
+    setenv("PODIUM_MEDIA", only, 1);
+    media_init();
+    assert(media_file(out, sizeof out) == 0);
+    assert(strstr(out, "/only.mp4") != NULL);
+
+    /* the fallback also looks one folder deep (iPod_Control/Music/F03) */
+    snprintf(deep_f03, sizeof deep_f03, "%s/F03", deep);
+    mkdir_in(deep, "F03");
+    put(deep_f03, "HQSC.m4v");
+    setenv("PODIUM_MEDIA", deep, 1);
+    media_init();
+    assert(media_file(out, sizeof out) == 0);
     assert(strstr(out, "/F03/HQSC.m4v") != NULL);
-
-    snprintf(path, sizeof path, "%s/HQSC.m4v", sub);
-    unlink(path);
-    rmdir(sub);
-    snprintf(path, sizeof path, "%s/notes.txt", root);
-    unlink(path);
-    rmdir(root);
 
     /* At the end of the film the status clock reports the full duration and
      * does not keep running past it; an idle service reports zero. */
@@ -77,6 +174,10 @@ int main(void)
     assert(video_elapsed_ms() == 1133);
     g_active = 0;
 
+    vdisk_close();
+    char cmd[1200];
+    snprintf(cmd, sizeof cmd, "rm -rf %s", base);
+    assert(system(cmd) == 0);
     puts("test-video-find: ok");
     return 0;
 }

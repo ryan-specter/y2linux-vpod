@@ -1,6 +1,7 @@
 #!/bin/sh
-# The retail mplayer selects passthru:0 0 (no file); the host must find the
-# movie on the media tree. Builds the service's discovery into a host test.
+# The retail mplayer selects passthru:0 0 (no file); the host resolves the
+# movie from the guest's own file read on the virtual disk, with a tagged
+# fallback to the first movie when no read is seen. Builds that into a test.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/test-video-find.XXXXXX")

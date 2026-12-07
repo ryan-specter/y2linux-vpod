@@ -53,8 +53,11 @@ static void allow_page0(void) {
     fclose(f);
 }
 
+#include "media.h"
+
 int main(int argc, char **argv) {
     setbuf(stderr, NULL);
+    media_init();       /* the movie identity's owner: see media.h */
     /* The guest writes its DAC output to stdout when the front end supplies an
      * audio sink. If that sink is closed or replaced (aplay exits, a route is
      * switched), the pipe write raises SIGPIPE; the default action would kill

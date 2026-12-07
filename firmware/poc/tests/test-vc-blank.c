@@ -16,7 +16,8 @@ static int sends;
 
 /* The movie service is exercised by its own test; the handover test needs
  * the model linkable without it. */
-void video_select(const char *p) { (void)p; }
+static char last_select[128];
+void video_select(const char *p) { snprintf(last_select, sizeof last_select, "%s", p); }
 int video_start(void) { return -1; }
 void video_stop(void) {}
 static int stub_paused;
@@ -184,6 +185,11 @@ int main(void)
     assert(video_paused() == 1);
     gencmd("mp_play");
     assert(video_paused() == 0);
+
+    /* The select's payload reaches the video service as the guest sent it;
+     * the service, not the VideoCore model, owns the file identity. */
+    gencmd("mp_selectplay passthru:0 0");
+    assert(strstr(last_select, "passthru:0 0") != NULL);
 
     puts("test-vc-blank: ok");
     return 0;

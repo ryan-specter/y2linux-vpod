@@ -245,6 +245,32 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-07 04:22 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
+  movie-select` taken and released; `/data/podium/guest/runner-y2` and
+  `/data/podium/bin/runner-y2` both md5
+  `65fdb50faec97a8bafe628137ce323ed`): **the movie path plays the movie the
+  guest chose, not the first file on the tree.** The passthru select names a
+  stream, not a file (`passthru:0 0` for row 1 and `passthru:1 0` for row 4 in
+  one session); the identity is the guest's own FAT read through the IDE
+  (`media.c` records the movie whose first cluster the guest reads), and the
+  decode waits up to 300 ms for that read (`video.c`) instead of starting the
+  fallback on the select. One card with a red row 1 (F03/HQSC) and a blue row
+  4 (F08/HQSE) played red for row 1 and blue for row 4 on the panel
+  (`docs/evidence/video-20261207/selection-row1-*.png`,
+  `selection-row4-*.png`); the trace is `selection-trace.txt`, and the earlier
+  race that played F17 red for row 4 is `selection-before-fallback.png`. One
+  owner now: `firmware/runner/media.{c,h}`; `dev_bcm.c`'s `g_mp_file` and
+  `video.c`'s `g_guest`/`resolve()`/`find_movie()` are gone, `dev_ide.c` feeds
+  the media on every disk read and `main.c` initializes it. Tests:
+  `test-vc-blank.sh`, `test-video-find.sh` (a virtual iPod disk fed sector by
+  sector: the F08/HQSE identity from the guest's reads, a folder or music read
+  is not a movie, the tagged fallback, the clock) and the runner cross-build
+  pass. **Not verified:** the movie audio is still silent and the OSD is not
+  composited; after the second movie's end the retail guest sat at `0xa0598`
+  with keys ignored (the same class as the photo viewer's exit freeze, not the
+  selection); the card mount is manual. Player restored: selector on screen,
+  `drive-in-use` present, cable sim removed, card unmounted, mode ipod.
+
 - 2026-12-07 03:45 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
   movie-pause` taken and released; `/data/podium/guest/runner-y2` and
   `/data/podium/bin/runner-y2` both md5

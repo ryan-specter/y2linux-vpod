@@ -1,0 +1,79 @@
+The movie the guest selected, not the first file on the tree
+=============================================================
+
+Runner log, 2026-12-07 04:14-04:15 UTC, /data/podium/run/runner.log,
+guest started from the selector at 04:14, runner-y2 md5
+65fdb50faec97a8bafe628137ce323ed (both /data/podium/guest/runner-y2 and
+/data/podium/bin/runner-y2).
+
+Card: /mnt/ipod, a read-only loop over /dev/mmcblk1p2 at offset 16,777,216.
+Rows, top to bottom (iTunesDB order, names as the guest lists them):
+  row 1  F03/HQSC.m4v  solid red
+  row 2  F05/HQSC.m4v  solid red
+  row 3  F06/HQSC.m4v  solid red
+  row 4  F08/HQSE.m4v  solid blue
+  row 5  F16/HQSE.m4v  solid red
+  row 6  F17/HQSE.m4v  solid red
+  row 7  F18/HQSE.m4v  solid red
+Clips: H.264 640x360, 3.0 s, 3,104 bytes each, made with
+  ffmpeg -f lavfi -i color=c=red:s=640x360:r=30:d=3 -c:v libx264 \
+    -pix_fmt yuv420p -profile:v baseline -level 3.0 -movflags +faststart red.m4v
+and the same with c=blue for blue.m4v.
+
+Row 1 (first row, HQSC), the whole session's first movie:
+
+media: guest selected "passthru:0 0"
+video: waiting for the guest's movie read
+vc: gencmd "mp_selectplay passthru:0 0" -> ""
+media: the guest read iPod_Control/Music/F03/HQSC.m4v -> /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v
+video: decoding /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v (pid 13416)
+podium-video: /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v: h264 640x360, duration 3000 ms
+video: frame 1 on the panel (320x240, seq 1)
+vc: gencmd "mp_get_status" -> "duration=3000 elapsed=105 paused=0 state=playing"
+...
+video: frame 15 on the panel (320x240, seq 15)
+
+Panel: solid red (selection-row1-play.png); the list with the first row
+highlighted is selection-row1-list.png.
+
+Row 4 (HQSE), after Menu back to Movies and three downs:
+
+media: guest selected "passthru:1 0"
+video: waiting for the guest's movie read
+vc: gencmd "mp_selectplay passthru:1 0" -> ""
+media: the guest read iPod_Control/Music/F08/HQSE.m4v -> /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v
+video: decoding /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v (pid 14153)
+podium-video: /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v: h264 640x360, duration 3000 ms
+video: frame 1 on the panel (320x240, seq 1)
+vc: gencmd "mp_get_status" -> "duration=3000 elapsed=124 paused=0 state=playing"
+...
+video: frame 15 on the panel (320x240, seq 15)
+
+Panel: solid blue (selection-row4-play.png); the list with the fourth row
+highlighted is selection-row4-list.png.
+
+What the trace says
+-------------------
+The select payload names a passthru stream, not a file: its first number rose
+from 0 to 1 for the second movie played in the session, both rows have the
+same shape, and the second number is the start position. The file identity is
+the guest's own FAT read through the IDE (media.c): the movie whose first
+cluster is read is the one the host plays. The decoder waits (up to 300 ms) for
+that read, so the select alone cannot pick a file, and no directory scan
+decides when the guest reads one.
+
+Before the wait
+---------------
+An earlier build with the same parser (runner md5 ea26f16fa3cb72ccdf5299f668084d1c,
+same card, row 4 selected at 04:09 UTC) started the decoder on the select; the
+fallback won before the read arrived and the panel showed red:
+
+media: guest selected "passthru:0 0"
+media: the guest opened no movie; falling back to /mnt/ipod/iPod_Control/Music/F17/HQSE.m4v
+video: decoding /mnt/ipod/iPod_Control/Music/F17/HQSE.m4v (pid 2702)
+vc: gencmd "mp_selectplay passthru:0 0" -> ""
+media: the guest read iPod_Control/Music/F08/HQSE.m4v -> /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v
+
+Panel: solid red (selection-before-fallback.png) even though the guest had
+opened the blue F08 file. That excerpt was read from the live log of that
+guest; the next guest start rewrote the file, which is why it is quoted here.

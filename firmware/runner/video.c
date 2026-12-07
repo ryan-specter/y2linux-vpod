@@ -1,20 +1,22 @@
 /* The host movie service: see video.h.
  *
- * podium-video writes 16-byte headers and 320x240 RGB565 frames to a named
- * pipe. They arrive here and go to the app through frameout_send(), which
- * already knows how to carry RGB565. The guest's own presents are skipped
- * while this service owns the panel (bcm_scanout()).
+ * The file identity is media.c's (the movie the guest opened on its disk);
+ * this file decodes that host file. podium-video writes 16-byte headers and
+ * 320x240 RGB565 frames to a named pipe. They arrive here and go to the app
+ * through frameout_send(), which already knows how to carry RGB565. The
+ * guest's own presents are skipped while this service owns the panel
+ * (bcm_scanout()).
  */
 #define _GNU_SOURCE
 #include "video.h"
 #include "frameout.h"
+#include "media.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <dirent.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -31,8 +33,14 @@
 
 static pid_t g_pid = -1;
 static int g_fd = -1, g_active, g_paused, g_eof;
-static char g_guest[512];           /* the path the guest named */
-static char g_file[1024];           /* the resolved host path */
+/* A select is waiting for the guest to open its movie: the retail player
+ * sends mp_selectplay first and reads the file right after (traced), so the
+ * file read, not the select, names the movie. */
+#define PENDING_MS 300
+static int g_pending;
+static int g_pending_serial;
+static long long g_pending_at;
+static char g_file[1024];           /* the host file the media named */
 static char g_fifo[512], g_meta[512];
 static long long g_started, g_paused_at, g_paused_total;
 static int g_duration;
@@ -74,90 +82,11 @@ static int make_fifo(void) {
     return -1;
 }
 
-static int is_movie(const char *name) {
-    const char *dot = strrchr(name, '.');
-    if (!dot) return 0;
-    return !strcasecmp(dot, ".m4v") || !strcasecmp(dot, ".mp4") || !strcasecmp(dot, ".mov");
-}
-
-/* The retail mplayer selects "passthru:0 0": the ARM streams the file through
- * a ring, so no path reaches the host. The same movie sits on the card, so
- * play the first one in the media tree (every test movie is the same clip).
- * One level of subdirectories covers iPod_Control/Music/F03/HQSC.m4v. */
-static int find_movie(char *out, size_t out_len) {
-    const char *roots[] = {
-        getenv("PODIUM_MEDIA"), "/mnt/ipod/iPod_Control/Music",
-        "/data/podium/disk/iPod_Control/Music", "/data/podium/test-media"
-    };
-    for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
-        const char *root = roots[i];
-        if (!root || !*root) continue;
-        DIR *d = opendir(root);
-        if (!d) continue;
-        struct dirent *e;
-        while ((e = readdir(d))) {
-            if (e->d_name[0] == '.') continue;
-            char path[1024];
-            snprintf(path, sizeof path, "%s/%s", root, e->d_name);
-            struct stat st;
-            if (stat(path, &st) != 0) continue;
-            if (S_ISREG(st.st_mode)) {
-                if (is_movie(e->d_name)) {
-                int n = snprintf(out, out_len, "%s", path);
-                if (n > 0 && (size_t)n < out_len) { closedir(d); return 0; }
-            }
-                continue;
-            }
-            if (!S_ISDIR(st.st_mode)) continue;
-            DIR *sub = opendir(path);
-            if (!sub) continue;
-            struct dirent *se;
-            while ((se = readdir(sub))) {
-                if (se->d_name[0] == '.') continue;
-                if (is_movie(se->d_name)) {
-                    int n = snprintf(out, out_len, "%s/%s", path, se->d_name);
-                    if (n > 0 && (size_t)n < out_len) {
-                        closedir(sub); closedir(d);
-                        return 0;
-                    }
-                }
-            }
-            closedir(sub);
-        }
-        closedir(d);
-    }
-    return -1;
-}
-
-/* "iPod_Control:Music:F17:HQSE.m4v", ":/iPod_Control/..." or a full path. */
-static int resolve(const char *guest, char *out, size_t out_len) {
-    char rel[512];
-    size_t n = 0;
-    if (!guest || !*guest) return -1;
-    while (*guest == '"' || *guest == '\'') guest++;
-    for (; *guest && n + 1 < sizeof rel; guest++)
-        rel[n++] = (*guest == ':') ? '/' : *guest;
-    rel[n] = 0;
-    while (n > 1 && rel[n - 1] == '"') rel[--n] = 0;
-    if (rel[0] != '/') memmove(rel + 1, rel, n + 1), rel[0] = '/';
-    const char *roots[] = {
-        getenv("PODIUM_MEDIA"), "/media/internal/music", "/mnt/ipod", "/data/podium/disk", "/media/sd"
-    };
-    for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
-        if (!roots[i] || !*roots[i]) continue;
-        int n = snprintf(out, out_len, "%s%s", roots[i], rel);
-        if (n > 0 && (size_t)n < out_len && access(out, R_OK) == 0) return 0;
-    }
-    /* the same file may sit flat in the test folder */
-    const char *base = strrchr(rel, '/');
-    snprintf(out, out_len, "/data/podium/test-media/%s", base ? base + 1 : rel);
-    return access(out, R_OK) == 0 ? 0 : -1;
-}
-
-void video_select(const char *guest_path) {
+/* The guest's select payload is a passthru stream, not a file; the media
+ * service owns the file identity (see media.h). */
+void video_select(const char *payload) {
     video_stop();
-    snprintf(g_guest, sizeof g_guest, "%s", guest_path ? guest_path : "");
-    fprintf(stderr, "video: selected \"%s\"\n", g_guest);
+    media_select(payload);
 }
 
 static void read_meta(void) {
@@ -175,18 +104,8 @@ static void read_meta(void) {
     }
 }
 
-int video_start(void) {
-    if (g_active) return 0;                 /* already decoding; mp_play resumes it */
-    video_stop();
-    if (resolve(g_guest, g_file, sizeof g_file) < 0) {
-        /* shortcut: the passthru select carries no path, so the first .m4v on
-         * the tree plays; upgrade when the passthru stream identity lands. */
-        if (find_movie(g_file, sizeof g_file) < 0) {
-            fprintf(stderr, "video: cannot find \"%s\" on the host\n", g_guest);
-            return -1;
-        }
-        fprintf(stderr, "video: passthru has no path; playing %s\n", g_file);
-    }
+/* Start the decoder on the file the media named. */
+static int decode_start(void) {
     if (make_fifo() < 0) {
         fprintf(stderr, "video: no writable tmp for the video fifo\n");
         return -1;
@@ -227,7 +146,20 @@ int video_start(void) {
     return 0;
 }
 
+/* The select only arms the wait; decode_start runs when the media names a
+ * file (or the wait ends and the fallback is used). */
+int video_start(void) {
+    if (g_active) return 0;                 /* already decoding; mp_play resumes it */
+    video_stop();
+    g_pending = 1;
+    g_pending_serial = media_serial();
+    g_pending_at = now_ms();
+    fprintf(stderr, "video: waiting for the guest's movie read\n");
+    return 0;
+}
+
 void video_stop(void) {
+    g_pending = 0;
     if (g_pid > 0) {
         kill(g_pid, SIGCONT);
         kill(g_pid, SIGTERM);
@@ -306,6 +238,17 @@ static int take_frame(void) {
 }
 
 void video_poll(void) {
+    if (g_pending) {
+        /* the guest read a movie file after the select, or gave none in time */
+        if (media_serial() != g_pending_serial || now_ms() - g_pending_at >= PENDING_MS) {
+            g_pending = 0;
+            if (media_file(g_file, sizeof g_file) < 0) {
+                fprintf(stderr, "video: no movie to play\n");
+            } else {
+                decode_start();
+            }
+        }
+    }
     if (g_active && g_pid > 0 && !g_duration) read_meta();
     if (g_fd >= 0) {
         for (;;) {

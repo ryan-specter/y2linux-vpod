@@ -209,28 +209,6 @@ static int vc_gencmd_word(const char *cmd, const char *word) {
  * service directly, which is not registered and fails its commands. */
 static int g_vc_app_pending;
 
-/* The file the retail player named with mp_selectplay. */
-static char g_mp_file[512];
-
-/* "mp_selectplay passthru:<file> <n>": the file may contain spaces, so the
- * trailing argument is removed only when it is all digits. */
-static void mp_selectplay(const char *cmd) {
-    const char *p = cmd + strlen("mp_selectplay");
-    while (*p == ' ' || *p == '\t') p++;
-    if (!strncmp(p, "passthru:", 9)) p += 9;
-    while (*p == '"') p++;
-    snprintf(g_mp_file, sizeof g_mp_file, "%s", p);
-    char *end = g_mp_file + strlen(g_mp_file);
-    while (end > g_mp_file && (end[-1] == '"' || end[-1] == ' ')) *--end = 0;
-    char *sp = strrchr(g_mp_file, ' ');
-    if (sp && sp[1]) {
-        char *q = sp + 1;
-        while (*q >= '0' && *q <= '9') q++;
-        if (!*q) *sp = 0;
-    }
-    video_select(g_mp_file);
-}
-
 /* Channel type 1. A known command gets an empty string (success), an
  * unknown command gets the firmware's own error text. Returns the reply
  * length with the NUL. */
@@ -271,10 +249,11 @@ static uint32_t vc_handle_gencmd(const char *cmd, char *reply, uint32_t reply_ma
         g_vc_app_pending = 0;
         video_stop();
     } else if (vc_gencmd_word(cmd, "mp_selectplay")) {
-        /* The retail mplayer starts decoding on the select (it then polls
-         * mp_get_status); mp_play is only a resume there. The host decoder
-         * starts now, so the first status already reads "playing". */
-        mp_selectplay(cmd);
+        /* The retail mplayer sends the select (a passthru stream, no file),
+         * then opens its movie and polls mp_get_status; mp_play is only a
+         * resume there. media.c owns the file identity from the guest's own
+         * read, so the decoder waits for that read and start() arms it. */
+        video_select(cmd + strlen("mp_selectplay"));
         video_start();
     } else if (vc_gencmd_word(cmd, "mp_play")) {
         video_pause(0);                 /* mp_play resumes; the select started it */
@@ -290,6 +269,9 @@ static uint32_t vc_handle_gencmd(const char *cmd, char *reply, uint32_t reply_ma
     } else if (vc_gencmd_word(cmd, "mp_stop")) {
         video_stop();
     } else if (vc_gencmd_word(cmd, "mp_get_status")) {
+        /* The guest's own file read may have landed since the select; the
+         * first status the mplayer sees then already reads "playing". */
+        video_poll();
         snprintf(reply, reply_max, "duration=%d elapsed=%d paused=%d state=%s",
                  video_duration_ms(), video_elapsed_ms(), video_paused(), video_state());
     } else if (vc_gencmd_word(cmd, "mp_get_stats")) {

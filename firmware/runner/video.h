@@ -1,19 +1,23 @@
 /* The host movie service behind the VideoCore media-player commands.
  *
- * The retail player names the stream with "mp_selectplay" and starts
- * decoding on that select (it does not send "mp_play"); the chip's own
- * mplayer.vll would decode it. This model has no
- * VideoCore code, so the runner spawns podium-video (a host decoder built on
- * libavcodec) and sends its frames to the app. See dev_bcm.c for the text
- * commands and podium-video.c for the decoder. */
+ * The retail player sends "mp_selectplay" with a passthru stream and no file
+ * name, then opens its movie; a select therefore only arms the decoder, and
+ * the media service's record of the guest's own file read (media.h) names
+ * what plays. This model has no VideoCore code, so the runner spawns
+ * podium-video (a host decoder built on libavcodec) and sends its frames to
+ * the app. See dev_bcm.c for the text commands and podium-video.c for the
+ * decoder. */
 #ifndef VIDEO_H
 #define VIDEO_H
 #include <stdint.h>
 
-/* Remember the file the guest named (guest path, ":" or "/" separated). */
-void video_select(const char *guest_path);
+/* Remember the guest's mp_selectplay payload; the media service owns the
+ * file identity (see media.h). */
+void video_select(const char *payload);
 
-/* Start decoding the selected file; 0 on success. */
+/* Arm decoding after a select: start when the guest's own movie read names a
+ * file, or after a short wait when it never reads one. 0 unless a decoder is
+ * already running. */
 int video_start(void);
 
 /* Stop the decoder and forget the file. */
