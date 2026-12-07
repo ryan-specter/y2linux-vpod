@@ -1258,6 +1258,8 @@ static int run_radio_ctl(char *const argv[], char *out, size_t cap, int timeout_
     size_t used = 0;
     pid_t pid;
     struct pollfd pfd;
+    struct timespec t0, tn;
+    long remain;
 
     if (!tool) {
         tool = RADIO_CTL_DEFAULT;
@@ -1272,6 +1274,7 @@ static int run_radio_ctl(char *const argv[], char *out, size_t cap, int timeout_
         return -1;
     }
     if (pid == 0) {
+        setpgid(0, 0);                  /* so the deadline also kills a helper */
         close(fds[0]);
         dup2(fds[1], 1);
         close(fds[1]);
@@ -1281,7 +1284,17 @@ static int run_radio_ctl(char *const argv[], char *out, size_t cap, int timeout_
     close(fds[1]);
     pfd.fd = fds[0];
     pfd.events = POLLIN;
-    while (used + 1 < cap && poll(&pfd, 1, timeout_ms) > 0) {
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (;;) {                          /* one deadline for the whole answer */
+        if (used + 1 >= cap) {
+            break;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &tn);
+        remain = (long)timeout_ms - (long)((tn.tv_sec - t0.tv_sec) * 1000) -
+                 (long)((tn.tv_nsec - t0.tv_nsec) / 1000000);
+        if (remain <= 0 || poll(&pfd, 1, (int)remain) <= 0) {
+            break;
+        }
         n = (int)read(fds[0], out + used, cap - 1 - used);
         if (n <= 0) {
             timed_out = 0;
@@ -1291,7 +1304,10 @@ static int run_radio_ctl(char *const argv[], char *out, size_t cap, int timeout_
     }
     close(fds[0]);
     if (timed_out) {
+        kill(-pid, SIGKILL);
         kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+        return -3;                      /* the tool outlasted its deadline */
     }
     waitpid(pid, &status, 0);
     out[used] = 0;
@@ -1398,7 +1414,8 @@ static int32_t radio_data(uint32_t block)
     len = run_radio_ctl(args, out, cap, timeout);
     if (len < 0) {
         const char *err = len == -1 ? "error\tno radio control\n"
-                                    : "error\tradio control failed\n";
+                        : len == -2 ? "error\tradio control failed\n"
+                                    : "error\tradio control timed out\n";
 
         len = (int)strlen(err);
         if ((uint32_t)len > w[4]) {
@@ -1703,6 +1720,32 @@ static int selftest(void)
                 got = radio_data(blk);
                 check("radio: BT_SCAN passes the requested seconds",
                       got == 10 && memcmp(m.dram + 0x3400, "bt-scan 7", 9) == 0);
+
+                /* A tool that fails, and one that hangs: the guest must be
+                 * able to tell either from a tool that is not installed. */
+                f = fopen(fake, "w");
+                if (f) {
+                    const char *msg = "error\tradio control failed\n";
+
+                    fprintf(f, "#!/bin/sh\nexit 1\n");
+                    fclose(f);
+                    ram_write(&m, blk, 4, 2);        /* BT_STATE */
+                    got = radio_data(blk);
+                    check("radio: a tool that fails with no answer says so",
+                          got == (int32_t)strlen(msg) &&
+                          memcmp(m.dram + 0x3400, msg, strlen(msg)) == 0);
+                }
+                f = fopen(fake, "w");
+                if (f) {
+                    const char *msg = "error\tradio control timed out\n";
+
+                    fprintf(f, "#!/bin/sh\nsleep 5\n");
+                    fclose(f);
+                    got = radio_data(blk);
+                    check("radio: a tool that hangs is killed at the deadline",
+                          got == (int32_t)strlen(msg) &&
+                          memcmp(m.dram + 0x3400, msg, strlen(msg)) == 0);
+                }
                 unsetenv("VPOD_RADIO_CTL");
                 remove(fake);
             }
