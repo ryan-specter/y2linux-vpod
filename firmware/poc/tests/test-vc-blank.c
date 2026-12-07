@@ -19,6 +19,7 @@ static int sends;
 static char last_select[128];
 void video_select(const char *p) { snprintf(last_select, sizeof last_select, "%s", p); }
 int video_start(void) { return -1; }
+int video_play(void) { return -1; }
 void video_stop(void) {}
 static int stub_paused;
 void video_pause(int on) { stub_paused = on; }

@@ -158,6 +158,16 @@ int video_start(void) {
     return 0;
 }
 
+/* Resume or replay: mp_play is not a new selection, so the media's last movie
+ * read is the film and the status can report it at once. */
+int video_play(void) {
+    if (g_pending) return 0;                /* the select's wait owns the start */
+    if (g_active) return 0;                 /* paused: video_pause(0) resumes it */
+    video_stop();
+    if (media_current(g_file, sizeof g_file) < 0) return -1;
+    return decode_start();
+}
+
 void video_stop(void) {
     g_pending = 0;
     if (g_pid > 0) {

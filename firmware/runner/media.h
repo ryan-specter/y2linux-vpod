@@ -1,13 +1,16 @@
 /* The movie the host should play: one owner for the file identity.
  *
- * The retail mplayer's select names only a passthru stream
- * ("mp_selectplay passthru:0 0"), so the file is not in the command (traced
- * 2026-12-07: every row sends the same string). The guest does open the movie
- * it chose on its own disk, and the IDE disk reports the sectors it reads
- * (media_disk_read); the first read of a movie file's first cluster is the
- * guest opening that movie. When no such read is seen (a guest that streams
- * without reading its disk), media_file() falls back to the first movie on
- * the media tree and says so in its log.
+ * The retail mplayer's select names only a passthru stream ("mp_selectplay
+ * passthru:0 0"), so the file is not in the command: the first number is the
+ * stream (it rises with each movie played in a session) and the second is the
+ * start position, not a file. The guest does open the movie it chose on its
+ * own disk, and the IDE disk reports the sectors it reads (media_disk_read);
+ * the first read of a movie file's first cluster is the guest opening that
+ * movie. That record is tied to the select: a read from before the select is
+ * not this select's identity, and media_file() then uses the first movie on
+ * the media tree with an explicit log line. The record follows a FAT32
+ * volume; a Mac-formatted (HFS+) volume has no FAT folder table, so its
+ * movies use only that fallback for now.
  */
 #ifndef MEDIA_H
 #define MEDIA_H
@@ -19,7 +22,8 @@
 void media_init(void);
 
 /* Remember the guest's mp_selectplay payload (the passthru stream). This
- * firmware's payload carries no file name; it is logged for the trace. */
+ * firmware's payload carries no file name; it is logged for the trace, and
+ * marks which disk reads can belong to this select. */
 void media_select(const char *payload);
 
 /* The guest read n sectors at lba through the IDE disk. Parse the iPod disk's
@@ -31,9 +35,13 @@ void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf);
  * after a select, because the guest has then opened its movie. */
 int media_serial(void);
 
-/* The host file to play: the last movie the guest read on its disk, or the
- * first movie on the media tree when the guest read none. Returns 0 with out
- * filled, -1 when there is no movie at all. */
+/* The host file for this select: the movie the guest read after the select,
+ * or the first movie on the media tree when it read none after it. Returns 0
+ * with out filled, -1 when there is no movie at all. */
 int media_file(char *out, size_t out_len);
+
+/* The last movie the guest read, for replaying the film that is playing
+ * (mp_play). Returns 0 with out filled, -1 when no movie was ever read. */
+int media_current(char *out, size_t out_len);
 
 #endif

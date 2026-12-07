@@ -245,6 +245,34 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-07 04:55 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
+  movie-proof2` taken and released; `/data/podium/guest/runner-y2` and
+  `/data/podium/bin/runner-y2` md5 `a4b49cfc617d3f1524488a9f7980d8ee`, the
+  audit's media-owner fixes): **the row the guest selects plays its own clip
+  through a fresh read-only volume mount, and the trace names the guest's
+  read.** Row 4 (HQSE) gave the solid blue clip and row 1 (HQSC) the solid
+  red one, captured in
+  `docs/evidence/video-20261207/selection-row{4-blue,1-red}2.png` with the
+  highlighted lists `selection-row{4,1}-list2.png`; the trace is
+  `selection-trace2.txt`. The host path came from a read-only mount of the
+  data volume at `/mnt/ipod` (loop at the 16,777,216-byte offset): the
+  player's own `/media/internal/music` share mount exists only while no iPod
+  system runs (the one-writer rule in `iridium-vpod`'s help), and a share
+  left mounted while the guest wrote could not open a movie the guest
+  listed because its cached directories went stale. The row 1 step carries
+  the identity line (`media: the guest read ...F03...`); the row 4 step's
+  select reached the runner after the guest had already opened F08, so
+  `media_file()` took its tagged fallback (the first movie on the tree,
+  F08). Audit fixes in the worktree: one owner in `media.c` (select-serial
+  guard, host roots including the player's own mount, `PODIUM_MEDIA`,
+  dynamic maps, HFS+ documented), `video_play` for `mp_play`, the dispatch
+  test in `test-video-find.c` (a fake decoder, frame bytes, resume, the
+  stale-read guard) and the `-Wno-format-truncation` note in its script.
+  `test-vc-blank.sh` and `test-video-find.sh` pass; the cross-build is
+  `a4b49...`. **Open:** the automatic read-only reader mount belongs to the
+  conduit's drive lifecycle (`docs/VIDEO-PIPELINE.md` "What remains" 4),
+  and the platform share must not be present while a guest writes.
+
 - 2026-12-07 04:22 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
   movie-select` taken and released; `/data/podium/guest/runner-y2` and
   `/data/podium/bin/runner-y2` both md5

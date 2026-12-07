@@ -80,6 +80,47 @@ race; the trace of the corrected run is the one above. The passthru stream
 number is not used as an identity, and no directory scan decides the file
 when the guest reads one.
 
+**The second run: the audit-fix build (2026-12-07 04:46-04:52 UTC).** The
+same card and the same two clips, with the runner at
+`/data/podium/guest/runner-y2` md5 `a4b49cfc617d3f1524488a9f7980d8ee` (the
+build carrying the audit's media-owner fixes). The player's own vPod share
+mount (`/media/internal/music`) exists only while no iPod system runs (the
+one-writer rule in `iridium-vpod`'s help), so with the guest running the
+host read a fresh read-only mount of the data volume at `/mnt/ipod` (loop
+at the volume's 16,777,216-byte offset, `mount -t vfat -o ro`). Selecting
+row 4, then returning and selecting row 1, gave:
+
+```
+media: guest selected \"passthru:1 0\" (stream, not a file)
+video: waiting for the guest's movie read
+video: decoding /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v (pid 25304)
+podium-video: /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v: h264 640x360, duration 3000 ms
+video: frame 1 on the panel (320x240, seq 1)
+
+media: guest selected \"passthru:2 0\" (stream, not a file)
+video: waiting for the guest's movie read
+media: the guest read iPod_Control/Music/F03/HQSC.m4v -> /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v
+video: decoding /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v (pid 27310)
+podium-video: /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v: h264 640x360, duration 3000 ms
+video: frame 1 on the panel (320x240, seq 1)
+```
+
+The panel showed the row 4 clip's solid blue (`selection-row4-blue2.png`)
+and the row 1 clip's solid red (`selection-row1-red2.png`); the Movies lists
+with the highlighted rows are `selection-row4-list2.png` (HQSE, fourth) and
+`selection-row1-list2.png` (HQSC, first); the trace is
+`docs/evidence/video-20261207/selection-trace2.txt`. The row 1 step is the
+identity path with no fallback: the guest read F03 after the select and the
+host decoded that file. In the row 4 step the guest had opened F08 before
+the select reached the runner (the F08 read is the first run's, after *that*
+select), so `media_file()` took the tagged fallback; the first movie on the
+tree happens to be F08, which is why the picture matched the row while the
+trace line does not name a read for that step. The fallback's limit is the
+one recorded below: it chooses by tree order, not by the guest's request, so
+a library whose first file differs from the selected row depends on the
+guest's read arriving after the select (the first run shows both reads
+arriving after their selects).
+
 The ARM never touches a decoded pixel: it names a passthru stream and polls the
 status, exactly as the decoding table above says. The helper's source is
 `firmware/poc/podium-video.c`; it builds against
@@ -252,10 +293,20 @@ movie's.
    VideoCore; until the host answers them and paints the photo, Center on a
    photo blackens the panel. The slideshow is a separate VideoCore program,
    not the movie path.
-4. **Mount the card automatically.** `video.c` finds `/mnt/ipod` and the
-   folder disk, but the player-side mount is manual today. The conduit owns
-   the drive lifecycle, so the mount belongs there when the card is the guest
-   drive.
+4. **Give the decoder a read-only mount while the guest runs.** The
+   player's own share mount (`/media/internal/music`) is mounted only while
+   no iPod system runs - the one-writer rule - so with a guest running the
+   runner's media roots (`/media/internal/music`, then `/mnt/ipod`, then the
+   folder disk) find nothing until a reader mount exists. The live proof
+   used a manual read-only mount (`losetup -o 16777216 -r /dev/mmcblk1p2`,
+   `mount -t vfat -o ro`) at `/mnt/ipod` while the guest ran; the audit's
+   normal-state check failed on the platform share mount's cached view after
+   the guest's writes, which is the same hazard from the other side (a reader
+   of a volume whose directories the writer changed under it). The conduit
+   owns the drive lifecycle: it should mount the data volume read-only for
+   the decoder when the guest starts and release it when the guest stops, so
+   the host always reads a current view without ever becoming a second
+   writer.
 5. **The Rockbox side.** The Rockbox movie path already rendered
    (`docs/evidence/video-20261207/panel-rockbox-video1.png`,
    `-video2.png`); the current folder disk reports "Installation incomplete"

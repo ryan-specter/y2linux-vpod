@@ -20,6 +20,10 @@ void video_select(const char *payload);
  * already running. */
 int video_start(void);
 
+/* Resume or replay the film that is playing (mp_play): starts immediately
+ * from the media's last movie read, without the select's wait. */
+int video_play(void);
+
 /* Stop the decoder and forget the file. */
 void video_stop(void);
 

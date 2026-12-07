@@ -5,8 +5,10 @@
  * builds a virtual iPod disk with two movies, feeds the service the sectors
  * the guest reads when it resolves the path and opens one movie, and checks
  * that the host plays that file and not the first one on the tree. It also
- * checks that a folder read or a music file's data is not a movie, the tagged
- * fallback when no read is seen, and the status clock.
+ * checks the dispatch: the select only arms a wait, the guest's read starts
+ * the decoder, mp_play replays the record at once, an old record is not a new
+ * select's identity, a folder or music read is not a movie, the tagged
+ * fallback, and the status clock.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -32,14 +34,14 @@ static struct node *child(struct node *dir, const char *name)
 
 static void mkdir_in(const char *parent, const char *name)
 {
-    char p[1024];
+    char p[1200];
     snprintf(p, sizeof p, "%s/%s", parent, name);
     assert(mkdir(p, 0755) == 0);
 }
 
 static void put(const char *dir, const char *name)
 {
-    char p[1024];
+    char p[1200];
     snprintf(p, sizeof p, "%s/%s", dir, name);
     FILE *f = fopen(p, "wb");
     assert(f != NULL);
@@ -63,16 +65,45 @@ static void feed(uint64_t lba)
     media_disk_read(lba, 1, b);
 }
 
+/* A stand-in for podium-video: it writes the duration and one 1x1 RGB565
+ * frame to the fifo, so the video service's dispatch can be checked without
+ * libavcodec. */
+static void write_helper(const char *base)
+{
+    char path[1200];
+    snprintf(path, sizeof path, "%s/helper.sh", base);
+    FILE *f = fopen(path, "w");
+    assert(f != NULL);
+    fputs("#!/bin/sh\n"
+          "printf 'duration_ms=3000\\n' > \"$3\"\n"
+          /* FRAME_MAGIC "IPV1", w=1, h=1, eight unused bytes, one pixel */
+          "printf '\\111\\120\\126\\061\\001\\000\\001\\000\\000\\000\\000\\000\\000\\000\\000\\000\\377\\377' > \"$2\"\n",
+          f);
+    fclose(f);
+    assert(chmod(path, 0755) == 0);
+}
+
+/* Wait for the fake decoder to deliver its frame (or end). */
+static void pump(int times)
+{
+    for (int i = 0; i < times && video_active(); i++) {
+        usleep(10000);
+        video_poll();
+    }
+}
+
 int main(void)
 {
     char base[] = "/tmp/video-find.XXXXXX";
     assert(mkdtemp(base) != NULL);
-    char disk[1024], ipod[1024], music[1024], f03[1024], f08[1024], fw[1024];
-    char empty[1024], only[1024], deep[1024], deep_f03[1024];
+    char disk[1200], ipod[1200], music[1200], f03[1200], f08[1200], fw[1200];
+    char empty[1200], only[1200], deep[1200], deep_f03[1200];
+    char helper[1200], out[1200];
     snprintf(disk, sizeof disk, "%s/disk", base);
     snprintf(empty, sizeof empty, "%s/empty", base);
     snprintf(only, sizeof only, "%s/only", base);
     snprintf(deep, sizeof deep, "%s/deep", base);
+    snprintf(helper, sizeof helper, "%s/helper.sh", base);
     assert(mkdir(disk, 0755) == 0);
     assert(mkdir(empty, 0755) == 0);
     assert(mkdir(only, 0755) == 0);
@@ -93,6 +124,7 @@ int main(void)
     assert(f != NULL);
     fputc(0, f);
     fclose(f);
+    write_helper(base);
 
     struct vdisk_config cfg = { disk, fw, NULL, NULL, 64ull << 20, 0 };
     assert(vdisk_open(&cfg) == 0);
@@ -106,7 +138,6 @@ int main(void)
     assert(ipod_n && music_n && f03_n && f08_n && first && chosen && song);
     assert(strcmp(first->host, chosen->host) != 0);
 
-    char out[1024];
     /* no media tree and no read: nothing to play */
     setenv("PODIUM_MEDIA", empty, 1);
     media_init();
@@ -115,21 +146,26 @@ int main(void)
 
     /* the guest's own path lookup and open: the MBR, the volume's boot
      * sector, the root folder, the folders down to the movie, and finally
-     * the movie's first cluster */
+     * the movie's first cluster. PODIUM_MEDIA is the disk's volume root. */
+    setenv("PODIUM_MEDIA", disk, 1);
+    media_init();
     feed(0);                                                     /* MBR */
     feed(PART_LBA);                                              /* boot sector */
     feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors); /* root, cluster 2 */
     feed(cluster_lba(ipod_n));
     feed(cluster_lba(music_n));
     feed(cluster_lba(f08_n));
-    assert(media_file(out, sizeof out) < 0);      /* a folder read is not a movie */
+    assert(media_serial() == 0);                  /* a folder read is not a movie */
+    assert(media_current(out, sizeof out) < 0);
     feed(cluster_lba(chosen));
     assert(media_file(out, sizeof out) == 0);
-    assert(strcmp(out, "/mnt/ipod/iPod_Control/Music/F08/HQSE.m4v") == 0);
+    assert(strcmp(out, chosen->host) == 0);       /* the URL the host serves */
     assert(strcmp(out, first->host) != 0);
-    assert(media_serial() > 0);          /* the video service waits on this */
+    assert(media_serial() > 0);                   /* the video service waits on this */
+    assert(media_current(out, sizeof out) == 0 && strcmp(out, chosen->host) == 0);
 
     /* the music file's data in the same folder is not a movie */
+    setenv("PODIUM_MEDIA", empty, 1);
     media_init();
     feed(0);
     feed(PART_LBA);
@@ -156,6 +192,60 @@ int main(void)
     media_init();
     assert(media_file(out, sizeof out) == 0);
     assert(strstr(out, "/F03/HQSC.m4v") != NULL);
+
+    /* ---- the dispatch: the select arms a wait, the guest's read starts it ---- */
+    setenv("PODIUM_MEDIA", disk, 1);
+    setenv("PODIUM_VIDEO", helper, 1);
+    setenv("RUNNER_TMP", base, 1);
+    media_init();
+    video_stop();
+    feed(0);
+    feed(PART_LBA);
+    feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors);
+    feed(cluster_lba(ipod_n));
+    feed(cluster_lba(music_n));
+    feed(cluster_lba(f08_n));
+    video_select("passthru:0 0");
+    video_start();
+    assert(!video_active());                      /* the select alone plays nothing */
+    video_poll();
+    assert(!video_active());
+    feed(cluster_lba(chosen));                    /* the guest opens its movie */
+    video_poll();                                 /* the read: decode_start */
+    assert(video_active());
+    assert(strstr(g_file, "iPod_Control/Music/F08/HQSE.m4v") != NULL);
+    pump(100);
+    assert(video_frames() >= 1);                  /* the frame reached the app */
+    assert(video_duration_ms() == 3000);          /* the helper's meta */
+    video_stop();
+
+    /* ---- mp_play replays the record at once, without the select's wait ---- */
+    assert(video_play() == 0);
+    assert(video_active());
+    assert(strstr(g_file, "iPod_Control/Music/F08/HQSE.m4v") != NULL);
+    video_stop();
+
+    /* ---- an old record is not this select's identity ----
+     * The guest read F08, then a later select (passthru:1) has no read of its
+     * own: the service must use the tagged fallback (the only.mp4 here, so the
+     * assertion cannot confuse it with F08), not play F08 again. */
+    setenv("PODIUM_MEDIA", only, 1);
+    media_init();
+    feed(0);
+    feed(PART_LBA);
+    feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors);
+    feed(cluster_lba(ipod_n));
+    feed(cluster_lba(music_n));
+    feed(cluster_lba(f08_n));
+    feed(cluster_lba(chosen));                    /* the old record: serial 1 */
+    video_select("passthru:1 0");                 /* this select is at serial 1 */
+    video_start();
+    g_pending_at -= PENDING_MS;                   /* the wait ends with no read */
+    video_poll();
+    assert(video_active());
+    assert(strstr(g_file, "F08/HQSE.m4v") == NULL);   /* not the stale record */
+    assert(strstr(g_file, "/only.mp4") != NULL);      /* the tagged fallback */
+    video_stop();
 
     /* At the end of the film the status clock reports the full duration and
      * does not keep running past it; an idle service reports zero. */

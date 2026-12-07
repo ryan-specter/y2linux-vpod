@@ -256,8 +256,10 @@ static uint32_t vc_handle_gencmd(const char *cmd, char *reply, uint32_t reply_ma
         video_select(cmd + strlen("mp_selectplay"));
         video_start();
     } else if (vc_gencmd_word(cmd, "mp_play")) {
-        video_pause(0);                 /* mp_play resumes; the select started it */
-        video_start();
+        /* A resume or a replay of the film that is playing, not a new
+         * selection: the media's last read is the file. */
+        video_pause(0);
+        video_play();
     } else if (vc_gencmd_word(cmd, "mp_pause")) {
         /* mp_pause 1 pauses, mp_pause 0 resumes; no argument toggles, as the
          * retail mplayer's own "already suspended"/"not suspended" errors do. */
