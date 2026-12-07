@@ -76,7 +76,7 @@ else
     # A check that silently stops running would otherwise be invisible: the
     # disk pass adds eight checks (the FAT32 read, the width reads, the write
     # checks and the sector-boundary cases), so its floor is higher.
-    if [ -n "$disk" ]; then min=55; else min=47; fi
+    if [ -n "$disk" ]; then min=58; else min=50; fi
     if [ "$checks" -lt "$min" ]; then
         echo "test-vpod-classic: FAIL self-test ran $checks checks, expected at least $min"
         fail=1
@@ -367,11 +367,14 @@ if [ -f "$cache/reprise.body" ]; then
 
     # Where the guest executes, and which interrupts it services, decide whether
     # the run is doing device work or only answering the tick. This image
-    # enables VIC0 lines 0,1,2,3,8,16,17,21,23,24,29 and only line 8 (the 2 kHz
-    # timer) ever has a source behind it; line 18, which an older note called
-    # the render pump, is not enabled at all, so servicing it would mean the
-    # machine had invented an event. The engine block the guest does drive is
-    # polled from 0x083621b4, and that pc is the coverage evidence.
+    # enables VIC0 lines 0,1,2,3,8,16,17,21,23,24,29. Three have a source behind
+    # them and each one is the guest's own doing: line 8 is the 2 kHz timer,
+    # line 23 is the click-wheel controller's packet-ready, and line 21 is
+    # I2C0's byte interrupt, which fires only while the PMU transfer the boot
+    # starts is in flight. Line 18, which an older note called the render pump,
+    # is not enabled at all, so servicing it would mean the machine had invented
+    # an event. The engine block the guest does drive is polled from
+    # 0x083621b4, and that pc is the coverage evidence.
     wlines=$(grep -c '^vpod-classic: IRQ line' "$tmp/idle.out" || true)
     wline18=$(grep -c '^vpod-classic: IRQ line 18' "$tmp/idle.out" || true)
     wline8=$(awk '/^vpod-classic: IRQ line 8/{print $NF}' "$tmp/idle.out")
@@ -380,7 +383,8 @@ if [ -f "$cache/reprise.body" ]; then
     wengwr=$(sed -n 's/^  0x3c600000  4B write *[0-9][0-9]*  first pc \(0x[0-9a-f]*\).*/\1/p' \
         "$tmp/idle.out" | head -1)
     wline23=$(awk '/^vpod-classic: IRQ line 23/{print $NF}' "$tmp/idle.out")
-    echo "test-vpod-classic: reprise events: IRQ lines serviced ${wlines:-none} (line 8 ${wline8:-none}, wheel 23 ${wline23:-0}), engine reads ${weng:-none} from ${wengrd:-none}, engine writes from ${wengwr:-none}"
+    wline21=$(awk '/^vpod-classic: IRQ line 21/{print $NF}' "$tmp/idle.out")
+    echo "test-vpod-classic: reprise events: IRQ lines serviced ${wlines:-none} (line 8 ${wline8:-none}, I2C0 21 ${wline21:-0}, wheel 23 ${wline23:-0}), engine reads ${weng:-none} from ${wengrd:-none}, engine writes from ${wengwr:-none}"
 
     wcmd=$(sed -n 's/^  0x3c20001c  4B write *\([0-9][0-9]*\)  first pc \(0x[0-9a-f]*\).*/\2/p' \
         "$tmp/idle.out" | head -1)
@@ -392,8 +396,14 @@ if [ -f "$cache/reprise.body" ]; then
         echo "test-vpod-classic: FAIL VIC0 line 23 (click-wheel controller) was never serviced, so the wheel model never reached its packet-ready condition"
         fail=1
     fi
-    if [ "${wlines:-0}" -gt 2 ]; then
-        echo "test-vpod-classic: FAIL ${wlines} interrupt lines were serviced; only the tick (8) and the wheel (23) have a source behind them in this image"
+    if [ "${wline21:-0}" -lt 100 ]; then
+        echo "test-vpod-classic: FAIL VIC0 line 21 (I2C0) was serviced ${wline21:-0} times; the PMU transfer the boot opens is not completing"
+        fail=1
+    fi
+    wbad=$(grep '^vpod-classic: IRQ line' "$tmp/idle.out" |
+        awk '$4 != 8 && $4 != 21 && $4 != 23 {print $4}' | sort -u | tr '\n' ' ')
+    if [ -n "${wbad:-}" ]; then
+        echo "test-vpod-classic: FAIL interrupt line(s) ${wbad}were serviced; only the tick (8), I2C0 (21) and the wheel (23) have a source behind them in this image"
         fail=1
     fi
     if [ "${wline18:-0}" != 0 ]; then

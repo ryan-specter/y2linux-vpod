@@ -115,6 +115,13 @@
 #define CLK_BASE       0x3C500000u
 #define I2C0_BASE      0x3C600000u
 #define GPIO_BASE      0x3CF00000u
+/* The board's media-present strap: GPIO pin 86 is group 10 (base +0x140),
+ * PDAT bit 6 (+0x04). The OS's mount decision reads it at 0x080aeca4; with a
+ * drive attached it must read 1 or the volume is never mounted and the user
+ * interface never starts. What the pin is wired to on the real board is
+ * undetermined; what the firmware requires is that it follow the drive. */
+#define GPIO_MEDIA_ADDR (10u * 0x20u + 0x04u)
+#define GPIO_MEDIA_BIT  6
 #define RTC_BASE       0x3D200000u
 
 #define ATA_BASE       0x38700000u
@@ -159,7 +166,11 @@
 #define ATA_CMD_STOP   0x02u
 
 /* PCF50635 registers used before the display comes up. */
-#define PMU_GPIOSTAT   0x87
+#define PMU_INT1       0x02u
+#define PMU_INT6       0x85u
+#define PMU_GPIOSTAT   0x87u
+#define PMU_OOCSTAT    0x12u
+#define PMU_MBCS1      0x4bu
 #define PMU_ADCC1      0x54
 #define PMU_ADCS1      0x55
 #define PMU_ADCS2      0x56
@@ -227,6 +238,8 @@ struct classic {
     uint32_t iiccon, iicstat, iicadd, iicds, iicstat2, iicunk14, iicunk18;
     int i2c_busy, i2c_addr_pending, i2c_reg_pending, i2c_read_mode;
     int i2c_byte_done;
+    /* A started byte is not the same thing as a finished one; see i2c_arm. */
+    int i2c_armed, i2c_addr_ev;
     uint8_t i2c_dev, i2c_reg;
     uint8_t pmu[256];
 
@@ -502,6 +515,7 @@ static int ram_write(struct classic *c, uint32_t a, int size, uint32_t v)
  * and the caller reports the instruction and its pc). */
 static uint32_t vic_irq(struct classic *c);
 static void timer_advance(struct classic *c, uint32_t insns);
+static void i2c_deliver(struct classic *c);
 static void wfi_sleep(struct classic *c);
 
 static int cp15_op(void *ctx, struct arm_cpu *c, uint32_t insn)
@@ -787,6 +801,7 @@ static void vic_write(struct classic *c, int which, uint32_t off, uint32_t val,
 
 static void timer_advance(struct classic *c, uint32_t insns)
 {
+    i2c_deliver(c);
     /* One guest instruction is one CPU cycle. Treat the core as 80 MHz and
      * the timer ECLK as 12 MHz: 3 timer ticks per 20 instructions, kept as a
      * fraction so short batches do not lose time. */
@@ -946,8 +961,25 @@ static void timer_write(struct classic *c, uint32_t off, uint32_t val,
 
 static void i2c_byte(struct classic *c);
 
+static uint32_t pmu_rc[256], pmu_wc[256];
+
+static void pmu_trace(const char *what, uint8_t reg, uint8_t val)
+{
+    static int on = -1, n;
+
+    if (on < 0) {
+        on = getenv("VPOD_PMU_TRACE") != NULL;
+    }
+    if (on && n < 64) {
+        fprintf(stderr, "vpod: pmu: %s 0x%02x = 0x%02x\n", what, reg, val);
+        n++;
+    }
+}
+
 static void pmu_write(struct classic *c, uint8_t reg, uint8_t val)
 {
+    pmu_wc[reg]++;
+    pmu_trace("write", reg, val);
     c->pmu[reg] = val;
     if (reg == PMU_ADCC1 && (val & 1)) {
         c->pmu[PMU_ADCS1] = (PMU_ADC_BATTERY >> 2) & 0xff;
@@ -956,35 +988,119 @@ static void pmu_write(struct classic *c, uint8_t reg, uint8_t val)
     }
 }
 
+/* What a PMU register reads as. The chip's interrupt status registers clear
+ * when read (that is what drops its interrupt line), the hold switch reads
+ * open, and the on/off-controller status reads healthy: Apple's power manager
+ * polls 0x12 and software-resets the machine when BATOK/SYSOK are clear, so a
+ * plain register file boot-loops. Values from the PCF5063x register map. */
+static uint8_t pmu_read(struct classic *c, uint8_t reg)
+{
+    pmu_rc[reg]++;
+    uint8_t v = c->pmu[reg];
+
+    switch (reg) {
+    case PMU_INT1: case 0x03: case 0x04: case 0x05: case 0x06:
+    case PMU_INT6: case 0x86:
+        c->pmu[reg] = 0;
+        break;
+    case PMU_GPIOSTAT:
+        v = 0x02;                    /* GPIO2: hold switch open */
+        break;
+    case PMU_OOCSTAT:
+        v = 0xe1;                    /* ONKEY|SYSOK|BATOK|TMPOK */
+        break;
+    case PMU_MBCS1:
+        v = 0x00;                    /* on battery, no charger */
+        break;
+    }
+    return v;
+}
+
+/* A byte on the wire takes time, and that is not cosmetic: both drivers write
+ * IICDS, start the byte with IICCON bit 4, and only then retire the previous
+ * interrupt by writing IICSTAT2. A byte that finished the instant it started
+ * has that fresh interrupt wiped by the driver's own acknowledge and the
+ * transfer stops for ever. So the event lands at the next timer tick, after
+ * the batch that started it. */
+static void i2c_arm(struct classic *c)
+{
+    c->i2c_armed = 1;
+}
+
+/* The line is IICCON[13:8] AND IICSTAT2[13:8], re-evaluated on every write to
+ * either -- START and STOP are interrupt sources too, and a driver that waits
+ * for the STOP interrupt never wakes if only byte events raise it. */
+static void i2c_update_irq(struct classic *c)
+{
+    if (c->iiccon & c->iicstat2 & 0x3f00u) {
+        vic_raise(c, 0, 21);
+    }
+}
+
+static void i2c_deliver(struct classic *c)
+{
+    if (!c->i2c_armed) {
+        return;
+    }
+    c->i2c_armed = 0;
+    c->i2c_byte_done = 1;
+    c->iicstat2 |= 0x100;            /* byte transferred */
+    if (c->i2c_addr_ev) {
+        c->iicstat2 |= 0x1000;       /* START went out */
+        c->i2c_addr_ev = 0;
+    }
+    i2c_update_irq(c);
+}
+
 static void i2c_start(struct classic *c, int read)
 {
     c->i2c_read_mode = read;
     c->i2c_addr_pending = 1;
     c->i2c_busy = 1;
     c->i2c_byte_done = 0;
-    c->iicstat2 |= 0x1000 | 0x100;
     c->iicstat &= ~1u;                  /* ACK */
     i2c_byte(c);                        /* the address is clocked on START */
+    c->i2c_addr_ev = 1;
+    i2c_arm(c);
 }
 
 static void i2c_stop(struct classic *c)
 {
     c->i2c_busy = 0;
+    c->i2c_armed = 0;
     c->iicstat &= ~0x20u;
-    c->iicstat2 |= 0x2000 | 0x100;
+    c->iicstat2 |= 0x2000;              /* STOP */
+    c->i2c_byte_done = 0;
 }
 
-/* One byte clocked by the guest: IICDS is the byte. */
+/* One byte clocked by the guest: IICDS is the byte. VPOD_I2C_TRACE prints the
+ * first 48 of them with the phase the model thinks it is in, which is how a
+ * pointer that has slipped is told from a driver that sends something else. */
+static void i2c_trace_byte(struct classic *c, uint8_t data, const char *phase)
+{
+    static int on = -1, n;
+
+    if (on < 0) {
+        on = getenv("VPOD_I2C_TRACE") != NULL;
+    }
+    if (on && n < 48) {
+        fprintf(stderr, "vpod: i2c: %s 0x%02x (dev 0x%02x reg 0x%02x)\n",
+                phase, data, c->i2c_dev, c->i2c_reg);
+        n++;
+    }
+}
+
 static void i2c_byte(struct classic *c)
 {
     uint8_t data = (uint8_t)c->iicds;
+
+    i2c_trace_byte(c, data, c->i2c_addr_pending ? "addr" :
+                   (c->i2c_read_mode ? "read" : "data"));
 
     if (c->i2c_addr_pending) {
         c->i2c_dev = (uint8_t)(data >> 1);
         c->i2c_addr_pending = 0;
         c->i2c_reg_pending = !c->i2c_read_mode;
-        c->i2c_byte_done = 1;
-        c->iicstat2 |= 0x100;
         return;
     }
     if (!c->i2c_read_mode) {
@@ -992,8 +1108,6 @@ static void i2c_byte(struct classic *c)
             /* first byte after a write address: the register index */
             c->i2c_reg_pending = 0;
             c->i2c_reg = data;
-            c->i2c_byte_done = 1;
-            c->iicstat2 |= 0x100;
             return;
         }
         if (c->i2c_dev == 0x73) {
@@ -1001,17 +1115,15 @@ static void i2c_byte(struct classic *c)
             c->i2c_reg++;
         }
         /* the codec accepts writes; nothing in it is modelled yet */
-        c->i2c_byte_done = 1;
-        c->iicstat2 |= 0x100;
         return;
     }
     if (c->i2c_dev == 0x73) {
-        c->iicds = c->pmu[c->i2c_reg++];
+        c->iicds = pmu_read(c, c->i2c_reg);
+        pmu_trace("read ", (uint8_t)c->i2c_reg, (uint8_t)c->iicds);
+        c->i2c_reg++;
     } else {
         c->iicds = 0;
     }
-    c->i2c_byte_done = 1;
-    c->iicstat2 |= 0x100;
 }
 
 static uint32_t i2c_read(struct classic *c, uint32_t off)
@@ -1040,7 +1152,9 @@ static void i2c_write(struct classic *c, uint32_t off, uint32_t val)
         if (val & 0x10) {
             c->i2c_byte_done = 0;
             i2c_byte(c);
+            i2c_arm(c);
         }
+        i2c_update_irq(c);
         break;
     case IICSTAT: {
         uint32_t mode = val & 0xf0u;
@@ -1050,6 +1164,7 @@ static void i2c_write(struct classic *c, uint32_t off, uint32_t val)
             if (c->i2c_busy) {
                 i2c_stop(c);
             }
+            i2c_update_irq(c);
             break;
         }
         switch (mode) {
@@ -1511,8 +1626,11 @@ static void panel_params(struct classic *c)
     c->panel.phase = 0;
 }
 
+static uint64_t panel_cmds, panel_pixels;
+
 static void panel_cmd(struct classic *c, uint8_t cmd)
 {
+    panel_cmds++;
     c->panel.cmd = cmd;
     c->panel.npar = 0;
 
@@ -1544,6 +1662,7 @@ static void panel_cmd(struct classic *c, uint8_t cmd)
 
 static void panel_data(struct classic *c, uint32_t val)
 {
+    panel_pixels++;
     if (c->panel.phase == 1) {
         if (c->panel.npar < c->panel.want) {
             c->panel.par[c->panel.npar++] = (uint8_t)(val & 0xffu);
@@ -1670,6 +1789,9 @@ static int dev_read(uint32_t a, int size, uint32_t *out)
     } else if (a >= GPIO_BASE && a < GPIO_BASE + 0x1000) {
         r = reg_slot(&m, a, 1);
         v = r ? r->val : 0;
+        if (a - GPIO_BASE == GPIO_MEDIA_ADDR && m.disk >= 0) {
+            v |= 1u << GPIO_MEDIA_BIT;
+        }
         handled = 1;
     } else if (a >= RTC_BASE && a < RTC_BASE + 0x1000) {
         r = reg_slot(&m, a, 1);
@@ -1839,6 +1961,20 @@ static int dev_write(uint32_t a, int size, uint32_t val)
         }
         handled = 1;
     } else if (a >= LCD_BASE && a < LCD_BASE + 0x1000) {
+        /* VPOD_LCD_TRACE names the first register writes to the panel's block.
+         * Which offset carries a command is what says whether the model is
+         * listening on the port this build actually uses. */
+        static int lcd_tr = -1, lcd_n;
+
+        if (lcd_tr < 0) {
+            lcd_tr = getenv("VPOD_LCD_TRACE") != NULL;
+        }
+        if (lcd_tr && lcd_n < 32) {
+            fprintf(stderr, "vpod: lcd: write +0x%02" PRIx32 " = 0x%08" PRIx32
+                    " at pc 0x%08" PRIx32 "\n", a - LCD_BASE, val,
+                    cur_cpu ? cur_cpu->r[15] : 0);
+            lcd_n++;
+        }
         off = a - LCD_BASE;
         if (off == 0x04u) {
             panel_cmd(&m, (uint8_t)(val & 0xffu));
@@ -1851,6 +1987,21 @@ static int dev_write(uint32_t a, int size, uint32_t val)
         }
         handled = 1;
     } else if (a >= LCD_WIN_BASE && a < LCD_WIN_BASE + LCD_WIN_SIZE) {
+        /* VPOD_DISP_TRACE names the first writes to the display engine: the
+         * panel's command port is one path to the screen, this register block
+         * is the other, and a boot that uses only this one paints nothing in a
+         * model that captures only the first. */
+        static int disp_tr = -1, disp_n;
+
+        if (disp_tr < 0) {
+            disp_tr = getenv("VPOD_DISP_TRACE") != NULL;
+        }
+        if (disp_tr && disp_n < 24) {
+            fprintf(stderr, "vpod: disp: write 0x%08" PRIx32 " = 0x%08" PRIx32
+                    " at pc 0x%08" PRIx32 "\n", a, val,
+                    cur_cpu ? cur_cpu->r[15] : 0);
+            disp_n++;
+        }
         handled = 1;
     } else if ((a >= CLK_BASE && a < CLK_BASE + 0x1000) ||
                (a >= GPIO_BASE && a < GPIO_BASE + 0x1000) ||
@@ -2124,8 +2275,16 @@ static int is_device(uint32_t a)
            (a >= RTC_BASE && a < RTC_BASE + 0x1000);
 }
 
+/* Executed-code coverage, 4 KiB pages of the 0x0800_0000 image. A boot that is
+ * spinning re-executes the same pages; a boot that is moving executes new ones.
+ * One OR per fetch, and only inside the image window. */
+static uint8_t cov_page[4096];
+
 static int fetch(void *ctx, uint32_t pc, uint32_t *word)
 {
+    if (pc >= 0x08000000u && pc < 0x09000000u) {
+        cov_page[(pc - 0x08000000u) >> 12] = 1;
+    }
     uint32_t v = 0;
 
     (void)ctx;
@@ -2712,29 +2871,44 @@ static int selftest(void)
     }
 
     /* I2C: write the PMU hold-switch register, then read it back. The address
-     * is clocked by START, as on the controller; IICDS is loaded first. */
+     * is clocked by START, as on the controller; IICDS is loaded first. The
+     * byte's completion is an event, not part of the write that starts it: the
+     * two drivers retire the previous interrupt after starting the next byte,
+     * so a transfer that finished on the write would be wiped by that
+     * acknowledge. timer_advance() is where the event lands. */
+    check("i2c: IICCON inherits the bootrom's 0x184",
+          (i2c_read(&m, IICCON) & ~0x10u) == 0x184);
     i2c_write(&m, IICDS, 0x73 << 1);
     i2c_write(&m, IICSTAT, 0xf0);        /* START, transmit */
-    check("i2c: address byte reports done", (i2c_read(&m, IICCON) & 0x10) != 0);
+    check("i2c: a started byte is not done before the tick",
+          (i2c_read(&m, IICCON) & 0x10) == 0);
+    timer_advance(&m, 0);
+    check("i2c: the address byte reports done", (i2c_read(&m, IICCON) & 0x10) != 0);
+    check("i2c: the byte interrupt reaches VIC0 line 21",
+          (i2c_read(&m, IICSTAT2) & 0x100) != 0 && (m.raw[0] & (1u << 21)) != 0);
     i2c_write(&m, IICDS, 0x87);
     i2c_write(&m, IICCON, 0x10);         /* register index */
+    timer_advance(&m, 0);
     i2c_write(&m, IICDS, 0x02);
     i2c_write(&m, IICCON, 0x10);         /* data */
+    timer_advance(&m, 0);
     check("i2c: PMU register 0x87 takes the write", m.pmu[0x87] == 0x02);
-    check("i2c: byte-done is visible and clearable",
-          (i2c_read(&m, IICSTAT2) & 0x100) != 0);
     i2c_write(&m, IICSTAT2, 0x100);
     check("i2c: IICSTAT2 acknowledges the clear",
           (i2c_read(&m, IICSTAT2) & 0x100) == 0);
     i2c_write(&m, IICSTAT, 0xd0);        /* STOP */
     i2c_write(&m, IICDS, 0x73 << 1);     /* select the register again */
     i2c_write(&m, IICSTAT, 0xf0);
+    timer_advance(&m, 0);
     i2c_write(&m, IICDS, 0x87);
     i2c_write(&m, IICCON, 0x10);
+    timer_advance(&m, 0);
     i2c_write(&m, IICSTAT, 0xd0);
     i2c_write(&m, IICDS, (0x73 << 1) | 1);
     i2c_write(&m, IICSTAT, 0xb0);        /* START, receive */
+    timer_advance(&m, 0);
     i2c_write(&m, IICCON, 0x10);         /* clock the data byte out */
+    timer_advance(&m, 0);
     check("i2c: PMU register 0x87 reads back", i2c_read(&m, IICDS) == 0x02);
     i2c_write(&m, IICSTAT, 0x90);        /* STOP */
 
@@ -2961,6 +3135,12 @@ static int selftest(void)
     check("bootinfo: 0x2203ff1c points at SysInfo", v == 0x2203fe00u);
 
     printf("selftest: %s (%d failed)\n", self_fail ? "FAIL" : "PASS", self_fail);
+    /* The media strap: a machine with a drive attached must answer the mount
+     * decision's pin as present, and one without as absent. */
+    bus_read(&m, GPIO_BASE + GPIO_MEDIA_ADDR, 4, &v);
+    check("gpio: media-present follows the drive",
+          ((v >> GPIO_MEDIA_BIT) & 1u) == (m.disk >= 0 ? 1u : 0u));
+
     /* The panel: a 2x2 window driven through the same command and data ports
      * the retail driver uses must land in the image and complete a frame.
      * The status ports are checked with it, because a busy bit that never
@@ -3134,6 +3314,45 @@ static void report(void)
      * the first number that tells whether the two are running the same boot
      * path; it is reported whether or not the guest gets far. */
     printf("vpod-classic: IRQs taken %" PRIu64 "\n", m.irqs);
+    /* Did the guest ever address the panel at all? A boot that never sends a
+     * command is not the same failure as one that draws into a pipe we do not
+     * capture, and the counts separate the two. */
+    printf("vpod-classic: panel %" PRIu64 " commands, %" PRIu64 " pixel writes\n",
+           panel_cmds, panel_pixels);
+    {
+        int i, pass;
+
+        /* Which PMU registers the boot actually polls, most first. */
+        for (pass = 0; pass < 8; pass++) {
+            int best = -1;
+            uint32_t bestn = 0;
+
+            for (i = 0; i < 256; i++) {
+                if (pmu_rc[i] + pmu_wc[i] > bestn) {
+                    bestn = pmu_rc[i] + pmu_wc[i];
+                    best = i;
+                }
+            }
+            if (best < 0) {
+                break;
+            }
+            printf("vpod-classic: pmu 0x%02x %" PRIu32 " reads, %" PRIu32
+                   " writes\n", best, pmu_rc[best], pmu_wc[best]);
+            pmu_rc[best] = pmu_wc[best] = 0;
+        }
+    }
+    {
+        int i, n = 0, last = -1;
+
+        for (i = 0; i < 4096; i++) {
+            if (cov_page[i]) {
+                n++;
+                last = i;
+            }
+        }
+        printf("vpod-classic: image coverage %d of 4096 pages, highest 0x%08x\n",
+               n, last < 0 ? 0 : 0x08000000 + last * 0x1000);
+    }
     /* What the guest asked the core for. Translation base 0 with control bit 0
      * clear means it never enabled the MMU, which is what retail software
      * does and why this machine can model memory without a page walker. */
@@ -3242,6 +3461,12 @@ int main(int argc, char **argv)
     int i, selftest_only = 0, bootinfo = 0;
 
     memset(&m, 0, sizeof(m));
+    /* The retailOS never enables the I2C byte interrupt itself: it
+     * read-modify-writes whatever the block already holds, so an IICCON of
+     * zero leaves the interrupt masked and the boot blocks on its first PMU
+     * transfer for ever. The bootrom is what leaves 0x184 (CK_REG 4, ACK_GEN,
+     * byte-transferred interrupt enabled) behind. */
+    m.iiccon = 0x184;
     m.disk = -1;
     m.vic_latch[0] = m.vic_latch[1] = -1;
     watch_on = getenv("VPOD_WATCH") != NULL;

@@ -699,3 +699,52 @@ The end-to-end path this exercises: the wheel driver arms `+0x04` bit 0 from
 guest's IRQ entry at IRAM `0x3060` dispatches through `0x8150` → `0x4E1C`, reads
 `VIC+0xF00`, calls the handler, and retires the source by writing `1 << 23` to
 `0x38E02008` (the EDGEIC word) plus `0x01010101` to `VIC+0xF00`.
+
+### The first wall was the PMU's I2C transfer, and the register that enables it (2026-12-07)
+
+The boot's first peripheral act is not the panel: it is an I2C transfer to the
+power controller at `0x73` (PCF50635), read from `0x3C600000`. Until that
+transfer completes the guest never reaches the screen path at all, and that is
+exactly what the earlier runs showed: **4.0 billion instructions, 102,415
+interrupts, zero panel frames**, with the pc parked at `0x22003b70`.
+
+The cause was one register. `IICCON` (`+0x00`) resets with the boot ROM's
+`0x184` -- `CK_REG` 4, `ACK_GEN`, and the byte interrupt enabled -- and the
+retail driver only read-modify-writes it. A machine that resets the register to
+zero therefore hands the driver an empty enable mask: its write starts no byte,
+its `IICSTAT2` acknowledge retires nothing, and the transfer it is waiting for
+never finishes. Two further parts of the same contract matter:
+
+- **The line is an AND, and it has more than one source.** VIC0 line 21 is
+  asserted while `IICCON[13:8] & IICSTAT2[13:8]` is non-zero, re-evaluated on
+  every write to either register. START and STOP set those bits too, so a
+  driver that waits for the STOP interrupt wakes.
+- **A byte takes time.** The drivers write `IICDS`, start the byte with
+  `IICCON` bit 4, and only then retire the previous interrupt by writing
+  `IICSTAT2`. A byte that completes on the start write has its fresh interrupt
+  wiped by that acknowledge, and the transfer stops for ever; the completion
+  therefore lands on the next machine tick, after the batch that started it.
+
+Measured after the fix, on the same image and disk: **21,333 I2C interrupts in
+15 s**, and the guest runs real code far past the old idle -- it programs the
+LCD's first-setup writes (`+0x00` = `0x80000000` then `0x80100db1`, `+0x88` =
+`0x01000000`, `+0x20` = `0x33`, `+0x7C` = `0x804`). It still issues **no ATA
+command, no panel command and no pixel write**, so the screen stays black.
+
+**The new stall, named and located.** Code coverage (4 KiB pages) is the proof
+that the boot is not merely slow: 337 of the image's 4,096 pages are executed
+at 5 s, 15 s and 45 s -- identical -- so the boot stops reaching new code
+within 5 s. From there it polls the power controller: `0x04`/`0x05` (INT3 and
+INT4, read-to-clear) and `0x52`/`0x53` (ADCC3/ADCC2, the ADC result pair) at
+about 57 Hz, with roughly 870 writes each to `0x00`..`0x03` (INT1..INT4), and
+never progresses. Forcing the ADC registers to `0xff` changed nothing, and
+raising the STOP interrupt as well changed nothing, so the wait is not on a
+value this model can invent: the next step is the guest code around the poll,
+not another PMU register guess.
+
+The same contract is now in the device machine (`firmware/runner/s5l8702.c`):
+`IICCON` reset `0x184`, the deferred completion event in the machine tick, the
+AND-of-both-registers line on VIC0 21, and a read of `IICCON` that reports bit
+4 while a byte is done. On the connected player the current tree was built,
+deployed and booted: it presents its own menu (`docs/evidence/classic-20261207/
+y2-ipod-menu.png`), which is the same runner the Classic machine builds from.

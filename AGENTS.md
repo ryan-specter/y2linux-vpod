@@ -245,6 +245,45 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-07 16:35 Buffy (host build plus a live run on the player over Wi-Fi
+  192.168.1.229; lock taken and **released**; **deployed**
+  `/data/podium/guest/runner-y2` and `/data/podium/bin/runner-y2`, md5
+  `bdbeff8214afd3c35910f22a3ce4b189`): **the boot's real gate was the power
+  controller's I2C transfer, and the Classic machine now gets the guest through
+  it -- the guest still does not paint, and that is now a measured statement
+  about its own poll, not about the panel.** The OS's first peripheral act is
+  an I2C transfer to the PCF50635 at `0x73`, read from `0x3C600000`; the
+  retail driver only read-modify-writes `IICCON`, so a machine that resets the
+  register to zero hands it an empty enable mask and the transfer it waits on
+  never finishes (that was the `0x22003b70` idle: 4.0 B instructions, 102,415
+  interrupts, 0 panel frames). `IICCON` now resets to the boot ROM's `0x184`
+  (CK_REG 4, ACK_GEN, byte interrupt enabled); a byte completes on the next
+  machine tick, after the batch that started it, because the drivers start the
+  next byte before retiring the previous interrupt and an instant completion is
+  wiped by their own acknowledge; VIC0 line 21 is
+  `IICCON[13:8] & IICSTAT2[13:8]`, raised on every write to either register so
+  START and STOP are sources too; and the PMU read contract (INT1..INT6
+  read-to-clear, `GPIOSTAT` `0x02`, `OOCSTAT` `0xe1`, `MBCS1` `0x00`) is
+  modelled. Measured after it: **21,333 I2C interrupts in 15 s** and the guest
+  reaches the LCD's first-setup writes (`+0x00` `0x80000000` then `0x80100db1`,
+  `+0x88` `0x01000000`, `+0x20` `0x33`, `+0x7C` `0x804`), but still 0 ATA
+  commands, 0 panel commands, 0 pixel writes. **The next named stall:** coverage
+  is 337 of 4,096 image pages at 5 s, 15 s and 45 s -- identical, so the boot
+  stops reaching new code within 5 s -- and from there it polls PMU `0x04`/
+  `0x05` (INT3/INT4) and `0x52`/`0x53` (ADCC3/ADCC2) at about 57 Hz with ~870
+  writes each to `0x00`..`0x03`, never progressing; forcing the ADC registers
+  to `0xff` and raising STOP as well both changed nothing. The same contract is
+  in `firmware/runner/s5l8702.c` (`IICCON` `0x184`, deferred completion, line
+  21, bit 4 on read), built into the deployed binary, and the player booted it
+  and presented its own menu (`docs/evidence/classic-20261207/
+  y2-ipod-menu.png`). Checks: `tools/test-vpod-classic.sh` PASS (58 self-test
+  checks with the disk, 50 without; the suite now requires VIC0 line 21 to be
+  serviced and fails on any line outside 8/21/23), `tools/hwmap check` 114 rows
+  0 defects, `tools/hwmap doc` regenerated. **Not verified:** a guest-originated
+  panel frame from the Classic image (still zero), and the Classic machine on
+  the player's own `ipod` mode, which boots the Video image -- the device run
+  proves the shared runner, not the Classic machine on the device.
+
 - 2026-12-07 18:05 Buffy (host build only; no player restart, no lock, nothing
   deployed or flashed): **the Classic machine now has a screen, and the two bugs
   that would have kept it black are fixed — the guest itself still does not
