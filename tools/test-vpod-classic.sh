@@ -9,16 +9,18 @@
 #                points the guest uses and asserts their contracts, because the
 #                boot window does not reach them yet;
 #   guest run    both images must execute the budget and must not get stuck
-#                earlier than the documented first unmapped access. A run that
-#                gets further is a pass: the wall moving means progress, and
-#                docs/CLASSIC-6G.md is what gets updated, not this test.
+#                earlier than the documented first unmapped access, and the
+#                report must say where the last batch began: the access itself
+#                is not a stop. A run that gets further is a pass: the access
+#                moving means progress, and docs/CLASSIC-6G.md is what gets
+#                updated, not this test.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cc=${CC:-cc}
 cache="$root/firmware/.cache/classic/qemu"
 disk="$cache/E.img"
-floor=${VPOD_CLASSIC_FLOOR:-151533}   # documented first unmapped, in instructions
+floor=${VPOD_CLASSIC_FLOOR:-151533}   # documented first unmapped access, in instructions
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -55,9 +57,10 @@ for img in osos-2.0.5 reprise; do
     "$tmp/vpod-classic" "$body" "$@" >"$tmp/$img.out" 2>"$tmp/$img.err"
 
     n=$(sed -n 's/^vpod-classic: \([0-9]*\) instructions.*/\1/p' "$tmp/$img.out")
-    at=$(sed -n 's/^vpod-classic: first unmapped at instruction \([0-9]*\).*/\1/p' "$tmp/$img.out")
+    at=$(sed -n 's/^vpod-classic: first unmapped access at instruction \([0-9]*\).*/\1/p' "$tmp/$img.out")
+    pc=$(sed -n 's/^vpod-classic: last batch started at pc \(0x[0-9a-f]*\).*/\1/p' "$tmp/$img.out")
     wall=$(sed -n '/first unmapped accesses:/{n;s/^  //;p;q;}' "$tmp/$img.out")
-    echo "test-vpod-classic: $img: $n instructions, first unmapped $wall at $at"
+    echo "test-vpod-classic: $img: $n instructions, first unmapped $wall at $at, last batch at $pc"
 
     if [ -z "$n" ] || [ "$n" -lt 2000000 ]; then
         echo "test-vpod-classic: FAIL $img executed only ${n:-0} instructions"
@@ -67,8 +70,12 @@ for img in osos-2.0.5 reprise; do
         echo "test-vpod-classic: FAIL $img hit unmapped memory at ${at:-never}, before the documented $floor"
         fail=1
     fi
+    if [ -z "$pc" ]; then
+        echo "test-vpod-classic: FAIL $img did not report where its last batch began"
+        fail=1
+    fi
     if [ -n "$wall" ] && [ "$wall" != "0x31205344" ]; then
-        echo "test-vpod-classic: NOTE wall moved to $wall at $at (progress; update docs/CLASSIC-6G.md)"
+        echo "test-vpod-classic: NOTE first unmapped access moved to $wall at $at (progress; update docs/CLASSIC-6G.md)"
     fi
     if [ -n "$first" ] && [ "$first" != "$at/$wall" ]; then
         echo "test-vpod-classic: FAIL images disagree ($first vs $at/$wall)"

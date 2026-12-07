@@ -1901,8 +1901,14 @@ static void report(void)
     printf("vpod-classic: %" PRIu64 " instructions (%.1f M)\n",
            m.insn, (double)m.insn / 1e6);
     if (m.nunknown) {
-        printf("vpod-classic: first unmapped at instruction %" PRIu64 "\n",
+        printf("vpod-classic: first unmapped access at instruction %" PRIu64 "\n",
                m.fault_insn);
+        /* That access is not a stop: the guest can null-check what it read and
+         * run on, so the report names where the last batch began. A report that
+         * only named the first access would read as though the run stopped
+         * there, which is the mistake the 0x31205344 row made. */
+        printf("vpod-classic: last batch started at pc 0x%08" PRIx32 "\n",
+               m.stop_pc);
     }
     if (m.stopped) {
         printf("vpod-classic: stopped: %s\n", m.stop_why);
@@ -1910,7 +1916,10 @@ static void report(void)
         printf("vpod-classic: still running\n");
     }
     if (m.noise > 32) {
-        printf("vpod-classic: %d distinct unmapped addresses (%d not printed)\n",
+        /* c->noise counts accesses, not distinct addresses: a guest walking
+         * off a buffer produces a new address per iteration, and one that
+         * reuses a block produces many accesses to it. */
+        printf("vpod-classic: %d unmapped accesses (%d not printed)\n",
                m.noise, m.noise - 32);
     }
     if (m.ndevmap) {

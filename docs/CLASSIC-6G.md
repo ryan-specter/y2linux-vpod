@@ -118,9 +118,17 @@ the first executions of a PC.
 
 So the object's first word is not a vtable pointer but the address of a
 table built at run time, and the accessor is a call through that table. The
-boot stops because the table is empty, not because the HLE maps memory
-wrongly. The next step is to follow service `0x1b` from `0x22004658`: its
-return value and the first store it should make into `0x08a19bec`.
+run does not stop because the table is empty, not because the HLE maps memory
+wrongly: the accessor takes the null path and the guest keeps running.
+
+Service `0x1b` is now followed. `0x22004658` calls it, and the call registers
+rather than fills: `mov r0, #0x1b` with `r1` one of the four handoff words at
+`0x22008998` (`0x08a19bec`, `0x08a19bec`, `0x22010f70`, `0x08a19fec`), then
+services `0x17`, `0x12` and `0x11` take the others. The table word
+`0x08a19bec` takes **exactly one store in a 2,000,000-instruction run and
+exactly one in a 20,000,000-instruction run**: the startup's clear at IRAM pc
+`0x22000294` (`0x08b3ee55` -> 0). So nothing rebuilds it, and the guest is
+not waiting on that service to do it.
 
 ### What the clear actually covers, read from the image
 
@@ -142,13 +150,14 @@ range 0x08a19bec..0x08a19fec is 0x400 bytes, the next handoff word.
 
 That the handoff words are the cause is now disproved. A copy of the image
 with both DRAM words moved above the cleared range (`0x0A000000` and
-`0x0A000400`) still stops at instruction 151,533 reading `0x31205344`, so the
-clear's bounds do not come from them and the wall does not move with them.
+`0x0A000400`) still reaches its first unmapped access at instruction 151,533
+reading `0x31205344`, so the clear's bounds do not come from them and that
+access does not move with them.
 
 What is established: the guest's own startup clears the range that contains
-the table, nothing ever rebuilds the table, and the accessor then reads
-`this+0x38`. The bounds are literals, so there is nothing left to derive there; see the
-boot-path section for what the clear then breaks.
+the table, nothing ever rebuilds the table (one store, measured), and the
+accessor then reads `this+0x38`. The bounds are literals, so there is nothing
+left to derive there; see the boot-path section for what the clear then breaks.
 
 Two corrections to the earlier description. The words at `0x08a19bec` are
 a table of Thumb code pointers **in the file image only**: at run time that
@@ -279,12 +288,20 @@ can hold that the machine could not service, with read, write and fetch counts
 and the pc of the first access, and it counts the blocks past its table so a cap
 cannot read as a total. The
 RepriseOS body with a 2,000,007-instruction budget reports exactly one unserviced
-block before the first fault: `0x31205300`, read twice from pc `0x083cf16c`.
-That is the wall, and it is a pointer read rather than a peripheral: the firmware
-needs no unmodelled device to get that far, so what is missing is boot-path
-state, not a driver. Everything reached afterwards is the walk through the
-uninitialised pointer, and it is reported apart: 255 blocks are listed and
+block before its first unmapped access: `0x31205300`, read twice from pc
+`0x083cf16c`. That is not a stop, and it is a pointer read rather than a
+peripheral: the accessor checks the slot it read and skips the call, so the
+firmware needs no unmodelled device to get that far and what is missing is
+boot-path state, not a driver. Everything reached afterwards is the walk through
+the uninitialised pointer, and it is reported apart: 255 blocks are listed and
 2,605,339 more are counted as dropped, because the table holds 256 and a cap must
-not read as a total. Among the later blocks, one fill routine at pc `0x0802dd44`
-writes into `0x44870500` upward, a region nothing maps; that stays the open
-question in comms/, not a map row.
+not read as a total.
+
+Where the run actually ends, measured: at 200,000, 2,000,000, 8,000,000 and
+20,000,000 instructions the last batch begins at pc `0x0802dd48`, inside the
+fill routine at `0x0802dd44`, and the unmapped-access count grows with the
+budget (21,496; 2,621,496; 11,288,154; 28,621,496). So the body spins in that
+fill. The fill is a zero pattern (`r1 = 0`, `str r1,[r0],#4`, stride `r3`,
+`subs r4,r4,#65536` / `bhi`) called from the destructor frame at `0x083ac228`
+(`bl 0x083cf248`) with destination `0x4487059c`. That destination is the open
+question in comms/, not a map row: the machine maps nothing at `0x44800000`.
