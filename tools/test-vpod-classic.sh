@@ -91,5 +91,22 @@ for img in osos-2.0.5 reprise; do
     first="$at/$wall/$pc"
 done
 
+# --bootinfo must actually reach the machine: the block changes the guest's
+# store path, so the same budget must count a different number of unmapped
+# accesses with it than without. A dropped call in main leaves both numbers
+# equal, which the report would otherwise never show.
+if [ -f "$cache/reprise.body" ]; then
+    plain=$("$tmp/vpod-classic" "$cache/reprise.body" --max-insns 400000 2>/dev/null |
+        sed -n 's/^vpod-classic: \([0-9]*\) unmapped accesses.*/\1/p')
+    block=$("$tmp/vpod-classic" "$cache/reprise.body" --max-insns 400000 --bootinfo 2>/dev/null |
+        sed -n 's/^vpod-classic: \([0-9]*\) unmapped accesses.*/\1/p')
+    if [ -n "$plain" ] && [ -n "$block" ] && [ "$plain" != "$block" ]; then
+        echo "test-vpod-classic: --bootinfo reaches the machine ($plain -> $block unmapped at 400000)"
+    else
+        echo "test-vpod-classic: FAIL --bootinfo changed nothing (${plain:-?} vs ${block:-?} unmapped at 400000)"
+        fail=1
+    fi
+fi
+
 [ "$fail" = 0 ] && echo "test-vpod-classic: PASS"
 exit "$fail"

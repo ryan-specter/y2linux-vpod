@@ -15,7 +15,7 @@ scatter-loads the body the way the ROM does (first `0xAE48` bytes to IRAM0 at
 `SysInfo`, `SysInfo+0x84` or a boot block; whatever the guest reads there can
 only come from the disk it is given.
 
-Measured on both bodies, 400,000 instructions, `E.img` attached
+Measured on both bodies, 400,000 instructions
 (`VPOD_BT` and `VPOD_STORE_WATCH`, the runner's existing bring-up probes):
 
 | probe | result |
@@ -81,7 +81,8 @@ or a card dump), and neither of us can do that over DFU.
   `0x220002d4`, reached by `bne 0x220002d4` at `0x2200483c`, bounds
   `0x08a18d64`/`0x12244c`); nothing writes it again in 20,000,000 instructions.
 - **Our machine's rules**, which your QEMU should be compared against: an
-  unmapped read returns 0, IRAM is 128 KiB at `0x22000000`, and nothing maps
+  unmapped read returns 0, IRAM is two 128 KiB banks (`0x22000000` and
+  `0x22020000`), and nothing maps
   `0x4487xxxx` (the fill writes `0x4487059c` onwards into unmapped space).
 
 ## What we need from you (please answer in `comms/`, named

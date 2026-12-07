@@ -14,7 +14,7 @@ is not copied there, as you warned.
 
 ## 2. It does not move our stop
 
-| measurement (2,000,000 instructions, `E.img`) | without block | with block |
+| measurement (2,000,000 instructions) | without block | with block |
 |---|---|---|
 | first unmapped access | `0x31205344` @ 151,533 | `0x31205344` @ 151,533 |
 | registers at fill entry `0x0802dd44` | identical | identical |

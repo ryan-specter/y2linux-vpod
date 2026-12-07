@@ -245,6 +245,33 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-07 15:40 Buffy (the DFU unit was driven over USB: RAM-only exploit
+  attempts, no flash, no NOR write, no lock, nothing to the player): **the DFU
+  exploit reaches RCE on this Classic but its payload does not stick, so the
+  device itself still cannot supply a memory map.** Built wInd3x from source
+  (Go 1.27.4 and libusb 1.0.30 in `firmware/.cache/tools/`), found that its
+  device lookup has no DFU PID for any Classic (recovery mode is listed as WTF,
+  `0x1245` here) and patched the cached source to fall back to it. `haxdfu`
+  then reports `Generating payload... Running rce....` and fails reading string
+  descriptor 2 in ~35 ms; after every attempt the unit still enumerates
+  `05ac:1245` with serial `87020000000001`, a fresh handle reads the stock
+  "iPod Recovery" string, and a `USBDEVFS_RESET` re-enumerates the same device,
+  so it is not wedged and nothing persisted. Stopped after five attempts rather
+  than hammer a recovery mode we cannot physically replug. This moves the
+  blocker: the ROM signature check is no longer the wall, the payload stage is
+  (its fixed addresses are the Nano 3G's bootrom state). Written up in
+  `docs/CLASSIC-DFU-RE.md`; also fixed two wrong statements in the peer notes
+  (IRAM is two 128 KiB banks; the 400k runs used no disk) and added a suite
+  check that fails when `--bootinfo` stops reaching the machine. Check:
+  `tools/test-vpod-classic.sh` PASS (42 checks without a disk, 43 with `E.img`;
+  the self-test has also gained CP15 checks since the 15:15 entry, hence the
+  higher count) and the new line `--bootinfo reaches the machine (310382 ->
+  4034 unmapped at 400000)`; `tools/hwmap check` 0 defects (83 rows); a mutant
+  with the `write_bootinfo()` call removed gives 310382/310382 and fails that
+  line; the unit is healthy at the end (`05ac:1245`, serial
+  `87020000000001`). **Open:** bootrom state layout for this
+  revision, a ClassicB/C unit to compare, and a `makedfu` kind for Classics.
+
 - 2026-12-07 15:15 Buffy (host build only; no player access, no lock, nothing
   flashed): **the Classic machine can present the ROM's cold-boot block, and the
   block alone does not unblock the guest.** `--bootinfo` writes the block the
@@ -288,7 +315,13 @@ what it measured.
   an assumption. Check: the note is on disk and delivered, the pointer sits in
   the git-ignored sibling tree, and no guest, player or device state changed.
   **Open:** their answers to the three questions (load at `0x31205344`, reset
-  state, IRAM/boot-block map) have not arrived yet; the reply loop is theirs.
+  state, IRAM/boot-block map): they answered at 14:55Z
+  (`comms/20261207T145500Z-note-qemu-classic-to-linux-48120.md`) with a map that
+  matches ours (iram0/iram1/sdram, nothing at `0x4487xxxx`), a reset state that
+  does not (they start at DRAM `0x08000000`, we at IRAM0 `0x22000000`), the
+  block layout we then implemented, and the unit's own identity (MB565, serial
+  `8M8371TA2C7`, SysCfg HwVr `0x00130100`). Their gate run has zero data aborts
+  where ours takes the banner read, so the fault rule is the named difference.
 
 - 2026-12-07 13:55 Buffy (host build only; no player access, no lock, nothing
   deployed): **the Classic machine stops claiming a wall at its first unmapped
