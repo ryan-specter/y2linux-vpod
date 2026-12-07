@@ -1221,10 +1221,6 @@ static void devmap_hit_kind(uint32_t addr, enum devmap_kind kind)
     m.ndevmap++;
 }
 
-static void devmap_hit(uint32_t addr, int write)
-{
-    devmap_hit_kind(addr, write ? DEVMAP_WRITE : DEVMAP_READ);
-}
 
 static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
 {
@@ -1239,7 +1235,7 @@ static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
          * only counts as unserviced when the address names no modelled window
          * at all: that is the compatibility layer's gap, not a hit. */
         if (!is_device(a) && m.devmap_on) {
-            devmap_hit(a, 0);
+            devmap_hit_kind(a, DEVMAP_READ);
         }
         rc = dev_read(a, size, val);
     }
@@ -1260,7 +1256,7 @@ static int bus_write(void *ctx, uint32_t a, int size, uint32_t val)
     }
     {
         if (!is_device(a) && m.devmap_on) {
-            devmap_hit(a, 1);        /* before dev_write logs the fault */
+            devmap_hit_kind(a, DEVMAP_WRITE);   /* before dev_write logs it */
         }
         return dev_write(a, size, val);
     }
@@ -1858,8 +1854,37 @@ static int selftest(void)
               m.devmap[0].fetches == 1);
         check("devmap: the address is rounded to its 0x100 block",
               m.devmap[0].block == 0x31205300u);
-        check("devmap: a block reached before the first fault is marked so",
-              m.devmap[0].before == 1);
+        /* The split has to be driven through a real fault: m.insn is 0 here,
+         * so log_unknown would store fault_insn 0 and the flag would read 1
+         * whatever happened. Give the machine an instruction count first. */
+        m.insn = 100;
+        /* log_unknown only stamps fault_insn on the first unknown, which the
+         * reads above already spent, so this case starts its own count. */
+        m.nunknown = 0;
+        m.fault_insn = 0;
+        (void)bus_read(&m, 0x31300000u, 4, &ignored);     /* this one faults */
+        (void)bus_read(&m, 0x31400000u, 4, &ignored);     /* and this one is after */
+        /* By block, not by index: the faulting access is recorded before it is
+         * logged, so its own block still reads as before the fault. */
+        check("devmap: a block reached before the fault is marked so",
+              m.ndevmap == 3 && m.devmap[0].block == 0x31205300u &&
+              m.devmap[0].before == 1 && m.devmap[1].block == 0x31300000u &&
+              m.devmap[1].before == 1);
+        check("devmap: a block reached after the fault is marked so",
+              m.devmap[2].block == 0x31400000u && m.devmap[2].before == 0);
+        m.insn = 0;
+    }
+    /* A full table must say what it dropped, not pass a cap off as a total. */
+    {
+        uint32_t i;
+
+        memset(m.devmap, 0, sizeof m.devmap);
+        m.ndevmap = (int)(sizeof(m.devmap) / sizeof(m.devmap[0]));
+        m.devmap_dropped = 0;
+        for (i = 0; i < 5; i++) {
+            devmap_hit_kind(0x40000000u + i * 0x100u, DEVMAP_READ);
+        }
+        check("devmap: a full table counts what it dropped", m.devmap_dropped == 5);
     }
     m.devmap_on = 0;
     m.ndevmap = 0;

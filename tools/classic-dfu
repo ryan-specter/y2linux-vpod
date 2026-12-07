@@ -34,7 +34,10 @@ import sys
 VENDOR = 0x05AC
 PRODUCT = 0x1245
 
-DFU_DETACH, DFU_DNLOAD, DFU_UPLOAD, DFU_GETSTATUS, DFU_CLRSTATUS, DFU_GETSTATE = range(6)
+# The requests this tool uses. The write and reset verbs (DNLOAD, CLRSTATUS) are
+# not named here on purpose: with no constant to pass, no edit can turn this
+# tool into one that writes to the device.
+DFU_UPLOAD, DFU_GETSTATUS = 0x02, 0x03
 DFU_STATES = {
     0: "appIDLE", 1: "appDETACH", 2: "dfuIDLE", 3: "dfuDNLOAD-SYNC",
     4: "dfuDNBUSY", 5: "dfuDNLOAD-IDLE", 6: "dfuMANIFEST-SYNC",
@@ -131,10 +134,18 @@ def status(dev):
     }
 
 
-def blob(dev, size=64):
-    """The fixed block the boot ROM hands back, asked for after a status query."""
+def blob(dev, size=64, wvalue=0):
+    """The block the boot ROM hands back, asked for after a status query.
+
+    DFU 1.1's UPLOAD carries a block number in wValue and no address, so the
+    same wValue must give the same bytes and a different one must either give
+    different bytes or nothing. Comparing the two is how the verdict below is
+    reached instead of asserted."""
     control(dev, DFU_GETSTATUS, 6)
-    data = control(dev, DFU_UPLOAD, size)
+    try:
+        data = bytes(dev.ctrl_transfer(0xC0, DFU_UPLOAD, wvalue, 0, size, timeout=1500))
+    except Exception:
+        return None
     return data.hex() if data else None
 
 
@@ -157,12 +168,24 @@ def main():
         result["upload"] = blob(dev, args.size)
         result["upload_bytes"] = len(result["upload"]) // 2 if result["upload"] else 0
     if args.verb == "probe":
-        # A verdict, not a guess: DFU 1.1 has no address parameter, and every
-        # size asked returns the same block, so this is not a memory window.
-        result["memory_read"] = False
-        result["verdict"] = (
-            "the DFU port identifies the device and reports its state; it does not "
-            "read memory, so it cannot supply boot-path values or host instrumentation")
+        # wValue is the block number. If it addressed memory, block 1 would hold
+        # other bytes; a real memory window would also answer every size asked.
+        second = blob(dev, args.size, wvalue=1)
+        result["upload_block_1"] = second
+        answered = result["upload"] is not None
+        distinct = answered and second is not None and second != result["upload"]
+        result["memory_read"] = bool(distinct)
+        if not answered:
+            result["verdict"] = ("the device did not answer an upload in this run, so "
+                                 "this run says nothing about reading memory")
+        elif distinct:
+            result["verdict"] = ("block 1 returned other bytes than block 0, so the port "
+                                 "addresses more than one block: re-examine it")
+        else:
+            result["verdict"] = (
+                "the port identifies the device and reports its state; every block "
+                "number returns the same bytes, so it is not an addressable memory "
+                "window and cannot supply boot-path values")
 
     if args.json:
         json.dump(result, sys.stdout, indent=2)
