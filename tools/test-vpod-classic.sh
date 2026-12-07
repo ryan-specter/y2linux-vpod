@@ -72,7 +72,16 @@ if ! "$tmp/vpod-classic" --selftest ${disk:+--disk "$disk"} >"$tmp/selftest.out"
     echo "test-vpod-classic: FAIL device self-test"
     fail=1
 else
-    echo "test-vpod-classic: device self-test PASS ($(grep -c '^ok' "$tmp/selftest.out") checks)"
+    checks=$(grep -c '^ok' "$tmp/selftest.out")
+    # A check that silently stops running would otherwise be invisible: the
+    # disk pass adds eight checks (the FAT32 read, the width reads, the write
+    # checks and the sector-boundary cases), so its floor is higher.
+    if [ -n "$disk" ]; then min=55; else min=47; fi
+    if [ "$checks" -lt "$min" ]; then
+        echo "test-vpod-classic: FAIL self-test ran $checks checks, expected at least $min"
+        fail=1
+    fi
+    echo "test-vpod-classic: device self-test PASS ($checks checks)"
 fi
 
 first=

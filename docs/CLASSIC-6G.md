@@ -231,7 +231,9 @@ The second is the register map. The controller is not a task file at `+0`:
 control is `+0x00`, soft reset `+0x0C`, the interrupt latch `+0x10` (write one
 to clear), its mask `+0x14`, config `+0x18`, the device registers from `+0x54`.
 With the latch at `+0x00`, as the model had it, the driver's enable read
-answered with a zero and the disk was never probed at all. `VPOD_ATA_TRACE=1`
+answered with a zero; the map is now the hardware's layout, and the driver
+still issues no command, so the read is corrected but not the cause of the
+missing probe. `VPOD_ATA_TRACE=1`
 now names the driver's whole sequence — enable, clock-down, disable, soft reset,
 enable, config — which the model answers as the hardware does.
 

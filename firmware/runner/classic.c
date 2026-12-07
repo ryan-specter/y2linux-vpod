@@ -1269,10 +1269,25 @@ static uint32_t ata_read_reg(struct classic *c, uint32_t off, int size)
     }
 }
 
-static void ata_write_reg(struct classic *c, uint32_t off, uint32_t val, int size)
+/* Append one data write to the sector buffer, never running past its end: a
+ * torn 32-bit access at position 4094 stores the two bytes that fit. Returns
+ * the number of bytes stored, which is what a test at the boundary asserts. */
+static int ata_push(struct classic *c, uint32_t val, int size)
 {
     int n = (size >= 4) ? 4 : 2;
     int i;
+
+    if (c->ata_outpos + n > 4096) {
+        n = 4096 - (int)c->ata_outpos;
+    }
+    for (i = 0; i < n; i++) {
+        c->ata_out[c->ata_outpos++] = (uint8_t)(val >> (8 * i));
+    }
+    return n;
+}
+
+static void ata_write_reg(struct classic *c, uint32_t off, uint32_t val, int size)
+{
 
     if (ata_tr()) {
         fprintf(stderr, "ata: wr +0x%02" PRIx32 " = 0x%08" PRIx32 "\n", off,
@@ -1321,12 +1336,7 @@ static void ata_write_reg(struct classic *c, uint32_t off, uint32_t val, int siz
         if (c->ata_read || !c->ata_drq) {
             break;
         }
-        if (c->ata_outpos + n > 4096) {
-            n = 4096 - (int)c->ata_outpos;   /* never split the sector buffer */
-        }
-        for (i = 0; i < n; i++) {
-            c->ata_out[c->ata_outpos++] = (uint8_t)(val >> (8 * i));
-        }
+        ata_push(c, val, size);
         if (c->ata_outpos >= 4096) {
             off_t o = (off_t)c->ata_lba * 4096;
 
@@ -2672,35 +2682,32 @@ static int selftest(void)
         {
             uint8_t raw[4];
             uint32_t lo, hi;
+            int ok;
 
             ata_sw(&m, ATA_PIO_SCR, 2);
             ata_sw(&m, ATA_PIO_CSD, 0x20);
             m.ata_pos = 4094;
             v = ata_read_reg(&m, ATA_PIO_RDATA, 4);
-            if (pread(m.disk, raw, sizeof raw,
-                      (off_t)23381 * 4096 + 4094) == (ssize_t)sizeof raw) {
-                lo = (uint32_t)(raw[0] | (raw[1] << 8));
-                hi = (uint32_t)(raw[2] | (raw[3] << 8));
-                check("ata: a 32-bit read spans into the next sector",
-                      v == (lo | (hi << 16)));
-            }
+            ok = pread(m.disk, raw, sizeof raw,
+                       (off_t)23381 * 4096 + 4094) == (ssize_t)sizeof raw;
+            lo = ok ? (uint32_t)(raw[0] | (raw[1] << 8)) : 0;
+            hi = ok ? (uint32_t)(raw[2] | (raw[3] << 8)) : 0;
+            check("ata: a 32-bit read spans into the next sector",
+                  ok && v == (lo | (hi << 16)));
         }
 
         /* A 32-bit write that would run past the sector buffer stores only the
-         * word that fits, and never writes the test image (disk -1). */
+         * bytes that fit. The return value is asserted, so removing the clamp
+         * (four bytes stored at 4094) fails this check. */
         {
-            int saved = m.disk;
+            int stored;
 
-            m.disk = -1;
-            ata_sw(&m, ATA_PIO_SCR, 1);
-            ata_sw(&m, ATA_PIO_CSD, 0x30);
             m.ata_outpos = 4094;
-            m.ata_nsec = 2;
-            ata_write_reg(&m, ATA_PIO_DTR, 0xaabbccdd, 4);
+            stored = ata_push(&m, 0xaabbccdd, 4);
             check("ata: a 32-bit write stops at the sector buffer's end",
-                  m.ata_outpos == 0 && m.ata_out[4094] == 0xdd &&
+                  stored == 2 && m.ata_out[4094] == 0xdd &&
                   m.ata_out[4095] == 0xcc);
-            m.disk = saved;
+            m.ata_outpos = 0;
         }
     }
 
