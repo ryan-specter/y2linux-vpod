@@ -114,6 +114,22 @@ build "$root/firmware/poc/iridium-ipsw.c" "$root/firmware/poc/iridium-ipsw"
 build "$root/firmware/poc/iridium-fatmove.c" "$root/firmware/poc/iridium-fatmove"
 build "$root/firmware/poc/iridium-panel.c" "$root/firmware/poc/iridium-panel" -lm
 
+# The Classic machine. It is the S5L8702 model plus the runner's interpreter,
+# so it is the one target that is not a single source: it compiles the same
+# portable files the host test builds. Interpreter-only for now, which is why
+# it is not on the boot path yet; it runs the shipped Classic images to the
+# documented wall on any host, the player included.
+echo "build-poc: $root/firmware/.cache/poc/vpod-classic"
+"$CC" $ARCH -std=gnu99 $WARN -static -I"$root/firmware/runner" \
+    "$root/firmware/runner/classic.c" \
+    "$root/firmware/runner/interp.c" \
+    "$root/firmware/runner/vcpu.c" \
+    "$root/firmware/runner/armemu.c" \
+    "$root/firmware/runner/privtrap.c" \
+    -o "$root/firmware/.cache/poc/vpod-classic" ||
+    die "classic.c failed to build"
+"$STRIP" "$root/firmware/.cache/poc/vpod-classic"
+
 # YouTube Music: the 480x360 screen and the helper that performs OAuth,
 # search, playlists and downloads. install-vpod.py ships both, so they are
 # part of the normal build rather than a hand-built extra: a package without

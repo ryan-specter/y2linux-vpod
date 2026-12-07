@@ -85,3 +85,11 @@ bit-SER0-IIR-0x04-0x01	bit	0x70006008	SER0 IIR interrupt identification	0x04 = r
 bit-SER0-LSR-0x61	bit	0x70006014	SER0 LSR line status	bit 0 DR (byte waiting); 0x60 = THRE|TEMT, the transmitter is always empty	firmware/runner/dev_soc.c	case 5: return 0x60 |	code
 bit-SER0-MSR-0xB0	bit	0x70006018	SER0 MSR modem status	0xB0 = DCD|DSR|CTS held asserted (bits 7, 5, 4)	firmware/runner/dev_soc.c	case 6: return 0xb0;	code
 kernel-run-podium-uart-path-accessory-link	kernel	/run/podium/uart-path	dock UART host link	first line names a PTY, file or Unix socket that carries SER0's bytes; retried every 2 s; absent = the built-in FM remote answers	firmware/runner/dev_soc.c	f = fopen("/run/podium/uart-path", "re");	code
+mmio-0x38E00000-VIC0	mmio	0x38E00000	VIC0	PL192 interrupt controller, lines 0-31; timers 8 and 7, ATA 29, DMAC0 16, DMAC1 17	firmware/runner/classic.c	0x38E00000u	code
+mmio-0x38E01000-VIC1	mmio	0x38E01000	VIC1	second PL192, daisy-chained into VIC0 line 31	firmware/runner/classic.c	0x38E01000u	code
+mmio-0x3C700000-timers	mmio	0x3C700000	timers	8 channels at 0x20 stride, CON/CMD/DATA0/DATA1/PRE/CNT, TSTAT at +0x118	firmware/runner/classic.c	0x3C700000u	code
+mmio-0x3C600000-I2C0	mmio	0x3C600000	I2C0	IICCON/IICSTAT/IICADD/IICDS, byte ready in IICCON bit 4	firmware/runner/classic.c	0x3C600000u	code
+mmio-0x38700000-ATA	mmio	0x38700000	ATA	CE-ATA host: task file at +0x54, command at +0x70, IRQ 29	firmware/runner/classic.c	0x38700000u	code
+mmio-0x38200000-DMAC0	mmio	0x38200000	PL080 DMAC0	channels at +0x100 + 0x20, terminal count at +0x04, IRQ 16	firmware/runner/classic.c	0x38200000u	code
+irq-8-TIMER	irq	8	TIMER	16-bit timer channels A-D share VIC0 line 8	firmware/runner/classic.c	(1u << 8) | (1u << 7)	code
+irq-29-ATA	irq	29	ATA	disk controller interrupt on VIC0 line 29	firmware/runner/classic.c	vic_raise(c, 0, 29)	code

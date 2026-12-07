@@ -53,6 +53,12 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0xC30001FC` | ATA command/status | retail disk driver writes the command byte here last (driver block +0x48); a command the storage service lacks is aborted and logged | doc | ``+0x48` command/status `0xC30001FC`` in `docs/DISK-MAINTENANCE.md` |
 | `0xC30003F8` | ATA control/alt status | device control and alternate status, driver block +0x50 | doc | ``+0x50` control `0xC30003F8`` in `docs/DISK-MAINTENANCE.md` |
 | `0x70006000` | SER0 dock UART | 16550 on the 30-pin connector's serial pins; 0x20 bytes, registers 4 bytes apart (reg = (off >> 2) & 7) | code | `SER0 at 0x70006000` in `firmware/runner/dock.h` |
+| `0x38E00000` | VIC0 | PL192 interrupt controller, lines 0-31; timers 8 and 7, ATA 29, DMAC0 16, DMAC1 17 | code | `0x38E00000u` in `firmware/runner/classic.c` |
+| `0x38E01000` | VIC1 | second PL192, daisy-chained into VIC0 line 31 | code | `0x38E01000u` in `firmware/runner/classic.c` |
+| `0x3C700000` | timers | 8 channels at 0x20 stride, CON/CMD/DATA0/DATA1/PRE/CNT, TSTAT at +0x118 | code | `0x3C700000u` in `firmware/runner/classic.c` |
+| `0x3C600000` | I2C0 | IICCON/IICSTAT/IICADD/IICDS, byte ready in IICCON bit 4 | code | `0x3C600000u` in `firmware/runner/classic.c` |
+| `0x38700000` | ATA | CE-ATA host: task file at +0x54, command at +0x70, IRQ 29 | code | `0x38700000u` in `firmware/runner/classic.c` |
+| `0x38200000` | PL080 DMAC0 | channels at +0x100 + 0x20, terminal count at +0x04, IRQ 16 | code | `0x38200000u` in `firmware/runner/classic.c` |
 
 ## Register bits that change behaviour
 
@@ -78,6 +84,8 @@ ships is a lie in waiting and should be upgraded or deleted.
 | --- | --- | --- | --- | --- |
 | `20` | USB OTG interrupt | level-triggered controller IRQ raised from USBSTS/USBINTR and OTGSC bits | code | `intc_set_irq(IRQ_USB` in `firmware/runner/dev_arc.c` |
 | `36` | SER0 receive interrupt | high bank bit 4; level, asserted while IER bit 0 is set and a received byte waits | code | `high bank, bit 4: the 30-pin connector's UART` in `firmware/runner/dev.h` |
+| `8` | TIMER | 16-bit timer channels A-D share VIC0 line 8 | code | `(1u << 8) | (1u << 7)` in `firmware/runner/classic.c` |
+| `29` | ATA | disk controller interrupt on VIC0 line 29 | code | `vic_raise(c, 0, 29)` in `firmware/runner/classic.c` |
 
 ## NOR flash and identity offsets
 

@@ -4,9 +4,10 @@ Target specification for bringing up Classic 6G / 7G firmware (`0x05ac:0x1261`)
 in the vPod runtime alongside the existing PP5022 (`5G`/`5.5G`) machine model.
 
 > [!NOTE]
-> The register base addresses, IRQ assignments, and codec part numbers below
-> are expected S5L8702 hardware values to be confirmed directly against physical
-> hardware dumps and enumeration traces when the Classic 6G unit arrives.
+> The register base addresses and IRQ assignments below are the ones the vPod
+> Classic machine implements (`firmware/runner/classic.c`), and both shipped
+> images run on them (section 4). Codec part numbers and the accessory-chip
+> registers still need confirmation against physical hardware.
 
 ## 1. CPU & Memory Map
 
@@ -36,7 +37,86 @@ in the vPod runtime alongside the existing PP5022 (`5G`/`5.5G`) machine model.
 | **USB OTG** | ARC/ChipIdea (`0xC5000000`) | Synopsys DesignWare DWC2 OTG (`0x38400000` / `0x38600000`–`0x38800000`, VIC0 IRQ 19) bridged to `/dev/raw-gadget` |
 | **Crypto / RNG** | None | SHA-1 (`0x38000000`), AES (`0x38C00000`), RNG (`0x3C100000`) |
 
-## 3. Headset Remote / Accessory Chip (I2C `0x72`)
+## 3. The vPod Classic machine
+
+`firmware/runner/classic.c` is the S5L8702 machine. It is part of vPod, not a
+second emulator: the image is loaded the way the boot ROM loads it and executed
+by the same ARM interpreter the PP502x machine uses, so the machine builds and
+runs on any host and can be measured without the player.
+
+Implemented here, with what exercises each block today. The guest run reaches
+only the first two rows in the measured window; the others are covered by
+`vpod-classic --selftest`, which drives them through the same entry points the
+guest uses.
+
+| Block | What the machine does | Exercised by |
+|---|---|---|
+| Scatter loader | `[0, 0xAE48)` to IRAM at `0x22000000`, the rest to DRAM at `0x08000000`, entry `0x22000000` | both images, every run |
+| Memory | 64 MiB DRAM plus its uncached alias at `0x88000000`, 2 x 128 KiB IRAM, page 0 aliased to IRAM, 1 MiB NOR window | both images, every run |
+| VIC0 / VIC1 | PL192 register set, software interrupts, vectored addresses, VIC1 daisy-chained into VIC0 line 31 | self-test (timer and DMA lines, ack and clear) |
+| Timers | 8 channels (A-D 16-bit, E-H 32-bit), prescaler, DATA0 match, level IRQ 8 and 7 | self-test |
+| I2C0 + PMU | byte-level controller with byte-done in `IICCON` bit 4; PCF50635 register file, hold switch off, battery ADC ready | self-test (write and read-back of `GPIOSTAT`) |
+| ATA | task file, IDENTIFY, PIO read/write, IRQ 29, disk-backed | self-test (IDENTIFY words, sector 0 against the image) |
+| PL080 DMA | channel copy, terminal-count status, `INTTCCLEAR`, IRQ 16 / 17 | self-test |
+| Everything else | a register file that keeps writes and logs the first touch of every unmodelled address, with the PC | both images, every run |
+
+The first access the machine cannot serve is evidence, not a crash: the run
+prints the last 512 interpreted PCs and the register set at that moment, then
+the addresses in first-touch order.
+
+### What the images do today
+
+Measured with `tools/test-vpod-classic.sh` over a 2,000,000-instruction budget
+(the run stops between batches, so it reports a few more), both images,
+deterministic:
+
+- both execute the budget with no invalid instruction and no unemulated
+  privileged instruction,
+- at instruction 151,533 both use their own data as a pointer: the first
+  unmapped read is `0x31205344`, the four bytes `"DS 1"` of the RTXC banner at
+  `0x220089a8` (`"RTXC v3.2b for ARM and Thumb - ARM ADS 1.0.1 ..."`), which
+  sits at `0x220089d0`,
+- the object pointer `0x220089d0` arrives through `0x083cf200` -> `0x083cf288`
+  -> `0x083cf160`; the last function is the ARM C++ virtual-base idiom:
+  `ldr r0,[this]` (vptr), `ldr r0,[vptr,#-12]`, `add r0,r0,this`, then a field
+  at `+52`. A constructed object would have a DRAM vptr there, not text.
+
+The retail 2.0.5 body and the Reprise body do this identically, so the image is
+not the variable: something the boot path expects to have been set up before
+entry is missing, and a slot that should name a constructed object still holds
+the address of a string. NOR is never read before the wall, so a missing
+`SysCfg` block is not the cause; filling the NOR window with `0xFF` changes
+nothing.
+
+The object behind the pointer is exactly `0x38` bytes: two vtable pointers
+(`0x08a19bec`, whose entries are Thumb code), three more pointers, and a
+36-byte version field that ends at `0x220089d0`. The accessor reads
+`this->0x38`, the first byte after the object, which in the image is the next
+symbol, the compiler string `"DS 1.0.1 Nov-17-00 Key: 23971"`. The startup
+hands the same address to RTXC kernel service `0x1b` at `0x22004658`, so it is
+the kernel parameter block, not an object of the class the accessor was
+compiled for: either the call is given the wrong static type, or a boot step
+that installs the larger object has not run.
+
+`VPOD_WATCH=1` prints every load from, or of, `0x22008900..0x22008a00` with its
+PC, which is how the accessor was located: `0x083cf288` is called with the
+kernel block read from the global at `0x220046a0`.
+
+Next experiments, in order:
+
+1. Find the caller that stores that global where a `this` pointer is later
+   read, by watching stores of `0x220046a0`'s value and the first `this` use.
+2. Compare the same slot in the retail 2.0.5 body: it fails identically, so the
+   answer is in the shared boot path, not in either image.
+3. After that wall, the next blocks the boot needs are the LCD command port and
+   compositor, and ATA enumeration (the machine already answers the disk).
+
+`tools/build-poc.sh` builds the machine for the Y2
+(`firmware/.cache/poc/vpod-classic`, static armhf, 477 KB) and the installer
+places it at `/usr/bin/vpod-classic`. It is not on the boot path yet: it has no
+native guest execution and no frame output, so the menu does not start it.
+
+## 4. Headset Remote / Accessory Chip (I2C `0x72`)
 
 - **Bus & Role**: 8-register interface IC on I2C bus 0 at 7-bit address `0x72` managing 4-pole TRRS headset mic bias, jack detection, and inline remote buttons.
 - **Registers**:

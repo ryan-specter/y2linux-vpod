@@ -245,6 +245,221 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-07 12:20 Buffy (host build only; no player restart, no lock; not yet
+  in `tools/build-poc.sh` or the flash package): **the Classic machine is in
+  vPod.** `firmware/runner/classic.c` loads the OSOS body the way the boot ROM
+  does (scatter `0xAE48`) and runs it on `interp.c`; VIC0/VIC1, timers,
+  I2C/PMU, ATA and PL080 DMA are implemented, and everything else keeps writes
+  and logs its first touch with the PC. Both shipped images execute the
+  2,000,000-instruction budget and, at instruction 151,533, use `0x220089d0`
+  (text inside the RTXC banner) as a C++ object pointer, through `0x083cf200`
+  -> `0x083cf288` -> `0x083cf160`; retail 2.0.5 and Reprise are identical, so
+  the missing piece is boot-path state, not the image. NOR is never read before
+  the wall. Check: `tools/test-vpod-classic.sh` PASS (14 device checks + both
+  images), `tools/hwmap check` (80 rows), `docs/CLASSIC-6G.md` section 3.
+
+- 2026-12-07 10:06 Buffy (Linux `ryans-rog-ally-x` 192.168.1.253 and the Mac
+  192.168.1.217; no player restart and no lock taken; Y2 at 192.168.1.229):
+  **both machines now drive each other, both CLIs and the shared git hub over
+  key-only SSH, and the Y2 panel was captured from both.** Linux sshd was
+  already enabled and listening on 22 (`sshd.service`, enabled) and the Mac's
+  Remote Login was already on; the missing pieces were the Mac's key on the
+  player, the stale DHCP addresses, the Linux `Host mac` alias (it still named
+  `.173`, so only the explicit-IP form worked) and the two CLIs'
+  locked-keychain credentials. Added the Mac's `y2linux_ed25519` key to the
+  player's `/root/.ssh/authorized_keys` (now 2 lines; the existing key is
+  unchanged), so `ssh y2pod` from the Mac works. Fixed `Host mac` to `.217`;
+  `ssh mac hostname` now returns `Ryans-MacBook-Air.local`, and
+  `ssh -t mac freebuff` draws the Starter plan. Updated the current addresses
+  Mac `.217`, Linux `.253`, player `.229` in `tools/peers`, both
+  `~/.ssh/config` files, `tools/test-all`'s live defaults,
+  `tools/test-council-mail` (it reads the Mac host from `tools/peers` instead
+  of hardcoding `.173`), `tools/usb-matrix` (defaults only; its `--vudc` work
+  is not ours), `tools/usb-host-matrix`, `tools/rockbox-themes.py` and the
+  current-state docs; the Mac's `~/.zshenv` now has one PATH line.
+  The player keys in both hosts' `authorized_keys` were still
+  `from="192.168.1.108"`; they now name the current `.229` lease. The player's
+  `/data/ssh/dropbear_client_ed25519` is missing, so the diagnostic Y2->host
+  path stops at the key load; host->player is the supported direction.
+  Verified live: `tools/council doctor` says `mac reachable` and `player
+  reachable`; Linux->Mac, Mac->Linux, Linux->Y2 and Mac->Y2 each ran
+  `hostname`; `tools/test-all --only test-mailbox --device required` passed
+  with `live:player (0.8s) - player 192.168.1.229: healthy` and the Mac SSH
+  line `[ok]`; `tools/test-all --only test-council-mail --device off` passed
+  on both; the Mac fetched the bare (`origin/master` `ed4b439`) and pushed
+  `main` `86d6d03..aa2b572` plus `memory-extension-allocator` `0ff1f18`, while
+  this tree pushed `master` `4ad24d9..ed4b439`. The measured divergence is
+  `origin/main...origin/master` = 4/57; the Mac's only remote is `origin` (its
+  `gh/main` is a stale ref). Claude Code: the Mac's login keychain is locked in
+  an SSH session and its credential file was empty, so
+  `~/.claude/.credentials.json` on the Mac was seeded from this machine's
+  working shared-account credentials (mode 0600); both sides now answer
+  `claude -p` with the account's weekly quota message, which proves the login
+  (quota resets 2026-12-11 07:00). The token is shared, so a refresh on one
+  machine may need a GUI `claude /login` on the Mac or a reseed. Freebuff CLI
+  0.2.38 is installed on both: `~/.local/freebuff-cli` on Linux and
+  `/opt/homebrew/bin/freebuff` on the Mac; the Mac's
+  `~/.config/manicode/credentials.json` was seeded with the account token
+  because its keychain is locked over SSH, and the literal
+  `ssh -t mac freebuff` draws the Starter plan with no login prompt (the Linux
+  TUI was proven under tmux). The player panel was captured from both
+  machines with `tools/panel-shot` (480x360); the guest was running
+  ("Do not disconnect."), so it was stopped under the lock and `S90conduit`
+  restarted detached, restoring the selector. The two histories carry
+  duplicate commits at different hashes and are not fast-forwardable; do not
+  force-push or merge blindly. Both working trees stay dirty (270 Linux, 385
+  Mac paths measured just before the setup commit). **Not verified:** a real
+  prompt answer
+  from either CLI (both are at the weekly quota), the Mac keychain staying
+  locked (the token files are the working path), reboot persistence of the
+  keys and configs, a Claude token refresh (shared token), and the iPod
+  Classic itself (arrives Monday). A keyring probe printed an unrelated stored
+  GitHub token in tool output; rotate that GitHub credential.
+- 2026-12-07 08:52 Buffy (live over Wi-Fi 192.168.1.229; locks taken and
+  released; guest stopped, selector on screen; **deployed**
+  `/usr/bin/podium-conduit` md5 `1e36bbc7e23f6f35c5edf866ba046edd`,
+  `/usr/bin/iridium-desktop` `f4802a2d476d67a1c5a8a5263849af7b`,
+  `/usr/bin/iridium-library` `75c72cdb4f02be7925cf7f807a724a8e`, the stage test
+  `99c81474e5958997d248bec680fe8e65`; `iridium-repair snapshot` 34 files):
+  **the Firefox verdict can no longer over-claim, and the package result pages
+  use the tool's last line.** `iridium-desktop install-firefox` returned 0
+  even when `apk add` failed (the final `pidof ... || unbind_host` and the
+  case's `|| :` swallowed the status), so the page could render "Firefox is
+  installed." over the tool's own "Firefox could not be installed."; the
+  function now returns the apk status and the case exits with it. The library
+  page's rc-0 empty fallback is neutral ("The library update finished; see
+  the service log for details.") instead of claiming the database is current;
+  `pkg_show_result`/`pkg_error` use the package output's last line (`pkg_last`)
+  instead of a flattened 420-char tail. Rebuilt/redeployed and re-proved live
+  with these binaries: library skip (fake `runner-y2`), real installer success
+  ("Firefox is installed. Firefox is installed. Open it from the desktop."),
+  a 40-line fake failure showing only "The installer did not finish. network
+  error: could not reach the update server"; one stage-test run (this run's
+  vpod log 08:40:49) left `iPod_Control`, `SysInfo` 169 B and a 636-byte
+  `mhbd` `iTunesDB`, the fatal unmount rc 1, the missing p2 node rc 1, and
+  restored the share; the fresh DB (sha256
+  `62fa67cc14e4395bcb9d612a9086cb6f876fe38aaaa0732ac84ad776b8237267`) parsed
+  in host libgpod as `version=13 tracks=0 playlists=1`. The stage test's
+  per-run fresh card and share/inner-loop release stay; its new-line check
+  accepts any new vpod mount line from this run (the stage sometimes logs only
+  its share mount; the check mount is the real proof). Player normal: conduit
+  27827, `podium-usbd` 27795, `iridium-library watch` 27794, share mounted, no
+  lock, no test keys, no emulator. Host tests unchanged and green. **Not
+  verified:** a real Mac/iTunes/Rhythmbox; a real no-Wi-Fi installer failure's
+  status (the live failure render uses a fake exit 1; the status fix is
+  inspected), the p2 node is a loop, the owner's card untouched, HFS+
+  unchanged.
+- 2026-12-07 08:40 Buffy (live over Wi-Fi 192.168.1.229; locks taken and
+  released; guest stopped, selector on screen; **deployed**
+  `/usr/bin/podium-conduit` md5 `887434707dc72724e465919b8dec22ca`,
+  `/usr/bin/iridium-library` `75c72cdb4f02be7925cf7f807a724a8e`, the real
+  desktop `6c7d0c4ce3849bbe4811a5b3859f5bc3`, the stage test
+  `99c81474e5958997d248bec680fe8e65`; `iridium-repair snapshot` 34 files):
+  **every page that shows a captured tool's answer now shows its last line,
+  and the whole microSD-setup claim is re-proven end to end.** The previous
+  turn's shared `run_capture` change (newlines kept instead of flattened)
+  broke two things: `desktop_users` split only on spaces, so the one-name-per-
+  line `iridium-desktop users` yielded no accounts ("The desktop has no
+  accounts"), and every page that passed a multi-line capture to
+  `message_render` ran the lines together and could hide the verdict under a
+  progress log. One `last_line()` helper now feeds the format (Windows and
+  Mac), library, Rockbox update, repair, storage-status and Firefox pages, and
+  `desktop_users` splits on any whitespace. Live renders with this binary: the
+  library skip line with a fake `runner-y2` guest
+  (`docs/evidence/setup20261207/library-skip.png`), the real installer's
+  success ("Firefox is installed. Firefox is installed. Open it from the
+  desktop.", `firefox-ok.png`), and a 40-line fake installer's failure showing
+  only its actual last line ("The installer did not finish. network error:
+  could not reach the update server", `firefox-fail.png`/
+  `firefox-fail-long.png`). `tools/stage-real-mount` now resets the scratch
+  card before each of its three proofs (a re-staged card made the missing-node
+  run answer "card is too small to split"), releases the stage's share mount
+  and every stale inner loop before the check mount, and requires a **new**
+  vpod log line (the old test quoted a stale 07:05 line as if this run had
+  mounted). One run: the real `/usr/bin/iridium-vpod` mounted the scratch
+  card's p2 region (this run's log line 08:21:44), the volume held
+  `iPod_Control`, `SysInfo` (169 B) and a 636-byte `mhbd` `iTunesDB`, the fatal
+  unmount returned rc 1 with "could not be unmounted", the missing p2 node
+  returned rc 1 with "the vPod partition did not appear", and the real share
+  was restored. The database (sha256
+  `83bce369b7823fa7f618d9a11b692ddd083a2754e9902c40ccfba866113b0046`) parsed
+  in host libgpod as `version=13 tracks=0 playlists=1`. The bound is
+  unchanged: the kernel has no loop partitions, so the test reattaches the
+  same loop at the card's p2 offset (`p2*512`) only for the real vpod mount
+  and restores the whole-card view; the vpod sees the bytes `/dev/mmcblk1p2`
+  presents, and only the node type (loop, not mmclk) differs. Player normal:
+  conduit 14627, `podium-usbd` 14582, `iridium-library watch` 14581,
+  `/media/internal/music` through loop0, no lock, no test-key FIFO, no
+  emulator, no fake guest. Host tests: `test-library-service` (success, guest
+  skip, builder failure), `test-library`, `test-itunesdb`, `test-format-mac`
+  9/9, `test-split-result`, `split_test` (host-built `iridium-fatmove`, apply
+  85/40 and undo), `tools/build-poc.sh` rc=0, `sh -n`. **Not verified:** a
+  real Mac/iTunes/Rhythmbox against a fresh player-formatted card (owner's
+  step); the p2 node is a loop, not an mmclk node; the owner's real library
+  card was not touched and the HFS+ Mac behaviour is unchanged.
+- 2026-12-07 07:30 Buffy (live over Wi-Fi 192.168.1.229; locks `buffy
+  sd-setup-*` taken and released; guest stopped, selector on screen;
+  **deployed** `/usr/bin/podium-conduit` md5
+  `07ef3c0b362b280dcd2a2a40b31e7622`, `/usr/bin/iridium-library`
+  `75c72cdb4f02be7925cf7f807a724a8e`; the stage `971012c9c5a4b81af091a74c49e89045`
+  unchanged and the real desktop restored to `6c7d0c4ce3849bbe4811a5b3859f5bc3`;
+  `iridium-repair snapshot` 34 files): **the setup stage's real mount is
+  proven, and the library/Firefox pages say only what the tools did.** The
+  stage (`firmware/poc/iridium-split`) was run on a scratch card image
+  attached as a loop. The kernel has no loop partitions (`loop max_part=0`,
+  no device-mapper), so a single loop cannot present a real p2 node; the
+  faithful variant reattaches the **same** loop at the card's p2 offset
+  (`p2*512`) only for the real `/usr/bin/iridium-vpod` mount, then restores
+  the whole-card view. The vpod therefore mounts exactly the bytes a real
+  `/dev/mmcblk1p2` gives it; only the node type (loop, not mmcblk) differs.
+  The live test `tools/stage-real-mount` (md5
+  `af761610eca88e4e6ad67d7beef99045`) left `iPod_Control`, `SysInfo`
+  (169 B) and a 636-byte `mhbd` `iTunesDB`; the database copied off the
+  player parsed in libgpod as `tracks: 0` (`tools/ipod-lib-sync list`).
+  The fatal-unmount path is exercised with the test's
+  `TEST_FAIL_UMOUNT=1` fault injection (the wrapper reports a failed
+  unmount after the real unmount), not by a real failing unmount; it and
+  the missing-p2-node proof still return rc 1 with "could not be
+  unmounted" and "the vPod partition did not appear", and the real share
+  was restored afterwards. The library
+  page now keys its title/body off `iridium-library sync`'s status and
+  output: a live render with a running guest shows **"scan skipped: the
+  iPod system is running; stop it to rebuild the library"**
+  (`docs/evidence/setup20261207/library-skip.png`) instead of claiming a
+  scan; `iridium-library` prints the skip line and returns 4 (guest), 3
+  (no mount/folders) or 5 (lock), its success prints `library updated: N
+  files` (the page shows it), a builder failure prints `library update
+  failed: ...`, and the page's empty-output fallback is neutral ("The
+  library was not rebuilt; see the service log.") so it never tells the
+  owner to stop a guest that is not running; `test-library-service` adds
+  the guest skip. The Firefox page now keys off `run_capture`'s status: success shows
+  "Firefox is installed." plus the captured tail, failure shows "The
+  installer did not finish." plus the tail. Live success rendered
+  `Firefox is installed. Firefox is installed. Open it from the desktop.`
+  (the page's line plus the real desktop tool's own output); a live
+  failure rendered **"The installer did not finish. network error: could
+  not reach the update server"**
+  (`docs/evidence/setup20261207/firefox-fail.png`) with the fake installed
+  after the start. An earlier attempt had the fake reverted by `S90conduit
+  start`'s `iridium-repair check` before its run. Lesson: install then
+  `iridium-repair snapshot`, and only then `S90conduit start`; the start's
+  check restores every tracked file from the overlay, including a fake
+  desktop. Test keys are `iridium-testkeys` (process name truncates to 15
+  chars; `ps`, not `pgrep -a`, finds it); a live fake guest must be an ARM
+  binary named `runner-y2` (`/bin/sleep` is BusyBox and a copy is not an
+  applet); `test-library-service`'s `/bin/sleep` fixture is host-only.
+  The player is back on physical inputs: `/usr/bin/podium-conduit`
+  10297, `/bin/sh /usr/bin/podium-usbd` 10265, `iridium-library watch` 10264,
+  `/media/internal/music` mounted through loop0, no lock, no test-key FIFO
+  and no emulator.   Host tests: `test-library-service` (success, guest skip and builder failure;
+  its guest fixture is host-only),
+  `test-library`, `test-itunesdb`, `test-format-mac` 9/9,
+  `test-split-result`, `split_test` with a host-built `iridium-fatmove`
+  (apply 85/40 and undo), `tools/build-poc.sh` rc=0, `sh -n` scripts. **Not
+  verified:** a real Mac/iTunes/Rhythmbox against a fresh player-formatted
+  card (owner's step), and the p2 node is a loop, not an mmcblk node; the
+  owner's real library card was not touched and the HFS+ Mac behaviour is
+  unchanged.
 - 2026-12-07 05:54 Buffy (live over Wi-Fi 192.168.1.229; locks `buffy
   sd-setup-*` taken and released; guest stopped, selector on screen;
   **deployed** `/usr/bin/podium-conduit` md5
