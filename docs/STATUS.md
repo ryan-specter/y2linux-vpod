@@ -146,7 +146,8 @@ player is absent.
 ## Configured peers and scheduler
 
 `tools/peers` names exactly three lab correspondents: linux `deck@192.168.1.253`,
-mac `ryan@192.168.1.173`, and player `root@192.168.1.108`. The Mac's
+mac `ryan@192.168.1.217`, and player `root@192.168.1.229` (the Wi-Fi lease
+measured on 2026-12-07). The Mac's
 `com.vpod.council` launchd agent runs `tools/council tick --jitter` at load and
 every 1800 seconds; the player's `/etc/crontabs/root` has one 30-minute council
 entry. The Linux host has the same council tick; the sync detector runs there

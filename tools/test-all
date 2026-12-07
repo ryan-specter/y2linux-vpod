@@ -39,7 +39,7 @@ Usage:
     --fail-fast            stop after the first failed test
 
 Environment for the live check: ``Y2_HOST`` (default: try
-192.168.1.108 and then 10.42.0.1), ``Y2_USER`` (root), ``Y2_KEY``
+192.168.1.229 and then 10.42.0.1), ``Y2_USER`` (root), ``Y2_KEY``
 (~/.ssh/y2_ed25519) and ``Y2_PORT`` (22).
 """
 
@@ -449,7 +449,7 @@ def find_player(timeout: float) -> Optional[tuple[str, list[str]]]:
     exactly when the health probe is most useful.
     """
     configured = os.environ.get("Y2_HOST")
-    hosts = [configured] if configured else ["192.168.1.108", "10.42.0.1"]
+    hosts = [configured] if configured else ["192.168.1.229", "10.42.0.1"]
     user = os.environ.get("Y2_USER", "root")
     key = Path(os.environ.get("Y2_KEY", "~/.ssh/y2_ed25519")).expanduser()
     port = os.environ.get("Y2_PORT", "22")
@@ -484,7 +484,7 @@ def find_player(timeout: float) -> Optional[tuple[str, list[str]]]:
 # cannot exercise it must name the missing one rather than pass silently or
 # fail the whole run. These probes are read-only: no module is loaded, no tool
 # is installed and no credential is invented.
-USB_IP_MAC = "192.168.1.173"
+USB_IP_MAC = "192.168.1.217"
 
 
 def probe_usb_ip(player: Optional[tuple[str, list[str]]], timeout: float) -> dict:

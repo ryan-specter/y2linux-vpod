@@ -23,8 +23,8 @@ not a percentage of an emulator feature list.
 | Machine | What it is | How work reaches it |
 |---|---|---|
 | `linux` (this workstation) | canonical checkout, build host, USB/IP server/client, player console | the human, the council timer, SSH |
-| `mac` (`ryan@192.168.1.173`) | macOS host for Finder/Music and Disk Utility, Claude Code, Freebuff TUI | Linux SSH, `tools/mailbox`, `comms/` |
-| `player` (Y2, `192.168.1.108`) | the hardware under test; Wi-Fi SSH is independent of the USB port | pulled from Linux/Mac over SSH; never the source of truth for its own password |
+| `mac` (`ryan@192.168.1.217`) | macOS host for Finder/Music and Disk Utility, Claude Code, Freebuff CLI | Linux SSH, `tools/mailbox`, `comms/` |
+| `player` (Y2, `192.168.1.229`) | the hardware under test; Wi-Fi SSH is independent of the USB port | pulled from Linux/Mac over SSH; never the source of truth for its own password |
 | `windows` | the missing host in this lab | no enrolled machine; `tools/usb-host-check.ps1` is the hook |
 
 The **agents** are the human, this Freebuff CLI, Claude Code on Linux and the

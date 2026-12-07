@@ -161,7 +161,7 @@ def main():
     each build. Exit 0 on success, 1 when the player refused a step."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("zips", nargs="+", type=pathlib.Path)
-    ap.add_argument("--host", default="root@192.168.1.108")
+    ap.add_argument("--host", default="root@192.168.1.229")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     files, report = collect(a.zips)

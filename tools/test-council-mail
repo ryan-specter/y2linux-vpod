@@ -53,7 +53,11 @@ rc=$?
 [ "$rc" -eq 1 ] || fail "no-agent tick returned $rc, expected 1"
 [ -s "$seen_file" ] && fail "no-agent tick recorded a note as seen"
 [ -f "$T/ssh.args" ] || fail "no-agent tick did not attempt the peer wake"
-grep -qx "ryan@192.168.1.173" "$T/ssh.args" || fail "peer wake did not use the Mac host"
+# The peer address lives in tools/peers, which the copied council sources.
+# Comparing with that table keeps the test honest when a DHCP lease changes.
+. "$T/tools/peers"
+expected_mac=$(peer_host mac) || fail "tools/peers has no Mac host"
+grep -qx "$expected_mac" "$T/ssh.args" || fail "peer wake did not use the Mac host ($expected_mac)"
 grep -q "IdentitiesOnly=yes" "$T/ssh.args" || fail "peer wake omitted IdentitiesOnly"
 grep -q "mac_ed25519" "$T/ssh.args" || fail "peer wake did not use the Mac key"
 grep -q "VPOD_COUNCIL_PEER=1" "$T/ssh.args" || fail "peer wake omitted the no-ping-pong flag"

@@ -659,7 +659,7 @@ def main() -> int:
     p = sub.add_parser("matrix", help="run Linux+Mac and write the evidence doc")
     p.add_argument("--firmware", type=Path,
                    default=Path("firmware/.cache/poc/firmware.bin"))
-    p.add_argument("--mac-ssh", default="ryan@192.168.1.173")
+    p.add_argument("--mac-ssh", default="ryan@192.168.1.217")
     p.add_argument("--mac-key", type=Path,
                    default=Path.home() / ".ssh" / "mac_ed25519")
     p.add_argument("--size-mib", type=int, default=192)

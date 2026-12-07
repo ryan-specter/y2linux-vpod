@@ -42,8 +42,8 @@ with the reason instead of turning the whole run red.
 ## The live check
 
 With `--device auto` (the default), the runner tries Wi-Fi SSH at
-`192.168.1.108` and then USB SSH at `10.42.0.1`. It runs one read-only probe
-and records:
+`192.168.1.229` (the lease measured on 2026-12-07; `Y2_HOST` overrides it) and
+then USB SSH at `10.42.0.1`. It runs one read-only probe and records:
 
 - the platform flags, the USB idle mode and the current mode;
 - the `podium-usbd`, `podium-conduit`, `runner-y2` and `podium-msc` processes;
@@ -74,7 +74,7 @@ interface and checks after every step that the guest is still running, still
 servicing interrupts, and still presenting frames.
 
 ```sh
-tools/e2e-guest.sh --host root@192.168.1.108 --modes "rockbox:podbox ipod"
+tools/e2e-guest.sh --host root@192.168.1.229 --modes "rockbox:podbox ipod"
 tools/e2e-guest.sh --no-restart --keys "MeeqB"        # the guest already up
 ```
 

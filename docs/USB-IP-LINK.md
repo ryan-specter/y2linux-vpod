@@ -13,9 +13,9 @@ This is a runbook, not a claim that the link is up. State on 2026-12-05 05:00
 | Physical port on this computer | **working**: `05ac:1209`, iSerial `000A2709203608FA`, `96.5G` disk with `[mac]` APM, iProduct `iPod` |
 | This host's kernel modules | **loaded on demand in a container**: the `usbip` client image (`vpod-usbip-client:1`) has the tools and runs privileged, so nothing needs root on the desktop itself |
 | This host's `usbip` tool | **installed** at `/usr/bin/usbip` and `/usr/bin/usbipd`, and also inside the client image; the matrix never installs per tick |
-| Mac `ryans-air` (`192.168.1.173`) | SSH answers; macOS has no native USB/IP client, so it can only relay TCP |
+| Mac `ryans-air` (`192.168.1.217`) | SSH answers; macOS has no native USB/IP client, so it can only relay TCP |
 | Player exporting its own emulated USB | **dead end in this userspace**: `usbip-core`, `usbip-host`, `usbip-vudc` and `vhci-hcd` are all built for 9.3.42 and loaded, but this usbip 2.0 build has no vUDC serving code (`usbip list -l --device` lists nothing; `usbip bind -b usbip-vudc.0` answers "device with the specified bus ID does not exist"). The working bulk path is a `dummy_hcd` gadget exported from Linux and attached by the player: `tools/usb-matrix --gadget` |
-| Player today | **offline since the 2026-12-05 bulk work**: ping answered slowly, then SSH banner timeouts, then no route. It needs a physical restart before any further USB/IP test |
+| Player today | **reachable on Wi-Fi at `192.168.1.229`** (`ssh y2wifi`, 2026-12-07). The USB/IP userspace daemon is still missing on the player; the working bulk path remains the `dummy_hcd` gadget exported from Linux |
 
 ### Staged 2026-12-05
 
