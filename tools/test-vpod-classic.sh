@@ -74,8 +74,8 @@ for img in osos-2.0.5 reprise; do
         echo "test-vpod-classic: FAIL $img did not report where its budget ended"
         fail=1
     fi
-    # The run must end in the image's own code (DRAM or IRAM), not at a
-    # constant: a report that printed 0 would otherwise satisfy the parse.
+    # Presence and range smoke check only: the pc must parse and name image
+    # code (DRAM or IRAM). It cannot tell one in-image pc from another.
     case "$pc" in
     0x08*|0x22*) ;;
     *) echo "test-vpod-classic: FAIL $img ended at ${pc:-nothing}, outside the image"

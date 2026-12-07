@@ -184,7 +184,7 @@ struct classic {
 
     int nor_touched;
     uint32_t stop_pc;
-    uint64_t fault_insn;     /* instruction count at the first unmapped access */
+    uint64_t unmapped_insn;     /* instruction count at the first unmapped access */
     int dump;          /* print the pc ring at the first unmapped access */
     int stopped;
     char stop_why[160];
@@ -238,7 +238,7 @@ static void log_unknown(struct classic *c, uint32_t addr, int write, uint32_t va
         c->unknown[c->nunknown++] = addr & ~3u;
     }
     if (c->nunknown == 1) {
-        c->fault_insn = c->insn;
+        c->unmapped_insn = c->insn;
     }
     if (c->nunknown == 1 && c->dump) {
         /* The path that produced a bad pointer matters more than the address:
@@ -1217,7 +1217,7 @@ static void devmap_hit_kind(uint32_t addr, enum devmap_kind kind)
     /* What was reached before the first unserviced access is the machine's
      * gap; what comes after is the guest walking a pointer built from data the
      * image does not contain, and those blocks are noise. */
-    m.devmap[m.ndevmap].before = m.fault_insn == 0 ? 1 : 0;
+    m.devmap[m.ndevmap].before = m.nunknown == 0 ? 1 : 0;
     m.ndevmap++;
 }
 
@@ -1230,7 +1230,7 @@ static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
     rc = ram_read(&m, a, size, val);
     if (rc != 0) {
         /* Recorded before dev_read, because dev_read logs the first access and
-         * that would file the wall's own access under "after" it. dev_read
+         * that would file this access under "after" itself. dev_read
          * serves every block through the register fallback, so a data access
          * only counts as unserviced when the address names no modelled window
          * at all: that is the compatibility layer's gap, not a hit. */
@@ -1839,7 +1839,7 @@ static int selftest(void)
     m.devmap_dropped = 0;
     m.devmap_on = 1;
     m.nunknown = 0;                      /* this case starts before any fault */
-    m.fault_insn = 0;                    /* no fault recorded yet */
+    m.unmapped_insn = 0;                    /* no fault recorded yet */
     {
         uint32_t ignored = 0;
 
@@ -1855,13 +1855,13 @@ static int selftest(void)
         check("devmap: the address is rounded to its 0x100 block",
               m.devmap[0].block == 0x31205300u);
         /* The split has to be driven through a real fault: m.insn is 0 here,
-         * so log_unknown would store fault_insn 0 and the flag would read 1
+         * so log_unknown would store unmapped_insn 0 and the flag would read 1
          * whatever happened. Give the machine an instruction count first. */
         m.insn = 100;
-        /* log_unknown only stamps fault_insn on the first unknown, which the
+        /* log_unknown only stamps unmapped_insn on the first unknown, which the
          * reads above already spent, so this case starts its own count. */
         m.nunknown = 0;
-        m.fault_insn = 0;
+        m.unmapped_insn = 0;
         (void)bus_read(&m, 0x31300000u, 4, &ignored);     /* this one faults */
         (void)bus_read(&m, 0x31400000u, 4, &ignored);     /* and this one is after */
         /* By block, not by index: the faulting access is recorded before it is
@@ -1902,11 +1902,12 @@ static void report(void)
            m.insn, (double)m.insn / 1e6);
     if (m.nunknown) {
         printf("vpod-classic: first unmapped access at instruction %" PRIu64 "\n",
-               m.fault_insn);
-        /* Not a stop: this machine answers an unmapped read with 0, so an
-         * accessor can null-check it and run on. Name where the budget ended. */
-        printf("vpod-classic: budget ended at pc 0x%08" PRIx32 "\n", m.stop_pc);
+               m.unmapped_insn);
     }
+    /* Not a stop: this machine answers an unmapped read with 0, so an accessor
+     * can null-check it and run on. Say where the budget ended either way, so
+     * the two facts cannot be read as one. */
+    printf("vpod-classic: budget ended at pc 0x%08" PRIx32 "\n", m.stop_pc);
     if (m.stopped) {
         printf("vpod-classic: stopped: %s\n", m.stop_why);
     } else {

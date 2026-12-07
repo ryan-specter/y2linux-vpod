@@ -73,10 +73,10 @@ deterministic:
 - both execute the budget with no invalid instruction and no unemulated
   privileged instruction,
 - at instruction 151,533 both use their own data as a pointer: the first
-  unmapped read is `0x31205344`, the four bytes `"DS 1"` of the RTXC banner at
-  `0x220089ac` (`"RTXC v3.2b for ARM and Thumb - ARM ADS 1.0.1 ..."`), which
-  sits at `0x220089d0`,
-- the object pointer `0x220089d0` arrives through `0x083cf200` -> `0x083cf288`
+  unmapped read is `0x31205344`, the four bytes `"DS 1"` at `0x220089d0`, 0x24
+  bytes into the RTXC banner that starts at `0x220089ac` (`"RTXC v3.2b for ARM
+  and Thumb - ARM ADS 1.0.1 ..."`),
+- the object at `0x22008998` arrives through `0x083cf200` -> `0x083cf288`
   -> `0x083cf160`; the last function is the ARM C++ virtual-base idiom:
   `ldr r0,[this]` (vptr), `ldr r0,[vptr,#-12]`, `add r0,r0,this`, then a field
   at `+52`. A constructed object would have a DRAM vptr there, not text.
@@ -84,7 +84,7 @@ deterministic:
 The retail 2.0.5 body and the Reprise body do this identically, so the image is
 not the variable: something the boot path expects to have been set up before
 entry is missing, and a slot that should name a constructed object still holds
-the address of a string. NOR is never read before the wall, so a missing
+the address of a string. NOR is never read before that access, so a missing
 `SysCfg` block is not the cause; filling the NOR window with `0xFF` changes
 nothing.
 
@@ -117,9 +117,10 @@ the first executions of a PC.
   is what should populate the table; when the accessor runs it is still zero.
 
 So the object's first word is not a vtable pointer but the address of a
-table built at run time, and the accessor is a call through that table. The
-run does not stop because the table is empty, not because the HLE maps memory
-wrongly: the accessor takes the null path and the guest keeps running.
+table built at run time, and the accessor is a call through that table. The run
+does not stop there, but not because the table is empty: this machine answers
+the unmapped field read with 0, so the accessor takes the null path and the
+guest keeps running. The empty table is why the field it read is banner text.
 
 Service `0x1b` is now followed. `0x22004658` calls it, and the service is a
 user of the table, not its writer: `mov r0, #0x1b` with `r1` one of the four
@@ -225,8 +226,8 @@ holding an endpoint-0 handler that answers the captured identity above
 configuration with interface class 0xFE subclass 1 protocol 2 and no
 endpoints, DFU functional descriptor with `wTransferSize 2048`), plus a
 selftest that reads those descriptors back through the same path a host
-would. That work does not depend on the 151,533 wall and should not wait
-for it; the wall is a separate track.
+would. That work does not depend on the 151,533 access and should not wait
+for it; it is a separate track.
 
 ### The boot path end to end, and why the table cannot be built
 
@@ -264,13 +265,20 @@ loop body at `0x22000294` (`memclr` entered at `0x22000284`, called from
 `0x2200483c`: one clear, described in two places above), and a store watch on
 the global `0x220046a0` records none, so that pointer is static data.
 
-What the machine therefore lacks is boot-ROM pre-initialisation: on hardware
-the word at `0x08a19be0` and the structure it heads exist before `0x22003a44`
-clears that range. The smallest addition is to model the ROM's write of that
-one word and the table it points into at load time, with the values taken
-from a real device running its boot ROM rather than invented here. The DFU port
-cannot supply them: it has no address parameter (see Instruments). Nothing in the guest can supply them: its own startup
-clears the range and its first kernel call reads it.
+The address `0x08a19bec` appears in the image exactly twice, both times as data
+in the handoff area (`0x22008998`, `0x2200899c`); no instruction or literal pool
+anywhere constructs it. So no guest code can even name the table: it is
+reachable only through the handoff word. That closes the obvious next step
+rather than opening it. A load-time model of the table cannot work, because the
+guest's own clear covers it: `0x08a18d64 + 0x12244c = 0x08b3b1b0`, and
+`0x08a19bec` is inside that range, so anything written there at load is zeroed
+by `0x22000294` before the first reader. Two possibilities remain: the real boot
+path does not clear the range the image's literals name, or a guest phase
+reached through the handoff pointer writes the table before its first reader.
+Measured, nothing writes it in 20,000,000 instructions, and the reader runs
+before any such phase; settling it needs a boot-ROM trace or a running device,
+not a guess from the image. The DFU port cannot supply it: it has no address
+parameter (see Instruments).
 
 ## Instruments
 
@@ -305,8 +313,9 @@ the uninitialised pointer, and it is reported apart: 255 blocks are listed and
 not read as a total.
 
 Where the run actually ends, measured: at 200,000, 2,000,000, 8,000,000 and
-20,000,000 instructions the guest is at pc `0x0802dd48` when the budget ends, inside the
-fill routine at `0x0802dd44`, and the unmapped-access count grows with the
+20,000,000 instructions the guest is at pc `0x0802dd48` when the budget ends,
+inside the fill routine at `0x0802dd44`, and the unmapped-access count grows
+with the
 budget (21,496; 2,621,496; 11,288,154; 28,621,496). So the body spins in that
 fill. The fill is a zero pattern (`r1 = 0`, `str r1,[r0],#4`, stride `r3`,
 `subs r4,r4,#65536` / `bhi`) called from the destructor frame at `0x083ac228`
