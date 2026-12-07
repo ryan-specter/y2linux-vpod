@@ -624,3 +624,76 @@ which no device here ever asserts. Until one of those devices is modelled the
 guest's only clock is the tick, and the honest evidence of device work is the
 poll traffic and the pc region above — which the suite now asserts, including
 the negative that line 18 is never serviced.
+
+### The click-wheel controller on VIC0 line 23 is the image's second interrupt source
+
+The guest's own enable write names the device. IRAM `0x22004e14` stores one bit at
+a time to the VIC0 int-enable at `0x38E00010`; the sequence ends
+`0x00010000` (16), `0x00020000` (17), `0x01000000` (24), **`0x00800000` (23)**,
+`0x20000000` (29) — the two DMA controllers, then three more. `0x22004d30`
+disables the same bits in the same order through `0x38E00014`.
+
+Which device is 23? The wheel driver's own code, at DRAM `0x08364514`:
+
+    0x08364500  ldr r0,[r5]         ; r5 = 0x3C200000
+    0x08364504  orr r0,r0,#0x200000
+    0x08364508  str r0,[r5]         ; +0x00 control
+    0x0836450c  mov r0,#0x80000000
+    0x08364510  orr r0,r0,r6,lsr #1
+    0x08364514  str r0,[r5,#0x1c]   ; command packet
+    0x08364518  ldr r0,[r5,#4]
+    0x0836451c  orr r0,r0,#1
+    0x08364520  str r0,[r5,#4]      ; +0x04 bit 0 = send it
+    0x08364524  bl   0x0836185c     ; delay
+    0x08364530  ldr r0,[r5,#0x0c]
+    0x08364534  tst r0,#8           ; result ready?
+    0x08364538  popeq {...,pc}      ; no answer, return
+
+and the scan path at `0x08364350`
+
+    0x08364350  ldr r0,[r6,#0x14]   ; scan state
+    0x08364354  tst r0,#1
+    0x08364358  beq 0x08364368      ; idle: start a scan
+    0x0836435c  ldr r0,[r6,#0x0c]
+    0x08364360  tst r0,#1           ; scan result
+    0x08364364  bne 0x08364388
+    0x08364368  str r5,[r6,#0x14]   ; +0x14 bit 0 = scan
+    0x08364374  mov r1,#2000        ; 2 ms before looking again
+
+That is the controller's own contract: a command written to `+0x1C` and released
+with `+0x04` bit 0 produces a packet flagged by `+0x0C` bit 3, and a started scan
+completes into `+0x0C` bit 0. The machine now raises line 23 on exactly those two
+completions, both of which the guest starts; nothing raises from a timer.
+
+Measured over the unchanged 3 s budget:
+
+    IRQ line 8   116,366   the 2 kHz tick
+    IRQ line 23        1   the wheel's packet/scan completion
+    0x3c20001c write   5   first pc 0x08364514 (command packets)
+    0x3c200014 write  17   first pc 0x0806dcc4 / 0x08364368 (scan starts)
+    0x3c200004 read    5   first pc 0x08364518 (send)
+    0x3c20000c read   34,140   first pc 0x08364530 (result polling)
+
+The count is one, not twenty-two, because the line is a single pending bit and the
+driver probes the wheel in one burst during boot: all 17 scan starts and 5 commands
+land while that bit is already set, so the VIC has one event to retire. Nothing
+re-arms the wheel afterwards, so the device stays quiet for the rest of the run.
+
+Two further notes from the same measurements:
+
+- **Arbitration.** The guest never programs `VECTCNTL` (no write to `0x38E0025C`,
+  the word for source 23), so every source has equal priority, and the PL192's
+  tie-break is the lowest source number. The tick (8) therefore outranks the wheel
+  (23) whenever both are pending. That is the controller's documented rule, not a
+  shortcut in the model.
+- **Lines 16/17 (DMAC0/DMAC1) and 29 (ATA) are enabled and have no traffic to
+  serve.** Over the whole 3 s run the guest never writes a DMAC channel register
+  (`0x38200000xx`/`0x39900000xx`: absent from the service map) and issues no ATA
+  command (`VPOD_ATA_TRACE=1` prints none). A machine that raised those lines
+  would be inventing an event, so it does not.
+
+The end-to-end path this exercises: the wheel driver arms `+0x04` bit 0 from
+`0x08364514`, the controller completes the transfer, line 23 goes pending, the
+guest's IRQ entry at IRAM `0x3060` dispatches through `0x8150` → `0x4E1C`, reads
+`VIC+0xF00`, calls the handler, and retires the source by writing `1 << 23` to
+`0x38E02008` (the EDGEIC word) plus `0x01010101` to `VIC+0xF00`.

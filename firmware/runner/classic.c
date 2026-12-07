@@ -82,6 +82,11 @@
  * would set +0x0C's event bit later. */
 #define WHEEL_BASE     0x3C200000u
 #define WHEEL_SIZE     0x100u
+/* The click-wheel controller's interrupt line. The guest's own enable write
+ * proves it listens on line 23: 0x22004e14 stores 0x00800000 (1 << 23) to the
+ * VIC0 int-enable, one bit per source, in the same pass that enables the timer
+ * (bit 8) and the two DMA controllers (bits 16, 17). */
+#define WHEEL_IRQ      23u
 
 /* The serial port and the external interrupt controller, both named in the
  * SoC map this machine follows: 0x3cc00000 is the UART (`UARTC_BASE_ADDR`)
@@ -1762,11 +1767,24 @@ static int dev_write(uint32_t a, int size, uint32_t val)
             if (stat) {
                 stat->val |= 1u;
             }
+            /* The scan the guest just started has finished (a wheel with
+             * nothing on it reads the same position again), and a completed
+             * scan is what the controller asserts its line for. The guest
+             * chose to enable line 23 for this device; the driver also polls
+             * the result, which is why the line can be serviced and the poll
+             * path both be live. */
+            vic_raise(&m, 0, WHEEL_IRQ);
         } else if (off == 0x04u && (val & 1u)) {
             stat = reg_slot(&m, WHEEL_BASE + 0x0Cu, 1);
             if (stat) {
                 stat->val |= 8u;
             }
+            /* The command just clocked out (the driver wrote the packet to
+             * +0x1C and set +0x04 bit 0 to send it), so the controller has a
+             * packet to hand back and asserts its line. That is the device's
+             * own condition, reached from a transfer the guest started, not a
+             * cadence imposed on it: no command, no interrupt. */
+            vic_raise(&m, 0, WHEEL_IRQ);
         }
         handled = 1;
     } else if (a >= TIMER_BASE && a < TIMER_BASE + TIMER_MEM_SIZE) {

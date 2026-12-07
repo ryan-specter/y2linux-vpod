@@ -4226,3 +4226,17 @@ that does run is the poller at 0x083621b4/0x083621dc touching 0x3C600000 and
 0x3C500048/4C, plus the ring tail 0x0802dcd8..0x0802dcf0. Missing sources to
 model next are the ones the guest enables and nothing asserts: lines 16/17
 (DMAC0/1), 21 and 23.
+
+The second interrupt source is the click-wheel controller on **VIC0 line 23**
+(guest enable `0x00800000` at `0x38E00010` from IRAM `0x22004E14`; disable at
+`0x22004D30`). `classic.c` raises it only when a transfer the guest started
+completes: a command released with `+0x04` bit 0 (packet ready, `+0x0C` bit 3) or a
+scan started with `+0x14` bit 0. A 3 s run services line 8 ~116k times and line 23
+once, because the driver probes the wheel in one burst and the pending bit
+coalesces; DMAC0/1 (16/17) receive zero channel writes and ATA (29) receives zero
+commands in that window, so those lines stay silent by evidence rather than by
+accident. No VECTCNTL priority is programmed, so the PL192's lowest-source-number
+tie-break puts the tick ahead of the wheel. `VPOD_DUMP_MEM=dir` writes IRAM0,
+IRAM1 and DRAM at the end of a run, which is how the IRQ entry (`0x3060` →
+`0x8150` → `0x4E1C`), the `VIC+0xF00` source read and the `0x38E02008` ack were
+established without guessing.

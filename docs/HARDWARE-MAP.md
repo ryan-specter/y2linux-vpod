@@ -118,6 +118,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `8` | TIMER | 16-bit timer channels A-D share VIC0 line 8 | code | `(1u << 8) | (1u << 7)` in `firmware/runner/classic.c` |
 | `29` | ATA | disk controller interrupt on VIC0 line 29 | code | `vic_raise(c, 0, 29)` in `firmware/runner/classic.c` |
 | `23` | WHEEL classic | S5L8702 clickwheel interrupt on VIC0 line 23 (+0x14 W1C ack bits 0..2, +0x18 packet) | code | `#define IRQ_WHEEL` in `firmware/runner/s5l8702.c` |
+| `23` | click-wheel controller interrupt | the controller asserts it when a scan it started completes or a command it was sent has a packet to hand back; guest enable write 0x00800000 to 0x38E00010 from IRAM 0x22004E14, no VECTCNTL priority programmed | code | `vic_raise(&m, 0, WHEEL_IRQ)` in `firmware/runner/classic.c` |
 
 ## NOR flash and identity offsets
 

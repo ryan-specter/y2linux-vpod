@@ -370,14 +370,29 @@ if [ -f "$cache/reprise.body" ]; then
     wengrd=$(sed -n 's/^  0x3c600010  4B read *[0-9][0-9]*  first pc \(0x[0-9a-f]*\).*/\1/p' "$tmp/idle.out" | head -1)
     wengwr=$(sed -n 's/^  0x3c600000  4B write *[0-9][0-9]*  first pc \(0x[0-9a-f]*\).*/\1/p' \
         "$tmp/idle.out" | head -1)
-    echo "test-vpod-classic: reprise events: IRQ lines serviced ${wlines:-none} (line 8 ${wline8:-none}), engine reads ${weng:-none} from ${wengrd:-none}, engine writes from ${wengwr:-none}"
+    wline23=$(awk '/^vpod-classic: IRQ line 23/{print $NF}' "$tmp/idle.out")
+    echo "test-vpod-classic: reprise events: IRQ lines serviced ${wlines:-none} (line 8 ${wline8:-none}, wheel 23 ${wline23:-0}), engine reads ${weng:-none} from ${wengrd:-none}, engine writes from ${wengwr:-none}"
 
-    if [ "${wlines:-0}" != 1 ] || [ -z "${wline8:-}" ] || [ "$wline8" -le 10000 ]; then
-        echo "test-vpod-classic: FAIL the serviced interrupt sources are not exactly the 2 kHz tick (${wlines:-0} lines, line 8 ${wline8:-none})"
+    wcmd=$(sed -n 's/^  0x3c20001c  4B write *\([0-9][0-9]*\)  first pc \(0x[0-9a-f]*\).*/\2/p' \
+        "$tmp/idle.out" | head -1)
+    if [ -z "${wline8:-}" ] || [ "$wline8" -le 10000 ]; then
+        echo "test-vpod-classic: FAIL the 2 kHz tick is not being serviced (line 8 ${wline8:-none})"
+        fail=1
+    fi
+    if [ "${wline23:-0}" -lt 1 ]; then
+        echo "test-vpod-classic: FAIL VIC0 line 23 (click-wheel controller) was never serviced, so the wheel model never reached its packet-ready condition"
+        fail=1
+    fi
+    if [ "${wlines:-0}" -gt 2 ]; then
+        echo "test-vpod-classic: FAIL ${wlines} interrupt lines were serviced; only the tick (8) and the wheel (23) have a source behind them in this image"
         fail=1
     fi
     if [ "${wline18:-0}" != 0 ]; then
         echo "test-vpod-classic: FAIL VIC0 line 18 was serviced, but this image never enables that line"
+        fail=1
+    fi
+    if [ "${wcmd:-}" != "0x08364514" ]; then
+        echo "test-vpod-classic: FAIL the wheel command register is not driven from 0x08364514 (first writer ${wcmd:-none})"
         fail=1
     fi
     if [ -z "${weng:-}" ] || [ "$weng" -le 1000 ] || [ "${wengrd:-}" != "0x083621b4" ] ||
