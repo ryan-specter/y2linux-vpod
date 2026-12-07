@@ -277,9 +277,13 @@ the figures below come from the runner, not from the player.
 `--devmap` is the profile instrument: for a runner run it prints every window the
 firmware touched that the machine could not service, with a read and write count
 and the pc of the first access, and it folds a failed code fetch in as well. The
-RepriseOS body with a 2,000,007-instruction budget reports 64 such windows. The
-wall itself is the read of `0x31205300` at pc `0x083cf16c`, already described
-above. The bulk of the rest is one fill routine at pc `0x0802dd44` writing 25 and
-then 64 words into each `0x100` block from `0x44870500` upward. Nothing in the
-machine maps that region, and the firmware reaches it as though it were RAM, so
-the region's identity is an open question (comms/) rather than a map row.
+RepriseOS body with a 2,000,007-instruction budget reports exactly one unserviced
+block before the first fault: `0x31205300`, read twice from pc `0x083cf16c`.
+That is the wall, and it is a pointer read rather than a peripheral: the firmware
+needs no unmodelled device to get that far, so what is missing is boot-path
+state, not a driver. Everything reached afterwards is the walk through the
+uninitialised pointer, and it is reported apart: 255 blocks are listed and
+2,605,339 more are counted as dropped, because the table holds 256 and a cap must
+not read as a total. Among the later blocks, one fill routine at pc `0x0802dd44`
+writes into `0x44870500` upward, a region nothing maps; that stays the open
+question in comms/, not a map row.
