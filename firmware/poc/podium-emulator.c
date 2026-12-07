@@ -1184,7 +1184,24 @@ static void splash_render(struct panel *panel, const char *heading,
  * The control travels to the headset as AVRCP absolute volume, so it is how the
  * player's volume reaches Bluetooth headphones. */
 #define AMIXER_BT "bluealsa"
-#define AMIXER_BTCTL "/usr/bin/bluetoothctl"
+/* A headset's A2DP stream can appear a moment after the route is chosen, so a
+ * refused level is retried once a second until it lands. A device that never
+ * answers must not leave a permanent poll behind, hence the cap. */
+#define BT_RETRY_MS 1000
+#define BT_RETRY_MAX 30
+/* A Bluetooth route has no mixer of its own: BlueALSA's PCM declares no ALSA
+ * control ("amixer -D bluealsa scontrols" is empty) and the A2DP transport
+ * belongs to BlueALSA, which is the transport acquirer, so
+ * org.bluez.MediaTransport1 Volume is not writable by us. What BlueALSA does
+ * own is its per-PCM volume, and podium-btvol writes that value.
+ *
+ * The PCM is kept in software-volume mode, where BlueALSA scales the samples
+ * itself: forwarding the value to the headset as AVRCP only works on a headset
+ * that obeys AVRCP, and a device left quiet by an earlier player stays quiet.
+ * A PCM that has just been created is in native mode, so the first command on
+ * a new sink is "--open", which opens the headset to full while the value is
+ * still forwarded and then switches the PCM to software volume. */
+#define BTVOL "/usr/bin/podium-btvol"
 #define BACKLIGHT_PATH "/sys/class/backlight/y2-backlight/brightness"
 #define HEADPHONE_INPUT_NAME "Y2Audio Headphone"
 /* The guest's codec attenuation is the player's volume. Master on this codec
@@ -1288,23 +1305,25 @@ static long long now_ms(void)
  * main input/frame event loop while amixer executes. */
 #define AMIXER_Q 4
 struct amixer_cmd {
-    char a[64], b[24], c[24];    /* a is the control name (a Bluetooth one is long) */
+    char a[64], b[24], c[24];    /* a Bluetooth command: a address, b percent */
     int has_c;
-    int bt;                      /* the BlueALSA PCM instead of card 0 */
+    int bt;                      /* headset level instead of an amixer control */
 };
 static struct amixer_cmd amixer_q[AMIXER_Q];
 static int amixer_qn;
 static pid_t amixer_pid;
 static char amixer_inflight[128];
-static int amixer_inflight_bt;  /* that command went to the BlueALSA PCM */
-static int amixer_bt_retry;     /* a failed Bluetooth write is re-applied once */
-/* The BlueALSA mixer control of the A2DP device the route names (bt_control).
- * The lookup is cached per device; a failed write drops it, so a headset that
- * was renamed or reconnected is found again instead of failing forever. */
-static char bt_control_name[128];
-static char bt_control_dev[24];
-static int bt_control_miss;     /* the cached device has no control */
-static int bt_control_warned;
+static int amixer_inflight_bt;  /* that command carries a headset level */
+/* The level this player last <b>got</b> onto the headset, 0-100. The value is
+ * absolute, so there is nothing to accumulate: it is written when the guest's
+ * volume differs from it, and it stays unset until a write actually lands, so
+ * a stream that opens late still receives the guest's level. */
+static int bt_pct;
+static int bt_pct_valid;
+static int bt_opened;           /* the sink has had its one "--open" */
+static long long bt_retry_at;   /* no new attempt before this time (ms) */
+static int bt_retries;          /* attempts since the last landed write */
+static int amixer_inflight_opt; /* the running command is a "--open", not a level */
 
 /* Reap completed async amixer child and launch next queued command if idle. */
 static void amixer_pump(void)
@@ -1315,28 +1334,31 @@ static void amixer_pump(void)
         if (r == amixer_pid) {
             if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
                 logline("audio: amixer sset %s failed", amixer_inflight);
-                if (amixer_inflight_bt) {
-                    /* Look the control up again, and put the volume back once:
-                     * the wheel step must not be lost to a transient failure.
-                     * A control that is really gone is reported by the miss
-                     * cache on the retry, so this cannot loop. */
-                    bt_control_name[0] = 0;
-                    bt_control_dev[0] = 0;
-                    bt_control_miss = 0;
-                    if (!amixer_bt_retry) {
-                        amixer_bt_retry = 1;
+                if (amixer_inflight_bt && amixer_inflight_opt) {
+                    /* The headset was not opened; ask again with the next
+                     * level, since a stream that opens late still needs it. */
+                    bt_opened = 0;
+                } else if (amixer_inflight_bt) {
+                    /* The headset was not given the level - most often because
+                     * its A2DP stream is not open yet. Forget the belief and
+                     * try again shortly while the guest's volume stays put. */
+                    bt_pct_valid = 0;
+                    bt_retry_at = now_ms() + BT_RETRY_MS;
+                    if (++bt_retries <= BT_RETRY_MAX)
                         hal.volume_dirty = 1;
-                        hal.volume_at_ms = 0;
-                    }
+                    else if (bt_retries == BT_RETRY_MAX + 1)
+                        logline("audio: the headset took no volume in %d tries",
+                                BT_RETRY_MAX);
                 }
-            } else {
-                amixer_bt_retry = 0;     /* a write went through: allow a retry later */
+            } else if (amixer_inflight_bt && !amixer_inflight_opt) {
+                bt_pct_valid = 1;        /* this level is now on the device */
+                bt_retries = 0;
             }
             amixer_pid = 0;
         } else if (r < 0 && errno == ECHILD) {
             amixer_pid = 0;              /* reaped elsewhere: forget its state */
             amixer_inflight_bt = 0;
-            amixer_bt_retry = 0;
+            bt_pct_valid = 0;
         }
     }
     if (amixer_pid <= 0 && amixer_qn > 0) {
@@ -1345,9 +1367,12 @@ static void amixer_pump(void)
             memmove(&amixer_q[0], &amixer_q[1], (size_t)(amixer_qn - 1) * sizeof(amixer_q[0]));
         amixer_qn--;
         amixer_inflight_bt = cmd.bt;
-        snprintf(amixer_inflight, sizeof(amixer_inflight), "%s%s %s %s",
-                 cmd.bt ? AMIXER_BT " " : "",
-                 cmd.a, cmd.b, cmd.has_c ? cmd.c : "");
+        amixer_inflight_opt = cmd.bt && cmd.a[0] == '-';
+        if (cmd.bt && !amixer_inflight_opt)
+            bt_pct = atoi(cmd.b);        /* what this attempt asks for */
+        snprintf(amixer_inflight, sizeof(amixer_inflight), "%s %s %s",
+                 cmd.bt ? "Bluetooth" : AMIXER_BT,
+                 cmd.a, cmd.b);
         pid_t pid = fork();
         if (pid == 0) {
             int devnull = open("/dev/null", O_WRONLY);
@@ -1357,9 +1382,8 @@ static void amixer_pump(void)
                 if (devnull > STDERR_FILENO)
                     close(devnull);
             }
-            if (cmd.bt)
-                execl(AMIXER, "amixer", "-q", "-D", AMIXER_BT, "sset",
-                      cmd.a, cmd.b, cmd.has_c ? cmd.c : NULL, (char *)NULL);
+            if (cmd.bt)              /* both forms: podium-btvol A B ("--open" as A) */
+                execl(BTVOL, "podium-btvol", cmd.a, cmd.b, (char *)NULL);
             else
                 execl(AMIXER, "amixer", "-q", "-c", "0", "sset",
                       cmd.a, cmd.b, cmd.has_c ? cmd.c : NULL, (char *)NULL);
@@ -1376,6 +1400,7 @@ static void amixer_dev(int bt, const char *a, const char *b, const char *c)
 {
     for (int i = 0; i < amixer_qn; i++) {
         if (amixer_q[i].bt == bt && strcmp(amixer_q[i].a, a) == 0) {
+            /* The level is absolute, so a newer one replaces the queued one. */
             snprintf(amixer_q[i].b, sizeof(amixer_q[i].b), "%s", b ? b : "");
             snprintf(amixer_q[i].c, sizeof(amixer_q[i].c), "%s", c ? c : "");
             amixer_q[i].has_c = (c != NULL);
@@ -1400,110 +1425,24 @@ static void amixer3(const char *a, const char *b, const char *c)
     amixer_dev(0, a, b, c);
 }
 
-/* The BlueZ name of a device ("JVC HA-S36W"), used to tell two connected A2DP
- * devices apart. Returns 0 when BlueZ does not know the address. */
-static int bt_device_name(const char *mac, char *out, size_t size)
+/* The A2DP device a route names ("bluealsa:DEV=<address>,PROFILE=a2dp"), as
+ * the address podium-btvol needs. Returns 0 when the route carries none, or
+ * carries something that is not a device address (it reaches a command line). */
+static int bt_mac(char *out, size_t size)
 {
-    char cmd[96], line[200];
-    if (!mac[0])
-        return 0;
-    snprintf(cmd, sizeof(cmd), AMIXER_BTCTL " info %s 2>/dev/null", mac);
-    FILE *f = popen(cmd, "r");
-    if (!f)
-        return 0;
-    int found = 0;
-    while (fgets(line, sizeof(line), f)) {
-        char *p = strstr(line, "Name: ");
-        if (!p) continue;
-        p += 6;
-        p += strspn(p, " ");
-        snprintf(out, size, "%s", p);
-        out[strcspn(out, "\r\n")] = 0;
-        found = out[0] != 0;
-        break;
-    }
-    pclose(f);
-    return found;
-}
+    const char *dev = strstr(hal_sink, "DEV=");
+    const char *start, *end;
+    size_t n;
 
-/* The BlueALSA mixer control of the A2DP device a route names
- * ("bluealsa:DEV=<address>,PROFILE=a2dp"). BlueALSA names it "<device name>
- * A2DP"; the route's address picks that name when two devices are connected.
- * The lookup runs once per device and is cached. Returns 0 when the device
- * has no control (nothing connected). */
-static int bt_control(char *out, size_t size, const char *device)
-{
-    char mac[24] = "", want[128] = "", line[200], a2dp[2][128];
-    int a2dp_n = 0;
-    const char *dev = strstr(device, "DEV=");
-
-    if (dev) {
-        const char *start = dev + 4;
-        const char *end = strchr(start, ',');
-        size_t n = end ? (size_t)(end - start) : strlen(start);
-        if (n >= sizeof(mac)) n = sizeof(mac) - 1;
-        memcpy(mac, start, n);
-        mac[n] = 0;
-        /* Only a device address may reach the bluetoothctl command line. */
-        if (strspn(mac, "0123456789abcdefABCDEF:") != strlen(mac))
-            mac[0] = 0;
-    }
-    if (!strcmp(mac, bt_control_dev)) {
-        if (bt_control_miss) {
-            if (!bt_control_warned)
-                logline("audio: %s has no BlueALSA mixer control", device);
-            bt_control_warned = 1;
-            return 0;
-        }
-        if (bt_control_name[0]) {
-            snprintf(out, size, "%s", bt_control_name);
-            return 1;
-        }
-    }
-    snprintf(bt_control_dev, sizeof(bt_control_dev), "%s", mac);
-    bt_control_name[0] = 0;
-    bt_control_miss = 0;
-    if (bt_device_name(mac, want, sizeof(want))) {
-        size_t n = strlen(want);
-        snprintf(want + n, sizeof(want) - n, " A2DP");
-    } else {
-        want[0] = 0;
-    }
-    FILE *f = popen(AMIXER " -D " AMIXER_BT " scontrols 2>/dev/null", "r");
-    if (f) {
-        while (fgets(line, sizeof(line), f)) {
-            const char *q = strchr(line, '\'');
-            const char *e = q ? strchr(q + 1, '\'') : NULL;
-            int len;
-            if (!q || !e || e == q + 1) continue;
-            len = (int)(e - q - 1);
-            /* This device's control, also when another device is listed
-             * first; a control with its name but another profile is not its
-             * A2DP one. */
-            if (want[0] && len == (int)strlen(want) && !strncmp(q + 1, want, (size_t)len)) {
-                snprintf(bt_control_name, sizeof(bt_control_name), "%s", want);
-                break;
-            }
-            if (strstr(line, "A2DP") && a2dp_n < 2)
-                snprintf(a2dp[a2dp_n++], sizeof(a2dp[0]), "%.*s", len, q + 1);
-        }
-        pclose(f);
-    }
-    /* A headset whose BlueZ name does not match its control's (an alias, a
-     * name cut short, a character set BlueZ rewrites) still gets its volume
-     * when it is the only one connected: there is nothing to confuse it with.
-     * With two headsets an unmatched name must not pick one blindly. */
-    if (!bt_control_name[0] && a2dp_n == 1)
-        snprintf(bt_control_name, sizeof(bt_control_name), "%s", a2dp[0]);
-    if (!bt_control_name[0]) {
-        bt_control_miss = 1;
-        if (!bt_control_warned)
-            logline("audio: %s has no BlueALSA mixer control", device);
-        bt_control_warned = 1;
+    if (!dev)
         return 0;
-    }
-    bt_control_warned = 0;
-    snprintf(out, size, "%s", bt_control_name);
+    start = dev + 4;
+    end = strchr(start, ',');
+    n = end ? (size_t)(end - start) : strlen(start);
+    if (n == 0 || n >= size || strspn(start, "0123456789abcdefABCDEF:") != n)
+        return 0;
+    memcpy(out, start, n);
+    out[n] = 0;
     return 1;
 }
 
@@ -1551,23 +1490,33 @@ audio:
         hal.volume_dirty = 0;
         hal.volume_at_ms = now_ms();
         if (hal_bt_route()) {
-            /* The headset's own volume (AVRCP absolute volume) is the player's
-             * volume for this route. The codec's 0..-57 dB range spans the
-             * control's 0..100%: full guest volume is the headset's maximum and
-             * the codec's bottom step is silence. A headset applies its own
-             * curve inside that range, which cannot be matched per device. */
-            char control[128], value[8];
+            /* The headset's own volume is the player's volume on this route:
+             * the codec's 0..-57 dB range is the whole AVRCP 0-127 range, and
+             * the value is absolute, so it is written only when it differs
+             * from what the headset was last given. */
+            char mac[24], value[8];
             unsigned pct = 0;
             if (!volume_known)    /* never override a headset with a guess */
                 return;
             if (hal.attenuation != HAL_MUTE && hal.attenuation < HAL_VOLUME_FLOOR_CDB)
                 pct = (HAL_VOLUME_FLOOR_CDB - hal.attenuation) * 100u / HAL_VOLUME_FLOOR_CDB;
-            if (bt_control(control, sizeof(control), hal_sink)) {
-                snprintf(value, sizeof(value), "%u%%", pct);
-                amixer_dev(1, control, value, NULL);
-                logline("audio: guest volume %u cB -> Bluetooth %s %s",
-                        hal.attenuation, control, value);
+            if (!bt_mac(mac, sizeof(mac))) {
+                logline("audio: %s names no Bluetooth address", hal_sink);
+                return;
             }
+            if (bt_pct_valid && bt_pct == (int)pct)
+                return;           /* the headset is already at this level */
+            if (now_ms() < bt_retry_at)
+                return;           /* the last attempt failed; wait it out */
+            /* Queued before the level and run before it by the single child:
+             * opens the headset to full, then puts the PCM in software mode. */
+            if (!bt_opened) {
+                bt_opened = 1;
+                amixer_dev(1, "--open", mac, NULL);
+            }
+            snprintf(value, sizeof(value), "%u", pct);
+            amixer_dev(1, mac, value, NULL);
+            logline("audio: guest volume %u cB -> Bluetooth %u%%", hal.attenuation, pct);
             return;
         }
         if (hal.attenuation == HAL_MUTE || hal.attenuation >= HAL_VOLUME_FLOOR_CDB) {
@@ -2671,6 +2620,44 @@ static pid_t audio_spawn(struct runtime *runtime, const char *device)
  * back to the Y2's own output and is tried again every
  * AUDIO_ROUTE_RETRY_S: headphones that reconnect take the music back. */
 #define AUDIO_ROUTE_RETRY_S 10
+
+/* 1 when the route can be opened right now, 0 when it certainly cannot.
+ *
+ * A Bluetooth route names a paired device, and its BlueALSA PCM exists only
+ * while that device is connected. Spawning the player for it anyway costs the
+ * audio that is already playing: the dead player swallows the samples written
+ * to it until the next one-second tick notices, so a saved headset that is
+ * switched off cut about a second out of the song on every retry (measured:
+ * 8666 KB lost across 55 retries, heard as a stutter every ten seconds).
+ * Every other route is assumed ready; its player's own exit reports a local
+ * device that went away. */
+static int audio_route_ready(const char *device)
+{
+    const char *dev;
+    char addr[18], cmd[64], line[128];
+    FILE *f;
+    int ready = 1, saw = 0;
+
+    if (strncmp(device, "bluealsa", 8) != 0)
+        return 1;
+    dev = strstr(device, "DEV=");
+    if (!dev || strspn(dev + 4, "0123456789ABCDEFabcdef:") < 17)
+        return 1;                        /* no address: let ALSA answer */
+    snprintf(addr, sizeof addr, "%.17s", dev + 4);
+    snprintf(cmd, sizeof cmd, "bluetoothctl info %s 2>/dev/null", addr);
+    if ((f = popen(cmd, "r")) == NULL)
+        return 1;
+    while (fgets(line, sizeof line, f)) {
+        saw = 1;
+        if (strstr(line, "Connected: yes"))
+            ready = 1;
+        else if (strstr(line, "Connected: no"))
+            ready = 0;
+    }
+    pclose(f);
+    return saw ? ready : 1;              /* nothing printed: let ALSA answer */
+}
+
 static void audio_route_apply(struct runtime *runtime, int force)
 {
     static time_t last, failed_at;
@@ -2695,6 +2682,16 @@ static void audio_route_apply(struct runtime *runtime, int force)
         snprintf(want, sizeof(want), "default");
     if (force)
         failed[0] = 0;
+    /* Never take a working sink down for a route that cannot open yet. */
+    if (strcmp(want, runtime->audio_device) && strcmp(want, "default") &&
+        !audio_route_ready(want)) {
+        if (!failed[0] || strcmp(failed, want))
+            logline("audio: %s is not connected; keeping %s", want,
+                    runtime->audio_device[0] ? runtime->audio_device : "default");
+        snprintf(failed, sizeof(failed), "%s", want);
+        failed_at = now;
+        snprintf(want, sizeof(want), "default");
+    }
     if (runtime->audio_pid > 0 && !strcmp(want, runtime->audio_device))
         return;
     if (runtime->audio_pid > 0) {
@@ -2705,12 +2702,13 @@ static void audio_route_apply(struct runtime *runtime, int force)
     if (pid > 0) {
         runtime->audio_pid = pid;
         snprintf(runtime->audio_device, sizeof(runtime->audio_device), "%s", want);
-        if (strcmp(hal_sink, want)) {    /* another device: look its control up */
-            bt_control_name[0] = 0;
-            bt_control_dev[0] = 0;
-            bt_control_miss = 0;
-            bt_control_warned = 0;
-        }
+        /* A new stream is a new PCM: it starts in native (AVRCP) mode and has
+         * been given no level, even when the route itself did not change, so
+         * the belief must be dropped on every sink start. */
+        bt_pct_valid = 0;
+        bt_opened = 0;
+        bt_retries = 0;
+        bt_retry_at = 0;
         snprintf(hal_sink, sizeof(hal_sink), "%s", want);
         /* A new sink gets the guest's current volume: a headset's mixer is
          * separate from card 0's Master, so it must be written on arrival. */

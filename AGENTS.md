@@ -229,6 +229,32 @@ credential in a note.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-07 Buffy (live earlier over Wi-Fi 192.168.1.229, then **the player
+  dropped off Wi-Fi and USB for the rest of the session** and did not come
+  back; `ping` 100% loss on 192.168.1.229, 192.168.1.108 and 10.42.0.1, no
+  0525/05ac device in `lsusb`, so it needs a power cycle and nothing below
+  could be measured; **deployed before the drop**: `/usr/bin/podium-emulator`
+  md5 `4913221465adff67bb36aebbbba339e0`, `/usr/bin/podium-btvol` md5
+  `63365cd22b137da779d996a1b898e83a`, backup
+  `/data/podium/backup/podium-emulator.478d`, `iridium-repair snapshot`, guest
+  restarted): **a Bluetooth headset's level is now set by this player, once
+  per new sink.** A2DP has no mixer this side (BlueALSA's PCM declares no ALSA
+  control and `MediaTransport1.Volume` belongs to the transport acquirer), so
+  the level is BlueALSA's per-PCM software volume, which the PCM is kept in;
+  `podium-btvol --open ADDRESS` raises a just-created PCM's headset with AVRCP
+  127 while the PCM is still in native mode and then switches it, so a headset
+  left quiet by an earlier player is not left quiet by this one. Host test
+  `firmware/poc/tests/test-btvol.sh` 11/11. **Not verified on hardware:** the
+  first sink seen after the restart was `default` (`bluealsa … is not
+  connected`), `bluetoothctl info` read `Powered: no`, `podium-btvol` answered
+  rc=2 "has no A2DP stream", and the link then went away with the player, so
+  no `-> Bluetooth N%` or `--open` line was seen and the loudness was not
+  measured. **In the tree, not deployed:** the VideoCore model no longer puts
+  a VideoCore application's blank handover frame on the panel (photo + Center,
+  video selection; `test-vc-blank.sh`, `docs/VIDEO-PIPELINE.md` "The screen
+  handover"). The lock may still hold `buffy drive-layout 1796596890` from
+  earlier; it is stale now.
+
 - 2026-12-06 Buffy (live on the Y2 over Wi-Fi SSH; lock taken and released;
   **deployed** `/usr/bin/podium-drive` md5 `dcd4ce1448f4f7edf2766e6f19117082`
   and `/usr/bin/iridium-format-vpod` md5 `a3f8d1d844576c6184a8bd1925cc7eb3`
