@@ -375,7 +375,6 @@ if [ -f "$cache/reprise.body" ]; then
     # is not enabled at all, so servicing it would mean the machine had invented
     # an event. The engine block the guest does drive is polled from
     # 0x083621b4, and that pc is the coverage evidence.
-    wlines=$(grep -c '^vpod-classic: IRQ line' "$tmp/idle.out" || true)
     wline18=$(grep -c '^vpod-classic: IRQ line 18' "$tmp/idle.out" || true)
     wline8=$(awk '/^vpod-classic: IRQ line 8/{print $NF}' "$tmp/idle.out")
     weng=$(sed -n 's/^  0x3c600010  4B read *\([0-9][0-9]*\).*/\1/p' "$tmp/idle.out" | head -1)
@@ -384,7 +383,7 @@ if [ -f "$cache/reprise.body" ]; then
         "$tmp/idle.out" | head -1)
     wline23=$(awk '/^vpod-classic: IRQ line 23/{print $NF}' "$tmp/idle.out")
     wline21=$(awk '/^vpod-classic: IRQ line 21/{print $NF}' "$tmp/idle.out")
-    echo "test-vpod-classic: reprise events: IRQ lines serviced ${wlines:-none} (line 8 ${wline8:-none}, I2C0 21 ${wline21:-0}, wheel 23 ${wline23:-0}), engine reads ${weng:-none} from ${wengrd:-none}, engine writes from ${wengwr:-none}"
+    echo "test-vpod-classic: reprise events: IRQ lines serviced (line 8 ${wline8:-none}, I2C0 21 ${wline21:-0}, wheel 23 ${wline23:-0}), engine reads ${weng:-none} from ${wengrd:-none}, engine writes from ${wengwr:-none}"
 
     wcmd=$(sed -n 's/^  0x3c20001c  4B write *\([0-9][0-9]*\)  first pc \(0x[0-9a-f]*\).*/\2/p' \
         "$tmp/idle.out" | head -1)

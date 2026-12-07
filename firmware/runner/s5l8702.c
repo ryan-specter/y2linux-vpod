@@ -239,6 +239,7 @@ static struct {
     uint16_t fb[PANEL_W * PANEL_H];
     int      fb_dirty;
     uint64_t last_present_us;
+    uint64_t presents;
 
     /* PL080 DMAC0/1 (8 channels each) + I2S0 (0x3CA00000) */
     struct pl080_ch dmac[2][8];
@@ -979,6 +980,16 @@ static void timer_recompute_irq(void) {
     vic_raise(0, IRQ_TIMER_EFGH, efgh);
 }
 
+/* Decode S5L8702 TxCON[10:8] (Tx_CS) clock source and TxPRE[7:0] prescaler. */
+static void timer_rate(const struct s5l_timer_ch *t, uint64_t *hz_out, uint64_t *div_out) {
+    static const uint64_t base_hz[8] = {
+        ECLK_HZ / 2ull, ECLK_HZ / 4ull, ECLK_HZ / 16ull, ECLK_HZ / 64ull,
+        ECLK_HZ, ECLK_HZ, 32768ull, 32768ull
+    };
+    *hz_out = base_hz[(t->con >> 8) & 7u];
+    *div_out = (uint64_t)(t->pre & 0xffu) + 1ull;
+}
+
 static uint32_t timer_sync_ch(int ch, uint64_t now_us) {
     struct s5l_timer_ch *t = &s5l.tim[ch];
     if (now_us <= t->last_us) return t->cnt;
@@ -987,10 +998,11 @@ static uint32_t timer_sync_ch(int ch, uint64_t now_us) {
 
     if (!(t->cmd & 1u)) return t->cnt;
 
-    /* Scale real elapsed microseconds by 12 MHz / (prescale + 1).
-     * When Timer E runs free with pre=11 (default Rockbox udelay), this is 1 MHz. */
-    uint64_t div = (uint64_t)(t->pre & 0xffu) + 1ull;
-    uint64_t num = du * ECLK_HZ + t->frac;
+    /* Scale elapsed microseconds by selected Tx_CS clock divided by (pre + 1).
+     * When Timer E runs free with CS=4 (ECLK) and pre=11, this is 1 MHz. */
+    uint64_t hz, div;
+    timer_rate(t, &hz, &div);
+    uint64_t num = du * hz + t->frac;
     uint64_t ticks = num / (1000000ull * div);
     t->frac = num % (1000000ull * div);
     if (!ticks) return t->cnt;
@@ -1071,53 +1083,80 @@ static void timer_write(uint32_t off, uint32_t val) {
 
 /* ---------- LCD & DISP Composer -> frameout_send ---------- */
 
+/* Composite active S5L8702 DISP layers (0x058 + k*0x18, k=4..0 back-to-front)
+ * with clipping and 32-bit ARGB8888 source-over alpha into s5l.fb[].
+ * Leaves s5l.fb untouched when no DISP layer is active (direct LCD/DMAC0 path). */
 static void disp_compose(void) {
     uint32_t ctl = s5l.disp_reg[0x008 / 4];
-    uint32_t geom = s5l.disp_reg[0x214 / 4];
-    uint32_t out_w = ((geom >> 16) & 0x3ffu) + 1u;
-    uint32_t out_h = (geom & 0x3ffu) + 1u;
+    uint16_t composed[PANEL_W * PANEL_H];
     int any = 0;
 
-    if (out_w != PANEL_W || out_h != PANEL_H) {
-        out_w = PANEL_W;
-        out_h = PANEL_H;
-    }
-    for (int k = 0; k < 5; k++) {
-        uint32_t en_bit = (k < 3) ? (1u << (6 - k)) : (1u << (k - 1));
+    for (int k = 4; k >= 0; k--) {
+        /* DISP CONTROL (+0x08) enables UI layers 0..4 in bits 6..2. */
+        uint32_t en_bit = 1u << (unsigned)(6 - k);
         if (!(ctl & en_bit)) continue;
         uint32_t b = (0x058u + (uint32_t)k * 0x18u) / 4u;
-        uint32_t addr = s5l.disp_reg[b + 0];
-        uint32_t stride = s5l.disp_reg[b + 1];
-        uint32_t pos = s5l.disp_reg[b + 2];
-        uint32_t end = s5l.disp_reg[b + 3];
-        uint32_t fmt = s5l.disp_reg[b + 4];
-        if (!addr || !stride) continue;
-        uint32_t x0 = pos & 0xfffu, y0 = (pos >> 16) & 0xfffu;
-        uint32_t x1 = end & 0xfffu, y1 = (end >> 16) & 0xfffu;
-        if (x1 >= PANEL_W) x1 = PANEL_W - 1;
-        if (y1 >= PANEL_H) y1 = PANEL_H - 1;
-        uint32_t bpp = ((fmt & 0x1fu) >= 4u) ? 4u : 2u;
-        const uint8_t *src = s5l8702_ram_ptr(addr, (y1 - y0 + 1u) * stride);
-        if (!src) continue;
-        any = 1;
-        for (uint32_t y = y0; y <= y1; y++) {
-            const uint8_t *row = src + (y - y0) * stride;
-            for (uint32_t x = x0; x <= x1; x++) {
-                uint32_t sx = x - x0;
-                if (bpp == 2u) {
-                    uint16_t px;
-                    memcpy(&px, row + sx * 2u, 2);
-                    s5l.fb[y * PANEL_W + x] = px;
-                } else {
+        uint32_t stride = s5l.disp_reg[b + 0];
+        uint32_t fmtw   = s5l.disp_reg[b + 1];
+        uint32_t src_a  = s5l.disp_reg[b + 2];
+        uint32_t sizew  = s5l.disp_reg[b + 3];
+        uint32_t posw   = s5l.disp_reg[b + 5];
+        int32_t  w      = (int16_t)(sizew >> 16);
+        int32_t  h      = (int16_t)(sizew & 0xffffu);
+        int32_t  x0     = (int16_t)(posw >> 16);
+        int32_t  y0     = (int16_t)(posw & 0xffffu);
+        uint32_t fmt    = (fmtw >> 8) & 0xffu;
+        uint32_t bpp    = (fmt == 6u || fmt == 7u) ? 4u : 2u;
+        if (!src_a || w <= 0 || h <= 0) continue;
+        if (!stride) stride = (uint32_t)w * bpp;
+
+        int32_t rx0 = x0 < 0 ? 0 : x0;
+        int32_t ry0 = y0 < 0 ? 0 : y0;
+        int32_t rx1 = x0 + w;
+        int32_t ry1 = y0 + h;
+        if (rx1 > (int32_t)PANEL_W) rx1 = (int32_t)PANEL_W;
+        if (ry1 > (int32_t)PANEL_H) ry1 = (int32_t)PANEL_H;
+        if (rx0 >= rx1 || ry0 >= ry1) continue;
+
+        if (!any) {
+            memset(composed, 0, sizeof composed);
+            any = 1;
+        }
+        for (int32_t y = ry0; y < ry1; y++) {
+            uint32_t row_off = (uint32_t)(y - y0) * stride + (uint32_t)(rx0 - x0) * bpp;
+            const uint8_t *row = s5l8702_ram_ptr(src_a + row_off, (uint32_t)(rx1 - rx0) * bpp);
+            if (!row) continue;
+            uint16_t *dst = composed + (uint32_t)y * PANEL_W + (uint32_t)rx0;
+            if (bpp == 2u) {
+                memcpy(dst, row, (size_t)(rx1 - rx0) * 2u);
+            } else {
+                for (int32_t i = 0; i < rx1 - rx0; i++) {
                     uint32_t c;
-                    memcpy(&c, row + sx * 4u, 4);
-                    uint8_t r = (uint8_t)(c >> 16), g = (uint8_t)(c >> 8), bv = (uint8_t)c;
-                    s5l.fb[y * PANEL_W + x] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (bv >> 3));
+                    memcpy(&c, row + (uint32_t)i * 4u, 4u);
+                    uint32_t a = (c >> 24) & 0xffu;
+                    if (a == 0u) continue;
+                    uint32_t sr = (c >> 16) & 0xffu;
+                    uint32_t sg = (c >> 8) & 0xffu;
+                    uint32_t sb = c & 0xffu;
+                    if (a < 255u) {
+                        uint16_t dp = dst[i];
+                        uint32_t dr = ((dp >> 11) & 0x1fu) * 255u / 31u;
+                        uint32_t dg = ((dp >> 5) & 0x3fu) * 255u / 63u;
+                        uint32_t db = (dp & 0x1fu) * 255u / 31u;
+                        uint32_t ia = 255u - a;
+                        sr = (sr * a + dr * ia + 127u) / 255u;
+                        sg = (sg * a + dg * ia + 127u) / 255u;
+                        sb = (sb * a + db * ia + 127u) / 255u;
+                    }
+                    dst[i] = (uint16_t)(((sr >> 3) << 11) | ((sg >> 2) << 5) | (sb >> 3));
                 }
             }
         }
     }
-    if (any) s5l.fb_dirty = 1;
+    if (any && memcmp(s5l.fb, composed, sizeof composed) != 0) {
+        memcpy(s5l.fb, composed, sizeof composed);
+        s5l.fb_dirty = 1;
+    }
 }
 
 static void lcd_push_pixel16(uint16_t px) {
@@ -1210,14 +1249,22 @@ static void lcd_write(uint32_t off, uint32_t val, int size) {
 }
 
 void s5l8702_frame_poll(uint64_t now_us) {
-    if (s5l.fb_dirty && now_us - s5l.last_present_us >= 16000ull) {
-        s5l.fb_dirty = 0;
-        s5l.last_present_us = now_us;
-        frameout_send((const uint8_t *)s5l.fb, PANEL_W, PANEL_H, PANEL_W * 2u, 2u);
-        g_frame_presented = 1;
-        mach_key_log_present();
+    if (now_us - s5l.last_present_us >= 16000ull) {
+        disp_compose();
+        if (s5l.fb_dirty) {
+            s5l.fb_dirty = 0;
+            s5l.last_present_us = now_us;
+            frameout_send((const uint8_t *)s5l.fb, PANEL_W, PANEL_H, PANEL_W * 2u, 2u);
+            s5l.presents++;
+            g_frame_presented = 1;
+            mach_key_log_present();
+        }
     }
     frameout_poll();
+}
+
+uint64_t s5l8702_presents(void) {
+    return s5l.presents;
 }
 
 /* ---------- PL080 DMAC + I2S0 Audio ---------- */
@@ -1352,13 +1399,41 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
 
 /* ---------- ClickWheel (0x3C200000, IRQ 23) ---------- */
 
+static void wheel_update_irq(void) {
+    int non_empty = (s5l.wheel_fhead != s5l.wheel_ftail);
+    if (non_empty) {
+        s5l.wheel_reg[0x0c / 4] |= 1u;
+        s5l.wheel_reg[0x14 / 4] |= 1u;
+        s5l.wheel_reg[0x18 / 4] = s5l.wheel_fifo[s5l.wheel_fhead];
+    } else {
+        s5l.wheel_reg[0x0c / 4] &= ~1u;
+        s5l.wheel_reg[0x14 / 4] &= ~1u;
+    }
+    uint32_t active = s5l.wheel_reg[0x14 / 4] & s5l.wheel_reg[0x10 / 4] & 7u;
+    vic_raise(0, IRQ_WHEEL, active != 0u);
+}
+
 static void wheel_emit(uint32_t packet) {
+    unsigned next = (s5l.wheel_ftail + 1u) % 16u;
     s5l.wheel_pkt = packet;
-    s5l.wheel_reg[0x18 / 4] = packet;
+    if (next == s5l.wheel_fhead) {
+        /* Overwrite oldest packet on full 16-word FIFO instead of stalling input. */
+        s5l.wheel_fhead = (s5l.wheel_fhead + 1u) % 16u;
+    }
+    s5l.wheel_fifo[s5l.wheel_ftail] = packet;
+    s5l.wheel_ftail = next;
     s5l.wheel_reg[0x1c / 4] = packet;
-    s5l.wheel_reg[0x0c / 4] |= 1u;
-    s5l.wheel_reg[0x14 / 4] |= 1u;       /* RX packet available status bit */
-    vic_raise(0, IRQ_WHEEL, 1);
+    wheel_update_irq();
+}
+
+static uint32_t wheel_pop(void) {
+    uint32_t pkt = s5l.wheel_pkt;
+    if (s5l.wheel_fhead != s5l.wheel_ftail) {
+        pkt = s5l.wheel_fifo[s5l.wheel_fhead];
+        s5l.wheel_fhead = (s5l.wheel_fhead + 1u) % 16u;
+    }
+    wheel_update_irq();
+    return pkt;
 }
 
 static uint32_t wheel_btn_mask(char ch) {
@@ -1387,6 +1462,10 @@ void s5l8702_wheel_key(char ch) {
         return;
     }
     if (ch == 'C' || ch == 'A') {
+        if (!s5l.wheel_touching) {
+            /* Arm OS scroll detector with a stationary touch packet before moving. */
+            wheel_emit(((uint32_t)s5l.wheel_pos << 16) | 0x40000000u | s5l.wheel_btns | 0x8000001au);
+        }
         s5l.wheel_dir = (ch == 'C') ? 1 : -1;
         s5l.wheel_units_left += s5l.wheel_cfg_units;
         s5l.wheel_touching = 1;
@@ -1399,12 +1478,16 @@ void s5l8702_wheel_key(char ch) {
             s5l.wheel_btns = 0;
             uint32_t touch = s5l.wheel_touching ? 0x40000000u : 0u;
             wheel_emit(((uint32_t)s5l.wheel_pos << 16) | touch | 0x8000001au);
+            s5l.wheel_btn_repeats = 2;
+            s5l.wheel_btn_next_us = now + 40000ull;
         }
         return;
     }
     if (btn) {
         s5l.wheel_btns = btn;
         wheel_emit(((uint32_t)s5l.wheel_pos << 16) | s5l.wheel_btns | 0x8000001au);
+        s5l.wheel_btn_repeats = 2;
+        s5l.wheel_btn_next_us = now + 40000ull;
     }
 }
 
@@ -1418,6 +1501,12 @@ void s5l8702_wheel_poll(uint64_t now_us) {
         s5l.wheel_touching = 0;
         s5l.wheel_lift_us = 0;
         wheel_emit(((uint32_t)s5l.wheel_pos << 16) | s5l.wheel_btns | 0x8000001au);
+    }
+    if (s5l.wheel_btn_repeats > 0 && now_us >= s5l.wheel_btn_next_us) {
+        s5l.wheel_btn_repeats--;
+        s5l.wheel_btn_next_us = s5l.wheel_btn_repeats > 0 ? (now_us + 40000ull) : 0ull;
+        uint32_t touch = s5l.wheel_touching ? 0x40000000u : 0u;
+        wheel_emit(((uint32_t)s5l.wheel_pos << 16) | touch | s5l.wheel_btns | 0x8000001au);
     }
 }
 
@@ -1459,6 +1548,8 @@ static uint8_t pmu_read(uint8_t reg) {
         }
     }
     rv = (reg == 0x87u) ? (s5l.hold_on ? 0x00u : 0x02u) : s5l.pmu[reg];
+    /* PCF50635 INT1..INT5 (0x02..0x06) and INT6 (0x85) are clear-on-read. */
+    if ((reg >= 0x02u && reg <= 0x06u) || reg == 0x85u) s5l.pmu[reg] = 0;
     if (s5l.trace) {
         static int pr_n = 0;
         if (pr_n < 80) { pr_n++; fprintf(stderr, "s5l8702: pmu rd 0x%02x => 0x%02x\n", reg, rv); }
@@ -1483,18 +1574,22 @@ static void i2c_step(void) {
         s5l.i2c_dev = (uint8_t)(data >> 1);
         s5l.i2c_addr_pending = 0;
         s5l.i2c_reg_pending = !s5l.i2c_read_mode;
+        s5l.i2c_wrote_data = 0;
         return;
     }
     if (!s5l.i2c_read_mode) {
         if (s5l.i2c_reg_pending) {
             s5l.i2c_reg_pending = 0;
             s5l.i2c_reg = data;
-        } else if (s5l.i2c_dev == 0x73u) {
-            if (s5l.trace && s5l.i2c_reg == 0x08u)
-                fprintf(stderr, "s5l8702: pmu wr 0x08 <= 0x%02x\n", data);
-            pmu_write(s5l.i2c_reg++, data);
-        } else if (s5l.i2c_dev == 0x4au) {
-            codec_write(s5l.i2c_reg++, data);
+        } else {
+            s5l.i2c_wrote_data = 1;
+            if (s5l.i2c_dev == 0x73u) {
+                if (s5l.trace && s5l.i2c_reg == 0x08u)
+                    fprintf(stderr, "s5l8702: pmu wr 0x08 <= 0x%02x\n", data);
+                pmu_write(s5l.i2c_reg++, data);
+            } else if (s5l.i2c_dev == 0x4au) {
+                codec_write(s5l.i2c_reg++, data);
+            }
         }
         return;
     }
@@ -1503,13 +1598,11 @@ static void i2c_step(void) {
     else                           s5l.iicds = 0;
 }
 
-/* A byte on the wire takes time. Both drivers start the next byte before
- * retiring the previous interrupt, so a byte that completes on the start write
- * is wiped by the driver's own acknowledge and the transfer stops for ever.
- * The completion event lands on the next machine tick. */
+/* Arm deferred byte completion (~25 us): ISR handlers write IICCON before
+ * clearing IICSTAT2, so synchronous completion would have its fresh IRQ wiped. */
 static void i2c_arm(void) {
     s5l.i2c_armed = 1;
-    s5l.i2c_due_us = s5l.last_tick_us + 25u;
+    s5l.i2c_due_us = cpu_guest_time_us() + 25ull;
 }
 
 /* IICCON[13:8] enables and IICSTAT2[13:8] reports, so the line is the AND and
@@ -1518,8 +1611,8 @@ static void i2c_update_irq(void) {
     vic_raise(0, IRQ_I2C0, (s5l.iiccon & s5l.iicstat2 & 0x3f00u) != 0);
 }
 
-static void i2c_deliver(void) {
-    if (!s5l.i2c_armed || s5l.last_tick_us < s5l.i2c_due_us)
+static void i2c_deliver(uint64_t now_us) {
+    if (!s5l.i2c_armed || now_us < s5l.i2c_due_us)
         return;
     s5l.i2c_armed = 0;
     s5l.i2c_byte_done = 1;
@@ -1535,7 +1628,9 @@ static void i2c_write(uint32_t off, uint32_t val) {
     switch (off) {
     case 0x00:
         s5l.iiccon = val & ~0x10u;
-        if ((val & 0x10u) && s5l.i2c_busy) {
+        /* Advance when busy and not already armed; secondary IICCON writes in
+         * the same ISR before completion (e.g. cleanup writes) must not double-step. */
+        if (s5l.i2c_busy && !s5l.i2c_armed) {
             s5l.i2c_byte_done = 0;
             i2c_step();
             i2c_arm();
@@ -1544,19 +1639,27 @@ static void i2c_write(uint32_t off, uint32_t val) {
         break;
     case 0x04: {
         uint32_t mode = val & 0xf0u;
-        s5l.iicstat = val;
+        s5l.iicstat = (s5l.iicstat & 0x0fu) | (val & 0xf0u);
         if (mode == 0xf0u || mode == 0xb0u) {
             s5l.i2c_read_mode = (mode == 0xb0u);
             s5l.i2c_addr_pending = 1;
             s5l.i2c_busy = 1;
             s5l.i2c_byte_done = 0;
+            s5l.iicstat &= ~1u;
             i2c_step();
             s5l.i2c_addr_ev = 1;
             i2c_arm();
-        } else if (!(val & 0x20u)) {
+        } else if (!(val & 0x20u) || !(val & 0x10u)) {
+            if (!s5l.i2c_read_mode && s5l.i2c_busy) {
+                /* Preserve PMU register pointer across interleaved writes vs
+                 * write-index -> repeated-START read sequences. */
+                if (s5l.i2c_wrote_data) s5l.i2c_reg = s5l.i2c_reg_saved;
+                else                    s5l.i2c_reg_saved = s5l.i2c_reg;
+            }
             s5l.i2c_busy = 0;
             s5l.i2c_armed = 0;
             s5l.i2c_byte_done = 0;
+            s5l.iicstat &= ~0x20u;
             s5l.iicstat2 |= 0x2000u;
         }
         i2c_update_irq();
@@ -1567,7 +1670,10 @@ static void i2c_write(uint32_t off, uint32_t val) {
     case 0x10: s5l.iicunk10 = val; break;
     case 0x14: s5l.iicunk14 = val; break;
     case 0x18: s5l.iicunk18 = val; break;
-    case 0x20: s5l.iicstat2 &= ~val; break;
+    case 0x20:
+        s5l.iicstat2 &= ~val;
+        i2c_update_irq();
+        break;
     default: break;
     }
 }
@@ -1892,7 +1998,7 @@ static void spi_write(int port, uint32_t off, uint32_t val) {
 
 void s5l8702_tick(uint64_t now_us) {
     s5l.last_tick_us = now_us;
-    i2c_deliver();
+    i2c_deliver(now_us);
     for (int ch = 0; ch < 8; ch++) timer_sync_ch(ch, now_us);
     timer_recompute_irq();
 

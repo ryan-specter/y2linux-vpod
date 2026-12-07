@@ -253,10 +253,9 @@ what it measured.
   it -- the guest still does not paint, and that is now a measured statement
   about its own poll, not about the panel.** The OS's first peripheral act is
   an I2C transfer to the PCF50635 at `0x73`, read from `0x3C600000`; the
-  retail driver only read-modify-writes `IICCON`, so a machine that resets the
-  register to zero hands it an empty enable mask and the transfer it waits on
-  never finishes (that was the `0x22003b70` idle: 4.0 B instructions, 102,415
-  interrupts, 0 panel frames). `IICCON` now resets to the boot ROM's `0x184`
+  retail driver only read-modify-writes `IICCON`, so the model has to carry the
+  value the boot ROM leaves there, and the machine also has to complete the byte
+  and raise the line. `IICCON` now resets to the boot ROM's `0x184`
   (CK_REG 4, ACK_GEN, byte interrupt enabled); a byte completes on the next
   machine tick, after the batch that started it, because the drivers start the
   next byte before retiring the previous interrupt and an instant completion is
@@ -264,10 +263,15 @@ what it measured.
   `IICCON[13:8] & IICSTAT2[13:8]`, raised on every write to either register so
   START and STOP are sources too; and the PMU read contract (INT1..INT6
   read-to-clear, `GPIOSTAT` `0x02`, `OOCSTAT` `0xe1`, `MBCS1` `0x00`) is
-  modelled. Measured after it: **21,333 I2C interrupts in 15 s** and the guest
-  reaches the LCD's first-setup writes (`+0x00` `0x80000000` then `0x80100db1`,
-  `+0x88` `0x01000000`, `+0x20` `0x33`, `+0x7C` `0x804`), but still 0 ATA
-  commands, 0 panel commands, 0 pixel writes. **The next named stall:** coverage
+  modelled. Measured, 5 s budget: the build before
+  this change makes **no LCD write at all** and ends in IRAM at `0x000030b8`;
+  the fixed build reaches the LCD's first-setup writes from
+  `0x080c9cac`..`0x080c9ccc` (`+0x00` `0x80000000` then `0x80100db1`, `+0x88`
+  `0x01000000`, `+0x20` `0x33`, `+0x7C` `0x804`) and services 21,333 I2C
+  interrupts in 15 s, but still 0 ATA commands, 0 panel commands, 0 pixel
+  writes. Reverting the reset value, the status bit or the PMU values one at a
+  time still reaches the same writes, so the boot depends on the contract as a
+  set and no single register is a proven gate. **The next named stall:** coverage
   is 337 of 4,096 image pages at 5 s, 15 s and 45 s -- identical, so the boot
   stops reaching new code within 5 s -- and from there it polls PMU `0x04`/
   `0x05` (INT3/INT4) and `0x52`/`0x53` (ADCC3/ADCC2) at about 57 Hz with ~870

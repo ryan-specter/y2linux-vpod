@@ -708,12 +708,12 @@ transfer completes the guest never reaches the screen path at all, and that is
 exactly what the earlier runs showed: **4.0 billion instructions, 102,415
 interrupts, zero panel frames**, with the pc parked at `0x22003b70`.
 
-The cause was one register. `IICCON` (`+0x00`) resets with the boot ROM's
-`0x184` -- `CK_REG` 4, `ACK_GEN`, and the byte interrupt enabled -- and the
-retail driver only read-modify-writes it. A machine that resets the register to
-zero therefore hands the driver an empty enable mask: its write starts no byte,
-its `IICSTAT2` acknowledge retires nothing, and the transfer it is waiting for
-never finishes. Two further parts of the same contract matter:
+What the run establishes is a contract, not a single culprit. `IICCON`
+(`+0x00`) resets with the boot ROM's `0x184` (`CK_REG` 4, `ACK_GEN`, byte
+interrupt enabled) and the retail driver only read-modify-writes it, so the
+model carries the inherited value; zeroing that value alone does not stop the
+boot, because the driver's own writes set the enable bits it needs. Two further
+parts of the contract matter:
 
 - **The line is an AND, and it has more than one source.** VIC0 line 21 is
   asserted while `IICCON[13:8] & IICSTAT2[13:8]` is non-zero, re-evaluated on
@@ -725,16 +725,27 @@ never finishes. Two further parts of the same contract matter:
   wiped by that acknowledge, and the transfer stops for ever; the completion
   therefore lands on the next machine tick, after the batch that started it.
 
-Measured after the fix, on the same image and disk: **21,333 I2C interrupts in
-15 s**, and the guest runs real code far past the old idle -- it programs the
-LCD's first-setup writes (`+0x00` = `0x80000000` then `0x80100db1`, `+0x88` =
-`0x01000000`, `+0x20` = `0x33`, `+0x7C` = `0x804`). It still issues **no ATA
-command, no panel command and no pixel write**, so the screen stays black.
+Measured, same image and disk, 5 s budget: the build before this change makes
+**no LCD register write at all** and ends in IRAM at `0x000030b8`; the fixed
+build reaches the panel's first-setup writes from `0x080c9cac`..`0x080c9ccc`
+(`+0x00` = `0x80000000` then `0x80100db1`, `+0x88` = `0x01000000`, `+0x20` =
+`0x33`, `+0x7C` = `0x804`) and services 21,333 I2C interrupts in 15 s. It still
+issues **no ATA command, no panel command and no pixel write**, so the screen
+stays black.
+
+The honest scope of that claim, measured the same way: reverting the `IICCON`
+reset value to zero, dropping the status bit from an `IICCON` read, or making
+every PMU read return zero each still reaches the same five writes and the same
+337 covered pages. So the boot depends on the *set* -- the transfer completing,
+the line being raised, the status being readable, the PMU answering -- and no
+single one of those is a proven gate on its own. What is proven is the
+difference the whole change makes: before it the guest never touches the panel
+at all.
 
 **The new stall, named and located.** Code coverage (4 KiB pages) is the proof
-that the boot is not merely slow: 337 of the image's 4,096 pages are executed
-at 5 s, 15 s and 45 s -- identical -- so the boot stops reaching new code
-within 5 s. From there it polls the power controller: `0x04`/`0x05` (INT3 and
+that the boot is not merely slow: 337 pages of the 16 MiB code window the
+coverage map covers (the image's own code is 2,596 pages) are executed at 5 s,
+15 s and 45 s -- identical -- so the boot stops reaching new code within 5 s. From there it polls the power controller: `0x04`/`0x05` (INT3 and
 INT4, read-to-clear) and `0x52`/`0x53` (ADCC3/ADCC2, the ADC result pair) at
 about 57 Hz, with roughly 870 writes each to `0x00`..`0x03` (INT1..INT4), and
 never progresses. Forcing the ADC registers to `0xff` changed nothing, and
@@ -745,6 +756,9 @@ not another PMU register guess.
 The same contract is now in the device machine (`firmware/runner/s5l8702.c`):
 `IICCON` reset `0x184`, the deferred completion event in the machine tick, the
 AND-of-both-registers line on VIC0 21, and a read of `IICCON` that reports bit
-4 while a byte is done. On the connected player the current tree was built,
+4 while a byte is done. That machine has no self-test harness of its own, so
+its copy of the contract is compiled and deployed but **not exercised** -- it
+inherits the shape of the Classic code and nothing more, and the first task for
+it is a test, not another port. On the connected player the current tree was built,
 deployed and booted: it presents its own menu (`docs/evidence/classic-20261207/
 y2-ipod-menu.png`), which is the same runner the Classic machine builds from.
