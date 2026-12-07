@@ -4092,3 +4092,23 @@ immediately so the wheel task busy-polls. Flat runs need `--bootinfo` (SysInfo
 is machine state; without it the allocator reads DRAM size 0 and faults one
 instruction past the gate). Nothing was flashed and the attached unit was not
 touched.
+
+## 2026-12-07 15:22Z - Buffy (deck): the 18.9 M jump is a call into a module area
+
+`bl` at `0x0817a88c` encodes `0x08b3d788` as its target; four more call sites
+target the same code neighbourhood. The runtime image is `body[0xAF98:]` placed
+at DRAM base (`DRAM[0x08000000+d] == body[0xAF98+d]`, checked at three sites and
+at the end: `0x08a2dfac`), and the guest's C runtime clears
+`0x08a18d64..0x08b3b1b0` as BSS at instruction 2,010,214. The target is past
+even that, and nothing ever writes it: `VPOD_STORE_RANGE` over 1 MiB sees only
+the clear, and there is no ATA PIO, PL080 burst or NOR read in the window.
+
+So the producer is missing rather than wrong: the next work is the load path
+that owns `0x08b3c000`, not a memory-model tweak. New instruments:
+`VPOD_STORE_RANGE=addr:len` (first store in a range, with pc and count) and the
+`--dump` zero-instruction ring dump, which prints the last 64 pcs the first time
+the guest fetches `0x00000000` in DRAM. `dump_pc_ring()` is now shared by both.
+
+Suite unchanged and green: `tools/test-vpod-classic.sh` PASS on both bodies
+(189 IRQs, 189 source reads, 189 acks, 189 clears; gate, MMU identity sections
+and the scatter baseline intact). Nothing flashed; the attached unit untouched.

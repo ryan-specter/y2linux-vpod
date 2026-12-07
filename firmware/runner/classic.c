@@ -320,6 +320,39 @@ static struct reg *reg_slot(struct classic *c, uint32_t addr, int create)
     return &c->regs[c->nregs++];
 }
 
+/* The path that produced a bad pointer or a bad branch matters more than the
+ * address: print the interpreted pcs that led here, oldest first (bit 0 of an
+ * entry means the instruction ran in IRQ mode), then the register set. Only
+ * meaningful when the pc ring is on, which is what --dump does. */
+static void dump_pc_ring(const char *why)
+{
+    unsigned i;
+
+    fprintf(stderr, "vpod: last %u pcs before %s:\n", 64u, why);
+    for (i = INTERP_PC_RING - 64; i < INTERP_PC_RING; i++) {
+        uint32_t pc = interp_pc_ring[(interp_pc_ring_i + i) % INTERP_PC_RING];
+
+        if (!pc) {
+            continue;
+        }
+        fprintf(stderr, "  %08" PRIx32 "%s", pc & ~1u, (pc & 1u) ? " (irq)" : "");
+        if ((i % 4) == 3) {
+            fputc('\n', stderr);
+        }
+    }
+    fputc('\n', stderr);
+    if (cur_cpu) {
+        int k;
+
+        fprintf(stderr, "  regs:");
+        for (k = 0; k < 15; k++) {
+            fprintf(stderr, " r%d=%08" PRIx32, k, cur_cpu->r[k]);
+        }
+        fprintf(stderr, "\n  next pc=%08" PRIx32 " cpsr=%08" PRIx32 "\n",
+                cur_cpu->r[15], cur_cpu->cpsr);
+    }
+}
+
 static void log_unknown(struct classic *c, uint32_t addr, int write, uint32_t val)
 {
     int i;
@@ -336,35 +369,7 @@ static void log_unknown(struct classic *c, uint32_t addr, int write, uint32_t va
         c->unmapped_insn = c->insn;
     }
     if (c->nunknown == 1 && c->dump) {
-        /* The path that produced a bad pointer matters more than the address:
-         * print the interpreted pcs that led here, oldest first. */
-        unsigned i;
-
-        fprintf(stderr, "vpod: last %u pcs before the first unmapped access:\n",
-                64u);
-        for (i = INTERP_PC_RING - 64; i < INTERP_PC_RING; i++) {
-            uint32_t pc = interp_pc_ring[(interp_pc_ring_i + i) % INTERP_PC_RING];
-
-            if (!pc) {
-                continue;
-            }
-            fprintf(stderr, "  %08" PRIx32 "%s", pc & ~1u,
-                    (pc & 1u) ? " (irq)" : "");
-            if ((i % 4) == 3) {
-                fputc('\n', stderr);
-            }
-        }
-        fputc('\n', stderr);
-        if (cur_cpu) {
-            int k;
-
-            fprintf(stderr, "  regs:");
-            for (k = 0; k < 15; k++) {
-                fprintf(stderr, " r%d=%08" PRIx32, k, cur_cpu->r[k]);
-            }
-            fprintf(stderr, "\n  next pc=%08" PRIx32 " cpsr=%08" PRIx32 "\n",
-                    cur_cpu->r[15], cur_cpu->cpsr);
-        }
+        dump_pc_ring("the first unmapped access");
     }
     /* A guest that walks off the end of a buffer produces a new address every
      * iteration, so cap the lines: the first few show the pattern, the report
@@ -1486,8 +1491,15 @@ static uint32_t dump_addr, dump_len;
 /* VPOD_PC_SAMPLE=n prints the pc every n instructions: a boot trace you can
  * read, for telling a guest that is working from one that has walked off. */
 static uint64_t pc_sample, pc_sample_last;
+/* VPOD_STORE_RANGE=addr:len reports the first store into a range with its pc.
+ * A single word cannot answer "did anything ever fill this megabyte"; this
+ * can, which is how an unloaded region is told apart from one the guest fills
+ * at a moment the budget never reaches. */
+static uint32_t store_range_addr, store_range_len;
+static int store_range_hit;
 static uint32_t bt_pc;
 static int bt_hits;
+static int wild_hit;   /* the zero-instruction report has fired */
 
 static void stack_scan(struct arm_cpu *c)
 {
@@ -1627,6 +1639,15 @@ static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
 static int bus_write(void *ctx, uint32_t a, int size, uint32_t val)
 {
     (void)ctx;
+    if (store_range_len && !store_range_hit && a >= store_range_addr &&
+        a < store_range_addr + store_range_len) {
+        store_range_hit = 1;
+        fprintf(stderr, "vpod: first store into 0x%08" PRIx32 "..0x%08" PRIx32
+                ": 0x%08" PRIx32 " = 0x%08" PRIx32 " at pc 0x%08" PRIx32
+                " after %" PRIu64 " instructions\n", store_range_addr,
+                store_range_addr + store_range_len, a, val,
+                cur_cpu ? cur_cpu->r[15] : 0, m.insn);
+    }
     if (store_watch_n) {
         store_hit(a, size, val);
     }
@@ -1704,6 +1725,18 @@ static int fetch(void *ctx, uint32_t pc, uint32_t *word)
         dump_state("regs");
     }
     if (ram_read(&m, pc, 4, word) == 0) {
+        /* A zero instruction word in RAM is unloaded memory: every encoding
+         * the firmware ships is non-zero, and the assembler's padding is
+         * `mov r0,r0`. Executing one means a branch went somewhere the image
+         * never wrote, so with --dump the ring is printed once, which names
+         * the transfer that got here. */
+        if (m.dump && !wild_hit && *word == 0 && pc >= DRAM_BASE &&
+            pc < DRAM_BASE + DRAM_SIZE) {
+            wild_hit = 1;
+            fprintf(stderr, "vpod: first zero instruction at pc 0x%08" PRIx32
+                    " after %" PRIu64 " instructions\n", pc, m.insn);
+            dump_pc_ring("the first zero instruction");
+        }
         return 1;
     }
     if (is_device(pc) && dev_read(pc, 4, &v) == 0) {
@@ -2584,6 +2617,14 @@ int main(int argc, char **argv)
     }
     if (getenv("VPOD_BT")) {
         bt_pc = (uint32_t)strtoul(getenv("VPOD_BT"), NULL, 0);
+    }
+    if (getenv("VPOD_STORE_RANGE")) {
+        char *sep = strchr(getenv("VPOD_STORE_RANGE"), ':');
+
+        store_range_addr = (uint32_t)strtoul(getenv("VPOD_STORE_RANGE"), NULL, 0);
+        if (sep) {
+            store_range_len = (uint32_t)strtoul(sep + 1, NULL, 0);
+        }
     }
     if (getenv("VPOD_PC_SAMPLE")) {
         pc_sample = strtoull(getenv("VPOD_PC_SAMPLE"), NULL, 0);

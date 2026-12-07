@@ -187,12 +187,32 @@ driver, waiting for input, with the input path identified down to the register
 
 ### What is still open, named and located
 
-1. At about 18,500,000 instructions the guest branches to `0x08b89734` and
-   executes zero-filled DRAM from there, advancing four bytes per instruction.
-   Measured end pcs: `0x083bcf70` at 18.5 M, `0x08b89734` at 19 M,
-   `0x08f51734` at 20 M, `0x0ad91734` at 28 M. The branch target is a pointer
-   the machine still builds wrong; the run past it is a NOP slide, not code.
-   The milestone and the test stay well inside the working window at 10 M.
+1. **The branch into unloaded DRAM, located.** At instruction ~18,924,300 the
+   guest executes `bl` at `0x0817a88c` whose encoded target is `0x08b3d788`,
+   and keeps fetching from there: every instruction is zero, so the pc advances
+   four bytes at a time (`0x08b3d788` at 18,924,231 samples, then `0x08b4d734`,
+   `0x08b61734`, `0x08f51734`, `0x0ad91734`). It is a direct call with a fixed
+   displacement, not a register or stack value, so the destination is a
+   link-time address. Four more call sites target the same neighbourhood
+   (`0x08b3c1c0`, `0x08b3d7f0`, `0x08b3d80c`, `0x08b3d844`), which is code, not
+   garbage.
+   The image cannot supply it. The runtime image is the body's tail:
+   `DRAM[0x08000000 + d] == body[0xAF98 + d]` holds at `0x0817a830`, at
+   `0x08364350` and at the end, and `0x08000000 + (0xA38F44 - 0xAF98)` is
+   `0x08a2dfac`, the body's last byte. So the raw image ends at `0x08a2dfac`,
+   and the guest's own C runtime clears `0x08a18d64` to `0x08b3b1b0`
+   (0x12244c bytes, IRAM pc `0x22000294`, instruction 2,010,214): everything
+   from the image end to `0x08b3b1b0` is deliberately zero, and `0x08b3d788`
+   sits 0x25d8 past even that.
+   Nothing fills it. `VPOD_STORE_RANGE` over `0x08a2dfb0..0x08afffb0` reports
+   exactly one store — the runtime's clear, at instruction 2,010,214 — and
+   `0x08b00000` / `0x08b3d700` read back as zero at 18.9 M. There is no disk
+   activity that could have loaded it (three register touches on the ATA block,
+   no PIO or DMA burst) and no NOR read.
+   So the producer is missing, not wrong: the region is a module area past
+   BSS that the image's code calls into and that some load path is supposed to
+   populate. Naming that path is the next piece of work; it is the one place
+   the thirty-million-instruction run cannot go.
 2. The wheel task polls at roughly one status read per 220 instructions. The
    driver's own timeout wait (2000 ticks, `0x0836437c`) returns immediately, so
    a wait that should block does not. That is the kernel's wait, the next
@@ -320,7 +340,9 @@ boot path asked:
 | `VPOD_BT=<pc>` | the first executions of one pc, with the instruction count, which is how "the gate is reached" is stated rather than inferred |
 | `VPOD_WATCH`, `VPOD_STORE_WATCH` | loads from a range, and stores to one word, with the pc and a stack scan |
 | `--servicemap` | every device access with its width, direction, count and the pc that first made it, which is how the map in this document is measured rather than inferred |
-| `VPOD_DUMP=<addr>:<len>` | live memory at the end of the run. The guest decompresses and relocates its own code into DRAM, so bytes at a file offset are not the bytes it executes: reading its code needs this |
+| `VPOD_DUMP=<addr>:<len>` | live memory at the end of the run. The image is shifted by `0xAF98` relative to the body, so reading the guest's code needs this (or the shift) |
+| `VPOD_STORE_RANGE=<addr>:<len>` | the first store into a range, with its pc and instruction count: how an unloaded region is told from one the guest fills later |
+| `--dump` and a zero instruction word | prints the pc ring once when the guest fetches `0x00000000` in DRAM, which is what a branch into unloaded memory looks like |
 
 `--devmap` counts the blocks past its table, so a cap cannot read as a total.
 An unserved read still returns 0 and the guest continues: that tolerance is
