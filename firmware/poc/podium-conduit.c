@@ -2974,7 +2974,8 @@ static void format_mac_page(struct panel *p, struct inputs *in)
 {
     message_render(p, "Erase for Mac",
                    "Erase all music and data on the vPod drive and set it up as a Mac-formatted "
-                   "iPod (HFS+)? Internal Y2Linux storage stays untouched. "
+                   "iPod (HFS+)? The Mac initializes it on its first connection; Erase for "
+                   "Windows initializes it here. Internal Y2Linux storage stays untouched. "
                    "Center: erase & format. Menu: cancel.");
     if (page_wait(in) != KEY_ENTER)
         return;

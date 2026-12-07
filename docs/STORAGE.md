@@ -22,8 +22,12 @@ The setup writes the empty `iTunesDB` as well as `iPod_Control`, `Music` and
 `SysInfo`. That database is what libgpod/Rhythmbox and Apple's hosts read to
 decide the volume is an iPod; folders and `SysInfo` without it are an empty
 disk to them, so they offer to initialize a card the menu has just finished.
-The setup uses the same writer as the library service, and the first sync
-fills the empty database with tracks.
+The setup uses the same writer as the library service; the library scan fills
+the database with the files on the volume, and a host's first sync replaces
+the empty one with its own. A card made by an older setup (folders and
+`SysInfo`, no database) is repaired on the player too: the library service
+forces a build when the database is missing, so the watcher or **Rebuild music
+library** writes the empty database before a host sees the volume.
 
 Once the drive exists, **vPod Drive** offers one erase per system, and the two
 produce different, complete iPod disks:

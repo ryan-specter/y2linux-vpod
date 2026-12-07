@@ -35,6 +35,11 @@ if [ "$YES" != yes ]; then
 fi
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 LIB=${IRIDIUM_LIBRARY:-/usr/bin/iridium-library}
+# The two tools the volume's first files come from. The overrides exist so the
+# host test can run the real format path with a fake volume and a failing
+# writer; the live values are the installed tools.
+USB=${IRIDIUM_PODIUM_USB:-/usr/bin/podium-usb}
+PLIB=${IRIDIUM_PODIUM_LIBRARY:-/usr/bin/podium-library}
 MANIFEST=${IRIDIUM_VOLUME_MANIFEST:-/data/podium/vpod-volume.manifest}
 KMOD=${IRIDIUM_KMOD:-/data/podium/kmod}
 DEV=${IRIDIUM_FORMAT_IMG:-}
@@ -212,7 +217,17 @@ fi
 
 rm -f /data/podium/snap.bin /data/podium/rb-usb-swap.state /data/podium/library-broker.tsv 2>/dev/null || :
 
-mnt=/tmp/iridium-fmt-$$
+mnt=${TMPDIR:-/tmp}/iridium-fmt-$$
+mounted=0
+# One owner for the mount from here on: every later die, including the writer
+# failures, leaves through this trap with the volume unmounted. A die between
+# the mount and the old final umount left the data volume mounted and the next
+# erase could not mount it (the same "setup does not work" dead end).
+cleanup_mnt() {
+    [ "$mounted" = 1 ] && "$VPOD" umount "$mnt" >/dev/null 2>&1 || :
+    rmdir "$mnt" 2>/dev/null || :
+}
+trap cleanup_mnt EXIT
 mkdir -p "$mnt"
 # Only the FAT32 volume can be initialized from Linux. The kernel's HFS+
 # writer damages the catalog on a freshly made volume (fsck_hfs reports
@@ -222,21 +237,24 @@ if [ "$MAC" = 0 ] && [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ]; then
     [ -x "$VPOD" ] || die "iridium-vpod is missing; the volume has no iPod files"
     IRIDIUM_VPOD_DEV="$DEV" "$VPOD" mount "$mnt" rw 0 0 ||
         die "the formatted volume could not be mounted for its first iPod files"
+    mounted=1
     mkdir -p "$mnt/iPod_Control/Device" "$mnt/iPod_Control/Music" "$mnt/iPod_Control/iTunes" \
              "$mnt/Music" "$mnt/Import"
-    [ -x /usr/bin/podium-usb ] || die "podium-usb is missing; no SysInfo written"
-    /usr/bin/podium-usb write-sysinfo "$mnt" >/dev/null 2>&1 ||
+    [ -x "$USB" ] || die "podium-usb is missing; no SysInfo written"
+    "$USB" write-sysinfo "$mnt" >/dev/null 2>&1 ||
         die "the volume's SysInfo could not be written"
     # The empty database is what libgpod/Rhythmbox and Apple's hosts read to
     # decide the volume is an iPod; without it they offer to initialize it.
-    [ -x /usr/bin/podium-library ] || die "podium-library is missing; no iTunesDB written"
-    /usr/bin/podium-library --force "$mnt" "$MANIFEST" \
+    [ -x "$PLIB" ] || die "podium-library is missing; no iTunesDB written"
+    "$PLIB" --force "$mnt" "$MANIFEST" \
         "$mnt/Music" "$mnt/iPod_Control/Music" >/dev/null 2>&1 ||
         die "the empty iTunesDB could not be written"
     sync
     "$VPOD" umount "$mnt" >/dev/null 2>&1 || :
+    mounted=0
 fi
 rmdir "$mnt" 2>/dev/null || :
+trap - EXIT
 
 if [ -x "$LIB" ] && [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ]; then
     "$LIB" sync >/dev/null 2>&1 || :

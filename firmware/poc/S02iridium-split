@@ -59,7 +59,7 @@ start)
         stage\ *)
             # A stage formats before it mounts; there is no undo for the
             # format, so say what happened without claiming the card is intact.
-            echo "Setting up the card did not finish: $why. Run Set up microSD card again." > "$RESULT"
+            echo "Setting up the card did not finish: $why. Run Set up microSD card again (it formats the card again)." > "$RESULT"
             ;;
         *)
             # a step that failed after others were done: put them back

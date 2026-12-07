@@ -248,10 +248,10 @@ what it measured.
 - 2026-12-07 05:54 Buffy (live over Wi-Fi 192.168.1.229; locks `buffy
   sd-setup-*` taken and released; guest stopped, selector on screen;
   **deployed** `/usr/bin/podium-conduit` md5
-  `057f761844f6a1c199e5de1839ad8127`, `/usr/bin/iridium-split`
+  `453c0cd9b04c7e074c07c45ac7f6504b`, `/usr/bin/iridium-split`
   `8134a213086eeb193fce5c347c5e85c5`, `/usr/bin/iridium-format-vpod`
-  `5a214b125e27bc6db59b014d403617d3`, `/etc/init.d/S02iridium-split`
-  `527967d7ead17e962d4bf76aa148d121`; `iridium-repair snapshot` 34 files):
+  `b36403fe6281127c1f9a424a3da9f294`, `/etc/init.d/S02iridium-split`
+  `54edbc48ab583f6bcd1a60b1990bf50c`; `iridium-repair snapshot` 34 files):
   **the card setup leaves an initialized iPod, not just a formatted
   volume.** `iridium-split stage` (the menu's **Set up microSD card**) and
   the FAT32 **Erase for Windows** now write the empty `iTunesDB` with
@@ -267,16 +267,25 @@ what it measured.
   library pages no longer pipe through `tail`, which had made every failure
   read as success; the conduit's command capture now keeps the **last** 512
   bytes of a tool's output, so a long progress log cannot hide the final
-  error. Evidence on the player: a 2.5 GB loop stage (the kernel
+  error. A failure after the volume is mounted now leaves through one
+  cleanup trap that unmounts and removes the mount point; the host test
+  fakes the volume and proves the unmount on a failing writer. The Mac erase
+  consent says the Mac initializes the iPod and Erase for Windows initializes
+  it here, and the stage-failure message says the retry formats the card
+  again. Evidence on the player: a 2.5 GB loop stage (the kernel
   has no loop partitions, so a stub `iridium-vpod` mounted the new volume)
   gave an empty `iPod_Control/iTunes` before the change and a 636-byte
   `mhbd` after; a 2 GB bare loop erased through the real `iridium-vpod` then
   carried `iTunesDB` and `SysInfo`, and the copied live database parsed in
   libgpod as `tracks: 0`. Host tests: `test-itunesdb` (a two-track library
-  and the empty setup database), `test-library`, `test-format-mac` 6/6,
-  `split_test` apply 85%/40% and undo, `tools/build-poc.sh` rc=0. The
+  and the empty setup database), `test-library`, `test-format-mac` 8/8 (the
+  whole-drive cases, the empty database through a fake volume, and the
+  unmount on a failing writer), `split_test` apply 85%/40% and undo,
+  `tools/build-poc.sh` rc=0. An existing card with folders and `SysInfo` but
+  no database is repaired by the library service's forced build (the watcher
+  or **Rebuild music library**), which `docs/STORAGE.md` now says. The
   selector is back (`panel-shot`), the share is mounted through loop0, and
-  `podium-usb` is pid 31565. **Not verified:** a real Mac, iTunes or
+  `podium-usb` is pid 11048. **Not verified:** a real Mac, iTunes or
   Rhythmbox against a fresh player-formatted card, and no real card was
   repartitioned (the owner's library was not touched). **HFS+ is left
   empty:** writes through this kernel's HFS+ driver corrupt a fresh

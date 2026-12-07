@@ -129,9 +129,15 @@ pass "erase for Mac formats the card's whole-partition drive"
 
 # The same bare drive erased for Windows gets the same table with a FAT32 data
 # partition, which is the layout a guest's firmware extent can coexist with.
+# The image is a real FAT32 volume, not zeroes: a bare volume's boot sector
+# ends in 0x55AA exactly like a partition table, and reading that as a table
+# gave partition type 0x00 and refused the erase on the layout the player
+# shipped with.
 if command -v mkfs.fat >/dev/null 2>&1; then
     win="$tmp/whole-win.img"
+    rm -f "$win"
     truncate -s 64M "$win"
+    mkfs.fat -F 32 -n IPOD "$win" >/dev/null 2>&1 || fail "could not make the bare FAT32 test drive"
     IRIDIUM_FORMAT_SLICE_TEST=1 IRIDIUM_FORMAT_IMG="$win" IRIDIUM_MKFS_HFS="$mkfs" \
     IRIDIUM_MKFS_FAT="$(command -v mkfs.fat)" IRIDIUM_VPOD=/nonexistent IRIDIUM_LIB=/nonexistent \
         sh "$poc/iridium-format-vpod" --yes >/dev/null 2>&1 ||
@@ -146,6 +152,67 @@ if command -v mkfs.fat >/dev/null 2>&1; then
     [ "$(dd if="$win" bs=1 skip=$((bpb + 82)) count=5 2>/dev/null)" = "FAT32" ] ||
         fail "the Windows erase wrote no FAT32 volume at 32768"
     pass "erase for Windows gives a bare drive the iPod layout"
+fi
+
+# The FAT32 erase writes the volume's first iPod files (SysInfo and the empty
+# iTunesDB), and a failure after the mount still unmounts. The mount itself is
+# a stand-in - a host has no player volume - but the tool, the library writer
+# and the cleanup path are the real ones.
+if command -v cc >/dev/null 2>&1 && command -v mkfs.fat >/dev/null 2>&1; then
+    lib="$tmp/podium-library"
+    cc -std=gnu99 -O2 -o "$lib" "$poc/podium-library.c" || fail "could not build the host library writer"
+    cat > "$tmp/fake-vpod" <<'EOF'
+#!/bin/sh
+# A stand-in for iridium-vpod: mount succeeds and the calls are recorded.
+echo "$1 ${2:-}" >> "$FAKE_VPOD_LOG"
+exit 0
+EOF
+    cat > "$tmp/fake-usb" <<'EOF'
+#!/bin/sh
+# write-sysinfo MOUNT: the real tool writes the model and serial here.
+[ "$1" = write-sysinfo ] || exit 1
+mkdir -p "$2/iPod_Control/Device" && echo "model=Iridium" > "$2/iPod_Control/Device/SysInfo"
+EOF
+    chmod 755 "$tmp/fake-vpod" "$tmp/fake-usb"
+    fake_log="$tmp/vpod.log"
+    round="$tmp/fat32.img"
+    truncate -s 64M "$round"
+    mkfs.fat -F 32 -n IPOD "$round" >/dev/null 2>&1 || fail "could not make the FAT32 test drive"
+    mkdir -p "$tmp/mnt-run"
+    run_fat() {        # extra NAME=value assignments in "$@"
+        env TMPDIR="$tmp/mnt-run" IRIDIUM_FORMAT_IMG="$round" \
+            IRIDIUM_MKFS_FAT="$(command -v mkfs.fat)" IRIDIUM_VPOD="$tmp/fake-vpod" \
+            IRIDIUM_PODIUM_USB="$tmp/fake-usb" IRIDIUM_PODIUM_LIBRARY="$lib" \
+            IRIDIUM_VOLUME_MANIFEST="$tmp/manifest" IRIDIUM_LIBRARY=/bin/true \
+            FAKE_VPOD_LOG="$fake_log" "$@" \
+            sh "$poc/iridium-format-vpod" --yes
+    }
+    : > "$fake_log"
+    out=$(run_fat 2>&1) || fail "the FAT32 erase failed: $out"
+    case "$out" in *"FAT32 formatted"*) ;; *) fail "the tool did not report a FAT32 volume: $out" ;; esac
+    grep -q '^mount ' "$fake_log" || fail "the fake volume was never mounted"
+    grep -q '^umount ' "$fake_log" || fail "the fake volume was not unmounted"
+    db=$(find "$tmp/mnt-run" -name iTunesDB -type f 2>/dev/null | head -n 1)
+    [ -n "$db" ] || fail "the erase wrote no iTunesDB"
+    [ "$(dd if="$db" bs=1 count=4 2>/dev/null)" = mhbd ] || fail "the erase's iTunesDB is not an mhbd database"
+    sys=$(find "$tmp/mnt-run" -name SysInfo -type f 2>/dev/null | head -n 1)
+    [ -n "$sys" ] || fail "the erase wrote no SysInfo"
+    pass "the FAT32 erase writes SysInfo and the empty database"
+
+    # A writer failure after the mount must unmount: before this fix the die
+    # left the volume mounted and the next erase could not mount it.
+    : > "$fake_log"
+    if out=$(run_fat IRIDIUM_PODIUM_LIBRARY=/bin/false 2>&1); then
+        fail "the FAT32 erase reported success with a failing database writer"
+    fi
+    case "$out" in
+    *"iTunesDB could not be written"*) ;;
+    *) fail "the failure does not name the database: $out" ;;
+    esac
+    grep -q '^umount ' "$fake_log" || fail "a failed erase left the volume mounted"
+    pass "a failed erase unmounts the volume"
+else
+    echo "skip: no cc or mkfs.fat for the FAT32 erase test"
 fi
 
 echo "test-format-mac: ok"
