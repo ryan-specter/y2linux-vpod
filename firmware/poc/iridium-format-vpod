@@ -224,7 +224,9 @@ mounted=0
 # the mount and the old final umount left the data volume mounted and the next
 # erase could not mount it (the same "setup does not work" dead end).
 cleanup_mnt() {
-    [ "$mounted" = 1 ] && "$VPOD" umount "$mnt" >/dev/null 2>&1 || :
+    if [ "$mounted" = 1 ] && ! "$VPOD" umount "$mnt" >/dev/null 2>&1; then
+        echo "iridium-format-vpod: the volume could not be unmounted; reboot before the next erase" >&2
+    fi
     rmdir "$mnt" 2>/dev/null || :
 }
 trap cleanup_mnt EXIT
@@ -250,7 +252,8 @@ if [ "$MAC" = 0 ] && [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ]; then
         "$mnt/Music" "$mnt/iPod_Control/Music" >/dev/null 2>&1 ||
         die "the empty iTunesDB could not be written"
     sync
-    "$VPOD" umount "$mnt" >/dev/null 2>&1 || :
+    "$VPOD" umount "$mnt" >/dev/null 2>&1 ||
+        die "the volume could not be unmounted; reboot before the next erase"
     mounted=0
 fi
 rmdir "$mnt" 2>/dev/null || :

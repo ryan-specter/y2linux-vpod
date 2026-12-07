@@ -27,7 +27,10 @@ the database with the files on the volume, and a host's first sync replaces
 the empty one with its own. A card made by an older setup (folders and
 `SysInfo`, no database) is repaired on the player too: the library service
 forces a build when the database is missing, so the watcher or **Rebuild music
-library** writes the empty database before a host sees the volume.
+library** writes the empty database before a host sees the volume. The service
+never writes while a guest is running (the guest owns the volume); on an old
+card that is already running a guest, rebuild the library or restart the
+player before attaching a host, rather than expecting the repair under it.
 
 Once the drive exists, **vPod Drive** offers one erase per system, and the two
 produce different, complete iPod disks:

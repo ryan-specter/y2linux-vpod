@@ -53,7 +53,7 @@ PY
 run() {
     IRIDIUM_FORMAT_SLICE_TEST=1 IRIDIUM_FORMAT_IMG="$img" \
     IRIDIUM_MKFS_HFS="$mkfs" IRIDIUM_MKFS_FAT=/bin/false \
-    IRIDIUM_VPOD=/nonexistent IRIDIUM_LIB=/nonexistent \
+    IRIDIUM_VPOD=/nonexistent IRIDIUM_LIBRARY=/nonexistent \
         sh "$poc/iridium-format-vpod" "$@"
 }
 
@@ -82,7 +82,7 @@ pass "erase for Mac can be repeated"
 # Without --yes nothing is erased, whichever system was chosen.
 cp "$img" "$tmp/keep.img"
 if IRIDIUM_FORMAT_SLICE_TEST=1 IRIDIUM_FORMAT_IMG="$tmp/keep.img" IRIDIUM_MKFS_HFS="$mkfs" \
-   IRIDIUM_MKFS_FAT=/bin/false IRIDIUM_VPOD=/nonexistent IRIDIUM_LIB=/nonexistent \
+   IRIDIUM_MKFS_FAT=/bin/false IRIDIUM_VPOD=/nonexistent IRIDIUM_LIBRARY=/nonexistent \
        sh "$poc/iridium-format-vpod" --mac >"$tmp/n.txt" 2>&1; then
     fail "a run without consent formatted the drive"
 fi
@@ -93,7 +93,7 @@ pass "no erase without explicit consent"
 # And the FAT erase refuses an HFS+ partition by name instead of making a
 # half-converted disk.
 if IRIDIUM_FORMAT_SLICE_TEST=1 IRIDIUM_FORMAT_IMG="$img" IRIDIUM_MKFS_FAT=/bin/false \
-   IRIDIUM_VPOD=/nonexistent IRIDIUM_LIB=/nonexistent \
+   IRIDIUM_VPOD=/nonexistent IRIDIUM_LIBRARY=/nonexistent \
        sh "$poc/iridium-format-vpod" --yes >"$tmp/w.txt" 2>&1; then
     fail "erase for Windows accepted an HFS+ partition"
 fi
@@ -110,7 +110,7 @@ with open(sys.argv[1], "wb") as f:
     f.seek(1024); f.write(b"H+" + b"\0" * 8)   # an existing volume header
 PY
 IRIDIUM_FORMAT_SLICE_TEST=1 IRIDIUM_FORMAT_IMG="$whole" IRIDIUM_MKFS_HFS="$mkfs" \
-IRIDIUM_MKFS_FAT=/bin/false IRIDIUM_VPOD=/nonexistent IRIDIUM_LIB=/nonexistent \
+IRIDIUM_MKFS_FAT=/bin/false IRIDIUM_VPOD=/nonexistent IRIDIUM_LIBRARY=/nonexistent \
     sh "$poc/iridium-format-vpod" --mac --yes >/dev/null 2>&1 ||
     fail "erase for Mac refused a whole-partition drive"
 # The drive must now carry an iPod's layout: a table, a firmware partition at
@@ -139,7 +139,7 @@ if command -v mkfs.fat >/dev/null 2>&1; then
     truncate -s 64M "$win"
     mkfs.fat -F 32 -n IPOD "$win" >/dev/null 2>&1 || fail "could not make the bare FAT32 test drive"
     IRIDIUM_FORMAT_SLICE_TEST=1 IRIDIUM_FORMAT_IMG="$win" IRIDIUM_MKFS_HFS="$mkfs" \
-    IRIDIUM_MKFS_FAT="$(command -v mkfs.fat)" IRIDIUM_VPOD=/nonexistent IRIDIUM_LIB=/nonexistent \
+    IRIDIUM_MKFS_FAT="$(command -v mkfs.fat)" IRIDIUM_VPOD=/nonexistent IRIDIUM_LIBRARY=/nonexistent \
         sh "$poc/iridium-format-vpod" --yes >/dev/null 2>&1 ||
         fail "erase for Windows refused a whole-partition drive"
     [ "$(dd if="$win" bs=1 skip=510 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "55aa" ] ||
@@ -165,6 +165,7 @@ if command -v cc >/dev/null 2>&1 && command -v mkfs.fat >/dev/null 2>&1; then
 #!/bin/sh
 # A stand-in for iridium-vpod: mount succeeds and the calls are recorded.
 echo "$1 ${2:-}" >> "$FAKE_VPOD_LOG"
+[ "$1" = umount ] && [ "${FAKE_VPOD_FAIL_UMOUNT:-}" = 1 ] && exit 1
 exit 0
 EOF
     cat > "$tmp/fake-usb" <<'EOF'
@@ -211,6 +212,19 @@ EOF
     esac
     grep -q '^umount ' "$fake_log" || fail "a failed erase left the volume mounted"
     pass "a failed erase unmounts the volume"
+
+    # A normal unmount failure must not report a ready volume: the next erase
+    # would not be able to mount it.
+    : > "$fake_log"
+    if out=$(run_fat FAKE_VPOD_FAIL_UMOUNT=1 2>&1); then
+        fail "a failing unmount was reported as a ready volume"
+    fi
+    case "$out" in
+    *"could not be unmounted"*) ;;
+    *) fail "the unmount failure is not named: $out" ;;
+    esac
+    grep -q '^umount ' "$fake_log" || fail "the unmount was not attempted"
+    pass "a failing unmount is fatal"
 else
     echo "skip: no cc or mkfs.fat for the FAT32 erase test"
 fi

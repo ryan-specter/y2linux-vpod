@@ -3013,7 +3013,7 @@ static void rb_update_page(struct panel *p, struct inputs *in)
         return;
     message_render(p, "Update Rockbox builds", "Downloading and verifying Rockbox build...");
     char out[512] = "";
-    int rc = run_capture("/usr/bin/iridium-rbupdate default 2>&1 | tail -n 2", out, sizeof(out));
+    int rc = run_capture("/usr/bin/iridium-rbupdate default 2>&1", out, sizeof(out));
     message_render(p, "Update Rockbox builds",
                    rc == 0 ? "Rockbox updated cleanly." : (out[0] ? out : "Update failed (check Wi-Fi)."));
     page_wait(in);
@@ -3041,9 +3041,11 @@ static void repair_page(struct panel *p, struct inputs *in)
     message_render(p, "System self-repair", text);
     if (page_wait(in) != KEY_ENTER)
         return;
-    snprintf(cmd, sizeof cmd, "%s repair 2>&1 | tail -n 3", tool);
-    run_capture(cmd, out, sizeof(out));
-    message_render(p, "System self-repair", out[0] ? out : "Self-repair finished. Menu: back.");
+    snprintf(cmd, sizeof cmd, "%s repair 2>&1", tool);
+    rc = run_capture(cmd, out, sizeof(out));
+    message_render(p, "System self-repair",
+                   out[0] ? out : (rc == 0 ? "Self-repair finished. Menu: back."
+                                          : "Self-repair did not finish. See Tools > Logs?"));
     page_wait(in);
 }
 
@@ -3307,7 +3309,7 @@ static void firefox_page(struct panel *p, struct inputs *in)
     if (page_wait(in) != KEY_ENTER)
         return;
     message_render(p, "Install Firefox", "Installing. This takes a few minutes...");
-    run_capture(DESKTOP_TOOL " install-firefox 2>&1 | tail -n 1", out, sizeof(out));
+    run_capture(DESKTOP_TOOL " install-firefox 2>&1", out, sizeof(out));
     logline("conduit: firefox: %s", out);
     message_render(p, "Install Firefox", out[0] ? out : "The installer did not answer.");
     page_wait(in);

@@ -257,6 +257,7 @@ stage)
     rm -f "$vp_fat"
 
     init_failed=0
+    umount_failed=0
     if [ -b "${CARD}p2" ] && [ -x "$VPOD" ]; then
         _mnt=/tmp/iridium-stage-mnt.$$
         mkdir -p "$_mnt"
@@ -293,7 +294,12 @@ stage)
                 [ -d "$rb" ] && cp -a "$rb" "$_mnt/" || :
             done
             sync
-            "$VPOD" umount "$_mnt" >/dev/null 2>&1 || :
+            # A volume left mounted makes the next setup fail to mount it; the
+            # card is set up, but the caller must reboot before using it.
+            "$VPOD" umount "$_mnt" >/dev/null 2>&1 || {
+                say "the new volume could not be unmounted; reboot before the next setup"
+                umount_failed=1
+            }
         else
             say "the new volume could not be mounted; hosts would ask to initialize it"
             init_failed=1
@@ -303,6 +309,8 @@ stage)
         say "$VPOD is missing; the new volume has no iPod files"
         init_failed=1
     fi
+    [ "$umount_failed" -eq 0 ] ||
+        die "the new volume could not be unmounted; reboot before using the card"
     [ "$init_failed" -eq 0 ] ||
         die "the card is formatted but not an initialized iPod (missing SysInfo/iTunesDB)"
     sync
