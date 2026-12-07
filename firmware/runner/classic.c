@@ -1405,9 +1405,10 @@ static void dma_run(struct classic *c, int which, int ch)
  * byte goes to LCD_BASE+0x04 and its parameters and pixel stream to
  * +0x40..+0x5C. The window comes from 0x2A (column start/end) and 0x2B (page
  * start/end), 0x2C starts a memory write that fills it, and 0x29/0x28 turn the
- * display on and off. That is the set the retail driver emits, and the self
- * test drives the same entry points, so the image path is checked without a
- * guest. A frame is complete when the last cell of its window has been
+ * display on and off. That is the panel's command set: the image has not yet
+ * written a command byte, so this is the part's contract and not an observed
+ * stream, and the self test drives the same entry points so the image path is
+ * checked without a guest. A frame is complete when the last cell of its window has been
  * written; it is counted, announced, and with VPOD_FRAMES set also written as
  * a PPM, which is what a host can look at.
  *
@@ -1467,10 +1468,12 @@ static void panel_ppm(struct classic *c)
 static void panel_frame(struct classic *c)
 {
     c->panel.frames++;
-    printf("panel: frame %u %dx%d window %d,%d..%d,%d lit %u%s\n",
-           c->panel.frames, PANEL_W, PANEL_H, c->panel.x0, c->panel.y0,
-           c->panel.x1, c->panel.y1, c->panel.lit,
-           c->panel.outdir[0] ? " written" : "");
+    if (c->panel.frames == 1 || c->panel.frames % 60 == 0) {
+        printf("panel: frame %u %dx%d window %d,%d..%d,%d lit %u%s\n",
+               c->panel.frames, PANEL_W, PANEL_H, c->panel.x0, c->panel.y0,
+               c->panel.x1, c->panel.y1, c->panel.lit,
+               c->panel.outdir[0] ? " written" : "");
+    }
     if (c->panel.outdir[0]) {
         panel_ppm(c);
     }
@@ -1544,8 +1547,9 @@ static void panel_data(struct classic *c, uint32_t val)
         return;
     }
 
-    /* One pixel per access in the 16-bit frame mode the driver selects; a
-     * wider store carries it in its low half. */
+    /* One pixel per access once 0x2C has been sent, and a wider store carries
+     * it in its low half. The image has not selected a frame mode, so 16-bit
+     * pixels are this model's choice and not a measured one. */
     if (c->panel.cx < PANEL_W && c->panel.cy < PANEL_H) {
         uint16_t *cell = &c->panel.fb[c->panel.cy * PANEL_W + c->panel.cx];
         uint16_t px = (uint16_t)(val & 0xffffu);
@@ -1631,10 +1635,11 @@ static int dev_read(uint32_t a, int size, uint32_t *out)
     } else if (a >= LCD_BASE && a < LCD_BASE + 0x1000) {
         /* The panel's status port (+0x1C) reports idle (bit 1), data valid
          * (bit 0) and a clear write FIFO (bit 4) as 0x0106, the reset value.
-         * Answering 0xffff set bit 4, and the guest's "while (STATUS & 0x10)"
-         * never left that loop, so no pixel was ever sent. +0x8C is the
-         * frame-transfer status, and its low two bits must read back zero or
-         * the guest spins there too. */
+         * Answering 0xffff made bit 4 read as permanently set, which no part
+         * does; that is corrected here. What is *not* observed is this guest
+         * polling the port: over 4.0 billion instructions its only panel
+         * accesses are four writes. +0x8C is the frame-transfer status and its
+         * low two bits read zero, as the part's reset state. */
         off = a - LCD_BASE;
         if (off == 0x8cu) {
             v = 0;
@@ -2661,6 +2666,42 @@ static int selftest(void)
               m.ata_outpos == 6 && m.ata_out[2] == 0x78 &&
               m.ata_out[5] == 0x12);
         m.ata_outpos = 0;
+
+        /* A 32-bit read whose first word is the last of a sector takes the
+         * next sector's first word for its high half. */
+        {
+            uint8_t raw[4];
+            uint32_t lo, hi;
+
+            ata_sw(&m, ATA_PIO_SCR, 2);
+            ata_sw(&m, ATA_PIO_CSD, 0x20);
+            m.ata_pos = 4094;
+            v = ata_read_reg(&m, ATA_PIO_RDATA, 4);
+            if (pread(m.disk, raw, sizeof raw,
+                      (off_t)23381 * 4096 + 4094) == (ssize_t)sizeof raw) {
+                lo = (uint32_t)(raw[0] | (raw[1] << 8));
+                hi = (uint32_t)(raw[2] | (raw[3] << 8));
+                check("ata: a 32-bit read spans into the next sector",
+                      v == (lo | (hi << 16)));
+            }
+        }
+
+        /* A 32-bit write that would run past the sector buffer stores only the
+         * word that fits, and never writes the test image (disk -1). */
+        {
+            int saved = m.disk;
+
+            m.disk = -1;
+            ata_sw(&m, ATA_PIO_SCR, 1);
+            ata_sw(&m, ATA_PIO_CSD, 0x30);
+            m.ata_outpos = 4094;
+            m.ata_nsec = 2;
+            ata_write_reg(&m, ATA_PIO_DTR, 0xaabbccdd, 4);
+            check("ata: a 32-bit write stops at the sector buffer's end",
+                  m.ata_outpos == 0 && m.ata_out[4094] == 0xdd &&
+                  m.ata_out[4095] == 0xcc);
+            m.disk = saved;
+        }
     }
 
     /* I2C: write the PMU hold-switch register, then read it back. The address

@@ -250,9 +250,11 @@ what it measured.
   that would have kept it black are fixed — the guest itself still does not
   paint, and that is now a measured statement about its boot, not about the
   panel.** Fixed: the LCD port answered every read with `0xffff`, so the
-  write-FIFO busy bit (bit 4 of `+0x1C`) never cleared and the driver's write
-  loop could never proceed; `+0x1C` now reads `0x0106` and `+0x8C` reads zero in
-  bits 1:0, and the self test asserts both. Added the panel model behind that
+  write-FIFO busy bit (bit 4 of `+0x1C`) read as permanently set; `+0x1C` now
+  reports the panel's idle `0x0106` and `+0x8C` reads zero in bits 1:0, and the
+  self test asserts both. That is a contract fix, not a proven cause: no run has
+  been observed reading `+0x1C` at all — the image only writes four panel
+  registers. Added the panel model behind that
   port: commands at `+0x04`, parameters and pixels at `+0x40..0x5C`, `0x2A`/
   `0x2B` window, `0x2C` write, `0x28`/`0x29` display off/on, RGB565 320x240,
   one pixel per access, each completed window counted and written as a PPM with
@@ -270,9 +272,9 @@ what it measured.
   step is open item 0 in `docs/CLASSIC-6G.md`: model one of the peripherals the
   boot probes and this machine answers with zeros (SHA1 `0x38000000`, USB OTG
   `0x38400000`, display `0x38900000`) and watch for the first `guest:` line.
-  Checks: `tools/test-vpod-classic.sh` PASS (47 self-test checks with a disk,
+  Checks: `tools/test-vpod-classic.sh` PASS (53 self-test checks with a disk,
   including the four new panel checks and the 4 KiB FAT32 read); `tools/hwmap
-  check` 109 rows, all sources agree; `tools/hwmap doc` regenerated.
+  check` 111 rows, all sources agree; `tools/hwmap doc` regenerated.
 
 - 2026-12-07 16:00 Buffy (the DFU unit was driven over USB again: RAM-only, no
   flash, no NOR write, nothing to the player): **the exploit has not failed on
