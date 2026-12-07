@@ -8,7 +8,11 @@
  * checks the dispatch: the select only arms a wait, the guest's read starts
  * the decoder, mp_play replays the record at once, an old record is not a new
  * select's identity, a folder or music read is not a movie, the tagged
- * fallback, and the status clock.
+ * fallback, and the status clock. A second disk has a Music folder whose
+ * entries span three clusters with the chosen movie's folder entry in the
+ * third: the guest's own FAT read lets the service follow the chain, and the
+ * movie (two folders below Music) is out of the fallback's reach, so only the
+ * guest's read can produce it. A pre-select read still must not.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -54,6 +58,12 @@ static uint64_t cluster_lba(const struct node *n)
 {
     return PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors +
            (uint64_t)(n->first - 2) * vd.spc;
+}
+
+/* the first FAT sector holding a cluster's chain entry */
+static uint64_t fat_lba(uint32_t cluster)
+{
+    return PART_LBA + RESERVED + (uint64_t)(cluster * 4) / 512;
 }
 
 /* one disk read, as the IDE model would serve it to the guest, and what the
@@ -284,6 +294,86 @@ int main(void)
     g_paused_total = 0;
     assert(video_elapsed_ms() == 1133);
     g_active = 0;
+
+    /* ---- a Music folder that spans several clusters ----
+     * 31 filler files and the F08 folder make 34 entries in Music: three
+     * 512-byte clusters, with F08's own entry in the third. The chosen movie
+     * sits two folders below Music (F08/Extra), where the one-level fallback
+     * cannot reach it: without the guest's read there is no movie at all.
+     * The guest follows the chain by reading the folder's FAT sector. */
+    char disk2[1200], ipod2[1200], music2[1200], f08b[1200], extra2[1200];
+    snprintf(disk2, sizeof disk2, "%s/disk2", base);
+    assert(mkdir(disk2, 0755) == 0);
+    snprintf(ipod2, sizeof ipod2, "%s/iPod_Control", disk2);
+    snprintf(music2, sizeof music2, "%s/Music", ipod2);
+    snprintf(f08b, sizeof f08b, "%s/F08", music2);
+    snprintf(extra2, sizeof extra2, "%s/Extra", f08b);
+    mkdir_in(disk2, "iPod_Control");
+    mkdir_in(ipod2, "Music");
+    mkdir_in(music2, "F08");
+    mkdir_in(f08b, "Extra");
+    put(extra2, "HQSE.m4v");
+    for (int i = 0; i < 31; i++) {
+        char name[8];
+        snprintf(name, sizeof name, "A%02d", i);
+        put(music2, name);
+    }
+    struct vdisk_config cfg2 = { disk2, fw, NULL, NULL, 64ull << 20, 0 };
+    assert(vdisk_open(&cfg2) == 0);
+    struct node *ip2 = child(vd.root, "iPod_Control");
+    struct node *mu2 = ip2 ? child(ip2, "Music") : NULL;
+    struct node *fa2 = mu2 ? child(mu2, "F08") : NULL;
+    struct node *ex2 = fa2 ? child(fa2, "Extra") : NULL;
+    struct node *mv2 = ex2 ? child(ex2, "HQSE.m4v") : NULL;
+    assert(ip2 && mu2 && fa2 && ex2 && mv2);
+    assert(mu2->nclusters >= 2);
+    size_t f08_at = 0;
+    while (f08_at + 32 <= (size_t)mu2->nclusters * 512 &&
+           memcmp(mu2->dir + f08_at, "F08", 3) != 0)
+        f08_at += 32;
+    assert(f08_at + 32 <= (size_t)mu2->nclusters * 512);
+    assert(f08_at >= 512);           /* F08's entry is not in the first cluster */
+
+    setenv("PODIUM_MEDIA", disk2, 1);
+    media_init();
+    feed(0);
+    feed(PART_LBA);
+    feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors); /* root */
+    feed(cluster_lba(ip2));
+    feed(cluster_lba(mu2));                     /* the first cluster only */
+    int dirs_before = m.ndirs;
+    assert(media_file(out, sizeof out) < 0);    /* no fallback movie exists */
+    feed(fat_lba(mu2->first));                  /* the guest follows the chain */
+    feed(cluster_lba(mu2) + 1);
+    assert(media_file(out, sizeof out) < 0);
+    feed(cluster_lba(mu2) + 2);                 /* F08's entry is here */
+    assert(m.ndirs == dirs_before + 1);         /* learned from the later cluster */
+    feed(cluster_lba(fa2));
+    feed(cluster_lba(ex2));
+    feed(cluster_lba(mv2));
+    assert(media_file(out, sizeof out) == 0);
+    assert(strcmp(out, mv2->host) == 0);
+
+    /* a read from before the select is not this select's identity; with no
+     * fallback movie reachable, the service reports none until the guest
+     * reads the chosen movie again after the select */
+    media_init();
+    feed(0);
+    feed(PART_LBA);
+    feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors);
+    feed(cluster_lba(ip2));
+    feed(cluster_lba(mu2));
+    feed(fat_lba(mu2->first));
+    feed(cluster_lba(mu2) + 1);
+    feed(cluster_lba(mu2) + 2);
+    feed(cluster_lba(fa2));
+    feed(cluster_lba(ex2));
+    feed(cluster_lba(mv2));                     /* the old read: serial 1 */
+    media_select("passthru:12 0");               /* this select is at serial 1 */
+    assert(media_file(out, sizeof out) < 0);
+    feed(cluster_lba(mv2));                     /* the guest opens it now */
+    assert(media_file(out, sizeof out) == 0);
+    assert(strcmp(out, mv2->host) == 0);
 
     vdisk_close();
     char cmd[1200];

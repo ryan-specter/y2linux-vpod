@@ -245,6 +245,30 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-07 05:12 Buffy (live over Wi-Fi 192.168.1.229; guest stopped,
+  selector on screen; `/data/podium/guest/runner-y2` and
+  `/data/podium/bin/runner-y2` md5 `b04da89389edfe570f14b21649d8dd30`):
+  **a movie whose entry sits in any later cluster of a full Music folder
+  now resolves from the guest's own read.** `media.c` keeps the FAT sectors
+  the guest reads while following a folder and walks that folder's cluster
+  chain (`fat_next`, `dir_of_cluster`), so entries past the first cluster
+  are learned and scanned like the rest; the identity record and its
+  logging are the same single owner, and the tagged fallback now covers
+  only a guest that reads no movie, an HFS+ volume, or a chain whose FAT
+  sectors the guest never read (8-sector cache, noted in `media.c`).
+  `test-video-find.c` builds a three-cluster `Music` (31 fillers + F08 = 34
+  entries) with F08's entry in the last cluster and the chosen movie two
+  folders below Music, out of the one-level fallback's reach: the test
+  shows `media_file()` failing until the guest's chain read, then the exact
+  host file, and a pre-select read still failing the guard;
+  `test-video-find.sh` and `test-vc-blank.sh` pass, the cross-build is this
+  md5. The live card was not re-run for this: its 32 KiB clusters hold 1024
+  entries and its Music folder has 51 directory entries (one cluster), so
+  a two-cluster folder would need about 970 more entries; the host test is
+  the coverage, not a live claim. **Open:** the automatic read-only reader
+  mount for the decoder belongs to the conduit's drive lifecycle
+  (`docs/VIDEO-PIPELINE.md` "What remains" 4).
+
 - 2026-12-07 04:55 Buffy (live over Wi-Fi 192.168.1.229; lock `buffy
   movie-proof2` taken and released; `/data/podium/guest/runner-y2` and
   `/data/podium/bin/runner-y2` md5 `a4b49cfc617d3f1524488a9f7980d8ee`, the

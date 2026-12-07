@@ -70,7 +70,11 @@ is read) and only then starts the decoder. `video_start` arms a short wait
 (300 ms); the guest's read, not the select, starts the film. A guest that
 reads no movie file falls back to the first movie on the mounted tree with an
 explicit log line (`media: the guest opened no movie; falling back to ...`),
-tagged `shortcut:` in `media.c`; that path is not the selection path.
+tagged `shortcut:` in `media.c`; that path is not the selection path. The
+folder's own cluster chain is followed from the FAT sectors the guest reads
+while resolving it, so a movie whose entry sits in a later cluster of a full
+`Music` folder is still the guest's own choice (`media.c` keeps those FAT
+sectors; `test-video-find.c` builds a three-cluster folder and checks it).
 
 An earlier build with the same parser started the decoder on the select,
 before the guest's read arrived: row 4 played a red first-hit clip (F17) even
@@ -323,10 +327,15 @@ movie's.
    ignored (the same class as the photo viewer's exit freeze) although the
    runner and decoder were healthy. The movie selection is not involved; a
    recovery path in the runner or a teardown model is open.
-7. **Folders that span several clusters.** `media.c` learns a folder from
-   the first cluster it sees the guest read; a `Music` folder whose entries
-   exceed one cluster (a real library with many subfolders) is only partly
-   known, so a selection among its later entries falls back to the first
-   movie. The fix is to follow the folder's FAT chain - the guest's own
-   reads of the FAT sectors carry the chain - and scan every cluster of the
-   folder. The 7-entry fixture does not exercise this.
+7. **Folders that span several clusters: resolved for the guest's reads.**
+   `media.c` keeps the FAT sectors the guest reads while it follows a folder
+   and walks that folder's cluster chain, so an entry in any later cluster of
+   a full `Music` folder resolves to its own file, not the fallback. The host
+   test builds a three-cluster `Music` whose chosen folder entry is in the
+   last cluster, with no fallback movie reachable, and asserts the guest's
+   sectors resolve to that exact host file; it also asserts a pre-select read
+   cannot claim the identity. What remains fallback-only: an HFS+
+   (Mac-formatted) volume has no FAT folder table; a folder whose chain FAT
+   sectors the guest never read stays known only past its first cluster (the
+   8-sector cache noted in `media.c`); and a guest that reads no movie after
+   its select gets the first movie on the tree, tagged `shortcut:`.

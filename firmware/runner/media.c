@@ -25,6 +25,7 @@
 
 #define NAME_LEN  256
 #define LFN_UNITS 260
+#define FAT_CACHE 8             /* FAT sectors kept from the guest's own reads */
 
 struct media_dir { uint32_t cluster; char path[NAME_LEN]; };
 struct media_movie { uint32_t cluster; char path[NAME_LEN]; };
@@ -34,6 +35,15 @@ static struct {
     uint32_t vol_start;         /* the FAT32 volume's first sector */
     int bpb;                    /* the volume's BIOS parameter block is known */
     uint32_t spc, reserved, fats, fat_size, root_cluster, data_start;
+    /* The FAT sectors the guest read while following a folder's chain: the
+     * entries for the low clusters that folders live in are in the first
+     * sectors, so eight of them cover a library's directories.
+     * shortcut: a folder whose chain entries the guest never read stays
+     * unknown beyond its first cluster, and such a selection uses the
+     * fallback; raise FAT_CACHE or read the FAT directly if a real library
+     * hits that. */
+    struct { uint32_t sector; uint8_t bytes[512]; } fat[FAT_CACHE];
+    int nfat;
     struct media_dir *dirs;     /* the folders seen so far, by first cluster */
     int ndirs, cap_dirs;
     struct media_movie *movies; /* the movie files seen so far */
@@ -167,8 +177,40 @@ static void add_movie(uint32_t cluster, const char *dir, const char *name) {
     m.nmovies++;
 }
 
+/* The next cluster of c from a FAT sector the guest read, or 0 when the
+ * entry is not in the cache or ends the chain. */
+static uint32_t fat_next(uint32_t c) {
+    uint32_t sec = (c * 4) / 512, off = (c * 4) % 512;
+    for (int i = 0; i < m.nfat; i++) {
+        if (m.fat[i].sector != sec) continue;
+        uint32_t v = le32(m.fat[i].bytes + off) & 0x0fffffffu;
+        return v >= 0x0ffffff8u ? 0 : v;
+    }
+    return 0;                   /* the guest has not read that FAT sector yet */
+}
+
+/* The folder whose cluster chain holds c, or -1. The first cluster of each
+ * known folder is checked first, so the common read stays one comparison per
+ * folder; the chain walk covers a folder's later clusters (a Music folder
+ * with more entries than one cluster). */
+static int dir_of_cluster(uint32_t c) {
+    for (int d = 0; d < m.ndirs; d++) if (m.dirs[d].cluster == c) return d;
+    for (int d = 0; d < m.ndirs; d++) {
+        uint32_t x = m.dirs[d].cluster;
+        for (int hop = 0; hop < 64; hop++) {
+            uint32_t n = fat_next(x);
+            if (!n) break;
+            if (n == c) return d;
+            x = n;
+        }
+    }
+    return -1;
+}
+
 /* Scan one 512-byte sector of a known folder: learn its subfolders and its
- * movie files, and record the movie whose first cluster the guest read. */
+ * movie files, and record the movie whose first cluster the guest read. A
+ * folder's later clusters are scanned the same way; their entries carry the
+ * same folder path. */
 static void scan_dir(const uint8_t *s, const struct media_dir *dir) {
     static const int pos[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
     uint16_t u[LFN_UNITS];
@@ -240,10 +282,22 @@ void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf) {
             continue;
         }
         if (!m.bpb) continue;
+        /* The guest's own FAT reads carry the folder chains; keep the sectors
+         * so dir_of_cluster() can follow a folder past its first cluster. */
+        if (a >= (uint64_t)m.vol_start + m.reserved &&
+            a < (uint64_t)m.vol_start + m.reserved + (uint64_t)m.fats * m.fat_size) {
+            uint32_t sec = (uint32_t)(a - m.vol_start - m.reserved) % m.fat_size;
+            int slot = -1;
+            for (int i = 0; i < m.nfat; i++) if (m.fat[i].sector == sec) { slot = i; break; }
+            if (slot < 0 && m.nfat < FAT_CACHE) slot = m.nfat++;
+            if (slot < 0) slot = (int)(sec % FAT_CACHE);  /* replace one; the low sectors matter */
+            m.fat[slot].sector = sec;
+            memcpy(m.fat[slot].bytes, s, 512);
+            continue;
+        }
         if (a < (uint64_t)m.vol_start + m.data_start) continue;
         uint32_t cluster = (uint32_t)(a - m.vol_start - m.data_start) / m.spc + 2;
-        int dir = -1;
-        for (int d = 0; d < m.ndirs; d++) if (m.dirs[d].cluster == cluster) { dir = d; break; }
+        int dir = dir_of_cluster(cluster);
         if (dir >= 0) { scan_dir(s, &m.dirs[dir]); continue; }
         for (int v = 0; v < m.nmovies; v++) {
             if (m.movies[v].cluster != cluster) continue;
