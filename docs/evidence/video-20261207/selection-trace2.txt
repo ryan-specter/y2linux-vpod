@@ -5,6 +5,8 @@ data volume mounted read-only at /mnt/ipod.
 Row 4 (HQSE, fourth row) - the guest re-reads the file's first cluster after
 the select, which the select guard counts as this select's identity:
 
+media: guest selected "passthru:1 0" (stream, not a file)
+video: waiting for the guest's movie read
 media: the guest re-read iPod_Control/Music/F08/HQSE.m4v -> /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v
 media: the guest re-read iPod_Control/Music/F08/HQSE.m4v -> /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v
 media: the guest re-read iPod_Control/Music/F08/HQSE.m4v -> /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v

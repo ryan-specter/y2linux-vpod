@@ -10,7 +10,10 @@
  * not this select's identity, and media_file() then uses the first movie on
  * the media tree with an explicit log line. The record follows a FAT32
  * volume; a Mac-formatted (HFS+) volume has no FAT folder table, so its
- * movies use only that fallback for now.
+ * movies use only that fallback for now. A folder is learned from the first
+ * cluster the guest reads while resolving it: a folder whose entries span
+ * more than one cluster (a very full Music folder) is only partly known, and
+ * a selection among its later entries reaches the fallback.
  */
 #ifndef MEDIA_H
 #define MEDIA_H

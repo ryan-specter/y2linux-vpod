@@ -91,6 +91,8 @@ at the volume's 16,777,216-byte offset, `mount -t vfat -o ro`). Selecting
 row 4, then returning and selecting row 1, gave:
 
 ```
+media: guest selected "passthru:1 0" (stream, not a file)
+video: waiting for the guest's movie read
 media: the guest re-read iPod_Control/Music/F08/HQSE.m4v -> /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v
 media: the guest re-read iPod_Control/Music/F08/HQSE.m4v -> /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v
 media: the guest re-read iPod_Control/Music/F08/HQSE.m4v -> /mnt/ipod/iPod_Control/Music/F08/HQSE.m4v
@@ -321,3 +323,10 @@ movie's.
    ignored (the same class as the photo viewer's exit freeze) although the
    runner and decoder were healthy. The movie selection is not involved; a
    recovery path in the runner or a teardown model is open.
+7. **Folders that span several clusters.** `media.c` learns a folder from
+   the first cluster it sees the guest read; a `Music` folder whose entries
+   exceed one cluster (a real library with many subfolders) is only partly
+   known, so a selection among its later entries falls back to the first
+   movie. The fix is to follow the folder's FAT chain - the guest's own
+   reads of the FAT sectors carry the chain - and scan every cluster of the
+   folder. The 7-entry fixture does not exercise this.
