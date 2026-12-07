@@ -3309,9 +3309,10 @@ static void firefox_page(struct panel *p, struct inputs *in)
     if (page_wait(in) != KEY_ENTER)
         return;
     message_render(p, "Install Firefox", "Installing. This takes a few minutes...");
-    run_capture(DESKTOP_TOOL " install-firefox 2>&1", out, sizeof(out));
+    int rc = run_capture(DESKTOP_TOOL " install-firefox 2>&1", out, sizeof(out));
     logline("conduit: firefox: %s", out);
-    message_render(p, "Install Firefox", out[0] ? out : "The installer did not answer.");
+    message_render(p, "Install Firefox",
+                   out[0] ? out : (rc == 0 ? "Firefox is installed." : "The installer did not finish."));
     page_wait(in);
 }
 

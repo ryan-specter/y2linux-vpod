@@ -7,9 +7,12 @@
 # the player. The request is removed before the work starts, so a failure
 # never repeats at every start; iridium-split keeps undo data in
 # /data/podium/split, and the one-line RESULT is shown by the Iridium menu.
-REQUEST=/data/podium/split-request
-RESULT=/data/podium/split-result
-LOG=/data/podium/logs/split.log
+# The test overrides let the result messages be proved with a fake tool; the
+# live service uses these paths.
+REQUEST=${IRIDIUM_SPLIT_REQUEST:-/data/podium/split-request}
+RESULT=${IRIDIUM_SPLIT_RESULT:-/data/podium/split-result}
+LOG=${IRIDIUM_SPLIT_LOG:-/data/podium/logs/split.log}
+SPLIT=${IRIDIUM_SPLIT_TOOL:-/usr/bin/iridium-split}
 
 ensure_data_headroom() {
     mountpoint -q /data || return 0
@@ -46,8 +49,8 @@ start)
     # The tool's status, not a pipe's: a setup that formatted the card but
     # failed to write its iPod files must not be reported as ready.
     if out=$(case "$pct" in
-                 stage\ *) /usr/bin/iridium-split $pct 2>&1 ;;
-                 *) /usr/bin/iridium-split apply "$pct" 2>&1 ;;
+                 stage\ *) "$SPLIT" $pct 2>&1 ;;
+                 *) "$SPLIT" apply "$pct" 2>&1 ;;
              esac); then
         printf '%s\n' "$out" | tee -a "$LOG"
         echo "The microSD card is ready." > "$RESULT"
@@ -59,12 +62,21 @@ start)
         stage\ *)
             # A stage formats before it mounts; there is no undo for the
             # format, so say what happened without claiming the card is intact.
-            echo "Setting up the card did not finish: $why. Run Set up microSD card again (it formats the card again)." > "$RESULT"
+            # A volume that will not unmount needs a reboot, not another
+            # format: repeating the setup would reformat a card that is set up.
+            case "$why" in
+            *"could not be unmounted"*)
+                echo "The card was set up but its volume could not be unmounted. Reboot the player before using the card." > "$RESULT"
+                ;;
+            *)
+                echo "Setting up the card did not finish: $why. Run Set up microSD card again (it formats the card again)." > "$RESULT"
+                ;;
+            esac
             ;;
         *)
             # a step that failed after others were done: put them back
             if [ -s /data/podium/split/journal ]; then
-                /usr/bin/iridium-split undo >> "$LOG" 2>&1 &&
+                "$SPLIT" undo >> "$LOG" 2>&1 &&
                     echo "The card was not changed (it was put back): $why." > "$RESULT" ||
                     echo "The card change failed and could not be put back: $why. See $LOG." > "$RESULT"
             else

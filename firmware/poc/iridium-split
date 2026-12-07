@@ -32,6 +32,10 @@ FATMOVE=${IRIDIUM_FATMOVE:-/usr/bin/iridium-fatmove}
 STATE=${IRIDIUM_SPLIT_STATE:-/data/podium/split}
 MKFS=${IRIDIUM_MKFS_FAT:-/usr/bin/mkfs.fat}
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
+# The two tools the volume's first files come from; the overrides let the
+# stage be exercised on a scratch image with a fake volume.
+USB=${IRIDIUM_PODIUM_USB:-/usr/bin/podium-usb}
+PLIB=${IRIDIUM_PODIUM_LIBRARY:-/usr/bin/podium-library}
 MANIFEST=${IRIDIUM_VOLUME_MANIFEST:-/data/podium/vpod-volume.manifest}
 ALIGN=8192              # 4 MiB: the card's erase blocks stay aligned
 HEAD=32768              # the iPod disk's FAT32 volume starts 16 MB in
@@ -256,20 +260,32 @@ stage)
     dd if="$vp_fat" of="$CARD" bs=512 count="$m2" seek=$((nb + HEAD)) conv=notrunc,fsync 2>/dev/null || { rm -f "$vp_fat"; die "write p2 fat failed"; }
     rm -f "$vp_fat"
 
+    # The kernel can publish the new partition node a moment after the table
+    # is written; a stage that formatted the card must not then claim the
+    # tool is missing. Bound the wait, and name the partition if it never
+    # appears.
+    waited=0
+    while [ -b "$CARD" ] && [ ! -b "${CARD}p2" ] && [ "$waited" -lt 20 ]; do
+        sleep 0.1
+        waited=$((waited + 1))
+    done
     init_failed=0
     umount_failed=0
+    stage_why=
     if [ -b "${CARD}p2" ] && [ -x "$VPOD" ]; then
         _mnt=/tmp/iridium-stage-mnt.$$
         mkdir -p "$_mnt"
         if IRIDIUM_VPOD_DEV="${CARD}p2" "$VPOD" mount "$_mnt" rw 0 0; then
             mkdir -p "$_mnt/iPod_Control/Device" "$_mnt/iPod_Control/Music" "$_mnt/iPod_Control/iTunes" "$_mnt/Music" "$_mnt/Import"
-            if [ -x /usr/bin/podium-usb ]; then
-                /usr/bin/podium-usb write-sysinfo "$_mnt" >/dev/null 2>&1 || {
+            if [ -x "$USB" ]; then
+                "$USB" write-sysinfo "$_mnt" >/dev/null 2>&1 || {
                     say "the volume's SysInfo could not be written"
+                    stage_why="SysInfo could not be written"
                     init_failed=1
                 }
             else
-                say "podium-usb is missing; the volume has no SysInfo"
+                say "$USB is missing; the volume has no SysInfo"
+                stage_why="$USB is missing"
                 init_failed=1
             fi
             # The empty database is what a sync host reads to decide the volume
@@ -280,14 +296,16 @@ stage)
             # --force: the builder's signature file can still name an empty
             # library from before this format, and a fresh volume must have
             # its database even then.
-            if [ -x /usr/bin/podium-library ]; then
-                /usr/bin/podium-library --force "$_mnt" "$MANIFEST" \
+            if [ -x "$PLIB" ]; then
+                "$PLIB" --force "$_mnt" "$MANIFEST" \
                     "$_mnt/Music" "$_mnt/iPod_Control/Music" >/dev/null 2>&1 || {
                     say "the initial iTunesDB could not be written"
+                    stage_why="the initial iTunesDB could not be written"
                     init_failed=1
                 }
             else
-                say "podium-library is missing; the volume has no iTunesDB"
+                say "$PLIB is missing; the volume has no iTunesDB"
+                stage_why="$PLIB is missing"
                 init_failed=1
             fi
             for rb in /data/podium/disk/.rockbox*; do
@@ -302,17 +320,24 @@ stage)
             }
         else
             say "the new volume could not be mounted; hosts would ask to initialize it"
+            stage_why="the new volume could not be mounted"
             init_failed=1
         fi
         rmdir "$_mnt" 2>/dev/null || :
     elif [ -b "$CARD" ]; then
-        say "$VPOD is missing; the new volume has no iPod files"
+        if [ -x "$VPOD" ]; then
+            say "the vPod partition did not appear; reinsert the card or rerun the setup"
+            stage_why="the vPod partition did not appear"
+        else
+            say "$VPOD is missing; the new volume has no iPod files"
+            stage_why="$VPOD is missing"
+        fi
         init_failed=1
     fi
     [ "$umount_failed" -eq 0 ] ||
         die "the new volume could not be unmounted; reboot before using the card"
     [ "$init_failed" -eq 0 ] ||
-        die "the card is formatted but not an initialized iPod (missing SysInfo/iTunesDB)"
+        die "the card is formatted but not an initialized iPod: ${stage_why:-unknown reason}"
     sync
     say "done: Y2Linux $((l_sz / 2048)) MB, vPod $((v_sz / 2048)) MB"
     ;;
