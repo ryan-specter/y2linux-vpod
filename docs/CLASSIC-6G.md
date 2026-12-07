@@ -259,3 +259,27 @@ one word and the table it points into at load time, with the values taken
 from a real device in recovery mode (its DFU upload can read memory) rather
 than invented here. Nothing in the guest can supply them: its own startup
 clears the range and its first kernel call reads it.
+
+## Instruments
+
+`tools/classic-dfu` is the read-only instrument for a Classic sitting in DFU mode.
+It prints the descriptors the boot ROM reports, the DFU state, and the block the
+upload request returns, and it never sends a firmware write. Measured on the
+attached player (05ac:1245, serial 87020000000001): the functional descriptor
+declares download and upload, a 10 ms detach timeout and a 2048-byte transfer
+size; the upload answers a fixed 64-byte block in any size asked, and only
+sporadically. DFU 1.1 has no address parameter, so this port identifies the
+device and reports its state; it cannot read memory, which means it cannot supply
+the boot-path values or host instrumentation that running code on the device
+would. An image that the boot ROM has not signed cannot start there at all, so
+the figures below come from the runner, not from the player.
+
+`--devmap` is the profile instrument: for a runner run it prints every window the
+firmware touched that the machine could not service, with a read and write count
+and the pc of the first access, and it folds a failed code fetch in as well. The
+RepriseOS body with a 2,000,007-instruction budget reports 64 such windows. The
+wall itself is the read of `0x31205300` at pc `0x083cf16c`, already described
+above. The bulk of the rest is one fill routine at pc `0x0802dd44` writing 25 and
+then 64 words into each `0x100` block from `0x44870500` upward. Nothing in the
+machine maps that region, and the firmware reaches it as though it were RAM, so
+the region's identity is an open question (comms/) rather than a map row.

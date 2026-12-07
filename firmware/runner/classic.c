@@ -161,8 +161,19 @@ struct classic {
 
     uint32_t unknown[64];
     int nunknown;
+    /* The device-access profile (--devmap): one record per 0x100 block the
+     * firmware touches, so a run reports which peripherals it actually uses
+     * and from where, rather than which ones the machine happens to model. */
+    struct devmap_rec {
+        uint32_t block;   /* the access address rounded down to its block */
+        uint32_t pc;      /* the instruction that first touched it */
+        uint32_t reads;
+        uint32_t writes;
+    } devmap[64];
+    int ndevmap;
     int noise;      /* unmapped accesses seen, so the report can stay short */
     int trace;
+    int devmap_on;            /* record device blocks and their access counts */
 
     int nor_touched;
     uint32_t stop_pc;
@@ -1161,6 +1172,37 @@ static void watch_load(uint32_t addr, uint32_t val)
     }
 }
 
+static int is_device(uint32_t a);
+
+/* Record one access the machine could not service in the device-access
+ * profile. Blocks are 0x100 apart, which is the smallest window any
+ * peripheral on this SoC uses, so a record names a window rather than one
+ * register. An access inside a modelled peripheral is not recorded: the
+ * profile is the compatibility layer's worklist, not a list of everything. */
+static void devmap_hit(uint32_t addr, int write)
+{
+    uint32_t block = addr & ~0xffu;
+    int i;
+
+    for (i = 0; i < m.ndevmap; i++) {
+        if (m.devmap[i].block == block) {
+            if (write) {
+                m.devmap[i].writes++;
+            } else {
+                m.devmap[i].reads++;
+            }
+            return;
+        }
+    }
+    if (m.ndevmap < (int)(sizeof(m.devmap) / sizeof(m.devmap[0]))) {
+        m.devmap[m.ndevmap].block = block;
+        m.devmap[m.ndevmap].pc = cur_cpu ? cur_cpu->r[15] : 0;
+        m.devmap[m.ndevmap].reads = write ? 0 : 1;
+        m.devmap[m.ndevmap].writes = write ? 1 : 0;
+        m.ndevmap++;
+    }
+}
+
 static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
 {
     int rc;
@@ -1169,6 +1211,12 @@ static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
     rc = ram_read(&m, a, size, val);
     if (rc != 0) {
         rc = dev_read(a, size, val);
+        /* dev_read serves every block through the register fallback, so a data
+         * access only counts as unserviced when the address names no modelled
+         * window at all: that is the compatibility layer's gap, not a hit. */
+        if (!is_device(a) && m.devmap_on) {
+            devmap_hit(a, 0);
+        }
     }
     if (rc == 0 && size == 4) {
         watch_load(a, *val);
@@ -1185,7 +1233,12 @@ static int bus_write(void *ctx, uint32_t a, int size, uint32_t val)
     if (ram_write(&m, a, size, val) == 0) {
         return 0;
     }
-    return dev_write(a, size, val);
+    {
+        if (!is_device(a) && m.devmap_on) {
+            devmap_hit(a, 1);
+        }
+        return dev_write(a, size, val);
+    }
 }
 
 static int is_device(uint32_t a)
@@ -1220,7 +1273,13 @@ static int fetch(void *ctx, uint32_t pc, uint32_t *word)
         *word = v;
         return 1;
     }
-    /* A jump into unmapped memory must be reported, not executed as zeroes. */
+    /* A jump into unmapped memory must be reported, not executed as zeroes.
+     * It is also the first entry of the device profile: the firmware reached
+     * for a window the machine has no model for, which is exactly what the
+     * compatibility layer has to grow next. */
+    if (m.devmap_on) {
+        devmap_hit(pc, 0);
+    }
     log_unknown(&m, pc, 0, 0);
     return 0;
 }
@@ -1752,6 +1811,19 @@ static int selftest(void)
         }
     }
 
+    /* The device profile: one record per block, both access kinds counted. */
+    memset(m.devmap, 0, sizeof m.devmap);
+    m.ndevmap = 0;
+    m.devmap_on = 1;
+    devmap_hit(GPIO_BASE + 4, 0);
+    devmap_hit(GPIO_BASE + 8, 1);
+    devmap_hit(TIMER_BASE + 0x20, 1);
+    check("devmap: one record per block, both access kinds counted",
+          m.ndevmap == 2 && m.devmap[0].reads == 1 && m.devmap[0].writes == 1 &&
+          m.devmap[1].writes == 1);
+    m.devmap_on = 0;
+    m.ndevmap = 0;
+
     printf("selftest: %s (%d failed)\n", self_fail ? "FAIL" : "PASS", self_fail);
     return self_fail ? 1 : 0;
 }
@@ -1774,6 +1846,19 @@ static void report(void)
     if (m.noise > 32) {
         printf("vpod-classic: %d distinct unmapped addresses (%d not printed)\n",
                m.noise, m.noise - 32);
+    }
+    if (m.ndevmap) {
+        int i;
+
+        /* The compatibility layer's worklist: the windows this firmware
+         * actually touches, most-used first would hide the rare ones, so the
+         * order kept is the order of first contact. */
+        printf("vpod-classic: unserviced device windows (%d):\n", m.ndevmap);
+        for (i = 0; i < m.ndevmap; i++) {
+            printf("  0x%08" PRIx32 "  %6" PRIu32 " read  %6" PRIu32 " write  first at pc 0x%08" PRIx32 "\n",
+                   m.devmap[i].block, m.devmap[i].reads, m.devmap[i].writes,
+                   m.devmap[i].pc);
+        }
     }
     if (m.nunknown) {
         int i;
@@ -1821,6 +1906,8 @@ int main(int argc, char **argv)
             max_insns = strtoull(argv[++i], NULL, 0);
         } else if (!strcmp(argv[i], "--trace")) {
             m.trace = 1;
+        } else if (!strcmp(argv[i], "--devmap")) {
+            m.devmap_on = 1;
         } else if (!strcmp(argv[i], "--dump")) {
             m.dump = 1;
         } else if (!strcmp(argv[i], "--selftest")) {

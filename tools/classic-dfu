@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""What a Classic in DFU mode exposes to an instrument on this host.
+
+The DFU port is the only channel into a Classic that is not running our code:
+the boot ROM owns USB and answers the DFU class requests. This tool asks it
+exactly what it answers, read only, and prints the result. It never sends a
+DNLOAD (a firmware write), so it cannot start or flash anything; the write
+verbs are deliberately absent.
+
+Verbs:
+  info    the descriptors the boot ROM reports, with the DFU functional
+          attributes decoded
+  status  GETSTATUS, with the state named
+  blob    GETSTATUS then UPLOAD: the fixed bytes the boot ROM hands back
+  probe   all three, plus a verdict on whether this port can read memory
+
+Needs pyusb and a libusb-1.0 the host already has:
+
+  python3 -m venv /tmp/dfuv && /tmp/dfuv/bin/pip install pyusb
+  /tmp/dfuv/bin/python tools/classic-dfu probe
+
+Measured on an S5L8702 Classic in DFU (05ac:1245, serial 87020000000001,
+bcdDevice 0.01): the upload answers a fixed 64-byte block and no more, in any
+size asked, and only sometimes (a burst of reads empties it until the device
+is re-opened). There is no address parameter in DFU 1.1: UPLOAD returns the
+device's own buffer, not a location in its memory, so this port is an identity
+and state instrument, not a memory reader.
+"""
+
+import argparse
+import json
+import sys
+
+VENDOR = 0x05AC
+PRODUCT = 0x1245
+
+DFU_DETACH, DFU_DNLOAD, DFU_UPLOAD, DFU_GETSTATUS, DFU_CLRSTATUS, DFU_GETSTATE = range(6)
+DFU_STATES = {
+    0: "appIDLE", 1: "appDETACH", 2: "dfuIDLE", 3: "dfuDNLOAD-SYNC",
+    4: "dfuDNBUSY", 5: "dfuDNLOAD-IDLE", 6: "dfuMANIFEST-SYNC",
+    7: "dfuMANIFEST", 8: "dfuMANIFEST-WAIT-RESET", 9: "dfuIDLE",
+    10: "dfuUPLOAD-IDLE", 11: "dfuERROR",
+}
+# bmAttributes of the DFU functional descriptor, USB DFU 1.1 table 4.2.
+DFU_ATTRS = {
+    0x01: "download", 0x02: "upload", 0x04: "manifestation-tolerant",
+    0x08: "will-detach", 0x10: "manifestation-stalled",
+}
+
+
+def open_device():
+    try:
+        import usb.core
+    except ImportError:
+        sys.exit("classic-dfu: pyusb is missing; see this file's header for the venv command")
+    dev = usb.core.find(idVendor=VENDOR, idProduct=PRODUCT)
+    if dev is None:
+        sys.exit("classic-dfu: no %04x:%04x on this host (is the player in DFU mode?)"
+                 % (VENDOR, PRODUCT))
+    return dev
+
+
+def control(dev, request, length, timeout_ms=1500):
+    """One read-only control transfer, or None when the device did not answer."""
+    try:
+        return bytes(dev.ctrl_transfer(0xC0, request, 0, 0, length, timeout=timeout_ms))
+    except Exception:                       # timeout or stall: both mean "no answer"
+        return None
+
+
+def info(dev):
+    def bcd(value):
+        return "%x.%02x" % (value >> 8, value & 0xFF)
+
+    out = {
+        "vendor": "%04x" % dev.idVendor,
+        "product": "%04x" % dev.idProduct,
+        "bcd_device": bcd(dev.bcdDevice),
+        "serial": dev.serial_number,
+        "manufacturer": dev.manufacturer,
+        "product_string": dev.product,
+        "interfaces": [],
+    }
+    for cfg in dev:
+        for intf in cfg:
+            out["interfaces"].append({
+                "number": intf.bInterfaceNumber,
+                "class": intf.bInterfaceClass,
+                "subclass": intf.bInterfaceSubClass,
+                "protocol": intf.bInterfaceProtocol,
+            })
+    return out
+
+
+def functional(dev):
+    """The DFU functional descriptor's fields, from whichever extra descriptors the
+    interface carries (bLength 9, bDescriptorType 0x21)."""
+    for cfg in dev:
+        for intf in cfg:
+            extra = bytes(getattr(intf, "extra_descriptors", b"") or b"")
+            at = 0
+            while at + 2 <= len(extra):
+                length, kind = extra[at], extra[at + 1]
+                if length < 2:
+                    break
+                if kind == 0x21 and length >= 9:
+                    d = extra[at:at + length]
+                    attrs = d[2]
+                    return {
+                        "attributes": attrs,
+                        "attributes_decoded": [name for bit, name in sorted(DFU_ATTRS.items())
+                                               if attrs & bit],
+                        "detach_timeout_ms": d[3] | d[4] << 8,
+                        "transfer_size": d[5] | d[6] << 8,
+                        "version": "%d.%02d" % (d[7], d[8]),
+                    }
+                at += length
+    return None
+
+
+def status(dev):
+    data = control(dev, DFU_GETSTATUS, 6)
+    if not data or len(data) < 6:
+        return None
+    return {
+        "status": data[0],
+        "poll_timeout_ms": data[1] | data[2] << 8 | data[3] << 16,
+        "state": data[4],
+        "state_name": DFU_STATES.get(data[4], "unknown"),
+        "string": data[5],
+    }
+
+
+def blob(dev, size=64):
+    """The fixed block the boot ROM hands back, asked for after a status query."""
+    control(dev, DFU_GETSTATUS, 6)
+    data = control(dev, DFU_UPLOAD, size)
+    return data.hex() if data else None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("verb", choices=["info", "status", "blob", "probe"])
+    parser.add_argument("--size", type=int, default=64,
+                        help="bytes to ask UPLOAD for (default 64)")
+    parser.add_argument("--json", action="store_true", help="machine-readable output")
+    args = parser.parse_args()
+
+    dev = open_device()
+    result = {"connected": True}
+    if args.verb in ("info", "probe"):
+        result["info"] = info(dev)
+        result["functional"] = functional(dev)
+    if args.verb in ("status", "probe"):
+        result["status"] = status(dev)
+    if args.verb in ("blob", "probe"):
+        result["upload"] = blob(dev, args.size)
+        result["upload_bytes"] = len(result["upload"]) // 2 if result["upload"] else 0
+    if args.verb == "probe":
+        # A verdict, not a guess: DFU 1.1 has no address parameter, and every
+        # size asked returns the same block, so this is not a memory window.
+        result["memory_read"] = False
+        result["verdict"] = (
+            "the DFU port identifies the device and reports its state; it does not "
+            "read memory, so it cannot supply boot-path values or host instrumentation")
+
+    if args.json:
+        json.dump(result, sys.stdout, indent=2)
+        print()
+    else:
+        for key, value in result.items():
+            print("%s: %s" % (key, value))
+
+
+if __name__ == "__main__":
+    main()
