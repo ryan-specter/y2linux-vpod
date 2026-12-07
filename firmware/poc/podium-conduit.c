@@ -1826,15 +1826,32 @@ static int page_wait(struct inputs *in)
     }
 }
 
-/* Run a command and put the first len-1 bytes of its output in out (newlines
- * become spaces). Returns the command's exit status, -1 if it did not run. */
+/* Run a command and put the last len-1 bytes of its output in out (newlines
+ * become spaces). The tail is what reports a failure: a long progress log
+ * must not push the error out of the message. Returns the command's exit
+ * status, -1 if it did not run. */
 static int run_capture(const char *cmd, char *out, size_t len)
 {
     FILE *f = popen(cmd, "r");
     out[0] = 0;
     if (!f)
         return -1;
-    size_t n = fread(out, 1, len - 1, f);
+    size_t keep = len - 1, n = 0;
+    char chunk[256];
+    size_t r;
+    while ((r = fread(chunk, 1, sizeof chunk, f)) > 0) {
+        if (r >= keep) {
+            memcpy(out, chunk + r - keep, keep);
+            n = keep;
+        } else {
+            if (n + r > keep) {
+                memmove(out, out + n + r - keep, keep - r);
+                n = keep - r;
+            }
+            memcpy(out + n, chunk, r);
+            n += r;
+        }
+    }
     out[n] = 0;
     while (n && (out[n - 1] == '\n' || out[n - 1] == ' '))
         out[--n] = 0;
@@ -2928,7 +2945,9 @@ static void rb_usb_page(struct panel *p, struct inputs *in)
     }
 }
 
-/* Format partition 2 of the vPod drive as clean FAT32 after explicit consent. */
+/* Format partition 2 of the vPod drive as a clean FAT32 iPod after explicit
+ * consent. The tool writes the empty iTunesDB too: without it libgpod and
+ * Apple's hosts treat the formatted volume as an uninitialized disk. */
 static void format_win_page(struct panel *p, struct inputs *in)
 {
     message_render(p, "Format drive for Windows",
@@ -2938,18 +2957,19 @@ static void format_win_page(struct panel *p, struct inputs *in)
         return;
     message_render(p, "Format drive for Windows", "Formatting vPod partition as FAT32...");
     char out[512] = "";
-    int rc = run_capture("/usr/bin/iridium-format-vpod --yes 2>&1 | tail -n 2", out, sizeof(out));
+    int rc = run_capture("/usr/bin/iridium-format-vpod --yes 2>&1", out, sizeof(out));
     message_render(p, "Format drive for Windows",
-                   rc == 0 ? "vPod drive formatted as FAT32 (IPOD)." : (out[0] ? out : "Format failed."));
+                   rc == 0 ? "vPod drive is ready as a FAT32 iPod (IPOD)." : (out[0] ? out : "Format failed."));
     page_wait(in);
 }
 
 /* Erase the vPod drive as a Mac-formatted iPod: the data volume becomes a
- * fresh HFS+ volume named IPOD and the partition is marked as one, so a Mac
- * mounts it as an iPod disk without asking to initialise it. The firmware
- * partition and the card's other partition are untouched, as in the Windows
- * erase, and the volume is empty: the owner's music and games were on it, so
- * the consent screen counts them. */
+ * fresh HFS+ volume named IPOD and the partition is marked as one. The Mac
+ * initializes the iPod on its first connection: this kernel's HFS+ writer
+ * corrupts a new volume's catalog, so the player leaves it empty and clean.
+ * The firmware partition and the card's other partition are untouched, as in
+ * the Windows erase; the owner's music and games were on the volume, so the
+ * consent screen counts them. */
 static void format_mac_page(struct panel *p, struct inputs *in)
 {
     message_render(p, "Erase for Mac",
@@ -2960,9 +2980,9 @@ static void format_mac_page(struct panel *p, struct inputs *in)
         return;
     message_render(p, "Erase for Mac", "Formatting the vPod drive as HFS+...");
     char out[512] = "";
-    int rc = run_capture("/usr/bin/iridium-format-vpod --mac --yes 2>&1 | tail -n 2", out, sizeof(out));
+    int rc = run_capture("/usr/bin/iridium-format-vpod --mac --yes 2>&1", out, sizeof(out));
     message_render(p, "Erase for Mac",
-                   rc == 0 ? "The vPod drive is a fresh Mac-formatted iPod (IPOD)."
+                   rc == 0 ? "Fresh HFS+ volume (IPOD). The Mac sets up the iPod on its first connection."
                            : (out[0] ? out : "Format failed."));
     page_wait(in);
 }
@@ -2975,7 +2995,7 @@ static void library_page(struct panel *p, struct inputs *in)
 {
     char out[512] = "";
     message_render(p, "Music library", "Rebuilding iTunesDB and the tag views...");
-    int rc = run_capture("/usr/bin/iridium-library sync 2>&1 | tail -n 3", out, sizeof(out));
+    int rc = run_capture("/usr/bin/iridium-library sync 2>&1", out, sizeof(out));
     message_render(p, "Music library", rc == 0
         ? "The library was scanned and iTunesDB is current."
         : (out[0] ? out : "The library could not be rebuilt. Start the iPod system and try again."));

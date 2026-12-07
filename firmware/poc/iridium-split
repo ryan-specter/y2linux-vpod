@@ -24,7 +24,7 @@
 # the journal there says which steps are done.
 #
 # Environment (for tests): IRIDIUM_SPLIT_CARD (the card's disk, or an image),
-# IRIDIUM_FATMOVE, IRIDIUM_SPLIT_STATE, IRIDIUM_MKFS_FAT.
+# IRIDIUM_FATMOVE, IRIDIUM_SPLIT_STATE, IRIDIUM_MKFS_FAT, IRIDIUM_VOLUME_MANIFEST.
 set -u
 
 CARD=${IRIDIUM_SPLIT_CARD:-/dev/mmcblk1}
@@ -32,6 +32,7 @@ FATMOVE=${IRIDIUM_FATMOVE:-/usr/bin/iridium-fatmove}
 STATE=${IRIDIUM_SPLIT_STATE:-/data/podium/split}
 MKFS=${IRIDIUM_MKFS_FAT:-/usr/bin/mkfs.fat}
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
+MANIFEST=${IRIDIUM_VOLUME_MANIFEST:-/data/podium/vpod-volume.manifest}
 ALIGN=8192              # 4 MiB: the card's erase blocks stay aligned
 HEAD=32768              # the iPod disk's FAT32 volume starts 16 MB in
 MIN_SIDE=${IRIDIUM_SPLIT_MIN_SIDE:-1048576}  # 512 MB default (sectors)
@@ -255,24 +256,55 @@ stage)
     dd if="$vp_fat" of="$CARD" bs=512 count="$m2" seek=$((nb + HEAD)) conv=notrunc,fsync 2>/dev/null || { rm -f "$vp_fat"; die "write p2 fat failed"; }
     rm -f "$vp_fat"
 
+    init_failed=0
     if [ -b "${CARD}p2" ] && [ -x "$VPOD" ]; then
         _mnt=/tmp/iridium-stage-mnt.$$
         mkdir -p "$_mnt"
         if IRIDIUM_VPOD_DEV="${CARD}p2" "$VPOD" mount "$_mnt" rw 0 0; then
             mkdir -p "$_mnt/iPod_Control/Device" "$_mnt/iPod_Control/Music" "$_mnt/iPod_Control/iTunes" "$_mnt/Music" "$_mnt/Import"
             if [ -x /usr/bin/podium-usb ]; then
-                /usr/bin/podium-usb write-sysinfo "$_mnt" >/dev/null 2>&1 || :
+                /usr/bin/podium-usb write-sysinfo "$_mnt" >/dev/null 2>&1 || {
+                    say "the volume's SysInfo could not be written"
+                    init_failed=1
+                }
             else
-                echo "iridium-split: podium-usb is missing; no SysInfo written" >&2
+                say "podium-usb is missing; the volume has no SysInfo"
+                init_failed=1
+            fi
+            # The empty database is what a sync host reads to decide the volume
+            # is an iPod. libgpod/Rhythmbox and Apple's hosts treat folders and
+            # SysInfo without iTunesDB as an empty disk and offer to initialize
+            # it, so the setup writes the same (empty) database the library
+            # service does, rather than leaving that to the next boot.
+            # --force: the builder's signature file can still name an empty
+            # library from before this format, and a fresh volume must have
+            # its database even then.
+            if [ -x /usr/bin/podium-library ]; then
+                /usr/bin/podium-library --force "$_mnt" "$MANIFEST" \
+                    "$_mnt/Music" "$_mnt/iPod_Control/Music" >/dev/null 2>&1 || {
+                    say "the initial iTunesDB could not be written"
+                    init_failed=1
+                }
+            else
+                say "podium-library is missing; the volume has no iTunesDB"
+                init_failed=1
             fi
             for rb in /data/podium/disk/.rockbox*; do
                 [ -d "$rb" ] && cp -a "$rb" "$_mnt/" || :
             done
             sync
             "$VPOD" umount "$_mnt" >/dev/null 2>&1 || :
+        else
+            say "the new volume could not be mounted; hosts would ask to initialize it"
+            init_failed=1
         fi
         rmdir "$_mnt" 2>/dev/null || :
+    elif [ -b "$CARD" ]; then
+        say "$VPOD is missing; the new volume has no iPod files"
+        init_failed=1
     fi
+    [ "$init_failed" -eq 0 ] ||
+        die "the card is formatted but not an initialized iPod (missing SysInfo/iTunesDB)"
     sync
     say "done: Y2Linux $((l_sz / 2048)) MB, vPod $((v_sz / 2048)) MB"
     ;;

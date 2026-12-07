@@ -54,7 +54,10 @@ Three things, and they must agree with the library on the drive:
 3. **The volume's contents.** `iPod_Control/Device/SysInfo` names the exact
    model and capacity; `iPod_Control/iTunes/iTunesDB` lists the library.
    iTunes reads SysInfo before it offers to sync, and offers a restore when
-   the database and the model disagree.
+   the database and the model disagree. The card setup writes an empty
+   `iTunesDB` for this reason: `iPod_Control` and `SysInfo` without a database
+   are an uninitialized disk to libgpod and to Apple's hosts, which offer to
+   initialize it.
 
 ### Identity profiles
 

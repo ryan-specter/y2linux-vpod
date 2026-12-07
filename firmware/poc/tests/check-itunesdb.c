@@ -8,7 +8,8 @@
  * Usage: check-itunesdb MOUNTPOINT
  *   MOUNTPOINT holds iPod_Control/iTunes/iTunesDB.
  * Prints "tracks: N" and one line per track (title, artist, album, ms).
- * Exit: 0 when it parsed and found tracks, 1 when it did not, 2 on usage.
+ * Exit: 0 when it parsed (N may be 0: an initialized, empty iPod), 1 when it
+ * did not, 2 on usage.
  */
 #include <glib.h>
 #include <gpod/itdb.h>
@@ -37,5 +38,5 @@ int main(int argc, char **argv)
                t->album ? t->album : "", t->tracklen);
     }
     itdb_free(db);
-    return n > 0 ? 0 : 1;
+    return 0;
 }

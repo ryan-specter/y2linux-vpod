@@ -245,6 +245,47 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-07 05:54 Buffy (live over Wi-Fi 192.168.1.229; locks `buffy
+  sd-setup-*` taken and released; guest stopped, selector on screen;
+  **deployed** `/usr/bin/podium-conduit` md5
+  `057f761844f6a1c199e5de1839ad8127`, `/usr/bin/iridium-split`
+  `8134a213086eeb193fce5c347c5e85c5`, `/usr/bin/iridium-format-vpod`
+  `5a214b125e27bc6db59b014d403617d3`, `/etc/init.d/S02iridium-split`
+  `527967d7ead17e962d4bf76aa148d121`; `iridium-repair snapshot` 34 files):
+  **the card setup leaves an initialized iPod, not just a formatted
+  volume.** `iridium-split stage` (the menu's **Set up microSD card**) and
+  the FAT32 **Erase for Windows** now write the empty `iTunesDB` with
+  `podium-library --force`, beside `iPod_Control`, `Music` and `SysInfo`.
+  libgpod/Rhythmbox and Apple's hosts read that file to decide the volume is
+  an iPod; the folders and `SysInfo` alone were an empty disk to them, which
+  is why a host offered to initialize a card the menu had just prepared.
+  Both paths now fail loudly when the new volume cannot be mounted, when
+  `SysInfo` cannot be written, or when the database cannot be written,
+  instead of saying done; `S02iridium-split` reports the tool's own exit
+  status (it used to read `tee`'s) and a failed stage says the setup did not
+  finish rather than "the card was not changed". The conduit's format and
+  library pages no longer pipe through `tail`, which had made every failure
+  read as success; the conduit's command capture now keeps the **last** 512
+  bytes of a tool's output, so a long progress log cannot hide the final
+  error. Evidence on the player: a 2.5 GB loop stage (the kernel
+  has no loop partitions, so a stub `iridium-vpod` mounted the new volume)
+  gave an empty `iPod_Control/iTunes` before the change and a 636-byte
+  `mhbd` after; a 2 GB bare loop erased through the real `iridium-vpod` then
+  carried `iTunesDB` and `SysInfo`, and the copied live database parsed in
+  libgpod as `tracks: 0`. Host tests: `test-itunesdb` (a two-track library
+  and the empty setup database), `test-library`, `test-format-mac` 6/6,
+  `split_test` apply 85%/40% and undo, `tools/build-poc.sh` rc=0. The
+  selector is back (`panel-shot`), the share is mounted through loop0, and
+  `podium-usb` is pid 31565. **Not verified:** a real Mac, iTunes or
+  Rhythmbox against a fresh player-formatted card, and no real card was
+  repartitioned (the owner's library was not touched). **HFS+ is left
+  empty:** writes through this kernel's HFS+ driver corrupt a fresh
+  `mkfs.hfsplus` volume's catalog (Apple's `fsck.hfsplus` is clean after the
+  format and reports invalid B-tree records after one file, and `-fy` does
+  not repair it), so **Erase for Mac** now leaves the volume clean and the
+  Mac writes `SysInfo`/`iTunesDB` on its first sync; the FAT32 erase is the
+  path that initializes the card on the player, and macOS mounts it too.
+
 - 2026-12-07 05:12 Buffy (live over Wi-Fi 192.168.1.229; guest stopped,
   selector on screen; `/data/podium/guest/runner-y2` and
   `/data/podium/bin/runner-y2` md5 `925686c9e78a338f617212e353bd968a`):

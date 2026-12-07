@@ -18,16 +18,27 @@ between the card's ordinary storage (Linux apps, documents, the media a music
 player on the Linux side sees) and the vPod's own disk, and does the
 formatting. Nothing needs a computer first.
 
+The setup writes the empty `iTunesDB` as well as `iPod_Control`, `Music` and
+`SysInfo`. That database is what libgpod/Rhythmbox and Apple's hosts read to
+decide the volume is an iPod; folders and `SysInfo` without it are an empty
+disk to them, so they offer to initialize a card the menu has just finished.
+The setup uses the same writer as the library service, and the first sync
+fills the empty database with tracks.
+
 Once the drive exists, **vPod Drive** offers one erase per system, and the two
 produce different, complete iPod disks:
 
 - **Erase for Windows** makes a FAT32 volume named `IPOD`. Windows, macOS,
   Rockbox and the iPod software all mount it; it is the safe default.
-- **Erase for Mac** makes an HFS+ volume named `IPOD` on the player, using
-  Apple's own formatter, and marks the partition as one. A Mac then mounts it
-  as an iPod without offering to initialise it, and Linux reads it (the
-  player's own repair keeps the clean bit set). Rockbox cannot read HFS+, so
-  the front end builds it a FAT view of the same music.
+- **Erase for Mac** makes a clean HFS+ volume named `IPOD` on the player,
+  using Apple's own formatter, and marks the partition as one. The Mac
+  initializes the iPod on its first connection: this kernel's HFS+ writer
+  damages a new volume's catalog, so the player leaves the volume empty and
+  clean instead of writing files into it. Linux reads it (the player's own
+  repair keeps the clean bit set). For a card the player initializes itself
+  (with `iTunesDB`, so Rhythmbox and Finder see an iPod at once), use **Erase
+  for Windows**: macOS mounts that FAT32 volume too. Rockbox cannot read HFS+,
+  so the front end builds it a FAT view of the same music.
 
 The table is not decoration: the runtime serves the firmware partition's
 sectors from the internal MMC, and those sectors must belong to the firmware

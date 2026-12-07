@@ -6,9 +6,11 @@
 #
 # Preserves MBR and partition 1 (iPod firmware partition) untouched, refuses
 # internal eMMC (/dev/mmcblk0*) unconditionally, initializes iPod_Control,
-# Music, Import, and the installed guest's SysInfo (model, serial and
-# FireWire GUID), removes any stale guest snapshot, and triggers
-# iridium-library sync.
+# Music, Import, the empty iTunesDB and the installed guest's SysInfo (model,
+# serial and FireWire GUID) on the FAT32 volume, removes any stale guest
+# snapshot, and triggers iridium-library sync. An HFS+ volume is left empty
+# for the Mac: writes through this kernel's hfsplus driver corrupt its
+# catalog, so the Mac writes SysInfo and iTunesDB on its first sync.
 set -eu
 
 MKFS=${IRIDIUM_MKFS_FAT:-/usr/bin/mkfs.fat}
@@ -33,6 +35,7 @@ if [ "$YES" != yes ]; then
 fi
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 LIB=${IRIDIUM_LIBRARY:-/usr/bin/iridium-library}
+MANIFEST=${IRIDIUM_VOLUME_MANIFEST:-/data/podium/vpod-volume.manifest}
 KMOD=${IRIDIUM_KMOD:-/data/podium/kmod}
 DEV=${IRIDIUM_FORMAT_IMG:-}
 
@@ -72,8 +75,19 @@ put_le32() {
 # Reading an MBR from a bare volume finds no signature and used to be reported
 # as "partition 2 is not a DOS/FAT volume", which refused the erase on exactly
 # the layout this player ships with.
+# A partition table and a file system's boot sector both end in 0x55AA, so the
+# signature alone cannot tell the two shapes apart: a real FAT32 volume read as
+# a table gave partition type 0x00 and was refused. The file systems' own names
+# identify a bare volume (FAT's BPB label, or an HFS+ volume header one
+# kilobyte in), which is the same test the runtime's firmware extent uses.
+byte_hex() {        # bytes at OFFSET as hex, no separators
+    dd if="$DEV" bs=1 skip="$1" count="${2:-1}" 2>/dev/null | od -An -tx1 | tr -d ' \n'
+}
 WHOLE=0
-if [ "$(dd if="$DEV" bs=1 skip=510 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')" != 55aa ]; then
+if [ "$(byte_hex 82 5)" = 4641543332 ] ||     # "FAT32" in the BPB
+   [ "$(byte_hex 54 3)" = 464154 ] ||         # "FAT" (12/16)
+   [ "$(byte_hex 1024 2)" = 482b ] ||         # "H+" volume header
+   [ "$(byte_hex 510 2)" != 55aa ]; then
     WHOLE=1
 fi
 
@@ -200,14 +214,25 @@ rm -f /data/podium/snap.bin /data/podium/rb-usb-swap.state /data/podium/library-
 
 mnt=/tmp/iridium-fmt-$$
 mkdir -p "$mnt"
-if [ -x "$VPOD" ] && [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ] && IRIDIUM_VPOD_DEV="$DEV" "$VPOD" mount "$mnt" rw 0 0; then
+# Only the FAT32 volume can be initialized from Linux. The kernel's HFS+
+# writer damages the catalog on a freshly made volume (fsck_hfs reports
+# invalid B-tree records after one file), so the Mac gets a clean, empty
+# HFS+ volume and writes SysInfo/iTunesDB itself on its first sync.
+if [ "$MAC" = 0 ] && [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ]; then
+    [ -x "$VPOD" ] || die "iridium-vpod is missing; the volume has no iPod files"
+    IRIDIUM_VPOD_DEV="$DEV" "$VPOD" mount "$mnt" rw 0 0 ||
+        die "the formatted volume could not be mounted for its first iPod files"
     mkdir -p "$mnt/iPod_Control/Device" "$mnt/iPod_Control/Music" "$mnt/iPod_Control/iTunes" \
              "$mnt/Music" "$mnt/Import"
-    if [ -x /usr/bin/podium-usb ]; then
-        /usr/bin/podium-usb write-sysinfo "$mnt" >/dev/null 2>&1 || :
-    else
-        echo "iridium-format-vpod: podium-usb is missing; no SysInfo written" >&2
-    fi
+    [ -x /usr/bin/podium-usb ] || die "podium-usb is missing; no SysInfo written"
+    /usr/bin/podium-usb write-sysinfo "$mnt" >/dev/null 2>&1 ||
+        die "the volume's SysInfo could not be written"
+    # The empty database is what libgpod/Rhythmbox and Apple's hosts read to
+    # decide the volume is an iPod; without it they offer to initialize it.
+    [ -x /usr/bin/podium-library ] || die "podium-library is missing; no iTunesDB written"
+    /usr/bin/podium-library --force "$mnt" "$MANIFEST" \
+        "$mnt/Music" "$mnt/iPod_Control/Music" >/dev/null 2>&1 ||
+        die "the empty iTunesDB could not be written"
     sync
     "$VPOD" umount "$mnt" >/dev/null 2>&1 || :
 fi
@@ -217,7 +242,7 @@ if [ -x "$LIB" ] && [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ]; then
     "$LIB" sync >/dev/null 2>&1 || :
 fi
 if [ "$MAC" = 1 ]; then
-    echo "ok\tHFS+ formatted ($DEV)"
+    echo "ok\tHFS+ formatted ($DEV); the Mac initializes the iPod"
 else
     echo "ok\tFAT32 formatted ($DEV)"
 fi

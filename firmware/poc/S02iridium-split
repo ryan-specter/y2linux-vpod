@@ -43,18 +43,35 @@ start)
         grep -q "^$p " /proc/mounts && umount "$p" 2>>"$LOG"
     done
     echo "$(date '+%F %T') split: request '$pct'" >> "$LOG"
-    if case "$pct" in stage\ *) /usr/bin/iridium-split $pct 2>&1 ;; *) /usr/bin/iridium-split apply "$pct" 2>&1 ;; esac | tee -a "$LOG"; then
+    # The tool's status, not a pipe's: a setup that formatted the card but
+    # failed to write its iPod files must not be reported as ready.
+    if out=$(case "$pct" in
+                 stage\ *) /usr/bin/iridium-split $pct 2>&1 ;;
+                 *) /usr/bin/iridium-split apply "$pct" 2>&1 ;;
+             esac); then
+        printf '%s\n' "$out" | tee -a "$LOG"
         echo "The microSD card is ready." > "$RESULT"
     else
-        why=$(echo "$out" | tail -n 1 | sed 's/^iridium-split: //')
-        # a step that failed after others were done: put them back
-        if [ -s /data/podium/split/journal ]; then
-            /usr/bin/iridium-split undo >> "$LOG" 2>&1 &&
-                echo "The card was not changed (it was put back): $why." > "$RESULT" ||
-                echo "The card change failed and could not be put back: $why. See $LOG." > "$RESULT"
-        else
-            echo "The card was not changed: $why." > "$RESULT"
-        fi
+        printf '%s\n' "$out" | tee -a "$LOG"
+        why=$(printf '%s\n' "$out" | tail -n 1 | sed 's/^iridium-split: //')
+        [ -n "$why" ] || why="see $LOG"
+        case "$pct" in
+        stage\ *)
+            # A stage formats before it mounts; there is no undo for the
+            # format, so say what happened without claiming the card is intact.
+            echo "Setting up the card did not finish: $why. Run Set up microSD card again." > "$RESULT"
+            ;;
+        *)
+            # a step that failed after others were done: put them back
+            if [ -s /data/podium/split/journal ]; then
+                /usr/bin/iridium-split undo >> "$LOG" 2>&1 &&
+                    echo "The card was not changed (it was put back): $why." > "$RESULT" ||
+                    echo "The card change failed and could not be put back: $why. See $LOG." > "$RESULT"
+            else
+                echo "The card was not changed: $why." > "$RESULT"
+            fi
+            ;;
+        esac
     fi
     sync
     ;;
