@@ -242,10 +242,17 @@ done
 # placement, the interrupts that follow and no fetch of the fill the region used
 # to be. The split is a fact of the image, not of the file name: a body that is
 # only the stock OS image must be reported as carrying no payload.
+#
+# The budget is 30 M because that is past everything the old stops sat on: the
+# zero walk at 0x0873e204 (18,925,208) and the payload's table reads at
+# 0x08b40bd4, which the CPU serves by rotating the aligned word (spec: an
+# unaligned LDR on ARMv5 is a rotate, not an abort) and which the machine used
+# to refuse as unmapped. The OS's own table walk (ldr r6,[r0],#4 at 0x0817a874)
+# hands the payload its r6, so a served table is what lets the payload run.
 if [ -f "$cache/reprise.body" ]; then
     psize=$(wc -c <"$cache/reprise.body")
     pwant=$((psize - 0xa23d00))
-    set -- --max-insns 18930000 --bootinfo --flat
+    set -- --max-insns 30000000 --bootinfo --flat
     [ -f "$disk" ] && set -- "$@" --disk "$disk"
     "$tmp/vpod-classic" "$cache/reprise.body" "$@" >"$tmp/payload.out" 2>"$tmp/payload.err" || true
     pplaced=$(sed -n 's/^vpod: placed \([0-9][0-9]*\) CFW payload bytes at 0x08b3c000.*/\1/p' \
@@ -254,14 +261,24 @@ if [ -f "$cache/reprise.body" ]; then
     pzero=$(sed -n 's/^vpod: first zero instruction at pc \(0x[0-9a-f]*\).*/\1/p' \
         "$tmp/payload.err")
     pfault=$(grep -c 'unmapped fetch' "$tmp/payload.err" || true)
-    echo "test-vpod-classic: reprise payload: placed ${pplaced:-none} of $pwant bytes, IRQs ${pirq:-none}, first zero fetch ${pzero:-none}"
+    ptab=$(grep -c 'unmapped read 0x08b40' "$tmp/payload.err" || true)
+    pstop=$(sed -n 's/^vpod-classic: stopped: \(.*\)/\1/p' "$tmp/payload.out")
+    echo "test-vpod-classic: reprise payload: placed ${pplaced:-none} of $pwant bytes, IRQs ${pirq:-none}, stopped ${pstop:-none}, table reads unserved ${ptab:-0}, first zero fetch ${pzero:-none}"
 
     if [ "${pplaced:-0}" != "$pwant" ]; then
         echo "test-vpod-classic: FAIL the CFW payload was not placed (body has $pwant bytes past 0xa23d00)"
         fail=1
     fi
-    if [ -z "$pirq" ] || [ "$pirq" -le 189 ]; then
-        echo "test-vpod-classic: FAIL the run past the payload call took ${pirq:-0} IRQs, no more than the 10 M milestone"
+    if [ "${pstop:-}" != "instruction limit" ]; then
+        echo "test-vpod-classic: FAIL the 30 M run stopped early (\"${pstop:-nothing}\")"
+        fail=1
+    fi
+    if [ -z "$pirq" ] || [ "$pirq" -le 412 ]; then
+        echo "test-vpod-classic: FAIL the run past the payload call took ${pirq:-0} IRQs, no more than the 18.9 M stop"
+        fail=1
+    fi
+    if [ "${ptab:-0}" != 0 ]; then
+        echo "test-vpod-classic: FAIL the payload read its own table at 0x08b40bd4 as unmapped"
         fail=1
     fi
     if [ "${pfault:-0}" != 0 ]; then

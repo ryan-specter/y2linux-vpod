@@ -261,6 +261,20 @@ struct classic {
      * outstanding). */
     int vic_latch[2];
 
+    /* The panel behind the LCD command port, kept as the image it has been
+     * sent. See panel_cmd(). */
+    struct {
+        uint16_t fb[320 * 240];   /* RGB565, row major */
+        int x0, y0, x1, y1;       /* window, inclusive */
+        int cx, cy;               /* the cell the next pixel goes to */
+        int phase;                /* 0 idle, 1 parameters, 2 pixels */
+        uint8_t cmd, par[4];
+        int npar, want;
+        int display_on;
+        unsigned frames, lit;
+        char outdir[192];         /* VPOD_FRAMES: write each frame here */
+    } panel;
+
     /* Per-region service map: every memory-mapped access the machine handled,
      * with the width, the direction, the pc that made it and how often. RAM is
      * served by definition and is not recorded; this is the device map. */
@@ -1220,6 +1234,179 @@ static void dma_run(struct classic *c, int which, int ch)
     vic_raise(c, 0, which == 0 ? 16 : 17);
 }
 
+/* --- the panel behind the LCD command port ------------------------------ */
+
+/* The panel is an ILI934x-family part on an MPU/8080-style port: a command
+ * byte goes to LCD_BASE+0x04 and its parameters and pixel stream to
+ * +0x40..+0x5C. The window comes from 0x2A (column start/end) and 0x2B (page
+ * start/end), 0x2C starts a memory write that fills it, and 0x29/0x28 turn the
+ * display on and off. That is the set the retail driver emits, and the self
+ * test drives the same entry points, so the image path is checked without a
+ * guest. A frame is complete when the last cell of its window has been
+ * written; it is counted, announced, and with VPOD_FRAMES set also written as
+ * a PPM, which is what a host can look at.
+ *
+ * What this deliberately does not do: it does not invent commands the driver
+ * does not use. An unknown command swallows its parameters, which is the safe
+ * reading of a part whose parameter count is unknown, rather than mistaking
+ * them for pixels. */
+#define PANEL_W 320
+#define PANEL_H 240
+
+static void panel_reset(struct classic *c)
+{
+    memset(c->panel.fb, 0, sizeof c->panel.fb);
+    c->panel.x0 = 0;
+    c->panel.y0 = 0;
+    c->panel.x1 = PANEL_W - 1;
+    c->panel.y1 = PANEL_H - 1;
+    c->panel.cx = 0;
+    c->panel.cy = 0;
+    c->panel.phase = 0;
+    c->panel.npar = 0;
+    c->panel.want = 0;
+    c->panel.display_on = 0;
+    c->panel.frames = 0;
+    c->panel.lit = 0;
+}
+
+/* Write the panel's image as a binary PPM, the simplest format a host can read
+ * and convert without a library. 320x240 RGB565 expands at 8/6/5 bits. */
+static void panel_ppm(struct classic *c)
+{
+    static uint8_t rgb[PANEL_W * PANEL_H * 3];
+    char path[256];
+    FILE *f;
+    int i;
+
+    snprintf(path, sizeof path, "%s/frame-%04u.ppm", c->panel.outdir,
+             c->panel.frames);
+    for (i = 0; i < PANEL_W * PANEL_H; i++) {
+        uint16_t p = c->panel.fb[i];
+
+        rgb[i * 3 + 0] = (uint8_t)(((p >> 11) & 0x1fu) * 255 / 31);
+        rgb[i * 3 + 1] = (uint8_t)(((p >> 5) & 0x3fu) * 255 / 63);
+        rgb[i * 3 + 2] = (uint8_t)((p & 0x1fu) * 255 / 31);
+    }
+    f = fopen(path, "wb");
+    if (!f) {
+        fprintf(stderr, "panel: %s: %s\n", path, strerror(errno));
+        return;
+    }
+    fprintf(f, "P6\n%d %d\n255\n", PANEL_W, PANEL_H);
+    fwrite(rgb, 1, sizeof rgb, f);
+    fclose(f);
+}
+
+/* Count the frame the last pixel of a window completed, and announce it. */
+static void panel_frame(struct classic *c)
+{
+    unsigned lit = 0;
+    unsigned i;
+
+    for (i = 0; i < PANEL_W * PANEL_H; i++) {
+        if (c->panel.fb[i]) {
+            lit++;
+        }
+    }
+    c->panel.frames++;
+    c->panel.lit = lit;
+    printf("panel: frame %u %dx%d window %d,%d..%d,%d lit %u%s\n",
+           c->panel.frames, PANEL_W, PANEL_H, c->panel.x0, c->panel.y0,
+           c->panel.x1, c->panel.y1, lit,
+           c->panel.outdir[0] ? " written" : "");
+    if (c->panel.outdir[0]) {
+        panel_ppm(c);
+    }
+}
+
+/* The four window bytes, big-endian pairs, as 0x2A/0x2B carry them. */
+static void panel_params(struct classic *c)
+{
+    uint16_t a = (uint16_t)((c->panel.par[0] << 8) | c->panel.par[1]);
+    uint16_t b = (uint16_t)((c->panel.par[2] << 8) | c->panel.par[3]);
+    uint16_t t;
+
+    if (a > b) {
+        t = a;
+        a = b;
+        b = t;
+    }
+    if (c->panel.cmd == 0x2au) {
+        c->panel.x0 = a < PANEL_W ? a : PANEL_W - 1;
+        c->panel.x1 = b < PANEL_W ? b : PANEL_W - 1;
+    } else {
+        c->panel.y0 = a < PANEL_H ? a : PANEL_H - 1;
+        c->panel.y1 = b < PANEL_H ? b : PANEL_H - 1;
+    }
+    c->panel.phase = 0;
+}
+
+static void panel_cmd(struct classic *c, uint8_t cmd)
+{
+    c->panel.cmd = cmd;
+    c->panel.npar = 0;
+
+    switch (cmd) {
+    case 0x2au:                 /* column address set */
+    case 0x2bu:                 /* page address set */
+        c->panel.phase = 1;
+        c->panel.want = 4;
+        break;
+    case 0x2cu:                 /* memory write */
+        c->panel.phase = 2;
+        c->panel.cx = c->panel.x0;
+        c->panel.cy = c->panel.y0;
+        break;
+    case 0x28u:                 /* display off */
+        c->panel.display_on = 0;
+        c->panel.phase = 0;
+        break;
+    case 0x29u:                 /* display on */
+        c->panel.display_on = 1;
+        c->panel.phase = 0;
+        break;
+    default:
+        c->panel.phase = 1;     /* swallow parameters we cannot count */
+        c->panel.want = 0;
+        break;
+    }
+}
+
+static void panel_data(struct classic *c, uint32_t val)
+{
+    if (c->panel.phase == 1) {
+        if (c->panel.npar < c->panel.want) {
+            c->panel.par[c->panel.npar++] = (uint8_t)(val & 0xffu);
+            if (c->panel.npar == c->panel.want) {
+                panel_params(c);
+            }
+        }
+        return;
+    }
+    if (c->panel.phase != 2) {
+        return;
+    }
+
+    /* One pixel per access in the 16-bit frame mode the driver selects; a
+     * wider store carries it in its low half. */
+    if (c->panel.cx < PANEL_W && c->panel.cy < PANEL_H) {
+        c->panel.fb[c->panel.cy * PANEL_W + c->panel.cx] =
+            (uint16_t)(val & 0xffffu);
+    }
+    if (c->panel.cx >= c->panel.x1) {
+        c->panel.cx = c->panel.x0;
+        if (c->panel.cy >= c->panel.y1) {
+            panel_frame(c);
+            c->panel.cy = c->panel.y0;
+        } else {
+            c->panel.cy++;
+        }
+    } else {
+        c->panel.cx++;
+    }
+}
+
 /* --- device dispatch ---------------------------------------------------- */
 
 static void svc_hit(uint32_t a, int size, int write);
@@ -1279,8 +1466,20 @@ static int dev_read(uint32_t a, int size, uint32_t *out)
         v = m.dmac[1][off / 4];
         handled = 1;
     } else if (a >= LCD_BASE && a < LCD_BASE + 0x1000) {
-        /* Both iPod drivers spin on the status bits; report ready. */
-        v = 0xffffu;
+        /* The panel's status port (+0x1C) reports idle (bit 1), data valid
+         * (bit 0) and a clear write FIFO (bit 4) as 0x0106, the reset value.
+         * Answering 0xffff set bit 4, and the guest's "while (STATUS & 0x10)"
+         * never left that loop, so no pixel was ever sent. +0x8C is the
+         * frame-transfer status, and its low two bits must read back zero or
+         * the guest spins there too. */
+        off = a - LCD_BASE;
+        if (off == 0x8cu) {
+            v = 0;
+        } else if (off == 0x1cu) {
+            v = 0x0106u;
+        } else {
+            v = reg_slot(&m, a, 1) ? reg_slot(&m, a, 1)->val : 0;
+        }
         handled = 1;
     } else if (a >= LCD_WIN_BASE && a < LCD_WIN_BASE + LCD_WIN_SIZE) {
         v = 0;
@@ -1449,6 +1648,12 @@ static int dev_write(uint32_t a, int size, uint32_t val)
         }
         handled = 1;
     } else if (a >= LCD_BASE && a < LCD_BASE + 0x1000) {
+        off = a - LCD_BASE;
+        if (off == 0x04u) {
+            panel_cmd(&m, (uint8_t)(val & 0xffu));
+        } else if (off >= 0x40u && off <= 0x5cu) {
+            panel_data(&m, val);
+        }
         r = reg_slot(&m, a, 1);
         if (r) {
             r->val = val;
@@ -1618,6 +1823,21 @@ static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
     int rc;
 
     (void)ctx;
+    /* ARMv5 answers an unaligned LDR by loading the aligned word and rotating
+     * it right by the byte offset; it is not an abort on this core. The payload
+     * walks string and table entries at +1, so refusing those as unmapped made
+     * the machine report a gap the silicon does not have and handed the guest
+     * zeros instead of its own bytes. */
+    if (size == 4 && (a & 3u)) {
+        uint32_t aligned = a & ~3u;
+        unsigned rot = (a & 3u) * 8u;
+
+        if (ram_read(&m, aligned, 4, val) == 0) {
+            *val = (*val >> rot) | (*val << (32u - rot));
+            watch_load(a, *val);
+            return 0;
+        }
+    }
     rc = ram_read(&m, a, size, val);
     if (rc != 0) {
         /* Recorded before dev_read, because dev_read logs the first access and
@@ -2473,6 +2693,43 @@ static int selftest(void)
     check("bootinfo: 0x2203ff1c points at SysInfo", v == 0x2203fe00u);
 
     printf("selftest: %s (%d failed)\n", self_fail ? "FAIL" : "PASS", self_fail);
+    /* The panel: a 2x2 window driven through the same command and data ports
+     * the retail driver uses must land in the image and complete a frame.
+     * The status ports are checked with it, because a busy bit that never
+     * clears is what stopped the guest from sending a pixel at all. */
+    {
+        unsigned frames = m.panel.frames;
+        uint32_t st = 0;
+        static const uint8_t win[4] = { 0, 0, 0, 1 };   /* 0..1, twice */
+        int i;
+
+        panel_reset(&m);
+        bus_write(&m, LCD_BASE + 0x04, 1, 0x2au);
+        for (i = 0; i < 4; i++) {
+            bus_write(&m, LCD_BASE + 0x40, 1, win[i]);
+        }
+        bus_write(&m, LCD_BASE + 0x04, 1, 0x2bu);
+        for (i = 0; i < 4; i++) {
+            bus_write(&m, LCD_BASE + 0x40, 1, win[i]);
+        }
+        bus_write(&m, LCD_BASE + 0x04, 1, 0x2cu);
+        bus_write(&m, LCD_BASE + 0x40, 2, 0xf800u);
+        bus_write(&m, LCD_BASE + 0x44, 2, 0x07e0u);
+        bus_write(&m, LCD_BASE + 0x40, 2, 0x001fu);
+        bus_write(&m, LCD_BASE + 0x44, 2, 0xffffu);
+        check("panel: a written window lands in the image",
+              m.panel.fb[0] == 0xf800u && m.panel.fb[1] == 0x07e0u &&
+              m.panel.fb[PANEL_W] == 0x001fu &&
+              m.panel.fb[PANEL_W + 1] == 0xffffu);
+        check("panel: a full window completes one frame",
+              m.panel.frames == frames + 1 && m.panel.lit == 4);
+        check("panel: status reads 0x0106 (idle, write FIFO clear)",
+              bus_read(&m, LCD_BASE + 0x1c, 4, &st) == 0 && st == 0x0106u);
+        check("panel: frame-transfer status low bits read zero",
+              bus_read(&m, LCD_BASE + 0x8c, 4, &st) == 0 && (st & 3u) == 0);
+        panel_reset(&m);
+    }
+
     return self_fail ? 1 : 0;
 }
 
@@ -2731,6 +2988,11 @@ int main(int argc, char **argv)
     if (getenv("VPOD_NOR_FF")) {
         memset(m.nor, 0xff, KIB(1024));
     }
+    panel_reset(&m);
+    if (getenv("VPOD_FRAMES")) {
+        snprintf(m.panel.outdir, sizeof m.panel.outdir, "%s",
+                 getenv("VPOD_FRAMES"));
+    }
     m.pmu[PMU_GPIOSTAT] = 0x02;         /* hold switch off: input allowed */
     m.pmu[PMU_ADCS1] = (PMU_ADC_BATTERY >> 2) & 0xff;
     m.pmu[PMU_ADCS3] = 0x80 | (PMU_ADC_BATTERY & 3);
@@ -2791,6 +3053,14 @@ int main(int argc, char **argv)
         };
         struct timespec t0, t1;
         double elapsed;
+        uint64_t next_sm1 = 0;
+        /* Experiment, off by default: the retail UI's render pump is signalled
+         * by the handler on VIC0 line 18, whose owner (the audio engine at
+         * 0x38500000) this machine does not model yet. VPOD_SM1_IRQ raises the
+         * line at a 5 ms guest cadence so the pump can be observed while the
+         * engine is being modelled; it is not the engine's real behaviour and
+         * a run that needs it has not reached the UI on the model alone. */
+        int sm1_irq = getenv("VPOD_SM1_IRQ") != NULL;
 
         clock_gettime(CLOCK_MONOTONIC, &t0);
         for (;;) {
@@ -2807,6 +3077,10 @@ int main(int argc, char **argv)
             }
             r = interp_run(&v, &cpu, &env, &run);
             m.insn += run.n;
+            if (sm1_irq && m.insn >= next_sm1) {
+                next_sm1 = m.insn + 200000;    /* ~5 ms of guest time */
+                vic_raise(&m, 0, 18);
+            }
             if (pc_sample && m.insn / pc_sample != pc_sample_last) {
                 pc_sample_last = m.insn / pc_sample;
                 fprintf(stderr, "vpod: sample %" PRIu64 " insn pc 0x%08" PRIx32

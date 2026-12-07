@@ -779,7 +779,12 @@ static int exec_thumb16(struct ictx *x, struct vcpu *v, uint16_t op) {
                     addr += 4;
                 }
                 if (op & 0x100) {
-                    if (mem_write(x, addr, 4, (pc + 2) | 1)) return INTERP_ERROR;
+                    /* PUSH stores LR itself. A caller that entered through a
+                     * veneer (ldr r12,[pc]; bx r12) hands the callee a return
+                     * address that is not this instruction's successor, and a
+                     * computed (pc+2) would send every such return into the
+                     * push. */
+                    if (mem_write(x, addr, 4, c->r[14])) return INTERP_ERROR;
                 }
             }
             c->r[15] = T_NEXT;

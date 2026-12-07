@@ -413,3 +413,49 @@ at `0x0817a7ec`, and its Thumb path returns through a `pop {…,pc}` at
 `0x08b3e8e6` whose stacked value is `0x0873e204`, i.e. a callback target inside
 that zero region. The next question is therefore which OS init fills that
 callback slot, not why anything cleared it.
+
+### The stop at 18.9 M was our Thumb PUSH, and the payload's r6 is a table entry
+
+The payload was never asking for a zeroed slot. Two machine defects sat between
+the guest and 30 M, and both are now fixed.
+
+**Where the payload's `r6` comes from.** The OS walks its own list before it
+calls the payload: at `0x0817a870` it compares a pair of fields, at `0x0817a880`
+a call returns the list pointer in `r0`, `ldr r8,[r0],#4` takes the count, and
+the loop body begins at `0x0817a874` with `ldr r6,[r0],#4` — the first word of
+each entry. Then `mov r2,r6`, `ldr r3,[r0]`, and `bl 0x08b3d788` at
+`0x0817a88c`. So `r6` is **a word from a runtime table**, and the value
+`0x0873e204` is the first entry's word, not a computed pointer. The payload
+keeps it: its ARM entry does `mov r4,r0` / `mov r6,r1` at `0x08b3d79c`, so the
+payload's `r6` is the entry's second field.
+
+**Why the guest appeared to branch to that value.** The payload dispatches
+through Thumb stubs, e.g. `0x08b3e8d0`: `push {r0,r1,r2,r4,r5,lr}`, compare a
+table word, `blx` it, then `pop {r0,r1,r2,r4,r5,pc}` at `0x08b3e8e6`. Our Thumb
+`PUSH {…, LR}` stored `(pc + 2) | 1` instead of `LR`, so the return left the
+stub for an address built by the machine, not by the guest. On ARMv5T
+`PUSH {…,LR}` stores `r14`; the stub only works when it does. The address that
+surfaced, `0x0873e204`, is the table word the OS loaded into `r6` immediately
+before the call, so the machine's broken return presented itself as a branch to
+`r6`; the exact chain from the wrong push to that value was not traced, and the
+claim that stands on evidence is only that the return was not the guest's `lr`.
+
+**The second defect: unaligned loads.** Once the return was right, the payload
+read its own table at `0x08b40bd4` from the Thumb load at `0x08b3e8d4`, at
+offsets that are not word-aligned. ARMv5 answers an unaligned `LDR` by loading
+the aligned word and rotating it right by the byte offset — it is not an abort.
+The machine refused those reads as unmapped and returned zeros, so the payload
+walked a table of zeros. `ram_read` still refuses a misaligned access; the bus
+now rotates the aligned word first, which is the silicon's behaviour.
+
+**What the guest does with both fixed.** `--max-insns 30000000` completes:
+IRQs 689 (the previous stop was 412 at 18,925,208), `0x08b3d788` executes real
+payload code, no zero instruction is fetched, no unmapped fetch occurs, and the
+only unserved data access is one read of `0x10dd2680` from payload pc
+`0x08b3e896`. The same run with `--servicemap` shows the interrupt contract
+intact at the new depth — `0x38e00f00` read 689, written 689, the per-source
+clear at `0x38e02008` written 689 — against 189 for each at the 10 M milestone. At 32 M the run ends at `0x22003b70`, which is
+`mcr p15,0,r0,c7,c0,4` (wait for interrupt) inside a `b`-back loop: the OS has
+finished bringing itself up and is idle. That is the next thing to model — the
+machine executes the idle loop instead of sleeping and letting its timers raise
+the next interrupt.

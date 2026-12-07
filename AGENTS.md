@@ -4158,3 +4158,20 @@ check out against the loader's own literals (a/b/c excluded). The relocated
 `0x0873e204` is zeros in the image itself, so the `list` word was our
 pre-relocation placement. Do not "fix" the clear — find which OS init fills the
 callback slot the payload is given in `r6`.
+
+Two machine defects, not a guest bug, held the 18.9 M stop:
+
+1. Thumb `PUSH {…,LR}` stored `(pc + 2) | 1`; ARMv5T stores `r14`. The payload's
+   dispatch stubs (`0x08b3e8d0` … `pop {…,pc}` at `0x08b3e8e6`) returned into a
+   machine-built address, so the guest appeared to branch to `0x0873e204` (the
+   word the OS had just put in `r6`). The precise chain from the wrong push to
+   that value was not traced.
+2. Unaligned `LDR` is a rotate on ARMv5, not an abort; the machine refused it as
+   unmapped and returned zeros, so the payload read its table at `0x08b40bd4` as
+   zeros. `bus_read` now rotates the aligned word first.
+
+The payload's `r6` is a word from the OS's table walk (`ldr r6,[r0],#4` at
+`0x0817a874`, call at `0x0817a88c`), not a pointer the OS computes and forgets
+to rebase. With both fixed a 30 M run completes with 689 IRQs and the guest
+finishes boot into its idle loop at IRAM `0x22003b70` (`mcr p15,c7,c0,4`, wait
+for interrupt). Next: model WFI so the idle loop sleeps and the timers deliver.
