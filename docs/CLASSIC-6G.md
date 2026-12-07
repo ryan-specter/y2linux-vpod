@@ -579,3 +579,43 @@ between ticks: it is idle at its own idle task, servicing the 2 kHz tick, and
 (`0x3c700020` written once per tick). The next wall is therefore not time but
 events — the click wheel and the render pump, whose signalled line 18 owner is
 still unmodelled.
+
+### Line 18 is not enabled by this image; the engine block is polled, not signalled
+
+The previous note said VIC0 line 18 was "signalled but never serviced". Measured,
+that is wrong for this build, and the difference decides what to model next.
+
+`VPOD_TIMERS=1` now prints the VIC0 enable mask and one line per source a run
+actually serviced. Over a 3 s run of the reprise body:
+
+    VIC0 enable   0x21a3010f      lines 0,1,2,3,8,16,17,21,23,29
+    serviced      line 8 only    113,406 interrupts (the 2 kHz timer)
+
+Line 18 is **not in the enable mask at any point**, so raising it would produce a
+pending bit the guest never acknowledges — an invented event, not a modelled one.
+I tried that (an engine period gated on the guest programming the block) and the
+comparison runs are identical: with and without it the 3 s run drives
+`0x3C600000` the same way (10,049 reads of `+0x10` at 3 s, first pc
+`0x083621b4`), so the model changed nothing and was removed rather than left in
+as a knob that pretends to be a device.
+
+What the guest actually does with event-shaped work is **poll** the render/engine
+block from the tick handler. In a 3 s run:
+
+    0x3C600010  read    9,255   first pc 0x083621b4
+    0x3C600000  read    2,381   first pc 0x083621d8
+    0x3C600000  write   2,909   first pc 0x083621dc
+    0x3C60000C  write   2,644   first pc 0x08362630
+    0x3C500048/4C        writes  from IRAM 0x22000340 (clock/divider setup)
+
+That code region (`0x08362xxx`) is post-init work outside both the idle loop
+`0x22003b64..0x22003b80` and the timer register path, and `VPOD_PC_SAMPLE` shows
+it recurring; the pc ring at the time limit ends on `0x0802dcd8..0x0802dcf0`
+before returning to the idle loop.
+
+So the machine is not missing a *line 18 source*: it is missing the drivers that
+would raise lines 16/17 (DMAC0/DMAC1), 21 and 23, which the guest enables and
+which no device here ever asserts. Until one of those devices is modelled the
+guest's only clock is the tick, and the honest evidence of device work is the
+poll traffic and the pc region above — which the suite now asserts, including
+the negative that line 18 is never serviced.

@@ -89,6 +89,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x38300000+0x1C` | LCD status | idle status reads 0x0106, so the write-FIFO busy bit (4) is clear and the guest can send; +0x8C bits 1:0 read zero | code | `panel: status reads 0x0106 (idle, write FIFO clear)` in `firmware/runner/classic.c` |
 | `0x38700000` | ATA controller registers | control at +0x00 (bit 0 enable, bit 1 clocked down), soft reset +0x0C, IRQ latch +0x10 (write one to clear), mask +0x14, config +0x18, DMA count +0x34, buffer start +0x3C, device registers from +0x54 | code | `ATA controller register offsets` in `firmware/runner/classic.c` |
 | `0x38700000` | disk logical sector | the Classic's disk addresses 4096-byte logical sectors: the image's FAT32 volume starts at LBA 23381 x 4096 = byte 95,768,576 | code | `LBA 23381 x 4 KiB is the FAT32 boot sector` in `firmware/runner/classic.c` |
+| `0x3C600000` | render/engine block | written and polled from 0x083621b4/0x083621dc by the tick handler; VIC0 line 18 is enabled by no image here, so the block is driven by the timer tick rather than its own interrupt | code | `0x083621b4` in `tools/test-vpod-classic.sh` |
 
 ## Register bits that change behaviour
 

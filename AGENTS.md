@@ -4215,3 +4215,14 @@ pending. Results: 30 M run → 35,532 IRQs / 1.39 G idle cycles; `--seconds 15` 
 1.91 M IRQs and stop reason `time limit`; the 10 M milestone reads 288 instead of
 189 because delivery is no longer delayed by a batch. `VPOD_TIMERS=1` dumps the
 CPSR, VIC and timer state at the end of a run. Next wall is events, not time.
+
+VIC0 line 18 is **not enabled** by the reprise image (enable mask 0x21a3010f:
+lines 0,1,2,3,8,16,17,21,23,29); only line 8 is ever serviced. `VPOD_TIMERS=1`
+now prints that mask plus a per-line count of serviced interrupts, and the report
+prints `IRQ line N` totals. An engine-period model gated on line 18 was tried and
+removed: with and without it the run drives 0x3C600000 identically (10,049 reads
+of +0x10 at 3 s, first pc 0x083621b4), so it proved nothing. The post-init code
+that does run is the poller at 0x083621b4/0x083621dc touching 0x3C600000 and
+0x3C500048/4C, plus the ring tail 0x0802dcd8..0x0802dcf0. Missing sources to
+model next are the ones the guest enables and nothing asserts: lines 16/17
+(DMAC0/1), 21 and 23.

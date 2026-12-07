@@ -355,6 +355,36 @@ if [ -f "$cache/reprise.body" ]; then
         echo "test-vpod-classic: FAIL the sleeping guest fetched unmapped memory"
         fail=1
     fi
+
+    # Where the guest executes, and which interrupts it services, decide whether
+    # the run is doing device work or only answering the tick. This image
+    # enables VIC0 lines 0,1,2,3,8,16,17,21,23,24,29 and only line 8 (the 2 kHz
+    # timer) ever has a source behind it; line 18, which an older note called
+    # the render pump, is not enabled at all, so servicing it would mean the
+    # machine had invented an event. The engine block the guest does drive is
+    # polled from 0x083621b4, and that pc is the coverage evidence.
+    wlines=$(grep -c '^vpod-classic: IRQ line' "$tmp/idle.out" || true)
+    wline18=$(grep -c '^vpod-classic: IRQ line 18' "$tmp/idle.out" || true)
+    wline8=$(awk '/^vpod-classic: IRQ line 8/{print $NF}' "$tmp/idle.out")
+    weng=$(sed -n 's/^  0x3c600010  4B read *\([0-9][0-9]*\).*/\1/p' "$tmp/idle.out" | head -1)
+    wengrd=$(sed -n 's/^  0x3c600010  4B read *[0-9][0-9]*  first pc \(0x[0-9a-f]*\).*/\1/p' "$tmp/idle.out" | head -1)
+    wengwr=$(sed -n 's/^  0x3c600000  4B write *[0-9][0-9]*  first pc \(0x[0-9a-f]*\).*/\1/p' \
+        "$tmp/idle.out" | head -1)
+    echo "test-vpod-classic: reprise events: IRQ lines serviced ${wlines:-none} (line 8 ${wline8:-none}), engine reads ${weng:-none} from ${wengrd:-none}, engine writes from ${wengwr:-none}"
+
+    if [ "${wlines:-0}" != 1 ] || [ -z "${wline8:-}" ] || [ "$wline8" -le 10000 ]; then
+        echo "test-vpod-classic: FAIL the serviced interrupt sources are not exactly the 2 kHz tick (${wlines:-0} lines, line 8 ${wline8:-none})"
+        fail=1
+    fi
+    if [ "${wline18:-0}" != 0 ]; then
+        echo "test-vpod-classic: FAIL VIC0 line 18 was serviced, but this image never enables that line"
+        fail=1
+    fi
+    if [ -z "${weng:-}" ] || [ "$weng" -le 1000 ] || [ "${wengrd:-}" != "0x083621b4" ] ||
+        [ "${wengwr:-}" != "0x083621dc" ]; then
+        echo "test-vpod-classic: FAIL the engine block 0x3C600000 is not driven from 0x083621b4/0x083621dc (reads ${weng:-none} from ${wengrd:-none}, writes from ${wengwr:-none})"
+        fail=1
+    fi
 fi
 
 if [ -f "$cache/osos-2.0.5.body" ]; then
