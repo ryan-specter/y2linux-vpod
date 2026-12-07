@@ -227,7 +227,47 @@ correspondence paragraph in `.agents/skills/vpod-mission/SKILL.md`. A note that
 cannot be delivered stays in `comms/` and names the reason. Never put a
 credential in a note.
 
+### Journal (the chronological record)
+
+Every live action is appended to `journal/<UTC date>.md` with `tools/journal`:
+a deploy, a guest restart, a USB attach, a sync, a check. The entry carries a
+UTC timestamp, the machine and agent, what changed, why, and the command that
+proved it (or `not verified: ...` when nothing could run).
+
+```sh
+tools/journal "what changed" "why it was needed" "the check and its result"
+```
+
+The handoff log below stays the newest-first summary a human reads first; the
+journal is the record no agent skips. Write the entry as the work lands, not at
+the end of a session: a later agent must be able to see what ran, when, and
+what it measured.
+
 ### Handoff log (newest first; one line per change that is live on the player)
+
+- 2026-12-07 01:10 Buffy (live over Wi-Fi 192.168.1.229 and the Mac
+  192.168.1.217; read-only, no lock): **the Mac now enumerates the guest's own
+  iPod and mounts its volume; the Finder device view needs Music or TV opened
+  first.** `usbd.log` 01:00:51 `computer connected: the guest's own USB (ipod)`
+  after the 00:52 stale-switch removal, and `usb-bridge.log` serves
+  READ(10)/WRITE(10) (op 0x28/0x2a). On the Mac: `disk5s2` FAT32 `IPOD` mounted
+  read-write, `iPod_Control/iTunes/iTunesDB` 21,056 B, 39 files in `Music`,
+  `Photos/`, `Videos/` and `Add-to-iPod/` empty, no `Games` or `Games_RO` yet.
+  The guest panel shows its own "Do not disconnect." screen
+  (`docs/evidence/hang-20261207/panel-mac2.png`) and `/data/podium/usb-present`
+  is `computer`. **Owner-reported and observed:** macOS shows the device only
+  after **Music** or **TV** has been opened; `AMPDeviceDiscoveryAgent` (pid 699)
+  and the two apps' cache extensions are what claim it. For the sync itself:
+  the 5.5G guest uses `podium-games --layout video` (its volume has no games
+  directory and retailOS writes an empty `SysInfo`, so auto cannot attribute
+  the model; the tool refuses rather than guess). Photos need
+  `Photos/Photo Database` plus `Full Resolution/`; a folder of JPEGs alone
+  lists nothing, and `firmware/poc/make-photos.py <photos> <disk>` writes both.
+  Videos are listed only after `podium-library` indexes `.m4v`/`.mp4` entries
+  into iTunesDB. **New this pass:** `tools/journal` and its rule (below) and
+  `firmware/poc/tests/test-journal.sh` (4/4). **Not verified:** no game, photo
+  or video has been synced or played yet - all three folders were empty at
+  01:06Z while the sync was still in progress.
 
 - 2026-12-07 00:58 Buffy (live over Wi-Fi 192.168.1.229; the conduit restart
   at 00:51 was done **before** a lock was written - a mistake against the lock

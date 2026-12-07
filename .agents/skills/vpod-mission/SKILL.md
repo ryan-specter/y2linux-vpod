@@ -104,8 +104,11 @@ reached:
 - the done-criterion from step 2 is met and its check was actually run;
 - the smallest relevant check passes (`firmware/build-package.py`,
   `tools/y2`, `tools/test-all`, or the narrower test the change touches);
-- anything deployed to the player lists its md5 in the handoff log in
-  `AGENTS.md`, and nothing was flashed without the owner's go-ahead for that
+- every live action (a deploy, a guest restart, an attach, a sync, a check)
+  was appended to `journal/<UTC date>.md` with `tools/journal` - timestamp,
+  machine, agent, what, why and the check - not only summarised in the handoff
+  log, and anything deployed to the player lists its md5 in the handoff log in
+  `AGENTS.md`; nothing was flashed without the owner's go-ahead for that
   action;
 - what was not verified is named, including any check that could not run.
 

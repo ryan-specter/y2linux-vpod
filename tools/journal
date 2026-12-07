@@ -1,0 +1,43 @@
+#!/bin/sh
+# Append one dated entry to this workspace's journal.
+#
+# Why it exists: the handoff log in AGENTS.md is a newest-first summary a human
+# reads, and it is rewritten by every agent. The journal is the chronological
+# record of every live action - a deploy, a guest restart, a USB attach, a
+# check - with a UTC timestamp, the machine and agent that did it, what changed,
+# why, and the check that proved it. An entry with no check says so.
+#
+# Usage: tools/journal "what changed" "why it was needed" "the check and result"
+#
+# Side effect: appends to journal/<UTC date>.md, creating the file with a date
+# heading on first use. JOURNAL_ROOT overrides the workspace root (the test
+# uses a temporary directory); JOURNAL_AGENT overrides the recorded name.
+set -eu
+
+[ $# -eq 3 ] || {
+    echo 'usage: tools/journal "what changed" "why" "the check and result"' >&2
+    exit 2
+}
+[ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] || {
+    echo "journal: all three lines are required; write 'not verified: ...' when no check ran" >&2
+    exit 2
+}
+
+root=${JOURNAL_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
+day=$(date -u +%Y-%m-%d)
+file="$root/journal/$day.md"
+mkdir -p "$root/journal"
+[ -f "$file" ] || printf '# Journal %s\n\n' "$day" > "$file"
+
+# A newline inside an argument would break the entry into stray paragraphs.
+flatten() { printf '%s' "$1" | tr '\n' ' '; }
+
+machine=$(hostname -s 2>/dev/null || hostname)
+agent=${JOURNAL_AGENT:-${USER:-unknown}}
+stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+printf '## %s - %s (%s)\n\n- **What:** %s\n- **Why:** %s\n- **Test:** %s\n\n' \
+    "$stamp" "$machine" "$agent" "$(flatten "$1")" "$(flatten "$2")" \
+    "$(flatten "$3")" >> "$file"
+
+echo "journal: $file"
