@@ -133,6 +133,33 @@ exactly one in a 20,000,000-instruction run**: the startup's clear at IRAM pc
 `0x22000294` (`0x08b3ee55` -> 0). So nothing rebuilds it, and the guest is
 not waiting on that service to do it.
 
+### The boot information block, and what supplying it changed
+
+The firmware reads its hardware version from a block the boot ROM leaves at the
+top of IRAM1, and vPod does not run that ROM, so the block was zero in every run
+above. `--bootinfo` writes the cold-boot block: a `0x100`-byte SysInfo at
+`0x2203fe00` (HwVr `0x00130300` at `+0x84`, DRAM size `0x04000000` at `+0xe0`,
+DRAM base `0x08000000` at `+0xe4`), the cold warm-boot tag `"----"` at
+`0x2203ff00`, `"IsyS"` at `0x2203ff18` and a pointer to the SysInfo at
+`0x2203ff1c`. Six selftest checks assert each field, and a mutant with HwVr
+`0x00130200` fails the first of them. The value is an assumption about the real
+unit, whose SysCfg reports `0x00130100` — a different field, which the startup
+gate rejects.
+
+What it changes, measured on both bodies: nothing before the fault. The first
+unmapped access is still `0x31205344` at instruction 151,533, the fill entry
+still receives the same registers, and the budget still ends at pc
+`0x0802dd48`. What it changes after: unmapped accesses at 2,000,000
+instructions fall from 2,621,496 to 4,034, so the guest reads the block and its
+store path changes, but the startup gate at `0x083899b8` is still never
+executed. Starting the same run at DRAM `0x08000000` instead of IRAM0
+`0x22000000` does not reach it either: the first unmapped access moves to
+instruction 27,569 and the budget ends at `0x220001a4`. So neither the block nor
+the entry point accounts for the gate, and the remaining named difference from a
+model that does reach it is the fault rule — this machine returns 0 for an
+unmapped access where the firmware would abort — and what an entry at DRAM
+expects to find in IRAM. Both are open.
+
 ### What the clear actually covers, read from the image
 
 The entry point is `b 0x22008968`, which loads `sp` from the word at

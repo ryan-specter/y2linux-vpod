@@ -1601,6 +1601,33 @@ static uint8_t *read_file(const char *path, size_t *len)
     return p;
 }
 
+/* The boot information block the ROM leaves for the firmware, at the top of
+ * IRAM1: a 0x100-byte SysInfo at 0x2203fe00 (HwVr at +0x84, DRAM size at +0xe0,
+ * DRAM base at +0xe4), a warm-boot tag word at 0x2203ff00 that reads "--------"
+ * after a cold boot and is rewritten by the firmware per boot mode, "IsyS" at
+ * 0x2203ff18 and a pointer to the SysInfo at 0x2203ff1c. vPod does not run the
+ * ROM, so nothing wrote this block and the firmware saw zeros; --bootinfo
+ * supplies the cold-boot block so a run can tell whether that state is the
+ * difference. The HwVr is 0x00130300 (family 0x13, revision 0x0300), the value
+ * the startup gate at 0x082b32e4 requires; whether the real unit reports it is
+ * open (its SysCfg HwVr is a different field and cannot be read over DFU). */
+static void write_bootinfo(void)
+{
+    uint8_t *sysinfo = m.iram1 + (0x2203fe00u - IRAM1_BASE);
+    uint32_t pw = 0x00130300u;          /* SysInfo+0x84: HwVr, family 0x13 rev 3 */
+    uint32_t dram_size = DRAM_SIZE;     /* SysInfo+0xe0: bytes of DRAM */
+    uint32_t dram_base = DRAM_BASE;     /* SysInfo+0xe4: where it starts */
+
+    memset(sysinfo, 0, 0x100);
+    memcpy(sysinfo + 0x84, &pw, 4);
+    memcpy(sysinfo + 0xe0, &dram_size, 4);
+    memcpy(sysinfo + 0xe4, &dram_base, 4);
+    ram_write(&m, 0x2203ff00u, 4, 0x2d2d2d2du);  /* "----" */
+    ram_write(&m, 0x2203ff04u, 4, 0x2d2d2d2du);  /* "----" */
+    ram_write(&m, 0x2203ff18u, 4, 0x53797349u);  /* "IsyS" */
+    ram_write(&m, 0x2203ff1cu, 4, 0x2203fe00u);  /* -> SysInfo */
+}
+
 /* The OSOS body is scatter-loaded: the first 0xAE48 bytes go to IRAM0 at
  * 0x22000000, the rest to DRAM at 0x08000000. */
 static int load_body(const uint8_t *body, size_t len)
@@ -1890,6 +1917,22 @@ static int selftest(void)
     m.ndevmap = 0;
     m.devmap_dropped = 0;
 
+    /* The boot information block (--bootinfo): what the ROM would leave. */
+    memset(m.iram1, 0xaa, IRAM_SIZE);
+    write_bootinfo();
+    ram_read(&m, 0x2203fe84u, 4, &v);
+    check("bootinfo: SysInfo+0x84 is HwVr 0x00130300", v == 0x00130300u);
+    ram_read(&m, 0x2203fee0u, 4, &v);
+    check("bootinfo: SysInfo+0xe0 is the DRAM size", v == DRAM_SIZE);
+    ram_read(&m, 0x2203fee4u, 4, &v);
+    check("bootinfo: SysInfo+0xe4 is the DRAM base", v == DRAM_BASE);
+    ram_read(&m, 0x2203ff00u, 4, &v);
+    check("bootinfo: the cold warm-boot tag reads \"----\"", v == 0x2d2d2d2du);
+    ram_read(&m, 0x2203ff18u, 4, &v);
+    check("bootinfo: \"IsyS\" sits at 0x2203ff18", v == 0x53797349u);
+    ram_read(&m, 0x2203ff1cu, 4, &v);
+    check("bootinfo: 0x2203ff1c points at SysInfo", v == 0x2203fe00u);
+
     printf("selftest: %s (%d failed)\n", self_fail ? "FAIL" : "PASS", self_fail);
     return self_fail ? 1 : 0;
 }
@@ -1973,7 +2016,7 @@ int main(int argc, char **argv)
     struct vcpu v;
     size_t len = 0;
     uint8_t *img;
-    int i, selftest_only = 0;
+    int i, selftest_only = 0, bootinfo = 0;
 
     memset(&m, 0, sizeof(m));
     m.disk = -1;
@@ -2004,6 +2047,8 @@ int main(int argc, char **argv)
             m.devmap_on = 1;
         } else if (!strcmp(argv[i], "--dump")) {
             m.dump = 1;
+        } else if (!strcmp(argv[i], "--bootinfo")) {
+            bootinfo = 1;
         } else if (!strcmp(argv[i], "--selftest")) {
             selftest_only = 1;
         } else if (argv[i][0] != '-') {
@@ -2058,6 +2103,10 @@ int main(int argc, char **argv)
         return 1;
     }
     free(img);
+
+    if (bootinfo) {
+        write_bootinfo();
+    }
 
     memset(&cpu, 0, sizeof(cpu));
     cur_cpu = &cpu;

@@ -245,6 +245,51 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-07 15:15 Buffy (host build only; no player access, no lock, nothing
+  flashed): **the Classic machine can present the ROM's cold-boot block, and the
+  block alone does not unblock the guest.** `--bootinfo` writes the block the
+  ROM leaves: SysInfo at `0x2203fe00` with HwVr `0x00130300` at `+0x84` and DRAM
+  size/base at `+0xe0`/`+0xe4`, the `"----"` warm-boot tag at `0x2203ff00`,
+  `"IsyS"` at `0x2203ff18` and the SysInfo pointer at `0x2203ff1c`; six selftest
+  checks assert each field, the suite is 38 checks, and a mutant with HwVr
+  `0x00130200` fails the first. Both images keep first unmapped `0x31205344` at
+  instruction 151,533 and end pc `0x0802dd48`. What the block changes is after
+  the fault: unmapped accesses at 2,000,000 instructions fall from 2,621,496 to
+  4,034, so the guest reads it and its store path changes, but `0x083899b8` is
+  still never executed; starting at DRAM `0x08000000` instead of IRAM0
+  `0x22000000` moves the first unmapped access to 27,569 and ends at
+  `0x220001a4`, also without the gate. So neither the block nor the entry point
+  is the difference, and the named candidates are the fault rule (this machine
+  returns 0 for an unmapped read) and what a DRAM entry expects in IRAM, both
+  asked of the QEMU Classic agents in
+  `comms/20261207T1518Z-note-linux-to-qemu-classic-results.md`. Check:
+  `tools/test-vpod-classic.sh` PASS (38 checks), `tools/hwmap check` 0 defects
+  (83 rows), mutant red. **Open:** the gate is still not reached; the real
+  unit's HwVr is still unread.
+
+- 2026-12-07 14:25 Buffy (host build only; no player access, no lock, nothing
+  flashed; note in `comms/20261207T1425Z-note-linux-to-qemu-classic-agents.md`,
+  pointer at `qemu-ipod-classic-main/COMMS-FROM-VPOD.md`): **the QEMU Classic
+  agents and this tree are now talking, and the two Classic dead ends are not
+  the same one.** Their note asked what the vPod handoff writes at `+0x84` and
+  whether a run saw the softupdt tag; the answer is that vPod has no handoff
+  block at all (scatter `0xAE48`, pc `0x22000000`, sp `0x22020000`, other
+  registers 0) and never reaches their gate: in 400,000 instructions with
+  `E.img` attached, neither body executes `0x083899b8`, `0x083899c0`,
+  `0x080db42c` or `0x082b32e4` (`VPOD_BT`) and nothing stores to `0x2203ff00`
+  (`VPOD_STORE_WATCH`), while both end at pc `0x0802dd48` in the fill at
+  `0x0802dd44`. So their softupdt loop (gate reached, HwVr fails) and our fill
+  (gate never reached) are different failures of the same body, and the
+  strongest candidate for the difference is reset state, which is what we asked
+  them to publish. Also sent: the banner-pointer read, the clear chain and the
+  machine's read-returns-0 rule; the DFU unit's identity (`05ac:1245`,
+  `bcdDevice 0.01`, `iSerial 87020000000001`) as the only device-truth we hold,
+  and that no device HwVr and no 24.9.x osos exists here, so `0x00130300` stays
+  an assumption. Check: the note is on disk and delivered, the pointer sits in
+  the git-ignored sibling tree, and no guest, player or device state changed.
+  **Open:** their answers to the three questions (load at `0x31205344`, reset
+  state, IRAM/boot-block map) have not arrived yet; the reply loop is theirs.
+
 - 2026-12-07 13:55 Buffy (host build only; no player access, no lock, nothing
   deployed): **the Classic machine stops claiming a wall at its first unmapped
   access, because the guest does not stop there.** Measured on the Reprise
