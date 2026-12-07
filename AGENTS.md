@@ -253,8 +253,8 @@ what it measured.
   `this = 0x22008998`) is a C++ vtable probe: this machine answers the unmapped
   read with 0, so the accessor's null check passes and the guest runs on; every
   budget from 200,000 to 20,000,000 ends in the zero fill at `0x0802dd44` (the
-  guest is at pc `0x0802dd48` when the budget ends, destination `0x4487059c`,
-  called from the destructor frame at `0x083ac228`), and the unmapped-access
+  guest is at pc `0x0802dd48` when the budget ends, first store at
+  `0x4487059c`, reached from the frame at `0x083ac228`), and the unmapped-access
   count grows with the budget (21,496 to 28,621,496). The startup clears the table
   word `0x08a19bec` exactly once (IRAM pc `0x22000294`, `0x08b3ee55` -> 0) and
   nothing rebuilds it; service `0x1b` registers the handoff words, it does not

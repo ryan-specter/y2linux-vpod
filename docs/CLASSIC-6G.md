@@ -260,16 +260,20 @@ Two further facts close the alternatives. The bytes the image carries at
 vtable header: shrinking the clear to stop exactly at the table on a copy of
 the image (`0x12244c` -> `0xe88`) does not help, and the first unmapped access
 moves *earlier*, to instruction 3,381. And nothing writes the table after the
-clear: a store watch on `0x08a19bec` records exactly one store, from the clear's
-loop body at `0x22000294` (`memclr` entered at `0x22000284`, called from
-`0x2200483c`: one clear, described in two places above), and a store watch on
-the global `0x220046a0` records none, so that pointer is static data.
+clear: a store watch on `0x08a19bec` records exactly one store, and it lands in
+the `memclr` fill loop at `0x22000294` (`memclr` entered at `0x220002d4`,
+reached by `bne 0x220002d4` at `0x2200483c` with the bounds `0x08a18d64` and
+`0x12244c`; this is the one clear described above, not a second one), and a
+store watch on the global `0x220046a0` records none, so that pointer is static
+data.
 
 The address `0x08a19bec` appears in the image exactly twice, both times as data
-in the handoff area (`0x22008998`, `0x2200899c`); no instruction or literal pool
-anywhere constructs it. So no guest code can even name the table: it is
-reachable only through the handoff word. That closes the obvious next step
-rather than opening it. A load-time model of the table cannot work, because the
+in the handoff area (`0x22008998`, `0x2200899c`); outside those two data words
+the pattern appears nowhere, literal pools included. That does not prove no code
+can compute the address from another base, so the supported statement is the
+weaker one: no code in the image names the table directly, and no write reaches
+it in 20,000,000 instructions, so any writer would have to compute it and none
+does in this run. A load-time model of the table cannot work, because the
 guest's own clear covers it: `0x08a18d64 + 0x12244c = 0x08b3b1b0`, and
 `0x08a19bec` is inside that range, so anything written there at load is zeroed
 by `0x22000294` before the first reader. Two possibilities remain: the real boot
@@ -315,9 +319,9 @@ not read as a total.
 Where the run actually ends, measured: at 200,000, 2,000,000, 8,000,000 and
 20,000,000 instructions the guest is at pc `0x0802dd48` when the budget ends,
 inside the fill routine at `0x0802dd44`, and the unmapped-access count grows
-with the
-budget (21,496; 2,621,496; 11,288,154; 28,621,496). So the body spins in that
+with the budget (21,496; 2,621,496; 11,288,154; 28,621,496). So the body spins
+in that
 fill. The fill is a zero pattern (`r1 = 0`, `str r1,[r0],#4`, stride `r3`,
-`subs r4,r4,#65536` / `bhi`) called from the destructor frame at `0x083ac228`
-(`bl 0x083cf248`) with destination `0x4487059c`. That destination is the open
+`subs r4,r4,#65536` / `bhi`) reached from the frame at `0x083ac228`
+(`bl 0x083cf248`, argument `sp`), with the first store landing at `0x4487059c`. That destination is the open
 question in comms/, not a map row: the machine maps nothing at `0x44800000`.
