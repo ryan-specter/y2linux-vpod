@@ -1,103 +1,146 @@
 # The DFU route to instrumentation on the Classic
 
-This note records the first attempt to get code execution on the attached iPod
-classic through its DFU recovery mode, so that memory, syscalls and APIs can be
-mapped from the device itself instead of inferred from the image. It is a status
-report, not a working procedure: the attempt did not succeed on this unit.
+This note records what the attached iPod classic exposes and why the published
+DFU exploit has not run on it yet. It ends with one physical step, not with a
+maybe: the unit is in Apple's WTF recovery firmware, and the exploit needs the
+bootrom's DFU, which is a different mode with a different USB product id.
 
 ## The unit
 
 | field | value |
 |---|---|
-| USB (recovery) | `05ac:1245`, `bcdDevice 0.01`, "Apple Computer, Inc." / "iPod Recovery" |
+| USB | `05ac:1245`, `bcdDevice 0.01`, "Apple Computer, Inc." / "iPod Recovery" |
 | serial | `87020000000001` |
-| model | MB565 (`Classic (120 GB)` in the exploit's own table) |
-| mode | the recovery mode Apple's descriptor calls WTF; the device is in it now |
+| model | MB565, `Classic (120 GB)` in wInd3x's own table |
+| mode | **WTF recovery firmware**, not the bootrom |
 
-The DFU interface is class `0xfe`, subclass `1`, protocol `2`, with a DFU
-functional descriptor (`bmAttributes 0x03`: download and upload supported,
-manifestation intolerant, will not detach, `wTransferSize 2048`).
+## The two modes, and which one the exploit needs
 
-## The toolchain
+The Classic has two recovery stages and they use different product ids:
 
-wInd3x (the published S5L8702 DFU exploit) built from source here:
+| stage | PID | product string |
+|---|---|---|
+| bootrom DFU | **`0x1223`** | "USB DFU Device" |
+| WTF recovery firmware | `0x1241` / `0x1245` / `0x1247` / `0x1250` | "iPod Recovery" |
 
-```sh
-firmware/.cache/tools/go/bin/go build -o firmware/.cache/tools/wInd3x-bin ./cmd/wInd3x
+The Apple Wiki's *Recovery Firmware* page lists `1223` as the DFU PID for the
+iPod classic (all revisions), and lists the WTF images against `1241` (Initial),
+`1245` (Rev A), `1247` (Rev B) and `1250`. wInd3x agrees from the other side:
+`devices.go` gives Nano 3G `DFU: 0x1223` and gives each Classic only a `WTF`
+entry, and `exploit.ParametersForKind` maps every Classic to `epNano3G`, the
+same parameters Nano 3G uses. The tool's README states the requirement plainly:
+the player "should enumerate as 'USB DFU Device'".
+
+This unit reports `1245` and "iPod Recovery", so it is the WTF firmware. That is
+also why the *stock* tool says, on this exact unit:
+
+```
+Error: no device found
 ```
 
-with Go 1.27.4 and libusb 1.0.30, both already present or unpacked into
-`firmware/.cache/tools/` (no root). The unit's usbfs node carries an ACL for this
-user, so no udev rule was needed.
+— `newDFU()` looks only for a DFU PID, and no Classic in its table has one; the
+only way it has been made to touch this unit was a local, temporary fallback to
+the WTF PID. That fallback is reverted in the cached source, because it makes the
+tool run the bootrom exploit against the wrong firmware.
 
-## Two local changes it took to reach the device
+## What the exploit depends on, and why WTF cannot satisfy it
 
-Both are in the cached source only, not in this repository.
+`epNano3G` places a payload in the bootrom's DFU buffer and jumps to it through
+a SETUP packet that is itself ARM code:
 
-1. **Device discovery.** The tool's `newDFU()` looks up a *DFU* PID for every
-   device, but no classic has one — the classic's recovery mode is listed only
-   under `WTF` (`0x1241`, `0x1245`, `0x1247`, `0x1250`). Without a fallback the
-   tool answers `no device found` on a device that is plainly attached. The
-   fallback used was:
+| name | address | role |
+|---|---|---|
+| `DFUBufAddr` | `0x22028220` | where the DNLOAD payload lands |
+| `ExecAddr` | `0x220284A8` | where the payload starts |
+| `USBBufAddr` | `0x22028A20` | the setup buffer the packet is executed from |
+| `g_State` | `0x2203fff8` | bootrom DFU state pointer; the shipped payload writes the descriptor at `+379` |
+| `memcpy` | `0x2000aa40` | bootrom copy used by `HandlerFooter` |
+| continuation | `0x200048d4` | where the handler resumes |
 
-   ```go
-   pid, ok := deviceDesc.PIDs[devices.DFU]
-   if !ok {
-       pid, ok = deviceDesc.PIDs[devices.WTF]
-   }
-   ```
+The trigger is a `0xA0/0xFE` control request with `wIndex 6`; its eight bytes
+decode as `b 0x220284a8` from `0x22028A20`. Every one of those values describes
+the bootrom's USB stack. The WTF firmware is a separate Apple image with its own
+driver and its own state, so the same request, if it is handled at all, does not
+reach the code that executes the setup buffer.
 
-2. **Post-RCE timeout.** The exploit leaves a 50 ms control timeout; the check
-   after RCE was raised to 2 s to rule out a slow answer. It changed nothing.
+## What was run on the unit (RAM only)
 
-## What happened
+Seven attempts, every one a control transfer; no DNLOAD ever addressed flash, no
+NOR command was issued, and nothing was locked:
 
-`wInd3x haxdfu` reports `Generating payload...`, then `Running rce....`, then
-fails reading string descriptor 2 with `libusb: i/o error [code -1]`, in about
-35 ms. Measured after each attempt:
+1. Five runs of the shipped `haxdfu` payload (through the temporary WTF fallback).
+2. One run of a payload written here: 148 bytes of assembled ARM placed at
+   `ExecAddr` that needs none of the bootrom state — it scans IRAM
+   `0x22000000`–`0x22040000` for the UTF-16 "iPod"/"od" pair, rewrites the string
+   to "haxed dfu", and returns to `0x200048d4`. Its only assumption is the code
+   path, not `g_State` or `memcpy`.
+3. A prologue run of the stock tool, which found no device at all.
 
-- the device still enumerates as `05ac:1245` with the same serial;
-- a fresh handle (a new `haxdfu` run, or `lsusb -v`) reads the **stock** product
-  string, `iPod Recovery`, not the payload's `haxed dfu`;
-- a `USBDEVFS_RESET` on the port re-enumerates the same device, still stock;
-- the device continues to answer descriptor requests, so it is not wedged.
+All the payload runs end the same way: `Generating payload...`, `Running
+rce....`, `retrieving string descriptor 2: libusb: i/o error [code -1]`, about
+35 ms after the trigger. After each run:
 
-The 35 ms failure is a stall on the handle the exploit used, not a timeout: the
-same transfer on a fresh handle succeeds immediately with the old string. So the
-RCE stage reaches the device, but the payload either does not execute or does not
-patch the descriptor table on this revision, and a re-enumeration does not reveal
-a patched mode.
+- the unit still enumerates `05ac:1245` with serial `87020000000001`;
+- a fresh handle reads the stock product string, "iPod Recovery", so the
+  descriptor was not patched;
+- a `USBDEVFS_RESET` re-enumerates the same WTF device;
+- `GETSTATUS` still answers (`bState 10` upload-idle, `bStatus 0x0f`).
 
-**Nothing was written to flash.** Every attempt is a RAM-only control transfer;
-the unit's NOR was not touched, and the device was left in its normal recovery
-mode. Attempts were stopped after five runs once the pattern was clear, because a
-wedged recovery mode would need a physical replug and we cannot do that here.
+The state-free payload produced no effect either. Its string scan covers IRAM
+only, so on its own that is not proof of no execution; the proof is the mode:
+the exploit addresses the bootrom, and the bootrom is not what owns USB here.
 
-## What this changes about the earlier verdict
+## Why the host cannot fix the mode by itself
 
-The campaign's earlier conclusion was that the DFU port cannot run unsigned code
-because the ROM verifies signatures. That is still true of the ROM's own loader,
-but it is **not the whole boundary**: the exploit does reach the RCE stage on this
-unit. The blocker is now the payload stage — a payload written against the
-Nano 3G's bootrom state (it dereferences `0x2203fff8` for a state pointer and
-calls fixed bootrom addresses such as `0x2000aa40` and `0x200048d4`) — not the
-signature check. That is a much more tractable problem, and it is the one open.
+The WTF firmware's DFU is manifestation-intolerant and does not detach:
 
-## What would settle it
+- its functional descriptor has `bmAttributes 0x03` (download + upload, no
+  will-detach, no manifestation tolerance);
+- `DFU_DETACH` (`0x21/0`, timeout 1000 ms) is stalled (EPIPE);
+- `USBDEVFS_RESET` on the port brings the same `05ac:1245` device back.
 
-1. A dump of this unit's bootrom, to compare the DFU state layout with the
-   Nano 3G's and correct the payload's fixed addresses. Getting that dump needs
-   exactly the code execution this attempt did not achieve, so a second unit or a
-   published dump of the same revision is the practical route.
-2. A ClassicB/C unit (`0x1247`, `0x1250`) to see whether the payload works on a
-   later revision of the same SoC, which would point at a revision-specific
-   difference rather than a broken payload.
-3. `makedfu` accepts `n3g`, `n4g` and `n5g` only; booting anything of ours will
-   need a classic kind (and, for RepriseOS, the flat load described in
-   `docs/CLASSIC-6G.md`: the body goes flat at `0x08000000` and starts with pc
-   and sp zero, because the guest's own loader moves the IRAM segment itself.
-   The boot-information block is not needed to reach the startup gate).
+There is no request in DFU 1.1 that reboots the SoC, and removing VBUS does not
+power-cycle a battery-powered iPod. So the mode switch is physical, not a
+protocol verb this host is missing.
 
-Until one of those lands, the device itself cannot supply the memory map; the
-runner remains the only place the firmware executes, and everything mapped from
-it so far is in `docs/CLASSIC-6G.md`.
+## The one step that unblocks it
+
+With the cable connected, hold **Menu + Select** together through a reboot until
+the screen blanks after the Apple logo (about eight seconds), then release. The
+bootrom then owns USB and enumerates as `05ac:1223` "USB DFU Device"; no host on
+Linux uploads a WTF image, so it stays there.
+
+Then:
+
+```sh
+tools/classic-hax --check        # expects 05ac:1223 "USB DFU Device"
+tools/classic-hax --wait 180     # or run it, then hold the buttons
+```
+
+`tools/classic-hax` runs `haxdfu`, refuses any mode but the bootrom, verifies
+that the product string becomes "haxed dfu", and dumps the bootrom
+(`0x20000000`, 64 KiB), IRAM (`0x22000000`, 64 KiB) and the DRAM base
+(`0x08000000`, 16 KiB) into `firmware/.cache/classic/<UTC stamp>/` with a
+manifest (serial, product, region, sha256). That is the first memory that comes
+from the device rather than from the runner image, and it is what the mapping
+work needs: the bootrom's real state layout, its DFU handlers and its USB
+descriptors, all at the addresses above.
+
+After the first dump the same channel (`wInd3x dump`) reads arbitrary regions, so
+syscalls, tables and API entry points can be captured from the device itself.
+
+## Two corrections to the earlier version of this note
+
+- It called this unit's mode DFU. It is WTF; the bootrom's DFU is `0x1223`.
+- The UPLOAD measurement in `tools/classic-dfu` (a fixed 64-byte block, no
+  address parameter) was taken against the WTF firmware, so it describes that
+  firmware, not the bootrom. The tool now defaults to `0x1223` and takes
+  `--pid 0x1245` to inspect WTF.
+
+## Safety and limits
+
+Every attempt was RAM-only and the unit was checked after each one (PID, serial,
+product string). Attempts are capped: no more exploit runs until the unit is in
+the bootrom's DFU, because that is the only mode where the payload's addresses
+mean what the tool assumes. Nothing in this route writes flash, and no NOR
+command is issued at any stage; `restore`/`cfw` were never run.

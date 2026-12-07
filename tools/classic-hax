@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Why: the bootrom DFU (05ac:1223) is the only Classic mode wInd3x can exploit,
+# and this unit currently sits in Apple's WTF firmware (05ac:1245). This waits
+# for the bootrom, refuses the wrong mode instead of writing to it, runs the
+# exploit, and captures the first dump that comes from the device instead of
+# from the runner image.
+#
+#   tools/classic-hax --check          # which mode is attached, no writes
+#   tools/classic-hax --wait 180       # hold Menu+Select, then let this run
+#
+# Every transfer this makes is RAM-only: the exploit's DNLOAD lands in the
+# bootrom's DFU buffer, nothing addresses NOR or flash. Reads afterwards are
+# the same UPLOAD the tool has always used.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+BIN=${VPOD_WIND3X_BIN:-$ROOT/firmware/.cache/tools/wInd3x-bin}
+OUT=${VPOD_DUMP_DIR:-$ROOT/firmware/.cache/classic}
+WAIT=0
+CHECK=0
+
+# 0x1223 is the bootrom DFU PID Apple lists for the iPod classic (all
+# revisions) and the PID wInd3x already maps to Nano 3G, whose epNano3G
+# parameters every Classic reuses. The others are WTF-mode recovery firmware.
+DFU_PID=1223
+WTF_PIDS="1241 1245 1247 1250"
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        --check) CHECK=1 ;;
+        --wait) WAIT=${2:?--wait needs seconds}; shift ;;
+        -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "classic-hax: unknown argument $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+present() { lsusb -d "05ac:$1" >/dev/null 2>&1; }
+
+# One sysfs value for an Apple device with this product id.
+attr() {
+    local pid=$1 name=$2 d
+    for d in /sys/bus/usb/devices/*/; do
+        [ -f "$d/idVendor" ] && [ -f "$d/idProduct" ] || continue
+        [ "$(cat "$d/idVendor")" = "05ac" ] || continue
+        [ "$(cat "$d/idProduct")" = "$pid" ] || continue
+        cat "$d/$name" 2>/dev/null && return 0
+    done
+    return 1
+}
+
+mode_line() {
+    local pid
+    for pid in $DFU_PID $WTF_PIDS; do
+        if present "$pid"; then
+            echo "05ac:$pid '$(attr "$pid" product || echo '?')' serial=$(attr "$pid" serial || echo '?')"
+            return 0
+        fi
+    done
+    echo "no Apple iPod on the bus"
+    return 1
+}
+
+say_wrong_mode() {
+    cat >&2 <<'EOF'
+classic-hax: the unit is in WTF recovery firmware, not the bootrom's DFU.
+
+wInd3x's payload is written against the bootrom: its DFU buffer
+(0x22028220), setup buffer (0x22028A20) and g_State pointer (0x2203fff8)
+are the bootrom's, and Apple's own PID table gives the Classic's bootrom
+DFU as 05ac:1223 while WTF is 05ac:1241/1245/1247/1250. The WTF firmware's
+USB stack is different code, so the exploit's trigger lands in firmware
+that does not run the bootrom's handler; nothing this host can send moves
+a WTF unit back to the bootrom (its DFU_DETACH stalls and a port reset
+re-enumerates WTF).
+
+To get the bootrom: with the cable connected, hold Menu+Select together
+through the reboot, until the screen blanks after the Apple logo (about
+8 seconds), then release. Nothing on Linux uploads a WTF image, so the
+unit stays in 05ac:1223 'USB DFU Device'. Then run:
+
+    tools/classic-hax --wait 180
+EOF
+    exit 2
+}
+
+if [ "$CHECK" = 1 ]; then
+    mode_line || true
+    if present "$DFU_PID"; then
+        echo "classic-hax: bootrom DFU is attached; the exploit can run"
+        exit 0
+    fi
+    say_wrong_mode
+fi
+
+if ! present "$DFU_PID"; then
+    [ "$WAIT" = 0 ] && say_wrong_mode
+    echo "classic-hax: waiting up to ${WAIT}s for 05ac:$DFU_PID (hold Menu+Select until the screen blanks)"
+    deadline=$((SECONDS + WAIT))
+    while ! present "$DFU_PID"; do
+        [ $SECONDS -ge $deadline ] && { say_wrong_mode; }
+        sleep 0.25
+    done
+    echo "classic-hax: 05ac:$DFU_PID attached after $SECONDS s"
+fi
+
+product=$(attr "$DFU_PID" product || true)
+serial_in=$(attr "$DFU_PID" serial || true)
+[ "$product" = "USB DFU Device" ] || \
+    echo "classic-hax: warning: product string is '$product', not 'USB DFU Device'" >&2
+[ -x "$BIN" ] || { echo "classic-hax: no wInd3x binary at $BIN (see docs/CLASSIC-DFU-RE.md)" >&2; exit 2; }
+
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+dir=$OUT/$stamp
+mkdir -p "$dir"
+log=$dir/haxdfu.log
+
+echo "classic-hax: running haxdfu (log $log)"
+if ! "$BIN" -v haxdfu >"$log" 2>&1; then
+    tail -5 "$log" >&2
+    echo "classic-hax: haxdfu failed; unit left as it was (check the log)" >&2
+    exit 1
+fi
+
+patched=""
+for _ in $(seq 1 20); do
+    patched=$(attr "$DFU_PID" product || true)
+    [ "$patched" = "haxed dfu" ] && break
+    sleep 0.25
+done
+if [ "$patched" != "haxed dfu" ]; then
+    echo "classic-hax: exploit ran but the product string is '$patched', not 'haxed dfu'" >&2
+    exit 1
+fi
+echo "classic-hax: haxed DFU is live (product '$patched')"
+
+# The first dump: the bootrom the payload's addresses belong to, then the IRAM
+# the DFU state lives in, then the DRAM base where a bootloader body loads.
+# Override with VPOD_REGIONS="0xaddr:0xsize ...".
+regions=${VPOD_REGIONS:-"0x20000000:0x10000 0x22000000:0x10000 0x08000000:0x4000"}
+{
+    echo "device: 05ac:$DFU_PID serial=${serial_in:-?} product='$patched'"
+    echo "host: $(date -u +%Y-%m-%dT%H:%M:%SZ) $(uname -srm)"
+    echo "tool: $("$BIN" --version 2>/dev/null || echo 'wInd3x (no --version)')"
+    echo "mode: bootrom DFU, exploited in RAM only; no NOR or flash access"
+} >"$dir/manifest.txt"
+printf 'regions: %s\n' "$regions" >>"$dir/manifest.txt"
+
+for region in $regions; do
+    addr=${region%%:*}
+    size=${region##*:}
+    name=$(printf 'mem-%s.bin' "${addr#0x}")
+    echo "classic-hax: dumping $addr ($size bytes) to $name"
+    if "$BIN" dump "$addr" "$size" "$dir/$name" >>"$log" 2>&1; then
+        echo "$name $addr $size $(sha256sum "$dir/$name" | cut -d' ' -f1)" >>"$dir/manifest.txt"
+    else
+        echo "classic-hax: dump of $addr failed; see $log" >&2
+        echo "$name $addr $size FAILED" >>"$dir/manifest.txt"
+    fi
+done
+
+echo "classic-hax: still attached as 05ac:$DFU_PID serial=$(attr "$DFU_PID" serial || echo '?') product='$(attr "$DFU_PID" product || echo '?')'"
+echo "classic-hax: dump and manifest in $dir"

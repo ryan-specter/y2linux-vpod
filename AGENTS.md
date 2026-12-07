@@ -245,6 +245,37 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-07 16:00 Buffy (the DFU unit was driven over USB again: RAM-only, no
+  flash, no NOR write, nothing to the player): **the exploit has not failed on
+  the Classic; it has been aimed at the wrong mode.** Apple's own tables give the
+  Classic's bootrom DFU as `05ac:1223` (product "USB DFU Device") and WTF
+  recovery firmware as `0x1241/1245/1247/1250` (product "iPod Recovery");
+  wInd3x agrees — Nano 3G's DFU is `0x1223`, every Classic has only a WTF PID,
+  and all Classics reuse `epNano3G`. This unit is `05ac:1245` "iPod Recovery",
+  i.e. WTF, so the stock tool answers `no device found` (no DFU PID present) and
+  the only runs that ever touched it went through a temporary local fallback to
+  the WTF PID — the bootrom buffers (`0x22028220`, `0x22028A20`, `0x2203fff8`),
+  the bootrom `memcpy` (`0x2000aa40`) and the continuation (`0x200048d4`) do not
+  describe the WTF firmware's USB stack. Six payload runs (five shipped, one
+  148-byte state-free payload assembled here that scans IRAM for the UTF-16
+  product string, rewrites it and returns) all end in the same 35 ms descriptor
+  i/o error with the string unpatched, which is consistent with the trigger
+  never reaching the bootrom handler. The host cannot switch modes: the WTF DFU
+  is manifestation-intolerant, `DFU_DETACH` stalls (EPIPE) and
+  `USBDEVFS_RESET` re-enumerates the same WTF device, so a battery-powered unit
+  stays in WTF. **Open, user-only:** hold Menu+Select through a reboot until the
+  screen blanks; the bootrom then comes up as `05ac:1223`, and
+  `tools/classic-hax --wait 180` (new) runs `haxdfu`, verifies "haxed dfu", and
+  dumps bootrom/IRAM/DRAM to `firmware/.cache/classic/<stamp>/` with a manifest
+  and hashes. Also corrected: the earlier note called this unit's mode DFU, and
+  `tools/classic-dfu` now defaults to `0x1223` (`--pid 0x1245` inspects WTF) —
+  its published UPLOAD measurement was taken in WTF, not the bootrom. Written up
+  in `docs/CLASSIC-DFU-RE.md`. Checks: `tools/classic-hax --check` on the real
+  unit reports `05ac:1245 'iPod Recovery' serial 87020000000001` and exits 2 with
+  the key-combo instructions (`bash -n` clean); `tools/classic-dfu` still parses
+  and compiles; the stock rebuilt wInd3x on the same unit prints `no device
+  found`; unit healthy at the end (`05ac:1245`, serial `87020000000001`).
+
 - 2026-12-07 15:40 Buffy (the DFU unit was driven over USB: RAM-only exploit
   attempts, no flash, no NOR write, no lock, nothing to the player): **the DFU
   exploit reaches RCE on this Classic but its payload does not stick, so the
