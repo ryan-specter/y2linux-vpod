@@ -41,6 +41,7 @@ static uint32_t create_surface(uint32_t w, uint32_t h, uint32_t format)
 /* the chip address of a surface, from its handle */
 static uint32_t surface_addr(uint32_t handle) { return bcm.surface[handle - 1].addr; }
 
+/* paint every pixel of a surface with one RGB565 value */
 static void fill_rgb565(uint32_t handle, uint16_t px)
 {
     struct vc_surface *s = &bcm.surface[handle - 1];
@@ -49,6 +50,7 @@ static void fill_rgb565(uint32_t handle, uint16_t px)
             st16(bcm_mem + s->addr + (uint64_t)y * s->stride + x * 2, px);
 }
 
+/* present a surface the way the guest's display call does */
 static void present(uint32_t handle)
 {
     uint8_t req[32] = {0}, reply[16];
@@ -56,6 +58,7 @@ static void present(uint32_t handle)
     vc_handle_gfx(VC_GFX_PRESENT, req, sizeof req, reply);
 }
 
+/* send one VideoCore text command and throw the reply away */
 static void gencmd(const char *cmd)
 {
     char reply[128];
