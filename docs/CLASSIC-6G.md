@@ -6,7 +6,7 @@ in the vPod runtime alongside the existing PP5022 (`5G`/`5.5G`) machine model.
 > [!NOTE]
 > The register base addresses and IRQ assignments below are the ones the vPod
 > Classic machine implements (`firmware/runner/classic.c`), and both shipped
-> images run on them (section 4). Codec part numbers and the accessory-chip
+> images run on them (section 3). Codec part numbers and the accessory-chip
 > registers still need confirmation against physical hardware.
 
 ## 1. CPU & Memory Map
@@ -94,7 +94,7 @@ The object behind the pointer is exactly `0x38` bytes: two vtable pointers
 `this->0x38`, the first byte after the object, which in the image is the next
 symbol, the compiler string `"DS 1.0.1 Nov-17-00 Key: 23971"`. The startup
 hands the same address to RTXC kernel service `0x1b` at `0x22004658`, so it is
-the kernel parameter block, not an object of the class the accessor was
+the handoff block (see the boot-path section for the current reading), not an object of the class the accessor was
 compiled for: either the call is given the wrong static type, or a boot step
 that installs the larger object has not run.
 
@@ -131,9 +131,11 @@ The entry point is `b 0x22008968`, which loads `sp` from the word at
 object: two pointers to `0x08a19bec`, then `0x22010f70`, `0x08a19fec` and
 `0x22010b70` (the stack top the entry uses).
 
-The early clear is `memclr(0x08a19bd4, 0x1215cc)` at `0x22000298`, and
-neither number occurs as a literal anywhere in the image, so both are
-computed at run time from that handoff area rather than linked in. The
+The clear is `memclr(0x08a18d64, 0x12244c)`, called from `0x2200483c`;
+both bounds are literals linked into the image, at IRAM `0x22004854` and
+`0x22004858`. (`0x08a19bd4` and `0x1215cc` were register values taken
+mid-loop, not the bounds; an earlier note that read them as computed was
+wrong.) The
 pointer the accessor uses, `0x08a19bec`, is 0x18 bytes inside the cleared
 range, and the cleared range begins exactly 0x18 bytes before it: the
 range 0x08a19bec..0x08a19fec is 0x400 bytes, the next handoff word.
@@ -145,10 +147,8 @@ clear's bounds do not come from them and the wall does not move with them.
 
 What is established: the guest's own startup clears the range that contains
 the table, nothing ever rebuilds the table, and the accessor then reads
-`this+0x38`. The next measurement is a read-watch on the two words that
-produce the clear's bounds at `0x22000298` (start and end, both computed at
-run time and neither present as a literal), to find the code that derives
-them; another theory would not help.
+`this+0x38`. The bounds are literals, so there is nothing left to derive there; see the
+boot-path section for what the clear then breaks.
 
 Two corrections to the earlier description. The words at `0x08a19bec` are
 a table of Thumb code pointers **in the file image only**: at run time that
@@ -201,8 +201,7 @@ A Classic in its recovery mode, read over USB on 2026-12-07:
 
 The serial begins `8702`, the prefix the Classic parts are numbered under,
 which is consistent with this being the boot ROM of the same silicon; the
-serial alone does not prove it. What it presents
-with no vendor requests typed, no endpoints and a 2048-byte transfer size.
+serial alone does not prove it. It presents itself with no vendor requests typed, no endpoints and a 2048-byte transfer size.
 This is the identity a machine in DFU mode has to answer with.
 
 ### What is missing to present anything over USB
