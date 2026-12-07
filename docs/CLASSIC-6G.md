@@ -122,6 +122,30 @@ boot stops because the table is empty, not because the HLE maps memory
 wrongly. The next step is to follow service `0x1b` from `0x22004658`: its
 return value and the first store it should make into `0x08a19bec`.
 
+### What the clear actually covers, read from the image
+
+The entry point is `b 0x22008968`, which loads `sp` from the word at
+`0x22008978` (zero in the image, so it falls back to `0x220089a8` =
+`0x22010b70`) and branches to `0x22003a28`. The five words at
+`0x22008998` are therefore the C runtime's handoff area, not a kernel
+object: two pointers to `0x08a19bec`, then `0x22010f70`, `0x08a19fec` and
+`0x22010b70` (the stack top the entry uses).
+
+The early clear is `memclr(0x08a19bd4, 0x1215cc)` at `0x22000298`, and
+neither number occurs as a literal anywhere in the image, so both are
+computed at run time from that handoff area rather than linked in. The
+pointer the accessor uses, `0x08a19bec`, is 0x18 bytes inside the cleared
+range, and the cleared range begins exactly 0x18 bytes before it: the
+range 0x08a19bec..0x08a19fec is 0x400 bytes, the next handoff word.
+
+So the boot behaves as if the handoff area describes a region the C
+startup must preserve, and the machine's handoff values make it clear
+that region instead. What the machine does not model is the handoff itself:
+the values a real boot ROM writes into `0x22008978..0x220089a8` before
+jumping to `0x22008968`. Supplying those (and the 0x400-byte table at
+`0x08a19bec` the ROM would leave loaded) is the smallest addition that can
+move the wall; inventing a vtable entry or a return value would not.
+
 Two corrections to the earlier description. The words at `0x08a19bec` are
 a table of Thumb code pointers **in the file image only**: at run time that
 range is `.bss`, cleared by the C startup, so the section above describes

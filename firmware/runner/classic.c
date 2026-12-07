@@ -158,6 +158,7 @@ struct classic {
 
     uint32_t unknown[64];
     int nunknown;
+    int noise;      /* unmapped accesses seen, so the report can stay short */
     int trace;
 
     int nor_touched;
@@ -249,9 +250,17 @@ static void log_unknown(struct classic *c, uint32_t addr, int write, uint32_t va
                     cur_cpu->r[15], cur_cpu->cpsr);
         }
     }
-    fprintf(stderr, "vpod: unmapped %s 0x%08" PRIx32 " = 0x%08" PRIx32
-            " (pc 0x%08" PRIx32 ")\n", write ? "write" : "read", addr, val,
-            cur_cpu ? cur_cpu->r[15] : 0);
+    /* A guest that walks off the end of a buffer produces a new address every
+     * iteration, so cap the lines: the first few show the pattern, the report
+     * carries the count. The addresses themselves stay in c->unknown. */
+    if (c->noise < 32) {
+        fprintf(stderr, "vpod: unmapped %s 0x%08" PRIx32 " = 0x%08" PRIx32
+                " (pc 0x%08" PRIx32 ")\n", write ? "write" : "read", addr,
+                val, cur_cpu ? cur_cpu->r[15] : 0);
+    } else if (c->noise == 32) {
+        fprintf(stderr, "vpod: further unmapped accesses not printed\n");
+    }
+    c->noise++;
 }
 
 /* --- memory ------------------------------------------------------------ */
@@ -1494,6 +1503,10 @@ static void report(void)
         printf("vpod-classic: stopped: %s\n", m.stop_why);
     } else {
         printf("vpod-classic: still running\n");
+    }
+    if (m.noise > 32) {
+        printf("vpod-classic: %d unmapped accesses in all (%d not printed)\n",
+               m.noise, m.noise - 32);
     }
     if (m.nunknown) {
         int i;
