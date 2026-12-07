@@ -3,10 +3,12 @@
 #
 # What it proves: an entry carries a UTC timestamp, the machine and the agent;
 # the three lines (what, why, test) are recorded; a second call appends instead
-# of replacing the first; a missing argument is refused rather than written as
-# an empty entry; and a newline inside an argument cannot break the entry's
-# shape. The journal is the dated record agents rely on, so a writer that
-# silently drops or mangles an entry is worse than none.
+# of replacing the first; a missing or whitespace-only argument is refused
+# rather than written as an empty entry; a newline inside an argument cannot
+# break the entry's shape; and the stamp is UTC even when the process runs in a
+# timezone whose local date is different. The journal is the dated record
+# agents rely on, so a writer that silently drops or mangles an entry is worse
+# than none.
 #
 # Usage: sh firmware/poc/tests/test-journal.sh
 set -eu
@@ -16,8 +18,9 @@ journal="$here/../../../tools/journal"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+count=0
 fail() { echo "FAIL: $*" >&2; exit 1; }
-pass() { echo "PASS: $*"; }
+pass() { count=$((count + 1)); echo "PASS: $*"; }
 
 day=$(date -u +%Y-%m-%d)
 file="$tmp/journal/$day.md"
@@ -26,8 +29,12 @@ file="$tmp/journal/$day.md"
 if JOURNAL_ROOT="$tmp" JOURNAL_AGENT=tester sh "$journal" "only what" >/dev/null 2>&1; then
     fail "a two-argument call was accepted"
 fi
-[ ! -f "$file" ] || fail "the refused call created $file"
-pass "incomplete entry refused, nothing written"
+# Whitespace is not content: the rule exists to force a real what/why/test.
+if JOURNAL_ROOT="$tmp" JOURNAL_AGENT=tester sh "$journal" "  " "why" "test" >/dev/null 2>&1; then
+    fail "a whitespace-only line was accepted"
+fi
+[ ! -f "$file" ] || fail "a refused call created $file"
+pass "incomplete and whitespace-only entries refused, nothing written"
 
 JOURNAL_ROOT="$tmp" JOURNAL_AGENT=tester sh "$journal" \
     "first change" "because the first reason" "sh check: 1 passed" >/dev/null ||
@@ -54,4 +61,16 @@ line what" "why" "test" >/dev/null || fail "a multi-line argument failed the wri
 grep -q '^- \*\*What:\*\* multi line what$' "$file" || fail "newline was not flattened"
 pass "a newline inside an argument stays on its line"
 
-echo "test-journal: 4/4"
+# A stamp built from local time with a literal Z would carry the wrong date at
+# some hours; pick the zone whose date is opposite UTC's right now.
+if [ "$(date -u +%H)" -ge 12 ]; then tz=Etc/GMT-14; else tz=Etc/GMT+12; fi
+TZ=$tz JOURNAL_ROOT="$tmp" JOURNAL_AGENT=tester sh "$journal" \
+    "tz change" "why" "test" >/dev/null || fail "a non-UTC process timezone broke the writer"
+last=$(grep '^## ' "$file" | tail -1)
+case $last in
+    "## ${day}T"*) ;;
+    *) fail "stamp is not UTC in TZ=$tz: $last" ;;
+esac
+pass "stamp stays UTC while the process runs in $tz"
+
+echo "test-journal: $count/$count"

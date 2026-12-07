@@ -251,20 +251,25 @@ what it measured.
   first.** `usbd.log` 01:00:51 `computer connected: the guest's own USB (ipod)`
   after the 00:52 stale-switch removal, and `usb-bridge.log` serves
   READ(10)/WRITE(10) (op 0x28/0x2a). On the Mac: `disk5s2` FAT32 `IPOD` mounted
-  read-write, `iPod_Control/iTunes/iTunesDB` 21,056 B, 39 files in `Music`,
-  `Photos/`, `Videos/` and `Add-to-iPod/` empty, no `Games` or `Games_RO` yet.
-  The guest panel shows its own "Do not disconnect." screen
-  (`docs/evidence/hang-20261207/panel-mac2.png`) and `/data/podium/usb-present`
-  is `computer`. **Owner-reported and observed:** macOS shows the device only
-  after **Music** or **TV** has been opened; `AMPDeviceDiscoveryAgent` (pid 699)
-  and the two apps' cache extensions are what claim it. For the sync itself:
+  read-write, `iPod_Control/iTunes/iTunesDB` 21,056 B at 01:01 and 25,190 B at
+  01:06, 39 files in `Music`, `Photos/`, `Videos/` and `Add-to-iPod/` empty, no
+  `Games` or `Games_RO` yet. The sync in progress is **iOpenPod**'s: it added
+  `iOpenPodSysInfoAuthority`, `IC-Info.sidb`, `iOpenPod/volume-icon.png` and a
+  `.bak` set beside the library. The guest panel shows its own "Do not
+  disconnect." screen (`docs/evidence/hang-20261207/panel-mac2.png`) and
+  `/data/podium/usb-present` is `computer`. **Owner-reported:** macOS shows the
+  device only after **Music** or **TV** has been opened. Observed:
+  `AMPDeviceDiscoveryAgent` (pid 699) and the two apps' cache extensions were
+  running; which process actually makes Finder claim the device was not
+  traced, so treat the link as the owner's account, not a measurement. For the
+  sync itself:
   the 5.5G guest uses `podium-games --layout video` (its volume has no games
   directory and retailOS writes an empty `SysInfo`, so auto cannot attribute
   the model; the tool refuses rather than guess). Photos need
   `Photos/Photo Database` plus `Full Resolution/`; a folder of JPEGs alone
   lists nothing, and `firmware/poc/make-photos.py <photos> <disk>` writes both.
   Videos are listed only after `podium-library` indexes `.m4v`/`.mp4` entries
-  into iTunesDB. **New this pass:** `tools/journal` and its rule (below) and
+  into iTunesDB. **New this pass:** `tools/journal` and its rule (above) and
   `firmware/poc/tests/test-journal.sh` (4/4). **Not verified:** no game, photo
   or video has been synced or played yet - all three folders were empty at
   01:06Z while the sync was still in progress.

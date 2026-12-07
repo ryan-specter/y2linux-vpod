@@ -60,10 +60,6 @@ property of the guest OS and its crypto path, not of the copy.
 
 `podium-games` installs from the `.ipg` zip or from an already unpacked folder:
 
-A volume with neither games directory (and no `/data/podium/usb-identity`)
-cannot be attributed to a model, so `--layout auto` refuses instead of guessing;
-name the layout. The 5.5G guest this volume serves uses `video`.
-
 ```sh
 # A mounted vPod volume (disk mode, or the folder disk on the player)
 podium-games --root /Volumes/IPOD --layout classic install Zuma.ipg

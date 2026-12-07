@@ -18,10 +18,15 @@ set -eu
     echo 'usage: tools/journal "what changed" "why" "the check and result"' >&2
     exit 2
 }
-[ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] || {
-    echo "journal: all three lines are required; write 'not verified: ...' when no check ran" >&2
-    exit 2
-}
+for part in "$1" "$2" "$3"; do
+    case $part in
+        *[![:space:]]*) ;;
+        *)
+            echo "journal: all three lines are required; write 'not verified: ...' when no check ran" >&2
+            exit 2
+            ;;
+    esac
+done
 
 root=${JOURNAL_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
 day=$(date -u +%Y-%m-%d)
