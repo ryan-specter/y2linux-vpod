@@ -963,6 +963,9 @@ static void i2c_byte(struct classic *c);
 
 static uint32_t pmu_rc[256], pmu_wc[256];
 
+/* VPOD_PMU_TRACE names the first transfers to the power controller and the pc
+ * that issued them: a boot that stalls on this device is otherwise only a
+ * register count, with no address to put a watch on. */
 static void pmu_trace(const char *what, uint8_t reg, uint8_t val)
 {
     static int on = -1, n;
@@ -971,7 +974,8 @@ static void pmu_trace(const char *what, uint8_t reg, uint8_t val)
         on = getenv("VPOD_PMU_TRACE") != NULL;
     }
     if (on && n < 64) {
-        fprintf(stderr, "vpod: pmu: %s 0x%02x = 0x%02x\n", what, reg, val);
+        fprintf(stderr, "vpod: pmu: %s 0x%02x = 0x%02x at pc 0x%08" PRIx32 "\n",
+                what, reg, val, cur_cpu ? cur_cpu->r[15] : 0);
         n++;
     }
 }
@@ -3350,7 +3354,7 @@ static void report(void)
                 last = i;
             }
         }
-        printf("vpod-classic: image coverage %d of 4096 pages, highest 0x%08x\n",
+        printf("vpod-classic: code coverage %d of 4096 pages (16 MiB window), highest 0x%08x\n",
                n, last < 0 ? 0 : 0x08000000 + last * 0x1000);
     }
     /* What the guest asked the core for. Translation base 0 with control bit 0

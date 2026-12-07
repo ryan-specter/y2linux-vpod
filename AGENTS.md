@@ -290,20 +290,22 @@ what it measured.
   `IICCON[13:8] & IICSTAT2[13:8]`, raised on every write to either register so
   START and STOP are sources too; and the PMU read contract (INT1..INT6
   read-to-clear, `GPIOSTAT` `0x02`, `OOCSTAT` `0xe1`, `MBCS1` `0x00`) is
-  modelled. Measured, 5 s budget: the build before
-  this change makes **no LCD write at all** and ends in IRAM at `0x000030b8`;
-  the fixed build reaches the LCD's first-setup writes from
-  `0x080c9cac`..`0x080c9ccc` (`+0x00` `0x80000000` then `0x80100db1`, `+0x88`
-  `0x01000000`, `+0x20` `0x33`, `+0x7C` `0x804`) and services 21,333 I2C
-  interrupts in 15 s, but still 0 ATA commands, 0 panel commands, 0 pixel
-  writes. Reverting the reset value, the status bit or the PMU values one at a
+  modelled. Measured at a fixed 150,000,000-instruction
+  budget (not wall-clock, which host load moves): the build before this change
+  makes **no LCD write at all**; the fixed build reaches the LCD's first-setup
+  writes from `0x080c9cac`..`0x080c9ccc` (`+0x00` `0x80000000` then `0x80100db1`,
+  `+0x88` `0x01000000`, `+0x20` `0x33`, `+0x7C` `0x804`) and services VIC0 line
+  21 1,204 times, but still 0 ATA commands, 0 panel commands, 0 pixel writes. Reverting the reset value, the status bit or the PMU values one at a
   time still reaches the same writes, so the boot depends on the contract as a
   set and no single register is a proven gate. **The next named stall:** coverage
   is 337 of 4,096 image pages at 5 s, 15 s and 45 s -- identical, so the boot
   stops reaching new code within 5 s -- and from there it polls PMU `0x04`/
   `0x05` (INT3/INT4) and `0x52`/`0x53` (ADCC3/ADCC2) at about 57 Hz with ~870
   writes each to `0x00`..`0x03`, never progressing; forcing the ADC registers
-  to `0xff` and raising STOP as well both changed nothing. The same contract is
+  to `0xff` and raising STOP as well both changed nothing. The poll's pc is now
+  instrumented (`VPOD_PMU_TRACE` prints it): the transfers come from
+  `0x083621dc`, `0x08362340` and `0x0836261c`, the `0x08362xxx` engine module.
+  The same contract is
   in `firmware/runner/s5l8702.c` (`IICCON` `0x184`, deferred completion, line
   21, bit 4 on read), built into the deployed binary, and the player booted it
   and presented its own menu (`docs/evidence/classic-20261207/

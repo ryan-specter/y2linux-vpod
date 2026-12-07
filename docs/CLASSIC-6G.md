@@ -725,13 +725,15 @@ parts of the contract matter:
   wiped by that acknowledge, and the transfer stops for ever; the completion
   therefore lands on the next machine tick, after the batch that started it.
 
-Measured, same image and disk, 5 s budget: the build before this change makes
-**no LCD register write at all** and ends in IRAM at `0x000030b8`; the fixed
-build reaches the panel's first-setup writes from `0x080c9cac`..`0x080c9ccc`
-(`+0x00` = `0x80000000` then `0x80100db1`, `+0x88` = `0x01000000`, `+0x20` =
-`0x33`, `+0x7C` = `0x804`) and services 21,333 I2C interrupts in 15 s. It still
-issues **no ATA command, no panel command and no pixel write**, so the screen
-stays black.
+Measured at a fixed budget of 150,000,000 instructions on the same image and
+disk, so host load cannot change the answer: the build before this change makes
+**no LCD register write at all**; the fixed build reaches the panel's
+first-setup writes from `0x080c9cac`..`0x080c9ccc` (`+0x00` = `0x80000000` then
+`0x80100db1`, `+0x88` = `0x01000000`, `+0x20` = `0x33`, `+0x7C` = `0x804`) and
+services VIC0 line 21 1,204 times. It still issues **no ATA command, no panel
+command and no pixel write**, so the screen stays black. (Wall-clock counts and
+single sampled end pcs are not quoted here: `--seconds` is host-time, and the
+end pc moves between repeats of the same build.)
 
 The honest scope of that claim, measured the same way: reverting the `IICCON`
 reset value to zero, dropping the status bit from an `IICCON` read, or making
@@ -752,6 +754,11 @@ never progresses. Forcing the ADC registers to `0xff` changed nothing, and
 raising the STOP interrupt as well changed nothing, so the wait is not on a
 value this model can invent: the next step is the guest code around the poll,
 not another PMU register guess.
+
+The poll has an address now: `VPOD_PMU_TRACE` prints the pc of each transfer,
+and those transfers come from `0x083621dc`, `0x08362340` and `0x0836261c` --
+the same `0x08362xxx` module that polls the engine block. That is where the
+next session starts.
 
 The same contract is now in the device machine (`firmware/runner/s5l8702.c`):
 `IICCON` reset `0x184`, the deferred completion event in the machine tick, the
