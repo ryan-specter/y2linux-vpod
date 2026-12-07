@@ -138,13 +138,17 @@ pointer the accessor uses, `0x08a19bec`, is 0x18 bytes inside the cleared
 range, and the cleared range begins exactly 0x18 bytes before it: the
 range 0x08a19bec..0x08a19fec is 0x400 bytes, the next handoff word.
 
-So the boot behaves as if the handoff area describes a region the C
-startup must preserve, and the machine's handoff values make it clear
-that region instead. What the machine does not model is the handoff itself:
-the values a real boot ROM writes into `0x22008978..0x220089a8` before
-jumping to `0x22008968`. Supplying those (and the 0x400-byte table at
-`0x08a19bec` the ROM would leave loaded) is the smallest addition that can
-move the wall; inventing a vtable entry or a return value would not.
+That the handoff words are the cause is now disproved. A copy of the image
+with both DRAM words moved above the cleared range (`0x0A000000` and
+`0x0A000400`) still stops at instruction 151,533 reading `0x31205344`, so the
+clear's bounds do not come from them and the wall does not move with them.
+
+What is established: the guest's own startup clears the range that contains
+the table, nothing ever rebuilds the table, and the accessor then reads
+`this+0x38`. The next measurement is a read-watch on the two words that
+produce the clear's bounds at `0x22000298` (start and end, both computed at
+run time and neither present as a literal), to find the code that derives
+them; another theory would not help.
 
 Two corrections to the earlier description. The words at `0x08a19bec` are
 a table of Thumb code pointers **in the file image only**: at run time that

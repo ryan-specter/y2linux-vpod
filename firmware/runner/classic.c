@@ -1505,7 +1505,7 @@ static void report(void)
         printf("vpod-classic: still running\n");
     }
     if (m.noise > 32) {
-        printf("vpod-classic: %d unmapped accesses in all (%d not printed)\n",
+        printf("vpod-classic: %d distinct unmapped addresses (%d not printed)\n",
                m.noise, m.noise - 32);
     }
     if (m.nunknown) {
