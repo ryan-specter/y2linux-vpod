@@ -324,9 +324,19 @@ static void handle_status(int cfd)
     read_first_line(rb_path, rb_fork, sizeof(rb_fork));
     snprintf(vnc_path, sizeof(vnc_path), "%s/vnc-mode", g_state);
     read_first_line(vnc_path, vnc_mode, sizeof(vnc_mode));
-    const char *usb_mode = "mtp";
-    if (access("/run/podium-usb.disk", F_OK) == 0)
-        usb_mode = access("/run/podium-usb.id", F_OK) == 0 ? "ipod" : "disk";
+    // The port's mode is asked of the tool that owns the port, so the panel
+    // cannot report a mode the computer cannot see. It used to be derived here
+    // from a disk marker and defaulted to "mtp", which went on claiming MTP
+    // after storage was taken off the port (the default when no guest runs).
+    // podium-usb answers ipod/disk for an exported disk, guest while the
+    // guest's own stack owns the port, mtp only when storage is really linked,
+    // and none when the port carries the USB network alone.
+    char usb_mode[32] = "none";
+    const char *margv[] = { g_usb, "mode", NULL };
+    if (run_tool(NULL, out, sizeof(out), margv) == 0 && out[0]) {
+        out[strcspn(out, "\r\n")] = 0;
+        snprintf(usb_mode, sizeof(usb_mode), "%.31s", out);
+    }
 
     dprintf_err(cfd,
                 "volume\t%d\nmuted\t%d\nbrightness\t%d\nbrightness_max\t%d\n"
@@ -519,6 +529,12 @@ static void dispatch_request(int cfd, char *line)
         if (!strcmp(s, "mode") && ntok >= 3) {
             const char *m = tok[2];
             if (!strcmp(m, "mtp")) {
+                // Storage is an opt-in (podium-usb storage on|off). Choosing
+                // MTP has to turn it on as well as detach the disk, or the
+                // panel would select MTP and then report `none` from the port.
+                char sink[256];
+                const char *son[] = { g_usb, "storage", "on", NULL };
+                run_tool(NULL, sink, sizeof(sink), son);
                 const char *av[] = { g_usb, "desktop-off", NULL };
                 forward_tool(cfd, NULL, av);
             } else if (!strcmp(m, "ipod") || !strcmp(m, "disk")) {

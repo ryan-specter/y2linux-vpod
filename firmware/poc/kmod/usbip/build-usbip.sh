@@ -59,11 +59,22 @@ echo "$UDEV_SHA  libudev-zero-$UDEV_VER.tar.gz" | sha256sum -c
 [ -d "libudev-zero-$UDEV_VER" ] || tar xf "libudev-zero-$UDEV_VER.tar.gz"
 (
 	cd "libudev-zero-$UDEV_VER"
+	# libudev-zero enumerates only /sys/dev/block and /sys/dev/char
+	# (udev_enumerate.c, udev_enumerate_scan_devices), i.e. devices with a
+	# device number. A UDC has none, so `usbipd --device` (which matches
+	# subsystem "udc") listed no vUDC and every attach of usbip-vudc.0 got
+	# "Device not found". Add the udc class as a third root; entries there are
+	# symlinks, which udev_device_new_from_syspath() resolves with realpath().
+	# Idempotent: an already-patched tree is left alone.
+	grep -q '"/sys/class/udc"' udev_enumerate.c ||
+		sed -i 's|{ "/sys/dev/block", "/sys/dev/char", NULL }|{ "/sys/dev/block", "/sys/dev/char", "/sys/class/udc", NULL }|' udev_enumerate.c
+	grep -q '"/sys/class/udc"' udev_enumerate.c
 	make libudev.a CC="${PREFIX}gcc"
 )
 
 # Space-free staging for both the dependency and the kernel's usbip tools.
-S=/tmp/vpod-usbip
+# Honour TMPDIR: /tmp is a RAM tmpfs here and can be full. Must be space-free.
+S=${TMPDIR:-/tmp}/vpod-usbip
 rm -rf "$S"
 mkdir -p "$S/deps/include" "$S/deps/lib" "$S/build"
 ln -sf "$WORK/libudev-zero-$UDEV_VER/udev.h" "$S/deps/include/libudev.h"

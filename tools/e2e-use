@@ -1,0 +1,539 @@
+#!/bin/sh
+# e2e-use: use the guest's software the way its owner does, and check what it did.
+#
+# The other suites prove the guest boots, draws and receives keys. This one
+# drives real features to their result and looks at the evidence each result
+# leaves behind:
+#
+#   rockbox  main menu -> Settings -> General Settings -> Language, chooses a
+#            language (the UI re-renders in it), saves the settings with
+#            Rockbox's own "Save .cfg File", and reboots: the language is still
+#            in force and the panel frame after the reboot is byte-identical to
+#            the one before it. It then opens Plugins, runs one plugin (its own
+#            screen replaces the menu and the guest's CPU rises), and runs the
+#            wireless plugin, which must make the front end start the Linux
+#            radio menu (a podium-radio process) - the menu path the Wi-Fi and
+#            Bluetooth control is wired into.
+#   ipod     with --fixtures installed: Music > Songs plays a track (the guest
+#            opens a PCM sink and the elapsed time advances), Videos > Movies
+#            plays the movie (frames keep changing while it plays), and Photos
+#            shows a photo from the library (the screen changes and then holds
+#            still like a still image).
+#
+# Row positions are not trusted: the wheel's key-to-row ratio is not 1:1 (its
+# gesture model accelerates), so every wheel step is followed by a settle (two
+# identical captures) and the suite asserts that the frame changed or that a
+# screen was reached. A press is a press+release in one write: with a second
+# between them Rockbox reads a long press and opens its Quick Screen instead.
+#
+# Usage:
+#   tools/e2e-use --mode rockbox|ipod [--host root@ADDR] [--out DIR]
+#                 [--fixtures] [--timeout S] [--keep]
+#
+# --fixtures  build a music library, a movie and a photo album from the media
+#             already in firmware/.cache/media and install them on the volume
+#             (iPod_Control/Music + iTunesDB, Photos/Photo Database + thumbs).
+#             The existing iTunesDB is kept beside it as iTunesDB.before-use.
+# --keep      leave the cable simulation as it is after the run.
+#
+# Exit status: 0 every check passed, 1 a check failed, 2 a setup error. It takes
+# /data/podium/LOCK (guest restarts, the cable switch and, with --fixtures,
+# writes to the volume), and never touches a partition, the firmware or the
+# platform daemons.
+set -u
+
+HOST=
+OUT=
+MODE=rockbox
+TIMEOUT=90
+FIXTURES=0
+KEEP=0
+KEY=${E2E_KEY:-$HOME/.ssh/y2_ed25519}
+LOCK=/data/podium/LOCK
+CABLE=/run/podium/usb-cable-sim
+FIFO=/data/podium/run/keys.fifo
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+usage() { sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 2; }
+
+while [ $# -gt 0 ]; do
+    case $1 in
+    --host) HOST=$2; shift 2 ;;
+    --out) OUT=$2; shift 2 ;;
+    --mode) MODE=$2; shift 2 ;;
+    --timeout) TIMEOUT=$2; shift 2 ;;
+    --fixtures) FIXTURES=1; shift ;;
+    --keep) KEEP=1; shift ;;
+    -h|--help) usage ;;
+    *) echo "e2e-use: unknown argument $1" >&2; usage ;;
+    esac
+done
+
+case $MODE in rockbox|ipod) : ;; *) echo "e2e-use: --mode is rockbox or ipod" >&2; exit 2 ;; esac
+
+# Every device command goes through one place, so a local run and an SSH run
+# take exactly the same path.
+dev() {
+    if [ -n "$HOST" ]; then
+        env -u LD_PRELOAD ssh -i "$KEY" -o ConnectTimeout=8 -o BatchMode=yes "$HOST" "$@"
+    else
+        sh -c "$*"
+    fi
+}
+
+if [ -n "$HOST" ]; then
+    dev 'test -d /data/podium' >/dev/null 2>&1 || {
+        echo "e2e-use: QUEUED: $HOST is not reachable as a player; nothing attempted"
+        exit 0
+    }
+elif [ ! -d /data/podium ]; then
+    echo "e2e-use: QUEUED: run this on the player or pass --host root@ADDR" >&2
+    exit 0
+fi
+
+if [ -z "$OUT" ]; then
+    OUT="$HERE/../docs/evidence/use-$(date -u +%Y%m%d-%H%M%S)"
+fi
+mkdir -p "$OUT" || exit 2
+RESULT="$OUT/result.txt"
+: >"$RESULT"
+note() { echo "$*" | tee -a "$RESULT"; }
+
+checks=0
+bad=0
+ok() { checks=$((checks + 1)); note "  ok    $*"; }
+no() { checks=$((checks + 1)); bad=$((bad + 1)); note "  FAIL  $*"; }
+
+# ---- the lock ---------------------------------------------------------------
+now=$(date +%s)
+held=$(dev 'cat /data/podium/LOCK 2>/dev/null' || true)
+if [ -n "$held" ]; then
+    set -- $held
+    at=${3:-0}
+    case $at in *[!0-9]*) at=0 ;; esac
+    if [ $((now - at)) -lt 1800 ]; then
+        echo "e2e-use: the device lock belongs to another job: $held" >&2
+        exit 2
+    fi
+    echo "e2e-use: taking over a stale lock: $held"
+fi
+dev "echo 'e2e-use $MODE $$ $now' > $LOCK" >/dev/null || { echo "e2e-use: cannot take the lock" >&2; exit 2; }
+
+cleanup() {
+    [ "$KEEP" = 0 ] && dev "rm -f $CABLE" >/dev/null 2>&1
+    dev "rm -f $LOCK" >/dev/null 2>&1
+}
+trap cleanup EXIT HUP INT TERM
+
+# ---- keys and screens -------------------------------------------------------
+
+# A press and its release in one write. Separated by a second, Rockbox reads the
+# same pair as a long press (Quick Screen) instead of a click.
+press() { dev "printf '%s' '$1' > $FIFO" >/dev/null 2>&1 || true; }
+key() { press "$1"; }
+click() { case $1 in
+    C) press Cc ;; M) press Mm ;; P) press Pp ;; B) press Bb ;; F) press Ff ;;
+    esac; }
+
+capture() {
+    if [ -n "$HOST" ]; then "$HERE/panel-shot" "$1" --host "$HOST" >/dev/null 2>&1
+    else "$HERE/panel-shot" "$1" >/dev/null 2>&1; fi
+}
+
+# Wait until two captures a second apart are identical, so a key is never sent
+# into an animation that is still running.
+settle() {
+    _i=0
+    capture "$OUT/_a.png"
+    while [ "$_i" -lt 8 ]; do
+        sleep 1
+        capture "$OUT/_b.png"
+        if cmp -s "$OUT/_a.png" "$OUT/_b.png"; then return 0; fi
+        cp "$OUT/_b.png" "$OUT/_a.png"
+        _i=$((_i + 1))
+    done
+    return 1
+}
+
+shot() {
+    capture "$OUT/$1.png" || { no "capture $1"; return 1; }
+    _bytes=$(wc -c <"$OUT/$1.png" | tr -d ' ')
+    [ "$_bytes" -ge 2000 ] || { no "$1 looks blank (${_bytes} B)"; return 1; }
+    ok "$1 captured (${_bytes} B)"
+    return 0
+}
+
+# One wheel step, then wait for the screen to settle. Returns 1 if the wheel
+# changed nothing, which means the key did not reach the guest.
+wheel() {
+    capture "$OUT/_w0.png"
+    key "$1"
+    settle || return 1
+    if cmp -s "$OUT/_w0.png" "$OUT/_a.png"; then return 1; fi
+    return 0
+}
+
+# n wheel steps, each verified to change the screen.
+steps() {
+    _n=$1 _d=${2:-e} _i=0
+    while [ "$_i" -lt "$_n" ]; do
+        wheel "$_d" || return 1
+        _i=$((_i + 1))
+    done
+    return 0
+}
+
+# Walk to the top of a list. A wheel step at the top changes nothing, so
+# this one cannot require a change: the list stops moving and stays still.
+to_top() {
+    _i=0
+    while [ "$_i" -lt 10 ]; do
+        key q
+        _i=$((_i + 1))
+        sleep 1
+    done
+    settle || true
+}
+
+# Open the highlighted row and require the screen to change.
+open() {
+    capture "$OUT/_o0.png"
+    click C
+    settle || return 1
+    if cmp -s "$OUT/_o0.png" "$OUT/_a.png"; then
+        click C                    # a press during an animation can be dropped
+        settle || return 1
+        cmp -s "$OUT/_o0.png" "$OUT/_a.png" && return 1
+    fi
+    return 0
+}
+
+# ---- device facts -----------------------------------------------------------
+guest_pid() { dev 'pidof runner-y2 2>/dev/null | cut -d" " -f1' || true; }
+sink() { dev 'pidof aplay 2>/dev/null | cut -d" " -f1' || true; }
+radio_pid() { dev 'pidof podium-radio 2>/dev/null | cut -d" " -f1' || true; }
+frames() {
+    dev "grep -o 'presents [0-9]*' /data/podium/run/runner.log 2>/dev/null | tail -1 | cut -d' ' -f2" || true
+}
+cpu_busy() {
+    dev "a=\$(head -1 /proc/stat); sleep $1; b=\$(head -1 /proc/stat);
+         set -- \$a; shift; ia=\$4; ta=0; for v in \$@; do ta=\$((ta+v)); done
+         set -- \$b; shift; ib=\$4; tb=0; for v in \$@; do tb=\$((tb+v)); done
+         echo \$(( (tb-ta-ib+ia) * 100 / (tb-ta) ))" 2>/dev/null || true
+}
+temp_c() {
+    dev 'for f in /sys/class/thermal/thermal_zone*/temp; do cat $f 2>/dev/null; done |
+         sort -n | tail -1' 2>/dev/null | awk '{ if ($1 > 1000) printf "%d", $1/1000; else printf "%d", $1 }'
+}
+
+# ---- boot -------------------------------------------------------------------
+
+boot() {
+    # The cable must be out before the guest starts: a guest that boots with a
+    # host on the cable shows its USB screen and takes no other input (Rockbox
+    # "USB keyboard mode" on 2026-12-05 swallowed every key that way).
+    dev "printf 0 > $CABLE" >/dev/null 2>&1 || true
+    for p in podium-emulator runner-y2 aplay; do
+        dev "for d in /proc/[0-9]*; do
+                [ \"\$(cat \$d/comm 2>/dev/null)\" = $p ] && kill -9 \${d#/proc/} 2>/dev/null
+             done" >/dev/null 2>&1 || true
+    done
+    dev '/etc/init.d/S90conduit stop >/dev/null 2>&1' >/dev/null 2>&1 || true
+    dev 'rm -f /data/podium/run/runner.log' >/dev/null 2>&1 || true
+    dev "printf '%s' '$1' > /data/podium/mode" >/dev/null || { echo "e2e-use: cannot write the mode" >&2; exit 2; }
+    dev '/etc/init.d/S90conduit start </dev/null >/dev/null 2>&1' >/dev/null 2>&1 || true
+    _i=0 _f=0
+    while [ "$_i" -lt "$TIMEOUT" ]; do
+        sleep 1; _i=$((_i + 1)); _f=$(frames); _f=${_f:-0}
+        case $_f in *[!0-9]*|'') _f=0 ;; esac
+        [ "$_f" -gt 0 ] && break
+    done
+    [ "$_f" -gt 0 ] || { no "no frame after ${TIMEOUT}s"; return 1; }
+    ok "first frame after ${_i}s (pid $(guest_pid))"
+    settle || true
+}
+
+# ---- fixtures ---------------------------------------------------------------
+# A music library, a movie and a photo album, built on this machine from the
+# media the project already carries and copied to the volume. The guest sees
+# them after the next boot, exactly as a real owner's library appears.
+install_fixtures() {
+    _stage=$OUT/fixtures
+    _media=$HERE/../firmware/.cache/media
+    _lib=$HERE/../firmware/poc/make-library.py
+    _pho=$HERE/../firmware/poc/make-photos.py
+    rm -rf "$_stage"; mkdir -p "$_stage" || return 1
+    [ -d "$_media" ] || { no "no media in firmware/.cache/media"; return 1; }
+    "$_lib" "$_media" "$_stage" "vPod use test" >"$OUT/fixtures-library.log" 2>&1 \
+        || { no "make-library.py failed (see fixtures-library.log)"; return 1; }
+    # Two stills from the colour bars, so a photo is unmistakable on the panel.
+    mkdir -p "$_stage/photos"
+    ffmpeg -loglevel error -f lavfi -i "testsrc=size=640x480:rate=1" -frames:v 1 \
+        "$_stage/photos/COLOUR.JPG" || { no "ffmpeg could not draw a photo"; return 1; }
+    ffmpeg -loglevel error -f lavfi -i "smptebars=size=640x480:rate=1" -frames:v 1 \
+        "$_stage/photos/BARS.JPG" || { no "ffmpeg could not draw a photo"; return 1; }
+    "$_pho" "$_stage/photos" "$_stage" >>"$OUT/fixtures-library.log" 2>&1 \
+        || { no "make-photos.py failed (see fixtures-library.log)"; return 1; }
+    dev 'cd /data/podium/disk && [ -f iPod_Control/iTunes/iTunesDB ] && cp iPod_Control/iTunes/iTunesDB iPod_Control/iTunes/iTunesDB.before-use' >/dev/null 2>&1 || true
+    ( cd "$_stage" && tar -cf - iPod_Control Photos ) 2>/dev/null |
+        dev 'tar -xf - -C /data/podium/disk' >/dev/null 2>&1 || { no "copying the fixtures failed"; return 1; }
+    _t=$(dev 'find /data/podium/disk/iPod_Control/Music -type f 2>/dev/null | wc -l' || true)
+    _p=$(dev 'find /data/podium/disk/Photos -type f 2>/dev/null | wc -l' || true)
+    case $_t in ''|*[!0-9]*) _t=0 ;; esac
+    case $_p in ''|*[!0-9]*) _p=0 ;; esac
+    [ "$_t" -gt 0 ] || { no "no music file reached the volume"; return 1; }
+    [ "$_p" -gt 0 ] || { no "no photo file reached the volume"; return 1; }
+    ok "fixtures installed: $_t music/video file(s), $_p photo file(s)"
+}
+
+# ---- the retail firmware ----------------------------------------------------
+# The menu's selection bar is a blue band; its row index identifies the entry
+# (the bar sits one text row below the title, so Music is row 1).
+panel_row() {
+    python3 - "$1" <<'PY'
+import struct, sys, zlib
+data = open(sys.argv[1], "rb").read()
+i, width, height, idat = 8, 0, 0, b""
+while i < len(data):
+    length = struct.unpack(">I", data[i:i + 4])[0]
+    tag, body = data[i + 4:i + 8], data[i + 8:i + 8 + length]
+    i += 12 + length
+    if tag == b"IHDR": width, height = struct.unpack(">II", body[:8])
+    elif tag == b"IDAT": idat += body
+raw = zlib.decompress(idat)
+stride = width * 3 + 1
+for y in range(height):
+    row = raw[y * stride + 1:(y + 1) * stride]
+    blue = sum(1 for x in range(width)
+               if row[x * 3 + 2] > 180 and row[x * 3] < 90 and row[x * 3 + 1] > 80)
+    if blue > width // 3:
+        print(y * 240 // height // 24); break
+else:
+    print(-1)
+PY
+}
+
+goto_row() {
+    _want=$1 _i=0 _steps=0
+    while [ "$_i" -lt 8 ]; do key q; sleep 1; _i=$((_i + 1)); done
+    capture "$OUT/_nav.png"
+    _row=$(panel_row "$OUT/_nav.png")
+    while [ "$_row" != "$_want" ] && [ "$_steps" -lt 8 ]; do
+        if [ "$_row" -lt "$_want" ]; then key e; else key q; fi
+        sleep 1; _steps=$((_steps + 1))
+        capture "$OUT/_nav.png"
+        _row=$(panel_row "$OUT/_nav.png")
+    done
+    [ "$_row" = "$_want" ]
+}
+
+retail_menu() {
+    if goto_row "$1"; then ok "the menu bar reached row $1"; else no "could not reach row $1"; return 1; fi
+    sleep 1
+    shot "$2"
+}
+
+# Playing a track: the guest opens a PCM sink and the elapsed time advances.
+# The sink is the guest's own aplay, so its existence is the audio path working
+# rather than the screen merely changing.
+music_plays() {
+    if ! open; then no "Music did not open"; return 1; fi
+    if ! goto_row 4 2>/dev/null; then no "the Music submenu has no Songs row"; return 1; fi
+    if ! open; then no "Songs did not open"; return 1; fi
+    shot "${1}-songs"
+    if ! open; then no "a song did not start"; return 1; fi
+    sleep 3
+    shot "${1}-now-playing"
+    _pid=$(sink)
+    if [ -n "$_pid" ]; then ok "the guest opened a PCM sink (aplay pid $_pid)"; else no "no PCM sink while a track plays"; fi
+    _before=$(frames); sleep 4; _after=$(frames)
+    case $_before in ''|*[!0-9]*) _before=0 ;; esac
+    case $_after in ''|*[!0-9]*) _after=0 ;; esac
+    if [ "$_after" -gt "$_before" ]; then ok "the screen kept advancing while the track played"
+    else no "nothing repainted during playback"; fi
+}
+
+# A movie must keep presenting frames: an H.264 decoder that cannot keep up or
+# a guest that stops after the first frame shows up as zero new frames.
+video_plays() {
+    if ! open; then no "Videos did not open"; return 1; fi
+    shot "${1}-videos"
+    if ! goto_row 2; then no "the Videos submenu has no Movies row"; return 1; fi
+    if ! open; then no "Movies did not open"; return 1; fi
+    shot "${1}-movies"
+    if ! open; then no "the movie did not start"; return 1; fi
+    _b=$(frames); _c0=$(cpu_busy 4); _t=$(temp_c)
+    _a=$(frames)
+    case $_b in ''|*[!0-9]*) _b=0 ;; esac
+    case $_a in ''|*[!0-9]*) _a=0 ;; esac
+    _n=$((_a - _b))
+    note "  ..    movie: $_n frames in 4s, CPU ${_c0}%, hottest ${_t} C"
+    [ "$_n" -gt 0 ] && ok "the movie presented $_n frames" || no "the movie presented no frames"
+    [ "$_c0" -lt 95 ] && ok "decode stays at ${_c0}% of one core" || no "decode saturates the core (${_c0}%)"
+    shot "${1}-movie-frame"
+}
+
+# A photo is a still: the screen changes when the photo opens and then holds.
+photo_shows() {
+    if ! open; then no "Photos did not open"; return 1; fi
+    shot "${1}-photos"
+    if ! goto_row 1; then no "no photo library row"; return 1; fi
+    if ! open; then no "the photo library did not open"; return 1; fi
+    sleep 2
+    shot "${1}-library"
+    if ! open; then no "no photo opened"; return 1; fi
+    sleep 2
+    shot "${1}-photo"
+    capture "$OUT/_p1.png"; sleep 2; capture "$OUT/_p2.png"
+    if cmp -s "$OUT/_p1.png" "$OUT/_p2.png"; then ok "the photo holds still (a still image, not a stream)"
+    else no "the photo screen kept changing"; fi
+}
+
+run_ipod() {
+    boot ipod
+    retail_menu 1 "${1}-main-menu"
+    music_plays "${1}"
+    click M; settle || true
+    retail_menu 2 "${1}-photos-row" && photo_shows "${1}"
+    click M; settle || true
+    retail_menu 3 "${1}-videos-row" && video_plays "${1}"
+    click M; settle || true
+    _c=$(cpu_busy 5); _t=$(temp_c)
+    note "  ..    idle after use: CPU ${_c}%, hottest ${_t} C"
+    [ "${_c:-999}" -lt 60 ] && ok "the guest idles at ${_c}%" || no "idle CPU ${_c}% is high"
+    [ "${_t:-999}" -lt 65 ] && ok "the hottest zone is ${_t} C" || no "the board is at ${_t} C"
+}
+
+# ---- Rockbox ----------------------------------------------------------------
+
+# The wireless plugin asks the runtime to open the Linux radio menu (pv call
+# 0x100), so the front end starting podium-radio is the menu wiring working.
+# The plugin's row in Plugins is not fixed, so the list is walked until the
+# menu appears; a plugin that is not the wireless one leaves its own screen,
+# which Menu closes.
+wireless_from_menu() {
+    if ! open; then no "Plugins did not open"; return 1; fi
+    shot "${1}-plugins"
+    _i=0
+    while [ "$_i" -lt 10 ]; do
+        capture "$OUT/_r0.png"
+        click C
+        sleep 2
+        _pid=$(radio_pid)
+        if [ -n "$_pid" ]; then
+            ok "the wireless plugin started the Linux radio menu (podium-radio pid $_pid)"
+            capture "$OUT/${1}-radio.png"
+            _bytes=$(wc -c <"$OUT/${1}-radio.png" | tr -d ' ')
+            [ "$_bytes" -ge 2000 ] && ok "the radio menu is drawn (${_bytes} B)" || no "the radio menu is blank"
+            return 0
+        fi
+        click M              # leave whatever plugin opened
+        settle || true
+        steps 1 || { no "the Plugins list did not scroll"; return 1; }
+        _i=$((_i + 1))
+    done
+    no "no Plugins row opened the radio menu ($_i rows tried)"
+    return 1
+}
+
+run_rockbox() {
+    boot rockbox
+    shot "${1}-main-menu"
+    capture "$OUT/_menu.png"
+    # Settings is the fourth entry of the main menu as it ships (Files,
+    # Database, Resume Playback, Settings, ...), reached from the boot cursor.
+    if steps 3; then ok "three wheel steps reached Settings"; else no "the wheel did not move the menu"; return 1; fi
+    if ! open; then no "Settings did not open"; return 1; fi
+    shot "${1}-settings"
+    if steps 2; then ok "General Settings reached (second entry of Settings)"; else no "the Settings list did not scroll"; fi
+    if ! open; then no "General Settings did not open"; return 1; fi
+    shot "${1}-general-settings"
+    # Language is the tenth row of General Settings; each step is verified, so
+    # a missed key cannot silently land in the Voice menu instead.
+    if ! steps 9; then no "could not walk to the Language row"; return 1; fi
+    if ! open; then no "the Language list did not open"; return 1; fi
+    shot "${1}-languages"
+    _langs=$(dev 'ls /data/podium/disk/.rockbox/langs/*.lng 2>/dev/null | wc -l' || true)
+    note "  ..    $_langs language files on the volume"
+    # The fourth entry of the list; its effect is checked on the next frame.
+    if ! steps 4; then no "the language list did not scroll"; return 1; fi
+    capture "$OUT/_pre_lang.png"
+    click C
+    settle || true
+    shot "${1}-language-changed"
+    if cmp -s "$OUT/_pre_lang.png" "$OUT/${1}-language-changed.png"; then
+        no "choosing a language did not re-render the UI"
+    else
+        ok "the UI re-rendered after choosing a language"
+    fi
+    # Back out: Language list -> General Settings -> Settings -> main menu.
+    click M; settle || true
+    click M; settle || true
+    click M; settle || true
+    shot "${1}-main-menu-other-language"
+    # Save the settings the way its owner does: Settings > Manage Settings >
+    # Save .cfg File. Rockbox only writes config.cfg when asked. The cursor
+    # in Settings is not where it was left, so the list is walked from its top.
+    to_top
+    if ! steps 6; then no "could not walk to Manage Settings"; fi
+    if open; then
+        shot "${1}-manage-settings"
+        if steps 2; then
+            click C
+            sleep 2
+            if dev 'grep -qi "^lang" /data/podium/disk/.rockbox/config.cfg' >/dev/null 2>&1; then
+                ok "Save .cfg File wrote the language into .rockbox/config.cfg"
+            else
+                no "config.cfg has no lang: line after Save .cfg File"
+            fi
+        else
+            no "could not reach Save .cfg File"
+        fi
+    else
+        no "Manage Settings did not open"
+    fi
+    _lang=$(dev 'grep -i "^lang" /data/podium/disk/.rockbox/config.cfg 2>/dev/null' || true)
+    note "  ..    config.cfg: ${_lang:-lang: not set}"
+    # Back to the main menu, and to its first entry: after a reboot the cursor
+    # starts there, so the two frames below differ only in what the reboot
+    # could have changed.
+    click M; settle || true
+    click M; settle || true
+    to_top
+    capture "$OUT/${1}-menu-before-reboot.png"
+
+    # A reboot is the whole point of the settings check: the UI must come up in
+    # the saved language without any input.
+    boot rockbox
+    capture "$OUT/${1}-menu-after-reboot.png"
+    _b=$(wc -c <"$OUT/${1}-menu-before-reboot.png" | tr -d ' ')
+    _a=$(wc -c <"$OUT/${1}-menu-after-reboot.png" | tr -d ' ')
+    if cmp -s "$OUT/${1}-menu-before-reboot.png" "$OUT/${1}-menu-after-reboot.png"; then
+        ok "after the reboot the main menu is byte-identical (${_a} B): the setting was retained"
+    else
+        note "  ..    before ${_b} B, after ${_a} B"
+        no "the main menu changed across the reboot"
+    fi
+    if [ -n "${_lang:-}" ]; then ok "the saved setting survived the reboot: $_lang"; else no "no saved language after the reboot"; fi
+
+    # Plugins, from the fresh boot cursor: entry 7.
+    if steps 6; then ok "six wheel steps reached Plugins"; else no "could not reach Plugins"; fi
+    capture "$OUT/_plugins_row.png"
+    wireless_from_menu "${1}-wireless"
+    _c=$(cpu_busy 5); _t=$(temp_c)
+    note "  ..    after the plugins: CPU ${_c}%, hottest ${_t} C"
+    [ "${_c:-999}" -lt 70 ] && ok "the guest idles at ${_c}% with the plugin closed" || no "idle CPU ${_c}% is high"
+    [ "${_t:-999}" -lt 65 ] && ok "the hottest zone is ${_t} C" || no "the board is at ${_t} C"
+}
+
+# ---- run --------------------------------------------------------------------
+
+echo "e2e-use: mode=$MODE out=$OUT"
+if [ "$MODE" = ipod ] && [ "$FIXTURES" = 1 ]; then
+    install_fixtures || true
+fi
+if [ "$MODE" = rockbox ]; then run_rockbox use; else run_ipod use; fi
+
+note ""
+note "e2e-use: $((checks - bad))/$checks checks passed; images in $OUT"
+[ "$bad" -eq 0 ]

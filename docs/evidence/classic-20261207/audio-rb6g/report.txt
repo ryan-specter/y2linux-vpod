@@ -1,0 +1,9 @@
+audio-mic-check  -
+capture      docs/evidence/classic-20261207/audio-rb6g/capture.wav (8 s, 44100 Hz, 2 ch, 16 bit)
+output level 15% (re-applied every second while recording)
+level        RMS -41.5 dBFS, peak -23.1 dBFS
+flatness     0.117 (1.0 is white noise, music is far below)
+peak/median  33.8 (music peaks somewhere, hiss does not)
+clipping     0.000% of samples at full scale
+dropouts     0 over 8 s, longest 0 ms
+verdict      music (very quiet; raise the device a little for the next check)

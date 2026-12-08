@@ -41,6 +41,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include "fwguard.h"
@@ -87,6 +88,16 @@
 #define SCSI_READ_16            0x88U
 #define SCSI_WRITE_16           0x8AU
 #define SCSI_SERVICE_ACTION_IN  0x9EU
+#define SCSI_ATA_PASS_THROUGH_12 0xA1U
+#define SCSI_ATA_PASS_THROUGH_16 0x85U
+
+/* ATA commands a sync host may send through SAT for drive health. */
+#define ATA_IDENTIFY_DEVICE     0xECU
+#define ATA_SMART               0xB0U
+#define ATA_SMART_READ_DATA     0xD0U
+#define ATA_SMART_READ_LOG      0xD5U
+#define ATA_SMART_RETURN_STATUS 0xDAU
+#define ATA_SMART_EXEC_OFFLINE  0xD4U
 
 /* SCSI Sense Keys and ASC/ASCQ pairs */
 #define SK_NO_SENSE             0x00U
@@ -146,6 +157,9 @@ typedef struct {
     uint64_t protect_blocks;
     int      ejected;
     int      prevented;
+    /* 1 when the volume's iTunesPrefs allows a host to mount it. Unknown
+     * (an HFS+ image, or no prefs file) stays 1, as a real iPod does. */
+    int      disk_use;
     uint8_t  sense_key;
     uint8_t  sense_asc;
     uint8_t  sense_ascq;
@@ -388,6 +402,391 @@ static size_t checkpoint_page_count(const msc_ctx_t *ctx) {
     return n;
 }
 
+/* Read a little-endian 16-bit field. */
+static inline uint16_t le16_rd(const uint8_t *p) {
+    return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
+}
+
+/* Write a little-endian 16-bit field. */
+static inline void put_le16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+/* Read exactly count bytes at off, retrying EINTR, without a LUN helper yet. */
+static ssize_t image_pread_all(int fd, void *buf, size_t count, uint64_t off) {
+    uint8_t *p = (uint8_t *)buf;
+    size_t done = 0;
+    while (done < count) {
+        ssize_t n = pread(fd, p + done, count - done, (off_t)(off + done));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return done ? (ssize_t)done : n;
+        done += (size_t)n;
+    }
+    return (ssize_t)done;
+}
+
+/*
+ * True when the 512-byte sector at off is a FAT32 boot sector. The BPB's
+ * file-system type is only a hint on FAT16/12, so the cluster count and the
+ * 0x55AA signature are checked as well.
+ */
+static int fat32_boot_at(int fd, uint64_t off) {
+    uint8_t b[512];
+    if (image_pread_all(fd, b, sizeof(b), off) != (ssize_t)sizeof(b)) return 0;
+    if (b[510] != 0x55 || b[511] != 0xAA) return 0;
+    if (memcmp(b + 0x52, "FAT32", 5) != 0) return 0;
+    uint32_t fat_sz = le32_rd(b + 0x24);
+    uint32_t total = le32_rd(b + 0x20);
+    return fat_sz != 0 && total != 0;
+}
+
+/*
+ * Byte offset of the FAT32 data volume in a whole-disk image. A bare FAT32
+ * volume starts at zero. An MBR is tried in 512-byte and then 4 KiB units,
+ * because the Classic's own MBR counts 4 KiB device blocks. Returns -1 when
+ * there is no FAT32 volume (an HFS+ disk, for example).
+ */
+static int64_t fat32_volume_offset(int fd, uint64_t bytes) {
+    if (fat32_boot_at(fd, 0)) return 0;
+
+    uint8_t mbr[512];
+    if (image_pread_all(fd, mbr, sizeof(mbr), 0) != (ssize_t)sizeof(mbr)) return -1;
+    if (mbr[510] != 0x55 || mbr[511] != 0xAA) return -1;
+    for (int i = 0; i < 4; i++) {
+        const uint8_t *e = mbr + 446 + i * 16;
+        if (e[4] != 0x0B && e[4] != 0x0C) continue;
+        uint64_t start = le32_rd(e + 8);
+        for (uint64_t unit = 512; unit <= 4096; unit *= 8) {
+            uint64_t off = start * unit;
+            if (off + 512 <= bytes && fat32_boot_at(fd, off)) return (int64_t)off;
+        }
+    }
+    return -1;
+}
+
+/* FAT32 directory entry fields used by the read-only prefs lookup. */
+#define FAT_ATTR_LFN 0x0FU
+#define FAT_ATTR_DIR 0x10U
+
+/* Follow one FAT32 cluster-chain entry; 0 means end, -1 means damage. */
+static int32_t fat32_next(int fd, uint64_t fat_base, uint32_t cluster) {
+    uint8_t b[4];
+    if (image_pread_all(fd, b, sizeof(b), fat_base + (uint64_t)cluster * 4) !=
+        (ssize_t)sizeof(b)) return -1;
+    uint32_t v = le32_rd(b) & 0x0FFFFFFFU;
+    if (v >= 0x0FFFFFF8U) return 0;
+    if (v < 2 || v >= 0x0FFFFFF7U) return -1;
+    return (int32_t)v;
+}
+
+/* Copy one VFAT long-name entry into the caller's UTF-8/ASCII buffer. */
+static void fat32_lfn_piece(const uint8_t *de, char *lfn, size_t cap) {
+    size_t seq = (size_t)(de[0] & 0x1FU);
+    if (!seq) return;
+    size_t pos = (seq - 1U) * 13U;
+    static const uint8_t offs[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
+    for (size_t i = 0; i < 13; i++) {
+        uint16_t w = le16_rd(de + offs[i]);
+        if (w == 0) break;
+        if (pos + i < cap - 1 && w < 0x80) lfn[pos + i] = (char)w;
+    }
+}
+
+/*
+ * Find one name in a FAT32 directory. On success returns 1 and fills the
+ * entry's first cluster and size; returns 0 for no such name, -1 for an
+ * unreadable chain. Names are compared case-insensitively, as VFAT does.
+ */
+static int fat32_find_in_dir(int fd, uint64_t data_base, uint32_t bps,
+                             uint32_t spc, uint64_t fat_base, uint32_t first,
+                             const char *name, uint32_t *out_cluster,
+                             uint32_t *out_size, int *out_is_dir) {
+    uint32_t cluster = first;
+    size_t cluster_bytes = (size_t)bps * spc;
+    uint8_t *buf = malloc(cluster_bytes);
+    char lfn[256];
+    size_t lfn_len = 0;
+    int found_lfn = 0;
+    if (!buf) return -1;
+
+    while (cluster >= 2) {
+        uint64_t off = data_base + (uint64_t)(cluster - 2) * cluster_bytes;
+        if (image_pread_all(fd, buf, cluster_bytes, off) != (ssize_t)cluster_bytes) {
+            free(buf);
+            return -1;
+        }
+        for (size_t pos = 0; pos + 32 <= cluster_bytes; pos += 32) {
+            const uint8_t *de = buf + pos;
+            if (de[0] == 0x00) { free(buf); return 0; }
+            if (de[0] == 0xE5) {
+                memset(lfn, 0, sizeof(lfn));
+                lfn_len = 0;
+                found_lfn = 0;
+                continue;
+            }
+            uint8_t attr = de[11];
+            if ((attr & 0x3FU) == FAT_ATTR_LFN) {
+                if (de[0] & 0x40U) {
+                    memset(lfn, 0, sizeof(lfn));
+                    lfn_len = 0;
+                }
+                fat32_lfn_piece(de, lfn, sizeof(lfn));
+                size_t end = (size_t)((de[0] & 0x1FU) - 1U) * 13U + 13U;
+                if (end > lfn_len) lfn_len = end > sizeof(lfn) - 1 ? sizeof(lfn) - 1 : end;
+                found_lfn = 1;
+                continue;
+            }
+
+            char short_name[13];
+            size_t si = 0;
+            for (size_t i = 0; i < 8 && de[i] != ' '; i++) short_name[si++] = (char)de[i];
+            if (de[8] != ' ') {
+                short_name[si++] = '.';
+                for (size_t i = 8; i < 11 && de[i] != ' '; i++) short_name[si++] = (char)de[i];
+            }
+            short_name[si] = '\0';
+            lfn[lfn_len] = '\0';
+            int match = (found_lfn && strcasecmp(lfn, name) == 0) ||
+                        (!found_lfn && strcasecmp(short_name, name) == 0);
+            if (found_lfn && strcasecmp(lfn, name) == 0) match = 1;
+            if (match) {
+                if (out_cluster) *out_cluster = ((uint32_t)le16_rd(de + 20) << 16) |
+                                                 le16_rd(de + 26);
+                if (out_size) *out_size = le32_rd(de + 28);
+                if (out_is_dir) *out_is_dir = (attr & FAT_ATTR_DIR) != 0;
+                free(buf);
+                return 1;
+            }
+            memset(lfn, 0, sizeof(lfn));
+            lfn_len = 0;
+            found_lfn = 0;
+        }
+        int32_t next = fat32_next(fd, fat_base, cluster);
+        if (next < 0) { free(buf); return -1; }
+        cluster = (uint32_t)next;
+    }
+    free(buf);
+    return 0;
+}
+
+/*
+ * Read iPod_Control/iTunes/iTunesPrefs from a FAT32 volume without mounting
+ * it. Returns 0 for disk use off, 1 for on, -1 when the file or volume is not
+ * readable (the caller then leaves disk use enabled, as a real iPod does).
+ */
+static int fat32_itunes_disk_use(int fd, uint64_t bytes) {
+    int64_t vol = fat32_volume_offset(fd, bytes);
+    if (vol < 0) return -1;
+    uint8_t bpb[512];
+    if (image_pread_all(fd, bpb, sizeof(bpb), (uint64_t)vol) != (ssize_t)sizeof(bpb)) return -1;
+    uint32_t bps = le16_rd(bpb + 0x0B);
+    uint32_t spc = bpb[0x0D];
+    uint32_t reserved = le16_rd(bpb + 0x0E);
+    uint32_t fats = bpb[0x10];
+    uint32_t fat_sz = le32_rd(bpb + 0x24);
+    uint32_t root = le32_rd(bpb + 0x2C);
+    if (bps < 512 || bps > 4096 || spc == 0 || fats == 0 || fat_sz == 0 || root < 2) return -1;
+
+    uint64_t fat_base = (uint64_t)vol + (uint64_t)reserved * bps;
+    uint64_t data_base = fat_base + (uint64_t)fats * fat_sz * bps;
+    uint32_t cluster = root;
+    const char *parts[] = { "iPod_Control", "iTunes", "iTunesPrefs" };
+    for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
+        uint32_t next = 0, size = 0;
+        int is_dir = 0;
+        int rc = fat32_find_in_dir(fd, data_base, bps, spc, fat_base, cluster,
+                                   parts[i], &next, &size, &is_dir);
+        if (rc != 1) return -1;
+        if (i + 1 == sizeof(parts) / sizeof(parts[0])) {
+            if (is_dir || size < 32) return -1;
+            uint8_t prefs[32];
+            uint64_t off = data_base + (uint64_t)(next - 2) * bps * spc;
+            if (image_pread_all(fd, prefs, sizeof(prefs), off) != (ssize_t)sizeof(prefs)) return -1;
+            if (memcmp(prefs, "frpd", 4) != 0) return -1;
+            return prefs[0x1F] ? 1 : 0;
+        }
+        if (!is_dir) return -1;
+        cluster = next;
+    }
+    return -1;
+}
+
+/*
+ * Apply the host's Enable Disk Use setting to a LUN. PODIUM_ITUNES_PREFS is a
+ * direct 32+ byte record for tests or an explicitly mounted volume; otherwise
+ * a FAT32 image is read in place. HFS+ and a missing prefs file leave the
+ * default (enabled), because the host itself applies the setting there.
+ */
+static int lun_disk_use_init(msc_lun_t *lun) {
+    lun->disk_use = 1;
+    const char *explicit_path = getenv("PODIUM_ITUNES_PREFS");
+    if (explicit_path && *explicit_path) {
+        uint8_t prefs[32];
+        int fd = open(explicit_path, O_RDONLY);
+        if (fd >= 0) {
+            ssize_t n = image_pread_all(fd, prefs, sizeof(prefs), 0);
+            close(fd);
+            if (n == (ssize_t)sizeof(prefs) && memcmp(prefs, "frpd", 4) == 0) {
+                lun->disk_use = prefs[0x1F] ? 1 : 0;
+            }
+        }
+        return lun->disk_use;
+    }
+    if (lun->fd >= 0 && lun->num_blocks) {
+        int rc = fat32_itunes_disk_use(lun->fd, lun->num_blocks * MSC_SECTOR_SIZE);
+        if (rc >= 0) lun->disk_use = rc;
+    }
+    return lun->disk_use;
+}
+
+/* Read one hexadecimal value from a sysfs health attribute. */
+static int read_hex_attr(const char *path, unsigned *out) {
+    FILE *fp = fopen(path, "r");
+    if (!fp) return -1;
+    unsigned v = 0;
+    int ok = fscanf(fp, "%x", &v) == 1;
+    fclose(fp);
+    if (ok && out) *out = v;
+    return ok ? 0 : -1;
+}
+
+/*
+ * Report whether the backing flash is warning about wear. Linux exposes the
+ * eMMC/SD health fields on the block device; a plain image has none, and a
+ * card without the fields is reported healthy. PODIUM_SMART_STATUS=fail is
+ * the explicit override for a test or an owner who has a failing card.
+ */
+static int lun_smart_fail(const msc_lun_t *lun) {
+    const char *override = getenv("PODIUM_SMART_STATUS");
+    if (override && *override) return strcasecmp(override, "pass") != 0;
+
+    const char *name = strrchr(lun->path, '/');
+    name = name ? name + 1 : lun->path;
+    char path[PATH_MAX];
+    unsigned v = 0;
+    snprintf(path, sizeof(path), "/sys/class/block/%s/device/pre_eol_info", name);
+    if (read_hex_attr(path, &v) == 0 && v >= 2) return 1;
+    snprintf(path, sizeof(path), "/sys/class/block/%s/device/life_time", name);
+    if (read_hex_attr(path, &v) == 0 && v >= 0x0B) return 1;
+    return 0;
+}
+
+/* Fill the 512-byte SMART READ DATA page. */
+static void smart_read_data_fill(uint8_t *b) {
+    memset(b, 0, 512);
+    b[0] = 0x10; /* SMART data structure revision 1.0 */
+    b[1] = 0x00;
+    b[362] = 0x02; /* off-line data collection completed without error */
+    b[363] = 0x00; /* last self-test completed without error */
+    b[367] = 0x01; /* off-line immediate supported */
+    uint8_t sum = 0;
+    for (int i = 0; i < 511; i++) sum = (uint8_t)(sum + b[i]);
+    b[511] = (uint8_t)(0 - sum);
+}
+
+/* Fill a minimal ATA IDENTIFY DEVICE page for a non-rotating flash disk. */
+static void ata_identify_fill(uint8_t *b) {
+    memset(b, 0, 512);
+    put_le16(b + 0, 0x0040);   /* fixed device, not removable */
+    put_le16(b + 98, 0x0F00);  /* LBA and DMA supported */
+    put_le16(b + 164, 0x0001); /* SMART feature set supported */
+    put_le16(b + 166, 0x0001); /* SMART feature set enabled */
+    put_le16(b + 168, 0x0001); /* SMART feature set enabled */
+    put_le16(b + 174, 0x0001); /* SMART feature set enabled */
+    put_le16(b + 434, 0x0001); /* nominal media rotation rate: non-rotating */
+    uint16_t sum = 0;
+    for (int i = 0; i < 255; i++) sum = (uint16_t)(sum + le16_rd(b + i * 2));
+    put_le16(b + 510, (uint16_t)(0 - sum));
+}
+
+/*
+ * Answer ATA PASS-THROUGH (12/16) for the commands a health tool sends. The
+ * CDB field positions are SAT: feature/count/LBA/device/command, with the 16
+ * byte form putting the high byte of each ATA register before its low byte.
+ */
+static int handle_ata_passthrough(msc_lun_t *lun, const uint8_t *cdb,
+                                   uint8_t cdb_len, uint8_t *rsp_buf,
+                                   uint32_t *out_len, msc_dir_t *dir_out) {
+    int is16 = cdb[0] == SCSI_ATA_PASS_THROUGH_16;
+    if ((is16 && cdb_len < 16) || (!is16 && cdb_len < 12)) {
+        return set_sense(lun, SK_ILLEGAL_REQUEST, ASC_INVALID_FIELD_CDB, 0x00);
+    }
+    uint8_t feature, count, lba_low, lba_mid, lba_high, device, command;
+    if (is16) {
+        feature = cdb[4];
+        count = cdb[6];
+        lba_low = cdb[8];
+        lba_mid = cdb[10];
+        lba_high = cdb[12];
+        device = cdb[13];
+        command = cdb[14];
+    } else {
+        feature = cdb[3];
+        count = cdb[4];
+        lba_low = cdb[5];
+        lba_mid = cdb[6];
+        lba_high = cdb[7];
+        device = cdb[8];
+        command = cdb[9];
+    }
+    (void)lba_high;
+    (void)device;
+
+    if (command == ATA_IDENTIFY_DEVICE) {
+        ata_identify_fill(rsp_buf);
+        *dir_out = DIR_IN;
+        *out_len = 512;
+        clear_sense(lun);
+        return 0;
+    }
+    if (command != ATA_SMART) {
+        return set_sense(lun, SK_ILLEGAL_REQUEST, ASC_INVALID_FIELD_CDB, 0x00);
+    }
+
+    int fail = lun_smart_fail(lun);
+    switch (feature) {
+    case ATA_SMART_READ_DATA:
+        (void)count;
+        (void)lba_low;
+        (void)lba_mid;
+        smart_read_data_fill(rsp_buf);
+        *dir_out = DIR_IN;
+        *out_len = 512;
+        clear_sense(lun);
+        return 0;
+    case ATA_SMART_READ_LOG: {
+        uint32_t sectors = count ? count : 1;
+        if (sectors > MSC_IO_BUF_SIZE / 512) sectors = MSC_IO_BUF_SIZE / 512;
+        memset(rsp_buf, 0, sectors * 512);
+        for (uint32_t i = 0; i < sectors; i++) {
+            uint8_t sum = 0;
+            for (int j = 0; j < 511; j++) sum = (uint8_t)(sum + rsp_buf[i * 512 + j]);
+            rsp_buf[i * 512 + 511] = (uint8_t)(0 - sum);
+        }
+        *dir_out = DIR_IN;
+        *out_len = sectors * 512;
+        clear_sense(lun);
+        return 0;
+    }
+    case ATA_SMART_RETURN_STATUS:
+        if (fail) return set_sense(lun, SK_MEDIUM_ERROR, 0x00, 0x00);
+        *dir_out = DIR_NONE;
+        *out_len = 0;
+        clear_sense(lun);
+        return 0;
+    case ATA_SMART_EXEC_OFFLINE:
+        *dir_out = DIR_NONE;
+        *out_len = 0;
+        clear_sense(lun);
+        return 0;
+    default:
+        (void)lba_low;
+        (void)lba_mid;
+        return set_sense(lun, SK_ILLEGAL_REQUEST, ASC_INVALID_FIELD_CDB, 0x00);
+    }
+}
+
 /*
  * Parse a --lun specification: PATH[:ro][:ipod|:disk][:label=TEXT]
  * Returns 0 on success, -1 on syntax or open/size error.
@@ -461,6 +860,10 @@ static int parse_lun_spec(msc_ctx_t *ctx, int idx, const char *spec) {
     fwguard_detect(lun->fd, &range);
     lun->protect_start = range.start;
     lun->protect_blocks = range.blocks;
+    lun_disk_use_init(lun);
+    if (!lun->disk_use) {
+        msc_log(ctx, "lun%d iTunesPrefs disables disk use; host sees no medium", idx);
+    }
     return 0;
 }
 
@@ -591,9 +994,13 @@ static int handle_inquiry(msc_ctx_t *ctx, msc_lun_t *lun, const uint8_t *cdb,
     return 0;
 }
 
-/* Check whether medium is attached and not ejected; sets NOT READY sense if not. */
+/*
+ * Check whether the host may use the medium. A real iPod with Enable Disk Use
+ * off still enumerates and answers its Apple identity pages, but its disk
+ * reports no medium; the sync host then offers to sync without mounting it.
+ */
 static int ensure_media_ready(msc_lun_t *lun) {
-    if (lun->fd < 0 || lun->num_blocks == 0 || lun->ejected) {
+    if (lun->fd < 0 || lun->num_blocks == 0 || lun->ejected || !lun->disk_use) {
         set_sense(lun, SK_NOT_READY, ASC_MEDIUM_NOT_PRESENT, 0x00);
         return -1;
     }
@@ -654,6 +1061,10 @@ static int scsi_prepare_cmd(msc_ctx_t *ctx, int lun_idx, const uint8_t *cdb,
         *dir_out = DIR_IN;
         return handle_inquiry(ctx, lun, cdb, rsp_buf, out_len);
 
+    case SCSI_ATA_PASS_THROUGH_12:
+    case SCSI_ATA_PASS_THROUGH_16:
+        return handle_ata_passthrough(lun, cdb, cdb_len, rsp_buf, out_len, dir_out);
+
     case SCSI_MODE_SENSE_6:
     case SCSI_MODE_SENSE_10: {
         *dir_out = DIR_IN;
@@ -713,6 +1124,10 @@ static int scsi_prepare_cmd(msc_ctx_t *ctx, int lun_idx, const uint8_t *cdb,
         } else if (start) {
             if (lun->fd >= 0 && lun->num_blocks > 0) {
                 lun->ejected = 0;
+                /* The host writes iTunesPrefs before starting/ejecting a
+                 * volume, so a new START STOP UNIT is the point to re-read
+                 * the setting rather than requiring a daemon restart. */
+                lun_disk_use_init(lun);
                 state_sync_eject(ctx, lun_idx);
             }
         }

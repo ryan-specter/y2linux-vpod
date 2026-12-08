@@ -52,22 +52,37 @@ done
 case $FORMAT in bgra|rgba|bgrx) : ;; *) echo "panel-shot: unknown --format $FORMAT" >&2; exit 2 ;; esac
 
 BYTES=$((WIDTH * HEIGHT * 4))
-TMP=$(mktemp "${TMPDIR:-/tmp}/panel-shot.XXXXXX") || exit 1
+# The scratch copy goes beside the output, not in ${TMPDIR:-/tmp}: a full /tmp
+# on this workstation truncated captures (2026-12-05) and the failure looked
+# like a framebuffer fault. The output's own directory is always writable when
+# the capture can be saved at all.
+TMP=$(mktemp "$(dirname "$OUT")/.panel-shot.XXXXXX") || exit 1
 trap 'rm -f "$TMP"' EXIT HUP INT TERM
 
-# A short read is a failure: a partially copied framebuffer would look like a
-# torn screen rather than a capture fault.
-if [ -n "$HOST" ]; then
-    env -u LD_PRELOAD ssh -i "$KEY" -o ConnectTimeout=8 -o BatchMode=yes "$HOST" \
-        "dd if=/dev/fb0 bs=$BYTES count=1 2>/dev/null" >"$TMP" || exit 1
-else
-    dd if=/dev/fb0 bs="$BYTES" count=1 2>/dev/null >"$TMP" || exit 1
-fi
-GOT=$(wc -c <"$TMP" | tr -d ' ')
-[ "$GOT" = "$BYTES" ] || {
-    echo "panel-shot: read $GOT of $BYTES bytes from /dev/fb0" >&2
-    exit 1
-}
+# A copy with fewer bytes than the panel holds is thrown away and read again;
+# only a capture with every byte is accepted as an image. (A truncated copy was
+# mistaken for a framebuffer fault on 2026-12-05: the scratch file was in a full
+# /tmp, which is why it now lives beside the output.)
+# Read 4 KiB records: one read() of the whole panel is capped by the kernel
+# (525888 bytes on this board), which left the bottom of the screen missing.
+BLOCKS=$(( (BYTES + 4095) / 4096 + 8 ))
+ATTEMPT=0
+while : ; do
+    if [ -n "$HOST" ]; then
+        env -u LD_PRELOAD ssh -i "$KEY" -o ConnectTimeout=8 -o BatchMode=yes "$HOST" \
+            "dd if=/dev/fb0 bs=4096 count=$BLOCKS 2>/dev/null | head -c $BYTES" >"$TMP" || exit 1
+    else
+        dd if=/dev/fb0 bs=4096 count="$BLOCKS" 2>/dev/null | head -c "$BYTES" >"$TMP" || exit 1
+    fi
+    GOT=$(wc -c <"$TMP" | tr -d ' ')
+    [ "$GOT" = "$BYTES" ] && break
+    ATTEMPT=$((ATTEMPT + 1))
+    [ "$ATTEMPT" -lt 4 ] || {
+        echo "panel-shot: read $GOT of $BYTES bytes from /dev/fb0 in $ATTEMPT tries" >&2
+        exit 1
+    }
+    sleep 1
+done
 
 exec python3 - "$TMP" "$OUT" "$WIDTH" "$HEIGHT" "$FORMAT" <<'PY'
 """Convert a panel framebuffer dump into an 8-bit PNG without Pillow."""

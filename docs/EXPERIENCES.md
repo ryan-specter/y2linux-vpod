@@ -32,7 +32,8 @@ python3 firmware/iridium-build.py --experience iridium \
     --desktop-root firmware/.cache/iridium/desktop-root.tar \
     --out firmware/out/iridium
 
-# iPod software only, boots straight in, the porter's splash until it is up
+# iPod software only (the Classic 6G/7G guest: single=reprise), boots straight
+# in, the porter's splash until it is up
 python3 firmware/iridium-build.py --experience ipod \
     --release ... --ipsw firmware/.cache/ipod/iPod_25.1.3.ipsw \
     --label "iPod" --splash artwork/splash.png \
@@ -110,7 +111,8 @@ iPod presentation never carries one, so a package cannot ask for it.
 
 The presets only fill defaults. `--experience ipod` plus `--systems ipod,desktop`
 and no `--no-desktop` is a valid build: it starts the iPod software and leaves
-the desktop reachable from the menu. Anything the flags do not say keeps the
+the desktop reachable from the menu. `ipod` and `reprise` are one experience in
+that list, so a package that names either allows the Classic row. Anything the flags do not say keeps the
 behaviour of the full Iridium build.
 
 ## The contract on the player
@@ -250,6 +252,10 @@ bytes and byte-identical to the builder's conversion; the OS, firmware and
 identity files are present; no desktop tree is staged; `sha256sum -c` and
 `e2fsck -fn` pass; and both boot images verify.
 
+The `ipod` preset has since been re-aimed at the Classic guest, so a package
+built now carries `single=reprise` and `systems=reprise`; the figures above
+describe the earlier Video-era build and are kept as its record.
+
 A `rockbox` package built the same way (9.3.53 release, the 4.0 zip, a
 320x240 test splash, label `TestBox`) carries
 `single=rockbox`, `label=TestBox`, `systems=rockbox`, `desktop=no`,
@@ -285,7 +291,8 @@ never appear in its menu, and each menu row is the one system's **Restart
 <label>**. A Rockbox package also carries the stock 4.0 folder, which the
 forks' plugins come from. Verified on every package: `sha256sum -c`, a clean
 `e2fsck -fn` on the data image, byte-level `BOOTIMG`/`RECOVERY`, and the
-contract line read back out of the root image (`single=ipod`,
+contract line read back out of the root image (`single=ipod` in the earlier
+Video-era packages and `single=reprise` in the Classic ones,
 `single=rockbox`, `single=rockbox:podbox`, `single=rockbox:rockpod`).
 
 Every package carries the firmware in the root image (the boot ROM image and

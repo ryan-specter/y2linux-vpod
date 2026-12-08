@@ -130,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def describe(args: argparse.Namespace) -> str:
     """One line for the log: the experience and what it will start."""
-    single = args.single or ({"ipod": "ipod", "rockbox": "rockbox",
+    single = args.single or ({"ipod": "reprise", "rockbox": "rockbox",
                               "desktop": "desktop"}.get(args.experience, ""))
     if single:
         return (f"experience {args.experience}: boots straight into {single}"
@@ -217,8 +217,9 @@ def check_inputs(args: argparse.Namespace) -> list[str]:
                 problems.append(f"{p}: not a file")
     if args.rockbox and not args.rockbox.is_file():
         problems.append(f"{args.rockbox}: not a file")
-    if args.experience == "ipod" and not args.ipsw and not args.unpacked:
-        problems.append("the ipod experience needs --ipsw or --unpacked OSOS FIRMWARE")
+    if args.experience == "ipod" and not args.ipsw and not args.unpacked and not args.seed_dir:
+        problems.append("the ipod experience needs --ipsw or --unpacked OSOS FIRMWARE "
+                        "(or a seed that carries guest/classic/reprise.bin)")
     if args.experience == "rockbox" and not args.rockbox:
         problems.append("the rockbox experience needs --rockbox")
     if args.splash:

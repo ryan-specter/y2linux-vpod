@@ -8,6 +8,7 @@
  */
 #include "runner.h"
 #include "prio.h"
+#include "s5l8702.h"
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,12 +32,20 @@ static int guest_ranges_free(void) {
     FILE *f = fopen("/proc/self/maps", "r");
     char line[256];
     int ok = 1;
+    const uint32_t *s_starts = NULL, *s_ends = NULL;
+    size_t s_cnt = 0;
+    if (s5l8702_enabled()) s5l8702_guest_ranges(&s_starts, &s_ends, &s_cnt);
     if (!f) return 1;
     while (fgets(line, sizeof line, f)) {
         unsigned long a, b;
         if (sscanf(line, "%lx-%lx", &a, &b) != 2) continue;
-        for (unsigned i = 0; i < sizeof guest_ranges / sizeof guest_ranges[0]; i++)
-            if (a < guest_ranges[i].end && b > guest_ranges[i].start) ok = 0;
+        if (s5l8702_enabled()) {
+            for (size_t i = 0; i < s_cnt; i++)
+                if (a < s_ends[i] && b > s_starts[i]) ok = 0;
+        } else {
+            for (unsigned i = 0; i < sizeof guest_ranges / sizeof guest_ranges[0]; i++)
+                if (a < guest_ranges[i].end && b > guest_ranges[i].start) ok = 0;
+        }
     }
     fclose(f);
     return ok;
@@ -106,6 +115,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: %s <osos.bin> [disk.img]\n", argv[0]);
         return 2;
     }
+    s5l8702_detect_at_startup(argv[1]);
     /* The host loader puts the program and its libraries at random addresses.
      * If one of them is in a guest range, start again for a new layout. */
     if (!guest_ranges_free()) {

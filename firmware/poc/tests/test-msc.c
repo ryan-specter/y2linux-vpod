@@ -16,6 +16,111 @@ static void run_req_sense(msc_ctx_t *ctx, int lun_idx, uint8_t *sense_out) {
     assert(in_len == 18);
 }
 
+/* Build the SAT ATA PASS-THROUGH (16) CDB for the SMART tests. */
+static void make_ata16(uint8_t *cdb, uint8_t feature, uint8_t count,
+                       uint8_t lba_low, uint8_t lba_mid, uint8_t command) {
+    memset(cdb, 0, 16);
+    cdb[0] = SCSI_ATA_PASS_THROUGH_16;
+    cdb[1] = 4U << 1;          /* PIO data-in */
+    cdb[2] = 0x08U | 0x02U;    /* T_DIR, transfer length in COUNT */
+    cdb[4] = feature;
+    cdb[6] = count;
+    cdb[8] = lba_low;
+    cdb[10] = lba_mid;
+    cdb[13] = 0xA0U;
+    cdb[14] = command;
+}
+
+/* Assert the SMART page checksum the drive would return. */
+static void assert_smart_checksum(const uint8_t *b) {
+    uint8_t sum = 0;
+    for (int i = 0; i < 511; i++) sum = (uint8_t)(sum + b[i]);
+    assert(b[511] == (uint8_t)(0 - sum));
+}
+
+/* ATA IDENTIFY checksums 16-bit words, unlike the byte-wise SMART page. */
+static void assert_identify_checksum(const uint8_t *b) {
+    uint16_t sum = 0;
+    for (int i = 0; i < 255; i++) sum = (uint16_t)(sum + le16_rd(b + i * 2));
+    assert(le16_rd(b + 510) == (uint16_t)(0 - sum));
+}
+
+/*
+ * A real FAT32 volume whose iTunesPrefs byte 0x1F says whether the host may
+ * mount it. The responder must still answer INQUIRY; only the medium changes.
+ */
+static void test_disk_use_image(const char *path, int enabled) {
+    msc_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    copy_padded(ctx.vendor, 8, "Apple   ");
+    copy_padded(ctx.product, 16, "iPod            ");
+    copy_padded(ctx.rev, 4, "2.05");
+    assert(parse_lun_spec(&ctx, 0, path) == 0);
+    ctx.num_luns = 1;
+
+    uint8_t tur[6] = { SCSI_TEST_UNIT_READY, 0 };
+    uint32_t len = 0;
+    int rc = podium_msc_test_exec(&ctx, 0, tur, sizeof(tur), NULL, 0, NULL, &len);
+    if (rc != (enabled ? 0 : 1)) {
+        fprintf(stderr, "test-msc: %s expected TUR %d, got %d\n", path, enabled ? 0 : 1, rc);
+    }
+    assert(rc == (enabled ? 0 : 1));
+    if (!enabled) {
+        uint8_t sense[18];
+        run_req_sense(&ctx, 0, sense);
+        assert(sense[2] == SK_NOT_READY && sense[12] == ASC_MEDIUM_NOT_PRESENT);
+    }
+
+    uint8_t inquiry[6] = { SCSI_INQUIRY, 0, 0, 0, 36, 0 };
+    uint8_t buf[36];
+    assert(podium_msc_test_exec(&ctx, 0, inquiry, sizeof(inquiry), NULL, 0, buf, &len) == 0);
+    assert(len == 36);
+    assert(memcmp(buf + 8, "Apple   iPod            ", 24) == 0);
+
+    if (enabled) {
+        uint8_t cap[10] = { SCSI_READ_CAPACITY_10, 0 };
+        assert(podium_msc_test_exec(&ctx, 0, cap, sizeof(cap), NULL, 0, buf, &len) == 0);
+    }
+    close(ctx.luns[0].fd);
+}
+
+/* Exercise the SMART/IDENTIFY commands a host health query sends over SAT. */
+static void test_smart_commands(msc_ctx_t *ctx) {
+    uint8_t cdb[16], buf[512];
+    uint32_t len = 0;
+
+    make_ata16(cdb, ATA_SMART_READ_DATA, 1, 0x4F, 0xC2, ATA_SMART);
+    assert(podium_msc_test_exec(ctx, 0, cdb, sizeof(cdb), NULL, 0, buf, &len) == 0);
+    assert(len == 512);
+    assert(buf[362] == 0x02 && buf[363] == 0x00 && (buf[367] & 0x01));
+    assert_smart_checksum(buf);
+
+    make_ata16(cdb, 0, 0, 0, 0, ATA_IDENTIFY_DEVICE);
+    assert(podium_msc_test_exec(ctx, 0, cdb, sizeof(cdb), NULL, 0, buf, &len) == 0);
+    assert(len == 512);
+    assert(le16_rd(buf + 434) == 1); /* non-rotating media */
+    assert_identify_checksum(buf);
+
+    make_ata16(cdb, ATA_SMART_READ_LOG, 1, 0, 0, ATA_SMART);
+    assert(podium_msc_test_exec(ctx, 0, cdb, sizeof(cdb), NULL, 0, buf, &len) == 0);
+    assert(len == 512);
+    assert_smart_checksum(buf);
+
+    make_ata16(cdb, ATA_SMART_EXEC_OFFLINE, 0, 0, 0, ATA_SMART);
+    assert(podium_msc_test_exec(ctx, 0, cdb, sizeof(cdb), NULL, 0, NULL, &len) == 0);
+    assert(len == 0);
+
+    make_ata16(cdb, ATA_SMART_RETURN_STATUS, 0, 0, 0, ATA_SMART);
+    assert(podium_msc_test_exec(ctx, 0, cdb, sizeof(cdb), NULL, 0, NULL, &len) == 0);
+    assert(len == 0);
+    setenv("PODIUM_SMART_STATUS", "fail", 1);
+    assert(podium_msc_test_exec(ctx, 0, cdb, sizeof(cdb), NULL, 0, NULL, &len) == 1);
+    uint8_t sense[18];
+    run_req_sense(ctx, 0, sense);
+    assert(sense[2] == SK_MEDIUM_ERROR);
+    unsetenv("PODIUM_SMART_STATUS");
+}
+
 int main(void) {
     /* The FunctionFS strings write returns EINVAL if the table has any byte
      * after the last string. The inner language record used to be padded to
@@ -223,6 +328,12 @@ int main(void) {
     assert(sense[2] == SK_NOT_READY && sense[12] == ASC_MEDIUM_NOT_PRESENT);
 
     /* Re-emit reassembled Checkpoint XML path for Python plistlib check if requested */
+    test_smart_commands(&ctx);
+    const char *prefs_on = getenv("PODIUM_TEST_PREFS_ENABLED");
+    const char *prefs_off = getenv("PODIUM_TEST_PREFS_DISABLED");
+    if (prefs_on && *prefs_on) test_disk_use_image(prefs_on, 1);
+    if (prefs_off && *prefs_off) test_disk_use_image(prefs_off, 0);
+
     const char *plist_out = getenv("TEST_MSC_PLIST_OUT");
     if (plist_out && *plist_out) {
         int fd = open(plist_out, O_WRONLY | O_CREAT | O_TRUNC, 0644);

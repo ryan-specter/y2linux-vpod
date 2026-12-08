@@ -13,9 +13,13 @@
 #define _GNU_SOURCE
 #include "s5l8702.h"
 #include "dev.h"
+#include "dev_dwc2.h"
+#include "usb_classic.h"
 #include "frameout.h"
+#include "jit.h"
 #include "machine.h"
 #include "privtrap.h"
+#include "rb_root.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -53,6 +57,16 @@
 #define SM1_SIZE        0x00002000u
 #define ATA_BASE        0x38700000u
 #define ATA_SIZE        0x00001000u
+
+/* A Classic volume may be formatted in 4096-byte logical sectors (a 4Kn disk:
+ * the Reprise resource volume starts at LBA 23381 x 4096 = byte 95,768,576 and
+ * its image is exactly 88,917 such sectors long) or in 512-byte ones (the
+ * generated folder volume and a card formatted by another host). The guest
+ * asks IDENTIFY for the size and then addresses every LBA in it, so the model
+ * must answer the geometry of the volume it was actually given; answering 512
+ * for a 4Kn volume puts every read one eighth of the way in, and the guest
+ * never finds its fonts. ATA_SECTOR_MAX is the buffer size for the larger. */
+#define ATA_SECTOR_MAX    4096u
 #define DISP_BASE       0x38900000u
 #define DISP_SIZE       0x00001000u
 #define VIC0_BASE       0x38E00000u
@@ -76,6 +90,8 @@
 #define SPI_SIZE        0x00001000u
 #define CLKCON_BASE     0x3C500000u
 #define CLKCON_SIZE     0x00001000u
+#define UPHY_BASE       0x3C400000u
+#define UPHY_SIZE       0x00001000u
 #define I2C0_BASE       0x3C600000u
 #define I2C0_SIZE       0x00001000u
 #define TIMER_BASE      0x3C700000u
@@ -85,7 +101,7 @@
 #define I2S0_BASE       0x3CA00000u
 #define I2S0_SIZE       0x00001000u
 #define UART0_BASE      0x3CC00000u
-#define UART0_SIZE      0x00004000u
+#define UART0_SIZE      0x00010000u
 #define GPIO_BASE       0x3CF00000u
 #define GPIO_SIZE       0x00001000u
 
@@ -207,6 +223,10 @@ static struct {
     uint8_t  codec[256];
     int      backlight_level;
     int      hold_on;
+    int      batt_pct;
+    char     batt_state;
+    char     msg[6];
+    unsigned msg_n;
 
     /* ClickWheel controller (0x3C200000, VIC0 IRQ 23) */
     uint32_t wheel_reg[32];
@@ -216,6 +236,10 @@ static struct {
     uint32_t wheel_pkt;
     int      wheel_pos;
     uint32_t wheel_btns;
+    uint32_t wheel_held;
+    uint32_t wheel_clicks;
+    uint32_t wheel_release_wait;
+    uint64_t wheel_release_at;
     uint32_t wheel_units_left;
     int      wheel_dir;
     uint32_t wheel_cfg_units;
@@ -254,9 +278,10 @@ static struct {
     /* CE-ATA (0x38700000, VIC0 IRQ 29) */
     uint32_t ata_reg[0x100 / 4];
     uint32_t ata_hob[0x100 / 4];         /* high-order byte shadow for LBA48 */
-    uint8_t  ata_sec[512];
+    uint8_t  ata_sec[ATA_SECTOR_MAX];    /* one logical sector of a PIO read */
+    uint32_t ata_sec_len;                /* bytes live in ata_sec: 512 for IDENTIFY */
     uint32_t ata_pos;
-    uint8_t  ata_out[512];
+    uint8_t  ata_out[ATA_SECTOR_MAX];
     uint32_t ata_outpos;
     uint32_t ata_pio_rdata;
     int      ata_pio_latched;
@@ -271,9 +296,9 @@ static struct {
     uint32_t sm1[0x2000 / 4];
     uint32_t sha[0x100 / 4];
     uint32_t sha_h[5];
-    uint32_t usb_regs[0x1000 / 4];
     uint32_t adm[0x400 / 4];
     uint32_t eic[0x400 / 4];
+    uint32_t uphy[0x100 / 4];
     uint32_t clkcon[0x200 / 4];
     uint32_t uart0[0x100 / 4];
     uint32_t gpio[0x400 / 4];
@@ -555,6 +580,51 @@ uint32_t s5l8702_exec_alias(uint32_t pc) {
 
 /* ---------- Identity, SysCfg NOR, & BootInfo ---------- */
 
+/* This machine has no reset of its own and the body asks for one: at
+ * 0x0835E934 it clears the watchdog (0x3C800000 <= 0), writes the 0xAA5 magic
+ * to CLKCON + 0x50 (0x3C500050) and then loops (0x0835E94C: b 0x0835DF30),
+ * because on silicon that write reboots the SoC and the loop is never run. So
+ * the write itself is the reset: the request is latched here and applied
+ * between guest blocks by s5l8702_take_reset(), which puts the core back at the
+ * boot entry in the register state the image starts in. RAM, IRAM and the
+ * machine's devices are left alone: a warm reset does not clear them, and the
+ * boot code re-initialises every device it wants. A guest that keeps asking is
+ * capped, so a boot loop reads as a boot loop instead of a hang. */
+#define RESET_MAGIC_REG (CLKCON_BASE + 0x50u)
+#define RESET_LIMIT     3
+static int reset_pending;
+static int reset_count;
+static struct arm_cpu entry_state;      /* the registers s5l8702_load_image produced */
+
+/* Called between guest blocks with the live core; 1 if a reset was applied. */
+int s5l8702_take_reset(struct arm_cpu *c, struct vcpu *v) {
+    if (!reset_pending) return 0;
+    reset_pending = 0;
+    *c = entry_state;
+    vcpu_reset(v, VCPU_SVC | VCPU_I | VCPU_F);
+    fprintf(stderr, "s5l8702: reset %d applied: boot entry 0x%08x, RAM preserved\n",
+            reset_count, S5L_DRAM_BASE);
+    return 1;
+}
+
+static void note_software_reset(void) {
+    reset_count++;
+    if (reset_count > RESET_LIMIT) {
+        if (reset_count == RESET_LIMIT + 1)
+            fprintf(stderr, "s5l8702: reset %d requested; not rebooting again, the guest stays parked\n",
+                    reset_count);
+        return;
+    }
+    fprintf(stderr, "s5l8702: reset %d requested (watchdog cleared, 0x%08x <= 0xAA5)\n",
+            reset_count, RESET_MAGIC_REG);
+    reset_pending = 1;
+}
+
+/* The unit's serial number as the guest's SysInfo carries it; the USB function
+ * reports the same string the host and the guest both see. */
+static char g_serial[32] = "8M8371TA2C7";
+const char *s5l8702_serial(void) { return g_serial; }
+
 static void populate_identity(void) {
     char model[32] = "MB565", serial[32] = "8M8371TA2C7", guid[32] = "000A2700137F2820";
     char hwv_str[32] = "";
@@ -574,6 +644,7 @@ static void populate_identity(void) {
             hwvr = scfg_hwvr;
     }
     hwvr = read_env_u32("IPOD_HWVR", hwvr);
+    snprintf(g_serial, sizeof g_serial, "%s", serial);
 
     /* Boot ROM handoff block at IRAM1 top (0x2203FE00..0x2203FFFF). */
     uint8_t *sysinfo = s5l.iram + (0x2203fe00u - S5L_IRAM_BASE);
@@ -622,16 +693,32 @@ static void populate_identity(void) {
             model, serial, guid, hwvr, scfg_hwvr);
 }
 
+/* Refresh PCF50635 battery ADC (0x55..0x57) and charger status (0x4b) from batt_pct/state. */
+static void pmu_update_battery(void) {
+    int pct = s5l.batt_pct;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    uint32_t adc = (s5l.batt_state == 'c' || s5l.batt_state == 'f' || pct >= 100)
+                   ? 1023u : (750u + ((uint32_t)pct * 273u) / 100u);
+    if (adc > 1023u) adc = 1023u;
+    s5l.pmu[0x55] = (uint8_t)((adc >> 2) & 0xffu);
+    s5l.pmu[0x56] = 0;
+    s5l.pmu[0x57] = (uint8_t)(0x80u | (adc & 3u));
+    uint32_t vbus = (s5l.batt_state == 'c' || s5l.batt_state == 'f') ? 1u
+                  : read_env_u32("VPOD_USB_VBUS", 1u);
+    s5l.pmu[0x4b] = vbus ? ((s5l.batt_state == 'c') ? 0x0bu : 0x03u) : 0x00u; /* MBCS1: USBPRES|USBOK */
+}
+
 static void peripheral_reset(void) {
     memset(&s5l.cp15_sctlr, 0, sizeof s5l - offsetof(typeof(s5l), cp15_sctlr));
     s5l.vic[0].latch = -1;
     s5l.vic[1].latch = -1;
+    s5l.batt_pct = 100;
+    s5l.batt_state = 'u';
     s5l.pmu[0x00] = 0x35;                /* PCF50635 device ID */
     s5l.pmu[0x12] = 0xe1u;               /* OOCSTAT: ONKEY|SYSOK|BATOK|TMPOK */
-    s5l.pmu[0x4b] = read_env_u32("VPOD_USB_VBUS", 1u) ? 0x03u : 0x00u; /* MBCS1: USBPRES|USBOK */
     s5l.pmu[0x87] = 0x02;                /* GPIOSTAT: hold switch off */
-    s5l.pmu[0x55] = (844u >> 2) & 0xffu; /* healthy battery voltage ADC */
-    s5l.pmu[0x57] = 0x80u | (844u & 3u);
+    pmu_update_battery();
     s5l.pmu[0x28] = 0x20u;               /* initial panel brightness */
     s5l.pmu[0x29] = 0x01u;               /* backlight enable */
     /* BootROM leaves IICCON at 0x184 (CK_REG=4, ACK_GEN, byte IRQ enabled);
@@ -641,11 +728,22 @@ static void peripheral_reset(void) {
     s5l.clkcon[0x54 / 4] = 1u;           /* RSTSR: hardware reset status */
     s5l.sm1[0xc80 / 4] = 0x004e7309u;    /* SM1 engine ID */
     s5l.lcd_reg[0x1c / 4] = 0x0106u;     /* LCD_STATUS: TX ready, not busy */
+    /* Power-on window is the whole panel, as the controller leaves it. With
+     * zeroes here a guest that streams a picture without a 0x2A/0x2B window
+     * (Rockbox 6G does) wrote every pixel to (0,0): frames presented black. */
+    s5l.lcd_x0 = 0; s5l.lcd_y0 = 0;
+    s5l.lcd_x1 = PANEL_W - 1; s5l.lcd_y1 = PANEL_H - 1;
+    s5l.lcd_cx = 0; s5l.lcd_cy = 0;
     s5l.disp_reg[0x214 / 4] = 0x013f00efu;
     s5l.spi[0].status = 0x3e00u;
     s5l.spi[1].status = 0x3e00u;
     s5l.spi[2].status = 0x3e00u;
-    s5l.usb_regs[0x10 / 4] = 0x80000000u;/* DWC2 GRSTCTL: AHB idle */
+    /* The USB core is a device: it carries setup packets, endpoint state and
+     * packet FIFOs between the guest's USB stack and a host (dev_dwc2.c). Its
+     * four description words are seeded there with the values a DesignWare
+     * driver checks before it will touch USB: 9 device endpoints, internal DMA,
+     * 0x820 FIFO words, dedicated TxFIFOs. */
+    dwc2_reset();
     s5l.gpio[0x144 / 4] = (mach_disk_sectors() > 0) ? (1u << 6) : 0u; /* Pin 86: ATA media present */
     s5l.gpio[0x1c4 / 4] = 1u << 7;       /* PDAT14 bit 7: active-low hold/sense high */
     s5l.wheel_reg[0x10 / 4] = 1u;        /* ClickWheel RX interrupt unmasked */
@@ -743,6 +841,7 @@ int s5l8702_load_image(const char *path, struct arm_cpu *cpu) {
         cpu->r[15] = S5L_DRAM_BASE;
         cpu->r[13] = 0;
         cpu->cpsr = 0x10u;
+        entry_state = *cpu;
         fprintf(stderr, "s5l8702: loaded flat S5L8702 body (%zu B main, %zu B cfw, %zu trap words)\n",
                 main_len, tail, patched);
     }
@@ -917,10 +1016,30 @@ int s5l8702_cp15_op(void *ctx, struct arm_cpu *c, uint32_t insn) {
             c->cpsr = (c->cpsr & ~0xf0000000u) | ARM_CPSR_Z;
             return 1;
         }
-        /* Wait-For-Interrupt (mcr p15, 0, r0, c7, c0, 4). */
+        /* Wait-For-Interrupt (mcr p15, 0, r0, c7, c0, 4). A guest that sleeps
+         * for an interrupt this machine never raises looks identical to a
+         * guest in a spin loop, so name the sleeping address once per site. */
         if (!read && crm == 0u && op2 == 4u) {
-            if (!s5l8702_irq_pending() && !s5l8702_fiq_pending())
+            if (!s5l8702_irq_pending() && !s5l8702_fiq_pending()) {
+                if (s5l.trace) {
+                    static uint32_t wfi_seen[24];
+                    static int nwfi;
+                    uint32_t wpc = dev_access_pc();
+                    int known = 0;
+                    for (int i = 0; i < nwfi; i++)
+                        if (wfi_seen[i] == wpc) { known = 1; break; }
+                    if (!known && nwfi < 24) {
+                        wfi_seen[nwfi++] = wpc;
+                        fprintf(stderr, "s5l8702 wfi pc 0x%08x\n", wpc);
+                    }
+                }
                 s5l.wfi_sleeping = 1;
+            }
+            return 1;
+        }
+        /* ARM926EJ-S ICache / unified cache invalidation requires discarding stale translated blocks. */
+        if (!read && (crm == 5u || crm == 7u)) {
+            jit_flush();
             return 1;
         }
         val = 0;
@@ -1088,7 +1207,8 @@ static void timer_write(uint32_t off, uint32_t val) {
  * Leaves s5l.fb untouched when no DISP layer is active (direct LCD/DMAC0 path). */
 static void disp_compose(void) {
     uint32_t ctl = s5l.disp_reg[0x008 / 4];
-    uint16_t composed[PANEL_W * PANEL_H];
+    /* static: 150 KB does not fit the guest thread's stack, and the frame poll is the only caller */
+    static uint16_t composed[PANEL_W * PANEL_H];
     int any = 0;
 
     for (int k = 4; k >= 0; k--) {
@@ -1175,7 +1295,11 @@ static void lcd_push_pixel16(uint16_t px) {
 static void lcd_wdata_word(uint32_t val, int size) {
     if (!s5l.lcd_ramwr) {
         if (s5l.lcd_cmd == 0x2au || s5l.lcd_cmd == 0x2bu) {
-            if (size == 4) {
+            /* One parameter per write when the value is a single byte: Rockbox
+             * 6G stores each window byte as a 32-bit write (0, 0, 1, 0x3f for
+             * 0..319) and pairing two of those into a packed word made the
+             * window x=0..0 y=0..0, so every frame presented black. */
+            if (size == 4 && val > 0xffu) {
                 /* Packed 4 bytes (big-endian hi/lo start, hi/lo end) */
                 uint32_t a = ((val & 0xffu) << 8) | ((val >> 8) & 0xffu);
                 uint32_t b = (((val >> 16) & 0xffu) << 8) | ((val >> 24) & 0xffu);
@@ -1249,6 +1373,15 @@ static void lcd_write(uint32_t off, uint32_t val, int size) {
 }
 
 void s5l8702_frame_poll(uint64_t now_us) {
+    /* A guest that writes pixels yet never presents is either not polled, or
+     * polled with a clock that does not move; the trace names which. */
+    static int polls;
+    if (s5l.trace && polls < 12) {
+        polls++;
+        fprintf(stderr, "frame_poll: now=%llu last=%llu dirty=%d presents=%llu\n",
+                (unsigned long long)now_us, (unsigned long long)s5l.last_present_us,
+                s5l.fb_dirty, (unsigned long long)s5l.presents);
+    }
     if (now_us - s5l.last_present_us >= 16000ull) {
         disp_compose();
         if (s5l.fb_dirty) {
@@ -1308,6 +1441,14 @@ static void dmac_drain_channel(int which, int ch, uint64_t now_us) {
         /* LCD GRAM WDATA burst (0x38300040): push directly to 320x240 framebuffer. */
         if (c->dst >= LCD_BASE + 0x40u && c->dst <= LCD_BASE + 0x5cu) {
             const uint8_t *src = s5l8702_ram_ptr(c->src, bytes);
+            /* A picture the guest never sees is either a burst this branch
+             * never ran or a source it could not read; the trace tells them
+             * apart when a guest drives the panel over DMA. */
+            if (s5l.trace)
+                fprintf(stderr, "dmac%d ch%d: LCD burst %u px from 0x%08x%s ramwr=%d dirty=%d presents=%llu\n",
+                        which, ch, (unsigned)(bytes / 2u), c->src,
+                        src ? "" : " (source unmapped)", s5l.lcd_ramwr, s5l.fb_dirty,
+                        (unsigned long long)s5l.presents);
             if (src) {
                 uint32_t px_n = bytes / 2u;
                 for (uint32_t i = 0; i < px_n; i++) {
@@ -1399,6 +1540,13 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
 
 /* ---------- ClickWheel (0x3C200000, IRQ 23) ---------- */
 
+#define MIN_WHEEL_PRESS_US 60000ull
+
+static uint32_t wheel_pkt_val(void) {
+    uint32_t touch = s5l.wheel_touching ? 0x40000000u : 0u;
+    return ((uint32_t)s5l.wheel_pos << 16) | touch | s5l.wheel_btns | 0x8000001au;
+}
+
 static void wheel_update_irq(void) {
     int non_empty = (s5l.wheel_fhead != s5l.wheel_ftail);
     if (non_empty) {
@@ -1436,77 +1584,149 @@ static uint32_t wheel_pop(void) {
     return pkt;
 }
 
-static uint32_t wheel_btn_mask(char ch) {
+static uint32_t wheel_hold_bit(char ch, int *is_release) {
+    *is_release = 0;
     switch (ch) {
-    case '\n': case '\r': case 'E': case 'O': return 1u << 8;  /* Select */
-    case 'R': case 'N':                       return 1u << 9;  /* Next / Right */
-    case 'L': case 'V':                       return 1u << 10; /* Prev / Left */
-    case 'P': case ' ':                       return 1u << 11; /* Play / Pause */
-    case 'M': case 0x1b:                      return 1u << 12; /* Menu */
-    default: return 0;
+    case 'C': return 1u << 8;
+    case 'c': *is_release = 1; return 1u << 8;
+    case 'F': return 1u << 9;
+    case 'f': *is_release = 1; return 1u << 9;
+    case 'B': return 1u << 10;
+    case 'b': *is_release = 1; return 1u << 10;
+    case 'P': return 1u << 11;
+    case 'p': *is_release = 1; return 1u << 11;
+    case 'M': return 1u << 12;
+    case 'm': *is_release = 1; return 1u << 12;
+    default:  return 0;
     }
 }
 
+static uint32_t wheel_click_bit(char ch) {
+    switch (ch) {
+    case '\n': case '\r': case ' ': return 1u << 8;  /* Select */
+    case 'd':                       return 1u << 9;  /* Right */
+    case 'a':                       return 1u << 10; /* Left */
+    case 's':                       return 1u << 11; /* Play */
+    case 'w':                       return 1u << 12; /* Menu */
+    default:                        return 0;
+    }
+}
+
+static void wheel_sync_buttons(void) {
+    uint32_t merged = s5l.wheel_held | s5l.wheel_clicks;
+    if (merged == s5l.wheel_btns) return;
+    s5l.wheel_btns = merged;
+    wheel_emit(wheel_pkt_val());
+}
+
+static void wheel_try_release(uint64_t now) {
+    if (!s5l.wheel_release_wait || now < s5l.wheel_release_at) return;
+    s5l.wheel_held &= ~s5l.wheel_release_wait;
+    s5l.wheel_release_wait = 0;
+    wheel_sync_buttons();
+}
+
+/* Parse the front end's 5-byte battery frame ("%NNNu"/"%NNNc"/"%NNNf"). */
+static int wheel_input_msg(char c) {
+    if (!s5l.msg_n) {
+        if (c != '%') return 0;
+        s5l.msg[s5l.msg_n++] = c;
+        return 1;
+    }
+    if (!c) return 1;
+    s5l.msg[s5l.msg_n++] = c;
+    if (s5l.msg_n < 5u) return 1;
+    s5l.msg_n = 0;
+    if (s5l.msg[1] >= '0' && s5l.msg[1] <= '9' &&
+        s5l.msg[2] >= '0' && s5l.msg[2] <= '9' &&
+        s5l.msg[3] >= '0' && s5l.msg[3] <= '9' &&
+        (s5l.msg[4] == 'u' || s5l.msg[4] == 'c' || s5l.msg[4] == 'f')) {
+        s5l.batt_pct = (s5l.msg[1] - '0') * 100 + (s5l.msg[2] - '0') * 10 + (s5l.msg[3] - '0');
+        s5l.batt_state = s5l.msg[4];
+        pmu_update_battery();
+    }
+    return 1;
+}
+
+/* Inject one control byte from the podium front end or e2e test harness. */
 void s5l8702_wheel_key(char ch) {
     uint64_t now = cpu_guest_time_us();
-    uint32_t btn = wheel_btn_mask(ch);
+    int rel = 0;
+    uint32_t hbit = wheel_hold_bit(ch, &rel);
 
-    if (ch == 'H') {
-        s5l8702_set_hold(!s5l.hold_on);
+    if (wheel_input_msg(ch)) return;
+    if (ch == 'H' || ch == 'L' || ch == 'U') {
+        s5l8702_set_hold(ch == 'H' ? !s5l.hold_on : (ch == 'L'));
+        wheel_emit(wheel_pkt_val());
         return;
     }
     if (ch == 'T') {
         s5l.wheel_touching = 1;
         s5l.wheel_lift_us = now + s5l.wheel_cfg_lift_us;
-        wheel_emit(((uint32_t)s5l.wheel_pos << 16) | 0x40000000u | s5l.wheel_btns | 0x8000001au);
+        wheel_emit(wheel_pkt_val());
         return;
     }
-    if (ch == 'C' || ch == 'A') {
+    if (ch == 'e' || ch == 'q') {
         if (!s5l.wheel_touching) {
-            /* Arm OS scroll detector with a stationary touch packet before moving. */
-            wheel_emit(((uint32_t)s5l.wheel_pos << 16) | 0x40000000u | s5l.wheel_btns | 0x8000001au);
+            /* Emit stationary touch first and space movement by one step interval
+             * so guests anchor their initial wheel angle before computing delta. */
+            s5l.wheel_touching = 1;
+            wheel_emit(wheel_pkt_val());
+            s5l.wheel_next_us = now + s5l.wheel_cfg_step_us;
+        } else if (!s5l.wheel_units_left) {
+            s5l.wheel_next_us = now;
         }
-        s5l.wheel_dir = (ch == 'C') ? 1 : -1;
+        s5l.wheel_dir = (ch == 'e') ? 1 : -1;
         s5l.wheel_units_left += s5l.wheel_cfg_units;
-        s5l.wheel_touching = 1;
-        s5l.wheel_next_us = now;
-        s5l.wheel_lift_us = now + s5l.wheel_cfg_lift_us + s5l.wheel_units_left * s5l.wheel_cfg_step_us;
+        s5l.wheel_lift_us = now + s5l.wheel_cfg_lift_us +
+                            (uint64_t)s5l.wheel_units_left * s5l.wheel_cfg_step_us;
+        return;
+    }
+    if (hbit) {
+        if (!rel) {
+            s5l.wheel_release_wait &= ~hbit;
+            if (!(s5l.wheel_held & hbit)) {
+                s5l.wheel_held |= hbit;
+                s5l.wheel_release_at = now + MIN_WHEEL_PRESS_US;
+                wheel_sync_buttons();
+            }
+        } else if (s5l.wheel_held & hbit) {
+            s5l.wheel_release_wait |= hbit;
+            wheel_try_release(now);
+        }
         return;
     }
     if (ch == 0) {
-        if (s5l.wheel_btns) {
-            s5l.wheel_btns = 0;
-            uint32_t touch = s5l.wheel_touching ? 0x40000000u : 0u;
-            wheel_emit(((uint32_t)s5l.wheel_pos << 16) | touch | 0x8000001au);
-            s5l.wheel_btn_repeats = 2;
-            s5l.wheel_btn_next_us = now + 40000ull;
+        if (s5l.wheel_clicks) {
+            s5l.wheel_clicks = 0;
+            wheel_sync_buttons();
         }
         return;
     }
-    if (btn) {
-        s5l.wheel_btns = btn;
-        wheel_emit(((uint32_t)s5l.wheel_pos << 16) | s5l.wheel_btns | 0x8000001au);
-        s5l.wheel_btn_repeats = 2;
-        s5l.wheel_btn_next_us = now + 40000ull;
+    uint32_t cbit = wheel_click_bit(ch);
+    if (cbit) {
+        s5l.wheel_clicks |= cbit;
+        wheel_sync_buttons();
     }
 }
 
+/* Advance time-driven ClickWheel release, scroll detents, and lift packets. */
 void s5l8702_wheel_poll(uint64_t now_us) {
+    wheel_try_release(now_us);
     if (s5l.wheel_units_left > 0 && now_us >= s5l.wheel_next_us) {
         s5l.wheel_pos = (s5l.wheel_pos + s5l.wheel_dir + 96) % 96;
         s5l.wheel_units_left--;
         s5l.wheel_next_us = now_us + s5l.wheel_cfg_step_us;
-        wheel_emit(((uint32_t)s5l.wheel_pos << 16) | 0x40000000u | s5l.wheel_btns | 0x8000001au);
+        wheel_emit(wheel_pkt_val());
     } else if (s5l.wheel_touching && now_us >= s5l.wheel_lift_us) {
         s5l.wheel_touching = 0;
         s5l.wheel_lift_us = 0;
-        wheel_emit(((uint32_t)s5l.wheel_pos << 16) | s5l.wheel_btns | 0x8000001au);
+        wheel_emit(wheel_pkt_val());
     }
     if (s5l.wheel_btn_repeats > 0 && now_us >= s5l.wheel_btn_next_us) {
         s5l.wheel_btn_repeats--;
         s5l.wheel_btn_next_us = s5l.wheel_btn_repeats > 0 ? (now_us + 40000ull) : 0ull;
-        uint32_t touch = s5l.wheel_touching ? 0x40000000u : 0u;
-        wheel_emit(((uint32_t)s5l.wheel_pos << 16) | touch | s5l.wheel_btns | 0x8000001au);
+        wheel_emit(wheel_pkt_val());
     }
 }
 
@@ -1515,9 +1735,7 @@ void s5l8702_wheel_poll(uint64_t now_us) {
 static void pmu_write(uint8_t reg, uint8_t val) {
     s5l.pmu[reg] = val;
     if (reg == 0x54u && (val & 1u)) {
-        s5l.pmu[0x55] = (844u >> 2) & 0xffu;
-        s5l.pmu[0x56] = 0;
-        s5l.pmu[0x57] = 0x80u | (844u & 3u);
+        pmu_update_battery();
     } else if (reg == 0x28u || reg == 0x29u) {
         uint8_t en = s5l.pmu[0x29] & 1u;
         uint32_t br = s5l.pmu[0x28] & 0x3fu;
@@ -1646,10 +1864,12 @@ static void i2c_write(uint32_t off, uint32_t val) {
             s5l.i2c_busy = 1;
             s5l.i2c_byte_done = 0;
             s5l.iicstat &= ~1u;
+            s5l.iicstat2 &= ~0x2000u;
             i2c_step();
             s5l.i2c_addr_ev = 1;
             i2c_arm();
         } else if (!(val & 0x20u) || !(val & 0x10u)) {
+            int was_busy = s5l.i2c_busy;
             if (!s5l.i2c_read_mode && s5l.i2c_busy) {
                 /* Preserve PMU register pointer across interleaved writes vs
                  * write-index -> repeated-START read sequences. */
@@ -1660,7 +1880,7 @@ static void i2c_write(uint32_t off, uint32_t val) {
             s5l.i2c_armed = 0;
             s5l.i2c_byte_done = 0;
             s5l.iicstat &= ~0x20u;
-            s5l.iicstat2 |= 0x2000u;
+            if (was_busy) s5l.iicstat2 |= 0x2000u;
         }
         i2c_update_irq();
         break;
@@ -1685,10 +1905,74 @@ static void ata_update_irq(void) {
     vic_raise(0, IRQ_ATA, ((uint32_t)s5l.ata_irq & s5l.ata_reg[0x14 / 4]) != 0);
 }
 
-/* Populate a 512-byte ATA IDENTIFY DEVICE payload for the virtual disk. */
+/* The logical sector size the guest is told and addresses the disk in, from
+ * the volume's own partition table: a 4Kn volume's FAT32 boot sector sits at
+ * partition LBA x 4096, a 512-byte one at LBA x 512. Both candidates are
+ * checked for a BPB, not just the 0x55AA tail, so data that happens to end in
+ * that pair cannot pass for a volume. Measured once: this model may answer the
+ * guest's first ATA access long before it formats anything, and a later format
+ * must not change the geometry under a running driver. */
+static uint32_t ata_sector_bytes(void) {
+    static uint32_t bytes;
+    uint8_t mbr[512], boot[512];
+
+    if (bytes) return bytes;
+    bytes = 512u;
+    mach_disk_read(0, 1, mbr);
+    for (int i = 0; i < 4; i++) {
+        const uint8_t *e = mbr + 446 + i * 16;
+        uint32_t lba;
+        if (!e[4]) continue;                    /* unused partition entry */
+        memcpy(&lba, e + 8, 4);
+        if (!lba) continue;
+        for (uint32_t candidate = 4096u; candidate >= 512u; candidate /= 8u) {
+            mach_disk_read((uint64_t)lba * (candidate / 512u), 1u, boot);
+            if ((boot[0] == 0xebu || boot[0] == 0xe9u) &&
+                boot[510] == 0x55u && boot[511] == 0xaau) {
+                bytes = candidate;
+                return bytes;
+            }
+        }
+    }
+    return bytes;
+}
+
+/* Read n logical sectors from lba and apply any ROCKBOX_ROOT folder exchange;
+ * lba is the guest's sector number and the disk layer's unit is 512 bytes. */
+static void s5l_disk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
+    uint32_t mul = ata_sector_bytes() / 512u;
+    mach_disk_read(lba * mul, n * mul, buf);
+    rb_root_read(lba * mul, n * mul, buf);
+}
+
+/* Write n logical sectors to lba after undoing any ROCKBOX_ROOT exchange. */
+static void s5l_disk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
+    uint32_t mul = ata_sector_bytes() / 512u;
+    uint8_t *copy = NULL;
+    const uint8_t *out = rb_root_write(lba * mul, n * mul, buf, &copy);
+    mach_disk_write(lba * mul, n * mul, out);
+    free(copy);
+}
+
+/* The volume as the USB mass-storage function sees it: the same logical sector
+ * size, sector count and read/write path the ATA model answers the guest with,
+ * so a host's block number and the guest's never disagree about the unit. */
+uint32_t s5l8702_disk_block_bytes(void) { return ata_sector_bytes(); }
+uint64_t s5l8702_disk_blocks(void) {
+    return mach_disk_sectors() / (ata_sector_bytes() / 512u);
+}
+void s5l8702_disk_read(uint64_t lba, uint32_t n, void *buf) { s5l_disk_read(lba, n, buf); }
+void s5l8702_disk_write(uint64_t lba, uint32_t n, const void *buf) {
+    s5l_disk_write(lba, n, buf);
+}
+
+/* Populate a 512-byte ATA IDENTIFY DEVICE payload for the virtual disk. The
+ * payload is one 512-byte frame whatever the sector size; words 60/61 and 106/
+ * 117 carry the 4 KiB logical sector geometry the guest formats against. */
 static void ata_identify_fill(void) {
     uint16_t *w = (uint16_t *)s5l.ata_sec;
-    uint64_t sectors = mach_disk_sectors();
+    uint32_t ssec = ata_sector_bytes();
+    uint64_t sectors = mach_disk_sectors() / (ssec / 512u);
     uint32_t sec28 = (sectors > 0x0fffffffu) ? 0x0fffffffu : (uint32_t)sectors;
     const char *model = "APPLE HDD HTS541612J9SA00";
     size_t mlen = strlen(model);
@@ -1714,11 +1998,15 @@ static void ata_identify_fill(void) {
     w[101] = (uint16_t)(sectors >> 16);
     w[102] = (uint16_t)(sectors >> 32);
     w[103] = (uint16_t)(sectors >> 48);
-    w[106] = 0x4000u;                    /* 512 B physical & logical sector */
+    /* Word 106 bit 14: several logical sectors per physical; bit 13: the
+     * logical sector is 2^12 bytes. Word 117 then gives its size in words. */
+    w[106] = (ssec == 4096u) ? 0x6000u : 0x4000u;
+    w[117] = (uint16_t)(ssec / 2u);
     s5l.ata_sec[510] = 0xa5u;
     for (size_t i = 0; i < 511; i++) sum += s5l.ata_sec[i];
     s5l.ata_sec[511] = (uint8_t)((256u - (sum & 0xffu)) & 0xffu);
     s5l.ata_pos = 0;
+    s5l.ata_sec_len = 512u;
     s5l.ata_nsec = 1u;
     s5l.ata_read = 1;
     s5l.ata_drq = 1;
@@ -1754,12 +2042,12 @@ static uint32_t ata_pio_pop16(void) {
     uint32_t v = (uint32_t)s5l.ata_sec[s5l.ata_pos] |
                  ((uint32_t)s5l.ata_sec[s5l.ata_pos + 1u] << 8);
     s5l.ata_pos += 2u;
-    if (s5l.ata_pos >= 512u) {
+    if (s5l.ata_pos >= s5l.ata_sec_len) {
         if (--s5l.ata_nsec == 0) {
             s5l.ata_drq = 0;
         } else {
             s5l.ata_lba++;
-            mach_disk_read(s5l.ata_lba, 1u, s5l.ata_sec);
+            s5l_disk_read(s5l.ata_lba, 1u, s5l.ata_sec);
             s5l.ata_pos = 0;
             if (!(s5l.ata_reg[0x74 / 4] & 2u)) {
                 s5l.ata_irq |= 0x04u;
@@ -1772,7 +2060,7 @@ static uint32_t ata_pio_pop16(void) {
 
 static uint32_t ata_read(uint32_t off) {
     switch (off) {
-    case 0x00: return s5l.ata_reg[0];
+    case 0x00: return (s5l.ata_reg[0] & 1u) ? (s5l.ata_reg[0] & ~2u) : (s5l.ata_reg[0] | 2u);
     case 0x10: return (uint32_t)s5l.ata_irq;
     case 0x54:
         /* S5L8702 reads PIO_DTR first to trigger fetch, then collects via +0x7c (PIO_RDATA). */
@@ -1856,23 +2144,32 @@ static void ata_write(uint32_t off, uint32_t val) {
             return;
         }
         if (val & 1u) {
-            /* ATA DMA transfer via INBUF (+0x44/+0x48) / OUTBUF (+0x3c/+0x40) + XFR_NUM (+0x34). */
+            /* ATA DMA transfer via SBUF (+0x88 when CFG bit 12 is set), INBUF/OUTBUF
+             * (+0x44/+0x48 or +0x3c/+0x40), or legacy descriptor slot + XFR_NUM (+0x34). */
             int is_write = (s5l.ata_reg[0x18 / 4] & 0x10u) != 0;
-            uint32_t buf = is_write ? s5l.ata_reg[0x44 / 4] : s5l.ata_reg[0x3c / 4];
-            uint32_t len = is_write ? s5l.ata_reg[0x48 / 4] : s5l.ata_reg[0x40 / 4];
             uint32_t xfr = s5l.ata_reg[0x34 / 4] ? (s5l.ata_reg[0x34 / 4] + 1u) : 0u;
-            if (!buf && !len) {
-                buf = s5l.ata_reg[0x20 / 4] ? s5l.ata_reg[0x20 / 4] : s5l.ata_reg[0x28 / 4];
-                len = s5l.ata_reg[0x24 / 4];
+            uint32_t buf, len;
+            if (s5l.ata_reg[0x18 / 4] & 0x1000u) {
+                buf = s5l.ata_reg[0x88 / 4];
+                len = xfr;
+            } else {
+                buf = is_write ? s5l.ata_reg[0x44 / 4] : s5l.ata_reg[0x3c / 4];
+                len = is_write ? s5l.ata_reg[0x48 / 4] : s5l.ata_reg[0x40 / 4];
+                if (!buf && !len) {
+                    buf = s5l.ata_reg[0x20 / 4] ? s5l.ata_reg[0x20 / 4] : s5l.ata_reg[0x28 / 4];
+                    len = s5l.ata_reg[0x24 / 4];
+                }
             }
             if (!s5l.ata_cmd_armed) ata_load_taskfile(0);
             s5l.ata_cmd_armed = 0;
             uint32_t bytes = (xfr && (!len || xfr <= len)) ? xfr : len;
-            uint32_t nsec = bytes / 512u;
+            /* Whole logical sectors only: the guest never moves less, and a
+             * short transfer would need FIFO semantics this model lacks. */
+            uint32_t nsec = bytes / ata_sector_bytes();
             if (nsec > 0 && buf) {
                 uint8_t *dst = s5l8702_ram_ptr(buf, nsec * 512u);
-                if (dst && is_write) mach_disk_write(s5l.ata_lba, nsec, dst);
-                else if (dst)        mach_disk_read(s5l.ata_lba, nsec, dst);
+                if (dst && is_write) s5l_disk_write(s5l.ata_lba, nsec, dst);
+                else if (dst)        s5l_disk_read(s5l.ata_lba, nsec, dst);
                 s5l.ata_lba += nsec;
             }
             s5l.ata_reg[0x08 / 4] &= ~1u;
@@ -1887,8 +2184,8 @@ static void ata_write(uint32_t off, uint32_t val) {
         s5l.ata_out[s5l.ata_outpos]      = (uint8_t)(val & 0xffu);
         s5l.ata_out[s5l.ata_outpos + 1u] = (uint8_t)((val >> 8) & 0xffu);
         s5l.ata_outpos += 2u;
-        if (s5l.ata_outpos >= 512u) {
-            mach_disk_write(s5l.ata_lba, 1u, s5l.ata_out);
+        if (s5l.ata_outpos >= ata_sector_bytes()) {
+            s5l_disk_write(s5l.ata_lba, 1u, s5l.ata_out);
             s5l.ata_outpos = 0;
             if (--s5l.ata_nsec == 0) s5l.ata_drq = 0;
             else s5l.ata_lba++;
@@ -1915,10 +2212,12 @@ static void ata_write(uint32_t off, uint32_t val) {
         case 0xEC: ata_identify_fill(); break;
         case 0x20: case 0x24: case 0x29: case 0xC4:
             s5l.ata_read = 1; s5l.ata_drq = 1; s5l.ata_pos = 0; s5l.ata_pio_latched = 0;
-            mach_disk_read(s5l.ata_lba, 1u, s5l.ata_sec);
+            s5l.ata_sec_len = ata_sector_bytes();
+            s5l_disk_read(s5l.ata_lba, 1u, s5l.ata_sec);
             break;
         case 0xC8: case 0x25:
             s5l.ata_read = 1; s5l.ata_drq = 1; s5l.ata_pos = 0; s5l.ata_pio_latched = 0;
+            s5l.ata_sec_len = ata_sector_bytes();
             break;
         case 0x30: case 0x34: case 0x39: case 0xC5:
         case 0xCA: case 0x35:
@@ -1930,7 +2229,7 @@ static void ata_write(uint32_t off, uint32_t val) {
             break;
         }
         if (!(s5l.ata_reg[0x74 / 4] & 2u)) {
-            s5l.ata_irq |= 0x04u;        /* BIT(2): ATA device INTRQ */
+            s5l.ata_irq |= 0x05u;        /* BIT(0)|BIT(2): command complete + ATA INTRQ */
             ata_update_irq();
         }
     }
@@ -2036,11 +2335,14 @@ uint64_t s5l8702_next_deadline_us(void) {
         if (!(t->cmd & 1u) || !(t->con & (1u << 12)) || t->data0 == 0 || t->cnt >= t->data0)
             continue;
         uint64_t rem = (uint64_t)(t->data0 - t->cnt);
-        uint64_t div = (uint64_t)(t->pre & 0xffu) + 1ull;
-        uint64_t us = (rem * div * 1000000ull + ECLK_HZ - 1ull) / ECLK_HZ;
+        uint64_t hz, div;
+        timer_rate(t, &hz, &div);
+        uint64_t us = (rem * div * 1000000ull + hz - 1ull) / hz;
         uint64_t d = now + (us ? us : 50ull);
         if (!earliest || d < earliest) earliest = d;
     }
+    if (s5l.i2c_armed && (!earliest || s5l.i2c_due_us < earliest))
+        earliest = s5l.i2c_due_us;
     for (int w = 0; w < 2; w++)
         for (int ch = 0; ch < 8; ch++)
             if (s5l.audio_dma_armed[w][ch] && (!earliest || s5l.audio_dma_due_us[w][ch] < earliest))
@@ -2049,52 +2351,25 @@ uint64_t s5l8702_next_deadline_us(void) {
         earliest = s5l.wheel_next_us;
     if (s5l.wheel_touching && s5l.wheel_lift_us && (!earliest || s5l.wheel_lift_us < earliest))
         earliest = s5l.wheel_lift_us;
+    if (s5l.wheel_release_wait && (!earliest || s5l.wheel_release_at < earliest))
+        earliest = s5l.wheel_release_at;
+    if (s5l.wheel_btn_repeats > 0 && (!earliest || s5l.wheel_btn_next_us < earliest))
+        earliest = s5l.wheel_btn_next_us;
     return earliest;
 }
 
 void s5l8702_status(char *buf, int len) {
-    uint32_t w0 = 0, w1 = 0, sctlr = s5l.cp15_sctlr;
-    if (s5l.trace) {
-        static int dumped = 0;
-        if (!dumped && s5l.cp15_sctlr) {
-            dumped = 1;
-            fprintf(stderr, "s5l8702 ascii 0835e780..0835e934: ");
-            for (uint32_t a = 0x0835e780u; a < 0x0835e934u; a++) {
-                uint32_t ch = 0;
-                s5l8702_mem_read(a, 1, &ch);
-                fputc((ch >= 0x20 && ch < 0x7f) ? (int)ch : '.', stderr);
-            }
-            fprintf(stderr, "\n");
-            /* Search unpacked DRAM (0x08000000..0x08b00000) for BL 0x0835e934 or 0x0835e934 ptr */
-            for (uint32_t off = 0; off < 0x00b00000u; off += 4u) {
-                uint32_t w = *(const uint32_t *)(s5l.dram + off);
-                uint32_t pc = S5L_DRAM_BASE + off;
-                if ((w & 0x0f000000u) == 0x0b000000u) {
-                    int32_t imm = (int32_t)(w << 8) >> 8;
-                    if (pc + 8u + (uint32_t)(imm << 2) == 0x0835e934u)
-                        fprintf(stderr, "  caller BL 0x%08x\n", pc);
-                } else if (w == 0x0835e934u) {
-                    fprintf(stderr, "  ptr 0x%08x\n", pc);
-                }
-            }
-        }
-        s5l8702_mem_read(0x0835e94cu, 4, &w0);
-        s5l8702_mem_read(0x0835e958u, 4, &w1);
-        snprintf(buf, (size_t)len,
-                 "s5l8702 vic0=%08x/%08x vic1=%08x bl=%d hold=%d wfi=%d sctlr=%04x ttb=%08x dctl=%08x w=%08x/%08x",
-                 s5l.vic_raw[0], s5l.vic[0].intenable, s5l.vic_raw[1],
-                 s5l.backlight_level, s5l.hold_on, s5l.wfi_sleeping,
-                 sctlr, s5l.cp15_ttb, s5l.disp_reg[0x008 / 4], w0, w1);
-        return;
-    }
-    snprintf(buf, (size_t)len, "s5l8702 vic0=%08x/%08x vic1=%08x bl=%d hold=%d wfi=%d",
+    snprintf(buf, (size_t)len,
+             "s5l8702 vic0=%08x/%08x vic1=%08x bl=%d hold=%d wfi=%d sctlr=%04x ttb=%08x dctl=%08x resets=%d/%d",
              s5l.vic_raw[0], s5l.vic[0].intenable, s5l.vic_raw[1],
-             s5l.backlight_level, s5l.hold_on, s5l.wfi_sleeping);
+             s5l.backlight_level, s5l.hold_on, s5l.wfi_sleeping,
+             s5l.cp15_sctlr, s5l.cp15_ttb, s5l.disp_reg[0x008 / 4],
+             reset_count, RESET_LIMIT);
 }
 
 /* ---------- MMIO Bus Read/Write ---------- */
 
-static int dev_read32(uint32_t a, uint32_t *out) {
+static int dev_read32_hw(uint32_t a, uint32_t *out) {
     if (a - VIC0_BASE < VIC_SIZE) { *out = vic_read(0, a - VIC0_BASE); return 0; }
     if (a - VIC1_BASE < VIC_SIZE) { *out = vic_read(1, a - VIC1_BASE); return 0; }
     if (a - EDGEIC_BASE < EDGEIC_SIZE) {
@@ -2127,15 +2402,23 @@ static int dev_read32(uint32_t a, uint32_t *out) {
         case 0x04: *out = (s5l.iicstat & ~0x20u) | (s5l.i2c_busy ? 0x20u : 0u); return 0;
         case 0x08: *out = s5l.iicadd; return 0;
         case 0x0c: *out = s5l.iicds; return 0;
-        case 0x10: *out = s5l.iicunk10; return 0;
+        case 0x10: *out = 0u; return 0;
         case 0x14: *out = s5l.iicunk14; return 0;
         case 0x18: *out = s5l.iicunk18; return 0;
-        case 0x20: *out = s5l.iicstat2; return 0;
+        case 0x20:
+            i2c_deliver(cpu_guest_time_us());
+            *out = s5l.iicstat2;
+            return 0;
         default:   *out = 0; return 0;
         }
     }
     if (a - WHEEL_BASE < WHEEL_SIZE) {
-        uint32_t o = (a - WHEEL_BASE) / 4u;
+        uint32_t off = a - WHEEL_BASE;
+        if (off == 0x18u) {
+            *out = wheel_pop();
+            return 0;
+        }
+        uint32_t o = off / 4u;
         *out = (o < sizeof s5l.wheel_reg / 4u) ? s5l.wheel_reg[o] : 0;
         return 0;
     }
@@ -2145,8 +2428,7 @@ static int dev_read32(uint32_t a, uint32_t *out) {
         return 0;
     }
     if (a - USB_OTG_BASE < USB_OTG_SIZE) {
-        uint32_t o = (a - USB_OTG_BASE) / 4u;
-        *out = (o < sizeof s5l.usb_regs / 4u) ? s5l.usb_regs[o] : 0;
+        dwc2_mem_read(a - USB_OTG_BASE, out);
         return 0;
     }
     if (a - MIU_BASE < MIU_SIZE) {
@@ -2174,8 +2456,22 @@ static int dev_read32(uint32_t a, uint32_t *out) {
         *out = (o < sizeof s5l.eic / 4u) ? s5l.eic[o] : 0;
         return 0;
     }
+    if (a - UPHY_BASE < UPHY_SIZE) {
+        uint32_t o = (a - UPHY_BASE) / 4u;
+        *out = (o < sizeof s5l.uphy / 4u) ? s5l.uphy[o] : 0;
+        return 0;
+    }
     if (a - CLKCON_BASE < CLKCON_SIZE) {
         uint32_t o = (a - CLKCON_BASE) / 4u;
+        if (o == 0x40u / 4u) {
+            /* PLLLOCK: every enabled PLL in PLLCON (+0x44) reports locked immediately. */
+            uint32_t pllcon = s5l.clkcon[0x44 / 4];
+            uint32_t lock = 0;
+            for (unsigned n = 0; n < 4u; n++)
+                if (pllcon & (1u << n)) lock |= (1u << n) | (1u << (4u + n));
+            *out = lock;
+            return 0;
+        }
         *out = (o < sizeof s5l.clkcon / 4u) ? s5l.clkcon[o] : 0;
         return 0;
     }
@@ -2187,6 +2483,8 @@ static int dev_read32(uint32_t a, uint32_t *out) {
     }
     if (a - GPIO_BASE < GPIO_SIZE) {
         uint32_t o = (a - GPIO_BASE) / 4u;
+        if (o == 0x144u / 4u)
+            s5l.gpio[o] = (s5l.gpio[o] & ~(1u << 6)) | (mach_disk_sectors() > 0 ? (1u << 6) : 0u);
         *out = (o < sizeof s5l.gpio / 4u) ? s5l.gpio[o] : 0;
         return 0;
     }
@@ -2198,6 +2496,98 @@ static int dev_read32(uint32_t a, uint32_t *out) {
     if (a - WDT_BASE < WDT_SIZE) { *out = 0; return 0; }
     *out = 0;
     return -1;
+}
+
+/* The write trace names what the guest programs. A boot that stops because it
+ * asked a device for a state the device never reported leaves no trace at all
+ * unless the read is named too, so this logs one line per distinct peripheral
+ * address with the value the machine answered: a `(not modelled)` line is a
+ * register the guest reads and this machine does not implement. Bounded and
+ * VPOD_TRACE-only, like the write trace, so a long run cannot flood a log. */
+#define RD_TRACE_MAX 320
+static int dev_read32(uint32_t a, uint32_t *out) {
+    int r = dev_read32_hw(a, out);
+    if (s5l.trace && a >= 0x38000000u && a < 0x40000000u) {
+        static uint32_t seen[RD_TRACE_MAX];
+        static int nseen;
+        int before = 0;
+        for (int i = 0; i < nseen; i++)
+            if (seen[i] == a) { before = 1; break; }
+        if (!before && nseen < RD_TRACE_MAX) {
+            seen[nseen++] = a;
+            fprintf(stderr, "s5l8702 rd 0x%08x -> 0x%08x pc 0x%08x%s\n", a, *out,
+                    dev_access_pc(), r == 0 ? "" : " (not modelled)");
+        }
+    }
+    return r;
+}
+
+/* Rotate left 32-bit word for SHA-1 message schedule and compression. */
+static inline uint32_t sha_rol32(uint32_t x, int n) {
+    return (x << n) | (x >> (32 - n));
+}
+
+/* Compress one 64-byte big-endian message block into SHA-1 state h[5]. */
+static void sha1_compress(uint32_t h[5], const uint8_t blk[64]) {
+    uint32_t w[80];
+    for (int i = 0; i < 16; i++) {
+        w[i] = ((uint32_t)blk[i * 4 + 0] << 24) | ((uint32_t)blk[i * 4 + 1] << 16) |
+               ((uint32_t)blk[i * 4 + 2] << 8)  | (uint32_t)blk[i * 4 + 3];
+    }
+    for (int i = 16; i < 80; i++)
+        w[i] = sha_rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (int i = 0; i < 80; i++) {
+        uint32_t f, k;
+        if (i < 20)      { f = (b & c) | ((~b) & d);             k = 0x5a827999u; }
+        else if (i < 40) { f = b ^ c ^ d;                        k = 0x6ed9eba1u; }
+        else if (i < 60) { f = (b & c) | (b & d) | (c & d);      k = 0x8f1bbcdcu; }
+        else             { f = b ^ c ^ d;                        k = 0xca62c1d6u; }
+        uint32_t t = sha_rol32(a, 5) + f + e + k + w[i];
+        e = d; d = c; c = sha_rol32(b, 30); b = a; a = t;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+}
+
+/* Handle writes to S5L8702 SHA-1 engine (FIFO +0x40..0x7c or memory DMA +0x80..0x8c). */
+static void sha1_write(uint32_t off, uint32_t val) {
+    if (off / 4u < sizeof s5l.sha / 4u)
+        s5l.sha[off / 4u] = val;
+    if (off == 0x04u && (val & 1u)) {
+        s5l.sha_h[0] = 0x67452301u;
+        s5l.sha_h[1] = 0xefcdab89u;
+        s5l.sha_h[2] = 0x98badcfeu;
+        s5l.sha_h[3] = 0x10325476u;
+        s5l.sha_h[4] = 0xc3d2e1f0u;
+        memset(&s5l.sha[0x20 / 4], 0, 20u);
+        return;
+    }
+    if (off == 0x00u && (val & 2u)) {
+        if (!(val & 8u)) {
+            s5l.sha_h[0] = 0x67452301u;
+            s5l.sha_h[1] = 0xefcdab89u;
+            s5l.sha_h[2] = 0x98badcfeu;
+            s5l.sha_h[3] = 0x10325476u;
+            s5l.sha_h[4] = 0xc3d2e1f0u;
+        }
+        if (s5l.sha[0x80 / 4] & 1u) {
+            uint32_t addr = s5l.sha[0x84 / 4];
+            uint32_t sz   = s5l.sha[0x8c / 4];
+            for (uint32_t pos = 0; pos + 64u <= sz; pos += 64u) {
+                const uint8_t *blk = s5l8702_ram_ptr(addr + pos, 64u);
+                if (!blk) break;
+                sha1_compress(s5l.sha_h, blk);
+            }
+        } else {
+            sha1_compress(s5l.sha_h, (const uint8_t *)&s5l.sha[0x40 / 4]);
+        }
+        for (int i = 0; i < 5; i++) {
+            uint32_t h = s5l.sha_h[i];
+            s5l.sha[0x20 / 4 + i] = ((h & 0xffu) << 24) | ((h & 0xff00u) << 8) |
+                                    ((h >> 8) & 0xff00u) | ((h >> 24) & 0xffu);
+        }
+        s5l.sha[0] &= ~3u; /* busy=0, start=0; bit 3 (chain) preserved for next chunk */
+    }
 }
 
 static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
@@ -2241,18 +2631,19 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
     if (a - I2C0_BASE < I2C0_SIZE) { i2c_write(a - I2C0_BASE, val); return 0; }
     if (a - WHEEL_BASE < WHEEL_SIZE) {
         uint32_t o = a - WHEEL_BASE;
-        if (o / 4u < sizeof s5l.wheel_reg / 4u) s5l.wheel_reg[o / 4u] = val;
-        if (o == 0x14u && (val & 7u)) {
-            if (val & 1u) {
-                s5l.wheel_reg[0x14 / 4] &= ~1u;
-                s5l.wheel_reg[0x0c / 4] &= ~1u;
-            }
+        if (o / 4u < sizeof s5l.wheel_reg / 4u && o != 0x14u && o != 0x0cu)
+            s5l.wheel_reg[o / 4u] = val;
+        if (o == 0x14u) {
+            /* Clear RX status bits unless a queued packet still waits in the FIFO,
+             * supporting both pre-read (ack then +0x18) and post-read drivers. */
             s5l.wheel_reg[0x14 / 4] &= ~(val & 7u);
-            if (!(s5l.wheel_reg[0x14 / 4] & 7u)) vic_raise(0, IRQ_WHEEL, 0);
+            wheel_update_irq();
+        } else if (o == 0x10u) {
+            wheel_update_irq();
         } else if (o == 0x04u && (val & 1u)) {
-            /* TX command in +0x1c is 0x80000000 | (cmd >> 1); complete TX immediately
-             * and synthesize matching ClickWheel response packet for +0x18 queries. */
-            uint32_t cmd = (s5l.wheel_reg[0x1c / 4] & 0x3fffffffu) << 1;
+            /* Decode TX packet: bit 30 selects 1-bit right-shifted vs unshifted format. */
+            uint32_t tx = s5l.wheel_reg[0x1c / 4];
+            uint32_t cmd = (tx & 0x40000000u) ? ((tx & 0x3fffffffu) << 1) : (tx & 0x7fffffffu);
             uint32_t op = cmd & 0xffffu;
             uint32_t pkt = 0;
             if (op == 0x023au) {
@@ -2261,15 +2652,12 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
                 pkt = 0x8000023au | touch | (btn5 << 16);
             } else if (op == 0x063au) {
                 pkt = 0x8001063au;
-            } else if (op != 0u) {
+            } else if (op != 0u && op != 0x062au) {
+                /* 0x062a is the controller's RX ACK command; stay silent for it. */
                 pkt = 0x80000000u | op;
             }
-            s5l.wheel_reg[0x0c / 4] = (s5l.wheel_reg[0x0c / 4] & ~8u) | (pkt ? 1u : 0u);
-            if (pkt) {
-                s5l.wheel_reg[0x18 / 4] = pkt;
-                s5l.wheel_reg[0x14 / 4] |= 1u;
-                if (s5l.wheel_reg[0x10 / 4] & 1u) vic_raise(0, IRQ_WHEEL, 1);
-            }
+            s5l.wheel_reg[0x0c / 4] &= ~8u; /* TXDONE (BUSY=0) */
+            if (pkt) wheel_emit(pkt);
         }
         return 0;
     }
@@ -2286,9 +2674,9 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
         return 0;
     }
     if (a - USB_OTG_BASE < USB_OTG_SIZE) {
-        uint32_t o = a - USB_OTG_BASE;
-        if (o / 4u < sizeof s5l.usb_regs / 4u)
-            s5l.usb_regs[o / 4u] = (o == 0x10u) ? ((val & ~0x1fu) | 0x80000000u) : val;
+        /* The core's registers and FIFOs; its reset/flush bits complete at
+         * once instead of staying set, which the guest polls for. */
+        dwc2_mem_write(a - USB_OTG_BASE, val, (int)orig_size);
         return 0;
     }
     if (a - MIU_BASE < MIU_SIZE) {
@@ -2302,8 +2690,7 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
         return 0;
     }
     if (a - SHA1_BASE < SHA1_SIZE) {
-        uint32_t o = (a - SHA1_BASE) / 4u;
-        if (o < sizeof s5l.sha / 4u) s5l.sha[o] = val;
+        sha1_write(a - SHA1_BASE, val);
         return 0;
     }
     if (a - ADM_BASE < ADM_SIZE) {
@@ -2316,20 +2703,25 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
         if (o < sizeof s5l.eic / 4u) s5l.eic[o] = val;
         return 0;
     }
+    if (a - UPHY_BASE < UPHY_SIZE) {
+        uint32_t o = (a - UPHY_BASE) / 4u;
+        if (o < sizeof s5l.uphy / 4u) s5l.uphy[o] = val;
+        return 0;
+    }
     if (a - CLKCON_BASE < CLKCON_SIZE) {
         uint32_t o = (a - CLKCON_BASE) / 4u;
-        if (o < sizeof s5l.clkcon / 4u) s5l.clkcon[o] = val;
-        if (s5l.trace && a == CLKCON_BASE + 0x50u && val == 0xaa5u) {
-            static int ram_dumped = 0;
-            if (!ram_dumped) {
-                ram_dumped = 1;
-                int fd = open("/tmp/reprise_dram.bin", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                if (fd >= 0) { (void)write(fd, s5l.dram, 12u << 20); close(fd); }
-                fd = open("/tmp/reprise_iram.bin", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                if (fd >= 0) { (void)write(fd, s5l.iram, S5L_IRAM_SIZE); close(fd); }
-                fprintf(stderr, "s5l8702: dumped /tmp/reprise_{dram,iram}.bin on halt\n");
-            }
+        if (o == 0x54u / 4u) {
+            /* RSTSR: write-1-to-clear reset status bits. */
+            s5l.clkcon[o] &= ~val;
+            return 0;
         }
+        if (o < sizeof s5l.clkcon / 4u) s5l.clkcon[o] = val;
+        if (a == RESET_MAGIC_REG && val == 0xaa5u)
+            note_software_reset();
+        return 0;
+    }
+    if (a - RNG_BASE < RNG_SIZE) {
+        if (val) s5l.rng_state ^= val;
         return 0;
     }
     if (a - UART0_BASE < UART0_SIZE) {
@@ -2398,8 +2790,19 @@ int s5l8702_mem_write(uint32_t addr, int size, uint32_t val) {
         lcd_wdata_word(val, size);
         return 0;
     }
-    /* Word-aligned ATA taskfile/data registers write directly without RMW ata_read(). */
+    /* Word-aligned ATA taskfile/data registers write directly without RMW ata_read().
+     * The task file is byte wide, so these stores never reach the word-level
+     * trace; log them here or a driver that probes the controller and stops
+     * looks exactly like one that never spoke to it. */
     if (addr - ATA_BASE < ATA_SIZE) {
+        if (s5l.trace) {
+            static uint32_t alog;
+            if (alog < 240) {
+                alog++;
+                fprintf(stderr, "s5l8702 ata wr +0x%02x <= 0x%02x (%d) pc 0x%08x\n",
+                        addr - ATA_BASE, val & 0xffu, size, dev_access_pc());
+            }
+        }
         ata_write(addr - ATA_BASE, val);
         return 0;
     }

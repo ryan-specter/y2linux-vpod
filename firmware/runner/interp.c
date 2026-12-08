@@ -389,7 +389,7 @@ static int exec_misc(struct ictx *x, struct vcpu *v, uint32_t insn) {
      * the firmware's integer paths use it (first hit at 0x08056060); leaving
      * it unimplemented stops a run that is otherwise healthy. Rd = pc is
      * unpredictable in the architecture, so it stays a stop. */
-    if ((insn & 0x0ff00090u) == 0x01600080u) {
+    if ((insn & 0x0ff000b0u) == 0x01600080u) {
         unsigned rd = (insn >> 16) & 0xf, rs = (insn >> 8) & 0xf, rm = insn & 0xf;
         uint32_t a = c->r[rm], b = c->r[rs];
         int32_t x = (insn & 0x20) ? (int32_t)(int16_t)(a >> 16) : (int32_t)(int16_t)a;
@@ -397,6 +397,56 @@ static int exec_misc(struct ictx *x, struct vcpu *v, uint32_t insn) {
 
         if (rd == 15) return INTERP_STOP;
         c->r[rd] = (uint32_t)(x * y);
+        c->r[15] = pc + 4;
+        return INTERP_OK;
+    }
+    /* SMLAxy / SMLALxy / SMLAWy / SMULWy: the rest of the ARMv5TE signed DSP
+     * multiply family. The core is an ARM926EJ-S, whose "E" is exactly this
+     * set, and the firmware's fixed-point and byte-swap helpers are built out
+     * of it: a run that stops on SMLAW<T> is a healthy boot stopped by one
+     * missing instruction, not by the device. Bits 6 and 5 pick the halfword
+     * of the second and first operand; the "W" forms multiply the full 32-bit
+     * first operand by one halfword and keep bits 31:16 of the product. */
+    if ((insn & 0x0ff00090u) == 0x01000080u) {              /* SMLAxy */
+        unsigned rd = (insn >> 16) & 0xf, rn = (insn >> 12) & 0xf;
+        unsigned rs = (insn >> 8) & 0xf, rm = insn & 0xf;
+        int32_t a = (int32_t)c->r[rm], b = (int32_t)c->r[rs];
+        int32_t x = (insn & 0x20) ? (int32_t)(int16_t)(a >> 16) : (int32_t)(int16_t)a;
+        int32_t y = (insn & 0x40) ? (int32_t)(int16_t)(b >> 16) : (int32_t)(int16_t)b;
+
+        if (rd == 15) return INTERP_STOP;
+        c->r[rd] = (uint32_t)(x * y + (int32_t)c->r[rn]);
+        c->r[15] = pc + 4;
+        return INTERP_OK;
+    }
+    if ((insn & 0x0ff00090u) == 0x01400080u) {              /* SMLALxy */
+        unsigned hi = (insn >> 16) & 0xf, lo = (insn >> 12) & 0xf;
+        unsigned rs = (insn >> 8) & 0xf, rm = insn & 0xf;
+        int32_t a = (int32_t)c->r[rm], b = (int32_t)c->r[rs];
+        int32_t x = (insn & 0x20) ? (int32_t)(int16_t)(a >> 16) : (int32_t)(int16_t)a;
+        int32_t y = (insn & 0x40) ? (int32_t)(int16_t)(b >> 16) : (int32_t)(int16_t)b;
+        uint64_t acc;
+
+        if (hi == 15 || lo == 15) return INTERP_STOP;
+        acc = ((uint64_t)c->r[hi] << 32) | c->r[lo];
+        acc += (uint64_t)(int64_t)(x * y);
+        c->r[lo] = (uint32_t)acc;
+        c->r[hi] = (uint32_t)(acc >> 32);
+        c->r[15] = pc + 4;
+        return INTERP_OK;
+    }
+    if ((insn & 0x0ff00090u) == 0x01200080u ||          /* SMLAWy */
+        (insn & 0x0ff000b0u) == 0x016000a0u) {          /* SMULWy */
+        int accumulate = (insn & 0x00400000u) == 0;
+        unsigned rd = (insn >> 16) & 0xf, rn = (insn >> 12) & 0xf;
+        unsigned rs = (insn >> 8) & 0xf, rm = insn & 0xf;
+        int32_t b = (int32_t)c->r[rs];
+        int32_t y = (insn & 0x40) ? (int32_t)(int16_t)(b >> 16) : (int32_t)(int16_t)b;
+        int64_t p = (int64_t)(int32_t)c->r[rm] * (int64_t)y;
+
+        if (rd == 15) return INTERP_STOP;
+        c->r[rd] = (uint32_t)((int32_t)(p >> 16) +
+                              (accumulate ? (int32_t)c->r[rn] : 0));
         c->r[15] = pc + 4;
         return INTERP_OK;
     }
@@ -537,6 +587,7 @@ static inline uint32_t thumb_shift(unsigned type, uint32_t val, unsigned amount,
         *carry = val >> 31;
         return (uint32_t)((int32_t)val >> 31);
     }
+    if (!amount) return val;
     amount &= 31;
     if (!amount) { *carry = val >> 31; return val; }
     *carry = (val >> (amount - 1)) & 1;
@@ -572,8 +623,12 @@ static int exec_thumb16(struct ictx *x, struct vcpu *v, uint16_t op) {
             c->r[15] = T_NEXT;
             return INTERP_OK;
         }
-        carry = (c->cpsr >> 29) & 1;                       /* 1: shifts */
-        val = thumb_shift(type, c->r[rs], (op >> 6) & 0x1f, &carry);
+        {
+            unsigned imm5 = (op >> 6) & 0x1f;
+            carry = (c->cpsr >> 29) & 1;                   /* 1: shifts */
+            if (type != 0 && imm5 == 0) imm5 = 32;         /* LSR/ASR #0 encodes #32 */
+            val = thumb_shift(type, c->r[rs], imm5, &carry);
+        }
         c->r[rd] = val;
         set_nzc(c, val, carry);
         c->r[15] = T_NEXT;
@@ -612,7 +667,7 @@ static int exec_thumb16(struct ictx *x, struct vcpu *v, uint16_t op) {
                 break;
             case 0x5: val = adc_flags(c, a, b, carry, 1); break;    /* ADC */
             case 0x6: val = adc_flags(c, a, ~b, carry, 1); break;   /* SBC */
-            case 0x8: val = a & b; adc_flags(c, val, 0, carry, 1); break;      /* TST */
+            case 0x8: val = a & b; set_nzc(c, val, carry); break;                 /* TST */
             case 0x9: val = adc_flags(c, 0, ~b, 1, 1); break;      /* NEG */
             case 0xa: val = 0; adc_flags(c, a, ~b, 1, 1); break;   /* CMP */
             case 0xb: val = 0; adc_flags(c, a, b, 0, 1); break;    /* CMN */
@@ -631,23 +686,24 @@ static int exec_thumb16(struct ictx *x, struct vcpu *v, uint16_t op) {
             unsigned rsh = rs | ((op >> 3) & 8);            /* H2 is bit 6 */
 
             if (kind == 3) {                                /* BX / BLX */
-                uint32_t t = c->r[(op >> 3) & 0xf];
+                unsigned rm = (op >> 3) & 0xf;
+                uint32_t t = T_R(rm);
 
-                if (op & 0x80) {                            /* BLX Rm: the target is ARM */
-                    c->r[14] = (pc + 2) | 1;
-                    c->cpsr &= ~ARM_CPSR_T;
-                    c->r[15] = t & ~3u;
-                } else {
-                    branch_exchange(c, t);
-                }
+                if (rm == 15) t &= ~3u;                     /* BX pc branches to word-aligned ARM */
+                if (op & 0x80) c->r[14] = (pc + 2) | 1;     /* BLX Rm */
+                branch_exchange(c, t);
                 return INTERP_OK;
             }
             if (kind == 1) {
                 adc_flags(c, T_R(rdh), ~T_R(rsh), 1, 1);     /* CMP, sets flags */
             } else if (kind == 0) {
-                c->r[rdh < 15 ? rdh : 15] = T_R(rdh) + T_R(rsh);   /* ADD, no flags */
-            } else if (rdh < 15) {
-                c->r[rdh] = T_R(rsh);                       /* MOV, no flags */
+                uint32_t res = T_R(rdh) + T_R(rsh);         /* ADD, no flags */
+                if (rdh == 15) { c->r[15] = res & ~1u; return INTERP_OK; }
+                c->r[rdh] = res;
+            } else {
+                uint32_t res = T_R(rsh);                    /* MOV, no flags */
+                if (rdh == 15) { c->r[15] = res & ~1u; return INTERP_OK; }
+                c->r[rdh] = res;
             }
             c->r[15] = T_NEXT;
             return INTERP_OK;
@@ -662,12 +718,19 @@ static int exec_thumb16(struct ictx *x, struct vcpu *v, uint16_t op) {
             else c->r[rd8] = val;
             return INTERP_OK;
         }
-        return INTERP_STOP;
-    case 3: {                                              /* 7/8/9: byte, half, word */
+        /* Format 9/10 (0x5000..0x5FFF): STR/STRH/STRB/LDRSB/LDR/LDRH/LDRB/
+         * LDRSH with a register offset, addressed as rn + rm. These live in
+         * the same op>>13 case as the 0x4000 ALU group, so a handler under
+         * the 0x6000 label left every Thumb register-offset byte load
+         * unemulated - the first Thumb code this machine runs is the
+         * patched-firmware payload above the OS image, and it opened with
+         * `ldrb r2,[r1,r3]` (0x5CCA) at 0x08B3CF3C. */
+        {
+                                              
         unsigned sel = (op >> 9) & 7;                       /* 5000..5fff */
         int size = (sel == 0 || sel == 4) ? 4 : (sel == 1 || sel == 5) ? 2 : 1;
         uint32_t addr;
-        int load = sel >= 4, signed_load = sel == 3 || sel == 7;
+        int load = sel >= 3, signed_load = sel == 3 || sel == 7;
 
         if (sel == 3 || sel == 7) size = 1;                 /* LDRSB, LDRSH read a byte/word below */
         if (sel == 7) size = 2;
@@ -685,7 +748,12 @@ static int exec_thumb16(struct ictx *x, struct vcpu *v, uint16_t op) {
         if (mem_write(x, addr, size, c->r[rd])) return INTERP_ERROR;
         c->r[15] = T_NEXT;
         return INTERP_OK;
-    }
+            }
+        return INTERP_STOP;
+    case 3:
+        /* Formats 11/12 (0x6000..0x7FFF) are LDR/STR with an immediate
+         * offset; they are decoded in the default label below. Falling
+         * through keeps one owner for them. */
     default: {
         unsigned top = op >> 12;
 
@@ -737,8 +805,9 @@ static int exec_thumb16(struct ictx *x, struct vcpu *v, uint16_t op) {
             c->r[15] = T_NEXT;
             return INTERP_OK;
         }
-        if (top == 0xa) {                                   /* 12: ADD Rd,pc,#imm */
-            c->r[rd8 < 15 ? rd8 : 15] = ((pc + 4) & ~3u) + (uint32_t)(op & 0xff) * 4;
+        if (top == 0xa) {                                   /* 12: ADD Rd,pc/sp,#imm */
+            uint32_t base = (op & 0x0800u) ? c->r[13] : ((pc + 4u) & ~3u);
+            c->r[rd8] = base + (uint32_t)(op & 0xffu) * 4u;
             c->r[15] = T_NEXT;
             return INTERP_OK;
         }
@@ -791,7 +860,7 @@ static int exec_thumb16(struct ictx *x, struct vcpu *v, uint16_t op) {
             if (wrote_pc) load_pc(c, newpc);
             return INTERP_OK;
         }
-        if (top == 0xb) {                                   /* 13: ADD/SUB sp,#imm */
+        if ((op & 0xff00) == 0xb000) {                      /* 13: ADD/SUB sp,#imm */
             uint32_t imm = (uint32_t)(op & 0x7f) * 4;
 
             c->r[13] = (op & 0x80) ? c->r[13] - imm : c->r[13] + imm;
@@ -801,24 +870,21 @@ static int exec_thumb16(struct ictx *x, struct vcpu *v, uint16_t op) {
         if (top == 0xc) {                                   /* 14: LDMIA/STMIA */
             unsigned base = (op >> 8) & 7, list = op & 0xff;
             int load = (op >> 11) & 1;
-            uint32_t addr = c->r[base], newpc = 0;
-            int wrote_pc = 0;
+            uint32_t addr = c->r[base];
 
             for (unsigned i = 0; i < 8; i++) {
                 if (!((list >> i) & 1)) continue;
                 c->r[15] = pc;
                 if (load) {
                     if (mem_read(x, addr, 4, &val)) return INTERP_ERROR;
-                    if (i == 7) { newpc = val; wrote_pc = 1; }
-                    else c->r[i] = val;
+                    c->r[i] = val;
                 } else if (mem_write(x, addr, 4, c->r[i])) {
                     return INTERP_ERROR;
                 }
                 addr += 4;
             }
-            if (!((list >> base) & 1)) c->r[base] = addr;    /* write-back, unless loaded */
+            if (!load || !((list >> base) & 1)) c->r[base] = addr; /* write-back, unless LDM loads base */
             c->r[15] = T_NEXT;
-            if (wrote_pc) load_pc(c, newpc);
             return INTERP_OK;
         }
         if (top == 0xd) {                                   /* 15/16: cond branch, SWI */
@@ -835,17 +901,25 @@ static int exec_thumb16(struct ictx *x, struct vcpu *v, uint16_t op) {
                        ? (uint32_t)((int32_t)pc + 4 + off) : T_NEXT;
             return INTERP_OK;
         }
-        if (top == 0xe) {                                   /* 18: B */
+        if ((op & 0xf800) == 0xe000) {                      /* 18: B */
             int32_t off = ((int32_t)(op << 21)) >> 20;      /* sign-extended 11-bit, in halfwords */
             c->r[15] = (uint32_t)((int32_t)pc + 4 + off);
             return INTERP_OK;
         }
-        /* 19: BL, two halfwords. The first puts the high offset in LR; the
+        /* 19: BL / BLX, two halfwords. The first puts the high offset in LR; the
          * second takes LR back, adds the low offset and leaves the return
-         * address (bit 0 set, still Thumb) in LR. */
+         * address (bit 0 set, still Thumb) in LR. BLX switches to ARM. */
         if ((op & 0xf800) == 0xf000) {
             c->r[14] = pc + 4 + ((uint32_t)((int32_t)(op << 21) >> 9));
             c->r[15] = T_NEXT;
+            return INTERP_OK;
+        }
+        if ((op & 0xf800) == 0xe800) {
+            uint32_t target = (c->r[14] + (uint32_t)((op & 0x7ff) << 1)) & ~3u;
+
+            c->r[14] = (pc + 2) | 1;
+            c->cpsr &= ~ARM_CPSR_T;
+            c->r[15] = target;
             return INTERP_OK;
         }
         if ((op & 0xf800) == 0xf800) {
@@ -865,6 +939,45 @@ static int exec_thumb16(struct ictx *x, struct vcpu *v, uint16_t op) {
  * readable from a pc ring alone: the ring says where, not which field was
  * read wrong. */
 static int interp_thumb_trace = -1;
+
+/* VPOD_ARG=<pc>[,<pc>...] prints r0-r3 the first few times each named
+ * instruction executes. A guest that stops has almost always been decided by
+ * one call's return value, and a pc ring shows where it stopped but not what
+ * the decision was; this prints the value that decided it. Diagnostic only, off
+ * unless the variable is set, and bounded so a hot pc cannot flood a log. */
+static uint32_t arg_pcs[8];
+static int arg_n = -1, arg_hits[8];
+
+static void arg_probe(const struct arm_cpu *c, uint32_t pc)
+{
+    int i;
+
+    if (arg_n < 0) {
+        const char *e = getenv("VPOD_ARG");
+
+        arg_n = 0;
+        if (e) {
+            const char *p = e;
+            while (*p && arg_n < 8) {
+                char *end = NULL;
+                unsigned long a = strtoul(p, &end, 0);
+
+                if (end == p) break;
+                arg_pcs[arg_n++] = (uint32_t)a;
+                p = (*end == ',') ? end + 1 : end;
+            }
+        }
+    }
+    for (i = 0; i < arg_n; i++) {
+        if (arg_pcs[i] == pc && arg_hits[i] < 8) {
+            arg_hits[i]++;
+            fprintf(stderr, "vpod: arg pc 0x%08" PRIx32 " r0 0x%08" PRIx32
+                    " r1 0x%08" PRIx32 " r2 0x%08" PRIx32
+                    " r3 0x%08" PRIx32 "\n",
+                    pc, c->r[0], c->r[1], c->r[2], c->r[3]);
+        }
+    }
+}
 
 int interp_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, struct interp_run *run) {
     struct ictx x = { { ibus_read, ibus_write, 0 }, env, env->direct ? env->direct : g_no_direct, c, 0, 0 };
@@ -891,6 +1004,7 @@ int interp_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, 
             rc = INTERP_STOP; break;
         }
         x.pc = pc;
+        if (arg_n != 0) arg_probe(c, pc);
         x.slow = 0;
         if (interp_pc_ring_on) interp_pc_ring[interp_pc_ring_i++ % INTERP_PC_RING] = pc | (v->mode == VCPU_IRQ);
         if (thumb && interp_thumb_trace && interp_thumb_trace-- > 0) {

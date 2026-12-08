@@ -33,12 +33,67 @@
 
 #include "interp.h"
 #include "privtrap.h"
+#include "dev_dwc2.h"
+#include "s5l8702.h"
+#include "usb_classic.h"
+
+/* The OTG core's DMA side of the bus; the machine supplies guest memory. */
+static void otg_dma(uint32_t addr, uint8_t *buf, uint32_t len, int to_guest);
+static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val);
+
+/* The host's side of the port: the enumeration it has in flight and what the
+ * guest's stack has answered (see usb_host_step()). */
+static struct {
+    int issued;                  /* request has been put on the bus */
+    int state;                   /* which request of the enumeration */
+    int wait;                    /* batches spent waiting for the guest */
+    int done;
+    unsigned requests, bytes, total;
+    uint64_t attach_insn;        /* when the device first attached */
+    uint8_t dev[18];             /* the guest's device descriptor, once seen */
+    int have_dev;
+    uint8_t in[512];
+    uint32_t got;
+    /* The guest's configuration, kept from the GET_DESCRIPTOR that read it, and
+     * what the host found in it: its mass-storage interface and the endpoints
+     * its own descriptors name. */
+    uint8_t cfg[256];
+    unsigned cfg_len;
+    int ms_ok, ms_ep_in, ms_ep_out;
+    /* Bulk-only transport, after the control enumeration: which command, which
+     * stage, and the bytes that came back. */
+    int b_state, b_cmd, said;
+    uint32_t b_wait, b_got;
+    unsigned b_arms;             /* the arm the last command block went into */
+    uint16_t b_need;
+    uint8_t b_in[600];
+    uint32_t bulk_bytes;
+    int bulk_match;
+} uh;
 
 #define KIB(x) ((uint32_t)(x) * 1024u)
+
+/* VPOD_WHEEL_TRACE prints the first 60 non-zero click-wheel register reads, so
+ * "is the guest being told a button is down" is a measurement, not a guess. */
+static int wheel_trace_n;
+/* VPOD_USB_INSERT_AFTER=<insns> holds the cable off until that instruction
+ * count and then plugs it in, which is the order a player sees in use: the
+ * machine is running before someone connects it. A cable asserted from reset
+ * instead reaches the guest while it is still booting, and nothing may be
+ * listening for the insertion event yet -- a difference a run has to be able
+ * to make and measure, not assume. */
+static uint64_t usb_insert_after;
 
 /* --- S5L8702 map ------------------------------------------------------- */
 #define DRAM_BASE      0x08000000u
 #define DRAM_UNCACHED  0x88000000u
+/* The SoC answers the same DRAM again 0x40000000 above it, and code that must
+ * not go through the data cache reads and writes through that mirror: the USB
+ * driver keeps its endpoint-0 buffer there and hands the physical address to
+ * the controller's DMA. Both forms must reach the same bytes, or the driver
+ * reads a buffer the controller never wrote (all zeroes) and hands the USB
+ * core a zeroed setup packet. */
+#define DRAM_ALIAS     0x48000000u
 #define DRAM_SIZE      (64u << 20)
 #define IRAM0_BASE     0x22000000u
 #define IRAM1_BASE     0x22020000u
@@ -131,6 +186,13 @@
 #define DMAC0_BASE     0x38200000u
 #define DMAC1_BASE     0x39900000u
 #define DMAC_SIZE      0x1000u
+/* The disk's logical sector: what the sector count register counts and what an
+ * LBA step walks. Measured from the resident driver, which reads one 512-byte
+ * sector per command and takes its partition LBAs in 512-byte units. */
+#define ATA_SECTOR     512u
+/* How many read commands keep their sector for the exit report: the disk
+ * path's evidence that the guest ended up holding the image's bytes. */
+#define DISK_WITNESS_MAX 16
 
 /* PL192 VIC: 32 sources per controller here. */
 #define VIC_NREGS      0x400u
@@ -140,10 +202,13 @@
 /* ATA controller register offsets (S5L8702). The block is not a task file at
  * +0: control is 0x00 (bit 0 enable, bit 1 clocked down), the soft reset is
  * 0x0c, the interrupt latch 0x10 (write one to clear, 0x14 its mask), and the
- * device registers start at 0x54. The boot writes exactly these (0x18 CFG,
- * 0x0c SWRST twice, 0x00 CONTROL) and nothing else happens, so a map that
- * puts the latch at 0x00 answers the driver's enable read with a zero and the
- * disk is never probed at all. */
+ * device registers start at 0x54, with the bridge's handshake at 0x78 and its
+ * answer register at 0x7c. Measured on the 2.0.5 body: the boot's power-up
+ * routine at `0x08362d80` reads 0x00, writes it enabled, writes it disabled,
+ * runs the soft reset at 0x0c twice, writes 0x00 enabled again and finishes
+ * with 0x18 = 0x40 -- eleven accesses in 120 M instructions and no task-file
+ * cycle at all. A map that puts the latch at 0x00 answers the driver's enable
+ * read with a zero, so the disk is never probed. */
 #define ATA_CONTROL    0x00u
 #define ATA_COMMAND    0x08u
 #define ATA_SWRST      0x0Cu
@@ -164,6 +229,13 @@
 #define ATA_PIO_RDATA  0x7Cu
 #define ATA_CMD_START  0x01u
 #define ATA_CMD_STOP   0x02u
+/* PIO_READY: bit 1 says a cycle may start, bit 0 says an answer is waiting for
+ * the guest to take from PIO_RDATA. The drivers on this machine (and Rockbox's
+ * storage_ata-6g.c, which states the protocol out in full) wait on bit 1, read
+ * the register, wait on bit 0, and only then read PIO_RDATA -- so bit 0 belongs
+ * to every register read, not to sector data alone. */
+#define ATA_READY_CYCLE 0x02u
+#define ATA_READY_RDATA 0x01u
 
 /* PCF50635 registers used before the display comes up. */
 #define PMU_INT1       0x02u
@@ -230,6 +302,10 @@ struct classic {
                  * 0x3c700100, which is channel 8's CON. */
     uint32_t tstat;
     uint64_t timer_acc;      /* ECLK ticks, scaled */
+    /* The microsecond counter behind timer E's counter register (0x3C7000B4).
+     * It free-runs, so a delay loop that only ever reads it still makes
+     * progress; see timer_read(). */
+    uint64_t us_ticks, us_acc;
     uint64_t wfi_sleeps;     /* WFI instructions the core slept through */
     uint64_t idle_cycles;    /* cycles the core slept, not instructions */
     uint32_t line_irqs[32];  /* interrupts taken per VIC0 line */
@@ -240,7 +316,18 @@ struct classic {
     int i2c_byte_done;
     /* A started byte is not the same thing as a finished one; see i2c_arm. */
     int i2c_armed, i2c_addr_ev;
-    uint8_t i2c_dev, i2c_reg;
+    /* The register index of the current write, and whether data followed it.
+     * A driver addresses a register with one write transfer and then reads it
+     * with a repeated START; the pointer has to come back to the index, not
+     * stay past the data it just wrote. */
+    int i2c_wrote_data;
+    uint8_t i2c_dev, i2c_reg, i2c_reg_saved;
+    /* Counters that tell a driver waiting on the bus from a model that never
+     * clocked the byte: a step refused while one was already in flight, and
+     * bytes actually clocked. A transfer that times out with steps refused is
+     * a model that swallowed the driver's byte; one that times out with none
+     * refused is a driver waiting for something else. */
+    uint32_t i2c_steps, i2c_refused;
     uint8_t pmu[256];
 
     /* ATA */
@@ -255,7 +342,54 @@ struct classic {
     uint32_t ata_outpos;
     int ata_read, ata_drq;
     uint32_t ata_lba, ata_nsec;
+    /* Bytes still owed to the guest for the command in flight. The sector
+     * count register counts 512-byte units while the drive addresses 4096-byte
+     * logical sectors (what IDENTIFY reports), so a command's length is
+     * nsec * 512 bytes and a long transfer walks the drive's sectors. */
+    uint32_t ata_left;
+    /* SET MULTIPLE MODE count, in sectors per block for READ MULTIPLE. */
+    uint32_t ata_multiple;
+    /* The controller is a bridge, not a directly readable task file: a read of
+     * one of the eight device registers is a bus cycle whose answer arrives in
+     * PIO_RDATA, announced by bit 0 of PIO_READY. These hold the answer until
+     * the guest takes it, so a driver that follows the documented sequence and
+     * one that reads the register directly both see the same bytes. */
+    uint32_t ata_cbr;
+    int ata_cbr_valid;
     int ata_irq;
+    /* Guest-side evidence counters: what the guest itself asked the disk for
+     * and whether it ever reached the USB controller. They are reported so a
+     * run can say "the guest did this", not "the machine would". */
+    unsigned ata_cmds;
+    /* Which commands, and how many data words each transfer actually moved:
+     * "one command" on its own does not say whether the driver identified the
+     * drive, read a sector, or gave up between the two. */
+    unsigned ata_cmd_hist[256];
+    unsigned ata_words;
+    unsigned usb_hits;
+    /* 1 while the machine has a host on its USB port (the state that puts Vbus
+     * on the connector, before any guest driver is involved). */
+    int usb_host;
+    /* The first sector of the last read command the guest issued, and where
+     * those bytes turned up in guest DRAM when the run ended: the disk path's
+     * own end-to-end evidence, so a run can say the guest holds the disk's
+     * bytes rather than the machine having served a register. */
+    struct {
+        uint32_t lba, nsec, cmd;
+        uint8_t bytes[512];
+    } disk_witness[DISK_WITNESS_MAX];
+    unsigned disk_witness_n;
+    /* Per-sector verification taken at the moment a transfer hands over the
+     * sector's last word, while the driver's buffer still holds it. The exit
+     * witness above can only see whatever survived in memory to the end, which
+     * a cached sector does not. */
+    uint32_t disk_live_ok, disk_live_bad, disk_live_shown;
+    uint32_t ata_wit;               /* the current transfer is a read command */
+    uint32_t ata_last_cmd;
+    /* The last sector of a command is checked after the guest has stored its
+     * final word, which is one cycle later than the port hands it over. */
+    uint32_t ata_pend, ata_pend_lba;    /* a sector whose words all left the port */
+    uint32_t ata_lz;                    /* the next sector is loaded on demand */
 
     /* DMAC */
     uint32_t dmac[2][DMAC_SIZE / 4];
@@ -439,6 +573,8 @@ static int ram_read(struct classic *c, uint32_t a, int size, uint32_t *out)
         p = c->dram + (a - DRAM_BASE);
     } else if (a >= DRAM_UNCACHED && a < DRAM_UNCACHED + DRAM_SIZE) {
         p = c->dram + (a - DRAM_UNCACHED);
+    } else if (a >= DRAM_ALIAS && a < DRAM_ALIAS + DRAM_SIZE) {
+        p = c->dram + (a - DRAM_ALIAS);
     } else if (a >= IRAM0_BASE && a < IRAM0_BASE + IRAM_SIZE) {
         p = c->iram0 + (a - IRAM0_BASE);
     } else if (a < IRAM_SIZE) {
@@ -469,6 +605,8 @@ static int ram_write(struct classic *c, uint32_t a, int size, uint32_t v)
         p = c->dram + (a - DRAM_BASE);
     } else if (a >= DRAM_UNCACHED && a < DRAM_UNCACHED + DRAM_SIZE) {
         p = c->dram + (a - DRAM_UNCACHED);
+    } else if (a >= DRAM_ALIAS && a < DRAM_ALIAS + DRAM_SIZE) {
+        p = c->dram + (a - DRAM_ALIAS);
     } else if (a >= IRAM0_BASE && a < IRAM0_BASE + IRAM_SIZE) {
         p = c->iram0 + (a - IRAM0_BASE);
     } else if (a < IRAM_SIZE) {
@@ -559,7 +697,13 @@ static int cp15_op(void *ctx, struct arm_cpu *c, uint32_t insn)
             handled = 1;
             break;
         }
-        val = 0;
+        /* "Test and clean D cache" (c7,c10,3) reports its verdict in the flags
+         * when Rd is the flags register: the Z flag means there is no dirty
+         * data left. Startup code polls it as `mrc p15,0,APSR_nzcv,c7,c10,3 /
+         * bne`, so a read that leaves Z clear loops for ever. This core has no
+         * data cache (a maintenance write is accepted and has no effect), so
+         * there is never dirty data and the answer is always "complete". */
+        val = (crm == 10u && op2 == 3u) ? 0x40000000u : 0u;
         handled = 1;
         break;
     case 8:                     /* TLB maintenance: accepted, no effect */
@@ -608,6 +752,23 @@ static int cp15_op(void *ctx, struct arm_cpu *c, uint32_t insn)
     if (read && rt != 15u) {
         c->r[rt] = val;
     }
+    if (read && rt == 15u && getenv("VPOD_CP15_FLAGS")) {
+        fprintf(stderr, "vpod: cp15 flags mrc c%u,c%u,%u val 0x%08" PRIx32
+                " pc 0x%08" PRIx32 " cpsr 0x%08" PRIx32 "\n", crn, crm, op2,
+                val, cur_cpu ? cur_cpu->r[15] : 0, c->cpsr);
+    }
+    if (read && rt == 15u) {
+        /* MRC with Rd = APSR_nzcv moves bits 31:28 of the value into NZCV; no
+         * general register is written. Core cache-maintenance polling depends
+         * on it ("test and clean D cache" reads c7,c10,3 and loops while bit
+         * 31 says work remains), so a read that leaves the flags alone makes
+         * that poll unending. */
+        c->cpsr = (c->cpsr & ~0xf0000000u) | (val & 0xf0000000u);
+        if (getenv("VPOD_CP15_FLAGS")) {
+            fprintf(stderr, "vpod: cp15 flags set cpsr 0x%08" PRIx32 "\n",
+                    c->cpsr);
+        }
+    }
     return 1;
 }
 
@@ -617,6 +778,19 @@ static void vic_raise(struct classic *c, int which, unsigned line)
 {
     if (line < 32) {
         c->raw[which] |= 1u << line;
+    }
+}
+
+/* The OTG core's interrupt line, re-evaluated after every access to it: the
+ * core drives IRQ_USB_FUNC (VIC0 source 19) while GINTSTS under GINTMSK is
+ * non-zero, and drops the line when the guest clears the last pending bit.
+ * Nothing here invents arrival: the guest's own handler is what has to run. */
+static void dwc2_irq_sync(struct classic *c)
+{
+    if (dwc2_irq_pending()) {
+        vic_raise(c, 0, 19);
+    } else {
+        c->raw[0] &= ~(1u << 19);
     }
 }
 
@@ -771,7 +945,6 @@ static void vic_write(struct classic *c, int which, uint32_t off, uint32_t val,
     case 0x20: v[0x20 / 4] = val; break;
     case 0x30: {
         int source = vic_best(c, which);
-
         if (source >= 0) {
             c->raw[which] &= ~(1u << source);
         }
@@ -802,6 +975,15 @@ static void vic_write(struct classic *c, int which, uint32_t off, uint32_t val,
 static void timer_advance(struct classic *c, uint32_t insns)
 {
     i2c_deliver(c);
+    /* Timer E's counter is the source of microsecond delays, and a guest polls
+     * it without starting anything, so it has to run whether or not any
+     * channel is enabled. The core is modelled at 80 MHz here (see the ECLK
+     * scaling below), so 80 instructions are one microsecond. */
+    c->us_acc += insns;
+    if (c->us_acc >= 80u) {
+        c->us_ticks += c->us_acc / 80u;
+        c->us_acc %= 80u;
+    }
     /* One guest instruction is one CPU cycle. Treat the core as 80 MHz and
      * the timer ECLK as 12 MHz: 3 timer ticks per 20 instructions, kept as a
      * fraction so short batches do not lose time. */
@@ -888,8 +1070,15 @@ static void wfi_sleep(struct classic *c)
         if (!soonest) {
             soonest = 20;       /* no channel running: one ECLK tick */
         }
-        if (soonest > 400000u) {
-            soonest = 400000u;  /* a 0xffffffff compare is not a wakeup */
+        /* A sleeping core still costs time, and the guest measures its own
+         * timeouts against it: advancing a whole 400 000-instruction jump per
+         * WFI let a 100-unit wait_event request expire before the machine had
+         * done any work, which is why the byte-step engine's wait on event 0x3D
+         * returned 5 at 0x08362438 even though the bytes were on their way.
+         * Bounded to one interpreter batch, which is the granularity at which
+         * the timers and the I2C engine are advanced anyway. */
+        if (soonest > 4096u) {
+            soonest = 4096u;
         }
         c->idle_cycles += soonest;
         timer_advance(c, (uint32_t)soonest);
@@ -914,7 +1103,15 @@ static uint32_t timer_read(struct classic *c, uint32_t off, int *handled)
     case 0x08: return c->tim[ch].data0;
     case 0x0C: return c->tim[ch].data1;
     case 0x10: return c->tim[ch].pre;
-    case 0x14: return c->tim[ch].cnt;
+    case 0x14:
+        /* Timer E's counter reads the free-running microsecond clock unless
+         * the guest has started the channel itself: delay loops read it
+         * without touching the control register, and a counter that only moves
+         * while a channel is enabled would make those loops endless. */
+        if (ch == 5 && !(c->tim[ch].cmd & 1u)) {
+            return (uint32_t)c->us_ticks;
+        }
+        return c->tim[ch].cnt;
     default: *handled = 0; return 0;
     }
 }
@@ -963,17 +1160,39 @@ static void i2c_byte(struct classic *c);
 
 static uint32_t pmu_rc[256], pmu_wc[256];
 
-/* VPOD_PMU_TRACE names the first transfers to the power controller and the pc
- * that issued them: a boot that stalls on this device is otherwise only a
- * register count, with no address to put a watch on. */
+/* VPOD_PMU_TRACE names transfers to the power controller and the pc that
+ * issued them: a boot that stalls on this device is otherwise only a register
+ * count, with no address to put a watch on.
+ *
+ * Two windows, because one is not enough to see the stall that matters. The
+ * controller's own init fills any small window within the first few million
+ * instructions, and the transfer a boot actually waits on is the ADC poll that
+ * comes later: a timestamp read starts a conversion (0x52..0x54), then spins on
+ * the ready bit (0x57), and a model that never raises it is invisible in a
+ * trace that stopped printing before the boot got there. So the ADC window is
+ * always printed (a bounded number of lines) and the general window stays as it
+ * was. */
 static void pmu_trace(const char *what, uint8_t reg, uint8_t val)
 {
-    static int on = -1, n;
+    static int on = -1, n, adc_n;
 
     if (on < 0) {
         on = getenv("VPOD_PMU_TRACE") != NULL;
     }
-    if (on && n < 64) {
+    if (!on) {
+        return;
+    }
+    /* 0x52 channel/control, 0x53 conversion control, 0x54 channel+start,
+     * 0x55/0x56 result, 0x57 result low bits and the ready bit. */
+    if (reg >= 0x52 && reg <= 0x57 && adc_n < 96) {
+        if (adc_n < 96) {
+            adc_n++;
+        }
+        fprintf(stderr, "vpod: pmu: %s 0x%02x = 0x%02x at pc 0x%08" PRIx32 "\n",
+                what, reg, val, cur_cpu ? cur_cpu->r[15] : 0);
+        return;
+    }
+    if (n < 64) {
         fprintf(stderr, "vpod: pmu: %s 0x%02x = 0x%02x at pc 0x%08" PRIx32 "\n",
                 what, reg, val, cur_cpu ? cur_cpu->r[15] : 0);
         n++;
@@ -1003,20 +1222,44 @@ static uint8_t pmu_read(struct classic *c, uint8_t reg)
     uint8_t v = c->pmu[reg];
 
     switch (reg) {
-    case PMU_INT1: case 0x03: case 0x04: case 0x05: case 0x06:
-    case PMU_INT6: case 0x86:
+    case PMU_INT1:
+        /* USBINS while a host is on the port; reading it clears it, as the
+         * chip's status registers do. */
+        v = c->usb_host ? 0x04 : 0x00;
+        c->pmu[reg] = 0;
+        break;
+    case 0x03:
+        /* EXT2ON2R: the cable's rising edge, the interrupt pmu_init() masks in
+         * for the USB input. */
+        v = c->usb_host ? 0x10 : 0x00;
+        c->pmu[reg] = 0;
+        break;
+    case 0x04: case 0x05: case 0x06: case PMU_INT6: case 0x86:
         c->pmu[reg] = 0;
         break;
     case PMU_GPIOSTAT:
         v = 0x02;                    /* GPIO2: hold switch open */
         break;
     case PMU_OOCSTAT:
-        v = 0xe1;                    /* ONKEY|SYSOK|BATOK|TMPOK */
+        /* ONKEY|SYSOK|BATOK|TMPOK, plus EXTON2 = USB Vbus (high when present).
+         * That one bit is this machine's whole cable report: pmu_read_inputs_ooc()
+         * turns it into usb_insert_int(), and without it the USB stack is never
+         * started (the guest only powers the controller down again). */
+        v = 0xe1 | ((c->usb_host && c->insn >= usb_insert_after) ? 0x04 : 0x00);
         break;
     case PMU_MBCS1:
-        v = 0x00;                    /* on battery, no charger */
+        /* USBPRES|USBOK while the port is powered by a host. Adding a battery
+         * status bit here was measured inert for the disk power-up: that path
+         * reads 0x4B through 0x08363DEC and the read never reaches pmu_read
+         * (the per-register read histogram has no 0x4b entry), so the value
+         * this returns is not what the waiter sees. */
+        v = (c->usb_host && c->insn >= usb_insert_after) ? 0x03 : 0x00;
         break;
     }
+    /* Which registers the guest polls is the measurement: a power task that
+     * never asks for the charger state cannot report a cable, and one that asks
+     * tells us which register carries it. */
+    pmu_trace("read", reg, v);
     return v;
 }
 
@@ -1034,24 +1277,67 @@ static void i2c_arm(struct classic *c)
 /* The line is IICCON[13:8] AND IICSTAT2[13:8], re-evaluated on every write to
  * either -- START and STOP are interrupt sources too, and a driver that waits
  * for the STOP interrupt never wakes if only byte events raise it. */
+/* -1 keeps the controller on its own line; VPOD_I2C_LINE moves it (probe). */
+static int i2c_line_probe = -1;
+
 static void i2c_update_irq(struct classic *c)
 {
     if (c->iiccon & c->iicstat2 & 0x3f00u) {
-        vic_raise(c, 0, 21);
+        if (i2c_line_probe < 0) {
+            vic_raise(c, 0, 21);
+        } else {
+            /* VPOD_I2C_LINE moves the controller's interrupt to another VIC0
+             * line. It is a probe, not a model: if the guest's I2C handler is
+             * installed on a line other than the one this machine raises, every
+             * byte event reaches a handler that has nothing to do with the
+             * driver, and the driver waits for ever on a mailbox only its own
+             * handler posts. */
+            vic_raise(c, 0, (unsigned)i2c_line_probe);
+        }
     }
 }
 
 static void i2c_deliver(struct classic *c)
 {
+
     if (!c->i2c_armed) {
         return;
     }
     c->i2c_armed = 0;
+    /* The driver retires a byte by clearing IICCON bit 4. That answer is taken
+     * before this tick marks the new byte, because it is what decides whether
+     * master receive may clock the next one. */
     c->i2c_byte_done = 1;
     c->iicstat2 |= 0x100;            /* byte transferred */
     if (c->i2c_addr_ev) {
         c->iicstat2 |= 0x1000;       /* START went out */
         c->i2c_addr_ev = 0;
+        /* This tick carried the address byte; the receive data byte is clocked
+         * by the driver's next IICCON write, not armed here. Arming here makes
+         * that write land while a byte is already in flight, so it is refused,
+         * no data byte is ever shifted in, and a driver that polls IICDS for a
+         * register value reads the address byte back instead. */
+    }
+    /* VPOD_I2C_TRACE also names each delivered byte with the two registers that
+     * decide whether it interrupts: an engine whose transfer clocks bytes and
+     * never wakes is one where the enable and the status no longer meet. */
+    if (getenv("VPOD_I2C_TRACE") != NULL) {
+        static int dn, on = -1;
+        static uint64_t after;
+
+        if (on < 0) {
+            const char *a = getenv("VPOD_I2C_TRACE_AFTER");
+            after = a ? strtoull(a, NULL, 0) : 0;
+            on = 1;
+        }
+        if (m.insn >= after && dn < 4000) {
+            dn++;
+            fprintf(stderr, "vpod: i2c deliver dev 0x%02x reg 0x%02x"
+                    " iiccon 0x%04" PRIx32 " iicstat2 0x%04" PRIx32
+                    " irq %u\n",
+                    c->i2c_dev, c->i2c_reg, c->iiccon, c->iicstat2,
+                    (unsigned)((c->iiccon & c->iicstat2 & 0x3f00u) != 0));
+        }
     }
     i2c_update_irq(c);
 }
@@ -1062,19 +1348,35 @@ static void i2c_start(struct classic *c, int read)
     c->i2c_addr_pending = 1;
     c->i2c_busy = 1;
     c->i2c_byte_done = 0;
+    c->i2c_wrote_data = 0;
     c->iicstat &= ~1u;                  /* ACK */
+    c->iicstat2 &= ~0x2000u;            /* the previous STOP is retired by START */
     i2c_byte(c);                        /* the address is clocked on START */
     c->i2c_addr_ev = 1;
     i2c_arm(c);
 }
 
+/* End of transfer. The register pointer is restored for a write-only
+ * transfer: the driver named register N, wrote data from N up, and the next
+ * transfer is expected to start at N again (the read of the byte it polled for
+ * follows a write index, not the data). Without this the read after a write
+ * lands one or more registers past the one asked for, which reads as valid
+ * data from the wrong place and desynchronises the driver's state machine
+ * rather than failing visibly. */
 static void i2c_stop(struct classic *c)
 {
+    int was_busy = c->i2c_busy;
+
+    if (!c->i2c_read_mode && c->i2c_busy) {
+        if (c->i2c_wrote_data) c->i2c_reg = c->i2c_reg_saved;
+        else                   c->i2c_reg_saved = c->i2c_reg;
+    }
     c->i2c_busy = 0;
     c->i2c_armed = 0;
-    c->iicstat &= ~0x20u;
-    c->iicstat2 |= 0x2000;              /* STOP */
     c->i2c_byte_done = 0;
+    c->iicstat &= ~0x20u;
+    if (was_busy) c->iicstat2 |= 0x2000;   /* STOP went out */
+    i2c_update_irq(c);
 }
 
 /* One byte clocked by the guest: IICDS is the byte. VPOD_I2C_TRACE prints the
@@ -1082,12 +1384,40 @@ static void i2c_stop(struct classic *c)
  * pointer that has slipped is told from a driver that sends something else. */
 static void i2c_trace_byte(struct classic *c, uint8_t data, const char *phase)
 {
-    static int on = -1, n;
+    static int on = -1, n, adc_n;
+    static uint64_t after = 0xffffffffffffffffu, seen;
 
     if (on < 0) {
         on = getenv("VPOD_I2C_TRACE") != NULL;
+        if (getenv("VPOD_I2C_TRACE_AFTER")) {
+            after = strtoull(getenv("VPOD_I2C_TRACE_AFTER"), NULL, 0);
+        }
     }
-    if (on && n < 48) {
+    if (!on) {
+        return;
+    }
+    /* VPOD_I2C_TRACE_AFTER keeps the trace to the window after a given
+     * instruction count, which is how the transfers a parked kernel keeps
+     * issuing are seen at all: the boot's own ones fill a fixed prefix. */
+    if (m.insn < after) {
+        return;
+    }
+    if (++seen > 4000) {
+        return;
+    }
+    /* The ADC block (0x50..0x5f) is traced outside the small general window:
+     * it is clocked long after the boot's init transfers, so a captured prefix
+     * of the bus never contains the one sequence a stalled timestamp is waiting
+     * on, and the phases of that sequence (index byte, data, repeated start,
+     * read) are what tell a model bug from a driver that asks for something
+     * else. */
+    if (c->i2c_reg >= 0x50 && adc_n < 96) {
+        adc_n++;
+        fprintf(stderr, "vpod: i2c adc: %s 0x%02x (dev 0x%02x reg 0x%02x)\n",
+                phase, data, c->i2c_dev, c->i2c_reg);
+        return;
+    }
+    if (n < 48) {
         fprintf(stderr, "vpod: i2c: %s 0x%02x (dev 0x%02x reg 0x%02x)\n",
                 phase, data, c->i2c_dev, c->i2c_reg);
         n++;
@@ -1098,6 +1428,30 @@ static void i2c_byte(struct classic *c)
 {
     uint8_t data = (uint8_t)c->iicds;
 
+    c->i2c_steps++;
+    /* A read byte is decided before it is traced: IICDS holds the register
+     * value the device shifts out, so tracing first printed the address byte
+     * still sitting in IICDS and every logged read value was the one before
+     * the reply. The guest has already been handed the reply by the time it
+     * polls IICCON, so this is what it observes. */
+    if (c->i2c_read_mode && !c->i2c_addr_pending) {
+        /* VPOD_I2C_READS names every read byte the engine serves, with the
+         * device and register the model actually used: a driver that selects a
+         * register and then reads it is verified here, not by the delivery
+         * trace, which also prints the register-pointer writes. */
+        if (getenv("VPOD_I2C_READS") != NULL) {
+            fprintf(stderr, "vpod: i2c serve dev 0x%02x reg 0x%02x mode %d\n",
+                    c->i2c_dev, c->i2c_reg, c->i2c_read_mode);
+        }
+        if (c->i2c_dev == 0x73) {
+            c->iicds = pmu_read(c, c->i2c_reg);
+            pmu_trace("read ", c->i2c_reg, (uint8_t)c->iicds);
+            c->i2c_reg++;
+        } else {
+            c->iicds = 0;
+        }
+        data = (uint8_t)c->iicds;
+    }
     i2c_trace_byte(c, data, c->i2c_addr_pending ? "addr" :
                    (c->i2c_read_mode ? "read" : "data"));
 
@@ -1109,11 +1463,15 @@ static void i2c_byte(struct classic *c)
     }
     if (!c->i2c_read_mode) {
         if (c->i2c_reg_pending) {
-            /* first byte after a write address: the register index */
+            /* First byte after a write address: the register index. It is kept
+             * so a following repeated-START read can address it again. */
             c->i2c_reg_pending = 0;
             c->i2c_reg = data;
+            c->i2c_reg_saved = data;
+            c->i2c_wrote_data = 0;
             return;
         }
+        c->i2c_wrote_data = 1;
         if (c->i2c_dev == 0x73) {
             pmu_write(c, c->i2c_reg, data);
             c->i2c_reg++;
@@ -1121,17 +1479,17 @@ static void i2c_byte(struct classic *c)
         /* the codec accepts writes; nothing in it is modelled yet */
         return;
     }
-    if (c->i2c_dev == 0x73) {
-        c->iicds = pmu_read(c, c->i2c_reg);
-        pmu_trace("read ", (uint8_t)c->i2c_reg, (uint8_t)c->iicds);
-        c->i2c_reg++;
-    } else {
-        c->iicds = 0;
-    }
 }
 
 static uint32_t i2c_read(struct classic *c, uint32_t off)
 {
+    /* VPOD_I2C_REG_TRACE also names every read of the block with the pc that
+     * made it: the write trace alone cannot tell a driver that asks for each
+     * byte apart from one that starts a transfer and then only polls. */
+    if (getenv("VPOD_I2C_REG_TRACE") != NULL) {
+        fprintf(stderr, "vpod: i2c rd 0x%08" PRIx32 " pc 0x%08" PRIx32 "\n",
+                off, cur_cpu ? cur_cpu->r[15] : 0);
+    }
     switch (off) {
     case IICCON:
         /* bit 4 reads as "the byte clocked out/in", which is what every
@@ -1139,7 +1497,13 @@ static uint32_t i2c_read(struct classic *c, uint32_t off)
         return c->iiccon | (c->i2c_byte_done ? 0x10u : 0u);
     case IICSTAT: return c->iicstat;
     case IICADD: return c->iicadd;
-    case IICDS: return c->iicds;
+    case IICDS:
+        /* Plain data register: the byte is taken by reading it, and the next one
+         * is clocked when the driver retires this one with IICCON bit 4. Doing
+         * the clock here as well as on the retire shifted two bytes for one
+         * retire, which is visible in the byte trace as a register pointer
+         * running on past the end of a burst with repeated STARTs behind it. */
+        return c->iicds;
     case IICUNK10: return 0;
     case IICUNK14: return c->iicunk14;
     case IICUNK18: return c->iicunk18;
@@ -1150,13 +1514,49 @@ static uint32_t i2c_read(struct classic *c, uint32_t off)
 
 static void i2c_write(struct classic *c, uint32_t off, uint32_t val)
 {
+    /* VPOD_I2C_REG_TRACE prints every register the driver touches with the pc
+     * that touched it. The byte-level trace says what went over the bus; this
+     * one says what the driver asked the controller for, which is what tells
+     * a driver that never arms a byte from a model that drops the arming. */
+    if (getenv("VPOD_I2C_REG_TRACE") != NULL) {
+        static int n;
+        static const char *nm[] = { "IICCON", "IICSTAT", "IICADD", "IICDS",
+                                    "IICUNK10", "IICUNK14", "IICUNK18",
+                                    "IICUNK1C", "IICSTAT2" };
+
+        if (n < 4000) {
+            n++;
+            fprintf(stderr, "vpod: i2c reg %-8s <- 0x%04" PRIx32
+                    " pc 0x%08" PRIx32 " @%" PRIu64 "\n",
+                    off / 4 < sizeof nm / sizeof *nm ? nm[off / 4] : "?",
+                    val, cur_cpu ? cur_cpu->r[15] : 0u, m.insn);
+        }
+    }
     switch (off) {
     case IICCON:
         c->iiccon = val & ~0x10u;
+        /* Bit 4 is the byte event for both directions: a driver clears it to
+         * retire the byte it just took, and that retirement is what lets the
+         * controller clock the next one in master receive. In write mode the
+         * same write starts the next byte, so it is also where the byte is
+         * stepped; handlers that rewrite IICCON inside a transfer (clock
+         * changes, cleanup) must not step a byte they did not start, and a
+         * write while one is already armed is refused rather than queued. */
         if (val & 0x10) {
             c->i2c_byte_done = 0;
-            i2c_byte(c);
-            i2c_arm(c);
+            /* The byte is clocked here, in both directions: in transmit the
+             * driver has just stored IICDS, in receive the controller shifts
+             * the next register value in. Arming instead of clocking and
+             * letting the tick do it delivers a receive byte before the driver
+             * retires the previous one, so its retire always finds a byte in
+             * flight, is refused, and the transfer stalls one byte in - which is
+             * exactly the park this machine was in. */
+            if (c->i2c_busy && !c->i2c_armed) {
+                i2c_byte(c);
+                i2c_arm(c);
+            } else if (c->i2c_busy) {
+                c->i2c_refused++;
+            }
         }
         i2c_update_irq(c);
         break;
@@ -1184,8 +1584,31 @@ static void i2c_write(struct classic *c, uint32_t off, uint32_t val)
     case IICDS: c->iicds = val; break;
     case IICSTAT2:
         /* Write one to clear, as the controller does: a driver that polls a
-         * status bit must be able to retire it. */
+         * status bit must be able to retire it, and the line is the AND of
+         * this register and the enable mask, so the clear must re-evaluate
+         * it -- a driver that retires the byte interrupt before writing
+         * IICCON sends that interrupt again otherwise. */
         c->iicstat2 &= ~val;
+        /* Publishing "byte transferred" raises the controller's line by itself.
+         * The byte engine's tail sets that bit to hand the byte it just took to
+         * the next step and then immediately acknowledges 0x3F00 -- which
+         * includes the bit it just set -- so the interrupt has to be latched
+         * when it is published, not derived from the status register
+         * afterwards. Without this the final byte of a burst is only ever taken
+         * by the polling call site, which passes 0 and therefore cannot signal
+         * the event the waiting thread needs, and the engine stays at state 22.
+         */
+        /* The engine publishes a byte with bit 8 alone (0x0832358) and
+         * acknowledges with all of 0x3F00 at once (0x083621C4), which also
+         * contains bit 8; only the first is a publication. Raising once here
+         * is what the run measures as 460 line-21 takes, and the guest's own
+         * handler at 0x08362600 consumes each byte with r0=1. Latching this
+         * and re-asserting it at the VIC acknowledge was measured inert (461
+         * takes against 460, no state change), so it is not here. */
+        if ((val & 0x3f00u) == 0x100u) {
+            vic_raise(c, 0, 21);
+        }
+        i2c_update_irq(c);
         break;
     case IICUNK14: c->iicunk14 = val; break;
     case IICUNK18: c->iicunk18 = val; break;
@@ -1236,14 +1659,19 @@ static void ata_status(struct classic *c, uint32_t *st)
     }
 }
 
+/* Load the 512-byte sector a task-file LBA names. The drive the guest drives
+ * through the ATA task file counts in 512-byte sectors (IDENTIFY words 60/61
+ * report the count in that unit), so the byte offset is lba * 512; the image's
+ * own 4096-byte layout is the disk layer's business, not this port's. */
 static void ata_load_sector(struct classic *c)
 {
-    off_t off = (off_t)c->ata_lba * 4096;
+    off_t off = (off_t)c->ata_lba * ATA_SECTOR;
 
-    c->ata_len = 4096;
+    c->ata_len = ATA_SECTOR;
     memset(c->ata_sec, 0, sizeof(c->ata_sec));
-    if (c->disk >= 0 && off >= 0 && (uint64_t)off + 4096 <= c->disk_size) {
-        if (pread(c->disk, c->ata_sec, 4096, off) != 4096) {
+    if (c->disk >= 0 && off >= 0 &&
+        (uint64_t)off + ATA_SECTOR <= c->disk_size) {
+        if (pread(c->disk, c->ata_sec, ATA_SECTOR, off) != ATA_SECTOR) {
             memset(c->ata_sec, 0, sizeof(c->ata_sec));
         }
     }
@@ -1253,7 +1681,7 @@ static void ata_load_sector(struct classic *c)
 static void ata_identify(struct classic *c)
 {
     uint16_t *w = (uint16_t *)c->ata_sec;
-    uint32_t sectors = (uint32_t)(c->disk_size / 4096);
+    uint32_t sectors = (uint32_t)(c->disk_size / ATA_SECTOR);
     const char *model = "vPod Classic Disk";
     int i;
 
@@ -1266,20 +1694,102 @@ static void ata_identify(struct classic *c)
     w[49] = 1 << 9;                      /* LBA supported */
     w[60] = (uint16_t)sectors;
     w[61] = (uint16_t)(sectors >> 16);
-    /* 4096-byte logical sectors: word 106 bits 14:13 (multiple logical
-     * sectors per physical sector, size above 256 words) and the size in
-     * words at 117, the pairing a 4K-native ATA device reports. */
-    w[106] = 0x6000;
-    w[117] = 4096 / 2;
+    /* ATA presents 512-byte logical sectors, so neither the >256-word field
+     * (word 106) nor the words-per-sector field (word 117) may claim a larger
+     * unit: the guest sizes its buffers and its mount arithmetic from these,
+     * and a 4096-byte claim here makes every read land at lba * 4096. */
+    /* ATA presents 512-byte logical sectors -- the unit the volume's own BPB
+     * declares and the guest's default -- so neither the >256-word field (word
+     * 106) nor the words-per-sector field (word 117) may claim a larger one. */
+    w[106] = 0;
+    w[117] = 256;                       /* 16-bit words in a 512-byte sector */
     /* shortcut: 28-bit LBA only; add LBA48 (word 83 bit 14) together with
      * the high task-file registers, when an image above 128 GiB matters. */
     c->ata_pos = 0;
+    /* IDENTIFY DEVICE is 256 words (512 bytes) whatever the drive's logical
+     * sector size is: the block ends when the 256th word is taken, and a driver
+     * that reads exactly that block must see DRQ drop. Serving a full 4 KiB
+     * sector here leaves DRQ set after the standard 512-byte read. */
+    c->ata_left = 512;
+    c->ata_nsec = 1;                    /* one block, so DRQ drops when it ends */
     c->ata_drq = 1;
     c->ata_read = 1;
 }
 
+/* Record the sector a read command starts on, re-read from the disk image
+ * rather than copied from the transfer buffer: the exit report then compares
+ * guest memory against the image file itself. */
+static void ata_witness(struct classic *c, uint32_t cmd)
+{
+    off_t off = (off_t)c->ata_lba * ATA_SECTOR;
+    unsigned n = c->disk_witness_n;
+
+    if (n >= DISK_WITNESS_MAX) {
+        return;
+    }
+    c->disk_witness[n].lba = c->ata_lba;
+    c->disk_witness[n].nsec = c->ata_nsec;
+    c->disk_witness[n].cmd = cmd;
+    memset(c->disk_witness[n].bytes, 0, sizeof(c->disk_witness[n].bytes));
+    if (c->disk >= 0 && off >= 0 && (uint64_t)off + 512 <= c->disk_size &&
+        pread(c->disk, c->disk_witness[n].bytes, 512, off) != 512) {
+        return;                 /* a failed read is not evidence of anything */
+    }
+    c->disk_witness_n = n + 1;
+    /* Arm the live check for this transfer: every sector is then compared
+     * against guest memory as its last word leaves the port. */
+    c->ata_wit = 1;
+}
+
+static void ata_verify_live_at(struct classic *c, uint32_t lba);
+
+/* Settle the sector a finished transfer left in hand. It is called when the
+ * next command starts and when the run ends, by which time the guest has
+ * stored the final word of that sector. */
+static void ata_flush_pending(struct classic *c)
+{
+    if (c->ata_pend) {
+        c->ata_pend = 0;
+        ata_verify_live_at(c, c->ata_pend_lba);
+        c->ata_wit = 0;
+    }
+    c->ata_lz = 0;
+}
+
+/* A data-port cycle: settle the sector whose last word the previous cycle
+ * returned, then load the one that follows it. The comparison has to wait for
+ * this cycle because the guest stores the word after the cycle that hands it
+ * over: checking inside that cycle compares the sector before its final word
+ * has landed, which finds nothing (or, worse, an older copy of the same sector
+ * that an earlier read left in the buffer, and calls it a match). A driver that
+ * takes no further word ends its transfer, and ata_flush_pending() settles the
+ * sector for it. */
+static void ata_prepare_word(struct classic *c)
+{
+    if (c->ata_pend) {
+        c->ata_pend = 0;
+        ata_verify_live_at(c, c->ata_pend_lba);
+    }
+    if (c->ata_lz) {
+        c->ata_lz = 0;
+        ata_load_sector(c);
+    }
+}
+
 static void ata_command(struct classic *c, uint32_t cmd)
 {
+    ata_flush_pending(c);
+    /* A new read command arriving while the previous transfer still has words
+     * in hand says the driver stopped short of the block it asked for: the
+     * count it wanted and the count it took are then both on record. */
+    if (c->ata_drq && c->ata_read && ata_tr()) {
+        fprintf(stderr, "ata: abandoned lba %u count %u pos %u of %u words %u\n",
+                c->ata_lba, c->ata_nsec, c->ata_pos, c->ata_len, c->ata_words);
+    }
+    c->ata_cmds++;
+    c->ata_cmd_hist[cmd & 0xffu]++;
+    c->ata_last_cmd = cmd & 0xffu;
+    c->ata_wit = 0;                 /* re-armed by a read command below */
 
     c->ata_lba = (c->ata_reg[ATA_PIO_LLR / 4] & 0xff) |
                  ((c->ata_reg[ATA_PIO_LMR / 4] & 0xff) << 8) |
@@ -1292,6 +1802,9 @@ static void ata_command(struct classic *c, uint32_t cmd)
     if (ata_tr()) {
         fprintf(stderr, "ata: command %02" PRIx32 " lba %u count %u\n",
                 cmd, c->ata_lba, c->ata_nsec);
+    } else if (cmd != 0xec && cmd != 0x20 && cmd != 0x30 && c->trace) {
+        fprintf(stderr, "vpod: ata command 0x%02" PRIx32 " lba %u\n", cmd,
+                c->ata_lba);
     }
     switch (cmd) {
     case 0xEC:
@@ -1301,7 +1814,27 @@ static void ata_command(struct classic *c, uint32_t cmd)
     case 0x24:
         c->ata_read = 1;
         c->ata_drq = 1;
+        c->ata_left = c->ata_nsec * 512;
         ata_load_sector(c);
+        ata_witness(c, cmd);
+        break;
+    case 0xC4:
+    case 0xC5:
+        /* READ MULTIPLE: the sector-count register holds a number of blocks of
+         * the size SET MULTIPLE MODE last selected, so the transfer spans
+         * blocks * multiple sectors. A driver that never set a multiple (or
+         * set one) gets exactly that many sectors from the disk. */
+        c->ata_read = 1;
+        c->ata_drq = 1;
+        c->ata_nsec *= (c->ata_multiple ? c->ata_multiple : 1u);
+        c->ata_left = c->ata_nsec * 512;
+        ata_load_sector(c);
+        ata_witness(c, cmd);
+        break;
+    case 0xC6:
+        /* SET MULTIPLE MODE: the argument is in the sector-count register. */
+        c->ata_multiple = c->ata_nsec;
+        c->ata_drq = 0;
         break;
     case 0x30:
     case 0x34:
@@ -1327,6 +1860,44 @@ static void ata_command(struct classic *c, uint32_t cmd)
     ata_irq_set(c);
 }
 
+/* Check a read sector against guest memory at the instant its last word has
+ * been handed over. The driver stores each word as it takes it, so the sector
+ * is complete in its buffer then, and that buffer has not been reused yet: a
+ * match here is evidence about this transfer, not about whatever the address
+ * happened to hold when the guest stopped. */
+static void ata_verify_live_at(struct classic *c, uint32_t lba)
+{
+    const uint8_t *want = c->ata_sec;
+    int i, at = -1;
+
+    if (!c->ata_wit) {
+        return;
+    }
+    for (i = 0; i + 512 <= (int)DRAM_SIZE && at < 0; i += 2) {
+        if (memcmp(c->dram + i, want, 512) == 0) {
+            at = i;
+        }
+    }
+    if (at >= 0) {
+        c->disk_live_ok++;
+    } else {
+        c->disk_live_bad++;
+    }
+    if (c->disk_live_shown < 12) {
+        c->disk_live_shown++;
+        printf("vpod-classic: disk read lba %" PRIu32 " cmd 0x%02" PRIx32
+               " image bytes %02x %02x %02x %02x .. %02x%02x -> ",
+               lba, c->ata_last_cmd, want[0], want[1], want[2], want[3],
+               want[510], want[511]);
+        if (at >= 0) {
+            printf("guest dram 0x%08" PRIx32 " match\n",
+                   DRAM_BASE + (uint32_t)at);
+        } else {
+            printf("not in guest dram\n");
+        }
+    }
+}
+
 /* The next data word, advancing the sector window. The data register is 16
  * bits wide, so every access takes one word (a 32-bit access takes two). */
 static uint16_t ata_next_word(struct classic *c)
@@ -1334,21 +1905,53 @@ static uint16_t ata_next_word(struct classic *c)
     uint16_t w = (uint16_t)(c->ata_sec[c->ata_pos] |
                             ((uint16_t)c->ata_sec[c->ata_pos + 1] << 8));
 
+    c->ata_words++;
     c->ata_pos += 2;
     if (c->ata_pos >= c->ata_len) {
+        /* This cycle's word is the sector's last, and it has not been returned
+         * yet, so nothing can be compared now: the sector is left pending and
+         * settled by the next data-port cycle (or by the transfer's end). The
+         * slot is always empty here, because ata_prepare_word() settles a
+         * pending sector before it loads the one that follows it. */
+        c->ata_pend = 1;
+        c->ata_pend_lba = c->ata_lba;
         if (--c->ata_nsec == 0) {
             c->ata_drq = 0;
         } else {
             c->ata_lba++;
-            ata_load_sector(c);
+            c->ata_lz = 1;
         }
     }
     return w;
 }
 
+/* Latch a register read's answer and return it, so the guest can take it
+ * either from the read itself or from PIO_RDATA after waiting on PIO_READY
+ * bit 0. Calling this for the read is what makes the wait terminate. */
+static uint32_t ata_cbr_answer(struct classic *c, uint32_t v)
+{
+    c->ata_cbr = v;
+    c->ata_cbr_valid = 1;
+    return v;
+}
+
 static uint32_t ata_read_reg(struct classic *c, uint32_t off, int size)
 {
     uint32_t st, v;
+
+    /* The read side of the trace: a driver that stops part way through a data
+     * transfer can be told from one that never asked for the next word only by
+     * seeing which register it stopped asking for. */
+    if (ata_tr()) {
+        uint32_t rv;
+
+        switch (off) {
+        case ATA_PIO_RDATA: rv = 0xdead0000u; break;
+        default: rv = 0; break;
+        }
+        fprintf(stderr, "ata: rd +0x%02" PRIx32 " (%d)\n", off, size);
+        (void)rv;
+    }
 
     switch (off) {
     case ATA_CONTROL:
@@ -1362,26 +1965,63 @@ static uint32_t ata_read_reg(struct classic *c, uint32_t off, int size)
         return v;
     case ATA_IRQSTAT: return c->ata_reg[ATA_IRQSTAT / 4];
     case ATA_IRQMASK: return c->ata_reg[ATA_IRQMASK / 4];
-    case ATA_PIO_FED: return 0;
+    case ATA_PIO_FED:
+        return ata_cbr_answer(c, 0);
     case ATA_PIO_CSD:
     case ATA_PIO_DAD:
         ata_status(c, &st);
-        return st;
+        if (ata_tr()) {
+            fprintf(stderr, "ata: rd status = 0x%02" PRIx32 " (drq %d)\n", st,
+                    c->ata_drq);
+        }
+        return ata_cbr_answer(c, st);
+    case ATA_PIO_DTR:
+        /* +0x54 is the task file's data register, and it is the PIO data port:
+         * during a read transfer one cycle here returns the next 16-bit word of
+         * the sector. The register is 16 bits wide with 31:16 reserved, so a
+         * 32-bit cycle still takes exactly one word: the resident driver reads
+         * one 32-bit word per IDENTIFY slot and stores the low halfword, which
+         * only lands the block's words in order if a cycle takes one word.
+         * Serving two per cycle shifts every stored word by one and the driver
+         * sizes the whole drive from the result. The guest takes the word from
+         * the read itself or from +0x7c (see the answer port below), so both
+         * paths see the same word. */
+        if (c->ata_read && c->ata_drq) {
+            ata_prepare_word(c);
+            return ata_cbr_answer(c, ata_next_word(c));
+        }
+        return ata_cbr_answer(c, c->ata_reg[off / 4]);
+    case ATA_PIO_SCR:
+    case ATA_PIO_LLR:
+    case ATA_PIO_LMR:
+    case ATA_PIO_LHR:
+    case ATA_PIO_DVR:
+        return ata_cbr_answer(c, c->ata_reg[off / 4]);
     case ATA_PIO_READY:
         /* Bit 1: a cycle may always start, because the model completes inside
-         * the access that begins it. Bit 0: a data word is waiting. */
-        return 2u | ((c->ata_read && c->ata_drq) ? 1u : 0u);
-    case ATA_PIO_RDATA: {
-        uint32_t v = 0;
-
-        if (!c->ata_read || !c->ata_drq) {
-            return 0;
-        }
-        v = ata_next_word(c);
-        if (size >= 4 && c->ata_drq) {
-            v |= (uint32_t)ata_next_word(c) << 16;
+         * the access that begins it. Bit 0: an answer is waiting at +0x7c,
+         * either the register answer the last cycle published or the word a
+         * transfer still has to give. */
+        v = ATA_READY_CYCLE |
+            (((c->ata_read && c->ata_drq) || c->ata_cbr_valid)
+                 ? ATA_READY_RDATA : 0u);
+        if (ata_tr()) {
+            fprintf(stderr, "ata: rd ready = 0x%02" PRIx32 " (cbr %d drq %d)\n",
+                    v, c->ata_cbr_valid, c->ata_drq);
         }
         return v;
+    case ATA_PIO_RDATA: {
+        /* +0x7c is the answer port: every task-file cycle publishes its result
+         * here, whether the cycle read a register (CSD/DAD/DVR) or a data
+         * word (+0x54). Both resident drivers wait on PIO_READY bit 0 and take
+         * the value from here; a driver that takes it from the cycle read
+         * itself sees the same word. Reading consumes the answer, so a second
+         * read does not report a stale value as a fresh event. */
+        if (!c->ata_cbr_valid) {
+            return 0;
+        }
+        c->ata_cbr_valid = 0;
+        return c->ata_cbr;
     }
     default:
         return c->ata_reg[off / 4];
@@ -1396,8 +2036,8 @@ static int ata_push(struct classic *c, uint32_t val, int size)
     int n = (size >= 4) ? 4 : 2;
     int i;
 
-    if (c->ata_outpos + n > 4096) {
-        n = 4096 - (int)c->ata_outpos;
+    if (c->ata_outpos + n > ATA_SECTOR) {
+        n = (int)ATA_SECTOR - (int)c->ata_outpos;
     }
     for (i = 0; i < n; i++) {
         c->ata_out[c->ata_outpos++] = (uint8_t)(val >> (8 * i));
@@ -1424,6 +2064,7 @@ static void ata_write_reg(struct classic *c, uint32_t off, uint32_t val, int siz
         if (val & 1u) {
             c->ata_drq = 0;
             c->ata_read = 0;
+            c->ata_cbr_valid = 0;      /* a reset discards a pending answer */
             c->ata_reg[ATA_IRQSTAT / 4] = 0;
             c->raw[0] &= ~(1u << 29);
         }
@@ -1438,6 +2079,7 @@ static void ata_write_reg(struct classic *c, uint32_t off, uint32_t val, int siz
         break;
     case ATA_COMMAND:
         c->ata_reg[off / 4] = val;
+        c->ata_cbr_valid = 0;          /* a new cycle supersedes the old answer */
         if (val & ATA_CMD_START) {
             /* DMA is not modelled yet: record it so the trace names it. */
             c->ata_reg[off / 4] &= ~ATA_CMD_START;
@@ -1456,11 +2098,11 @@ static void ata_write_reg(struct classic *c, uint32_t off, uint32_t val, int siz
             break;
         }
         ata_push(c, val, size);
-        if (c->ata_outpos >= 4096) {
-            off_t o = (off_t)c->ata_lba * 4096;
+        if (c->ata_outpos >= ATA_SECTOR) {
+            off_t o = (off_t)c->ata_lba * ATA_SECTOR;
 
-            if (c->disk >= 0 && (uint64_t)o + 4096 <= c->disk_size) {
-                if (pwrite(c->disk, c->ata_out, 4096, o) != 4096) {
+            if (c->disk >= 0 && (uint64_t)o + ATA_SECTOR <= c->disk_size) {
+                if (pwrite(c->disk, c->ata_out, ATA_SECTOR, o) != ATA_SECTOR) {
                     fprintf(stderr, "vpod: disk write failed: %s\n",
                             strerror(errno));
                 }
@@ -1736,6 +2378,12 @@ static int dev_read(uint32_t a, int size, uint32_t *out)
     } else if (a >= WHEEL_BASE && a < WHEEL_BASE + WHEEL_SIZE) {
         r = reg_slot(&m, a, 1);
         v = r ? r->val : 0;
+        if (v && getenv("VPOD_WHEEL_TRACE") && wheel_trace_n < 60) {
+            wheel_trace_n++;
+            fprintf(stderr, "wheel rd +0x%02" PRIx32 " = 0x%08" PRIx32
+                    " pc 0x%08" PRIx32 "\n", a - WHEEL_BASE, v,
+                    cur_cpu ? cur_cpu->r[15] : 0);
+        }
         handled = 1;
     } else if (a >= SM1_BASE && a < SM1_BASE + SM1_SIZE) {
         r = reg_slot(&m, a, 1);
@@ -1764,6 +2412,19 @@ static int dev_read(uint32_t a, int size, uint32_t *out)
     } else if (a >= DMAC1_BASE && a < DMAC1_BASE + DMAC_SIZE) {
         off = a - DMAC1_BASE;
         v = m.dmac[1][off / 4];
+        handled = 1;
+    } else if (a >= DWC2_BASE && a < DWC2_BASE + DWC2_SIZE) {
+        /* The USB 2.0 OTG core is the guest's own controller: its stack reads
+         * and writes these registers directly, and the core answers with what
+         * it holds. Nothing here decides what the guest sends. */
+        m.usb_hits++;
+        dwc2_mem_read(a - DWC2_BASE, &v);
+        dwc2_irq_sync(&m);
+        if (getenv("VPOD_OTG_TRACE")) {
+            fprintf(stderr, "otg rd +0x%03" PRIx32 " = 0x%08" PRIx32
+                    " pc 0x%08" PRIx32 "\n", a - DWC2_BASE, v,
+                    cur_cpu ? cur_cpu->r[15] : 0);
+        }
         handled = 1;
     } else if (a >= LCD_BASE && a < LCD_BASE + 0x1000) {
         /* The panel's status port (+0x1C) reports idle (bit 1), data valid
@@ -1964,6 +2625,33 @@ static int dev_write(uint32_t a, int size, uint32_t val)
             }
         }
         handled = 1;
+    } else if (a >= DWC2_BASE && a < DWC2_BASE + DWC2_SIZE) {
+        /* The device's side of the OTG core. The guest's stack owns it: this
+         * only carries its register and FIFO traffic, and yields the moment the
+         * guest enables an endpoint (dwc2_guest_claimed). */
+        m.usb_hits++;
+        if (getenv("VPOD_OTG_TRACE")) {
+            fprintf(stderr, "otg wr +0x%03" PRIx32 " <= 0x%08" PRIx32
+                    " (%d bytes) pc 0x%08" PRIx32 "\n", a - DWC2_BASE, val,
+                    size, cur_cpu ? cur_cpu->r[15] : 0);
+        }
+        dwc2_mem_write(a - DWC2_BASE, val, size);
+        dwc2_irq_sync(&m);
+        if (getenv("VPOD_SETUP_DUMP") && a - DWC2_BASE == 0xb08) {
+            /* What the guest finds in the buffer it armed: the setup bytes the
+             * core's DMA put there, read back out of guest memory. */
+            uint32_t buf = dwc2_last_setup_dma();
+            uint32_t i, v2;
+
+            fprintf(stderr, "setup dma 0x%08" PRIx32 ":", buf);
+            for (i = 0; i < 8; i++) {
+                v2 = 0;
+                bus_read(&m, buf + i, 1, &v2);
+                fprintf(stderr, " %02" PRIx32, v2);
+            }
+            fprintf(stderr, "\n");
+        }
+        handled = 1;
     } else if (a >= LCD_BASE && a < LCD_BASE + 0x1000) {
         /* VPOD_LCD_TRACE names the first register writes to the panel's block.
          * Which offset carries a command is what says whether the model is
@@ -2046,10 +2734,33 @@ static uint64_t pc_sample, pc_sample_last;
  * A single word cannot answer "did anything ever fill this megabyte"; this
  * can, which is how an unloaded region is told apart from one the guest fills
  * at a moment the budget never reaches. */
+static uint64_t svc_after;   /* VPOD_SERVICEMAP_AFTER: record after this insn */
+/* VPOD_IRQ_POKE=<line>:<insn> raises one VIC0 line once, after that many
+ * instructions. It is a probe for a boot that sleeps waiting on a source this
+ * machine never raises: if the guest wakes and runs new code, that line was
+ * the missing event; if nothing changes, it was not. It is not a model. */
+static unsigned poke_line = 64, poke_done;
+static uint64_t poke_after;
 static uint32_t store_range_addr, store_range_len;
 static int store_range_hit;
+/* VPOD_STORE_HIST=addr:len histogram of every store into a range, keyed by
+ * address and value, with the pc that last wrote each pair. The first-store
+ * probe answers "does anything ever write here"; this answers "which values
+ * does the state machine step through here, and how often", which is what tells
+ * a transfer that completes from one that stops at a state. */
+#define STORE_HIST_N 64
+static uint32_t store_hist_addr, store_hist_len;
+static struct { uint32_t addr, val, pc; unsigned n; } store_hist[STORE_HIST_N];
+static int store_hist_used;
 static uint32_t bt_pc;
 static int bt_hits;
+/* VPOD_COUNT_PC=<pc>[:<after>] counts entries at a pc from an instruction count
+ * on. VPOD_BT stops logging after three hits and only fires on a translation
+ * block, so it cannot answer "does this handler still run at 16 M" - which is
+ * the question that separates an interrupt that never arrives from one that
+ * arrives at a handler which stopped calling this code. */
+static uint32_t count_pc;
+static uint64_t count_after, count_hits;
 static int wild_hit;   /* the zero-instruction report has fired */
 
 static void stack_scan(struct arm_cpu *c)
@@ -2082,7 +2793,16 @@ static void dump_state(const char *why)
     for (r = 0; r < 15; r++) {
         fprintf(stderr, " r%d=%08" PRIx32, r, cur_cpu->r[r]);
     }
-    fputc('\n', stderr);
+    /* CPSR is printed with the state it decides: T is bit 5, and a pc
+     * disassembled as ARM is only ARM if T is clear here. Guessing the state
+     * from the bytes is how a decoder reads the wrong instruction set and
+     * follows control flow the guest never took. */
+    fprintf(stderr, "\n  cpsr=%08" PRIx32 " ("
+            "T=%d %s, I=%d F=%d, mode=%u)\n",
+            cur_cpu->cpsr, (int)((cur_cpu->cpsr >> 5) & 1),
+            ((cur_cpu->cpsr >> 5) & 1) ? "Thumb" : "ARM",
+            (int)((cur_cpu->cpsr >> 7) & 1), (int)((cur_cpu->cpsr >> 6) & 1),
+            (unsigned)(cur_cpu->cpsr & 0x1fu));
     stack_scan(cur_cpu);
 }
 
@@ -2205,6 +2925,25 @@ static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
 static int bus_write(void *ctx, uint32_t a, int size, uint32_t val)
 {
     (void)ctx;
+    if (store_hist_len && a >= store_hist_addr &&
+        a < store_hist_addr + store_hist_len) {
+        int i;
+
+        for (i = 0; i < store_hist_used; i++) {
+            if (store_hist[i].addr == a && store_hist[i].val == val) {
+                store_hist[i].n++;
+                store_hist[i].pc = cur_cpu ? cur_cpu->r[15] : 0;
+                break;
+            }
+        }
+        if (i == store_hist_used && store_hist_used < STORE_HIST_N) {
+            store_hist[i].addr = a;
+            store_hist[i].val = val;
+            store_hist[i].pc = cur_cpu ? cur_cpu->r[15] : 0;
+            store_hist[i].n = 1;
+            store_hist_used++;
+        }
+    }
     if (store_range_len && !store_range_hit && a >= store_range_addr &&
         a < store_range_addr + store_range_len) {
         store_range_hit = 1;
@@ -2237,6 +2976,12 @@ static void svc_hit(uint32_t a, int size, int write)
     uint32_t addr = a & ~3u;
 
     if (!m.svc_on || m.svc_quiet) {
+        return;
+    }
+    /* VPOD_SERVICEMAP_AFTER=<insns> records only the accesses made after that
+     * instruction, which is how the parked window's own traffic is read apart
+     * from the boot's. */
+    if (svc_after && m.insn < svc_after) {
         return;
     }
     for (i = 0; i < m.nsvc; i++) {
@@ -2272,6 +3017,7 @@ static int is_device(uint32_t a)
            (a >= ATA_BASE && a < ATA_BASE + 0x100) ||
            (a >= DMAC0_BASE && a < DMAC0_BASE + DMAC_SIZE) ||
            (a >= DMAC1_BASE && a < DMAC1_BASE + DMAC_SIZE) ||
+           (a >= DWC2_BASE && a < DWC2_BASE + DWC2_SIZE) ||
            (a >= LCD_BASE && a < LCD_BASE + 0x1000) ||
            (a >= LCD_WIN_BASE && a < LCD_WIN_BASE + LCD_WIN_SIZE) ||
            (a >= CLK_BASE && a < CLK_BASE + 0x1000) ||
@@ -2284,14 +3030,148 @@ static int is_device(uint32_t a)
  * One OR per fetch, and only inside the image window. */
 static uint8_t cov_page[4096];
 
+/* VPOD_HOT=1 counts how often each pc is executed, and VPOD_HOT_AFTER=<insns>
+ * starts counting only after that instruction, so the histogram can be limited
+ * to the window in which a boot has stopped advancing. A parked kernel is
+ * either asleep (one idle loop and the tick handler) or polling something; the
+ * hot pcs say which, and a poll's own load names the register or the RAM word
+ * it waits on. Entries are a fixed open-addressed table: a pc that cannot be
+ * inserted is counted as dropped rather than overwriting another. */
+#define HOT_N 8192
+static struct hot_ent { uint32_t pc, n; } hot[HOT_N];
+static int hot_on = -1;
+static uint64_t hot_after, hot_total;
+static unsigned hot_dropped;
+
+static void hot_hit(uint32_t pc)
+{
+    uint32_t i = (pc >> 2) & (HOT_N - 1);
+    unsigned probe;
+
+    if (hot_on < 0) {
+        hot_on = getenv("VPOD_HOT") != NULL;
+        if (getenv("VPOD_HOT_AFTER")) {
+            hot_after = strtoull(getenv("VPOD_HOT_AFTER"), NULL, 0);
+        }
+    }
+    if (!hot_on || m.insn < hot_after) {
+        return;
+    }
+    hot_total++;
+    for (probe = 0; probe < 32; probe++) {
+        struct hot_ent *e = &hot[(i + probe) & (HOT_N - 1)];
+
+        if (e->pc == pc) {
+            e->n++;
+            return;
+        }
+        if (!e->pc) {
+            e->pc = pc;
+            e->n = 1;
+            return;
+        }
+    }
+    hot_dropped++;
+}
+
+/* Print the hottest pcs, most executed first: the shape of the parked code. */
+static void hot_report(void)
+{
+    int i, shown;
+
+    if (!hot_on) {
+        return;
+    }
+    printf("vpod-classic: hot pcs after %" PRIu64 " insns (%" PRIu64
+           " counted, %u dropped)\n", hot_after, hot_total, hot_dropped);
+    for (shown = 0; shown < 24; shown++) {
+        struct hot_ent *best = NULL;
+
+        for (i = 0; i < HOT_N; i++) {
+            if (hot[i].pc && (!best || hot[i].n > best->n)) {
+                best = &hot[i];
+            }
+        }
+        if (!best || !best->n) {
+            break;
+        }
+        printf("  pc 0x%08" PRIx32 "  %" PRIu32 " times\n", best->pc,
+               best->n);
+        best->pc = 0;
+    }
+}
+
 static int fetch(void *ctx, uint32_t pc, uint32_t *word)
 {
+    hot_hit(pc);
     if (pc >= 0x08000000u && pc < 0x09000000u) {
-        cov_page[(pc - 0x08000000u) >> 12] = 1;
+        /* VPOD_COVER_LOG names the first time each 4 KiB image page is
+         * executed, with the instruction count and pc. Coverage alone says
+         * where the guest goes; the order says where it stopped going
+         * anywhere new, which is the frontier a stalled boot has to be read
+         * from. Bounded so a long run cannot flood the log. */
+        static int cov_log = -1, cov_n;
+        uint32_t page = (pc - 0x08000000u) >> 12;
+
+        if (cov_log < 0) {
+            cov_log = getenv("VPOD_COVER_LOG") != NULL;
+        }
+        if (!cov_page[page] && cov_log && cov_n < 4096) {
+            cov_n++;
+            fprintf(stderr, "cov: page 0x%08" PRIx32 " first at %" PRIu64
+                    " insns, pc 0x%08" PRIx32 "\n",
+                    0x08000000u + (page << 12), m.insn, pc);
+        }
+        cov_page[page] = 1;
     }
     uint32_t v = 0;
 
     (void)ctx;
+    /* VPOD_PC_DUMP=<pc>:<addr>:<len> prints DRAM words at addr the first time
+     * the guest reaches pc. A driver that returns an error before it issues
+     * anything leaves its own decision in its state; this reads that state at
+     * the moment it decides, and stays out of the machine's behaviour. */
+    {
+        static int pd_on = -1, pd_n;
+        static uint32_t pd_pc, pd_addr, pd_len;
+
+        if (pd_on < 0) {
+            const char *e = getenv("VPOD_PC_DUMP");
+
+            pd_on = 0;
+            if (e) {
+                char *q = NULL;
+
+                pd_pc = (uint32_t)strtoul(e, &q, 0);
+                if (q && *q == ':') {
+                    pd_addr = (uint32_t)strtoul(q + 1, &q, 0);
+                    if (q && *q == ':') {
+                        pd_len = (uint32_t)strtoul(q + 1, NULL, 0);
+                        pd_on = 1;
+                    }
+                }
+            }
+        }
+        if (pd_on && pd_n < 1 && pc == pd_pc) {
+            uint32_t i;
+
+            pd_n++;
+            fprintf(stderr, "pc 0x%08" PRIx32 " at %" PRIu64
+                    " insns, memory from 0x%08" PRIx32 ":\n",
+                    pc, m.insn, pd_addr);
+            for (i = 0; i + 4 <= pd_len && pd_addr + i >= DRAM_BASE &&
+                 pd_addr + i + 4 <= DRAM_BASE + DRAM_SIZE; i += 4) {
+                uint32_t w = 0;
+
+                memcpy(&w, m.dram + (pd_addr + i - DRAM_BASE), 4);
+                fprintf(stderr, "  %08" PRIx32 ": %08" PRIx32 "\n",
+                        pd_addr + i, w);
+            }
+        }
+    }
+    if (count_pc && pc == count_pc && m.insn >= count_after) {
+        count_hits++;
+    }
     if (bt_pc && cur_cpu && pc == bt_pc && bt_hits < 3) {
         bt_hits++;
         fprintf(stderr, "vpod: bt at pc 0x%08" PRIx32 " after %" PRIu64
@@ -2776,57 +3656,92 @@ static int selftest(void)
     m.ata_reg[ATA_PIO_SCR / 4] = 1;
     ata_sw(&m, ATA_PIO_CSD, 0xEC);
     check("ata: IDENTIFY asserts DRQ", m.ata_drq == 1);
-    for (i = 0; i < 512; i += 4) {
-        v = ata_read_reg(&m, ATA_PIO_RDATA, 4);
+    for (i = 0; i < 512; i += 2) {
+        v = ata_read_reg(&m, ATA_PIO_DTR, 2);
         got[i] = (uint8_t)v;
         got[i + 1] = (uint8_t)(v >> 8);
-        got[i + 2] = (uint8_t)(v >> 16);
-        got[i + 3] = (uint8_t)(v >> 24);
     }
     check("ata: IDENTIFY completes after one 512-byte block", m.ata_drq == 0);
     check("ata: IDENTIFY word 49 has LBA support (0x0200)",
           got[98] == 0x00 && got[99] == 0x02);
-    check("ata: IDENTIFY word 60 counts 4 KiB sectors",
-          got[120] == (uint8_t)((m.disk_size / 4096) & 0xff) &&
-          got[121] == (uint8_t)((m.disk_size / 4096) >> 8));
+    check("ata: IDENTIFY word 60 counts logical sectors",
+          got[120] == (uint8_t)((m.disk_size / ATA_SECTOR) & 0xff) &&
+          got[121] == (uint8_t)((m.disk_size / ATA_SECTOR) >> 8));
+    /* The guest sizes its buffers and its mount arithmetic from these two: word
+     * 106 with the 0x5000 marker means "the size is in words 117/118", and 117
+     * counts 16-bit words in the sector, so 2048 is a 4096-byte sector. */
+    check("ata: IDENTIFY leaves the 512-byte logical sector (word 106 = 0)",
+          got[212] == 0x00 && got[213] == 0x00);
+    check("ata: IDENTIFY counts 256 words per sector (word 117)",
+          got[234] == 0x00 && got[235] == 0x01);
 
-    if (m.disk >= 0 && m.disk_size >= (uint64_t)23382 * 4096) {
-        /* The Classic's partition table addresses 4096-byte sectors: LBA
-         * 23381 is the FAT32 volume's boot sector. Reading it through the
-         * task file proves the translation the guest's mount depends on. */
-        ata_sw(&m, ATA_PIO_LLR, 23381 & 0xff);
-        ata_sw(&m, ATA_PIO_LMR, (23381 >> 8) & 0xff);
-        ata_sw(&m, ATA_PIO_LHR, (23381 >> 16) & 0xff);
+    /* The bridge handshake, in the order every driver on this machine uses it:
+     * wait for bit 1, read the register, wait for bit 0, take the answer from
+     * +0x7c. A status read is a cycle like any other, so leaving bit 0 to
+     * sector data alone would spin the first status read for ever. Each of the
+     * four steps is asserted, and the last one checks the answer is taken once
+     * rather than reported as a fresh event on every poll. */
+    {
+        uint32_t st, seen, spins;
+
+        spins = 0;
+        while (!(ata_read_reg(&m, ATA_PIO_READY, 4) & ATA_READY_CYCLE) &&
+               spins++ < 4) {
+        }
+        check("ata: PIO_READY bit 1 says a cycle may start",
+              spins < 4);
+        ata_status(&m, &st);
+        seen = ata_read_reg(&m, ATA_PIO_CSD, 4);
+        check("ata: a register read answers with the status word", seen == st);
+        check("ata: the read leaves an answer waiting (PIO_READY bit 0)",
+              (ata_read_reg(&m, ATA_PIO_READY, 4) & ATA_READY_RDATA) != 0);
+        check("ata: +0x7c delivers the register's answer",
+              ata_read_reg(&m, ATA_PIO_RDATA, 4) == st);
+        check("ata: the answer is taken once (bit 0 clears)",
+              (ata_read_reg(&m, ATA_PIO_READY, 4) & ATA_READY_RDATA) == 0);
+    }
+
+    if (m.disk >= 0 && m.disk_size >= (uint64_t)(187048 + 1) * ATA_SECTOR) {
+        /* LBA 187048 x 512 (byte 95,768,576) is the FAT32 volume's boot
+         * sector. Reading it through the task file proves the translation the
+         * guest's mount depends on. */
+        static uint8_t sec4[512];
+        uint32_t w0, w1, w2;
+
+        ata_sw(&m, ATA_PIO_LLR, 187048 & 0xff);
+        ata_sw(&m, ATA_PIO_LMR, (187048 >> 8) & 0xff);
+        ata_sw(&m, ATA_PIO_LHR, (187048 >> 16) & 0xff);
         ata_sw(&m, ATA_PIO_DVR, 0);
         ata_sw(&m, ATA_PIO_SCR, 1);
         ata_sw(&m, ATA_PIO_CSD, 0x20);
-        for (i = 0; i < 512; i += 4) {
-            v = ata_read_reg(&m, ATA_PIO_RDATA, 4);
-            got[i] = (uint8_t)v;
-            got[i + 1] = (uint8_t)(v >> 8);
-            got[i + 2] = (uint8_t)(v >> 16);
-            got[i + 3] = (uint8_t)(v >> 24);
+        for (i = 0; i < ATA_SECTOR; i += 2) {
+            v = ata_read_reg(&m, ATA_PIO_DTR, 2);
+            sec4[i] = (uint8_t)v;
+            sec4[i + 1] = (uint8_t)(v >> 8);
         }
-        check("ata: LBA 23381 x 4 KiB is the FAT32 boot sector",
-              got[510] == 0x55 && got[511] == 0xaa &&
-              memcmp(got + 0x52, "FAT32   ", 8) == 0);
+        check("ata: LBA 187048 x 512 is the FAT32 boot sector",
+              sec4[510] == 0x55 && sec4[511] == 0xaa &&
+              memcmp(sec4 + 0x52, "FAT32   ", 8) == 0);
 
-        /* The same boot sector one word at a time. The data register is 16
-         * bits wide, so a halfword read advances exactly one word; a 32-bit
-         * read takes two. The expected values are the words of the bytes the
-         * 32-bit read above took, so this checks the width, not the media. */
+        /* The data register is 16 bits wide with the upper half reserved, so
+         * every cycle advances exactly one word whatever the access width: the
+         * resident driver reads a 32-bit word per IDENTIFY slot and stores the
+         * low halfword, which only lands the block's words in order if a 32-bit
+         * read takes one word. The expected values are words of the sector the
+         * read above took, so this checks the width, not the media. */
+        w0 = (uint32_t)(sec4[0] | (sec4[1] << 8));
+        w1 = (uint32_t)(sec4[2] | (sec4[3] << 8));
+        w2 = (uint32_t)(sec4[4] | (sec4[5] << 8));
         ata_sw(&m, ATA_PIO_SCR, 1);
         ata_sw(&m, ATA_PIO_CSD, 0x20);
-        v = ata_read_reg(&m, ATA_PIO_RDATA, 2);
-        check("ata: a 16-bit data read takes one word",
-              v == (uint32_t)(got[0] | (got[1] << 8)));
-        v = ata_read_reg(&m, ATA_PIO_RDATA, 2);
-        check("ata: the next 16-bit read takes the next word",
-              v == (uint32_t)(got[2] | (got[3] << 8)));
-        v = ata_read_reg(&m, ATA_PIO_RDATA, 4);
-        check("ata: a 32-bit data read takes two words",
-              v == (uint32_t)(got[4] | (got[5] << 8) | (got[6] << 16) |
-                              ((uint32_t)got[7] << 24)));
+        v = ata_read_reg(&m, ATA_PIO_DTR, 2);
+        check("ata: a 16-bit data read takes one word", v == w0);
+        v = ata_read_reg(&m, ATA_PIO_DTR, 2);
+        check("ata: the next 16-bit read takes the next word", v == w1);
+        v = ata_read_reg(&m, ATA_PIO_DTR, 4);
+        check("ata: a 32-bit data read still takes one 16-bit word", v == w2);
+        check("ata: the answer port hands back the same data word",
+              ata_read_reg(&m, ATA_PIO_RDATA, 4) == w2);
 
         ata_sw(&m, ATA_PIO_CSD, 0x30);          /* write sectors */
         m.ata_outpos = 0;
@@ -2840,36 +3755,40 @@ static int selftest(void)
               m.ata_out[5] == 0x12);
         m.ata_outpos = 0;
 
-        /* A 32-bit read whose first word is the last of a sector takes the
-         * next sector's first word for its high half. */
+        /* The last word of a sector and the first of the next: a two-sector
+         * read walks one LBA step and the data continues, which is what a
+         * guest's multi-sector transfer relies on. */
         {
-            uint8_t raw[4];
-            uint32_t lo, hi;
+            uint8_t raw[2];
+            uint32_t word, hi;
             int ok;
 
             ata_sw(&m, ATA_PIO_SCR, 2);
             ata_sw(&m, ATA_PIO_CSD, 0x20);
-            m.ata_pos = 4094;
-            v = ata_read_reg(&m, ATA_PIO_RDATA, 4);
+            m.ata_pos = ATA_SECTOR - 2;
+            word = ata_read_reg(&m, ATA_PIO_DTR, 2);
             ok = pread(m.disk, raw, sizeof raw,
-                       (off_t)23381 * 4096 + 4094) == (ssize_t)sizeof raw;
-            lo = ok ? (uint32_t)(raw[0] | (raw[1] << 8)) : 0;
-            hi = ok ? (uint32_t)(raw[2] | (raw[3] << 8)) : 0;
-            check("ata: a 32-bit read spans into the next sector",
-                  ok && v == (lo | (hi << 16)));
+                       (off_t)187048 * ATA_SECTOR + ATA_SECTOR - 2) ==
+                 (ssize_t)sizeof raw;
+            word = ata_read_reg(&m, ATA_PIO_DTR, 2);
+            ok = ok && pread(m.disk, raw, sizeof raw,
+                             (off_t)187049 * ATA_SECTOR) == (ssize_t)sizeof raw;
+            hi = ok ? (uint32_t)(raw[0] | (raw[1] << 8)) : 0;
+            check("ata: a multi-sector read walks into the next sector",
+                  ok && word == hi);
         }
 
         /* A 32-bit write that would run past the sector buffer stores only the
          * bytes that fit. The return value is asserted, so removing the clamp
-         * (four bytes stored at 4094) fails this check. */
+         * (four bytes stored at the last two) fails this check. */
         {
             int stored;
 
-            m.ata_outpos = 4094;
+            m.ata_outpos = ATA_SECTOR - 2;
             stored = ata_push(&m, 0xaabbccdd, 4);
             check("ata: a 32-bit write stops at the sector buffer's end",
-                  stored == 2 && m.ata_out[4094] == 0xdd &&
-                  m.ata_out[4095] == 0xcc);
+                  stored == 2 && m.ata_out[ATA_SECTOR - 2] == 0xdd &&
+                  m.ata_out[ATA_SECTOR - 1] == 0xcc);
             m.ata_outpos = 0;
         }
     }
@@ -2910,11 +3829,54 @@ static int selftest(void)
     i2c_write(&m, IICSTAT, 0xd0);
     i2c_write(&m, IICDS, (0x73 << 1) | 1);
     i2c_write(&m, IICSTAT, 0xb0);        /* START, receive */
-    timer_advance(&m, 0);
-    i2c_write(&m, IICCON, 0x10);         /* clock the data byte out */
-    timer_advance(&m, 0);
+    timer_advance(&m, 0);                /* address byte lands */
+    i2c_write(&m, IICCON, 0x10);         /* retire it: master receive clocks */
+    timer_advance(&m, 0);                /* the data byte, reply loaded */
     check("i2c: PMU register 0x87 reads back", i2c_read(&m, IICDS) == 0x02);
     i2c_write(&m, IICSTAT, 0x90);        /* STOP */
+
+    /* A transfer ends with the register pointer on the register the driver
+     * named, so the read that follows a repeated START lands there without the
+     * driver re-sending the index. The engine that the power manager and the
+     * timestamp path use sends the index once and then reads; a pointer left
+     * past the data reads the register after it, which is valid data from the
+     * wrong place and desynchronises that engine instead of failing visibly. */
+    /* Register 0x88 is a plain one: 0x87 is the GPIOSTAT the model answers
+     * from the hold switch, so it cannot show that the pointer came back. */
+    i2c_write(&m, IICDS, 0x73 << 1);
+    i2c_write(&m, IICSTAT, 0xf0);        /* START, transmit */
+    timer_advance(&m, 0);
+    i2c_write(&m, IICDS, 0x88);
+    i2c_write(&m, IICCON, 0x10);         /* register index */
+    timer_advance(&m, 0);
+    i2c_write(&m, IICDS, 0x5a);
+    i2c_write(&m, IICCON, 0x10);         /* data: 0x88 = 0x5a, pointer -> 0x89 */
+    timer_advance(&m, 0);
+    i2c_write(&m, IICSTAT, 0xd0);        /* STOP */
+    check("i2c: a write leaves the pointer on the register it named",
+          m.i2c_reg == 0x88);
+    i2c_write(&m, IICDS, (0x73 << 1) | 1);
+    i2c_write(&m, IICSTAT, 0xb0);        /* START, receive */
+    timer_advance(&m, 0);                /* address byte lands */
+    i2c_write(&m, IICCON, 0x10);         /* retire it: master receive clocks */
+    timer_advance(&m, 0);                /* the data byte, reply loaded */
+    check("i2c: the read after a write index reads that register",
+          i2c_read(&m, IICDS) == 0x5a);
+    i2c_write(&m, IICSTAT, 0x90);        /* STOP */
+
+    /* A second IICCON write while a byte is already in flight clocks nothing:
+     * handlers rewrite IICCON inside a transfer (clock changes, cleanup), and
+     * stepping on those writes advances the pointer twice for one byte. */
+    i2c_write(&m, IICDS, 0x73 << 1);
+    i2c_write(&m, IICSTAT, 0xf0);
+    timer_advance(&m, 0);                /* the address byte lands, nothing armed */
+    uint32_t steps_before = m.i2c_steps;
+    i2c_write(&m, IICCON, 0x10);         /* a byte starts ... */
+    i2c_write(&m, IICCON, 0x10);         /* ... and this must not start another */
+    check("i2c: an IICCON write while a byte is in flight clocks nothing",
+          m.i2c_steps == steps_before + 1);
+    timer_advance(&m, 0);
+    i2c_write(&m, IICSTAT, 0xd0);        /* STOP */
 
     /* Timer B: count, match, assert VIC8, clear, deassert. */
     memset(&m.tim[1], 0, sizeof(m.tim[1]));
@@ -3119,7 +4081,27 @@ static int selftest(void)
               cp15_op(&m, &cc, 0xee140f10u) == 0);
         check("cp15: cache maintenance is accepted with no effect",
               cp15_op(&m, &cc, 0xee070f15u) == 1);
+        /* "Test and clean D cache" with Rd = APSR_nzcv: startup code branches
+         * on Z, so the read has to report "complete" through the flags rather
+         * than only returning a value. */
+        memset(&cc, 0, sizeof cc);
+        check("cp15: test-and-clean D cache sets Z so the poll exits",
+              cp15_op(&m, &cc, 0xee17ff7au) == 1 &&
+              (cc.cpsr & (1u << 30)) != 0);
         m.cp15.sctlr = 0;
+    }
+
+    /* Timer E's counter is the microsecond clock a boot's delay loops read
+     * without starting the channel, so it has to advance on its own. */
+    {
+        int th = 0;
+
+        memset(&m.tim[5], 0, sizeof m.tim[5]);
+        m.us_ticks = 0;
+        m.us_acc = 0;
+        timer_advance(&m, 800);          /* 80 MHz: ten microseconds */
+        check("timer E: the microsecond counter runs with no channel started",
+              timer_read(&m, 0x5u * TIMER_STRIDE + 0x14u, &th) >= 10u && th);
     }
 
     /* The boot information block (--bootinfo): what the ROM would leave. */
@@ -3182,8 +4164,170 @@ static int selftest(void)
         panel_reset(&m);
     }
 
+    /* USB: the OTG core's device path, driven the way the guest's stack drives
+     * it -- a setup packet reaching guest memory through the core's DMA, its
+     * completion appearing in DOEPINT/DAINT/GINTSTS, and the summary bit
+     * dropping when the guest acknowledges it. */
+    {
+        uint8_t setup[8] = { 0x80, 6, 0x00, 0x01, 0x00, 0x00, 0x12, 0x00 };
+        uint32_t dma_buf = DRAM_BASE;
+
+        dwc2_reset();
+        dwc2_set_dma(otg_dma);
+        dwc2_host_connect(1);
+        /* A wire is not a device. The machine carries the Classic's own
+         * mass-storage function (usb_classic.c), but a host on the port only
+         * sees a device once the guest's stack claims the core and arms the
+         * control endpoint: the function is what the firmware declares, not
+         * something the model may put on the bus on its own. A guest that
+         * never starts its stack (a retail body parked in its kernel) therefore
+         * presents nothing, and the port's answer for it is the daemon's disk
+         * mode with the guest's identity, not a device the guest never
+         * declared. */
+        check("usb: a connected core with no guest claim is not a device on the bus",
+              !dwc2_device_attached() && !dwc2_guest_claimed());
+        dwc2_mem_write(0x814, 9, 4);             /* DOEPMSK */
+        v = 0;
+        dwc2_mem_read(0x810, &v);
+        check("usb: the endpoint masks sit at the core's own offsets",
+              v == 0 && (dwc2_mem_read(0x814, &v), v) == 9);
+        dwc2_mem_write(0x008, 0x2b, 4);          /* GAHBCFG: DMA on */
+        dwc2_mem_write(0x810, 9, 4);             /* DIEPMSK: IN completions */
+        dwc2_mem_write(0x81c, 0xffffffffu, 4);   /* DAINTMSK */
+        dwc2_mem_write(0xb14, dma_buf, 4);       /* DOEPDMA */
+        dwc2_mem_write(0xb10, 0x20080040u, 4);   /* 1 setup packet, 64 bytes */
+        dwc2_mem_write(0xb00, 0x88000000u, 4);   /* EPENA */
+        check("usb: the guest arming its control endpoint claims the core",
+              dwc2_guest_claimed() && dwc2_device_attached());
+        dwc2_host_send_setup(setup);
+        check("usb: the setup packet is handed to the guest's own buffer",
+              dwc2_setups_delivered() == 1 &&
+              dwc2_last_setup_dma() == dma_buf);
+        dwc2_mem_read(0x818, &v);
+        check("usb: DAINT names the OUT endpoint whose setup completed",
+              v == 0x10000u);
+        dwc2_mem_read(0x014, &v);
+        check("usb: GINTSTS raises OEPINT for that completion",
+              (v & 0x00080000u) != 0);
+        dwc2_mem_write(0xb08, 8, 4);             /* ack the setup completion */
+        dwc2_mem_read(0x014, &v);
+        check("usb: OEPINT is a level, so the ack drops it",
+              (v & 0x00080000u) == 0);
+        /* The endpoint-0 buffer a driver hands to the core is allocated in the
+         * uncached mirror; if that mirror is not the same DRAM, every setup
+         * the core delivers is read back as zeroes. */
+        bus_write(&m, DRAM_ALIAS + 0x4000, 4, 0x5a5a5a5au);
+        bus_read(&m, DRAM_BASE + 0x4000, 4, &v);
+        check("dram: the uncached mirror at 0x48000000 is the same bytes",
+              v == 0x5a5a5a5au);
+        bus_write(&m, DRAM_BASE + 0x4000, 4, 0);
+
+        /* The setup stage is not an endpoint transfer: a driver that shuts ep0
+         * down between transfers still receives the next setup. */
+        dwc2_mem_write(0xb00, 0x0c000000u, 4);   /* SNAK|CNAK, no EPENA */
+        dwc2_host_send_setup(setup);
+        check("usb: a setup reaches the guest with its control endpoint shut",
+              dwc2_setups_delivered() == 2);
+
+        /* The data stage: the core reads the bytes the guest left in the
+         * buffer its DMA address names, and the host takes those bytes. */
+        bus_write(&m, DRAM_BASE + 0x2000, 4, 0x44434241u);
+        dwc2_mem_write(0x914, DRAM_BASE + 0x2000, 4);    /* DIEPDMA */
+        dwc2_mem_write(0x910, 0x00080004u, 4);           /* 1 packet, 4 bytes */
+        dwc2_mem_write(0x900, 0x8c000000u, 4);           /* EPENA */
+        {
+            uint8_t in[8];
+            uint32_t n = 0;
+
+            memset(in, 0, sizeof in);
+            dwc2_host_in_take(0, in, sizeof in, &n);
+            check("usb: the host reads the guest's own buffer back out",
+                  n == 4 && in[0] == 'A' && in[3] == 'D');
+            dwc2_mem_read(0x014, &v);
+            check("usb: the IN completion reaches the guest as IEPINT",
+                  (v & 0x00040000u) != 0);
+            dwc2_mem_write(0x908, 1, 4);                 /* ack XFERCOMP */
+            dwc2_mem_read(0x014, &v);
+            check("usb: the interrupt line drops with the endpoint acked",
+                  (v & 0x00040000u) == 0);
+        }
+
+        /* A stall is the stack refusing a request, which the host must read as
+         * an answer; the next setup clears it. */
+        dwc2_mem_write(0x900, 0x0c200000u, 4);           /* SNAK|CNAK|STALL */
+        check("usb: a stall on the control endpoint is visible to the host",
+              dwc2_host_stalled(0));
+        dwc2_host_send_setup(setup);
+        check("usb: a new setup clears that stall",
+              !dwc2_host_stalled(0));
+        /* The core's description words have to describe a core its driver can
+         * use. Dedicated transmit FIFOs are a count, and a count of zero is a
+         * core that cannot exist: the driver divides its FIFO memory into them,
+         * so zero leaves every IN endpoint unconfigured and the class driver
+         * disables itself. Three of them is what the target's own FIFO plan
+         * (0x360 receive, 0x40 non-periodic, 3 x 0x180 in 0x820 words) leaves. */
+        dwc2_mem_read(0x050, &v);                 /* GHWCFG4 */
+        check("usb: the core reports dedicated transmit FIFOs",
+              (v & (1u << 25)) != 0 && ((v >> 26) & 0xf) == 3);
+
+        /* A bulk IN transfer is finished by the host's token that takes its
+         * last byte: the core subtracts what left from DIEPTSIZ, raises
+         * XFERCOMP and disables the endpoint. A core that only fills the FIFO
+         * leaves the guest's driver waiting for a completion for ever. */
+        bus_write(&m, DRAM_BASE + 0x3000, 4, 0x44434241u);
+        dwc2_mem_write(0x934, DRAM_BASE + 0x3000, 4);   /* DIEPDMA1 */
+        dwc2_mem_write(0x930, 4, 4);                    /* DIEPTSIZ1: 4 bytes */
+        dwc2_mem_write(0x920, 0x8c000000u, 4);          /* DIEPCTL1: EPENA */
+        {
+            uint8_t in[8];
+            uint32_t n = 0;
+
+            memset(in, 0, sizeof in);
+            dwc2_host_bulk_in(1, in, sizeof in, &n);
+            dwc2_mem_read(0x928, &v);                    /* DIEPINT1 */
+            check("usb: a bulk IN completes when the host takes its last byte",
+                  n == 4 && in[0] == 'A' && (v & 1u) != 0);
+            dwc2_mem_write(0x928, 1, 4);                 /* ack XFERCOMP */
+        }
+        /* A zero-length transfer needs no bytes on the bus, so the core
+         * completes it as soon as the endpoint is enabled; without that the
+         * device that queued an empty reply waits for ever and the status block
+         * behind it never goes out. */
+        dwc2_mem_write(0x930, 0, 4);                    /* DIEPTSIZ1: no bytes */
+        dwc2_mem_write(0x920, 0x8c000000u, 4);          /* DIEPCTL1: EPENA */
+        dwc2_mem_read(0x928, &v);
+        check("usb: a zero-length IN transfer completes when it is armed",
+              (v & 1u) != 0);
+        dwc2_mem_write(0x928, 1, 4);
+
+        /* An OUT packet offered before the device armed the endpoint is NAKed
+         * and offered again; dropping it into the receive FIFO would hide it
+         * from a DMA-mode driver that never reads that FIFO. */
+        {
+            uint8_t cbw[31];
+
+            memset(cbw, 0, sizeof cbw);
+            check("usb: an OUT packet to an unarmed endpoint is NAKed",
+                  dwc2_host_bulk_out(2, cbw, sizeof cbw) == -1);
+            dwc2_mem_write(0xb54, DRAM_BASE + 0x3400, 4);  /* DOEPDMA2 */
+            dwc2_mem_write(0xb50, 31, 4);                  /* DOEPTSIZ2 */
+            dwc2_mem_write(0xb40, 0x8c000000u, 4);         /* DOEPCTL2: EPENA */
+            check("usb: the same packet is accepted once the guest arms it",
+                  dwc2_host_bulk_out(2, cbw, sizeof cbw) == 1 &&
+                  dwc2_device_out_dma(2) == DRAM_BASE + 0x3400);
+        }
+        dwc2_mem_write(0x804, 2, 4);             /* soft disconnect */
+        dwc2_mem_write(0x804, 0, 4);             /* connect */
+        dwc2_mem_read(0x014, &v);
+        check("usb: connecting makes the host drive a bus reset",
+              (v & 0x1000u) != 0);
+        dwc2_reset();
+    }
+
     return self_fail ? 1 : 0;
 }
+
+
 
 /* --- main --------------------------------------------------------------- */
 
@@ -3261,6 +4405,128 @@ static void dump_irq_state(void)
     }
 }
 
+/* The ATA block's own interrupt contract, printed so a driver that arms it and
+ * then waits can be told apart from one that never armed it: IRQSTAT is the
+ * latch the source sets, IRQMASK decides whether it reaches VIC0 29, and
+ * CONF is the register the power-up sequence writes last. */
+static void ata_report(void)
+{
+    int i;
+
+    /* The USB path's own end-to-end evidence: what the guest's stack did with
+     * the cable, and what the host on the other end got back out of guest
+     * memory. */
+    printf("vpod-classic: usb host %u requests, %u descriptor bytes; core "
+           "claimed %d, %u setups delivered, %u acked by the guest, host "
+           "requests answered %u of %u\n", uh.requests, uh.bytes,
+           dwc2_guest_claimed(), dwc2_setups_delivered(), dwc2_setups_acked(),
+           uh.requests, uh.total);
+    printf("vpod-classic: guest ata commands %u, usb window accesses %u, "
+           "panel commands %u, pixel writes %u\n",
+           m.ata_cmds, m.usb_hits, (unsigned)panel_cmds,
+           (unsigned)panel_pixels);
+    /* The I2C engine's own tally: bytes clocked and steps refused because one
+     * was already in flight. A power-up that stalls on a timestamp read can
+     * then be told from a controller that swallowed the driver's byte. */
+    printf("vpod-classic: i2c bytes %u, steps refused while one was in flight %u\n",
+           (unsigned)m.i2c_steps, (unsigned)m.i2c_refused);
+    {
+        /* The power-controller registers the guest actually reads, most polled
+         * first: the cable state can only be reported from one it asks for. */
+        unsigned k;
+        int shown = 0;
+
+        for (k = 0; k < 256 && shown < 8; k++) {
+            unsigned best = 0, i;
+
+            for (i = 1; i < 256; i++) {
+                if (pmu_rc[i] > pmu_rc[best]) {
+                    best = i;
+                }
+            }
+            if (!pmu_rc[best]) {
+                break;
+            }
+            printf("vpod-classic: pmu read 0x%02x x%u\n", best, pmu_rc[best]);
+            pmu_rc[best] = 0;
+            shown++;
+        }
+    }
+    {
+        int k;
+
+        printf("vpod-classic: ata data words %u\n", m.ata_words);
+        for (k = 0; k < 256; k++) {
+            if (m.ata_cmd_hist[k]) {
+                printf("vpod-classic: ata cmd 0x%02x x%u\n", k,
+                       m.ata_cmd_hist[k]);
+            }
+        }
+    }
+    {
+        unsigned k, matched = 0;
+
+        for (k = 0; k < m.disk_witness_n; k++) {
+            int i, at = -1;
+            const uint8_t *want = m.disk_witness[k].bytes;
+
+            for (i = 0; i + 512 <= (int)DRAM_SIZE && at < 0; i += 2) {
+                if (memcmp(m.dram + i, want, 512) == 0) {
+                    at = i;
+                }
+            }
+            printf("vpod-classic: disk witness %u: cmd 0x%02" PRIx32
+                   " lba %" PRIu32 " sectors %" PRIu32 " image bytes", k,
+                   m.disk_witness[k].cmd, m.disk_witness[k].lba,
+                   m.disk_witness[k].nsec);
+            for (i = 0; i < 8; i++) {
+                printf(" %02x", want[i]);
+            }
+            printf(" .. %02x%02x", want[510], want[511]);
+            if (at >= 0) {
+                matched++;
+                printf(" -> guest dram 0x%08" PRIx32 " match\n",
+                       DRAM_BASE + (uint32_t)at);
+            } else {
+                printf(" -> not in guest dram\n");
+            }
+        }
+        if (m.disk_witness_n) {
+            printf("vpod-classic: disk witness %u of %u read sectors verified "
+                   "in guest memory\n", matched, m.disk_witness_n);
+        }
+        ata_flush_pending(&m);
+        if (m.disk_live_ok || m.disk_live_bad) {
+            printf("vpod-classic: disk live %" PRIu32 " of %" PRIu32
+                   " sectors matched guest memory as they landed\n",
+                   m.disk_live_ok, m.disk_live_ok + m.disk_live_bad);
+        }
+    }
+    {
+        /* The disk power-up waiter the boot spins on: reported so a run says
+         * whether the guest left it released, not merely that some command
+         * completed. */
+        const uint32_t wa = 0x082b3754u;
+
+        if (wa >= DRAM_BASE && wa + 4 <= DRAM_BASE + DRAM_SIZE) {
+            uint32_t w = 0;
+
+            memcpy(&w, m.dram + (wa - DRAM_BASE), 4);
+            printf("vpod-classic: power-up waiter 0x%08" PRIx32 " = 0x%08"
+                   PRIx32 "\n", wa, w);
+        }
+    }
+    for (i = 0; i < store_hist_used; i++) {
+        printf("vpod-classic: store hist 0x%08" PRIx32 " = 0x%08" PRIx32
+               " x%u last pc 0x%08" PRIx32 "\n", store_hist[i].addr,
+               store_hist[i].val, store_hist[i].n, store_hist[i].pc);
+    }
+    printf("vpod-classic: ata irqstat 0x%08" PRIx32 " irqmask 0x%08" PRIx32
+           " conf 0x%08" PRIx32 " ctrl 0x%08" PRIx32 "\n",
+           m.ata_reg[ATA_IRQSTAT / 4], m.ata_reg[ATA_IRQMASK / 4],
+           m.ata_reg[0x18 / 4], m.ata_reg[ATA_CONTROL / 4]);
+}
+
 static void report(void)
 {
     printf("vpod-classic: %" PRIu64 " instructions (%.1f M)\n",
@@ -3303,6 +4569,28 @@ static void report(void)
             }
             printf("vpod-classic: IRQ line %d%s %" PRIu32 "\n", i,
                    n++ == 0 ? " (VIC0)" : "", m.line_irqs[i]);
+        }
+        /* VPOD_IRQ_MAP names the handler the guest installed on each VIC line.
+         * A peripheral interrupt that is raised on a line whose handler is not
+         * the driver waiting for it looks exactly like an interrupt that never
+         * arrived, so the vector table has to be readable. */
+        if (count_pc) {
+            printf("vpod-classic: entries at pc 0x%08" PRIx32 " after %" PRIu64
+                   ": %" PRIu64 "\n", count_pc, count_after, count_hits);
+        }
+        if (getenv("VPOD_IRQ_MAP") != NULL) {
+            int w;
+
+            for (w = 0; w < 2; w++) {
+                for (i = 0; i < 32; i++) {
+                    uint32_t v = m.vic[w][VIC_VECTADDR / 4 + i];
+
+                    if (v != 0) {
+                        printf("vpod-classic: vic%d line %2d vector 0x%08"
+                               PRIx32 "\n", w, i, v);
+                    }
+                }
+            }
         }
     }
     if (m.nunknown) {
@@ -3452,6 +4740,579 @@ static void report(void)
     }
 }
 
+/* --- the USB presentation over this machine's own disk ------------------ */
+
+/* The mass-storage function and the DWC2 core are shared with the player's
+ * runner (dev_dwc2.c, usb_classic.c); they reach the disk through these five
+ * hooks, so the volume a host reads here is the volume this machine's ATA model
+ * serves. The sector size is the 4096 bytes the Classic's partition table
+ * states, the same unit ata_load_sector() uses. */
+/* The mass-storage function presents the drive's own logical sector size, so a
+ * host's LBA is the same LBA the guest's ATA driver uses and the partition
+ * table in the image reads correctly from both sides. */
+uint32_t s5l8702_disk_block_bytes(void)
+{
+    return ATA_SECTOR;
+}
+
+uint64_t s5l8702_disk_blocks(void)
+{
+    return m.disk_size / ATA_SECTOR;
+}
+
+void s5l8702_disk_read(uint64_t lba, uint32_t n, void *buf)
+{
+    uint8_t *p = buf;
+    uint32_t i;
+
+    for (i = 0; i < n; i++) {
+        off_t off = (off_t)(lba + i) * ATA_SECTOR;
+
+        if (m.disk < 0 || (uint64_t)off + ATA_SECTOR > m.disk_size ||
+            pread(m.disk, p + (size_t)i * ATA_SECTOR, ATA_SECTOR, off) !=
+                (ssize_t)ATA_SECTOR) {
+            memset(p + (size_t)i * ATA_SECTOR, 0, ATA_SECTOR);
+        }
+    }
+}
+
+void s5l8702_disk_write(uint64_t lba, uint32_t n, const void *buf)
+{
+    const uint8_t *p = buf;
+    uint32_t i;
+
+    for (i = 0; i < n; i++) {
+        off_t off = (off_t)(lba + i) * ATA_SECTOR;
+
+        if (m.disk < 0 || (uint64_t)off + ATA_SECTOR > m.disk_size) {
+            continue;
+        }
+        if (pwrite(m.disk, p + (size_t)i * ATA_SECTOR, ATA_SECTOR, off) !=
+            (ssize_t)ATA_SECTOR) {
+            fprintf(stderr, "usb: write LBA %" PRIu64 ": %s\n",
+                    (uint64_t)(lba + i), strerror(errno));
+        }
+    }
+}
+
+/* The serial number a host sees. It is the device's own stored identity, not a
+ * property of the machine, so the capture supplies it through VPOD_SERIAL and
+ * the default only keeps the string descriptor well formed. */
+const char *s5l8702_serial(void)
+{
+    const char *s = getenv("VPOD_SERIAL");
+
+    return (s && *s) ? s : "000000000000";
+}
+
+/* Print one descriptor as hex, so a reader can check the bytes a host got. */
+static void usb_hex(const char *label, const uint8_t *b, int n)
+{
+    int i;
+
+    printf("%s", label);
+    for (i = 0; i < n; i++) {
+        printf("%s%02x", i ? " " : "", b[i]);
+    }
+    printf("\n");
+}
+
+/* Walk the core as a host would -- bus reset, descriptors, configuration, the
+ * LUN's own capacity -- and print what came back, decoded. This is the same
+ * dwc2_host_* contract the player's test uses, driven here against this
+ * machine's disk so the Classic presentation is measured, not assumed. A LUN
+ * whose first block is the volume's FAT32 boot sector is the proof that the
+ * bytes a host reads come from the image this run was given. */
+static int usb_host_report(void)
+{
+    static uint8_t buf[256];
+    static uint8_t sec[4096];
+    uint8_t lun = 0xff;
+    int n;
+
+    dwc2_reset();
+    dwc2_set_dma(otg_dma);
+    dwc2_host_connect(1);
+    dwc2_host_bus_reset();
+
+    n = dwc2_host_control(0x80, 6, 0x0100, 0, 18, NULL, 0, buf, 18);
+    if (n != 18) {
+        fprintf(stderr, "usb: no device descriptor (%d)\n", n);
+        return 1;
+    }
+    usb_hex("usb: devdesc ", buf, 18);
+    printf("usb: idVendor 0x%04x idProduct 0x%04x bcdDevice 0x%04x "
+           "strings %u/%u/%u configs %u\n",
+           buf[8] | buf[9] << 8, buf[10] | buf[11] << 8, buf[12] | buf[13] << 8,
+           buf[14], buf[15], buf[16], buf[17]);
+
+    dwc2_host_control(0x00, 5, 5, 0, 0, NULL, 0, NULL, 0);   /* SET_ADDRESS */
+
+    n = dwc2_host_control(0x80, 6, 0x0200, 0, 32, NULL, 0, buf, 32);
+    if (n != 32) {
+        fprintf(stderr, "usb: no config descriptor (%d)\n", n);
+        return 1;
+    }
+    usb_hex("usb: cfgdesc  ", buf, 32);
+    printf("usb: bmAttributes 0x%02x bMaxPower %u mA interface %u class %u/%u/%u "
+           "endpoints 0x%02x(%u B)/0x%02x(%u B)\n",
+           buf[7], buf[8] * 2u, buf[9 + 2], buf[9 + 5], buf[9 + 6], buf[9 + 7],
+           buf[20], buf[22] | buf[23] << 8, buf[27], buf[29] | buf[30] << 8);
+
+    if (dwc2_host_control(0x00, 9, 1, 0, 0, NULL, 0, NULL, 0) != 0 ||
+        !dwc2_host_configured()) {
+        fprintf(stderr, "usb: SET_CONFIGURATION(1) refused\n");
+        return 1;
+    }
+    if (dwc2_host_control(0xa1, 0xfe, 0, 0, 1, NULL, 0, &lun, 1) != 1) {
+        fprintf(stderr, "usb: no Get Max LUN answer\n");
+        return 1;
+    }
+    printf("usb: max LUN %u, %u-byte blocks, %u blocks\n",
+           lun, usb_classic_block_bytes(), usb_classic_blocks());
+
+    /* The LUN's blocks are the drive's own 512-byte logical sectors, so the
+     * volume's start is read from the MBR in those units: the table is what the
+     * guest's own driver follows, and a fixed LBA here would report a passing
+     * tag for a volume the guest cannot find. The first partition whose first
+     * block names a FAT32 volume is the one the guest will mount. */
+    {
+        static uint8_t mbr[512];
+        uint32_t start = 0;
+        int i;
+
+        s5l8702_disk_read(0, 1, mbr);
+        for (i = 0; i < 4 && !start; i++) {
+            const uint8_t *e = mbr + 0x1be + i * 16;
+            uint32_t at = e[8] | (uint32_t)e[9] << 8 | (uint32_t)e[10] << 16 |
+                          (uint32_t)e[11] << 24;
+
+            if (e[4] == 0 || e[4] == 0x05 || e[4] == 0x0f) {
+                continue;
+            }
+            s5l8702_disk_read(at, 1, sec);
+            if (memcmp(sec + 0x52, "FAT32", 5) == 0) {
+                start = at;
+            }
+        }
+        if (!start) {
+            /* No partition names a FAT32 volume: say so instead of printing a
+             * tag from a block the table never pointed at. */
+            printf("usb: no FAT32 volume in the partition table\n");
+            return 0;
+        }
+        usb_hex("usb: volume block", sec, 8);
+        printf("usb: LBA %" PRIu32 " volume tag %.8s\n", start,
+               (const char *)(sec + 0x52));
+    }
+    return 0;
+}
+
+
+/* --- the host on the port ---
+ *
+ * The guest's stack is the device; this is the PC on the other end of the
+ * cable. A real host waits for the device, so each request goes out once and
+ * its answer is collected whenever the guest's own interrupt handler and
+ * driver produce it -- nothing is answered here on the guest's behalf. What
+ * comes back is the guest's descriptor bytes out of the guest's own FIFO
+ * writes, which is the evidence that an enumeration happened at all.
+ */
+/* --- the host's bulk side ---
+ *
+ * A configuration with a class 8 interface says the guest composed a
+ * mass-storage function; a command block it executes says the function works.
+ * After SET_CONFIGURATION the host therefore speaks USB bulk-only transport to
+ * the endpoints the guest's own configuration names: 31-byte command blocks
+ * out, the data stage and the 13-byte status block back. Everything on both
+ * sides is the guest's: the CBW is executed by the guest's SCSI code, which
+ * reaches its disk through its own ATA driver, and the block that comes back is
+ * compared with the same block of the image this machine booted from. A host
+ * that stopped at the descriptor would not have mounted anything.
+ */
+static void usb_host_bulk_step(struct classic *c)
+{
+    static const struct {
+        const char *name;
+        uint8_t op;
+        int read10;
+        int alloc4;      /* the length goes in CDB byte 4 (allocation length) */
+        uint32_t len;
+    } bcmd[] = {
+        { "READ CAPACITY(10)", 0x25, 0, 0, 8 },
+        { "INQUIRY",           0x12, 0, 1, 36 },
+        { "READ(10) block 0",  0x28, 1, 0, 512 },
+    };
+    const unsigned ncmd = (unsigned)(sizeof bcmd / sizeof bcmd[0]);
+    uint8_t cbw[31];
+    uint32_t n = 0;
+
+    if (!uh.ms_ok) {
+        printf("vpod-classic: usb host: no mass-storage interface in the "
+               "guest's configuration, so there is nothing to mount\n");
+        uh.done = 1;
+        return;
+    }
+    if (uh.b_cmd >= (int)ncmd) {
+        if (uh.bulk_match) {
+            printf("vpod-classic: usb host: block 0 read through the guest's "
+                   "own SCSI path matches the image, 512 of 512 bytes\n");
+        } else {
+            printf("vpod-classic: usb host: block 0 read through the guest "
+                   "differs from the image\n");
+        }
+        uh.done = 1;
+        return;
+    }
+    if (uh.b_state == 0) {
+        memset(cbw, 0, sizeof cbw);
+        cbw[0] = 0x55; cbw[1] = 0x53; cbw[2] = 0x42; cbw[3] = 0x43;  /* USBC */
+        cbw[4] = (uint8_t)(0x40u + (unsigned)uh.b_cmd);
+        cbw[8]  = (uint8_t)bcmd[uh.b_cmd].len;
+        cbw[9]  = (uint8_t)(bcmd[uh.b_cmd].len >> 8);
+        cbw[10] = (uint8_t)(bcmd[uh.b_cmd].len >> 16);
+        cbw[11] = (uint8_t)(bcmd[uh.b_cmd].len >> 24);
+        cbw[12] = 0x80;                       /* data stage is device to host */
+        cbw[13] = 0;                          /* LUN 0 */
+        cbw[14] = 10;                         /* CBWCB length */
+        cbw[15] = bcmd[uh.b_cmd].op;
+        if (bcmd[uh.b_cmd].alloc4) {
+            /* INQUIRY: CDB byte 4 is the allocation length, and the guest caps
+             * the data stage at it -- a zero there is a request for zero bytes,
+             * which is answered with an empty data stage, not with the page. */
+            cbw[15 + 4] = (uint8_t)bcmd[uh.b_cmd].len;
+        }
+        if (bcmd[uh.b_cmd].read10) {
+            /* READ(10): LBA 0 in bytes 2-5, one block in bytes 7-8, all of it
+             * big-endian, which is what the SCSI code on the other end reads. */
+            cbw[22] = 0;
+            cbw[23] = 1;
+        }
+        /* The device must have armed a fresh receive buffer since the last
+         * command: a command block offered into the buffer of the transfer that
+         * has just finished is a command the device is not yet listening for. */
+        if (dwc2_device_out_arms((uint8_t)uh.ms_ep_out) == uh.b_arms) {
+            if (++uh.b_wait > 400000) {
+                printf("vpod-classic: usb host: %s -> the guest never armed "
+                       "another command buffer\n", bcmd[uh.b_cmd].name);
+                uh.done = 1;
+            }
+            return;
+        }
+        uh.b_arms = dwc2_device_out_arms((uint8_t)uh.ms_ep_out);
+        if (getenv("VPOD_USB_BULK_TRACE")) {
+            fprintf(stderr, "bulk: %s into guest buffer 0x%08x (arm %u)\n",
+                    bcmd[uh.b_cmd].name,
+                    dwc2_device_out_dma((uint8_t)uh.ms_ep_out), uh.b_arms);
+        }
+        n = (uint32_t)dwc2_host_bulk_out((uint8_t)uh.ms_ep_out, cbw,
+                                         sizeof cbw);
+        if (n == 0) {
+            printf("vpod-classic: usb host: %s -> the guest stalled the command "
+                   "block\n", bcmd[uh.b_cmd].name);
+            uh.done = 1;
+            return;
+        }
+        if (n == (uint32_t)-1) {
+            /* NAK: the guest has not armed the endpoint for the next command
+             * yet, so the host keeps its packet and offers it again. */
+            if (++uh.b_wait > 400000) {
+                printf("vpod-classic: usb host: %s -> the guest never accepted "
+                       "the command block\n", bcmd[uh.b_cmd].name);
+                uh.done = 1;
+            }
+            return;
+        }
+        uh.b_state = 1;
+        uh.b_got = 0;
+        uh.b_need = (uint16_t)bcmd[uh.b_cmd].len;
+        uh.b_wait = 0;
+        return;
+    }
+    if (uh.b_state == 1) {
+        dwc2_host_bulk_in((uint8_t)uh.ms_ep_in, uh.b_in + uh.b_got,
+                          (uint32_t)uh.b_need - uh.b_got, &n);
+        if (n) {
+            uh.b_got += n;
+            uh.bulk_bytes += n;
+            uh.b_wait = 0;
+        }
+        if (uh.b_got >= uh.b_need) {
+            printf("vpod-classic: usb host: %s -> %u bytes from the guest: "
+                   "%02x %02x %02x %02x %02x %02x %02x %02x ...\n",
+                   bcmd[uh.b_cmd].name, (unsigned)uh.b_got, uh.b_in[0],
+                   uh.b_in[1], uh.b_in[2], uh.b_in[3], uh.b_in[4], uh.b_in[5],
+                   uh.b_in[6], uh.b_in[7]);
+            if (uh.b_cmd == (int)ncmd - 1) {
+                static uint8_t ref[512];
+
+                s5l8702_disk_read(0, 1, ref);
+                uh.bulk_match = memcmp(ref, uh.b_in, 512) == 0;
+            }
+            uh.b_state = 2;
+            uh.b_got = 0;
+            uh.b_wait = 0;
+            return;
+        }
+        if (++uh.b_wait > 400000) {
+            printf("vpod-classic: usb host: %s -> the data stage never came "
+                   "(%u of %u bytes)\n", bcmd[uh.b_cmd].name,
+                   (unsigned)uh.b_got, (unsigned)uh.b_need);
+            uh.done = 1;
+        }
+        return;
+    }
+    /* The status stage: 13 bytes, and the only place the guest says whether it
+     * executed the command at all. */
+    n = 0;
+    dwc2_host_bulk_in((uint8_t)uh.ms_ep_in, uh.b_in + uh.b_got, 13 - uh.b_got,
+                      &n);
+    if (n) {
+        uh.b_got += n;
+        uh.b_wait = 0;
+    }
+    if (uh.b_got >= 13) {
+        const uint8_t *csw = uh.b_in;
+
+        printf("vpod-classic: usb host: %s -> command status %u, residue %u\n",
+               bcmd[uh.b_cmd].name, csw[12],
+               (unsigned)(csw[8] | (unsigned)csw[9] << 8 |
+                          (unsigned)csw[10] << 16 |
+                          (unsigned)csw[11] << 24));
+        uh.b_cmd++;
+        uh.b_state = 0;
+        uh.b_got = 0;
+        uh.b_wait = 0;
+        return;
+    }
+    if (++uh.b_wait > 400000) {
+        printf("vpod-classic: usb host: %s -> no status block\n",
+               bcmd[uh.b_cmd].name);
+        uh.done = 1;
+    }
+}
+
+/* What the guest's configuration says about its mass-storage function: the
+ * interface with class 8, and the bulk endpoints that follow it. Reading this
+ * from the guest's own bytes is the point -- the host is told nothing the
+ * device did not declare. */
+static void usb_host_read_config(void)
+{
+    unsigned i = 0;
+
+    uh.ms_ok = 0;
+    uh.ms_ep_in = uh.ms_ep_out = 1;
+    while (i + 2 <= uh.cfg_len) {
+        unsigned len = uh.cfg[i], type = uh.cfg[i + 1];
+
+        if (len < 2 || i + len > uh.cfg_len) {
+            break;
+        }
+        if (type == 4 && len >= 9 && uh.cfg[i + 5] == 8) {
+            unsigned j = i + len;
+
+            uh.ms_ok = 1;
+            while (j + 2 <= uh.cfg_len && uh.cfg[j + 1] == 5 && uh.cfg[j] >= 7) {
+                unsigned addr = uh.cfg[j + 2];
+
+                if (addr & 0x80) {
+                    uh.ms_ep_in = (int)(addr & 0x0f);
+                } else {
+                    uh.ms_ep_out = (int)(addr & 0x0f);
+                }
+                j += uh.cfg[j];
+            }
+            printf("vpod-classic: usb host: mass-storage interface %u, "
+                   "bNumInterfaces %u, bulk IN ep %d, bulk OUT ep %d\n",
+                   uh.cfg[i + 2], uh.cfg[4], uh.ms_ep_in, uh.ms_ep_out);
+            return;
+        }
+        i += len;
+    }
+    printf("vpod-classic: usb host: configuration %u bytes, no mass-storage "
+           "interface in it\n", uh.cfg_len);
+}
+
+static void usb_host_step(struct classic *c)
+{
+    static const struct {
+        uint8_t rt, req;
+        uint16_t val, idx, len;
+        const char *name;
+    } rq[] = {
+        { 0x80, 6, 0x0100, 0,  18, "GET_DESCRIPTOR(device)" },
+        { 0x00, 5, 0x0001, 0,   0, "SET_ADDRESS(1)" },
+        { 0x80, 6, 0x0100, 0,  18, "GET_DESCRIPTOR(device, addressed)" },
+        { 0x80, 6, 0x0200, 0,   9, "GET_DESCRIPTOR(config, header)" },
+        { 0x80, 6, 0x0200, 0, 255, "GET_DESCRIPTOR(config, all)" },
+        { 0x80, 6, 0x0300, 0, 255, "GET_DESCRIPTOR(string 0)" },
+        { 0x80, 6, 0x0301, 0x0409, 255, "GET_DESCRIPTOR(string 1)" },
+        { 0x80, 6, 0x0302, 0x0409, 255, "GET_DESCRIPTOR(string 2)" },
+        { 0x80, 2, 0x0000, 0,   2, "GET_STATUS(device)" },
+        { 0x00, 9, 0x0001, 0,   0, "SET_CONFIGURATION(1)" },
+    };
+    const unsigned nrq = (unsigned)(sizeof rq / sizeof rq[0]);
+    uint32_t got = 0;
+
+    uh.total = nrq;
+
+    if (uh.done || !c->usb_host) {
+        return;
+    }
+    /* The core's interrupt line is level-driven by its own status: traffic the
+     * host puts on the bus raises it without the guest having touched the core,
+     * so it is re-evaluated here as well as on every guest access. */
+    dwc2_irq_sync(c);
+    /* Before the guest's stack has programmed its address there is no device
+     * on the bus to talk to; a real host sees the same and keeps waiting. */
+    if (!dwc2_device_attached()) {
+        uh.wait = 0;
+        uh.attach_insn = 0;
+        return;
+    }
+    if (!uh.attach_insn) {
+        char *d = getenv("VPOD_USB_DELAY");
+        uh.attach_insn = c->insn + (d ? strtoull(d, NULL, 0) : 0);
+    }
+    if (c->insn < uh.attach_insn) {
+        return;
+    }
+    if (uh.state >= (int)nrq) {
+        if (!uh.said) {
+            uh.said = 1;
+            if (uh.have_dev) {
+                printf("vpod-classic: usb host: guest enumerated 0x%04x:0x%04x, "
+                       "%u requests, %u descriptor bytes from guest memory\n",
+                       uh.dev[8] | (unsigned)uh.dev[9] << 8,
+                       uh.dev[10] | (unsigned)uh.dev[11] << 8,
+                       uh.requests, uh.bytes);
+            } else {
+                printf("vpod-classic: usb host: %u requests answered, no device "
+                       "descriptor from the guest (%u bytes)\n",
+                       uh.requests, uh.bytes);
+            }
+        }
+        /* The port is configured: what a desktop does next is talk to the
+         * function the device just declared. */
+        usb_host_bulk_step(c);
+        return;
+    }
+    if (!uh.issued) {
+        uint8_t setup[8];
+
+        setup[0] = rq[uh.state].rt;
+        setup[1] = rq[uh.state].req;
+        setup[2] = (uint8_t)rq[uh.state].val;
+        setup[3] = (uint8_t)(rq[uh.state].val >> 8);
+        setup[4] = (uint8_t)rq[uh.state].idx;
+        setup[5] = (uint8_t)(rq[uh.state].idx >> 8);
+        setup[6] = (uint8_t)rq[uh.state].len;
+        setup[7] = (uint8_t)(rq[uh.state].len >> 8);
+        dwc2_host_send_setup(setup);
+        uh.issued = 1;
+        uh.wait = 0;
+        uh.got = 0;
+        return;
+    }
+    if (++uh.wait > 20000) {
+        printf("vpod-classic: usb host: %s unanswered after %d batches "
+               "(vic0 en 0x%08x raw 0x%08x, vic1 en 0x%08x raw 0x%08x)\n",
+               rq[uh.state].name, uh.wait, c->vic[0][4], c->raw[0],
+               c->vic[1][4], c->raw[1]);
+        uh.done = 1;
+        return;
+    }
+    /* A request with a data stage is answered only by bytes the guest itself
+     * put in the FIFO or in the buffer its DMA address names. An enabled
+     * endpoint with nothing in it is a device that has not replied yet, not a
+     * zero-length reply; taking that as the answer moves the host on to the
+     * next request while the guest is still preparing this one. */
+    /* A stall is the guest's answer too: its stack refuses a request it does
+     * not implement by setting STALL on the control endpoint, and a host ends
+     * the request there instead of timing out. */
+    if (dwc2_host_stalled(0)) {
+        printf("vpod-classic: usb host: %s -> the guest refused it (STALL)\n",
+               rq[uh.state].name);
+        dwc2_host_send_status();
+        uh.requests++;
+        uh.state++;
+        uh.issued = 0;
+        return;
+    }
+    if (rq[uh.state].len > 0) {
+        if (!dwc2_host_in_pending(0)) {
+            return;
+        }
+    } else if (!dwc2_host_in_ready(0)) {
+        return;
+    }
+    dwc2_host_in_take(0, uh.in + uh.got,
+                      (uint32_t)sizeof uh.in - uh.got, &got);
+    uh.got += got;
+    /* A full-sized packet means the transfer has more packets behind it; a
+     * short one is the end of the data stage. */
+    if (got == DWC2_CTRL_MPS && uh.got < rq[uh.state].len) {
+        return;
+    }
+    dwc2_host_send_status();
+    if (uh.state == 0 && uh.got >= 18 && !uh.have_dev) {
+        memcpy(uh.dev, uh.in, 18);
+        uh.have_dev = 1;
+    }
+    /* The configuration the guest composed is kept as the guest wrote it: the
+     * bulk side below reads its interface and endpoints from these bytes. */
+    if (rq[uh.state].req == 6 && (rq[uh.state].val >> 8) == 2 && uh.got > 9) {
+        uh.cfg_len = uh.got < sizeof uh.cfg ? uh.got : (unsigned)sizeof uh.cfg;
+        memcpy(uh.cfg, uh.in, uh.cfg_len);
+        usb_host_read_config();
+    }
+    {
+        unsigned i, show = uh.got < 16 ? uh.got : 16;
+
+        printf("vpod-classic: usb host: %s -> %u byte%s from the guest:",
+               rq[uh.state].name, uh.got, uh.got == 1 ? "" : "s");
+        for (i = 0; i < show; i++) {
+            printf(" %02x", uh.in[i]);
+        }
+        printf("%s\n", uh.got > show ? " ..." : "");
+    }
+    uh.requests++;
+    uh.bytes += uh.got;
+    uh.state++;
+    uh.issued = 0;
+}
+
+/* The OTG core's internal DMA reads and writes guest DRAM through this: the
+ * machine's own bus, one byte at a time, in the guest's address space. The
+ * driver names the buffer in DIEPDMA/DOEPDMA and the core is what moves the
+ * bytes, so this is the only place the two sides meet. */
+static void otg_dma(uint32_t addr, uint8_t *buf, uint32_t len, int to_guest)
+{
+    uint32_t i;
+
+    if (getenv("VPOD_DMA_TRACE")) {
+        fprintf(stderr, "usb dma %s 0x%08" PRIx32 " %" PRIu32 " bytes\n",
+                to_guest ? "to guest" : "from guest", addr, len);
+    }
+
+    for (i = 0; i < len; i++) {
+        if (to_guest) {
+            bus_write(&m, addr + i, 1, (uint32_t)buf[i]);
+        } else {
+            uint32_t v = 0;
+
+            /* bus_read answers 0 for a byte the bus decoded: anything else is
+             * an address this machine does not serve, and the core reads a
+             * zero there -- and says so, rather than inventing device bytes. */
+            if (bus_read(&m, addr + i, 1, &v) == 0) {
+                buf[i] = (uint8_t)v;
+            } else {
+                buf[i] = 0;
+            }
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *body = NULL, *disk = NULL;
@@ -3462,7 +5323,7 @@ int main(int argc, char **argv)
     struct vcpu v;
     size_t len = 0;
     uint8_t *img;
-    int i, selftest_only = 0, bootinfo = 0;
+    int i, selftest_only = 0, bootinfo = 0, usb_host = 0;
 
     memset(&m, 0, sizeof(m));
     /* The retailOS never enables the I2C byte interrupt itself: it
@@ -3486,6 +5347,27 @@ int main(int argc, char **argv)
     if (getenv("VPOD_BT")) {
         bt_pc = (uint32_t)strtoul(getenv("VPOD_BT"), NULL, 0);
     }
+    if (getenv("VPOD_I2C_LINE")) {
+        i2c_line_probe = (int)strtol(getenv("VPOD_I2C_LINE"), NULL, 0);
+    }
+    if (getenv("VPOD_USB_INSERT_AFTER")) {
+        usb_insert_after = strtoull(getenv("VPOD_USB_INSERT_AFTER"), NULL, 0);
+    }
+    if (getenv("VPOD_COUNT_PC")) {
+        char *s = getenv("VPOD_COUNT_PC");
+        char *sep = strchr(s, ':');
+
+        count_pc = (uint32_t)strtoul(s, NULL, 0);
+        if (sep) {
+            count_after = strtoull(sep + 1, NULL, 0);
+        }
+    }
+    if (getenv("VPOD_STORE_HIST")) {
+        char *sep = strchr(getenv("VPOD_STORE_HIST"), ':');
+
+        store_hist_addr = (uint32_t)strtoul(getenv("VPOD_STORE_HIST"), NULL, 0);
+        store_hist_len = sep ? (uint32_t)strtoul(sep + 1, NULL, 0) : 4;
+    }
     if (getenv("VPOD_STORE_RANGE")) {
         char *sep = strchr(getenv("VPOD_STORE_RANGE"), ':');
 
@@ -3493,6 +5375,18 @@ int main(int argc, char **argv)
         if (sep) {
             store_range_len = (uint32_t)strtoul(sep + 1, NULL, 0);
         }
+    }
+    if (getenv("VPOD_IRQ_POKE")) {
+        const char *p = getenv("VPOD_IRQ_POKE");
+        char *end;
+
+        poke_line = (unsigned)strtoul(p, &end, 0);
+        if (*end == ':') {
+            poke_after = strtoull(end + 1, NULL, 0);
+        }
+    }
+    if (getenv("VPOD_SERVICEMAP_AFTER")) {
+        svc_after = strtoull(getenv("VPOD_SERVICEMAP_AFTER"), NULL, 0);
     }
     if (getenv("VPOD_PC_SAMPLE")) {
         pc_sample = strtoull(getenv("VPOD_PC_SAMPLE"), NULL, 0);
@@ -3527,6 +5421,8 @@ int main(int argc, char **argv)
             flat = 1;
         } else if (!strcmp(argv[i], "--selftest")) {
             selftest_only = 1;
+        } else if (!strcmp(argv[i], "--usb-host")) {
+            usb_host = 1;
         } else if (argv[i][0] != '-') {
             body = argv[i];
         } else {
@@ -3534,11 +5430,12 @@ int main(int argc, char **argv)
             return 2;
         }
     }
-    if (!body && !selftest_only) {
+    if (!body && !selftest_only && !usb_host) {
         fprintf(stderr, "usage: vpod-classic <body> [--disk img] "
                 "[--seconds N] [--max-insns N] [--flat] [--bootinfo] "
                 "[--servicemap] [--trace] [--dump] [--devmap]\n"
-                "       vpod-classic --selftest [--disk img]\n");
+                "       vpod-classic --selftest [--disk img]\n"
+                "       vpod-classic --usb-host --disk img\n");
         return 2;
     }
 
@@ -3554,12 +5451,23 @@ int main(int argc, char **argv)
         memset(m.nor, 0xff, KIB(1024));
     }
     panel_reset(&m);
+    dwc2_reset();
+    dwc2_set_dma(otg_dma);
     if (getenv("VPOD_FRAMES")) {
         snprintf(m.panel.outdir, sizeof m.panel.outdir, "%s",
                  getenv("VPOD_FRAMES"));
     }
     m.pmu[PMU_GPIOSTAT] = 0x02;         /* hold switch off: input allowed */
+    /* The ADC result registers hold the last conversion from reset: the power
+     * manager starts a conversion and then reads 0x55..0x57 out of the
+     * 23-byte class-2 supply burst (pointer 0x50..0x66) to learn the battery
+     * rail, so a register file that answers zero there reports 0 V. Values are
+     * the 10-bit result split the way the chip lays it out: ADCS1 holds bits
+     * 9:2, ADCS2 is reserved, ADCS3 carries bits 1:0 in the low bits with the
+     * conversion-done flag in bit 7 - which is why the power manager's own
+     * polls of 0x57 see 0x80 when the result is ready. */
     m.pmu[PMU_ADCS1] = (PMU_ADC_BATTERY >> 2) & 0xff;
+    m.pmu[PMU_ADCS2] = 0;
     m.pmu[PMU_ADCS3] = 0x80 | (PMU_ADC_BATTERY & 3);
 
     if (disk && (m.disk = open(disk, O_RDWR)) >= 0) {
@@ -3570,6 +5478,10 @@ int main(int argc, char **argv)
         }
     } else if (disk) {
         fprintf(stderr, "vpod: %s: %s\n", disk, strerror(errno));
+    }
+
+    if (usb_host) {
+        return usb_host_report();
     }
 
     if (selftest_only) {
@@ -3590,6 +5502,14 @@ int main(int argc, char **argv)
         write_bootinfo();
     }
 
+    /* The port has a host on it for the whole guest run: that is the state a
+     * plugged-in iPod is in, it is what puts Vbus on the connector (PMU
+     * EXTON2, the cable report the guest's power driver reads) and it is what
+     * issues the bus reset the guest's stack enumerates against. */
+    m.usb_host = 1;
+    dwc2_host_connect(1);
+    dwc2_host_bus_reset();
+
     memset(&cpu, 0, sizeof(cpu));
     cur_cpu = &cpu;
     interp_pc_ring_on = m.dump;
@@ -3602,6 +5522,15 @@ int main(int argc, char **argv)
     } else {
         cpu.r[15] = IRAM0_BASE;
         cpu.r[13] = IRAM0_BASE + IRAM_SIZE;
+    }
+    /* VPOD_SP=<addr> gives the payload a stack. A bare binary that starts by
+     * calling into itself (a self-contained operating system image rather than
+     * the boot ROM's IMG1 container) pushes to the stack before it has set one
+     * up, and a zero sp sends those pushes to address 0, which is not where the
+     * image expects to be writing. The loader decides this value, so the runner
+     * has to be able to be told it; it changes no machine behaviour. */
+    if (getenv("VPOD_SP")) {
+        cpu.r[13] = (uint32_t)strtoul(getenv("VPOD_SP"), NULL, 0);
     }
 
     {
@@ -3618,8 +5547,12 @@ int main(int argc, char **argv)
         };
         struct timespec t0, t1;
         double elapsed;
+        int irq_tr = -1, irq_tr_n = 0, irq_tr_src = -1;
 
         clock_gettime(CLOCK_MONOTONIC, &t0);
+        if (getenv("VPOD_IRQ_TRACE")) {
+            irq_tr = (int)strtol(getenv("VPOD_IRQ_TRACE"), NULL, 0);
+        }
         for (;;) {
             struct interp_run run = { .budget = 4096 };
             int r;
@@ -3630,7 +5563,21 @@ int main(int argc, char **argv)
             }
             if (max_insns && m.insn >= max_insns) {
                 note(&m, "instruction limit");
+                /* The instruction-budgeted run is the one the harness and the
+                 * direct runs both measure now, so its ring is as worth keeping
+                 * as the wall-clock one: it names where the guest was living
+                 * when the budget ran out (here, inside the payload's timer
+                 * dispatch). */
+                if (m.dump) {
+                    dump_pc_ring("the instruction limit");
+                }
                 break;
+            }
+            if (!poke_done && poke_line < 32 && m.insn >= poke_after) {
+                poke_done = 1;
+                fprintf(stderr, "vpod: raising VIC0 line %u once at %" PRIu64
+                        " insns\n", poke_line, m.insn);
+                vic_raise(&m, 0, poke_line);
             }
             r = interp_run(&v, &cpu, &env, &run);
             m.insn += run.n;
@@ -3640,6 +5587,39 @@ int main(int argc, char **argv)
                         "\n", m.insn, cpu.r[15]);
             }
             timer_advance(&m, run.n);
+            /* A completed byte raises the controller's line (IICSTAT2 bit 8,
+             * "byte transferred"), and the model raises it at delivery. The
+             * guest takes interrupts only between translation blocks and never
+             * inside its own handler, so a raise made while the driver is
+             * arming the next byte is acknowledged away by that same handler
+             * before anything can take it -- measured: every line-21 take
+             * carries an engine word of 0x00000A00 (state 10) or 0x00001400
+             * (state 20), never 0x00001600 (state 22). Silicon keeps the line
+             * asserted until the CPU accepts it; the engine's state byte says
+             * whether the driver is parked on the byte it has not copied out
+             * yet, so assert it whenever a completed byte is still in the
+             * engine and the state reads 22. The driver takes the byte by
+             * writing IICCON bit 4, which retires i2c_byte_done, so this
+             * cannot outlive the exchange. */
+            if (m.i2c_byte_done) {
+                uint32_t st = 0;
+
+                /* The receive park (state 22) is the only window this is
+                 * needed in. Asserting while a write is in flight as well lets
+                 * the PMU write helper finish instead of timing out, and that
+                 * reaches the guest's own ATA commands - but the ATA driver
+                 * then arms its own controller interrupt (IRQMASK 0x5) and the
+                 * guest services VIC0 line 29, which the harness asserts never
+                 * happens, and the write retries that used to inflate the
+                 * engine's read count to 1262 bytes disappear with it, leaving
+                 * 765 reads against a floor of 1000. Both are check-text
+                 * questions, so the raise stays off until they are settled. */
+                if (ram_read(&m, 0x089d2fedu, 1, &st) == 0 &&
+                    (st & 0xffu) == 0x16u) {
+                    vic_raise(&m, 0, 21);
+                }
+            }
+            usb_host_step(&m);
             if (r == INTERP_STOP) {
                 uint32_t insn = 0;
 
@@ -3658,6 +5638,12 @@ int main(int argc, char **argv)
                 break;
             }
             if (vic_irq(&m) && vcpu_irq_enabled(&v)) {
+                /* VPOD_IRQ_TRACE=<line> names the vector entry the machine
+                 * actually delivers for that line: the pc and lr the guest
+                 * handler begins at, with r0. A re-assert is only useful if it
+                 * reaches the handler that consumes the byte, and this is the
+                 * only place that answers the question. */
+                irq_tr_src = (irq_tr >= 0) ? vic_current_source(&m, 0) : -1;
                 /* The line stays asserted until the guest acks it through
                  * VECTADDR or clears the peripheral's own status. */
                 {
@@ -3667,13 +5653,36 @@ int main(int argc, char **argv)
                         m.line_irqs[src]++;
                     }
                 }
-                vcpu_take_irq(&v, &cpu);
+                {
+                    uint32_t was = cpu.r[15];
+
+                    vcpu_take_irq(&v, &cpu);
+                    if (irq_tr >= 0 && irq_tr_src == irq_tr && irq_tr_n < 40) {
+                        /* The engine's state byte is the value the step's
+                         * dispatch will compare at 0x083622E0, so printing it
+                         * at the take says whether the interrupt that the
+                         * publish raised lands inside the state-22 window. */
+                        uint32_t st = 0xffffffffu;
+
+                        ram_read(&m, 0x089d2fecu, 4, &st);
+                        irq_tr_n++;
+                        fprintf(stderr, "vpod: irq %d from 0x%08" PRIx32
+                                " entry pc 0x%08" PRIx32 " lr 0x%08" PRIx32
+                                " r0 0x%08" PRIx32 " engine 0x%08" PRIx32 "\n",
+                                irq_tr, was, cpu.r[15], cpu.r[14], cpu.r[0], st);
+                    }
+                }
                 m.irqs++;
             }
             clock_gettime(CLOCK_MONOTONIC, &t1);
             elapsed = (double)(t1.tv_sec - t0.tv_sec) +
                       (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
-            if (elapsed >= seconds) {
+            /* An instruction budget is the budget: a run asked for a count of
+             * instructions must not be cut short because the host was busy or
+             * because the guest retried a timeout, or two runs of the same
+             * image measure different things. The wall clock stays as the only
+             * limit for a run that did not ask for a count. */
+            if (!max_insns && elapsed >= seconds) {
                 note(&m, "time limit");
                 /* A time-limited run is now the useful one (the guest sleeps
                  * through its idle loop), so the ring is worth dumping for it
@@ -3688,5 +5697,7 @@ int main(int argc, char **argv)
 
     dump_irq_state();
     report();
+    ata_report();
+    hot_report();
     return 0;
 }

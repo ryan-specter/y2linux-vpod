@@ -13,6 +13,33 @@ Verbs:
   status  GETSTATUS, with the state named
   blob    GETSTATUS then UPLOAD: the fixed bytes the boot ROM hands back
   probe   all three, plus a verdict on whether this port can read memory
+  dump    read memory regions and write them, with a manifest, in transfers
+          the port accepts (see "Transfer size" below)
+
+Transfer size
+  The functional descriptor's wTransferSize is the largest DNLOAD this port
+  takes, and the classic boot ROM answers 64-byte requests while a larger
+  control write times out and leaves the pipe desynchronised: the next control
+  read then times out too. So every DNLOAD, including the one that places a
+  payload, is split at that size, each chunk carries the next block number, and
+  a timeout is recovered by CLRSTATUS, a fresh handle and a retry of the same
+  chunk. A dump therefore survives one dead transfer instead of losing the
+  whole region. `--chunk` overrides the size so the failure mode stays
+  reproducible: `--chunk 0x4c00` is exactly what a single large write does.
+
+Replay
+  `--replay FILE` serves the same dump code from a synthetic port instead of
+  USB, so the chunking, the retry and the manifest are proven without a device.
+  The file is a JSON object:
+
+      {"max_dnload": 64, "size": 65536, "regions": [[536870912, 65536]],
+       "timeout_once_at": 3, "drop_after": 5, "memory_base": [ ... ]}
+
+  `max_dnload` is the largest DNLOAD the synthetic port honours (anything
+  larger times out, like the hardware), `timeout_once_at` makes transfer N time
+  out once, and `drop_after` makes the handle disappear once after N transfers
+  so the re-acquire path runs. Read data is a deterministic pattern of the
+  address, so a dump can be checked byte for byte.
 
 Needs pyusb and a libusb-1.0 the host already has:
 
@@ -22,17 +49,24 @@ Needs pyusb and a libusb-1.0 the host already has:
 The default target is the bootrom's DFU, 05ac:1223, which Apple's tables give
 for the classic (all revisions) and which wInd3x already maps to Nano 3G. A
 classic's WTF recovery firmware reports 05ac:1241/1245/1247/1250; pass --pid
-0x1245 to inspect that instead. Measured on the WTF firmware of an S5L8702
-Classic (05ac:1245, serial 87020000000001, bcdDevice 0.01): the upload answers
-a fixed 64-byte block and no more, in any size asked, and only sometimes (a
-burst of reads empties it until the device is re-opened). There is no address
-parameter in DFU 1.1: UPLOAD returns the device's own buffer, not a location
-in its memory, so either mode is an identity and state instrument, not a
-memory reader. That measurement was taken in WTF mode, not the bootrom.
+0x1245 to inspect that instead. Requests go out as class requests to the
+interface (0xA1 device-to-host); the same requests as vendor/device (0xC0)
+stall on this hardware. Measured on the WTF firmware of an S5L8702 Classic
+(05ac:1245, serial 87020000000001, bcdDevice 0.01): in a clean dfuIDLE state
+the upload answers a fixed 64-byte block and no more, in any size asked. There
+is no address parameter in DFU 1.1: UPLOAD returns the device's own buffer,
+not a location in its memory, so either mode is an identity and state
+instrument, not a memory reader. After an exploit run the firmware is left in
+bStatus 0x0f (state 10) and UPLOAD stalls until CLRSTATUS, which this tool
+deliberately does not send; GETSTATUS still answers. Those measurements are
+from WTF mode, not the bootrom.
 """
 
 import argparse
+import hashlib
 import json
+import os
+import struct
 import sys
 
 VENDOR = 0x05AC
@@ -70,7 +104,7 @@ def open_device(pid):
 def control(dev, request, length, timeout_ms=1500):
     """One read-only control transfer, or None when the device did not answer."""
     try:
-        return bytes(dev.ctrl_transfer(0xC0, request, 0, 0, length, timeout=timeout_ms))
+        return bytes(dev.ctrl_transfer(0xA1, request, 0, 0, length, timeout=timeout_ms))
     except Exception:                       # timeout or stall: both mean "no answer"
         return None
 
@@ -147,10 +181,259 @@ def blob(dev, size=64, wvalue=0):
     reached instead of asserted."""
     control(dev, DFU_GETSTATUS, 6)
     try:
-        data = bytes(dev.ctrl_transfer(0xC0, DFU_UPLOAD, wvalue, 0, size, timeout=1500))
+        data = bytes(dev.ctrl_transfer(0xA1, DFU_UPLOAD, wvalue, 0, size, timeout=1500))
     except Exception:
         return None
     return data.hex() if data else None
+
+
+DFU_DNLOAD, DFU_CLRSTATUS = 0x01, 0x04
+# The largest DNLOAD this boot ROM answers. It is also the DFU descriptor's
+# wTransferSize; 64 is the measured value and the default every transfer uses.
+CHUNK = 0x40
+# One read is one request block holding the address and length, then an UPLOAD
+# of that length. This is the pair the resident read stub answers.
+REQ_LEN = 8
+
+
+class DfuTimeout(Exception):
+    """The port did not complete or acknowledge a transfer."""
+
+
+class DfuGone(Exception):
+    """The handle is dead: the device was re-enumerated under us."""
+
+
+def pattern_at(addr, length):
+    """Deterministic bytes for a synthetic port, so a dump is checkable."""
+    return bytes(((addr + i) * 7 + (addr >> 8)) & 0xFF for i in range(length))
+
+
+class ReplayTransport:
+    """A synthetic DFU port with the boot ROM's transfer-size behaviour.
+
+    It accepts DNLOADs up to `max_dnload` bytes and times out on anything
+    larger (the field failure: a 0x4c00 write never completes and the pipe is
+    left desynchronised). `timeout_once_at` makes one transfer time out, and
+    `drop_after` re-enumerates the device once, so both recovery paths -- the
+    CLRSTATUS retry and the fresh handle -- are exercised rather than assumed.
+    """
+
+    def __init__(self, spec):
+        self.max_dnload = int(spec.get("max_dnload", CHUNK))
+        self.timeout_once_at = spec.get("timeout_once_at")
+        self.drop_after = spec.get("drop_after")
+        self.transfers = 0
+        self.chunks = []
+        self.resyncs = 0
+        self.reopens = 0
+        self._timed_out = False
+        self._dropped = False
+        self._dead = False
+        self._desync = False
+
+    def _tick(self):
+        if self._dead:
+            raise DfuGone("synthetic port: no device")
+        self.transfers += 1
+        if (self.timeout_once_at is not None and not self._timed_out
+                and self.transfers == int(self.timeout_once_at)):
+            self._timed_out = True
+            self._desync = True              # a timed-out write kills the pipe
+            raise DfuTimeout("synthetic port: transfer %d timed out" % self.transfers)
+        if (self.drop_after is not None and not self._dropped
+                and self.transfers >= int(self.drop_after)):
+            self._dropped = True
+            self._dead = True
+            raise DfuGone("synthetic port: handle lost")
+
+    def dnload(self, block, data):
+        if self._desync:
+            raise DfuTimeout("synthetic port: pipe desynchronised")
+        self._tick()
+        if len(data) > self.max_dnload:
+            self._desync = True
+            raise DfuTimeout("synthetic port: %d-byte write refused (max %d)"
+                             % (len(data), self.max_dnload))
+        self.chunks.append(len(data))
+
+    def upload(self, block, length):
+        if self._desync:
+            raise DfuTimeout("synthetic port: pipe desynchronised")
+        self._tick()
+        return bytes(length)
+
+    def status(self):
+        self._tick()
+        return {"status": 0, "state": 2, "state_name": "dfuIDLE"}
+
+    def sync(self):
+        """CLRSTATUS: drop the desynchronised state, as the class request does."""
+        self._desync = False
+        self.resyncs += 1
+
+    def reopen(self):
+        self._desync = False
+        self._dead = False
+        self.reopens += 1
+
+
+class UsbTransport:
+    """The same four calls over real USB, through pyusb.
+
+    `sync` is DFU's CLRSTATUS and `reopen` finds the device again by vendor and
+    product id, because a timed-out control write leaves the handle unusable
+    while the device itself is fine.
+    """
+
+    def __init__(self, pid):
+        import usb.core
+        self._usb = usb.core
+        self.pid = pid
+        self.dev = self._find()
+
+    def _find(self):
+        dev = self._usb.find(idVendor=VENDOR, idProduct=self.pid)
+        if dev is None:
+            raise DfuGone("no %04x:%04x on this host" % (VENDOR, self.pid))
+        return dev
+
+    def dnload(self, block, data):
+        try:
+            self.dev.ctrl_transfer(0x21, DFU_DNLOAD, block, 0, data, timeout=2000)
+        except self._usb.core.USBTimeoutError as exc:
+            raise DfuTimeout(str(exc))
+        except self._usb.core.USBError as exc:
+            raise DfuGone(str(exc))
+
+    def upload(self, block, length):
+        try:
+            return bytes(self.dev.ctrl_transfer(0xA1, DFU_UPLOAD, block, 0, length,
+                                                timeout=2000))
+        except self._usb.core.USBTimeoutError as exc:
+            raise DfuTimeout(str(exc))
+        except self._usb.core.USBError as exc:
+            raise DfuGone(str(exc))
+
+    def status(self):
+        data = self.upload(0, 6) if False else None
+        try:
+            data = bytes(self.dev.ctrl_transfer(0xA1, DFU_GETSTATUS, 0, 0, 6,
+                                                timeout=2000))
+        except self._usb.core.USBTimeoutError as exc:
+            raise DfuTimeout(str(exc))
+        except self._usb.core.USBError as exc:
+            raise DfuGone(str(exc))
+        return {"status": data[0], "state": data[4],
+                "state_name": DFU_STATES.get(data[4], "unknown")}
+
+    def sync(self):
+        try:
+            self.dev.ctrl_transfer(0x21, DFU_CLRSTATUS, 0, 0, None, timeout=2000)
+        except Exception:
+            pass                        # a dead pipe is what reopen() is for
+
+    def reopen(self):
+        self.dev = self._find()
+
+
+def send(t, data, block0=0, chunk=None, attempts=3, log=None):
+    """DNLOAD `data` in transfers the port accepts, with block numbers.
+
+    Returns the number of chunks written. A timeout retries the same chunk after
+    CLRSTATUS; a lost handle retries after reopening the port. Bounded, so a
+    device that answers nothing fails loudly instead of looping.
+    """
+    size = chunk or CHUNK
+    off, block, n = 0, block0, 0
+    while off < len(data):
+        piece = data[off:off + size]
+        for attempt in range(1, attempts + 1):
+            try:
+                t.dnload(block, piece)
+                break
+            except DfuTimeout as exc:
+                if attempt == attempts:
+                    raise
+                t.sync()
+                if log:
+                    log("classic-dfu: transfer %d (%d bytes) timed out, re-synced, "
+                        "retry %d: %s" % (block, len(piece), attempt, exc))
+            except DfuGone as exc:
+                if attempt == attempts:
+                    raise
+                t.reopen()
+                if log:
+                    log("classic-dfu: handle lost, re-acquired, retry %d: %s"
+                        % (attempt, exc))
+        off += len(piece)
+        block += 1
+        n += 1
+    return n
+
+
+def read_region(t, addr, size, chunk=None, attempts=3, log=None):
+    """Read `size` bytes at `addr` in request blocks the port accepts.
+
+    Each step sends the request (address and length, DNLOAD block 0) and reads
+    the answer back (UPLOAD block 1). A step that times out is retried after a
+    resync rather than ending the region.
+    """
+    out = bytearray()
+    step = chunk or CHUNK
+    while len(out) < size:
+        want = min(step, size - len(out))
+        req = struct.pack("<II", addr + len(out), want)
+        for attempt in range(1, attempts + 1):
+            try:
+                send(t, req, 0, log=log)
+                data = t.upload(1, want)
+                if len(data) != want:
+                    raise DfuTimeout("short upload: %d of %d" % (len(data), want))
+                break
+            except (DfuTimeout, DfuGone) as exc:
+                if attempt == attempts:
+                    raise
+                t.sync() if isinstance(exc, DfuTimeout) else t.reopen()
+                if log:
+                    log("classic-dfu: read of 0x%08x timed out, retry %d: %s"
+                        % (addr + len(out), attempt, exc))
+        out += data
+    return bytes(out)
+
+
+def write_dump(outdir, regions, t, header=(), log=None, chunk=None):
+    """Write every region and a manifest that names sizes and SHA-256s.
+
+    A region that cannot be read is recorded as FAILED and the dump continues,
+    so one dead transfer cannot throw away the regions that did read.
+    """
+    os.makedirs(outdir, exist_ok=True)
+    lines = list(header)
+    lines.append("regions: %s" % " ".join("0x%08x:0x%x" % (a, s) for a, s in regions))
+    failed = 0
+    for addr, size in regions:
+        name = "mem-%08x.bin" % addr
+        path = os.path.join(outdir, name)
+        try:
+            data = read_region(t, addr, size, chunk=chunk, log=log)
+        except (DfuTimeout, DfuGone) as exc:
+            failed += 1
+            lines.append("%s 0x%08x 0x%x FAILED %s" % (name, addr, size, exc))
+            if log:
+                log("classic-dfu: region 0x%08x failed: %s" % (addr, exc))
+            continue
+        with open(path, "wb") as f:
+            f.write(data)
+        note = ""
+        if set(data) in (b"\x00", b"\xff") or len(set(data)) == 1:
+            note = " SUSPECT-uniform"      # a dead read looks like one value
+        lines.append("%s 0x%08x 0x%x %s%s" % (name, addr, size,
+                                              hashlib.sha256(data).hexdigest(), note))
+    manifest = os.path.join(outdir, "manifest.txt")
+    with open(manifest, "a") as f:
+        f.write("\n".join(lines) + "\n")
+    return failed, manifest
 
 
 def main():

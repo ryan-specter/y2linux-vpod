@@ -16,7 +16,10 @@
 #   podium-usb disk off          remove the disk and resume the iPod system
 #   podium-usb desktop-disk on   export disk while staying in the desktop session
 #   podium-usb desktop-ipod on   export iPod Sync disk while staying in desktop
-#   podium-usb desktop-off       detach USB disk and remount for desktop/MTP
+#   podium-usb desktop-off       detach USB disk and remount for the desktop
+#   podium-usb storage off       take MTP off the port, leaving the USB
+#                                network (SSH); this is the default state
+#   podium-usb storage on        link MTP again and remember the choice
 #   podium-usb guest off         clean up a guest marker an older daemon left
 #                                (while a guest runs the port is the runtime's
 #                                bridge's, or unbound; Linux's gadget with its
@@ -109,6 +112,14 @@ SERIAL_FILE=${PODIUM_SERIAL_FILE:-/data/podium/apple-serial}
 # the owner's real device from a number this script derived and never replace
 # it.
 SERIAL_PIN_FILE=${PODIUM_SERIAL_PIN_FILE:-$SERIAL_FILE.pin}
+# The captured identity of the one real iPod this vPod mirrors. The file is
+# written by tools/classic-reprise-capture; the optional SysInfo files are
+# copied verbatim so the volume and the Checkpoint stay byte-for-byte the
+# unit's, not a second generated copy.
+REAL_IDENTITY_FILE=${PODIUM_REAL_IDENTITY_FILE:-/data/podium/real-identity}
+REAL_DIR=${PODIUM_REAL_DIR:-/data/podium/real}
+REAL_SYSINFO=$REAL_DIR/SysInfo
+REAL_SYSINFO_EXTENDED=$REAL_DIR/SysInfoExtended
 IPOD_VENDOR=0x05ac
 # The model record, one field per thing a sync host reads. They are set
 # together by identity_profile() and nowhere else, because a computer compares
@@ -130,6 +141,11 @@ FIRMWARE_VERSION="1.3"
 BUILD_ID_INT=20086784    # 0x01308000
 DB_VERSION=1             # iTunesDB with no track hash
 VOLUME_FORMAT="HFS+"
+# Set by identity_profile(real) from the captured unit; empty for every
+# generated profile, so a model change can never leave the real serial or
+# GUID behind.
+REAL_SERIAL=
+REAL_GUID=
 
 # Print a message and exit with status 1.
 die() { echo "podium-usb: $*" >&2; exit 1; }
@@ -360,6 +376,19 @@ solo() {
     [ -z "$removed_net" ] || echo "podium-usb: the USB network is out$removed_net: an iPod's port has no network interface" >&2
 }
 
+# 1 when the owner has opted back into storage over USB, 0 by default.
+#
+# MTP publishes the microSD card to whatever computer is plugged in, through
+# its own responder daemon and a second writer on a FAT volume that the vPod
+# drive and the desktop also mount. With no guest running it buys nothing for
+# testing and costs the thing testing needs: a host that binds a media device
+# to the port instead of (or alongside) the USB network that carries SSH, and
+# a responder that holds the volume when a guest wants it. So the port carries
+# the USB network only, and storage is an explicit opt-in: create this file to
+# get MTP back (``podium-usb storage on`` does the same and rebinds).
+STORAGE_SWITCH=${PODIUM_USB_STORAGE_FILE:-/data/podium/usb-storage}
+storage_allowed() { [ -e "$STORAGE_SWITCH" ]; }
+
 # Put the functions that solo() took out back into the configuration.
 #
 # The record is the primary source, but it can be lost (a crash between
@@ -368,10 +397,18 @@ solo() {
 # directory is the truth, so every function that is not one of ours and is not
 # linked yet comes back too; ours (the disk shapes and the sound card) belong
 # to the caller that added them and are never brought back here.
+#
+# MTP is the exception both ways: it comes back only when storage_allowed()
+# says so, and it is dropped whether it arrives from the record or from the
+# function directory. Gating only one of the two paths is how the card would
+# reappear the first time a crash lost the record.
 unsolo() {
     [ -f "$SAVED_LINKS" ] || : > "$SAVED_LINKS"
     while read -r name target; do
         [ -n "$name" ] || continue
+        if [ "$name" = ffs.mtp ] && ! storage_allowed; then
+            continue
+        fi
         [ -e "$CONFIG/$name" ] || ln -s "$target" "$CONFIG/$name"
     done < "$SAVED_LINKS"
     for dir in "$GADGET"/functions/*; do
@@ -380,9 +417,26 @@ unsolo() {
         case "$name" in
         mass_storage.vpod|ffs.ipod|uac1.usb0) continue ;;
         esac
+        if [ "$name" = ffs.mtp ] && ! storage_allowed; then
+            continue
+        fi
         [ -e "$CONFIG/$name" ] || ln -s "$dir" "$CONFIG/$name"
     done
     rm -f "$SAVED_LINKS"
+}
+
+# Take the MTP function out of the live configuration, or put it back.
+# Called through rebind(), because a bound gadget cannot change its functions:
+# the controller is released, the link changes, and the host re-enumerates.
+storage_off() {
+    rm -f "$CONFIG/ffs.mtp"
+    return 0
+}
+
+storage_on() {
+    [ -d "$GADGET/functions/ffs.mtp" ] || return 1
+    [ -e "$CONFIG/ffs.mtp" ] || ln -s "$GADGET/functions/ffs.mtp" "$CONFIG/ffs.mtp"
+    return 0
 }
 
 # The functions linked into the one configuration, one per line, in the order
@@ -404,10 +458,45 @@ port_owner() {
     else echo linux; fi
 }
 
+# The single word the settings UI reports as `usb_mode`, printed by the
+# `mode` command and read by `iridium-ctld` from there.
+#
+# It exists because two programs were describing the port from their own copy
+# of the rules, and the panel went on saying "MTP" after storage was taken off
+# the port: a status line that names a protocol the computer cannot see is
+# worse than no status line, because it is what a user checks before deciding
+# the gadget is broken. The vocabulary is `port_owner()`'s, reduced to what a
+# person needs and held identical on every side of the status path:
+#
+#   ipod   Linux's disk is on the port as the player's iPod
+#   disk   Linux's disk is on the port as a plain USB disk (Rockbox's sync
+#          disk reads as `disk`: it is not the retail iPod either)
+#   guest  the guest's own USB stack owns the port
+#   mtp    the port is Linux's and MTP is linked, which only happens when the
+#          owner opted storage in with `/data/podium/usb-storage`
+#   none   the port is Linux's and carries the USB network alone
+#
+# Nothing here asks a daemon: the state files are what the daemons act on, so
+# this answer cannot drift from the port the way a cached or configured mode
+# would. It deliberately does not claim `mtp` for a bound platform gadget whose
+# MTP was stripped - the link is the proof, and storage_allowed() is the rest.
+mode() {
+    owner=$(port_owner)
+    case "$owner" in
+    bridge|guest:*) echo guest ;;
+    disk:ipod|disk:classic|disk:reprise) echo ipod ;;
+    disk:*) echo disk ;;
+    *) if storage_allowed; then echo mtp; else echo none; fi ;;
+    esac
+}
+
 # Add the mass-storage function for $1 (and optional dual LUN mode $2) to the configuration.
 attach() {
     img=$1
     mode=${2:-disk}
+    # The Classic guest's mode presents the same iPod device as "ipod", so the
+    # USB identity must not depend on which of the two names reached this file.
+    case $mode in reprise|classic) mode=ipod ;; esac
     if [ "$DRYRUN" != 1 ]; then
         solo
     fi
@@ -454,6 +543,10 @@ hash256_hex() {
 # libgpod) uses it to tell iPods apart. Made once from the eMMC's identity,
 # so it stays the same for this player, and kept in /data/podium.
 firewire_guid() {
+    if [ -n "$REAL_GUID" ]; then
+        printf '%s\n' "$REAL_GUID"
+        return 0
+    fi
     f=$GUID_FILE
     if [ ! -s "$f" ]; then
         id=$(cat /sys/block/mmcblk0/device/cid 2>/dev/null || cat /proc/sys/kernel/random/boot_id 2>/dev/null || uname -n)
@@ -478,6 +571,61 @@ valid_serial() {
     esac
 }
 
+# True when a captured real-unit identity is installed.
+real_identity_available() { [ -s "$REAL_IDENTITY_FILE" ]; }
+
+# Read the identity captured from the real unit by
+# tools/classic-reprise-capture. Unknown keys are ignored; every value the
+# USB descriptor, SCSI answer, Checkpoint or SysInfo uses is validated, so a
+# truncated capture cannot present half of the owner's device.
+load_real_identity() {
+    REAL_SERIAL=; REAL_GUID=; REAL_MODEL=; REAL_HWV=; REAL_BOARD=
+    REAL_FAMILY=; REAL_UPDATER=; REAL_BUILD=; REAL_VISIBLE=; REAL_DB=
+    REAL_VOLUME_FORMAT=
+    [ -s "$REAL_IDENTITY_FILE" ] || return 1
+    while IFS= read -r line; do
+        case "$line" in ''|'#'*) continue ;; esac
+        key=${line%%=*}
+        value=${line#*=}
+        case "$key" in
+        SERIAL) REAL_SERIAL=$value ;;
+        GUID) REAL_GUID=$value ;;
+        MODEL) REAL_MODEL=$value ;;
+        HWV) REAL_HWV=$value ;;
+        BOARD) REAL_BOARD=$value ;;
+        FAMILY) REAL_FAMILY=$value ;;
+        UPDATER) REAL_UPDATER=$value ;;
+        BUILD) REAL_BUILD=$value ;;
+        VISIBLE) REAL_VISIBLE=$value ;;
+        DB) REAL_DB=$value ;;
+        VOLUME_FORMAT) REAL_VOLUME_FORMAT=$value ;;
+        esac
+    done < "$REAL_IDENTITY_FILE"
+    REAL_SERIAL=$(printf '%s' "$REAL_SERIAL" | tr a-z A-Z)
+    REAL_GUID=$(printf '%s' "$REAL_GUID" | tr a-z A-Z)
+    REAL_MODEL=$(printf '%s' "$REAL_MODEL" | tr a-z A-Z)
+    valid_serial "$REAL_SERIAL" || return 1
+    case "$REAL_GUID" in
+    [0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]) ;;
+    *) return 1 ;;
+    esac
+    case "$REAL_MODEL" in
+    [0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]) ;;
+    *) return 1 ;;
+    esac
+    case "$REAL_HWV" in
+    0x[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]) ;;
+    *) return 1 ;;
+    esac
+    case "$REAL_FAMILY$REAL_UPDATER$REAL_BUILD$REAL_DB" in
+    ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$REAL_DB" -le 48 ] || return 1
+    [ -n "$REAL_VISIBLE" ] || return 1
+    case "$REAL_VOLUME_FORMAT" in ''|HFS+|FAT32) ;; *) return 1 ;; esac
+    return 0
+}
+
 # Write the serial the runner and the gadget read, creating the directory when
 # the path has one (a bare file name is a file in the current directory).
 serial_save() {
@@ -497,6 +645,7 @@ serial_save() {
 # constrained.
 serial_record() {
     case "$MODEL_NUM_STR" in
+    MB565)  echo "2C7|8 37 52 9 1 36" ;;                                  # 120 GB 6.5G, Sep 2008 - 2009
     MA002)  echo "SZ9 WEC WED WEG WEH WEL|5 41 52 6 1 38" ;;                    # Oct 2005 - Sep 2006
     MA446)  echo "VQM V9M V9N|6 36 52 7 1 38" ;;                                  # black 30 GB, Sep 2006 - Sep 2007
     MA450)  echo "V9R V9S V95 V96 WUC|6 36 52 7 1 38" ;;                           # black 80 GB, Sep 2006 - Sep 2007
@@ -588,6 +737,10 @@ auto_serial() {
 # otherwise the model's automatic one.
 apple_serial() {
     load_identity
+    if [ -n "$REAL_SERIAL" ]; then
+        printf '%s\n' "$REAL_SERIAL"
+        return 0
+    fi
     for f in "$SERIAL_PIN_FILE" "$SERIAL_FILE"; do
         [ -s "$f" ] || continue
         custom=$(tr -d ' \t\r\n' < "$f" | tr a-z A-Z)
@@ -603,6 +756,7 @@ apple_serial() {
 # GUEST_IDENTITY_FILE (or video when unset).
 identity_profile() {
     IDENTITY=${1:-video}
+    REAL_SERIAL=; REAL_GUID=
     if [ "$IDENTITY" = auto ]; then
         if [ -r "$GUEST_IDENTITY_FILE" ]; then
             g=$(tr -d ' \t\r\n' < "$GUEST_IDENTITY_FILE")
@@ -610,9 +764,24 @@ identity_profile() {
             g=video
         fi
         case "$g" in
-        video|video55|photo|classic6|classic7|nano3|nano4|nano5) IDENTITY=$g ;;
+        video|video55|photo|classic6|classic65|classic7|nano3|nano4|nano5|real) IDENTITY=$g ;;
         *) IDENTITY=video ;;
         esac
+        # A 6.5G guest is the captured unit; use its exact identity when the
+        # capture is installed. Other Classic revisions keep their own model.
+        if [ "$IDENTITY" = real ] || { [ "$IDENTITY" = classic65 ] && real_identity_available; }; then
+            if load_real_identity; then
+                IDENTITY=real
+            elif [ "$IDENTITY" = real ]; then
+                IDENTITY=classic65
+            fi
+        fi
+    fi
+    # An explicit real selection uses the captured values too; a missing or
+    # malformed capture falls back to the model record rather than inventing
+    # half of the owner's device.
+    if [ "$IDENTITY" = real ] && ! load_real_identity; then
+        IDENTITY=classic65
     fi
     # The model record. FamilyID groups the hardware; UpdaterFamilyID names
     # the firmware revision inside that group and is the only field that tells
@@ -645,9 +814,16 @@ identity_profile() {
     classic6) IDENTITY_NAME="iPod Classic (6G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            1.62"
              MODEL_NUM_STR="MB147"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=11; UPDATER_FAMILY_ID=24
              FIRMWARE_VERSION="1.1.2"; BUILD_ID_INT=16908288; HW_REV="0x00130000"; DB_VERSION=3 ;;
+    classic65) IDENTITY_NAME="iPod Classic (6.5G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            1.62"
+             MODEL_NUM_STR="MB565"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=11; UPDATER_FAMILY_ID=33
+             FIRMWARE_VERSION="2.0.5"; BUILD_ID_INT=33882112; HW_REV="0x00130100"; DB_VERSION=3 ;;
     classic7) IDENTITY_NAME="iPod Classic (7G)"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            1.62"
              MODEL_NUM_STR="MC297"; BOARD_HW_NAME="iPod P39"; FAMILY_ID=11; UPDATER_FAMILY_ID=38
              FIRMWARE_VERSION="2.0.5"; BUILD_ID_INT=33882112; HW_REV="0x00130000"; DB_VERSION=3 ;;
+    real)    IDENTITY_NAME="iPod Classic"; IPOD_PRODUCT=0x1261; IPOD_INQUIRY="Apple   iPod            1.62"
+             MODEL_NUM_STR=$REAL_MODEL; BOARD_HW_NAME=${REAL_BOARD:-iPod P39}; FAMILY_ID=$REAL_FAMILY
+             UPDATER_FAMILY_ID=$REAL_UPDATER; FIRMWARE_VERSION=$REAL_VISIBLE; BUILD_ID_INT=$REAL_BUILD
+             HW_REV=$REAL_HWV; DB_VERSION=$REAL_DB; VOLUME_FORMAT=${REAL_VOLUME_FORMAT:-HFS+} ;;
     nano3)   IDENTITY_NAME="iPod nano (3G)"; IPOD_PRODUCT=0x1262; IPOD_INQUIRY="Apple   iPod            1.00"
              MODEL_NUM_STR="MB261"; BOARD_HW_NAME="iPod N72"; FAMILY_ID=7; UPDATER_FAMILY_ID=26
              FIRMWARE_VERSION="1.00"; BUILD_ID_INT=18022400; HW_REV="0x00120000"; DB_VERSION=3 ;;
@@ -667,6 +843,9 @@ load_identity() { identity_profile "$(cat "$IDENTITY_FILE" 2>/dev/null || echo a
 # Remember $1 after checking it is one of the profiles (or "auto").
 save_identity() {
     mkdir -p "${IDENTITY_FILE%/*}"
+    if [ "$1" = real ] && ! load_real_identity; then
+        die "no usable real identity at $REAL_IDENTITY_FILE (run tools/classic-reprise-capture)"
+    fi
     if [ "$1" = auto ]; then
         echo "auto" > "$IDENTITY_FILE"
         load_identity
@@ -699,6 +878,9 @@ ROCKBOX_VENDOR=0x05ac
 ROCKBOX_PRODUCT=0x1209
 rockbox_identity() {
     [ "$DRYRUN" = 1 ] && return 0
+    # The GUID belongs to the device, not the USB model: a real profile's
+    # captured GUID must also be the one Rockbox reports.
+    load_identity
     save_own_identity
     echo $ROCKBOX_VENDOR > "$GADGET/idVendor"
     echo $ROCKBOX_PRODUCT > "$GADGET/idProduct"
@@ -764,6 +946,14 @@ write_checkpoint_xml() {
     out=$1
     fmt=${2:-}
     load_identity
+    # The captured unit's own plist is the authoritative record; copy it
+    # instead of regenerating a near-copy with different extra fields.
+    if [ "$IDENTITY" = real ] && [ -s "$REAL_SYSINFO_EXTENDED" ]; then
+        mkdir -p "${out%/*}" || return 1
+        cp "$REAL_SYSINFO_EXTENDED" "$out.tmp" || return 1
+        mv -f "$out.tmp" "$out" || return 1
+        return 0
+    fi
     [ -n "$fmt" ] || fmt=$VOLUME_FORMAT
     cp_guid=$(firewire_guid | tr -d '\r\n')
     cp_serial=$(apple_serial | tr -d '\r\n')
@@ -834,7 +1024,10 @@ write_sysinfo() {
 
     visible_rev=$FIRMWARE_VERSION
     fmt=$(volume_format "$root")
-    cat > "$devdir/SysInfo.tmp" <<EOF
+    if [ "$IDENTITY" = real ] && [ -s "$REAL_SYSINFO" ]; then
+        cp "$REAL_SYSINFO" "$devdir/SysInfo.tmp" || die "could not copy $REAL_SYSINFO"
+    else
+        cat > "$devdir/SysInfo.tmp" <<EOF
 BoardHwName: $BOARD_HW_NAME
 pszSerialNumber: $serial
 ModelNumStr: $MODEL_NUM_STR
@@ -842,6 +1035,7 @@ FireWireGuid: 0x$guid
 BoardHwSwInterfaceRev: $HW_REV ($visible_rev)
 policyFlags: 0x00000001
 EOF
+    fi
     mv -f "$devdir/SysInfo.tmp" "$devdir/SysInfo"
     write_checkpoint_xml "$devdir/SysInfoExtended" "$fmt"
 }
@@ -1128,6 +1322,29 @@ case "${1:-} ${2:-}" in
     echo "$image" > "$STATE"
     echo "podium-usb: $image is on USB ($1)"
     ;;
+"storage off"*)
+    # The opt-in is a file, so it survives a reboot; the live gadget is what a
+    # plugged-in host sees now. Both are changed here, and the removal goes
+    # through rebind() because the kernel refuses to change the functions of a
+    # bound configuration.
+    [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
+    port_check linux || die "$(port_why linux)"
+    rm -f "$STORAGE_SWITCH"
+    if [ -e "$CONFIG/ffs.mtp" ]; then
+        rebind storage_off || die "could not take MTP off the port"
+    fi
+    echo "podium-usb: storage is off the USB port; the network link stays"
+    ;;
+"storage on"*)
+    [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
+    port_check linux || die "$(port_why linux)"
+    mkdir -p "${STORAGE_SWITCH%/*}" 2>/dev/null || :
+    : > "$STORAGE_SWITCH"
+    if [ ! -e "$CONFIG/ffs.mtp" ]; then
+        rebind storage_on || die "no MTP function in the gadget to link"
+    fi
+    echo "podium-usb: storage is on the USB port again (MTP)"
+    ;;
 "desktop-off"*)
     img=$(cat "$STATE" 2>/dev/null || podium-drive path 2>/dev/null || :)
     rebind detach
@@ -1153,7 +1370,11 @@ case "${1:-} ${2:-}" in
         iridium-vpod share >/dev/null 2>&1 || :
     fi
     port_release linux
-    echo "podium-usb: USB disk detached; MTP restored"
+    if storage_allowed; then
+        echo "podium-usb: USB disk detached; MTP restored"
+    else
+        echo "podium-usb: USB disk detached; the port carries the network only"
+    fi
     ;;
 # Cleanup for a guest marker left by an older daemon. While a guest runs the
 # port is the runtime's bridge's or nothing; a bound Linux identity would take
@@ -1182,6 +1403,10 @@ case "${1:-} ${2:-}" in
 # from the device descriptor, the strings, and every function in the one
 # configuration. `podium-usb check` is the same view as a pass/fail, for a
 # script or a test.
+# The reported mode, as above: one word, the same one the settings UI shows.
+"mode"|"mode "*)
+    mode
+    ;;
 "view"|"view "*)
     echo "port: $(port_owner)"
     echo "identity: $(cat "$GADGET/idVendor" 2>/dev/null || echo '?'):$(cat "$GADGET/idProduct" 2>/dev/null || echo '?')"
@@ -1299,7 +1524,9 @@ case "${1:-} ${2:-}" in
 "identity list")
     load_identity
     selected=$IDENTITY
-    for p in video video55 photo classic6 classic7 nano3 nano4 nano5; do
+    profiles="video video55 photo classic6 classic65 classic7 nano3 nano4 nano5"
+    if real_identity_available && load_real_identity; then profiles="$profiles real"; fi
+    for p in $profiles; do
         identity_profile "$p"
         mark=
         [ "$p" = "$selected" ] && mark="  (selected)"
@@ -1333,6 +1560,12 @@ case "${1:-} ${2:-}" in
     echo "guest:    ${guest:-none}"
     if [ -z "$guest" ] || [ "$guest" = "$IDENTITY" ]; then
         echo "agree:    yes"
+    elif [ "$IDENTITY" = real ]; then
+        case "$guest" in
+        classic6|classic65|classic7|real) echo "agree:    yes (the captured Classic identity)" ;;
+        *) echo "agree:    NO - the installed guest is $guest, so the descriptor,"
+           echo "          Checkpoint and SysInfo would name two models" ;;
+        esac
     else
         echo "agree:    NO - the installed guest is $guest, so the descriptor,"
         echo "          Checkpoint and SysInfo would name two models"
@@ -1377,6 +1610,9 @@ case "${1:-} ${2:-}" in
 # hand to the firmware.
 "serial heal")
     load_identity
+    if [ -n "$REAL_SERIAL" ]; then
+        printf '%s\n' "$REAL_SERIAL"
+    else
     pin=
     [ -s "$SERIAL_PIN_FILE" ] && pin=$(tr -d ' \t\r\n' < "$SERIAL_PIN_FILE" | tr a-z A-Z)
     cur=
@@ -1395,8 +1631,11 @@ case "${1:-} ${2:-}" in
         echo "podium-usb: serial $val is automatic for $MODEL_NUM_STR" >&2
         printf '%s\n' "$val"
     fi
+    fi
     ;;
 "serial set")
+    load_identity
+    [ "$IDENTITY" = real ] && die "the real identity uses the captured serial; edit $REAL_IDENTITY_FILE"
     val=$(printf '%s' "${3:-}" | tr -d ' \t\r\n' | tr a-z A-Z)
     if [ "$val" = AUTO ] || [ -z "$val" ]; then
         load_identity

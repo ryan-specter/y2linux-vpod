@@ -1,0 +1,927 @@
+/* The S5L8702's USB 2.0 OTG core (DWC2) in device mode at 0x38400000.
+ *
+ * Register offsets, FIFO layout and packet-status encoding are the core's own:
+ * global registers 0x000..0x04c, device registers from 0x800, the IN endpoint
+ * registers at 0x900 and the OUT endpoint registers at 0xb00 (stride 0x20), one
+ * 4 KiB packet FIFO window per endpoint from 0x1000. A register that acts on
+ * traffic acts on it; the rest reads back as written, which is all a driver can
+ * tell apart (see the file comment in dev_dwc2.h for why both the guest's stack
+ * and the model's own function drive the same machine).
+ */
+#include "dev_dwc2.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Global registers. */
+#define R_GOTGCTL   0x000
+#define R_GOTGINT   0x004
+#define R_GAHBCFG   0x008
+#define R_GUSBCFG   0x00c
+#define R_GRSTCTL   0x010
+#define R_GINTSTS   0x014
+#define R_GINTMSK   0x018
+#define R_GRXSTSR   0x01c
+#define R_GRXSTSP   0x020
+#define R_GRXFSIZ   0x024
+#define R_GNPTXFSIZ 0x028
+#define R_DPTXFSIZ  0x02c
+#define R_GHWCFG1   0x044
+#define R_GHWCFG2   0x048
+#define R_GHWCFG3   0x04c
+#define R_GHWCFG4   0x050
+
+/* Device registers. */
+#define R_DCFG      0x800
+#define R_DCTL      0x804
+#define R_DSTS      0x808
+#define R_DIEPMSK   0x810
+#define R_DOEPMSK   0x814
+#define R_DAINT     0x818
+#define R_DAINTMSK  0x81c
+#define R_PCGCCTL   0xe00
+
+#define EP_IN_BASE  0x900
+#define EP_OUT_BASE 0xb00
+#define EP_STRIDE   0x020
+#define EP_CTL      0x00
+#define EP_INT      0x08
+#define EP_TSIZ     0x10
+#define EP_DMA      0x14
+#define EP_DTXFSTS  0x18
+/* The endpoint register file is indexed by offset/4, so a register's slot is
+ * its offset: 0x08 is INT, not the next field after CTL. Getting this wrong
+ * puts a driver's DIEPINT/DIEPTSIZ/DIEPDMA writes where the driver never reads
+ * them, and the transfer never completes. */
+#define EPI_CTL     0
+#define EPI_INT     2
+#define EPI_TSIZ    4
+#define EPI_DMA     5
+#define FIFO_BASE   0x1000
+#define FIFO_STRIDE 0x1000
+
+/* GINTSTS bits. */
+#define GINT_SOF      (1u << 3)
+#define GINT_RXFLVL   (1u << 4)
+#define GINT_USBRST   (1u << 12)
+#define GINT_ENUMDNE  (1u << 13)
+#define GINT_IEPINT   (1u << 18)
+#define GINT_OEPINT   (1u << 19)
+
+/* DIEPCTL / DOEPCTL bits. */
+#define EPCTL_STALL   (1u << 21)
+#define EPCTL_EPDIS   (1u << 30)
+#define EPCTL_EPENA   (1u << 31)
+
+/* DIEPINT / DOEPINT bits. */
+#define EPINT_XFERCOMP (1u << 0)
+#define EPINT_SETUP    (1u << 3)
+#define EPINT_TXFEMP   (1u << 7)
+
+/* GRXSTSP packet status values. */
+#define PKTSTS_OUT_DATA   2
+#define PKTSTS_OUT_DONE   3
+#define PKTSTS_SETUP      6
+
+/* Internal DMA. In DMA mode the core moves packet data between the packet
+ * FIFOs and the buffer the driver named in DIEPDMA/DOEPDMA, and never puts it
+ * in the FIFO windows: a guest that runs this way reads setup bytes out of its
+ * own memory, so without this side of the bus nothing is ever delivered. */
+static void (*dma_op)(uint32_t addr, uint8_t *buf, uint32_t len, int to_guest);
+
+static struct {
+    uint32_t core[0x900 / 4];          /* 0x000..0x8ff, plain register file */
+    uint32_t pcgcctl;
+    uint32_t iep[DWC2_EP_MAX][8];      /* ctl, int, tsiz, dma, dtxfsts */
+    uint32_t oep[DWC2_EP_MAX][8];
+    struct pkt {                       /* host -> device receive queue */
+        uint8_t ep, pid, psts;
+        uint16_t len;
+        uint8_t data[DWC2_PKT_MAX];
+    } rxq[16];
+    unsigned rx_head, rx_tail;
+    struct pkt rx_cur;
+    unsigned rx_off;
+    int rx_popped;
+    uint8_t tx[DWC2_EP_MAX][DWC2_PKT_MAX * 8];   /* device -> host, per endpoint */
+    unsigned oep_arms[DWC2_EP_MAX];              /* receive buffers armed */
+    unsigned tx_len[DWC2_EP_MAX];
+    int configured, claimed, connected, address, stalled;
+    int host_present;              /* a host is on the port (cable plugged) */
+    uint32_t last_setup_dma;       /* where the last setup packet landed */
+    unsigned setups_delivered;     /* setup packets the core put in memory */
+    unsigned setups_acked;         /* setup completions the guest acknowledged */
+} d;
+
+static void set_int(uint32_t bit) { d.core[R_GINTSTS / 4] |= bit; }
+
+/* The status word the core reports for a received packet: GRXSTSP layout. */
+static uint32_t rx_status_word(const struct pkt *p)
+{
+    return (uint32_t)p->ep | ((uint32_t)p->len << 4) |
+           ((uint32_t)p->pid << 15) | ((uint32_t)p->psts << 17);
+}
+
+/* Pop the next received packet; 0 when the queue is empty. */
+static int pkt_pop(struct pkt **out)
+{
+    if (d.rx_head == d.rx_tail)
+        return 0;
+    d.rx_cur = d.rxq[d.rx_head];
+    d.rx_head = (d.rx_head + 1) % 16;
+    d.rx_off = 0;
+    d.rx_popped = 1;
+    *out = &d.rx_cur;
+    return 1;
+}
+
+/* Internal DMA, defined below the register map. */
+static int  dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
+                         unsigned len);
+static void dma_fill_in(unsigned ep);
+static int  dwc_host_present(void);
+static uint32_t gintsts_value(void);
+
+/* Queue a packet for the device, as the host's bus traffic would arrive. */
+static void pkt_push(uint8_t ep, uint8_t pid, uint8_t psts, const uint8_t *data,
+                     unsigned len)
+{
+    struct pkt *p;
+    if (dma_take_out(ep, psts, data, len))
+        return;                          /* the core wrote it into guest memory */
+    if ((d.rx_tail + 1) % 16 == d.rx_head)
+        return;
+    p = &d.rxq[d.rx_tail];
+    p->ep = ep;
+    p->pid = pid;
+    p->psts = psts;
+    p->len = (uint16_t)len;
+    if (len)
+        memcpy(p->data, data, len);
+    d.rx_tail = (d.rx_tail + 1) % 16;
+    set_int(GINT_RXFLVL);
+    if (psts == PKTSTS_OUT_DATA || psts == PKTSTS_OUT_DONE) {
+        /* The packet reached the endpoint's FIFO: that is its transfer-complete,
+         * which is what a driver that enabled the endpoint is waiting for. */
+        d.oep[ep & 0x7fu][1] |= EPINT_XFERCOMP;
+        d.oep[ep & 0x7fu][0] &= ~EPCTL_EPENA;
+    }
+}
+
+/* Read up to four bytes of the packet in flight out of a FIFO window. */
+static uint32_t fifo_read(void)
+{
+    uint32_t v = 0;
+    unsigned i;
+    if (!d.rx_popped)
+        return 0;
+    for (i = 0; i < 4 && d.rx_off + i < d.rx_cur.len; i++)
+        v |= (uint32_t)d.rx_cur.data[d.rx_off + i] << (8 * i);
+    d.rx_off += i;
+    if (d.rx_off >= d.rx_cur.len)
+        d.rx_popped = 0;                 /* packet fully consumed */
+    return v;
+}
+
+/* Write a word into an IN endpoint's packet FIFO. */
+static void fifo_write(unsigned ep, unsigned off, uint32_t v)
+{
+    unsigned i;
+    if (ep >= DWC2_EP_MAX)
+        return;
+    for (i = 0; i < 4; i++) {
+        unsigned at = (off & 0xffu) + i;
+        if (at < sizeof d.tx[ep])
+            d.tx[ep][at] = (uint8_t)(v >> (8 * i));
+    }
+    if (off + 4 > d.tx_len[ep])
+        d.tx_len[ep] = off + 4;
+}
+
+/* Register reads: identity, status and the receive path come from the model. */
+int dwc2_mem_read(uint32_t off, uint32_t *out)
+{
+    unsigned ep, which;
+    switch (off) {
+    case R_GRXSTSR:
+        *out = d.rx_head == d.rx_tail ? 0 : rx_status_word(&d.rxq[d.rx_head]);
+        return 1;
+    case R_GRXSTSP: {
+        struct pkt *p;
+        if (!pkt_pop(&p)) {
+            *out = 0;
+        } else {
+            *out = rx_status_word(p);
+            if (d.rx_cur.psts == PKTSTS_SETUP)
+                d.iep[0][EPI_INT] = EPINT_SETUP;
+        }
+        return 1;
+    }
+    case R_GINTSTS:
+        *out = gintsts_value();
+        return 1;
+    case R_DSTS:
+        /* Suspended clear, enumerated as high speed, frame number 0. */
+        *out = 0x00000002u;
+        return 1;
+    case R_DAINT: {
+        uint32_t v = 0;
+        for (ep = 0; ep < DWC2_EP_MAX; ep++) {
+            if (d.iep[ep][EPI_INT] & d.core[R_DIEPMSK / 4])
+                v |= 1u << ep;
+            if (d.oep[ep][EPI_INT] & d.core[R_DOEPMSK / 4])
+                v |= 1u << (16 + ep);
+        }
+        *out = v;
+        return 1;
+    }
+    default:
+        break;
+    }
+    if (off >= EP_IN_BASE && off < EP_OUT_BASE) {
+        ep = (off - EP_IN_BASE) / EP_STRIDE;
+        which = (off - EP_IN_BASE) % EP_STRIDE;
+        if (ep < DWC2_EP_MAX && which <= EP_DMA) {
+            if (which == EP_DTXFSTS)
+                *out = (DWC2_PKT_MAX * 8 - d.tx_len[ep]) / 4;
+            else
+                *out = d.iep[ep][which / 4];
+            return 1;
+        }
+        return 0;
+    }
+    if (off >= EP_OUT_BASE && off < FIFO_BASE) {
+        ep = (off - EP_OUT_BASE) / EP_STRIDE;
+        which = (off - EP_OUT_BASE) % EP_STRIDE;
+        if (ep < DWC2_EP_MAX && which <= EP_DMA) {
+            *out = d.oep[ep][which / 4];
+            return 1;
+        }
+        return 0;
+    }
+    if (off >= FIFO_BASE) {
+        *out = fifo_read();
+        return 1;
+    }
+    if (off == R_PCGCCTL) {
+        *out = d.pcgcctl;
+        return 1;
+    }
+    if ((off & 3) == 0 && off < sizeof d.core) {
+        *out = d.core[off / 4];
+        return 1;
+    }
+    return 0;
+}
+
+/* Register writes. Writes the core acts on are acted on; the rest is stored so
+ * the guest's stack reads back what it wrote. */
+int dwc2_mem_write(uint32_t off, uint32_t val, int size)
+{
+    unsigned ep, which;
+    if (size != 4)
+        return 0;
+    switch (off) {
+    case R_GRSTCTL:
+        if (val & 1) {                   /* core soft reset */
+            /* A soft reset resets the core, not the cable: the host stays on
+             * the port and re-enumerates, so the bus reset it is driving stays
+             * asserted across the reset. Wiping that state (as a power-on reset
+             * does) leaves the guest's stack waiting for a reset event that
+             * never arrives, and nothing is ever answered on the bus. */
+            int connected = d.connected, claimed = d.claimed;
+
+            dwc2_reset();
+            d.connected = connected;
+            d.claimed = claimed;
+            d.host_present = 1;
+            if (connected)
+                set_int(GINT_USBRST | GINT_ENUMDNE);
+            return 1;
+        }
+        if (val & 0x10)                  /* receive FIFO flush */
+            d.rx_head = d.rx_tail = 0;
+        if (val & 0x20) {                /* transmit FIFO flush */
+            unsigned n = (val >> 6) & 0x1f;
+            if (n < DWC2_EP_MAX)
+                d.tx_len[n] = 0;
+        }
+        d.core[R_GRSTCTL / 4] = 0x80000000u;  /* AHB idle */
+        return 1;
+    case R_GINTSTS:
+    case R_GOTGINT:
+        d.core[off / 4] &= ~val;         /* write one to clear */
+        return 1;
+    case R_GRXSTSR:
+    case R_GRXSTSP:
+        return 1;                        /* read-only */
+    case R_DCTL: {
+        int was_off = (d.core[R_DCTL / 4] & 0x2) != 0;
+
+        d.core[R_DCTL / 4] = val;
+        if (val & 0x2) {                 /* SFTDISCONNECT */
+            d.connected = 0;
+            set_int(GINT_USBRST);
+        } else if (was_off && dwc_host_present()) {
+            /* The device just put its pull-up on the bus: what a host does next
+             * is drive a bus reset, and the core reports it as USBRST/ENUMDNE.
+             * Without it the stack connects and then waits for a reset that
+             * never comes, which is exactly a device that never enumerates. */
+            unsigned e;
+
+            d.address = 0;
+            d.configured = 0;
+            d.rx_head = d.rx_tail = 0;
+            d.rx_popped = 0;
+            memset(d.tx_len, 0, sizeof d.tx_len);
+            for (e = 0; e < DWC2_EP_MAX; e++) {
+                d.iep[e][EPI_INT] = 0;
+                d.oep[e][EPI_INT] = 0;
+            }
+            set_int(GINT_USBRST | GINT_ENUMDNE);
+        }
+        return 1;
+    }
+    case R_DCFG:
+        d.core[R_DCFG / 4] = val;
+        d.address = (int)((val >> 4) & 0x7f);
+        if (d.address)
+            d.claimed = 1;               /* the guest's stack is live */
+        return 1;
+    default:
+        break;
+    }
+    if (off >= EP_IN_BASE && off < EP_OUT_BASE) {
+        ep = (off - EP_IN_BASE) / EP_STRIDE;
+        which = (off - EP_IN_BASE) % EP_STRIDE;
+        if (ep >= DWC2_EP_MAX || which > EP_DMA)
+            return 0;
+        if (which == EP_CTL) {
+            /* Any endpoint the driver enables means the guest's own stack is
+             * driving the core -- control endpoint included, which is the
+             * first one it arms (and the only one it arms before a transfer
+             * is even on the bus). */
+            if (val & EPCTL_EPENA) {
+                d.claimed = 1;
+                d.stalled = 0;
+            }
+        }
+        if (which == EP_INT) {
+            d.iep[ep][EPI_INT] &= ~val;        /* write one to clear */
+        } else {
+            d.iep[ep][which / 4] = val;
+            /* The endpoint is enabled only once this write has landed, and it
+             * is the enabled state the core acts on: the DMA read of the
+             * buffer the driver named happens here, after the store, or the
+             * core sees the previous (disabled) control word and never fetches
+             * the packet at all. */
+            if (which == EP_CTL && (val & EPCTL_EPENA))
+                dma_fill_in(ep);
+        }
+        return 1;
+    }
+    if (off >= EP_OUT_BASE && off < FIFO_BASE) {
+        ep = (off - EP_OUT_BASE) / EP_STRIDE;
+        which = (off - EP_OUT_BASE) % EP_STRIDE;
+        if (ep >= DWC2_EP_MAX || which > EP_DMA)
+            return 0;
+        if (which == EP_CTL && (val & EPCTL_EPENA)) {
+            d.claimed = 1;
+            d.stalled = 0;
+            /* Each arming of the endpoint is a new receive buffer the device is
+             * offering. A host that has just read a status block cannot tell
+             * from the enable bit alone whether the buffer it is writing into
+             * was armed for the next command or was the one still armed when
+             * the previous transfer completed; counting the armings is that
+             * distinction, and it is the device's own act, not a delay. */
+            if (ep < DWC2_EP_MAX)
+                d.oep_arms[ep]++;
+        }
+        if (which == EP_INT) {
+            if (val & EPINT_SETUP)
+                d.setups_acked++;
+            d.oep[ep][EPI_INT] &= ~val;
+        } else
+            d.oep[ep][which / 4] = val;
+        return 1;
+    }
+    if (off >= FIFO_BASE) {
+        fifo_write((off - FIFO_BASE) / FIFO_STRIDE, off & 0xfff, val);
+        return 1;
+    }
+    if (off == R_PCGCCTL) {
+        d.pcgcctl = val;
+        return 1;
+    }
+    if ((off & 3) == 0 && off < sizeof d.core) {
+        d.core[off / 4] = val;
+        return 1;
+    }
+    return 0;
+}
+
+/* Power-on state: the core's reset values, no device on the bus. */
+void dwc2_reset(void)
+{
+    memset(&d, 0, sizeof d);
+    /* The core's four description words, at the offsets this guest's driver
+     * probes: endpoint map, 9 device endpoints with internal DMA, 0x820 FIFO
+     * words, dedicated transmit FIFOs. */
+    d.core[0x44 / 4] = 0x01f501ebu;
+    d.core[0x48 / 4] = 0x00002010u;
+    d.core[0x4c / 4] = 0x08200000u;
+    /* GHWCFG4 bit 25 says this core has dedicated transmit FIFOs, and bits
+     * 29:26 say how many. The five endpoint/interface results above are words;
+     * this one is a count, and a count of zero is a core that cannot exist: the
+     * driver divides the FIFO memory into dedicated IN FIFOs and puts the
+     * quotient in n_ptxfifos, capped by this field, so zero here leaves every
+     * IN endpoint unconfigured. usb_dw_configure_ep() then returns -1 for each,
+     * the storage class drv's request_endpoints() fails, and the core clears
+     * its enabled flag: the guest's own stack is up and its own driver refuses
+     * to allocate the endpoints it needs, so no interface is ever composed and
+     * the configuration comes back with bNumInterfaces 0.
+     *
+     * The number is the target's own FIFO plan, not a convenience: 0x820 words
+     * of FIFO memory, 0x360 receive, 0x40 non-periodic transmit, and room for
+     * three 0x180-word dedicated transmit FIFOs -- (0x820-0x360-0x40)/0x180 = 3,
+     * the same three the driver's comment names for IN1, IN3 and IN5. */
+    d.core[0x50 / 4] = 0x0e000000u;
+    d.core[R_GRXFSIZ / 4] = 0x00000200;      /* 512 words of receive FIFO */
+    d.core[R_GNPTXFSIZ / 4] = 0x02000200;
+    d.core[R_DCFG / 4] = 0x00000004;         /* 64-byte control packets */
+    d.core[R_DCTL / 4] = 0x00000001;         /* soft-disconnected */
+    d.core[R_GRSTCTL / 4] = 0x80000000u;     /* AHB idle */
+}
+
+int dwc2_guest_claimed(void) { return d.claimed; }
+
+/* 1 once the guest's stack has connected the device (DCTL soft disconnect
+ * clear) and armed its control endpoint: a host sees a device on the bus from
+ * that point, and not from the moment the core was merely powered up. */
+/* 1 while a host is on the port: the cable, independent of whether the device
+ * has connected yet. */
+int dwc_host_present(void) { return d.host_present; }
+
+uint32_t dwc2_last_setup_dma(void) { return d.last_setup_dma; }
+unsigned dwc2_setups_delivered(void) { return d.setups_delivered; }
+unsigned dwc2_setups_acked(void) { return d.setups_acked; }
+
+int dwc2_device_attached(void)
+{
+    /* The setup stage is accepted whether or not the endpoint is enabled: the
+     * core always takes a SETUP packet and writes it to the buffer DOEPDMA
+     * names, which stays programmed while the driver has the endpoint shut
+     * down between transfers. Requiring EPENA here would make the port go
+     * silent exactly between a transfer's data stage and the next setup. */
+    return d.claimed && !(d.core[R_DCTL / 4] & 0x2) && d.oep[0][EPI_DMA] != 0;
+}
+
+void dwc2_set_dma(void (*fn)(uint32_t addr, uint8_t *buf, uint32_t len,
+                             int to_guest))
+{
+    dma_op = fn;
+}
+
+/* GAHBCFG.DMAEN: the core owns the memory traffic this way. */
+static int dma_enabled(void)
+{
+    return dma_op && (d.core[R_GAHBCFG / 4] & (1u << 5));
+}
+
+/* Deliver a received packet into the buffer the guest armed for that endpoint,
+ * which is what the core does in DMA mode instead of leaving it in the FIFO. */
+static int dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
+                        unsigned len)
+{
+    uint32_t tsiz, pkts;
+
+    ep &= 0x7fu;
+    if (!dma_enabled() || ep >= DWC2_EP_MAX || !d.oep[ep][EPI_DMA])
+        return 0;
+    /* The setup stage is not an endpoint transfer: the core takes a SETUP
+     * packet for endpoint 0 whether or not the endpoint is enabled and writes
+     * it to the buffer DOEPDMA names. A driver that shuts ep0 down between
+     * transfers (this one does, to NAK stray tokens) would otherwise never see
+     * its next setup, and the port would go silent for ever after the first
+     * descriptor. */
+    if (psts != PKTSTS_SETUP && !(d.oep[ep][EPI_CTL] & EPCTL_EPENA))
+        return 0;
+    if (len)
+        dma_op(d.oep[ep][EPI_DMA], (uint8_t *)data, len, 1);
+    if (psts == PKTSTS_SETUP) {
+        d.last_setup_dma = d.oep[ep][EPI_DMA];
+        d.setups_delivered++;
+    }
+    tsiz = d.oep[ep][EPI_TSIZ];
+    pkts = (tsiz >> 19) & 0x3ff;
+    if (pkts)
+        pkts--;
+    d.oep[ep][EPI_TSIZ] = (tsiz & (3u << 29)) | (pkts << 19) | ((uint32_t)len & 0x7ffffu);
+    d.oep[ep][EPI_INT] |= (psts == PKTSTS_SETUP) ? EPINT_SETUP : EPINT_XFERCOMP;
+    d.oep[ep][EPI_CTL] &= ~EPCTL_EPENA;
+    set_int(GINT_OEPINT);
+    return 1;
+}
+
+/* An IN endpoint was enabled with a buffer: the core reads those bytes out of
+ * guest memory into the transmit FIFO, where the host's IN token takes them. */
+static void dma_fill_in(unsigned ep)
+{
+    uint32_t n;
+
+    if (!dma_enabled() || ep >= DWC2_EP_MAX)
+        return;
+    if (!(d.iep[ep][EPI_CTL] & EPCTL_EPENA) || !d.iep[ep][EPI_DMA])
+        return;
+    n = d.iep[ep][EPI_TSIZ] & 0x7ffffu;
+    if (!n) {
+        /* A zero-length transfer needs no bytes on the bus, and the core
+         * completes it as soon as the endpoint is enabled: the host's IN token
+         * is answered with a zero-length packet. Returning here without that
+         * completion leaves a device that queued an empty reply waiting for an
+         * event that never comes, and everything behind it -- the status block
+         * of the same command, and every command after it -- never happens. */
+        d.iep[ep][EPI_INT] |= EPINT_XFERCOMP;
+        d.iep[ep][EPI_CTL] &= ~EPCTL_EPENA;
+        return;
+    }
+    if (n > DWC2_PKT_MAX)
+        n = DWC2_PKT_MAX;
+    if (n > sizeof d.tx[ep])
+        n = sizeof d.tx[ep];
+    dma_op(d.iep[ep][EPI_DMA], d.tx[ep], n, 0);
+    d.tx_len[ep] = n;
+    d.iep[ep][EPI_TSIZ] = (d.iep[ep][EPI_TSIZ] & ~0x7ffffu) | n;
+}
+
+/* The interrupt summary bits are level conditions, not latches: the core sets
+ * them while an enabled endpoint interrupt or a received packet is still
+ * outstanding and drops them the moment the guest clears the last one. The
+ * register read and the interrupt line share this one view, because a line
+ * driven from a stale latch keeps firing after the guest has acknowledged the
+ * endpoint and the guest's handler then serves interrupts for ever instead of
+ * getting on with its own work. */
+static uint32_t gintsts_value(void)
+{
+    uint32_t v = d.core[R_GINTSTS / 4];
+    unsigned e;
+    int any = 0;
+
+    for (e = 0; e < DWC2_EP_MAX; e++)
+        if ((d.iep[e][EPI_INT] & d.core[R_DIEPMSK / 4]) &&
+            (d.core[R_DAINTMSK / 4] & (1u << e)))
+            any = 1;
+    if (any)
+        v |= GINT_IEPINT;
+    else
+        v &= ~GINT_IEPINT;
+    any = 0;
+    for (e = 0; e < DWC2_EP_MAX; e++)
+        if ((d.oep[e][EPI_INT] & d.core[R_DOEPMSK / 4]) &&
+            (d.core[R_DAINTMSK / 4] & (1u << (16 + e))))
+            any = 1;
+    if (any)
+        v |= GINT_OEPINT;
+    else
+        v &= ~GINT_OEPINT;
+    if (d.rx_head != d.rx_tail || d.rx_popped)
+        v |= GINT_RXFLVL;
+    else
+        v &= ~GINT_RXFLVL;
+    return v;
+}
+
+/* 1 while the core's own interrupt line is asserted: the presented GINTSTS
+ * under GINTMSK is exactly the condition the core drives its IRQ with. */
+uint32_t dwc2_irq_pending(void)
+{
+    return gintsts_value() & d.core[R_GINTMSK / 4];
+}
+
+/* The device address the guest's stack has programmed, as DCFG bits 10:4. */
+int dwc2_device_address(void) { return d.address; }
+
+/* --- host traffic aimed at a guest-driven core ---
+ *
+ * The helpers above complete a transfer inside one call because the model's
+ * own device function answers them synchronously. A guest's stack cannot: the
+ * setup packet has to reach its interrupt, and its reply arrives when its
+ * driver writes the FIFO. These three hand the traffic over and let the
+ * guest's own steps, running in between, complete it. */
+void dwc2_host_send_setup(const uint8_t setup[8])
+{
+    d.stalled = 0;
+    /* A setup packet starts a new control transfer: the previous one's data and
+     * completion are retired here, as the core retires them on the token, and
+     * the endpoint's halt is cleared -- a SETUP always clears a stall the
+     * device asserted on endpoint 0, or the next request would be answered
+     * with the previous refusal. */
+    d.tx_len[0] = 0;
+    d.iep[0][EPI_INT] = 0;
+    d.iep[0][EPI_CTL] &= ~(EPCTL_EPENA | (1u << 21));
+    d.oep[0][EPI_CTL] &= ~(1u << 21);
+    pkt_push(0, 0, PKTSTS_SETUP, setup, 8);
+}
+
+/* Complete the status stage of a control read: the host's zero-length OUT. */
+void dwc2_host_send_status(void)
+{
+    pkt_push(0, 1, PKTSTS_OUT_DONE, NULL, 0);
+}
+
+/* Queue an OUT data packet (host -> device) on an endpoint. */
+void dwc2_host_send_out(uint8_t ep, const uint8_t *buf, uint32_t len)
+{
+    pkt_push(ep & 0x7fu, 1, PKTSTS_OUT_DATA, buf, len);
+}
+
+/* Bytes the guest has queued on an IN endpoint and the host has not taken. */
+unsigned dwc2_host_in_pending(uint8_t ep)
+{
+    ep &= 0x7fu;
+    return ep < DWC2_EP_MAX ? d.tx_len[ep] : 0;
+}
+
+/* Take the IN packet the guest queued, as the host's IN token does: the bytes
+ * leave the FIFO, the endpoint's transfer-complete fires and EPENA drops --
+ * that pair is what the guest's driver waits on to retire the transfer. */
+unsigned dwc2_host_in_take(uint8_t ep, uint8_t *buf, uint32_t cap, uint32_t *got)
+{
+    uint32_t n;
+    ep &= 0x7fu;
+    if (ep >= DWC2_EP_MAX) {
+        *got = 0;
+        return 0;
+    }
+    n = d.tx_len[ep];
+    if (n > cap)
+        n = cap;
+    if (n)
+        memcpy(buf, d.tx[ep], n);
+    memmove(d.tx[ep], d.tx[ep] + n, d.tx_len[ep] - n);
+    d.tx_len[ep] -= n;
+    *got = n;
+    d.iep[ep][EPI_CTL] &= ~EPCTL_EPENA;
+    d.iep[ep][EPI_INT] |= EPINT_XFERCOMP;
+    set_int(GINT_IEPINT);
+    return n;
+}
+
+/* 1 when the guest has enabled an IN endpoint and queued bytes for it. */
+int dwc2_host_in_ready(uint8_t ep)
+{
+    ep &= 0x7fu;
+    if (ep >= DWC2_EP_MAX)
+        return 0;
+    return d.tx_len[ep] > 0 || (d.iep[ep][EPI_CTL] & EPCTL_EPENA) ||
+           (d.iep[ep][EPI_INT] & EPINT_XFERCOMP);
+}
+
+/* --- the device function's view --- */
+
+int dwc2_device_take_setup(uint8_t setup[8], uint8_t *ep)
+{
+    struct pkt *p;
+    /* Look before popping: a packet this call does not want stays queued for
+     * the call that does. */
+    if (d.rx_head == d.rx_tail || d.rxq[d.rx_head].psts != PKTSTS_SETUP ||
+        d.rxq[d.rx_head].len != 8)
+        return 0;
+    if (!pkt_pop(&p))
+        return 0;
+    *ep = p->ep;
+    memcpy(setup, p->data, 8);
+    d.iep[0][EPI_INT] = EPINT_SETUP;
+    return 1;
+}
+
+void dwc2_device_in(uint8_t ep, const uint8_t *buf, uint32_t len)
+{
+    ep &= 0x7fu;                     /* the direction bit is not part of the number */
+    if (ep >= DWC2_EP_MAX)
+        return;
+    if (len > sizeof d.tx[ep])
+        len = sizeof d.tx[ep];
+    memcpy(d.tx[ep], buf, len);
+    d.tx_len[ep] = len;
+    d.stalled = 0;
+    d.iep[ep][EPI_TSIZ] = len;                  /* DIEPTSIZ, as a driver would set it */
+    d.iep[ep][EPI_INT] |= EPINT_XFERCOMP;
+    if (!len)
+        d.iep[ep][EPI_INT] |= EPINT_TXFEMP;
+    set_int(GINT_IEPINT);
+}
+
+int dwc2_device_take_out(uint8_t ep, uint8_t *buf, uint32_t cap, uint32_t *len)
+{
+    struct pkt *p;
+    if (d.rx_head == d.rx_tail || d.rxq[d.rx_head].psts != PKTSTS_OUT_DATA ||
+        (d.rxq[d.rx_head].ep & 0x7fu) != (ep & 0x7fu))
+        return 0;
+    if (!pkt_pop(&p))
+        return 0;
+    *len = p->len < cap ? p->len : cap;
+    memcpy(buf, p->data, *len);
+    d.rx_popped = 0;
+    return 1;
+}
+
+void dwc2_device_status(void)
+{
+    d.tx_len[0] = 0;
+    d.stalled = 0;                       /* the status stage clears a stall */
+}
+
+void dwc2_device_stall(void) { d.stalled = 1; }
+
+unsigned dwc2_device_in_pending(uint8_t ep)
+{
+    ep &= 0x7fu;
+    return ep < DWC2_EP_MAX ? d.tx_len[ep] : 0;
+}
+
+/* --- the host's view --- */
+
+void dwc2_host_bus_reset(void)
+{
+    d.address = 0;
+    d.configured = 0;
+    d.rx_head = d.rx_tail = 0;
+    d.rx_popped = 0;
+    memset(d.tx_len, 0, sizeof d.tx_len);
+    set_int(GINT_USBRST | GINT_ENUMDNE);
+}
+
+void dwc2_host_connect(int on)
+{
+    d.host_present = on;
+    d.connected = on;
+    if (on) {
+        d.core[R_DCTL / 4] &= ~1u;
+        set_int(GINT_ENUMDNE);
+    }
+}
+
+/* One step of the device function; it stays out once the guest owns the core. */
+void dwc2_device_service(void)
+{
+    extern void usb_classic_service(void);
+    if (d.claimed || !d.connected)
+        return;
+    usb_classic_service();
+}
+
+int dwc2_host_configured(void) { return d.configured; }
+/* The buffer the guest armed for an OUT endpoint: the bytes the host offers go
+ * there, so this is also where a command block the guest has not executed can
+ * be read back from guest memory. */
+uint32_t dwc2_device_out_dma(uint8_t ep)
+{
+    ep &= 0x7fu;
+    return ep < DWC2_EP_MAX ? d.oep[ep][EPI_DMA] : 0;
+}
+/* How many times the guest has armed an OUT endpoint's receive buffer. */
+unsigned dwc2_device_out_arms(uint8_t ep)
+{
+    ep &= 0x7fu;
+    return ep < DWC2_EP_MAX ? d.oep_arms[ep] : 0;
+}
+/* 1 when the guest's stack has stalled the control endpoint (DIEPCTL/DOEPCTL
+ * STALL). A stall is a deliberate answer -- the device refusing a request --
+ * and a host completes the request on it instead of waiting for data. */
+int dwc2_host_stalled(uint8_t ep)
+{
+    ep &= 0x7fu;
+    if (ep >= DWC2_EP_MAX)
+        return d.stalled;
+    return d.stalled || (d.iep[ep][EPI_CTL] & (1u << 21)) ||
+           (d.oep[ep][EPI_CTL] & (1u << 21));
+}
+void dwc2_host_set_configured(int on) { d.configured = on; }
+
+/* Deliver a setup packet and let the device function answer it. A setup packet
+ * clears the control endpoint's error state, as the core does. */
+static void host_setup(const uint8_t setup[8])
+{
+    d.stalled = 0;
+    pkt_push(0, 0, PKTSTS_SETUP, setup, 8);
+    dwc2_device_service();
+}
+
+/* The data stage of a control read: the device's reply is drained in packets of
+ * the control endpoint size, then the host completes the status stage. */
+static int control_in(uint16_t wLength, uint8_t *in, uint32_t in_len)
+{
+    uint32_t got = 0;
+    while (got < wLength && got < d.tx_len[0]) {
+        uint32_t n = d.tx_len[0] - got;
+        if (n > (uint32_t)wLength - got)
+            n = (uint32_t)wLength - got;
+        if (n > DWC2_CTRL_MPS)
+            n = DWC2_CTRL_MPS;
+        if (got + n <= in_len)
+            memcpy(in + got, d.tx[0] + got, n);
+        got += n;
+        if (n < DWC2_CTRL_MPS)
+            break;
+    }
+    if (in_len < got)
+        got = in_len;
+    dwc2_device_status();                    /* status stage: host OUT, zero length */
+    return d.stalled ? -1 : (int)got;
+}
+
+int dwc2_host_control(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue,
+                      uint16_t wIndex, uint16_t wLength,
+                      const uint8_t *out, uint32_t out_len,
+                      uint8_t *in, uint32_t in_len)
+{
+    uint8_t setup[8];
+    uint32_t i;
+
+    setup[0] = bmRequestType;
+    setup[1] = bRequest;
+    setup[2] = (uint8_t)wValue;
+    setup[3] = (uint8_t)(wValue >> 8);
+    setup[4] = (uint8_t)wIndex;
+    setup[5] = (uint8_t)(wIndex >> 8);
+    setup[6] = (uint8_t)wLength;
+    setup[7] = (uint8_t)(wLength >> 8);
+    host_setup(setup);
+    if (d.stalled)
+        return -1;
+
+    if (bmRequestType & 0x80)
+        return control_in(wLength, in, in_len);
+
+    for (i = 0; i < out_len; i += DWC2_PKT_MAX) {
+        uint32_t n = out_len - i < DWC2_PKT_MAX ? out_len - i : DWC2_PKT_MAX;
+        pkt_push(0, 1, PKTSTS_OUT_DATA, out + i, n);
+        dwc2_device_service();
+        if (d.stalled)
+            return -1;
+    }
+    dwc2_device_status();                    /* status stage: host IN, zero length */
+    return d.stalled ? -1 : (int)out_len;
+}
+
+int dwc2_host_bulk_out(uint8_t ep, const uint8_t *buf, uint32_t len)
+{
+    uint32_t i;
+
+    ep &= 0x7fu;
+    if (ep >= DWC2_EP_MAX)
+        return 0;
+    /* An OUT token that arrives before the device has armed the endpoint with a
+     * buffer is NAKed, and the host offers the packet again: that is the bus
+     * protocol, and it is not the same as dropping it into the receive FIFO.
+     * A DMA-mode driver never reads that FIFO, so a command queued there is a
+     * command it will never execute -- a device that answers the first command
+     * and then goes quiet looks exactly like one whose stack stopped. */
+    if (dma_enabled() && !(d.oep[ep][EPI_CTL] & EPCTL_EPENA))
+        return -1;
+    for (i = 0; i < len; i += DWC2_PKT_MAX) {
+        uint32_t n = len - i < DWC2_PKT_MAX ? len - i : DWC2_PKT_MAX;
+        pkt_push(ep, 1, PKTSTS_OUT_DATA, buf + i, n);
+        dwc2_device_service();
+        if (d.stalled)
+            return 0;
+    }
+    return 1;
+}
+
+int dwc2_host_bulk_in(uint8_t ep, uint8_t *buf, uint32_t cap, uint32_t *got)
+{
+    uint32_t n;
+    ep &= 0x7fu;
+    if (ep >= DWC2_EP_MAX)
+        return 0;
+    n = d.tx_len[ep];
+    if (n > cap)
+        n = cap;
+    memcpy(buf, d.tx[ep], n);
+    memmove(d.tx[ep], d.tx[ep] + n, d.tx_len[ep] - n);
+    d.tx_len[ep] -= n;
+    *got = n;
+    if (n) {
+        /* The endpoint transfer completes on the host's IN token that takes its
+         * last byte, not when the core fetched the bytes into the FIFO: the
+         * core subtracts what left from DIEPTSIZ, and when the count reaches
+         * zero it raises XFERCOMP and disables the endpoint. The guest's driver
+         * turns that interrupt into the transfer's callback, so a core that
+         * only fills the FIFO leaves every bulk IN running for ever -- a
+         * command executed and its answer never announced. */
+        uint32_t tsiz = d.iep[ep][EPI_TSIZ];
+        uint32_t left = tsiz & 0x7ffffu;
+
+        left = left > n ? left - n : 0;
+        d.iep[ep][EPI_TSIZ] = (tsiz & ~0x7ffffu) | left;
+        if (left == 0) {
+            d.iep[ep][EPI_INT] |= EPINT_XFERCOMP;
+            d.iep[ep][EPI_CTL] &= ~EPCTL_EPENA;
+        }
+    }
+    dwc2_device_service();      /* the IN token pulls the next packet */
+    return (int)n;
+}

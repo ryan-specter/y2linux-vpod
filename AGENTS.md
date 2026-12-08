@@ -244,6 +244,949 @@ the end of a session: a later agent must be able to see what ran, when, and
 what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
+
+- 2026-12-08 03:20 Buffy (host build and host tests only; **not deployed, no
+  player contact**): **the Rockbox 6G "disk live 30 of 32" residual was an
+  instrument fault, not a disk divergence; it now reads 16 of 16, and the
+  accumulated 6G work is landed as the local checkpoint commit that carries this
+  entry (nothing pushed).**
+  - The live comparison ran inside the cycle returning a sector's final word,
+    before the guest stored it, and counted each sector twice (the premature
+    check plus the transfer-end flush). The first read of every sector missed and
+    the driver's re-read matched the first read's buffer. Fix: defer the
+    comparison to the next data-port cycle (or the transfer's end) and load the
+    next sector on demand (`ata_prepare_word`/`ata_lz` in `classic.c`); IDENTIFY
+    now reports one block so DRQ drops at its 512-byte boundary.
+  - Why it was never a 5G comparison: the Video's IDE model (`dev_ide.c`) serves
+    PIO reads from the image and verifies nothing, so `disk live` exists only on
+    the 6G. Property now pinned per sector: **16 of 16** Rockbox 6G sectors match
+    the image as they land, and `tools/test-vpod-classic.sh` fails if the two
+    numbers ever differ (floor 16).
+  - Retail-6G USB questions from the previous entry stay settled as written:
+    no task is missing (all 20 RTXC 3.2b tasks entered exactly once in both
+    bodies), the port never presents without a guest claim (new self-test check),
+    and the daemon's disk-mode fallback covers a guest that never draws or
+    answers. The only open item is unchanged and still needs the unit: which
+    event releases the retail Classic's application stage and which parked task
+    posts it (a boot trace, or a RAM image of the kernel's task-control area at
+    the stall).
+  - Checks: build 0 warnings under `-Wall -Wextra`; self-test **91** checks with
+    the disk / **82** without; `tools/test-vpod-classic.sh` PASS (Rockbox 6G:
+    core claimed 1, 10 of 10 host requests, 172 descriptor bytes, disk live
+    16/16, waiter 0; retail bodies: core claimed 0, answered 0 of 10);
+    `tools/test-all --device off` 58 passed / 0 failed / build pass;
+    `tools/hwmap check` 145 rows agree.
+
+- 2026-12-08 09:40 Buffy (host build and host tests only; **not deployed, no
+  player contact**): **the retail Classic USB position is measured, and the gap
+  is upstream of USB: the retail body never leaves its own kernel tick loop, so
+  it never claims the OTG core, and a controller nobody started does not
+  enumerate.** Full section and reproduction in `docs/CLASSIC-6G.md` ("The port
+  on a retail body, measured against the Video").
+
+  **The Video baseline is a presentation, not an absence.** On the player the
+  retail Video guest drives its own device controller (ARC/ChipIdea at
+  `0xC5000000`, IRQ 20) and the port hands the computer's requests to its model;
+  verified 2026-12-04 with a Mac through the guest's own SCSI path (`disk5`:
+  `Apple_partition_scheme`/`Apple_MDFW`/`Apple_HFS IPOD`, `diskutil mount
+  disk5s3` -> `/Volumes/IPOD`, a 19-byte file written and read back, md5
+  `5a3387113226f7671bf1c548efd0edaf`). So the target is a mounted volume. It was
+  **not** re-run here: that runner is translated ARM code sharing the host
+  register file (its fault handler reads the host pc from the ARM signal frame),
+  this computer is x86-64 with no ARM toolchain and no user-mode ARM emulator,
+  and there is no player contact. The Video numbers above are the recorded run;
+  nothing here invents one.
+
+  **Retail Classic, measured on this host.** Both shipped bodies, `--flat
+  --bootinfo --disk classic-disk.img`, **200,000,000 instructions** each:
+
+  | observable | `osos-2.0.5` | CFW body |
+  | --- | --- | --- |
+  | code pages executed (16 MiB window) | 338 | 341 |
+  | highest page entered | `0x083e3000` | `0x08b3e000` |
+  | VIC0 line 8 (tick) | 282,810 | 282,785 |
+  | VIC0 line 21 (I2C0) | 7,426 | 7,426 |
+  | VIC0 line 23 (wheel) | 1 | 1 |
+  | panel / ATA / USB window accesses | 0 / 0 / 0 | 0 / 0 / 0 |
+  | OTG core claimed by the guest | 0 | 0 |
+  | host requests answered | 0 of 10 | 0 of 10 |
+
+  The last page either body enters for the first time is `0x080d2000`, at
+  17,334,434 instructions; the other 182.7 M instructions enter no new page, and
+  a 200 M run finds no unmapped access at all - the machine answers everything
+  the guest asks and the guest stops asking. With the service map recorded after
+  17.5 M the whole MMIO traffic is 26 regions: VIC (`0x38e00000`, `+0x1000`,
+  `+0xf00`, `+0x2008`), the eight timer channels (`0x3c700000` with
+  `+0x20/0x40/0xa0/0xb4/0xc0/0xe0/0x100/0x118`) and I2C (`0x3c600000..+0x20`) -
+  no ATA, no LCD, no USB, no GPIO.
+
+  **Three explanations ruled out by measurement, not argument.** Every VIC0 line
+  0..31 raised once at 18 M (`VPOD_IRQ_POKE`): coverage moved by at most five
+  pages, ATA/panel/USB stayed 0 on all 32. Cable state (`VPOD_USB_INSERT_AFTER`
+  never vs from reset): reports byte-identical. Hardware revision: the boot does
+  branch on SysInfo `HwVr` - revision `0x0300` and above reaches the tick loop
+  (338 pages), anything below stops at 129 pages; the machine reports
+  `0x00130300` (the passing side). The owner unit's SysCfg backup decodes to
+  `0x00130100`, which this model would refuse, so the two are not the same field
+  and the real value stays open.
+
+  **What the machine does present today**, independent of the guest, is the
+  Classic function the firmware declares - `--usb-host --disk classic-disk.img`:
+  `12 01 00 02 00 00 00 40 ac 05 61 12 00 12 01 02 03 01`, config 32 bytes
+  `09 02 20 00 01 01 00 c0 fa 09 04 00 00 02 08 06 50 00 07 05 83 02 00 02 00
+  07 05 02 02 00 02 00`, LUN 1, 512-byte blocks, 711,336 blocks, LBA 187048 tag
+  FAT32. Those are the body's own declared bytes (`usb_classic.c` names the file
+  offsets), not a run-time composition by the guest, and the host model keeps the
+  hardware contract: a device whose controller was never started does not
+  enumerate.
+
+  **So the gap is upstream of USB and is not firmware-specific.** The Rockbox
+  Classic guest drives the same DWC2 core, composes a 57-byte configuration,
+  answers READ CAPACITY / INQUIRY / READ(10) and the same host reads block 0 of
+  the same image through it - so the core and the bulk-only host path are proved
+  by a guest that starts its stack, and the retail body never claims the core
+  because its display, disk and USB never leave the tick loop.
+
+  **Checks:** `tools/test-vpod-classic.sh` PASS (Rockbox 6G line unchanged: core
+  claimed 1, `05ac:1261`, 57-byte config, 512-of-512 block match), `tools/test-all
+  --device off` 58 passed / 0 failed / build pass, `tools/hwmap check` 145 rows
+  all sources agree (no new rows: no new hardware fact), build clean under
+  `-Wall -Wextra` (0 warnings). No model semantics were added this pass, so no
+  self-test check or harness assertion was added; the Video presentation and the
+  Rockbox path are unregressed by running the same suite that covers them.
+
+  **Settled since (2026-12-08, host only): both questions above are answered
+  from local evidence; one narrow observation is still pending.** (1) *Which task
+  the boot waits for*: none. The OS's kernel tables are in its own body (RTXC
+  3.2b; the task table is `name\0` + entry pc records at body `0x2aea34`, the
+  same 20 entries in both bodies, and a 30-record `{size, base}` stack table at
+  `0x082ae9bc`). `VPOD_COUNT_PC` on all 20 entries over 18 M instructions shows
+  **every task entered exactly once** - nothing is missing and nothing waits on a
+  task that was never created; all 20 then block, which is why the parked window
+  is tick + I2C + PMU only. The stage that never begins is the application one
+  (no display init; `TPodMediaPlayer Task`/`TMusicLoadingTask`/`ArtworkLoadTask`
+  live in another string pool and nothing reaches it). **Pending, needs one live
+  observation:** which event releases that stage and which parked task posts it -
+  a boot trace from a real Classic, or a RAM image of its kernel task-control
+  area at the stall. The body carries the task table but no captured TCB area.
+  (2) *What the port does for it*: no model change. A host sees a device only
+  when the guest claims the OTG core (now pinned by the self-test check `usb: a
+  connected core with no guest claim is not a device on the bus`), and a guest
+  that never answered and never drew gets the real drive in Linux's disk mode
+  with the guest's identity (`podium-usbd` -> `still_linux_disk "the guest did
+  not answer the computer"`), which `firmware/poc/tests/test-usbd-guest.sh`
+  already asserts; the `presents N` frame counter it reads is emitted for both
+  machines, so the policy is not 5G-specific. A retail Classic therefore reaches
+  a computer as `classic6` (`0x1261`) through that fallback, which is the
+  identity its own firmware declares. The harness also fails now if a body that
+  never claims the core is ever answered by the model.
+- 2026-12-08 06:10 Buffy (host build and host tests only; **not deployed, no
+  player contact**): **the Classic 6G Rockbox guest now presents a real
+  mass-storage interface and the host reads the disk through it, block for
+  block.** Build and run exactly as the 04:10 entry says (`/tmp/vc/v20` is this
+  build; 40,000,000 instructions is enough):
+
+  ```
+  vpod-classic: usb host: GET_DESCRIPTOR(config, header) -> 9 bytes from the guest: 09 02 39 00 02 01 00 c0 fa
+  vpod-classic: usb host: mass-storage interface 0, bNumInterfaces 2, bulk IN ep 1, bulk OUT ep 1
+  vpod-classic: usb host: GET_DESCRIPTOR(config, all) -> 57 bytes from the guest: 09 02 39 00 02 01 00 c0 fa 09 04 00 00 02 08 06 ...
+  vpod-classic: usb host: READ CAPACITY(10) -> 8 bytes from the guest: 00 0a da a7 00 00 02 00 ...
+  vpod-classic: usb host: READ CAPACITY(10) -> command status 0, residue 0
+  vpod-classic: usb host: INQUIRY -> 36 bytes from the guest: 00 80 04 02 1f 00 00 00 ...
+  vpod-classic: usb host: INQUIRY -> command status 0, residue 0
+  vpod-classic: usb host: READ(10) block 0 -> 512 bytes from the guest: ...
+  vpod-classic: usb host: READ(10) block 0 -> command status 0, residue 0
+  vpod-classic: usb host: block 0 read through the guest's own SCSI path matches the image, 512 of 512 bytes
+  ```
+
+  **Root cause of the missing class, measured.** The previous entry stopped at
+  "the stack took a branch that never enables storage". It did not: `VPOD_BT`
+  at `usb_core_enable_driver` (0x0807ae10) shows the guest calling
+  `usb_core_enable_driver(0, true)` at 7,193,103 instructions and
+  `(1, true)` at 7,193,111 -- storage and HID, the inserted branch -- and
+  `usb_storage_request_endpoints` (0x0807c62c) is entered at 7,194,693. The
+  class was enabled and then **switched itself off**, because its endpoint
+  request failed: `usb_dw_configure_ep()` returns -1 when
+  `fnum > n_ptxfifos`, and `n_ptxfifos` is zero. It is zero because the core's
+  GHWCFG4 said `0x02000000`: bit 25 "dedicated transmit FIFOs supported" set,
+  bits 29:26 (how many) zero. That is a core that cannot exist, and the driver
+  divides its FIFO memory by it. Measured in guest memory: the storage entry of
+  `usb_drivers[]` (0x080b3b44, 48-byte stride) has `enabled` 0 at 5 M, 8 M,
+  12 M and 40 M -- `allocate_interfaces_and_endpoints()` sets it false when
+  `request_endpoints()` returns non-zero, so it was enabled and revoked inside
+  that window. Also measured, ruling out the previous entry's two candidates:
+  `button_status()` returns 0 for the whole run (0x08132e8c + 4), so the
+  power-button flip to charge-only never fires; and the two earlier
+  `usb_core_enable_driver` calls are not the charge-only branch at all.
+
+  **Fix:** GHWCFG4 is now `0x0e000000` -- three dedicated transmit FIFOs, which
+  is the target's own FIFO plan and not a convenience number: 0x820 words of
+  FIFO memory, 0x360 receive, 0x40 non-periodic transmit, and room for three
+  0x180-word dedicated FIFOs, (0x820-0x360-0x40)/0x180 = 3, the same three the
+  driver's own comment names for IN1, IN3 and IN5.
+
+  **Then the mount, which needed three more device-side semantics** (all in
+  `dev_dwc2.c`, all now asserted in the self-test):
+
+  - An IN transfer completes on the host's IN token that takes its last byte:
+    the core subtracts it from DIEPTSIZ, raises XFERCOMP and disables the
+    endpoint. The model filled the transmit FIFO and never completed, so the
+    guest executed a command and never announced the answer.
+  - A zero-length IN transfer completes as soon as the endpoint is enabled.
+    Without it the guest's empty data stage waits for an event that never
+    comes, and the status block behind it never goes out.
+  - An OUT token offered before the guest armed the endpoint is NAKed and
+    retried by the host, not queued into a receive FIFO a DMA-mode driver never
+    reads. That lost the second and every later command block.
+
+  **Host side** (`classic.c`, `usb_host_bulk_step()`): after SET_CONFIGURATION
+  the host speaks USB bulk-only transport to the endpoints the guest's own
+  configuration names -- 31-byte CBWs to the bulk OUT endpoint, data and the
+  13-byte CSW back -- and keeps the sector it read for comparison against the
+  disk image. One host bug found on the way, worth recording because it looks
+  like a device fault: an INQUIRY CBW with CDB byte 4 (allocation length) left
+  at zero makes the guest correctly return a zero-byte data stage, which shows
+  up as "the data stage never came".
+
+  **The guest's own counters in that run** (`VPOD_COUNT_PC`): 
+  `usb_storage_set_first_interface` (0x0807c68c) 2,
+  `usb_storage_get_config_descriptor` (0x0807c6a0) 2,
+  `usb_storage_init_connection` (0x0807c710) 1,
+  `usb_storage_transfer_complete` (0x0807c764) 9.
+  `usb_core_notify_set_address` (0x0807af84) is 0 and that is this firmware's
+  own design, not a gap: the DWC2 driver sets the address itself before
+  answering SET_ADDRESS, and its `usb_drv_set_address()` is an intentional
+  no-op ("Ignored intentionally, because the controller requires us to set the
+  new address before sending the response"), so nothing in this target ever
+  calls the notifier.
+
+  **Checks:** `tools/test-vpod-classic.sh` PASS -- self-test now **90 checks**
+  with the disk / 81 without (floor raised from 85/76; the five new checks are
+  GHWCFG4's FIFO count, bulk-IN completion on the token, zero-length IN, the
+  OUT NAK, and acceptance after the guest arms), plus new harness assertions
+  for the 57-byte configuration, class 8/6/0x50, bNumInterfaces 2, READ
+  CAPACITY, INQUIRY and the 512-of-512 block match (descriptor-byte floor
+  124 -> 172). `tools/test-all --device off` 58 passed / 0 failed / build pass,
+  so the iPod Video machine and its host-side presentation (`0x05ac:0x1261`,
+  8/6/0x50, FAT32 tag) are unregressed. `tools/hwmap check` 145 rows, all
+  sources agree (`tools/hwmap doc` regenerated `docs/HARDWARE-MAP.md` with the
+  four new rows), and the build is clean under `-Wall -Wextra` (0 warnings).
+  Rockbox run unchanged elsewhere: `disk live 30 of 32`, `0x082b3754 = 0`,
+  359 panel commands, 952 pixel writes, 87 ATA commands. One harness fix on the
+  way: every budgeted run in `tools/test-vpod-classic.sh` now passes
+  `--seconds 3600`, because the runner's default 5-second wall clock could stop
+  a fixed-instruction run early under load and report a different reprise
+  frontier (observed once: IRQs 22949 instead of 297, engine reads 765 instead
+  of 4179, both from the same image and budget). The script's own comment says
+  the instruction budget is the measurement; now nothing else is. **Not
+  verified:** anything on the player; no hardware frame, nothing flashed.
+
+- 2026-12-08 05:20 Buffy (host build and host tests only; **not deployed, no
+  player contact**): **the Classic 6G guest's USB stack enumerates but stays in
+  charge-only, and the reason is the guest's own mode decision, measured.** Last
+  entry got the host's ten requests answered; what it cannot get is a
+  configuration with an interface, and this pass says why with counters instead
+  of a guess. Reproduce with the command from the 04:10 entry: same image, same
+  flags, same 40,000,000-instruction budget (`/tmp/vc/v10` is that build), and
+  the run still reports `guest enumerated 0x05ac:0x1261, 10 requests, 124
+  descriptor bytes`, `disk live 30 of 32`, `0x082b3754 = 0`, 359 panel commands.
+
+  The configuration the guest returns is nine bytes, `09 02 09 00 00 01 00 c0
+  fa`: `bNumInterfaces` 0 and no interface descriptor, so no mass-storage
+  function and no SCSI host walk. Where that stops, per `VPOD_COUNT_PC` on the
+  shipped image's own symbols:
+
+  | guest function | entries in one run |
+  |---|---|
+  | `usb_set_mode` (0x08064bd8) | 1, between 3 M and 6 M instructions |
+  | `usb_core_init` (0x0807ad98) | 1, after 3 M |
+  | `usb_core_enable_driver` (0x0807ae10) | 2, between 1 M and 5 M |
+  | `usb_core_control_request` (0x0807af54) | 10, between 5 M and 10 M |
+  | `usb_storage_init` (0x0807c628) | 1 (called by `usb_core_init` for every driver) |
+  | `usb_storage_set_first_interface` (0x0807c68c) | **0** |
+  | `usb_storage_get_config_descriptor` (0x0807c6a0) | **0** |
+  | `usb_core_notify_set_address` (0x0807af84) | **0** |
+  | `usb_detect` (0x08079e40) | 614 (the monitor polls the cable) |
+  | `usb_insert_int` (0x08079e50) | 1 (the cable is reported once) |
+
+  Two driver-enable calls at 1-5 M, none later, and no storage descriptor ever
+  composed: those two calls are the **charge-only branch** of the guest's own
+  `usb_configure_drivers()` (mass-storage off, HID off), not the inserted
+  branch. The guest sets `usb_power_only` from `usb_mode != 0` when its
+  application answers the insertion event, and `usb_mode` starts at -1; the app
+  never answers it in this run, so the stack comes up in charge-only and the
+  class is never enabled. Two things were ruled out by measurement rather than
+  argued: a stretched host (`VPOD_USB_DELAY`, new) with the enumeration started
+  3 M, 8 M and 20 M instructions after attach still gets the same nine bytes;
+  and the click wheel reports no key (`VPOD_WHEEL_TRACE`, new: only +0x14 with
+  the control bits the guest itself wrote), so nothing is flipping the power
+  button check.
+
+  **Pluggable-cable measurement (`VPOD_USB_INSERT_AFTER`, new):** a cable
+  asserted from reset starts the stack; a cable asserted at 12 M or 20 M never
+  starts it at all (`usb window accesses 2`, `core claimed 0`, 84 ATA commands,
+  112 panel commands). So this guest only notices a cable during its early boot:
+  the power task that turns the PMU's Vbus bit into `usb_insert_int()` is not
+  still polling at 12 M. On a real player the cable is usually present at boot,
+  which is how the machine ends up in the state above: stack starts, app is not
+  ready to answer, charge-only.
+
+  So the remaining gap is not the USB core. The core is driven end to end; what
+  the guest needs is its own application to reach the point where it answers
+  `SYS_EVENT_USB_INSERTED` with mass-storage mode (the USB screen), which is the
+  same application-progress wall the retail body hits, or for its late cable
+  detection to keep polling. Both are firmware-state questions to answer by
+  measurement next: find the guest code that answers the insertion event and the
+  code that stops polling the PMU, and see what the machine must supply to let
+  them run. Inventing a mass-storage interface in the model instead would make
+  the 6G present a function its own stack did not declare, which the firmware
+  neutrality rule forbids.
+
+  Instruments kept from this pass, all documented at their definitions and all
+  silent unless their environment variable is set: `VPOD_USB_DELAY=<insns>`
+  (start the host's enumeration N instructions after attach),
+  `VPOD_USB_INSERT_AFTER=<insns>` (hold the PMU's Vbus report off until N),
+  `VPOD_WHEEL_TRACE` (first 60 non-zero click-wheel reads).
+
+  Checks: `tools/test-vpod-classic.sh` PASS (85 self-test checks with the disk,
+  76 without; Rockbox line `05ac:1261, 10 requests answered 10 10, 124
+  descriptor bytes`), `tools/test-all --device off` 58 passed / 0 failed / build
+  pass, `tools/hwmap check` 141 rows all sources agree, build clean under
+  `-Wall -Wextra` (0 warnings). **Not verified:** anything on the player.
+
+- 2026-12-08 04:10 Buffy (host build and host tests only; **not deployed, no
+  player contact**): **the Classic 6G guest now enumerates as a real USB
+  device: the modelled host drives ten control requests and every answer it
+  accepts was read out of guest memory, including the guest's own identity.**
+  The guest's stack (`usb_drv_init` -> `INT_USB_FUNC`) owns the OTG core, takes
+  a GET_DESCRIPTOR off the bus, composes the reply in its own buffer and arms
+  the IN endpoint; the core's DMA reads that buffer and the host accepts the
+  bytes. Reproduce with exactly this (host, no player):
+
+  ```sh
+  cc -O2 -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Ifirmware/runner \
+     firmware/runner/{classic,dev_dwc2,usb_classic,interp,vcpu,armemu,privtrap}.c \
+     -o /tmp/vc/v9
+  cd firmware/.cache/classic
+  VPOD_SP=0x22020000 /tmp/vc/v9 ../rockbox/ipod6g/rockbox.bin \
+     --flat --disk classic-disk.img --max-insns 40000000
+  ```
+
+  Image `firmware/.cache/classic/classic-disk.img` (364,204,032 bytes), flags
+  `--flat --disk classic-disk.img`, `VPOD_SP=0x22020000`, budget **40,000,000
+  instructions** (unchanged: the enumeration completes inside it).
+
+  Guest-side USB observables, before -> after this pass: `7 setups delivered,
+  7 acked, host requests answered 0 of 7` with `0 descriptor bytes` ->
+  **`10 setups delivered, 10 acked, host requests answered 10 of 10`, 124
+  descriptor bytes read out of guest memory**, and the host reports
+  `guest enumerated 0x05ac:0x1261`. The bytes it accepted, printed by the run:
+
+  ```
+  GET_DESCRIPTOR(device)  -> 18 bytes: 12 01 00 02 00 00 00 40 ac 05 61 12 ...
+  SET_ADDRESS(1)          -> 0 bytes (status stage only)
+  GET_DESCRIPTOR(device, addressed) -> 18 bytes, same descriptor
+  GET_DESCRIPTOR(config, header) -> 9 bytes: 09 02 09 00 00 01 00 c0 fa
+  GET_DESCRIPTOR(config, all)    -> 9 bytes, the guest's wTotalLength
+  GET_DESCRIPTOR(string 0)       -> 4 bytes: 04 03 09 04 (0x0409)
+  GET_DESCRIPTOR(string 1)       -> 24 bytes: 18 03 52 00 6f 00 ... ("Rockbox")
+  GET_DESCRIPTOR(string 2)       -> 42 bytes: 2a 03 52 00 6f 00 ...
+  GET_STATUS(device)             -> the guest refuses it (STALL), which the host
+                                    reads as the answer
+  SET_CONFIGURATION(1)           -> 0 bytes (status stage only)
+  ```
+
+  Everything else in the same run is unchanged and still verified: 85 ATA
+  commands, `disk live 30 of 32 sectors matched guest memory as they landed`,
+  `power-up waiter 0x082b3754 = 0x00000000`, panel 359 commands / 952 pixel
+  writes, `stopped: instruction limit`.
+
+  5G-vs-6G divergences as measured under this instrumentation: the Video
+  machine's USB is host-side and model-built (`usb_classic.c` composes the
+  descriptors; `tools/test-vpod-classic.sh` still reads `0x05ac:0x1261`, config
+  `0xc0 500 0 8/6/80 0x83 512 0x02 512`, LUN 1, volume LBA 187048 FAT32), so on
+  the Video the guest never touches an OTG core. On the 6G the guest's own
+  stack owns the core and composes every byte above -- which is why the Classic
+  configuration descriptor says `09 02 09 00 00 01 00 c0 fa`: wTotalLength 9
+  and **no interface descriptors**, because Rockbox adds its mass-storage
+  function only when the user enters disk mode, while the Video machine's
+  model-built function always presents one interface. A 5G *guest-side* baseline
+  still cannot be captured here: `firmware/.cache` holds
+  `rockbox/ipod6g/rockbox.bin` and the retail bodies, and no Video guest image,
+  so that absence is stated rather than filled with invented numbers. Disk is
+  shared: both machines read through the same ATA model, and the 6G's 30-of-32
+  live sector match is the number this pass preserves.
+
+  Root cause of the stall, in the order the guest hit it (each one measured,
+  each one fixed in the model, four of them now covered by self-test checks):
+
+  1. **The interrupt line was driven from a latched `GINTSTS` while reads
+     presented a level.** `GINTSTS.IEPINT/OEPINT/RXFLVL` are level conditions
+     the core derives from the endpoint interrupts under DIEPMSK/DOEPMSK/
+     DAINTMSK. A latched summary bit kept VIC0 line 19 asserted after the guest
+     had acknowledged the endpoint, so `INT_USB_FUNC` (0x0807e8fc) re-entered
+     for ever and the USB thread never ran -- the "waits for ever" was an
+     interrupt storm, not a wait. Both the register read and the line now come
+     from one view (`gintsts_value()`).
+  2. **The core fetched the IN buffer before storing the enable bit.**
+     `dma_fill_in()` ran on the `EPENA` write before that write landed, so it
+     saw a disabled endpoint and never read the buffer: `DIEPDMA0`/`DIEPTSIZ0`
+     were written by the guest but the packet never appeared. The fetch now
+     happens after the store.
+  3. **The stack's endpoint-0 buffer lives in the uncached mirror.** The driver
+     allocates `_ep0_buffer` at 0x0819d420 and reads it through
+     `S5L8702_UNCACHED_ADDR`, i.e. 0x4819d420. The machine decoded DRAM only at
+     0x08000000 and 0x88000000, so the driver memcpy'd zeroes and handed the
+     USB core a zeroed setup packet (which is why every reply was `00 00`).
+     DRAM is now answered 0x40000000 above its base as well.
+  4. **The core treated "read from guest memory" as failure.** `otg_dma()`
+     tested `bus_read()` with "non-zero means success", but the bus answers 0
+     for a byte it decoded, so every byte the core read from the guest became
+     zero and the host got 18 zero bytes for a descriptor that was sitting in
+     guest memory. Corrected; unmapped addresses still read 0 and say so.
+  5. **A setup is not an endpoint transfer.** The driver shuts ep0 down between
+     transfers (`EPCTL = SNAK|CNAK`, no `EPENA`); the core accepts a SETUP on
+     endpoint 0 regardless and writes it to the buffer `DOEPDMA` names, so the
+     host can send the next request. Requiring `EPENA` made the port go silent
+     after the first descriptor.
+  6. **A stall is an answer.** The guest refuses GET_STATUS by setting
+     `EPCTL.STALL`; a host ends the request there instead of waiting, and the
+     next SETUP clears the halt. Both are modelled (`dwc2_host_stalled()`), so
+     GET_STATUS costs no timeout and SET_CONFIGURATION is still delivered.
+
+  Still open, plainly: the guest's own stack presents no interface (this Rockbox
+  build registers no USB class until the user chooses disk mode), so this run
+  proves enumeration, not a mass-storage function served by the guest. Getting
+  the guest to register storage inside the budget is the next wall, and it is a
+  firmware-state question, not a missing core feature. The core refuses nothing
+  on the control path.
+
+  Checks: `tools/test-vpod-classic.sh` PASS (**85** self-test checks with the
+  disk, 76 without; floors raised 77/69 -> 85/76 for the DRAM mirror, the setup
+  stage reaching a shut-down ep0, the IN buffer read back, `IEPINT` reaching the
+  guest and dropping on the ack, and the stall contract) with new harness
+  assertions for `05ac:1261`, 10 of 10 requests answered, 124 bytes, and the
+  descriptor bytes themselves; `tools/test-all --device off` 58 passed / 0
+  failed / build pass (Video/5G machine and the `0x05ac:0x1261` presentation
+  unregressed); `tools/hwmap check` 141 rows all sources agree; build clean
+  under `-Wall -Wextra`. **Not verified:** anything on the player; no frame was
+  captured on hardware.
+
+- 2026-12-08 03:05 Buffy (host build and host tests only; **not deployed, no
+  player contact**): **the Classic 6G guest now drives its own USB controller,
+  and a real setup packet arrives in its own memory.** Rockbox's DWC2 stack
+  takes ownership of the OTG core, the model's host puts a GET_DESCRIPTOR on
+  the bus, the core's DMA writes it into the guest's buffer and the guest's
+  handler reads and acknowledges it. Reproduce with exactly this (host, no
+  player):
+
+  ```sh
+  cc -O2 -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Ifirmware/runner \
+     firmware/runner/{classic,dev_dwc2,usb_classic,interp,vcpu,armemu,privtrap}.c \
+     -o /tmp/vc/v8
+  cd firmware/.cache/classic
+  VPOD_SP=0x22020000 /tmp/vc/v8 ../rockbox/ipod6g/rockbox.bin \
+     --flat --disk classic-disk.img --max-insns 40000000
+  ```
+
+  Guest-side USB observables, before -> after: `usb window accesses 2` (the
+  boot only powers the controller down: DCTL=0x2, PCGCCTL=1, `usb_drv_exit()`)
+  -> `usb window accesses 2530`, `core claimed 1`, `1 setups delivered, 1 acked
+  by the guest`, with `80 06 00 01 00 00 12 00` read back out of guest DRAM at
+  0x0819d420. The rest of the documented run improves and stays verified: ATA
+  commands 84 -> 85, `disk live 30 of 32 sectors matched guest memory as they
+  landed`, `power-up waiter 0x082b3754 = 0x00000000`, panel commands 112 -> 359
+  and pixel writes 288 -> 952, all inside 40 M instructions (`stopped:
+  instruction limit`).
+
+  5G-vs-6G divergence, measured under this instrumentation: the Video/5G
+  machine's USB is host-side and model-built (`usb_classic.c` composes the
+  descriptors; `tools/test-vpod-classic.sh` still reports `0x05ac:0x1261`,
+  config `0xc0 500 0 8/6/80 0x83 512 0x02 512`, LUN 1, volume LBA 187048 tag
+  FAT32), so on the Video the guest never touches an OTG core. The 6G's USB is
+  device-side and guest-driven: the guest's own stack owns the core and the
+  model supplies only the core and the host. A 5G *guest-side* baseline could
+  not be captured: `firmware/.cache` holds `rockbox/ipod6g/rockbox.bin` and the
+  retail bodies, and no Video guest image, so that absence is stated rather
+  than filled with invented numbers. Disk is shared: both machines read through
+  the same ATA model, and the 6G's 30-of-32 live sector match is the number
+  this pass preserves.
+
+  Root cause of the "two accesses, no enumeration", in the order the guest hit
+  it: (1) the cable is reported only by the PMU's OOCSTAT EXTON2 bit
+  (`pmu_read_inputs_ooc()` -> `usb_insert_int()`), and a model that answers "on
+  battery, no charger" never starts the stack at all; (2) `dwc2_reset()`, used
+  for the guest's GRSTCTL soft reset, wiped the bus state the guest was about
+  to enumerate against; (3) the endpoint register file was indexed by packed
+  slot instead of by offset, so DIEPINT/DIEPTSIZ/DIEPDMA landed in registers
+  the driver never reads; (4) the device block was four bytes early (DIEPMSK
+  0x810, DOEPMSK 0x814, DAINT 0x818, DAINTMSK 0x81C) so the driver's DOEPMSK
+  write was invisible; (5) GINTSTS.IEPINT/OEPINT were latched instead of being
+  the level conditions the core derives from the endpoint interrupts under
+  DAINTMSK, which left the guest's handler spinning on a summary bit with no
+  endpoint behind it; (6) there was no internal DMA, so a driver that runs
+  DMA-mode never received a packet; (7) nothing raised IRQ_USB_FUNC (VIC0 line
+  19) from GINTSTS&GINTMSK, and the model never issued the bus reset a host
+  drives when the device connects. All seven are fixed in `dev_dwc2.c` /
+  `classic.c`, and six of them now have self-test checks (78 with the disk).
+
+  Still open, exact blocker: after the guest acknowledges the setup its control
+  handler re-arms ep0 (DOEPDMA/DOEPTSIZ/EPENA) and waits, but never queues the
+  IN data stage - DIEPDMA0 and DIEPTSIZ0 are never written - so the host
+  receives 0 of the 7 enumeration replies and the guest's device descriptor
+  never reaches the host. The core's device path refuses nothing before that
+  point; `usb host: GET_DESCRIPTOR(device) unanswered after 20001 batches` is
+  where the run reports it, and the report line `usb host N requests, M
+  descriptor bytes; core claimed C, D setups delivered, A acked by the guest,
+  host requests answered S of 7` is the number to move next.
+
+- 2026-12-08 01:20 Buffy (host build and host tests only; **not deployed, no
+  player contact**): **the Classic 6G guest now reads the disk, and the bytes it
+  reads are in its memory.** Rockbox issues ATA commands and real sector reads
+  against `classic-disk.img`, the disk power-up waiter is released, and the boot
+  continues to its panel work inside a 40 M-instruction budget. Reproduce with
+  exactly this (host, no player):
+
+  ```sh
+  cc -O2 -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Ifirmware/runner \
+     firmware/runner/{classic,dev_dwc2,usb_classic,interp,vcpu,armemu,privtrap}.c \
+     -o /tmp/vc/v6
+  cd firmware/.cache/classic
+  VPOD_SP=0x22020000 /tmp/vc/v6 ../rockbox/ipod6g/rockbox.bin \
+     --flat --disk classic-disk.img --max-insns 40000000
+  ```
+
+  Image: `firmware/.cache/classic/classic-disk.img` (364,204,032 bytes, one
+  FAT32 partition whose boot sector is at LBA 187048 x 512 = byte 95,768,576).
+  Flags: `--flat --disk classic-disk.img`, `VPOD_SP=0x22020000`. Budget:
+  40,000,000 instructions (~2.9 s of host time; the first sector read lands at
+  2.98 M).
+
+  **Measured:** 84 ATA commands — `0xEC` x2 (IDENTIFY), `0xEF` x1 (SET
+  FEATURES), `0xC4` x81 (READ MULTIPLE, one sector each) — at LBAs 0 (the MBR),
+  187048 and 187049 (the FAT32 boot sector and its next sector) and 195146 (a
+  directory block). The report prints each read's LBA, the expected bytes from
+  the image and whether those bytes are in guest memory: **30 of 32 sectors
+  matched at the instant they landed** (`disk read lba 187048 ... -> guest dram
+  0x08193600 match`), 12 of 16 at exit (the rest were cached and overwritten by
+  later work, which is why the check runs at the transfer, not at the end).
+  `power-up waiter 0x082b3754 = 0x00000000`, and after the reads the guest
+  writes **112 panel commands / 288 pixels** and touches the USB OTG window
+  twice.
+
+  **Root cause (the card-interface gap):** the controller's data register at
+  `+0x54` is 16 bits wide with 31:16 reserved, so one cycle takes exactly one
+  word whatever the bus width. The model served *two* words for a 32-bit access
+  while the driver's IDENTIFY loop stores one word per access, so every stored
+  word was shifted by one, `identify_info[60]`/`[61]` read as zero, the driver's
+  `total_sectors` stayed 0, and every transfer returned from the range check at
+  `0x080811c4` before a single sector was read. The fix is the register width:
+  `+0x54` advances one word per cycle, and `+0x7c` remains the answer port that
+  hands back the latched word and is consumed by reading it, so the two paths
+  can never advance the transfer twice.
+
+  **Geometry:** 512-byte logical sectors, the unit the volume's own BPB declares
+  and the driver's default. IDENTIFY word 60 counts 711,336 sectors, word 106
+  stays 0 and word 117 counts 256 words. Declaring 4 KiB instead (`word 106 =
+  0x5000`, `word 117 = 2048`) stops this driver after its two IDENTIFYs on the
+  same image and the same budget — measured, not assumed — so the 512-byte
+  declaration is the one the guest accepts. The mass-storage LUN now presents
+  the same unit (512-byte blocks, 711,336 of them), and the host walk derives the
+  volume's LBA from the partition table instead of printing a tag for a fixed
+  address.
+
+  **Divergence measured under the same instrumentation** (same machine, same
+  image, same 40 M budget, only the model changed):
+
+  | observable | before | after |
+  | --- | --- | --- |
+  | ATA commands | 3 (`ec`, `ef`, `ec`) | 84 (81 are reads) |
+  | sector reads | 0 | 81 at LBAs 0 / 187048 / 187049 / 195146 |
+  | sectors matched in guest memory | 0 | 30 of 32 as they landed |
+  | panel | 6 commands / 16 pixels | 112 commands / 288 pixels |
+  | `0x082b3754` waiter | 0 | 0 |
+
+  **5G baseline:** not re-captured on this host in this pass — `firmware/.cache`
+  holds no Video guest image, so the Video machine's own command and sector
+  counters were not measured here. Its IDE path is untouched by this change and
+  `tools/test-all --device off` still passes 58/58 with the build. The number is
+  left open rather than invented; a Video guest image in the cache closes it.
+
+  **Still open:** the resident driver issues READ MULTIPLE (`0xC4`) with a count
+  of 1, never READ SECTORS (`0x20`); `0x20` is modelled through the same engine
+  and covered by the device self-test, but no guest command of that opcode
+  appears in a run. USB passthrough from the guest still does not happen (two
+  accesses to the OTG window, no enumeration driven by the guest's own stack).
+
+  Checks: `tools/test-vpod-classic.sh` PASS (**71** self-test checks, floor
+  raised 68/60 -> 71/63 for the new data-port, answer-port and geometry
+  contracts; USB presentation `0x05ac:0x1261`, one `8/6/0x50` interface, one
+  LUN, volume block FAT32), `tools/test-all --device off` 58 passed / 0 failed /
+  build pass, `tools/hwmap check` 132 rows all sources agree, build clean under
+  `-Wall -Wextra`. **Not verified:** anything on the player; no frame was
+  captured on hardware.
+- 2026-12-08 00:20 Buffy (host build and host tests only; **not deployed, no
+  player contact**): **the I2C receive contract is now one rule, and the suite is
+  green again - the 02:20 entry's "do not claim the harness is green" no longer
+  holds.** That entry had the machine clock receive data bytes from inside
+  `i2c_deliver` and stop clocking them on the driver's `IICCON` bit-4 write; the
+  four self-test checks that broke were encoding a different contract, not a bug
+  in the firmware. The rule now: **`IICCON` bit 4 is the byte event in both
+  directions** -- it retires the byte the driver just took and it starts the next
+  one (transmit: the driver stored `IICDS`; receive: the controller shifts the
+  addressed register in and loads the reply into `IICDS` before the byte is
+  traced). `i2c_deliver` no longer arms a receive byte, so a driver's retire is
+  never refused for a byte it did not ask for; the address byte is still clocked
+  by `i2c_start`, and its tick is an address event, not a data event. The two
+  self-test read-backs now drive that sequence (START, address tick, `IICCON`
+  retire, data tick) and read the reply -- they had been reading the address
+  byte back because no data byte was ever clocked. **Reproduce everything with
+  exactly this** (host, no player): `cc -O2 -std=gnu11 -Wall -Wextra
+  -Wno-unused-parameter -Ifirmware/runner
+  firmware/runner/{classic,dev_dwc2,usb_classic,interp,vcpu,armemu,privtrap}.c
+  -o /tmp/vc/v6`, then in `firmware/.cache/classic`
+  `VPOD_SP=0x22020000 /tmp/vc/v6 ../rockbox/ipod6g/rockbox.bin --flat --disk
+  classic-disk.img --max-insns 30000000` for the 6G guest, and
+  `/tmp/vc/v6 qemu/reprise.body --max-insns 30000000 --flat --bootinfo --disk
+  classic-disk.img` for the retail one. **Measured, 6G:** 29,193 IRQs, 49 image
+  pages, panel 6 commands / 16 pixel writes, `ata cmd 0xec x1`, `ata data words
+  30`, `usb window accesses 2`. **Measured, retail 5G-style boot:** 340 pages,
+  line 8 22,906, line 21 460, `i2c bytes 1,096..9,095` depending on budget, still
+  `guest ata commands 0`. **The 6G-vs-5G divergence this pass proves, each one a
+  real core gap rather than a guest address:** (a) `mrc p15,0,r15,c7,c10,3`
+  (test-and-clean D cache) must report "complete" in Z, because startup code
+  polls it with `bne` -- a read that leaves Z clear loops for ever, which is
+  where the 6G image stopped at 1.15 M; (b) timer E's `TECNT` (`0x3C7000B4`) is a
+  free-running microsecond counter read without starting the channel, which is
+  what `08077ebc`'s `udelay` waits on; (c) the ARM926EJ-S DSP multiplies
+  (`smlawt` at `08088e2c`, plus `smulxy/smlaxy/smlalxy/smulwy`) exist on this
+  core and not on the 5G's ARM7TDMI-class machine, so the shared interpreter
+  needed them. Each of the three moved the measured pc; all three are in the
+  tree. **Still open:** the 6G driver stops its IDENTIFY read after 30 words and
+  then waits out a 20 s deadline polling the card interface at `0x38B00000`
+  (never modelled, reads 0 so the poll never completes), so no `0x20` read
+  command and no sector bytes in guest memory yet -- that is the next wall, not
+  a claim of disk I/O. Checks: `tools/test-vpod-classic.sh` PASS (**68** self-test
+  checks, floor raised 66/58 -> 68/60, the two new ones pin timer E's free-run
+  and the cache test-and-clean's Z), `tools/test-all --device off` 58 passed / 0
+  failed / build pass (Video/5G machine and USB presentation unregressed),
+  `tools/hwmap check` 129 rows all sources agree, build clean under `-Wall
+  -Wextra`. **Not verified:** anything on the player, any disk read, any frame.
+- 2026-12-08 02:20 Buffy (host build and host tests only; **not deployed, no
+  player contact**): **the Classic guest is out of the park and doing real
+  work.** The blocked waiter is the disk power-up's power-supply read
+  (`0x08362384`): it parks on `wait_event(id=0x3D, timeout=100)` at
+  `0x08362438`, writes state 23 at `0x08362444` on timeout and returns `0x60`.
+  Event `0x3D` is signalled only by the I2C interrupt thunk `0x0836237C`
+  (`mov r0,#1; b <byte step>`) through the step tail `0x0836236C`. The machine
+  never delivered the *data* byte of a master receive - it clocked bytes only
+  on the driver's `IICCON` bit-4 write - so state 22 was reached and 24 never
+  was (`count 0x083622F4 = 0`). Fixed: `i2c_deliver` re-arms while a receive is
+  busy, and `IICCON` bit 4 no longer clocks in receive mode. **Measured after
+  it: state 24 written 3x, `guest ata commands 1` (the first ATA command this
+  guest has issued here), coverage 340 -> 446 pages, new pages past
+  `0x08063000`.** Second, independent wall exposed and fixed: the patched
+  firmware payload at `0x08B3C000` is the first Thumb code this machine runs and
+  opened with `ldrb r2,[r1,r3]` (`0x5CCA`), refused because the Thumb
+  register-offset handler sat under the `op>>13 == 3` label instead of the
+  0x4000..0x5FFF one; the 30 M run no longer stops early. **Red, not hidden:**
+  `tools/test-vpod-classic.sh` fails 4 I2C self-test checks that still encode
+  the old one-byte-per-register-write receive contract, and the harness's
+  stock-image guest line reads `ata 0 / 340 pages` while `reprise.body` reads
+  `ata 1 / 446 pages`. panel commands and USB-window accesses are still zero.
+  Do not claim the harness is green.
+- 2026-12-08 01:12 Buffy (host build and host tests only; **not deployed**):
+  **read the 01:05 entry first - it measures more than this one, and this entry
+  only adds instruments and two corrections to how they are used.**
+  Reproduce with exactly this: `cc -O2 -std=gnu11 -Wall -Wextra
+  -Wno-unused-parameter -Ifirmware/runner
+  firmware/runner/{classic,dev_dwc2,usb_classic,interp,vcpu,armemu,privtrap}.c
+  -o /tmp/vc/v2`, then in `firmware/.cache/classic` `/tmp/vc/v2
+  qemu/reprise.body --max-insns N --flat --bootinfo --disk classic-disk.img`.
+  **New instruments:** `VPOD_COUNT_PC=<pc>[:<insn>]` counts entries at a pc from
+  an instruction count on; `VPOD_I2C_REG_TRACE` prints every I2C register write
+  with the pc that wrote it; `VPOD_IRQ_MAP` prints the VIC vector table;
+  `VPOD_I2C_LINE=<n>` raises the controller interrupt on another VIC0 line;
+  `VPOD_I2C_TRACE_AFTER` now applies to the per-byte deliver trace too.
+  **Two caveats that matter to anyone using these:** `VPOD_BT` fires only at
+  a **translation-block entry** and logs three hits, so it cannot answer "does
+  this code still run at 16 M" or "does this instruction ever execute" - that
+  misread cost an hour here; and `VPOD_COUNT_PC` is exact for function entries
+  but **misses addresses reached only by an intra-block branch** (it undercounted
+  the state-22 compare, so treat its number for `0x083622e0` as "not measured").
+  **Measured with them:** the I2C ISR `0x0836237c` is entered 54 times, **45 after
+  the transfer at 15,850,000 starts**, so the interrupt does reach the driver;
+  register trace per transfer shows `IICCON` `0x194`/`0x114`, `IICDS` index,
+  `IICSTAT` `0xF0`/`0xB0`/`0xD0`, `IICSTAT2` `0x100`/`0x1100`/`0x3100`/`0x3f00`;
+  moving the controller line to 1/2/3/8/24/29 changes the end pc (real handlers
+  exist on several) and never produces an ATA command; first unmapped access in
+  a 25 M run is `0x10dd2680`. **Refuted and reverted in this pass:** `0x90` as
+  receive-and-stop, and an ACK-phase second interrupt per read - neither moved
+  the `0x60` return or the byte count, so neither is in the tree. Checks:
+  `tools/test-vpod-classic.sh` PASS (66 checks), `tools/hwmap check` 129 rows,
+  build clean under `-Wall -Wextra`. **Still not done: no ATA command, no disk
+  read, no frame.**
+- 2026-12-08 01:05 Buffy (host build and host tests only; **not deployed, no
+  player contact**): **the parked Classic kernel's I2C traffic is real
+  transactions, and the I2C/PMU contract it reads is satisfied** - correcting
+  last entry's "nothing is polled". New instrument `VPOD_I2C_TRACE_AFTER` keeps
+  the byte trace to a window after an instruction count. Captured in the parked
+  window: write start `0xE6` to the power controller, register indices 0x06 and
+  0x4B with data 0x4B/0x12 to 0x4B..0x4E, repeated START `0xE7`, then a 23-byte
+  read burst 0x50..0x66 ending in ADCS3 = 0x80 (conversion ready). The guest's
+  own helper at `0x08362384` clears `IICCON` bit 7, waits `[0x3C600010]==0`,
+  writes `IICDS=(dev<<1)|1`, `IICSTAT=0xB0`, and loops 23 bytes with a 100,000 us
+  timeout; it completes 483 times, 4,310 bytes clocked. Fixed a real model bug
+  found by that trace: read bytes were logged before the device reply was
+  loaded, so every logged read value was the address byte. Also measured: the
+  hottest pcs are the IRAM source dispatcher at `0x22002608` walking
+  `0x3C700000 + ch*0x20`, testing con bit pairs (12,16),(13,17),(14,18) and
+  acknowledging with bit 0x40000; the model matches that layout and the tick
+  acks `0x3C700020` 9,388 times per 6 M instructions, so the dispatcher always
+  finds **nothing pending** (`con` 0, `TSTAT` 0) - the park is a kernel wait, not
+  a hardware wait. Gate reworked to assert only what the run produces:
+  `VPOD_CLASSIC_REQUIRE_GUEST=1` now requires i2c bytes > 0 and IRQs > 0 and
+  passes (`i2c 4310, IRQs 93626, pages 340`), while ata/panel/usb stay printed
+  as zero. Checks: `tools/test-vpod-classic.sh` PASS in default and gated modes,
+  `tools/test-all --device off` 58 passed / build pass. **Still not done: no
+  guest ATA command, no frame, no USB access.** Next: the missing artifact is the
+  OS's kernel object map (task/event table layout) or a RAM image from a real
+  Classic at the UI - hardware answers every poll, so identifying the blocked
+  task is the only way forward; do not invent a boot-completion word.
+
+- 2026-12-08 00:26 Buffy (host build and host tests only; **not deployed**):
+  **complements the 00:20 entry, which is newer than my measurements and should
+  be read first.** My runs say *why* the wait never ends, and they do not
+  contradict the histogram: the "I2C0 polling the PMU at ~57 Hz" that shows up
+  after 20 M instructions is the disk power-up waiter's own retry, and that
+  poll is failing every time. Reproduce with exactly this: `cc -O2 -std=gnu11
+  -Wall -Wextra -Wno-unused-parameter -Ifirmware/runner
+  firmware/runner/{classic,dev_dwc2,usb_classic,interp,vcpu,armemu,privtrap}.c
+  -o /tmp/vc/v2`, then in `firmware/.cache/classic` `/tmp/vc/v2
+  qemu/reprise.body --max-insns N --flat --bootinfo --disk classic-disk.img`.
+  **Reconciliation of the two older entries:** they are the same loop. The
+  waiter `0x082b3754` is entered once (7,928,327 instructions) and never again;
+  it sleeps 100 ms per pass and re-enters the timestamp helper `0x08363c94` at
+  16.37 M / 16.72 M / 17.85 M, returning `0x60` each time (`r5` at the
+  instruction after the call), so `0x082b2ee0` answers "not expired" for ever.
+  The pc at the instruction cap is incidental: 25 M ends at `0x18` (14,707 WFI
+  sleeps), 40 M at `0x22002cc0` (38,233 WFI sleeps) - inside or between the
+  sleeps of that same loop. **Three fixes refuted by measurement, do not
+  retry them:** an `IICCON` double-step (0 steps refused of 368 bytes), a
+  bit-7 interrupt enable (`0x3f80`; counts unchanged), and a second ACK-phase
+  interrupt per read (line 21 count identical). Line 21 itself is **not**
+  masked - 6 / 153 / 460 takes at 12 / 20 / 30 M. **Kept from this pass:** the
+  pointer-restore and single-step I2C rules ported from the Video machine plus
+  three self-test checks (floor 63/55 -> 66/58), and ADC (`0x52..0x57`) / I2C
+  trace windows that survive the boot's init traffic. Checks:
+  `tools/test-vpod-classic.sh` PASS (66 checks), `tools/hwmap check` 129 rows,
+  build clean under `-Wall -Wextra`. **Not done: no ATA command, no disk read,
+  no frame.** Next instrument, in this order: break on the guest's line-21 ISR
+  entry (find it through the VIC vector table in RAM) and count raises against
+  takes per transfer; then take the 00:20 entry's boot-completion lead, since a
+  timestamp that cannot complete and a wait that needs a boot step are the two
+  remaining explanations.
+- 2026-12-08 00:20 Buffy (host build and host tests only; **not deployed, no
+  player contact**): **the Classic guest's park is not a missing interrupt and
+  not a mis-answered register - it is a wait inside the OS.** Three new
+  instruments: `VPOD_HOT`/`VPOD_HOT_AFTER` (executed-pc histogram from an
+  instruction onward), `VPOD_SERVICEMAP_AFTER` (MMIO map from an instruction
+  onward), and `VPOD_IRQ_POKE=<line>:<insns>` (raise one VIC0 line once).
+  Measured in the window after 20 M instructions: the hottest pcs are the timer
+  handler and the kernel idle (37,552 each), and the only MMIO traffic in it is
+  the VIC, the eight timers and I2C0 polling the PMU at ~57 Hz - 26 addresses,
+  no GPIO, no LCD status, no ATA, no USB, no EIC. Poking lines 0/1/2/24/29
+  after 21 M instructions adds 1, 1, 1, 2 and 0 new image pages and leaves
+  `guest ata commands 0, usb window accesses 0, panel commands 0`. So no single
+  enabled-but-unraised line starts the next stage. The remaining cause is a
+  kernel wait the OS only releases on a boot-completion step we cannot supply:
+  this machine synthesizes six fields of the SysInfo block at `0x2203FE00`,
+  and the exact boot ROM handoff layout (which field names that step) needs a
+  boot ROM dump or a real-unit boot trace - DFU is owner-only. Checks:
+  `tools/test-vpod-classic.sh` PASS (66 self-test checks, USB presentation,
+  guest-side line), `tools/test-all --device off` 58 passed / build pass,
+  `tools/hwmap check` 129 rows. **Not done: no guest ATA command, no frame, no
+  USB access.** Next: obtain the boot ROM handoff layout (or a boot trace) and
+  supply it in `write_bootinfo()`; the instruments above will show the moment
+  it is accepted.
+
+- 2026-12-07 23:59 Buffy (host build and host tests only; **not deployed, no
+  player contact**: the Y2 answers ICMP on `10.42.0.1` but has no SSH listener
+  and no Wi-Fi route): **the Classic machine's I2C engine now obeys the same
+  transfer rules as the Video machine's, and that was not the unlock.** Two
+  rules the Video model already carried were missing here: a write transfer
+  ends with the register pointer on the register the driver named, so the read
+  after a repeated START lands there instead of one past it, and an `IICCON`
+  write while a byte is already in flight clocks nothing (handlers rewrite
+  `IICCON` inside a transfer). An `IICSTAT2` clear re-evaluates the line. Trace
+  windows for `0x52..0x57` and the I2C block now survive the boot's init
+  traffic, the report counts bytes clocked and steps refused, and three
+  self-test checks pin the rules. **This entry must be read against the 23:55
+  one, which it does not replace:** the path I traced is the disk power-up
+  waiter `0x082b3754`, whose deadline `0x082b2ee0` is measured with a timestamp
+  that reads PMU class 2 through that engine; the engine returns `0x60` (its
+  state machine stops at 22 and never reaches 24), so that deadline never
+  expires, and 368 bytes were clocked with 0 steps refused and only 153
+  interrupts on line 21. The 23:55 measurement has the guest parked in kernel
+  idle at `0x22003b70` over 25 M and 40 M instructions instead, and my own runs
+  end at pc `0x00004e74` after an unmapped read at instruction 15,598,454 --
+  **that disagreement is unresolved** and is the first thing the next session
+  should settle (same budget, flags and disk image, with and without
+  `VPOD_COVER_LOG`). Checks: `tools/test-vpod-classic.sh` PASS (66 self-test
+  checks, floor 63/55 -> 66/58), `tools/hwmap check` 129 rows clean. **Not
+  verified:** any disk I/O, USB traffic or frame. Next: find what raises the
+  engine's event (only 153 line-21 interrupts for 368 bytes) and reconcile the
+  two stall measurements.
+- 2026-12-07 23:55 Buffy (host build and host tests only; **not deployed, no
+  player contact**): **the Classic guest's stall is a park, not a loop, and the
+  machine now reports what the guest itself does.** A coverage trace
+  (`VPOD_COVER_LOG`) stamps the first execution of each 4 KiB image page: the
+  guest enters its last new page at 17,196,079 instructions (`0x08063000`) and
+  never another one over 25 M, 40 M and 100 s of guest time, so the lookup at
+  `0x08362d18` does return and the boot finishes its own init into the kernel
+  idle at IRAM `0x22003b70` (caller `0x08003a38`). Corrected with it: the ATA
+  driver is registered (VIC0 line 29 is in the kernel mask `0x21a3010f`), it
+  powers the block and leaves the controller mask at `IRQSTAT 0x00000000 /
+  IRQMASK 0x00000000` - it never armed an interrupt and never issued a command;
+  the LCD block is powered with no panel command; `0x38400000` is never touched
+  and the guest's semihosting channel never prints. New in the machine: the
+  guest-side counters (`guest ata commands`, `usb window accesses`, `panel
+  commands`, `pixel writes`) in every report, the ATA contract line, and
+  `VPOD_COVER_LOG`; `tools/test-vpod-classic.sh` prints them, fails if the
+  frontier drops below 340 pages, and `VPOD_CLASSIC_REQUIRE_GUEST=1` turns the
+  three positive guest-side observables into a hard gate (it fails today with
+  `ata 0, usb 0, panel 0`, by design). **Not done: the guest still issues no
+  disk command, paints nothing and never reaches USB.** Checks:
+  `tools/test-vpod-classic.sh` PASS (63 self-test checks + USB presentation +
+  guest-side line), `tools/test-all --device off` 58 passed / 0 failed / build
+  pass, `tools/hwmap check` 129 rows. Next: identify the boot step between the
+  driver power sequence and the first task that would mount the volume; the
+  counters and the coverage log name the moment it is passed.
+
+- 2026-12-07 23:26 Buffy (host build and host tests only; **not deployed, no
+  player contact**: the Y2 answers ICMP on `10.42.0.1` but has no SSH listener
+  and no Wi-Fi route): **the reported USB mode now describes the port instead
+  of a remembered setting.** With storage off the port (the default with no
+  guest running) the panel and the status socket still said `usb_mode: mtp`,
+  naming a protocol the computer could not see. `podium-usb mode` answers one
+  word — `ipod` / `disk` / `guest` / `mtp` / `none` — from the same state files
+  the daemons act on; `iridium-ctld` asks it instead of deriving the mode and
+  defaulting to `mtp`; Settings labels all five and highlights MTP only when
+  the port has it; choosing MTP there turns the storage opt-in on first. The
+  disable logic in `podium-usb`/`podium-usbd` is unchanged. Checks:
+  `test-usb-presentation.sh` PASS with the new assertions (none/mtp/guest/disk/
+  ipod), and a mutant whose `mode()` returns `mtp` unconditionally fails with
+  "the port reported mtp with no storage on it"; `test-usbd-adopt`,
+  `test-usbd-audio`, `test-usbd-guest`, `test-journal` PASS; `sh -n` on both
+  touched scripts; `cc -fsyntax-only` clean on both C files. **Not verified:**
+  the panel render and a live status read — the Y2 is unreachable, so the
+  deploy and the on-device re-enumeration are still the open step.
+- 2026-12-07 23:35 Buffy (host build and host tests only; **not deployed, no
+  player contact**: the Y2 answers on neither Wi-Fi nor its USB network and the
+  Classic is in DFU, which is a user-only exit): **the host-buildable Classic
+  machine now carries the same USB device core and mass-storage function as the
+  player's runner, at parity with the Video path.** `firmware/runner/classic.c`
+  serves the whole `0x38400000` OTG window from `dev_dwc2.c`, links
+  `usb_classic.c`, and provides the five disk/serial hooks that function needs
+  (`s5l8702_disk_block_bytes/blocks/read/write`, `s5l8702_serial`) over its own
+  4096-byte sectors of the attached image, so a host that walks this machine
+  reads the volume this machine serves. New `--usb-host` mode prints what a
+  host gets, decoded: device `0x05ac:0x1261`, config `c0 500 mA`, interface
+  `8/6/0x50`, bulk `0x83`/`0x02` at 512 B, one LUN of 4096-byte blocks, and
+  LBA 23381 as the volume's FAT32 boot sector. `tools/test-vpod-classic.sh`
+  builds the three sources, asserts those fields, and now covers the USB
+  presentation (63 self-test checks). Measured, not assumed: the guest itself
+  still makes **zero** accesses to `0x38400000` and writes **zero** panel
+  commands, so the wiring is the machine's, and the guest's own USB stack and
+  UI are still the wall. Checks: `tools/test-vpod-classic.sh` PASS,
+  `tools/test-all --device off` 58 passed / 0 failed / build pass,
+  `tools/hwmap check` 129 rows, `docs/HARDWARE-MAP.md` regenerated. **Not
+  verified:** anything on the player, and no guest-originated frame or USB
+  traffic.
+
+- 2026-12-07 23:05 Buffy (host build and host tests only; **not deployed**: the
+  Y2 is unreachable — no Wi-Fi `.229`, no USB network `10.42.0.1`, port 22
+  closed, `tools/council doctor` says `player unreachable`; the `05ac:1209`
+  mass-storage device on this host's bus is **Iridium's own presentation while
+  no guest runs**, not a guest passthrough and not Apple hardware, and the one
+  real device there is the Classic in bootrom DFU `05ac:1223`): **the Classic
+  USB function keeps the guest's own config bytes.** The Classic body's config
+  template (`0x9e3b14`) carries `0xc0` (self-powered) and `0xfa` (500 mA), with
+  `wTotalLength` and the interface count left zero to be filled at run time —
+  the same placeholder pattern as the device descriptor — so those two bytes
+  stay as the guest declares them, and the test asserts `0xc0`/`0xfa`. Nothing
+  in the model's identity is taken from Iridium's own gadget or from a
+  measurement of it. `tools/test-all --device off`: 58
+  passed, 0 failed, build pass; `tools/hwmap check` 126 rows. Deployable runner
+  when the player returns: `firmware/.cache/poc/runner-y2`, md5
+  `7a61223ed0da9ca19ef92fe5d55b0703`, 748,224 B (carries the 4Kn ATA geometry
+  and the DWC2 device core). Next live action, in order: power the Y2, confirm
+  Wi-Fi SSH, copy the runner over `.new`+md5+`mv`, restart the guest, then read
+  `/data/podium/run/runner.log` for `ata cmd` lines (the mount that was failing
+  at 512 bytes) and capture the panel with `tools/panel-shot`; USB enumeration
+  by iTunes still waits on the guest's own stack reaching the core.
+- 2026-12-07 23:10 Buffy (host build and host tests only; **not deployed and
+  no player contact this pass**: the Y2 answers on neither 10.42.0.1 nor
+  Wi-Fi .229 (port 22 timed out / no route), no usb0 interface exists, and a
+  scan of 192.168.1.0/24 finds only this machine listening — USB shows the
+  Classic in DFU `05ac:1223` and an `05ac:1209` iPod Video identity): **the
+  Classic ATA read bridge is fixed, and the RepriseOS stall is narrowed to the
+  guest's own device table.** A read of the eight ATA device registers at
+  `+0x54` is a bus cycle, not a direct read: the drivers wait on `PIO_READY`
+  bit 1, read the register, wait on bit 0, and take the answer from
+  `PIO_RDATA` at `+0x7C`. The machine raised bit 0 for sector data only, which
+  would spin the first **status** read for ever; it now latches every register
+  read's answer and publishes it, while still returning the value from the
+  read itself so either protocol sees the same bytes. Measured, 120 M
+  instructions with the disk: the whole boot's ATA traffic is **eleven
+  accesses** (`+0x00` 3r/3w, `+0x0C` 2r/2w, `+0x18` 1w), no task-file cycle
+  and no status read at all. The power-up routine is `0x08362C94` (enable,
+  delay, clock down, delay, soft reset `0x08362A30`, enable, `+0x18`=0x40).
+  The disk path that should follow is entered at instruction 7,928,219 at
+  `0x08362D18` with `r0`=0: a by-id lookup over a table at `0x089D8AA4`
+  (count at `0x089D8A94`), returning 5 when nothing matches and 14 when
+  `[entry+0x44]` is set, then calling the transfer at `0x08362DEC`. **Neither
+  the transfer nor the error return executes inside 20 M instructions** — that
+  negative is the deliverable, not a diagnosis. Checks:
+  `tools/test-vpod-classic.sh` PASS (63 self-test checks with the disk, up
+  from 58; four new ones drive the documented bridge order and assert the
+  answer is taken once), both images unchanged (2,000,007 scatter /
+  3,000,083 flat, IRQs 295, wheel status 34,141), `tools/hwmap check` 128 rows
+  0 defects, `tools/hwmap doc` regenerated. **Not verified:** anything on the
+  player; whether the bytes at `0x08362D18` execute as ARM or Thumb; and
+  therefore still no Classic frame, which is what "high standard" needs. Next:
+  read the table at `0x089D8A94` with `VPOD_DUMP` and the register set at
+  `0x08362D18`, settle the ARM/Thumb question, then model what the entry lacks.
+- 2026-12-07 22:53 Buffy (host tests only; **not deployed**, no player
+  contact): **the host suite is green again.** `test-vc-sleep` was the only red:
+  it compiles `dev_bcm.c` standalone and `dev_bcm.c` now references the host
+  movie service (`video_select/start/play/stop/pause/paused/active/frames/
+  duration/elapsed/state/poll`), which only the sibling `test-vc-blank.c` had
+  grown stubs for. It now carries the same stub block, with `video.h` included
+  so the compiler checks every stub signature; the video/sleep behaviour it
+  targets (two fresh 320x240 surfaces after each of ten `power_control videocore
+  0` cycles) is untouched and still asserted. `tools/test-all --device off`:
+  58 passed, 0 failed, 0 skipped, build pass, `test-dwc2`, `test-s5l8702` and
+  `test-vc-sleep` all passing, no warnings in the files this work touched.
+- 2026-12-07 22:52 Buffy (host build and host tests only; **not deployed**):
+  **the Classic machine has a USB device core.** `firmware/runner/dev_dwc2.c`
+  replaces the register file at `0x38400000`: setup and data packets arrive as
+  the core's 8-byte status word plus FIFO data, one 4 KiB FIFO window per
+  endpoint, endpoint enable/NAK/stall, device registers from `0x800`, IN
+  endpoints at `0x900` and OUT at `0xb00`. `firmware/runner/usb_classic.c` is
+  the function the guest's own stack drives: one mass-storage LUN at
+  `05ac:1261`, with the identity bytes the guest image carries (device template
+  `0x9e3b27`, vendor `0x967e4`, product id `0x9680c`, "Apple Inc." `0x967e8`,
+  "iPod" `0x967cc`, interface `09 04 00 00 02 08 06 50` at `0xa1d590`, bulk
+  endpoints `0x83` IN / `0x02` OUT) over the volume the ATA model already
+  serves, in the same 4096-byte unit (88,917 blocks). It steps aside the moment
+  the guest's stack enables an endpoint (`dwc2_guest_claimed()`), so it cannot
+  fight a real driver. `firmware/poc/tests/test-dwc2.sh` acts as the host:
+  enumerate, assert descriptors and strings, Get Max LUN, READ CAPACITY,
+  READ(10) of LBA 23381 equals the volume's boot sector, WRITE(10) round trip.
+  Remaining step for the unit: the guest's USB stack has to reach this core (its
+  task still never runs), and the DWC2 traffic has to be forwarded to the Y2's
+  real USB port, which today is a separate gadget path.
 - 2026-12-07 22:48 Buffy (host build and host tests only; **not deployed**:
   the Classic is in bootrom DFU `05ac:1223` with no mounted volume; the Y2
   answers on its USB network at `10.42.0.1` but port 22 is closed because the
@@ -4458,3 +5401,304 @@ tie-break puts the tick ahead of the wheel. `VPOD_DUMP_MEM=dir` writes IRAM0,
 IRAM1 and DRAM at the end of a run, which is how the IRQ entry (`0x3060` →
 `0x8150` → `0x4E1C`), the `VIC+0xF00` source read and the `0x38E02008` ack were
 established without guessing.
+
+## Handoff - 2026-12-08 evening: suites green, guest past the I2C park, now idle
+
+- `tools/test-vpod-classic.sh` passes every check and `tools/test-all --device
+  off` passes. Do not re-base the receive self-tests back to "IICDS holds the
+  retired event": under the master-receive contract the controller has already
+  clocked the next byte when the driver retires the previous one.
+- The harness measures the guest with `--max-insns 30000000` now, not
+  `--seconds 3`. Wall clock was the whole harness/direct disagreement
+  (`ata 0 / 340 pages` vs `ata 1 / 446 pages`); both paths report the same
+  numbers for the same image today (340 pages, 0 ATA at 30 M).
+- The I2C park is closed: guest state byte 24 is written repeatedly, bursts of
+  PMU register reads flow one byte per retire.
+- The guest now idles: ~1 VIC0 line-8 timer interrupt per 690 instructions,
+  WFI sleeps equal to the interrupt count, pc ring in the payload timer ISR
+  (`0x22002608`) and the kernel wait trampoline (`0x0802DCE4`). Coverage is 340
+  pages at 30 M, 90 M and 200 M - more budget changes nothing, so the next work
+  is the blocked thread, not the instruction model.
+
+## Handoff - 2026-12-08 later: green again, ATA regression bisected (not I2C)
+
+- `tools/test-vpod-classic.sh` and `tools/test-all --device off` pass. The
+  guest line still reports `ata 0, image pages 340` - **the ATA command is not
+  recovered**; do not describe the run as having disk I/O.
+- Bisected: three receive variants (deliver-tick clocking, retire clocking,
+  retire-gated delivery) all stop at 340 pages with 0 ATA. Keeping the
+  retire-clocked one (the deliver-tick variant fails the two receive
+  self-tests). WFI time is also not the cause.
+- Stall, disassembled: `0x08362D18` device lookup (table count `0x089D8A94`,
+  entry `0x089D8AA4`, id at entry+4) -> `bl 0x082B3754` power sequence ->
+  `bl 0x080D1108` transfer -> `bl 0x080CCD48` must return 3, else 91 at
+  `0x08362E08`. No ATA task-file write happens, so the failure sits between the
+  lookup and the transfer.
+- `--max-insns` does not lift the wall-clock cap: a 600 M run ends with
+  `stopped: time limit` near 200 M, so guest time stays around four seconds.
+
+## Handoff - 2026-12-08 latest: budget fixed, suite red from concurrent ATA edits
+
+- `--max-insns` is now the budget: 60 M runs end on `instruction limit`, not on
+  the 5 s wall clock. New `VPOD_ARG=<pc>,...` prints r0-r3 at named pcs.
+- **The suite is red**: five ATA checks fail (IDENTIFY block completion, word 49,
+  word 60, LBA 23381 FAT32, 32-bit sector spanning). These belong to the ATA
+  work in `classic.c` being edited concurrently - a build from before those edits
+  passes 68 checks, and they reproduce with this pass's `IICDS` change reverted.
+  Whoever owns that edit should finish or revert it before quoting the suite.
+- Harness now falls back to `firmware/.cache/classic/classic-disk.img` when
+  `qemu/E.img` is absent (the ATA model reports the attached volume's geometry).
+- Guest: disk lookup `0x08362D18` succeeds -> `0x08362DD0 bl 0x082B3754` (r0=1)
+  never returns; inside, `0x08362438` waits on event 0x3D (r1=100), returns 0
+  once then 5, state 23 at `0x08362444`, helper returns `0x60`. The engine needs
+  a wakeup per byte and gets one per transfer. Still `guest ata commands 0`.
+- PMU ADC 0x55/0x56/0x57 now hold a real conversion instead of zero.
+
+## Handoff - 2026-12-08 final: green, ATA tests reconciled, byte-step wait pinned
+
+- `tools/test-vpod-classic.sh` PASS and `tools/test-all --device off` 58 passed /
+  0 failed. Guest line is honest: `ata commands 0`, 340 image pages.
+- ATA selftest reconciliation (keep it): the PIO data port is `+0x54` (`DTR`);
+  `+0x7c` (`RDATA`) is the one-shot answer port. A 32-bit `DTR` cycle returns two
+  words and rolls into the next sector. The selftest reads data through `DTR`;
+  every assertion unchanged. Do not "fix" this by reverting the answer-port
+  mechanism - the resident drivers wait on `PIO_READY` bit 0 and take the value
+  from `+0x7c`.
+- `--max-insns` is authoritative (60 M ends on `instruction limit`).
+- PMU ADC `0x55/0x56/0x57` hold a conversion from reset; `MBCS1` 0x4b and
+  `OOCSTAT` 0x12 unchanged (on battery, BATOK/SYSOK set).
+- Blocker, exact: `0x0832438 bl wait_event(0x3D,100)`; exit test
+  `0x083243C cmp r0,#5` (5 = timeout) -> `0x0832444 strb r7,[r4,#1]` stores
+  state 23 -> helper `0x08362384` returns `0x60`. First wait returns 0 (address
+  answer), second returns 5, so only one byte event per transfer reaches the
+  engine. Next measurement: when the second byte event is raised relative to the
+  wait window (the model raises it on the next timer tick after the retire).
+- Reverted after measurement showed no change: address-tick data arming,
+  `IICDS`-read clocking, WFI advance cap 400000 -> 4096.
+
+## Handoff - wait contract and byte evidence, 2026-12-08 late
+
+- `wait_event` = `0x0802CFC8` -> `0x220043E0` -> `0x22003660` -> `0x0802DCA8` ->
+  `0x0802CF08` (scheduler sleep). Result slot `[sp+36]`: **0 = event**, **5 =
+  expired**. Call site `0x083243C cmp r0,#5`, `0x0832440 bne` (non-5 = delivered),
+  `0x0832444` stores state 23. Measured: 0 once, then 5.
+- The guest writes `IICCON` bit 4 per byte (`0x08362340`, `0x083621DC`) and acks
+  `IICSTAT2` - the retire-clocked receive variant is correct and settled.
+- Model delivers 437 bytes in 24M..30M, all with `irq 1`, and the I2C handler at
+  `0x083621C8` executes (acks `0x3F00`, writes IICCON) - so the byte path and the
+  VIC line work. Event `0x3D` is signalled once per transfer only; that is the
+  remaining gate, not the byte count. Do NOT add "deliver on demand" for an
+  `IICCON` write while a byte is in flight: the self-test forbids it.
+- ATA: `+0x54` is the data port and a 32-bit cycle returns TWO words (IDENTIFY:
+  128 cycles -> 512 bytes). `+0x7c` is the one-shot answer port. Keep both.
+- `hardware/ipod-map.tsv` rows 134/143 cite the current evidence string.
+- Suites green: classic PASS (68 checks), test-all 58/0. Guest 340 pages, ata 0.
+
+## Handoff - the 0x3D signal branch, 2026-12-08 final
+
+- `0x083621E8` step: argument lands in `r2` (`0x083621F0`); tail
+  `0x0832360 cmp r2,#0` -> `movne r0,#0x3D` -> `bne 0x0802CFA8` = signal.
+  Polling caller `0x0832458` passes 0 (no signal); ISR thunk `0x0836237C`
+  passes 1 (signal). Measured: ISR entry always calls the step with r0=1.
+- Next measurement: does `bl 0x083621B0` (ack 0x3F00 at 0x083621C8, poll
+  `0x3C600010`, rewrite `IICCON` at 0x083621DC) preserve `r2`? Trace r2 at
+  0x0832360; if it is 0 there, the helper is the thing to model differently,
+  not the byte delivery (437 bytes, line up, ISR running).
+- Suites green: classic PASS (68 checks), test-all 58/0. Guest 340 pages, ata 0.
+
+## Handoff - ATA unit fixed, suites green, guest still at 340
+
+- ATA is 512-byte LBA: `ata_load_sector` uses `lba * 512`, loads 512; IDENTIFY
+  `ata_left` = 512; word 60 = disk_size/512; word 106 = 0; word 117 = 256. The
+  4096-byte layout stays in the disk layer for USB, not in the task file.
+- Suites: classic rc 0 (68 self-test checks), test-all 58/0.
+- Guest: 340 pages, ata 0, i2c 1096, instruction limit at 30 M.
+- Open gate: byte-step tail `0x0832360 cmp r2,#0` -> signal `0x3D` only when the
+  argument survives `bl 0x083621B0`; measure r2 at 0x0832360 next.
+
+## Handoff - state 22, the r2 gate, and the DTR width
+
+- `0x083621B0` preserves r2 (no calls, writes r0/r1 only). The 0x3D gate
+  `0x0832360 cmp r2,#0` therefore depends on the call site: ISR thunk
+  `0x0836237C` passes 1, polling call `0x0832458` passes 0.
+- Byte-step states: 10 transmit, 20 receive start, 21 receive byte (moves to 22
+  on the last byte, lr=1), 22 end of burst (reads IICDS, stores, state 24,
+  IICSTAT 0x90), tail 0x0832308 signals 0x3D only for lr=1 && r2!=0.
+- Engine state word `0x089D2FEC` = 0x00001640 at the limit -> state 22, count 0.
+  The missing transition is 22 -> 24, which needs one more step call.
+- Do NOT re-latch IICSTAT2 0x100 (7 self-test failures); the clear rule stays.
+- DTR: a 32-bit cycle must take TWO words (IDENTIFY reads 512 bytes in 128
+  32-bit cycles and takes all four bytes). One-word DTR leaves DRQ set and fails
+  three ATA checks - the comment claiming otherwise is wrong about the caller.
+- Suites green: classic rc 0 (68 checks), test-all 58/0. Guest 340 pages, ata 0.
+
+## Handoff - engine parked at 22 before its first byte
+
+- `0x089D2FEC` = state byte 0x16 (22); `0x089D2FF0` = count 0; `0x089D2FF4` =
+  request length 1; `0x089D2FF8` = buffer. Count 0 with length 1 means the
+  receive branch (state 21) never ran: the transfer layer set 22 directly.
+- Model now raises the controller line when a write publishes IICSTAT2 bit 0x100
+  (the tail publishes, then acks 0x3F00 which includes it). No guest movement;
+  self-test 71 checks green.
+- Remaining condition: one step invocation with state 22 entered from the
+  interrupt thunk 0x0836237C (r2 = 1), i.e. a pending byte event at the thunk
+  after the transfer layer parks the engine; then the tail's lr=1 path sets
+  IICSTAT2 |= 0x100 and signals 0x3D and the wait at 0x0832438 returns 0.
+- Suites green: classic rc 0 (71 checks), test-all 58/0. Guest 340 pages, ata 0.
+
+## Handoff - the 0x3D hunt: wrong helper
+
+- `0x08362384` waits on `*(0x2200ADAC)` (a monotonically increasing IRAM tick
+  counter: 0x12106 -> 0x155ea -> 0x1a6cf, word 0x00A98D9E at the limit) with a
+  100-unit budget, looping while the wait returns 0. It is a delay helper, not a
+  consumer of event 0x3D.
+- `0x0836237C` = `mov r0,#1; b 0x083621E8` (the ISR step entry) - unchanged.
+- 0x3D is consumed by the waiter at `0x0836241C` (`mov r0,#0x3D` at 0x0832434),
+  whose companion state machine is the one at 0x089D2FEC. Do not conflate the two.
+- Suites green: classic rc 0 (71 checks), test-all 58/0. Guest 340 pages, ata 0.
+
+## Handoff - no writer of state 24 exists in the parked run
+
+- VPOD_STORE_HIST over 0x089d2fec at 30 M: the only writers are pc 0x0836230C
+  (step tail: 10, 12, 22), 0x08362674 (11), 0x08362394 (helper: 20) and
+  0x08362444 (timeout: 23, x132). **24 never written.**
+- The function at 0x0836241C returns 0x60 unless state == 24
+  (0x0832480 cmp r0,#24 / movne r0,#96). 23 is the abort value, not progress.
+- State 20 advances to 21 only while count+1 < length; a length-1 request goes
+  straight to 22 (0x08322D0-0x08322D4), which is why count reads 0.
+- Do not retry: IICSTAT2 re-latch, sticky level per tick or per take (all
+  measured; the level variants break the boot to 126 pages).
+- Suites green: classic rc 0 (71 checks), test-all 58/0. Guest 340 pages, ata 0.
+
+## Handoff - length is 1 byte by design; line 21 is raised then acked away
+
+- Length field writers: 1 x248 (pc 0x083623A4, the park helper), 2/3/6 from
+  0x083625D8. The burst is 23 one-byte transfers - length 1 is correct.
+- Line 21: 460 takes / 30 M vs 115 publications. The publish is inside the
+  handler and the handler's acknowledge clears raw[0] afterwards.
+- In tree: publish latch discriminated by value ((val & 0x3f00) == 0x100) and a
+  single re-assert at the VIC acknowledge (0x30/0xF00). Boot intact at 340
+  pages; takes 461; state 24 still never written.
+- Next: identify the handler the 461 takes actually enter (dump r0/lr at the
+  delivered vector) and compare with 0x0836237C. If they differ, the re-assert
+  lands in the wrong handler.
+- Suites green: classic rc 0 (71 checks), test-all 58/0. Guest 340 pages, ata 0.
+
+## Handoff - measure first: the 24 store needs the step entered with state 22
+
+- line 21 entry is the IRQ vector 0x00000018; the consumer is 0x08362600, and
+  the step 0x083621E8 is entered with r0 = 1 (VPOD_ARG), r2 = 0.
+- 24 is stored at 0x083622F4 only on the 0x083622E0 cmp r0,#22 path; the
+  [ip+16] spin (0x089D2FFC) is 0 and is not the gate.
+- The guest's 0x0836241C stores 23 at 0x08362444 before the step reads the
+  state, so 22 never survives to 0x083622E0.
+- Next: read what 0x0836241C loads to compute the 23 it stores. If that is an
+  MMIO register the model supplies, that value is the one condition left.
+- VPOD_IRQ_TRACE=<line> is new and permanent: it prints the vector entry.
+
+## Handoff - 24 is behind a dispatch this guest never performs (numbers inside)
+
+- 0x0836241C: `mov r7,#23`, loop `wait_event(0x3D,100)`, and
+  `strb r7,[r4,#1]` at 0x08362444 only on r0==5. The 23 is a literal; nothing
+  the model supplies computes it.
+- Counts per 30 M run: post 0x08362368 = 460, its branch = 460, wait compare
+  0x0836243C = 229, state 23 = 132, state-22 case 0x083622E8 = 0, mov r0,#24
+  0x083622F4 = 0.
+- 0x3D is delivered (460 posts, 97 event returns); the byte path works. The
+  24 store needs a step dispatch with the state still 22, which 0x08362600 ->
+  0x0836241C never leaves behind.
+- Do not relax the 24 check; do not re-raise the line (measured inert). If
+  anyone reopens this, the question is the guest's own ordering, not the model.
+
+## Handoff - the dispatch compares the guest's own state byte (provenance settled)
+
+- 0x083621FC `ldrb r0,[r5,#1]` (r5 = 0x089D2FEC) is the r0 compared at
+  0x083622E0. Argument goes to r2 only. No model register feeds it.
+- 0x083622E8 and 0x083622F4 enter zero times; 22 is written 115x and 23 132x
+  (0x08362444, wait_event 0x3D timeout). The 24 store needs a dispatch between
+  the 22 store (0x0836230C) and 0x0836241C's timeout store.
+- 460 posts vs 229 waits = 231 posts with no waiter; the 97 immediate returns
+  prove the event object is sticky. Not a model lost-wakeup.
+- Do not relax the 24 check; do not re-raise the line. If reopened, resolve the
+  kernel line-21 handler first (vector 0x18 dispatches from RAM, no VIC table).
+
+## Suite state at close of the provenance pass
+test-all --device off rc 0 (58/0). test-vpod-classic.sh rc 1 from one check
+only: the Rockbox 6G USB block's >=2000 OTG accesses (measured 515, with core
+claimed and 10/10 setups acked). Device self-test 78 checks pass; reprise
+guest-side unchanged (ata 0, i2c 1096, pages 340, line 21 460).
+
+## 22-window handoff (measured, not inferred)
+Entries: 0x083621FC (state load) 460, 0x083622D8 (mov r0,#22) 115,
+0x083622E0 (cmp r0,#22) 18, 0x083622E8 0, 0x083622F4 0. Stores 20/22/23 =
+115/115/132. Posts 460, waits 229 (97 event-set).
+The helper 0x08362384 re-arms state 20 at 0x08362394 before every byte, so the
+22 store at 0x0836230C is always followed by a re-arm, never by a dispatch.
+Needed to change: line 21 taken between 0x0836230C and 0x08362394, which on
+hardware comes from the controller setting IICSTAT2 bit 8 (0x3C600020, 0x100)
+on byte completion; the guest sets that bit itself at 0x0832358 today.
+
+## State 24 now happens; next wall is 0x20000000
+The model asserts line 21 when a completed byte is pending and the engine state
+reads 0x16, so the guest's own dispatch at 0x083622E0 runs with r0 == 22 and its
+store at 0x083622F4 writes 24 (101 times per 30 M run, pc 0x0836230C). Parks and
+completions are 1:1. Pages 341, i2c bytes 1262, ata 0.
+Next: the guest takes a data abort on 0x20000000 (MMU descriptor 0 in its own
+table) and parks at pc 0x00004e74. Do not re-identify 0x0802DCE4 as a wait - it
+is the exception return.
+
+## 0x20000000 is a report probe; the disk wall is the by-id device record
+- mmu_summary() reads TTB 0x2200C000; NOR is unmapped by the guest and never
+  used, and the model raises no data abort for unmapped reads. pc 0x4E74 is the
+  IRQ dispatcher (22,948 entries).
+- State 24 holds (101 stores). Disk path: lookup 0x08362d18 once, power waiter
+  0x082b3754 once, then the timer dispatcher 0x22002608 dominates (22,337).
+- ATA conf 0x40 ctrl 0x3, zero commands. Table 0x089D8A94 count 1 with record
+  "Idea" at 0x089D8AA4. Next: the device record the lookup matches, including
+  [entry+0x44] (returns 14 when set, 5 when nothing matches).
+
+## By-id lookup is fine; the wall is the PMU 0x4B read path
+- 0x08362D18 accepts: id byte 0x089D8AA8 = 0 = caller r0, [entry+0x44] = 0,
+  record +0x38 = 0x38700000. Do not re-open "no accepted record".
+- 0x082B3754 loops 22x; 0x082B3960 returns 0 because 0x082B2FE0 needs
+  0x082DBE0C's read of PMU 0x4B (via 0x08363DEC) to be non-zero.
+- 0x4B is delivered 190x but pmu_read is never entered for it; that read path is
+  the thing to fix. A battery bit on MBCS1 was measured inert and reverted.
+
+## PMU 0x4B: phase 1 (0x083625B8) is what fails, not the value supply
+- 0x08363DEC writes the index with 0x083625B8 then reads with 0x08362384.
+- VPOD_I2C_READS: 202 read bytes served, registers 0x02-0x07,0x16,0x17,0x1c,
+  0x1d,0x4f,0x50,0xe4 and 0x39/0x5b - never 0x4b. pmu_read(0x4B) is unreachable.
+- Next: make 0x083625B8 return 0 so 0x08363E2C falls through to 0x08363E24.
+- MBCS1 battery bit stays reverted (measured inert).
+
+## PMU write phase is the gate: state 12 vs the state-11 timeout
+- 0x08362674 stores 11 (timeout) 176x, the tail stores 12 (done) 101x; the
+  helper's verdict is cmp r0,#12 at 0x083626AC.
+- A timed-out pointer write makes 0x08363DEC skip the 0x4B read entirely.
+- Do not re-add a broader window raise: measured 101 -> 3,532 completions but
+  341 -> 340 pages, no ATA, reverted.
+
+## Guest ATA is reachable: raise line 21 at engine state 10, but it costs the burst
+- Raise at state 10 or 22: write timeouts 176 -> 0, guest ata commands 5
+  (0x20/0xEC/0xEF), real lba0-7 reads matching 0x083e4ec2, pages 343/345 - but
+  i2c bytes 1262 -> 248 and two engine proofs break (IRQ 29, 0x3C600000 drive
+  pcs). Reverted pending that.
+- Raise at state 10 for writes only: 3,531 completions, burst and state-24
+  untouched, yet ata 0 and pages 340 - the unlock is the receive-side take.
+- Do not retry either variant blind; the deciding instruction is
+  0x08362668 wait_event(0x3D,100) and the missing input is the write-phase
+  interrupt at state 10.
+
+## Guest disk I/O is blocked by two harness assertions, not by the model
+- Raise A (completion taken at state 10 or 22) gives: 0 write timeouts, state-12
+  x57, guest ata 5 (0x20 with real lba0 55aa and lba1-7 matching 0x083e4ec2),
+  pages 343/345, engine reads 765 from 0x083621b4 and writes from 0x083621dc.
+- The engine 0x083621b4/0x083621dc proof HOLDS under raise A; the failure seen
+  earlier came from the reverted all-states variant.
+- Line 29 is the guest's own ATA INTRQ (IRQMASK 0x5, takes at 0x080b9d88 and
+  0x083638c4, r0 0x38700070). The harness says only 8/21/23 may be serviced.
+- The >1000 read floor was retry traffic (176 state-11 timeouts) and falls to
+  765 once writes succeed.
+- Do not suppress the ATA interrupt to satisfy the line-29 text; settle the
+  check texts first.

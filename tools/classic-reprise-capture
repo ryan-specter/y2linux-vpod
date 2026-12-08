@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+"""Capture the real iPod's identity and RepriseOS firmware into the vPod tree.
+
+Read-only. The installer's backup (NOR, SysCfg, checks, plan) and the mounted
+iPod volume (Reprise/Firmware, SysInfo, iTunesDB) are copied into
+firmware/.cache/classic/capture/, hashed, and summarised in manifest.json. A
+decrypted OSOS can be added with --osos; an encrypted IPSW is recorded with
+--ipsw. --apply-player copies only the identity files to the Y2; it never
+selects a profile, so a running Video guest is not relabelled as a Classic.
+
+The SysCfg parser is the one in reprise-device (24-byte header, 20-byte
+records); FwId stores the 8-byte FireWire GUID little-endian after a 4-byte
+flag. The volume's SysInfo/SysInfoExtended win over the SysCfg when both are
+available, because they are what the installed RepriseOS actually serves.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import plistlib
+import shutil
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_OUT = ROOT / "firmware/.cache/classic/capture"
+SYSCFG_MAGIC = 0x53436667
+SYSCFG_HEADER = 24
+SYSCFG_RECORD = 20
+SYSCFG_MAX = 0x2000
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def copy_one(src: Path, dst: Path, base: Path, files: list[dict], source: str) -> None:
+    if not src.is_file():
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    files.append(
+        {
+            "source": source,
+            "path": str(dst.relative_to(base)),
+            "bytes": dst.stat().st_size,
+            "sha256": sha256_file(dst),
+        }
+    )
+
+
+def copy_tree(src: Path, dst: Path, base: Path, files: list[dict], source: str) -> None:
+    """Copy every regular file under src, preserving its relative path."""
+    if not src.is_dir():
+        return
+    for path in sorted(src.rglob("*")):
+        if path.is_file():
+            copy_one(path, dst / path.relative_to(src), base, files, source)
+
+
+def parse_syscfg(path: Path) -> tuple[dict, str | None]:
+    data = path.read_bytes()
+    if len(data) < SYSCFG_HEADER:
+        raise ValueError(f"{path}: truncated SysCfg header")
+    magic, size, hdr1, hdr2, hdr3, count = struct.unpack_from("<IIIIII", data, 0)
+    if magic != SYSCFG_MAGIC or hdr1 != 0x2000 or hdr2 != 0x10001 or hdr3 != 0:
+        raise ValueError(f"{path}: unsupported SysCfg header")
+    if not SYSCFG_HEADER <= size <= SYSCFG_MAX or size > len(data):
+        raise ValueError(f"{path}: invalid SysCfg size {size}")
+    if size != SYSCFG_HEADER + count * SYSCFG_RECORD:
+        raise ValueError(f"{path}: SysCfg size does not match its record count")
+    entries: dict[str, bytes] = {}
+    for off in range(SYSCFG_HEADER, size, SYSCFG_RECORD):
+        record = data[off : off + SYSCFG_RECORD]
+        try:
+            tag = record[:4][::-1].decode("ascii")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{path}: invalid SysCfg tag") from exc
+        if not tag.isprintable() or tag in entries:
+            raise ValueError(f"{path}: invalid or duplicate SysCfg tag {tag!r}")
+        entries[tag] = record[4:]
+
+    def text(tag: str) -> str:
+        raw = entries.get(tag)
+        if raw is None:
+            return ""
+        end = raw.find(b"\0")
+        if end < 0:
+            end = len(raw)
+        return raw[:end].decode("ascii", "replace")
+
+    hwvr = entries.get("HwVr")
+    hwrev = hwvr[4:8] if hwvr else b"\0\0\0\0"
+    hwver = struct.unpack("<I", hwrev)[0]
+    guid = None
+    fwid = entries.get("FwId")
+    if fwid and len(fwid) >= 12:
+        # The four bytes before the GUID are a flag/type, not part of it.
+        guid = f"{struct.unpack_from('<Q', fwid, 4)[0]:016X}"
+    identity = {
+        "MODEL": text("Mod#").strip().upper(),
+        "SERIAL": text("SrNm").strip().upper(),
+        "GUID": guid or "",
+        "HWV": f"0x{hwver:08X}",
+        "HARDWARE_ID": "".join(f"{byte:02X}" for byte in (entries.get("HwId") or b"")),
+        "RECORDED_FIRMWARE": text("SwVr").strip(),
+    }
+    return identity, guid
+
+
+def parse_device(path: Path) -> dict:
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    ident = doc.get("identity") or {}
+    return {
+        "MODEL": str(ident.get("model", "")).strip().upper(),
+        "SERIAL": str(ident.get("serial", "")).strip().upper(),
+        "HWV": f"0x{int(ident.get('hardware_version', 0)):08X}",
+        "RECORDED_FIRMWARE": str(ident.get("recorded_firmware", "")).strip(),
+    }
+
+
+def parse_sysinfo(path: Path) -> dict:
+    fields: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        fields[key.strip()] = value.strip()
+    guid = fields.get("FireWireGuid", "")
+    if guid.lower().startswith("0x"):
+        guid = guid[2:]
+    hwrev = fields.get("BoardHwSwInterfaceRev", "").split(" ", 1)[0]
+    return {
+        "MODEL": fields.get("ModelNumStr", "").strip().upper(),
+        "SERIAL": fields.get("pszSerialNumber", "").strip().upper(),
+        "GUID": guid.strip().upper(),
+        "HWV": hwrev.strip(),
+        "BOARD": fields.get("BoardHwName", "").strip(),
+    }
+
+
+def parse_sysinfo_extended(path: Path) -> dict:
+    raw = path.read_bytes()
+    doc = plistlib.loads(raw)
+    if not isinstance(doc, dict):
+        raise ValueError(f"{path}: SysInfoExtended is not a dictionary")
+    out: dict = {}
+    for key, dest in (
+        ("SerialNumber", "SERIAL"),
+        ("FireWireGUID", "GUID"),
+        ("FamilyID", "FAMILY"),
+        ("UpdaterFamilyID", "UPDATER"),
+        ("BuildID", "BUILD"),
+        ("VisibleBuildID", "VISIBLE"),
+        ("DBVersion", "DB"),
+        ("VolumeFormat", "VOLUME_FORMAT"),
+    ):
+        if key in doc:
+            out[dest] = doc[key]
+    if "SERIAL" in out:
+        out["SERIAL"] = str(out["SERIAL"]).strip().upper()
+    if "GUID" in out:
+        out["GUID"] = str(out["GUID"]).strip().upper().removeprefix("0X")
+    return out
+
+
+def build_identity(
+    syscfg: dict | None,
+    device: dict | None,
+    sysinfo: dict | None,
+    extended: dict | None,
+) -> dict:
+    # Defaults are the supported MB565 6.5G target. Every field below is
+    # overridden by the captured data when that source provides it.
+    identity = {
+        "MODEL": "MB565",
+        "SERIAL": "",
+        "GUID": "",
+        "HWV": "0x00130100",
+        "BOARD": "iPod P39",
+        "FAMILY": 11,
+        "UPDATER": 33,
+        "BUILD": 33882112,  # 0x02050000, RepriseOS CFW 2.0.5
+        "VISIBLE": "2.0.5",
+        "DB": 3,
+        "VOLUME_FORMAT": "HFS+",
+    }
+    for source in (syscfg or {}, device or {}):
+        for key in ("MODEL", "SERIAL", "HWV", "GUID"):
+            value = source.get(key)
+            if value:
+                identity[key] = value
+    if sysinfo:
+        for key in ("MODEL", "SERIAL", "GUID", "HWV", "BOARD"):
+            value = sysinfo.get(key)
+            if value:
+                identity[key] = value
+    if extended:
+        for key in (
+            "SERIAL",
+            "GUID",
+            "FAMILY",
+            "UPDATER",
+            "BUILD",
+            "VISIBLE",
+            "DB",
+            "VOLUME_FORMAT",
+        ):
+            value = extended.get(key)
+            if value not in (None, ""):
+                identity[key] = value
+    for key in ("FAMILY", "UPDATER", "BUILD", "DB"):
+        try:
+            identity[key] = int(identity[key])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"identity {key} is not an integer") from exc
+    for key in ("MODEL", "SERIAL", "GUID", "HWV", "BOARD", "VISIBLE", "VOLUME_FORMAT"):
+        identity[key] = str(identity[key]).strip()
+    if not identity["MODEL"] or not identity["SERIAL"] or not identity["GUID"]:
+        raise ValueError("the captured sources do not provide MODEL, SERIAL and GUID")
+    if len(identity["GUID"]) != 16 or any(c not in "0123456789ABCDEF" for c in identity["GUID"]):
+        raise ValueError(f"FireWire GUID {identity['GUID']!r} is not 16 hex characters")
+    return identity
+
+
+def write_identity(path: Path, identity: dict, sources: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "# Captured from the real iPod Classic by tools/classic-reprise-capture.",
+        "# Read only by podium-usb's 'real' profile; never generated or edited here.",
+        f"# captured_at={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}",
+        f"# sources={','.join(sorted(sources))}",
+        f"MODEL={identity['MODEL']}",
+        f"SERIAL={identity['SERIAL']}",
+        f"GUID={identity['GUID']}",
+        f"HWV={identity['HWV']}",
+        f"BOARD={identity['BOARD']}",
+        f"FAMILY={identity['FAMILY']}",
+        f"UPDATER={identity['UPDATER']}",
+        f"BUILD={identity['BUILD']}",
+        f"VISIBLE={identity['VISIBLE']}",
+        f"DB={identity['DB']}",
+        f"VOLUME_FORMAT={identity['VOLUME_FORMAT']}",
+        "",
+    ]
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def capture_backup(root: Path, out: Path, files: list[dict]) -> tuple[dict | None, dict | None]:
+    root = root.resolve()
+    nor = next(iter(root.rglob("nor.bin")), None)
+    syscfg = next(iter(root.rglob("syscfg.bin")), None)
+    device_json = next(iter(root.rglob("device.json")), None)
+    if nor is None or syscfg is None:
+        raise ValueError(f"{root}: no nor.bin/syscfg.bin (is this the installer backup?)")
+    for src in (
+        nor,
+        syscfg,
+        device_json,
+        next(iter(root.rglob("nor.json")), None),
+        next(iter(root.rglob("plan.json")), None),
+        next(iter(root.rglob("inputs.json")), None),
+        next(iter(root.rglob("storage.json")), None),
+        next(iter(root.rglob("bootloader.json")), None),
+        next(iter(root.rglob("extension-migration.json")), None),
+        next(iter(root.rglob("events.jsonl")), None),
+    ):
+        if src is not None and src.is_file():
+            copy_one(src, out / "installer-backup" / src.name, out, files, str(src))
+    syscfg_identity, _ = parse_syscfg(syscfg)
+    device_identity = parse_device(device_json) if device_json else None
+    return syscfg_identity, device_identity
+
+
+def capture_volume(volume: Path, out: Path, files: list[dict]) -> tuple[dict, dict]:
+    volume = volume.resolve()
+    if not (volume / "iPod_Control").is_dir() and not (volume / "Reprise").is_dir():
+        raise ValueError(f"{volume}: no iPod_Control or Reprise directory")
+    wanted = [
+        "Reprise/Firmware/reprise.bin",
+        "Reprise/Firmware/loader.bin",
+        "Reprise/Firmware/osos-cfw.bin",
+        "Reprise/Firmware/cfw-loader.bin",
+        "iPod_Control/Device/SysInfo",
+        "iPod_Control/Device/SysInfoExtended",
+        "iPod_Control/iTunes/iTunesDB",
+        "iPod_Control/iTunes/iTunesPrefs",
+    ]
+    for rel in wanted:
+        copy_one(volume / rel, out / "volume" / rel, out, files, f"{volume}/{rel}")
+    for folder in ("Reprise/Firmware", "Reprise/Extensions"):
+        base = volume / folder
+        if base.is_dir():
+            for src in sorted(base.iterdir()):
+                if src.is_file():
+                    copy_one(src, out / "volume" / folder / src.name, out, files, str(src))
+    # Games_RO is read-only game content, not a firmware or identity input, but
+    # it is the corpus the Classic runtime must be tested against. Preserve the
+    # whole tree and every hash so a later agent can tell what was measured.
+    copy_tree(
+        volume / "iPod_Control/Games_RO",
+        out / "volume/iPod_Control/Games_RO",
+        out,
+        files,
+        str(volume / "iPod_Control/Games_RO"),
+    )
+    sysinfo_path = volume / "iPod_Control/Device/SysInfo"
+    ext_path = volume / "iPod_Control/Device/SysInfoExtended"
+    sysinfo = parse_sysinfo(sysinfo_path) if sysinfo_path.is_file() else {}
+    extended = parse_sysinfo_extended(ext_path) if ext_path.is_file() else {}
+    if sysinfo_path.is_file():
+        copy_one(sysinfo_path, out / "identity/SysInfo", out, files, str(sysinfo_path))
+    if ext_path.is_file():
+        copy_one(ext_path, out / "identity/SysInfoExtended", out, files, str(ext_path))
+    return sysinfo, extended
+
+
+def capture_osos(path: Path, out: Path, files: list[dict]) -> dict:
+    path = path.resolve()
+    if not path.is_file():
+        raise ValueError(f"{path}: not a file")
+    dst = out / "osos" / path.name
+    copy_one(path, dst, out, files, str(path))
+    data = path.read_bytes()
+    info = {"source": str(path), "bytes": len(data), "sha256": sha256_file(path)}
+    if len(data) >= 8 and data[:2] == b"\x87\x02":
+        magic, version, fmt = struct.unpack_from("<HHI", data, 0)
+        body_len = struct.unpack_from("<I", data, 0x10)[0]
+        info.update(
+            {
+                "format": "IMG1",
+                "magic": f"{magic:04X}",
+                "version": f"{version >> 8}.{version & 0xFF}",
+                "image_format": fmt,
+                "body_bytes": body_len,
+            }
+        )
+    else:
+        info["format"] = "flat-body"
+    return info
+
+
+def apply_player(host: str, key: str | None, identity: Path, identity_dir: Path) -> None:
+    ssh = ["ssh"]
+    scp = ["scp"]
+    if key:
+        ssh += ["-i", key]
+        scp += ["-i", key]
+    ssh += [host, "mkdir -p /data/podium/real"]
+    subprocess.run(ssh, check=True)
+    subprocess.run(scp + [str(identity), f"{host}:/data/podium/real-identity"], check=True)
+    for name in ("SysInfo", "SysInfoExtended"):
+        src = identity_dir / name
+        if src.is_file():
+            subprocess.run(scp + [str(src), f"{host}:/data/podium/real/{name}"], check=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Capture the real iPod Classic identity and RepriseOS firmware (read-only)."
+    )
+    parser.add_argument("--installer-backup", type=Path, help="installer backup run/parent directory")
+    parser.add_argument("--volume", type=Path, help="mounted iPod volume (contains iPod_Control)")
+    parser.add_argument("--osos", type=Path, help="decrypted Apple OSOS (flat body or IMG1)")
+    parser.add_argument("--ipsw", type=Path, help="source IPSW fingerprint to record")
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="capture directory")
+    parser.add_argument("--apply-player", metavar="HOST", help="copy identity files to this Y2 (no profile switch)")
+    parser.add_argument("--ssh-key", help="SSH key for --apply-player")
+    args = parser.parse_args(argv)
+    if not (args.installer_backup or args.volume or args.osos):
+        parser.error("give at least one of --installer-backup, --volume, --osos")
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    files: list[dict] = []
+    sources: dict[str, str] = {}
+    syscfg_identity = None
+    device_identity = None
+    sysinfo = None
+    extended = None
+    try:
+        if args.installer_backup:
+            syscfg_identity, device_identity = capture_backup(args.installer_backup, out, files)
+            sources["syscfg"] = str(args.installer_backup)
+        if args.volume:
+            sysinfo, extended = capture_volume(args.volume, out, files)
+            sources["volume"] = str(args.volume)
+        identity = build_identity(syscfg_identity, device_identity, sysinfo, extended)
+        identity_path = out / "identity/real-identity.env"
+        write_identity(identity_path, identity, sources)
+        files.append(
+            {
+                "source": "derived",
+                "path": "identity/real-identity.env",
+                "bytes": identity_path.stat().st_size,
+                "sha256": sha256_file(identity_path),
+            }
+        )
+        osos_info = None
+        if args.osos:
+            osos_info = capture_osos(args.osos, out, files)
+            sources["osos"] = str(args.osos)
+        manifest = {
+            "schema": 1,
+            "captured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "identity": identity,
+            "sources": sources,
+            "files": files,
+            "osos": osos_info,
+            "ipsw": None,
+            "limitations": [
+                "The vPod Classic runtime (S5L8702) is not yet booting; this capture is its input.",
+                "The real 120 GB disk geometry cannot be reproduced on the Y2 card; USB/GUID/SysInfo identity is.",
+                "A full decrypted OSOS must be supplied with --osos or decrypted in DFU; the installer keeps it in memory.",
+            ],
+        }
+        if args.ipsw:
+            ipsw = args.ipsw.resolve()
+            if not ipsw.is_file():
+                raise ValueError(f"{ipsw}: not a file")
+            manifest["ipsw"] = {
+                "path": str(ipsw),
+                "bytes": ipsw.stat().st_size,
+                "sha256": sha256_file(ipsw),
+            }
+        (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        if args.apply_player:
+            apply_player(args.apply_player, args.ssh_key, identity_path, out / "identity")
+        print(f"captured {len(files)} files in {out}")
+        print(
+            "identity: "
+            f"{identity['MODEL']} serial {identity['SERIAL']} guid {identity['GUID']} "
+            f"family {identity['FAMILY']}/{identity['UPDATER']} firmware {identity['VISIBLE']}"
+        )
+        return 0
+    except (OSError, ValueError, json.JSONDecodeError, plistlib.InvalidFileException) as exc:
+        print(f"classic-reprise-capture: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

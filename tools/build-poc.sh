@@ -81,17 +81,23 @@ build_dyn() {
     src=$1; out=$2; shift 2
     echo "build-poc (dyn): $out"
     mkdir -p "$(dirname "$out")"
-    "$CC" $ARCH -std=gnu99 $WARN -I"$root/firmware/runner" -I/usr/include/arm-linux-gnueabihf -I/usr/include/libdrm \
+    "$CC" $ARCH -std=gnu99 $WARN -I"$root/firmware/runner" -idirafter /usr/include -I/usr/include/arm-linux-gnueabihf -I/usr/include/libdrm \
         "$src" "$@" -o "$out" || die "$src failed to build"
     "$STRIP" "$out"
 }
 
-# The runner is one program made of every .c beside it.
+# The runner is built from its shared modules plus both PP502x and S5L8702
+# machine backends (excluding the standalone classic bring-up CLI).
 echo "build-poc: firmware/.cache/poc/runner-y2"
 mkdir -p "$root/firmware/.cache/poc"
 (cd "$root/firmware/runner" &&
     "$CC" $ARCH -std=gnu99 $WARN -static -I. \
-        *.c -lpthread -Wl,-Ttext-segment=0x20000000 -Wl,-z,noseparate-code \
+        acc.c armemu.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c \
+        dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c dev_usb.c \
+        disk_extent.c dock.c dram_backing.c frameout.c hle.c hostprof.c \
+        image_patch.c interp.c jit.c machine.c main.c media.c privtrap.c \
+        pv.c rb_root.c s5l8702.c usb_bridge.c usb_classic.c vcpu.c vdisk.c video.c \
+        -lpthread -Wl,-Ttext-segment=0x30000000 -Wl,-z,noseparate-code \
         -o "$root/firmware/.cache/poc/runner-y2") || die "the runner failed to build"
 "$STRIP" "$root/firmware/.cache/poc/runner-y2"
 
@@ -122,6 +128,8 @@ build "$root/firmware/poc/iridium-panel.c" "$root/firmware/poc/iridium-panel" -l
 echo "build-poc: $root/firmware/.cache/poc/vpod-classic"
 "$CC" $ARCH -std=gnu99 $WARN -static -I"$root/firmware/runner" \
     "$root/firmware/runner/classic.c" \
+    "$root/firmware/runner/dev_dwc2.c" \
+    "$root/firmware/runner/usb_classic.c" \
     "$root/firmware/runner/interp.c" \
     "$root/firmware/runner/vcpu.c" \
     "$root/firmware/runner/armemu.c" \

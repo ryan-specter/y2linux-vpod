@@ -49,4 +49,43 @@ PODIUM_LIBRARY_BIN="$tmp/podium-library" \
 grep -q "usage:" "$tmp/log" && fail "the builder rejected the service's arguments"
 grep -q "library updated: 2 files" "$tmp/log" || fail "the service did not report the scan"
 
+# A guest holds the volume: the service must report a skipped scan, not a
+# rebuild. The menu page shows this line and its non-zero status instead of
+# claiming the database is current.
+# Host fixture: the player's /bin/sleep is BusyBox, so a live guest
+# fixture must be a static ARM binary named runner-y2.
+cp /bin/sleep "$tmp/runner-y2"
+"$tmp/runner-y2" 30 &
+guest=$!
+sleep 0.1
+rc=0
+out=$(IRIDIUM_SHARE="$tmp/mnt" IRIDIUM_VIEWS="$tmp/views" \
+      IRIDIUM_MANIFEST="$tmp/manifest" IRIDIUM_LIBRARY_STATE="$tmp/state" \
+      IRIDIUM_BACKUP="$tmp/backup" IRIDIUM_RUN="$tmp/run" \
+      IRIDIUM_LIBRARY_LOG="$tmp/log" IRIDIUM_SYNC_STAMP="$tmp/sync.stamp" \
+      PODIUM_LIBRARY_BIN="$tmp/podium-library" \
+      sh "$here/../iridium-library" sync 2>&1) || rc=$?
+kill "$guest" 2>/dev/null || :
+wait "$guest" 2>/dev/null || :
+[ "$rc" -ne 0 ] || fail "a running guest was reported as a successful scan"
+case "$out" in
+    *"scan skipped: the iPod system is running; stop it to rebuild the library"*) ;;
+    *) fail "the guest skip was not reported: $out" ;;
+esac
+
+# A builder failure must reach the page as its own line and a non-zero
+# status, not as the guest-stop advice.
+rc=0
+out=$(IRIDIUM_SHARE="$tmp/mnt" IRIDIUM_VIEWS="$tmp/views" \
+      IRIDIUM_MANIFEST="$tmp/manifest" IRIDIUM_LIBRARY_STATE="$tmp/state" \
+      IRIDIUM_BACKUP="$tmp/backup" IRIDIUM_RUN="$tmp/run" \
+      IRIDIUM_LIBRARY_LOG="$tmp/log" IRIDIUM_SYNC_STAMP="$tmp/sync.stamp" \
+      PODIUM_LIBRARY_BIN=false \
+      sh "$here/../iridium-library" sync 2>&1) || rc=$?
+[ "$rc" -eq 1 ] || fail "a builder failure returned $rc, not 1"
+case "$out" in
+    *"library update failed: the iTunesDB build did not finish"*) ;;
+    *) fail "the builder failure was not reported: $out" ;;
+esac
+
 echo "test-library-service: ok"

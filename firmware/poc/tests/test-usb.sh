@@ -228,6 +228,46 @@ assert f"pszSerialNumber: {d['SerialNumber']}" in sysinfo, (d, sysinfo)
 assert f"0x{d['FireWireGUID']}".lower() in sysinfo.lower(), (d, sysinfo)
 PY
 
+# The captured unit's profile: the descriptor, serial, GUID, Checkpoint and
+# SysInfo all have to be the unit's own values, not a generated Classic.
+real_dir="$tmp/real"
+mkdir -p "$real_dir"
+cat > "$real_dir/real-identity.env" <<'EOF'
+MODEL=MB565
+SERIAL=8M8371TA2C7
+GUID=000A2700137F2820
+HWV=0x00130100
+BOARD=iPod P39
+FAMILY=11
+UPDATER=33
+BUILD=33882112
+VISIBLE=2.0.5
+DB=3
+VOLUME_FORMAT=HFS+
+EOF
+printf 'the unit SysInfo\n' > "$real_dir/SysInfo"
+printf 'the unit SysInfoExtended\n' > "$real_dir/SysInfoExtended"
+echo real > "$tmp/id"
+echo classic65 > "$tmp/guest_id"
+PODIUM_IDENTITY_FILE="$tmp/id" PODIUM_GUEST_IDENTITY_FILE="$tmp/guest_id" \
+PODIUM_REAL_IDENTITY_FILE="$real_dir/real-identity.env" PODIUM_REAL_DIR="$real_dir" \
+PODIUM_FIREWIRE_GUID_FILE="$tmp/guid" PODIUM_SERIAL_FILE="$tmp/serial" \
+    "$poc/podium-usb" identity show > "$tmp/showreal.txt" || fail "identity show real failed"
+grep -q "identity: real" "$tmp/showreal.txt" || fail "real profile was not selected"
+grep -q "model:    MB565" "$tmp/showreal.txt" || fail "real profile lost the model"
+grep -q "serial:   8M8371TA2C7" "$tmp/showreal.txt" || fail "real profile lost the unit serial"
+grep -q "guid:     000A2700137F2820" "$tmp/showreal.txt" || fail "real profile lost the unit GUID"
+grep -q "agree:    yes" "$tmp/showreal.txt" || fail "real profile disagrees with the Classic guest"
+mkdir -p "$tmp/realvol"
+PODIUM_IDENTITY_FILE="$tmp/id" PODIUM_GUEST_IDENTITY_FILE="$tmp/guest_id" \
+PODIUM_REAL_IDENTITY_FILE="$real_dir/real-identity.env" PODIUM_REAL_DIR="$real_dir" \
+PODIUM_FIREWIRE_GUID_FILE="$tmp/guid" PODIUM_SERIAL_FILE="$tmp/serial" \
+    "$poc/podium-usb" write-sysinfo "$tmp/realvol" || fail "write-sysinfo real failed"
+cmp "$real_dir/SysInfo" "$tmp/realvol/iPod_Control/Device/SysInfo" \
+    || fail "the unit SysInfo was not copied byte for byte"
+cmp "$real_dir/SysInfoExtended" "$tmp/realvol/iPod_Control/Device/SysInfoExtended" \
+    || fail "the unit SysInfoExtended was not copied byte for byte"
+
 # Dry-run checks for podium-msc single-LUN (ipod), dual-LUN (disk), busy SD fallback, and guest.
 : > "$tmp/ipod.img"
 : > "$tmp/sd.dev"

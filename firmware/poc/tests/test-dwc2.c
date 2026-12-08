@@ -1,0 +1,322 @@
+/* Host test that acts as a USB host against the Classic machine's DWC2 core.
+ *
+ * It builds the Reprise volume's geometry (4 KiB logical blocks, FAT32 partition
+ * at LBA 23381), enumerates the device through the controller's registers and
+ * packet FIFOs, and checks that the host ends up with a single-LUN mass-storage
+ * device at the guest's own vendor/product id with its own strings, whose READ
+ * CAPACITY matches the volume and whose READ(10) of the boot sector returns the
+ * image's bytes. Identity is also cross-checked against the guest body itself
+ * when that file is present.
+ */
+#define _GNU_SOURCE
+#include <assert.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include "dev.h"
+#include "dev_dwc2.h"
+#include "frameout.h"
+#include "machine.h"
+#include "privtrap.h"
+#include "s5l8702.h"
+#include "usb_classic.h"
+
+#define VOL_BYTES   (88917ull * 4096ull)
+#define PART_LBA    23381u
+#define BOOT_OFF    ((uint64_t)PART_LBA * 4096ull)
+
+/* --- runner hooks s5l8702.c needs, stubbed for the host --- */
+int g_frame_presented = 0;
+static uint64_t g_test_us = 1000000ull;
+static int g_jit_flushes = 0;
+
+static uint8_t *g_vol;
+
+void jit_flush(void) { g_jit_flushes++; }
+uint64_t cpu_guest_time_us(void) { return g_test_us; }
+void cpu_clock_poll(void) {}
+void mach_backlight(int level) { (void)level; }
+void mach_volume(uint32_t l, uint32_t r) { (void)l; (void)r; }
+void mach_request_poweroff(void) {}
+void mach_request_reboot(void) {}
+void mach_key_log_present(void) {}
+uint64_t mach_disk_sectors(void) { return VOL_BYTES / 512ull; }
+void mach_disk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
+    memset(buf, 0, n * 512u);
+    if ((lba + n) * 512u <= VOL_BYTES)
+        memcpy(buf, g_vol + lba * 512u, n * 512u);
+}
+int mach_disk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
+    if ((lba + n) * 512u <= VOL_BYTES)
+        memcpy(g_vol + lba * 512u, buf, n * 512u);
+    return 0;
+}
+void i2s_out(const void *pcm, uint32_t len) { (void)pcm; (void)len; }
+void frameout_send(const uint8_t *px, uint32_t w, uint32_t h, uint32_t stride, uint32_t bpp) {
+    (void)px; (void)w; (void)h; (void)stride; (void)bpp;
+}
+void frameout_poll(void) {}
+uint32_t dev_access_pc(void) { return 0; }
+void vcpu_reset(struct vcpu *v, uint32_t cpsr) { (void)v; (void)cpsr; }
+void rb_root_read(uint64_t lba, uint32_t n, uint8_t *buf) { (void)lba; (void)n; (void)buf; }
+const uint8_t *rb_root_write(uint64_t lba, uint32_t n, const uint8_t *buf, uint8_t **copy) {
+    (void)lba; (void)n;
+    *copy = NULL;
+    return buf;
+}
+
+/* --- the volume --- */
+static uint8_t boot_sector[4096];
+
+static void build_volume(void) {
+    char path[] = "/tmp/vpod-dwc2-volume-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    assert(ftruncate(fd, (off_t)VOL_BYTES) == 0);
+    g_vol = mmap(NULL, VOL_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    assert(g_vol != MAP_FAILED);
+    unlink(path);
+    close(fd);
+
+    /* MBR: one FAT32 LBA partition starting at LBA 23381. */
+    g_vol[446 + 4] = 0x0b;
+    g_vol[446 + 8] = (uint8_t)PART_LBA;
+    g_vol[446 + 9] = (uint8_t)(PART_LBA >> 8);
+    g_vol[446 + 10] = (uint8_t)(PART_LBA >> 16);
+    g_vol[446 + 11] = (uint8_t)(PART_LBA >> 24);
+    g_vol[510] = 0x55;
+    g_vol[511] = 0xaa;
+
+    /* The volume's FAT32 boot sector, where the 4 KiB unit puts it. */
+    memset(boot_sector, 0, sizeof boot_sector);
+    boot_sector[0] = 0xeb;
+    boot_sector[1] = 0x3c;
+    boot_sector[2] = 0x90;
+    memcpy(boot_sector + 3, "MSWIN4.1", 8);
+    boot_sector[510] = 0x55;
+    boot_sector[511] = 0xaa;
+    memcpy(boot_sector + 0x40, "IPOD-CLASSIC-BOOT-SECTOR-23381", 30);
+    memcpy(g_vol + BOOT_OFF, boot_sector, sizeof boot_sector);
+}
+
+/* --- the host's side --- */
+static int get_descriptor(uint8_t type, uint8_t index, uint8_t *buf, uint32_t cap) {
+    return dwc2_host_control(0x80, 6, (uint16_t)(type << 8 | index), 0, (uint16_t)cap,
+                             NULL, 0, buf, cap);
+}
+
+static void expect_string(uint8_t index, const char *want) {
+    uint8_t buf[256];
+    int n = get_descriptor(3, index, buf, sizeof buf);
+    unsigned len = (unsigned)strlen(want), i;
+    assert(n == (int)(2 + 2 * len));
+    assert(buf[1] == 3 && buf[0] == 2 + 2 * len);
+    for (i = 0; i < len; i++)
+        assert(buf[2 + 2 * i] == (uint8_t)want[i] && buf[3 + 2 * i] == 0);
+}
+
+static void send_cbw(uint32_t tag, int in, uint32_t len, const uint8_t cdb[10]) {
+    uint8_t cbw[31];
+    memset(cbw, 0, sizeof cbw);
+    memcpy(cbw, "USBC", 4);
+    memcpy(cbw + 4, &tag, 4);
+    cbw[8] = (uint8_t)len;
+    cbw[9] = (uint8_t)(len >> 8);
+    cbw[10] = (uint8_t)(len >> 16);
+    cbw[11] = (uint8_t)(len >> 24);
+    cbw[12] = in ? 0x80 : 0x00;
+    cbw[14] = 10;
+    memcpy(cbw + 15, cdb, 10);
+    assert(dwc2_host_bulk_out(0x02, cbw, sizeof cbw));
+}
+
+static void expect_csw(uint32_t tag) {
+    uint8_t csw[13];
+    uint32_t got = 0, n = 0;
+    while (got < sizeof csw) {
+        dwc2_host_bulk_in(0x83, csw + got, (uint32_t)sizeof csw - got, &n);
+        assert(n);
+        got += n;
+    }
+    assert(memcmp(csw, "USBS", 4) == 0);
+    assert(memcmp(csw + 4, &tag, 4) == 0);
+    assert(csw[12] == 0);
+}
+
+static uint32_t read_data(uint8_t *buf, uint32_t want) {
+    uint32_t got = 0, n;
+    while (got < want) {
+        dwc2_host_bulk_in(0x83, buf + got, want - got, &n);
+        if (!n)
+            break;
+        got += n;
+    }
+    return got;
+}
+
+/* Cross-check the identity the host saw against the guest body it came from. */
+static void check_guest_body(const char *path) {
+    static const struct { long off; const char *what; uint8_t bytes[8]; int len; } want[] = {
+        { 0x9e3b27, "device descriptor template", { 0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40 }, 8 },
+        { 0x967e4, "vendor id 0x05ac", { 0xac, 0x05, 0x00, 0x00 }, 4 },
+        { 0x9680c, "product id 0x1261", { 0x61, 0x12, 0x00, 0x00 }, 4 },
+        { 0x967e8, "manufacturer string", { 'A', 'p', 'p', 'l', 'e', ' ', 'I', 'n' }, 8 },
+        { 0xa1d590, "mass-storage interface", { 0x09, 0x04, 0x00, 0x00, 0x02, 0x08, 0x06, 0x50 }, 8 },
+    };
+    FILE *f = fopen(path, "rb");
+    unsigned i;
+    if (!f) {
+        printf("note: guest body absent, identity cross-check skipped\n");
+        return;
+    }
+    for (i = 0; i < sizeof want / sizeof want[0]; i++) {
+        uint8_t got[8] = { 0 };
+        assert(fseek(f, want[i].off, SEEK_SET) == 0);
+        assert(fread(got, 1, (size_t)want[i].len, f) == (size_t)want[i].len);
+        if (memcmp(got, want[i].bytes, (size_t)want[i].len) != 0) {
+            fprintf(stderr, "%s at 0x%lx does not match the guest image\n",
+                    want[i].what, want[i].off);
+            abort();
+        }
+    }
+    fclose(f);
+    printf("guest identity cross-check: %u tables agree\n", (unsigned)(sizeof want / sizeof want[0]));
+}
+
+int main(int argc, char **argv) {
+    uint8_t buf[64];
+    int p0 = 0;
+    int n;
+
+    build_volume();
+    check_guest_body(argc > 1 ? argv[1] : NULL);
+
+    s5l8702_select(1);
+    (void)s5l8702_init_memory(&p0);
+
+    /* The volume's geometry is what the ATA layer derives: 4 KiB, 88,917 blocks. */
+    assert(s5l8702_disk_block_bytes() == 4096);
+    assert(s5l8702_disk_blocks() == 88917);
+
+    /* --- enumeration --- */
+    dwc2_host_connect(1);
+    dwc2_host_bus_reset();
+
+    n = get_descriptor(1, 0, buf, sizeof buf);
+    assert(n == 18);
+    assert(buf[0] == 18 && buf[1] == 1);
+    assert(buf[7] == 64);                       /* control endpoint packet size */
+    assert((buf[8] | buf[9] << 8) == 0x05ac);   /* the guest's vendor id */
+    assert((buf[10] | buf[11] << 8) == 0x1261); /* the guest's Classic product id */
+    assert(buf[14] == 1 && buf[15] == 2 && buf[16] == 3);
+    assert(buf[17] == 1);
+
+    assert(dwc2_host_control(0x00, 5, 5, 0, 0, NULL, 0, NULL, 0) == 0);
+
+    n = get_descriptor(2, 0, buf, sizeof buf);
+    assert(n == 32);
+    assert(buf[1] == 2 && (buf[2] | buf[3] << 8) == 32 && buf[4] == 1);
+    /* 0xc0 self-powered, 500 mA: the guest's own config template bytes. */
+    assert(buf[7] == 0xc0 && buf[8] == 0xfa);
+    assert(buf[9 + 5] == 0x08 && buf[9 + 6] == 0x06 && buf[9 + 7] == 0x50);
+    assert(buf[18] == 7 && buf[19] == 5 && buf[20] == 0x83 && buf[21] == 2);
+    assert((buf[22] | buf[23] << 8) == 512);
+    assert(buf[25] == 7 && buf[26] == 5 && buf[27] == 0x02 && buf[28] == 2);
+    assert((buf[29] | buf[30] << 8) == 512);
+
+    n = get_descriptor(3, 0, buf, sizeof buf);
+    assert(n == 4 && buf[2] == 0x09 && buf[3] == 0x04);
+    expect_string(1, usb_classic_manufacturer());
+    expect_string(2, usb_classic_product());
+    expect_string(3, s5l8702_serial());
+    assert(get_descriptor(3, 9, buf, sizeof buf) == -1);   /* no such string */
+
+    assert(dwc2_host_control(0x00, 9, 1, 0, 0, NULL, 0, NULL, 0) == 0);
+    assert(dwc2_host_configured());
+
+    n = dwc2_host_control(0xa1, 0xfe, 0, 0, 1, NULL, 0, buf, 1);
+    assert(n == 1 && buf[0] == 1);              /* one LUN, numbered 0 */
+
+    /* --- SCSI over the bulk pair --- */
+    {
+        const uint8_t tur[10] = { 0x00 };
+        const uint8_t inquiry[10] = { 0x12, 0, 0, 0, 36, 0 };
+        const uint8_t cap10[10] = { 0x25 };
+        uint8_t read10[10] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+        uint8_t write10[10] = { 0x2a, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+        uint8_t data[4096];
+        uint32_t cap;
+
+        send_cbw(0x1000, 0, 0, tur);
+        expect_csw(0x1000);
+
+        send_cbw(0x1001, 1, 36, inquiry);
+        assert(read_data(data, 36) == 36);
+        expect_csw(0x1001);
+        assert(memcmp(data + 8, "Apple   ", 8) == 0);
+        assert(memcmp(data + 16, "iPod            ", 16) == 0);
+
+        send_cbw(0x1002, 1, 8, cap10);
+        assert(read_data(data, 8) == 8);
+        expect_csw(0x1002);
+        cap = ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) |
+              ((uint32_t)data[2] << 8) | data[3];
+        assert(cap + 1 == 88917u);              /* last LBA */
+        assert((((uint32_t)data[4] << 24) | ((uint32_t)data[5] << 16) |
+                ((uint32_t)data[6] << 8) | data[7]) == 4096u);
+
+        read10[2] = (uint8_t)(PART_LBA >> 24);
+        read10[3] = (uint8_t)(PART_LBA >> 16);
+        read10[4] = (uint8_t)(PART_LBA >> 8);
+        read10[5] = (uint8_t)PART_LBA;
+        send_cbw(0x1003, 1, 4096, read10);
+        assert(read_data(data, 4096) == 4096);
+        expect_csw(0x1003);
+        assert(memcmp(data, boot_sector, 4096) == 0);
+        assert(memcmp(data + 0x40, "IPOD-CLASSIC-BOOT-SECTOR-23381", 30) == 0);
+
+        /* Write one block to a scratch LBA and read it back. */
+        memset(data, 0x5a, sizeof data);
+        write10[2] = write10[3] = write10[4] = 0;
+        write10[5] = 0x10;                      /* LBA 16 */
+        send_cbw(0x1004, 0, 4096, write10);
+        assert(dwc2_host_bulk_out(0x02, data, 4096));
+        expect_csw(0x1004);
+
+        read10[2] = read10[3] = read10[4] = 0;
+        read10[5] = 0x10;
+        send_cbw(0x1005, 1, 4096, read10);
+        assert(read_data(data, 4096) == 4096);
+        expect_csw(0x1005);
+        assert(data[0] == 0x5a && data[4095] == 0x5a);
+        assert(memcmp(g_vol + 16u * 4096u, data, 4096) == 0);
+
+        /* A command the function does not implement fails rather than hangs. */
+        {
+            const uint8_t bad[10] = { 0x7f };
+            send_cbw(0x1006, 1, 0, bad);
+            {
+                uint8_t csw[13];
+                uint32_t got = 0, k = 0;
+                while (got < sizeof csw) {
+                    dwc2_host_bulk_in(0x83, csw + got, (uint32_t)sizeof csw - got, &k);
+                    assert(k);
+                    got += k;
+                }
+                assert(csw[12] == 1);
+            }
+        }
+    }
+
+    /* Once the guest's own stack programs an endpoint it owns the core. */
+    s5l8702_mem_write(0x38400920u, 4, 0x80000000u);   /* DIEPCTL1: endpoint enable */
+    assert(dwc2_guest_claimed());
+
+    printf("dwc2 device enumeration: PASS\n");
+    return 0;
+}

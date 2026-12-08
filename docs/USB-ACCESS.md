@@ -140,7 +140,8 @@ Linux's gadget on the port instead, and both are held to the same rule:
 | Case | The computer sees |
 | --- | --- |
 | the guest did not answer within 45 s, or reset the port in a loop (Linux's disk mode) | the device that system is on hardware: for the iPod software `Apple` / `iPod` with the Apple serial and an `Apple iPod` INQUIRY answer; for a Rockbox build `05ac:1209` "Rockbox media player" with the player's FireWire GUID as its serial, a `Rockbox media player 1.00` INQUIRY answer and no Apple checkpoint record. A plain disk that stands in for nothing says `Linux` / `vPod Disk`, because that is what it is. Either way one mass-storage disk and nothing else. The mode is the one the front end was booting (`podium-usb disk on IMAGE MODE`), so the fallback cannot present one system's identity for another |
-| the Iridium selector, `usb-when-idle` = `ipod` (the default) | the vPod drive as the player's iPod: Apple's ids, the `iPod` string, the Apple SCSI answer and nothing else. The selector stops while the computer owns the disk; an eject, or pulling the cable, checks the FAT and starts the selector again. `disk` presents the same disk as a plain USB disk, and `mtp` leaves the platform's device on the port |
+| the Iridium selector, no `usb-when-idle` and no `/data/podium/usb-storage` (the default since 2026-12-07) | the USB network only: the port stays Linux's, so the host keeps the link SSH uses and is handed no storage to mount. Nothing stops the selector |
+| the Iridium selector, `usb-when-idle` = `ipod` | the vPod drive as the player's iPod: Apple's ids, the `iPod` string, the Apple SCSI answer and nothing else. The selector stops while the computer owns the disk; an eject, or pulling the cable, checks the FAT and starts the selector again. `disk` presents the same disk as a plain USB disk, and `mtp` leaves the platform's device on the port |
 | Reborn or the desktop (a session that has the vPod volume mounted) | the platform's own device: MTP and the USB network, which is what that mode is. The idle iPod setting does not apply to a session that owns the drive |
 
 The USB network interface is Linux's SSH, and no iPod has one, so it is taken
@@ -172,14 +173,15 @@ reachable over Wi-Fi there.
 ### The idle port: an iPod at the menu
 
 The selector is the one state in which the vPod drive has no guest or desktop
-writer, so a computer that plugs in there should find an iPod rather than a
+writer, so a computer that plugs in there can be given an iPod rather than a
 Linux device. `/data/podium/usb-when-idle` chooses what it finds:
 
 | Value | The computer sees |
 | --- | --- |
-| `ipod` (default) | the vPod drive as this player's iPod: `05ac:1261` on a Classic 7G profile, `Apple` / `iPod` strings, an `Apple   iPod` SCSI INQUIRY answer, one mass-storage disk and nothing else. Entering it stops the selector, because the disk has one writer, and shows the "Connected" notice. An eject or a cable-out checks the FAT, starts the selector again, and the guest boots from whatever the computer wrote |
+| `ipod` (no file, with storage opted in) | the vPod drive as this player's iPod: `05ac:1261` on a Classic 7G profile, `Apple` / `iPod` strings, an `Apple   iPod` SCSI INQUIRY answer, one mass-storage disk and nothing else. Entering it stops the selector, because the disk has one writer, and shows the "Connected" notice. An eject or a cable-out checks the FAT, starts the selector again, and the guest boots from whatever the computer wrote |
 | `disk` | the same disk as a plain USB disk (`Linux` / `vPod Disk`), for a computer that must not treat it as an iPod |
-| `mtp` | nothing new: the platform's MTP and USB network stay on the port, which is also what a desktop session has |
+| `mtp` | nothing new: the platform's own device stays on the port, which is also what a desktop session has |
+| `none` (no file, storage not opted in — the default) | the USB network and nothing else. This is the testing default: a plug-in neither exports the card nor stops the selector, so the SSH link the session runs over survives it. `podium-usb storage on` opts storage back in |
 
 Verified on the player on 2026-12-03: with `ipod`, a Linux host listed
 `05ac:1261 Apple, Inc. iPod Classic`, `lsblk` showed `96.5G` with `sda2`
@@ -197,11 +199,44 @@ or the cable goes out. `podium-msc` (the userspace backend, chosen when
 itself. The kernel backend remains the fallback for a system without the
 daemon.
 
+### What the panel reports
+
+Settings > USB and the status socket both report one word, and it describes the
+port rather than a remembered choice. `iridium-ctld` asks `podium-usb mode` and
+passes the answer through as `usb_mode`, so there is one derivation and the
+panel cannot drift from what a computer would see:
+
+| `usb_mode` | The panel says | When |
+| --- | --- | --- |
+| `ipod` | iPod Sync | Linux's disk is on the port as this player's iPod |
+| `disk` | USB Disk | Linux's disk is on the port as a plain USB disk, or as a Rockbox build's |
+| `guest` | iPod (guest USB) | the guest's own USB stack owns the port |
+| `mtp` | MTP | the port is Linux's and MTP is linked, which only happens with `/data/podium/usb-storage` (the opt-in) |
+| `none` | USB network only | the port is Linux's and carries the USB network alone — the default with no guest and no disk export |
+
+`none` is the word that matters for testing, and it is the one the panel used
+to get wrong: it said `mtp` whenever no disk was exported, including after
+storage was taken off the port. Choosing MTP in Settings turns the opt-in on
+(`podium-usb storage on`) before the disk is detached, so the panel never shows
+MTP for a port without it. The same vocabulary is what the `none` value in
+`usb-when-idle` means, and what `podium-usb view` reports in its `port:` line
+(`linux`, `disk:`, `guest:`, `bridge`).
+
 ### MTP when the port is Linux's own
 
-MTP is the platform's device, so it is only on the port when the port is
-Linux's own: a desktop session, Reborn, or the selector with `usb-when-idle`
-set to `mtp`. It exports the whole microSD as its removable storage and, while
+MTP is not on the port by default. Since 2026-12-07 the function is linked only
+when the owner opts in with `/data/podium/usb-storage`; `podium-usb storage on`
+creates that file and links MTP into the live gadget, `podium-usb storage off`
+removes both. With no guest running the port then carries the USB network
+alone — the link SSH reaches the player over — so a computer that plugs in gets
+no storage to mount, no second writer on the card, and no re-enumeration in the
+middle of a session. `podium-usbd` re-applies it every pass, because the
+platform daemon rebinds its own gadget (MTP included) whenever it restarts.
+
+When opted in, MTP is the platform's device, so it is only on the port when the
+port is Linux's own: a desktop session, Reborn, or the selector with
+`usb-when-idle` set to `mtp`. It exports the whole microSD as its removable
+storage and, while
 the selector is up, the vPod volume at its Internal Storage path (the
 responder declares that storage `notmounted`, so it is exported before
 `iridium-vpod share` mounts the volume there).

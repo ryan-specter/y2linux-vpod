@@ -198,11 +198,14 @@ install_firefox() {
     if in_root apk add firefox-esr >> "$LOG" 2>&1; then
         touch "$STATE/firefox-installed"
         echo "Firefox is installed. Open it from the desktop."
+        rc=0
     else
         echo "Firefox could not be installed. Is Wi-Fi on?"
+        rc=1
     fi
     # outside a session, leave nothing mounted
     pidof Xorg Xvfb >/dev/null || unbind_host
+    return "$rc"
 }
 
 # Mount the vPod drive read-write at /media/iPod for USER (uid/gid from the
@@ -633,8 +636,10 @@ install-firefox)
         ROOT=$(/usr/bin/iridium-desktop-storage mount 2>/dev/null || echo "$ROOT")
     fi
     install_firefox
+    rc=$?
     [ -z "${IRIDIUM_DESKTOP_ROOT:-}" ] && [ -x /usr/bin/iridium-desktop-storage ] && \
         /usr/bin/iridium-desktop-storage umount >/dev/null 2>&1 || :
+    exit "$rc"
     ;;
 vnc-password)
     mkdir -p "$STATE"

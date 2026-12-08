@@ -36,6 +36,15 @@ while [ $# -gt 0 ]; do
 done
 
 present() { lsusb -d "05ac:$1" >/dev/null 2>&1; }
+any_wtf() { local p; for p in $WTF_PIDS; do present "$p" && return 0; done; return 1; }
+
+# The kernel caches iProduct when the device enumerates, so sysfs keeps saying
+# "USB DFU Device" after a RAM patch. lsusb reads the descriptor afresh.
+fresh_product() {
+    # The pipeline can fail while the device re-enumerates; that must not kill
+    # the run under pipefail, hence the trailing || true.
+    lsusb -v -d "05ac:$1" 2>/dev/null | sed -n 's/^ *iProduct *[0-9]* //p' | head -1 || true
+}
 
 # One sysfs value for an Apple device with this product id.
 attr() {
@@ -62,6 +71,10 @@ mode_line() {
 }
 
 say_wrong_mode() {
+    if ! present "$DFU_PID" && ! any_wtf; then
+        echo "classic-hax: no Apple iPod on the bus; connect it and hold Menu+Select through a reboot" >&2
+        exit 2
+    fi
     cat >&2 <<'EOF'
 classic-hax: the unit is in WTF recovery firmware, not the bootrom's DFU.
 
@@ -104,7 +117,7 @@ if ! present "$DFU_PID"; then
     echo "classic-hax: 05ac:$DFU_PID attached after $SECONDS s"
 fi
 
-product=$(attr "$DFU_PID" product || true)
+product=$(fresh_product "$DFU_PID")
 serial_in=$(attr "$DFU_PID" serial || true)
 [ "$product" = "USB DFU Device" ] || \
     echo "classic-hax: warning: product string is '$product', not 'USB DFU Device'" >&2
@@ -123,8 +136,8 @@ if ! "$BIN" -v haxdfu >"$log" 2>&1; then
 fi
 
 patched=""
-for _ in $(seq 1 20); do
-    patched=$(attr "$DFU_PID" product || true)
+for _ in $(seq 1 40); do
+    patched=$(fresh_product "$DFU_PID" || true)
     [ "$patched" = "haxed dfu" ] && break
     sleep 0.25
 done
@@ -139,7 +152,7 @@ echo "classic-hax: haxed DFU is live (product '$patched')"
 # Override with VPOD_REGIONS="0xaddr:0xsize ...".
 regions=${VPOD_REGIONS:-"0x20000000:0x10000 0x22000000:0x10000 0x08000000:0x4000"}
 {
-    echo "device: 05ac:$DFU_PID serial=${serial_in:-?} product='$patched'"
+    echo "device: 05ac:$DFU_PID serial=${serial_in:-?} product='$patched' (before: '$product')"
     echo "host: $(date -u +%Y-%m-%dT%H:%M:%SZ) $(uname -srm)"
     echo "tool: $("$BIN" --version 2>/dev/null || echo 'wInd3x (no --version)')"
     echo "mode: bootrom DFU, exploited in RAM only; no NOR or flash access"
@@ -152,12 +165,19 @@ for region in $regions; do
     name=$(printf 'mem-%s.bin' "${addr#0x}")
     echo "classic-hax: dumping $addr ($size bytes) to $name"
     if "$BIN" dump "$addr" "$size" "$dir/$name" >>"$log" 2>&1; then
-        echo "$name $addr $size $(sha256sum "$dir/$name" | cut -d' ' -f1)" >>"$dir/manifest.txt"
+        # A region that is all 0x00 or all 0xFF is what a failed read looks
+        # like; record it as suspect rather than calling it memory.
+        note=""
+        if [ "$(tr -d '\000' <"$dir/$name" | wc -c)" -eq 0 ] || \
+           [ "$(tr -d '\377' <"$dir/$name" | wc -c)" -eq 0 ]; then
+            note=" SUSPECT-uniform"
+        fi
+        echo "$name $addr $size $(sha256sum "$dir/$name" | cut -d' ' -f1)$note" >>"$dir/manifest.txt"
     else
         echo "classic-hax: dump of $addr failed; see $log" >&2
         echo "$name $addr $size FAILED" >>"$dir/manifest.txt"
     fi
 done
 
-echo "classic-hax: still attached as 05ac:$DFU_PID serial=$(attr "$DFU_PID" serial || echo '?') product='$(attr "$DFU_PID" product || echo '?')'"
+echo "classic-hax: still attached as 05ac:$DFU_PID serial=$(attr "$DFU_PID" serial || echo '?') product='$(fresh_product "$DFU_PID")'"
 echo "classic-hax: dump and manifest in $dir"

@@ -1325,7 +1325,9 @@ static void present_page(void)
         fields(out, f, 2);
         mode = f[0][0] ? f[0] : "computer";
         guest = f[1][0] ? f[1] : "ipod";
-        ipod = strcmp(guest, "ipod") == 0;
+        /* The Classic guest is the iPod experience under a second mode name. */
+        ipod = strcmp(guest, "ipod") == 0 || strcmp(guest, "reprise") == 0 ||
+               strcmp(guest, "classic") == 0;
 
         acc[0] = 0;
         ctl(acc, sizeof(acc), NULL, "acc-state", NULL, NULL);

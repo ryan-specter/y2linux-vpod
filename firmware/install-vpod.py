@@ -282,19 +282,25 @@ def wrapped_asset(reference: bytes | None) -> bytes | None:
     return None
 
 
-def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox") -> bytes:
+def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox",
+                 model: bytes = ROCKBOX_MODEL) -> bytes:
     """Unpack the Rockbox zip's .rockbox folder into the staged vPod drive as
     folder (".rockbox" for the stock build, ".rockbox-<id>" for another
     build: the runtime shows that build its own folder as /.rockbox) and
     return the bare firmware (rockbox.ipod without its 8-byte header).
 
+    ``model`` is the four-byte tag the build must carry: ``ipvd`` for the
+    iPod Video, ``ip6g`` for the Classic 6G. It is the guest's own model byte,
+    not a preference, so a build for one machine is never placed on the other.
+
     Also adds the radio menu plugins (built with this build's own plugin
     header) and Rockbox Wrapped when an asset for this build's plugin API is
-    cached, so a host has a test plugin to install over USB."""
+    cached, so a host has a test plugin to install over USB.
+    """
     with zipfile.ZipFile(path) as z:
         ipod = z.read(".rockbox/rockbox.ipod")
-        if ipod[4:8] != ROCKBOX_MODEL:
-            raise SystemExit(f"{path}: not a Rockbox build for the iPod Video")
+        if ipod[4:8] != model:
+            raise SystemExit(f"{path}: Rockbox build for {ipod[4:8]!r}, not {model!r}")
         for info in z.infolist():
             if not info.filename.startswith(".rockbox/") or info.is_dir():
                 continue

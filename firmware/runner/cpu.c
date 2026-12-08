@@ -24,6 +24,7 @@
 #include "hostprof.h"
 #include "timeconv.h"
 #include "frameout.h"
+#include "s5l8702.h"
 #include <signal.h>
 #include <poll.h>
 #include "usb_bridge.h"
@@ -439,6 +440,7 @@ static int env_fetch(void *ctx, uint32_t pc, uint32_t *word) {
  *   0x100  open the radio menu; r1 = the page (0 top, 1 Bluetooth, 2 Wi-Fi).
  *          Returns 0. The menu is a Linux program the front end starts. */
 #define PV_CALL_RADIO_MENU 0x100u
+#define PV_CALL_RADIO_DATA 0x101u
 static void env_semihost(void *ctx, struct arm_cpu *c) {
     static char line[200];
     static unsigned n;
@@ -461,6 +463,9 @@ static void env_semihost(void *ctx, struct arm_cpu *c) {
         if (!g_dev_replay) frameout_event(FRAMEOUT_EVENT_RADIO, arg > 2 ? 0 : arg);
         result = 0;
         break;
+    case PV_CALL_RADIO_DATA:
+        result = (!g_dev_replay && s5l8702_enabled()) ? (uint32_t)s5l8702_radio_data(arg) : (uint32_t)-1;
+        break;
     default: break;
     }
     for (uint32_t i = 0; i < len; i++) {
@@ -474,17 +479,62 @@ static void env_semihost(void *ctx, struct arm_cpu *c) {
     c->r[15] += 4;
 }
 
+/* Machine-neutral helpers dispatching between PP502x Video and S5L8702 Classic. */
+static inline int plat_irq_pending(void) {
+    return s5l8702_enabled() ? s5l8702_irq_pending() : intc_cpu_irq();
+}
+static inline int plat_fiq_pending(void) {
+    return s5l8702_enabled() ? s5l8702_fiq_pending() : intc_cpu_fiq();
+}
+static inline int plat_irq_line(void) {
+    return s5l8702_enabled() ? s5l8702_irq_line() : intc_cpu_irq_line();
+}
+static inline void plat_note_line(int line) {
+    if (s5l8702_enabled()) s5l8702_note_irq(line);
+    else intc_note_line(line);
+}
+static inline void plat_line_report(void) {
+    if (s5l8702_enabled()) s5l8702_irq_report();
+    else intc_line_report();
+}
+static inline int plat_sleeping(void) {
+    return s5l8702_enabled() ? s5l8702_sleeping() : proc_cpu_sleeping();
+}
+static inline void plat_wake(void) {
+    if (s5l8702_enabled()) s5l8702_wake();
+    else proc_cpu_wake();
+}
+static inline void plat_timers_tick(uint64_t now_us) {
+    if (s5l8702_enabled()) s5l8702_tick(now_us);
+    else timers_tick(now_us);
+}
+static inline void plat_timers_tick_fast(uint64_t now_us) {
+    if (s5l8702_enabled()) s5l8702_tick(now_us);
+    else timers_tick_fast(now_us);
+}
+static inline uint64_t plat_timers_next_us(void) {
+    return s5l8702_enabled() ? s5l8702_next_deadline_us() : timers_next_deadline_us();
+}
+static inline int plat_timers_wake(void) {
+    return s5l8702_enabled() ? (s5l8702_irq_pending() || s5l8702_fiq_pending()) : timers_wake();
+}
+static inline void plat_dev_status(char *buf, int len) {
+    if (s5l8702_enabled()) s5l8702_status(buf, len);
+    else dev_status(buf, len);
+}
+
 /* after a device write: the batch stops only if the write stopped the core */
 static int env_need_stop(void *ctx) {
     (void)ctx;
-    return proc_cpu_sleeping();
+    return plat_sleeping();
 }
 
 /* page 0 is the same DRAM as its alias at 0x04000000 (machine.c LOW_ALIAS):
  * the direct table marks that block only after the remap */
 /* after a privileged instruction: the batch stops only if an IRQ can come in */
 static int cpu_int_ready(void) {
-    return (intc_cpu_fiq() && vcpu_fiq_enabled(&g_vcpu)) || (intc_cpu_irq() && vcpu_irq_enabled(&g_vcpu));
+    return (plat_fiq_pending() && vcpu_fiq_enabled(&g_vcpu)) ||
+           (plat_irq_pending() && vcpu_irq_enabled(&g_vcpu));
 }
 
 static int env_irq_ready(void *ctx) {
@@ -492,11 +542,29 @@ static int env_irq_ready(void *ctx) {
     return cpu_int_ready();
 }
 
-static const struct interp_env g_env = { &g_bus, env_fetch, env_semihost, 0, mach_direct, env_need_stop,
-                                         0x04000000u, env_irq_ready };
+static struct interp_env g_env = {
+    .bus = &g_bus,
+    .fetch = env_fetch,
+    .semihost = env_semihost,
+    .coprocessor = NULL,
+    .ctx = NULL,
+    .direct = mach_direct,
+    .need_stop = env_need_stop,
+    .page0_alias = 0x04000000u,
+    .irq_ready = env_irq_ready,
+};
 
-static const struct interp_env g_cop_env = { &g_bus, env_fetch, env_semihost, 0, mach_direct, cop_need_stop,
-                                             0x04000000u, cop_irq_ready };
+static const struct interp_env g_cop_env = {
+    .bus = &g_bus,
+    .fetch = env_fetch,
+    .semihost = env_semihost,
+    .coprocessor = NULL,
+    .ctx = NULL,
+    .direct = mach_direct,
+    .need_stop = cop_need_stop,
+    .page0_alias = 0x04000000u,
+    .irq_ready = cop_irq_ready,
+};
 
 static void print_state(const struct arm_cpu *c) {
     static const char *const name[VCPU_BANKS] = { "usr", "fiq", "irq", "svc", "abt", "und" };
@@ -536,13 +604,13 @@ static void fatal(const char *why, const struct arm_cpu *c, int sig, uint32_t ad
 /* Take the FIQ or the IRQ exception if a line is active and the guest lets
  * it in. An FIQ comes first, as on the ARM core. */
 static void deliver_irq(struct arm_cpu *c) {
-    if (intc_cpu_fiq() && vcpu_fiq_enabled(&g_vcpu)) {
-        int line = intc_cpu_fiq_line();
-        if (line >= 0) intc_note_line(line);
+    if (plat_fiq_pending() && vcpu_fiq_enabled(&g_vcpu)) {
+        int line = s5l8702_enabled() ? -1 : intc_cpu_fiq_line();
+        if (line >= 0) plat_note_line(line);
         vcpu_take_fiq(&g_vcpu, c);
-    } else if (intc_cpu_irq() && vcpu_irq_enabled(&g_vcpu)) {
-        int line = intc_cpu_irq_line();
-        if (line >= 0) intc_note_line(line);
+    } else if (plat_irq_pending() && vcpu_irq_enabled(&g_vcpu)) {
+        int line = plat_irq_line();
+        if (line >= 0) plat_note_line(line);
         vcpu_take_irq(&g_vcpu, c);
     } else {
         return;
@@ -570,7 +638,7 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
     if (now - last_status >= STATUS_PERIOD_US) {
         char dev[384];
         last_status = now;
-        dev_status(dev, sizeof dev);
+        plat_dev_status(dev, sizeof dev);
         fprintf(stderr, "st pc=%08x cpsr=%08x traps=%llu interp=%llu p0=%llu exec=%llu stop=%llu irq=%llu sleep=%llu"
                 " gt=%llums jit=%llu/%llu/%llu/%llu/%llu | %s\n",
                 c->r[15], vcpu_cpsr(&g_vcpu, c), (unsigned long long)g_n_trap, (unsigned long long)g_n_interp,
@@ -589,7 +657,7 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
                 (unsigned long long)jit_n_link, (unsigned long long)jit_n_validate,
                 (unsigned long long)jit_n_priv, (unsigned long long)g_n_cop, cop->r[15],
                 proc_cop_sleeping() ? " (asleep)" : "", (unsigned long long)g_n_native_cop,
-                (unsigned long long)bcm_presents());
+                (unsigned long long)(s5l8702_enabled() ? s5l8702_presents() : bcm_presents()));
         if (tick_prof_on()) {
             fprintf(stderr, "prof: ticks %llu faults %llu | enter %llu us timers %llu cop %llu irq %llu sched %llu house %llu exit %llu other %llu"
                     " | per tick %llu us | guest %llu ms of %llu ms wall\n",
@@ -636,7 +704,7 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
         hostprof_print();
         /* One extra line per status period names an interrupt storm by line;
          * it is silent when nothing was delivered. */
-        intc_line_report();
+        plat_line_report();
     }
 }
 
@@ -688,7 +756,7 @@ void cpu_clock_poll(void) {
     if (last && now - last < CLOCK_POLL_NS) {
         /* at most to the next deadline: a jump past the end of an audio
          * buffer restarted the stream late and lost 6% of the play time */
-        uint64_t next = timers_next_deadline_us(), g = cpu_guest_time_us();
+        uint64_t next = plat_timers_next_us(), g = cpu_guest_time_us();
         if (!next) catch_up(~0ull);
         else if (next > g) catch_up((next - g) * 1000u);
         g_now_us = cpu_guest_time_us();         /* the read that led here sees the jump */
@@ -703,34 +771,34 @@ static int sleep_until_irq(const struct arm_cpu *c) {
     g_n_sleep++;
     for (;;) {
         uint64_t now = cpu_guest_time_us();
-        timers_tick_fast(now);
+        plat_timers_tick_fast(now);
         /* A key packet and an expired hardware timer both wake the core even
          * when their interrupt lines are masked: the PP502x wake logic runs
          * before the interrupt controller. Menus depend on this; without it a
          * submenu that sleeps with the timer IRQ off never sees the next key. */
         int key_wake = mach_key_wake();
-        int timer_wake = timers_wake();
+        int timer_wake = plat_timers_wake();
         if (getenv("SLEEP_TRACE")) {
             static uint64_t traced;
             if (!traced || now - traced >= 1000000u) {
                 traced = now;
                 uint64_t hnow = host_now_ns();
                 fprintf(stderr, "sleep: pc=%08x cpsr=%08x irq=%d fiq=%d key=%d timer=%d next=%llu host=%llu stolen=%llu frozen=%llu guest=%llu\n",
-                        c->r[15], vcpu_cpsr(&g_vcpu, c), intc_cpu_irq(), intc_cpu_fiq(),
-                        key_wake, timer_wake, (unsigned long long)timers_next_deadline_us(),
+                        c->r[15], vcpu_cpsr(&g_vcpu, c), plat_irq_pending(), plat_fiq_pending(),
+                        key_wake, timer_wake, (unsigned long long)plat_timers_next_us(),
                         (unsigned long long)hnow, (unsigned long long)g_stolen_ns,
                         (unsigned long long)g_frozen_at, (unsigned long long)cpu_guest_time_us());
-                timers_debug("sleep", now);
+                if (!s5l8702_enabled()) timers_debug("sleep", now);
             }
         }
-        if (intc_cpu_irq() || intc_cpu_fiq() || key_wake || timer_wake) break;
+        if (plat_irq_pending() || plat_fiq_pending() || key_wake || timer_wake) break;
         if (cop_runnable()) {                           /* the COP has work: no sleep */
             if (g_native_cop_on) return 0;
             cop_slice(COP_SLICE_TICK);
             periodic(c, 0);
             continue;
         }
-        uint64_t next = timers_next_deadline_us();
+        uint64_t next = plat_timers_next_us();
         uint64_t wait = (next > now) ? next - now : SLEEP_MIN_US;
         if (!next || wait > SLEEP_MAX_US) wait = SLEEP_MAX_US;
         if (wait < SLEEP_MIN_US) wait = SLEEP_MIN_US;
@@ -757,7 +825,7 @@ static int sleep_until_irq(const struct arm_cpu *c) {
         g_ns_sleep += slept;
         periodic(c, t1);
     }
-    proc_cpu_wake();
+    plat_wake();
     return 1;
 }
 
@@ -882,7 +950,7 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
             } else if (run.stop) {
                 cop_deliver_irq_on(c);
             }
-        } else if (proc_cpu_sleeping()) {
+        } else if (plat_sleeping()) {
             credit();
             if (cop_wants_native() || !sleep_until_irq(c)) break;  /* schedule() parks the CPU */
             deliver_irq(c);
@@ -893,7 +961,7 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
             uint64_t cnow = cprof ? host_now_ns() : 0;
             cpu_credit_and_refresh();
             if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_CLOCK] += x - cnow; cnow = x; }
-            timers_tick_fast(cpu_guest_time_us_cached());
+            plat_timers_tick_fast(cpu_guest_time_us_cached());
             if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_TIMERS] += x - cnow; cnow = x; }
             cop_slice(COP_SLICE_CHECK);
             if (cprof) { uint64_t x = host_now_ns(); g_chk_ns[CHK_COP] += x - cnow; cnow = x; }
@@ -921,7 +989,7 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
 static void schedule(struct arm_cpu *c) {
     for (;;) {
         if (!g_native_cop) {
-            if (!proc_cpu_sleeping()) {                 /* the CPU runs */
+            if (!plat_sleeping()) {                     /* the CPU runs */
                 deliver_irq(c);
                 return;
             }
@@ -976,6 +1044,7 @@ static void fix_native_pc(struct arm_cpu *c) {
 #define WW_MAX_OPEN  64
 #define WW_PAGE      4096u
 static const uint32_t ww_bases[] = { 0x0u, 0x04000000u, 0x10000000u, 0x14000000u, 0x90000000u };
+static const uint32_t ww_s5l_bases[] = { 0x08000000u, 0x48000000u, 0x88000000u };
 static uint32_t g_ww_lo, g_ww_hi;               /* DRAM offsets; hi exclusive; 0/0: off */
 static uint32_t g_ww_pc[WW_MAX_PCS], g_ww_val[WW_MAX_PCS];
 static int g_ww_npc;
@@ -985,8 +1054,11 @@ static int g_ww_prot = PROT_READ | PROT_EXEC;  /* the protection of a watched pa
 
 /* Protect (on) or open (off) the watched range at every DRAM alias. */
 static void ww_protect_all(int on) {
-    for (unsigned i = 0; i < sizeof ww_bases / sizeof ww_bases[0]; i++)
-        mprotect((void *)(uintptr_t)(ww_bases[i] + g_ww_lo), g_ww_hi - g_ww_lo,
+    const uint32_t *bases = s5l8702_enabled() ? ww_s5l_bases : ww_bases;
+    size_t nb = s5l8702_enabled() ? (sizeof ww_s5l_bases / sizeof ww_s5l_bases[0])
+                                  : (sizeof ww_bases / sizeof ww_bases[0]);
+    for (size_t i = 0; i < nb; i++)
+        mprotect((void *)(uintptr_t)(bases[i] + g_ww_lo), g_ww_hi - g_ww_lo,
                  on ? g_ww_prot : PROT_READ | PROT_WRITE | PROT_EXEC);
 }
 
@@ -994,7 +1066,8 @@ static void ww_protect_all(int on) {
 static void ww_init(void) {
     const char *e = getenv("WATCH_WRITE");
     unsigned long lo, hi;
-    if (!e || sscanf(e, "%lx-%lx", &lo, &hi) != 2 || hi <= lo || hi > GUEST_DRAM_SIZE) return;
+    uint32_t dram_max = s5l8702_enabled() ? (64u << 20) : GUEST_DRAM_SIZE;
+    if (!e || sscanf(e, "%lx-%lx", &lo, &hi) != 2 || hi <= lo || hi > dram_max) return;
     if (getenv("WATCH_MODE") && !strcmp(getenv("WATCH_MODE"), "access")) g_ww_prot = PROT_NONE;
     g_ww_lo = (uint32_t)lo & ~(WW_PAGE - 1);
     g_ww_hi = ((uint32_t)hi + WW_PAGE - 1) & ~(WW_PAGE - 1);
@@ -1006,9 +1079,12 @@ static void ww_init(void) {
  * return 1 (the caller returns and the store is retried); else 0. */
 static int ww_fault(int sig, uint32_t addr, ucontext_t *uc) {
     if (sig != SIGSEGV || g_ww_hi == 0) return 0;
-    for (unsigned i = 0; i < sizeof ww_bases / sizeof ww_bases[0]; i++) {
-        uint32_t off = addr - ww_bases[i];
-        if (addr < ww_bases[i] || off < g_ww_lo || off >= g_ww_hi) continue;
+    const uint32_t *bases = s5l8702_enabled() ? ww_s5l_bases : ww_bases;
+    size_t nb = s5l8702_enabled() ? (sizeof ww_s5l_bases / sizeof ww_s5l_bases[0])
+                                  : (sizeof ww_bases / sizeof ww_bases[0]);
+    for (size_t i = 0; i < nb; i++) {
+        uint32_t off = addr - bases[i];
+        if (addr < bases[i] || off < g_ww_lo || off >= g_ww_hi) continue;
         uint32_t pc = (uint32_t)uc->uc_mcontext.arm_pc;
         const unsigned long *r = &uc->uc_mcontext.arm_r0;
         uint32_t insn = *(const uint32_t *)(uintptr_t)pc;
@@ -1022,7 +1098,7 @@ static int ww_fault(int sig, uint32_t addr, ucontext_t *uc) {
                     (insn >> 12) & 15, (uint32_t)r[(insn >> 12) & 15], (uint32_t)uc->uc_mcontext.arm_lr);
             /* A store made by the runtime's interpreter on the guest's behalf:
              * name the guest instruction too (needs PCRING=1). */
-            if (pc >= 0x20000000u && pc < 0x22000000u && interp_pc_ring_on)
+            if (pc >= 0x30000000u && pc < 0x32000000u && interp_pc_ring_on)
                 fprintf(stderr, "watch:   interpreted guest pc %08x\n",
                         interp_pc_ring[(interp_pc_ring_i + INTERP_PC_RING - 1) % INTERP_PC_RING] & ~1u);
         }
@@ -1068,13 +1144,13 @@ static void on_fault(int sig, siginfo_t *si, void *vctx) {
     if (sig == SIGILL && pv_trap(native_vcpu(), &c, &g_bus)) {
         /* a stub of pv.c: another mode, or an interrupt that it enabled */
         if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_IRQ] += n - ft; ft = n; }
-        timers_tick_fast(cpu_guest_time_us());
+        plat_timers_tick_fast(cpu_guest_time_us());
         schedule(&c);
         if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_SCHED] += n - ft; ft = n; }
         fix_native_pc(&c);
         periodic(&c, 0);
         if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_HOUSE] += n - ft; ft = n; }
-    } else if (sig != SIGILL && addr == c.r[15] && !(c.r[15] < PAGE0_END && dev_remapped())) {
+    } else if (sig != SIGILL && addr == c.r[15] && !(c.r[15] < PAGE0_END && (s5l8702_enabled() || dev_remapped()))) {
         /* an instruction fetch fault outside page 0: a pc outside guest
          * memory, or low code before the remap (it runs at the DRAM base) */
         if (!mach_exec_alias(c.r[15])) fatal("bad guest pc", &c, sig, addr);
@@ -1089,7 +1165,7 @@ static void on_fault(int sig, siginfo_t *si, void *vctx) {
         if (g_native_cop) g_n_cop += run_ahead(&c, 1, sig, addr);
         else g_n_interp += run_ahead(&c, 0, sig, addr);
         if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_IRQ] += n - ft; ft = n; }
-        timers_tick_fast(cpu_guest_time_us());
+        plat_timers_tick_fast(cpu_guest_time_us());
         schedule(&c);
         if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_SCHED] += n - ft; ft = n; }
         fix_native_pc(&c);
@@ -1097,6 +1173,12 @@ static void on_fault(int sig, siginfo_t *si, void *vctx) {
         if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_HOUSE] += n - ft; ft = n; }
     }
     pv_out();
+    /* A device write handled in this fault may have asked the SoC for a
+     * software reset. Apply it here, where `c` is exactly the state written
+     * back to the context the guest resumes from: applied anywhere else the
+     * restart is overwritten by the block that asked for it, and the machine
+     * ends up parked with interrupts masked. */
+    mach_take_reset(&c, &g_vcpu);
     cpu_to_uc(&c, uc);
     thaw();
     if (fprof) {
@@ -1123,7 +1205,7 @@ static void on_tick(int sig, siginfo_t *si, void *vctx) {
     uc_to_cpu(uc, &c);
     if (g_prof_on) prof_sample(c.r[15]);
     if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_ENTER] += n - t; t = n; }
-    timers_tick(cpu_guest_time_us());
+    plat_timers_tick(cpu_guest_time_us());
     if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_TIMERS] += n - t; t = n; }
     if (g_native_cop) {                                 /* a CPU line, the COP's sleep or its interrupt */
         schedule(&c);
@@ -1137,7 +1219,7 @@ static void on_tick(int sig, siginfo_t *si, void *vctx) {
             /* the guest leaves its native code: interpret the IRQ entry */
             deliver_irq(&c);
             g_n_interp += run_ahead(&c, 0, sig, 0);
-            timers_tick_fast(cpu_guest_time_us());
+            plat_timers_tick_fast(cpu_guest_time_us());
             if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_IRQ] += n - t; t = n; }
             schedule(&c);
             fix_native_pc(&c);
@@ -1199,6 +1281,10 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
 
     g_start = *start;
     g_vcpu = *v;
+    if (s5l8702_enabled()) {
+        g_env.coprocessor = s5l8702_cp15_op;
+        g_env.page0_alias = S5L_IRAM_BASE;
+    }
     g_prof_on = getenv("PROFILE") != NULL;
     if (getenv("HOSTPROF")) hostprof_start();
     g_jit_on = !getenv("NOJIT") && jit_init() == 0;

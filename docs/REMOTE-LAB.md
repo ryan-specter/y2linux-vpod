@@ -47,7 +47,9 @@ matrix as measured on 2026-12-07:
 | Y2 -> Linux | diagnostic only, blocked | `dbclient -y -i /data/ssh/dropbear_client_ed25519 -p 22 deck@192.168.1.253`; the keyfile is missing on the player (2026-12-07), so the path stops at the key load |
 | Y2 -> Mac | diagnostic only, blocked | `dbclient -y -i /data/ssh/dropbear_client_ed25519 -p 22 ryan@192.168.1.217`; the same missing keyfile |
 
-The player is **pulled from, never pushes** in the supported coordination model.
+The Linux `Host mac` alias was stale at `.173` during the first pass; it now
+names `.217`, and the literal `ssh mac hostname` was re-run. The player is
+**pulled from, never pushes** in the supported coordination model.
 Its `/usr/bin/ssh` is a Dropbear **server** symlink, not a client; the earlier
 OpenSSH keys failed with `Exited: String too long`. A restricted Dropbear
 client (`/usr/bin/dbclient`) exists for manual diagnostics only, but its key

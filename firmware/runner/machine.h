@@ -45,6 +45,12 @@ void cpu_set_guest_time_us(uint64_t us);
 
 /* SLOW work, a few times per second: key input, frame file, snapshot. */
 void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v);
+
+/* Carry out a software reset the guest asked for by writing the SoC's reset
+ * magic. Called from cpu.c's fault path, where the CPU state is the one the
+ * handler writes back, so the restart is not overwritten by the block that
+ * asked for it. Returns 1 when a reset was applied. */
+int mach_take_reset(struct arm_cpu *c, struct vcpu *v);
 void mach_disk_sync(void);
 void mach_request_reboot(void);
 void mach_request_poweroff(void);

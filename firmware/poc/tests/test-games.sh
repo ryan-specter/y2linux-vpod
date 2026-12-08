@@ -181,6 +181,18 @@ grep -q "cannot tell the model" "$tmp/empty.out" || fail "ambiguous layout has n
     || fail "install with a space in the bundle path failed"
 [ -d "$empty/iPod_Control/Games/com.example.spaced" ] || fail "spaced install is missing"
 
+# ---- auto layout follows the captured Classic identity -------------------
+# The real profile is the unit's own identity; a fresh volume has no directory
+# to infer from, so this is the path that must choose Games_RO.
+autoid="$tmp/autoid"
+mkdir "$autoid"
+printf 'real\n' > "$tmp/games-id"
+PODIUM_IDENTITY_FILE="$tmp/games-id" "$tool" --root "$autoid" install "$tmp/bejeweled.ipg" > /dev/null \
+    || fail "auto layout from a real identity failed"
+[ -d "$autoid/iPod_Control/Games_RO/com.popcap.bejeweled" ] \
+    || fail "real identity did not select the Classic games directory"
+[ ! -e "$autoid/iPod_Control/Games" ] || fail "real identity used the Video directory"
+
 # ---- an executable path may not climb out of the bundle ------------------
 set +e
 "$tool" --root "$classic" --layout classic install "$tmp/unsafe.ipg" > "$tmp/unsafe.out" 2>&1

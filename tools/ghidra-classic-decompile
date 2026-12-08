@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Headless Ghidra decompiler wrapper for Classic S5L8702 firmware bodies.
+#
+# Inputs:
+#   <body_path>  flat binary linked at 0x08000000 (osos-2.0.5.body or reprise.body)
+#   <out_path>   output C/comment file
+#   <addr[:tag]> one or more entry/code addresses in hex (0x...)
+#
+# Uses the bundled JDK 21 and Ghidra 12.2 under firmware/.cache/tools/ and runs
+# with -noanalysis plus targeted disassembly/decompilation so a full 10 MiB
+# firmware query completes in ~15-30 seconds instead of a whole-binary scan.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+GHIDRA=${VPOD_GHIDRA:-"$ROOT/firmware/.cache/tools/ghidra_12.2_PUBLIC"}
+JDK=${VPOD_JDK:-$(ls -d "$ROOT/firmware/.cache/tools"/jdk-25* 2>/dev/null | head -n1)}
+JDK=${JDK:-"$ROOT/firmware/.cache/tools/jdk-21.0.13.1+2"}
+SCRIPTS="$ROOT/tools/ghidra_scripts"
+
+if [ $# -lt 3 ]; then
+    echo "usage: $0 <body_path> <out_path> <addr[:tag]>..." >&2
+    exit 2
+fi
+
+BODY=$(readlink -f "$1")
+OUT=$(readlink -f "$2" 2>/dev/null || printf '%s/%s' "$(cd "$(dirname "$2")" && pwd)" "$(basename "$2")")
+shift 2
+
+[ -f "$BODY" ] || { echo "ghidra-classic-decompile: missing $BODY" >&2; exit 2; }
+[ -x "$GHIDRA/support/analyzeHeadless" ] || { echo "ghidra-classic-decompile: missing analyzeHeadless" >&2; exit 2; }
+[ -x "$JDK/bin/java" ] || { echo "ghidra-classic-decompile: missing JDK 21 at $JDK" >&2; exit 2; }
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+export JAVA_HOME="$JDK"
+export PATH="$JDK/bin:$PATH"
+
+"$GHIDRA/support/analyzeHeadless" "$TMP" vpod_classic \
+    -import "$BODY" \
+    -processor ARM:LE:32:v5t \
+    -loader BinaryLoader \
+    -loader-baseAddr 0x08000000 \
+    -noanalysis \
+    -scriptPath "$SCRIPTS" \
+    -postScript ClassicDecompile.java "$BODY" "$OUT" "$@" \
+    </dev/null >"$TMP/ghidra.log" 2>&1 || {
+        tail -n 40 "$TMP/ghidra.log" >&2
+        exit 1
+    }
+
+echo "ghidra-classic-decompile: wrote $OUT ($(wc -l < "$OUT") lines)"

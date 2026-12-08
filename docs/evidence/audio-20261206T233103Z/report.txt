@@ -1,0 +1,9 @@
+audio-mic-check  -
+capture      docs/evidence/audio-20261206T233103Z/capture.wav (20 s, 44100 Hz, 2 ch, 16 bit)
+output level 15% (re-applied every second while recording)
+level        RMS -45.3 dBFS, peak -9.6 dBFS
+flatness     0.140 (1.0 is white noise, music is far below)
+peak/median  30.9 (music peaks somewhere, hiss does not)
+clipping     0.000% of samples at full scale
+dropouts     0 over 20 s, longest 0 ms
+verdict      music (very quiet; raise the device a little for the next check)

@@ -128,16 +128,26 @@ sync_one() {
     else
         mount=$(find_mount) || {
             log "no vPod data volume is mounted"
+            echo "scan skipped: no vPod data volume is mounted"
             return 3
         }
     fi
-    [ -d "$mount/iPod_Control/Music" ] || [ -d "$mount/Music" ] || return 3
+    [ -d "$mount/iPod_Control/Music" ] || [ -d "$mount/Music" ] || {
+        log "no music folders on $mount"
+        echo "scan skipped: the volume has no music folders"
+        return 3
+    }
+    # A skip is not a successful scan: the menu must show why nothing was
+    # rebuilt instead of claiming the database is current.
     if guest_running; then
         log "guest is running; library is left alone"
-        return 0
+        echo "scan skipped: the iPod system is running; stop it to rebuild the library"
+        return 4
     fi
     if ! take_lock; then
-        return 0
+        log "another library job holds the lock"
+        echo "scan skipped: another library job is running; try again"
+        return 5
     fi
     trap 'drop_lock' EXIT HUP INT TERM
     mkdir -p "$VIEWS" "${MANIFEST%/*}" "${STATE%/*}" 2>/dev/null || :
@@ -164,6 +174,7 @@ sync_one() {
         count=$(( $(find "$mount/iPod_Control/Music" -type f 2>/dev/null | wc -l) + \
                   $(find "$mount/Music" -type f 2>/dev/null | wc -l) ))
         log "library updated: $count files"
+        echo "library updated: $count files"
         drop_lock
         trap - EXIT HUP INT TERM
         return 0
@@ -172,6 +183,7 @@ sync_one() {
     # snapshot even though the marker's normal job is successful updates.
     : > "$SYNC_STAMP" 2>/dev/null || :
     log "library update failed"
+    echo "library update failed: the iTunesDB build did not finish; see the log"
     drop_lock
     trap - EXIT HUP INT TERM
     return 1

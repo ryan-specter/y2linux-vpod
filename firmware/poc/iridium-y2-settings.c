@@ -357,14 +357,23 @@ static void render_ui(struct ix_app *a)
 
         cy += 50;
         ix_box(a, 12, cy, a->w - 24, 54, IX_CARD, IX_BORDER);
+        // The words here are the ones podium-usb reports as `usb_mode`, so the
+        // panel, iridium-ctld and the USB daemons all name the port the same
+        // way: none with storage off and no guest (the default), mtp only when
+        // storage is really on the port, guest while the guest's own stack
+        // owns it, and ipod/disk for Linux's exported disk.
         const char *um_lbl = !strcmp(st.usb_mode, "ipod") ? "iPod Sync"
-                           : !strcmp(st.usb_mode, "disk") ? "USB Disk" : "MTP";
+                           : !strcmp(st.usb_mode, "disk") ? "USB Disk"
+                           : !strcmp(st.usb_mode, "guest") ? "iPod (guest USB)"
+                           : !strcmp(st.usb_mode, "none") ? "USB network only"
+                           : "MTP";
         char uml[64];
         snprintf(uml, sizeof(uml), "USB Gadget Mode (active: %s):", um_lbl);
         ix_text(a, &UI_SMALL, 24, cy + 18, uml, IX_TEXT, a->w - 48);
         int is_ipod = !strcmp(st.usb_mode, "ipod"), is_disk = !strcmp(st.usb_mode, "disk");
+        int is_mtp = !strcmp(st.usb_mode, "mtp");
         struct ix_rect um1 = { 24, cy + 24, 126, 24 }, um2 = { 156, cy + 24, 126, 24 }, um3 = { 288, cy + 24, 126, 24 };
-        ix_btn(a, um1, "MTP", 0, !is_ipod && !is_disk); add_act(um1.x, um1.y, um1.w, um1.h, ACT_USB_MTP, 0);
+        ix_btn(a, um1, "MTP", 0, is_mtp); add_act(um1.x, um1.y, um1.w, um1.h, ACT_USB_MTP, 0);
         ix_btn(a, um2, "iPod Sync", 0, is_ipod); add_act(um2.x, um2.y, um2.w, um2.h, ACT_USB_IPOD, 0);
         ix_btn(a, um3, "USB Disk", 0, is_disk); add_act(um3.x, um3.y, um3.w, um3.h, ACT_USB_DISK, 0);
 
@@ -523,7 +532,10 @@ int main(int argc, char **argv)
     memset(&st, 0, sizeof(st));
     st.vol = 65; st.bri = 200; st.bri_max = 255;
     snprintf(st.rb_active, sizeof(st.rb_active), "default");
-    snprintf(st.usb_mode, sizeof(st.usb_mode), "mtp");
+    // Until the first status arrives the port has no storage on it (the
+    // default with no guest running), so the panel starts from that word
+    // rather than from MTP, which it never is unless the owner opted in.
+    snprintf(st.usb_mode, sizeof(st.usb_mode), "none");
     snprintf(st.vnc_mode, sizeof(st.vnc_mode), "mirror");
 
     for (int i = 1; i < argc; i++) {

@@ -783,9 +783,8 @@ int jit_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, str
     run->stop = 0;
     run->last_slow = 0;
     while (n < run->budget) {
-        if (c->cpsr & ARM_CPSR_T) { rc = INTERP_STOP; break; }
-        struct block *b = lookup(c->r[15], env->direct);
-        if (!b) {                    /* no block can be built here: interpret one */
+        struct block *b = (c->cpsr & ARM_CPSR_T) ? NULL : lookup(c->r[15], env->direct);
+        if (!b) {                    /* no JIT block here (page 0 or Thumb state): interpret one */
             struct interp_run one;
             memset(&one, 0, sizeof one);
             one.budget = 1;

@@ -70,7 +70,10 @@ static void podium_config_name(const char *mode, char *out, size_t size)
 {
     if (!mode[0] || !strcmp(mode, "linux") || !strcmp(mode, "reborn")) {
         snprintf(out, size, "reborn");
-    } else if (!strcmp(mode, "ipod")) {
+    } else if (!strcmp(mode, "ipod") || !strcmp(mode, "reprise") ||
+               !strcmp(mode, "classic")) {
+        /* One iPod experience, so the Classic guest keeps the settings an
+         * older "ipod" selection already made instead of starting empty. */
         snprintf(out, size, "ipod");
     } else if (!strcmp(mode, "rockbox")) {
         snprintf(out, size, "rockbox");

@@ -6,6 +6,7 @@ import hashlib, os, random, struct, subprocess, sys
 from pathlib import Path
 
 SPLIT, FATMOVE, W = sys.argv[1], sys.argv[2], Path(sys.argv[3])
+W.mkdir(parents=True, exist_ok=True)
 ENV = dict(os.environ, MTOOLS_SKIP_CHECK="1", IRIDIUM_FATMOVE=FATMOVE,
            IRIDIUM_SPLIT_STATE=str(W / "state"))
 CARD = W / "card.img"

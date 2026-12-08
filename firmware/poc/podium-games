@@ -22,8 +22,9 @@
 #
 # BUNDLE is an .ipg zip or an unpacked folder whose root holds Manifest.plist.
 # --root defaults to PODIUM_GAMES_ROOT, /media/iPod or the folder disk.
-# --layout auto follows /data/podium/usb-identity and the directories already
-# on the volume. --force replaces an installed game with the same GUID.
+# --layout auto follows the gadget identity file (video/classic/real) and the
+# directories already on the volume. --force replaces an installed game with
+# the same GUID.
 #
 # Exit status: 0 success, 1 operation or verification failure, 2 usage error.
 set -eu
@@ -33,6 +34,9 @@ ROOT=
 LAYOUT=auto
 FORCE=0
 CMD=
+# The gadget identity is the captured Classic on a real-profile player; the
+# tests point this at a scratch file instead of the player's /data.
+IDENTITY_FILE=${PODIUM_IDENTITY_FILE:-/data/podium/usb-identity}
 
 # usage: print the command summary and exit 2, because no work was done.
 usage() {
@@ -155,10 +159,10 @@ choose_layout() {
         LAYOUT=video
         return 0
     fi
-    ident=$(cat /data/podium/usb-identity 2>/dev/null || true)
+    ident=$(cat "$IDENTITY_FILE" 2>/dev/null || true)
     case "$ident" in
         video*|photo*) LAYOUT=video ;;
-        classic*|nano*) LAYOUT=classic ;;
+        classic*|nano*|real) LAYOUT=classic ;;
         *) LAYOUT='' ;;
     esac
 }

@@ -6,11 +6,30 @@
  * and the screen froze ("no room for a 320x240 surface").
  */
 #include <assert.h>
+#include <stdio.h>
 #include "../../runner/dev_bcm.c"
+#include "../../runner/video.h"
 
 /* Stubs for what dev_bcm.c reaches outside this test. */
 int g_dev_replay;
 int g_frame_presented;
+
+/* The host movie service is exercised by its own test; this one compiles the
+ * VideoCore model standalone, so the media-player commands answer "no decoder"
+ * here. video.h is included so the compiler checks these against the real
+ * declarations. */
+void video_select(const char *p) { (void)p; }
+int video_start(void) { return -1; }
+int video_play(void) { return -1; }
+void video_stop(void) {}
+void video_pause(int on) { (void)on; }
+int video_paused(void) { return 0; }
+int video_active(void) { return 0; }
+unsigned video_frames(void) { return 0; }
+int video_duration_ms(void) { return 0; }
+int video_elapsed_ms(void) { return 0; }
+const char *video_state(void) { return "idle"; }
+void video_poll(void) {}
 void frameout_send(const uint8_t *p, uint32_t w, uint32_t h, uint32_t s, uint32_t b)
 { (void)p; (void)w; (void)h; (void)s; (void)b; }
 void mach_key_log_present(void) {}

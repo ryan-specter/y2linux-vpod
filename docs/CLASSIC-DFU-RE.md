@@ -53,9 +53,19 @@ a SETUP packet that is itself ARM code:
 | `DFUBufAddr` | `0x22028220` | where the DNLOAD payload lands |
 | `ExecAddr` | `0x220284A8` | where the payload starts |
 | `USBBufAddr` | `0x22028A20` | the setup buffer the packet is executed from |
-| `g_State` | `0x2203fff8` | bootrom DFU state pointer; the shipped payload writes the descriptor at `+379` |
+| `g_State` | `0x2203fff8` | bootrom DFU state pointer |
+| `g_State+379` | | where the new string descriptor is copied |
+| `0x2203d800` | | free RAM that receives a copy of the `on_image_hook` (0x100 bytes) |
+| `g_State+40` | | set to the hook address |
+| hook: `g_State+1848` -> `img_addr2`, `+44` -> img1 header | | `DFUBoot::CopyHeaderBody` at `0x20000ac4` |
+| hook: `g_State+44` = 1, `+48` = 0, `+52` = `0x302e31` ("1.0") | | marks DFU done, zero entrypoint, version |
+| `DisableICache` | `0x20000418` | called before the payload in `haxdfu` and `dump` |
 | `memcpy` | `0x2000aa40` | bootrom copy used by `HandlerFooter` |
 | continuation | `0x200048d4` | where the handler resumes |
+
+The `dump` payload is smaller: `DisableICache`, then `HandlerFooter(addr)`, i.e.
+the `0x2000aa40` copy and the `0x200048d4` return. `AESCall` (`0x20001f04`) is
+not used by either — only by `decrypt`.
 
 The trigger is a `0xA0/0xFE` control request with `wIndex 6`; its eight bytes
 decode as `b 0x220284a8` from `0x22028A20`. Every one of those values describes
@@ -65,15 +75,18 @@ reach the code that executes the setup buffer.
 
 ## What was run on the unit (RAM only)
 
-Seven attempts, every one a control transfer; no DNLOAD ever addressed flash, no
-NOR command was issued, and nothing was locked:
+Six payload attempts plus one stock-tool run that sends nothing; every
+payload attempt was a control transfer, no DNLOAD ever addressed flash, no NOR
+command was issued, and nothing was locked:
 
 1. Five runs of the shipped `haxdfu` payload (through the temporary WTF fallback).
 2. One run of a payload written here: 148 bytes of assembled ARM placed at
    `ExecAddr` that needs none of the bootrom state — it scans IRAM
    `0x22000000`–`0x22040000` for the UTF-16 "iPod"/"od" pair, rewrites the string
    to "haxed dfu", and returns to `0x200048d4`. Its only assumption is the code
-   path, not `g_State` or `memcpy`.
+   path, not `g_State` or `memcpy`. Source and bytes are in
+   `docs/evidence/classic-strpatch.{s,bin}` (sha256 of the 148 bytes:
+   `c460c6748a1bbf6dae1b3fb4f4e0a5d74196cdb94f422103320401eef1cf3fea`).
 3. A prologue run of the stock tool, which found no device at all.
 
 All the payload runs end the same way: `Generating payload...`, `Running
@@ -99,7 +112,8 @@ The WTF firmware's DFU is manifestation-intolerant and does not detach:
 - `DFU_DETACH` (`0x21/0`, timeout 1000 ms) is stalled (EPIPE);
 - `USBDEVFS_RESET` on the port brings the same `05ac:1245` device back.
 
-There is no request in DFU 1.1 that reboots the SoC, and removing VBUS does not
+The two requests that could have moved it, and the one host-side reset, were
+tried and did not; DFU 1.1 has no other reboot verb, and removing VBUS does not
 power-cycle a battery-powered iPod. So the mode switch is physical, not a
 protocol verb this host is missing.
 
@@ -136,6 +150,11 @@ syscalls, tables and API entry points can be captured from the device itself.
   address parameter) was taken against the WTF firmware, so it describes that
   firmware, not the bootrom. The tool now defaults to `0x1223` and takes
   `--pid 0x1245` to inspect WTF.
+- The tool sent its class requests as `0xC0` (vendor/device), which stalls on
+  this unit; they are `0xA1` (class/interface) now, which is what GETSTATUS
+  answers on. And after the exploit attempts the firmware sits at `bStatus
+  0x0f`, so UPLOAD now stalls until CLRSTATUS — the tool does not send that,
+  deliberately, so its UPLOAD numbers are from a clean dfuIDLE state.
 
 ## Safety and limits
 

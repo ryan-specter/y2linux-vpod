@@ -24,6 +24,7 @@
 #include "pv.h"
 #include "jit.h"
 #include "vdisk.h"
+#include "s5l8702.h"
 #include <errno.h>
 #include <signal.h>
 #include <fcntl.h>
@@ -99,6 +100,7 @@ static uint8_t *dram_ptr(uint32_t a) {
 
 /* host address of [addr, addr+size) of guest RAM, or 0 */
 static uint8_t *ram_ptr(uint32_t addr, uint32_t size) {
+    if (s5l8702_enabled()) return s5l8702_ram_ptr(addr, size);
     if (addr >= GUEST_IRAM_BASE && addr + size <= IRAM_END) return (uint8_t *)(uintptr_t)addr;
     uint8_t *first = dram_ptr(addr);
     if (!first || !dram_ptr(addr + size - 1)) return NULL;
@@ -153,6 +155,7 @@ static void unmapped_access(uint32_t addr, int is_write) {
 }
 
 int mach_mem_read(uint32_t addr, int size, uint32_t *val) {
+    if (s5l8702_enabled()) return s5l8702_mem_read(addr, size, val);
     uint32_t v = 0;
     uint8_t *p;
     if (!dev_remapped() && addr < LOW_WINDOW) {         /* NOR flash */
@@ -172,6 +175,7 @@ int mach_mem_read(uint32_t addr, int size, uint32_t *val) {
 }
 
 int mach_mem_write(uint32_t addr, int size, uint32_t val) {
+    if (s5l8702_enabled()) return s5l8702_mem_write(addr, size, val);
     uint8_t *p;
     if (addr < 0x40u && dev_remapped()) {               /* the exception vectors: a NULL pointer write */
         static int n;
@@ -186,6 +190,7 @@ int mach_mem_write(uint32_t addr, int size, uint32_t val) {
 }
 
 int mach_fetch(uint32_t pc, uint32_t *word) {
+    if (s5l8702_enabled()) return s5l8702_fetch(pc & ~3u, word);
     uint8_t *p = ram_ptr(pc & ~3u, 4);
     if (!p) return 0;
     memcpy(word, p, 4);
@@ -203,6 +208,7 @@ static int g_page0;
 int mach_page0(void) { return g_page0; }
 
 uint32_t mach_exec_alias(uint32_t pc) {
+    if (s5l8702_enabled()) return s5l8702_exec_alias(pc);
     if (g_page0) return 0;                  /* page 0 is real: no alias needed */
     if (!dev_remapped())
         /* before the remap the firmware runs at the DRAM base: a low address is the same code */
@@ -685,7 +691,18 @@ static void nor_identity(void) {
     memcpy(nor_buf + 0x4034, w, 8);
 }
 
+static struct arm_cpu g_s5l_entry;
+static int g_s5l_ready;
+
 int runner_load_osos(struct runner *r, const char *path) {
+    if (s5l8702_enabled()) {
+        (void)r;
+        if (s5l8702_init_memory(&g_page0) != 0) return -1;
+        s5l8702_update_direct(mach_direct, g_page0);
+        if (s5l8702_load_image(path, &g_s5l_entry) != 0) return -1;
+        g_s5l_ready = 1;
+        return 0;
+    }
     const char *qd = getenv("QBOOT_DRAM");              /* a recorded DRAM capture, not the osos image */
     FILE *f;
     (void)r;
@@ -957,6 +974,13 @@ void runner_run(struct runner *r) {
     sa.sa_handler = on_shutdown;
     sigaction(SIGUSR2, &sa, NULL);
     memset(&cpu, 0, sizeof cpu);
+    if (s5l8702_enabled() && g_s5l_ready) {
+        cpu = g_s5l_entry;
+        vcpu_reset(&v, VCPU_SVC | VCPU_I | VCPU_F);
+        fprintf(stderr, "runner: S5L8702 cold boot at %08x (sp %08x)\n", cpu.r[15], cpu.r[13]);
+        cpu_run(&cpu, &v);
+        return;
+    }
     if (g_have_snap) {
         for (int i = 0; i < 16; i++) cpu.r[i] = g_snap_ctx.r[i];
         cpu.cpsr = g_snap_ctx.cpsr & VCPU_HOST_MASK;
@@ -1090,6 +1114,11 @@ void mach_request_poweroff(void) {
     }
 }
 
+static void key_dispatch(char c) {
+    if (s5l8702_enabled()) s5l8702_wheel_key(c);
+    else wheel_key(c);
+}
+
 static void poll_input(void) {
     static int nonblock, pressed, on_eof = -1;
     if (on_eof < 0) on_eof = getenv("HIBERNATE_ON_EOF") && atoi(getenv("HIBERNATE_ON_EOF"));
@@ -1101,8 +1130,8 @@ static void poll_input(void) {
         if (fl >= 0) fcntl(0, F_SETFL, fl | O_NONBLOCK);
         nonblock = 1;
     }
-    if (pressed) { wheel_key(0); pressed = 0; }         /* release the button of the last call */
-    if (usb_bridge_take_touch()) { wheel_key('T'); g_key_wake = 1; }
+    if (pressed) { key_dispatch(0); pressed = 0; }         /* release the button of the last call */
+    if (usb_bridge_take_touch()) { key_dispatch('T'); g_key_wake = 1; }
     n = read(0, buf, sizeof buf);
     if (n == 0 && on_eof) g_hibernate = 1;
     if (n <= 0) {
@@ -1113,7 +1142,7 @@ static void poll_input(void) {
     }
     for (ssize_t i = 0; i < n; i++) {
         if (buf[i] == 'Z') { g_hibernate = 1; continue; }
-        wheel_key(buf[i]);
+        key_dispatch(buf[i]);
         pressed = 1;
     }
     if (n > 0) g_key_wake = 1;
@@ -1132,11 +1161,13 @@ static void guest_power_poll(void) {
     if (now_ms < next_check_ms) return;
     next_check_ms = now_ms + 1000ULL;
 
+    int bl = s5l8702_enabled() ? s5l8702_backlight_level() : backlight_level();
+    int playing = s5l8702_enabled() ? s5l8702_audio_active() : (dma_next_deadline_us() != 0);
     const char *state;
-    if (backlight_level() > 0) {
+    if (bl > 0) {
         state = "active";
         silent_since_ms = now_ms;
-    } else if (dma_next_deadline_us() != 0) {
+    } else if (playing) {
         state = "screen-off-playing";
         silent_since_ms = now_ms;
     } else {
@@ -1190,17 +1221,48 @@ static void overlay_checkpoint(void) {
         fprintf(stderr, "vdisk: the written sectors are saved\n");
 }
 
+/* Apply a software reset the guest asked for by writing the SoC's reset magic.
+ *
+ * The request is latched by the device write (s5l8702.c); carrying it out here,
+ * from the fault path that the write itself entered, is what makes it effective:
+ * this is the CPU state the handler writes back into the context the translated
+ * code resumes from. Applied from housekeeping instead, the restart is lost and
+ * the machine is left half reset (interrupts masked, pc still in the routine
+ * that asked), which reads as a guest that boots and then sleeps for ever.
+ *
+ * Inputs: the live CPU and virtual-CPU state (non-const: a reset overwrites
+ * them). Returns 1 when a reset was applied and logged, 0 when none was due or
+ * this machine has no software reset. */
+int mach_take_reset(struct arm_cpu *c, struct vcpu *v) {
+    if (!s5l8702_enabled()) return 0;
+    if (!s5l8702_take_reset(c, v)) return 0;
+    fprintf(stderr, "runner: the guest is back at its boot entry after a software reset\n");
+    return 1;
+}
+
 void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
     poll_input();
     serial_tick();              /* the accessory UART link, when a bridge is up */
     usb_bridge_poll();          /* the guest's USB controller, when the port is ours */
     overlay_checkpoint();       /* the disk edits, saved while the guest runs */
-    bcm_frame_poll(cpu_guest_time_us());
+    if (s5l8702_enabled()) {
+        s5l8702_frame_poll(cpu_guest_time_us());
+        s5l8702_wheel_poll(cpu_guest_time_us());
+        /* A software reset is applied by mach_take_reset() from the fault path,
+         * where the CPU state is the one that gets written back. Applying it
+         * from housekeeping loses it: the translated block that asked resumes
+         * and stores its own registers over the boot entry. */
+    } else {
+        bcm_frame_poll(cpu_guest_time_us());
+    }
     guest_power_poll();
-    if (!g_snap_saved && g_frame_presented && getenv("SNAPSHOT")) snapshot_save(c, v);
+    if (!s5l8702_enabled() && !g_snap_saved && g_frame_presented && getenv("SNAPSHOT"))
+        snapshot_save(c, v);
     if (g_hibernate) {
-        if (g_frame_presented) {                        /* not during the boot: a cold boot is as good */
+        if (!s5l8702_enabled() && g_frame_presented) { /* not during the boot: a cold boot is as good */
             snapshot_save(c, v);
+            overlay_file(1);
+        } else if (s5l8702_enabled()) {
             overlay_file(1);
         }
         mach_disk_sync();

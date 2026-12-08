@@ -23,6 +23,9 @@ set -u
 
 AUTO_OFF=/data/podium/usb-auto-off
 IDLE_USB_FILE=/data/podium/usb-when-idle
+# Present = storage (MTP) may be on the port. Absent = the port carries the
+# USB network only, which is the default from 2026-12-07 (see storage_policy).
+STORAGE_SWITCH=/data/podium/usb-storage
 MODE_FILE=/data/podium/mode
 STATE=/run/podium-usb.disk
 DISK_MODE_STATE=/run/podium-usb.disk-mode
@@ -30,6 +33,7 @@ SCREEN_PID=/run/podium-usb.screen.pid
 RESUME=/run/podium-resume
 LOG=/data/podium/logs/usbd.log
 FUNC=/sys/kernel/config/usb_gadget/y2/functions/mass_storage.vpod
+CONFIG_LINKS=/sys/kernel/config/usb_gadget/y2/configs/c.1
 FFS_FUNC=/sys/kernel/config/usb_gadget/y2/functions/ffs.ipod
 MSC_STATE=/run/podium-msc
 POLL=1
@@ -86,10 +90,24 @@ disk_ejected() {
     return 1
 }
 
-# Policy when connected at selector/idle: ipod (default), disk, or mtp.
+# Policy when connected at selector/idle: ipod, disk, mtp, or none.
+#
+# The file states a deliberate choice and is honoured as written. Without one,
+# the answer follows the storage switch: ipod when the owner opted storage back
+# in, none otherwise. `none` is what leaves the port to Linux, and it is the
+# right default for testing: a computer plugged into a player with no guest
+# running is there to reach the shell over the USB network, and taking the
+# controller to export the card gives it an iPod it did not ask for, drops the
+# network with it (solo() removes ecm.*), and stops the selector — the session
+# being tested ends at the moment the cable goes in. `podium-usb storage on`
+# restores the old iPod-on-plug behaviour.
 idle_usb_mode() {
-    m=$(tr -d ' \t\r\n' < "$IDLE_USB_FILE" 2>/dev/null || echo ipod)
-    case "$m" in ipod|disk|mtp) echo "$m" ;; *) echo ipod ;; esac
+    m=$(tr -d ' \t\r\n' < "$IDLE_USB_FILE" 2>/dev/null || echo)
+    case "$m" in
+    ipod|disk|mtp|none) echo "$m" ;;
+    *) if [ -e "$STORAGE_SWITCH" ]; then echo ipod; else echo none; fi ;;
+    esac
+    return 0
 }
 
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
@@ -932,6 +950,22 @@ adopted=$?
 [ "$adopted" = 2 ] && { podium-usb disk off >> "$LOG" 2>&1 || : ; }
 share_try=0
 last_guest_pid=
+# Keep storage off the port while no guest runs. The platform daemon binds
+# its own gadget (MTP and the network) when it starts or restarts, so "off" is
+# not a one-time edit made at boot: the link is re-checked once a pass and
+# removed the same way every time. It only ever touches Linux's own port, and
+# the network link is never gated — that is the SSH the owner tests over.
+storage_policy() {
+    [ -e "$STORAGE_SWITCH" ] && return 0
+    [ -e "$CONFIG_LINKS/ffs.mtp" ] || return 0
+    [ -f "$STATE" ] && return 0
+    [ "$in_disk" = 0 ] || return 0
+    guest_running && return 0
+    if podium-usb storage off >> "$LOG" 2>&1; then
+        log "storage is off the port; the USB network stays"
+    fi
+}
+
 last_mode=
 bridge_kept=0
 net_said=0         # "the guest's USB is on the network" was logged for this stretch
@@ -956,6 +990,7 @@ while :; do
     fi
     last_guest_pid=$cur_pid
     last_mode=$cur_mode
+    storage_policy
     if [ "$share_try" -le 0 ]; then
         menu_share
         share_try=10                 # every ten seconds; a failed share is retried
@@ -1072,7 +1107,10 @@ while :; do
         case "$present" in dock|serial|charge|audio) continue;; esac
         if menu_running; then
             idle_mode=$(idle_usb_mode)
-            [ "$idle_mode" = mtp ] && continue
+            # mtp and none both mean Linux keeps the port; neither exports the
+            # card (mtp leaves Linux's own MTP responder to it, none is the
+            # default now that storage is off the port).
+            case "$idle_mode" in mtp|none) continue ;; esac
             podium-drive path > /dev/null 2>&1 || continue
             if enter "$idle_mode"; then
                 in_disk=1; seen_config=0; gone=0; guest=$idle_mode

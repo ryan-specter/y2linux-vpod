@@ -1,0 +1,258 @@
+#!/bin/sh
+# Live proof for iridium-split's mount step: the real iridium-vpod mounts a
+# scratch card's p2 region, and the volume it leaves has the 636-byte mhbd
+# iTunesDB. Run on the player as root:
+#
+#   scp tools/stage-real-mount root@PLAYER:/data/podium/
+#   ssh root@PLAYER 'sh /data/podium/stage-real-mount'
+#
+# The kernel's loop devices have max_part=0 and a second loop over the same
+# image is refused as overlapping, so a loop cannot produce /dev/loopXp2 the
+# way the card produces /dev/mmcblk1p2. The wrapper below reattaches the same
+# loop at the card's p2 offset for the mount and restores the whole-card view
+# after: the vpod then reads exactly the bytes /dev/mmcblk1p2 presents on a
+# real card (the card's p2 starts with the iPod disk's own MBR). The real
+# /usr/bin/iridium-vpod does the mount; only the block-device topology differs.
+#
+# The test takes the MTP share away while it runs (the stage's own card has no
+# share yet) and restores the real card's share at the end. It never touches
+# the real card's data; the scratch image is /data/podium/stage-real.img.
+set -u
+
+SPLIT=/usr/bin/iridium-split
+VPOD=/usr/bin/iridium-vpod
+CARD_P2=/dev/mmcblk1p2
+IMG=/data/podium/stage-real.img
+WRAP=/data/podium/stage-real-p2
+STATE=/data/podium/stage-real-state
+MANIFEST=/data/podium/stage-real.manifest
+MNT=/data/podium/stage-real-mnt
+OUT=/data/podium/stage-real.out
+DB=/data/podium/stage-real.db
+LOCK=/data/podium/LOCK
+LOOP=
+rc=0
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+say() { echo "stage-real-mount: $*"; }
+
+# The vpod's inner loop for a mount is a loop over the loop loop. Detach any
+# such stale inner loop so a previous failed run cannot keep this one's loop
+# busy. The MTP share's loop backs the card partition, not a loop, so it is
+# left alone.
+detach_inner_loops() {
+    for d in /sys/block/loop*/loop/backing_file; do
+        [ -e "$d" ] || continue
+        f=$(cat "$d" 2>/dev/null) || continue
+        case "$f" in
+            /dev/loop*)
+                dev=/dev/$(basename "$(dirname "$(dirname "$d")")")
+                for m in $(awk -v d="$dev" '$1 == d { print $2 }' /proc/mounts); do
+                    umount -l "$m" 2>/dev/null || umount "$m" 2>/dev/null || :
+                done
+                losetup -d "$dev" 2>/dev/null || :
+                ;;
+        esac
+    done
+}
+
+# Remove stage mount dirs left by earlier runs. Their paths end in the stage
+# PID, and a reused PID must not turn a plain directory into a "mount" the
+# vpod's own mountpoint check would accept.
+clean_stage_mounts() {
+    for m in /tmp/iridium-stage-mnt.* /media/internal/music; do
+        [ -e "$m" ] || continue
+        mountpoint -q "$m" 2>/dev/null || continue
+        "$VPOD" umount "$m" >/dev/null 2>&1 || :
+        mountpoint -q "$m" 2>/dev/null && { umount -l "$m" 2>/dev/null || umount "$m" 2>/dev/null || :; }
+    done
+    for m in /tmp/iridium-stage-mnt.*; do
+        [ -e "$m" ] && rm -rf "$m"
+    done
+    detach_inner_loops
+}
+
+take_share_away() {
+    "$VPOD" umount /media/internal/music >/dev/null 2>&1 || :
+    umount /media/internal/music 2>/dev/null || umount -l /media/internal/music 2>/dev/null || :
+    detach_inner_loops
+}
+
+restore_share() {
+    IRIDIUM_VPOD_DEV="$CARD_P2" "$VPOD" share >/dev/null 2>&1 || :
+    grep -q " /media/internal/music " /proc/mounts || return 1
+    dev=$(awk '$2 == "/media/internal/music" { print $1; exit }' /proc/mounts)
+    back=$(cat "/sys/block/$(basename "$dev")/loop/backing_file" 2>/dev/null)
+    [ "$back" = "$CARD_P2" ] || {
+        echo "FAIL: the share's loop backs ${back:-unknown}, not $CARD_P2" >&2
+        return 1
+    }
+}
+
+cleanup() {
+    trap - EXIT INT TERM
+    "$VPOD" umount "$MNT" >/dev/null 2>&1 || :
+    clean_stage_mounts
+    if [ -n "$LOOP" ]; then
+        umount /media/internal/music 2>/dev/null || umount -l /media/internal/music 2>/dev/null || :
+        losetup -d "$LOOP" 2>/dev/null || :
+        rm -f "${LOOP}p2" "$WRAP" "$IMG" "$OUT" "$MANIFEST" "$LOCK"
+    fi
+    rm -rf "$MNT" "$STATE"
+    restore_share || echo "FAIL: the real share could not be restored" >&2
+    say "cleaned up"
+}
+
+trap cleanup EXIT INT TERM
+
+[ "$(id -u)" = 0 ] || fail "run as root on the player"
+[ -x "$SPLIT" ] || fail "iridium-split is not installed"
+[ -x "$VPOD" ] || fail "iridium-vpod is not installed"
+[ -e "$LOCK" ] && fail "a lock is already held: $(cat "$LOCK" 2>/dev/null)"
+[ -e /run/podium-usb.disk ] && fail "the drive is on USB; stop that first"
+echo "stage-real-mount $$" > "$LOCK"
+
+cat > "$WRAP" <<'EOF'
+#!/bin/sh
+loop=$TEST_LOOP img=$TEST_CARD
+case "$1" in
+mount)
+    p2=$(dd if="$img" bs=1 skip=470 count=4 2>/dev/null |
+         od -An -tu1 | awk '{print $1+$2*256+$3*65536+$4*16777216}')
+    [ "${p2:-0}" -gt 0 ] || { echo "wrapper: no p2 start" >&2; exit 1; }
+    losetup -d "$loop" || exit 1
+    losetup -o $((p2 * 512)) "$loop" "$img" || exit 1
+    /usr/bin/iridium-vpod "$@"; rc=$?
+    [ "$rc" -eq 0 ] || {
+        losetup -d "$loop" 2>/dev/null || :
+        losetup "$loop" "$img" 2>/dev/null || :
+    }
+    exit $rc
+    ;;
+umount)
+    /usr/bin/iridium-vpod umount "$2"; rc=$?
+    losetup -d "$loop" 2>/dev/null || :
+    losetup "$loop" "$img" 2>/dev/null || :
+    [ "${TEST_FAIL_UMOUNT:-}" = 1 ] && rc=1
+    exit $rc
+    ;;
+*)
+    exec /usr/bin/iridium-vpod "$@"
+    ;;
+esac
+EOF
+chmod 755 "$WRAP" || fail "could not write the p2 wrapper"
+
+take_share_away
+clean_stage_mounts
+truncate -s 2500M "$IMG" || fail "could not create the scratch card"
+LOOP=$(losetup -f) || fail "no free loop device"
+losetup "$LOOP" "$IMG" || fail "could not attach the scratch card"
+ln -sf "$LOOP" "${LOOP}p2"
+say "scratch card $IMG on $LOOP, p2 node ${LOOP}p2"
+
+# A blank card for one stage run: each proof starts from the same state, so a
+# previous run's split or stale mount cannot change what this run tests.
+fresh_card() {
+    losetup -d "$LOOP" 2>/dev/null || :
+    truncate -s 0 "$IMG" && truncate -s 2500M "$IMG" ||
+        fail "could not reset the scratch card"
+    losetup "$LOOP" "$IMG" || fail "could not reattach the scratch card"
+}
+
+run_stage() {
+    clean_stage_mounts
+    fresh_card
+    IRIDIUM_SPLIT_CARD="$LOOP" IRIDIUM_VPOD="$WRAP" \
+    TEST_LOOP="$LOOP" TEST_CARD="$IMG" \
+    IRIDIUM_SPLIT_STATE="$STATE" IRIDIUM_VOLUME_MANIFEST="$MANIFEST" \
+        "$SPLIT" stage 50 > "$OUT" 2>&1
+}
+
+p2_start() {
+    dd if="$IMG" bs=1 skip=470 count=4 2>/dev/null |
+        od -An -tu1 | awk '{print $1+$2*256+$3*65536+$4*16777216}'
+}
+
+loop_offset() {
+    cat "/sys/block/$(basename "$LOOP")/loop/offset" 2>/dev/null || echo 0
+}
+
+# Mount the scratch card's p2 region through the real vpod and read the volume
+# the stage left. The loop is returned to the whole card so later runs work.
+check_db() {
+    clean_stage_mounts
+    p2=$(p2_start)
+    [ "${p2:-0}" -gt 0 ] || fail "the card table has no p2 start"
+    if [ "$(loop_offset)" != "$((p2 * 512))" ]; then
+        losetup -d "$LOOP" 2>/dev/null || {
+            cat /sys/block/"$(basename "$LOOP")"/holders/* 2>/dev/null >&2 || :
+            grep "$LOOP" /proc/mounts >&2 || :
+            fail "could not detach the whole card"
+        }
+        losetup -o $((p2 * 512)) "$LOOP" "$IMG" || fail "could not present the p2 region"
+    fi
+    mkdir -p "$MNT"
+    IRIDIUM_VPOD_DEV="${LOOP}p2" "$VPOD" mount "$MNT" rw 0 0 ||
+        fail "the real vpod could not mount the scratch card's p2"
+    grep -q " $MNT " /proc/mounts || {
+        "$VPOD" umount "$MNT" >/dev/null 2>&1 || :
+        fail "the vpod returned success but did not mount $MNT"
+    }
+    [ -d "$MNT/iPod_Control" ] || fail "the volume has no iPod_Control"
+    [ -f "$MNT/iPod_Control/Device/SysInfo" ] || fail "the volume has no SysInfo"
+    db="$MNT/iPod_Control/iTunes/iTunesDB"
+    [ -f "$db" ] || fail "the volume has no iTunesDB"
+    size=$(wc -c < "$db" | tr -d ' ')
+    magic=$(od -An -c -N4 "$db" | tr -d ' \n')
+    say "volume: $(ls "$MNT" | tr '\n' ' ')"
+    ls -l "$MNT/iPod_Control/iTunes/iTunesDB" "$MNT/iPod_Control/Device/SysInfo"
+    [ "$size" = 636 ] || fail "iTunesDB is $size bytes, not 636"
+    [ "$magic" = mhbd ] || fail "iTunesDB magic is $magic, not mhbd"
+    cp "$db" "$DB" || fail "could not keep the database for libgpod"
+    "$VPOD" umount "$MNT" || fail "the check mount could not be released"
+    ls -l "$DB"
+    detach_inner_loops
+    losetup -d "$LOOP" 2>/dev/null || :
+    losetup "$LOOP" "$IMG" || fail "could not return the loop to the whole card"
+}
+
+say "== real mount =="
+log_before=$(wc -l < /data/podium/logs/vpod-mount.log 2>/dev/null || echo 0)
+run_stage; rc=$?
+if [ "$rc" -ne 0 ]; then
+    cat "$OUT"
+    tail -n 10 /data/podium/logs/vpod-mount.log 2>/dev/null
+    fail "the stage failed with status $rc"
+fi
+grep -q "done: Y2Linux" "$OUT" || fail "the stage did not report a finished card"
+new=$(tail -n +$((log_before + 1)) /data/podium/logs/vpod-mount.log 2>/dev/null | grep "mounted at" | tail -n 1)
+[ -n "$new" ] || { cat "$OUT"; tail -n 20 /data/podium/logs/vpod-mount.log; fail "the stage did not mount through the real vpod"; }
+say "vpod log: $new"
+say "stage rc=0; $(grep 'done: Y2Linux' "$OUT")"
+check_db
+say "real mount proof: 636-byte mhbd iTunesDB in the vpod-mounted volume"
+
+say "== fatal unmount =="
+TEST_FAIL_UMOUNT=1 run_stage; rc=$?
+[ "$rc" -ne 0 ] || fail "the injected unmount failure was reported as success"
+grep -q "could not be unmounted" "$OUT" || {
+    cat "$OUT"
+    fail "the fatal unmount message is missing"
+}
+say "fatal unmount proof: rc=$rc, message present"
+
+say "== missing partition node =="
+rm -f "${LOOP}p2"
+run_stage; rc=$?
+[ "$rc" -ne 0 ] || fail "the missing p2 node was reported as success"
+grep -q "the vPod partition did not appear" "$OUT" || {
+    cat "$OUT"
+    fail "the missing-partition message is missing"
+}
+say "missing-node proof: rc=$rc, message present"
+
+say "== restore =="
+restore_share || fail "the real MTP share could not be restored"
+say "share mounted from $CARD_P2 at /media/internal/music"
+say "ok; database for libgpod: $DB"

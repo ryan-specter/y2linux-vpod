@@ -76,7 +76,9 @@ def stage_wifi_guest(ssh_on: bool, explicit: bool) -> bool:
 # splash and still add another Rockbox build.
 EXPERIENCE_PRESETS = {
     "iridium": {},
-    "ipod": {"single": "ipod", "systems": "ipod", "no_desktop": True, "no_reborn": True,
+    # The iPod experience is the Classic 6G/7G guest: one row, the reprise
+    # image, and no Video OS or Video Rockbox builds staged beside it.
+    "ipod": {"single": "reprise", "systems": "reprise", "no_desktop": True, "no_reborn": True,
              "no_remote": True, "no_packages": True},
     "rockbox": {"single": "rockbox", "systems": "rockbox", "no_desktop": True, "no_reborn": True,
                 "no_remote": True, "no_packages": True},
@@ -211,7 +213,111 @@ def debugfs(image: Path, script: str) -> None:
         raise SystemExit("debugfs failed:\n" + "\n".join(errors[:20]))
 
 
+def install_radio_firmware(image: Path, files: dict[str, bytes]) -> None:
+    """Put the verified radio files where Y2Linux's own installer leaves them.
+
+    The kernel and `y2-platform firmware status` read /data/firmware/mt6582
+    (FM patches in its mt6627/ folder). Without them the player shows the
+    Firmware folder and asks for the stock system.img, so a first flash
+    carries them in the data image and the radios are Ready at the first boot.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        cmds = ["mkdir /firmware", "mkdir /firmware/mt6582", "mkdir /firmware/mt6582/mt6627"]
+        for d in ("/firmware", "/firmware/mt6582", "/firmware/mt6582/mt6627"):
+            cmds += [f"sif {d} mode 040755", f"sif {d} uid 0", f"sif {d} gid 0"]
+        for name, data in sorted(files.items()):
+            src = Path(tmp) / name
+            src.write_bytes(data)
+            dest = ("/firmware/mt6582/mt6627/" if name.startswith("mt6627_")
+                    else "/firmware/mt6582/") + name
+            cmds += [f'write "{src}" "{dest}"', f"sif {dest} mode 0100644",
+                     f"sif {dest} uid 0", f"sif {dest} gid 0"]
+        debugfs(image, "\n".join(cmds) + "\n")
+
+
 DESKTOP_RO_DIR = "opt/iridium/desktop-ro"
+
+# The Classic 6G/7G guest is a separate body from the Video one: the front end
+# boots /data/podium/guest/classic/reprise.bin on the Classic machine when the
+# file exists, and a Rockbox build whose folder is /data/podium/rb/ipod6g runs
+# there too. Both are too large for the system image's seed (10.7 MB plus a
+# 9 MB Rockbox tree against ~17 MiB free), so they are written straight into
+# the data image, whose root is mounted at /data on the player.
+CLASSIC_DIR = "podium/guest/classic"
+CLASSIC_ROCKBOX_ID = "ipod6g"
+
+
+def install_classic_guest(image: Path, installer, reprise: Path | None,
+                          rockbox_zip: Path | None) -> list[str]:
+    """Stage the Classic 2.0.5 guests in the data image, ready at first boot.
+
+    Writes the Reprise body the player boots as the Classic guest, and a
+    Rockbox build (firmware, selector label, and the drive's .rockbox-<id>
+    folder) when one is given. Every file is created root-owned; the data
+    image is the volume the runtime reads, so nothing has to be copied to the
+    player after a flash. Returns a short description of what was staged.
+    """
+    done: list[str] = []
+
+    def exists(path: str) -> bool:
+        """True when path is already in the image (its own folders keep modes)."""
+        r = subprocess.run(["debugfs", "-R", f'stat "{path}"', str(image)],
+                           capture_output=True, text=True)
+        return "Inode:" in r.stdout
+
+    cmds: list[str] = []
+
+    def mkdir(path: str, mode: int = 0o40755) -> None:
+        """Create path root-owned with mode, unless the image already has it."""
+        if exists(path):
+            return
+        cmds.extend([f'mkdir "{path}"', f'sif "{path}" mode 0{mode:o}',
+                     f'sif "{path}" uid 0', f'sif "{path}" gid 0'])
+
+    def put(src: Path, dest: str, mode: int = 0o100644) -> None:
+        """Write a host file at dest, root-owned with mode."""
+        cmds.extend([f'write "{src}" "{dest}"', f'sif "{dest}" mode 0{mode:o}',
+                     f'sif "{dest}" uid 0', f'sif "{dest}" gid 0'])
+
+    for d in ("/podium", "/podium/guest", f"/{CLASSIC_DIR}", "/podium/rb",
+              f"/podium/rb/{CLASSIC_ROCKBOX_ID}", "/podium/disk"):
+        mkdir(d)
+
+    # The staging tree must outlive the debugfs run: debugfs reads every source
+    # file when it executes the command list, so the temporary directory is
+    # held open until after that call.
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        if reprise:
+            put(reprise, f"/{CLASSIC_DIR}/reprise.bin")
+            done.append(f"{reprise.name} at /{CLASSIC_DIR}/reprise.bin")
+
+        if rockbox_zip:
+            stage = tmp / "stage"
+            # The Classic 6G build carries the 'ip6g' model tag; asking for it
+            # here keeps a Video build from being installed as the 6G guest.
+            binary = installer.from_rockbox(rockbox_zip, stage,
+                                            f".rockbox-{CLASSIC_ROCKBOX_ID}", b"ip6g")
+            (tmp / "rockbox.bin").write_bytes(binary)
+            put(tmp / "rockbox.bin", f"/podium/rb/{CLASSIC_ROCKBOX_ID}/rockbox.bin")
+            (tmp / "label").write_text("Rockbox 6G\nClassic 4.0\n")
+            put(tmp / "label", f"/podium/rb/{CLASSIC_ROCKBOX_ID}/label")
+            root = stage / "data" / "podium" / "disk" / f".rockbox-{CLASSIC_ROCKBOX_ID}"
+            mkdir(f"/podium/disk/.rockbox-{CLASSIC_ROCKBOX_ID}")
+            count = 0
+            for src in sorted(root.rglob("*")):
+                rel = src.relative_to(root).as_posix()
+                dest = f"/podium/disk/.rockbox-{CLASSIC_ROCKBOX_ID}/{rel}"
+                if src.is_dir():
+                    mkdir(dest, 0o40755)
+                else:
+                    put(src, dest)
+                    count += 1
+            done.append(f"Rockbox 6G ({count} files) at /podium/rb/{CLASSIC_ROCKBOX_ID}")
+
+        if cmds:
+            debugfs(image, "\n".join(cmds) + "\n")
+    return done
 
 
 def stage_desktop_ro(stage: Path, desktop_tar: Path) -> int:
@@ -380,7 +486,7 @@ def inject(image: Path, stage: Path, stamp: str) -> int:
 MTKCLIENT = r'''#!/usr/bin/env python3
 """Flash this package with mtkclient in one connection (Linux/macOS).
 
-    python3 flash-mtkclient.py /path/to/mtkclient [--keep-data] [--check-only]
+    python3 flash-mtkclient.py /path/to/mtkclient [--keep-data] [--check-only] [--force]
 
 Run it, then connect the switched-off Y2 by USB. It writes BOOTIMG,
 RECOVERY, ANDROID (Y2ROOT.img) and, unless --keep-data, USRDATA (Y2DATA.img)
@@ -389,8 +495,11 @@ at their native EMMC_USER offsets, and nothing else.
 Before anything is written, every target is read and must hold what that
 partition holds: an Android boot image, or an ext4 file system with the same
 volume label as the image going there. A wrong offset, or a player with a
-different layout, stops it with nothing written. After each write, the
-first 4 MB are read back and compared.
+different layout, stops it with nothing written. --force skips that identity
+check for a player whose partitions are already damaged (a full first install
+replaces every one of the four anyway); the image checksums and the read-back
+of every write still apply. After each write, the first 4 MB are read back and
+compared.
 """
 import hashlib
 import sys
@@ -418,6 +527,7 @@ def main() -> int:
     sys.path.insert(0, sys.argv[1])
     keep = "--keep-data" in sys.argv
     check_only = "--check-only" in sys.argv
+    force = "--force" in sys.argv
     rows = []
     for line in ROWS.strip().splitlines():
         name, file, off, size, kind = line.split()
@@ -456,7 +566,7 @@ def main() -> int:
         tmp.unlink(missing_ok=True)
         return data
 
-    for name, file, off, size, kind in rows:
+    for name, file, off, size, kind in rows if not force else ():
         head = read(off, CHECK)
         if len(head) < CHECK:
             print(f"{name}: cannot read {hex(off)}: stopping, nothing written", flush=True)
@@ -477,6 +587,8 @@ def main() -> int:
                   f" ext4 label {label(alt)!r}", flush=True)
             print("stopping, nothing written", flush=True)
             return 1
+    if force:
+        print("forced install: target identity checks skipped", flush=True)
     if check_only:
         print("check only: nothing written", flush=True)
         return 0
@@ -491,7 +603,18 @@ def main() -> int:
             print(f"{name}: read-back differs", flush=True)
             return 1
         print(f"{name}: written and verified", flush=True)
-    print("done: unplug the Y2 and press Power", flush=True)
+    # Reboot into the new system here. Leaving the download agent resident
+    # keeps the player enumerating as the MediaTek preloader, where it looks
+    # dead, blocks a fresh BROM handshake and waits for a physical power cycle
+    # (2026-12-07). The reset boots the images that were just written.
+    print("done: rebooting the player into its new system", flush=True)
+    try:
+        from mtkclient.Library.DA.mtk_daloader import ShutDownModes
+        mtk.daloader.shutdown(bootmode=ShutDownModes.NORMAL)
+    except Exception as err:                 # an older client, or a refused reset
+        print(f"reboot command failed ({err}); unplug and press Power", flush=True)
+        return 1
+    print("reboot sent: the player is booting, no replug needed", flush=True)
     return 0
 
 
@@ -505,8 +628,9 @@ This folder is a public Iridium first-install image built on Y2Linux {version}
 and including Reborn, with credits in Settings -> About this player and on the
 boot splash. It {experience}. It contains the vPod compatibility layer (the 5.5G iPod software
 and Rockbox), the Iridium desktop, the reviewed radio firmware and the
-verified ARM `yt-dlp`. It contains no owner SSH key. The Classic 6G/7G iPod
-software is not supported.
+verified ARM `yt-dlp`. It contains no owner SSH key. The iPod Classic 2.0.5
+guest is included and boots on the Classic machine; the selector also offers the
+Rockbox 4.0 build for the iPod Classic 6G.
 
 What is written: BOOTIMG, RECOVERY, ANDROID (Y2ROOT.img) and USRDATA
 (Y2DATA.img). Preloader, LK, the partition tables, NVRAM, calibration,
@@ -744,6 +868,13 @@ def main() -> int:
                     help="the matching unpacked iPod firmware image, with --osos")
     ap.add_argument("--identity", metavar="NAME",
                     help="identity written for an unpacked firmware (default: detected from it)")
+    ap.add_argument("--classic-reprise", type=Path, metavar="FILE",
+                    help="the Reprise body for the iPod Classic 2.0.5 guest: staged as "
+                         "/data/podium/guest/classic/reprise.bin so the selector offers it "
+                         "at the first boot")
+    ap.add_argument("--classic-rockbox", type=Path, metavar="ZIP",
+                    help="the Rockbox 4.0 build for the iPod Classic 6G: staged as "
+                         "/data/podium/rb/ipod6g and the drive's /.rockbox-ipod6g")
     ap.add_argument("--package-name", metavar="NAME",
                     help="folder and zip name (default: derived from the release); useful for a "
                          "firmware package that is not called Iridium")
@@ -787,8 +918,9 @@ def main() -> int:
     if not args.seed_dir and not args.ipsw and not unpacked and not args.rockbox:
         ap.error("pass --seed-dir, or an iPod image (--ipsw, or --osos with --firmware), "
                  "or --rockbox, or both")
-    if not args.seed_dir and not args.ipsw and not unpacked and single == "ipod":
-        ap.error("an ipod-only experience needs --ipsw or --osos/--firmware")
+    if not args.seed_dir and not args.ipsw and not unpacked and single in ("ipod", "reprise"):
+        ap.error("an ipod-only experience needs --ipsw or --osos/--firmware "
+                 "(or a --seed-dir that carries guest/classic/reprise.bin)")
 
     release = args.release.resolve()
     # Iridium-<version>-first-flash: handle both Y2Linux-*-first-install and
@@ -833,6 +965,14 @@ def main() -> int:
     missing = [str(src) for src, _, _ in inst.BUILT if not src.exists()]
     if missing:
         raise SystemExit("not built yet: " + ", ".join(missing))
+    # A module built for another kernel is refused at insmod ("version magic"),
+    # which silently lost the guest's USB bridge and the vPod drive (2026-12-06).
+    kver = manifest["kernel_version"]
+    stale = [str(src) for src, _, _ in inst.BUILT if src.suffix == ".ko"
+             and f"vermagic={kver} ".encode() not in src.read_bytes()]
+    if stale:
+        raise SystemExit(f"kernel modules not built for {kver} "
+                         "(poc/kmod/kernel/build-modules.sh): " + ", ".join(stale))
 
     shutil.copytree(release, out)
     with tempfile.TemporaryDirectory() as tmp:
@@ -899,6 +1039,7 @@ def main() -> int:
         inst.stage_radio_firmware(stage, radio_source)
         # Wi-Fi, Bluetooth, and FM must come up on first boot without requiring a
         # separate system.img transfer; require verified radiofw unless overridden.
+        radio_files: dict[str, bytes] = {}
         rfw_sums = stage / "data/podium/radiofw/SHA256SUMS"
         if not rfw_sums.is_file():
             if not args.no_radio_firmware:
@@ -917,6 +1058,7 @@ def main() -> int:
                 fpath = rfw_dir / fname
                 if not fpath.is_file() or sha256(fpath) != digest:
                     raise SystemExit(f"radio firmware verification failed: {fpath}")
+                radio_files[fname] = fpath.read_bytes()
             print("radiofw: SHA256SUMS verified")
         if args.youtube_oauth:
             inst.put(stage, "data/podium/youtube-oauth.json",
@@ -959,13 +1101,30 @@ def main() -> int:
                      f"/usr/share and libLLVM in the system image")
         print(f"Y2DATA.img: {a} release entries + {data_note}")
 
+    if radio_files:
+        install_radio_firmware(out / "Y2DATA.img", radio_files)
+        print(f"Y2DATA.img: {len(radio_files)} radio files at /data/firmware/mt6582")
+
+    # The Classic guests go in the data image directly: they are too large for
+    # the system image's seed, and /data is where the runtime reads them.
+    classic_note = None
+    if args.classic_reprise or args.classic_rockbox:
+        staged = install_classic_guest(out / "Y2DATA.img", inst,
+                                       args.classic_reprise.resolve() if args.classic_reprise else None,
+                                       args.classic_rockbox.resolve() if args.classic_rockbox else None)
+        classic_note = "; ".join(staged)
+        print(f"Y2DATA.img: {classic_note}")
+        r = subprocess.run(["e2fsck", "-fn", str(out / "Y2DATA.img")], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise SystemExit("the data image does not check clean:\n" + r.stdout[-2000:])
+
     # The repacked images differ in both digest and length from the release
     # manifest.  Update every record a flasher may read, including the
     # top-level recovery entry; a stale length truncates a boot image's
     # ramdisk and leaves the player at its splash.
     m = json.loads((out / "manifest.json").read_text())
     changed = [IMAGES[part] for part in ("ANDROID", "BOOTIMG", "RECOVERY")]
-    if data_note:
+    if data_note or radio_files or classic_note:
         changed.append(IMAGES["USRDATA"])
     for filename in changed:
         sync_manifest_image(m, out, filename)
@@ -975,6 +1134,9 @@ def main() -> int:
                     "update_channel": iridium_channel.CHANNEL_URL}
     if data_note:
         m["iridium"]["desktop"] = data_note
+    if classic_note:
+        m["classic"] = {"note": classic_note}
+        m["iridium"]["classic"] = classic_note
     (out / "manifest.json").write_text(json.dumps(m, indent=2) + "\n")
 
     rows = []

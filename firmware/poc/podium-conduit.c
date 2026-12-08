@@ -573,6 +573,16 @@ static void experience_load(void)
     fclose(f);
 }
 
+/* Two mode names that start the same system. "ipod" is the Classic guest:
+ * packages and saved selections written before the Classic row say "ipod",
+ * so a reprise row must match them and the reverse. */
+static int same_experience(const char *a, const char *b)
+{
+    return !strcmp(a, b) ||
+           (!strcmp(a, "ipod") && !strcmp(b, "reprise")) ||
+           (!strcmp(a, "reprise") && !strcmp(b, "ipod"));
+}
+
 /* Whether the experience allows a mode. A list entry matches the mode whole
  * or as the prefix before ':' ("rockbox" allows "rockbox:podbox"), so a
  * package can allow every build of a fork without naming each id. */
@@ -585,6 +595,8 @@ static int experience_allows(const char *mode)
     for (char *tok = strtok(list, ","); tok; tok = strtok(NULL, ",")) {
         size_t n = strlen(tok);
         if (n && strncmp(mode, tok, n) == 0 && (mode[n] == 0 || mode[n] == ':'))
+            return 1;
+        if (same_experience(tok, mode))
             return 1;
     }
     return 0;
@@ -625,13 +637,23 @@ static void systems_scan(void)
     int n;
 
     N_SYSTEMS = 0;
-    system_add("iPod", "", "ipod");
-    /* The Classic image is a separate guest that the front end boots with its
-     * own SoC model; without the image the row would start nothing, so it
-     * follows the file rather than the build. */
+    /* One iPod row, and it is the Classic guest: the front end boots it with
+     * the S5L8702 model and the reprise image. The image follows the file
+     * rather than the build, so a player without it keeps the older Video
+     * selection instead of offering a row that starts nothing. */
     if (access(CLASSIC_REPRISE, R_OK) == 0)
-        system_add("RepriseOS", "2.0.5", "reprise");
-    system_add("Rockbox", "4.0", "rockbox");
+        system_add("iPod", "Classic 2.0.5", "reprise");
+    else
+        system_add("iPod", "", "ipod");
+    /* The Rockbox row is the 6G build's own image whenever it is installed:
+     * the image is a second-stage binary for this SoC, so a Video build cannot
+     * stand in for it. Only the 6G build is listed, and the loop below skips
+     * that id so the same build is not offered twice. */
+    int rockbox_6g = access(ROCKBOX_BUILDS "/ipod6g/rockbox.bin", R_OK) == 0;
+    /* One row, naming the build it starts: the 6G build when it is installed
+     * (its label file reads "Rockbox 6G"), the stock image otherwise. */
+    system_add(rockbox_6g ? "Rockbox 6G" : "Rockbox", rockbox_6g ? "Classic 4.0" : "4.0",
+               rockbox_6g ? "rockbox:ipod6g" : "rockbox");
     n = scandir(ROCKBOX_BUILDS, &names, NULL, alphasort);
     for (int i = 0; i < n; i++) {
         const char *id = names[i]->d_name;
@@ -639,6 +661,7 @@ static void systems_scan(void)
         /* "stock" is podium-rbview's view of the stock build, which is
          * already the Rockbox row above: listing it showed one build twice. */
         if (id[0] != '.' && strlen(id) <= 32 && strcmp(id, "stock") != 0 &&
+            !rockbox_6g &&
             strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == strlen(id)) {
             snprintf(path, sizeof(path), ROCKBOX_BUILDS "/%s/rockbox.bin", id);
             if (access(path, R_OK) == 0) {
@@ -1300,7 +1323,7 @@ static void menu_build(struct menu *m, int id, int mac)
              * picker with a single choice. */
             char restart[40];
             const char *label = SYSTEMS[i].label;
-            if (xp_single[0] && strcmp(SYSTEMS[i].mode, xp_single) == 0) {
+            if (xp_single[0] && same_experience(SYSTEMS[i].mode, xp_single)) {
                 snprintf(restart, sizeof(restart), "Restart %s",
                          xp_label[0] ? xp_label : SYSTEMS[i].label);
                 label = restart;

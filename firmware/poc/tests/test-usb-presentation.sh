@@ -2,12 +2,14 @@
 # test-usb-presentation: the port shows the system it stands in for, and
 # nothing else.
 #
-# Why: Y2Linux's gadget carries a USB network interface (Linux's SSH) and MTP.
-# Both are fine in Linux's own mode and both are wrong on the port while an
-# iPod system is presented: a computer enumerates a network adapter beside the
-# iPod, and MTP offers the same card through a second protocol and a second
-# writer. The network used to survive on the port through a state file, which
-# is exactly the host-side difference from the hardware. Disk mode is the path
+# Why: Y2Linux's gadget can carry a USB network interface (Linux's SSH) and
+# MTP. Both are wrong on the port while an iPod system is presented: a computer
+# enumerates a network adapter beside the iPod, and MTP offers the same card
+# through a second protocol and a second writer. The network used to survive on
+# the port through a state file, which is exactly the host-side difference from
+# the hardware. With no guest running it is the other way round — the network
+# is the link a test session runs over, so it stays, and MTP is the function
+# that goes (the default since 2026-12-07). Disk mode is the path
 # that actually runs when a guest's own USB stack does not answer, so it is the
 # one tested: the function set, the USB identity the disk is presented with,
 # the SCSI answer that goes with it, and the checker's ability to fail.
@@ -75,6 +77,23 @@ funcs() {
 # Linux's own mode: the platform's device, not judged as an iPod.
 "$tool" check > /dev/null || fail "check failed in Linux's own mode"
 
+# The reported mode is the one word the settings UI shows and iridium-ctld
+# reads, and it follows the port instead of a remembered setting: none with
+# storage off (the default), mtp only once storage is opted in, guest while a
+# guest owns the port. ipod and disk are asserted where each disk is exported
+# below. Without this the panel's word is assumed, and it said "mtp" for a
+# port that had no storage on it.
+reported=$("$tool" mode)
+[ "$reported" = "none" ] || fail "the port reported '$reported' with no storage on it"
+: > "$tmp/storage"
+reported=$(PODIUM_USB_STORAGE_FILE=$tmp/storage "$tool" mode)
+[ "$reported" = "mtp" ] || fail "storage on the port was not reported as mtp"
+rm -f "$tmp/storage"
+echo rockbox > "$tmp/guest"
+reported=$("$tool" mode)
+[ "$reported" = "guest" ] || fail "a guest on the port was not reported as guest"
+rm -f "$tmp/guest"
+
 # A Rockbox build's disk: Rockbox's own mass-storage presentation, with the
 # network and MTP gone even though the gadget had both.
 rm -rf "$gadget/functions/mass_storage.vpod"
@@ -86,6 +105,7 @@ rm -rf "$gadget/functions/mass_storage.vpod"
     fail "the product string is not Rockbox's"
 [ "$(cat "$gadget/bcdDevice")" = "0x0001" ] || fail "bcdDevice kept another presentation's value"
 [ "$(cat "$tmp/disk-mode")" = "rockbox" ] || fail "the disk's mode was not recorded"
+[ "$("$tool" mode)" = "disk" ] || fail "a Rockbox disk reported '$("$tool" mode)'"
 # The SCSI answer travels with the identity: ask the dry run what the
 # userspace disk would announce (the kernel path records it in the LUN
 # instead, which a host with the kernel function sees as its own INQUIRY).
@@ -141,6 +161,7 @@ echo classic7 > "$tmp/identity"
 [ "$(cat "$gadget/functions/mass_storage.vpod/lun.0/inquiry_string" 2>/dev/null)" = \
   "Apple   iPod            1.62" ] || fail "the Classic disk's INQUIRY answer is not 1.62"
 [ "$(cat "$gadget/idProduct")" = "0x1261" ] || fail "the Classic disk did not get its product id"
+[ "$("$tool" mode)" = "ipod" ] || fail "an iPod disk reported '$("$tool" mode)'"
 "$tool" check > "$tmp/check-classic.txt" 2>&1 ||
     fail "check rejected a correct Classic export: $(cat "$tmp/check-classic.txt")"
 "$tool" view | grep -q "0x05ac:0x1261" || fail "view does not report the Classic ids"
@@ -169,8 +190,21 @@ echo rockbox > "$tmp/guest"
 if "$tool" check > "$tmp/check-guest-bound.txt" 2>&1; then fail "check passed with a guest marker and a bound gadget"; fi
 grep -q "gadget is bound" "$tmp/check-guest-bound.txt" || fail "check did not explain the guest/bound conflict"
 rm -f "$tmp/guest"
-[ "$(funcs)" = "ecm.usb0 ffs.mtp " ] || fail "Linux's functions did not come back: $(funcs)"
+# The USB network comes back; MTP does not. Storage is off the port by default
+# (no /data/podium/usb-storage), so a computer plugged into a player with no
+# guest running finds the link SSH uses and nothing that mounts the card.
+[ "$(funcs)" = "ecm.usb0 " ] || fail "storage came back on the port: $(funcs)"
 [ "$(cat "$gadget/idVendor")" = "0x0525" ] || fail "Linux's identity did not come back"
+
+# The opt-in is the only way back, and it works both ways in the live gadget:
+# `storage on` links MTP beside the network, `storage off` takes it away and
+# leaves the network alone.
+: > "$tmp/storage"
+PODIUM_USB_STORAGE_FILE=$tmp/storage "$tool" storage on > /dev/null 2>&1 || fail "storage on failed"
+[ "$(funcs)" = "ecm.usb0 ffs.mtp " ] || fail "storage on did not link MTP: $(funcs)"
+PODIUM_USB_STORAGE_FILE=$tmp/storage "$tool" storage off > /dev/null 2>&1 || fail "storage off failed"
+[ "$(funcs)" = "ecm.usb0 " ] || fail "storage off left MTP on the port: $(funcs)"
+[ ! -f "$tmp/storage" ] || fail "storage off kept the opt-in file"
 
 # A bound platform gadget while a guest runs is the forbidden difference: the
 # checker has to say so, and has to pass once the gadget is unbound.
@@ -192,7 +226,7 @@ chmod +x "$tmp/fail-msc"
 if PODIUM_MSC_BIN="$tmp/fail-msc" "$tool" disk on "$image" rockbox > "$tmp/fail.txt" 2>&1; then
     fail "a failing export reported success"
 fi
-[ "$(funcs)" = "ecm.usb0 ffs.mtp " ] || fail "a failed export left the port with $(funcs)"
+[ "$(funcs)" = "ecm.usb0 " ] || fail "a failed export left the port with $(funcs)"
 [ ! -f "$tmp/state" ] || fail "a failed export recorded a disk that is not there"
 
 # A stale bridge marker does not make a bound Linux gadget acceptable.

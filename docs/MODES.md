@@ -5,7 +5,7 @@ The Y2 runs Y2Linux as its operating system. On top of it, exactly one
 
 | Mode | What the user sees | Who owns the panel |
 |---|---|---|
-| iPod | Apple's iPod Video software (retailOS 1.3, 5.5G) | the iPod front end (`podium-emulator`) |
+| iPod | RepriseOS 2.0.5 on the iPod Classic 6G/7G | the iPod front end (`podium-emulator`) |
 | Rockbox | Rockbox for the iPod Video, in the same runtime | the iPod front end |
 | Desktop | An X11 session (LXDE) or the pocket launcher | the X server |
 
@@ -36,12 +36,18 @@ screen, then a selector:
 
 ## 2. iPod and Rockbox modes
 
-Both run in the guest runtime, which already models the iPod Video hardware
-(PP5022 cores, Broadcom video chip, disk, click wheel, codec, power chip).
-Rockbox's iPod Video build is a firmware image for the same hardware, so the
-runtime boots it the way it boots retailOS; only the image and the disk
-contents differ. Rockbox keeps its own `.rockbox` folder on the virtual disk
-and reads the same music from the microSD through the manifest.
+The iPod mode is the Classic guest: `podium-emulator` starts the S5L8702
+machine and boots `guest/classic/reprise.bin`, so the row named iPod is the
+6G/7G software, not the Video one. Rockbox still runs on the Video machine
+(PP5022 cores, Broadcom video chip, disk, click wheel, codec, power chip)
+that the same front end models; its image and its `.rockbox` folder on the
+virtual disk are the only differences.
+
+A player with no `guest/classic/reprise.bin` keeps the older Video selection,
+so an existing Video-only install still boots instead of offering a row that
+starts nothing. Every mode name that used to mean the Video software (`ipod`,
+including a saved `/data/podium/mode` and a package built with `single=ipod`)
+now resolves to the Classic guest whenever that image is present.
 
 Performance target: at least the original hardware's speed. The last complete
 measurement on a 9.3.42 image (single A7 core, Linux 6.18) reached:
