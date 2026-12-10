@@ -63,6 +63,30 @@ import rockbox_plugins  # noqa: E402  (the radio menu plugins for Rockbox)
 import radio_firmware  # noqa: E402  (the owner's radio firmware, checked)
 CACHE = HERE / ".cache"
 
+# Kernel modules this installer stages, by build output name -> player path.
+# This is the one authoritative list, and build-modules.sh builds the same
+# eleven. Loaders: loop (iridium-desktop:151,
+# iridium-vpod:260, iridium-desktop-storage:89, iridium-format-vpod:165),
+# uinput (iridium-desktop:438, iridium-pointer.c:133, iridium-testkeys.c:120),
+# nls_utf8 and hfsplus (S90conduit:326-327), raw_gadget (podium-usbd:488,
+# bridge-session.sh:17), usb_f_uac1 (podium-usb:1278), the usbip trio
+# (tools/S91usbip:9-18), y2_udebug (S85user-debug:26). usb_f_hid has no
+# in-tree loader yet: it is the accessory HID function, kept for that role
+# (docs/MODES.md: built, not loaded).
+KMOD = [
+    ("loop.ko", "data/podium/kmod/loop.ko"),
+    ("nls_utf8.ko", "data/podium/kmod/nls_utf8.ko"),
+    ("hfsplus.ko", "data/podium/kmod/hfsplus.ko"),
+    ("uinput.ko", "data/podium/kmod/uinput.ko"),
+    ("raw_gadget.ko", "data/podium/kmod/raw_gadget.ko"),
+    ("usb_f_uac1.ko", "data/podium/kmod/usb_f_uac1.ko"),
+    ("usb_f_hid.ko", "data/podium/kmod/usb_f_hid.ko"),
+    ("y2_udebug.ko", "data/podium/y2_udebug.ko"),
+    ("usbip-core.ko", "data/podium/kmod/usbip-core.ko"),
+    ("usbip-vudc.ko", "data/podium/kmod/usbip-vudc.ko"),
+    ("usbip-host.ko", "data/podium/kmod/usbip-host.ko"),
+]
+
 # Built artifacts this installer ships, by source path -> player path, mode.
 BUILT = [
     (POC / "podium-conduit", "usr/bin/podium-conduit", 0o755),
@@ -125,20 +149,6 @@ BUILT = [
     (CACHE / "poc" / "runner-y2", "data/podium/guest/runner-y2", 0o755),
     (CACHE / "poc" / "vpod-classic", "usr/bin/vpod-classic", 0o755),
     (POC / "patches" / "ipod-video-1.3.patches", "data/podium/guest/osos.patches", 0o644),
-    (CACHE / "kmod" / "y2_udebug.ko", "data/podium/y2_udebug.ko", 0o644),
-    (CACHE / "kmod" / "usb_f_hid.ko", "data/podium/kmod/usb_f_hid.ko", 0o644),
-    (CACHE / "kmod" / "usb_f_uac1.ko", "data/podium/kmod/usb_f_uac1.ko", 0o644),
-    # raw gadget: the guest's own USB controller on the real port (usb_bridge.c)
-    (CACHE / "kmod" / "raw_gadget.ko", "data/podium/kmod/raw_gadget.ko", 0o644),
-    # The eight modules build-modules.sh produces for the guest and desktop;
-    # its usbip-core/usbip-vudc/usbip-host output is not staged here.
-    # loop: the vPod drive's music volume for Reborn and the desktop; uinput:
-    # the desktop's wheel pointer.
-    (CACHE / "kmod" / "loop.ko", "data/podium/kmod/loop.ko", 0o644),
-    # hfsplus loads the UTF-8 table by name at mount; the kernel lacks it.
-    (CACHE / "kmod" / "nls_utf8.ko", "data/podium/kmod/nls_utf8.ko", 0o644),
-    (CACHE / "kmod" / "hfsplus.ko", "data/podium/kmod/hfsplus.ko", 0o644),
-    (CACHE / "kmod" / "uinput.ko", "data/podium/kmod/uinput.ko", 0o644),
     # podium-drive check marks the HFS+ volume clean after an unejected pull.
     (CACHE / "hfsprogs-build" / "out" / "fsck.hfsplus", "usr/sbin/fsck.hfsplus", 0o755),
     # "Erase for Mac" makes the volume on the player, so the formatter the Mac
@@ -147,6 +157,7 @@ BUILT = [
 ]
 if (POC / "iridium-panel").exists():
     BUILT.append((POC / "iridium-panel", "usr/bin/iridium-panel", 0o755))
+BUILT += [(CACHE / "kmod" / name, dest, 0o644) for name, dest in KMOD]
 
 # Staged when present, skipped otherwise.
 OPTIONAL = [

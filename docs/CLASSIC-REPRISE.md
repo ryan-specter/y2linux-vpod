@@ -141,13 +141,20 @@ python3 firmware/make-flash-package.py \
     --out firmware/.cache/pkg-check --no-zip --no-owner-key
 ```
 
-`build-modules.sh` builds 11 modules for the release's kernel version:
-`loop`, `nls_utf8`, `hfsplus`, `uinput`, `raw_gadget`, `usb_f_hid`,
-`usb_f_uac1`, `y2_udebug`, `usbip-core`, `usbip-vudc` and `usbip-host`. The
-installer stages eight of them and checks each vermagic; the three `usbip`
-modules are built but not staged by the installer. `fuse.ko` and `overlay.ko`
-are **optional** — they never load on this kernel (`backing_file_*`/
-`exportfs_*` are not built in) — so a package builds with the
+`build-modules.sh` builds the module set for the release's kernel version. The
+authoritative list is `KMOD` in `firmware/install-vpod.py`, and the builder and
+the installer agree on all 11: `loop`, `nls_utf8`, `hfsplus`, `uinput`,
+`raw_gadget`, `usb_f_uac1`, `usb_f_hid`, `y2_udebug`, `usbip-core`,
+`usbip-vudc` and `usbip-host`. Ten are loaded by code in this tree: `loop`
+(`iridium-desktop:151`, `iridium-vpod:260`), `uinput` (`iridium-desktop:438`,
+`iridium-pointer.c:133`), `nls_utf8`/`hfsplus` (`S90conduit:326-327`),
+`raw_gadget` (`podium-usbd:488`, `bridge-session.sh:17`), `usb_f_uac1`
+(`podium-usb:1278`), the `usbip` trio (`tools/S91usbip:9-18`, which reads
+`/data/podium/kmod`) and `y2_udebug` (`S85user-debug:26`). `usb_f_hid` has no
+loader yet; it is kept for the accessory HID role (`docs/MODES.md`: built, not
+loaded). The installer checks each staged module's vermagic. `fuse.ko` and
+`overlay.ko` are **optional** — they never load on this kernel
+(`backing_file_*`/`exportfs_*` are not built in) — so a package builds with the
 `build-modules.sh` output alone.
 
 The package carries the Classic set as a **seed** in `Y2DATA.img`. The guest
@@ -165,10 +172,13 @@ mdir -i "/tmp/guest-seed.img@@<data_offset>" '::/Reprise/Extensions'
 The build prints the staged images and writes
 `firmware/.cache/pkg-check/Iridium-1.0.0-beta.9.3.42-r1-first-flash-vpod/`
 (`Y2ROOT.img`, `Y2DATA.img`, `BOOTIMG.img`, `RECOVERY.img`, scatter files).
-Checked on a build made with only the 11 `build-modules.sh` modules:
+Checked on a build made from an empty cache with only the 11
+`build-modules.sh` modules:
 `/usr/bin/iridium-reprise-update` is mode `0755` in `Y2ROOT.img`, the built
 `/usr/bin/podium-conduit` contains the `Update RepriseOS` row, `Y2DATA.img`
-carries `reprise.bin`, `osos-2.0.5.body` and the 11 tracked `.rvx`, and the
+carries `reprise.bin`, `osos-2.0.5.body` and the 11 tracked `.rvx`, the seed
+holds all 11 modules at `/usr/share/podium/seed/podium/` (`kmod/` plus
+`y2_udebug.ko`), and the
 guest disk built from that seed lists all 11 under `/Reprise/Extensions`
 (`mdir`: `15 files 219 088 bytes`, including `dsp.rvx`, `homebrew.rvx` and
 `reprise-update.rvx`). `tools/test-classic-disk` prints `SKIP` when the
