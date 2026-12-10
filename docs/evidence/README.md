@@ -56,8 +56,8 @@ the next reset does not need this search again:
   screenshots as part of their projects. They are inputs to the engineering and
   are never this product's evidence, so none of their files are copied here.
 
-`/tmp` held exactly one capture outside those mounts on 2026-12-10,
-`reprise-y2-20261210.png`, and it is committed in `y2panel-20261210/`.
+`/tmp` held exactly one capture outside those mounts on 2026-12-10, and it is
+committed as `y2panel-20261210/reprise-y2-20261210.png`.
 
 ## Reading a capture honestly
 
