@@ -412,6 +412,11 @@ struct classic {
      * stay past the data it just wrote. */
     int i2c_wrote_data;
     uint8_t i2c_dev, i2c_reg, i2c_reg_saved;
+    /* Set by every IICDS write and cleared when the byte is taken, so one
+     * loaded byte is clocked once however many start-bit or retire writes
+     * follow it. The power driver and its state machine both start a byte, and
+     * stepping on both advanced the register pointer twice per byte. */
+    int i2c_ds_fresh;
     /* Counters that tell a driver waiting on the bus from a model that never
      * clocked the byte: a step refused while one was already in flight, and
      * bytes actually clocked. A transfer that times out with steps refused is
@@ -1511,6 +1516,8 @@ static void i2c_arm(struct classic *c)
     c->i2c_armed = 1;
 }
 
+static int i2c_arm_n;   /* VPOD_I2C_ARM_TRACE lines printed, capped */
+
 /* The line is IICCON[13:8] AND IICSTAT2[13:8], re-evaluated on every write to
  * either -- START and STOP are interrupt sources too, and a driver that waits
  * for the STOP interrupt never wakes if only byte events raise it. */
@@ -1673,6 +1680,8 @@ static void i2c_trace_byte(struct classic *c, uint8_t data, const char *phase)
 static void i2c_byte(struct classic *c)
 {
     uint8_t data = (uint8_t)c->iicds;
+
+    c->i2c_ds_fresh = 0;            /* taken: the next byte needs a new IICDS */
     /* The framing question: which register the model used, and what the phase
      * flags were when the byte arrived. VPOD_I2C_STATE prints one line per
      * byte with both, because the delivery trace alone cannot say whether a
@@ -1802,7 +1811,12 @@ static void i2c_write(struct classic *c, uint32_t off, uint32_t val)
          * stepped; handlers that rewrite IICCON inside a transfer (clock
          * changes, cleanup) must not step a byte they did not start, and a
          * write while one is already armed is refused rather than queued. */
-        if (val & 0x10) {
+        /* Two ways to start a byte. A driver retired by the byte event clears
+         * bit 4; the power driver starts each byte with bit 7 (the start bit)
+         * after loading IICDS, and never touches bit 4 during a transfer. Both
+         * are a start, and both are refused when IICDS has not changed since
+         * the last byte, so a rewritten clock does not step the engine. */
+        if (val & (0x10u | 0x80u)) {
             c->i2c_byte_done = 0;
             /* The byte is clocked here, in both directions: in transmit the
              * driver has just stored IICDS, in receive the controller shifts
@@ -1811,7 +1825,24 @@ static void i2c_write(struct classic *c, uint32_t off, uint32_t val)
              * retires the previous one, so its retire always finds a byte in
              * flight, is refused, and the transfer stalls one byte in - which is
              * exactly the park this machine was in. */
-            if (c->i2c_busy && !c->i2c_armed) {
+            /* The address byte is clocked by START (IICSTAT), and the power
+             * driver sets the start bit before it loads IICDS, so a step here
+             * while an address is still pending would take the previous
+             * transfer's last byte as the device address - which loses both
+             * the device and the register that follows it. */
+            /* VPOD_I2C_ARM_TRACE names every start write with the state that
+             * decides it, so a byte that is loaded and never clocked is told
+             * from one that is never loaded. */
+            if (getenv("VPOD_I2C_ARM_TRACE") && i2c_arm_n < 60) {
+                i2c_arm_n++;
+                fprintf(stderr, "vpod: arm pc %08" PRIx32 " val %04" PRIx32
+                        " ds %02" PRIx32 " reg %02x busy %d armed %d fresh %d ap %d\n",
+                        cur_cpu ? cur_cpu->r[15] : 0u, val, c->iicds, c->i2c_reg,
+                        c->i2c_busy, c->i2c_armed, c->i2c_ds_fresh,
+                        c->i2c_addr_pending);
+            }
+            if (c->i2c_busy && !c->i2c_addr_pending &&
+                (!c->i2c_armed || c->i2c_ds_fresh)) {
                 i2c_byte(c);
                 i2c_arm(c);
             } else if (c->i2c_busy) {
@@ -1841,7 +1872,7 @@ static void i2c_write(struct classic *c, uint32_t off, uint32_t val)
         break;
     }
     case IICADD: c->iicadd = val; break;
-    case IICDS: c->iicds = val; break;
+    case IICDS: c->iicds = val; c->i2c_ds_fresh = 1; break;
     case IICSTAT2:
         /* Write one to clear, as the controller does: a driver that polls a
          * status bit must be able to retire it, and the line is the AND of
@@ -4816,6 +4847,29 @@ static int selftest(void)
           m.i2c_steps == steps_before + 1);
     timer_advance(&m, 0);
     i2c_write(&m, IICSTAT, 0xd0);        /* STOP */
+
+    /* The power driver a retail boot uses is polled: it starts a byte and sends
+     * the next IICDS before any timer tick retires the one before it. A model
+     * that refuses that write drops the register index the driver sends, and
+     * the read that follows answers whatever the pointer was left on - which
+     * is how a cable register ends up never being asked for. The step is
+     * therefore gated on IICDS having changed, not on the tick. */
+    i2c_write(&m, IICDS, 0x73 << 1);
+    i2c_write(&m, IICSTAT, 0xf0);        /* START, transmit */
+    i2c_write(&m, IICDS, 0x4b);          /* register index, before any tick */
+    i2c_write(&m, IICCON, 0x80);         /* the power driver's start bit */
+    check("i2c: the start bit in IICCON clocks the loaded register index",
+          m.i2c_reg == 0x4b);
+    timer_advance(&m, 0);
+    i2c_write(&m, IICSTAT, 0xd0);        /* STOP */
+    i2c_write(&m, IICDS, (0x73 << 1) | 1);
+    i2c_write(&m, IICSTAT, 0xb0);        /* START, receive */
+    timer_advance(&m, 0);                /* the address byte lands */
+    i2c_write(&m, IICCON, 0x10);         /* retire it: the register is served */
+    timer_advance(&m, 0);
+    check("i2c: the read after a latched index serves that register",
+          m.i2c_reg == 0x4c);
+    i2c_write(&m, IICSTAT, 0x90);        /* STOP */
 
     /* Timer B: count, match, assert VIC8, clear, deassert. */
     memset(&m.tim[1], 0, sizeof(m.tim[1]));

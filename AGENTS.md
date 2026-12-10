@@ -245,6 +245,38 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-11 (cable path, register selection) Buffy (host only; **nothing
+  deployed, no player contact**): **the model now clocks the register index the
+  power driver sends; the guest's `0x4b` is loaded and taken, and is still
+  answered as a reply because the engine holds receive mode.**
+  **Guest side, sampled:** at `0x0836225c` the driver's state machine loads
+  `IICDS` with `0x67` (insn 2,893,913), **`0x4b`** (4,898,044), `0x39`
+  (5,031,298) and `0x18` (5,031,467). The guest names its register; nothing was
+  missing there.
+  **Three model changes, each measured:** (1) `IICCON` bit 7 (`0x80`) is a
+  start, like bit 4; before this the power driver's bytes were never clocked.
+  (2) `i2c_ds_fresh`, set by every `IICDS` write and cleared when the byte is
+  taken, so one loaded byte is clocked once - the driver and its state machine
+  both started bytes and the pointer ran `0x67`, `0x69`, `0x6b`. (3) a start
+  write never steps while an address byte is pending, because the driver sets
+  the start bit before loading the address. Two self-test checks added (suite
+  **110 checks**). New probe `VPOD_I2C_ARM_TRACE` prints each start write with
+  the state that decides it.
+  **Measured and reverted:** treating a fresh byte clocked mid-receive as a
+  direction switch cut served reads from 22 to 12 in 12 M and served no new
+  register, so it is not in the tree.
+  **Where it still stops:** the arm trace at the `0x4b` byte reads
+  `arm pc 08362340 val 0194 ds 4b reg 6a busy 1 armed 0 fresh 1 ap 0`, and
+  `reg` advances `0x6a` to `0x6b`: the byte is served as a receive reply, not
+  latched as an index. One defect left, and it is a direction question.
+  **Retail, 40 M:** `cable int1 0x02 0/0, oocstat 0x12 0/0, mbcs1 0x4b 0/0`,
+  USB 0 of 11, `disk live 328 of 328`; served registers `0x67..0x6b`, `0x6e`,
+  `0x72`, `0xe6..0xee`, never `0x4b` or `0x12`. **Rockbox, same model, same
+  build:** `oocstat 1/0`, `mbcs1 1/0`, `core claimed 1`, **11 of 11**, 172
+  descriptor bytes - the regression check for all three changes.
+  **Checks:** `tools/test-vpod-classic.sh` PASS (110 checks), `tools/hwmap
+  check` 158 rows, `tools/build-poc.sh` exit 0. Map gained
+  `mmio-0x3C600000-I2C0-start-bit`. Write-up: `docs/RETAIL-CABLE-PATH.md`.
 - 2026-12-11 (cable path, static) Buffy (host only; **nothing deployed, no
   player contact**): **retail's cable consumer exists and is a polling task;
   the gate is now the model answering the wrong power-chip register.**
@@ -6743,3 +6775,40 @@ carries a `memcmp(boot+0x34,"FAT",3)` was not located, so the field statement
 rests on the mounts succeeding, not on disassembly.
 
 Evidence: `docs/evidence/classic-ui-20261210-pass/README.md`.
+
+## Handoff - the guest answers the click wheel, and the retired suite has a named replacement (2026-12-10)
+
+One boot, one freshly built disk, 38 captured frames. The input path needed no
+code: `poll_input()` in `firmware/runner/machine.c` reads the runner's stdin,
+`key_dispatch()` turns `e` into `s5l8702_wheel_key()`, the model emits the wheel
+position command on `WHEEL_BASE 0x3C200000`, raises line 23, and the guest's own
+handler reads it out of the FIFO.
+
+```
+ata: read lba 504 count 64 last 567
+peek 0x089d4f2c = 0x00000001
+peek 0x089d4f34 = 0x09857a30
+wheel: emit c000001a pos=0 touch=1 queue=0
+wheel: irq=1 enable=00000001 status=00000001
+wheel: key e touch=1 queue=0 move=8 unread=1
+wheel: read data c000001a pos=0
+```
+
+The boot settled at 9 presented frames on the `Language` chooser with `English`
+highlighted; 25 `e` steps then scrolled the list to its end and left the highlight
+on `繁體中文` (frame 38, 11,815 of 76,800 pixels changed, all inside the list
+pane). A single step is under one row and only moves the 6-pixel scrollbar strip
+before the list springs back, which is the guest's own acceleration, not a drop.
+Places to look: `docs/evidence/classic-nav-20261210-pass/README.md`.
+
+`tools/test-vpod-classic.sh` is retired, not lost: `e007cfb` deleted the duplicate
+`classic.c` model and its CLI and made `tools/test-classic-ui` the fail-closed
+gate; `6b497dc` removed the files again after a parallel session put them back in
+the shared index. Its `--selftest` contracts are `test-s5l8702`, its USB walk is
+`test-msc`/`test-dwc2`, and its guest-run gate is `tools/test-classic-ui` plus
+`tools/classic-ui-cadence`. Nothing in it is left uncovered by absence; the
+mapping is in the evidence README.
+
+Not verified: no player was contacted and nothing was deployed; only clockwise
+steps were sent; the moved selection was not persisted; the list head was read as
+a number, not walked.

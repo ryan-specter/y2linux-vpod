@@ -1,182 +1,114 @@
-# Retail's cable path: the consumer, statically disassembled
+# Retail's cable path: the consumer, the register it names, and the gate left
 
 Measured 2026-12-11 on the host, retail body `osos-2.0.5` against
 `classic-disk.img`, `--flat --bootinfo`. Nothing was deployed and the player was
 not contacted.
 
-This pass replaced the previous conclusion. The earlier note said retail's
-external handler had no consumer. That is wrong, and this file says so with the
-instructions that show it.
+## The consumer is a poll loop
 
-## Correction first
-
-`USBPowerSense` **is** the cable consumer, and it is a polling task, not a wait
-on an event object. It is at `0x08389A04` (the word paired with the name at
-`0x2AEA90` in the image), and the body reads:
+`0x08389A04` (`USBPowerSense`, the word paired with the name at `0x2AEA90`):
 
 ```
-08389a04  e92d4010  push {r4, lr}
-08389a08  ebfca62b  bl   0x82b32bc        ; hardware revision gate
-08389a0c  e3500000  cmp  r0, #0
-08389a10  0bf28da4  bleq 0x802d0a8       ; not this revision: leave
-08389a14  e3a01001  mov  r1, #1
-08389a18  e3a00002  mov  r0, #2
-08389a1c  ebf50cac  bl   0x80cccd4       ; set(2, 1)
-08389a20  ebfd48f9  bl   0x82dbe0c       ; A: power-chip 0x4b bit 2
-08389a24  e3500000  cmp  r0, #0
-08389a28  1a000009  bne  0x8389a54
-08389a2c  ebfd4ad9  bl   0x82dc598       ; B: power-chip 0x4b or 0x12
-08389a30  e3500000  cmp  r0, #0
-08389a34  1a000006  bne  0x8389a54
-08389a38  ebf4c6c1  bl   0x80bb544       ; C: DRAM byte 0x089d3571 vs 0x64
-08389a3c  e3500000  cmp  r0, #0
-08389a40  1a000003  bne  0x8389a54
-08389a44  ebf4fd12  bl   0x80c8e94       ; D: GPIO pin 86
-08389a48  e3500000  cmp  r0, #0
-08389a4c  13a01000  movne r1, #0
-08389a50  1a000000  bne  0x838a58
-08389a54  e3a01001  mov  r1, #1
-08389a58  e3a00004  mov  r0, #4
-08389a5c  ebf50c9c  bl   0x80cccd4       ; set(4, r1)  <- the USB-present flag
-08389a60  e59f0004  ldr  r0, [pc, #4]     ; 0x083f6b60 -> 51
-08389a64  ebf28d9b  bl   0x802d0d8       ; sleep(51 ticks)
-08389a68  eaffffec  b    0x8389a20
+08389a04  push {r4,lr}; bl 0x82b32bc      ; hardware revision gate
+08389a1c  bl 0x80cccd4                    ; set(2,1)
+08389a20  bl 0x82dbe0c                    ; A: power-chip 0x4b bit 2
+08389a2c  bl 0x82dc598                    ; B: power-chip 0x4b or 0x12
+08389a38  bl 0x80bb544                    ; C: DRAM byte 0x089d3571 vs 0x64
+08389a44  bl 0x80c8e94                    ; D: GPIO pin 86
+08389a58  bl 0x80cccd4                    ; set(4, r1)  <- USB-present flag
+08389a64  bl 0x802d0d8                    ; sleep(51) from 0x083f6b60
+08389a68  b  0x8389a20                    ; repeat
 ```
 
-So the firmware **does** poll for the cable. It sets a status flag from four
-predicates and sleeps 51 ticks between passes. There is no event object to find
-and no producer to add: the loop is self-driving, and the question is only what
-the four predicates see.
+Entry counts at 40 M: task 1, A 4, B 1, C 0, D 0, sleep 4. Nothing is starved;
+the loop simply never learns of a cable.
 
-## The four predicates, and what each one reads
+## The path to the chip
 
-| call from | address | reads | mechanism |
-|---|---|---|---|
-| `0x08389a20` | `0x082dbe0c` | power-chip register `0x4b`, **bit 2** | `0x8363dec(0x4b, 1, &b)`, then `and #4`, `lsr #2` |
-| `0x08389a2c` | `0x082dc598` | power-chip `0x4b` when a device id is 17, else `0x12` | same wrapper, register chosen by `lsr r0,#16` of `0x80db42c` |
-| `0x08389a38` | `0x080bb544` | DRAM byte `0x089d3571` compared with `0x64` | `ldr 0x089d3570` + `ldrb #1` |
-| `0x08389a44` | `0x080c8e94` | GPIO **pin 86** = group 10, bit 6 | `0x8362100`, which does `[0x3cf00000 + (pin>>3)*0x20 + 4]` bit `pin&7` |
+`0x8363dec(reg, len, buf)` hardcodes device `0x73` and calls `0x83625b8`
+(transmit, `IICSTAT 0xF0` at `0x08362644`) and `0x8362384` (receive,
+`IICSTAT 0xB0` at `0x08362414`). The data bytes are sent by the driver's own
+state machine, `0x83621e8`: it loads `IICDS` from the caller's buffer at
+`0x0836225c` and starts the byte with `IICCON` bit 7 (`0x80`) at `0x08362340`.
 
-Measured entry counts in a 40 M-instruction run (`VPOD_COUNT_PC`, one per run):
-
-| address | what | entries |
-|---|---|---|
-| `0x08389a04` | the task | 1 |
-| `0x082dbe0c` | A (0x4b) | 4 |
-| `0x082dc598` | B | 1 |
-| `0x080bb544` | C | **0** |
-| `0x080c8e94` | D | **0** |
-| `0x0802d0d8` | the sleep call | 4 |
-
-The task starts, runs A four times, reaches B once, and **never gets past B** —
-C and D are never called. The USB-present flag is therefore written only from
-what A and B return, and both are 0.
-
-## The power-chip path, disassembled
-
-`0x8363dec(reg, len, buf)` is the register wrapper. It hardcodes the device:
+Sampled at `0x0836225c` (the `IICDS` load), the guest's own register numbers:
 
 ```
-08363dec  push {r3,r4,r5,r6,r7,lr}
-08363dfc  mov  r0, #0x73        ; the power chip's I2C address
-08363e0c  bl   0x83625b8        ; go to the register (transmit 0xF0)
-08363e1c  add  r2, r7, r4       ; buffer + progress
-08363e24  bl   0x8362384        ; read len bytes (receive 0xB0)
+insn 2893913  r1 0x67
+insn 4898044  r1 0x4b     <- predicate A's register
+insn 5031298  r1 0x39
+insn 5031467  r1 0x18
 ```
 
-`0x83625b8` writes `IICSTAT = 0xF0` (master transmit start) at `0x08362644`
-before each transfer, and `0x8362384` writes `IICSTAT = 0xB0` (master receive
-start) at `0x08362414`. Its slave-address byte is `(dev << 1) | 1`, which is
-`0xE7` for device `0x73`. Both phases are real controller traffic, not a
-mailbox: the trace shows `IICCON`, `IICDS` and `IICSTAT` writes from exactly
-those addresses.
+So the guest does name `0x4b`. Nothing was missing on the guest side.
 
-Measured in one 60 M-instruction run with `VPOD_I2C_REG_TRACE`:
+## What the model was told, and what changed
 
-- 2787 register writes, 96 transmit starts (`0x08362644`), 71 receive starts
-  (`0x08362414`), 19 completed transfers inside the wrapper;
-- 323 read bytes served to the guest from device `0x73`;
-- the registers served are `0x67..0x6b` and `0xe6..0xef`;
-- **`0x4b` and `0x12` are never served.**
+`VPOD_I2C_ARM_TRACE` (new, permanent, capped at 60 lines) prints every start
+write with the state that decides it. Before this pass the start bit `0x80` was
+ignored entirely, so a byte loaded into `IICDS` by this driver was never
+clocked, and the register index it carried was lost. Three changes, each
+measured:
 
-## Why 0x4b and 0x12 never come back
+1. **`IICCON` bit 7 starts a byte.** The start bit is now a start, like bit 4.
+2. **One loaded byte is clocked once.** `i2c_ds_fresh` is set by every `IICDS`
+   write and cleared when the byte is taken. Before this the driver and its
+   state machine both started a byte, so the pointer advanced twice per byte
+   (`0x67` served once, then `0x69`, `0x6b`, ...).
+3. **A start write never pre-empts an address byte.** The driver sets the start
+   bit before it loads the address, so stepping there took the previous
+   transfer's last byte as the device address.
 
-The model's own byte trace, `VPOD_I2C_TRACE`, shows the register selection going
-wrong on the first transfer:
+Two new self-test checks cover the contract: a register index sent before the
+tick is latched, and the read after it serves that register. The suite is
+**110 checks** (was 108).
+
+A fourth change was measured and reverted: treating a fresh byte clocked
+mid-receive as a direction switch cut served reads from 22 to 12 in 12 M
+instructions and served no new register. It is not in the tree.
+
+## Where it still stops
+
+The arm trace at the `0x4b` byte:
 
 ```
-vpod: i2c: addr 0xe6 (dev 0x00 reg 0x00)      <- address byte, write to 0x73
-vpod: i2c: data 0x67 (dev 0x73 reg 0x00)      <- the guest names register 0x67
-vpod: i2c: read 0xe6 (dev 0x73 reg 0xe8)      <- served at 0xe8, not 0x67
+arm pc 08362340 val 0194 ds 4b reg 6a busy 1 armed 0 fresh 1 ap 0
 ```
 
-The guest names `0x67`; the model answers `0xe8`. `c->i2c_reg` is therefore not
-following the register byte the guest just sent on this two-phase transfer, and
-every read that follows answers a stale register. `0x4b` is never the register
-the model thinks it is serving, so `pmu_read` never returns the cable bit, the
-predicate always reports "no cable", and the USB flag stays 0.
+The byte is clocked, and it is served as a **receive reply from register 0x6a**
+(`reg` goes `0x6a` to `0x6b`), because the engine still holds receive mode when
+the driver's state machine continues the transfer. The guest's index is
+therefore answered as data rather than latched. That is the one remaining model
+defect, and it is a direction question, not a missing register.
 
-That is the one missing model feature: **register selection that survives the
-transmit-then-receive pair.** It is a model defect, not a firmware requirement,
-and it is the difference between this guest's cable path working and not.
-
-## Rockbox against retail, same device model, same day
+## Rockbox against retail, same device model, measured today
 
 | step | Rockbox | retail |
 |---|---|---|
 | power-chip status read | `oocstat 0x12 1/0`, `mbcs1 0x4b 1/0` | `0/0`, `0/0` |
-| how it learns of the cable | reads the chip once at init, then sets its own status | polls a task every 51 ticks and reads the chip |
+| registers served | its own map plus the two cable registers | `0x67..0x6b`, `0x6e`, `0x72`, `0xe6..0xee`; **never `0x4b` or `0x12`** |
+| how it learns of the cable | reads the chip once at init, then sets its own status | polls every 51 ticks and reads the chip |
 | external pin | arms group 3 pin 3 and services it | arms pin 14 only; its own code drops bit 3 |
 | USB window accesses | 718 | 0 |
 | core claimed / answered | 1 / 11 of 11, 172 descriptor bytes | 0 / 0 of 11 |
-| disk state | `disk live 16 16` | `disk live 328 of 328` |
+| disk state | `disk live 16 16` (measured earlier this day) | `disk live 328 of 328` sectors |
 
-Rockbox reaches USB by reading the chip once. Retail has the same intent but its
-read is answered from the wrong register.
-
-## Starvation: withdrawn
-
-The earlier verdict, that the dispatcher starves the task, is withdrawn.
-`0x0814b1a0` still has 0 entries at 60 M, but the task itself runs: entry 1,
-predicate A four times, sleep four times. Nothing is starved; the loop's
-predicates simply never see a cable.
+Rockbox's baseline is unchanged by this pass, which is the regression check for
+the three model changes.
 
 ## What the next pass starts with
 
-1. Fix `c->i2c_reg` across the transmit/receive pair, so a read after a
-   register write is served at that register. The trace line above is the test:
-   after `data 0x67`, the next `read` must print `reg 0x67`.
-2. Re-run the same 40 M measurement and expect `0x4b` in the served list.
-3. Then expect predicate A to return bit 2 set, and C and D to be called for the
+1. Serve the guest's index when a fresh byte is clocked during a transfer the
+   engine still holds in receive mode, without losing the replies of a real
+   receive. The arm trace line above is the test: after it, the next read must
+   print `reg 0x4b`.
+2. Then predicate A returns bit 2 of `0x4b`, and B, C and D are reached for the
    first time.
+3. Then expect a non-zero cable counter and `set(4,1)` in the same run.
 
 ## Not verified
 
-- Whether fixing register selection alone reaches USB: the core has not been
-  claimed yet by this guest, and the run stops before the flag is ever set.
-- Anything on the player: host run only, nothing deployed.
-
-## Measured 2026-12-11 (this tree): register selection is no longer the gap
-
-`VPOD_I2C_TRACE=1 tools/test-vpod-classic.sh` (exit 0, suite PASS) shows the
-guest's two-byte write then read carried through to the chosen register:
-
-```
-vpod: i2c: addr 0xe6 (dev 0x73 reg 0xe6)
-vpod: i2c: data 0x4b (dev 0x73 reg 0xe6)
-vpod: i2c deliver dev 0x73 reg 0x4b
-vpod: i2c: addr 0xe7 (dev 0x73 reg 0x4b)
-vpod: i2c: read 0x00 (dev 0x73 reg 0x4c)
-```
-
-The `data 0x4b` byte selects the register and the following read is served at
-`0x4b`, so the item this document listed first - "fix register selection across
-the transmit/receive pair" - is done in `i2c_step()` with `i2c_reg_saved` taken
-on START and restored on STOP. The byte read there was `0x00`, the no-cable
-value, in a run whose boot log prints `pmu reset: 4b=03` for the cable-present
-case: the register is cable-driven, not stuck.
-
-What still stands: retail claims the USB core **0** times and answers **0 of 11**
-host requests in the same suite, while the other guest on the same machine claims
-it and answers 11 of 11. So the wall is no longer the power-chip read; it is what
-the guest does with the level after it reads it.
+- Whether the cable flag alone reaches USB: the core has not been claimed yet.
+- Rockbox's `disk live 16 16` was not re-measured in this pass; its USB and
+  counter baseline was.
+- Anything on the player: host runs only, nothing deployed.
