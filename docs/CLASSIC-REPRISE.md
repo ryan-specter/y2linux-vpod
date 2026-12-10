@@ -103,24 +103,58 @@ which is why the file can only load on this OS.
 
 ## Building from a clone
 
-Two inputs are not tracked: the 95.7 MB firmware partition image and the
-Y2Linux release folder the flash package is built on. The guest set, the
-extensions and the tools are all in git.
+Three build inputs are not tracked. Everything else — the guest set, the 11
+extensions, the tools — is in git.
+
+1. **Classic firmware image**, 95,735,808 bytes, SHA-256
+   `9450c5b51f8785d41c1eef041eac3c7a521d0b325d730f591759b49d041086aa`.
+   `tools/fetch-classic-firmware` verifies the cache, a `--url` release asset or
+   an IPSW member, refuses a size or hash mismatch, and never writes a partial
+   file. **No release asset with this hash is published yet**; the `--url` route
+   is ready but unexercised, and the IPSW route needs the 2.0.5 IPSW.
+2. **The unpacked Y2Linux first-install folder**, e.g.
+   `firmware/.cache/flash/Y2Linux-1.0.0-beta.9.3.42-first-install-vpod/`. It
+   supplies `metadata/kernel.config`, the boot images and the base images.
+3. **The kernel modules** built from that config. The release kernel does not
+   ship them.
 
 ```sh
-tools/fetch-classic-firmware            # verify the cached image
-tools/fetch-classic-firmware --url URL  # download a release asset, verify, install
-tools/fetch-classic-firmware --from iPod_25.1.3.ipsw   # extract the member, verify
+tools/fetch-classic-firmware            # verify the cached firmware image
 tools/make-firmware-disk.py disk.img    # firmware + data volume + tracked .rvx
 tools/test-classic-disk                 # every tracked .rvx in /Reprise/Extensions
+
+# Kernel modules. WORK_DIR must not contain a space: the kernel Makefile
+# refuses a source directory with one.
+firmware/poc/kmod/kernel/build-modules.sh \
+    "$PWD/firmware/.cache/flash/Y2Linux-1.0.0-beta.9.3.42-first-install-vpod" \
+    "$PWD/firmware/poc/kmod/kernel" /tmp/kmod-build
+cp /tmp/kmod-build/out/*.ko firmware/.cache/kmod/
+
+# Package. --ipsw satisfies the guest source; the Classic set comes from
+# --classic-osos/--classic-reprise/--classic-rvx defaults, and the extension
+# list is DEFAULT_RVX in tools/make-firmware-disk.py.
+python3 firmware/make-flash-package.py \
+    --release firmware/.cache/flash/Y2Linux-1.0.0-beta.9.3.42-first-install-vpod \
+    --ipsw firmware/.cache/ipod/iPod_25.1.3.ipsw \
+    --out firmware/.cache/pkg-check --no-zip --no-owner-key
 ```
 
-The pinned image is `Firmware-38.9.0.5`, **95,735,808 bytes**, SHA-256
-`9450c5b51f8785d41c1eef041eac3c7a521d0b325d730f591759b49d041086aa`. The tool
-refuses a size or hash mismatch and never writes a partial file into the cache.
+`build-modules.sh` builds `loop`, `nls_utf8`, `hfsplus`, `uinput`,
+`raw_gadget`, `usb_f_hid`, `usb_f_uac1`, `y2_udebug`, `usbip-core`,
+`usbip-vudc` and `usbip-host` for the release's kernel version (vermagic
+checked by the package builder). It does **not** build `fuse.ko` and
+`overlay.ko`, which the package also installs: `fuse` does not compile against
+a config without `CONFIG_FS_POSIX_ACL`, and the pair is known not to load on
+this kernel. Put matching-version copies in `firmware/.cache/kmod/` from an
+earlier build (the previous release's `kmod/old-9342/` has them) before the
+package build; the package refuses a module with the wrong vermagic.
 
-**What must be published:** a release asset named `Firmware-38.9.0.5` with that
-hash. No such asset exists yet, so the `--url` path is ready but untested; the
-IPSW path works when the 2.0.5 IPSW is supplied, and refuses an encrypted or
-different member by hash. Until the asset is published, a clone needs the IPSW
-or a copy of that file.
+The build prints the staged images and writes
+`firmware/.cache/pkg-check/Iridium-1.0.0-beta.9.3.42-r1-first-flash-vpod/`
+(`Y2ROOT.img`, `Y2DATA.img`, `BOOTIMG.img`, `RECOVERY.img`, scatter files).
+Checked on that build: `/usr/bin/iridium-reprise-update` is mode `0755` in
+`Y2ROOT.img`, the built `/usr/bin/podium-conduit` contains the
+`Update RepriseOS` row, and `Y2DATA.img` carries `reprise.bin`,
+`osos-2.0.5.body` and the 11 tracked `.rvx` at
+`/podium/guest/classic/extensions`. `tools/test-classic-disk` prints `SKIP`
+when the firmware cache is absent; `tools/test-all` reports it as skipped.
