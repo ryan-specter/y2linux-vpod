@@ -184,3 +184,14 @@ the image's window, so the read is answered in `0x82bcc6c`'s cache step. The
 per-drive records at `0x08aee060` show drive 0 filled with `"IPOD"` at `+0x08`
 and `0x80000003` at `+0x100`, and drive 1 empty at both. Details in
 `docs/evidence/reprise-boot-20261210/host-drive-layer/README.md`.
+
+### The drive-identity writer, measured (2026-12-10)
+
+`VPOD_WATCH` with `VPOD_NO_DIRECT=1` (and `WATCH_WRITE` in `cpu.c`) both see guest
+DRAM, so no new instrument was needed. The `"IPOD"` bytes in a drive record are
+written by `0x082bb96c`, the byte-copy loop of `0x82bb960` reached from `0x82d8518`
+— the identity is copied from the device's read buffer. That copy runs at the
+image mount too, into a heap record (`0x0beddea1`), so the earlier "empty static
+record" reading was of the wrong object and is withdrawn. The image's buffer holds
+real data (`0x41615252`). Details:
+`docs/evidence/reprise-boot-20261210/host-write-watch/README.md`.

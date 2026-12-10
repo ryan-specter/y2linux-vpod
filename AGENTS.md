@@ -245,6 +245,35 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-11 (EIC live) Buffy (host only; **nothing deployed, no player contact**):
+  **the machine now drives the pin the retail firmware armed, and the firmware
+  services it.** The external interrupt controller was a plain register file;
+  it is now a controller (`INTLEVEL` +0x80, `INTSTAT` +0xA0, `INTEN` +0xC0,
+  `INTTYPE` +0xE0, seven words each, group g on VIC0 line 6-g, `INTSTAT`
+  write-1-to-clear, level sources re-assert until the source clears) and the
+  PMU's interrupt output drives EIC group 3 bit 3 (GPIO 123, level, low).
+  **Measured:** `vic0.3 raised 20 times` (was never raised); the guest's own
+  dispatcher at IRAM `0x22002f08` reads `INTSTAT` g3 = 0x08 and `INTEN` g3 =
+  0x4008, then clears `INTEN` bit 3 itself. No PMU status read appears at any
+  point, so `cable 0/0/0` and `0 of 11` are unchanged. Moving the cable later
+  (`VPOD_USB_INSERT_AFTER` 20 M / 40 M) changes the raise count and nothing
+  else. GPIO group 12 PDAT bit 3 (USB inserted) and group 11 PDAT bit 4
+  (charger status), which retail polls 33 times, now follow the cable too.
+  **Correction:** the earlier note's "registers 0xE6..0xF4" were the chip's I2C
+  address bytes seen through a stale field; the real framing is address,
+  register index, data, and retail's registers are the memory bytes 0x67..0x6E
+  plus a state block from 0xE6.
+  **Memory setting now real:** this runner hardcoded 64 MiB, so 64 and 96 were
+  the same machine. The window is a setting (32-96 MiB, capped below the host
+  page at 0x0F000000) and SysInfo `+0xE0` carries it. 96 MiB run: low region
+  `0x08000000..0x08C00000` (12 MiB), gap `0x08C00000..0x09600000` (10 MiB), high
+  region `0x09600000..0x0DF00000` (73 MiB), 85 of 96 MiB touched, first disk
+  buffer `0x0DE59140` against `0x0BE59140` at 64 MiB.
+  **Checks:** `tools/test-vpod-classic.sh` PASS, `tools/hwmap check` 164 rows,
+  `tools/build-poc.sh` exit 0. Written up in `docs/COMPATIBILITY-ROADMAP.md`
+  ("Correction: those were address bytes", "The interrupt controller was a
+  hole", "The memory setting never applied") and
+  `comms/20261211T0045Z-linux-classic-eic-live-and-memory-setting-real.md`.
 - 2026-12-10 (USB gate) Buffy (host only; **nothing deployed, no player contact**):
   **the retail Classic's USB wall is named: the OS never polls the cable, so
   every previous attempt to change what the cable register returns changed
@@ -6330,3 +6359,27 @@ that can read. Which routine writes `"IPOD"` and `0x80000003` for drive 0 is the
 next measured step, and it is the value the image path needs. Nothing forced.
 
 Evidence: `docs/evidence/reprise-boot-20261210/host-drive-layer/README.md`.
+
+## Handoff - the drive-identity writer is 0x82bb96c, and the record is on the heap
+
+The DRAM write watch was **not** missing: `VPOD_WATCH` sees guest DRAM with
+`VPOD_NO_DIRECT=1`, and `cpu.c` also carries `WATCH_WRITE=start-end` (mprotect on
+every DRAM alias, logging pc/insn/offset/value). Used as-is, no new code.
+
+Armed on `0x08aee068`/`0x08aee160`/`0x08aee25c`, the only non-zero stores are the
+four bytes of `"IPOD"`, all from **`0x082bb96c`** — the byte-copy loop of
+`0x82bb960`, called from `0x82d8518` (`strb` of the buffer's first byte at
+`0x82d8510`, then `bl 0x82bb960` with `dst=r4+1, src=buffer+3, 8`). The identity
+is copied out of the device's own read buffer; it is not a constant.
+
+**Correction:** the copy runs at *both* mounts and writes to `0x0beddea1` (image)
+and `0x0bede1e1` (media) — heap records. The static table at `0x08aee060` is not
+the object this mount fills, so the previous note's "drive 1's record is empty"
+measured the wrong object. Withdrawn.
+
+The image's read buffer `0x08b0f3d8` is written from guest code (interpreter pc
+`0x22000198`) with `0x41615252` — a volume-header signature, so it carries real
+data. Next measurement: the 92-byte descriptor `0x82d84ac` builds from it, against
+that buffer.
+
+Evidence: `docs/evidence/reprise-boot-20261210/host-write-watch/README.md`.
