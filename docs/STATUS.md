@@ -373,3 +373,22 @@ load read a structure instead of a code word.
 
 Still open: the patch data that put `0xea000002` where a pointer belongs is not
 repaired; a run that reaches that state would fault again.
+
+### The pointer slot is valid in this build, measured at the fetch (2026-12-11)
+
+Commit `6bc7813`'s probe now also prints the fetched instruction and the two
+fetches after it. `VPOD_PC_HIT=0x0817b444 ./tools/test-classic-ui` prints:
+
+```
+pc hit: 0817b444 fetched insn=e5911028, r0=097150c0 r1=0898baec … lr=0826bf5c
+pc hit: continued at 0817b448 · then at 0829149c · then at 082914a0
+cpu: first frame presented at 834713184 instructions → test-classic-ui: PASS
+```
+
+`R1` is `0x0898baec`, the value held at the slot `0x097150c0`; the load is served,
+the call goes to `0x0829149c`, and `note_unmapped()` prints nothing, so the run
+takes zero data aborts. Nothing in this tree writes `0xea000002` into guest
+memory (the patchers plant `0xe51ff004` or a UDF trap), and neither guest file
+pairs `0x0817b444` with that word. So no document claims the mis-patch is
+outstanding any more; the open question is how a guest can place a code word in
+that field itself, which the boot path does not do.
