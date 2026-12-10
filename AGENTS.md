@@ -245,6 +245,30 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-10 (post-mount) Buffy (host only; nothing deployed): **the boot stops
+  after the mount because it only ever reads block 0: it never asks for the
+  firmware partition, and it idles with nothing refused by the model.**
+  **Measured.** The partition scan `0x80a91b0` is never entered: both call sites
+  (`0x806b5e8`, `0x80bba64`) sampled after the call give **0 hits in 200 M**, so
+  there is no return value to quote. `find_image` `0x806ec1c` is also never
+  reached. ATA traffic is `ec`, three `ef`, `20 lba 0 count 8` and
+  `20 lba 0 count 64`; no read names LBA 504, 544 or 187488. The read entry
+  carries `r1 = 0`, so the mounted volume starts at disk offset 0 and its 32 KB
+  read returns the MBR area, not a directory.
+  **Idle, not blocked.** Last new page `0x080c8000` at insn 45,470,108; after
+  that the hot code is the IRAM timer-dispatch loop `0x220026d0..0x2200275c`
+  (1,017,224 passes each), whose registers resolve to `0x3c700118` (TSTAT) and
+  which tests bits 24/25/26 of each channel. The model sets exactly those bits,
+  IRQ 8 is serviced 16,932 times per 10 M, and `VPOD_UNSERVED_TRACE=1` reports
+  **zero** unserved accesses over 60 M. So no register, interrupt or transfer is
+  missing; the remaining mismatch is which disk block the boot reads.
+  **Ruled out:** changing MBR entry 0's type on a scratch copy (`0x00` ->
+  `0x0b`, offsets untouched) does not change the read (`lba 0` either way).
+  **Instruments:** `VPOD_PEEK`/`VPOD_PC_DUMP` now read IRAM too (`dbg_word()`),
+  self-tested (`probe: the memory probe reads IRAM, not only DRAM`, floor 107);
+  `VPOD_REGS_AT` takes an `@insn` gate.
+  **Checks:** `tools/test-vpod-classic.sh` PASS (107 checks), `tools/hwmap
+  check` 155 rows.
 - 2026-12-10 (mount) Buffy (host only; nothing deployed): **the Classic
   mount's first-block read now succeeds and the volume reaches the ready state;
   the cause was the model ending a READ SECTORS transfer after four sectors.**

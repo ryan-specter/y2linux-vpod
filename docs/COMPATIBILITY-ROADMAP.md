@@ -1146,6 +1146,68 @@ shows `0 panel commands, 0 pixel writes`. The font registry head is therefore
 not exercised yet. That is the next session's start, not a claim of progress
 past it.
 
+### After the mount: the guest idles, and the reads never leave block 0 (2026-12-10)
+
+The mount fix stands: `sample pc 0x0827a224 insn 45359307 r0 00000000` (success)
+and the setter `0x81165c8` runs with `r1 = 0x50`, `r2 = 0`. What follows is
+measured, not inferred.
+
+**The partition scan is never entered.** `0x80a91b0` is called from two sites,
+`0x806b5e8` and `0x80bba64`; sampling the instructions after both
+(`VPOD_SAMPLE=0x806b5ec,0x80bba68`) gives **0 hits in 200 M instructions**. So
+there is no return value to quote: the guest does not call the scan at all, and
+the earlier `-11` is gone because nothing asks.
+
+**`find_image` is not reached either** (`VPOD_SAMPLE=0x806ec1c`: 0 hits), and
+after the mount the guest reads only the first 64 sectors of the disk:
+
+```
+ata: command ec lba 0 count 256     ; IDENTIFY
+ata: command ef lba 0 ...           ; three SET FEATURES
+ata: command 20 lba 0 count 8       ; the volume's first block (4096 bytes)
+ata: command 20 lba 0 count 64      ; its first 32 KB
+disk witness 0: cmd 0x20 lba 0 sectors 8  .. 55aa -> guest dram 0x0be51080 match
+disk witness 1: cmd 0x20 lba 0 sectors 64 .. 55aa -> guest dram 0x0be51080 match
+```
+
+No read ever names LBA 504 (the firmware partition) or 544 (the directory) or
+187488 (the data volume). The read entry carries `r1 = 0` (block 0), so the
+volume the boot mounts starts at disk offset 0, and its first 8 blocks are the
+MBR area: the 32 KB read returns the partition table, not a directory.
+
+**Then it idles, and the model refuses it nothing.** The last code page reached
+is `0x080c8000` at insn 45,470,108 (coverage 345 of 4096 pages); after that the
+hottest code is the IRAM timer-dispatch loop:
+
+```
+pc 0x220026d0 .. 0x2200275c   1,017,224 passes each
+regs at pc 0x220026d0: r5 0x3c700020  r6 0x3c700040  lr 0x22002678
+literal at 0x22002790 = 0x3c700020, + 0xf8 = 0x3c700118 (timer TSTAT)
+```
+
+The loop tests bit 24, 25 and 26 of each channel's control register and the same
+bits in `TSTAT`, then calls the handler and clears the bit. The model sets those
+bits (`c->tstat |= 1u << (24u - 8u * (uint32_t)(i - 4))`), IRQ 8 is serviced
+16,932 times per 10 M instructions, and `VPOD_UNSERVED_TRACE=1` reports **zero
+unserved accesses** over 60 M. So the wait is not on an unmodelled register, and
+no interrupt is missing.
+
+**What that means.** The boot mounts a volume whose block 0 is disk LBA 0, reads
+its first 32 KB, finds no firmware directory there, and stops; it never asks for
+the firmware partition or the directory the corrected shape provides. Changing
+entry 0's type byte on a scratch copy (`0x00` -> `0x0b`, offsets untouched) did
+not change the read (`disk witness 0: ... lba 0`), so the type is not what
+selects the offset. This is a disk-content/layout question, not a host-side
+defect: the ATA model serves every read the guest issues, the timer contract its
+idle loop depends on is modelled, and nothing goes unserved. The corrected shape
+(firmware LBA 504, directory LBA 544, data volume LBA 187,488) is unchanged.
+
+**Instruments added:** `VPOD_PEEK` and `VPOD_PC_DUMP` now read IRAM as well as
+DRAM (`dbg_word()`), because the boot relocates code there and a DRAM-only probe
+cannot see it; the self-test asserts the probe (`probe: the memory probe reads
+IRAM, not only DRAM`, floor 107 checks with a disk). `VPOD_REGS_AT` takes an
+`@insn` gate, which is how `[handle+0x3c]` and this loop were resolved.
+
 **Why an earlier reading of this field was wrong.** The
 address was watched with `VPOD_WATCH=0xbe51048-0xbe5104c` (and the `0x8`/`0x4`
 DRAM aliases) for 200 M instructions: 0 hits. That looks like proof the field is

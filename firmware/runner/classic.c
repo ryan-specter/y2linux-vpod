@@ -3623,6 +3623,32 @@ static void hot_report(void)
     }
 }
 
+/* Read one guest word for the debug probes (VPOD_PEEK and VPOD_PC_DUMP): DRAM
+ * through its three aliases and both IRAM windows. The boot relocates code into
+ * IRAM, so a loop that matters can live outside DRAM and still be readable. An
+ * address that is not RAM reads as zero. */
+static uint32_t dbg_word(struct classic *c, uint32_t a)
+{
+    const uint8_t *p = NULL;
+    uint32_t w = 0;
+
+    if (a >= DRAM_BASE && a < DRAM_BASE + DRAM_SIZE) {
+        p = c->dram + (a - DRAM_BASE);
+    } else if (a >= DRAM_UNCACHED && a < DRAM_UNCACHED + DRAM_SIZE) {
+        p = c->dram + (a - DRAM_UNCACHED);
+    } else if (a >= DRAM_ALIAS && a < DRAM_ALIAS + DRAM_SIZE) {
+        p = c->dram + (a - DRAM_ALIAS);
+    } else if (a >= IRAM0_BASE && a < IRAM0_BASE + IRAM_SIZE) {
+        p = c->iram0 + (a - IRAM0_BASE);
+    } else if (a >= IRAM1_BASE && a < IRAM1_BASE + IRAM_SIZE) {
+        p = c->iram1 + (a - IRAM1_BASE);
+    }
+    if (p) {
+        memcpy(&w, p, 4);
+    }
+    return w;
+}
+
 static int fetch(void *ctx, uint32_t pc, uint32_t *word)
 {
     hot_hit(pc);
@@ -3716,13 +3742,9 @@ static int fetch(void *ctx, uint32_t pc, uint32_t *word)
             fprintf(stderr, "pc 0x%08" PRIx32 " at %" PRIu64
                     " insns, memory from 0x%08" PRIx32 ":\n",
                     pc, m.insn, pd_addr);
-            for (i = 0; i + 4 <= pd_len && pd_addr + i >= DRAM_BASE &&
-                 pd_addr + i + 4 <= DRAM_BASE + DRAM_SIZE; i += 4) {
-                uint32_t w = 0;
-
-                memcpy(&w, m.dram + (pd_addr + i - DRAM_BASE), 4);
+            for (i = 0; i + 4 <= pd_len; i += 4) {
                 fprintf(stderr, "  %08" PRIx32 ": %08" PRIx32 "\n",
-                        pd_addr + i, w);
+                        pd_addr + i, dbg_word(&m, pd_addr + i));
             }
         }
     }
@@ -4304,6 +4326,20 @@ static int selftest(void)
     }
     check("ata: DRQ is held across the sectors of one read command",
           m.ata_drq == 1 && m.ata_nsec == 7);
+
+    /* The debug probes must read RAM outside DRAM: the boot relocates code into
+     * IRAM, and a loop that runs there is invisible to a DRAM-only probe. */
+    {
+        uint32_t saved = dbg_word(&m, IRAM0_BASE + 0x40);
+
+        m.iram0[0x40] = 0xa5;
+        m.iram0[0x41] = 0x5a;
+        m.iram0[0x42] = 0x00;
+        m.iram0[0x43] = 0x00;
+        check("probe: the memory probe reads IRAM, not only DRAM",
+              dbg_word(&m, IRAM0_BASE + 0x40) == 0x00005aa5u);
+        memcpy(m.iram0 + 0x40, &saved, 4);
+    }
 
     if (m.disk >= 0 && m.disk_size >= (uint64_t)(187048 + 1) * ATA_SECTOR) {
         /* LBA 187048 x 512 (byte 95,768,576) is the FAT32 volume's boot
@@ -5245,11 +5281,9 @@ static void ata_report(void)
             for (char *tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
                 uint32_t a = (uint32_t)strtoul(tok, NULL, 0), w = 0;
 
-                if (a >= DRAM_BASE && a + 4 <= DRAM_BASE + DRAM_SIZE) {
-                    memcpy(&w, m.dram + (a - DRAM_BASE), 4);
-                    printf("vpod-classic: peek 0x%08" PRIx32 " = 0x%08" PRIx32
-                           "\n", a, w);
-                }
+                w = dbg_word(&m, a);
+                printf("vpod-classic: peek 0x%08" PRIx32 " = 0x%08" PRIx32
+                       "\n", a, w);
             }
         }
     }
