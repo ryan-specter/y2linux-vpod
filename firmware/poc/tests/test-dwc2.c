@@ -166,6 +166,17 @@ static uint32_t read_data(uint8_t *buf, uint32_t want) {
     return got;
 }
 
+/* The core's DMA master for the case below: guest memory at the address the
+ * guest programmed, through the same view the production machine uses. */
+static void test_master(uint32_t addr, uint8_t *buf, uint32_t len, int to_guest) {
+    uint8_t *p = s5l8702_ram_ptr(addr, len);
+    assert(p != NULL);
+    if (to_guest)
+        memcpy(p, buf, len);
+    else
+        memcpy(buf, p, len);
+}
+
 /* Cross-check the identity the host saw against the guest body it came from. */
 static void check_guest_body(const char *path) {
     static const struct { long off; const char *what; uint8_t bytes[8]; int len; } want[] = {
@@ -323,6 +334,52 @@ int main(int argc, char **argv) {
     /* Once the guest's own stack programs an endpoint it owns the core. */
     s5l8702_mem_write(0x38400920u, 4, 0x80000000u);   /* DIEPCTL1: endpoint enable */
     assert(dwc2_guest_claimed());
+
+    /* --- the guest's own driver in DMA mode ---
+     * The core's descriptor word GHWCFG2 says internal DMA, so a driver writes
+     * DIEPDMA/DOEPDMA and never touches DFIFO. With no master the packet can
+     * only go to the packet FIFO and the guest's buffer stays untouched; with
+     * one it lands at the address the guest programmed, and the guest's own IN
+     * bytes come back through dwc2_host_in_take(). This is the contract the
+     * production machine lost when the classic model went away. */
+    {
+        const uint8_t setup[8] = { 0x80, 6, 0, 1, 0, 0, 0x40, 0 };
+        uint8_t got[18];
+        uint32_t n = 0, k = 0;
+        uint8_t *buf = s5l8702_ram_ptr(0x08100000u, 64u);
+
+        assert(buf != NULL);
+        dwc2_reset();
+        s5l8702_mem_write(0x38400008u, 4, 0x2bu);        /* GAHBCFG: DMAEN */
+        s5l8702_mem_write(0x38400b14u, 4, 0x08100000u);  /* DOEPDMA0 */
+        s5l8702_mem_write(0x38400b10u, 4, 0x60080040u);  /* DOEPTSIZ0 */
+        s5l8702_mem_write(0x38400b00u, 4, 0x88000000u);  /* DOEPCTL0: EPENA|CNAK */
+        /* The machine installs its master on every core access above; take it
+         * away again to show what a core with none does with the packet. */
+        dwc2_set_dma(NULL);
+        dwc2_host_send_setup(setup);
+        assert(dwc2_setups_delivered() == 0);
+        assert(buf[0] == 0 && buf[1] == 0 && buf[2] == 0);
+
+        dwc2_set_dma(test_master);           /* the fix */
+        dwc2_host_send_setup(setup);
+        assert(dwc2_setups_delivered() == 1);
+        assert(memcmp(buf, setup, 8) == 0);
+
+        /* The guest answers with its own descriptor bytes on EP0 IN. */
+        memset(buf + 0x100, 0, 18);
+        for (n = 0; n < 18; n++)
+            buf[0x100 + n] = (uint8_t)(0x12 + n);
+        s5l8702_mem_write(0x38400910u, 4, 18u | (1u << 19));   /* DIEPTSIZ0 */
+        s5l8702_mem_write(0x38400914u, 4, 0x08100100u);        /* DIEPDMA0 */
+        s5l8702_mem_write(0x38400900u, 4, 0x80000000u);        /* DIEPCTL0: EPENA */
+        assert(dwc2_host_in_pending(0x80) == 18);
+        dwc2_host_in_take(0x80, got, sizeof got, &k);
+        assert(k == 18);
+        assert(got[0] == 0x12 && got[17] == 0x12 + 17);
+        printf("dwc2 DMA-mode guest: setup delivered to 0x08100000, %u bytes returned\n",
+               (unsigned)k);
+    }
 
     printf("dwc2 device enumeration: PASS\n");
     return 0;

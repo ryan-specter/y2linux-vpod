@@ -68,6 +68,53 @@ pass can tell "the guest never armed EP0 for the data stage" from "it armed it
 and the core owes the copy". At a 300 M window the machine is still early
 (`usb=1/0`), so that probe needs a 900 M run.
 
+**The DMA master was missing from the production machine (2026-12-11).** The
+Classic's core describes itself as one with internal DMA (`GHWCFG2` at 0x048 =
+`0x00002010`), and its driver believes that: at boot it writes
+`GAHBCFG` (0x008) = `0x0000002b` (bit 5, DMAEN), `DOEPDMA0` (0xb14) =
+`0x0dee88a0`, `DOEPTSIZ0` (0xb10) = `0x60080040` (three setup packets, 64
+bytes) and `DOEPCTL0` (0xb00) = `0x88000000` (EPENA|CNAK). It never touches
+`DFIFO`, so a SETUP placed in the packet FIFO is a SETUP it cannot read.
+
+`dwc2_set_dma()` had no caller in the runner: the classic model registered the
+master and the production machine did not, so `dma_enabled()` was false for the
+whole run and every token fell back to the FIFO. That is the silence recorded
+at `0c7b66f`: `SETUP 80 06 0100 0000 0040` issued, 0 bytes answered.
+
+`s5l8702.c` now carries `otg_dma()`, which moves a transfer through
+`s5l8702_ram_ptr()` at the address the guest programmed, and installs it on
+every core access (`dwc2_reset()` clears the callback with the rest of the
+core, and this machine resets the core more than once per boot).
+
+What changed, measured: the guest's next `GINTSTS` read after the SETUP is
+`0x00083000` where every earlier read in the same run was `0x00081000` -- the
+packet arrived. It then writes `GINTSTS` = `0x2000`, then `0`, and polls
+`GINTSTS` = `0x00081000` (bit 19, OEPINT) and `GOTGINT` (0x004) = `0` for the
+rest of the runway without ever reading `DOEPINT0` (0xb08) or arming
+`DIEPCTL0` (0x900). So the SETUP reaches the guest's buffer and the guest does
+not take it, and no descriptor bytes come back: **0 of 11 host requests
+answered** is unchanged. The `dwc2_setups_delivered()` counter still reads 0 at
+the wait diagnostic, so the evidence for arrival is the `GINTSTS` difference,
+not that counter.
+
+The next lead, measured and put back: the core's IRQ line is a level,
+`GINTSTS & GINTMSK`, and VIC0 source 19 (`IRQ_USB_OTG`, defined and unused) was
+never raised, which is why the guest polls the summary register at all. Wiring
+it (`vic_raise(0, 19, dwc2_irq_pending() != 0)` on every core access) changed
+the guest's whole path: core accesses fell from 278 read / 45 write to 94 / 47
+and it stopped arming EP0 entirely (`dwc2_device_attached()` never became
+true). That is not an improvement, so the change was taken back out and stays
+here as the next thing to explain: either the level is right and the guest's
+handler needs `DOEPINT0` to be latched at the moment it is entered, or the
+line's polarity/clear path is not what this core's driver expects.
+
+The model contract is now covered by a test rather than by a run:
+`firmware/poc/tests/test-dwc2.c` ends with a DMA-mode case that arms
+`DOEPCTL0`/`DOEPDMA0` as the guest does, shows that a core with no master
+leaves the guest's buffer untouched, installs a master, and gets the same
+SETUP into guest memory at 0x08100000 plus 18 bytes back through
+`dwc2_host_in_take(0x80, ...)`. It fails on the pre-fix core.
+
 **What this means for the mission.** The wall is no longer "the guest never
 starts its USB stack"; it is "the harness has no computer to start it". The next
 step is a host attach that drives `dwc2_host_control()` through

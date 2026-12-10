@@ -509,8 +509,16 @@ static int dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
     uint32_t tsiz, pkts;
 
     ep &= 0x7fu;
-    if (!dma_enabled() || ep >= DWC2_EP_MAX || !d.oep[ep][EPI_DMA])
+    if (!dma_enabled() || ep >= DWC2_EP_MAX || !d.oep[ep][EPI_DMA]) {
+        /* Which of the three the core was missing, when a packet that should
+         * have landed in guest memory did not: the master callback, the
+         * guest's DMA enable bit, or the buffer address it never programmed. */
+        if (getenv("VPOD_USB_XFER_TRACE"))
+            fprintf(stderr, "xfer: ep%u refused: master %d, GAHBCFG 0x%08x, DOEPDMA 0x%08x\n",
+                    (unsigned)ep, dma_op != NULL, d.core[R_GAHBCFG / 4],
+                    ep < DWC2_EP_MAX ? d.oep[ep][EPI_DMA] : 0u);
         return 0;
+    }
     /* The setup stage is not an endpoint transfer: the core takes a SETUP
      * packet for endpoint 0 whether or not the endpoint is enabled and writes
      * it to the buffer DOEPDMA names. A driver that shuts ep0 down between

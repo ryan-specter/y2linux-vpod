@@ -630,6 +630,38 @@ uint8_t *s5l8702_ram_ptr(uint32_t addr, uint32_t len) {
     return NULL;
 }
 
+/* The core's DMA master: the transfer moves between the device and guest memory
+ * at the address the guest programmed into DIEPDMA/DOEPDMA. The core's own
+ * descriptor words say "internal DMA" (GHWCFG2 0x00002010), and the guest's
+ * driver believes them: it programs DIEPDMA/DOEPDMA and never touches DFIFO, so
+ * a port with no master here is a port that delivers no SETUP at all and leaves
+ * the guest's stack waiting for a packet it cannot read.
+ *
+ * The classic model registered this and the production machine did not, which
+ * is exactly the silence measured at 0c7b66f: SETUP issued, 0 bytes answered. */
+static void otg_dma(uint32_t addr, uint8_t *buf, uint32_t len, int to_guest)
+{
+    uint8_t *p = s5l8702_ram_ptr(addr, len);
+    uint32_t i;
+    if (p) {
+        if (to_guest) memcpy(p, buf, len);
+        else memcpy(buf, p, len);
+        return;
+    }
+    /* A range that crosses a mapping is moved byte by byte through the same
+     * view; a byte the machine does not serve reads as zero and the core says
+     * so rather than inventing device bytes. */
+    for (i = 0; i < len; i++) {
+        uint8_t *q = s5l8702_ram_ptr(addr + i, 1u);
+        if (to_guest) {
+            if (q) *q = buf[i];
+        } else {
+            buf[i] = q ? *q : 0;
+        }
+    }
+}
+
+
 uint32_t s5l8702_exec_alias(uint32_t pc) {
     if (s5l.page0_mapped) return 0;
     return pc < PAGE0_END ? S5L_IRAM_BASE + pc : 0;
@@ -884,6 +916,9 @@ static void peripheral_reset(void) {
      * driver checks before it will touch USB: 9 device endpoints, internal DMA,
      * 0x820 FIFO words, dedicated TxFIFOs. */
     dwc2_reset();
+    /* dwc2_reset() clears the core, callback included: the master goes back on
+     * the port straight after it, or the guest's own driver's DMA never lands. */
+    dwc2_set_dma(otg_dma);
     s5l.gpio[0x144 / 4] = (mach_disk_sectors() > 0) ? (1u << 6) : 0u; /* Pin 86: ATA media present */
     s5l.gpio[0x1c4 / 4] = 1u << 7;       /* PDAT14 bit 7: active-low hold/sense high */
     s5l.wheel_reg[0x10 / 4] = 1u;        /* ClickWheel RX interrupt unmasked */
@@ -3170,6 +3205,27 @@ void s5l8702_status(char *buf, int len) {
 }
 
 /* ---------- MMIO Bus Read/Write ---------- */
+/* VPOD_OTG_TRACE=1: every guest access to the core's endpoint registers and its
+ * interrupt/control words, as offset and value. This is what tells "the guest
+ * never armed EP0" from "it armed it and the model did not answer", and it caps
+ * itself so one run stays readable. */
+static int otg_trace_on(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("VPOD_OTG_TRACE") != NULL;
+    return on;
+}
+
+static unsigned otg_trace_lines;
+
+static void otg_trace(const char *what, uint32_t off, uint32_t val)
+{
+    if (!otg_trace_on() || off >= 0x1000u || otg_trace_lines >= 900u)
+        return;
+    otg_trace_lines++;
+    fprintf(stderr, "otg %s %03x = %08x\n", what, off, val);
+}
+
 
 static int dev_read32_hw(uint32_t a, uint32_t *out) {
     if (a - VIC0_BASE < VIC_SIZE) { *out = vic_read(0, a - VIC0_BASE); return 0; }
@@ -3234,7 +3290,12 @@ static int dev_read32_hw(uint32_t a, uint32_t *out) {
     }
     if (a - USB_OTG_BASE < USB_OTG_SIZE) {
         s5l.usb_otg_rd++;
+        /* dwc2_reset() clears the core, its DMA master included, and this
+         * machine resets the core more than once during a boot: the master is
+         * put back before any access can act on a core that has none. */
+        dwc2_set_dma(otg_dma);
         dwc2_mem_read(a - USB_OTG_BASE, out);
+        otg_trace("rd", a - USB_OTG_BASE, *out);
         return 0;
     }
     if (a - MIU_BASE < MIU_SIZE) {
@@ -3490,6 +3551,8 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
         /* The core's registers and FIFOs; its reset/flush bits complete at
          * once instead of staying set, which the guest polls for. */
         s5l.usb_otg_wr++;
+        dwc2_set_dma(otg_dma);
+        otg_trace("wr", a - USB_OTG_BASE, val);
         dwc2_mem_write(a - USB_OTG_BASE, val, (int)orig_size);
         return 0;
     }
