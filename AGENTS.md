@@ -6456,3 +6456,23 @@ Next measurement: which identifier the cache keys on. The trace prints
 
 Evidence: `docs/evidence/reprise-boot-20261210/host-descriptor-bytes/README.md`.
 Check: `vpod-classic --selftest` after the instrument addition.
+
+## Handoff - the zeros and 0x41615252 cannot be ordered yet: the watch line carries no insn
+
+Two facts stand on printed bytes and they are from different runs:
+
+- `VPOD_MEM_AT` at the copy (`0x82d8504`, insn 55,058,566): the image's buffer
+  `0x08b0f3d8` is 24 zero bytes, and the 92-byte descriptor built from it is zero.
+- `VPOD_WATCH=0x08b0f3d8`: a store of `0x41615252` from pc `0x22000198`.
+
+`VPOD_WATCH`'s line has no instruction count, so which came first is unknown.
+Settling it needs the watch's line to print `insn`, which lives in `cpu.c` — one
+of the five files the other session holds uncommitted. This pass does not edit
+that file, so the ordering stays open rather than guessed.
+
+What the bytes do settle: the image's block read is entered
+(`0x835be00(1, 0, 0x08b0f3d8, 1)` at insns 55,055,434 and 55,058,566), returns
+success, and issues no ATA command; the copy therefore builds a zeroed descriptor
+and `0x82d72a0` rejects it.
+
+Evidence: `docs/evidence/reprise-boot-20261210/host-descriptor-bytes/README.md`.

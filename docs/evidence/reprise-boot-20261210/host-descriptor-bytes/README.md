@@ -78,3 +78,27 @@ the start call `0x80e4694` is given `r0 = r6 = 4` and the mount then works with
 drive index 1. Naming which of those is the device identity, and the call that
 registers it, is the next measurement — no edit is justified until one of those
 numbers is shown to be the one the cache keys on.
+
+## Reconciling the zeros with `0x41615252`
+
+The two observations come from **different runs** and neither run printed both
+facts with a timestamp, so they cannot be ordered yet:
+
+- Run A (`VPOD_MEM_AT`, this pass): at the copy, `0x82d8504` insn 55,058,566,
+  buffer `0x08b0f3d8` = 24 zero bytes, and the descriptor built from it is 92
+  zero bytes.
+- Run B (`VPOD_WATCH=0x08b0f3d8`, earlier pass): a store of `0x41615252` to
+  `0x08b0f3d8` from pc `0x22000198`. **The watch prints no instruction count**,
+  so it does not say whether that store happened before or after Run A's copy.
+
+What is settled by printed bytes: at the moment of the copy the buffer is zeros;
+the block read that should fill it reported success and issued no ATA command.
+What is not settled: whether `0x41615252` is a later reuse of the same heap block
+by another layer, or a fill that happened in the other run only. Deciding it needs
+the watch's line to carry the instruction count.
+
+`VPOD_WATCH`'s log line is produced in `cpu.c`, which the other session holds
+uncommitted; adding an instruction count to it is a two-line change to their hunk,
+and this pass does not touch that file. **Blocker, named:** an insn-stamped
+`VPOD_WATCH` line (or the same watch reimplemented in a new file) is what settles
+this, and it is not something to guess at.
