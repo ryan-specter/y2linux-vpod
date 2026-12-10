@@ -1,0 +1,44 @@
+JIT on and off, player 192.168.1.83, 2026-12-10
+================================================
+
+Binary: firmware/.cache/runner-y2-fix built from this tree at commit 7981098
+(jit_flush() returns when g_code is null), md5 020856c50fd7d64b01e6aa3fdc0969bd,
+copied to /tmp on the player.  Not the installed runner.
+
+Image: /data/podium/guest/classic/reprise.bin
+Disk:  /media/sd/.vpod/njprobe.img, a copy of /media/sd/.vpod/classic-disk.img
+       (removed after the runs)
+
+Commands, each from a cold boot:
+  timeout 25 env NOJIT=1 /tmp/runner-y2-fix <body> <disk>   >/dev/null 2>/tmp/nj.log
+  timeout 25           /tmp/runner-y2-fix <body> <disk> >/dev/null 2>/tmp/j.log
+  timeout 62 env NOJIT=1 /tmp/runner-y2-fix <body> <disk>   >/dev/null 2>/tmp/nj60.log
+
+Every run ended rc=0 (the runner's SIGTERM handler exits cleanly).
+
+--- NOJIT=1, 25 s: final st and time lines ---
+st pc=083ceec8 cpsr=60000013 traps=27964 interp=91752425 p0=0 exec=0 stop=0 irq=26440 sleep=524 gt=23876ms jit=0/0/0/0/0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118101 resets=0/3 l0=00000000 frgo=1 ata=167/1 blr=20/01
+time: handlers 2649 (1851 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 cop 0 at 00000000 (asleep) native 0 presents 0
+cpu: JIT off
+cpu: one trap costs 5102 ns
+s5l8702: page 0 not mappable (Invalid argument); page 0 runs interpreted (64 MB DRAM)
+
+--- default (JIT on), 25 s: final st and time lines ---
+st pc=08268a00 cpsr=80000013 traps=59441 interp=212446921 p0=1720714 exec=0 stop=0 irq=28917 sleep=2115 gt=23772ms jit=5804032/96521/156/0/226 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=23 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118171 resets=0/3 l0=08a828cc frgo=1 ata=541/1 blr=2e/01
+time: handlers 7105 (1850 ms, of it asleep 3 ms, COP 0 ms, caught up 202 ms) jit: step 1272844 read 485438 write 122783 link 79744 validate 2172476 priv 2371646 cop 0 at 00000000 (asleep) native 0 presents 8
+cpu: JIT on
+cpu: one trap costs 5151 ns
+
+--- NOJIT=1, 62 s: first sample at or above the JIT run's instruction count ---
+st pc=22002ccc cpsr=80000013 traps=36038 interp=215693615 p0=0 exec=0 stop=0 irq=61365 sleep=1732 gt=56019ms jit=0/0/0/0/0 | s5l8702 vic0=00000000/21a7010f vic1=00000000 bl=0 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118101 resets=0/3 l0=00000000 frgo=1 ata=250/1 blr=20/01
+
+--- Earlier session, installed runner c2bd412d, 134 s (for the page-0 share) ---
+st pc=0bd01274 cpsr=2000001f traps=4765 interp=372980402 p0=75579467 exec=4206 stop=0 irq=40690 sleep=5731 gt=134934ms jit=5639547/12518/5/0/12 | s5l8702 vic0=00000000/21810188 vic1=00000000 bl=16 hold=0 wfi=0 sctlr=1005 ttb=0bffc000 dctl=00000000 resets=0/3 l0=00000000 frgo=0 ata=3157/13 blr=20/01
+
+--- What the fields mean (cpu.c periodic()) ---
+interp=  guest instructions run through run_ahead(), JIT-executed ones included
+p0=      instructions that fell back one at a time inside jit_run() (JIT path only)
+gt=      guest time in ms
+jit=     block runs / translations / flushes / stale / collisions
+traps=   fault entries; "one trap costs" is the calibration line
+ata=     ATA commands / error? counter, presents= frames given to the front end

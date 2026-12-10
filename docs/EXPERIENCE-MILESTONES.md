@@ -22,16 +22,10 @@ log says so: `runner: S5L8702 cold boot at 08000000 (sp 22020000)`, `cpu: JIT
 on`. `firmware/runner/classic.c` is the separate interpreter-only CLI the host
 runs below use; it is not on the boot path.
 
-Measured on the player, one session (final `st` line of
-`/data/podium/run/runner.log`):
-
-| Field | Value | Meaning |
-| --- | --- | --- |
-| `interp=` | 372,980,402 in `gt=134934 ms` | 2.76 M guest instructions per second |
-| `p0=` | 75,579,467 | 20.3% of them ran one at a time through the fallback |
-| `jit=` | 5,639,547 block runs / 12,518 translations / 5 flushes | translated code is running |
-| `jit: … read/write` | 39,989,859 / 13,201,661 | guest accesses made inside translated code |
-| `cpu: one trap costs` | 5,949 ns | the cost of leaving native code for a device access |
+An earlier session with the installed runner (`md5 c2bd412d0a3d105f57299c86a6df3b03`,
+134 s) read 372,980,402 guest instructions in 134,934 ms with `p0=75,579,467`
+(20.3%). The controlled pair of runs below replaces it as the speed record; the
+session is kept only for that page-0 share.
 
 The host figures below are for the CLI, not the player:
 
@@ -55,14 +49,16 @@ project suite passes with it: `tools/test-vpod-classic.sh` → device self-test
 **PASS (99 checks)**, no FAIL line. The player's Classic path gets the same
 mask from `s5l8702_update_direct()`, not from `classic_map_dram()`.
 
-## Is the JIT needed? Not for the instruction set: it is a 2.3× win, and it is no longer needed to start
+## Is the JIT needed? Not for the instruction set: it is a 2.35× win, and the crash without it was a bug
 
 The guest is an ARM926EJ-S and the player's core is a Cortex-A7
 (`docs/CLASSIC-6G.md` line 22 for the guest, `/proc/cpuinfo` `CPU part 0xc07`
 for the core), so the guest's user-mode code runs on the player as written.
 What must be trapped is privileged code (CP15, cache maintenance, exception
 entry) and the few encodings a newer core answers differently: a v5 `SWP` under
-the multiprocessing extension, and the v5 rotation of an unaligned load.
+the multiprocessing extension, and the v5 rotation of an unaligned word load,
+which ARMv7 does not rotate. No fault reports that last difference, so a guest
+that relies on it is silently wrong rather than trapped.
 `cpu.c` already draws that line: SIGSEGV and SIGBUS for a device register,
 SIGILL for a privileged instruction the loader replaced with a trap word, and a
 1 ms timer for interrupts. The JIT is not a translator for a foreign host
@@ -78,28 +74,35 @@ in `/tmp`, each run 25 s against a copy of the disk image, both ending `rc=0`:
 | default | 212,446,921 | 23,772 ms | **8.94 M/s** | 1,720,714 (0.81%) | 59,441 | 5,151 ns | 8 |
 
 `p0=` exists only inside the JIT path, so it reads zero with the JIT off; it is
-the count of instructions that fell back one at a time. The JIT therefore buys
-**2.3×** here, and it reached further into the boot in the same wall time (541
-ATA commands against 167, and 8 frames presented against 0).
+the count of instructions that fell back one at a time. The two runs end in
+different phases of the boot (541 ATA commands against 167, 8 frames against
+0), which is why the like-for-like figure uses the same instruction count: the
+first sample of a 62 s `NOJIT=1` run at or above 212,446,921 instructions reads
+`interp=215,693,615` at `gt=56,019 ms`. So the same 212 M instructions cost
+23.8 s with the JIT and about 56 s without, **2.35×**. Raw lines:
+`docs/evidence/jit-20261210/report.txt`.
 
-**The JIT was once required to start, through a bug that is now fixed.** With
-`NOJIT=1` the runner used to die with `sig=11 addr=00000000` in its first second:
-the guest invalidates its caches during boot, `s5l8702.c` answers that CP15 write
-with `jit_flush()`, and with the JIT disabled `jit_init()` never ran, so
-`flush_all()` memset a null table. `jit_flush()` now returns when the JIT was
-never initialised (`jit.c`), and the run above completes.
+**The runner used to need the JIT to start, through a bug fixed in the tree.**
+With `NOJIT=1` it died with `sig=11 addr=00000000` in its first second: the guest
+invalidates its caches during boot, `s5l8702.c:1163` answers that CP15 write with
+`jit_flush()`, and with the JIT disabled `jit_init()` never ran, so
+`build_stubs()` emitted its prologue through a null `g_code`. `jit_flush()` now
+returns when `g_code` is null. **The fix is in the tree, not on the player: the
+installed runner is still `c2bd412d0a3d105f57299c86a6df3b03` and still dies that
+way with `NOJIT=1`.**
 
 Page 0 remains the measured translation gate: `s5l8702: page 0 not mappable
 (Invalid argument); page 0 runs interpreted`. The kernel returns EINVAL for every
 `MAP_FIXED` at `0x0` and `0x1000`, anonymous or file-backed, with
 `mmap_min_addr=0` and uid 0, while a mapping at `0x2000` succeeds. Its cost
-depends on the phase: 0.81% of instructions in this boot and 20.3% in an earlier,
-longer session (372,980,402 instructions in 134,934 ms, 2.76 M/s). Quote the run.
+depends on the phase: 0.81% of instructions in this boot and 20.3% in the
+earlier session above. Quote the run.
 
 **Next step here:** translate page-0 blocks from the IRAM alias, which
 `code_base()` (`jit.c:703`) already reads at `pc + interp_env.page0_alias`
-(`s5l8702_exec_alias()` returns `S5L_IRAM_BASE + pc`), then repeat these two runs
-and compare. The JIT stays until that comparison shows it is not worth 2.3×.
+(`s5l8702_exec_alias()` returns `S5L_IRAM_BASE + pc`), then repeat these runs and
+deploy the runner with the fix. The JIT stays until that comparison shows it is
+not worth 2.35×.
 
 ## The rows
 
