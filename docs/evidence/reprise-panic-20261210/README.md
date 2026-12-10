@@ -66,3 +66,36 @@ different build (its md5 was recorded as `91afdd75…` against this tree's
 `6d416c50…`). Seeing `DFAR 00000028` on the panel therefore needs either the fix
 deployed to the player, or a guest action here that dereferences null - both are
 outside this pass.
+
+## The abort path, made executable (2026-12-10, second pass)
+
+Two model defects are now named from printed values, and a repeatable check was
+added. The check cannot run yet because another session's edit left
+`s5l8702.c:837` uncompilable (`‘hst’ undeclared`), so nothing here is claimed as
+verified.
+
+**Defect 1, printed.** An unmapped read logged `s5l8702: unmapped read
+0x3f000000` and `s5l8702_mem_read()` still returned 0, so the guest was handed a
+zero where this SoC raises a data abort. Both `s5l8702_mem_read()` and
+`s5l8702_mem_write()` now return -1 after `note_unmapped()` records the fault,
+which is what makes the guest's own null-pointer read abort instead of silently
+continuing with 0.
+
+**Defect 2, printed.** `cp15_fsr[2]`/`cp15_far[2]` were read by `MRC` and written
+nowhere, so the panic screen printed `DFAR 00000000` and `DFSR 00000000`.
+`note_unmapped()` now writes `far[0] = addr` and `fsr[0]` = `0x805` for a write or
+`0x5` for a read.
+
+**The check.** `firmware/poc/tests/test-s5l8702.c` now provokes a refused guest
+access, then reads the fault state back through the guest's own `MRC` path and
+asserts `DFAR` equals the refused address and `DFSR` carries the right WnR bit.
+Its output line names the address, so a regression cannot pass silently.
+
+**Where it stands.** `page 0 is served on this host`, so the panic address `0x28`
+does not fault here; the first refused window the check finds is `0x3f000000`.
+The last full value it printed was
+`s5l8702: refused 3f000000, DFAR read 00000000, DFSR read 00000000`, which means
+the CP15 read still does not return what `note_unmapped()` stored - an open
+defect, either in the `MRC` encoding the check uses (`c6,c0` read as `0xee106f10`
+versus `0xee060f10`) or in the handler's op1 decode. That is the next thing to
+settle, and it is exactly why the check exists.
