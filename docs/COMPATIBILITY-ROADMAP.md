@@ -96,12 +96,41 @@ Two measurements answer more than the decompile did:
   The fault is in the shared OS path, so no patch to the CFW payload can be the
   fix, and a guest patch would be covering a layer problem.
 
-The next experiment is therefore on the font table: find where the OS registers
-font names (the string is copied from the image, so the table and its lookup are
-both static data plus a loader that relocates them) and watch the registry list
-while the boot runs. A layer bug is named when a lookup that needs no device
-still fails; a guest bug is named when the same lookup fails on the image's own
-terms with the layer serving everything it asks for.
+### Four measurements that narrow it further (same day)
+
+- **The player never receives an abort from us.** The deployed runner
+  (`runner-y2`, md5 `258eaa00d98c29e38b17d33d20d09e04`, 2026-12-08) contains no
+  `VPOD_ABORT` string: `data_abort` enters the tree only in commit `c00542a`, two
+  days later. So the `OS PANIC / DATA ABORT` screen on the panel is the guest's
+  own decision, and the abort the workstation shows with `VPOD_ABORT=1` only
+  names the same fault; it does not create it.
+- **The workstation reproduces the player's end state with the switch off.**
+  With aborts off (the device's behaviour) the same body ends at pc
+  `0x08b3d750` with `presents 42`, exactly the pc and present count in
+  `/data/podium/run/runner.log`; no abort appears in either log. The guest turns
+  the null font into a panic on both machines, then sits in its own idle loop.
+- **The registry is empty in the guest's own memory.** At the end of such a run
+  (`VPOD_DUMP_MEM`, global `0x089d4f2c`) the flag byte is `1` and the list head
+  at `+8` is `0`, while `+0x18` holds `0x089b109c`. The initialiser ran; the list
+  it should have built is empty.
+- **The font table does not come from NAND.** The populate routine `0x826bbd0`
+  is entered at instruction 96,080,572 (`VPOD_BT`), and the whole 300 M run
+  performs **no flash reads** (`VPOD_FLASH_TRACE`: `printed 0`), so the names are
+  not fetched from the firmware part.
+- **The drive's partition table is wrong, and fixing it changes nothing.** The
+  disk image's MBR describes a `0x0c` partition at LBA 16510, while its only
+  FAT32 volume begins at LBA 187048 (`mkfs.fat`, with `IPOD_C~1` and `REPRISE`
+  in its root). Rebuilding the MBR to point at 187048 left the boot identical:
+  the same 12 ATA commands and the same 3 panel commands and 8 pixel writes at
+  200 M instructions. The drive is not what stops the registry from filling.
+
+The next experiment is therefore on the populate routine itself: step
+`0x826bbd0` (`VPOD_BT=0x826bc54` for the loop body) to see which entries it
+visits and where it gives up, and read the table it walks (the image holds a run
+of `Helvetica` names near `0x873d590`, so the source data is in the image). A
+layer bug is named when a lookup that needs no device still fails; a guest bug is
+named when the same lookup fails on the image's own terms with the layer serving
+everything it asks for.
 
 ## 2. Why the panel is slow: measured, with the cause named
 
