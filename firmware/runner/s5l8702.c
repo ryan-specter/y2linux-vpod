@@ -1815,6 +1815,9 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
 
 /* ---------- ClickWheel (0x3C200000, IRQ 23) ---------- */
 
+static int wheel_trace_on(void);          /* WHEEL_TRACE=1 diagnostics */
+static uint64_t wheel_host_us(void);      /* monotonic host microseconds */
+
 #define MIN_WHEEL_PRESS_US 60000ull
 
 static uint32_t wheel_pkt_val(void) {
@@ -1833,6 +1836,15 @@ static void wheel_update_irq(void) {
         s5l.wheel_reg[0x14 / 4] &= ~1u;
     }
     uint32_t active = s5l.wheel_reg[0x14 / 4] & s5l.wheel_reg[0x10 / 4] & 7u;
+    if (wheel_trace_on()) {
+        static uint32_t last;
+        if (active != last) {
+            fprintf(stderr, "wheel: irq=%u enable=%08x status=%08x t=%llu\n",
+                    active ? 1u : 0u, s5l.wheel_reg[0x10 / 4],
+                    s5l.wheel_reg[0x14 / 4], (unsigned long long)wheel_host_us());
+            last = active;
+        }
+    }
     vic_raise(0, IRQ_WHEEL, active != 0u);
 }
 
@@ -1878,12 +1890,15 @@ static void wheel_emit(uint32_t packet) {
 
 static uint32_t wheel_pop(void) {
     uint32_t pkt = s5l.wheel_pkt;
-    if (s5l.wheel_fhead != s5l.wheel_ftail) {
+    int had = (s5l.wheel_fhead != s5l.wheel_ftail);
+    if (had) {
         pkt = s5l.wheel_fifo[s5l.wheel_fhead];
         s5l.wheel_fhead = (s5l.wheel_fhead + 1u) % 16u;
-        if (wheel_trace_on())
-            fprintf(stderr, "wheel: pop %08x pos=%d\n", pkt, s5l.wheel_pos);
     }
+    if (wheel_trace_on())
+        fprintf(stderr, "wheel: read %s %08x pos=%d t=%llu\n",
+                had ? "data" : "empty", pkt, s5l.wheel_pos,
+                (unsigned long long)wheel_host_us());
     wheel_update_irq();
     return pkt;
 }

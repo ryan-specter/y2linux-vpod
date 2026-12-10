@@ -138,6 +138,44 @@ shape must match what it expects when two packets are pending. The presenter
 and pane code are untouched; the captured pane frames and the 15.7 ms present
 cost in this folder are unchanged.
 
+## Both sides of a wheel read, timestamped (2026-12-10, fourth pass)
+
+`WHEEL_TRACE=1` now stamps every guest read of the controller and every change
+of our own wheel interrupt line (`wheel: read data|empty … t=<µs>`,
+`wheel: irq=<0|1> enable=… status=… t=<µs>`). One probe press on a menu the run
+had already proved (`presents 10`):
+
+```
+wheel: key e touch=1 queue=0 move=8
+wheel: read data c000001a pos=0 t=12376425748
+wheel: read data 8000001a pos=2 t=12376427185
+wheel: read data c000001a pos=4 t=12376431919
+wheel: read data 8000001a pos=6 t=12376435879
+wheel: read data c000001a pos=8 t=12376441744
+wheel: read c002001a pos=8 t=12376447613
+wheel: read c004001a pos=8 t=12379237657   (+2.79 s)
+wheel: irq=1 enable=00000001 status=00000001
+```
+
+**The read rate is not a guest timer period.** The guest read six times in
+22 ms — intervals of 3.0, 1.4, 4.7, 4.0, 5.9 and 5.9 ms — then stopped for
+2.79 s. It reads as fast as the controller has something to hand over and then
+waits for the receive status and the interrupt, which the trace shows we do
+assert (`irq=1`, `enable=00000001`, `status=00000001`). The earlier "2.6 reads a
+second" was packet availability, not the guest's own rate.
+
+So the rate is not what stops one press from moving one row: this press got all
+six packets inside 22 ms and the selection stayed on Music. What the guest does
+with that sequence is where it goes wrong, and the sequence it received is not a
+single clean detent: it starts with read packets left over from boot (the same
+pairs `c000001a`/`8000001a` appear before the press), and the detent's steps
+arrive around them. The next step is to make the first packet the guest reads
+after a press be the anchor of that press, with no stale packets and no
+`wheel_sync_buttons()` packet between the anchor and the lift, then re-probe.
+
+The two instruments are kept in the tree: they are silent unless `WHEEL_TRACE`
+is set and change no behaviour.
+
 ## Scan-driven delivery, and the number that decides it (2026-12-10, third pass)
 
 The gesture now starts from the guest's own read of the controller: `wheel_pop()`
