@@ -6532,3 +6532,26 @@ Overturned: "never filled" (it is filled, then cleared) and "holds 0x41615252 at
 the copy" (that value is 12 M instructions earlier).
 
 Evidence: `docs/evidence/reprise-boot-20261210/host-fill-order/README.md`.
+
+## Handoff - the device number is an integer, and two earlier readings were transient
+
+One run at 56 M, `VPOD_MEM_AT` + `VPOD_PEEK`:
+
+```
+mem at pc 0x0835be00 insn 55055434 r0=0x00000001   (dumped as an address: [1])
+mem at pc 0x22000198 insn 55090393 r1=0x0bae2348   "work/ArtworkDB\0"
+peek 0x08aee160 = 0x00000000   was 0x80000003 at insn 51 M
+peek 0x08b0f3c0 = 0x08b0f5d8   a header, not a device record
+```
+
+**Corrections:** drive 0's `+0x100` is transient state, not a type word, so the
+earlier "drive 0 carries `0x80000003`" reading is withdrawn. `0x08b0f3c0` is the
+header whose `+0x18` is the read buffer `0x08b0f3d8`; calling it "the registered
+image device" was an inference and is withdrawn.
+
+Still standing: the image's block read is entered for index 1 / LBA 0, issues no
+ATA command, and leaves a cleared buffer; the descriptor is zero and `0x82d72a0`
+rejects it. The file-system layer is alive after the refusal (`work/ArtworkDB` is
+written at 55,090,393), so the open question is which volume that lookup runs on.
+
+Evidence: `docs/evidence/reprise-boot-20261210/host-device-table/README.md`.

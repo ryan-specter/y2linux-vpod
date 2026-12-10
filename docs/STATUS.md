@@ -215,3 +215,12 @@ the descriptor copy at 55,082,377 reads the cleared page, so the 92-byte descrip
 is zero and `0x82d72a0` rejects it. The image's block read clears and never fills;
 the media volume's read returns its boot sector. Details:
 `docs/evidence/reprise-boot-20261210/host-fill-order/README.md`.
+
+### Device number is an integer; two readings withdrawn (2026-12-10)
+
+`0x835be00` receives `r0 = 1` as a number, not a pointer. Drive 0's `+0x100`
+(`0x80000003` at 51 M) is transient state at 56 M, and `0x08b0f3c0` is a header
+whose `+0x18` is the read buffer, not a device record — both earlier readings are
+withdrawn. What stands: the image's read is entered, issues no ATA command, and
+leaves the buffer cleared, so the descriptor is zero and rejected. Details:
+`docs/evidence/reprise-boot-20261210/host-device-table/README.md`.
