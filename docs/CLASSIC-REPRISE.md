@@ -26,8 +26,9 @@ build instead of shipping a different guest.
 updater. `tools/make-firmware-disk.py` writes the tracked extensions into the built
 guest disk at `/Reprise/Extensions/`, where RepriseOS reads them at boot; this
 is the default, and `--rvx DIR` selects a different set (`--no-rvx` skips it).
-`tools/test-classic-disk` builds a disk and checks that every tracked `.rvx` is
-present, so the build fails to certify a set it did not write.
+`tools/test-classic-disk` builds a disk and reports any tracked `.rvx` that is
+missing; it runs in `tools/test-all` and prints `SKIP` when the build cache is
+absent.
 
 ## One disk, three folders
 
@@ -99,3 +100,27 @@ which is why the file can only load on this OS.
   are unobserved on hardware.
 - A release does not carry an assembled body, so a body update still needs the
   vendor installer or an assembly this project has not automated.
+
+## Building from a clone
+
+Two inputs are not tracked: the 95.7 MB firmware partition image and the
+Y2Linux release folder the flash package is built on. The guest set, the
+extensions and the tools are all in git.
+
+```sh
+tools/fetch-classic-firmware            # verify the cached image
+tools/fetch-classic-firmware --url URL  # download a release asset, verify, install
+tools/fetch-classic-firmware --from iPod_25.1.3.ipsw   # extract the member, verify
+tools/make-firmware-disk.py disk.img    # firmware + data volume + tracked .rvx
+tools/test-classic-disk                 # every tracked .rvx in /Reprise/Extensions
+```
+
+The pinned image is `Firmware-38.9.0.5`, **95,735,808 bytes**, SHA-256
+`9450c5b51f8785d41c1eef041eac3c7a521d0b325d730f591759b49d041086aa`. The tool
+refuses a size or hash mismatch and never writes a partial file into the cache.
+
+**What must be published:** a release asset named `Firmware-38.9.0.5` with that
+hash. No such asset exists yet, so the `--url` path is ready but untested; the
+IPSW path works when the 2.0.5 IPSW is supplied, and refuses an encrypted or
+different member by hash. Until the asset is published, a clone needs the IPSW
+or a copy of that file.
