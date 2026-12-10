@@ -138,6 +138,37 @@ shape must match what it expects when two packets are pending. The presenter
 and pane code are untouched; the captured pane frames and the 15.7 ms present
 cost in this folder are unchanged.
 
+## Why the guest folds presses, and the gate that was not kept
+
+The firmware's wheel task **polls** the controller; it does not take one
+interrupt per packet (`docs/CLASSIC-6G.md`, the driver code at DRAM
+`0x08364514` reads `0x3C200000`, `+0x04` read for a send, `+0x1C` for the packet,
+`+0x14` to start a scan). Two packets waiting when it polls therefore become one
+movement sample, which is why 20 presses moved 3 rows even though the guest
+popped every packet.
+
+The repair that follows from that was built and run: emit a step only when the
+guest has read the previous one, so one detent is one sample, with a
+`wheel: hold pos=… wait=N` line whenever the wheel waits. Test binary md5
+`f153bb02a34eeade0ddfb67aac40445a`.
+
+Measured on the player, that build **never left the boot screen**: after
+266 s of guest time the runner reported `presents 1` and the guest parked at
+`0x22003b70` in `wfi`, and a probe press was received (`wheel: key` 1) without
+the panel changing. So the strict gate is **not in the tree**; `s5l8702.c` is
+back to the committed state at `70e082c`, which delivers input and keeps the
+documented wire shape but still folds presses.
+
+Recorded for the next pass, in order:
+
+1. Gate the steps **within** a gesture on the guest's read (one outstanding
+   packet), but let the boot's own button packets through unchanged, and require
+   a growing `presents` count before trusting a run.
+2. Boot first with the committed runner, confirm the menu and `presents` grows,
+   then compare the same board with the gated runner.
+3. If the gate still parks the boot, the boot's own wheel reads are the thing to
+   trace (the `wheel: pop` lines before any key byte).
+
 ## The queue repair, written 2026-12-10
 
 `firmware/runner/s5l8702.c` now does two things it did not do before, and both
