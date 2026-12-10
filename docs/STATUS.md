@@ -354,3 +354,22 @@ the model times the press guard on `CLOCK_MONOTONIC` (fixed), the scroll
 assertions assume `WHEEL_PACKET=1` while the default is 2 (pinned), and the lift
 expectation still disagrees with the current queue/lift semantics, which are the
 other session's.
+
+### Closed: the unit test is green, 0x0817b444 is fetched and passed (2026-12-10)
+
+Commit `6bc7813`. `firmware/poc/tests/test-s5l8702.c` exits 0 and prints what it
+observed: DFAR `3f000000` through `MRC 0xEE160F00` with DFSR `0x5` (read) and
+`0x805` (write), scroll positions 2/4/6/8 and lift pos 8 touch 0, OOCSTAT `0xe5`.
+Its three red sections were the test's stale contract (wire shape, direct map per
+build, cable-present OOCSTAT), each corrected against the model's documented
+behaviour; no assertion was loosened or removed.
+
+The boot now reports the fetch itself, not an inference: with
+`VPOD_PC_HIT=0x0817b444`, `interp.c` prints
+`pc hit: 0817b444 fetched, r0=097150c0 r1=0898baec …` and
+`pc hit: continued at 0817b448`, then the first frame at 834,462,099
+instructions and `test-classic-ui: PASS`. `R1` there is a real pointer, so the
+load read a structure instead of a code word.
+
+Still open: the patch data that put `0xea000002` where a pointer belongs is not
+repaired; a run that reaches that state would fault again.

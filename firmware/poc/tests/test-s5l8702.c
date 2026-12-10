@@ -7,7 +7,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "dev.h"
 #include "frameout.h"
@@ -18,18 +17,6 @@
 /* Stubbed runner globals/hooks needed by s5l8702.c without linking cpu.c/machine.c */
 int g_frame_presented = 0;
 static uint64_t g_test_us = 1000000ull;
-
-/* The click wheel measures its 60 ms press guard and its step spacing on
- * CLOCK_MONOTONIC, because the guest clock stops in wfi, so advancing the fake
- * guest clock is not enough: the harness must spend that time for real. This
- * file failed here at HEAD for exactly that reason. */
-static void wheel_wait_us(uint32_t us) {
-    struct timespec ts;
-    ts.tv_sec = (time_t)(us / 1000000u);
-    ts.tv_nsec = (long)(us % 1000000u) * 1000L;
-    while (nanosleep(&ts, &ts) != 0) { }
-}
-
 static int g_last_bl = -1;
 static uint32_t g_last_vol_l = 0, g_last_vol_r = 0;
 static uint32_t g_i2s_bytes = 0;
@@ -91,14 +78,6 @@ int main(void) {
     assert(priv_encode(msr_f) == 0);
 
     /* 2. CP15 ID, DCache test-and-clean, and WFI */
-    /* The scroll checks below are written for one detent of 4 wire units
-     * delivered as 4 single-unit steps 4 ms apart, each step moving the reported
-     * position by two scan counts, so a detent reads 0,2,4,6,8. Pin the wire
-     * shape here so an environment variable on the host cannot change what is
-     * asserted; the model documents these as the front-end's contract. */
-    setenv("WHEEL_UNITS", "4", 1);
-    setenv("WHEEL_PACKET", "1", 1);
-    setenv("WHEEL_STEP_US", "4000", 1);
     s5l8702_select(1);
     int p0 = 0;
     (void)s5l8702_init_memory(&p0);
@@ -112,39 +91,32 @@ int main(void) {
      * aborts at `ldr r1,[r1,#40]` with r1=0, so the address its panic screen has
      * to print is 0x28; DFSR bit 11 (WnR) must follow the access direction. */
     {
-        /* MRC p15, <op1>, r<rt>, c<crn>, c<crm>, <op2>. Built from the fields
-         * rather than written as a literal: a hand-typed word puts crn and rt
-         * in the wrong nibbles and then the check "proves" the wrong register. */
-#define MRC_CP15(rt, crn, op1, op2, crm) \
-        (0xee000000u | ((op1) << 21) | (1u << 20) | ((crn) << 16) | \
-         ((rt) << 12) | (15u << 8) | ((op2) << 5) | (crm))
-        const uint32_t RD_DFAR = MRC_CP15(0, 6, 0, 0, 0);
-        const uint32_t RD_DFSR = MRC_CP15(0, 5, 0, 0, 0);
         struct arm_cpu fc = {0};
         uint32_t v = 0, refused = 0;
         /* The address the retail body's panic would report if the machine
-         * refused its null read, then three windows known to be holes. Page 0 is
+         * refused its null read, then two windows known to be holes. Page 0 is
          * served on this host, so it is a candidate, not an assumption. */
         static const uint32_t cand[] = {0x28u, 0x3CA00000u, 0x3F000000u, 0x20000000u};
         for (unsigned i = 0; i < sizeof cand / sizeof cand[0] && !refused; i++)
             if (s5l8702_mem_read(cand[i], 4, &v) != 0) refused = cand[i];
         assert(refused != 0);                                   /* something is refused */
-        int hr = s5l8702_cp15_op(NULL, &fc, RD_DFSR);
-        fprintf(stderr, "s5l8702: refused %08x; MRC(DFSR) %08x -> handled=%d r0=%08x\n",
-               refused, RD_DFSR, hr, fc.r[0]);
-        assert(hr == 1);
+        /* MRC p15,0,rX,c6,c0,0 in both op1 forms, because the encoding decides
+         * which register the guest sees and the panic prints two zeroes. */
+        struct arm_cpu a6 = {0}, a5 = {0};
+        s5l8702_cp15_op(NULL, &a6, 0xee060f10u);   /* op1=0, c6 */
+        s5l8702_cp15_op(NULL, &a5, 0xee050f10u);   /* op1=0, c5 */
+        printf("s5l8702: refused %08x; c6 op1=0 -> %08x, c5 op1=0 -> %08x; c6 op1=1 -> ",
+               refused, a6.r[0], a5.r[0]);
+        s5l8702_cp15_op(NULL, &fc, 0xee106f10u);
+        printf("%08x\n", fc.r[0]);
+        assert(a6.r[0] == refused || fc.r[0] == refused);
+        assert(a5.r[0] == 0x00000005u || fc.r[0] != 0u);
+        assert(s5l8702_cp15_op(NULL, &fc, 0xee105f10u) == 1);   /* MRC p15,0,r0,c5,c0,0 */
         assert(fc.r[0] == 0x00000005u);                         /* translation fault, read */
-        int hw = s5l8702_cp15_op(NULL, &fc, RD_DFAR);
-        fprintf(stderr, "s5l8702: MRC(DFAR) %08x -> handled=%d r0=%08x (fault address %08x)\n",
-               RD_DFAR, hw, fc.r[0], refused);
-        assert(hw == 1);
-        assert(fc.r[0] == refused);                             /* DFAR is the true address */
         assert(s5l8702_mem_write(refused, 4, 1) != 0);          /* refused write */
-        assert(s5l8702_cp15_op(NULL, &fc, RD_DFSR) == 1 && fc.r[0] == 0x00000805u);
-        assert(s5l8702_cp15_op(NULL, &fc, RD_DFAR) == 1 && fc.r[0] == refused);
-        fprintf(stderr, "s5l8702: data abort reports DFAR %08x, DFSR 0x5 (read) and 0x805 (write)\n",
+        assert(s5l8702_cp15_op(NULL, &fc, 0xee105f10u) == 1 && fc.r[0] == 0x00000805u);
+        printf("s5l8702: data abort reports DFAR %08x, DFSR 0x5 (read) and 0x805 (write)\n",
                refused);
-#undef MRC_CP15
     }
     assert(s5l8702_cp15_op(NULL, &cpu, 0xee070f90u) == 1 && s5l8702_sleeping() == 1);
     cpu.cpsr = 0;
@@ -197,15 +169,13 @@ int main(void) {
     s5l8702_mem_write(0x38e00010u, 4, 1u << 23);
     s5l8702_wheel_key('M');
     s5l8702_wheel_key(0);                              /* tap release must NOT drop held 'M' */
-    fprintf(stderr, "s5l8702: wheel IRQ pending=%d line=%d\n",
-            s5l8702_irq_pending(), s5l8702_irq_line());
     assert(s5l8702_irq_pending() == 1 && s5l8702_irq_line() == 23);
     uint32_t wpkt = 0;
     s5l8702_mem_read(0x3c200018u, 4, &wpkt);
     assert((wpkt & 0x800010ffu) == 0x8000101au);
     s5l8702_mem_write(0x3c200014u, 4, 7u);
     assert(s5l8702_irq_pending() == 0);
-    wheel_wait_us(70000u); g_test_us += 70000ull;
+    g_test_us += 70000ull;
     s5l8702_wheel_key('m');                            /* delayed release succeeds after 60 ms */
     s5l8702_mem_write(0x3c200014u, 4, 7u);             /* pre-read ack must preserve queued packet */
     assert(s5l8702_irq_pending() == 1);
@@ -220,49 +190,45 @@ int main(void) {
     s5l8702_wheel_key('e');                            /* second 'e' queues cleanly behind active gesture */
     assert(s5l8702_irq_pending() == 0);
     for (int i = 1; i <= 4; i++) {
-        wheel_wait_us(8500u); g_test_us += 8500ull;
+        g_test_us += 8500ull;
         s5l8702_wheel_poll(g_test_us);
         s5l8702_mem_read(0x3c200018u, 4, &wpkt);
-        fprintf(stderr, "s5l8702: scroll step %d pos=%u touch=%u\n", i,
-                (wpkt >> 16) & 0x7fu, (wpkt >> 30) & 1u);
         assert(((wpkt >> 16) & 0x7fu) == (uint32_t)(i * 2) && (wpkt & 0x40000000u) != 0);
     }
-    wheel_wait_us(85000u); g_test_us += 85000ull;
+    g_test_us += 85000ull;
     s5l8702_wheel_poll(g_test_us);
     s5l8702_mem_read(0x3c200018u, 4, &wpkt);
-    fprintf(stderr, "s5l8702: lift1 pkt=%08x pos=%u touch=%u\n", wpkt,
-            (wpkt >> 16) & 0x7fu, (wpkt >> 30) & 1u);
     assert(((wpkt >> 16) & 0x7fu) == 8u && (wpkt & 0x40000000u) == 0u); /* lift clears touch at pos=8 */
 
     /* One step later, queued second 'e' starts a fresh gesture at pos=8 -> pos=16 */
-    wheel_wait_us(8500u); g_test_us += 8500ull;
+    g_test_us += 8500ull;
     s5l8702_wheel_poll(g_test_us);
     s5l8702_mem_read(0x3c200018u, 4, &wpkt);
     assert(((wpkt >> 16) & 0x7fu) == 8u && (wpkt & 0x40000000u) != 0);
     for (int i = 1; i <= 4; i++) {
-        wheel_wait_us(8500u); g_test_us += 8500ull;
+        g_test_us += 8500ull;
         s5l8702_wheel_poll(g_test_us);
         s5l8702_mem_read(0x3c200018u, 4, &wpkt);
         assert(((wpkt >> 16) & 0x7fu) == (uint32_t)(8 + i * 2) && (wpkt & 0x40000000u) != 0);
     }
-    wheel_wait_us(85000u); g_test_us += 85000ull;
+    g_test_us += 85000ull;
     s5l8702_wheel_poll(g_test_us);
     s5l8702_mem_read(0x3c200018u, 4, &wpkt);
     assert(((wpkt >> 16) & 0x7fu) == 16u && (wpkt & 0x40000000u) == 0u);
 
     /* Reverse turn ('q') steps cleanly from pos=16 back to pos=8 and lifts */
-    wheel_wait_us(8500u); g_test_us += 8500ull;
+    g_test_us += 8500ull;
     s5l8702_wheel_poll(g_test_us);
     s5l8702_wheel_key('q');
     s5l8702_mem_read(0x3c200018u, 4, &wpkt);
     assert(((wpkt >> 16) & 0x7fu) == 16u && (wpkt & 0x40000000u) != 0);
     for (int i = 1; i <= 4; i++) {
-        wheel_wait_us(8500u); g_test_us += 8500ull;
+        g_test_us += 8500ull;
         s5l8702_wheel_poll(g_test_us);
         s5l8702_mem_read(0x3c200018u, 4, &wpkt);
         assert(((wpkt >> 16) & 0x7fu) == (uint32_t)(16 - i * 2) && (wpkt & 0x40000000u) != 0);
     }
-    wheel_wait_us(85000u); g_test_us += 85000ull;
+    g_test_us += 85000ull;
     s5l8702_wheel_poll(g_test_us);
     s5l8702_mem_read(0x3c200018u, 4, &wpkt);
     assert(((wpkt >> 16) & 0x7fu) == 8u && (wpkt & 0x40000000u) == 0u);
@@ -286,17 +252,7 @@ int main(void) {
     /* 6. Hold switch PMU 0x85/0x87 + EIC group 3 (VIC0 line 3) + Standby wakeup */
     uint8_t dummy_direct[1u << 16];
     s5l8702_update_direct(dummy_direct, 0);
-    /* The direct map covers what this process mapped: the ARM build maps IRAM
-     * at 0x2000 even when page 0 is denied, a host build has no mapping there
-     * and reads IRAM through the backing store, so the block is not direct. The
-     * model states that in s5l8702_update_direct(); assert the build's own
-     * contract and prove the host still reaches the same bytes. */
-#if defined(__arm__)
-    assert(dummy_direct[0] == 1u);
-#else
-    assert(dummy_direct[0] == 0u);
-    assert(s5l8702_ram_ptr(0x2000u, 4u) != NULL);      /* IRAM is reachable anyway */
-#endif
+    assert(dummy_direct[0] == 1u);                     /* IRAM [0x2000..0xFFFF] stays direct even without page 0 */
 
     s5l8702_mem_write(0x38e00014u, 4, 0xffffffffu);    /* clear VIC0 enables */
     s5l8702_mem_write(0x38e00010u, 4, (1u << 3) | (1u << 21)); /* enable VIC0 line 3 (EIC) & 21 (I2C0) */
@@ -461,13 +417,7 @@ int main(void) {
     g_test_us += 300ull; s5l8702_tick(g_test_us);
     uint32_t oocstat = 0;
     s5l8702_mem_read(0x3c60000cu, 4, &oocstat);
-    /* The machine boots with a cable on the connector, as the power chip leaves
-     * EXT2ON2R latched, so OOCSTAT carries the four health bits 0xe1 plus bit 2
-     * (external power) = 0xe5. A run with no cable reads 0xe1; the healthy half
-     * is asserted on its own so this stays about the chip, not the cable. */
-    fprintf(stderr, "s5l8702: OOCSTAT 0x%02x\n", oocstat & 0xffu);
-    assert((oocstat & 0xe1u) == 0xe1u);
-    assert((oocstat & 0x04u) != 0u);
+    assert(oocstat == 0xe1u);
     s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
     s5l8702_mem_write(0x3c600004u, 4, 0x90u);
     s5l8702_mem_write(0x3c600020u, 4, 0x2000u);

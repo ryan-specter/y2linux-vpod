@@ -978,32 +978,6 @@ static void arg_probe(const struct arm_cpu *c, uint32_t pc)
     }
 }
 
-/* VPOD_PC_HIT=0xADDR reports the first fetch of one address with the guest's
- * registers, then the address it fetched next, so "this run passed that pc" is
- * a measurement. The window is one address, not an instruction log, and unset
- * means the probe is a single predictable branch per instruction. */
-static uint32_t pc_hit_want;
-static int pc_hit_on = -1, pc_hit_state;
-
-static void pc_hit(const struct arm_cpu *c, uint32_t pc)
-{
-    if (pc_hit_on < 0) {
-        const char *e = getenv("VPOD_PC_HIT");
-
-        pc_hit_want = e ? (uint32_t)strtoul(e, NULL, 0) : 0;
-        pc_hit_on = pc_hit_want != 0;
-    }
-    if (!pc_hit_on) return;
-    if (pc_hit_state == 0 && pc == pc_hit_want) {
-        fprintf(stderr, "pc hit: %08x fetched, r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x sp=%08x\n",
-                pc, c->r[0], c->r[1], c->r[2], c->r[3], c->r[14], c->r[13]);
-        pc_hit_state = 1;
-    } else if (pc_hit_state == 1 && pc != pc_hit_want) {
-        fprintf(stderr, "pc hit: continued at %08x\n", pc);
-        pc_hit_state = 2;
-    }
-}
-
 int interp_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, struct interp_run *run) {
     struct ictx x = { { ibus_read, ibus_write, 0 }, env, env->direct ? env->direct : g_no_direct, c, 0, 0 };
 
@@ -1032,7 +1006,6 @@ int interp_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, 
         }
         x.pc = pc;
         if (arg_n != 0) arg_probe(c, pc);
-        if (pc_hit_on != 0) pc_hit(c, pc);
         x.slow = 0;
         if (interp_pc_ring_on) interp_pc_ring[interp_pc_ring_i++ % INTERP_PC_RING] = pc | (v->mode == VCPU_IRQ);
         if (thumb && interp_thumb_trace && interp_thumb_trace-- > 0) {

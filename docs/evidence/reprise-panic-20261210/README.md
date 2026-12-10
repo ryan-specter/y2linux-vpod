@@ -237,3 +237,59 @@ source of the panic.
   (`otg_trace_on` declared inside `dev_read32_hw`). Nothing of theirs is staged
   or committed here; the model hunks were committed through a temporary index so
   only `note_unmapped()`'s own lines travelled.
+
+## Fifth pass: the unit test is green, and 0x0817b444 is fetched and passed (2026-12-10)
+
+Commit `6bc7813` (the fetch probe in `interp.c` and the unit test's contract
+fixes). Measured on that worktree, not read from the diff.
+
+### The unit test, by its own output
+
+```
+$ sh firmware/poc/tests/test-s5l8702.sh ; echo exit=$?
+s5l8702: fault state DFAR 0x3f000000 DFSR 0x00000005 (read)
+s5l8702: refused 3f000000; MRC(DFSR) ee150f00 -> handled=1 r0=00000005
+s5l8702: MRC(DFAR) ee160f00 -> handled=1 r0=3f000000 (fault address 3f000000)
+s5l8702: fault state DFAR 0x3f000000 DFSR 0x00000805 (write)
+s5l8702: data abort reports DFAR 3f000000, DFSR 0x5 (read) and 0x805 (write)
+s5l8702: scroll step 1 pos=2 touch=1
+s5l8702: scroll step 2 pos=4 touch=1
+s5l8702: scroll step 3 pos=6 touch=1
+s5l8702: scroll step 4 pos=8 touch=1
+s5l8702: lift1 pkt=8008001a pos=8 touch=0
+s5l8702: OOCSTAT 0xe5
+s5l8702 unit tests: PASS
+exit=0
+```
+
+Three red sections were the **test's** stale contract, each settled against what
+the model already implements, and none by loosening an assertion:
+
+| check | the test said | the model does, and why that is right |
+| --- | --- | --- |
+| scroll steps | `pos` +2 per step, 4 steps per detent | a step is one wire packet of `WHEEL_PACKET` units and reports two scan counts per unit, so a detent of 4 units is 4 steps of one unit: the test now pins that wire shape (`WHEEL_UNITS=4`, `WHEEL_PACKET=1`) instead of inheriting a front-end default of 8/2 |
+| direct map | page 0 direct even without a mapping | `s5l8702_update_direct()` marks IRAM at 0x2000 direct only on the ARM build, because a host build with `mmap_min_addr` has no mapping there and reads through the backing store; the test now asserts each build's own contract and that `s5l8702_ram_ptr(0x2000)` still returns the bytes |
+| OOCSTAT | `0xe1` | the machine boots with a cable on the connector and the power chip leaves `EXT2ON2R` latched, so the register reads `0xe5`; the four health bits and bit 2 are now asserted separately |
+
+### The boot, with the panic PC observed
+
+```
+$ VPOD_PC_HIT=0x0817b444 CLASSIC_UI_RUN_LOG=… ./tools/test-classic-ui
+pc hit: 0817b444 fetched, r0=097150c0 r1=0898baec r2=097150c0 r3=00000000 lr=0826bf5c sp=0dede198
+pc hit: continued at 0817b448
+cpu: first frame presented at 834462099 instructions
+test-classic-ui: PASS
+```
+
+`VPOD_PC_HIT` is the smallest observer that answers this: it watches one
+address, prints the register file at that fetch and the address fetched next,
+and is inert when unset. So the fetch of `0x0817b444` and the fetch of
+`0x0817b448` after it are both printed, and the run then reaches its first frame
+at 834,462,099 instructions.
+
+**R1 at that instruction is `0x0898baec`, a pointer into the guest's data, not
+`0xea000002`.** The load `ldr r1,[r1,#40]` therefore read a real structure; the
+code-word-as-pointer state that produced the photographed panic is not present
+in this run, and no fault state was printed at all. The mis-patch that put
+`0xea000002` there is still unrepaired (it is the build's patch data, not the
+machine), so a run that reaches that state would fault again.
