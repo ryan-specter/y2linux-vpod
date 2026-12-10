@@ -1208,6 +1208,59 @@ cannot see it; the self-test asserts the probe (`probe: the memory probe reads
 IRAM, not only DRAM`, floor 107 checks with a disk). `VPOD_REGS_AT` takes an
 `@insn` gate, which is how `[handle+0x3c]` and this loop were resolved.
 
+### The drive interrupts once per sector, and that was the door (2026-12-10)
+
+The earlier section ends with the boot parked after one sector of a 64-sector
+read. That is the whole defect: a PATA drive in PIO mode raises its interrupt at
+every DRQ assertion, so a driver that sleeps between sectors gets woken. This
+model latched one interrupt when the command was issued and nothing at the
+sector boundaries, so the second wait had nothing to wake it.
+
+The driver, decoded:
+
+```
+0x80b9cc0 read_sectors(dev r0, buf r1, count r2)   ; r1 = 0x8be51080, r2 = 0x40
+  loop, once per sector:
+    0x83638b4(dev, 5)      ; str 5 -> 0x38700014, then b 0x804bab0 (wait for the IRQ)
+    0x80ccd48(dev, 5000)   ; read 0x38700070, return 4 when DRQ (0x08) is set
+    0x809ea60(dev, buf, 256 words)   ; 8 words per pass through 0x80b9d3c
+    buf += 512
+```
+
+`ata_next_word` now re-arms the interrupt latch when a sector's last word is
+handed over and another sector follows, and the write path does the same when a
+sector's last word is stored. The words, the status word, DRQ and the sector
+count are unchanged; only the latch is raised where the drive raises INTRQ.
+
+Before -> after, reprise 2.0.5, `--flat --bootinfo`, 200 M instructions, same
+disk image:
+
+| measurement | before | after |
+|---|---|---|
+| ATA commands | 6 | 254 (144 READ, 105 WRITE) |
+| sectors verified against the image | 264 of 264 | 968 of 968 |
+| the 64-sector read of the volume | 1 sector, then parked | all 64 |
+| `0x80a91b0` (partition scan) | never entered | entered at insn 47,634,048, returns 0 at `0x080bba68` |
+| `0x806ec1c` (`find_image`) | never reached | reached at insn 47,637,457, returns 0 at `0x080bba94` |
+| font registry head `0x089d4f2c` | 0 | 1 |
+| panel | 0 commands, 0 pixels | 3 commands, 8 pixels |
+| code coverage | 345 of 4096 pages | 628 of 4096 |
+
+The guest now reads the firmware partition and the data volume and writes back:
+`20 lba 187488 count 64`, `20 lba 195584 count 64`, `30 lba 195592 count 8`. Its
+first two reads at disk LBA 0 are the media probe, not a wrong volume start: the
+mount probe `0x827a1e8` receives its start and count as ABI leftovers from its
+caller `0x8279f20` (`blx [vtbl+0xb0]` with no argument setup) and treats only the
+return code, which is 0.
+
+Still open after this: the panel takes 3 commands and 8 pixel writes and the
+application stage does not appear; the mass-storage walk is still 0 of 11 host
+requests on the retail body; nothing is booted past `find_image` that draws a UI.
+
+**Instrument note:** `VPOD_ATA_TRACE` now prints the guest pc, the caller and the
+instruction count for every command and every register read, which is how
+`read_sectors`' count was read out of the driver instead of guessed.
+
 **Why an earlier reading of this field was wrong.** The
 address was watched with `VPOD_WATCH=0xbe51048-0xbe5104c` (and the `0x8`/`0x4`
 DRAM aliases) for 200 M instructions: 0 hits. That looks like proof the field is
