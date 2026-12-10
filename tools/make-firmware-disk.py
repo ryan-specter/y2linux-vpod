@@ -80,6 +80,19 @@ Layout written (byte offsets are exact; ATA LBA = block x 8):
 
 Usage: python3 tools/make-firmware-disk.py OUT.img
 
+Verified against the image's own bytes (`od`, 2026-12-10): offset 0x100 is
+`5b68695d` (`]ih[`) and 0x104 is `0x4000`, so with a 4096-byte block the
+directory lands at image offset 0x5000, which is where it is. The `rsrc` entry
+there reads devOffset 0x6000, length 0x5000000 and `+0x18` 0xE00; the parse's
+`0x6000/4096 + 1` blocks plus `0xE00 >> 9` = 7 sectors of 512 resolves to image
+offset 0x7E00, which holds the FAT16 `IPODRESOURC` boot sector whose own BPB
+declares 163,840 sectors of 512 bytes = 0x5000000. Every field agrees, which is
+why the image is copied verbatim rather than relocated.
+
+The mistake this replaces: base 63 is a *block*, so the image belongs at disk
+byte 63 * 4096 = ATA LBA 504. An earlier attempt wrote it at ATA LBA 63, eight
+times too low, so `find_image` never had anything to read.
+
 Not verified: no guest has been run against this layout. The check that would
 prove it is, from firmware/.cache/classic:
 

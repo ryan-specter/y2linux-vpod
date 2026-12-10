@@ -87,6 +87,7 @@ static void task_check(void) {
             w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
 }
 static int g_jit_on;
+static int g_ran_native;
 static uint32_t g_idle_limit = RUNAHEAD_IDLE;
 
 static struct { uint32_t pc, addr; int sig; } g_ring[RING_SIZE];
@@ -912,7 +913,12 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
     run.idle_limit = g_idle_limit;
     g_cur = c;
     dev_set_core(core);
-    if (g_jit_on) jit_new_epoch();                      /* native code ran since the last handler */
+    /* Only bump the JIT validation epoch when native guest execution actually
+     * ran since the previous handler; sequential handler entries keep epochs valid. */
+    if (g_jit_on && g_ran_native) {
+        jit_new_epoch();
+        g_ran_native = 0;
+    }
     /* Never return to native code in page 0 unless it is mapped: then its code
      * compiles like any other and no interpreted stretch is needed. */
     while (n < RUNAHEAD_MAX || (c->r[15] < PAGE0_END && !mach_page0())) {
@@ -1180,6 +1186,7 @@ static void on_fault(int sig, siginfo_t *si, void *vctx) {
      * ends up parked with interrupts masked. */
     mach_take_reset(&c, &g_vcpu);
     cpu_to_uc(&c, uc);
+    g_ran_native = 1;
     thaw();
     if (fprof) {
         uint64_t n = host_now_ns();
@@ -1230,6 +1237,7 @@ static void on_tick(int sig, siginfo_t *si, void *vctx) {
     periodic(&c, 0);
     if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_EXIT] += n - t; t = n; }
     pv_out();
+    g_ran_native = 1;
     thaw();
     if (prof) {
         uint64_t n = host_now_ns();
@@ -1269,6 +1277,7 @@ static void on_enter(int sig, siginfo_t *si, void *vctx) {
     fix_native_pc(&c);
     pv_sync_out(&g_vcpu, 0);
     cpu_to_uc(&c, uc);
+    g_ran_native = 1;
     sigemptyset(&uc->uc_sigmask);
     struct itimerval it = { { 0, TICK_US }, { 0, TICK_US } };
     setitimer(ITIMER_REAL, &it, NULL);

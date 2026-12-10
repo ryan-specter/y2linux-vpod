@@ -599,14 +599,71 @@ static int t_clz(struct tr *t, uint32_t insn, uint32_t pc) {
     return 0;
 }
 
+/* Unconditional ARMv5 BLX <label>: writes pc + 4 to LR and branches to Thumb
+ * target `(pc + 8 + SignExtend(imm24)*4 + H*2) | 1` via EXIT_INTERWORK. */
+static int t_blx_imm(struct tr *t, uint32_t insn, uint32_t pc) {
+    int32_t off = (int32_t)(insn << 8) >> 6;            /* sign-extended imm24 << 2 */
+    uint32_t h = (insn >> 23) & 2u;                     /* H halfword bit (bit 24 -> +2) */
+    uint32_t target = (pc + 8u + (uint32_t)off + h) | 1u;
+    emit_const(t, R12, pc + 4u);
+    emit_put(t, R12, 14);
+    emit_const(t, R12, target);
+    emit_str_cpu(t, R12, 60);
+    emit_const(t, R0, ((uint32_t)t->idx + 1u) | EXIT_INTERWORK);
+    emit_b(t, 0xe, g_epilogue);
+    t->flags_live = 0;
+    return 1;
+}
+
+/* ARMv5TE DSP signed halfword multiply/accumulate (SMLAxy, SMLAWy, SMULWy,
+ * SMLALxy, SMULxy) passed through to the Cortex-A7 host, preserving sticky Q. */
+static int t_dsp_mul(struct tr *t, uint32_t insn, uint32_t pc) {
+    unsigned op = (insn >> 21) & 3u, cond = insn >> 28;
+    unsigned rd = (insn >> 16) & 0xf, rn = (insn >> 12) & 0xf;
+    unsigned rs = (insn >> 8) & 0xf, rm = insn & 0xf;
+    int uses_rn = (op == 0u || op == 2u || (op == 1u && !(insn & 0x20u)));
+    int sets_q = (op == 0u || (op == 1u && !(insn & 0x20u)));
+    if (rd == 15 || rs == 15 || rm == 15 || (uses_rn && rn == 15)) return -1;
+    if (op == 2u && rd == rn) return -1;                /* SMLALxy with RdHi == RdLo is unpredictable */
+    emit_get(t, R2, rm, pc, 8);
+    emit_get(t, R3, rs, pc, 8);
+    if (uses_rn) emit_get(t, R1, rn, pc, 8);
+    if (op == 2u || cond != 0xe) emit_get(t, R0, rd, pc, 8);
+    if (cond != 0xe || sets_q) emit_flags_in(t);
+    emit(t, (insn & 0xfff000f0u) | (R0 << 16) | (uses_rn ? (R1 << 12) : 0u) | (R3 << 8) | R2);
+    if (sets_q) emit_flags_out(t);
+    if (op == 2u) emit_put(t, R1, rn);
+    emit_put(t, R0, rd);
+    return 0;
+}
+
+/* ARMv5TE saturating add/subtract (QADD, QSUB, QDADD, QDSUB), preserving sticky Q. */
+static int t_qadd(struct tr *t, uint32_t insn, uint32_t pc) {
+    unsigned cond = insn >> 28, rn = (insn >> 16) & 0xf;
+    unsigned rd = (insn >> 12) & 0xf, rm = insn & 0xf;
+    if (rd == 15 || rn == 15 || rm == 15) return -1;
+    emit_get(t, R1, rn, pc, 8);
+    emit_get(t, R2, rm, pc, 8);
+    if (cond != 0xe) emit_get(t, R0, rd, pc, 8);
+    emit_flags_in(t);
+    emit(t, (insn & 0xfff00ff0u) | (R1 << 16) | (R0 << 12) | R2);
+    emit_flags_out(t);
+    emit_put(t, R0, rd);
+    return 0;
+}
+
 /* one guest instruction: 1 if the block ends after it */
 static int translate_one(struct tr *t, uint32_t insn, uint32_t pc) {
     int r = -1;
-    if ((insn >> 28) != 0xf) {
+    if ((insn >> 28) == 0xf) {
+        if ((insn & 0xfe000000u) == 0xfa000000u) r = t_blx_imm(t, insn, pc);
+    } else {
         switch ((insn >> 25) & 7) {
         case 0:
             if ((insn & 0x0ffffff0u) == 0x012fff10u || (insn & 0x0ffffff0u) == 0x012fff30u) r = t_bx(t, insn, pc);
             else if ((insn & 0x0fff0ff0u) == 0x016f0f10u) r = t_clz(t, insn, pc);
+            else if ((insn & 0x0f900ff0u) == 0x01000050u) r = t_qadd(t, insn, pc);
+            else if ((insn & 0x0f900090u) == 0x01000080u) r = t_dsp_mul(t, insn, pc);
             else if ((insn & 0x90u) == 0x90u) {
                 if ((insn & 0x0f0000f0u) == 0x00000090u) r = t_multiply(t, insn, pc);
                 else r = t_single(t, insn, pc, 1);
@@ -798,21 +855,19 @@ int jit_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, str
     run->last_slow = 0;
     while (n < run->budget) {
         struct block *b = (c->cpsr & ARM_CPSR_T) ? NULL : lookup(c->r[15], env->direct);
-        if (!b) {                    /* no JIT block here (page 0 or Thumb state): interpret one */
+        if (!b) {                    /* no JIT block here: batch Thumb stretches, single-step page 0 */
             struct interp_run one;
             memset(&one, 0, sizeof one);
-            one.budget = 1;
+            one.budget = (c->cpsr & ARM_CPSR_T) ? (run->budget - n) : 1u;
+            one.idle = idle;
+            one.idle_limit = run->idle_limit;
             rc = interp_run(v, c, env, &one);
             if (rc != INTERP_OK) break;
             jit_n_page0 += one.n;
             n += one.n;
-            if (one.last_slow) {
-                idle = 0;
-                if (one.stop) { run->stop = 1; break; }
-            } else if (run->idle_limit && ++idle >= run->idle_limit) {
-                run->stop = 1;
-                break;
-            }
+            idle = one.idle;
+            if (one.last_slow) run->last_slow = 1;
+            if (one.stop) { run->stop = 1; break; }
             continue;
         }
         struct ibc_entry *e = &g_ibc[(c->r[15] >> 2) & (IBC_SIZE - 1)];

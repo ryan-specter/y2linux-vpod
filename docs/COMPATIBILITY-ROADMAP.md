@@ -421,6 +421,88 @@ command writer rather than from a string.
 
 `tools/make-firmware-disk.py` rebuilds that image from the two cached ones.
 
+## The image's own bytes confirm the parse, and name the real mistake
+
+Read straight out of `qemu/Firmware-38.9.0.5` and `classic-disk.img` with `od`,
+so these are the shipped bytes rather than an inference. Every number the
+decompile predicted is present, and the block size is confirmed a third
+independent way.
+
+**The volume header** at image offset `0x100`:
+
+```
+000100 5b68695d 00004000 ...
+```
+
+`0x5B68695D` is `]ih[`, the word compared at `0x806ec88`. The next word, the
+directory offset the parse divides, is **`0x4000`**. With a 4096-byte block,
+`0x4000 / 4096 + 1 = 5` blocks, which puts the directory at image offset
+**`0x5000`** — exactly where it is. With 512-byte sectors the same arithmetic
+gives `0x4200`, where there is nothing. The image's own two fields therefore
+prove the block size without any device run.
+
+**The directory** at `0x5000`, 40-byte entries, all tagged `!ATA`:
+
+| entry | type bytes | `+0x0C` offset | `+0x10` length | `+0x14` | `+0x18` |
+| --- | --- | --- | --- | --- | --- |
+| 0 | `crsr` (`rsrc`) | `0x6000` | `0x5000000` | 0 | `0xE00` |
+| 1 | `soso` (`osos`) | `0x5007000` | `0xA24163` | `0x08000000` | 0 |
+| 2 | `dpua` (`aupd`) | `0x5A2D000` | `0x11C8B3` | `0x08000000` | 0 |
+| 3 | `hsah` (`hash`) | `0x5B4B000` | `0x1000` | 0 | 0 |
+
+`osos`'s `+0x14` is `0x08000000`, the DRAM base this guest actually runs at, and
+its length `0xA24163` matches the 10,632,448-byte `osos-2.0.5.body` in the cache.
+
+**The `+0x18` field is the within-block sector offset, and it lands exactly on
+the volume.** For `rsrc` the parse gives `63 + 0x6000/4096 + 1 = 70`, i.e. disk
+byte `70 * 4096 = 286720`, which is image offset `0x7000` — where the image holds
+zeros. Adding the third out-parameter the decompile found, `[entry+0x18] >> 9`
+= `0xE00 >> 9` = **7** sectors of 512, gives image offset **`0x7E00`**, and that
+is the FAT16 boot sector:
+
+```
+007e00 eb 3c 90 4d 54 4f 4f 4c 33 39 39 ...  >.<.MTOOL399....<
+007e20 ... 49 50 4f 44 52 45 53 4f 55 52 43  >...IPODRESOURC<
+```
+
+Its own BPB declares 512-byte sectors and `0x28000` = 163,840 of them —
+83,886,080 bytes, the same as the entry's `0x5000000` length. So the mount is
+handed a block address plus a 7-sector bias, and a verbatim copy of the image
+satisfies all of it. This is why the image must not be relocated or edited.
+
+**The stock disk's partition table, byte for byte** (offset 446):
+
+```
+80 07 05 01 0c 88 17 05 7e 40 00 00 d6 1a 01 00   entry 0
+00 01 01 00 3f 06 04 01 3f 00 00 00 00 40 00 00   entry 1
+```
+
+Entry 0 is type `0x0c`, start 16510, size 72406. Entry 1 is type **`0x3F`**,
+start **63**, size **16384**. So the scan skips entry 0 and matches entry 1, and
+the firmware partition base is already **block 63** on the stock disk — the
+partition table was never the problem.
+
+### The mistake, finally named: block 63 is ATA LBA 504
+
+Base 63 is a *block* number. The firmware image therefore has to sit at disk byte
+`63 * 4096 = 258048`, which is **ATA LBA 504** — not ATA LBA 63. The earlier
+attempt wrote the image at ATA LBA 63, eight times too low, which is why the
+guest "never read LBA 63": it was never going to. Nothing has ever been present
+where `find_image` looks, so the `]ih[` test at `0x806ec94` has never once had a
+chance to pass, which is consistent with every run recorded above and with the
+registry staying `flag 1, head 0` in all of them.
+
+`tools/make-firmware-disk.py` writes the image at block 63 and
+`tools/check-firmware-disk` asserts a read at the LBA the builder prints.
+
+**Still open, and the one thing a run must answer:** no trace has ever shown a
+command at ATA LBA 504, not even in the stock run where the scan should select
+block 63. Either `find_firmware_partition` returns non-zero before `find_image`
+is called, or the volume-4 mount is not reached in the traced window. Two
+breakpoints settle it: `0x80bba90` (the call into `find_image`) with the return
+value at `0x80bba94`, which is 31 for no partition, 32 for a bad header, 7 for a
+missing type and 0 for success.
+
 ## The guest's disk is a file, and another session's run got further
 
 Two facts from the player, both measured while a different session held the
@@ -581,6 +663,29 @@ whether the time goes to traps, to interpretation, or to the handler. **Not
 verified in this pass:** nothing was executed here, so this correction rests on
 the build file, the format string and the source comments cited above, plus the
 status line recorded in the journal — not on a run.
+
+### Resolved root causes from live `/data/podium/run/runner.log` (2026-12-10)
+
+Inspection of the live `runner.log` and disassembly established why both Classic
+firmwares stayed in the handler instead of running natively (`handlers 1954–2044 ms`
+per `2000 ms` wall interval while `read` and `step` climbed by millions per
+period):
+
+1. **`s5l8702_update_direct()` left `direct[0]` = `0` when page 0 was unmapped**
+   (`firmware/runner/s5l8702.c`): unlike PP502x (`machine.c`), which marks
+   `0x2000..0xFFFF` direct while leaving `PAGE0_END` (`< 0x2000`) guarded by
+   `jit.c` and `interp.c`, `s5l8702_update_direct()` started `mark_direct()` at
+   `0x10000`, forcing every instruction fetch and every data access inside the
+   mapped 56 KiB IRAM window `0x2000..0xFFFF` through `h_read`/`h_write` and the
+   single-step fallback, resetting `idle = 0` on every iteration.
+2. **Missing ARMv5TE / interwork templates in `firmware/runner/jit.c`**:
+   `reprise.body` uses `SMULxy`/`SMLAxy`/`SMULWy`/`SMLAWy` (3,678 sites, also hot
+   in Rockbox MP3 IMDCT), `BLX <imm>` (1,797 sites) and `QADD`/`QSUB` (1,337 sites)
+   that fell back to `h_step()`, while Thumb code ran with `one.budget = 1`.
+3. **Unconditional `jit_new_epoch()` and 4 MiB static text cap**: `cpu.c`
+   incremented the JIT epoch on every handler entry even when no native code had
+   run between sequential handlers, and `s5l8702.c` capped `jit_static_code()` at
+   `4 MiB` of a `10.2 MiB` Classic body.
 
 **The owner's reports stay firmware-neutral either way.** Navigation is slow in
 RevisionOS, Rockbox *and* PodBox, which share nothing but this layer, so no

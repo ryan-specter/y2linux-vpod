@@ -12,16 +12,33 @@ is not started.
 ## The gate that governs every row
 
 Every visual experience above is guest code. It runs at the speed this layer
-executes it, so the interpreter is the first row and the others are felt
-through it. Measured 2026-12-10:
+executes it, so guest speed is the first row and the others are felt through
+it.
+
+**What the player runs** is the native engine with the Classic backend:
+`tools/build-poc.sh` builds `runner-y2` from `machine.c cpu.c … s5l8702.c`, and
+`machine.c` calls `cpu_run()` when `s5l8702_enabled()` is true. The player's own
+log says so: `runner: S5L8702 cold boot at 08000000 (sp 22020000)`, `cpu: JIT
+on`. `firmware/runner/classic.c` is the separate interpreter-only CLI the host
+runs below use; it is not on the boot path.
+
+Measured on the player, one session (final `st` line of
+`/data/podium/run/runner.log`):
+
+| Field | Value | Meaning |
+| --- | --- | --- |
+| `interp=` | 372,980,402 in `gt=134934 ms` | 2.76 M guest instructions per second |
+| `p0=` | 75,579,467 | 20.3% of them ran one at a time through the fallback |
+| `jit=` | 5,639,547 block runs / 12,518 translations / 5 flushes | translated code is running |
+| `jit: … read/write` | 39,989,859 / 13,201,661 | guest accesses made inside translated code |
+| `cpu: one trap costs` | 5,949 ns | the cost of leaving native code for a device access |
+
+The host figures below are for the CLI, not the player:
 
 | What | Number | How |
 | --- | --- | --- |
-| Player, reprise body | 520,949,486 guest instructions in 183,409 ms (2.84 M per second), 42 presents | `/data/podium/run/runner.log`, `interp=` and `gt=` fields |
-| Player CPU | Cortex-A7, ARMv7-A rev 3, Thumb-2, VFPv4, NEON | `/proc/cpuinfo` on the player, `CPU part 0xc07` |
-| Player, the JIT | **on** (`cpu: JIT on`): 12,511 translated blocks, 5,854,193 block entries and 53.2 M memory operations inside translated code in that session; one trap costs 5,949 ns | `/data/podium/run/runner.log`, the `jit=` and `jit: step/read/write` fields |
-| Host, interpreter, guest RAM on the heap | 427, 452, 426 ms per 20 M instructions | `NOJIT=1 VPOD_NO_DIRECT=1`, three runs |
-| Host, interpreter, guest RAM at its own address | **238, 237, 241 ms** per 20 M instructions (**1.8×**) | `NOJIT=1`, `classic_map_dram` in `firmware/runner/classic.c`, three runs |
+| Host CLI, interpreter, guest RAM on the heap | 427, 452, 426 ms per 20 M instructions | `NOJIT=1 VPOD_NO_DIRECT=1`, three runs |
+| Host CLI, interpreter, guest RAM at its own address | **238, 237, 241 ms** per 20 M instructions (**1.8×**) | `NOJIT=1`, `classic_map_dram` in `firmware/runner/classic.c`, three runs |
 | With instruction fetch also direct | 246 ms in one run | measured, then reverted: it bypassed the fetch instruments, and the suite reported 0 image pages |
 
 The two paths agree on what the guest does and differ by 0.2% in interrupt
@@ -35,40 +52,43 @@ instead of almost every instruction. Nothing else in the run moved.
 access at the same address, and `interp.c` uses that mask for data. A host whose
 address is taken falls back to the heap and behaves exactly as before. The
 project suite passes with it: `tools/test-vpod-classic.sh` → device self-test
-**PASS (99 checks)**, no FAIL line.
+**PASS (99 checks)**, no FAIL line. The player's Classic path gets the same
+mask from `s5l8702_update_direct()`, not from `classic_map_dram()`.
 
 ## No JIT is needed
 
 The guest is an ARM926EJ-S and the player's core is a Cortex-A7
 (`docs/CLASSIC-6G.md` line 22 for the guest, `/proc/cpuinfo` `CPU part 0xc07`
-for the core), so the guest's user-mode code runs on the player as written. The
-exceptions are narrow and known: privileged code (CP15, cache maintenance,
-exception entry) must always be trapped, and a trap layer also has to answer for
-anything the newer core refuses, such as a v5 `SWP` under the multiprocessing
-extension. A JIT is therefore not the road to speed. The road is the one the
-Video machine already takes: `firmware/runner/cpu.c` runs guest code **natively
-in this process** and traps
-only what the host cannot do: a device-register access (SIGSEGV, SIGBUS), a
-privileged instruction or semihosting call (SIGILL, the loader having replaced
-each with a trap word), and a 1 ms timer tick for interrupts.
+for the core), so the guest's user-mode code runs on the player as written.
+What must be trapped is privileged code (CP15, cache maintenance, exception
+entry) and anything the newer core refuses, such as a v5 `SWP` under the
+multiprocessing extension or the v5 rotation of an unaligned load. `cpu.c`
+already draws that line: SIGSEGV and SIGBUS for a device register, SIGILL for a
+privileged instruction the loader replaced with a trap word, and a 1 ms timer
+for interrupts.
 
-The JIT in `firmware/runner/jit.c` exists because the runner may interpret
-instead, and it is not an x86-64 translator: `jit.h` line 1 says "ARM host
-only" and `jit.c` emits ARM words (`emit()`, `0xe92d4ff8` = `push {r3-r11,
-lr}`). On the player it is on and busy. What it cannot do is remove the
-translation step, and the counters show that speed has not come from it: the
-interpreter still advances 2.84 M guest instructions per second in the same
-session the JIT ran.
+The JIT in `firmware/runner/jit.c` is not a translator for a foreign host
+either: `jit.h` line 1 says "ARM host only" and `jit.c` emits ARM words
+(`emit()`, `0xe92d4ff8` = `push {r3-r11, lr}`). It exists to cover the stretches
+the runner cannot hand to the core, and on the player it is on and busy.
 
-**Next step here:** move the Classic machine onto `cpu.c`'s execution model
-instead of writing an ARM translation cache. `classic_map_dram()` above is
-already the memory half: guest data at the address the guest uses, so a guest
-access is a host access. The missing half is the trap: leave the device windows
-out of guest DRAM, decode the faulting access, and hand it to the same `dev_*`
-handlers. `cpu.c` is the worked example, and the measured 5,949 ns trap cost
-bounds how many device accesses per second the player can take. Gate it with a
-differential run against the interpreter: same image, same instruction budget,
-digest of guest DRAM.
+**The gate is page 0.** The log reads `s5l8702: page 0 not mappable (Invalid
+argument); page 0 runs interpreted`, and `p0=75,579,467`: `is_direct()`
+(`jit.c:695`) refuses a block below `PAGE0_END` unless `mach_page0()`, so every
+guest instruction in `0..0x2000` single-steps through the interpreter, about a
+fifth of the session. A probe on the player (2026-12-10) shows why: with
+`mmap_min_addr=0` and uid 0, every `MAP_FIXED` at `0x0` and at `0x1000` returns
+EINVAL, anonymous or file-backed, read-write or read-write-execute, while a
+mapping at `0x2000` succeeds. This kernel refuses the first two pages.
+
+**Next step here:** compile page-0 blocks from the IRAM alias, which the JIT
+already knows. `code_base()` (`jit.c:703`) reads a page-0 block at
+`pc + interp_env.page0_alias`, and `s5l8702_exec_alias()` returns
+`S5L_IRAM_BASE + pc` for `pc < 0x2000` whenever page 0 is not mapped. What stops
+it today is the code gate: `is_direct()` is asked before `code_base()`. Change
+the code gate to `code_base()` and leave the data gate alone, then re-run the
+same work on the player and compare `p0=`, `interp=` and `gt=`. Do not describe
+a frame rate until that run exists.
 
 ## The rows
 

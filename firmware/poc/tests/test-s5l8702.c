@@ -212,12 +212,65 @@ int main(void) {
     s5l8702_mem_write(0x3c200004u, 4, 1u);
     assert(s5l8702_irq_pending() == 0);
 
-    /* 6. Hold switch PMU 0x87 / GPIO pin 86 independence + battery ADC + deferred I2C0 IRQ 21 */
-    uint32_t g144 = 0;
+    /* 6. Hold switch PMU 0x85/0x87 + EIC group 3 (VIC0 line 3) + Standby wakeup */
+    uint8_t dummy_direct[1u << 16];
+    s5l8702_update_direct(dummy_direct, 0);
+    assert(dummy_direct[0] == 1u);                     /* IRAM [0x2000..0xFFFF] stays direct even without page 0 */
+
+    s5l8702_mem_write(0x38e00014u, 4, 0xffffffffu);    /* clear VIC0 enables */
+    s5l8702_mem_write(0x38e00010u, 4, (1u << 3) | (1u << 21)); /* enable VIC0 line 3 (EIC) & 21 (I2C0) */
+    s5l8702_mem_write(0x39a000ccu, 4, 1u << 3);        /* enable EIC pin 123 (group 3, reg 3, bit 3) */
+    uint32_t g144 = 0, eic_pend = 0;
     s5l8702_set_hold(1);
     s5l8702_mem_read(0x3cf00144u, 4, &g144);
     assert((g144 >> 6) & 1u);                         /* pin 86 media-present stays independent */
+    assert(s5l8702_irq_pending() == 1 && s5l8702_irq_line() == 3);
+    s5l8702_mem_read(0x39a000acu, 4, &eic_pend);
+    assert((eic_pend & (1u << 3)) != 0u);
+    s5l8702_mem_write(0x39a000acu, 4, 1u << 3);        /* W1C clears pending EIC bit and drops VIC0 line 3 */
+    assert(s5l8702_irq_pending() == 0);
+    /* Verify PMU 0x87 == 0x00 and PMU 0x85 == 0x02 (clear-on-read) via I2C0 read */
+    s5l8702_mem_write(0x3c60000cu, 4, 0x73u << 1);
+    s5l8702_mem_write(0x3c600004u, 4, 0xf0u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c60000cu, 4, 0x85u);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c60000cu, 4, (0x73u << 1) | 1u);
+    s5l8702_mem_write(0x3c600004u, 4, 0xb0u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c600000u, 4, 0x114u);        /* ACK off -> last read byte */
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    uint32_t pmu85 = 0;
+    s5l8702_mem_read(0x3c60000cu, 4, &pmu85);
+    assert((pmu85 & 0xffu) == 0x02u);                  /* hold change flag in INT6 */
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c600004u, 4, 0x90u);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
+
     s5l8702_set_hold(0);
+    s5l8702_mem_write(0x39a000acu, 4, 1u << 3);        /* clear hold-off EIC edge */
+    /* Masked-wheel WFI standby wakeup via EIC line 3 */
+    struct arm_cpu wfi_cpu;
+    memset(&wfi_cpu, 0, sizeof wfi_cpu);
+    s5l8702_mem_write(0x38e00014u, 4, 0xffffffffu);
+    s5l8702_mem_write(0x38e00010u, 4, (1u << 3) | (1u << 19));
+    assert(s5l8702_cp15_op(NULL, &wfi_cpu, 0xee070f90u) == 1); /* WFI */
+    assert(s5l8702_sleeping() == 1);
+    s5l8702_wheel_key('M');
+    s5l8702_wheel_key('m');
+    assert(s5l8702_sleeping() == 0);
+    assert(s5l8702_irq_pending() == 1 && s5l8702_irq_line() == 3);
+    s5l8702_mem_write(0x39a000acu, 4, 1u << 3);
+    s5l8702_mem_write(0x38e00014u, 4, 0xffffffffu);
+    /* Clear IRQ_WHEEL FIFO left from 'M' so subsequent I2C tests remain isolated */
+    s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+    s5l8702_mem_write(0x3c200014u, 4, 7u);
+    /* Restore VIC0 IRQ 21 enable */
+    s5l8702_mem_write(0x38e00010u, 4, 1u << 21);
 
     /* Battery telemetry message updates PMU ADC 0x55/0x57 & MBCS1 0x4b */
     const char *batt_msg = "%050c";

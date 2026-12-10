@@ -545,12 +545,13 @@ static void mark_direct(uint8_t *direct, uint32_t start, uint32_t size) {
 }
 
 void s5l8702_update_direct(uint8_t *direct, int page0_mapped) {
+    (void)page0_mapped;
     memset(direct, 0, 1u << 16);
-    if (page0_mapped) mark_direct(direct, 0x0u, S5L_IRAM_SIZE);
-    /* Page 0 [0..0x2000) stays un-direct'd when page0_mapped == 0 so bus accesses
-     * go to iram[] safely, while direct accesses above 64 KiB (IRAM 0x10000..0x3ffff)
-     * run natively. */
-    mark_direct(direct, 0x10000u, S5L_IRAM_SIZE - 0x10000u);
+    /* IRAM [0x2000, 0x40000) is always mmap'd at VA 0x2000..0x3ffff even when
+     * mmap_min_addr denies page 0 (< 0x2000). Mark the whole 256 KiB IRAM window
+     * direct; jit.c (is_direct/emit_check) and interp.c (is_direct) separately
+     * guard [0, PAGE0_END) whenever page 0 is not mapped. */
+    mark_direct(direct, 0x0u, S5L_IRAM_SIZE);
     mark_direct(direct, S5L_DRAM_BASE, s5l.dram_size);
     mark_direct(direct, S5L_DRAM_UNCACHED48, s5l.dram_size);
     mark_direct(direct, S5L_DRAM_UNCACHED88, s5l.dram_size);
@@ -832,14 +833,14 @@ static void peripheral_reset(void) {
     s5l.i2s_bytes_per_sec = I2S_BYTES_PER_SEC;
     s5l.rng_state = 0x13572468u;
     /* Default ClickWheel gesture: 8 ring units (4-unit touch settle plus
-     * 4-unit scroll detent) sent 2 units per packet, 8 ms apart, followed by
-     * an 80 ms lift pause. Front-ends override WHEEL_UNITS/WHEEL_LIFT_US per
+     * 4-unit scroll detent) sent 2 units per packet, 4 ms apart, followed by
+     * a 30 ms lift pause. Front-ends override WHEEL_UNITS/WHEEL_LIFT_US per
      * guest contract (e.g. 4 units / 20 ms for quarter-turn drivers). */
     s5l.wheel_cfg_units = read_env_u32("WHEEL_UNITS", 8u);
     s5l.wheel_cfg_packet = read_env_u32("WHEEL_PACKET", 2u);
     if (!s5l.wheel_cfg_packet) s5l.wheel_cfg_packet = 1u;
-    s5l.wheel_cfg_step_us = read_env_u32("WHEEL_STEP_US", 8000u);
-    s5l.wheel_cfg_lift_us = read_env_u32("WHEEL_LIFT_US", 80000u);
+    s5l.wheel_cfg_step_us = read_env_u32("WHEEL_STEP_US", 4000u);
+    s5l.wheel_cfg_lift_us = read_env_u32("WHEEL_LIFT_US", 30000u);
     s5l.trace = getenv("VPOD_TRACE") != NULL;
 }
 
@@ -931,8 +932,7 @@ int s5l8702_load_image(const char *path, struct arm_cpu *cpu) {
             patched += priv_patch((uint32_t *)(s5l.dram + cfw_off), tail / 4);
 
         /* Mark immutable guest text and extension payload static to skip per-epoch memcmp. */
-        uint32_t text_end = main_len < 0x00400000u ? (uint32_t)(main_len & ~3u) : 0x00400000u;
-        jit_static_code(S5L_DRAM_BASE, S5L_DRAM_BASE + text_end);
+        jit_static_code(S5L_DRAM_BASE, S5L_DRAM_BASE + (uint32_t)(main_len & ~3u));
         if (tail > 0 && cfw_off + tail <= s5l.dram_size)
             jit_static_code(CFW_PAYLOAD_LOAD_ADDR, CFW_PAYLOAD_LOAD_ADDR + (uint32_t)(tail & ~3u));
 
@@ -964,6 +964,17 @@ static void vic_raise(int which, int src, int level) {
     if (level) s5l.vic_raw[which] |= mask;
     else       s5l.vic_raw[which] &= ~mask;
     vic_update_levels();
+}
+
+/* Propagate enabled pending EIC external interrupt groups 0..3 onto VIC0 lines 0..3.
+ * Register index follows `r = 6 - group` with pending at +0xA0+4*r and enable at +0xC0+4*r. */
+static void eic_update_levels(void) {
+    for (uint32_t g = 0; g < 4u; g++) {
+        uint32_t r = 6u - g;
+        uint32_t pend = s5l.eic[(0x0a0u + 4u * r) / 4u];
+        uint32_t en   = s5l.eic[(0x0c0u + 4u * r) / 4u];
+        vic_raise(0, (int)g, (pend & en) != 0u);
+    }
 }
 
 int s5l8702_irq_pending(void) {
@@ -1010,11 +1021,22 @@ int s5l8702_audio_active(void) {
 }
 
 void s5l8702_set_hold(int on) {
-    /* Hold switch is exposed to firmware via PCF50635 GPIOSTAT (0x87 bit 1,
-     * active low) and GPIO +0x1c4 bit 7; never overwrite pin 86 (media present). */
-    s5l.hold_on = on ? 1 : 0;
+    /* Hold switch state is exposed via PCF50635 GPIOSTAT (0x87 bit 1, active
+     * low) and GPIO +0x1c4 bit 7, while transitions latch PMU INT6 (0x85 bit 1)
+     * and S5L8702 EIC pin 123 (group 3, reg 3, bit 3 -> VIC0 line 3). Never
+     * overwrite PDAT10 bit 6 (+0x144, pin 86). */
+    int next = on ? 1 : 0;
+    int changed = (s5l.hold_on != next);
+    s5l.hold_on = next;
     if (s5l.hold_on) s5l.gpio[0x1c4 / 4] &= ~(1u << 7);
     else             s5l.gpio[0x1c4 / 4] |= (1u << 7);
+    if (changed) {
+        s5l.pmu[0x85] |= 0x02u;
+        if (!(s5l.pmu[0x86] & 0x02u)) {
+            s5l.eic[0x0acu / 4u] |= (1u << 3);
+            eic_update_levels();
+        }
+    }
 }
 
 void s5l8702_irq_report(void) {
@@ -1900,6 +1922,21 @@ static void wheel_start_gesture(int dir, uint64_t now) {
     wheel_emit(wheel_pkt_val());
 }
 
+/* Wake standby WFI when a user input arrives while IRQ_WHEEL is masked in VIC0. */
+static void wheel_wake_standby(void) {
+    if (!s5l.wfi_sleeping) return;
+    if ((s5l.vic[0].intenable & (1u << IRQ_WHEEL)) == 0u) {
+        if ((s5l.vic[0].intenable & 1u) && s5l.eic[0x0d8u / 4u]) {
+            s5l.eic[0x0b8u / 4u] |= s5l.eic[0x0d8u / 4u];
+            eic_update_levels();
+        } else if (s5l.vic[0].intenable & (1u << 3)) {
+            s5l.eic[0x0acu / 4u] |= (1u << 3);
+            eic_update_levels();
+        }
+    }
+    s5l.wfi_sleeping = 0;
+}
+
 /* Inject one control byte from the podium front end or e2e test harness. */
 void s5l8702_wheel_key(char ch) {
     uint64_t now = cpu_guest_time_us();
@@ -1910,6 +1947,7 @@ void s5l8702_wheel_key(char ch) {
     if (ch == 'H' || ch == 'L' || ch == 'U') {
         s5l8702_set_hold(ch == 'H' ? !s5l.hold_on : (ch == 'L'));
         wheel_emit(wheel_pkt_val());
+        wheel_wake_standby();
         return;
     }
     if (ch == 'T') {
@@ -1917,6 +1955,7 @@ void s5l8702_wheel_key(char ch) {
         s5l.wheel_move = 0;
         s5l.wheel_next_us = now + s5l.wheel_cfg_lift_us;
         wheel_emit(wheel_pkt_val());
+        wheel_wake_standby();
         return;
     }
     if (ch == 'e' || ch == 'q') {
@@ -1925,6 +1964,7 @@ void s5l8702_wheel_key(char ch) {
             s5l.wheel_queue += dir;
         else
             wheel_start_gesture(dir, now);
+        wheel_wake_standby();
         return;
     }
     if (hbit) {
@@ -1935,6 +1975,7 @@ void s5l8702_wheel_key(char ch) {
                 s5l.wheel_release_at = now + MIN_WHEEL_PRESS_US;
                 wheel_sync_buttons();
             }
+            wheel_wake_standby();
         } else if (s5l.wheel_held & hbit) {
             s5l.wheel_release_wait |= hbit;
             wheel_try_release(now);
@@ -1952,6 +1993,7 @@ void s5l8702_wheel_key(char ch) {
     if (cbit) {
         s5l.wheel_clicks |= cbit;
         wheel_sync_buttons();
+        wheel_wake_standby();
     }
 }
 
@@ -2982,7 +3024,15 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
     }
     if (a - EIC_BASE < EIC_SIZE) {
         uint32_t o = (a - EIC_BASE) / 4u;
-        if (o < sizeof s5l.eic / 4u) s5l.eic[o] = val;
+        if (o >= 0x0a0u / 4u && o < 0x0c0u / 4u) {
+            /* EIC pending registers (0x0A0..0x0BC): write-1-to-clear. */
+            s5l.eic[o] &= ~val;
+            eic_update_levels();
+        } else if (o < sizeof s5l.eic / 4u) {
+            s5l.eic[o] = val;
+            if (o >= 0x0c0u / 4u && o < 0x0e0u / 4u)
+                eic_update_levels();
+        }
         return 0;
     }
     if (a - UPHY_BASE < UPHY_SIZE) {
