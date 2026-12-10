@@ -1905,8 +1905,10 @@ static void ata_command(struct classic *c, uint32_t cmd)
         /* The pc that issued the command is what identifies the caller: the
          * firmware reads several volumes and the lba alone does not say which
          * one it meant. */
-        fprintf(stderr, "ata: command %02" PRIx32 " lba %u count %u pc 0x%08" PRIx32 "\n",
-                cmd, c->ata_lba, c->ata_nsec, cur_cpu ? cur_cpu->r[15] : 0u);
+        fprintf(stderr, "ata: command %02" PRIx32 " lba %u count %u pc 0x%08" PRIx32
+                " lr 0x%08" PRIx32 " insn %" PRIu64 "\n",
+                cmd, c->ata_lba, c->ata_nsec, cur_cpu ? cur_cpu->r[15] : 0u,
+                cur_cpu ? cur_cpu->r[14] : 0u, c->insn);
     } else if (cmd != 0xec && cmd != 0x20 && cmd != 0x30 && c->trace) {
         fprintf(stderr, "vpod: ata command 0x%02" PRIx32 " lba %u\n", cmd,
                 c->ata_lba);
@@ -2033,6 +2035,14 @@ static uint16_t ata_next_word(struct classic *c)
             c->ata_lba++;
             c->ata_lz = 1;
         }
+        /* The drive interrupts at every sector boundary of a PIO read, not once
+         * per command. The OS block driver writes the next step to 0x38700014
+         * and then waits for that interrupt before it takes the next sector's
+         * words (0x83638b4 -> 0x804bab0). With one latch raised at command
+         * issue, the second wait had nothing to wake it: its 64-sector read of
+         * the volume's first 32 KB ended after one sector and the boot parked
+         * with 63 sectors still pending. */
+        ata_irq_set(c);
     }
     return w;
 }
@@ -2061,7 +2071,9 @@ static uint32_t ata_read_reg(struct classic *c, uint32_t off, int size)
         case ATA_PIO_RDATA: rv = 0xdead0000u; break;
         default: rv = 0; break;
         }
-        fprintf(stderr, "ata: rd +0x%02" PRIx32 " (%d)\n", off, size);
+        fprintf(stderr, "ata: rd +0x%02" PRIx32 " (%d) pc 0x%08" PRIx32 " lr 0x%08" PRIx32 "\n",
+                off, size, cur_cpu ? cur_cpu->r[15] : 0u,
+                cur_cpu ? cur_cpu->r[14] : 0u);
         (void)rv;
     }
 
@@ -2254,6 +2266,10 @@ static void ata_write_reg(struct classic *c, uint32_t off, uint32_t val, int siz
             } else {
                 c->ata_lba++;
             }
+            /* Same contract on a write: one interrupt per sector, so a driver
+             * that waits for it before writing the next sector's words is woken
+             * instead of stalling with the command still in flight. */
+            ata_irq_set(c);
         }
         break;
     }
@@ -4326,6 +4342,17 @@ static int selftest(void)
     }
     check("ata: DRQ is held across the sectors of one read command",
           m.ata_drq == 1 && m.ata_nsec == 7);
+
+    /* A sector boundary re-arms the interrupt latch, not only the command issue:
+     * the OS block driver waits for that interrupt before it takes the next
+     * sector, so one latch per command stalled its 64-sector read after the
+     * first sector. */
+    m.ata_reg[ATA_IRQSTAT / 4] = 0;
+    for (i = 0; i < 256; i++) {
+        (void)ata_read_reg(&m, ATA_PIO_DTR, 2);
+    }
+    check("ata: a sector boundary re-arms the interrupt latch",
+          (m.ata_reg[ATA_IRQSTAT / 4] & 1u) != 0 && m.ata_nsec == 6);
 
     /* The debug probes must read RAM outside DRAM: the boot relocates code into
      * IRAM, and a loop that runs there is invisible to a DRAM-only probe. */

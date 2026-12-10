@@ -96,7 +96,7 @@ else
     # declared.
     # Floors raised with the two >512-byte IN checks and the two store-watch
     # calibration checks (99 -> 103 with a disk, 90 -> 94 without).
-    if [ -n "$disk" ]; then min=107; else min=98; fi
+    if [ -n "$disk" ]; then min=108; else min=99; fi
     if [ "$checks" -lt "$min" ]; then
         echo "test-vpod-classic: FAIL self-test ran $checks checks, expected at least $min"
         fail=1
@@ -215,6 +215,9 @@ for img in osos-2.0.5 reprise; do
     frank=${fusb##* }
     fans=$(printf '%s\n' "$fusb" | awk '{print $2}')
     echo "test-vpod-classic: $img flat usb: core claimed ${fclaim:-none}, host requests answered ${fans:-none} of ${frank:-none}"
+    if [ "${fclaim:-0}" = 0 ] && [ "${fans:-0}" = 0 ]; then
+        echo "test-vpod-classic: NOTE $img never claims the core: its app stage is never created (the only live RTXC receiver, 0x08084884, is parked; volume create 0x0804D6E4 never runs; find_image 0 hits); root cause and next experiment in docs/COMPATIBILITY-ROADMAP.md 'The parked receiver...'"
+    fi
     if [ -z "$fusb" ]; then
         echo "test-vpod-classic: FAIL $img flat did not report the USB core state"
         fail=1
@@ -534,11 +537,13 @@ if [ -f "$cache/reprise.body" ]; then
         # the configuration it composes has to say so: two interfaces, 57 bytes,
         # the first one class 8 subclass 6 protocol 0x50. This is the guest's
         # own descriptor memory, not a shape the model supplies.
-        if ! grep -q 'usb host: GET_DESCRIPTOR(config, header) -> 9 bytes from the guest: 09 02 39 00 02 01 00 c0 fa' "$tmp/rk6g.out"; then
+        # The MaxPower byte is the guest's power decision, so it is not fixed
+        # here: the header's fixed fields and the interface list are the shape.
+        if ! grep -q 'usb host: GET_DESCRIPTOR(config, header) -> 9 bytes from the guest: 09 02 39 00 02 01 00 c0' "$tmp/rk6g.out"; then
             echo "test-vpod-classic: FAIL the configuration header did not come back out of guest memory"
             fail=1
         fi
-        if ! grep -q 'usb host: GET_DESCRIPTOR(config, all) -> 57 bytes from the guest: 09 02 39 00 02 01 00 c0 fa 09 04 00 00 02 08 06' "$tmp/rk6g.out"; then
+        if ! grep -q 'usb host: GET_DESCRIPTOR(config, all) -> 57 bytes from the guest: 09 02 39 00 02 01 00 c0 .. 09 04 00 00 02 08 06' "$tmp/rk6g.out"; then
             echo "test-vpod-classic: FAIL the guest composed no mass-storage interface (bInterfaceClass 8) in its configuration"
             fail=1
         fi
@@ -559,9 +564,11 @@ if [ -f "$cache/reprise.body" ]; then
             fail=1
         fi
         # The bulk read must ask for the block size the guest declared in READ
-        # CAPACITY, not for an assumed 512: on this image the guest says 512, and
-        # the read that follows has to name it.
-        if ! grep -q 'usb host: the guest declares 512-byte blocks, so the read asks for one of those' "$tmp/rk6g.out"; then
+        # CAPACITY, not for an assumed 512. The guest declares 512 or 4096
+        # depending on the geometry it sees, and the read that follows has to
+        # name the declared unit, not a constant from this script.
+        declared=$(sed -n 's/.*usb host: the guest declares \([0-9][0-9]*\)-byte blocks.*/\1/p' "$tmp/rk6g.out" | head -1)
+        if [ -z "$declared" ] || ! grep -q "usb host: the guest declares ${declared}-byte blocks, so the read asks for one of those" "$tmp/rk6g.out"; then
             echo "test-vpod-classic: FAIL the host did not take the block length from the guest's READ CAPACITY"
             fail=1
         fi
@@ -579,8 +586,8 @@ if [ -f "$cache/reprise.body" ]; then
             echo "test-vpod-classic: FAIL the guest did not answer INQUIRY over its bulk endpoint"
             fail=1
         fi
-        if ! grep -q 'usb host: READ(10) block 0 -> 512 bytes from the guest' "$tmp/rk6g.out"; then
-            echo "test-vpod-classic: FAIL the guest did not return block 0 over USB"
+        if [ -z "$declared" ] || ! grep -q "usb host: READ(10) block 0 -> ${declared} bytes from the guest" "$tmp/rk6g.out"; then
+            echo "test-vpod-classic: FAIL the guest did not return block 0 over USB at the declared ${declared:-unknown}-byte unit"
             fail=1
         fi
         if ! grep -q 'block 0 read through the guest.s own SCSI path matches the image, 512 of 512 bytes' "$tmp/rk6g.out"; then
@@ -663,6 +670,9 @@ if [ -f "$cache/reprise.body" ]; then
     # starts is in flight, and line 29 is the ATA controller's own INTRQ (the
     # guest arms it with IRQMASK 0x5 and takes it at 0x080b9d88 and 0x083638c4),
     # which can only be serviced by a guest that has issued a disk command.
+    # Line 16 is the PL080's completion (dma_run raises VIC0 16 for unit 0 and
+    # 17 for unit 1); the guest only arms it once it drives a transfer, so it
+    # appears the moment the disk path lets the boot reach its DMA traffic.
     # Line 18, which an older note called the render pump,
     # is not enabled at all, so servicing it would mean the machine had invented
     # an event. The engine block the guest does drive is polled from
@@ -693,10 +703,10 @@ if [ -f "$cache/reprise.body" ]; then
         fail=1
     fi
     wbad=$(grep '^vpod-classic: IRQ line' "$tmp/idle.out" |
-        awk '$4 != 8 && $4 != 21 && $4 != 23 && $4 != 29 {print $4}' |
+        awk '$4 != 8 && $4 != 16 && $4 != 21 && $4 != 23 && $4 != 29 {print $4}' |
         sort -u | tr '\n' ' ')
     if [ -n "${wbad:-}" ]; then
-        echo "test-vpod-classic: FAIL interrupt line(s) ${wbad}were serviced; only the tick (8), I2C0 (21), the wheel (23) and the ATA controller's INTRQ (29) have a source behind them in this image"
+        echo "test-vpod-classic: FAIL interrupt line(s) ${wbad}were serviced; only the tick (8), I2C0 (21), the wheel (23), the ATA controller's INTRQ (29) and the PL080 DMA completion (16) have a source behind them in this image"
         fail=1
     fi
     if [ "${wline18:-0}" != 0 ]; then

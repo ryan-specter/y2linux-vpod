@@ -22,6 +22,8 @@ ships is a lie in waiting and should be upgraded or deleted.
 | Address | Name | Meaning | Grade | Evidence |
 | --- | --- | --- | --- | --- |
 | `svc #0x123456` | host debug channel | semihosting call: r0 selects the operation, 0x04 writes the NUL-terminated string at r1 to the host's stderr | code | `PRIV_SEMIHOST 0xef123456u` in `firmware/runner/privtrap.h` |
+| `0x083924D8` | Classic interrupt-mask leaf pair | two adjacent leaf functions the kernel locks and drawing code call: irq_restore at 0x083924D8 (msr CPSR_c, r0; mov pc, lr) and irq_disable at 0x083924E0 (mrs r0, CPSR; msr CPSR_c, #0x93; mov pc, lr). They write CPSR_c only (bits 7:0: mode, T, F, I), leaving the condition flags and A alone, and the disable forces SVC with a constant instead of OR-ing the old value. The five words occur exactly once in the body, at file offset 0x39d470 of the 0xAF98-based image | doc | `83924d8: e121f000` in `docs/PV-CLASSIC.md` |
+| `0x0F000880` | paravirtual stubs for the Classic mask pair (PV_CL_RESTORE 0x0F000880, PV_CL_DISABLE 0x0F000900) | the scan anchors on the disable word mrs r0, CPSR and requires all five words of the pair, so a bare msr CPSR_c, r0; mov pc, lr tail is never redirected; both stubs save and restore the caller APSR because the originals write CPSR_c only, and the disable traps on a mode change because a stub cannot swap banked registers | code | `0xe321f093u` in `firmware/runner/pv.c` |
 
 ## Memory-mapped registers
 
@@ -199,6 +201,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `op 0x1B` | START STOP UNIT | LoEj with Start=0 syncs and ejects the LUN and reports the eject to podium-usbd | code | `ejected by host` in `firmware/poc/podium-msc.c` |
 | `op 0x28` | READ(10) | up to 256 blocks per CBW = 2048 guest 64-byte TDs; the ARC model walks 4096 and coalesces 512-byte packets | code | `A host READ(10) of 256 blocks is 131072 bytes.` in `firmware/runner/dev_arc.c` |
 | `op 0x2A` | WRITE(10) | one host OUT transfer spans several packets; the bridge reads the whole CBW length or a short read stalls the guest | code | `WRITE(10) with 8 blocks is 4096 bytes` in `firmware/runner/usb_bridge.c` |
+| `VIC0 line 16` | PL080 DMA controller completion (unit 0) | the controller raises this line when a channel finishes: dma_run sets INTTCSTATUS and calls vic_raise(c, 0, which == 0 ? 16 : 17), so unit 1 is 17 | code | `vic_raise(c, 0, which == 0 ? 16 : 17);` in `firmware/runner/classic.c` |
 
 ## Dock connector contacts
 
