@@ -130,10 +130,10 @@ BUILT = [
     (CACHE / "kmod" / "usb_f_uac1.ko", "data/podium/kmod/usb_f_uac1.ko", 0o644),
     # raw gadget: the guest's own USB controller on the real port (usb_bridge.c)
     (CACHE / "kmod" / "raw_gadget.ko", "data/podium/kmod/raw_gadget.ko", 0o644),
-    # loop: the vPod drive's music volume for Reborn and the desktop; uinput:
     # The eight modules build-modules.sh produces for the guest and desktop;
-    # its usbip-core/usbip-vudc/usbip-host output is not staged by this
-    # installer.
+    # its usbip-core/usbip-vudc/usbip-host output is not staged here.
+    # loop: the vPod drive's music volume for Reborn and the desktop; uinput:
+    # the desktop's wheel pointer.
     (CACHE / "kmod" / "loop.ko", "data/podium/kmod/loop.ko", 0o644),
     # hfsplus loads the UTF-8 table by name at mount; the kernel lacks it.
     (CACHE / "kmod" / "nls_utf8.ko", "data/podium/kmod/nls_utf8.ko", 0o644),
