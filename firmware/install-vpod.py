@@ -131,7 +131,9 @@ BUILT = [
     # raw gadget: the guest's own USB controller on the real port (usb_bridge.c)
     (CACHE / "kmod" / "raw_gadget.ko", "data/podium/kmod/raw_gadget.ko", 0o644),
     # loop: the vPod drive's music volume for Reborn and the desktop; uinput:
-    # the desktop's wheel pointer
+    # The eight modules build-modules.sh produces for the guest and desktop;
+    # its usbip-core/usbip-vudc/usbip-host output is not staged by this
+    # installer.
     (CACHE / "kmod" / "loop.ko", "data/podium/kmod/loop.ko", 0o644),
     # hfsplus loads the UTF-8 table by name at mount; the kernel lacks it.
     (CACHE / "kmod" / "nls_utf8.ko", "data/podium/kmod/nls_utf8.ko", 0o644),
@@ -146,16 +148,17 @@ BUILT = [
 if (POC / "iridium-panel").exists():
     BUILT.append((POC / "iridium-panel", "usr/bin/iridium-panel", 0o755))
 
-# Staged when present, skipped otherwise: the ARM build of yt-dlp that
-# podium-youtube drives (poc/fetch-youtube-tools.sh puts it in the cache).
-# It lives under data/podium so the flash seed installs it on first boot;
-# podium-youtube also checks /data/bin for a hand-installed copy.
+# Staged when present, skipped otherwise.
 OPTIONAL = [
     # fuse + overlay never load on this kernel (backing_file_*/exportfs_* are
     # not built in), so a package does not require them; stage them only when
     # a caller has a matching build to try.
     (CACHE / "kmod" / "fuse.ko", "data/podium/kmod/fuse.ko", 0o644),
     (CACHE / "kmod" / "overlay.ko", "data/podium/kmod/overlay.ko", 0o644),
+    # The ARM build of yt-dlp that podium-youtube drives
+    # (poc/fetch-youtube-tools.sh puts it in the cache). It lives under
+    # data/podium so the flash seed installs it on first boot;
+    # podium-youtube also checks /data/bin for a hand-installed copy.
     (CACHE / "media-tools" / "yt-dlp", "data/podium/bin/yt-dlp", 0o755),
 ]
 

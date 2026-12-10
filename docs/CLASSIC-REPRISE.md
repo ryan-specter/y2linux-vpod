@@ -141,25 +141,25 @@ python3 firmware/make-flash-package.py \
     --out firmware/.cache/pkg-check --no-zip --no-owner-key
 ```
 
-`build-modules.sh` builds `loop`, `nls_utf8`, `hfsplus`, `uinput`,
-`raw_gadget`, `usb_f_hid`, `usb_f_uac1`, `y2_udebug`, `usbip-core`,
-`usbip-vudc` and `usbip-host` for the release's kernel version, and the package
-requires exactly those (the builder checks every module's vermagic). `fuse.ko`
-and `overlay.ko` are **optional**: they never load on this kernel
-(`backing_file_*`/`exportfs_*` are not built in), so the installer stages them
-only when a caller has a matching build, and a package builds with the
+`build-modules.sh` builds 11 modules for the release's kernel version:
+`loop`, `nls_utf8`, `hfsplus`, `uinput`, `raw_gadget`, `usb_f_hid`,
+`usb_f_uac1`, `y2_udebug`, `usbip-core`, `usbip-vudc` and `usbip-host`. The
+installer stages eight of them and checks each vermagic; the three `usbip`
+modules are built but not staged by the installer. `fuse.ko` and `overlay.ko`
+are **optional** — they never load on this kernel (`backing_file_*`/
+`exportfs_*` are not built in) — so a package builds with the
 `build-modules.sh` output alone.
 
 The package carries the Classic set as a **seed** in `Y2DATA.img`. The guest
 disk that RepriseOS reads is built from that seed with the repo's own tool:
 
 ```sh
-PKG=firmware/.cache/pkg-check/Iridium-1.0.0-beta.9.3.42-r1-first-flash-vpod
+PKG=<the built package folder>
 debugfs -R 'rdump /podium/guest/classic/extensions /tmp/seed-ext' "$PKG/Y2DATA.img"
 CLASSIC_DISK_JSON=1 python3 tools/make-firmware-disk.py /tmp/guest-seed.img \
     --rvx /tmp/seed-ext/extensions
-# The JSON line gives data_offset (95993856 for this size); mdir takes it after @@.
-mdir -i "/tmp/guest-seed.img@@95993856" '::/Reprise/Extensions'
+# The first line is JSON; mdir takes its data_offset after @@.
+mdir -i "/tmp/guest-seed.img@@<data_offset>" '::/Reprise/Extensions'
 ```
 
 The build prints the staged images and writes
