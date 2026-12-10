@@ -2189,6 +2189,16 @@ static void ata_write_reg(struct classic *c, uint32_t off, uint32_t val, int siz
             off_t o = (off_t)c->ata_lba * ATA_SECTOR;
 
             if (c->disk >= 0 && (uint64_t)o + ATA_SECTOR <= c->disk_size) {
+                if (ata_tr()) {
+                    /* What a guest writes is the only way to tell a mounted
+                     * volume's metadata update from a fresh format. */
+                    fprintf(stderr, "ata: write lba %u bytes %02x %02x %02x %02x"
+                            " %02x %02x %02x %02x %s\n", c->ata_lba,
+                            c->ata_out[0], c->ata_out[1], c->ata_out[2],
+                            c->ata_out[3], c->ata_out[4], c->ata_out[5],
+                            c->ata_out[6], c->ata_out[7],
+                            memcmp(c->ata_out, "\xeb", 1) == 0 ? "(boot-jump)" : "");
+                }
                 if (pwrite(c->disk, c->ata_out, ATA_SECTOR, o) != ATA_SECTOR) {
                     fprintf(stderr, "vpod: disk write failed: %s\n",
                             strerror(errno));

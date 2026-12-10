@@ -245,6 +245,28 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-10 Buffy (host runs only; **not deployed, no player restart**):
+  **hazard found before it reached the player: a flat-booted guest that finds
+  something other than a partition table at LBA 0 erases sectors 0..7 instead of
+  reporting an error.** Measured on a copy of the disk image with the firmware
+  image written at LBA 0: the guest reads 64 and 8 sectors there and then writes
+  zeros to LBA 0..7 and 132080 onwards, drawing nothing. Do not put a firmware
+  image at LBA 0 of a drive the player uses, and do not deploy a run that reaches
+  that state.
+  - Same pass, three placements measured for the missing firmware directory that
+    names the resource volume (`rsrc`): firmware at LBA 63 with a matching MBR
+    entry, firmware at LBA 0, and a valid FAT32 volume copied to LBA 131576. In
+    every case the font registry global `0x089d4f2c` ends with `flag 1, head 0`
+    and the guest still calls through the null; the guest never reads LBA 63 and
+    does probe LBA 131576, while this project's media volume is built at 187048,
+    which is why the guest reports no storage.
+  - Instruments added: the disk trace prints the pc that issued each command
+    (every command comes from `0x080b9d84`) and the first eight bytes of every
+    sector written, which is what tells an erase from a metadata update.
+  - Checks: host build clean under `-Wall -Wextra`, `--selftest` passes, docs and
+    the panel capture committed. Nothing was deployed and the player still shows
+    Iridium's launcher.
+
 - 2026-12-08 03:20 Buffy (host build and host tests only; **not deployed, no
   player contact**): **the Rockbox 6G "disk live 30 of 32" residual was an
   instrument fault, not a disk divergence; it now reads 16 of 16, and the

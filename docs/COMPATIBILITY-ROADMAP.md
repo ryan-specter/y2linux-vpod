@@ -174,6 +174,35 @@ volume 4 at the address the OS reads, backed by that FAT16 volume, and check it
 with `VPOD_DUMP_MEM` on the registry global afterwards. Nothing was patched in
 the firmware to do this, and nothing was deployed.
 
+## The directory handoff, three attempts (2026-12-10)
+
+The firmware will not use a font table from its own image, and it does not look
+for the firmware partition where the MBR says it is. Three placements were tried
+on copies of the disk image, each measured with the disk trace (which now prints
+both the issuing pc and the first eight bytes of every sector written):
+
+| placement | what the guest did | registry |
+| --- | --- | --- |
+| firmware image written at LBA 63, MBR entry `type 0 start 63 size 186984`, data volume at 187048 | 12 commands, reads LBA 0 (x3) and 131576 (x2), never LBA 63; 3 panel commands, 8 pixel writes at 120 M | `flag 0` |
+| the same 95,735,808-byte image written at **LBA 0** | 18 commands; reads 64 and 8 sectors at LBA 0, then **writes zeros to LBA 0..7 and 132080..**; no panel output at all | `flag 0` |
+| a valid FAT32 volume copied to LBA 131576 as well as 187048 | reads 8 and 64 sectors at 131576, writes nothing, boot otherwise unchanged | `flag 0` |
+
+The second row is a hazard, not progress: a flat-booted guest that finds
+something other than a partition table at LBA 0 does not report an error, it
+erases sectors 0..7. The player's drive must not be exposed to that path until
+the directory handoff is correct. Nothing was deployed.
+
+The third row answers the owner's storage question from the guest's side: the
+guest probes LBA 131576 for a volume, and the media volume this project builds
+lives at 187048, so the guest reports no storage even when the volume is
+present and valid.
+
+What is still not known: where the volume-mount code gets 131576 from, and where
+it expects the firmware-directory record to live. Both are answered by one
+decompile of the callers of the ATA issue routine at `0x080b9d84`, which is now
+named in every trace line. Until that is done the panic stands, and an image
+patch would be a guess.
+
 ## What blocks the pass, 2026-12-10
 
 The boot cannot be fixed from the outside in this pass, and no build was
