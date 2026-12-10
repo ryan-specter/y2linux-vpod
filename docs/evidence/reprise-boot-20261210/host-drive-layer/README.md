@@ -98,3 +98,50 @@ argument setup and the table `0x82bcdf0`/`0x82bb8ac` index by device number: the
 image needs a device entry there whose blocks are `start + n`, the same way the
 ATA disk's entry is. That is the guest-side record to populate, and no value has
 been forced to fake it in this pass.
+
+## Second pass: the read is skipped before 0x835be00, and the drive table says why
+
+All numbers below are `VPOD_SAMPLE` / `VPOD_PEEK` on a 51.2 M-instruction run of
+the same command.
+
+The image's read entry, `0x82d84f8` (`bl 0x82bcc6c`), prints:
+
+```
+sample pc 0x082d84f8 insn 50598207 r0 00000001 r1 00000000 r2 08b0f3d8 r3 00000001
+sample pc 0x082d84fc insn 50600586 r0 00000001 r1 00000008 ...
+```
+
+So drive 1, LBA 0, buffer `0x08b0f3d8`, one block — and `0x82bcc6c` returns
+**1**, which is why `0x82d84ac` reports success. The first byte of the buffer is
+still `0x00` at `0x82d729c`.
+
+The block reader it forwards to, `0x835be00(drive, lba, buf, count)`, is sampled
+only in the media mount's window (insns 26,067,555 / 26,071,161 / 26,074,100 /
+26,078,760, all `r0 00000000`). **No `0x835be00` sample exists in the image's
+window at 50.6 M**, so the image's request never reaches the block reader: it is
+answered one level above it, in `0x82bcc6c`'s own cache step, and comes back as
+zeros.
+
+The per-drive records that cache step keys on, read out of memory at 51.2 M
+(`[0x08a12d7c]` = `0x08aee060`, 508-byte entries):
+
+| offset | drive 0 (`0x08aee060`) | drive 1 (`0x08aee25c`) |
+|---|---|---|
+| +0x00 | `00000001` | `00000000` |
+| +0x04 | `00000000` | `00000000` |
+| +0x08 | **`444f5049`** (`"IPOD"`) | **`00000000`** |
+| +0x60 | `00000001` | `00000001` |
+| +0x100 | **`80000003`** | `00000000` |
+
+Drive 0 carries the volume identity (`"IPOD"`) and the type word `0x80000003`;
+drive 1's record is empty at those offsets and its refcount has already dropped
+back to 0 after the refused mount.
+
+So the mount is not refused for want of a record — `0x82d71d8(1)` allocates and
+zeroes it — but because nothing ever fills it with a device that can read. The
+image registration (`0x80718e8` -> `0x813f82c`) puts the image in the image
+registry, and the path that fills a drive record with `"IPOD"` and `0x80000003`
+is the physical-disk one. Closing this needs one more measured step: the guest
+routine that writes those two fields for drive 0, called with the image's device.
+
+No value was forced; `firmware/runner/` is unchanged by this pass.

@@ -175,3 +175,12 @@ because no ATA command is issued in the whole window around the mount and the
 cache entry `0x82bcdf0` is always called with device 0, so the image device is
 never passed down. Details and the next probe:
 `docs/evidence/reprise-boot-20261210/host-drive-layer/README.md`.
+
+### Follow-up: why the image's block read returns zeros
+
+`0x82d84f8` shows drive 1 / LBA 0 / one block and `0x82bcc6c` returns 1, yet the
+buffer's first byte is `0x00`. The block reader `0x835be00` is never sampled in
+the image's window, so the read is answered in `0x82bcc6c`'s cache step. The
+per-drive records at `0x08aee060` show drive 0 filled with `"IPOD"` at `+0x08`
+and `0x80000003` at `+0x100`, and drive 1 empty at both. Details in
+`docs/evidence/reprise-boot-20261210/host-drive-layer/README.md`.

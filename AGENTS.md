@@ -6299,3 +6299,29 @@ device entry whose blocks are `start + n`. Nothing was forced to fake it.
 Evidence: `docs/evidence/reprise-boot-20261210/host-drive-layer/README.md`.
 `firmware/.cache/classic/disk-f.img` rebuilt by `tools/make-firmware-disk.py`
 (SHA-256 `0cbd4e91b7e8e6a0…`).
+
+## Handoff - the image's block read never reaches the block reader, and its drive record is empty
+
+Follow-up measurements on the corrected chain (51.2 M instructions, same
+command). `0x82d84f8` prints `r0 00000001 r1 00000000 r2 08b0f3d8 r3 00000001`
+for the image (drive 1, LBA 0, one block) and `0x82bcc6c` returns **1**, so
+`0x82d84ac` reports success while the buffer's first byte is `0x00` at
+`0x82d729c`. `0x835be00` — the block reader — has samples only in the media
+mount's window (26.06-26.08 M, `r0 00000000` each) and **none** at 50.6 M, so the
+image's read is answered in `0x82bcc6c`'s cache step and never asks the drive.
+
+The per-drive records at `[0x08a12d7c]` = `0x08aee060` (508-byte entries), read
+at 51.2 M:
+
+| offset | drive 0 | drive 1 (`0x08aee25c`) |
+|---|---|---|
+| +0x00 | 1 | 0 |
+| +0x08 | `444f5049` ("IPOD") | 0 |
+| +0x60 | 1 | 1 |
+| +0x100 | `80000003` | 0 |
+
+The mount allocates and zeroes drive 1's record; nothing fills it with a device
+that can read. Which routine writes `"IPOD"` and `0x80000003` for drive 0 is the
+next measured step, and it is the value the image path needs. Nothing forced.
+
+Evidence: `docs/evidence/reprise-boot-20261210/host-drive-layer/README.md`.
