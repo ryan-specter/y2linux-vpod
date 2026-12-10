@@ -1,8 +1,9 @@
 # The player's panel after the RepriseOS run stopped, 2026-12-10
 
 `launcher.png` — md5 `5965b9f60eb0ee69d365c1af5da0d0d0`, 480x360, taken from
-`/dev/fb0` over Wi-Fi SSH at 14:55 with `tools/panel-shot` (the `/tmp` original
-was `/tmp/y2-now.png`).
+`/dev/fb0` over Wi-Fi SSH at 14:55 with `tools/panel-shot`. The temporary
+original was the only picture in `/tmp` at the time and this copy keeps it
+byte-identical.
 
 ## What it shows
 
