@@ -19,8 +19,9 @@ it.
 `tools/build-poc.sh` builds `runner-y2` from `machine.c cpu.c … s5l8702.c`, and
 `machine.c` calls `cpu_run()` when `s5l8702_enabled()` is true. The player's own
 log says so: `runner: S5L8702 cold boot at 08000000 (sp 22020000)`, `cpu: JIT
-on`. `firmware/runner/classic.c` is the separate interpreter-only CLI the host
-runs below use; it is not on the boot path.
+on`. The host figures below were measured on the standalone bring-up CLI that
+was deleted on 2026-12-10; the one Classic machine is `s5l8702.c`, and the live
+UI gate is `tools/test-classic-ui`.
 
 An earlier session with the installed runner (`md5 c2bd412d0a3d105f57299c86a6df3b03`,
 134 s) read 372,980,402 guest instructions in 134,934 ms with `p0=75,579,467`
@@ -32,7 +33,7 @@ The host figures below are for the CLI, not the player:
 | What | Number | How |
 | --- | --- | --- |
 | Host CLI, interpreter, guest RAM on the heap | 427, 452, 426 ms per 20 M instructions | `NOJIT=1 VPOD_NO_DIRECT=1`, three runs |
-| Host CLI, interpreter, guest RAM at its own address | **238, 237, 241 ms** per 20 M instructions (**1.8×**) | `NOJIT=1`, `classic_map_dram` in `firmware/runner/classic.c`, three runs |
+| Host CLI, interpreter, guest RAM at its own address | **238, 237, 241 ms** per 20 M instructions (**1.8×**) | `NOJIT=1`, the deleted CLI's direct DRAM map, three runs |
 | With instruction fetch also direct | 246 ms in one run | measured, then reverted: it bypassed the fetch instruments, and the suite reported 0 image pages |
 
 The two paths agree on what the guest does and differ by 0.2% in interrupt
@@ -42,12 +43,11 @@ is the slice boundary: a slow write used to end an interpreter slice, and a
 direct write does not, so interrupts arrive at a 4096-instruction boundary
 instead of almost every instruction. Nothing else in the run moved.
 
-`classic_map_dram()` maps guest DRAM at `0x08000000` so a guest access is a host
-access at the same address, and `interp.c` uses that mask for data. A host whose
-address is taken falls back to the heap and behaves exactly as before. The
-project suite passes with it: `tools/test-vpod-classic.sh` → device self-test
-**PASS (99 checks)**, no FAIL line. The player's Classic path gets the same
-mask from `s5l8702_update_direct()`, not from `classic_map_dram()`.
+The deleted CLI's direct map put guest DRAM at `0x08000000` so a guest access
+is a host access at the same address, and `interp.c` uses that mask for data. A
+host whose address is taken falls back to the heap and behaves exactly as
+before. The production machine gets the same mask from
+`s5l8702_update_direct()` and passes `tools/test-classic-ui`.
 
 ## Is the JIT needed? Not for the instruction set: it is a 2.35× win, and the crash without it was a bug
 
@@ -108,7 +108,7 @@ not worth 2.35×.
 
 | Experience | In the tree today | What blocks it | Next check |
 | --- | --- | --- | --- |
-| Retail menus and GUI | the retail body boots to its Language screen in the model; its own drawing reaches the panel (`classic.c` `panel_cmd`/`panel_data`, `docs/CLASSIC-6G.md`) | guest speed; the disk handoff that names the resource volume (`docs/COMPATIBILITY-ROADMAP.md`) | panel capture of the main menu on the player, with the run's counters |
+| Retail menus and GUI | the production machine boots the retail body to its Language screen and publishes it through `frameout` (`tools/test-classic-ui`, `docs/CLASSIC-6G.md`) | guest speed; input that reaches the main menu (`docs/CLASSIC-COMPATIBILITY-PLAN.md` M3) | panel capture of the main menu on the player, with the run's counters |
 | Photo slideshow with the slow pan and zoom | not started; the firmware's slideshow is guest code that drives its own scaler | the photo library the guest indexes, and guest speed | `VPOD_COUNT_PC` on the slideshow entry pcs while the guest is given a photo folder; the number must be non-zero before any host-side effect is designed |
 | Games | `docs/GAMES.md` states the bundle layout (`.ipg`, `Manifest.plist`) and the runtime boundary; no loader | the guest's own game runtime pcs are not named yet | the same counting check as the slideshow, with one bundle on the volume |
 | Video | `docs/VIDEO-PIPELINE.md` maps the guest's movie path with file offsets and the host-decode takeover point | the takeover is designed, not built; no movie has played in the model | a movie started in the guest and the panel showing its first decoded frame |

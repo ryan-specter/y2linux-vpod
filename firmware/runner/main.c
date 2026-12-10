@@ -64,6 +64,26 @@ static void allow_page0(void) {
 
 #include "media.h"
 
+/* VPOD_PEEK=addr[,addr...] prints the word at each guest address when the run
+ * stops, whatever stops it. The machine maps guest DRAM at 0x08000000 in this
+ * process, so the firmware's own globals can be read at the end of a boot
+ * without a debugger: it is how a run states what a registry holds instead of
+ * implying it from the picture on the panel. */
+static void peek_guest(void) {
+    const char *env = getenv("VPOD_PEEK");
+    char *copy, *tok;
+
+    if (!env) return;
+    copy = strdup(env);
+    for (tok = strtok(copy, ","); tok; tok = strtok(NULL, ",")) {
+        uint32_t addr = (uint32_t)strtoul(tok, NULL, 0);
+        uint8_t *p = s5l8702_ram_ptr(addr, 4);
+        if (!p) { fprintf(stderr, "peek 0x%08x: outside modelled memory\n", addr); continue; }
+        fprintf(stderr, "peek 0x%08x = 0x%08x\n", addr, *(uint32_t *)(void *)p);
+    }
+    free(copy);
+}
+
 int main(int argc, char **argv) {
     setbuf(stderr, NULL);
     media_init();       /* the movie identity's owner: see media.h */
@@ -161,6 +181,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (runner_load_osos(r, argv[1]) != 0) { perror("runner: load osos"); return 1; }
+    atexit(peek_guest);
     runner_run(r);
     return 0;
 }

@@ -570,10 +570,10 @@ This is the identity a machine in DFU mode has to answer with.
 
 ### What is missing to present anything over USB
 
-The machine has no USB device controller: `classic.c` contains no USB or DFU
-code at all, so these descriptors are recorded but nothing answers them. The
-smallest addition is a `dev_usb_s5l.c` seam beside the other device files,
-holding an endpoint-0 handler that answers the captured identity above
+The production machine serves the DWC2 mass-storage function (`dev_dwc2.c`,
+`usb_classic.c`), but it has no DFU endpoint: these descriptors are recorded
+and nothing answers them. The smallest addition is a DFU endpoint-0 handler on
+the existing device path, answering the captured identity above
 (`05ac:1245`, product 2 `iPod Recovery`, serial 3 `87020000000001`, one
 configuration with interface class 0xFE subclass 1 protocol 2 and no
 endpoints, DFU functional descriptor with `wTransferSize 2048`), plus a

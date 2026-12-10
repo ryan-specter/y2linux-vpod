@@ -249,6 +249,11 @@ corrected: `cc ... | head; echo $?` reported `head`'s status, so an earlier
 in the working tree from a parallel session at 23:20 the same evening, after the
 check above; the gap is closed and the instruments can be extended here.
 
+**Update (2026-12-10, later):** both files were then deleted. The production
+machine is `firmware/runner/s5l8702.c`, the live UI gate is
+`tools/test-classic-ui`, and nothing in this tree builds `vpod-classic`. The
+paragraph above is the record of that session, not a current instruction.
+
 ### Every DMA transfer, printed from the storage layer (2026-12-10)
 
 New opt-in instrument `VPOD_STORE_DUMP=1` in `firmware/runner/s5l8702.c` prints

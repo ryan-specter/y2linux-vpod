@@ -44,7 +44,7 @@ machine headlessly and captures its real frame pipe. That path exists.
 |---|---|---|
 | Boot to the first UI frame | `tools/test-classic-ui` on the production machine: frame 1 is the Language / Welcome screen after about 834–843 M instructions | measured |
 | Storage | The gate builds the firmware disk with `tools/make-firmware-disk.py`; the guest reads the firmware partition and mounts `IPODRESOURC` before the font registry is used | measured by the frame |
-| Image build | `tools/make-firmware-disk.py` writes the 4096-byte layout, firmware block 63, data volume LBA 187048; the LUN reports tag FAT32 | measured |
+| Image build | `tools/make-firmware-disk.py` writes the 4096-byte layout: firmware block 63, stock data volume at LBA 187048 in release builds; the UI gate formats a blank FAT32 volume at the block the MBR names | measured |
 | Game library | `podium-games install DIR` and `make-firmware-disk.py --games DIR` carry `Games_RO` and `IC-Info.sidb`; the guest's own FairPlay decrypts | implemented, no launch |
 | Production display | `s5l8702.c` `disp_compose()` reads five layer descriptors, blends RGB565/ARGB1555/ARGB4444/ARGB8888, and `s5l8702_frame_poll()` sends 320x240 frames through `frameout` | measured: `tools/test-classic-ui` captured the retail Language screen (320x240, 339 sampled / 406 exact colours) |
 | Front end | `podium-emulator.c` reads the frame pipe, applies volume and backlight events to ALSA and sysfs, and plays the guest's PCM | implemented, not measured end to end |
@@ -301,9 +301,11 @@ FairPlay does the decryption. No key extraction.
 2. **The retail app stage may wait on a device the model does not present.**
    The production machine has more devices than the deleted bring-up model;
    measure it before inventing a fix.
-3. **CFW data abort at `0x0817b444`.** With `VPOD_ABORT=1` the CFW body treats
+3. **CFW data abort at `0x0817b444` under `VPOD_ABORT=1`.** The CFW body treats
    a branch word (`0xea000002`) as a structure pointer. The source of that
-   pointer is not identified; do not paper over it with a zero read.
+   pointer is not identified; do not paper over it with a zero read. This is
+   not the M0 boot: the production disk mounts the resource volume and does not
+   take this path, so `VPOD_ABORT` is not enabled by the gate.
 4. **The DISP layer register layout is inferred from the guest's writes.** It
    must be checked against real frames, not only against a self-test pattern.
 5. **The Classic codec and DSP path is only partly modelled.** Audio may need

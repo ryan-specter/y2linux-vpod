@@ -12,8 +12,12 @@ CLASSIC_UI_KEEP=docs/evidence/classic-ui-host tools/test-classic-ui
 ```
 
 The test compiles the runner-y2 source list for the host, builds the firmware
-disk with `tools/make-firmware-disk.py`, starts `tools/frame-capture read` on
-`frames.fifo`, and boots `reprise.body`. It stops at the first present.
+disk with `tools/make-firmware-disk.py --minimal-data`, starts
+`tools/frame-capture read` on `frames.fifo`, and boots the tracked
+`firmware/guest/classic-2.0.5/reprise.bin`. It stops at the first present.
+The 95.7 MB firmware partition is the only input that is not in git; when it
+is absent the command exits 1 and prints the `tools/fetch-classic-firmware`
+commands. It never skips.
 
 | File | md5 | What it is |
 | --- | --- | --- |
@@ -32,8 +36,8 @@ Measured facts:
 
 What it proves: the production DISP compositor and `s5l8702_frame_poll()` send a
 real, non-blank guest frame through `frameout`, and the frame reader accepts it
-at a UI-grade floor. No standalone `classic.c` model and no host-drawn screen is
-in this path.
+at a UI-grade floor. The production machine is the only Classic model, and no
+host-drawn screen is in this path.
 
 What it does not prove: menu navigation (this is the first screen before a key),
 cadence beyond the single frame, audio, volume, brightness application, USB or

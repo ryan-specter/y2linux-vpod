@@ -2483,8 +2483,25 @@ static uint32_t volume_block_bytes(void) {
     return bytes;
 }
 
+/* VPOD_ATA_TRACE=1 logs every transfer the guest asks the drive for: the
+ * direction, the first LBA and the sector count. The guest reads ahead in runs
+ * of up to 64 sectors, so one line can cover several of its own block reads:
+ * a volume whose first sector lies between the line's first and last sector
+ * was read by that command. The trace is capped so a long run cannot flood a
+ * log. */
+static int ata_trace_on = -1, ata_trace_n;
+
+static void ata_trace(const char *how, uint64_t lba, uint32_t n) {
+    if (ata_trace_on < 0) ata_trace_on = getenv("VPOD_ATA_TRACE") != NULL;
+    if (!ata_trace_on || ata_trace_n++ > 4000) return;
+    fprintf(stderr, "ata: %s lba %llu count %u last %llu\n", how,
+            (unsigned long long)lba, (unsigned)n,
+            (unsigned long long)(n ? lba + n - 1 : lba));
+}
+
 /* Read n 512-byte ATA sectors from lba and apply in-RAM RO overlay + ROCKBOX_ROOT exchange. */
 static void s5l_ata_read(uint64_t lba, uint32_t n, uint8_t *buf) {
+    ata_trace("read", lba, n);
     mach_disk_read(lba, n, buf);
     ro_ov_apply(lba, n, buf);
     rb_root_read(lba, n, buf);
@@ -2493,6 +2510,8 @@ static void s5l_ata_read(uint64_t lba, uint32_t n, uint8_t *buf) {
 /* Write n 512-byte ATA sectors to lba after undoing any ROCKBOX_ROOT exchange. */
 static void s5l_ata_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
     uint8_t *copy = NULL;
+
+    ata_trace("write", lba, n);
     const uint8_t *out = rb_root_write(lba, n, buf, &copy);
     if (getenv("DISK_RO_OVERLAY") || mach_disk_write(lba, n, out) < 0)
         ro_ov_store_sectors(lba, n, out);

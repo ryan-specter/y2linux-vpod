@@ -17,7 +17,7 @@ All facts below are observed from those images and our runner diagnostics.
 | Region / Symbol | Address | Size / Meaning | Evidence Source |
 |---|---|---|---|
 | `dram_entry` | `0x08000000` | Initial entry point of flat body; invokes `iram_entry`, zeroes BSS, copies `0xAE48` bytes to IRAM0, and reads cold boot handoff fields (`bootinfo+0xe0` DRAM base + `bootinfo+0xe4` DRAM size). | `osos-2.0.5.body` @ `0x08000000`, `0x22008968` |
-| `SysInfo` / `BOOTINFO` | `0x2203FE00` | Cold boot handoff structure: `+0x84` `HwVr`, `+0xE0` DRAM base, `+0xE4` DRAM size; pointer table at `0x2203FF18` (`"IsyS"`, `0x2203FE00`). | `osos-2.0.5.body` (`0x22003610` / `0x08003618`), `firmware/runner/classic.c` |
+| `SysInfo` / `BOOTINFO` | `0x2203FE00` | Cold boot handoff structure: `+0x84` `HwVr`, `+0xE0` DRAM base, `+0xE4` DRAM size; pointer table at `0x2203FF18` (`"IsyS"`, `0x2203FE00`). | `osos-2.0.5.body` (`0x22003610` / `0x08003618`), `firmware/runner/s5l8702.c` |
 | `OSOS_BSS` boundary | `0x08A23D00..0x08B3B1B0` | Zero-initialized BSS range above `osos-2.0.5.body`. | `osos-2.0.5.body` len `0x00a23d00` |
 | `cfw_payload_entry` | `0x08B3C000` | RepriseOS CFW payload base (`reprise.body[0x00a23d00..0x00a38f44]`, `0x15244` B). Jumps via `pcRam08b3c01c` and calls `0x08b3ecdc`. Without relocating `0x00a23d00..end` to `0x08B3C000`, patched calls jump into zeroed DRAM. | `reprise.body` @ `0x08B3C000` (after relocating file offset `0x00a23d00`) |
 | `task_ctx_restore_wrap` / fill wrapper | `0x0802DCF0` | In `osos-2.0.5.body`, `0x0802DCF0` is `bne 0x0802dd14` inside a stack-argument queue/wait wrapper calling `0x0802b62c`, `0x0802b768`, and `0x0802b928` (adjacent to `0x0802dd44`), not an exception-return context pop. | `osos-2.0.5.body` disassembly `0x0802dcd0..0x0802dd60` |
@@ -115,18 +115,18 @@ Classic path is a load-time call plus table entries, not new machinery.
 **Not implemented.** The session that established the above had no compiler, no
 test runner and no device access, so nothing here was built, run or measured.
 The hooks are specified and their guard words verified against the shipped
-bytes; the code change is deliberately left for a session that can run
-`tools/test-vpod-classic.sh` and `HOOK_STATS=1` to show a hook is on the path
-before any timing claim is made.
+bytes; the code change is deliberately left for a session that can run the
+production UI gate (`tools/test-classic-ui`) and `HOOK_STATS=1` to show a hook
+is on the path before any timing claim is made.
 
 ## 2. S5L8702 MMIO Blocks Verified in RetailOS 2.0.5 & Rockbox 4.0 (`ipod6g`)
 
 | Block | Base Address | Key Registers / Behaviour | Observed Call Sites |
 |---|---|---|---|
 | `MIU` | `0x38100000` | `+0x00` configuration register read-modify-written (`bic #7; orr mode` at `0x082b3460`); reads back last written word. | `osos-2.0.5.body` `0x082b3460` |
-| `PL080 DMAC0/1` | `0x38200000` / `0x38600000` | `0x100 + ch*0x20` channels, terminal count status `+0x04`, IRQ 16 / 17. | `firmware/runner/classic.c`, `rockbox.bin` `dma-s5l8702` |
+| `PL080 DMAC0/1` | `0x38200000` / `0x38600000` | `0x100 + ch*0x20` channels, terminal count status `+0x04`, IRQ 16 / 17. | `firmware/runner/s5l8702.c`, `rockbox.bin` `dma-s5l8702` |
 | `LCD` | `0x38300000` | 16/32-bit TFT command/data registers (`LCD_WCMD +0x04`, `LCD_STATUS +0x1C`, `LCD_WDATA +0x40..+0x5C`, `FR_GO +0x70`); transfers initialized from IRAM `.icode` (`0x0000173c`) in Rockbox. | `rockbox.bin` `0x080b53bc..0x080b54f4`, `0x0807a980` |
-| `ATA` | `0x38700000` | CE-ATA host controller: task file at `+0x54..+0x70`, status/command, IRQ 29. | `firmware/runner/classic.c`, `rockbox.bin` `0x08081860` |
+| `ATA` | `0x38700000` | CE-ATA host controller: task file at `+0x54..+0x70`, status/command, IRQ 29. | `firmware/runner/s5l8702.c`, `rockbox.bin` `0x08081860` |
 | `VIC0` / `VIC1` | `0x38E00000` / `0x38E01000` | PL192 controllers (lines `0..31` / `32..63`), `+0xF00` returns active highest-priority serviced source index (`0..31`, or `32` if none) and retires it on write; `EDGEIC` at `0x38E02000` (`+0x08`/`+0x0C` W1C). | `osos-2.0.5.body` IRAM `0x4e4c..0x4eec`, `rockbox.bin` `0x08000050` |
 | `EIC` | `0x39A00000` | External interrupt status/control read at `+0x8C, +0x98, +0xAC, +0xCC, +0xEC` during startup. | `osos-2.0.5.body` `0x08361fc4` |
 | `WHEEL` | `0x3C200000` | ClickWheel controller: init clears bits `[22,19,18:16,15:0]` of `+0x00`, writes `7` to `+0x14`, `1` to `+0x10`, `240000`/`0x20000` to `+0x08`, sets bits `20..21` of `+0x00`; event/poll writes `0x80000000` + `+0x04 |= 1` and tests bit `3` of `+0x0C`; packet word at `+0x1C`; IRQ 23. | `osos-2.0.5.body` `0x0806dc8c` / `0x08364514`, `rockbox.bin` `0x080781d8` |
@@ -156,7 +156,7 @@ before any timing claim is made.
   - `GamesService_RequestSelectedGameLaunch @ 0x080f6708`
   - `Clock_ReadMicroseconds @ 0x0807bffc`
   - `GameDebug_Printf @ 0x082c0e60`
-  - RepriseOS Radio Hypercall `0x101` (`0xE7F600F5` `UDF` encoding in `firmware/runner/classic.c`, `repriseOS-extensions/extensions/shared/radio.h`)
+  - RepriseOS Radio Hypercall `0x101` (`0xE7F600F5` `UDF` encoding in `repriseOS-extensions/extensions/shared/radio.h`)
 
 ### 3.2 Rockbox 4.0 `ipod6g` (`maps/rockbox.map` + Ghidra verified)
 
