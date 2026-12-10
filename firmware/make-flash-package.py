@@ -609,8 +609,11 @@ def main() -> int:
     # (2026-12-07). The reset boots the images that were just written.
     print("done: rebooting the player into its new system", flush=True)
     try:
-        from mtkclient.Library.DA.mtk_daloader import ShutDownModes
-        mtk.daloader.shutdown(bootmode=ShutDownModes.NORMAL)
+        # ShutDownModes is a nested class inside the download agent's loader,
+        # so it cannot be imported by name; shutdown()'s default is NORMAL (0),
+        # which reboots into the flashed system instead of parking in the
+        # preloader (where the player looks dead and blocks a new handshake).
+        mtk.daloader.shutdown()
     except Exception as err:                 # an older client, or a refused reset
         print(f"reboot command failed ({err}); unplug and press Power", flush=True)
         return 1

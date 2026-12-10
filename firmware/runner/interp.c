@@ -725,30 +725,29 @@ static int exec_thumb16(struct ictx *x, struct vcpu *v, uint16_t op) {
          * unemulated - the first Thumb code this machine runs is the
          * patched-firmware payload above the OS image, and it opened with
          * `ldrb r2,[r1,r3]` (0x5CCA) at 0x08B3CF3C. */
-        {
-                                              
-        unsigned sel = (op >> 9) & 7;                       /* 5000..5fff */
-        int size = (sel == 0 || sel == 4) ? 4 : (sel == 1 || sel == 5) ? 2 : 1;
-        uint32_t addr;
-        int load = sel >= 3, signed_load = sel == 3 || sel == 7;
+        if ((op & 0xf000) == 0x5000) {
+            unsigned sel = (op >> 9) & 7;                   /* 5000..5fff */
+            int size = (sel == 0 || sel == 4) ? 4 : (sel == 1 || sel == 5) ? 2 : 1;
+            uint32_t addr;
+            int load = sel >= 3, signed_load = sel == 3 || sel == 7;
 
-        if (sel == 3 || sel == 7) size = 1;                 /* LDRSB, LDRSH read a byte/word below */
-        if (sel == 7) size = 2;
-        addr = c->r[(op >> 3) & 7] + c->r[(op >> 6) & 7];
-        c->r[15] = pc;
-        if (load) {
-            if (mem_read(x, addr, size, &val)) return INTERP_ERROR;
+            if (sel == 3 || sel == 7) size = 1;             /* LDRSB, LDRSH read a byte/word below */
+            if (sel == 7) size = 2;
+            addr = c->r[(op >> 3) & 7] + c->r[(op >> 6) & 7];
+            c->r[15] = pc;
+            if (load) {
+                if (mem_read(x, addr, size, &val)) return INTERP_ERROR;
+                c->r[15] = T_NEXT;
+                if (signed_load) val = size == 1 ? (uint32_t)(int32_t)(int8_t)val
+                                                : (uint32_t)(int32_t)(int16_t)val;
+                if (rd == 15) load_pc(c, val);
+                else c->r[rd] = val;
+                return INTERP_OK;
+            }
+            if (mem_write(x, addr, size, c->r[rd])) return INTERP_ERROR;
             c->r[15] = T_NEXT;
-            if (signed_load) val = size == 1 ? (uint32_t)(int32_t)(int8_t)val
-                                            : (uint32_t)(int32_t)(int16_t)val;
-            if (rd == 15) load_pc(c, val);
-            else c->r[rd] = val;
             return INTERP_OK;
         }
-        if (mem_write(x, addr, size, c->r[rd])) return INTERP_ERROR;
-        c->r[15] = T_NEXT;
-        return INTERP_OK;
-            }
         return INTERP_STOP;
     case 3:
         /* Formats 11/12 (0x6000..0x7FFF) are LDR/STR with an immediate

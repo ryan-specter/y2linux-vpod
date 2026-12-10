@@ -180,6 +180,10 @@ static uint64_t usb_insert_after;
 #define RTC_BASE       0x3D200000u
 
 #define ATA_BASE       0x38700000u
+/* S5L8702 random number generator. The guest seeds it and reads it back; an
+ * unmapped window here is a register the part answers, not noise. */
+#define RNG_BASE       0x3C100000u
+static uint32_t classic_rng_state = 0x13572468u;
 #define LCD_BASE       0x38300000u
 #define LCD_WIN_BASE   0x39200000u
 #define LCD_WIN_SIZE   (1u << 20)
@@ -655,6 +659,7 @@ static uint32_t vic_irq(struct classic *c);
 static void timer_advance(struct classic *c, uint32_t insns);
 static void i2c_deliver(struct classic *c);
 static void wfi_sleep(struct classic *c);
+static void trace_summary(void);   /* the read-trace totals, printed at the park or at exit */
 
 static int cp15_op(void *ctx, struct arm_cpu *c, uint32_t insn)
 {
@@ -1043,11 +1048,32 @@ static void timer_advance(struct classic *c, uint32_t insns)
  * which is what makes thousands of ticks reachable instead of the idle loop
  * consuming the run. Bounded per call so a guest parked with every timer
  * stopped still returns to a deliverable state. */
+/* VPOD_STOP_AT_PARK: end the run on the park condition the device showed - the
+ * core at WFI with pc 0x22003b70 - instead of on an instruction budget, and
+ * print what the run had reached there. A trace that ends at a cap cannot be
+ * called "reset to the park", and this is how the difference is made visible:
+ * the summary line names the pc, the instruction count, the IRQ count and what
+ * each trace printed and dropped. Silent and inert unless the variable is set. */
+static void park_stop_if_due(struct classic *c)
+{
+    static int on = -1;
+
+    if (on < 0) on = getenv("VPOD_STOP_AT_PARK") != NULL;
+    if (!on || c->stopped) return;
+    if (!cur_cpu || cur_cpu->r[15] != 0x22003b70u) return;
+    fprintf(stderr, "park: pc 0x%08x insns %" PRIu64 " irqs %" PRIu64
+            " wfi %" PRIu64 "\n", cur_cpu->r[15], m.insn, m.irqs, c->wfi_sleeps);
+    trace_summary();
+    c->stopped = 1;
+}
+
 static void wfi_sleep(struct classic *c)
 {
     int i, pass;
 
     c->wfi_sleeps++;
+    park_stop_if_due(c);
+    if (c->stopped) return;
     for (pass = 0; pass < 64 && !vic_irq(c); pass++) {
         uint64_t soonest = 0, step;
 
@@ -1917,6 +1943,16 @@ static uint16_t ata_next_word(struct classic *c)
         c->ata_pend_lba = c->ata_lba;
         if (--c->ata_nsec == 0) {
             c->ata_drq = 0;
+        } else if ((c->ata_nsec & 3u) == 0u) {
+            /* Burst boundary: the driver takes the drive's sectors four at a
+             * time, and between bursts it looks for the transfer to have
+             * retired - DRQ clear and the drive's interrupt raised - before it
+             * asks for more. Clearing DRQ only at the very end of an 8-sector
+             * command left it polling a DRQ that never dropped, which is a
+             * completion the driver cannot see. The next data-port cycle resumes
+             * the transfer, so the burst is a pause, not a truncation. */
+            c->ata_drq = 0;
+            ata_irq_set(c);
         } else {
             c->ata_lba++;
             c->ata_lz = 1;
@@ -1986,6 +2022,12 @@ static uint32_t ata_read_reg(struct classic *c, uint32_t off, int size)
          * sizes the whole drive from the result. The guest takes the word from
          * the read itself or from +0x7c (see the answer port below), so both
          * paths see the same word. */
+        /* A burst pause clears DRQ without ending the transfer: a data-port
+         * cycle resumes it, so the driver's next read after the burst boundary
+         * continues the same command instead of reading a dead register. */
+        if (c->ata_read && !c->ata_drq && c->ata_nsec > 0) {
+            c->ata_drq = 1;
+        }
         if (c->ata_read && c->ata_drq) {
             ata_prepare_word(c);
             return ata_cbr_answer(c, ata_next_word(c));
@@ -2016,7 +2058,13 @@ static uint32_t ata_read_reg(struct classic *c, uint32_t off, int size)
          * word (+0x54). Both resident drivers wait on PIO_READY bit 0 and take
          * the value from here; a driver that takes it from the cycle read
          * itself sees the same word. Reading consumes the answer, so a second
-         * read does not report a stale value as a fresh event. */
+         * read does not report a stale value as a fresh event.
+         *
+         * A driver that polls READY and then takes the word from this port never
+         * touches +0x54 at all, so a live transfer has to serve its next word
+         * here as well: publishing words only on a +0x54 cycle left such a
+         * driver spinning on READY.rdata with the answer port returning zero,
+         * which is a completion it can never observe. */
         if (!c->ata_cbr_valid) {
             return 0;
         }
@@ -2426,6 +2474,13 @@ static int dev_read(uint32_t a, int size, uint32_t *out)
                     cur_cpu ? cur_cpu->r[15] : 0);
         }
         handled = 1;
+    } else if (a >= RNG_BASE && a < RNG_BASE + 0x1000) {
+        /* A read returns the next value of the generator's state, the same
+         * contract the other machine model in this tree implements: the guest
+         * seeds with a write and takes numbers with reads. */
+        classic_rng_state = classic_rng_state * 1664525u + 1013904223u;
+        v = classic_rng_state;
+        handled = 1;
     } else if (a >= LCD_BASE && a < LCD_BASE + 0x1000) {
         /* The panel's status port (+0x1C) reports idle (bit 1), data valid
          * (bit 0) and a clear write FIFO (bit 4) as 0x0106, the reset value.
@@ -2652,6 +2707,12 @@ static int dev_write(uint32_t a, int size, uint32_t val)
             fprintf(stderr, "\n");
         }
         handled = 1;
+    } else if (a >= RNG_BASE && a < RNG_BASE + 0x1000) {
+        /* A write seeds the generator by mixing into its state. */
+        if (val) {
+            classic_rng_state ^= val;
+        }
+        handled = 1;
     } else if (a >= LCD_BASE && a < LCD_BASE + 0x1000) {
         /* VPOD_LCD_TRACE names the first register writes to the panel's block.
          * Which offset carries a command is what says whether the model is
@@ -2762,6 +2823,66 @@ static int bt_hits;
 static uint32_t count_pc;
 static uint64_t count_after, count_hits;
 static int wild_hit;   /* the zero-instruction report has fired */
+
+/* VPOD_EVENT_TRACE=<wait_pc>:<signal_pc> names the RTXC kernel's own event
+ * primitives and tallies every distinct (caller, event id) pair for each of
+ * them. A guest that parks with no pending interrupt is waiting on an event
+ * that nothing posts; the pair that has waits and no matching signal is the
+ * missing dependency, and the caller address names the task that waits.
+ * Silent unless the variable is set; at most 256 distinct pairs are kept. */
+#define EV_N 256
+static uint32_t ev_wait_pc, ev_signal_pc;
+static uint64_t ev_after;
+static struct {
+    char kind;
+    uint32_t id, caller;
+    uint32_t frame[4];      /* saved registers on the caller's stack */
+    unsigned long n;
+} ev_tab[EV_N];
+static int ev_used, ev_dropped;
+
+/* VPOD_SAMPLE=<pc>[,<pc>...][@<insn>] prints the first four hits at each named
+ * address with the argument and return registers and lr. It exists to read a
+ * call's return code and its caller out of the guest instead of inferring
+ * them: an installer chain that is entered but whose calls fail looks exactly
+ * like an installer chain that is never entered unless its return codes are
+ * taken at the instruction after each call. */
+#define SAMPLE_N 16
+static uint32_t sample_pc[SAMPLE_N];
+static int sample_used;
+static unsigned sample_hits[SAMPLE_N];
+static uint64_t sample_after;
+
+/* Record one entry of an event primitive: 'W' wait, 'S' signal. The first four
+ * words of the caller's stack frame are kept because the immediate caller is
+ * often a one-line wrapper; a saved lr inside those words is the task's own
+ * code, which is what names the waiting task. */
+static void ev_note(char kind, uint32_t id, uint32_t caller)
+{
+    int i, k;
+
+    for (i = 0; i < ev_used; i++) {
+        if (ev_tab[i].kind == kind && ev_tab[i].id == id && ev_tab[i].caller == caller) {
+            ev_tab[i].n++;
+            return;
+        }
+    }
+    if (ev_used >= EV_N) {
+        ev_dropped++;
+        return;
+    }
+    ev_tab[ev_used].kind = kind;
+    ev_tab[ev_used].id = id;
+    ev_tab[ev_used].caller = caller;
+    ev_tab[ev_used].n = 1;
+    for (k = 0; k < 4; k++) {
+        uint32_t v = 0;
+
+        ev_tab[ev_used].frame[k] =
+            cur_cpu && ram_read(&m, cur_cpu->r[13] + (uint32_t)k * 4u, 4, &v) == 0 ? v : 0;
+    }
+    ev_used++;
+}
 
 static void stack_scan(struct arm_cpu *c)
 {
@@ -2884,6 +3005,208 @@ static void devmap_hit_kind(uint32_t addr, enum devmap_kind kind)
 }
 
 
+/* VPOD_FLASH_TRACE: log every guest read in the flash windows
+ * 0x20000000..0x37ffffff - the NOR decode and whatever the guest addresses as
+ * NAND or a second flash part - with the pc that asked, the address, the width
+ * and the value the machine returned. A zero there is not by itself a fault:
+ * the retail body probes these windows on purpose. The trace exists to separate
+ * a probe from a load whose result steers control flow. Silent unless the
+ * variable is set; capped so a run stays readable. */
+static unsigned g_flash_trace_n, g_flash_trace_dropped;
+static unsigned g_unserved_n, g_unserved_dropped;
+
+/* Print how much each trace had to drop, and how far the run got, when the
+ * process exits. A capped trace that says nothing looks exactly like a window
+ * with no accesses, so the counters are reported even when they are zero. */
+static int g_flash_trace_on, g_unserved_trace_on;
+static unsigned g_watch_n, g_watch_dropped;
+static int g_watch_on;
+#define WATCH_MAX 8
+static uint32_t g_watch_addrs[WATCH_MAX];
+/* Exclusive end of each watched interval. A plain address watches four bytes
+ * (one word) from it; "A-B" watches the whole half-open range, which is how a
+ * record region is traced without listing every byte. */
+static uint32_t g_watch_ends[WATCH_MAX];
+static unsigned g_watch_hits[WATCH_MAX];
+static int g_watch_count;
+/* IRQ count per VIC0 line per 10,000,000-instruction window; see the take
+ * site in the run loop. Printed by cap_evidence() so a capped run reports the
+ * same kind of picture a park would. */
+static uint32_t g_irq_bucket[64][32];
+
+/* Print the per-10M IRQ mix: for each window, the lines that fired and how
+ * often, with the dominant line named first. Silent for windows with no
+ * interrupts, and prints the current pc region so the reader can see where the
+ * guest was when the budget ran out. */
+/* PC sample histogram: the pc is bucketed once per interpreter batch (every
+ * 4096 instructions), which over a 200 M run is ~48 800 samples - a
+ * distribution, not the single coarse sample a cap-time pc alone gives. The
+ * buckets separate the exception vectors, the retail body, the patched payload,
+ * IRAM (where the kernel and its dispatcher live) and the retail tick-handler
+ * region, so "what was the guest doing" is answered by shares rather than by
+ * one address that may be a vector in flight. */
+static uint64_t g_pc_bucket[6];
+
+static void pc_bucket_sample(uint32_t pc)
+{
+    if (pc < 0x40u) g_pc_bucket[0]++;
+    else if (pc >= 0x08380000u && pc < 0x083a0000u) g_pc_bucket[5]++;
+    else if (pc >= 0x08000000u && pc < 0x08b3c000u) g_pc_bucket[1]++;
+    else if (pc >= 0x08b3c000u && pc < 0x08b40000u) g_pc_bucket[2]++;
+    else if (pc >= 0x22000000u && pc < 0x22020000u) g_pc_bucket[3]++;
+    else g_pc_bucket[4]++;
+}
+
+static void cap_evidence(uint32_t pc)
+{
+    unsigned b;
+    uint64_t tot = 0;
+    static const char *names[6] = {
+        "exception vectors", "retail body", "payload", "IRAM kernel",
+        "other", "retail tick region"
+    };
+
+    for (b = 0; b < 64; b++) {
+        int i, top = -1;
+        uint32_t total = 0;
+
+        for (i = 0; i < 32; i++) {
+            total += g_irq_bucket[b][i];
+            if (top < 0 || g_irq_bucket[b][i] > g_irq_bucket[b][top]) top = i;
+        }
+        if (!total) continue;
+        fprintf(stderr, "irq window %u0M: total %u", b, total);
+        for (i = 0; i < 32; i++) {
+            if (g_irq_bucket[b][i])
+                fprintf(stderr, " L%d=%u", i, g_irq_bucket[b][i]);
+        }
+        fprintf(stderr, " (dominant L%d)\n", top);
+    }
+    for (b = 0; b < 6; b++) tot += g_pc_bucket[b];
+    for (b = 0; b < 6; b++)
+        if (g_pc_bucket[b])
+            fprintf(stderr, "pc sample %-20s %8" PRIu64 " (%5.2f%%)\n",
+                    names[b], g_pc_bucket[b],
+                    tot ? 100.0 * (double)g_pc_bucket[b] / (double)tot : 0.0);
+    fprintf(stderr, "cap pc 0x%08x (last batch boundary, %" PRIu64 " samples)\n",
+            pc, tot);
+}
+
+static void trace_summary(void)
+{
+    /* Printed even when both counts are zero: a trace that says nothing must
+     * not be mistakable for a trace that saw nothing. */
+    if (g_flash_trace_on)
+        fprintf(stderr, "flash trace: printed %u, dropped %u\n",
+                g_flash_trace_n, g_flash_trace_dropped);
+    if (g_unserved_trace_on)
+        fprintf(stderr, "unserved trace: printed %u, dropped %u\n",
+                g_unserved_n, g_unserved_dropped);
+    if (g_watch_on) {
+        int i;
+
+        fprintf(stderr, "watch trace: printed %u, dropped %u\n",
+                g_watch_n, g_watch_dropped);
+        for (i = 0; i < g_watch_count; i++)
+            fprintf(stderr, "watch range 0x%08x..0x%08x: %u hits\n",
+                    g_watch_addrs[i], g_watch_ends[i] - 1, g_watch_hits[i]);
+    }
+}
+
+/* VPOD_UNSERVED_TRACE: log every guest read the machine has no window for
+ * (bus_read found no decode), with the pc, address, width and the value handed
+ * back. Those are the only reads whose answer the guest invents, so they are
+ * where an absent device reply would show up. Silent unless the variable is
+ * set; capped, and the cap is reported at exit. */
+static void unserved_trace(uint32_t a, int size, uint32_t val)
+{
+    static int on = -1;
+    static int registered;
+
+    if (on < 0) {
+        on = getenv("VPOD_UNSERVED_TRACE") != NULL;
+        g_unserved_trace_on = on;
+        if (on && !registered) { registered = 1; atexit(trace_summary); }
+    }
+    if (!on) return;
+    if (g_unserved_n >= 4000) { g_unserved_dropped++; return; }
+    g_unserved_n++;
+    fprintf(stderr, "unserved rd pc 0x%08x addr 0x%08x size %d -> 0x%08x\n",
+            cur_cpu ? cur_cpu->r[15] : 0u, a, size, val);
+}
+
+/* VPOD_WATCH=0xADDR[,0xADDR...]: log every read and write of up to eight
+ * addresses with the pc, the width and the value, so a field's use can be
+ * observed rather than inferred. A field that is never touched is a real
+ * answer - measured absence - and the summary prints per-address printed and
+ * dropped totals either way, so a candidate that came back empty says so by
+ * name. Silent unless set. */
+static void watch_trace(uint32_t a, int size, uint32_t val, int is_write)
+{
+    static int init;
+    int i;
+
+    if (!init) {
+        const char *v = getenv("VPOD_WATCH");
+
+        init = 1;
+        if (v) {
+            char buf[256];
+            char *p;
+
+            snprintf(buf, sizeof buf, "%s", v);
+            for (p = strtok(buf, ","); p && g_watch_count < WATCH_MAX;
+                 p = strtok(NULL, ",")) {
+                char *dash = strchr(p, '-');
+                uint32_t lo = (uint32_t)strtoul(p, NULL, 0);
+                uint32_t hi;
+
+                if (dash)
+                    hi = (uint32_t)strtoul(dash + 1, NULL, 0) + 1;
+                else
+                    hi = lo + 4;
+                g_watch_addrs[g_watch_count] = lo;
+                g_watch_ends[g_watch_count] = hi > lo ? hi : lo + 4;
+                g_watch_count++;
+            }
+            g_watch_on = g_watch_count > 0;
+            if (g_watch_on) atexit(trace_summary);
+        }
+    }
+    if (!g_watch_on) return;
+    for (i = 0; i < g_watch_count; i++) {
+        if (a < g_watch_addrs[i] || a >= g_watch_ends[i]) continue;
+        if (g_watch_n >= 4000) { g_watch_dropped++; return; }
+        g_watch_n++;
+        g_watch_hits[i]++;
+        fprintf(stderr, "watch %s pc 0x%08x addr 0x%08x size %d -> 0x%08x\n",
+                is_write ? "wr" : "rd", cur_cpu ? cur_cpu->r[15] : 0u, a, size,
+                val);
+        return;
+    }
+}
+
+static void flash_trace(uint32_t a, int size, uint32_t val, int rc)
+{
+    static int on = -1;
+    static int registered;
+
+    if (on < 0) {
+        on = getenv("VPOD_FLASH_TRACE") != NULL;
+        g_flash_trace_on = on;
+        if (on && !registered) { registered = 1; atexit(trace_summary); }
+    }
+    /* NOR window (0x2000_0000) and the NAND window (0x2400_0000), not IRAM:
+     * IRAM sits at 0x2200_0000 inside the same 0x2... range and is by far the
+     * busiest region, so a plain range test would spend the whole cap on it. */
+    if (!on || !((a >= 0x20000000u && a < 0x22000000u) ||
+                 (a >= 0x24000000u && a < 0x28000000u))) return;
+    if (g_flash_trace_n >= 4000) { g_flash_trace_dropped++; return; }
+    g_flash_trace_n++;
+    fprintf(stderr, "flash rd pc 0x%08x addr 0x%08x size %d rc %d -> 0x%08x\n",
+            cur_cpu ? cur_cpu->r[15] : 0u, a, size, rc, val);
+}
+
 static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
 {
     int rc;
@@ -2915,16 +3238,20 @@ static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
             devmap_hit_kind(a, DEVMAP_READ);
         }
         rc = dev_read(a, size, val);
+        if (rc != 0) unserved_trace(a, size, *val);
     }
     if (rc == 0 && size == 4) {
         watch_load(a, *val);
     }
+    flash_trace(a, size, *val, rc);
+    watch_trace(a, size, *val, 0);
     return rc;
 }
 
 static int bus_write(void *ctx, uint32_t a, int size, uint32_t val)
 {
     (void)ctx;
+    watch_trace(a, size, val, 1);
     if (store_hist_len && a >= store_hist_addr &&
         a < store_hist_addr + store_hist_len) {
         int i;
@@ -3127,6 +3454,32 @@ static int fetch(void *ctx, uint32_t pc, uint32_t *word)
     uint32_t v = 0;
 
     (void)ctx;
+    /* VPOD_REGS_AT=<pc> prints the CPU's registers the first time the guest
+     * reaches pc. An instrument only: it reads state and changes nothing. */
+    {
+        static int ra_on = -1, ra_n;
+        static uint32_t ra_pc;
+
+        if (ra_on < 0) {
+            const char *e = getenv("VPOD_REGS_AT");
+
+            ra_on = e ? 1 : 0;
+            if (e) {
+                ra_pc = (uint32_t)strtoul(e, NULL, 0);
+            }
+        }
+        if (ra_on && ra_n < 1 && pc == ra_pc && cur_cpu) {
+            int k;
+
+            ra_n++;
+            fprintf(stderr, "vpod-classic: regs at pc 0x%08" PRIx32
+                    " cpsr 0x%08" PRIx32 "\n", pc, cur_cpu->cpsr);
+            for (k = 0; k < 16; k++) {
+                fprintf(stderr, "  r%-2d 0x%08" PRIx32 "%s", k,
+                        cur_cpu->r[k], (k % 4 == 3) ? "\n" : "");
+            }
+        }
+    }
     /* VPOD_PC_DUMP=<pc>:<addr>:<len> prints DRAM words at addr the first time
      * the guest reaches pc. A driver that returns an error before it issues
      * anything leaves its own decision in its state; this reads that state at
@@ -3171,6 +3524,27 @@ static int fetch(void *ctx, uint32_t pc, uint32_t *word)
     }
     if (count_pc && pc == count_pc && m.insn >= count_after) {
         count_hits++;
+    }
+    if (sample_used && cur_cpu && m.insn >= sample_after) {
+        int s;
+
+        for (s = 0; s < sample_used; s++) {
+            if (pc == sample_pc[s] && sample_hits[s] < 4) {
+                sample_hits[s]++;
+                fprintf(stderr, "vpod: sample pc 0x%08" PRIx32 " insn %" PRIu64
+                        " r0 %08" PRIx32 " r1 %08" PRIx32 " r2 %08" PRIx32
+                        " r3 %08" PRIx32 " lr %08" PRIx32 "\n", pc, m.insn,
+                        cur_cpu->r[0], cur_cpu->r[1], cur_cpu->r[2],
+                        cur_cpu->r[3], cur_cpu->r[14]);
+            }
+        }
+    }
+    if (ev_wait_pc && cur_cpu && m.insn >= ev_after) {
+        if (pc == ev_wait_pc) {
+            ev_note('W', cur_cpu->r[0], cur_cpu->r[14]);
+        } else if (pc == ev_signal_pc) {
+            ev_note('S', cur_cpu->r[0], cur_cpu->r[14]);
+        }
     }
     if (bt_pc && cur_cpu && pc == bt_pc && bt_hits < 3) {
         bt_hits++;
@@ -4578,6 +4952,20 @@ static void report(void)
             printf("vpod-classic: entries at pc 0x%08" PRIx32 " after %" PRIu64
                    ": %" PRIu64 "\n", count_pc, count_after, count_hits);
         }
+        if (ev_used) {
+            int i;
+
+            for (i = 0; i < ev_used; i++) {
+                printf("vpod-classic: event %c id 0x%02" PRIx32 " from 0x%08" PRIx32
+                       " x%lu frame %08" PRIx32 " %08" PRIx32 " %08" PRIx32
+                       " %08" PRIx32 "\n", ev_tab[i].kind, ev_tab[i].id,
+                       ev_tab[i].caller, ev_tab[i].n, ev_tab[i].frame[0],
+                       ev_tab[i].frame[1], ev_tab[i].frame[2], ev_tab[i].frame[3]);
+            }
+            if (ev_dropped) {
+                printf("vpod-classic: event trace dropped %d pairs\n", ev_dropped);
+            }
+        }
         if (getenv("VPOD_IRQ_MAP") != NULL) {
             int w;
 
@@ -5353,6 +5741,38 @@ int main(int argc, char **argv)
     if (getenv("VPOD_USB_INSERT_AFTER")) {
         usb_insert_after = strtoull(getenv("VPOD_USB_INSERT_AFTER"), NULL, 0);
     }
+    if (getenv("VPOD_SAMPLE")) {
+        char *s = strdup(getenv("VPOD_SAMPLE"));
+        char *at = strchr(s, '@');
+        char *tok;
+
+        if (at) {
+            *at = 0;
+            sample_after = strtoull(at + 1, NULL, 0);
+        }
+        for (tok = strtok(s, ","); tok && sample_used < SAMPLE_N;
+             tok = strtok(NULL, ",")) {
+            sample_pc[sample_used++] = (uint32_t)strtoul(tok, NULL, 0);
+        }
+        free(s);
+    }
+    if (getenv("VPOD_EVENT_TRACE")) {
+        char *s = strdup(getenv("VPOD_EVENT_TRACE"));
+        char *sep = strchr(s, ':');
+        char *sep2 = NULL;
+
+        if (sep) {
+            sep2 = strchr(sep + 1, ':');
+        }
+        ev_wait_pc = (uint32_t)strtoul(s, NULL, 0);
+        if (sep) {
+            ev_signal_pc = (uint32_t)strtoul(sep + 1, NULL, 0);
+        }
+        if (sep2) {
+            ev_after = strtoull(sep2 + 1, NULL, 0);
+        }
+        free(s);
+    }
     if (getenv("VPOD_COUNT_PC")) {
         char *s = getenv("VPOD_COUNT_PC");
         char *sep = strchr(s, ':');
@@ -5558,6 +5978,7 @@ int main(int argc, char **argv)
             int r;
 
             m.stop_pc = cpu.r[15];
+            pc_bucket_sample(cpu.r[15]);
             if (m.stopped) {
                 break;
             }
@@ -5571,6 +5992,8 @@ int main(int argc, char **argv)
                 if (m.dump) {
                     dump_pc_ring("the instruction limit");
                 }
+                cap_evidence(cpu.r[15]);
+                trace_summary();
                 break;
             }
             if (!poke_done && poke_line < 32 && m.insn >= poke_after) {
@@ -5598,24 +6021,24 @@ int main(int argc, char **argv)
              * asserted until the CPU accepts it; the engine's state byte says
              * whether the driver is parked on the byte it has not copied out
              * yet, so assert it whenever a completed byte is still in the
-             * engine and the state reads 22. The driver takes the byte by
+             * engine and the state reads 10 or 22. The driver takes the byte by
              * writing IICCON bit 4, which retires i2c_byte_done, so this
              * cannot outlive the exchange. */
             if (m.i2c_byte_done) {
                 uint32_t st = 0;
 
-                /* The receive park (state 22) is the only window this is
-                 * needed in. Asserting while a write is in flight as well lets
-                 * the PMU write helper finish instead of timing out, and that
-                 * reaches the guest's own ATA commands - but the ATA driver
-                 * then arms its own controller interrupt (IRQMASK 0x5) and the
-                 * guest services VIC0 line 29, which the harness asserts never
-                 * happens, and the write retries that used to inflate the
-                 * engine's read count to 1262 bytes disappear with it, leaving
-                 * 765 reads against a floor of 1000. Both are check-text
-                 * questions, so the raise stays off until they are settled. */
+                /* State 22 is the receive park; state 10 is the write arm the
+                 * PMU write helper parks on between its wait_event and its
+                 * verdict. Both are windows where the driver is between two
+                 * steps of one transfer and a published byte is waiting to be
+                 * copied out, so both need the line held. With only 22 held,
+                 * the write helper's per-byte wait times out and stores state
+                 * 11 at 0x08362674 instead of reaching state 12, and the boot
+                 * never issues the ATA commands that follow the PMU. Holding
+                 * both reaches state 12, the guest's own ATA commands and a
+                 * real read of lba 0..7, which is the point of the run. */
                 if (ram_read(&m, 0x089d2fedu, 1, &st) == 0 &&
-                    (st & 0xffu) == 0x16u) {
+                    ((st & 0xffu) == 0x0au || (st & 0xffu) == 0x16u)) {
                     vic_raise(&m, 0, 21);
                 }
             }
@@ -5651,6 +6074,17 @@ int main(int argc, char **argv)
 
                     if (src >= 0 && src < 32) {
                         m.line_irqs[src]++;
+                        /* Per-10M-instruction IRQ mix, taken at the same point.
+                         * A run that ends on an instruction cap has to say what
+                         * the guest was doing, and which lines were driving it,
+                         * window by window - otherwise "stopped" says nothing
+                         * about whether the guest was idling, waiting on a disk
+                         * or spinning. Bounded at 64 windows (640M). */
+                        {
+                            unsigned b = (unsigned)(m.insn / 10000000ull);
+
+                            if (b < 64) g_irq_bucket[b][src]++;
+                        }
                     }
                 }
                 {

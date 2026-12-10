@@ -21,11 +21,13 @@ static int g_last_bl = -1;
 static uint32_t g_last_vol_l = 0, g_last_vol_r = 0;
 static uint32_t g_i2s_bytes = 0;
 static uint32_t g_last_frame_w = 0, g_last_frame_h = 0;
+static uint16_t g_last_px[8];
 static int g_poweroff_called = 0, g_reboot_called = 0;
 static int g_jit_flushes = 0;
 static uint8_t g_disk[16384];
 
 void jit_flush(void) { g_jit_flushes++; }
+void jit_static_code(uint32_t lo, uint32_t hi) { (void)lo; (void)hi; }
 
 uint64_t cpu_guest_time_us(void) { return g_test_us; }
 void cpu_clock_poll(void) {}
@@ -45,8 +47,9 @@ int mach_disk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
 }
 void i2s_out(const void *pcm, uint32_t len) { (void)pcm; g_i2s_bytes += len; }
 void frameout_send(const uint8_t *px, uint32_t w, uint32_t h, uint32_t stride, uint32_t bpp) {
-    (void)px; (void)stride; (void)bpp;
+    (void)stride; (void)bpp;
     g_last_frame_w = w; g_last_frame_h = h;
+    if (px && w * h >= 8u) memcpy(g_last_px, px, sizeof g_last_px);
 }
 void frameout_poll(void) {}
 uint32_t dev_access_pc(void) { return 0; }
@@ -108,11 +111,18 @@ int main(void) {
     s5l8702_mem_write(0x38300004u, 4, 0x2bu);
     s5l8702_mem_write(0x38300040u, 4, 0xef000000u);    /* y0=0, y1=239 */
     s5l8702_mem_write(0x38300004u, 4, 0x2cu);
-    s5l8702_mem_write(0x38300040u, 2, 0xf800u);
+    s5l8702_mem_write(0x38300000u, 4, 0x80000da8u);    /* LCDCON[20]=0: packed 2 pixels / 32-bit write */
+    s5l8702_mem_write(0x38300040u, 4, 0x22221111u);
+    s5l8702_mem_write(0x38300000u, 4, 0x80100db1u);    /* LCDCON[20]=1: 1 pixel / 32-bit write */
+    s5l8702_mem_write(0x38300040u, 4, 0x00003333u);
+    s5l8702_mem_write(0x38300040u, 4, 0x00004444u);
+    s5l8702_mem_write(0x38300000u, 4, 0x80000da8u);    /* restore packed mode */
     g_test_us += 20000ull;
     s5l8702_frame_poll(g_test_us);
     assert(g_last_frame_w == 320 && g_last_frame_h == 240 && g_frame_presented == 1);
     assert(s5l8702_presents() == 1);
+    assert(g_last_px[0] == 0x1111u && g_last_px[1] == 0x2222u &&
+           g_last_px[2] == 0x3333u && g_last_px[3] == 0x4444u);
 
     /* 5. ClickWheel IRQ 23, hold/click separation, scroll spacing, and TX decoding */
     s5l8702_mem_write(0x38e00010u, 4, 1u << 23);
@@ -132,21 +142,55 @@ int main(void) {
     assert((wpkt & 0x80001fffu) == 0x8000001au);
     assert(s5l8702_irq_pending() == 0);
 
-    /* Scrollwheel ('e' -> touch packet + 4 units reaching delta=4) */
+    /* Scrollwheel ('e' -> touch anchor + 4x 2-unit packets -> lift, queued 2nd 'e', and reverse 'q') */
     s5l8702_wheel_key('e');
     s5l8702_mem_read(0x3c200018u, 4, &wpkt);
-    assert((wpkt & 0x407f00ffu) == 0x4000001au);       /* stationary touch anchor first */
-    for (int i = 0; i < 4; i++) {
-        g_test_us += 16000ull;
+    assert((wpkt & 0x407f00ffu) == 0x4000001au);       /* stationary touch anchor first (pos=0, touch=1) */
+    s5l8702_wheel_key('e');                            /* second 'e' queues cleanly behind active gesture */
+    assert(s5l8702_irq_pending() == 0);
+    for (int i = 1; i <= 4; i++) {
+        g_test_us += 8500ull;
         s5l8702_wheel_poll(g_test_us);
-    }
-    for (int i = 0; i < 4; i++)
         s5l8702_mem_read(0x3c200018u, 4, &wpkt);
-    assert(((wpkt >> 16) & 0x7fu) == 4u && (wpkt & 0x40000000u) != 0);
-    g_test_us += 150000ull;
+        assert(((wpkt >> 16) & 0x7fu) == (uint32_t)(i * 2) && (wpkt & 0x40000000u) != 0);
+    }
+    g_test_us += 85000ull;
     s5l8702_wheel_poll(g_test_us);
     s5l8702_mem_read(0x3c200018u, 4, &wpkt);
-    assert((wpkt & 0x40000000u) == 0u);                /* lift packet clears touch bit */
+    assert(((wpkt >> 16) & 0x7fu) == 8u && (wpkt & 0x40000000u) == 0u); /* lift clears touch at pos=8 */
+
+    /* One step later, queued second 'e' starts a fresh gesture at pos=8 -> pos=16 */
+    g_test_us += 8500ull;
+    s5l8702_wheel_poll(g_test_us);
+    s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+    assert(((wpkt >> 16) & 0x7fu) == 8u && (wpkt & 0x40000000u) != 0);
+    for (int i = 1; i <= 4; i++) {
+        g_test_us += 8500ull;
+        s5l8702_wheel_poll(g_test_us);
+        s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+        assert(((wpkt >> 16) & 0x7fu) == (uint32_t)(8 + i * 2) && (wpkt & 0x40000000u) != 0);
+    }
+    g_test_us += 85000ull;
+    s5l8702_wheel_poll(g_test_us);
+    s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+    assert(((wpkt >> 16) & 0x7fu) == 16u && (wpkt & 0x40000000u) == 0u);
+
+    /* Reverse turn ('q') steps cleanly from pos=16 back to pos=8 and lifts */
+    g_test_us += 8500ull;
+    s5l8702_wheel_poll(g_test_us);
+    s5l8702_wheel_key('q');
+    s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+    assert(((wpkt >> 16) & 0x7fu) == 16u && (wpkt & 0x40000000u) != 0);
+    for (int i = 1; i <= 4; i++) {
+        g_test_us += 8500ull;
+        s5l8702_wheel_poll(g_test_us);
+        s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+        assert(((wpkt >> 16) & 0x7fu) == (uint32_t)(16 - i * 2) && (wpkt & 0x40000000u) != 0);
+    }
+    g_test_us += 85000ull;
+    s5l8702_wheel_poll(g_test_us);
+    s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+    assert(((wpkt >> 16) & 0x7fu) == 8u && (wpkt & 0x40000000u) == 0u);
 
     /* Both unshifted (0x8000023a) and shifted (0xc000011d) TX commands, and silent 0x062a ACK */
     s5l8702_mem_write(0x3c20001cu, 4, 0x8000023au);
@@ -179,42 +223,82 @@ int main(void) {
     s5l8702_mem_write(0x38e00010u, 4, 1u << 21);       /* enable VIC0 IRQ 21 */
     s5l8702_mem_write(0x3c60000cu, 4, 0x73u << 1);
     s5l8702_mem_write(0x3c600004u, 4, 0xf0u);
-    g_test_us += 30ull;
-    s5l8702_tick(g_test_us);
+    g_test_us += 300ull;
+    uint32_t iic_con = 0;
+    s5l8702_mem_read(0x3c600000u, 4, &iic_con);        /* polling IICCON delivers byte-done bit 4 */
+    assert((iic_con & 0x10u) == 0x10u);
     assert(s5l8702_irq_pending() == 1 && s5l8702_irq_line() == 21);
     s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
     assert(s5l8702_irq_pending() == 0);
-    /* Write reg 0x28 -> 0x3f, testing secondary IICCON write while armed does not double-step */
+    /* Write reg 0x28 -> 0x3f; ACK_GEN change without GO (bit 4) and secondary GO while armed must not step */
     s5l8702_mem_write(0x3c60000cu, 4, 0x28u);
-    s5l8702_mem_write(0x3c600000u, 4, 0x184u);
-    s5l8702_mem_write(0x3c600000u, 4, 0x184u);
-    g_test_us += 30ull;
+    s5l8702_mem_write(0x3c600000u, 4, 0x104u);         /* bit 4 clear: no step */
+    s5l8702_mem_read(0x3c600000u, 4, &iic_con);
+    assert((iic_con & 0x10u) == 0x10u);                /* still byte_done */
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);         /* GO (bit 4 set): latch reg 0x28 */
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);         /* secondary GO while armed: no double-step */
+    g_test_us += 300ull;
     s5l8702_tick(g_test_us);
     s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
     s5l8702_mem_write(0x3c60000cu, 4, 0x3fu);
-    s5l8702_mem_write(0x3c600000u, 4, 0x184u);
-    g_test_us += 30ull;
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);         /* GO: write data 0x3f to PMU reg 0x28 */
+    g_test_us += 300ull;
     s5l8702_tick(g_test_us);
     s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
     s5l8702_mem_write(0x3c600004u, 4, 0xd0u);
     s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
     assert(g_last_bl == 32);
 
-    /* Read PMU 0x87 (0x02 unheld) and 0x55/0x57 (1023 when charging 'c') via I2C0 */
+    /* Attempted writes to read-only PMU status/ADC registers (0x12 OOCSTAT, 0x57 ADCS3) must not corrupt them */
     s5l8702_mem_write(0x3c60000cu, 4, 0x73u << 1);
     s5l8702_mem_write(0x3c600004u, 4, 0xf0u);
-    g_test_us += 30ull; s5l8702_tick(g_test_us);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
     s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
-    s5l8702_mem_write(0x3c60000cu, 4, 0x55u);
-    s5l8702_mem_write(0x3c600000u, 4, 0x184u);
-    g_test_us += 30ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c60000cu, 4, 0x12u);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
     s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c60000cu, 4, 0x12u);          /* bogus overwrite of OOCSTAT 0x12 */
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c600004u, 4, 0xd0u);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
+
+    /* Read PMU 0x12 -> 0xe1; verify pointer survives an interleaved reg write (0x28 -> 0x20) */
+    s5l8702_mem_write(0x3c60000cu, 4, 0x73u << 1);
+    s5l8702_mem_write(0x3c600004u, 4, 0xf0u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c60000cu, 4, 0x55u);          /* set pointer to ADCS1 (0x55) */
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c600004u, 4, 0xd0u);          /* STOP: pointer stays at 0x55 */
+    s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
+
+    /* Interleaved PMU write to 0x28 must restore previous 0x55 pointer on STOP */
+    s5l8702_mem_write(0x3c60000cu, 4, 0x73u << 1);
+    s5l8702_mem_write(0x3c600004u, 4, 0xf0u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c60000cu, 4, 0x28u);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c60000cu, 4, 0x20u);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c600004u, 4, 0xd0u);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
+
     s5l8702_mem_write(0x3c60000cu, 4, (0x73u << 1) | 1u);
     s5l8702_mem_write(0x3c600004u, 4, 0xb0u);
-    g_test_us += 30ull; s5l8702_tick(g_test_us);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
     s5l8702_mem_write(0x3c600020u, 4, 0x1100u);
-    s5l8702_mem_write(0x3c600000u, 4, 0x184u);
-    g_test_us += 30ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);         /* read 0x55 -> 0xff */
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
     uint32_t adc_hi = 0;
     s5l8702_mem_read(0x3c60000cu, 4, &adc_hi);
     assert(adc_hi == 0xffu);
@@ -222,16 +306,38 @@ int main(void) {
     s5l8702_mem_write(0x3c600004u, 4, 0x90u);
     s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
 
+    /* Read PMU 0x12 -> must still be healthy 0xe1 */
+    s5l8702_mem_write(0x3c60000cu, 4, 0x73u << 1);
+    s5l8702_mem_write(0x3c600004u, 4, 0xf0u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c60000cu, 4, 0x12u);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c60000cu, 4, (0x73u << 1) | 1u);
+    s5l8702_mem_write(0x3c600004u, 4, 0xb0u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x1100u);
+    s5l8702_mem_write(0x3c600000u, 4, 0x114u);         /* GO without ACK_GEN on last byte */
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    uint32_t oocstat = 0;
+    s5l8702_mem_read(0x3c60000cu, 4, &oocstat);
+    assert(oocstat == 0xe1u);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c600004u, 4, 0x90u);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
+
     /* Write I2C0 0x4A reg 0x1A = 0x80 -> HP left muted */
     s5l8702_mem_write(0x3c60000cu, 4, 0x4au << 1);
     s5l8702_mem_write(0x3c600004u, 4, 0xf0u);
-    g_test_us += 30ull; s5l8702_tick(g_test_us);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
     s5l8702_mem_write(0x3c60000cu, 4, 0x1au);
-    s5l8702_mem_write(0x3c600000u, 4, 0u);
-    g_test_us += 30ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600000u, 4, 0x10u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
     s5l8702_mem_write(0x3c60000cu, 4, 0x80u);
-    s5l8702_mem_write(0x3c600000u, 4, 0u);
-    g_test_us += 30ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600000u, 4, 0x10u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
     s5l8702_mem_write(0x3c600004u, 4, 0xd0u);
     assert(g_last_vol_l == VOLUME_MUTE);
 
@@ -245,19 +351,62 @@ int main(void) {
     s5l8702_mem_write(0x3c600004u, 4, 0xf0u);          /* START */
     s5l8702_mem_read(0x3c600020u, 4, &st2_pre);
     assert((st2_pre & 0x2100u) == 0u);
-    g_test_us += 30ull; s5l8702_tick(g_test_us);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
     s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
     s5l8702_mem_write(0x3c60000cu, 4, 0x1au);
-    s5l8702_mem_write(0x3c600000u, 4, 0u);
-    g_test_us += 30ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600000u, 4, 0x10u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
     s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
     s5l8702_mem_write(0x3c60000cu, 4, 0x68u);          /* -24 dB (240 cB) */
-    s5l8702_mem_write(0x3c600000u, 4, 0u);
-    g_test_us += 30ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600000u, 4, 0x10u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
     s5l8702_mem_write(0x3c600004u, 4, 0xc0u);          /* STOP */
     s5l8702_mem_read(0x3c600020u, 4, &st2_pre);
     assert((st2_pre & 0x2000u) == 0x2000u && g_last_vol_l == 240u);
     s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+
+    /* I2C0 premature-window immunity: clearing IICSTAT2 during the 250 us
+     * transfer window after IICCON GO must not wipe the in-flight byte. */
+    s5l8702_mem_write(0x3c60000cu, 4, 0x73u << 1);
+    s5l8702_mem_write(0x3c600004u, 4, 0xf0u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c60000cu, 4, 0x28u);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);         /* GO: start reg-index byte */
+    g_test_us += 50ull; s5l8702_tick(g_test_us);       /* inside 250 us latency window */
+    assert(s5l8702_irq_pending() == 0);
+    s5l8702_mem_write(0x3c600020u, 4, 0x3f00u);        /* trailing ISR clear */
+    g_test_us += 250ull; s5l8702_tick(g_test_us);      /* completes past 250 us total */
+    s5l8702_mem_read(0x3c600000u, 4, &iic_con);
+    assert((iic_con & 0x10u) == 0x10u);
+    assert(s5l8702_irq_pending() == 1 && s5l8702_irq_line() == 21);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c600004u, 4, 0xd0u);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
+    assert(s5l8702_irq_pending() == 0);
+
+    /* CS42L55 (0x4A) MAP bit 7 (0x80 INCR) auto-increments across 0x1a/0x1b volume pair. */
+    g_last_vol_l = 0u;
+    g_last_vol_r = 0u;
+    s5l8702_mem_write(0x3c60000cu, 4, 0x4au << 1);
+    s5l8702_mem_write(0x3c600004u, 4, 0xf0u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c60000cu, 4, 0x9au);          /* reg 0x1a | 0x80 (INCR) */
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c60000cu, 4, 0x68u);          /* 0x1a = -24 dB */
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c60000cu, 4, 0x68u);          /* 0x1b = -24 dB */
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c600004u, 4, 0xd0u);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
+    assert(g_last_vol_l == 240u && g_last_vol_r == 240u);
 
     /* 7. CE-ATA CLOCKDOWN, Identify (+0x78 ready bits, +0x54->+0x7c, +0x10 0x05u IRQ), SPI0, CLKCON, RNG */
     uint32_t ata_ctl = 0, pll_lock = 0;
@@ -304,18 +453,18 @@ int main(void) {
         if (i == 106) ata_w106 = ata_w27;
         if (i == 117) ata_w117 = ata_w27;
     }
-    /* The Classic's disk is 4Kn: word 106 bit 13 declares a 2^12-byte logical
-     * sector and word 117 gives its size in words. */
-    assert(ata_w106 == 0x6000u && ata_w117 == 2048u);
+    /* CE-ATA reports 512-byte ATA logical sectors while USB MSC helpers derive
+     * the 4 KiB volume block size from the 4K-unit MBR partition layout. */
+    assert(s5l8702_disk_block_bytes() == 4096u);
+    assert(ata_w106 == 0x4000u && ata_w117 == 256u);
     s5l8702_mem_write(0x38700010u, 4, 0x05u);
     assert(s5l8702_irq_pending() == 0);
 
     /* 7b. Byte-width ATA status (+0x70 -> +0x7c) + SBUF (+0x88, CFG bit 12) DMA read */
-    /* Guest LBA 1 is one 4 KiB sector, i.e. offset 4096 in the runtime's
-     * 512-byte disk layer: a 512-byte LBA unit would read offset 512. */
+    /* ATA LBA 8 addresses byte offset 8 * 512 = 4096 (8 x 512-byte sectors) and updates ATA_XFR_CNT. */
     for (uint32_t i = 0; i < 4096u; i++) g_disk[4096u + i] = (uint8_t)(i ^ 0x5au);
-    s5l8702_mem_write(0x3870005cu, 4, 1u);
-    s5l8702_mem_write(0x38700060u, 4, 1u);
+    s5l8702_mem_write(0x3870005cu, 4, 8u);             /* sector count: 8 x 512 B */
+    s5l8702_mem_write(0x38700060u, 4, 8u);             /* LBA 8 -> byte 4096 */
     s5l8702_mem_write(0x38700064u, 4, 0u);
     s5l8702_mem_write(0x38700068u, 4, 0u);
     s5l8702_mem_write(0x3870006cu, 4, 0x40u);
@@ -325,12 +474,38 @@ int main(void) {
     s5l8702_mem_read(0x3870007cu, 1, &st_b1);
     assert((st_b0 & 0xdfu) == 0x58u && (st_b1 & 0xdfu) == 0x58u);
     s5l8702_mem_write(0x38700088u, 4, 0x08400000u);    /* SBUF */
-    s5l8702_mem_write(0x38700034u, 4, 4095u);          /* one 4 KiB sector */
+    s5l8702_mem_write(0x38700034u, 4, 4095u);          /* 4096 bytes = 8 x 512-byte sectors */
     s5l8702_mem_write(0x38700018u, 4, 0x1400u);        /* CFG: SBUF bit 12 | READ */
     s5l8702_mem_write(0x38700008u, 4, 1u);             /* start DMA */
-    uint32_t dma_word = 0;
+    uint32_t dma_word = 0, xfr_cnt = 0;
     s5l8702_mem_read(0x08400000u, 4, &dma_word);
+    s5l8702_mem_read(0x38700038u, 4, &xfr_cnt);
     assert(dma_word == (0x5au | (0x5bu << 8) | (0x58u << 16) | (0x59u << 24)));
+    assert(xfr_cnt == 4096u);
+    s5l8702_mem_write(0x38700010u, 4, 0x05u);
+    assert(s5l8702_irq_pending() == 0);
+
+    /* 7c. Multi-chunk CE-ATA DMA read under one READ DMA command (16 sectors = 8 + 8) */
+    for (uint32_t i = 0; i < 4096u; i++) g_disk[8192u + i] = (uint8_t)(i ^ 0xa5u);
+    s5l8702_mem_write(0x3870005cu, 4, 16u);            /* 16 x 512 B sectors starting at LBA 8 */
+    s5l8702_mem_write(0x38700060u, 4, 8u);
+    s5l8702_mem_write(0x38700064u, 4, 0u);
+    s5l8702_mem_write(0x38700068u, 4, 0u);
+    s5l8702_mem_write(0x3870006cu, 4, 0x40u);
+    s5l8702_mem_write(0x38700070u, 1, 0xc8u);          /* READ DMA */
+    s5l8702_mem_write(0x38700010u, 4, 0x05u);
+    s5l8702_mem_write(0x38700088u, 4, 0x08400000u);
+    s5l8702_mem_write(0x38700034u, 4, 4095u);          /* chunk 1: LBAs 8..15 (byte 4096) */
+    s5l8702_mem_write(0x38700008u, 4, 1u);
+    s5l8702_mem_write(0x38700010u, 4, 0x05u);
+    s5l8702_mem_write(0x38700088u, 4, 0x08401000u);
+    s5l8702_mem_write(0x38700034u, 4, 4095u);          /* chunk 2: LBAs 16..23 (byte 8192) */
+    s5l8702_mem_write(0x38700008u, 4, 1u);
+    uint32_t chunk1_w = 0, chunk2_w = 0;
+    s5l8702_mem_read(0x08400000u, 4, &chunk1_w);
+    s5l8702_mem_read(0x08401000u, 4, &chunk2_w);
+    assert(chunk1_w == (0x5au | (0x5bu << 8) | (0x58u << 16) | (0x59u << 24)));
+    assert(chunk2_w == (0xa5u | (0xa4u << 8) | (0xa7u << 16) | (0xa6u << 24)));
     s5l8702_mem_write(0x38700010u, 4, 0x05u);
     assert(s5l8702_irq_pending() == 0);
 

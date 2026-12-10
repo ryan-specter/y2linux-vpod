@@ -2271,3 +2271,71 @@ divergence from the Video reference - the property the 5G satisfies implicitly
 **Pinned.** `tools/test-vpod-classic.sh` requires the two numbers to be equal
 and at least 16, so a sector that stops matching the image fails the harness even
 if the guest still boots.
+
+## The Reprise payload's contract, and why the panel still does not paint
+
+Measured on the shipped `reprise.body` with the runner's own probes, 30,000,000
+instructions, `--flat --bootinfo --disk classic-disk.img`.
+
+**The CFW tail is an installer, not a front end.** Its entry at `0x08B3C000` is
+five instructions: `push {r4,lr}; mov r4,r0; blx 0x08111F00; mov r0,r4;
+bl 0x08B3ECDC; pop {r4,pc}`. The callee `0x08B3ECDC` is a chain of nine
+`ldr r12,=<fn>; blx r12` calls ending in `b 0x08B3D844`, i.e. a list of
+installations, and the strings beside it name what the payload is: a request
+file `iPod_Control\Device\RepriseReboot1.req`, a heap (`HEAP UNAVAILABLE`,
+`HEAP FREE`), extension loading (`EXTENSION ERROR`, `CENTER WILL RESTART. HOLD
+PREVIOUS AT START TO SKIP EXTENSIONS`) and a panic screen (`OS PANIC`, `CPSR`,
+`REGISTERS`, `STACK`). The retail body calls it once, at `0x081C7EA8`
+(`mov r0,r5; bl 0x08B3C000`), with an object pointer in `r0`; the runner is not
+in that path at all. **So the payload has no display path of its own by
+design:** it patches the retail OS, and a painted frame therefore still needs
+the retail application stage.
+
+**The extensions it would install are already staged.** The data volume's FAT32
+carries `/Reprise/Extensions` with twelve `.rvx` files (album-artists, appearance,
+bluetooth, clicker-modes, dsp, equalizer, eu-volume-limit, file-info, homebrew,
+iap-auth-bypass, playback-queue, wifi) and `/Reprise/Firmware/core-extensions-v1.done`.
+A missing stage-2 blob is therefore not the gate either.
+
+**The parked wait has no poster in the image.** `VPOD_EVENT_TRACE` at the wait
+entry `0x0802CFC8` and the signal entry `0x0802CFA8` records, per distinct
+caller: wait `0x46` four times from `0x080A9CBC` (the helper at `0x080A9CB0`
+waits on `*(r0)` and loops while the result is 1, with the semaphore object at
+`0x089D2950`), wait `0x60` eight times against three signals from `0x08362D00`,
+wait `0x3D` twice against 138 signals, wait `0x07` once. Searching the whole
+image for a poster of `0x46` finds none: every `mov r0,#0x46` is either a return
+value (`0x0804D1A8` returns through `0x0804D160`, which is `str r0,[r7];
+pop {r4-r9,pc}`) or a GPIO bit mask (`0x08361FE4` writes `0x3CF00200`). The
+identifier is data — it comes out of the semaphore object — so the poster is
+whatever changes that object's state, and nothing that runs in this boot does.
+
+**It is not a missing device reply.** `PMU_TRACE` shows no register poll in the
+parked window: the last PMU activity is the one-shot `0x68..0x6F` ADC burst, the
+I2C engine has served its 248 bytes, and VIC0 reports no pending source at all.
+A task waiting on an interrupt would leave its line latched; nothing is latched.
+The machine answers everything the guest asks; the guest stops asking after five
+ATA commands (IDENTIFY, three SET FEATURES, one eight-sector read of LBA 0) and
+paints nothing (`panel commands 0`, `pixel writes 0`). The panel data helper
+`0x080B9CB0` and the display init `0x08144158` are entered zero times.
+
+**What that leaves.** The retail application stage is released by an event whose
+poster is not in any code path this boot executes, and the image text alone does
+not name it: it is a runtime object state, not an instruction. Closing it needs
+either the kernel's task/semaphore state captured from a player that does
+complete the boot, or a build whose payload entry drives the panel itself
+instead of installing hooks.
+
+## Panel evidence for this chapter
+
+The screenshots behind these paragraphs are in `docs/evidence/classic-20261208/`
+and `captures/`, with md5s and a "what it proves / what it does not prove"
+reading in `docs/evidence/README.md`. Two of them matter here:
+
+- `rb6g-live-1.png` — Rockbox 6G's own menu on the vPod panel. A guest frame does
+  reach the panel with the runner as the only machine.
+- `panic-1.jpg` and `panic-2.jpg` — the owner's photographs of RepriseOS's own
+  `OS PANIC / DATA ABORT` screen on the panel (PC `0817B444`, HEAP FREE
+  10 685 608 of 54 292 448). The guest painted its panic UI, so that session did
+  get guest pixels. `DFAR` and `DFSR` print `00000000`, which real hardware never
+  does on a data abort, so the model was raising the abort without filling them
+  and the printed PC names the return site, not the faulting access.

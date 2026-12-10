@@ -38,6 +38,7 @@ static int g_jit_flushes = 0;
 static uint8_t *g_vol;
 
 void jit_flush(void) { g_jit_flushes++; }
+void jit_static_code(uint32_t lo, uint32_t hi) { (void)lo; (void)hi; }
 uint64_t cpu_guest_time_us(void) { return g_test_us; }
 void cpu_clock_poll(void) {}
 void mach_backlight(int level) { (void)level; }

@@ -463,8 +463,17 @@ int vdisk_open(const struct vdisk_config *cfg) {
     vdisk_close();
     vd.sectors = cfg->size_bytes / SECTOR;
     vd.fw_fd = cfg->firmware ? open(cfg->firmware, O_RDONLY) : -1;
-    if (vd.fw_fd < 0 || fstat(vd.fw_fd, &st) != 0) goto fail;
-    vd.fw_sectors = (uint32_t)((st.st_size + SECTOR - 1) / SECTOR);
+    if (vd.fw_fd >= 0 && fstat(vd.fw_fd, &st) == 0) {
+        /* Some Classic-only folder launches have no Video firmware partition;
+         * allow an absent firmware file by leaving fw_sectors = 0. */
+        vd.fw_sectors = (uint32_t)((st.st_size + SECTOR - 1) / SECTOR);
+    } else {
+        if (vd.fw_fd >= 0) {
+            close(vd.fw_fd);
+            vd.fw_fd = -1;
+        }
+        vd.fw_sectors = 0;
+    }
     if (FW_LBA + vd.fw_sectors > PART_LBA || geometry()) goto fail;
     vd.root = node_new(NULL, NULL, 1);
     if (!vd.root) goto fail;

@@ -216,5 +216,7 @@ void vcpu_take_fiq(struct vcpu *v, struct arm_cpu *c) {
 }
 
 void vcpu_take_swi(struct vcpu *v, struct arm_cpu *c) {
-    take_exception(v, c, VCPU_SVC, c->r[15] + 4, SWI_VECTOR);
+    /* A Thumb SWI is 2 bytes wide, so LR_svc must point at pc + 2 rather than
+     * pc + 4; returning with MOVS pc, lr otherwise skips the next instruction. */
+    take_exception(v, c, VCPU_SVC, c->r[15] + ((c->cpsr & ARM_CPSR_T) ? 2u : 4u), SWI_VECTOR);
 }

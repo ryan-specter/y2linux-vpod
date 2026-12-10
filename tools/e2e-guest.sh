@@ -19,7 +19,7 @@
 #
 # Usage:
 #   tools/e2e-guest.sh [--host root@ADDR] [--modes "ipod rockbox"] [--all]
-#                      [--keys "MeqCPB"] [--no-restart] [--timeout S]
+#                      [--keys "MeqCPB"] [--soak S] [--no-restart] [--timeout S]
 #
 # --host runs every step over SSH (the player's Wi-Fi listener); without it the
 #         script runs on the player itself.
@@ -33,6 +33,11 @@
 #          runtime's key list (M menu, C select, B back, F forward, P play,
 #          e/q wheel down/up). Default "MeqCPB".
 # --no-restart  test only the guest that is running now, never switch modes.
+# --soak   seconds to hold the guest still after the keys and measure its
+#          frame cadence from the runtime's present counter (default 20). The
+#          figure is a present interval - frames counted between two reads of
+#          the counter - not a sub-frame pipeline latency, because the counter
+#          only refreshes with the runtime's two-second status line.
 # --timeout    seconds to wait for a guest's first frame (default 90).
 #
 # Exit status: 0 when every check passed, 1 on the first mode that failed.
@@ -45,6 +50,7 @@ HOST=
 MODES="ipod rockbox"
 ALL=0
 KEYS="MeqCPB"
+SOAK=20
 RESTART=1
 TIMEOUT=90
 LOCK=/data/podium/LOCK
@@ -58,6 +64,7 @@ while [ $# -gt 0 ]; do
     --modes) MODES=$2; shift 2 ;;
     --all) ALL=1; shift ;;
     --keys) KEYS=$2; shift 2 ;;
+    --soak) SOAK=$2; shift 2 ;;
     --no-restart) RESTART=0; shift ;;
     --timeout) TIMEOUT=$2; shift 2 ;;
     -h|--help) usage ;;
@@ -67,10 +74,23 @@ done
 
 # Every device command goes through one place, so a local run and a run over
 # SSH take exactly the same path.
+# Run one command on the player. Starting or stopping a guest can drop the
+# Wi-Fi listener for a moment while the watcher applies the ssh-in-guest flag,
+# and a single timed-out command used to fail a whole mode: retry a transport
+# failure (ssh's own 255) a few times before reporting it. A command that ran
+# and returned non-zero is passed through on the first try, so a real failure
+# is never retried into a pass.
 dev() {
     if [ -n "$HOST" ]; then
-        env -u LD_PRELOAD ssh -i "${E2E_KEY:-$HOME/.ssh/y2_ed25519}" \
-            -o ConnectTimeout=8 -o BatchMode=yes "$HOST" "$@"
+        _dev_try=0
+        while :; do
+            _dev_try=$((_dev_try + 1))
+            env -u LD_PRELOAD ssh -i "${E2E_KEY:-$HOME/.ssh/y2_ed25519}" \
+                -o ConnectTimeout=8 -o BatchMode=yes "$HOST" "$@"
+            _dev_rc=$?
+            [ $_dev_rc -ne 255 ] || [ $_dev_try -ge 3 ] && return $_dev_rc
+            sleep 2
+        done
     else
         sh -c "$*"
     fi
@@ -290,6 +310,37 @@ run_mode() {
         _irq_before=$_irq_after
         _p=$_p_after
     done
+
+    # Frame cadence, measured rather than asserted: two reads of the runtime's
+    # present counter bracketed by the player's own clock (/proc/uptime, which
+    # has centisecond resolution and needs no extra tool on the device). This
+    # is the interval between presented frames, so it says how often the guest
+    # repaints - an idle menu repaints about once a second on its clock tick -
+    # and it deliberately does not claim a pipeline latency per frame.
+    _checks=$((_checks + 1))
+    if [ "${SOAK:-0}" -gt 0 ] 2>/dev/null; then
+        _u1=$(dev 'cut -d\" \" -f1 /proc/uptime' || echo 0)
+        _f1=$(status_field); _f1=${_f1:-0}
+        case $_f1 in *[!0-9]*|'') _f1=0 ;; esac
+        wait_frames "$SOAK"
+        _u2=$(dev 'cut -d\" \" -f1 /proc/uptime' || echo 0)
+        _f2=$(status_field); _f2=${_f2:-0}
+        case $_f2 in *[!0-9]*|'') _f2=0 ;; esac
+        _frames=$((_f2 - _f1))
+        # The span is computed from the device clock, not assumed from the
+        # requested soak, so a slow SSH round trip cannot flatter the number.
+        awk -v a="$_u1" -v b="$_u2" -v n="$_frames" 'BEGIN {
+            span = b - a
+            if (n > 0 && span > 0)
+                printf "  ok    frame cadence %d frames over %.2f s = %.1f ms per frame\n",
+                       n, span, span * 1000 / n
+            else
+                printf "  FAIL  frame cadence: %d frames in %.2f s\n", n, span
+        }'
+        if [ "$_frames" -le 0 ]; then _bad=$((_bad + 1)); fi
+    else
+        echo "  SKIP  frame cadence: --soak 0"
+    fi
 
     # A guest whose interrupt rate ran away is the thermal fault the runtime
     # guards against; the guard logs before it stops one, so look for it.
