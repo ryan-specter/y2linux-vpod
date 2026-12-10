@@ -961,9 +961,9 @@ AND-of-both-registers line on VIC0 21, and a read of `IICCON` that reports bit
 4 while a byte is done. That machine has no self-test harness of its own, so
 its copy of the contract is compiled and deployed but **not exercised** -- it
 inherits the shape of the Classic code and nothing more, and the first task for
-it is a test, not another port. On the connected player the current tree was built,
-deployed and booted: it presents its own menu (`docs/evidence/classic-20261207/
-y2-ipod-menu.png`), which is the same runner the Classic machine builds from.
+it is a test, not another port. On the connected player the current tree was built, deployed and booted: it
+presents its own menu (`docs/evidence/classic-20261207/y2-ipod-menu.png`), which
+is the same runner the Classic machine builds from.
 
 ### The startup gate, its exact input, and the reset the machine does not model (2026-12-07)
 
@@ -2333,9 +2333,19 @@ reading in `docs/evidence/README.md`. Two of them matter here:
 
 - `rb6g-live-1.png` — Rockbox 6G's own menu on the vPod panel. A guest frame does
   reach the panel with the runner as the only machine.
-- `panic-1.jpg` and `panic-2.jpg` — the owner's photographs of RepriseOS's own
+- `reprise-main-menu.png` and `reprise-music.png` — the iPod Classic main menu and
+  Music screen on the same panel, and `captures/rep-2-after-keys.png` is its
+  Videos submenu. The Classic guest drew its own UI here. The pixels do not
+  distinguish retail 2.0.5 from the patched build, so this is evidence that the
+  Classic OS UI painted, not that an extension of the patch ran.
+- `panic-1.jpg` and `panic-2.jpg` — the owner's photographs of the guest's own
   `OS PANIC / DATA ABORT` screen on the panel (PC `0817B444`, HEAP FREE
   10 685 608 of 54 292 448). The guest painted its panic UI, so that session did
   get guest pixels. `DFAR` and `DFSR` print `00000000`, which real hardware never
   does on a data abort, so the model was raising the abort without filling them
   and the printed PC names the return site, not the faulting access.
+
+The 2026-12-08 entry that read every Classic-looking capture as the front end is
+wrong for the frames above: the md5s and the pixels say the guest painted them.
+The correction is carried in `captures/README.md`, where each frame is listed
+with its md5 and with whether it was re-read.

@@ -344,7 +344,7 @@ movie's.
    writer.
 5. **The Rockbox side.** The Rockbox movie path already rendered
    (`docs/evidence/video-20261207/panel-rockbox-video1.png`,
-   `-video2.png`); the current folder disk reports "Installation incomplete"
+   `docs/evidence/video-20261207/panel-rockbox-video2.png`); the current folder disk reports "Installation incomplete"
    for the selector's Rockbox builds, so PictureFlow and the 3D demos were not
    re-run in this pass.
 6. **The retail movie teardown can hang the guest.** After the second movie

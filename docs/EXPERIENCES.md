@@ -184,8 +184,8 @@ leaving the menu starts the firmware again.
 
 `--splash` takes a 4:3 image between 320×240 and 480×360. The builder converts
 it once, on the computer, to the panel's raw 480×360 little-endian BGRA frame
-and stages it as `/data/podium/splash.fb` (the original is kept beside it as
-`splash.png`). The front end draws it behind its loading text from the moment
+and stages it as `/data/podium/splash.fb` (the original is kept beside it,
+under its own name, in the same folder). The front end draws it behind its loading text from the moment
 the packaged system is selected until the guest's first frames arrive, so a
 firmware package shows its own identity rather than the generic Iridium
 loading screen. The Iridium title bar and progress line stay: they are the
