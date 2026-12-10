@@ -143,24 +143,33 @@ python3 firmware/make-flash-package.py \
 
 `build-modules.sh` builds `loop`, `nls_utf8`, `hfsplus`, `uinput`,
 `raw_gadget`, `usb_f_hid`, `usb_f_uac1`, `y2_udebug`, `usbip-core`,
-`usbip-vudc` and `usbip-host` for the release's kernel version (vermagic
-checked by the package builder). It does **not** build `fuse.ko` and
-`overlay.ko`, which the package also installs: `fuse` does not compile against
-a config without `CONFIG_FS_POSIX_ACL`, and the pair is known not to load on
-this kernel. Put matching-version copies in `firmware/.cache/kmod/` from an
-earlier build (the previous release's `kmod/old-9342/` has them) before the
-package build; the package refuses a module with the wrong vermagic.
+`usbip-vudc` and `usbip-host` for the release's kernel version, and the package
+requires exactly those (the builder checks every module's vermagic). `fuse.ko`
+and `overlay.ko` are **optional**: they never load on this kernel
+(`backing_file_*`/`exportfs_*` are not built in), so the installer stages them
+only when a caller has a matching build, and a package builds with the
+`build-modules.sh` output alone.
+
+The package carries the Classic set as a **seed** in `Y2DATA.img`. The guest
+disk that RepriseOS reads is built from that seed with the repo's own tool:
+
+```sh
+PKG=firmware/.cache/pkg-check/Iridium-1.0.0-beta.9.3.42-r1-first-flash-vpod
+debugfs -R 'rdump /podium/guest/classic/extensions /tmp/seed-ext' "$PKG/Y2DATA.img"
+CLASSIC_DISK_JSON=1 python3 tools/make-firmware-disk.py /tmp/guest-seed.img \
+    --rvx /tmp/seed-ext/extensions
+# The JSON line gives data_offset (95993856 for this size); mdir takes it after @@.
+mdir -i "/tmp/guest-seed.img@@95993856" '::/Reprise/Extensions'
+```
 
 The build prints the staged images and writes
 `firmware/.cache/pkg-check/Iridium-1.0.0-beta.9.3.42-r1-first-flash-vpod/`
 (`Y2ROOT.img`, `Y2DATA.img`, `BOOTIMG.img`, `RECOVERY.img`, scatter files).
-Checked on that build: `/usr/bin/iridium-reprise-update` is mode `0755` in
-`Y2ROOT.img`, the built `/usr/bin/podium-conduit` contains the
-`Update RepriseOS` row, and `Y2DATA.img` carries `reprise.bin`,
-`osos-2.0.5.body` and the 11 tracked `.rvx` at
-`/podium/guest/classic/extensions`. That is the **seed**, not the guest's
-runtime `/Reprise/Extensions`: the guest disk is built separately by
-`tools/make-firmware-disk.py` (or created on the player), and
-`tools/test-classic-disk` proves the 11 names there. `tools/test-classic-disk`
-prints `SKIP` when the firmware cache is absent; `tools/test-all` reports it as
-skipped.
+Checked on a build made with only the 11 `build-modules.sh` modules:
+`/usr/bin/iridium-reprise-update` is mode `0755` in `Y2ROOT.img`, the built
+`/usr/bin/podium-conduit` contains the `Update RepriseOS` row, `Y2DATA.img`
+carries `reprise.bin`, `osos-2.0.5.body` and the 11 tracked `.rvx`, and the
+guest disk built from that seed lists all 11 under `/Reprise/Extensions`
+(`mdir`: `15 files 219 088 bytes`, including `dsp.rvx`, `homebrew.rvx` and
+`reprise-update.rvx`). `tools/test-classic-disk` prints `SKIP` when the
+firmware cache is absent; `tools/test-all` reports it as skipped.

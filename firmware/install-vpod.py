@@ -131,14 +131,12 @@ BUILT = [
     # raw gadget: the guest's own USB controller on the real port (usb_bridge.c)
     (CACHE / "kmod" / "raw_gadget.ko", "data/podium/kmod/raw_gadget.ko", 0o644),
     # loop: the vPod drive's music volume for Reborn and the desktop; uinput:
-    # the desktop's wheel pointer; fuse + overlay: MicroSD desktop storage
+    # the desktop's wheel pointer
     (CACHE / "kmod" / "loop.ko", "data/podium/kmod/loop.ko", 0o644),
     # hfsplus loads the UTF-8 table by name at mount; the kernel lacks it.
     (CACHE / "kmod" / "nls_utf8.ko", "data/podium/kmod/nls_utf8.ko", 0o644),
     (CACHE / "kmod" / "hfsplus.ko", "data/podium/kmod/hfsplus.ko", 0o644),
     (CACHE / "kmod" / "uinput.ko", "data/podium/kmod/uinput.ko", 0o644),
-    (CACHE / "kmod" / "fuse.ko", "data/podium/kmod/fuse.ko", 0o644),
-    (CACHE / "kmod" / "overlay.ko", "data/podium/kmod/overlay.ko", 0o644),
     # podium-drive check marks the HFS+ volume clean after an unejected pull.
     (CACHE / "hfsprogs-build" / "out" / "fsck.hfsplus", "usr/sbin/fsck.hfsplus", 0o755),
     # "Erase for Mac" makes the volume on the player, so the formatter the Mac
@@ -153,6 +151,11 @@ if (POC / "iridium-panel").exists():
 # It lives under data/podium so the flash seed installs it on first boot;
 # podium-youtube also checks /data/bin for a hand-installed copy.
 OPTIONAL = [
+    # fuse + overlay never load on this kernel (backing_file_*/exportfs_* are
+    # not built in), so a package does not require them; stage them only when
+    # a caller has a matching build to try.
+    (CACHE / "kmod" / "fuse.ko", "data/podium/kmod/fuse.ko", 0o644),
+    (CACHE / "kmod" / "overlay.ko", "data/podium/kmod/overlay.ko", 0o644),
     (CACHE / "media-tools" / "yt-dlp", "data/podium/bin/yt-dlp", 0o755),
 ]
 
