@@ -1100,28 +1100,51 @@ word the task file reports (`ATA_STATUS 0x1c`, from `ata_status()`); the
 self-test asserts it in both states (`ata: +0x1c carries the task-file status
 word`, `ata: +0x1c reports DRQ once a read is armed`).
 
-**After that fix the read still returns 89, and the trace says why.** The
-expensive wait runs from the command at insn 21.76 M to the decode at insn
-33,558,165, a gap of 11.8 M instructions with no ATA access at all, and the word
-read then is `0x40` -- DRDY without DRQ (`sample pc 0x080b9d18 ... r3
-0x00000040`). The next attempt (insn 33,674,283) issues a *new* command with no
-`ata: abandoned` line, so the model's transfer had already been ended before the
-waiter looked. The driver is therefore not reading the task file's live DRQ at
-that moment: it is reading its own completion word at `[handle+0x3c] + 0x1c`,
-whose writer is not yet identified (an interrupt handler is the candidate, not a
-measured fact).
+**The wait does not read `+0x1c` at all.** Resolving `[handle+0x3c]` at
+runtime settles it: `VPOD_REGS_AT=0x80ccd70@30000000` prints
+`r4 0x38700054`, so `[handle+0x3c] + 0x1c` is `0x38700070` -- the task file's
+own status register. The reader it uses (`0x80b07e4`) performs a byte cycle
+(two `+0x78` handshakes) and then **takes the answer from `+0x7c`**, so the
+value the wait decodes is the answer port's, not the address's. The `+0x1c`
+register is therefore not on this path; the model now publishes its status cycle
+there as well (`+0x1c` is a task-file cycle like any other), which is correct but
+was not the blocker.
 
-**Both disks fail identically**, which rules out geometry: the same sample on
-`firmware/.cache/classic/qemu/E.img` (Rockbox's 512-byte-block image) gives
-`r0 = 0x00000059` at `0x827a224` at insn 30.6 M and 39.6 M. The 4096-byte
-firmware volume is not what the read rejects.
+**The cause was the model ending the transfer mid-command.** `ata_next_word`
+cleared DRQ at every fourth sector of one command ("burst boundary: ... it looks
+for the transfer to have retired"), so an 8-sector read lost DRQ after four
+sectors. The trace shows the consequence exactly: the status word drops from
+`0x48` (drq 1) to `0x40` (drq 0) while the driver still has sectors to ask for,
+its decode maps "no DRQ and no BSY" to 3, and `0x80b9d18` returns 89 -- with the
+data already delivered, `disk live 5 of 5 sectors matched guest memory`.
 
-**Still open:** who ends the transfer, and whether the completion the driver
-waits for is an interrupt the model never raises for *this* command (the harness
-sees `ATA 29` serviced twice in a short run, so the line is wired). The next
-probe is the writer of the driver's completion word and the ATA ISR's own
-`+0x10` clear after the mount command -- the trace shows the clear *before* the
-command and none after it. **The `-11` is not cleared.**
+That pause is not something a task file does: a READ SECTORS command keeps DRQ
+asserted between its sectors and drops it only when the command's count is
+exhausted. The pause is removed; DRQ is held for the whole command.
+
+**After the fix, quoted from the traces** (`firmware/guest/classic-2.0.5/
+reprise.bin`, `--flat --bootinfo`, corrected disk):
+
+```
+sample pc 0x082b3820 insn 21758996 r0 8be59140 r1 00000000 r2 00000001  ; the read
+ata: wr +0x5c=8 +0x60/64/68=0 +0x70=0x20                                 ; READ SECTORS
+ata: command 20 lba 0 count 8 pc 0x080b9d84                              ; on the wire
+sample pc 0x0827a224 insn 45359307 r0 00000000 r2 00000040               ; success
+regs at pc 0x081165c8 r0 0x0be5a1c8 r1 0x00000050 r2 0x00000000 lr 0x0827a268
+```
+
+i.e. the first-block read returns **0**, and the mount's ready branch
+(`0x827a25c`: `mov r2,#0; mov r1,#0x50`) calls the pair setter `0x81165c8` with
+`0x50`/`0x00`, so the volume object `0x0be5a1c8` gets `+0x48 = 0x50` and
+`+0x49 = 0x00` -- the ready state. The same run then reads on: `disk live 61 of
+61 sectors matched guest memory as they landed` at a 200 M budget, where the
+same body used to stop at 0x59 and read nothing.
+
+**The next wall, stated as measured:** `find_image` (`0x806ec1c`) is **not**
+reached in 200 M instructions after the mount succeeds, and the panel still
+shows `0 panel commands, 0 pixel writes`. The font registry head is therefore
+not exercised yet. That is the next session's start, not a claim of progress
+past it.
 
 **Why an earlier reading of this field was wrong.** The
 address was watched with `VPOD_WATCH=0xbe51048-0xbe5104c` (and the `0x8`/`0x4`

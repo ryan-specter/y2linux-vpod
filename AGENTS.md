@@ -245,6 +245,38 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-10 (mount) Buffy (host only; nothing deployed): **the Classic
+  mount's first-block read now succeeds and the volume reaches the ready state;
+  the cause was the model ending a READ SECTORS transfer after four sectors.**
+  **Resolved address.** `VPOD_REGS_AT=0x80ccd70@30000000` (the probe now takes an
+  `@insn` gate) prints `r4 0x38700054`, so `[handle+0x3c]+0x1c` is `0x38700070`:
+  the wait polls the task-file status through the register reader `0x80b07e4`,
+  which takes its answer from `+0x7c`. The `+0x1c` register was not the blocker
+  (it is modelled now, and publishes like any task-file cycle).
+  **The cause.** `ata_next_word` cleared DRQ at every fourth sector of a command
+  ("burst boundary"), so an 8-sector read lost DRQ after four: the status fell
+  `0x48 -> 0x40` with sectors still to come, the decode at `0x80ccd48` mapped
+  "no DRQ, no BSY" to 3, and `0x80b9d18` returned 89 -- after
+  `disk live 5 of 5 sectors matched guest memory`. A task file holds DRQ between
+  the sectors of one command; the pause is gone and the self-test asserts it
+  (`ata: DRQ is held across the sectors of one read command`).
+  **After, quoted:** read entry `sample pc 0x082b3820 insn 21758996`; command
+  `ata: command 20 lba 0 count 8 pc 0x080b9d84`; decode
+  `sample pc 0x0827a224 insn 45359307 r0 00000000`; setter
+  `regs at pc 0x081165c8 r0 0x0be5a1c8 r1 0x00000050 r2 0x00000000 lr 0x0827a268`
+  -> `+0x48 = 0x50`, `+0x49 = 0x00` on that object; `disk live 61 of 61 sectors`
+  at a 200 M budget.
+  **Next wall, measured:** `find_image` `0x806ec1c` is not reached in 200 M and
+  the panel still shows 0 commands / 0 pixels, so the font registry head is not
+  exercised yet.
+  **Mass storage, re-stated:** Rockbox 6G on `qemu/E.img` returns
+  **512 of 512 bytes at 40 M, 100 M and 200 M** (READ CAPACITY declares 512-byte
+  blocks); the retail body on `classic-disk.img` answers **0 of 11** host
+  requests because it never claims the OTG core, so there is no data stage to
+  count.
+  **Checks:** `tools/test-vpod-classic.sh` PASS (106 checks with disk),
+  `tools/classic-inputs` 14 ok, `tools/hwmap check` 155 rows, `tools/test-all
+  --device off` 59 passed / 1 failed (`test-s5l8702` `mmap_min_addr` only).
 - 2026-12-10 (instrument) Buffy (host only; nothing deployed): **the store
   instrument is calibrated and fixed, the store that makes the volume report
   `0x40` is captured with its PC and value, the condition behind it is named,

@@ -105,6 +105,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x48000000` | the same DRAM, cache-bypassing alias | the SoC answers DRAM again 0x40000000 above its base; the USB driver allocates its endpoint-0 buffer in that mirror and hands the physical address to the controller, so both forms must reach the same bytes or the driver reads a buffer the core never wrote | code | `answers the same DRAM again 0x40000000 above it, and code that must` in `firmware/runner/classic.c` |
 | `0x3CC04000` | serial port 1 | the UART block is four ports 0x4000 apart: their receive registers are at 0x3CC00020, 0x3CC04020, 0x3CC08020 and 0x3CC0C020, so one window of 0x10000 covers them and 0x1000 covers only the first | code | `#define UART0_SIZE` in `firmware/runner/classic.c` |
 | `0x3C200000` | click-wheel packet bits 16-25 | the ring scan position: the guest keeps (pkt >> 16) & 0x3ff at wheel state +0x24 while the touch bit is set and clears it on release, then reduces it to a 3-phase position | live | `(pos10 << 16)` in `firmware/runner/s5l8702.c` |
+| `0x3870001c` | ATA task-file status cycle | status word of a task-file cycle, DRDY 0x40 and DRQ 0x08 while the command still has data; the register reader takes the answer from +0x7c | code | `case ATA_STATUS:` in `firmware/runner/classic.c` |
 
 ## Register bits that change behaviour
 
@@ -126,6 +127,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `PMU 0x4b bits 0-1` | MBCS1 USB power | read: USBPRES|USBOK (0x03) when the cable is in, 0x00 when it is out; the guest's power task takes it as the charger state | live | `static inline uint8_t pmu_mbcs1(int cable) { return cable ? 0x03u : 0x00u; }` in `firmware/runner/pmu_cable.h` |
 | `PMU 0x12 bit 2` | OOCSTAT EXT2ON2 | read: 0xe1 base (ONKEY|SYSOK|BATOK|TMPOK) plus bit 2 when the cable is in; the guest power driver turns it into the USB insertion event | live | `return (uint8_t)(0xe1u | (cable ? 0x04u : 0u));` in `firmware/runner/pmu_cable.h` |
 | `PMU 0x03 bit 4` | INT3 EXT2ON2R | the cable's edge latch, set at power-on with a cable and on a rising edge; read-through to the guest, cleared by the PMU's clear-on-read | live | `static inline uint8_t pmu_int3_edge(void) { return 0x10u; }` in `firmware/runner/pmu_cable.h` |
+| `0x38700070` | DRQ across one READ SECTORS command | DRQ stays asserted between the sectors of one command and clears only when its count is exhausted | code | `DRQ stays asserted across the sectors of one command` in `firmware/runner/classic.c` |
 
 ## Interrupts
 

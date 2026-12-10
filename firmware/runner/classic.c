@@ -2022,17 +2022,14 @@ static uint16_t ata_next_word(struct classic *c)
         c->ata_pend_lba = c->ata_lba;
         if (--c->ata_nsec == 0) {
             c->ata_drq = 0;
-        } else if ((c->ata_nsec & 3u) == 0u) {
-            /* Burst boundary: the driver takes the drive's sectors four at a
-             * time, and between bursts it looks for the transfer to have
-             * retired - DRQ clear and the drive's interrupt raised - before it
-             * asks for more. Clearing DRQ only at the very end of an 8-sector
-             * command left it polling a DRQ that never dropped, which is a
-             * completion the driver cannot see. The next data-port cycle resumes
-             * the transfer, so the burst is a pause, not a truncation. */
-            c->ata_drq = 0;
-            ata_irq_set(c);
         } else {
+            /* DRQ stays asserted across the sectors of one command, because
+             * that is what the command promises: the drive has the requested
+             * data and is not busy. A block driver that checks the status
+             * before each sector then sees DRQ for the whole transfer. An
+             * invented pause every four sectors read as "neither DRQ nor
+             * BSY", which one mount treats as a dead transfer (89) and no
+             * real task file ever reports. */
             c->ata_lba++;
             c->ata_lz = 1;
         }
@@ -2081,12 +2078,13 @@ static uint32_t ata_read_reg(struct classic *c, uint32_t off, int size)
     case ATA_IRQSTAT: return c->ata_reg[ATA_IRQSTAT / 4];
     case ATA_IRQMASK: return c->ata_reg[ATA_IRQMASK / 4];
     case ATA_STATUS:
-        /* +0x1c carries the same word the PIO registers report. The retail
-         * block driver polls it and treats DRQ (0x08) as "this sector is in
-         * hand": answering zero here made every mount read wait out its
-         * timeout and return 89. */
+        /* +0x1c carries the same word the PIO registers report, and it is a
+         * task-file cycle like any other: the block driver's register reader
+         * (0x80b07e4) reads the byte here, then takes the answer from +0x7c.
+         * Answering the direct read only left +0x7c empty, so every mount read
+         * decoded 0 instead of the status and returned 89. */
         ata_status(c, &st);
-        return st;
+        return ata_cbr_answer(c, st);
     case ATA_PIO_FED:
         return ata_cbr_answer(c, 0);
     case ATA_PIO_CSD:
@@ -3651,21 +3649,30 @@ static int fetch(void *ctx, uint32_t pc, uint32_t *word)
     uint32_t v = 0;
 
     (void)ctx;
-    /* VPOD_REGS_AT=<pc> prints the CPU's registers the first time the guest
-     * reaches pc. An instrument only: it reads state and changes nothing. */
+    /* VPOD_REGS_AT=<pc>[@<insn>] prints the CPU's registers the first time the
+     * guest reaches pc, or the first time it does so at or after <insn>. The
+     * gate exists because a boot path and a mount path can share one address,
+     * and the state that matters is the later one. An instrument only: it reads
+     * state and changes nothing. */
     {
         static int ra_on = -1, ra_n;
         static uint32_t ra_pc;
+        static uint64_t ra_at;
 
         if (ra_on < 0) {
             const char *e = getenv("VPOD_REGS_AT");
 
             ra_on = e ? 1 : 0;
             if (e) {
-                ra_pc = (uint32_t)strtoul(e, NULL, 0);
+                char *q = NULL;
+
+                ra_pc = (uint32_t)strtoul(e, &q, 0);
+                if (q && *q == '@') {
+                    ra_at = strtoull(q + 1, NULL, 0);
+                }
             }
         }
-        if (ra_on && ra_n < 1 && pc == ra_pc && cur_cpu) {
+        if (ra_on && ra_n < 1 && pc == ra_pc && cur_cpu && m.insn >= ra_at) {
             int k;
 
             ra_n++;
@@ -4287,6 +4294,16 @@ static int selftest(void)
     ata_sw(&m, ATA_PIO_CSD, 0x20);
     check("ata: +0x1c reports DRQ once a read is armed",
           (ata_read_reg(&m, ATA_STATUS, 2) & 0x08u) != 0);
+    /* An 8-sector read keeps DRQ asserted between its sectors: a driver that
+     * checks the status before each sector must not be told the transfer is
+     * dead half way through the command. */
+    ata_sw(&m, ATA_PIO_SCR, 8);
+    ata_sw(&m, ATA_PIO_CSD, 0x20);
+    for (i = 0; i < 256; i++) {
+        (void)ata_read_reg(&m, ATA_PIO_DTR, 2);
+    }
+    check("ata: DRQ is held across the sectors of one read command",
+          m.ata_drq == 1 && m.ata_nsec == 7);
 
     if (m.disk >= 0 && m.disk_size >= (uint64_t)(187048 + 1) * ATA_SECTOR) {
         /* LBA 187048 x 512 (byte 95,768,576) is the FAT32 volume's boot
