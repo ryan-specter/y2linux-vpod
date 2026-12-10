@@ -1706,6 +1706,189 @@ static void lcd_write(uint32_t off, uint32_t val, int size) {
     }
 }
 
+/* --- a computer on the cable (VPOD_USB_HOST=1) ---
+ *
+ * Why this exists: the guest configures its device controller and then waits to
+ * be addressed, and a host harness has no computer to address it, so the
+ * recorded "0 of 11 host requests" was a measurement of our own absence rather
+ * than of the guest. This drives the host side of the same core the guest's
+ * stack expects - SETUP tokens in through dwc2_host_send_setup(), the guest's
+ * own queued IN data out through dwc2_host_in_take() - one step per poll so the
+ * guest's handler and its interrupt run between steps. Nothing is forced: every
+ * byte reported below came from the guest's own endpoint FIFO.
+ */
+static struct {
+    int      on, step, configured;
+    uint8_t  buf[512];          /* the guest's data stage of the current request */
+    uint32_t got;               /* bytes it returned */
+    uint16_t total;             /* configuration descriptor wTotalLength */
+    uint16_t block;             /* READ CAPACITY block size, from the guest */
+    uint32_t tag;
+    unsigned requests;          /* SETUP packets this host issued */
+    unsigned answered;          /* requests that returned bytes or status */
+} hst;
+
+/* Log one SETUP the way a bus monitor shows it: direction, request, value,
+ * index and length, so the sequence can be read without the code. */
+static void hst_send(uint8_t type, uint8_t req, uint16_t val, uint16_t idx, uint16_t len)
+{
+    uint8_t s[8] = { type, req, (uint8_t)val, (uint8_t)(val >> 8),
+                     (uint8_t)idx, (uint8_t)(idx >> 8), (uint8_t)len, (uint8_t)(len >> 8) };
+    fprintf(stderr, "usb host: SETUP %02x %02x %04x %04x %04x\n", type, req, val, idx, len);
+    dwc2_host_send_setup(s);
+    hst.requests++;
+}
+
+/* A bulk-only CBW. `len` is the transfer length and `dir_in` its direction. */
+static void hst_cbw(const uint8_t cdb[10], uint32_t len, int dir_in)
+{
+    uint8_t cbw[31];
+    memset(cbw, 0, sizeof cbw);
+    memcpy(cbw, "USBC", 4);
+    hst.tag++;
+    memcpy(cbw + 4, &hst.tag, 4);
+    cbw[8] = (uint8_t)len; cbw[9] = (uint8_t)(len >> 8);
+    cbw[10] = (uint8_t)(len >> 16); cbw[11] = (uint8_t)(len >> 24);
+    cbw[12] = dir_in ? 0x80 : 0x00;
+    cbw[14] = 10;
+    memcpy(cbw + 15, cdb, 10);
+    dwc2_host_send_out(0x02, cbw, sizeof cbw);
+}
+
+/* Run one step of the host's side of the cable. Called from the frame poll, so
+ * it never blocks: each call issues at most one token and takes whatever the
+ * guest had queued. */
+static void usb_host_poll(void)
+{
+    /* Read the setting on the first poll: the peripheral reset runs before this
+     * function exists in the file, and one read is all it needs. */
+    static int inited;
+    if (!inited) {
+        inited = 1;
+        hst.on = read_env_u32("VPOD_USB_HOST", 0u) != 0u;
+    }
+    if (!hst.on)
+        return;
+    switch (hst.step) {
+    case 0:
+        if (!dwc2_device_attached())
+            return;
+        fprintf(stderr, "usb host: device attached at address %d\n", dwc2_device_address());
+        hst_send(0x80, 6, 0x0100, 0, 64);        /* GET_DESCRIPTOR(device) */
+        hst.step = 1;
+        return;
+    case 1:
+        if (!dwc2_host_in_pending(0x80)) {
+            /* Say what the endpoint looks like while the guest has not yet
+             * queued the data stage: a silent wait cannot tell "the guest never
+             * armed EP0" from "it armed it and the core owes us the copy". */
+            static unsigned wait_polls;
+            if (++wait_polls == 400u || wait_polls % 4000u == 0u)
+                fprintf(stderr, "usb host: waiting for EP0 data after %u polls, "
+                        "pending %u, ready %d, setups delivered %u acked %u\n",
+                        wait_polls, dwc2_host_in_pending(0x80), dwc2_host_in_ready(0x80),
+                        dwc2_setups_delivered(), dwc2_setups_acked());
+            return;
+        }
+        hst.got = 0;
+        dwc2_host_in_take(0x80, hst.buf, sizeof hst.buf, &hst.got);
+        hst.answered++;
+        fprintf(stderr, "usb host: device descriptor %u bytes: %02x %02x bcdUSB %02x%02x "
+                "class %02x vid %02x%02x pid %02x%02x ep0 %u\n",
+                hst.got, hst.buf[0], hst.buf[1], hst.buf[3], hst.buf[2], hst.buf[4],
+                hst.buf[9], hst.buf[8], hst.buf[11], hst.buf[10], hst.buf[7]);
+        dwc2_host_send_status();
+        hst_send(0x00, 5, 1, 0, 0);              /* SET_ADDRESS(1) */
+        hst.step = 2;
+        return;
+    case 2:
+        hst_send(0x80, 6, 0x0200, 0, 9);         /* GET_DESCRIPTOR(config, 9) */
+        hst.step = 3;
+        return;
+    case 3:
+        if (!dwc2_host_in_pending(0x80))
+            return;
+        hst.got = 0;
+        dwc2_host_in_take(0x80, hst.buf, sizeof hst.buf, &hst.got);
+        hst.answered++;
+        hst.total = (uint16_t)(hst.buf[2] | (hst.buf[3] << 8));
+        fprintf(stderr, "usb host: configuration header %u bytes, wTotalLength %u, "
+                "%u interface(s)\n", hst.got, hst.total, hst.buf[4]);
+        dwc2_host_send_status();
+        hst_send(0x80, 6, 0x0200, 0, hst.total); /* GET_DESCRIPTOR(config, full) */
+        hst.step = 4;
+        return;
+    case 4: {
+        uint32_t i;
+        if (!dwc2_host_in_pending(0x80))
+            return;
+        hst.got = 0;
+        dwc2_host_in_take(0x80, hst.buf, sizeof hst.buf, &hst.got);
+        hst.answered++;
+        fprintf(stderr, "usb host: configuration %u bytes:", hst.got);
+        for (i = 0; i + 1 < hst.got && i < 64; i += hst.buf[i] ? hst.buf[i] : (uint32_t)hst.got)
+            fprintf(stderr, " [%02x len %u]", hst.buf[i], hst.buf[i + 1]);
+        fprintf(stderr, "\n");
+        dwc2_host_send_status();
+        hst_send(0x00, 9, 1, 0, 0);              /* SET_CONFIGURATION(1) */
+        hst.step = 5;
+        return;
+    }
+    case 5:
+        /* The guest is configured: ask it what its own media says. */
+        {
+            static const uint8_t cap[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+            hst_cbw(cap, 8, 1);
+        }
+        hst.step = 6;
+        return;
+    case 6:
+        if (!dwc2_host_in_pending(0x81))
+            return;
+        hst.got = 0;
+        dwc2_host_in_take(0x81, hst.buf, sizeof hst.buf, &hst.got);
+        if (hst.got >= 8) {
+            hst.block = (uint16_t)(((hst.buf[4] << 24) | (hst.buf[5] << 16) |
+                                    (hst.buf[6] << 8) | hst.buf[7]) & 0xffffu);
+            fprintf(stderr, "usb host: READ CAPACITY block length %u, last LBA %02x%02x%02x%02x\n",
+                    hst.block, hst.buf[0], hst.buf[1], hst.buf[2], hst.buf[3]);
+        }
+        hst.step = 7;   /* its CSW follows on the same endpoint */
+        return;
+    case 7:
+        if (!dwc2_host_in_pending(0x81))
+            return;
+        hst.got = 0;
+        dwc2_host_in_take(0x81, hst.buf, sizeof hst.buf, &hst.got);
+        fprintf(stderr, "usb host: CSW %u bytes\n", hst.got);
+        {
+            uint8_t rd[10];
+            memset(rd, 0, sizeof rd);
+            rd[0] = 0x28;                            /* READ(10) */
+            rd[7] = 0; rd[8] = 1;                    /* one block, LBA 0 */
+            hst_cbw(rd, hst.block ? hst.block : 512u, 1);
+        }
+        hst.step = 8;
+        return;
+    case 8:
+        if (!dwc2_host_in_pending(0x81))
+            return;
+        hst.got = 0;
+        dwc2_host_in_take(0x81, hst.buf, sizeof hst.buf, &hst.got);
+        if (!hst.got)
+            return;
+        fprintf(stderr, "usb host: READ(10) block 0, %u bytes, first 16: "
+                "%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                hst.got, hst.buf[0], hst.buf[1], hst.buf[2], hst.buf[3], hst.buf[4],
+                hst.buf[5], hst.buf[6], hst.buf[7], hst.buf[8], hst.buf[9], hst.buf[10],
+                hst.buf[11], hst.buf[12], hst.buf[13], hst.buf[14], hst.buf[15]);
+        hst.step = 9;
+        return;
+    default:
+        return;
+    }
+}
+
 void s5l8702_frame_poll(uint64_t now_us) {
     /* A guest that writes pixels yet never presents is either not polled, or
      * polled with a clock that does not move; the trace names which. */
@@ -1728,6 +1911,7 @@ void s5l8702_frame_poll(uint64_t now_us) {
         }
     }
     frameout_poll();
+    usb_host_poll();
 }
 
 uint64_t s5l8702_presents(void) {
@@ -3425,7 +3609,10 @@ int s5l8702_mem_read(uint32_t addr, int size, uint32_t *val) {
     note_unmapped(addr, 0, 0);
     *val = 0;
     flash_trace(addr, size, 0);
-    return 0;
+    /* Refused, not served. A read with no device behind it is a data abort on
+     * this SoC; returning success handed the guest a zero it then dereferenced,
+     * which is how a null pointer reaches code that never has one on hardware. */
+    return -1;
 }
 
 int s5l8702_mem_write(uint32_t addr, int size, uint32_t val) {
@@ -3466,8 +3653,10 @@ int s5l8702_mem_write(uint32_t addr, int size, uint32_t val) {
         dev_read32(addr & ~3u, &cur);
         wval = (cur & ~(mask << shift)) | ((val & mask) << shift);
     }
-    if (dev_write32(addr & ~3u, wval, size) != 0)
+    if (dev_write32(addr & ~3u, wval, size) != 0) {
         note_unmapped(addr, 1, val);
+        return -1;   /* refused write: a data abort, as above */
+    }
     return 0;
 }
 

@@ -44,6 +44,30 @@ bridge; in a host harness there is no computer at all, so the guest's controller
 is never addressed and 0 enumeration requests is the expected result of that
 absence rather than evidence about the guest.
 
+**The host attach now exists and addresses the guest (2026-12-11, later the
+same day).** `VPOD_USB_HOST=1` runs a computer on the cable inside
+`s5l8702.c`: it waits for `dwc2_device_attached()`, then issues real SETUP
+packets through `dwc2_host_send_setup()` and takes the guest's data stage with
+`dwc2_host_in_take()`, one step per poll so the guest's handler runs between
+tokens. A 900 M run:
+
+```
+usb host: device attached at address 0
+usb host: SETUP 80 06 0100 0000 0040        ; GET_DESCRIPTOR(device), 64 bytes
+```
+
+The guest reacts: the device-controller write count rose from 45 to **144** in
+the same window, so the token reached the guest's stack and it programmed its
+endpoints. What has not been observed yet is the guest's data stage coming
+back: the host then waits on `dwc2_host_in_pending(0x80)` and the run above
+never printed the descriptor bytes, so **no SET_ADDRESS, no configuration
+descriptor, no SET_CONFIGURATION and no mass-storage transfer were completed**,
+and the answered-request count is still zero. A wait diagnostic now reports
+`pending`, `ready` and the `dwc2_setups_delivered()/acked()` pair so the next
+pass can tell "the guest never armed EP0 for the data stage" from "it armed it
+and the core owes the copy". At a 300 M window the machine is still early
+(`usb=1/0`), so that probe needs a 900 M run.
+
 **What this means for the mission.** The wall is no longer "the guest never
 starts its USB stack"; it is "the harness has no computer to start it". The next
 step is a host attach that drives `dwc2_host_control()` through
