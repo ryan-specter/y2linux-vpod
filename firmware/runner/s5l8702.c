@@ -1851,9 +1851,11 @@ static uint64_t wheel_host_us(void) {
     return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
 }
 
-/* True while the guest has left a free slot in the 16-word FIFO. A gesture
- * step is only emitted when it can be queued: overwriting an unread packet is
- * what lost presses. */
+/* True while the 16-word FIFO has a free slot. A gesture step is emitted only
+ * when it can be queued: overwriting an unread packet is what lost presses.
+ * Requiring the FIFO to be empty instead was measured to starve the wheel while
+ * the guest was busy (pos stuck at 0, presses piling up in the queue), so the
+ * gate is "room", not "empty". */
 static int wheel_room(void) {
     return ((s5l.wheel_ftail + 1u) % 16u) != s5l.wheel_fhead;
 }
@@ -1957,6 +1959,7 @@ static void wheel_start_gesture(int dir, uint64_t now) {
     s5l.wheel_touching = 1;
     s5l.wheel_move = dir * (int)s5l.wheel_cfg_units;
     s5l.wheel_next_us = now + s5l.wheel_cfg_step_us;
+    s5l.wheel_host_gate_us = wheel_host_us() + s5l.wheel_cfg_step_us;
     wheel_emit(wheel_pkt_val());
 }
 
@@ -1978,7 +1981,7 @@ static void wheel_wake_standby(void) {
 
 /* Inject one control byte from the podium front end or e2e test harness. */
 void s5l8702_wheel_key(char ch) {
-    uint64_t now = cpu_guest_time_us();
+    uint64_t now = wheel_host_us();
     int rel = 0;
     uint32_t hbit = wheel_hold_bit(ch, &rel);
 
@@ -2044,11 +2047,11 @@ void s5l8702_wheel_key(char ch) {
 void s5l8702_wheel_poll(uint64_t now_us) {
     uint64_t host_now = wheel_host_us();
     wheel_try_release(now_us);
-    /* The guest clock stops in wfi, so a gesture paced only on it stalls until
-     * the guest wakes. Wall time carries the 4 ms spacing instead, and a step
-     * is held until the guest has read what is already queued. */
-    int due = now_us >= s5l.wheel_next_us ||
-              (s5l.wfi_sleeping && host_now >= s5l.wheel_host_gate_us);
+    /* The wire contract is 4 ms between step packets in real time. The guest
+     * clock is neither wall time nor steady (it stops in wfi and runs slower
+     * than the host), so the spacing comes from CLOCK_MONOTONIC, and a step is
+     * held until the guest has read what is already queued. */
+    int due = host_now >= s5l.wheel_host_gate_us;
     if ((s5l.wheel_touching || s5l.wheel_queue) && due && wheel_room()) {
         if (!s5l.wheel_touching) {
             int dir = s5l.wheel_queue > 0 ? 1 : -1;

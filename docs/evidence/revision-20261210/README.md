@@ -96,6 +96,48 @@ while the guest sleeps (so the FIFO is drained or the packets are not emitted
 early), and prove 20 down plus 20 up with one row per press. That work is a
 model change to the wheel queue, not to the presenter.
 
+## Why the last run put the launcher in front, and what proves the guest in front
+
+Two things had to be right before any multi-press run, and neither was:
+
+- The conduit was still running. It draws its own menu on the panel and takes
+  the keys, so the emulator behind it never saw them. With the conduit stopped
+  and the emulator started directly, the first press produced a `wheel: key`
+  line and moved the selection one row (`wheel-probe-one-row.png`: Music to
+  Videos).
+- `/run/iridium/keys` was a plain file left by an earlier `printf >`. The key
+  injector creates that path with `mkfifo`, so it exited on `File exists` and
+  no key device existed. Removing the file before the injector starts is what
+  makes the path real; the probe above is the check that it did.
+
+## The wire contract, traced from one press
+
+`wheel-trace.txt` holds the trace: anchor at ring position 0, four 2-unit steps
+(2, 4, 6, 8) with the touch bit set, lift at 8 with it clear, and the guest
+popped every packet. That is the documented shape, one press per item.
+
+## The 20-press result: still not one row per press
+
+`wheel-20down-01.png` shows Videos, `wheel-20down-04.png` Photos and
+`wheel-20down-20.png` Podcasts: 20 presses at 1.2 s moved the selection three
+rows, and 20 up brought it back to Music (`wheel-20up-20.png`). Counters for
+those 40 presses: 41 keys, 275 packets emitted, 262 popped. The guest reads
+the packets and does not scroll for each of them, so a press is lost between
+its read and its own list movement.
+
+One variant was measured and rejected: hold every step until the FIFO is empty
+so the guest can never see two packets at once. While the guest was busy the
+position stopped at 0 and presses piled up in the queue (`pos=0` repeated,
+`queue=1`, then `queue=2`); the wheel waited for ever rather than overwriting.
+The trace of that is in the same file. The gate in the tree is "a free slot",
+not "empty".
+
+So the remaining work is on the guest's own side of the contract: it must be
+given one detent at a time at a rate its own poll keeps up with, or the wire
+shape must match what it expects when two packets are pending. The presenter
+and pane code are untouched; the captured pane frames and the 15.7 ms present
+cost in this folder are unchanged.
+
 ## The queue repair, written 2026-12-10
 
 `firmware/runner/s5l8702.c` now does two things it did not do before, and both

@@ -1,0 +1,35 @@
+# WHEEL_TRACE=1, RevisionOS (reprise) guest on the player, 2026-12-10
+# runner md5 d7e4c676738a320aa5622ea0250fe73c, keys through iridium-testkeys
+#
+# One press, exactly the documented contract on the wire: the anchor at ring
+# position 0, four 2-unit steps (2,4,6,8) with the touch bit set, then the lift
+# at 8 with the touch bit clear. The guest popped every packet.
+wheel: key e touch=1 queue=0 move=8 next=9745109140 now=9745105140
+wheel: pop c000001a pos=0
+wheel: emit c002001a pos=2 touch=1 queue=0
+wheel: pop 8000001a pos=2
+wheel: emit c004001a pos=4 touch=1 queue=0
+wheel: pop c000001a pos=4
+wheel: emit c006001a pos=6 touch=1 queue=0
+wheel: pop 8000001a pos=6
+wheel: emit c008001a pos=8 touch=1 queue=0
+wheel: pop c000001a pos=8
+wheel: emit 8008001a pos=8 touch=0 queue=0
+wheel: pop 8000001a pos=8
+#
+# 20 presses down at 1.2 s each: 21 key bytes (one probe), 151 packets emitted,
+# 140 popped. The guest kept up with the packets but moved the selection only
+# three rows (Music -> Videos -> Photos -> Podcasts), so a press is lost between
+# the guest's read and its own scroll: it folds several waiting packets into one
+# step.
+#
+# Variant rejected on measurement: requiring the FIFO to be empty before the
+# next step (so the guest can never see two packets at once). With the guest
+# busy in boot it never read, the ring position stopped advancing at 0 and the
+# presses piled up:
+# wheel: emit c000023a pos=0 touch=1 queue=0
+# wheel: pop c000023a pos=0
+# wheel: emit c000001a pos=0 touch=1 queue=0
+# wheel: key e touch=1 queue=1 move=0 next=10040033828 now=10063214348
+# wheel: key e touch=1 queue=2 move=0 next=10063744432 now=10067021123
+# So the gate is "a free slot", not "empty".

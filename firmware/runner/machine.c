@@ -1256,7 +1256,7 @@ void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
     overlay_checkpoint();       /* the disk edits, saved while the guest runs */
     if (s5l8702_enabled()) {
         s5l8702_frame_poll(cpu_guest_time_us());
-        s5l8702_wheel_poll(cpu_guest_time_us());
+        s5l8702_wheel_poll(host_ns() / 1000u);
         /* A software reset is applied by mach_take_reset() from the fault path,
          * where the CPU state is the one that gets written back. Applying it
          * from housekeeping loses it: the translated block that asked resumes

@@ -636,6 +636,10 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
         if (prof) g_pv_ns[PV_HOUSE] += host_now_ns() - t0;
         g_cop_now = NULL;
     }
+    /* The click wheel's step packets are 4 ms apart on the wire, so its poll
+     * cannot wait for the housekeeping period. This runs every slice, on host
+     * time, which is the clock those 4 ms are measured in. */
+    if (s5l8702_enabled()) s5l8702_wheel_poll(now);
     if (now - last_status >= STATUS_PERIOD_US) {
         char dev[384];
         last_status = now;
