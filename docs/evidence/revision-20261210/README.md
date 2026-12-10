@@ -138,6 +138,70 @@ shape must match what it expects when two packets are pending. The presenter
 and pane code are untouched; the captured pane frames and the 15.7 ms present
 cost in this folder are unchanged.
 
+## The guest's own parser, read out of the running guest (2026-12-10, sixth pass)
+
+Previous passes guessed the packet layout. This pass read it. The running
+emulator keeps the guest's DRAM in a shared memory file that is mapped at the
+guest's own addresses, so `/proc/<runner>/mem` at `0x08000000` is the guest's
+memory: 8 MiB from there was copied off the player during a live run
+(`md5 2543cba00bab390cc5ec5f29a6f52828`, later runs differ) and disassembled.
+That live image matches `docs/CLASSIC-6G.md` exactly (`ldr r0,[r6,#0x14]` at
+`0x08364350`, `str r0,[r5,#0x1c]` at `0x08364514`). The cached
+`firmware/.cache/classic/reprise-device.bin` is a different artifact, which is
+why the documented addresses did not map onto it; the live dump needs no base
+adjustment at all.
+
+The disassembly is kept as `guest-wheel-parse.txt`. The four functions that
+matter:
+
+| guest address | what it does |
+|---|---|
+| `0x08364318` | the transfer the guest starts: writes `+0x14 = 1`, sends the command, waits for `+0x0C` bit 0, reads `+0x18`, then writes `+0x14 = 1` and `+0x10 = <its own timestamp>` |
+| `0x083643a4` | engine for command `0x8000023A`; buttons = `(answer << 11) >> 27`, i.e. bits 16-20 |
+| `0x08364450` | engine for command `0x8000063A`; value = `(answer << 1) >> 17`, i.e. bits 16-30 |
+| `0x0805f684` | the packet parse the wheel thread (`0x0805f738`) calls: opcode check `pkt & 0xBC0000FF == 0x8000001A`, field = `(pkt << 19) >> 27`, i.e. bits 8-12, and `tst r0,#0x40000000` for touch; the `0x8000023A` answer's buttons are `(pkt << 11) >> 27` |
+
+The shift is the point. `lsl 19` then `lsr 27` keeps **five** bits, and they are
+bits 8-12, not the absolute ring position: the guest stores the field as the
+wheel's value for that packet. Bits 16-30 belong to the `0x063A` answer, and the
+low byte is the opcode word the parse compares (`0xBC0000FF` keeps bits 0-7), so
+a field anywhere in bits 0-7 changes the opcode and the packet is dropped.
+
+**The parse runs on our packets.** Read from guest memory at `0x089d2b8c`, the
+wheel state object the parse writes, before and after one press:
+
+```
+before   00000000 00000012 08a72994 00000000 00000006 00000000 00000000 00000000
+         00000002 00000000 00000000 00000000 00000000 08a1a330 00000000 00000000
+after    00000000 00000012 08a72994 00000000 00000006 00000000 00000000 00000000
+         00000004 00000000 40000000 00000000 40000000 08a1a330 00000000 00000000
+```
+
+The 5-bit field moved 2 → 4 and `0x40000000` (the touch bit) appears in the
+object, so our packet reaches the guest's wheel state machine. The packet now
+carries the **step** (2 units) in bits 8-12 with touch in bit 30, four steps plus
+a lift per detent, and the `0x063A` answer carries the ring position in bits
+16-30.
+
+**Still failing: the selection does not move.** Frames before and after the press
+are byte-identical (`9a9c4a3a53b7049dd75ada21c7b775c6`), and over a whole menu
+session the guest issues only the boot-time `0x023A` commands (four of them) and
+never `0x063A` (`grep -c "wheel: cmd 0000063a"` = 0), so the position answer is
+never asked for and the step from the parsed state object to the list scroll is
+still not established. That is the exact failing step for the next pass: find
+which consumer reads `0x089d2b8c` into a scroll, and what it needs before it asks
+for the position. The static list of that object's users is
+`0x0805f730`, `0x0805f794`, `0x080744d0`, `0x0807ca04`, `0x080937f8`, `0x080dae7c`;
+`0x0807443c` is the button dispatcher that compares the object's `+0x18` and
+`+0x20` fields and posts button events.
+
+**Boot reliability is unchanged and is not caused by this work.** A run is only
+accepted when `presents` grows past the boot screen. In this pass the same binary
+and the same image gave `presents 10`-`11` on some boots and stopped at
+`presents 1` on others (parked in the guest's idle loop with `hold=1 wfi=1`);
+retrying the identical binary and mode boots to a menu. Every measurement above
+is tied to an accepted boot, and each parked attempt was counted, not hidden.
+
 ## One clean detent reaches the guest, and the row still does not move (2026-12-10, fifth pass)
 
 Change in the tree this pass: **a press owns its packet stream.** At the start of

@@ -1,0 +1,161 @@
+# Wheel packet parsers, read out of the running guest (DRAM mirror, base 0x08000000).
+# Source: live /proc/<runner>/mem of the RevisionOS run, 8 MiB from 0x08000000.
+
+## 0x0805f684  packet parse (called by the wheel thread at 0x0805f738)
+ 805f684:	e59f109c 	ldr	r1, [pc, #156]	@ 0x805f728
+ 805f688:	e92d4010 	push	{r4, lr}
+ 805f68c:	e591000c 	ldr	r0, [r1, #12]
+ 805f690:	e3100001 	tst	r0, #1
+ 805f694:	0a00001e 	beq	0x805f714
+ 805f698:	e5910018 	ldr	r0, [r1, #24]
+ 805f69c:	e59f2088 	ldr	r2, [pc, #136]	@ 0x805f72c
+ 805f6a0:	e59f3088 	ldr	r3, [pc, #136]	@ 0x805f730
+ 805f6a4:	e000c002 	and	ip, r0, r2
+ 805f6a8:	e35c016a 	cmp	ip, #-2147483622	@ 0x8000001a
+ 805f6ac:	e3a02000 	mov	r2, #0
+ 805f6b0:	1a00000d 	bne	0x805f6ec
+ 805f6b4:	e1a0c980 	lsl	ip, r0, #19
+ 805f6b8:	e3100101 	tst	r0, #1073741824	@ 0x40000000
+ 805f6bc:	e1a0cdac 	lsr	ip, ip, #27
+ 805f6c0:	e583c020 	str	ip, [r3, #32]
+ 805f6c4:	03a00006 	moveq	r0, #6
+ 805f6c8:	05830004 	streq	r0, [r3, #4]
+ 805f6cc:	13e0cb3f 	mvnne	ip, #64512	@ 0xfc00
+ 805f6d0:	100c0820 	andne	r0, ip, r0, lsr #16
+ 805f6d4:	05832024 	streq	r2, [r3, #36]	@ 0x24
+ 805f6d8:	13800101 	orrne	r0, r0, #1073741824	@ 0x40000000
+ 805f6dc:	05832008 	streq	r2, [r3, #8]
+ 805f6e0:	15830024 	strne	r0, [r3, #36]	@ 0x24
+ 805f6e4:	e5c32001 	strb	r2, [r3, #1]
+ 805f6e8:	ea000009 	b	0x805f714
+ 805f6ec:	e59fe040 	ldr	lr, [pc, #64]	@ 0x805f734
+ 805f6f0:	e3c0c47f 	bic	ip, r0, #2130706432	@ 0x7f000000
+ 805f6f4:	e3ccc8ff 	bic	ip, ip, #16711680	@ 0xff0000
+ 805f6f8:	e15c000e 	cmp	ip, lr
+ 805f6fc:	01a00580 	lsleq	r0, r0, #11
+ 805f700:	01a00da0 	lsreq	r0, r0, #27
+ 805f704:	05830020 	streq	r0, [r3, #32]
+ 805f708:	0afffff5 	beq	0x805f6e4
+ 805f70c:	e3a00001 	mov	r0, #1
+ 805f710:	e5c30001 	strb	r0, [r3, #1]
+ 805f714:	e3a00007 	mov	r0, #7
+ 805f718:	e5810014 	str	r0, [r1, #20]
+ 805f71c:	e8bd4010 	pop	{r4, lr}
+ 805f720:	e3a00005 	mov	r0, #5
+ 805f724:	eaff361f 	b	0x802cfa8
+ 805f728:	3c200000 	stccc	0, cr0, [r0], #-0
+ 805f72c:	bc0000ff 	stclt	0, cr0, [r0], {255}	@ 0xff
+ 805f730:	089d2b8c 	ldmeq	sp, {r2, r3, r7, r8, r9, fp, sp}
+ 805f734:	8000023a 	andhi	r0, r0, sl, lsr r2
+
+## 0x083643a4  command 0x8000023A engine: buttons = (answer << 11) >> 27
+ 83643a4:	3c200000 	stccc	0, cr0, [r0], #-0
+ 83643a8:	e92d41f0 	push	{r4, r5, r6, r7, r8, lr}
+ 83643ac:	e3a06000 	mov	r6, #0
+ 83643b0:	e3a05005 	mov	r5, #5
+ 83643b4:	e3a04000 	mov	r4, #0
+ 83643b8:	ebf5964e 	bl	0x80c9cf8
+ 83643bc:	e59f7084 	ldr	r7, [pc, #132]	@ 0x8364448
+ 83643c0:	e1a08000 	mov	r8, r0
+ 83643c4:	e1a00007 	mov	r0, r7
+ 83643c8:	ebffffd2 	bl	0x8364318
+ 83643cc:	e3500000 	cmp	r0, #0
+ 83643d0:	02455001 	subeq	r5, r5, #1
+ 83643d4:	0a000012 	beq	0x8364424
+ 83643d8:	e3c0147f 	bic	r1, r0, #2130706432	@ 0x7f000000
+ 83643dc:	e3c118ff 	bic	r1, r1, #16711680	@ 0xff0000
+ 83643e0:	e1510007 	cmp	r1, r7
+ 83643e4:	1a00000e 	bne	0x8364424
+ 83643e8:	e1a00580 	lsl	r0, r0, #11
+ 83643ec:	e1a00da0 	lsr	r0, r0, #27
+ 83643f0:	e3100001 	tst	r0, #1
+ 83643f4:	e3a04000 	mov	r4, #0
+ 83643f8:	13a04001 	movne	r4, #1
+ 83643fc:	e3100002 	tst	r0, #2
+ 8364400:	13844008 	orrne	r4, r4, #8
+ 8364404:	e3100004 	tst	r0, #4
+ 8364408:	13844010 	orrne	r4, r4, #16
+ 836440c:	e3100008 	tst	r0, #8
+ 8364410:	13844004 	orrne	r4, r4, #4
+ 8364414:	e3100010 	tst	r0, #16
+ 8364418:	13844002 	orrne	r4, r4, #2
+ 836441c:	e3a06001 	mov	r6, #1
+ 8364420:	ea000003 	b	0x8364434
+ 8364424:	e3560000 	cmp	r6, #0
+ 8364428:	1a000001 	bne	0x8364434
+ 836442c:	e3550000 	cmp	r5, #0
+ 8364430:	1affffe3 	bne	0x83643c4
+ 8364434:	e59f0010 	ldr	r0, [pc, #16]	@ 0x836444c
+ 8364438:	e5808010 	str	r8, [r0, #16]
+ 836443c:	e1b00006 	movs	r0, r6
+ 8364440:	11a00004 	movne	r0, r4
+ 8364444:	e8bd81f0 	pop	{r4, r5, r6, r7, r8, pc}
+
+## 0x08364450  command 0x8000063A engine: value = (answer << 1) >> 17
+ 8364450:	e92d41f0 	push	{r4, r5, r6, r7, r8, lr}
+ 8364454:	e3a05000 	mov	r5, #0
+ 8364458:	e3a04005 	mov	r4, #5
+ 836445c:	ebf59625 	bl	0x80c9cf8
+ 8364460:	e59f6064 	ldr	r6, [pc, #100]	@ 0x83644cc
+ 8364464:	e1a07000 	mov	r7, r0
+ 8364468:	e1a00006 	mov	r0, r6
+ 836446c:	ebffffa9 	bl	0x8364318
+ 8364470:	e3500000 	cmp	r0, #0
+ 8364474:	02444001 	subeq	r4, r4, #1
+ 8364478:	0a00000c 	beq	0x83644b0
+ 836447c:	e3c0147f 	bic	r1, r0, #2130706432	@ 0x7f000000
+ 8364480:	e3c118ff 	bic	r1, r1, #16711680	@ 0xff0000
+ 8364484:	e1510006 	cmp	r1, r6
+ 8364488:	1a000008 	bne	0x83644b0
+ 836448c:	e1a00080 	lsl	r0, r0, #1
+ 8364490:	e1a018a0 	lsr	r1, r0, #17
+ 8364494:	e59f0034 	ldr	r0, [pc, #52]	@ 0x83644d0
+ 8364498:	e5801000 	str	r1, [r0]
+ 836449c:	e5900000 	ldr	r0, [r0]
+ 83644a0:	e3500000 	cmp	r0, #0
+ 83644a4:	159f0028 	ldrne	r0, [pc, #40]	@ 0x83644d4
+ 83644a8:	1b00000b 	blne	0x83644dc
+ 83644ac:	ea000003 	b	0x83644c0
+ 83644b0:	e3550000 	cmp	r5, #0
+ 83644b4:	1a000001 	bne	0x83644c0
+ 83644b8:	e3540000 	cmp	r4, #0
+ 83644bc:	1affffe9 	bne	0x8364468
+ 83644c0:	e59f0010 	ldr	r0, [pc, #16]	@ 0x83644d8
+ 83644c4:	e5807010 	str	r7, [r0, #16]
+
+## 0x08364318  the guest-started transfer: +0x14 arm, +0x0C bit 0 result, +0x18 data, +0x10 stamp
+ 8364318:	e92d47f0 	push	{r4, r5, r6, r7, r8, r9, sl, lr}
+ 836431c:	e3a07000 	mov	r7, #0
+ 8364320:	e3a04000 	mov	r4, #0
+ 8364324:	e1a03000 	mov	r3, r0
+ 8364328:	ebf59672 	bl	0x80c9cf8
+ 836432c:	e59f6070 	ldr	r6, [pc, #112]	@ 0x83643a4
+ 8364330:	e3a05001 	mov	r5, #1
+ 8364334:	e1a09000 	mov	r9, r0
+ 8364338:	e5865014 	str	r5, [r6, #20]
+ 836433c:	e5865014 	str	r5, [r6, #20]
+ 8364340:	e1a00003 	mov	r0, r3
+ 8364344:	eb000064 	bl	0x83644dc
+ 8364348:	ebf322fe 	bl	0x802cf48
+ 836434c:	e1a08000 	mov	r8, r0
+ 8364350:	e5960014 	ldr	r0, [r6, #20]
+ 8364354:	e3100001 	tst	r0, #1
+ 8364358:	0a000003 	beq	0x836436c
+ 836435c:	e596000c 	ldr	r0, [r6, #12]
+ 8364360:	e3100001 	tst	r0, #1
+ 8364364:	1a000007 	bne	0x8364388
+ 8364368:	e5865014 	str	r5, [r6, #20]
+ 836436c:	e3540000 	cmp	r4, #0
+ 8364370:	1a000004 	bne	0x8364388
+ 8364374:	e3a01e7d 	mov	r1, #2000	@ 0x7d0
+ 8364378:	e1a00008 	mov	r0, r8
+ 836437c:	ebf32317 	bl	0x802cfe0
+ 8364380:	e3500000 	cmp	r0, #0
+ 8364384:	0afffff1 	beq	0x8364350
+ 8364388:	e596000c 	ldr	r0, [r6, #12]
+ 836438c:	e3100001 	tst	r0, #1
+ 8364390:	15967018 	ldrne	r7, [r6, #24]
+ 8364394:	e5865014 	str	r5, [r6, #20]
+ 8364398:	e5869010 	str	r9, [r6, #16]
+ 836439c:	e1a00007 	mov	r0, r7
+ 83643a0:	e8bd87f0 	pop	{r4, r5, r6, r7, r8, r9, sl, pc}

@@ -71,6 +71,9 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x38100000` | memory interface unit | config word at +0x00, read-modify-written with bits [2:0] set to 1, 3 or 5 while every other bit is preserved | code | `0x38100000u` in `firmware/runner/classic.c` |
 | `0x38500000` | clock divider | divider written at +0x1000 just before the GPIO pins that select the same clock | code | `0x38500000u` in `firmware/runner/classic.c` |
 | `0x3C200000` | click-wheel controller | scan handshake: +0x14 bit 0 starts a scan and the controller clears it, +0x0C bit 0 is the result ready, +0x0C bit 3 answers a command written to +0x04 bit 0, +0x18 is the position | code | `The scan handshake the driver waits on` in `firmware/runner/classic.c` |
+| `0x3C200000` | click-wheel packet bits 8-12 | the guest keeps (pkt << 19) >> 27 as this packet's wheel value, five bits: the units the ring turned for that packet, sent 2 units per packet | live | `(pkt << 19) >> 27` in `firmware/runner/s5l8702.c` |
+| `0x3C200000` | click-wheel packet bit 30 | set while the ring is touched and clear in the lift packet; the guest tests it with tst #0x40000000 | live | `0x40000000u` in `firmware/runner/s5l8702.c` |
+| `0x3C200000` | click-wheel 0x063A answer bits 16-30 | the guest reads this answer as (answer << 1) >> 17, fifteen bits of ring value | live | `(pkt << 1) >> 17` in `firmware/runner/s5l8702.c` |
 | `0x3CC00000` | serial port | control, config, interrupt, divisor and FIFO registers the boot programs | code | `0x3CC00000u` in `firmware/runner/classic.c` |
 | `0x39A00000` | external interrupt controller (SYSALV) | status words read by the boot at +0x8c, +0x98, +0xac, +0xcc and +0xec | code | `0x39A00000u` in `firmware/runner/classic.c` |
 | `0x3C700100` | timer channel 8 control | ninth timer channel: the tick dispatcher builds each control address as 0x3c700020 + n*0x20, and its last iteration is 0x3c700100 | code | `0x3c700100` in `firmware/runner/classic.c` |
