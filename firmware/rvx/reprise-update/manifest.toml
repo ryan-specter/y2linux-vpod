@@ -1,0 +1,12 @@
+id = "reprise-update"
+name = "Update RepriseOS"
+description = "Asks the Iridium menu to install the latest RepriseOS from Wi-Fi."
+version = "0.1.0"
+author = "Iridium"
+license = "GPL-3.0-only"
+api = "2.4"
+category = "system"
+
+[[module]]
+name = "main"
+trigger = "always"

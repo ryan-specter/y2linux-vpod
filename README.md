@@ -129,6 +129,7 @@ separate install (`ffmpeg` remains optional for conversion and cover art).
 | [docs/USB-IP-LINK.md](docs/USB-IP-LINK.md) | USB/IP runbook: export the physical port, import on another machine, current blockers |
 | [docs/YOUTUBE.md](docs/YOUTUBE.md) | YouTube and YouTube Music download and library ingest |
 | [docs/GAMES.md](docs/GAMES.md) | Click-wheel game bundles and model layouts |
+| [docs/CLASSIC-REPRISE.md](docs/CLASSIC-REPRISE.md) | The Classic guest set, its RVX extensions and the three update paths |
 | [docs/COVERAGE.md](docs/COVERAGE.md) | Status matrix of requested features and tests |
 | [docs/TESTING.md](docs/TESTING.md) | Automated host, build and live test runner |
 | [docs/RUNTIME-HAL.md](docs/RUNTIME-HAL.md) | How the runtime connects the iPod software to Linux |

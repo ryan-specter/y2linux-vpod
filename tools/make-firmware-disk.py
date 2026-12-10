@@ -78,7 +78,12 @@ Layout written (byte offsets are exact; ATA LBA = block x 8):
     after it       the FAT32 data volume, copied from classic-disk.img at ATA
                    LBA 187048, on a block boundary so its MBR entry can name it
 
-Usage: python3 tools/make-firmware-disk.py OUT.img
+Usage: python3 tools/make-firmware-disk.py OUT.img [--rvx DIR]
+
+`--rvx` copies RepriseOS extensions into the data volume's
+`/Reprise/Extensions/`, the folder the guest reads at boot, so one image
+carries the firmware and its extensions. The files are plain `.rvx`; mtools
+(`mmd`, `mcopy`) writes them inside the FAT32 volume without mounting it.
 
 Verified against the image's own bytes (`od`, 2026-12-10): offset 0x100 is
 `5b68695d` (`]ih[`) and 0x104 is `0x4000`, so with a 4096-byte block the
@@ -104,7 +109,9 @@ non-empty list head (`VPOD_DUMP_MEM`) instead of `flag 1, head 0`, with the
 disk trace showing a read at LBA 63 and then at the directory sector.
 """
 import struct
+import subprocess
 import sys
+from pathlib import Path
 
 SEC = 512  # the unit the ATA model serves, and the unit of every trace line
 BLOCK = 4096  # the unit the guest's block layer uses; see the module docstring
@@ -145,7 +152,29 @@ def mbr_entry(boot, typ, start_block, block_count):
     return entry
 
 
-def main(out_path):
+def install_rvx(image, offset, directory):
+    """Copy every .rvx of `directory` into /Reprise/Extensions of the FAT32
+    volume whose first byte is `offset`. Returns the number written.
+
+    mtools addresses a filesystem inside a file as `image@@offset`, so the
+    volume needs no loop mount and no root. A missing mtools is reported by
+    the caller's image check, not hidden.
+    """
+    files = sorted(Path(directory).glob("*.rvx"))
+    if not files:
+        return 0
+    base = f"{image}@@{offset}"
+    # The folders may already exist from an earlier run; mmd's failure is the
+    # only signal of that, and it is not an error here.
+    subprocess.run(["mmd", "-i", base, "::/Reprise", "::/Reprise/Extensions"],
+                   capture_output=True)
+    for path in files:
+        subprocess.run(["mcopy", "-o", "-i", base, str(path), "::/Reprise/Extensions/"],
+                       check=True, capture_output=True)
+    return len(files)
+
+
+def main(out_path, rvx_dir=None):
     with open(f"{CACHE}/qemu/Firmware-38.9.0.5", "rb") as handle:
         firmware = handle.read()
     with open(f"{CACHE}/classic-disk.img", "rb") as handle:
@@ -199,6 +228,7 @@ def main(out_path):
         handle.write(bytes(out))
 
     directory_block = FW_BLOCK + directory_offset // BLOCK + 1
+    written = install_rvx(out_path, data_byte, rvx_dir) if rvx_dir else 0
     print(
         f"{out_path}: {total_sectors} sectors of {SEC} bytes\n"
         f"  firmware partition  block {FW_BLOCK} (ATA LBA "
@@ -209,8 +239,15 @@ def main(out_path):
         f"0x{directory_offset:x}, image offset 0x{directory_offset + BLOCK:x}\n"
         f"  data volume         block {data_block} (ATA LBA "
         f"{data_block * PER_BLOCK}), {DATA_SEC // PER_BLOCK} blocks"
+        + (f"\n  extensions          {written} .rvx in /Reprise/Extensions" if rvx_dir else "")
     )
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "/tmp/disk-e.img")
+    args = sys.argv[1:]
+    rvx = None
+    if "--rvx" in args:
+        i = args.index("--rvx")
+        rvx = args[i + 1]
+        del args[i:i + 2]
+    main(args[0] if args else "/tmp/disk-e.img", rvx)

@@ -245,6 +245,44 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-10 Buffy (host only; **nothing deployed, no player contact**): **the
+  Classic guest set is now in the tree, and RepriseOS can be fetched, extended
+  and updated from both the Iridium menu and the guest itself.**
+  `firmware/guest/classic-2.0.5/` tracks the decrypted 2.0.5 OS image
+  (`osos.bin`, 10,634,496 B, SHA-256 `660eb6ff…`), the Reprise body
+  (`reprise.bin`), the release's ten core `.rvx` extensions and our own
+  `reprise-update.rvx`, with `MANIFEST.sha256` and `REPRISE-VERSION`;
+  `tools/classic-inputs` checks all 14 files (14 ok).
+  `tools/fetch-reprise` asks GitHub for the latest release, unpacks its
+  content-addressed bundle and verifies every blob against its own SHA-256 —
+  run against the live release it installed v0.5.3's ten extensions;
+  `tools/test-fetch-reprise` covers the accept and reject paths (ok).
+  `make-flash-package.py` now stages `osos.bin`, the extension set and the
+  body by default (`--classic-osos`, `--classic-rvx`), and
+  `tools/make-firmware-disk.py --rvx` writes the set into the guest disk's
+  `/Reprise/Extensions/` (measured: 11 files written and read back, `RVX0`).
+  `firmware/rvx/reprise-update/` builds with `tools/build-rvx` into a
+  872-byte `RVX0` bound to firmware `0x660eb6ff`, five core imports; its
+  Settings row writes a request file and the new
+  `firmware/poc/iridium-reprise-update` performs the update, with the menu row
+  **Apps & Software → Update RepriseOS**. Documented in
+  `docs/CLASSIC-REPRISE.md`.
+  - **What an update cannot do, stated plainly:** a release carries patches and
+    extensions, not an assembled body. Extensions and the version marker update
+    in place; a new `reprise.bin` needs the vendor installer's assembly or
+    `--body FILE`, and `tools/fetch-reprise --assemble` names the Apple inputs
+    that are still missing (AUPD body, loader, PE32 modules) instead of
+    pretending to build one. The firmware partition image stays out of git
+    (95.7 MB) and is extracted from a preserved IPSW.
+  - **Checks:** `tools/classic-inputs` 14/14 ok; `tools/test-fetch-reprise` ok;
+    live `fetch-reprise` v0.5.3 10 extensions; `make-firmware-disk.py --rvx`
+    wrote 11 `.rvx` and `mtype` read `RVX0` back; `build-rvx` emitted the
+    extension; `py_compile` and `sh -n` clean; `podium-conduit.c` passes
+    `-fsyntax-only` under the ARM toolchain. **Not run:** `tools/test-all`,
+    `tools/test-vpod-classic.sh`, the ARM `build-poc.sh` link, and anything on
+    the player. **Not verified:** the RVX row on hardware, an update on the
+    player's own `/media/sd/.vpod/classic-disk.img`, and the performance work
+    this pass did not touch.
 - 2026-12-10 Buffy (host runs only; **not deployed, no player restart**):
   **hazard found before it reached the player: a flat-booted guest that finds
   something other than a partition table at LBA 0 erases sectors 0..7 instead of

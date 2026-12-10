@@ -110,6 +110,13 @@ tools/ipod-sync/ipod-sync
 # A capture killed mid-run leaves its scratch copy beside the output.
 .panel-shot.*
 
-# Guest firmware images: large inputs, never in git (see AGENTS.md 5).
-firmware/guest/
+# Guest firmware images: large inputs, never in git (see AGENTS.md 5), except
+# the Classic 2.0.5 OS images a build must have to run retail OS or RepriseOS.
+# Keeping those two out of the tree left a fresh clone unable to boot the
+# Classic guest at all, which is the case a build has to work.
+/firmware/guest/*
+!/firmware/guest/classic-2.0.5/
 firmware/classic/
+
+# RVX build output: rebuilt by tools/build-rvx, carried in firmware/guest.
+firmware/rvx/*/build/

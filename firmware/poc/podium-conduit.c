@@ -1040,7 +1040,7 @@ enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_PACKAGES, SCREEN_TWEAKS, SCRE
                  SCREEN_DRIVE };
 enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_QUICK, TOOL_USB, TOOL_YOUTUBE,
                TOOL_SSH_SHOW, TOOL_SSH_NEW,
-               TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_UPDATE,
+               TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_UPDATE, TOOL_REPRISE_UPDATE,
                TOOL_BRIGHTNESS, TOOL_THEME, TOOL_TIMEZONE, TOOL_CLICK, TOOL_SSH_TOGGLE,
                TOOL_WIFI_GUEST,
                TOOL_VNC, TOOL_VNC_MODE, TOOL_VNC_SHOW, TOOL_DESKTOP_PASSWORD,
@@ -1353,6 +1353,11 @@ static void menu_build(struct menu *m, int id, int mac)
         menu_add(m, "Install iPod software", "IPSW", ROW_TOOL, TOOL_IPSW);
         if (access("/usr/bin/iridium-rbupdate", X_OK) == 0)
             menu_add(m, "Update Rockbox builds", "Wi-Fi", ROW_TOOL, TOOL_UPDATE);
+        /* Only when a Classic guest is installed: the row updates that guest,
+         * so it must not appear on a player that has none. */
+        if (access("/usr/bin/iridium-reprise-update", X_OK) == 0 &&
+            access("/data/podium/guest/classic/reprise.bin", R_OK) == 0)
+            menu_add(m, "Update RepriseOS", "Wi-Fi", ROW_TOOL, TOOL_REPRISE_UPDATE);
         if (access(DESKTOP_TOOL, X_OK) == 0)
             menu_add(m, "Install Firefox", access(IRIDIUM_STATE "/firefox-installed", F_OK) == 0
                      ? "Installed" : "Wi-Fi", ROW_TOOL, TOOL_FIREFOX);
@@ -3072,6 +3077,28 @@ static void rb_update_page(struct panel *p, struct inputs *in)
     page_wait(in);
 }
 
+/* Apps & Software > Update RepriseOS: download the latest published release
+ * over Wi-Fi and install its extensions and version marker into the Classic
+ * guest. The updater refuses while a guest runs and reports that in one line,
+ * so this page only has to show the answer. It does not replace the guest's
+ * OS body: a release carries patches, not a per-device assembly. */
+static void reprise_update_page(struct panel *p, struct inputs *in)
+{
+    message_render(p, "Update RepriseOS",
+                   "Download the latest RepriseOS release over Wi-Fi and install its "
+                   "extensions into the Classic guest? Music and settings are kept. "
+                   "Center: update. Menu: cancel.");
+    if (page_wait(in) != KEY_ENTER)
+        return;
+    message_render(p, "Update RepriseOS", "Downloading and checking the release...");
+    char out[512] = "";
+    int rc = run_capture("/usr/bin/iridium-reprise-update --update 2>&1", out, sizeof(out));
+    message_render(p, "Update RepriseOS",
+                   rc == 0 ? "RepriseOS is up to date. Start the Classic guest to load it."
+                           : (out[0] ? last_line(out) : "Update failed (check Wi-Fi)."));
+    page_wait(in);
+}
+
 /* Tools > System self-repair: verifies modular overlay and repairs OTA drift. */
 static void repair_page(struct panel *p, struct inputs *in)
 {
@@ -3804,6 +3831,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
                     format_mac_page(p, in);
                 else if (r->arg == TOOL_UPDATE)
                     rb_update_page(p, in);
+                else if (r->arg == TOOL_REPRISE_UPDATE)
+                    reprise_update_page(p, in);
                 else if (r->arg == TOOL_REPAIR)
                     repair_page(p, in);
                 else if (r->arg == TOOL_ABOUT)

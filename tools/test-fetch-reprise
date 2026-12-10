@@ -1,0 +1,64 @@
+#!/bin/sh
+# test-fetch-reprise - offline check of tools/fetch-reprise's verification.
+#
+# Builds a release bundle in the same shape as a published one (a signed-name
+# manifest plus <sha256>.blob members), feeds it through --zip, and asserts the
+# extension set and version file. Then corrupts one blob and asserts the tool
+# refuses it, so the check covers both the accept and the reject path.
+#
+#   tools/test-fetch-reprise        # prints ok or the failing assertion
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT INT TERM
+
+python3 - "$tmp" <<'PY'
+import hashlib, json, sys, zipfile
+from pathlib import Path
+
+tmp = Path(sys.argv[1])
+blobs = {}
+for name, body in (("eu_volume_limit", b"E" * 100), ("homebrew", b"H" * 200)):
+    digest = hashlib.sha256(body).hexdigest()
+    blobs[name] = digest
+    (tmp / f"{digest}.blob").write_bytes(body)
+manifest = {
+    "schema": 2, "purpose": "release", "version": "9.9.9",
+    "minimum_installer_version": "0.0.0",
+    "components": {"extensions": {"format": "reprise-core-extensions-v1",
+                                  "files": blobs}},
+}
+with zipfile.ZipFile(tmp / "bundle.zip", "w") as z:
+    z.writestr("manifest.json", json.dumps(manifest))
+    for name in tmp.glob("*.blob"):
+        z.writestr(name.name, name.read_bytes())
+(tmp / "SHA256SUMS").write_text("".join(
+    f"{h}  {h}.blob\n" for h in blobs.values()))
+PY
+
+out=$tmp/out
+"$root/tools/fetch-reprise" --zip "$tmp/bundle.zip" --sums "$tmp/SHA256SUMS" --rvx "$out" >/dev/null
+
+[ -s "$out/eu-volume-limit.rvx" ] || { echo "fail: eu-volume-limit.rvx missing"; exit 1; }
+[ -s "$out/homebrew.rvx" ] || { echo "fail: homebrew.rvx missing"; exit 1; }
+grep -q '"version": "9.9.9"' "$(dirname "$out")/REPRISE-VERSION" ||
+    { echo "fail: version file does not name the release"; exit 1; }
+
+# A corrupted blob must be refused, not installed: same names, wrong bytes.
+python3 - "$tmp" <<'PY'
+import hashlib, json, sys, zipfile
+from pathlib import Path
+tmp = Path(sys.argv[1])
+digest = hashlib.sha256(b"H" * 200).hexdigest()
+manifest = {"components": {"extensions": {"files": {"homebrew": digest}}}}
+with zipfile.ZipFile(tmp / "bad.zip", "w") as z:
+    z.writestr("manifest.json", json.dumps(manifest))
+    z.writestr(f"{digest}.blob", b"X" * 200)
+PY
+if "$root/tools/fetch-reprise" --zip "$tmp/bad.zip" --sums "$tmp/SHA256SUMS" --rvx "$tmp/bad" 2>/dev/null; then
+    echo "fail: a corrupted blob was accepted"
+    exit 1
+fi
+
+echo "test-fetch-reprise: ok"

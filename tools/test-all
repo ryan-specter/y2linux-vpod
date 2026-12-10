@@ -84,7 +84,8 @@ SOURCE_NAMES = {
     "podium-games", "podium-library", "podium-powerlink", "podium-ssh",
     "podium-update", "podium-youtube", "podium-radio-ctl", "podium-thermal",
     "iridium-repair", "iridium-rbroot", "iridium-split", "iridium-vpod",
-    "iridium-format-vpod", "iridium-rbupdate", "iridium-library",
+    "iridium-format-vpod", "iridium-rbupdate", "iridium-reprise-update", "iridium-library",
+    "fetch-reprise", "classic-inputs", "build-rvx",
     "iridium-tweaks", "iridium-desktop", "iridium-desktop-storage",
     "iridium-testkeys", "bridge-session.sh",
 }

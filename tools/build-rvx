@@ -1,0 +1,72 @@
+#!/bin/sh
+# build-rvx - build one RVX extension from this tree with an unpacked RVX SDK.
+#
+# The SDK's make include cannot take a path that contains a space (make reads
+# such a prerequisite as several), and this workspace's path has them, so the
+# build runs in a space-free temporary directory. The extension is copied
+# under its own id because the packer warns when the directory name differs.
+#
+# Usage: tools/build-rvx [--sdk DIR] [--cross PREFIX] [SOURCE]
+#   --sdk    unpacked RVX SDK (or set REPRISE_SDK)
+#   --cross  toolchain prefix; default is the ARM toolchain in firmware/.cache
+#   SOURCE   the extension directory (default: firmware/rvx/reprise-update)
+#
+# Writes SOURCE/build/<id>.rvx. Exit 1 with one line when a piece is missing.
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+sdk=${REPRISE_SDK:-}
+cross=${CROSS_COMPILE:-}
+src=$root/firmware/rvx/reprise-update
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --sdk) sdk=$2; shift 2 ;;
+    --cross) cross=$2; shift 2 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    *) src=$1; shift ;;
+    esac
+done
+
+die() { echo "build-rvx: $*" >&2; exit 1; }
+
+[ -n "$sdk" ] || die "set REPRISE_SDK or pass --sdk DIR (an unpacked RVX SDK)"
+[ -f "$sdk/rv.mk" ] || die "$sdk is not an RVX SDK (no rv.mk)"
+[ -f "$src/manifest.toml" ] || die "$src has no manifest.toml"
+sdk=$(CDPATH= cd -- "$sdk" && pwd)
+src=$(CDPATH= cd -- "$src" && pwd)
+
+if [ -z "$cross" ]; then
+    for d in "$root"/firmware/.cache/tools/arm-gnu-toolchain-*/bin; do
+        if [ -x "$d/arm-none-linux-gnueabihf-gcc" ]; then
+            cross=$d/arm-none-linux-gnueabihf-
+            break
+        fi
+    done
+fi
+[ -n "$cross" ] || die "no ARM cross compiler; pass --cross PREFIX"
+# make runs the compiler through a shell, so the prefix must hold no space
+# either: reach the toolchain's bin directory through a space-free symlink.
+crossdir=$(dirname "$cross")
+crossname=$(basename "$cross")
+[ -x "$crossdir/${crossname}gcc" ] || die "$crossdir has no ${crossname}gcc"
+
+id=$(sed -n 's/^id[[:space:]]*=[[:space:]]*"\([a-z0-9_-]*\)".*/\1/p' "$src/manifest.toml" | head -1)
+[ -n "$id" ] || die "$src/manifest.toml has no id"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT INT TERM
+ln -s "$sdk" "$tmp/sdk"
+ln -s "$crossdir" "$tmp/tc"
+mkdir "$tmp/$id"
+cp -R "$src/." "$tmp/$id/"
+rm -rf "$tmp/$id/build" "$tmp/$id/$id.rvx"
+
+# -mfloat-abi=soft: the ARM926EJ-S has no VFP, and a hard-float default makes
+# Thumb-1 code uncompilable. A soft-float toolchain ignores the flag.
+make -C "$tmp/$id" all SDK="$tmp/sdk" CROSS_COMPILE="$tmp/tc/$crossname" PYTHON=python3 \
+    EXTRA_CFLAGS="-mfloat-abi=soft"
+
+mkdir -p "$src/build"
+cp "$tmp/$id/build/$id.rvx" "$src/build/$id.rvx"
+echo "build-rvx: $src/build/$id.rvx"

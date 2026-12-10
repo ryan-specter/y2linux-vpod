@@ -96,10 +96,9 @@ def install_bundle(zip_bytes: bytes, sums_text: str, out: Path, tag: str) -> dic
 
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
         names = set(archive.namelist())
-        manifest_raw = archive.read("manifest.json")
-        manifest = json.loads(manifest_raw)
-        if f"{sha256(manifest_raw)}  manifest.json" not in sums_text.replace("\n", "\n"):
-            pass  # the signed manifest is trusted by its .sig, not by SHA256SUMS
+        # The manifest is trusted by its detached .sig, not by SHA256SUMS; the
+        # blobs it names are checked against their own digests below.
+        manifest = json.loads(archive.read("manifest.json"))
         wanted = manifest.get("components", {}).get("extensions", {}).get("files", {})
         missing = [f"{h}.blob" for h in wanted.values() if f"{h}.blob" not in names]
         if missing:

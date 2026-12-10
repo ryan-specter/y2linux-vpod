@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Install the latest RepriseOS release's extensions into the Classic guest.
+
+RepriseOS updates in two parts. The OS body (`reprise.bin`) is assembled per
+device, so only the vendor installer or a supplied body can replace it here;
+the core RVX extensions and the release marker come from the published release
+bundle, which this tool downloads, verifies blob by blob and installs into the
+guest disk at `/Reprise/Extensions`.
+
+The guest side asks for an update through its own volume: the bundled
+`reprise-update.rvx` row writes
+`/Reprise/Data/Extensions/reprise-update/request`; this tool reads it on the
+next start (or when the menu row runs it), installs, and removes it.
+
+    iridium-reprise-update            install the seeded set; fetch if asked
+    iridium-reprise-update --status   installed and latest version
+    iridium-reprise-update --update   download, verify and install
+    iridium-reprise-update --body F   replace the guest body from file F
+    iridium-reprise-update --seed     only copy the seed set into the disk
+
+Not done here: assembling a body from the release (needs Apple's plaintext
+inputs and a device identity) and running an update while a guest is live.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+DISK = Path(os.environ.get("IRIDIUM_CLASSIC_DISK", "/media/sd/.vpod/classic-disk.img"))
+GUEST = Path("/data/podium/guest/classic")
+SEED = GUEST / "extensions"
+BODY = GUEST / "reprise.bin"
+VERSION = GUEST / "REPRISE-VERSION"
+API = "https://api.github.com/repos/RepriseOS/repriseos/releases/latest"
+ASSET = "repriseos-classic.zip"
+SUMS = "SHA256SUMS"
+
+
+def die(message: str) -> None:
+    """Print one line and exit 1; the menu shows that line."""
+    print(f"error\t{message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def sha256(data: bytes) -> str:
+    """Hex SHA-256 of a byte string."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def fetch(url: str, timeout: int = 180) -> bytes:
+    """GET a release URL. Only the release host and its redirects are used."""
+    import urllib.request
+    host = url.split("/")[2]
+    if host not in ("github.com", "objects.githubusercontent.com"):
+        die(f"refusing to download from {host}")
+    req = urllib.request.Request(url, headers={"User-Agent": "iridium-reprise-update"})
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        return response.read()
+
+
+def latest_tag() -> str:
+    """The latest published release tag, e.g. v0.5.3."""
+    return json.loads(fetch(API, 30))["tag_name"]
+
+
+def fat_offset(image: Path) -> int:
+    """Byte offset of the image's FAT data volume.
+
+    The iPod disk has an MBR whose entries are 512-byte sectors; the data
+    volume is the entry with type 0x0B or 0x0C. A Mac-formatted disk starts
+    with "ER" (an Apple Partition Map) and is not handled here: it has no
+    FAT volume for RepriseOS to read.
+    """
+    with image.open("rb") as handle:
+        mbr = handle.read(512)
+    if mbr[0:2] == b"ER":
+        die(f"{image} is Mac-formatted (APM); RepriseOS needs a FAT32 volume")
+    if mbr[510:512] != b"\x55\xaa":
+        die(f"{image}: no partition table at sector 0")
+    for i in range(4):
+        entry = mbr[446 + 16 * i: 462 + 16 * i]
+        if not entry or entry[4] in (0x0B, 0x0C):
+            start, count = struct.unpack_from("<II", entry, 8)
+            if start:
+                return start * 512
+    die(f"{image}: no FAT32 partition found")
+
+
+def mounted(image: Path):
+    """Context manager: mount the image's FAT volume read-write."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def cm():
+        directory = tempfile.mkdtemp(prefix="reprise-")
+        try:
+            result = subprocess.run(
+                ["mount", "-o", f"loop,rw,offset={fat_offset(image)}", str(image), directory],
+                capture_output=True, text=True)
+            if result.returncode != 0:
+                die("could not mount the guest disk: " + (result.stderr.strip() or "mount refused"))
+            yield Path(directory)
+            subprocess.run(["sync"])
+        finally:
+            subprocess.run(["umount", directory], capture_output=True)
+            shutil.rmtree(directory, ignore_errors=True)
+    return cm()
+
+
+def request_pending(volume: Path) -> bool:
+    """True when the guest asked for an update since the last one."""
+    return (volume / "Reprise/Data/Extensions/reprise-update/request").is_file()
+
+
+def install(volume: Path, rvx_dir: Path, tag: str | None) -> int:
+    """Copy the .rvx set and the release marker into the mounted volume."""
+    target = volume / "Reprise/Extensions"
+    target.mkdir(parents=True, exist_ok=True)
+    count = 0
+    for rvx in sorted(rvx_dir.glob("*.rvx")):
+        shutil.copyfile(rvx, target / rvx.name)
+        count += 1
+    if tag:
+        (volume / "Reprise/reprise-version").write_text(tag + "\n")
+    return count
+
+
+def install_bundle(zip_bytes: bytes, out: Path, tag: str) -> int:
+    """Verify a release bundle and write its core extensions.
+
+    Each `<sha256>.blob` must hash to its own name; the manifest maps each
+    extension id to that digest. Nothing is written until all of them verify.
+    """
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        names = set(archive.namelist())
+        wanted = manifest.get("components", {}).get("extensions", {}).get("files", {})
+        data = {}
+        for key, digest in wanted.items():
+            name = f"{digest}.blob"
+            if name not in names:
+                die(f"release is missing {key}")
+            blob = archive.read(name)
+            if sha256(blob) != digest:
+                die(f"{name} is corrupt")
+            data[key.replace("_", "-")] = blob
+    out.mkdir(parents=True, exist_ok=True)
+    for ext_id, blob in data.items():
+        (out / f"{ext_id}.rvx").write_bytes(blob)
+    VERSION.write_text(json.dumps({
+        "tag": tag, "version": manifest.get("version", ""),
+        "bundle_sha256": sha256(zip_bytes),
+        "extensions": {k: sha256(v) for k, v in data.items()},
+    }, indent=2, sort_keys=True) + "\n")
+    return len(data)
+
+
+def update_from_release() -> int:
+    """Download the latest bundle, verify it, install it and clear the request."""
+    record = json.loads(fetch(API, 30))
+    tag = record["tag_name"]
+    urls = {a["name"]: a["browser_download_url"] for a in record.get("assets", [])}
+    if ASSET not in urls:
+        die(f"{tag} has no {ASSET}")
+    bundle = fetch(urls[ASSET])
+    state = GUEST / "release"
+    count = install_bundle(bundle, state, tag)
+    if DISK.is_file():
+        with mounted(DISK) as volume:
+            install(volume, state, tag)
+            (volume / "Reprise/Data/Extensions/reprise-update/request").unlink(missing_ok=True)
+    else:
+        die(f"{DISK} is missing: extensions were fetched but not installed")
+    print(f"ok\trepriseOS {tag}: {count} extensions installed")
+    return 0
+
+
+def main() -> int:
+    """See the module docstring for the modes."""
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--status", action="store_true")
+    parser.add_argument("--update", action="store_true")
+    parser.add_argument("--body", type=Path, metavar="FILE")
+    parser.add_argument("--seed", action="store_true")
+    args = parser.parse_args()
+
+    if subprocess.run(["pidof", "runner-y2"], capture_output=True).returncode == 0:
+        die("stop the Classic guest before updating")
+
+    if args.body:
+        if not args.body.is_file():
+            die(f"{args.body} is missing")
+        BODY.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(args.body, BODY.with_suffix(".bin.new"))
+        os.replace(BODY.with_suffix(".bin.new"), BODY)
+        print("ok\tguest body replaced")
+        return 0
+
+    if args.status:
+        installed = VERSION.read_text().strip().split("\n")[0] if VERSION.is_file() else "none"
+        print(f"installed\t{installed}")
+        print(f"latest\t\t{latest_tag()}")
+        return 0
+
+    if args.update:
+        return update_from_release()
+
+    if not SEED.is_dir():
+        die(f"no seeded extensions in {SEED}")
+    if not DISK.is_file():
+        die(f"{DISK} is missing")
+    asked = False
+    with mounted(DISK) as volume:
+        # The guest's request is what the row in RepriseOS writes; honour it
+        # unless --seed says this run is only the packaged set.
+        if not args.seed and request_pending(volume):
+            asked = True
+        else:
+            count = install(volume, SEED, None)
+    if asked:
+        return update_from_release()
+    print(f"ok\t{count} seeded extensions installed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

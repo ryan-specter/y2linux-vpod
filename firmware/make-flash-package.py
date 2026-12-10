@@ -246,16 +246,24 @@ DESKTOP_RO_DIR = "opt/iridium/desktop-ro"
 CLASSIC_DIR = "podium/guest/classic"
 CLASSIC_ROCKBOX_ID = "ipod6g"
 
+# The tracked Classic guest set: Apple's decrypted 2.0.5 OS body, the built CFW
+# body and the RVX extension set. They live in the tree, so a package that runs
+# the Classic guest needs no extra download or unpacked IPSW.
+CLASSIC_INPUTS = HERE / "guest" / "classic-2.0.5"
+
 
 def install_classic_guest(image: Path, installer, reprise: Path | None,
-                          rockbox_zip: Path | None) -> list[str]:
+                          rockbox_zip: Path | None, osos: Path | None = None,
+                          rvx: Path | None = None) -> list[str]:
     """Stage the Classic 2.0.5 guests in the data image, ready at first boot.
 
-    Writes the Reprise body the player boots as the Classic guest, and a
-    Rockbox build (firmware, selector label, and the drive's .rockbox-<id>
-    folder) when one is given. Every file is created root-owned; the data
-    image is the volume the runtime reads, so nothing has to be copied to the
-    player after a flash. Returns a short description of what was staged.
+    Writes the Reprise body the player boots as the Classic guest, Apple's OS
+    body beside it (the fallback the runtime selects when no CFW body exists),
+    the RVX extension set the classic updater installs, and a Rockbox build
+    (firmware, selector label, and the drive's .rockbox-<id> folder) when one
+    is given. Every file is created root-owned; the data image is the volume
+    the runtime reads, so nothing has to be copied to the player after a
+    flash. Returns a short description of what was staged.
     """
     done: list[str] = []
 
@@ -291,6 +299,19 @@ def install_classic_guest(image: Path, installer, reprise: Path | None,
         if reprise:
             put(reprise, f"/{CLASSIC_DIR}/reprise.bin")
             done.append(f"{reprise.name} at /{CLASSIC_DIR}/reprise.bin")
+
+        if osos:
+            put(osos, f"/{CLASSIC_DIR}/osos-2.0.5.body")
+            done.append(f"{osos.name} at /{CLASSIC_DIR}/osos-2.0.5.body")
+
+        if rvx and rvx.is_dir():
+            mkdir(f"/{CLASSIC_DIR}/extensions")
+            count = 0
+            for src in sorted(rvx.glob("*.rvx")):
+                put(src, f"/{CLASSIC_DIR}/extensions/{src.name}")
+                count += 1
+            if count:
+                done.append(f"{count} RVX extensions at /{CLASSIC_DIR}/extensions")
 
         if rockbox_zip:
             stage = tmp / "stage"
@@ -872,9 +893,18 @@ def main() -> int:
     ap.add_argument("--identity", metavar="NAME",
                     help="identity written for an unpacked firmware (default: detected from it)")
     ap.add_argument("--classic-reprise", type=Path, metavar="FILE",
+                    default=CLASSIC_INPUTS / "reprise.bin",
                     help="the Reprise body for the iPod Classic 2.0.5 guest: staged as "
                          "/data/podium/guest/classic/reprise.bin so the selector offers it "
-                         "at the first boot")
+                         "at the first boot (default: the tracked body)")
+    ap.add_argument("--classic-osos", type=Path, metavar="FILE",
+                    default=CLASSIC_INPUTS / "osos.bin",
+                    help="Apple's decrypted 2.0.5 OS image: staged beside the CFW body so "
+                         "the runtime can run retail OS too (default: the tracked image)")
+    ap.add_argument("--classic-rvx", type=Path, metavar="DIR",
+                    default=CLASSIC_INPUTS / "extensions",
+                    help="RepriseOS .rvx extensions to seed for the Classic guest "
+                         "(default: the tracked release set)")
     ap.add_argument("--classic-rockbox", type=Path, metavar="ZIP",
                     help="the Rockbox 4.0 build for the iPod Classic 6G: staged as "
                          "/data/podium/rb/ipod6g and the drive's /.rockbox-ipod6g")
@@ -1111,10 +1141,15 @@ def main() -> int:
     # The Classic guests go in the data image directly: they are too large for
     # the system image's seed, and /data is where the runtime reads them.
     classic_note = None
-    if args.classic_reprise or args.classic_rockbox:
+    classic_reprise = args.classic_reprise if args.classic_reprise and args.classic_reprise.is_file() else None
+    classic_osos = args.classic_osos if args.classic_osos and args.classic_osos.is_file() else None
+    classic_rvx = args.classic_rvx if args.classic_rvx and args.classic_rvx.is_dir() else None
+    if classic_reprise or classic_osos or args.classic_rockbox:
         staged = install_classic_guest(out / "Y2DATA.img", inst,
-                                       args.classic_reprise.resolve() if args.classic_reprise else None,
-                                       args.classic_rockbox.resolve() if args.classic_rockbox else None)
+                                       classic_reprise.resolve() if classic_reprise else None,
+                                       args.classic_rockbox.resolve() if args.classic_rockbox else None,
+                                       classic_osos.resolve() if classic_osos else None,
+                                       classic_rvx.resolve() if classic_rvx else None)
         classic_note = "; ".join(staged)
         print(f"Y2DATA.img: {classic_note}")
         r = subprocess.run(["e2fsck", "-fn", str(out / "Y2DATA.img")], capture_output=True, text=True)
