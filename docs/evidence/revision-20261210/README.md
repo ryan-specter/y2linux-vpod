@@ -25,15 +25,15 @@ word) and turns are 2 s apart.
 
 | Step | Panel | File |
 | --- | --- | --- |
-| Boot with no input | the Classic main menu: Music, Videos, Photos, Podcasts, Extras, Settings, Shuffle Songs, right pane "No Music" | `evidence/revision-20261210/menu-main.png` |
-| Five `down` | Photos selected | `evidence/revision-20261210/pane-photos-white.png` |
-| Two `down` + `enter` | Extras: Clocks, Calendars, Contacts, Alarms, Games, Apps, Notes, Screen Lock, Stopwatch | `evidence/revision-20261210/extras-list.png` |
-| `menu`, five `down` | Settings selected, right pane "iPod / 229 MB Free" | `evidence/revision-20261210/pane-settings-status.png` |
-| `enter` | Settings list: About, Shuffle, Repeat, Main Menu, Music Menu, Volume Limit, Backlight, Brightness, **Wi-Fi** | `evidence/revision-20261210/settings-list-wifi-row.png` |
+| Boot with no input | the Classic main menu: Music, Videos, Photos, Podcasts, Extras, Settings, Shuffle Songs, right pane "No Music" | `menu-main.png` |
+| Five `down` | Photos selected | `pane-photos-white.png` |
+| Two `down` + `enter` | Extras: Clocks, Calendars, Contacts, Alarms, Games, Apps, Notes, Screen Lock, Stopwatch | `extras-list.png` |
+| `menu`, five `down` | Settings selected, right pane "iPod / 229 MB Free" | `pane-settings-status.png` |
+| `enter` | Settings list: About, Shuffle, Repeat, Main Menu, Music Menu, Volume Limit, Backlight, Brightness, **Wi-Fi** | `settings-list-wifi-row.png` |
 
-`evidence/revision-20261210/menu-main.png` has md5
+`menu-main.png` has md5
 `9a9c4a3a53b7049dd75ada21c7b775c6`, byte-identical to
-`evidence/classic-20261208/reprise-main-menu.png`. The guest drew the same
+`../classic-20261208/reprise-main-menu.png`. The guest drew the same
 screen on the panel in both sessions.
 
 **The guest does draw without any input**, in about 35 s of guest time, when the
