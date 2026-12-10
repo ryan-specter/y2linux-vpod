@@ -124,13 +124,40 @@ Two measurements answer more than the decompile did:
   the same 12 ATA commands and the same 3 panel commands and 8 pixel writes at
   200 M instructions. The drive is not what stops the registry from filling.
 
+- **The populate loop never runs a single iteration.** With
+  `VPOD_BT=0x826bc54` (the body of `0x826bbd0`'s walk, the first call inside the
+  loop) no hit is logged in 200 M instructions, while a breakpoint on
+  `0x826bbd0` itself fires at 96,080,572. So the routine is entered and its
+  iterator hands back nothing: the list it walks is empty before the walk
+  starts, and the font names are not fetched from NAND, the drive or the panel.
+
 The next experiment is therefore on the populate routine itself: step
-`0x826bbd0` (`VPOD_BT=0x826bc54` for the loop body) to see which entries it
-visits and where it gives up, and read the table it walks (the image holds a run
-of `Helvetica` names near `0x873d590`, so the source data is in the image). A
-layer bug is named when a lookup that needs no device still fails; a guest bug is
-named when the same lookup fails on the image's own terms with the layer serving
-everything it asks for.
+`0x826bbd0` (`VPOD_BT=0x826bc54` for the loop body, done: no hit) to see which
+entries it visits and where it gives up, and read the table it walks (the image
+holds a run of `Helvetica` names near `0x873d590`, so the source data is in the
+image). A layer bug is named when a lookup that needs no device still fails; a
+guest bug is named when the same lookup fails on the image's own terms with the
+layer serving everything it asks for.
+
+## What blocks the pass, 2026-12-10
+
+The boot cannot be fixed from the outside in this pass, and no build was
+deployed. The exact wall: the font registry is filled from a list that is empty
+at instruction 96 M, the routine that walks it never iterates, no device, flash
+or drive read happens around it, and the same code path fails in the unmodified
+retail body. That last fact puts the fault in shared guest code that expects a
+list some earlier guest step should have built, and neither the walker's source
+nor the step that should build it has been identified yet.
+
+What was tried, in order: the abort switch (rules out our fault injection as the
+cause of the panel screen); the registry's populated state (`VPOD_DUMP_MEM`, empty
+list after its initialiser ran); flash reads (`VPOD_FLASH_TRACE`, none); the drive
+partition table (rebuilt to point at the real FAT32 volume, no change); the
+populate loop (breakpoint never hits). Not tried: a store watch on the list head
+for the whole run to catch a *clear* after the fill, and a decompile of
+`0x81e5888`/`0x81e5520`, the iterator the walker uses. Those two are the next
+step, and until one of them names a device reply or table this layer answers
+wrong, an image patch would be guesswork and the player would still panic.
 
 ## 2. Why the panel is slow: measured, with the cause named
 
