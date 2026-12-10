@@ -55,40 +55,51 @@ project suite passes with it: `tools/test-vpod-classic.sh` → device self-test
 **PASS (99 checks)**, no FAIL line. The player's Classic path gets the same
 mask from `s5l8702_update_direct()`, not from `classic_map_dram()`.
 
-## No JIT is needed
+## Is the JIT needed? Not for the instruction set; the runner cannot start without it today
 
 The guest is an ARM926EJ-S and the player's core is a Cortex-A7
 (`docs/CLASSIC-6G.md` line 22 for the guest, `/proc/cpuinfo` `CPU part 0xc07`
 for the core), so the guest's user-mode code runs on the player as written.
 What must be trapped is privileged code (CP15, cache maintenance, exception
-entry) and anything the newer core refuses, such as a v5 `SWP` under the
-multiprocessing extension or the v5 rotation of an unaligned load. `cpu.c`
-already draws that line: SIGSEGV and SIGBUS for a device register, SIGILL for a
-privileged instruction the loader replaced with a trap word, and a 1 ms timer
-for interrupts.
-
-The JIT in `firmware/runner/jit.c` is not a translator for a foreign host
+entry) and the few encodings a newer core answers differently: a v5 `SWP` under
+the multiprocessing extension, and the v5 rotation of an unaligned load.
+`cpu.c` already draws that line: SIGSEGV and SIGBUS for a device register,
+SIGILL for a privileged instruction the loader replaced with a trap word, and a
+1 ms timer for interrupts. The JIT is not a translator for a foreign host
 either: `jit.h` line 1 says "ARM host only" and `jit.c` emits ARM words
-(`emit()`, `0xe92d4ff8` = `push {r3-r11, lr}`). It exists to cover the stretches
-the runner cannot hand to the core, and on the player it is on and busy.
+(`emit()`, `0xe92d4ff8` = `push {r3-r11, lr}`).
 
-**The gate is page 0.** The log reads `s5l8702: page 0 not mappable (Invalid
-argument); page 0 runs interpreted`, and `p0=75,579,467`: `is_direct()`
-(`jit.c:695`) refuses a block below `PAGE0_END` unless `mach_page0()`, so every
-guest instruction in `0..0x2000` single-steps through the interpreter, about a
-fifth of the session. A probe on the player (2026-12-10) shows why: with
-`mmap_min_addr=0` and uid 0, every `MAP_FIXED` at `0x0` and at `0x1000` returns
-EINVAL, anonymous or file-backed, read-write or read-write-execute, while a
-mapping at `0x2000` succeeds. This kernel refuses the first two pages.
+Measured on the player 2026-12-10 with the deployed runner
+(`md5 c2bd412d0a3d105f57299c86a6df3b03`), each run on a copy of the disk image,
+25 s of wall clock:
 
-**Next step here:** compile page-0 blocks from the IRAM alias, which the JIT
-already knows. `code_base()` (`jit.c:703`) reads a page-0 block at
-`pc + interp_env.page0_alias`, and `s5l8702_exec_alias()` returns
-`S5L_IRAM_BASE + pc` for `pc < 0x2000` whenever page 0 is not mapped. What stops
-it today is the code gate: `is_direct()` is asked before `code_base()`. Change
-the code gate to `code_base()` and leave the data gate alone, then re-run the
-same work on the player and compare `p0=`, `interp=` and `gt=`. Do not describe
-a frame rate until that run exists.
+| Run | Guest instructions | `p0=` | JIT | Result |
+| --- | --- | --- | --- | --- |
+| default | 174,508,139 in 22,440 ms (**7.8 M/s**) | 3,220,069 (1.8%) | on, 4.70 M block runs, 82,191 translations | runs |
+| `NOJIT=1` | none reached | – | off | `FATAL: fault inside the runner (sig=11 addr=00000000 host pc=3001eccc)` in its first second |
+
+So the read on the instruction set is right: nothing in the guest needs
+translation to run on this core. What the run adds is that the runner is not yet
+at the point where the JIT can be dropped: without it the runner dies at address
+0. Page 0 is the cause in view: `s5l8702: page 0 not mappable (Invalid
+argument); page 0 runs interpreted`, and a probe on the same player shows the
+kernel returns EINVAL for every `MAP_FIXED` at `0x0` and at `0x1000`, anonymous
+or file-backed, read-write or read-write-execute, with `mmap_min_addr=0` and uid
+0, while a mapping at `0x2000` succeeds.
+
+An earlier, longer session on the same player read 372,980,402 instructions in
+134,934 ms (2.76 M/s) with `p0=75,579,467` (20.3%). Both the rate and the
+page-0 share depend on what the guest is doing, so quote the run.
+
+**Next step here:** find why page-0 code is not translated, by measurement and
+not by argument. `lookup()` (`jit.c:820`) already asks `code_base()` first, and
+`code_base()` (`jit.c:703`) can read a page-0 block at
+`pc + interp_env.page0_alias`; `s5l8702_exec_alias()` returns
+`S5L_IRAM_BASE + pc` whenever page 0 is not mapped. So either the alias is not
+in the environment on that run, or the translation leaves the page later; one
+log line of `code_base()` at a page-0 pc settles it. Then make the non-JIT path
+survive page 0, and compare default against `NOJIT=1` again. Retiring the JIT
+comes after that comparison, not before.
 
 ## The rows
 
