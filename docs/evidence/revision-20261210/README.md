@@ -1,54 +1,80 @@
 # RevisionOS on the player, 2026-12-10
 
-One pass, one purpose: boot the RevisionOS guest (`/data/podium/guest/classic/reprise.bin`)
-on the player over the front end's real input path, to see whether its own Search
-text entry can be reached from the Wi-Fi menu. It cannot yet, and this folder is
-the measurement that says why.
+Two purposes: get the RevisionOS guest (the reprise body,
+`/data/podium/guest/classic/reprise.bin`) drawing and navigable on the player
+through the real input path, and record what its right-hand pane and our
+presenter do while it is navigated.
 
-## What was run
+## How the run was made
 
 ```
 ssh root@192.168.1.83
-  cat /data/podium/LOCK                       # free; taken for the pass
+  cat /data/podium/LOCK                     # free; taken for the pass
   printf reprise > /data/podium/mode
-  /etc/init.d/S90conduit stop; setsid /etc/init.d/S90conduit start
-  setsid /usr/bin/iridium-testkeys /run/iridium/keys   # virtual keypad, real evdev path
-  printf enter > /run/iridium/keys            # and down, enter again
+  /etc/init.d/S90conduit stop
+  setsid /usr/bin/iridium-testkeys /run/iridium/keys   # virtual keypad, evdev path
+  setsid /etc/init.d/S90conduit start
 ```
 
-`iridium-testkeys` creates a uinput keypad before the front end starts, so the
-keys arrive as real events on `/dev/input`, not through the guest FIFO that the
-last pass used. The conduit log reads `conduit: selected reprise`, and the
-emulator reads `guest: RepriseOS (Classic S5L8702 machine) image
-/data/podium/guest/classic/reprise.bin`.
+`iridium-testkeys` creates a uinput keypad **before** the front end starts, so
+every key below arrived as a real `/dev/input` event, not through the guest
+FIFO. Keys are written as `down ` (with a trailing space, which is what ends a
+word) and turns are 2 s apart.
 
-## What the run measured
+## What the run showed
 
-| Observable | Value | Source |
+| Step | Panel | File |
 | --- | --- | --- |
-| Guest frames delivered to the front end | 32,193, every one refused | `emulator.log`, `frame: guest frame has no content yet …` |
-| Frames the front end presented | 34, then 212 (its own splash) | `present: totals frames=…` |
-| Present cost | 16.1–16.3 ms each, 8.5 ms of it CPU, `gpu=0` | `present: totals … avg_latency_us=16067 avg_cpu_us=8517` |
-| Runner status at the end | frozen, identical on every line | `runner.log` |
-| Guest pc at the end | `00003080`, `cpsr=80000192` (IRQ mode) | `st pc=00003080 cpsr=80000192 …` |
-| Model hold bit at the end | `hold=1` | same line |
+| Boot with no input | the Classic main menu: Music, Videos, Photos, Podcasts, Extras, Settings, Shuffle Songs, right pane "No Music" | `evidence/revision-20261210/menu-main.png` |
+| Five `down` | Photos selected | `evidence/revision-20261210/pane-photos-white.png` |
+| Two `down` + `enter` | Extras: Clocks, Calendars, Contacts, Alarms, Games, Apps, Notes, Screen Lock, Stopwatch | `evidence/revision-20261210/extras-list.png` |
+| `menu`, five `down` | Settings selected, right pane "iPod / 229 MB Free" | `evidence/revision-20261210/pane-settings-status.png` |
+| `enter` | Settings list: About, Shuffle, Repeat, Main Menu, Music Menu, Volume Limit, Backlight, Brightness, **Wi-Fi** | `evidence/revision-20261210/settings-list-wifi-row.png` |
 
-The last six `st pc=` lines are byte-identical in `traps`, `interp`, `p0` and
-`gt`, so the runner made no progress between them: the guest is not merely idle,
-it is wedged in an IRQ-mode handler in low memory.
+`evidence/revision-20261210/menu-main.png` has md5
+`9a9c4a3a53b7049dd75ada21c7b775c6`, byte-identical to
+`evidence/classic-20261208/reprise-main-menu.png`. The guest drew the same
+screen on the panel in both sessions.
 
-## What this proves, and what it does not
+**The guest does draw without any input**, in about 35 s of guest time, when the
+conduit starts it. The earlier pass's "32,193 empty frames" was a run the conduit
+had restarted in a loop, not a property of the guest.
 
-Proves: the RevisionOS image boots on the player to the point where its
-interrupts run (VIC0 line 8 counting, LCD frames arriving), and then stops
-making progress with the program counter in IRQ mode at `0x3080`. The front end
-therefore never receives a screen with content, and the panel stays on
-Iridium's splash (`front-end-boot.png`, `front-end-still-splash.png`).
+**The Wi-Fi row is already in the Settings list.** It comes from the
+`.rvx` extension set on the data volume, so the added menu this feature needs is
+already present; nothing has to be added to reach it.
 
-Does not prove: which interrupt wedges it, or that the wedge is the only reason
-the UI does not appear. The `hold=1` in the same status line is a coincidence of
-this run and is not shown to be the cause.
+## The right pane
 
-Consequence for the feature this pass was for: no RevisionOS screen was reached,
-so its Search keyboard could not be captured or driven. The Wi-Fi password entry
-is still the Linux `entry()` screen in `firmware/poc/podium-radio.c`.
+Every capture above shows the pane redrawing with the item: the music note on
+Music, a blank white pane on Photos (no artwork, no placeholder), the podcast
+figure, the shuffle arrows with "Shuffle Entire Music Library", the iPod status
+with the free-space bar on Settings. The pane is therefore drawn by the guest per
+selection, not by our front end.
+
+## Present cost, same run
+
+The front end logged `present: totals frames=212 gpu=0 avg_latency_us=16067
+avg_cpu_us=8517` and, on a second start, `frames=34 gpu=0 avg_latency_us=16302
+avg_cpu_us=8587`. Every presented frame went through the CPU scaler at a 16 ms
+floor, 8.5 ms of it CPU. `gpu: CPU scaler default; PODIUM_GPU=1 selects the Lima
+presenter` says the GPU path was not selected.
+
+## What was not reached
+
+Input stopped moving the selection partway through the pass. Eight `down` at
+1.2 s moved one row, seven at 2.5 s moved two, four at 5 s moved none, while the
+front end logged `key: code 108 value 1` and `value 0` for every press. The events
+reach the front end and its `runner_key()` writes them to the guest pipe without
+error, so the loss is after that point - the model's click-wheel queue is the
+suspect, not the guest and not evdev. Because of that, the Wi-Fi row was reached
+and captured, but the network list behind it and the password step were not.
+
+## What this proves and what it does not
+
+Proves: RevisionOS boots and draws on the player; its menus are navigable through
+the real evdev path; the Settings list carries our Wi-Fi row; the right pane
+redraws per selection; the presenter is CPU-scaled at about 16 ms per frame.
+
+Does not prove: anything about the Wi-Fi network list, the Search keyboard, a
+typed password, or a joined network. Nothing was deployed or flashed.

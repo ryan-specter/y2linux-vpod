@@ -77,6 +77,75 @@ static void hle_copy(struct arm_cpu *c) {
     c->r[15] = c->r[14];
 }
 
+/* The Classic's ATA controller block, from the literal the two task-file
+ * leaves load into r3 (`ldr r3, [pc, #...]` -> 0x38700000). The prologue guard
+ * below pins the exact build, so the constant cannot drift away from the code
+ * that uses it. */
+#define S5L_ATA_BASE    0x38700000u
+#define ATA_PIO_READY   0x78u       /* bit 1: ready to accept; bit 0: answer ready */
+#define ATA_PIO_RDATA   0x7cu       /* the latched answer, consumed by reading it */
+#define ATA_SPIN_MAX    4096u       /* a model bug must not hang the runner */
+
+/* Wait for a bit of the controller's readiness register, natively.
+ *
+ * The guest spins on this register, and in native guest code every iteration
+ * is a trap of about 24 us (pv.c). Here the same wait is a call into our own
+ * model, so the poll costs nothing. The wait is kept rather than skipped
+ * because it is the contract the drivers rely on: the answer port is only
+ * valid once the controller says so. Returns 1 when the bit came up, 0 on the
+ * bound, which is a model fault and is reported once by the caller. */
+static int ata_wait(uint32_t bit) {
+    for (uint32_t i = 0; i < ATA_SPIN_MAX; i++) {
+        uint32_t v = 0;
+        mach_mem_read(S5L_ATA_BASE + ATA_PIO_READY, 4, &v);
+        if (v & bit) return 1;
+    }
+    return 0;
+}
+
+static void ata_spin_fault(const char *which) {
+    static int said;
+    if (!said) {
+        said = 1;
+        fprintf(stderr, "hooks: ata-%s: the controller never became ready in "
+                "%u polls; the hook proceeded and the model needs looking at\n",
+                which, ATA_SPIN_MAX);
+    }
+}
+
+/* One task-file register write: the address in r0, the byte in r1, r0 left 0.
+ *
+ * The guest leaf is `ldr r3,[pc]; ldr r2,[r3,#0x78]; tst r2,#2; beq -1;
+ * strb r1,[r0]; mov r0,#0; bx lr`. ata_write_taskfile calls it twelve times
+ * per command (the LBA48 double-write order), so one disk command costs at
+ * least twenty-four traps before any spin iteration is counted. */
+static void hle_ata_write(struct arm_cpu *c) {
+    if (!ata_wait(2)) ata_spin_fault("write");
+    mach_mem_write(c->r[0], 1, c->r[1] & 0xffu);
+    g_calls++;
+    c->r[0] = 0;
+    c->r[15] = c->r[14];
+}
+
+/* One task-file register read: the address in r0, a halfword destination in
+ * r1, r0 left 0.
+ *
+ * The accesses are performed in the guest's own order, including the first
+ * store of the cycle-starting read, because the answer port at +0x7c is
+ * consumed by reading it and the model's state depends on that order. */
+static void hle_ata_read(struct arm_cpu *c) {
+    uint32_t started = 0, answer = 0;
+    if (!ata_wait(2)) ata_spin_fault("read");
+    mach_mem_read(c->r[0], 2, &started);           /* starts the bus cycle */
+    mach_mem_write(c->r[1], 2, started);
+    if (!ata_wait(1)) ata_spin_fault("read");
+    mach_mem_read(S5L_ATA_BASE + ATA_PIO_RDATA, 2, &answer);
+    mach_mem_write(c->r[1], 2, answer);
+    g_calls++;
+    c->r[0] = 0;
+    c->r[15] = c->r[14];
+}
+
 static const struct hook HOOKS[] = {
     /* memcpy: cmp r2, #3 / bls <byte tail> / ands ip, r0, #3 — the forward
      * copy the firmware calls from its busiest paths. */
@@ -84,6 +153,14 @@ static const struct hook HOOKS[] = {
     /* memmove: subs r3, r0, r1 / cmpcs r2, r3 / bls <forward copy> — the
      * overlap decision every memmove starts with. */
     { "memmove", 0x07cb94u, { 0xe0503001u, 0x21520003u, 0x9affffcfu }, hle_copy },
+    /* The Classic's two task-file leaves. The offsets are file offsets into
+     * reprise.body, read back from the shipped image; the guest moves its
+     * image down by 0xaf98 during boot, so these words execute at 0x080b9d74
+     * and 0x080b9d3c and the planted jump travels with them. Both are opt-in
+     * (HLE=ata-write,ata-read): the default list is memcpy,memmove, so a run
+     * that does not name them is byte-for-byte the old behaviour. */
+    { "ata-write", 0x0c4d0cu, { 0xe59f3014u, 0xe5932078u, 0xe3120002u }, hle_ata_write },
+    { "ata-read", 0x0c4cd4u, { 0xe59f302cu, 0xe5932078u, 0xe3120002u }, hle_ata_read },
 };
 
 uint32_t hle_trap_word(unsigned i) {

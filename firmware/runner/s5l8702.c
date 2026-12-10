@@ -16,6 +16,7 @@
 #include "dev_dwc2.h"
 #include "usb_classic.h"
 #include "frameout.h"
+#include "hle.h"
 #include "jit.h"
 #include "machine.h"
 #include "privtrap.h"
@@ -926,6 +927,15 @@ int s5l8702_load_image(const char *path, struct arm_cpu *cpu) {
         }
         if (npv > 0)
             fprintf(stderr, "s5l8702: %d interrupt mask functions paravirtual\n", npv);
+        /* Whole-function hooks, when HLE names them (hle.c). Before
+         * priv_patch(), as the Video machine does, so the planted jump is not
+         * mistaken for a privileged instruction. The table's Classic entries
+         * are file offsets into the body, which is what memcpy() above placed
+         * at dram offset 0, and each one is refused unless the three words it
+         * expects are present — so a different build is reported, not
+         * corrupted. */
+        if (pv_active() && hle_patch((uint32_t *)s5l.dram, main_len / 4))
+            fprintf(stderr, "s5l8702: hooks installed\n");
         /* Patch privileged instructions in the body and any appended CFW payload. */
         size_t patched = priv_patch((uint32_t *)s5l.dram, main_len / 4);
         if (tail > 0)

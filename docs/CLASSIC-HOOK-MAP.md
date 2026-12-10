@@ -24,6 +24,101 @@ All facts below are observed from those images and our runner diagnostics.
 
 ---
 
+## 1a. Why native instruction compatibility does not make this fast, measured
+
+The guest's ARMv5 user-mode code **does** execute natively on the Cortex-A7:
+`cpu.c:3` states it, `privtrap.c` converts only the instructions a user-mode
+process cannot run into `UDF` traps, and `vcpu.c` holds the privileged state
+those traps need. So instruction compatibility is already exploited, and it is
+not where the time goes.
+
+The time goes to **traps on device registers**, and the project's own live
+measurement sizes it (AGENTS.md, "Direction", 2026-11-30; 23 s of guest time on
+the player): 760 k privileged-instruction traps and **972 k device-register
+accesses, 42 k/s**. `pv.c:8` measures one trap at **about 24 us**. So
+
+    42,000 accesses/s x 24 us = 1.008 s of trap overhead per second
+
+Device-register traps alone consume the whole CPU. That is the quantitative
+reason a natively-compatible guest still feels slow, and it is why the owner's
+recorded direction is to "replace device-register traps with hooks at the
+firmware's driver functions that call Linux directly" rather than to make
+translation faster.
+
+### The hot leaves are spin loops, so each one traps repeatedly
+
+Decompiled 2026-12-10 (addresses are the guest's runtime ones; see the base note
+below). The ATA task-file access path is two tiny leaves, and both poll:
+
+```
+80b9d74:  ldr  r3, [pc, #20]     ; r3 = 0x38700000, the ATA block
+80b9d78:  ldr  r2, [r3, #0x78]   ; MMIO read  <- one trap per iteration
+80b9d7c:  tst  r2, #2            ; PIO_READY bit 1: ready to accept
+80b9d80:  beq  0x80b9d78         ; spin
+80b9d84:  strb r1, [r0]          ; MMIO write <- one more trap
+80b9d88:  mov  r0, #0
+80b9d8c:  bx   lr
+```
+
+`0x80b9d3c` is the matching read: the same spin on `+0x78` bit 1, a `ldrh` to
+start the cycle, a store to the caller's buffer, a second spin on `+0x78` bit 0,
+then `ldrh` from the answer port `+0x7C` — **five or more traps per register
+read**, and it is called eight times in a row from `0x809ea88` for IDENTIFY.
+
+`ata_write_taskfile` at `0x8363198` calls the write leaf **twelve times** per
+command (the LBA48 double-write order), so one disk command costs at least
+24 traps and however many spin iterations the model makes the guest take.
+
+### The hook targets, with their guard words read from the image
+
+`hle.c` already implements whole-function hooks: the loader writes a two-word
+indirect jump at the guest entry aimed at a `UDF` in the host page, `hle_run()`
+services it from either the handler entry or SIGILL, and the native function
+works on guest memory through the bus and returns via `c->r[15] = c->r[14]`.
+Each entry carries three prologue words that are compared before patching, so a
+different build is reported and left alone.
+
+`hle_patch()` indexes the loaded image by **file offset** (`h->addr / 4` as a
+word index). For `reprise.body` the runtime address is
+`file_offset + 0x07FF5068` — the file carries a `0xAF98` loader prefix and the
+runtime image is `body[0xAF98:]` at `0x08000000`. The two offsets below were
+read back out of the shipped body with `od` and match the disassembly word for
+word, which also confirms that base:
+
+| hook | file offset | runtime | prologue words (verified in `reprise.body`) |
+|---|---|---|---|
+| ATA task-file byte **write** | `0x0C4D0C` | `0x080B9D74` | `e59f3014 e5932078 e3120002` |
+| ATA task-file byte **read** | `0x0C4CD4` | `0x080B9D3C` | `e59f302c e5932078 e3120002` |
+
+A hook on the write leaf must: take the register address from `r0` and the byte
+from `r1`, perform the single byte write to the ATA block through the bus, set
+`r0 = 0`, and return. It must **not** emulate the poll — the point of the hook
+is that the readiness wait disappears, because the model's register is always
+ready at the moment the hook runs. The read leaf's hook takes the register
+address in `r0` and the destination in `r1`, stores the halfword the model
+answers, sets `r0 = 0` and returns.
+
+Higher leverage, once those two are proven: hook `0x8363198`
+(`ata_write_taskfile`) itself, which collapses one command's 24-plus traps into
+a single native call. It validates `*dev == 'Ide1'` and `dev[0x44] != 0` and
+writes 12 bytes from `r1` to `[dev+0x3c] + 4*n`, so a hook reproduces exactly
+that and nothing else.
+
+### The plumbing gap
+
+`hle_patch()` is called from **`machine.c:745`** only — the iPod Video machine.
+The Classic machine (`s5l8702.c`) never calls it, so no hook is installed for a
+Classic guest today, and `HLE=` has no effect there. `hle_run()` itself is
+dispatched from `pv.c:427` and `pv.c:515`, which are shared, so wiring the
+Classic path is a load-time call plus table entries, not new machinery.
+
+**Not implemented.** The session that established the above had no compiler, no
+test runner and no device access, so nothing here was built, run or measured.
+The hooks are specified and their guard words verified against the shipped
+bytes; the code change is deliberately left for a session that can run
+`tools/test-vpod-classic.sh` and `HOOK_STATS=1` to show a hook is on the path
+before any timing claim is made.
+
 ## 2. S5L8702 MMIO Blocks Verified in RetailOS 2.0.5 & Rockbox 4.0 (`ipod6g`)
 
 | Block | Base Address | Key Registers / Behaviour | Observed Call Sites |

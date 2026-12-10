@@ -728,6 +728,69 @@ on the build file, the format string, `jit.c`'s register plan and the source
 comments cited above, plus the status line recorded in the journal — not on a
 run. The `RUNAHEAD_IDLE` sweep has not been performed.
 
+### Why the Video guest is quick and the Classic guests are not
+
+The owner's point is right: the guest's instructions are ARMv5 user-mode code
+and the Cortex-A7 executes them natively, so a Classic firmware *should* be
+quick. The reason it is not is specific and fixable, and it is not the JIT.
+
+`pv.c` is the file that makes native execution pay. Its own header explains the
+cost it removes: the retailOS masks interrupts through two small leaf functions
+"thousands of times per second (the drawing code and the kernel's locks)", and
+"in native code each MRS and MSR is a trap of about 24 us. The traps also kept
+the CPU's drawing code in the handler, at JIT speed." The loader therefore
+redirects those two functions to host stubs that work on a shadow word, so the
+hot path stops trapping.
+
+**Those two addresses are the iPod Video's**: `IRQ_RESTORE 0x289eb8`,
+`IRQ_DISABLE 0x289ec0`, `MASK_SAVE 0x084644`. A Classic body contains neither,
+so it gets no stubs, every `mrs`/`msr` in its kernel locks and drawing code is a
+~24 us trap, and each trap drags up to `RUNAHEAD_MAX` instructions of handler
+execution behind it. That is the mechanism behind "navigation is slow in
+RevisionOS, Rockbox and PodBox": the acceleration exists and the Classic path is
+not wired into it.
+
+**The Classic body's equivalents are located.** Two adjacent leaf functions in
+the runtime disassembly (`dis.txt`, guest addresses), the same contract as the
+Video pair:
+
+```
+83924d8: e121f000   msr CPSR_c, r0        ; irq_restore(old)
+83924dc: e1a0f00e   mov pc, lr
+
+83924e0: e10f0000   mrs r0, CPSR          ; irq_disable() -> old CPSR in r0
+83924e4: e321f093   msr CPSR_c, #0x93     ; SVC mode (0x13) + I bit (0x80)
+83924e8: e1a0f00e   mov pc, lr
+```
+
+Two details matter for the stubs. The Classic writes `CPSR_c` only — the control
+byte, mode plus A, I and F — which is exactly the field set `pv.c`'s shadow word
+V already tracks, so no new state is needed. And `irq_disable` stores a constant
+`0x93` rather than OR-ing the old value, so it forces SVC mode with IRQs masked
+and FIQs left enabled; the stub must write that constant into V, not a computed
+mask. Both exits are `mov pc, lr`, the form the existing loader redirect
+(`ldr pc, [pc, #-4]` plus an address) already handles.
+
+Two further restore-shaped leaves sit at `0x8a1ac50` (`msr CPSR_c, r1; bx lr`)
+and `0x8a1ac58` (`msr CPSR_c, r0; bx lr`). Those are past the OS image's end
+(`0x08a182c0`), so they belong to the CFW payload rather than the shared OS, and
+they are candidates to check after the pair above is working — not before.
+
+**The design this has to take, so it stays firmware-neutral.** `pv.c`'s
+addresses are constants today, which is why only one firmware benefits. The
+rule in `AGENTS.md` forbids branching on a firmware name, and the fix does not
+need to: a paravirt site should be selected by **matching the instruction words
+at a candidate address and verifying them before patching**, the way
+`image_patch.c` already verifies an ORIGINAL before applying a replacement. Then
+any body carrying that exact leaf is accelerated, a body that does not carry it
+runs unpatched, and nothing anywhere tests for "reprise" or "classic". That is
+the same "optional by construction" rule as the guest-additions item below, and
+it keeps the check honest: a guest with no stubs must still boot.
+
+**Not verified:** no stub has been written and nothing was run. The two
+addresses above are static evidence from the disassembly; what they are worth in
+frames per second is unmeasured, and the measurement needs a guest that boots.
+
 ### Resolved root causes from live `/data/podium/run/runner.log` (2026-12-10)
 
 Inspection of the live `runner.log` and disassembly established why both Classic
@@ -763,6 +826,16 @@ signature of a clear-then-draw that is being presented between the two steps,
 not of guest throughput — so it is the front end's compositing order, and the
 fix is to present only completed frames. It is worth doing independently of the
 JIT because it is cheap and it is what the eye notices first.
+
+**What the pane actually draws, measured 2026-12-10.** Five captures of a
+RevisionOS run navigated over the real evdev path are in
+`evidence/revision-20261210/`: the pane redraws per selection (music note on
+Music, a blank white pane on Photos, the shuffle arrows with their caption, the
+iPod status with the free-space bar on Settings), and every present in that run
+cost `avg_latency_us=16067`, `avg_cpu_us=8517`, `gpu=0`. So the pane content is
+the guest's own per-selection drawing, and the presenter is CPU-scaled. That
+narrows the flicker to the hand-over between two guest frames, and it does not
+change the fix above; no presenter code was touched in that pass.
 
 ### Also reported by the owner, measured on the player 2026-12-10
 

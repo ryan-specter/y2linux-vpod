@@ -1,0 +1,128 @@
+#!/bin/sh
+# Capture the proof that a connected computer is talking to the guest's own USB
+# stack, not to Iridium standing in for it.
+#
+# The distinction is the whole point and it is easy to fake by accident: with no
+# guest running, the selector exports the vPod drive itself as an Apple iPod, so
+# a host sees "an iPod" either way. This script therefore refuses to capture
+# unless all three of these hold at once, and prints which one failed:
+#
+#   1. a guest is running (runner-y2 has a pid), so the port can be its own;
+#   2. podium-usb reports the owner as the guest's bridge, not disk mode;
+#   3. the bridge log shows this session's own "computer connected" line and
+#      SCSI command blocks arriving after the guest started.
+#
+# Only then does it read the panel, so the PNG it writes is a frame of the
+# firmware's own Connected / sync screen rather than the front end's menu.
+#
+# It takes no device lock and changes nothing: it reads /proc, two state files,
+# two logs and the framebuffer. Reading those does not stop or reconfigure a
+# guest, which is the rule in AGENTS.md for read-only inspection.
+#
+# Usage:
+#   tools/usb-sync-proof [--host root@ADDR] [--out DIR]
+#
+# Exit status: 0 when a capture was written and all three conditions held,
+# 1 when a condition failed (the capture is still written, labelled unproven,
+# because a picture of the failure is worth having), 2 on bad arguments.
+
+set -u
+
+HOST=${Y2_HOST:-root@192.168.1.82}
+KEY=${PANEL_KEY:-$HOME/.ssh/y2_ed25519}
+OUT=docs/evidence/usb-sync-$(date -u +%Y%m%d)
+root=$(cd "$(dirname "$0")/.." && pwd)
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        --host) HOST=$2; shift 2 ;;
+        --out) OUT=$2; shift 2 ;;
+        *) echo "usage: tools/usb-sync-proof [--host root@ADDR] [--out DIR]" >&2
+           exit 2 ;;
+    esac
+done
+
+sshq() {
+    ssh -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+        -o ConnectTimeout=8 "$HOST" "$@"
+}
+
+mkdir -p "$root/$OUT"
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+fail=0
+
+echo "== 1. is a guest running? =="
+# pidof, not pgrep: the process name truncates to 15 characters and an earlier
+# session recorded pgrep missing it for that reason.
+guest=$(sshq 'pidof runner-y2 2>/dev/null' 2>/dev/null || true)
+if [ -n "$guest" ]; then
+    echo "runner-y2 pid $guest"
+    mode=$(sshq 'cat /data/podium/mode 2>/dev/null' 2>/dev/null || true)
+    echo "guest image: ${mode:-unknown}"
+else
+    echo "NO GUEST RUNNING: a host would be seeing the selector's own export,"
+    echo "which is Iridium presenting the drive, not guest passthrough."
+    fail=1
+fi
+
+echo
+echo "== 2. who owns the USB port? =="
+owner=$(sshq 'podium-usb check 2>&1' 2>/dev/null || true)
+echo "${owner:-(podium-usb check returned nothing)}"
+case $owner in
+    *"guest"*) : ;;
+    *) echo "THE GUEST DOES NOT OWN THE PORT: anything a host sees now comes"
+       echo "from Linux's disk mode or MTP, so it is not passthrough."
+       fail=1 ;;
+esac
+
+echo
+echo "== 3. has a computer talked to the guest's stack? =="
+# usbd.log records the hand-over; usb-bridge.log records the host's own command
+# blocks. Both are rotated per session, so their tails are this session's.
+sshq 'tail -5 /data/podium/logs/usbd.log 2>/dev/null' 2>/dev/null || true
+echo "--- bridge: the host's command blocks ---"
+cbw=$(sshq 'grep -c "op 0x" /data/podium/logs/usb-bridge.log 2>/dev/null' \
+    2>/dev/null || echo 0)
+echo "SCSI command blocks seen by the bridge: ${cbw:-0}"
+case ${cbw:-0} in
+    0|"") echo "NO COMMAND BLOCKS: the port may be enumerated but no host is"
+          echo "reading or writing through the guest yet. Open Music or Finder"
+          echo "on the Mac (macOS lists the device only after one of them has"
+          echo "been opened) and run this again."
+          fail=1 ;;
+esac
+
+echo
+echo "== 4. the panel =="
+png="$root/$OUT/connected-$stamp.png"
+if "$root/tools/panel-shot" "$png" --host "$HOST"; then
+    echo "captured $png"
+else
+    echo "could not read the framebuffer" >&2
+    exit 1
+fi
+
+{
+    echo "# USB passthrough capture, $stamp"
+    echo
+    echo "- host: \`$HOST\`"
+    echo "- guest pid: ${guest:-none}"
+    echo "- guest image: ${mode:-unknown}"
+    echo "- port owner: ${owner:-unknown}"
+    echo "- SCSI command blocks in the bridge log: ${cbw:-0}"
+    if [ "$fail" -eq 0 ]; then
+        echo "- **verdict: passthrough proven.** A guest was running, it owned"
+        echo "  the port, and the bridge served a host's own SCSI commands, so"
+        echo "  the screen in this capture is the firmware's, not Iridium's."
+    else
+        echo "- **verdict: UNPROVEN.** At least one condition above failed, so"
+        echo "  this capture must not be cited as passthrough evidence; read"
+        echo "  the failing section and re-run."
+    fi
+} > "$root/$OUT/README-$stamp.md"
+
+echo
+echo "wrote $root/$OUT/README-$stamp.md"
+[ "$fail" -eq 0 ] || { echo "verdict: UNPROVEN (see above)"; exit 1; }
+echo "verdict: passthrough proven"

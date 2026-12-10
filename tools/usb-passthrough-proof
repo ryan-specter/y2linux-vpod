@@ -1,0 +1,126 @@
+#!/bin/sh
+# Prove, in one run, that a connected computer is talking to the *guest's own*
+# USB stack rather than to Linux's stand-in disk — and capture the panel the
+# guest is drawing while it happens, which is the screen the owner asked for.
+#
+# Why this needs saying at all: when the guest's stack does not answer,
+# `podium-usbd` hands the computer Linux's disk mode wearing the guest's
+# identity (AGENTS.md, "still_linux_disk"). A host that mounts a volume is
+# therefore *not* evidence of passthrough by itself. The three facts that
+# distinguish them are read here together:
+#
+#   1. who owns the port          `podium-usb check` must say the guest's own
+#                                 USB holds it and Linux's gadget is unbound
+#   2. the guest answered          the bridge log must carry command blocks
+#                                 served by the guest (op 0x28/0x2a reads and
+#                                 writes), not a fallback line
+#   3. what the guest is drawing   the panel capture, which for retailOS and
+#                                 RevisionOS is the "Do not disconnect" screen
+#                                 and for Rockbox its own USB screen
+#
+# Reading logs and the framebuffer needs no device lock and does not stop the
+# guest (see tools/panel-shot). This script therefore takes **no lock** and
+# changes nothing on the player: it is a read-only observation. Anything that
+# would reconfigure the port belongs in a separate, lock-taking step.
+#
+# Usage:
+#   tools/usb-passthrough-proof [--host root@ADDR] [--out DIR]
+#
+# Exit status: 0 when all three facts hold, 1 when the port is not the guest's,
+# 2 when the guest never answered the computer, 3 when the panel could not be
+# captured. A non-zero status with its reason is the useful answer; a captured
+# screen alone is not proof.
+
+set -u
+
+HOST=${Y2_HOST:-root@192.168.1.82}
+OUT=docs/evidence/usb-passthrough-$(date -u +%Y%m%dT%H%M%SZ)
+KEY=${PANEL_KEY:-$HOME/.ssh/y2_ed25519}
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        --host) HOST=$2; shift 2 ;;
+        --out) OUT=$2; shift 2 ;;
+        *) echo "unknown argument: $1" >&2; exit 4 ;;
+    esac
+done
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p "$OUT"
+
+sshq() {
+    ssh -o ConnectTimeout=8 -o BatchMode=yes -o StrictHostKeyChecking=no \
+        -i "$KEY" "$HOST" "$@" 2>/dev/null
+}
+
+echo "== the player =="
+if ! sshq 'echo reachable' >/dev/null; then
+    echo "cannot reach $HOST over SSH with $KEY." >&2
+    echo "Wi-Fi SSH is a separate listener from the USB port, so a guest" >&2
+    echo "holding USB does not take it away; check the address and the key." >&2
+    exit 4
+fi
+sshq 'echo "uptime:   $(uptime)"; echo "guest:    $(pidof runner-y2 || echo none)";
+      echo "mode:     $(cat /data/podium/mode 2>/dev/null || echo unset)";
+      echo "cable:    $(cat /sys/class/power_supply/y2-usb-presence/online 2>/dev/null || echo unknown)";
+      echo "role:     $(cat /data/podium/usb-present 2>/dev/null || echo unset)"' \
+    | tee "$OUT/state.txt"
+
+echo
+echo "== 1. who owns the USB port =="
+sshq 'podium-usb check 2>&1' | tee "$OUT/port-owner.txt"
+owner_ok=0
+grep -qi "guest" "$OUT/port-owner.txt" && owner_ok=1
+
+echo
+echo "== 2. did the guest answer the computer =="
+# The bridge log is the guest's own side: command blocks it served, and the
+# fallback line podium-usbd writes when it gives up on the guest.
+sshq 'tail -n 120 /data/podium/logs/usb-bridge.log 2>/dev/null' > "$OUT/usb-bridge.log"
+sshq 'tail -n 60 /data/podium/logs/usbd.log 2>/dev/null' > "$OUT/usbd.log"
+served=$(grep -c "op 0x28\|op 0x2a\|READ(10)\|WRITE(10)" "$OUT/usb-bridge.log" 2>/dev/null || echo 0)
+fallback=$(grep -ci "did not answer\|still_linux_disk\|refused the computer" "$OUT/usbd.log" 2>/dev/null || echo 0)
+echo "command blocks served by the guest: $served"
+echo "fallback-to-Linux-disk lines:       $fallback"
+grep -i "computer connected" "$OUT/usbd.log" | tail -3 || true
+
+echo
+echo "== 3. what the guest is drawing =="
+if sh "$root/tools/panel-shot" "$OUT/panel.png" --host "$HOST"; then
+    echo "captured $OUT/panel.png"
+    panel_ok=1
+else
+    echo "panel capture failed" >&2
+    panel_ok=0
+fi
+
+echo
+echo "== verdict =="
+rc=0
+if [ "$owner_ok" = 1 ]; then
+    echo "PORT: the guest's own USB holds the port."
+else
+    echo "PORT: the port is NOT the guest's — the computer is talking to Linux's"
+    echo "      stand-in disk, so nothing below is passthrough evidence."
+    rc=1
+fi
+if [ "$served" -gt 0 ] && [ "$fallback" = 0 ]; then
+    echo "GUEST: answered the computer, $served command blocks served."
+elif [ "$served" -gt 0 ]; then
+    echo "GUEST: served $served command blocks but the daemon also logged a"
+    echo "       fallback; read usbd.log before claiming passthrough."
+    [ "$rc" = 0 ] && rc=2
+else
+    echo "GUEST: never answered the computer. Attach a host, open its file"
+    echo "       manager or Music/Finder, and re-run; an idle cable produces"
+    echo "       no command blocks."
+    [ "$rc" = 0 ] && rc=2
+fi
+[ "${panel_ok:-0}" = 1 ] || { echo "PANEL: not captured."; [ "$rc" = 0 ] && rc=3; }
+
+echo
+echo "evidence in $OUT"
+echo "Record the run with tools/journal once a host has actually synced, and"
+echo "say which firmware was running: the screen differs per guest and a"
+echo "capture without that label does not say what it proves."
+exit $rc
