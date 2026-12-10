@@ -6801,13 +6801,14 @@ pane). A single step is under one row and only moves the 6-pixel scrollbar strip
 before the list springs back, which is the guest's own acceleration, not a drop.
 Places to look: `docs/evidence/classic-nav-20261210-pass/README.md`.
 
-`tools/test-vpod-classic.sh` is retired, not lost: `e007cfb` deleted the duplicate
-`classic.c` model and its CLI and made `tools/test-classic-ui` the fail-closed
-gate; `6b497dc` removed the files again after a parallel session put them back in
-the shared index. Its `--selftest` contracts are `test-s5l8702`, its USB walk is
-`test-msc`/`test-dwc2`, and its guest-run gate is `tools/test-classic-ui` plus
-`tools/classic-ui-cadence`. Nothing in it is left uncovered by absence; the
-mapping is in the evidence README.
+`tools/test-vpod-classic.sh` was retired twice (`e007cfb` deleted the duplicate
+`classic.c` model and its CLI; `6b497dc` removed them again after a parallel
+session put them back in the shared index), then restored on purpose at `02f67aa`
+to follow retail's `USBPowerSense` polling loop and its power-chip reads. At this
+HEAD it is present and green (110 self-test checks, both images, PASS). The
+production path keeps its own gates: `tools/test-classic-ui`,
+`tools/classic-ui-cadence`, `test-s5l8702`, `test-msc`/`test-dwc2`,
+`test-classic-disk`. The mapping is in the evidence README.
 
 Not verified: no player was contacted and nothing was deployed; only clockwise
 steps were sent; the moved selection was not persisted; the list head was read as

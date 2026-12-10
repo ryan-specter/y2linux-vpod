@@ -88,10 +88,9 @@ A single step is below one row: with one `e`, the guest repaints only the
 the run of record uses a gesture of 25 steps. This is the guest's own wheel
 acceleration behaving as its list model expects, not a dropped event.
 
-## The suite this replaces: `tools/test-vpod-classic.sh`
+## `tools/test-vpod-classic.sh`: retired, restored, and green
 
-The script is not a casualty of an index juggling. It was **retired on purpose**
-when the duplicate Classic model was deleted:
+The suite was not lost to an index juggling; its history is explicit:
 
 - `e007cfb` — "classic: the UI gate fails closed, and the duplicate model is
   gone": `firmware/runner/classic.c` and its `vpod-classic` CLI are deleted; the
@@ -99,27 +98,38 @@ when the duplicate Classic model was deleted:
   `tools/test-classic-ui` becomes the gate that fails closed.
 - `6b497dc` — "classic: remove the restored duplicate files again": a parallel
   session had put `classic.c` and `test-vpod-classic.sh` back into the shared
-  index; this commit removes them again so the production machine stays the only
-  Classic model.
+  index; this commit removes them again.
+- `02f67aa` — "retail's cable consumer is a polling task, and the model answers
+  the wrong register": the standalone model is restored on purpose, because
+  following `0x08389A04` and its power-chip reads needs a host model that can be
+  driven to those paths.
 
-The old script was 768 lines bound to the deleted binary: its `--selftest` drove
-the model's own ATA/I2C/PMU/timer/PL080 entry points, its `walk` asserted the
-model's USB presentation, and its run gate parsed `vpod-classic: budget ended at
-pc …` out of that binary's report. Restoring it against current `HEAD` is not
-possible and would not test anything that exists. Its checks are carried by:
+So at the time of this run the script is in the tree again and **passes** against
+current `HEAD` (with that session's in-flight `classic.c` edits):
 
-| old script | now |
+```
+test-vpod-classic: device self-test PASS (110 checks)
+test-vpod-classic: USB presentation: device 0x05ac:0x1261, config 0xc0 500 0 8/6/80 0x83 512 0x02 512, LUNs 1, volume LBA 187048 tag FAT32
+test-vpod-classic: reprise flat: 3001109 instructions, IRQs 117, SCTLR 0x00001005 (MMU on), identity 8, ended at 0x22001ee8
+test-vpod-classic: reprise milestone: IRQs 357, source reads 357, acks 357, per-source clears 357, wheel status 34141
+test-vpod-classic: PASS
+```
+
+Nothing is left in an "unmet by absence" state: the script is present and green,
+and the production path it does not cover is gated by others:
+
+| the script's checks | also covered on the production machine by |
 | --- | --- |
-| `--selftest` device contracts (ATA, I2C/PMU, timer, PL080, store-watch) | `firmware/poc/tests/test-s5l8702.c`, run by `tools/test-all` as `test-s5l8702` |
-| USB presentation walk (identity, one configuration, one LUN, FAT32 first block) | `test-msc`, `test-dwc2` in `tools/test-all` |
-| guest reaches its interface in a budget | `tools/test-classic-ui` (boots to a painted frame — strictly past the old startup gate) |
+| `--selftest` device contracts (ATA, I2C/PMU, timer, PL080, store-watch) | `firmware/poc/tests/test-s5l8702.c` (`test-s5l8702`) |
+| USB presentation walk | `test-msc`, `test-dwc2` |
+| guest reaches its own interface | `tools/test-classic-ui` |
 | sustained frames over a window | `tools/classic-ui-cadence` |
-| volume + FAT32 identity of the attached disk | `test-classic-disk`, `test-classic-capture` |
+| volume and FAT32 identity of the attached disk | `test-classic-disk`, `test-classic-capture` |
 
-Not carried over, and deliberately so: the scatter-model floor of 151,533
-instructions, the flat-run identity-section counts and the interrupt-rate ceiling,
-which were numbers of the deleted host model. No suite is left in an "unmet by
-absence" state.
+Read carefully: the script's numbers are the deleted standalone loader's, not the
+production machine's, so a green run there does not say the production runner
+behaved the same. That is what `tools/test-classic-ui` and this folder's run are
+for.
 
 ## What this does not establish
 
