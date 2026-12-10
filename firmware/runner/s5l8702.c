@@ -11,6 +11,7 @@
  * the runner sleep loop so idle power stays low and playback matches 44.1 kHz.
  */
 #define _GNU_SOURCE
+#include "pmu_cable.h"
 #include "s5l8702.h"
 #include "dev.h"
 #include "dev_dwc2.h"
@@ -409,6 +410,8 @@ static void note_unmapped(uint32_t addr, int is_write, uint32_t val) {
 static uint64_t pmu_plug_us;         /* 0: cable from reset (the default) */
 static int pmu_cable_state = -1;     /* last level, -1 until first read */
 static uint64_t pmu_boot_us;         /* host monotonic time of the first PMU read */
+static uint64_t pmu_unplug_us;       /* cable removed this long after it (0: never) */
+static uint64_t pmu_replug_us;       /* and put back here (0: never) */
 static int pmu_boot_clock;           /* the clock above has been taken */
 static int pmu_vbus(void);           /* the one cable-state owner */
 static void peripheral_reset(void);
@@ -799,6 +802,8 @@ static void peripheral_reset(void) {
     s5l.pmu[0x12] = 0xe1u;               /* OOCSTAT: ONKEY|SYSOK|BATOK|TMPOK */
     s5l.pmu[0x87] = 0x02;                /* GPIOSTAT: hold switch off */
     pmu_plug_us = (uint64_t)read_env_u32("VPOD_USB_PLUG_AFTER_MS", 0u) * 1000u;
+    pmu_unplug_us = (uint64_t)read_env_u32("VPOD_USB_UNPLUG_AFTER_MS", 0u) * 1000u;
+    pmu_replug_us = (uint64_t)read_env_u32("VPOD_USB_REPLUG_AFTER_MS", 0u) * 1000u;
     pmu_boot_clock = 0;                  /* the boot clock is taken on the first read */
     pmu_update_battery();
     s5l.pmu[0x28] = 0x20u;               /* initial panel brightness */
@@ -2193,14 +2198,11 @@ static void pmu_write(uint8_t reg, uint8_t val) {
  * machine must be able to make the plug happen late and measure the result. */
 
 static int pmu_vbus(void) {
-    /* A held-off cable is also not charging: charging is what the cable
-     * supplies, so the battery state cannot override the plug time. */
     if (!pmu_boot_clock) { pmu_boot_us = wheel_host_us(); pmu_boot_clock = 1; }
-    if (pmu_plug_us && wheel_host_us() - pmu_boot_us < pmu_plug_us)
-        return 0;
-    if (s5l.batt_state == 'c' || s5l.batt_state == 'f')
-        return 1;
-    return (int)read_env_u32("VPOD_USB_VBUS", 1u);
+    return pmu_cable_level(wheel_host_us() - pmu_boot_us, pmu_plug_us,
+                           pmu_unplug_us, pmu_replug_us,
+                           s5l.batt_state == 'c' || s5l.batt_state == 'f',
+                           (int)read_env_u32("VPOD_USB_VBUS", 1u));
 }
 
 /* The cable's rising edge, latched into INT3.EXT2ON2R the way the PCF50635

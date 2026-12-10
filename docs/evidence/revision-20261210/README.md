@@ -731,3 +731,40 @@ left that way.
 
 The Wi-Fi password field shows dots: `wifi-password-dots.png` (`**` for two
 typed characters), deployed and verified on the panel.
+
+## PMU cable: one owner, and what the player showed (pass 11, final for this build)
+
+The cable now has one owner: `pmu_cable_level()` in `firmware/runner/pmu_cable.h`,
+a pure function of the clock and the settings, used by `pmu_vbus()` so `MBCS1`
+(0x4b), `OOCSTAT` (0x12) and the `INT3` (0x03) `EXT2ON2R` latch cannot disagree.
+It is parsed before the first `pmu_update_battery()` and refuses to charge
+through a held-off or unplugged cable. `firmware/poc/tests/test-pmu-cable.sh`
+compiles and asserts nine cases (hold, plug edge, unplug window, replug,
+charging versus on-battery); it passes. `VPOD_USB_UNPLUG_AFTER_MS` and
+`VPOD_USB_REPLUG_AFTER_MS` let a run take the cable out and put it back after
+boot.
+
+On the player (`runner-replug`, md5 `e903961487c714abceb8baee30479365`), one
+accepted boot reached `presents 44` with the menu drawn; the boot before it was
+parked at `presents 3` and is not used. The guest polls the PMU about once a
+second and the two registers agreed at every read captured: `OOCSTAT e5`
+(`EXTON2` set) and `MBCS1 03` (USBPRES|USBOK), with the host charging. The
+guest did not read `INT3` (0x03) in any captured sample, so the latch is
+unobserved rather than contradicted.
+
+`USBCMD.RUN` never appeared: the bridge logged `cable in, waiting for the
+guest's driver` and then stopped, and the computer was never given a device by
+the guest. The unplug/replug window at 45 s/60 s was not captured: the PMU
+trace stops at its 200-line cap inside the first minute, so those reads are
+missing. That specific claim (does a post-boot replug start the controller) is
+therefore still unmeasured, not answered; the next pass must trace only value
+changes, without a cap, and read the window after the menu is up.
+
+Host side: `podium-usb disk on|ipod on` now refuses an image with no size
+(`no media in ...; refusing to present a disk with no size`), deployed to the
+player and run against a 0-byte file (exit 1). The daemon's fallback therefore
+leaves the port without a disk instead of exporting an identity with no media.
+The `05ac:1261` / 0 B `sdb` on this computer did **not** disappear when the
+player's `y2` gadget was unbound and rebound, so it is not the Y2's
+presentation; it is a different device on this host and is not evidence about
+the player either way.
