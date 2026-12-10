@@ -657,12 +657,76 @@ cost of leaving and re-entering native code rather than at translation:
   `deliver_irq`, with `cop_slice` the largest single item and the audio path never
   using the COP at all.
 
-The next pass runs the Classic guest with `TICK_PROF=1` and reads the `prof:`
-line beside `g_n_trap`, `g_n_interp` and `jit_n_blocks`, which together say
-whether the time goes to traps, to interpretation, or to the handler. **Not
-verified in this pass:** nothing was executed here, so this correction rests on
-the build file, the format string and the source comments cited above, plus the
-status line recorded in the journal — not on a run.
+### The JIT emits ARM, from its own register plan
+
+`jit.c`'s header comment names its host register use: `r11` the guest
+`struct arm_cpu`, `r10` the context, `r9` the guest flags, `r8` the budget, `r7`
+the chained count, `r4`-`r6` the address path, `r0`-`r3` and `r12` scratch, with
+"the host APSR holds them only where the translator knows it". Those are ARM
+registers and the ARM APSR. It is an ARM template JIT with block chaining, an
+epoch check per block and an indirect-branch cache — exactly the structure the
+earlier revision proposed writing from scratch. It did not need writing.
+
+`interp=` is also a misnomer worth remembering when reading a log: at
+`cpu.c:926` the handler runs `g_jit_on ? jit_run(...) : interp_run(...)` and adds
+the result to `g_n_interp` either way, so with the JIT on those instructions were
+**translated and executed**, not interpreted.
+
+### The 2.8 M figure was measured on a guest that had already panicked
+
+This is the one that matters, and it invalidates the premise rather than
+refining it. Section 1 records that with aborts off — the device's own behaviour
+— the body "ends at pc `0x08b3d750` with `presents 42`, exactly the pc and
+present count in `/data/podium/run/runner.log`", and that the guest "turns the
+null font into a panic on both machines, then sits in its own idle loop".
+
+The 183-second log is that state. `presents 42` over 183 s is **0.23 frames per
+second**, which is not a slow UI; it is a guest that stopped drawing. So
+`interp=520949486 / gt=183409ms` measures a **post-panic idle loop**, and
+"2.8 M guest instructions per second" is a property of that loop, not of
+RepriseOS doing work. No throughput conclusion about this firmware can rest on
+it, and tuning against it would be tuning against a crash.
+
+**RepriseOS performance is therefore not measurable until it boots**, which is
+the disk-layout work in section 1. The owner's navigation complaint about
+RevisionOS, Rockbox and PodBox is a separate and valid report: those guests do
+boot, so they are the firmwares to profile now.
+
+### The structural limit that is real, and tunable without a rebuild
+
+Two constants in `cpu.c` bound throughput whatever the JIT does:
+
+- `run_ahead()` returns to native code only when it has seen `g_idle_limit`
+  **consecutive** instructions that could have run natively —
+  `if (run.idle >= g_idle_limit && ...) break;` at `cpu.c:983`, with
+  `RUNAHEAD_IDLE` 1024 at `cpu.c:45`. Otherwise the loop at `cpu.c:924` runs to
+  `RUNAHEAD_MAX`, **200,000 instructions**. A guest that touches a device register
+  more often than every 1024 instructions can therefore never return to native
+  code and pays the whole 200,000-instruction budget on every trap. An earlier
+  Rockbox pass measured exactly that: the guest "never takes RUNAHEAD_IDLE fast
+  instructions in a row".
+- `TIMER_CHECK_INSNS` is 64 (`cpu.c:47`) and a check was profiled at about
+  **2 us**, which caps throughput near 32 M instructions per second before the
+  guest's own work is counted.
+
+`g_idle_limit` is read from the environment at `cpu.c:1306`
+(`if (getenv("RUNAHEAD_IDLE")) ...`), so the first experiment needs no rebuild
+and no deploy: sweep it on a guest that boots and watch `g_n_interp`,
+`g_n_trap`, `jit_n_blocks` and the `prof:` line together.
+
+```sh
+RUNAHEAD_IDLE=128 TICK_PROF=1   # then 256, 512, 1024 for comparison
+```
+
+Lower is not automatically better: a native round trip has a cost (`pv.c:8`
+measures an MRS/MSR trap at about 24 us), so too low a limit buys a few hundred
+native instructions for a trap that costs more than they save. The sweep is what
+finds the knee, and it is cheap.
+
+**Not verified in this pass:** nothing was executed here. This correction rests
+on the build file, the format string, `jit.c`'s register plan and the source
+comments cited above, plus the status line recorded in the journal — not on a
+run. The `RUNAHEAD_IDLE` sweep has not been performed.
 
 ### Resolved root causes from live `/data/podium/run/runner.log` (2026-12-10)
 

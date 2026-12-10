@@ -10,10 +10,12 @@ contract for those menus.
 
 The guest draws; Linux supplies data and does the work. A Bluetooth list in
 Rockbox is a Rockbox list, scrolled with Rockbox's wheel handling and themed by
-the Rockbox theme; a Bluetooth row in retailOS is a retailOS Settings row. Linux
-only draws a screen where the guest has no way to enter text: Wi-Fi passwords
-and Bluetooth PINs in retailOS. Rockbox has an on-screen keyboard, so it never
-needs one.
+the Rockbox theme; a Bluetooth row in retailOS is a retailOS Settings row.
+
+Both guests have their own text entry, so Linux should draw a password screen
+for neither: Rockbox has an on-screen keyboard, and retailOS has the Search
+keyboard (measured below). The Linux entry screen in `podium-radio.c` is the
+current fallback, not the target.
 
 A menu entry exists only when the package has the feature: the guest asks
 Linux for the feature set first (`FEATURES` below) and hides what the build left
@@ -35,6 +37,28 @@ out, exactly as the Iridium menu does from `/data/podium/experience`.
   yet. It answers synchronously, so the `-2` ticket path is unused here. |
 | Native Rockbox list plugin (`iridium.rock`) | specified here; needs the Rockbox 4.0 plugin headers |
 | retailOS Settings rows | hook points known (`RUNTIME-HAL.md` §4.1); row list not yet located |
+
+### Measured on the player, 2026-12-10
+
+- **retailOS does have a keyboard**: the Search screen's text entry. An earlier
+  version of this file said retailOS had no keyboard and made the Linux entry
+  screen mandatory; that is wrong and the rule above is now corrected. The Wi-Fi
+  password field is still the Linux `entry()` screen, because nothing yet calls
+  the firmware's own entry.
+- **The guest did not get far enough to reach it in that pass.** Run as
+  `reprise` under the lock, driven through the real evdev path with
+  `iridium-testkeys`, RevisionOS boots until its interrupts run and then wedges:
+  the runner's last status lines are identical and the program counter sits in
+  IRQ mode at `0x3080`. 32,193 guest frames arrived and all were empty, so the
+  panel stayed on Iridium's splash. Evidence: `evidence/revision-20261210/`.
+- **Two routes to the ask, both needing that boot fixed first.** (a) The front
+  end opens the firmware's own Search screen with key events and reads the typed
+  text out of guest RAM, which puts the passphrase in guest memory - the reason
+  operation 9 and 12 of hypercall `0x101` are refused today. (b) The native route
+  already described below: a retailOS Settings row whose text entry is the
+  firmware's keyboard, called through the hook ABI, which needs the row list and
+  the entry point located by decompile. (a) is smaller and works with the image
+  as shipped; (b) is the design this file specifies.
 
 ## The data hypercall (`0x101`)
 

@@ -23,6 +23,7 @@ not looked at.
 | `classic-20261208/` | The Y2 panel on 2026-12-08: Rockbox 6G's own menu, the iPod Classic main menu and Music screen, Iridium front-end screens, and two photographs of the guest's `OS PANIC / DATA ABORT` screen. Read its `README.md` first; it separates guest pixels from front-end pixels. |
 | `chat-20261210/` | Every image that was still in the chat attachment store on 2026-12-10: two panel photographs, the third-party installer's screens, and desktop observations. The store does not survive a reset, so these copies are the record. |
 | `jit-20261210/` | Three runs of the Classic runner on the player with the JIT on and off, and the status lines behind the 2.35× figure. Not a deploy: the installed runner still carries the old flush. |
+| `revision-20261210/` | One RevisionOS boot on the player over the real input path, kept because it did **not** reach the guest's UI: the runner's status lines freeze with the pc in IRQ mode at `0x3080` and 32,193 empty frames are refused. Read its `README.md` before citing it. |
 | `classic-20261207/` | Rockbox 6G and Reprise boot screens, the album/database screens and the 6G audio check. |
 | `classic-qemu-20261207/` | The desktop Classic run's own screens: the Language screen, the main menu, the music menus and the library with three tracks. Not a player capture. |
 | `y2panel-20261205/` | Two panel captures from 2026-12-05: the Classic main menu, and the `Charging` screen the firmware shows on cable power. |
