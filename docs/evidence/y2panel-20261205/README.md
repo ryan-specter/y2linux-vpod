@@ -16,7 +16,7 @@ The **Source** column: `read` means the image was opened and looked at on
 Both are 480x360, the panel's own size, so they are captures of the framebuffer
 rather than photographs of the screen.
 
-The capture the old note named as `y2panel3.png` is **not** in this folder: no
-copy of it exists in the repository, in `/tmp`, or in the chat attachment store,
-and it did not survive. The handoff note in `AGENTS.md` now says so and points at
+The third capture of that set, which the old note named as y2panel3, is **not**
+in this folder: no copy of it exists in the repository, in `/tmp`, or in the chat
+attachment store, and it did not survive. The handoff note in `AGENTS.md` now says so and points at
 `y2panel5.png`, which is the Connected-screen capture from the same day.
