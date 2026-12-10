@@ -631,12 +631,71 @@ boot path asked:
 | `VPOD_DUMP=<addr>:<len>` | live memory at the end of the run. The image is shifted by `0xAF98` relative to the body, so reading the guest's code needs this (or the shift) |
 | `VPOD_STORE_RANGE=<addr>:<len>` | the first store into a range, with its pc and instruction count: how an unloaded region is told from one the guest fills later |
 | `--dump` and a zero instruction word | prints the pc ring once when the guest fetches `0x00000000` in DRAM, which is what a branch into unloaded memory looks like |
+| `VPOD_ABORT=1` | raise a real data abort on an unserved access, with `DFAR`/`DFSR` filled, so a guest panic names its fault instead of printing zeros. Off by default, because a hole in this machine's map would otherwise become a guest crash (see below) |
 
 `--devmap` counts the blocks past its table, so a cap cannot read as a total.
 An unserved read still returns 0 and the guest continues: that tolerance is
 this machine's rule, not the guest's, and it is why a run can look healthy
 while walking a pointer the image does not contain. The flat model is the one
-whose stops mean something.
+whose stops mean something. `VPOD_ABORT=1` is how that tolerance is removed for
+one run: with it on, an unserved data access raises the fault the core would
+raise, and the next section is what that measured.
+
+## The data abort names its fault, and the hole it found (2026-12-10)
+
+The machine's own report used to be silent about a fault: an access it could not
+serve read zero, and the guest's panic screen printed `DFAR 00000000` and
+`DFSR 00000000`, so the printed address could not name the access. The model now
+raises the fault the ARM926EJ-S raises: `DFSR` `0b00101` (section translation
+fault) with bit 11 set for a write, `DFAR` the exact address the instruction
+named, and the abort delivered at the next interpreter boundary with
+`LR = faulting pc + 8`, which is what the vector's `SUBS PC, LR, #8` expects.
+It is behind `VPOD_ABORT=1`; with the switch off the access still reads zero.
+
+**Measured on the flat retail body** (`qemu/reprise.body`, `--flat --bootinfo`,
+400,000,000 instructions, `VPOD_ABORT=1`):
+
+```
+vpod: data abort DFAR 0xea00002a DFSR 0x00000005 from pc 0x0817b444 insn 0xe5911028 r0 00000000 r1 00000000 r2 00000000 r3 00000000 r4 0873d290
+vpod-classic: data aborts taken 1, last DFAR 0xea00002a DFSR 0x00000005
+vpod-classic: guest ata commands 12, usb window accesses 0, panel commands 6, pixel writes 76816
+```
+
+`0x0817b444` is the PC on the 2026-12-08 panic photograph, and its exception LR
+`0x0817B44C` is that PC plus 8, so the guest in the photograph died on exactly
+this access. The instruction there is `ldr r1, [r1, #0x28]` (`0xe5911028`), and
+the register it used held `0xea000002`: an ARM `b` instruction word with bit 1
+set, which is code, not an address. The load therefore asked for
+`0xea00002a = 0xea000002 + 0x28`, and that is what `DFAR` now says.
+
+So the fault is not a device window: the guest treated a code word as a
+structure pointer. The same panic also shows `R4 0873D290`, `R8 0DAD0DFA`,
+`R9 087F4310`, `R10 0BEBE1C0` and `R11 0DAD0E21`, which are the values this run
+reaches at the same pc, so the model reproduces the failing state, not just the
+address. Fixing it needs the source of that pointer (the patched build's own
+patch data, which writes the instruction at that site), and that is open.
+
+**The windows the abort found before it got there**, each now served and none
+of them guessed:
+
+| access | window | what it is |
+| --- | --- | --- |
+| `0x3CA00000` | audio transmitter | control and FIFO registers, held as written |
+| `0x38900000` | display pipeline | the composer's control words and the five layer descriptors, held as written |
+| `0x3C800000` | watchdog and reset control | held as written; the payload's reset request is accepted, not acted on |
+| `0x3CC04004` | serial port 1 | the block is four ports `0x4000` apart, not one `0x1000` window |
+| `0x3C400000` | USB PHY | the six configuration words the driver writes before it starts the core |
+
+With none of them served, the same 200 M run took 216,030 aborts and painted no
+pixels at all; with them served, the trace above is the one abort left.
+
+**Why the switch defaults off.** With `VPOD_ABORT=1` the Rockbox 6G image dies at
+instruction 2,480,325: it reads `0x7000c100` at pc `0x080783ec` with `r3` =
+`0x7000c000`, an address this SoC map has no window for, and that same guest
+boots, claims the USB core, answers ten host requests and reads its disk when
+the read returns zero. Until that address is identified, the faithful fault
+would turn a hole in the machine into a guest crash, so the tolerance stays the
+default and the switch is the diagnostic.
 
 ### The 18.9 M wall is the guest's own relocation, not a clear (2026-12-07)
 

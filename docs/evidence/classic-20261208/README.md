@@ -90,10 +90,13 @@ What this proves:
    raising the abort without filling those two registers. The printed address
    therefore cannot be used to name the faulting access.
 
-What it does not prove: which access faulted. `0x0817B444` disassembles to
-`mov r0, sp` and `0x0817B44C` to `ldr r0,[r4]`, so the printed PC is not itself
-the faulting load. Naming the access needs `DFSR`/`DFAR` set faithfully by the
-model, which is the open step in `journal/2026-12-08.md`.
+What it did not prove on 2026-12-08: which access faulted. It does now. With
+the machine's abort switch on (`VPOD_ABORT=1`) the same body raises one data
+abort in 400,000,000 instructions, at the photograph's own PC: the instruction is
+`ldr r1, [r1, #0x28]` and the register held `0xea000002`, so `DFAR` reads
+`0xea00002a`. The guest used a code word as a structure pointer, which is not a
+missing device window. The measurement and its limits are in
+`../CLASSIC-6G.md`, section "The data abort names its fault".
 
 ## Scratch files
 

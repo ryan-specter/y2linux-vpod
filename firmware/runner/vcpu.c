@@ -4,6 +4,7 @@
 #define IRQ_VECTOR 0x18u
 #define FIQ_VECTOR 0x1cu
 #define SWI_VECTOR 0x08u
+#define ABORT_VECTOR 0x10u
 
 int vcpu_bank(uint32_t mode) {
     switch (mode & VCPU_MODE_MASK) {
@@ -213,6 +214,13 @@ void vcpu_take_irq(struct vcpu *v, struct arm_cpu *c) {
 void vcpu_take_fiq(struct vcpu *v, struct arm_cpu *c) {
     take_exception(v, c, VCPU_FIQ, c->r[15] + 4, FIQ_VECTOR);
     v->ctl |= VCPU_F;                                   /* an FIQ masks FIQs too */
+}
+
+void vcpu_take_data_abort(struct vcpu *v, struct arm_cpu *c, uint32_t lr) {
+    /* The abort vector returns with SUBS PC, LR, #8, so LR_abt must be the
+     * faulting instruction plus 8. The caller owns DFAR and DFSR: they are
+     * CP15 registers the machine writes before it enters here. */
+    take_exception(v, c, VCPU_ABT, lr, ABORT_VECTOR);
 }
 
 void vcpu_take_swi(struct vcpu *v, struct arm_cpu *c) {

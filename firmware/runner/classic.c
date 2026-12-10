@@ -163,7 +163,12 @@ static uint64_t usb_insert_after;
                                   * window has to reach past it */
 
 #define UART0_BASE     0x3CC00000u
-#define UART0_SIZE     0x1000u
+/* Four ports sit 0x4000 apart: their receive registers are at 0x3CC00020,
+ * 0x3CC04020, 0x3CC08020 and 0x3CC0C020, which is the stride the serial
+ * bring-up writes to. A window of 0x1000 answered only the first port, so a
+ * guest that also programs the debug port's second one (0x3CC04004, written by
+ * the Rockbox 6G image at pc 0x080856d4) hit a window the machine lacked. */
+#define UART0_SIZE     0x10000u
 #define EIC_BASE       0x39A00000u
 #define EIC_SIZE       0x1000u
 
@@ -184,6 +189,14 @@ static uint64_t usb_insert_after;
  * unmapped window here is a register the part answers, not noise. */
 #define RNG_BASE       0x3C100000u
 static uint32_t classic_rng_state = 0x13572468u;
+#define DISP_BASE      0x38900000u   /* display pipeline: five layer descriptors */
+#define DISP_SIZE      0x1000u
+#define WDT_BASE       0x3C800000u   /* watchdog and reset control */
+#define WDT_SIZE       0x100u
+#define UPHY_BASE      0x3C400000u   /* USB PHY configuration */
+#define UPHY_SIZE      0x1000u
+#define I2S0_BASE      0x3CA00000u   /* audio transmit interface, DMA-fed */
+#define I2S0_SIZE      0x100u
 #define LCD_BASE       0x38300000u
 #define LCD_WIN_BASE   0x39200000u
 #define LCD_WIN_SIZE   (1u << 20)
@@ -424,6 +437,29 @@ struct classic {
 
     /* ARM926 system control registers (see cp15_op) */
     struct cp15_state cp15;
+
+    /* The last data abort the core raised. A guest that turns translation on
+     * tells this machine its addresses are virtual; the model holds no table,
+     * so a data access it cannot serve is the page the guest's own table never
+     * mapped, and the truthful answer is a translation fault that names the
+     * address in DFAR - not a silent zero that lets the guest act on garbage. */
+    struct {
+        uint32_t far;      /* faulting address, CP15 c6,c0 */
+        uint32_t fsr;      /* fault status, CP15 c5,c0 (bit 11 = write) */
+        uint32_t pc;       /* the instruction that made the access */
+        int pending;       /* set by the bus, cleared when the core takes it */
+        unsigned taken;    /* aborts delivered, for the run report */
+    } abort;
+
+    /* The display pipeline, the audio transmitter and the watchdog, kept as
+     * the register files the part implements (see dev_read / dev_write). The
+     * guest writes all three before it paints, so a window that answered "no"
+     * used to turn a register write into a silent zero; the run of 2026-12-10
+     * shows them as the only windows it reaches that the machine lacked. */
+    uint32_t disp_reg[DISP_SIZE / 4];
+    uint32_t i2s_reg[I2S0_SIZE / 4];
+    uint32_t wdt_reg[WDT_SIZE / 4];
+    uint32_t uphy_reg[UPHY_SIZE / 4];
 
     /* The source each controller handed out on the last read of its 0xF00
      * register, so the matching acknowledgement retires that line (-1: none
@@ -2401,6 +2437,50 @@ static void panel_data(struct classic *c, uint32_t val)
 
 static void svc_hit(uint32_t a, int size, int write);
 
+/* Record a data access this machine cannot serve, so the core raises the fault
+ * the guest's own handler expects.
+ *
+ * The guest is what decides whether a missing responder is a fault: with SCTLR
+ * bit 0 clear (translation off) the address is physical, a part that is not
+ * there does not exist on the bus and the load simply returns junk, which is
+ * how the silicon behaves and why this returns without a fault in that state.
+ * With translation on, the address is virtual and it is the guest's own table
+ * that maps it; the model holds no table, so an address it cannot serve is a
+ * page the guest never mapped, and the status is a translation fault.
+ *
+ * DFAR gets the exact address the instruction named, not the aligned word.
+ * DFSR 0b00101 is the ARM926 section translation fault, with bit 11 set for a
+ * write. The fault is delivered at the next interpreter boundary (see the main
+ * loop), because the access has already returned by the time this runs; the
+ * handler is still entered with LR = faulting instruction + 8, which is what
+ * the abort vector's SUBS PC, LR, #8 relies on. */
+static void data_abort(struct classic *c, uint32_t addr, int write)
+{
+    /* VPOD_ABORT=1 is the fidelity switch. The fault this raises is the one the
+     * core would raise: DFAR is the address the instruction named and DFSR is
+     * a section translation fault, bit 11 set for a write. It is not the
+     * default because the device map still has holes a guest walks through:
+     * with it on, the Rockbox 6G image dies at instruction 2,480,325 on a read
+     * of 0x7000c100 (pc 0x080783ec, r3 = 0x7000c000), an address this SoC map
+     * has no window for, and that same guest completes its boot, claims the
+     * USB core and reads the disk when the access reads zero. Raising the
+     * abort there would turn a hole in the model into a guest crash. With the
+     * switch on, a guest panic names its fault (2026-12-10: DFAR 0xea00002a at
+     * pc 0x0817b444, which is the PC on the 2026-12-08 panic photograph). */
+    if (!getenv("VPOD_ABORT")) {
+        return;
+    }
+    if (!(c->cp15.sctlr & 1u)) {
+        return;
+    }
+    if (!c->abort.pending) {
+        c->abort.pending = 1;
+        c->abort.far = addr;
+        c->abort.fsr = 0x5u | (write ? 0x800u : 0u);
+        c->abort.pc = cur_cpu ? cur_cpu->r[15] : 0;
+    }
+}
+
 static int dev_read(uint32_t a, int size, uint32_t *out)
 {
     uint32_t off, v = 0;
@@ -2517,10 +2597,23 @@ static int dev_read(uint32_t a, int size, uint32_t *out)
         r = reg_slot(&m, a, 1);
         v = r ? r->val : 0;
         handled = 1;
+    } else if (a >= DISP_BASE && a < DISP_BASE + DISP_SIZE) {
+        v = m.disp_reg[(a - DISP_BASE) / 4u];
+        handled = 1;
+    } else if (a >= I2S0_BASE && a < I2S0_BASE + I2S0_SIZE) {
+        v = m.i2s_reg[(a - I2S0_BASE) / 4u];
+        handled = 1;
+    } else if (a >= WDT_BASE && a < WDT_BASE + WDT_SIZE) {
+        v = m.wdt_reg[(a - WDT_BASE) / 4u];
+        handled = 1;
+    } else if (a >= UPHY_BASE && a < UPHY_BASE + UPHY_SIZE) {
+        v = m.uphy_reg[(a - UPHY_BASE) / 4u];
+        handled = 1;
     }
 
     if (!handled) {
         log_unknown(&m, a, 0, 0);
+        data_abort(&m, a, 0);
         *out = 0;
         return 0;
     }
@@ -2764,10 +2857,40 @@ static int dev_write(uint32_t a, int size, uint32_t val)
             r->val = val;
         }
         handled = 1;
+    } else if (a >= DISP_BASE && a < DISP_BASE + DISP_SIZE) {
+        /* The composer's own registers: control (+0x08) enables the five
+         * layers, and each layer's descriptor block starts at +0x58 with a
+         * 0x18 stride, which is what the guest programs before a frame. The
+         * machine keeps them as a register file; composing them into the panel
+         * is the front end's job, not this window's. */
+        m.disp_reg[(a - DISP_BASE) / 4u] = val;
+        handled = 1;
+    } else if (a >= I2S0_BASE && a < I2S0_BASE + I2S0_SIZE) {
+        /* The audio transmitter's control and FIFO registers. A register file
+         * is the honest minimum: the guest's own clock setup has to read back,
+         * and the FIFO writes go nowhere until the codec gate exists. */
+        m.i2s_reg[(a - I2S0_BASE) / 4u] = val;
+        handled = 1;
+    } else if (a >= WDT_BASE && a < WDT_BASE + WDT_SIZE) {
+        /* The watchdog and reset control. +0x00 bit 20 asks the SoC to reset,
+         * which this machine accepts and stores; it does not reboot the guest,
+         * because a guest that asks for a reset at this point is the payload's
+         * software-reset request, not a request for a fresh boot. */
+        m.wdt_reg[(a - WDT_BASE) / 4u] = val;
+        handled = 1;
+    } else if (a >= UPHY_BASE && a < UPHY_BASE + UPHY_SIZE) {
+        /* The USB PHY's configuration registers, written by the driver before
+         * it starts the core (0x3C400000, +0x04, +0x08, +0x18, +0x1C and
+         * +0x44, in that order, from the 6G image's own bring-up at
+         * 0x08079d70). They are held as written; the PHY's tuning is not
+         * modelled, and nothing in the image reads one back expecting a bit. */
+        m.uphy_reg[(a - UPHY_BASE) / 4u] = val;
+        handled = 1;
     }
 
     if (!handled) {
         log_unknown(&m, a, 1, val);
+        data_abort(&m, a, 1);
         return 0;
     }
     return 0;
@@ -3349,7 +3472,11 @@ static int is_device(uint32_t a)
            (a >= LCD_WIN_BASE && a < LCD_WIN_BASE + LCD_WIN_SIZE) ||
            (a >= CLK_BASE && a < CLK_BASE + 0x1000) ||
            (a >= GPIO_BASE && a < GPIO_BASE + 0x1000) ||
-           (a >= RTC_BASE && a < RTC_BASE + 0x1000);
+           (a >= RTC_BASE && a < RTC_BASE + 0x1000) ||
+           (a >= DISP_BASE && a < DISP_BASE + DISP_SIZE) ||
+           (a >= I2S0_BASE && a < I2S0_BASE + I2S0_SIZE) ||
+           (a >= WDT_BASE && a < WDT_BASE + WDT_SIZE) ||
+           (a >= UPHY_BASE && a < UPHY_BASE + UPHY_SIZE);
 }
 
 /* Executed-code coverage, 4 KiB pages of the 0x0800_0000 image. A boot that is
@@ -4494,6 +4621,61 @@ static int selftest(void)
     ram_read(&m, 0x2203ff1cu, 4, &v);
     check("bootinfo: 0x2203ff1c points at SysInfo", v == 0x2203fe00u);
 
+    /* The three windows the flat run of 2026-12-10 showed the guest reaching
+     * that the machine did not serve: the display pipeline, the audio
+     * transmitter and the watchdog. Each answers as a register file, so a
+     * write reads back instead of becoming a silent zero. */
+    {
+        uint32_t out = 0;
+
+        check("disp: a layer descriptor writes and reads back",
+              bus_write(&m, DISP_BASE + 0x58, 4, 0x08900000u) == 0 &&
+              bus_read(&m, DISP_BASE + 0x58, 4, &out) == 0 &&
+              out == 0x08900000u);
+        check("i2s0: the control register reads back",
+              bus_write(&m, I2S0_BASE, 4, 0x00000001u) == 0 &&
+              bus_read(&m, I2S0_BASE, 4, &out) == 0 && out == 1u);
+        check("wdt: the reset control register reads back",
+              bus_write(&m, WDT_BASE, 4, 0x00100000u) == 0 &&
+              bus_read(&m, WDT_BASE, 4, &out) == 0 && out == 0x00100000u);
+    }
+
+    /* The data abort: an unserved access with the MMU on must raise the fault
+     * the core would raise, with DFAR naming the address and DFSR saying
+     * section translation fault (bit 11 for a write). With the MMU off there
+     * is no table to fault on, so the access must stay silent. */
+    {
+        uint32_t saw_sctlr = m.cp15.sctlr;
+        uint32_t ignored = 0;
+
+        m.abort.pending = 0;
+        m.abort.taken = 0;
+        m.abort.far = 0;
+        m.abort.fsr = 0;
+        setenv("VPOD_ABORT", "1", 1);
+        m.cp15.sctlr = saw_sctlr & ~1u;
+        (void)bus_write(&m, 0x3f000000u, 4, 0x1234u);
+        check("abort: no MMU, an unserved write raises nothing",
+              m.abort.pending == 0);
+        m.cp15.sctlr = saw_sctlr | 1u;
+        m.nunknown = 0;
+        (void)bus_read(&m, 0x3f000004u, 4, &ignored);
+        check("abort: an unserved read latches one pending abort",
+              m.abort.pending == 1);
+        check("abort: DFAR names the address the instruction asked for",
+              m.abort.far == 0x3f000004u);
+        check("abort: DFSR is a section translation fault, not a write",
+              m.abort.fsr == 0x00000005u);
+        m.abort.pending = 0;
+        (void)bus_write(&m, 0x3f000008u, 4, 1u);
+        check("abort: a write sets bit 11 in DFSR",
+              m.abort.pending == 1 && m.abort.fsr == 0x00000805u &&
+              m.abort.far == 0x3f000008u);
+        m.abort.pending = 0;
+        m.cp15.sctlr = saw_sctlr;
+        unsetenv("VPOD_ABORT");
+    }
+
     printf("selftest: %s (%d failed)\n", self_fail ? "FAIL" : "PASS", self_fail);
     /* The media strap: a machine with a drive attached must answer the mount
      * decision's pin as present, and one without as absent. */
@@ -4905,6 +5087,11 @@ static void report(void)
 {
     printf("vpod-classic: %" PRIu64 " instructions (%.1f M)\n",
            m.insn, (double)m.insn / 1e6);
+    if (m.abort.taken) {
+        printf("vpod-classic: data aborts taken %u, last DFAR 0x%08" PRIx32
+               " DFSR 0x%08" PRIx32 "\n", m.abort.taken, m.abort.far,
+               m.abort.fsr);
+    }
     if (m.wfi_sleeps) {
         printf("vpod-classic: WFI sleeps %" PRIu64 ", idle cycles %" PRIu64
                " (cycles the core slept, not instructions)\n",
@@ -6004,6 +6191,30 @@ int main(int argc, char **argv)
             }
             r = interp_run(&v, &cpu, &env, &run);
             m.insn += run.n;
+            /* A data access the machine could not serve raises the abort the
+             * core would raise (see data_abort). It is taken here, between
+             * translation blocks, so the guest's own handler runs with DFAR and
+             * DFSR already holding the fault instead of the zeros a guest that
+             * never set them reads. */
+            if (m.abort.pending) {
+                m.abort.pending = 0;
+                if (m.abort.taken < 8) {
+                    uint32_t iw = 0;
+
+                    fetch(&m, m.abort.pc, &iw);
+                    fprintf(stderr, "vpod: data abort DFAR 0x%08" PRIx32
+                            " DFSR 0x%08" PRIx32 " from pc 0x%08" PRIx32
+                            " insn 0x%08" PRIx32 " r0 %08" PRIx32
+                            " r1 %08" PRIx32 " r2 %08" PRIx32
+                            " r3 %08" PRIx32 " r4 %08" PRIx32 "\n",
+                            m.abort.far, m.abort.fsr, m.abort.pc, iw,
+                            cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3], cpu.r[4]);
+                }
+                m.cp15.far[0] = m.abort.far;
+                m.cp15.fsr[0] = m.abort.fsr;
+                vcpu_take_data_abort(&v, &cpu, m.abort.pc + 8);
+                m.abort.taken++;
+            }
             if (pc_sample && m.insn / pc_sample != pc_sample_last) {
                 pc_sample_last = m.insn / pc_sample;
                 fprintf(stderr, "vpod: sample %" PRIu64 " insn pc 0x%08" PRIx32

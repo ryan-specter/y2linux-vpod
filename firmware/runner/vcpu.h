@@ -73,4 +73,10 @@ void vcpu_take_fiq(struct vcpu *v, struct arm_cpu *c);
  * After the call it is the SWI vector (0x08), in SVC mode. */
 void vcpu_take_swi(struct vcpu *v, struct arm_cpu *c);
 
+/* Data abort entry: `lr` must be the faulting instruction plus 8, which is
+ * what the abort vector's SUBS PC, LR, #8 expects. The machine writes DFAR and
+ * DFSR (CP15 c6/c5) before the call; after it c->r[15] is the abort vector
+ * (0x10) in ABT mode, with the previous mode's CPSR in SPSR_abt. */
+void vcpu_take_data_abort(struct vcpu *v, struct arm_cpu *c, uint32_t lr);
+
 #endif

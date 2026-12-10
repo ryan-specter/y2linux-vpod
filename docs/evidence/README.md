@@ -25,6 +25,7 @@ not looked at.
 | `classic-20261207/` | Rockbox 6G and Reprise boot screens, the album/database screens and the 6G audio check. |
 | `classic-qemu-20261207/` | The desktop Classic run's own screens: the Language screen, the main menu, the music menus and the library with three tracks. Not a player capture. |
 | `y2panel-20261205/` | Two panel captures from 2026-12-05: the Classic main menu, and the `Charging` screen the firmware shows on cable power. |
+| `y2panel-20261210/` | The panel capture of 2026-12-10: the Classic Settings list with `Appearance` selected, taken over Wi-Fi SSH while RepriseOS ran on the Y2. Kept from `/tmp` before the machine reset. |
 | `hang-20261207/` | The panel during the hang: what the front end showed while `presents` stayed at 0. |
 | `audio-*` | Microphone and headphone captures as `capture.wav` with the `report.txt` that measured them. |
 | `media-20261205-*`, `menu-20261206`, `video-20261207` | Front-end menu, photo, video and music screens from the UI passes. |
