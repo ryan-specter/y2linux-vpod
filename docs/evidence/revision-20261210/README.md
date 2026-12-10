@@ -199,7 +199,8 @@ No, not for these runs. A press reaches the guest as one clean detent inside
 23 ms and the guest reads every packet of it, so the input path is not adding
 latency here, and the two frames either side of the press are identical, so the
 backdrop did not change state across it. The pane frames already captured
-(`pane-*.png` in this folder) and the 15.7 ms present latency remain the
+(`pane-photos-white.png`, `pane-settings-status.png` and `pane-shuffle.png`
+in this folder) and the 15.7 ms present latency remain the
 candidates for the flicker and for the slow navigation: at 15.7 ms per present,
 the presenter alone caps the frame rate near 64 Hz and spends that time whether
 or not a key arrived. I did not modify the presenter or the pane drawing, and I
