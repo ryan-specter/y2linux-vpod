@@ -901,8 +901,7 @@ def main() -> int:
                     default=CLASSIC_INPUTS / "osos.bin",
                     help="Apple's decrypted 2.0.5 OS image: staged beside the CFW body so "
                          "the runtime can run retail OS too (default: the tracked image)")
-    ap.add_argument("--classic-rvx", type=Path, metavar="DIR",
-                    default=CLASSIC_INPUTS / "extensions",
+    ap.add_argument("--classic-rvx", type=Path, default=None, metavar="DIR",
                     help="RepriseOS .rvx extensions to seed for the Classic guest "
                          "(default: the tracked release set)")
     ap.add_argument("--classic-rockbox", type=Path, metavar="ZIP",
@@ -1143,6 +1142,13 @@ def main() -> int:
     classic_note = None
     classic_reprise = args.classic_reprise if args.classic_reprise and args.classic_reprise.is_file() else None
     classic_osos = args.classic_osos if args.classic_osos and args.classic_osos.is_file() else None
+    # One owner for the tracked extension set: the disk tool's DEFAULT_RVX.
+    if args.classic_rvx is None:
+        spec = importlib.util.spec_from_file_location(
+            "make_firmware_disk", HERE.parent / "tools" / "make-firmware-disk.py")
+        mkdisk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mkdisk)
+        args.classic_rvx = mkdisk.DEFAULT_RVX
     classic_rvx = args.classic_rvx if args.classic_rvx and args.classic_rvx.is_dir() else None
     if classic_reprise or classic_osos or args.classic_rockbox:
         staged = install_classic_guest(out / "Y2DATA.img", inst,

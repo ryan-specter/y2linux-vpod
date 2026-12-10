@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Put the Classic firmware partition image in the build cache, checked.
+
+The build needs firmware/.cache/classic/qemu/Firmware-38.9.0.5 (95,735,808 B),
+the firmware partition the guest's boot loader reads. It is not tracked, and a
+fresh clone cannot make it from the tracked guest set. This tool takes it from
+a release asset (--url), from a local file or IPSW (--from), or only checks the
+cache copy (no arguments), and refuses anything that does not match the pinned
+SHA-256.
+
+    tools/fetch-classic-firmware                    verify the cache
+    tools/fetch-classic-firmware --url URL          download, verify, install
+    tools/fetch-classic-firmware --from FILE        copy or extract, verify
+    tools/fetch-classic-firmware --force            replace a cached file
+
+The file to publish as a release asset is named in docs/CLASSIC-REPRISE.md with
+this hash and size; the tool never invents one.
+"""
+import argparse
+import hashlib
+import os
+import shutil
+import sys
+import tempfile
+import urllib.request
+import zipfile
+from pathlib import Path
+
+PINNED_SHA256 = "9450c5b51f8785d41c1eef041eac3c7a521d0b325d730f591759b49d041086aa"
+PINNED_SIZE = 95_735_808
+MEMBER = "Firmware-38.9.0.5"
+ROOT = Path(__file__).resolve().parent.parent
+CACHE = ROOT / "firmware/.cache/classic/qemu" / MEMBER
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def check(path, what):
+    """Verify size and hash; print what was checked, raise SystemExit on a miss."""
+    size = path.stat().st_size
+    if size != PINNED_SIZE:
+        raise SystemExit(f"{what}: {size} bytes, expected {PINNED_SIZE}; refusing")
+    got = digest(path)
+    if got != PINNED_SHA256:
+        raise SystemExit(f"{what}: sha256 {got}, expected {PINNED_SHA256}; refusing")
+    print(f"ok\t{what}: {size} bytes, sha256 {PINNED_SHA256}")
+
+
+def from_ipsw(path):
+    """Extract the firmware member from an IPSW (a zip) into a temp file."""
+    if not zipfile.is_zipfile(path):
+        return path
+    with zipfile.ZipFile(path) as z:
+        names = [n for n in z.namelist() if Path(n).name == MEMBER]
+        if not names:
+            raise SystemExit(f"{path}: no {MEMBER} member; this is not the 2.0.5 IPSW")
+        if len(names) != 1:
+            raise SystemExit(f"{path}: {len(names)} {MEMBER} members; ambiguous")
+        out = Path(tempfile.mkdtemp(prefix="classic-fw-")) / MEMBER
+        with z.open(names[0]) as src, open(out, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+    return out
+
+
+def install(src, force):
+    if CACHE.exists() and not force:
+        check(CACHE, "cache")
+        print("cache already holds the pinned file; use --force to replace it")
+        return
+    tmp = CACHE.with_suffix(".new")
+    CACHE.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, tmp)
+    check(tmp, "input")
+    os.replace(tmp, CACHE)
+    check(CACHE, str(CACHE))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--url", help="release asset URL to download")
+    ap.add_argument("--from", dest="src", help="local file or IPSW to use")
+    ap.add_argument("--force", action="store_true", help="replace a cached file")
+    a = ap.parse_args()
+    if a.url and a.src:
+        raise SystemExit("pass one of --url or --from, not both")
+    if a.url:
+        tmp = Path(tempfile.mkdtemp(prefix="classic-fw-")) / MEMBER
+        print(f"get\t{a.url}")
+        with urllib.request.urlopen(a.url) as r, open(tmp, "wb") as out:
+            shutil.copyfileobj(r, out)
+        install(tmp, a.force)
+    elif a.src:
+        p = Path(a.src)
+        if not p.is_file():
+            raise SystemExit(f"{p}: no such file")
+        install(from_ipsw(p), a.force)
+    elif CACHE.is_file():
+        check(CACHE, str(CACHE))
+    else:
+        raise SystemExit(
+            f"missing {CACHE}; run with --url (release asset) or --from "
+            f"(local {MEMBER} or 2.0.5 IPSW), see docs/CLASSIC-REPRISE.md")
+
+
+if __name__ == "__main__":
+    main()

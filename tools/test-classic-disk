@@ -8,14 +8,14 @@ fw="$root/firmware/.cache/classic/qemu/Firmware-38.9.0.5"
 stock="$root/firmware/.cache/classic/classic-disk.img"
 src="$root/firmware/guest/classic-2.0.5/extensions"
 if [ ! -f "$fw" ] || [ ! -f "$stock" ]; then
-    echo "skip: firmware/classic disk cache absent"; exit 0
+    echo "SKIP: classic firmware or disk cache absent (run tools/fetch-classic-firmware)"; exit 0
 fi
 out="$root/firmware/.cache/test-classic-disk.img"
-log=$(python3 "$root/tools/make-firmware-disk.py" "$out")
+log=$(CLASSIC_DISK_JSON=1 python3 "$root/tools/make-firmware-disk.py" "$out")
+json=$(echo "$log" | head -1)
+off=$(echo "$json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data_offset"])') ||
+    { echo "FAIL: no structured output from make-firmware-disk.py"; exit 1; }
 echo "$log" | tail -1
-blk=$(echo "$log" | sed -n 's/.*data volume *block \([0-9][0-9]*\).*/\1/p')
-[ -n "$blk" ] || { echo "FAIL: no data volume block in output"; exit 1; }
-off=$((blk * 4096))
 # mdir prints 8.3 names in one column and the long name in the next, so ask it
 # for each tracked long name directly: a miss is a missing extension.
 n=0

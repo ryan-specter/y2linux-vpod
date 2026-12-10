@@ -108,6 +108,8 @@ and the pass condition is the registry global at 0x089d4f2c reporting a
 non-empty list head (`VPOD_DUMP_MEM`) instead of `flag 1, head 0`, with the
 disk trace showing a read at LBA 63 and then at the directory sector.
 """
+import json
+import os
 import struct
 import subprocess
 import sys
@@ -229,6 +231,8 @@ def main(out_path, rvx_dir=None):
 
     directory_block = FW_BLOCK + directory_offset // BLOCK + 1
     written = install_rvx(out_path, data_byte, rvx_dir) if rvx_dir else 0
+    print(json.dumps({"data_offset": data_byte, "data_block": data_block,
+                      "extensions": written}) if os.environ.get("CLASSIC_DISK_JSON") else "")
     print(
         f"{out_path}: {total_sectors} sectors of {SEC} bytes\n"
         f"  firmware partition  block {FW_BLOCK} (ATA LBA "
