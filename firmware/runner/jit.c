@@ -835,6 +835,11 @@ static void load_pc(struct arm_cpu *c, uint32_t val) {
 }
 
 void jit_flush(void) {
+    /* The buffers exist only after jit_init(): with NOJIT the runner never
+     * calls it, and the guest still invalidates its caches during boot, which
+     * the machine answers with a flush. Without this guard that write lands
+     * in a null table and the runner dies before the first second. */
+    if (!g_code) return;
     flush_all();
 }
 
