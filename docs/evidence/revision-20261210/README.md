@@ -138,6 +138,50 @@ shape must match what it expects when two packets are pending. The presenter
 and pane code are untouched; the captured pane frames and the 15.7 ms present
 cost in this folder are unchanged.
 
+## The gate, measured both ways (2026-12-10, second pass)
+
+Three builds, same board, same command, same guest, each judged by `presents`
+before anything else was believed:
+
+| build | gate on | `presents` | a press |
+| --- | --- | --- | --- |
+| committed `70e082c` (`34119ef…`) | none (free slot, overwrites) | 10 | moves the selection, folds presses |
+| strict drain on every packet (`af57bf1…`) | every packet, lift included | **1** | never reached a menu |
+| gate on detent steps only (`fb20d2f…`) | `wheel_move != 0` | 11 | menu up, press **held**, row stayed |
+
+So the lift must never be gated: a held lift leaves the guest in a touch state it
+never sees released, and the boot parks on its first frame. With the lift always
+delivered the guest boots, and the trace of the first press reads
+
+```
+wheel: key e touch=1 queue=0 move=8
+wheel: hold pos=0 touch=1 queue=0 move=8 wait=9
+```
+
+`wait=9`: nine packets from boot were still unread when the press arrived, and
+the guest had popped only 15 all run. The guest does not drain the model's
+packet stream at all during boot, so any drain-gated pacing waits and the row
+never moves. That is why this gate is not in the tree
+(`firmware/runner/s5l8702.c` is back at `70e082c`).
+
+**What the next pass must model instead.** The controller is a scan handshake,
+not a FIFO: the guest writes `+0x14` to start a scan, the controller clears that
+bit, and `+0x0C` bit 0 reports the result while bit 3 answers a command written
+to `+0x04` (`docs/HARDWARE-MAP.md`, `docs/CLASSIC-6G.md`). Answering each scan
+the guest starts with **one** packet gives one packet per guest poll by
+construction: no queue, no folding, nothing to overwrite, and a scan the guest
+does not start simply is not answered.
+
+### Do these reports explain slow navigation and the flicker?
+
+The input path plausibly explains **part of the slow-navigation report**: with
+folding, one press can need several detents to move one row, so the wheel feels
+unresponsive and uneven. It does not explain the pane flicker: the pane frames
+already captured in this folder (`pane-photos-white.png`,
+`pane-settings-status.png`, `pane-shuffle.png`) and the measured present cost of
+`frames=120 gpu=0 avg_latency_us=15652 avg_cpu_us=8544` are presenter-side, and
+no presenter or pane code was touched in this work.
+
 ## Why the guest folds presses, and the gate that was not kept
 
 The firmware's wheel task **polls** the controller; it does not take one
