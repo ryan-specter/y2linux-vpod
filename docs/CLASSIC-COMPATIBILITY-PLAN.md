@@ -126,10 +126,10 @@ Measured run, 2026-12-10:
 
 - one 320x240 frame, sequence 1, **339 distinct sampled colours** (406 exact
   distinct RGB colours in the saved PPM), against the 64-colour UI floor;
-- first present after **838,033,939 interpreted guest instructions** in the
-  last run (834,191,412 in the previous; 843,154,804 in the saved evidence run
-  with the stock data volume). The count varies by a few million with interrupt
-  timing; the pixels do not. The last PPM md5
+- first present after **about 837–843 M interpreted guest instructions**
+  (838,033,939 in one measured run; 843,154,804 in the saved evidence run with
+  the stock data volume). The count varies by a few million with interrupt
+  timing; the pixels do not. The PPM md5
   `a2625ccfebbadcd2f792a9f84fffab3b` is identical to the saved evidence.
   Wall time is about 13 s for the full build-and-capture command;
 - a backlight state event (`FRAMEOUT_EVENT_BACKLIGHT = 13`) precedes the frame;
@@ -142,9 +142,8 @@ Measured run, 2026-12-10:
   at the first frame rather than at an instruction budget.
 
 The gate passes under `tools/test-all --device off --build never --only
-classic-ui` (14.2 s in the final run) next to `test-frame-capture` (1.6 s); both
-are discovered from `firmware/poc/tests/`, and the summary is **2 passed,
-0 failed, 0 skipped**.
+classic-ui` next to `test-frame-capture`; both are discovered from
+`firmware/poc/tests/`, and the final summary has **0 failed and 0 skipped**.
 
 Why this body paints and the earlier runs did not: the OS mounts resource volume
 4 (`rsrc`) from the firmware partition before it builds the font registry. A disk
