@@ -710,11 +710,24 @@ its device controller. Two runs of that build also parked at `presents 1` and
 were not used as results; the earlier builds that reached the menu (`presents
 10+`) never started the controller either.
 
-So the open question is not the cable model and not the PMU. It is the guest's
-own power/USB application stage: it reads the cable and does not act on it,
-which is the same wall the retail 6G body hits. The layer has no further
-faithful device behaviour to add at this point; the next step is a guest-side
-trace of what its power task does with the `EXTON2` answer it receives.
+Correction (same pass, after review): that run is not a sound negative. In it
+`pmu_update_battery()` computed its own cable level and set `MBCS1` = 0x03 and
+the `INT3` latch from reset, before `VPOD_USB_PLUG_AFTER_MS` was even parsed, so
+the guest was told "cable present" through one register and "no cable" through
+`OOCSTAT`. `MBCS1` reading `03` throughout the held-off window is that defect,
+not a guest decision. The tree now has one owner for the cable
+(`pmu_vbus()`/`pmu_cable_edge()`), parsed before the first battery refresh, and
+`INT3` latches only on the reads that carry the cable.
+
+The corrected build (`runner-cable`, md5 `8445533de9d86c67c880b85775748dcd`)
+was started on the player with the plug 40 s in, but it did not reach a menu
+(`presents 1`), the runner log disappeared, and the bridge stopped: that run is
+inconclusive and is not used as evidence either way. So the question the next
+pass owns is still open: with all three registers in agreement, does the guest
+start its controller on the plug edge, and if not, what does its power task do
+with the `EXTON2` answer it receives? The 0 B `sdb` on the computer is the
+daemon's fallback presenting an iPod identity with no media; it must not be
+left that way.
 
 The Wi-Fi password field shows dots: `wifi-password-dots.png` (`**` for two
 typed characters), deployed and verified on the panel.

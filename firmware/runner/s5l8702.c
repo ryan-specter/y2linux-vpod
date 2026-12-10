@@ -410,7 +410,7 @@ static uint64_t pmu_plug_us;         /* 0: cable from reset (the default) */
 static int pmu_cable_state = -1;     /* last level, -1 until first read */
 static uint64_t pmu_boot_us;         /* host monotonic time of the first PMU read */
 static int pmu_boot_clock;           /* the clock above has been taken */
-static uint64_t wheel_host_us(void); /* monotonic host microseconds */
+static int pmu_vbus(void);           /* the one cable-state owner */
 static void peripheral_reset(void);
 
 void s5l8702_select(int on) {
@@ -729,16 +729,11 @@ static void pmu_update_battery(void) {
     s5l.pmu[0x55] = (uint8_t)((adc >> 2) & 0xffu);
     s5l.pmu[0x56] = 0;
     s5l.pmu[0x57] = (uint8_t)(0x80u | (adc & 3u));
-    uint32_t vbus = (s5l.batt_state == 'c' || s5l.batt_state == 'f') ? 1u
-                  : read_env_u32("VPOD_USB_VBUS", 1u);
     /* Report USB power only (USBPRES|USBOK) rather than wall-adapter ADAPTOK,
-     * which puts the retail power manager into a full-screen charging lock. */
-    s5l.pmu[0x4b] = vbus ? 0x03u : 0x00u; /* MBCS1: USBPRES|USBOK */
-    /* INT3.EXT2ON2R (bit 4) is latched by a cable on the connector; a player
-     * booted with the cable in finds it set, exactly as the chip leaves it, and
-     * that bit is what turns the cable into the guest's insertion event. */
-    if (vbus)
-        s5l.pmu[0x03] = 0x10u;
+     * which puts the retail power manager into a full-screen charging lock.
+     * The level comes from pmu_vbus() alone, so this register, OOCSTAT and the
+     * INT3 latch can never disagree about whether a cable is present. */
+    s5l.pmu[0x4b] = pmu_vbus() ? 0x03u : 0x00u; /* MBCS1: USBPRES|USBOK */
 }
 
 /* In-RAM write overlay used when the Classic disk image is on a read-only
@@ -803,8 +798,9 @@ static void peripheral_reset(void) {
     s5l.pmu[0x00] = 0x35;                /* PCF50635 device ID */
     s5l.pmu[0x12] = 0xe1u;               /* OOCSTAT: ONKEY|SYSOK|BATOK|TMPOK */
     s5l.pmu[0x87] = 0x02;                /* GPIOSTAT: hold switch off */
-    pmu_update_battery();
     pmu_plug_us = (uint64_t)read_env_u32("VPOD_USB_PLUG_AFTER_MS", 0u) * 1000u;
+    pmu_boot_clock = 0;                  /* the boot clock is taken on the first read */
+    pmu_update_battery();
     s5l.pmu[0x28] = 0x20u;               /* initial panel brightness */
     s5l.pmu[0x29] = 0x01u;               /* backlight enable */
     /* BootROM leaves IICCON at 0x184 (CK_REG=4, ACK_GEN, byte IRQ enabled);
@@ -2239,7 +2235,7 @@ static uint8_t pmu_read(uint8_t reg) {
      * switch GPIOSTAT (0x87: bit 1 set when unheld) directly on every read. */
     /* ONKEY|SYSOK|BATOK|TMPOK, plus EXTON2 (bit 2) when a cable is present:
      * that bit is the guest power driver's whole cable report. */
-    pmu_cable_edge();
+    if (reg == 0x12u || reg == 0x03u) pmu_cable_edge();
     if (reg == 0x12u) rv = (uint8_t)(0xe1u | (pmu_vbus() ? 0x04u : 0u));
     else if (reg == 0x87u) rv = s5l.hold_on ? 0x00u : 0x02u;
     else rv = s5l.pmu[reg];
@@ -2253,9 +2249,9 @@ static uint8_t pmu_read(uint8_t reg) {
      * order. A cable report nobody reads cannot start a USB stack, and this
      * is the measurement that separates "not told" from "not acted on". */
     {
-        static int on = -1;
+        static int on = -1, shown;
         if (on < 0) on = getenv("PMU_TRACE") != NULL;
-        if (on) fprintf(stderr, "pmu read %02x -> %02x\n", reg, rv);
+        if (on && shown < 200) { shown++; fprintf(stderr, "pmu read %02x -> %02x\n", reg, rv); }
     }
     return rv;
 }
