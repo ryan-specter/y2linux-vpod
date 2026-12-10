@@ -267,3 +267,6 @@ transfers, so this guest never uses the PIO path.
 Still refused: `lba 0` is read twice and returns zeros, before and after. The run
 ends at its instruction budget, before the application stage. Details:
 `docs/evidence/reprise-boot-20261210/store-dump/README.md`.
+The `--selftest` error is cleared: this runner takes no flags (`usage: <osos.bin>
+[disk.img]` in `main.c`), so the string was loaded as an image. The check is
+`tools/test-classic-ui`; a default run prints 0 `store` lines.

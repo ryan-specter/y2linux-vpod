@@ -61,3 +61,13 @@ measurement before any edit.
 
 The run ends at the instruction budget (900 M), not at the application stage, so
 the media-volume walk and the font registry are still ahead.
+
+## The "--selftest is broken" error, cleared
+
+The in-tree runner takes no flags at all: `main.c` prints
+`usage: %s <osos.bin> [disk.img]` and reads `argv[1]`/`argv[2]`. So
+`runner-host --selftest` loads the literal string `--selftest` as an OS image and
+fails with `runner: load osos: No such file or directory`. That message is not a
+broken self-test; the flag does not exist on this runner. The self-check this
+work uses is `tools/test-classic-ui`, which passes, and `VPOD_STORE_DUMP` is
+confirmed inert by a default run: 0 `store` lines at a 60 M budget.
