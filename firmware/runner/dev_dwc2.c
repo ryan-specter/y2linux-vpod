@@ -558,19 +558,13 @@ static void dma_fill_in(unsigned ep)
         d.iep[ep][EPI_CTL] &= ~EPCTL_EPENA;
         return;
     }
-    {
-        unsigned off = d.tx_off[ep];
-
-        if (off >= n)                 /* nothing left of this transfer */
-            return;
-        if (n - off > DWC2_PKT_MAX)
-            n = DWC2_PKT_MAX;         /* one packet; DIEPTSIZ keeps the rest */
-        else
-            n -= off;
-        if (n > sizeof d.tx[ep])
-            n = sizeof d.tx[ep];
-        dma_op(d.iep[ep][EPI_DMA] + off, d.tx[ep], n, 0);
-    }
+    if (n > DWC2_PKT_MAX)
+        n = DWC2_PKT_MAX;             /* one packet; DIEPTSIZ keeps the rest */
+    if (n > sizeof d.tx[ep])
+        n = sizeof d.tx[ep];
+    /* From where the transfer has got to, not from its start: DIEPTSIZ holds
+     * what is left to send and tx_off how much the host has taken. */
+    dma_op(d.iep[ep][EPI_DMA] + d.tx_off[ep], d.tx[ep], n, 0);
     d.tx_len[ep] = n;
 }
 
@@ -941,6 +935,10 @@ int dwc2_host_bulk_in(uint8_t ep, uint8_t *buf, uint32_t cap, uint32_t *got)
             d.iep[ep][EPI_INT] |= EPINT_XFERCOMP;
             d.iep[ep][EPI_CTL] &= ~EPCTL_EPENA;
             d.tx_off[ep] = 0;
+        } else {
+            /* The IN token pulls the next packet out of guest memory, as the
+             * core does, instead of leaving the rest of the transfer unread. */
+            dma_fill_in(ep);
         }
     }
     dwc2_device_service();      /* the IN token pulls the next packet */

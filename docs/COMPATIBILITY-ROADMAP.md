@@ -972,6 +972,40 @@ completion the model got wrong, and not the partition table either. The device
 object's read refuses at its own level with code 8, and the layer above reports
 that as -11.
 
+### One more layer down, and an instrument that cannot see it
+
+Pushing further found the object graph and the field, and also found that the
+field's writer cannot be caught with the watch instrument as it stands.
+
+The device `0x0be590d8` is a **file object whose vtable is code**, `0x089adff4`:
+`0x08270124, 0x08271b94 (read), 0x08270b74, 0x08270e4c, 0x08270d14, 0x0826fec4,
+0x0826ff5c, 0x08271ca0`. Its `[+4]` is the thing it reads from, and in a run at
+200 M instructions with the corrected disk that object is `0x0be51010`:
+
+| field | value |
+| --- | --- |
+| `+0x00` | `0x0898fb64` — a table of accessors into `0x0815b95c`, `0x0815b9cc`, … |
+| `+0x18` | `0x00250000` |
+| `+0x30`, `+0x34` | `0x1000`, `0x1000` — a **4096-byte block** |
+| `+0x40` | `8` (its setter is `0x0815b9dc`, `str r1,[r0,#0x40]`) |
+| `+0x48` | `0x4051`, so the byte at **`+0x49` is `0x40`** — the value the status
+  getter returns and the cache maps to -11 |
+
+A second object of the same class, `0x0bee81c8` (inner `0x0be5a1c8`), carries
+`+0x34 = 0x200` and `+0x48 = 0x0050`, i.e. **512-byte blocks and a state byte of
+zero**. So the class holds both a working volume and the one that reports
+`0x40`, and the difference between them includes the block size.
+
+**Why the writer was not found, and why that is not a negative result.** The
+address was watched with `VPOD_WATCH=0xbe51048-0xbe5104c` (and the `0x8`/`0x4`
+DRAM aliases) for 200 M instructions: 0 hits. That looks like proof the field is
+never written. It is not. **`VPOD_WATCH` only sees accesses that go through the
+bus**, and guest DRAM is mapped into the host at `0x08000000`, so the
+interpreter reads and stores it directly. The instrument misses every DRAM
+access, which was confirmed by watching `0x08000018` (the IRQ vector, which the
+guest must read) and getting 0 hits too. A DRAM write trace needs a page-level
+instrument (a write-protected mapping and a fault handler), not `VPOD_WATCH`.
+
 **Still open, and it needs one more pointer.** The device the cache reads from
 (`0x0be590d8`, vtable `0x089adff4`, read `+0x04` = `0x08271b94`, status `+0x74`
 = `0x08270634`) is **not** the ATA disk: its methods live in the `0x0827…`

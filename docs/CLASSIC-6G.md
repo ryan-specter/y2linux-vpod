@@ -2314,6 +2314,20 @@ is inside the guest's own mass-storage path, not in the transfer plumbing: it
 executes the read and then never queues a data stage. That is where the next
 probe belongs.
 
+**Re-stated after the plumbing fix, three budgets, both images.**
+
+| disk | 40 M | 100 M | 200 M |
+| --- | --- | --- | --- |
+| `qemu/E.img` (declares 512-byte blocks) | 512 of 512 matched | 512 of 512 | 512 of 512 |
+| `classic-disk.img` (declares 4096-byte blocks) | 0 of 4096 | 0 of 4096 | 0 of 4096 |
+
+Servicing a big transfer packet by packet changed neither number, which is the
+right result: it fixes what happens *if* a guest arms more than one packet, and
+the guest here arms none. The path is no longer hand-only — the self-test now
+arms a 1024-byte IN and proves the first token returns 512 bytes with DIEPTSIZ
+still holding 512 and no completion, and the second token returns the rest and
+completes the transfer.
+
 **The HID function, driven through the passthrough.** With the model now reading
 the whole configuration, the guest's second interface is named and addressed:
 `HID interface 1 (class 3, subclass 1, protocol 1), interrupt IN ep 2`. A host's

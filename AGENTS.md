@@ -245,6 +245,41 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-10 (final) Buffy (host only; nothing deployed, player not contacted):
+  **the >512-byte IN transfer is served properly and covered by a self-test; the
+  `-11` is pushed one layer down to the file and volume objects; the watch
+  instrument cannot see DRAM, so the field's writer is still unknown.**
+  **Fixed:** `dma_fill_in()` rewrote `DIEPTSIZ` to one packet's size, so a guest
+  arming a 1024-byte IN was told its transfer was done after 512 bytes, and
+  `dwc2_host_bulk_in()` never pulled the rest. It now reads each packet at
+  `tx_off` and refills while bytes remain. The self-test proves it: a 1024-byte
+  IN returns 512 bytes with `DIEPTSIZ` still 512 and **no** `XFERCOMP`, then the
+  rest with `XFERCOMP`. Self-test floor 99 -> **101** checks (`90 -> 92` without a
+  disk).
+  **Re-stated:** `qemu/E.img` READ(10) block 0 = **512 of 512 at 40 M, 100 M and
+  200 M**; `classic-disk.img` (4096-byte blocks declared) = **0 of 4096 at all
+  three**, because the guest arms no data stage (`VPOD_USB_XFER_TRACE`: ep1 arms
+  of 8, 13, 36 and 13 bytes only).
+  **The `-11`, one layer further:** `0x0be590d8` is a file object whose vtable
+  `0x089adff4` is code (`0x08271b94` = read); it reads through `0x0be51010`,
+  whose `+0x30/+0x34` are `0x1000` (4096-byte blocks) and whose byte `+0x49` is
+  **0x40** — the value that becomes -11. A second object of the same class,
+  `0x0bee81c8`, carries `+0x34 = 0x200` and `+0x48 = 0x0050`, i.e. 512-byte blocks
+  and state 0.
+  **What did not work, and must not be read as absence:** `VPOD_WATCH` on
+  `0xbe51048-0xbe5104c` (and the `0x8`/`0x4` aliases) reported **0 hits** over
+  200 M instructions — and so did `0x08000018`, the IRQ vector the guest must
+  read. The watch only covers accesses that go through the bus; guest DRAM is
+  host-mapped, so the interpreter never calls it. A DRAM write trace needs a
+  write-protected mapping and a fault handler. **The writer of `+0x49` is still
+  unknown and no fix has been invented for it.**
+  **HID:** no report was captured and none is claimed. Endpoint `0x82` is never
+  armed in a run; the Classic machine still has **no key entry point** (its click
+  wheel is a plain register file), so nothing is queued to send. That is the
+  trace that says where HID stops.
+  **Checks:** `tools/test-vpod-classic.sh` **PASS (101 checks)**, `tools/classic-inputs`
+  **14 ok**, `tools/test-all --device off` re-run with the ARM link.
+
 - 2026-12-10 (last) Buffy (host only; nothing deployed, player not retried): **two
   host-side bulk-transfer defects fixed, and the reprise -11 traced to the exact
   field it reads.**

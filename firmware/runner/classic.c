@@ -4897,6 +4897,40 @@ static int selftest(void)
                   n == 4 && in[0] == 'A' && (v & 1u) != 0);
             dwc2_mem_write(0x928, 1, 4);                 /* ack XFERCOMP */
         }
+        /* A transfer bigger than one packet is served packet by packet: the
+         * core sends one packet per IN token, keeps the remainder in DIEPTSIZ
+         * and completes only when the last byte has left. Rewriting DIEPTSIZ
+         * to a single packet told a guest its 1024-byte read was finished after
+         * 512 bytes, which truncates a bulk read on the wire and is invisible
+         * to a command that only checks the block count. */
+        {
+            uint8_t src[1024];
+            uint8_t first[512], second[512];
+            uint32_t n1 = 0, n2 = 0, ts = 0, i;
+
+            for (i = 0; i < 1024u; i++)
+                src[i] = (uint8_t)(i * 7u + 1u);
+            for (i = 0; i < 1024u; i += 4)
+                bus_write(&m, DRAM_BASE + 0x4000 + i, 4,
+                          (uint32_t)src[i] | ((uint32_t)src[i + 1] << 8) |
+                          ((uint32_t)src[i + 2] << 16) |
+                          ((uint32_t)src[i + 3] << 24));
+            dwc2_mem_write(0x934, DRAM_BASE + 0x4000, 4);  /* DIEPDMA1 */
+            dwc2_mem_write(0x930, 1024, 4);                /* DIEPTSIZ1: 1024 */
+            dwc2_mem_write(0x920, 0x8c000000u, 4);         /* DIEPCTL1: EPENA */
+            dwc2_host_bulk_in(1, first, sizeof first, &n1);
+            dwc2_mem_read(0x928, &v);                      /* DIEPINT1 */
+            dwc2_mem_read(0x930, &ts);                     /* DIEPTSIZ1 */
+            check("usb: a 1024-byte IN sends one packet and keeps its size",
+                  n1 == 512 && memcmp(first, src, 512) == 0 &&
+                  (v & 1u) == 0 && (ts & 0x7ffffu) == 512u);
+            dwc2_host_bulk_in(1, second, sizeof second, &n2);
+            dwc2_mem_read(0x928, &v);
+            check("usb: the rest follows and the transfer completes on its last byte",
+                  n2 == 512 && memcmp(second, src + 512, 512) == 0 &&
+                  (v & 1u) != 0);
+            dwc2_mem_write(0x928, 1, 4);
+        }
         /* A zero-length transfer needs no bytes on the bus, so the core
          * completes it as soon as the endpoint is enabled; without that the
          * device that queued an empty reply waits for ever and the status block
