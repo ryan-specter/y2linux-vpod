@@ -6262,3 +6262,40 @@ What the next pass needs is the guest-side record `0x82bcc4c` looks up for an
 index, and which registration call fills it - that is the plumbing to implement,
 and it is the only edit this evidence justifies.
 
+
+## Handoff - correction: the image mount compares a boot signature, and never reads the disk
+
+The entry above ("refused at the drive layer") is **wrong on its cause** and this
+one replaces it. `0x82bcc4c` is not a lookup: it loads a counter from
+`0x08a12da0`, adds its argument and returns **1** (`82bcc4c..82bcc64`). Sampled at
+`0x82d726c` it prints `r0 00000001` on both mounts, so the error-4 branch at
+`0x82d7270` never runs.
+
+What the mount really does (`0x82d71d8`), with the guest's own values:
+
+- `0x82d84ac` reads one block into a 92-byte record. Media volume (idx 0, insn
+  26,074,100): result **1**, first byte **0xEB** - accepted. Rsrc image (idx 1,
+  insn 50,909,785): result **1**, first byte **0x00** - the signature test at
+  `0x82d72a0` (`0xe9`/`0xeb`) fails.
+- The device record it reads from is returned by the no-argument call
+  `0x82dad54()`, and for the image it is `0x08b0f3c0` - found, not missing. The
+  "not found" exit inside `0x82d84ac` is `0x82d84c8..0x82d84d4` and it is not
+  taken.
+- That block is zeros because **no ATA command is issued** between insn
+  47,642,884 (`20 lba 504 count 64`) and 51,026,252 (`20 lba 187520 count 248`),
+  the window that contains the image mount. The read is answered from the guest's
+  block cache.
+- Sampling the cache entry `0x82bcdf0(device, lba, buffer, count)` shows it is
+  always called with **device 0** (insns 26,067,555 / 26,071,161 / 26,074,100 /
+  26,078,760), including for the image mount, so the registered image device is
+  never passed down and sector 0 of the physical disk (the MBR, first byte 0x00)
+  comes back instead of the resource volume's boot sector.
+
+So the refusal is a **content** check on a block the guest filled from the wrong
+device, not a missing record. Next probe: `0x82bcc6c`'s argument setup and the
+table that `0x82bcdf0`/`0x82bb8ac` index by device number, so the image gets a
+device entry whose blocks are `start + n`. Nothing was forced to fake it.
+
+Evidence: `docs/evidence/reprise-boot-20261210/host-drive-layer/README.md`.
+`firmware/.cache/classic/disk-f.img` rebuilt by `tools/make-firmware-disk.py`
+(SHA-256 `0cbd4e91b7e8e6a0…`).

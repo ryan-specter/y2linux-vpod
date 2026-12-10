@@ -163,3 +163,15 @@ passes the same code. The full register-level trace, the letter table and the
 ruled-out causes are in
 `docs/evidence/reprise-boot-20261210/host-20261210-lcd/README.md` and the handoff
 log in `AGENTS.md`.
+
+## Correction: the Classic image mount fails on content, not on a missing record
+(2026-12-10, second pass)
+
+`0x82bcc4c` returns 1 always (it is a counter), so the error-4 branch named in the
+section above never runs. The mount reads one block through `0x82d84ac` and tests
+its first byte for `0xE9`/`0xEB`; the media volume returns `0xEB` and is accepted,
+while the resource image returns `0x00` and is refused. That block is zeros
+because no ATA command is issued in the whole window around the mount and the
+cache entry `0x82bcdf0` is always called with device 0, so the image device is
+never passed down. Details and the next probe:
+`docs/evidence/reprise-boot-20261210/host-drive-layer/README.md`.
