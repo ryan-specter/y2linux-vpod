@@ -996,7 +996,74 @@ A second object of the same class, `0x0bee81c8` (inner `0x0be5a1c8`), carries
 zero**. So the class holds both a working volume and the one that reports
 `0x40`, and the difference between them includes the block size.
 
-**Why the writer was not found, and why that is not a negative result.** The
+### The writer, captured (2026-12-10, calibrated instrument)
+
+`VPOD_WATCH` does see every access when guest DRAM is **not** host-mapped, so
+the instrument was calibrated before it was trusted:
+
+| run | watch on `0x08000018` (the IRQ vector the guest must read) |
+| --- | --- |
+| default (DRAM mapped at guest addresses) | **0 hits** |
+| `VPOD_NO_DIRECT=1` (DRAM on the heap, every access through the bus) | **1 hit**, `watch rd pc 0x080000bc … -> 0xe59ff014` |
+
+The same address reports zero in the default run, so the earlier zero was an
+instrument fault, exactly as suspected. The watch init now **prints that
+warning by itself** when the direct mapping is active, and the self-test
+calibrates the matching and counting path (`watch: a store to a watched word is
+counted`, `watch: a store outside the range is not counted`).
+
+With that run configuration (`VPOD_NO_DIRECT=1`, `--flat --bootinfo`, corrected
+disk, 100 M instructions) the store is caught:
+
+```
+watch wr pc 0x081165c0 addr 0x0be51040 size 4 -> 0x00001000
+watch wr pc 0x08116700 addr 0x0be51044 size 4 -> 0x00001000
+watch wr pc 0x081165c8 addr 0x0be51058 size 1 -> 0x00000051
+watch wr pc 0x081165cc addr 0x0be51059 size 1 -> 0x00000040
+watch wr pc 0x0815b9dc addr 0x0be51050 size 4 -> 0x00000008
+```
+
+`0x0be51058` is `+0x48` and `0x0be51059` is `+0x49` of the volume object
+`0x0be51010`. Both bytes are written together by the pair setter
+`0x081165c8`/`0x081165cc` (`strb r1,[r0,#0x48]`, `strb r2,[r0,#0x49]`), so
+`+0x49` is not a lone flag: it is the second byte of a two-byte state the mount
+sets in one go.
+
+**The condition, read at the only caller** (`0x827a1e8`, reached from six
+sites, all in the volume module):
+
+```
+827a220: bl 0x82b3820            ; read the volume's first block, returns an error
+827a224: cmp r0, #31            ; 31 -> state (0x80,0x80), r5 = 3  (retry)
+827a23c: cmp r0, #0             ; 0  -> state (0x50,0x00)          (ready)
+827a248: mov r2,#0x40; mov r1,#0x51 ; anything else -> (0x51,0x40), r5 = 8
+```
+
+So `0x40` is not "the disk is absent": it is the mount writing **"the volume's
+first block read failed"** into the volume object. The sibling object
+`0x0bee81c8` that sat at `+0x48 = 0x0050` is simply a volume whose read
+succeeded — the pair is a state, not a geometry field.
+
+**What the read returned, measured** (`VPOD_SAMPLE`, five attempts at 21.7 M,
+30.7 M, 39.6 M, 48.4 M and 57.3 M instructions): `r0 = 0x00000059` at
+`0x827a224` every time, never 0 and never 31. The call itself is
+`0x82b3820(slot, block, count)` → it resolves the slot, converts
+`block * 4096 / sector_size` to a byte offset and calls the device's read:
+`r0 = 0x089d8aa4` (the handle whose first word is `"Ide1"`), `r1 = 0` or
+`0x0002dc60`, `r2 = 8` or `0x40` (512 or 4096 bytes). The method is
+`[0x089d313c + 0x0c] = 0x08362f1c`: it returns **7** for a null or wrong handle
+and refuses when `[handle+0x44]` is zero, so the 0x59 comes from further in.
+
+**Still open:** which code produces `0x59` from the IDE read, and whether the
+host's ATA model is what makes it wait. `0x08362f1c` calls `0x080a6cbc` first,
+which waits on `0x80ccd48(0x1388)` (5000) and returns **88** if that wait times
+out, then does a hardware access at `[handle+0x3c] + 24`. No ATA command is
+issued at any of the five attempts, so the refusal is inside that wait. The next
+probe is `0x080ccd48` and the register at `[handle+0x3c]+24`, and the fix, if
+it is ours, belongs in the ATA model's ready/status signalling. **No fix has
+been invented for it and the -11 is not cleared.**
+
+**Why an earlier reading of this field was wrong.** The
 address was watched with `VPOD_WATCH=0xbe51048-0xbe5104c` (and the `0x8`/`0x4`
 DRAM aliases) for 200 M instructions: 0 hits. That looks like proof the field is
 never written. It is not. **`VPOD_WATCH` only sees accesses that go through the

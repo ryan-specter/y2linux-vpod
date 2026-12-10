@@ -94,9 +94,9 @@ else
     # port contract: a connected core that no guest has claimed is not a device
     # on the bus, so the model cannot present a function the guest never
     # declared.
-    # Floors raised with the two >512-byte IN checks (99 -> 101 with a disk,
-    # 90 -> 92 without).
-    if [ -n "$disk" ]; then min=101; else min=92; fi
+    # Floors raised with the two >512-byte IN checks and the two store-watch
+    # calibration checks (99 -> 103 with a disk, 90 -> 94 without).
+    if [ -n "$disk" ]; then min=103; else min=94; fi
     if [ "$checks" -lt "$min" ]; then
         echo "test-vpod-classic: FAIL self-test ran $checks checks, expected at least $min"
         fail=1

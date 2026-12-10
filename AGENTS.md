@@ -245,6 +245,45 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-10 (instrument) Buffy (host only; nothing deployed): **the store
+  instrument is calibrated and fixed, the store that makes the volume report
+  `0x40` is captured with its PC and value, the condition behind it is named,
+  and the `-11` is still not cleared.**
+  **The instrument.** `VPOD_WATCH` only sees accesses that go through the bus, and
+  guest DRAM is host-mapped, so the previous zero was an instrument fault. Run
+  with `VPOD_NO_DIRECT=1` and the same watch fires: `0x08000018` (the IRQ vector
+  the guest must read) gives **0 hits** by default and **1 hit**
+  (`watch rd pc 0x080000bc -> 0xe59ff014`) with DRAM on the heap. The watch init
+  now prints that warning by itself when the direct map is active, and two
+  self-test checks calibrate the matching path (floor 101 -> **103**).
+  **The store, captured** (`VPOD_NO_DIRECT=1`, `--flat --bootinfo`, corrected
+  disk, 100 M):
+  `pc 0x081165c8 addr 0x0be51058 (+0x48) -> 0x51` and
+  `pc 0x081165cc addr 0x0be51059 (+0x49) -> 0x40`, four times, with
+  `pc 0x081165c0 -> +0x40 = 0x1000`, `pc 0x08116700 -> +0x44 = 0x1000`,
+  `pc 0x0815b9dc -> +0x50 = 8`. The pair setter is `0x081165c8/0x081165cc`; its
+  only callers are `0x8279ca8`, `0x827a150`, `0x827a250`, `0x827a264`,
+  `0x827a31c`, `0x827a330`.
+  **The condition.** At `0x827a1e8` the volume mount branches on what
+  `0x82b3820` (read the first block) returns: `31 -> (0x80,0x80)` and `r5 = 3`,
+  `0 -> (0x50,0x00)` **ready**, anything else `-> (0x51,0x40)` and `r5 = 8`. So
+  `0x40` means "the volume's first block read failed", not "no media". Measured
+  with `VPOD_SAMPLE` at `0x827a224`: **`r0 = 0x59`** at 21.7, 30.7, 39.6, 48.4
+  and 57.3 M instructions, never 0 and never 31. The call is the `"Ide1"`
+  handle `0x089d8aa4` through ops `0x089d313c` method `+0x0c = 0x08362f1c`, with
+  `r1 = 0`/`0x2dc60` and `r2 = 8`/`0x40`. **No ATA command is issued**, so the
+  refusal sits in its `0x080a6cbc` wait (`0x80ccd48(0x1388)`, returns 88 on
+  timeout) before any drive access.
+  **Open:** which code produces `0x59`, and whether our ATA model's ready/status
+  signalling is what makes that wait fail. That is the next probe
+  (`0x080ccd48`, the register at `[handle+0x3c]+24`). No fix invented; **the -11
+  and the retail application stage are still not reached.**
+  **Mass storage, re-stated:** `classic-disk.img` declares 4096-byte blocks and
+  READ(10) gets **0 of 4096 bytes at 40 M, 100 M and 200 M**; `qemu/E.img` still
+  matches 512 of 512 at all three.
+  **Checks:** `tools/test-vpod-classic.sh` **PASS (103 checks)**, `tools/classic-inputs`
+  14 ok, `tools/test-all --device off` re-run with the ARM link.
+
 - 2026-12-10 (final) Buffy (host only; nothing deployed, player not contacted):
   **the >512-byte IN transfer is served properly and covered by a self-test; the
   `-11` is pushed one layer down to the file and volume objects; the watch

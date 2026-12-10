@@ -3204,6 +3204,10 @@ static uint32_t g_watch_addrs[WATCH_MAX];
 static uint32_t g_watch_ends[WATCH_MAX];
 static unsigned g_watch_hits[WATCH_MAX];
 static int g_watch_count;
+/* 1 while guest DRAM is mapped into the host at its own guest addresses. Then
+ * the interpreter reads and stores it directly and never calls the bus, so a
+ * DRAM watch reports nothing whatever happens to the field. Set once in main(). */
+static int g_dram_direct;
 /* IRQ count per VIC0 line per 10,000,000-instruction window; see the take
  * site in the run loop. Printed by cap_evidence() so a capped run reports the
  * same kind of picture a park would. */
@@ -3345,6 +3349,13 @@ static void watch_trace(uint32_t a, int size, uint32_t val, int is_write)
                 g_watch_count++;
             }
             g_watch_on = g_watch_count > 0;
+            if (g_watch_on && g_dram_direct)
+                fprintf(stderr, "vpod: watch: guest DRAM is host-mapped in this "
+                        "run, so only bus accesses are traced and a DRAM field "
+                        "will report zero hits whatever happens to it. Set "
+                        "VPOD_NO_DIRECT=1 to watch DRAM: that run reached the "
+                        "same guest state and showed 134 hits on a worked "
+                        "example where the default path showed none.\n");
             if (g_watch_on) atexit(trace_summary);
         }
     }
@@ -4958,6 +4969,29 @@ static int selftest(void)
                   dwc2_host_bulk_out(2, cbw, sizeof cbw) == 1 &&
                   dwc2_device_out_dma(2) == DRAM_BASE + 0x3400);
         }
+        /* A store instrument has to be calibrated before a zero from it means
+         * anything: it must fire on an access that really happens, and stay
+         * quiet outside its range. The routing is the part that was wrong once
+         * -- with DRAM host-mapped the interpreter never calls the bus, so the
+         * watch saw nothing and the zero looked like proof; the init now says
+         * so and VPOD_NO_DIRECT=1 puts DRAM back on the bus. */
+        {
+            unsigned before = g_watch_hits[0];
+
+            g_watch_addrs[0] = 0x08000018u;
+            g_watch_ends[0] = 0x0800001cu;
+            g_watch_count = 1;
+            g_watch_on = 1;
+            g_watch_n = 0;
+            watch_trace(0x08000018u, 4, 0x1234u, 1);
+            check("watch: a store to a watched word is counted",
+                  g_watch_hits[0] == before + 1 && g_watch_n == 1);
+            watch_trace(0x08000020u, 4, 0x1234u, 1);
+            check("watch: a store outside the range is not counted",
+                  g_watch_n == 1);
+            g_watch_on = 0;
+            g_watch_count = 0;
+        }
         dwc2_mem_write(0x804, 2, 4);             /* soft disconnect */
         dwc2_mem_write(0x804, 0, 4);             /* connect */
         dwc2_mem_read(0x014, &v);
@@ -6316,6 +6350,7 @@ int main(int argc, char **argv)
     int dram_direct = classic_map_dram(&m.dram);
     if (getenv("VPOD_NO_DIRECT"))
         dram_direct = 0;
+    g_dram_direct = dram_direct;
     m.iram0 = calloc(1, IRAM_SIZE);
     m.iram1 = calloc(1, IRAM_SIZE);
     m.nor = calloc(1, KIB(1024));
