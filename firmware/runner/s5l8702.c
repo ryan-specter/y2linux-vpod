@@ -729,6 +729,11 @@ static void pmu_update_battery(void) {
     /* Report USB power only (USBPRES|USBOK) rather than wall-adapter ADAPTOK,
      * which puts the retail power manager into a full-screen charging lock. */
     s5l.pmu[0x4b] = vbus ? 0x03u : 0x00u; /* MBCS1: USBPRES|USBOK */
+    /* INT3.EXT2ON2R (bit 4) is latched by a cable on the connector; a player
+     * booted with the cable in finds it set, exactly as the chip leaves it, and
+     * that bit is what turns the cable into the guest's insertion event. */
+    if (vbus)
+        s5l.pmu[0x03] = 0x10u;
 }
 
 /* In-RAM write overlay used when the Classic disk image is on a read-only
@@ -2174,6 +2179,15 @@ static void pmu_write(uint8_t reg, uint8_t val) {
     }
 }
 
+/* True while the port has external power, i.e. a cable with a host or charger
+ * on it. One source for it, because the guest reads the same fact from two
+ * registers: MBCS1 (0x4b) USBPRES|USBOK and OOCSTAT (0x12) EXTON2, and its
+ * power driver starts the USB stack from the second one. */
+static int pmu_vbus(void) {
+    return (s5l.batt_state == 'c' || s5l.batt_state == 'f')
+               ? 1 : (int)read_env_u32("VPOD_USB_VBUS", 1u);
+}
+
 static uint8_t pmu_read(uint8_t reg) {
     uint8_t rv;
     if (reg >= 0x59u && reg <= 0x5fu) {
@@ -2195,7 +2209,9 @@ static uint8_t pmu_read(uint8_t reg) {
     }
     /* Synthesize healthy OOCSTAT (0x12: ONKEY|SYSOK|BATOK|TMPOK) and live hold
      * switch GPIOSTAT (0x87: bit 1 set when unheld) directly on every read. */
-    if (reg == 0x12u) rv = 0xe1u;
+    /* ONKEY|SYSOK|BATOK|TMPOK, plus EXTON2 (bit 2) when a cable is present:
+     * that bit is the guest power driver's whole cable report. */
+    if (reg == 0x12u) rv = (uint8_t)(0xe1u | (pmu_vbus() ? 0x04u : 0u));
     else if (reg == 0x87u) rv = s5l.hold_on ? 0x00u : 0x02u;
     else rv = s5l.pmu[reg];
     /* PCF50635 INT1..INT5 (0x02..0x06) and INT6 (0x85) are clear-on-read. */

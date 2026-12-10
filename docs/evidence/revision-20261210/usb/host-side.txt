@@ -1,0 +1,3 @@
+Bus 003 Device 029: ID 05ac:1261 Apple, Inc. iPod Classic
+
+sdb             0B disk iPod

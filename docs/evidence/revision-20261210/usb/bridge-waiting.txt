@@ -1,0 +1,2 @@
+-- enter 1796932149
+1796932150 the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver

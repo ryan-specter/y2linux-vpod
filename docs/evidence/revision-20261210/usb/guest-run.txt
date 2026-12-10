@@ -1,0 +1,3 @@
+runner: stopped
+present: totals frames=9 gpu=0 avg_latency_us=11779 avg_cpu_us=5709
+podium-emulator: stopped

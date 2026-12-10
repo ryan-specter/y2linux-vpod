@@ -689,8 +689,10 @@ static int add(struct item *items, int *n, int selectable, int tag, const char *
 /* Enter text with the wheel, as in the Iridium menu's password field: the
  * wheel picks a character from the strip, Select adds it, Left deletes the
  * last one, Play switches the set (abc, ABC, 123, symbols), Right finishes
- * and Menu cancels. Returns 1 with the text in out, 0 when cancelled. */
-static int enter_text(const char *title, char *out, size_t size)
+ * and Menu cancels. Returns 1 with the text in out, 0 when cancelled.
+ * secret: show the field as dots, because a Wi-Fi key is read over a shoulder;
+ * the character being chosen stays visible in the strip either way. */
+static int enter_text(const char *title, char *out, size_t size, int secret)
 {
     static const char *const sets[] = {
         "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789",
@@ -709,7 +711,15 @@ static int enter_text(const char *title, char *out, size_t size)
         int fy = TITLE_H + 22;
         fill(MARGIN, fy, max, 44, C_BAR_RULE);
         fill(MARGIN + 1, fy + 1, max - 2, 42, C_FIELD);
-        const char *shown = out;
+        char mask[256];
+        if (secret) {
+            size_t m = strlen(out);
+            if (m >= sizeof(mask))
+                m = sizeof(mask) - 1;
+            memset(mask, '*', m);
+            mask[m] = 0;
+        }
+        const char *shown = secret ? mask : out;
         while (text_width(&UI_ROW, shown) > max - 30 && *shown)
             shown++;
         int x = text(MARGIN + 12, fy + 31, shown, max - 30, C_TEXT);
@@ -943,7 +953,7 @@ static void wifi_page(void)
             char pass[64] = "";
             char title[48];
             snprintf(title, sizeof(title), "Password");
-            if (secure[k] && !enter_text(title, pass, sizeof(pass)))
+            if (secure[k] && !enter_text(title, pass, sizeof(pass), 1))
                 continue;
             if (act("Joining", ssids[k], pass, "wifi-join", ssids[k], NULL))
                 message("Wi-Fi", "Connected.", 2000);
@@ -1009,7 +1019,7 @@ static void wireless_page(void)
         }
         if (it[k].tag == -5) {
             char addr[128] = "";
-            if (enter_text("Receiver address", addr, sizeof(addr)) && addr[0])
+            if (enter_text("Receiver address", addr, sizeof(addr), 0) && addr[0])
                 act("Wireless", "Connecting...", NULL, "wireless-start", addr, NULL);
             continue;
         }
@@ -1374,7 +1384,7 @@ static void present_page(void)
                 NULL, "acc-fm", fm_on ? "off" : "on", NULL);
         } else if (tag == 102) {
             char text[16], khz[16];
-            if (!enter_text("FM frequency (MHz)", text, sizeof(text)))
+            if (!enter_text("FM frequency (MHz)", text, sizeof(text), 0))
                 continue;
             int want = (int)(atof(text) * 1000.0 + 0.5);
             if (want < 87500 || want > 108000) {
