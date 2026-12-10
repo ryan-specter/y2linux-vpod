@@ -664,65 +664,62 @@ position `+0x24`, byte `+0x44` (state 0..3) and the `+0x0c`/`+0x10` pair as an
 accumulator: `r6 = pos * [0x0c] + [lr] + ([0x10] >> 2)`, with `+0x48..+0x60`
 holding the threshold table. Decoding that table is the next step.
 
-## USB: the cable trace on a menu boot (pass 13, newest)
+## USB: the cable trace on the current build (pass 14, newest)
 
-**What the trace is.** `usb/cable-edge-menu.txt` is taken from the player on one
-boot with the cable in. The guest reached the project's acceptance threshold
-(`presents 41`, above the 10 that marks a menu; no panel capture backs the word
-"menu" this time) and then the cable went out at 75 s and back at 95 s. The log is
-the runner's value-change trace, uncapped:
+**The trace.** `usb/cable-edge-menu.txt` comes from a boot of the tree at commit
+`64f0950` (static ARM runner md5 `dc66b58b…`), started from a clean git archive.
+The cable was in from reset, out at 75 s and back at 95 s. The log is the
+runner's value-change trace, uncapped, with the build hash in its header:
 
 ```
 s5l8702: pmu trace on (PMU_TRACE)
 pmu reset: 4b=03 12=e5 03=10
 pmu read 4b -> 03
 pmu read 12 -> e5
-...
 pmu edge out: 4b=00 12=e1 03=10
 pmu edge in: 4b=03 12=e5 03=10
 ```
 
-Each sample prints `MBCS1` 0x4b before `OOCSTAT` 0x12 and `INT3` 0x03, and the
-reset sample agrees with the first read pair, so the 0x4b-first ordering the
-audit asked about cannot be stale. `INT3` 0x03 keeps `0x10` (`EXT2ON2R`) from
-the power-on latch through both edges: the model sets it at power-on and by a
-rising edge and does not clear it on an unplug. The guest never reads 0x03 in
-this window (the trace's only read pair is from boot), so the clear-on-read
-behaviour is not exercised by this trace.
+Every sample prints `MBCS1` 0x4b before `OOCSTAT` 0x12 and `INT3` 0x03, the
+order the guest reads, so the pair cannot be stale. The reset sample agrees with
+the first read pair. `INT3` 0x03 keeps `0x10` (`EXT2ON2R`) from the power-on
+latch through both edges: the model sets it at power-on and on a rising edge and
+does not clear it on an unplug.
 
-**Why the trace exists now.** The environment did arrive (`pmu trace on
-(PMU_TRACE)` is the positive control printed by the runner itself), but the
-guest stops reading the PMU after boot, so a cable change had no reader and no
-sample. The cable is now evaluated in the runner's housekeeping (about every
-5 ms), not on the status print
-(`s5l8702_pmu_tick`), as the PCF50635 latches it in hardware, and the reader
-refreshes the stored byte only on 0x03/0x12/0x4b, so an unrelated read returns
-data and does not rewrite `MBCS1`.
+**What the trace does and does not show about the guest.** The guest reads the
+PMU only during early boot (one `0x4b` then `0x12` pair); it never reads `0x03`
+in this run, so the trace does **not** show the guest receiving the latch, and
+the chip's clear-on-read behaviour is not exercised here. The boot reached
+`presents 41`, the project's acceptance threshold (a menu is above 10), but no
+panel capture backs the word "menu" for this boot, so it is called the
+threshold. Over the edge window the guest is awake at `st pc=08b3d750 cpsr=600000f3
+wfi=0`, with `vic0=00010100/21a7010f`.
 
-**The guest never starts its stack.** This one boot logs five cable-in lines
-(the bridge re-announces its wait after each 20 s timeout), and the bridge
-logged `the guest's USB controller is on
-musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver`, then
-`no USBCMD.RUN from the guest 20 s after the cable; the computer cannot
-enumerate`. `USBCMD.RUN` was never set, on any boot. The bridge observes that bit and no
-other: it cannot show that nothing else in the controller was touched. The
-guest also stops reading the PMU after boot (the trace's only `0x4b`/`0x12`
-reads are boot-time), so this is the clean negative as far as the two observers
-go, not a guest-side instruction trace.
+**The edge is evaluated without the guest.** Because the guest stops polling,
+the cable is evaluated in the runner's housekeeping every 5 ms
+(`s5l8702_pmu_tick`), as the PCF50635 latches it in hardware. The status print is
+every 2 s and has nothing to do with the latch. A read of an unrelated register
+returns stored data and cannot rewrite `MBCS1`; the reader refreshes only on
+`0x03`/`0x12`/`0x4b`.
 
-**Boots after the MBR repair.** The parked guest was a boot loader idling in
-`wfi` because the player's disk MBR held an empty partition entry (type `00`,
-LBA 8) instead of the OS partition (type `0c`, LBA 16510); 23 bytes in the first
-2 MB differed. Restoring only the 64-byte partition table from the valid copy
+**The negative is unchanged.** This boot logs five `cable in` lines, which is
+the bridge re-announcing after each 20 s timeout, not five physical events.
+After each one it logged `no USBCMD.RUN from the guest 20 s after the cable; the
+computer cannot enumerate`. The guest never set `USBCMD.RUN` on any boot, so it
+does not start its USB stack. The bridge observes that bit and no other; it
+cannot show that nothing else in the controller was touched.
+
+**The park and the disk.** The parked guest was a boot loader in `wfi` because
+the player's disk MBR held an empty partition entry (type `00`, LBA 8) instead
+of the OS partition (type `0c`, LBA 16510); 23 bytes in the first 2 MB differed.
+Restoring only the 64-byte partition table from the valid copy
 (`usb/mbr-table-valid.bin`, parked sector in `usb/mbr-parked.bin`) gave
-`presents 104 → 106` and then `presents 151` on two boots, and this pass again
-reached `presents 41` with the trace enabled. The writer of that sector is not
-proven; the repair is.
+`presents 104 → 106` and then `presents 151`, and the boots since. The writer of
+that sector is not proven; the repair is.
 
 **The media guard.** `podium-usb` refuses a regular file with no bytes (`no
 media in ...; refusing to present an empty disk`) and accepts a block device
 unchanged, so the real card still exports. On the player: a 0-byte file is
 refused, `/dev/mmcblk1p2` passes to the dry-run attach. The 0 B `05ac:1261` on
 this computer is the owner's physical iPod on another hub port (`bcdDevice
-0.01`, serial `000A2700137F2820`); the Y2 is `0525:a4aa` with disk mode off, so
-it is not ours.
+0.01`, serial `000A2700137F2820`); the Y2 is `0525:a4aa` with disk mode off.
