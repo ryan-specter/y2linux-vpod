@@ -1835,8 +1835,20 @@ static void wheel_update_irq(void) {
     vic_raise(0, IRQ_WHEEL, active != 0u);
 }
 
+/* WHEEL_TRACE=1 prints one line per key, emitted packet and packet the guest
+ * pops, so a lost press can be placed on the model or on the guest. Off by
+ * default and silent unless set. */
+static int wheel_trace_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("WHEEL_TRACE") != NULL;
+    return on;
+}
+
 static void wheel_emit(uint32_t packet) {
     unsigned next = (s5l.wheel_ftail + 1u) % 16u;
+    if (wheel_trace_on())
+        fprintf(stderr, "wheel: emit %08x pos=%d touch=%d queue=%d\n",
+                packet, s5l.wheel_pos, s5l.wheel_touching, s5l.wheel_queue);
     s5l.wheel_pkt = packet;
     if (next == s5l.wheel_fhead) {
         /* Overwrite oldest packet on full 16-word FIFO instead of stalling input. */
@@ -1853,6 +1865,8 @@ static uint32_t wheel_pop(void) {
     if (s5l.wheel_fhead != s5l.wheel_ftail) {
         pkt = s5l.wheel_fifo[s5l.wheel_fhead];
         s5l.wheel_fhead = (s5l.wheel_fhead + 1u) % 16u;
+        if (wheel_trace_on())
+            fprintf(stderr, "wheel: pop %08x pos=%d\n", pkt, s5l.wheel_pos);
     }
     wheel_update_irq();
     return pkt;
@@ -1932,6 +1946,7 @@ static void wheel_start_gesture(int dir, uint64_t now) {
     wheel_emit(wheel_pkt_val());
 }
 
+
 /* Wake standby WFI when a user input arrives while IRQ_WHEEL is masked in VIC0. */
 static void wheel_wake_standby(void) {
     if (!s5l.wfi_sleeping) return;
@@ -1974,6 +1989,10 @@ void s5l8702_wheel_key(char ch) {
             s5l.wheel_queue += dir;
         else
             wheel_start_gesture(dir, now);
+        if (wheel_trace_on())
+            fprintf(stderr, "wheel: key %c touch=%d queue=%d move=%d next=%llu now=%llu\n",
+                    ch, s5l.wheel_touching, s5l.wheel_queue, s5l.wheel_move,
+                    (unsigned long long)s5l.wheel_next_us, (unsigned long long)now);
         wheel_wake_standby();
         return;
     }

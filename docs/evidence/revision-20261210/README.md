@@ -60,6 +60,42 @@ avg_cpu_us=8587`. Every presented frame went through the CPU scaler at a 16 ms
 floor, 8.5 ms of it CPU. `gpu: CPU scaler default; PODIUM_GPU=1 selects the Lima
 presenter` says the GPU path was not selected.
 
+## The wheel path, traced 2026-12-10
+
+The runner now has a `WHEEL_TRACE=1` instrument (`firmware/runner/s5l8702.c`)
+that prints one line per key byte, per emitted packet and per packet the guest
+pops. A test runner carrying it was run from `/tmp` (never installed) with the
+same image and the same keys, and it showed where a press goes:
+
+| Run | key bytes | packets emitted | packets the guest popped |
+| --- | --- | --- | --- |
+| 5 keys, 2 s apart | 5 | 30 | 0 |
+| 40 keys, 1.2 s apart | 40 | 255 | 53 |
+
+The key lines read `wheel: key e touch=0 queue=0 move=0`, so each byte starts
+a gesture, but the emitted packets far exceed what the guest consumes, and
+`wheel_emit()` overwrites the oldest entry when its 16-packet FIFO is full. That
+is where a press is lost: the guest has not read it yet.
+
+The model also schedules a gesture's steps against the **guest** clock
+(`wheel_next_us` from `cpu_guest_time_us()`), and that clock stops while the
+guest sleeps: the status line reports `sleep=69776` of `gt=158655` ms. Presses
+that arrive during those windows leave a gesture half done, which is the same
+loss seen from the other side.
+
+Two shapes were measured and rejected, so no wheel behaviour change is shipped:
+- A detent emitted in one burst (6 packets, then 3) made the guest pop packets
+  (`12 pops`) while the selection stayed on Music. The source states the
+  contract one key must satisfy: 8 ring units = one item, 2 units per packet,
+  4 ms apart, lift after. A burst breaks it.
+- A deeper FIFO or a wake-before-deliver step would hide the loss rather than
+  fix the contract, so neither was taken.
+
+What the next pass must do: deliver each detent at the contract's pace even
+while the guest sleeps (so the FIFO is drained or the packets are not emitted
+early), and prove 20 down plus 20 up with one row per press. That work is a
+model change to the wheel queue, not to the presenter.
+
 ## What was not reached
 
 Input stopped moving the selection partway through the pass. Eight `down` at
