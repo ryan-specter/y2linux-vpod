@@ -40,7 +40,7 @@ solid blue one (the other five are red). The card was mounted read-only at
 Selecting the **first** row played its own red clip and selecting the
 **fourth** row played its own blue clip, in the same guest session. The runner
 log (`docs/evidence/video-20261207/selection-trace.txt`; panel captures
-`selection-row1-*.png`, `selection-row4-*.png`):
+`evidence/video-20261207/selection-row1-list.png`, `evidence/video-20261207/selection-row1-list2.png`, `evidence/video-20261207/selection-row1-play.png`, `evidence/video-20261207/selection-row1-red2.png`, `evidence/video-20261207/selection-row4-blue2.png`, `evidence/video-20261207/selection-row4-list.png`, `evidence/video-20261207/selection-row4-list2.png`, `evidence/video-20261207/selection-row4-play.png`):
 
 ```
 media: guest selected "passthru:0 0"
@@ -79,7 +79,7 @@ sectors; `test-video-find.c` builds a three-cluster folder and checks it).
 An earlier build with the same parser started the decoder on the select,
 before the guest's read arrived: row 4 played a red first-hit clip (F17) even
 though the guest went on to open the blue F08 file, and the same red picture
-is the before capture `selection-before-fallback.png`. The wait closes that
+is the before capture `evidence/video-20261207/selection-before-fallback.png`. The wait closes that
 race; the trace of the corrected run is the one above. The passthru stream
 number is not used as an identity, and no directory scan decides the file
 when the guest reads one.
@@ -113,10 +113,10 @@ podium-video: /mnt/ipod/iPod_Control/Music/F03/HQSC.m4v: h264 640x360, duration 
 video: frame 1 on the panel (320x240, seq 1)
 ```
 
-The panel showed the row 4 clip's solid blue (`selection-row4-blue2.png`)
-and the row 1 clip's solid red (`selection-row1-red2.png`); the Movies lists
-with the highlighted rows are `selection-row4-list2.png` (HQSE, fourth) and
-`selection-row1-list2.png` (HQSC, first); the trace is
+The panel showed the row 4 clip's solid blue (`evidence/video-20261207/selection-row4-blue2.png`)
+and the row 1 clip's solid red (`evidence/video-20261207/selection-row1-red2.png`); the Movies lists
+with the highlighted rows are `evidence/video-20261207/selection-row4-list2.png` (HQSE, fourth) and
+`evidence/video-20261207/selection-row1-list2.png` (HQSC, first); the trace is
 `docs/evidence/video-20261207/selection-trace2.txt`.
 
 **The chain build on the player (2026-12-07 05:25 UTC).** The build that
@@ -134,8 +134,8 @@ video: frame 1 on the panel (320x240, seq 1)
 video: decoder ended after 60 frames
 ```
 
-The panel is the clip's solid red (`chain-run-row1-red.png`), the list is
-`chain-run-movies-list.png`, and the trace is
+The panel is the clip's solid red (`evidence/video-20261207/chain-run-row1-red.png`), the list is
+`evidence/video-20261207/chain-run-movies-list.png`, and the trace is
 `docs/evidence/video-20261207/chain-run-20261207.txt`. The card's `Music`
 folder is one 32 KiB cluster (51 entries; 1024 entries per cluster), so this
 run covers the ordinary single-cluster path on the new binary; a
@@ -343,8 +343,8 @@ movie's.
    the host always reads a current view without ever becoming a second
    writer.
 5. **The Rockbox side.** The Rockbox movie path already rendered
-   (`docs/evidence/video-20261207/panel-rockbox-video1.png`,
-   `docs/evidence/video-20261207/panel-rockbox-video2.png`); the current folder disk reports "Installation incomplete"
+   (`evidence/video-20261207/panel-rockbox-video1.png`,
+   `evidence/video-20261207/panel-rockbox-video2.png`); the current folder disk reports "Installation incomplete"
    for the selector's Rockbox builds, so PictureFlow and the 3D demos were not
    re-run in this pass.
 6. **The retail movie teardown can hang the guest.** After the second movie

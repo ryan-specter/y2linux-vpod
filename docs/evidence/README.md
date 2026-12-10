@@ -35,7 +35,7 @@ not looked at.
   not from the player, and its folder says so.
 - State the layer: the guest's own pixels, or the Iridium front end waiting for
   the guest. Both kinds are in `classic-20261208/`, and a name is not evidence of
-  the layer (`rb-a.png` is the Classic menu, `rb-1-files.png` is the Rockbox
+  the layer (`../../captures/rb-a.png` is the Classic menu, `../../captures/rb-1-files.png` is the Rockbox
   boot screen). Read the row, or open the file.
 - Two files with the same md5 are one frame, not two observations.
 - Say how you know: each README marks a row `read` when the image was opened
@@ -43,10 +43,26 @@ not looked at.
 
 ## The check
 
-`python3 tools/check-evidence-links.py` resolves every image name in these
-READMEs and in `docs/*.md` against `git ls-tree -r HEAD`, by repository path, by
-path relative to the README, or by file name, and lists the tracked images that
-no README names. It exits non-zero when a reference does not resolve, so a
-renamed or uncommitted capture fails the check instead of becoming a dead link.
+`python3 tools/check-evidence-links.py` is strict, because GitHub is:
+
+- it scans `README.md`, every `.md` under `docs/` and every `.md` under
+  `captures/`, and resolves each image reference **relative to the directory of
+  the file that mentions it**;
+- there is no fallback that matches a bare file name elsewhere in the tree, so a
+  reference that only looked right because another folder held a file of the
+  same name is reported;
+- it decodes percent escapes, drops a `#fragment`, a query and an optional
+  `"title"`, unwraps `<...>`, and skips fenced code blocks, because a command
+  example is not a link;
+- a target that is an absolute URL, starts at the repository root or climbs above
+  it is reported, and so is a glob, because GitHub expands neither.
+
+So a reference in `docs/CLASSIC-6G.md` must read `evidence/classic-20261208/…`
+and not `docs/evidence/classic-20261208/…`: the second resolves to
+`docs/docs/…` and renders as a broken image. `git ls-tree -r HEAD` is the list it
+resolves against, so the check measures the pushed tree, not this computer. It
+exits non-zero on the first run that finds anything. `journal/` and `comms/` are
+append-only logs where a file name is a citation in the text, so they are counted
+by `--logs` and do not fail the gate.
 - A killed capture leaves a `.panel-shot.*` scratch copy. It is git-ignored and
   is not evidence.

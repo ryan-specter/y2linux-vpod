@@ -29,7 +29,7 @@ complete UI on the vPod panel with the runner as the only machine.
 `reprise-main-menu.png` and `reprise-music.png` are the Classic OS UI on the same
 panel. The pixels cannot tell retail 2.0.5 apart from the patched build, because
 the patch keeps the retail look, so these are recorded as "the Classic OS UI",
-not as "RepriseOS drew its patched menu". `captures/rep-2-after-keys.png` is the
+not as "RepriseOS drew its patched menu". `../../../captures/rep-2-after-keys.png` is the
 Videos submenu from the same session and belongs to this set.
 
 `reprise-boot-ui.png` proves the payload can paint on a machine that completes
