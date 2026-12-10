@@ -1,0 +1,114 @@
+#!/bin/sh
+# Decide, in one run, whether the firmware-partition layout lets the guest
+# reach its resource volume — the mount that carries Resources/Fonts and whose
+# failure is the RepriseOS font panic.
+#
+# The layout is derived from two routines decompiled out of the shipped body
+# (see docs/COMPATIBILITY-ROADMAP.md, "The handoff, decompiled"):
+#
+#   0x80a91b0  reads sector 0, wants 0xAA55 at 0x1FE, then takes the FIRST MBR
+#              entry whose type byte is 0x00 or 0x3F as the firmware partition
+#   0x806ec1c  reads ONE block at that partition's start and requires ']ih[' at
+#              offset 0x100 of it, or returns 32 before reading the directory
+#
+# and the guest's block is 4096 bytes, so a traced LBA is the block number
+# times eight. This script builds that disk, builds the host machine, runs the
+# guest against it and prints only the facts that decide the question.
+#
+# Pass:  a command at the firmware partition's LBA, then one at the directory
+#        LBA the builder printed, and the font registry global 0x089d4f2c no
+#        longer reading 1 with an empty list head.
+# Fail:  the read lands at (start + size) * 8 instead, which means the
+#        partition scan matched a different MBR slot.
+#
+# Usage: tools/check-firmware-disk [INSTRUCTIONS]
+#
+# Side effects: writes a disk image and a host binary under a temporary
+# directory and removes them on exit, and keeps the run log in
+# firmware/.cache/classic/ (outside git). It does not touch the player, any
+# card, or the cached classic-disk.img.
+
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cache=$root/firmware/.cache/classic
+budget=${1:-300000000}
+cc=${CC:-cc}
+log=$cache/check-firmware-disk.log
+
+for f in "$cache/qemu/Firmware-38.9.0.5" "$cache/qemu/reprise.body" \
+         "$cache/classic-disk.img"; do
+    [ -f "$f" ] || { echo "missing input: $f" >&2; exit 2; }
+done
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+echo "== building the disk =="
+# Run from the repository root: the builder resolves its inputs relative to it.
+( cd "$root" && python3 tools/make-firmware-disk.py "$tmp/disk.img" ) \
+    | tee "$tmp/layout"
+
+# Take the addresses from the builder's own output rather than from a
+# remembered number, so the check cannot drift from the layout it tests.
+fw_lba=$(sed -n 's/.*firmware partition .*ATA LBA \([0-9]*\)).*/\1/p' "$tmp/layout")
+dir_lba=$(sed -n 's/.*image directory .*ATA LBA \([0-9]*\)).*/\1/p' "$tmp/layout")
+[ -n "$fw_lba" ] || { echo "could not read the firmware LBA from the builder" >&2; exit 3; }
+
+echo
+echo "== building the machine =="
+"$cc" -O2 -std=gnu11 -Wall -Wextra -Wno-unused-parameter \
+    -I"$root/firmware/runner" \
+    "$root/firmware/runner/classic.c" \
+    "$root/firmware/runner/dev_dwc2.c" \
+    "$root/firmware/runner/usb_classic.c" \
+    "$root/firmware/runner/interp.c" \
+    "$root/firmware/runner/vcpu.c" \
+    "$root/firmware/runner/armemu.c" \
+    "$root/firmware/runner/privtrap.c" \
+    -o "$tmp/vpod-classic"
+
+echo
+echo "== running the guest ($budget instructions) =="
+# 0x089d4f2c is the font registry global; +8 is the list head the walker reads.
+# The run is flat with the boot block supplied, which is how the device runs it.
+# --seconds keeps the wall clock from ending a fixed-instruction run early.
+( cd "$cache" && VPOD_SP=0x22020000 VPOD_ATA_TRACE=1 \
+    VPOD_PEEK=0x089d4f2c,0x089d4f34 \
+    "$tmp/vpod-classic" qemu/reprise.body \
+        --flat --bootinfo --disk "$tmp/disk.img" \
+        --max-insns "$budget" --seconds 3600 ) >"$log" 2>&1 || true
+
+echo "--- the layout under test ---"
+cat "$tmp/layout"
+
+echo
+echo "--- every disk command the guest issued ---"
+grep -E "ata: command|ata: write|disk read lba" "$log" | head -40 || \
+    echo "(none: the guest issued no disk command)"
+
+echo
+echo "--- the font registry global ---"
+grep -i peek "$log" || echo "(no peek line: the run stopped before the end)"
+
+echo
+echo "--- verdict ---"
+if grep -qE "lba $fw_lba( |\$)" "$log"; then
+    echo "REACHED the firmware partition at LBA $fw_lba, so the scan matched the"
+    echo "right MBR slot and the ']ih[' check at 0x806ec94 ran."
+    if [ -n "$dir_lba" ] && grep -qE "lba $dir_lba( |\$)" "$log"; then
+        echo "REACHED the directory at LBA $dir_lba: the header was accepted."
+    else
+        echo "DID NOT reach the directory at LBA ${dir_lba:-?}. The header at"
+        echo "offset 0x100 of the partition's first block was rejected, or 0x104"
+        echo "is not a whole number of blocks. Dump that block and compare it"
+        echo "with the image's own first bytes."
+    fi
+else
+    echo "DID NOT reach LBA $fw_lba. The partition scan did not select the"
+    echo "firmware entry: check which MBR slot carries type 0x00 or 0x3F, and"
+    echo "whether an earlier empty slot (type 0x00, start 0) shadowed it."
+fi
+
+echo
+echo "full log: $log"

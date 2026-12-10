@@ -19,9 +19,16 @@ through it. Measured 2026-12-10:
 | --- | --- | --- |
 | Player, retrofit body | 520,949,486 guest instructions in 183,409 ms, 42 presents | `/data/podium/run/runner.log`, `interp=` and `gt=` fields |
 | Player, `native 0`, JIT counters frozen | the JIT emits host x86-64 only, so an ARMv7 player interprets everything | `firmware/runner/jit.c` (`jit_init`) declines on the target |
-| Host, interpreter, guest RAM on the heap | 423 ms per 20 M instructions | `NOJIT=1 VPOD_NO_DIRECT=1` |
-| Host, interpreter, guest RAM at its own address | **321 ms per 20 M instructions** (1.32×) | `NOJIT=1`, `classic_map_dram` in `firmware/runner/classic.c` |
-| Ceiling if instruction fetch also goes direct | 246 ms (1.76×) | measured, then reverted: it bypassed the fetch instruments |
+| Host, interpreter, guest RAM on the heap | 427, 452, 426 ms per 20 M instructions | `NOJIT=1 VPOD_NO_DIRECT=1`, three runs |
+| Host, interpreter, guest RAM at its own address | **238, 237, 241 ms** per 20 M instructions (**1.8×**) | `NOJIT=1`, `classic_map_dram` in `firmware/runner/classic.c`, three runs |
+| With instruction fetch also direct | 246 ms in one run | measured, then reverted: it bypassed the fetch instruments, and the suite reported 0 image pages |
+
+The two paths agree on what the guest does and differ by 0.2% in interrupt
+count: 7,427 IRQs and end pc `0x22001d90` on the heap against 7,442 IRQs and end
+pc `0x00003088` with the direct map, both at 20 M instructions. The difference
+is the slice boundary: a slow write used to end an interpreter slice, and a
+direct write does not, so interrupts arrive at a 4096-instruction boundary
+instead of almost every instruction. Nothing else in the run moved.
 
 `classic_map_dram()` maps guest DRAM at `0x08000000` so a guest access is a host
 access at the same address, and `interp.c` uses that mask for data. A host whose

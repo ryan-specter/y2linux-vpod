@@ -6107,7 +6107,9 @@ int main(int argc, char **argv)
                 "[--seconds N] [--max-insns N] [--flat] [--bootinfo] "
                 "[--servicemap] [--trace] [--dump] [--devmap]\n"
                 "       vpod-classic --selftest [--disk img]\n"
-                "       vpod-classic --usb-host --disk img\n");
+                "       vpod-classic --usb-host --disk img\n"
+                "environment: VPOD_NO_DIRECT=1 keeps guest RAM on the heap and\n"
+                "       turns the direct memory path off, for an A/B of the two\n");
         return 2;
     }
 
