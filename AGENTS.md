@@ -6632,3 +6632,54 @@ rejects it. The file-system layer is alive after the refusal (`work/ArtworkDB` i
 written at 55,090,393), so the open question is which volume that lookup runs on.
 
 Evidence: `docs/evidence/reprise-boot-20261210/host-device-table/README.md`.
+
+## Handoff - the guest paints its own interface, and a run can now say why (2026-12-10)
+
+Two probes make a production run state what it used to imply, and the run they
+produced closes the retail question:
+
+- `VPOD_ATA_TRACE=1` logs each transfer the guest asks the drive for: direction,
+  first LBA, sector count and the last sector it touches. The guest reads ahead,
+  so a volume's first sector often lies inside a run that started earlier; the
+  line says so instead of leaving "no command names LBA 567" to be misread as
+  "the volume was never read".
+- `VPOD_PEEK=addr[,addr...]` prints guest words when the run stops, from an
+  `atexit` handler, so it also runs on the first-frame stop. Guest DRAM is
+  mapped at 0x08000000 in the runner, so the firmware's own globals are readable
+  there without a debugger.
+
+Measured on a fresh disk (`make-firmware-disk.py --minimal-data --rvx ...`), in
+one run that stops at the first frame:
+
+```
+ata: read lba 504 count 64 last 567
+peek 0x089d4f2c = 0x00000001
+peek 0x089d4f30 = 0x09790108
+peek 0x089d4f34 = 0x09857a38
+peek 0x089d4f38 = 0x00000001
+cpu: first frame presented at 837329116 instructions
+```
+
+The 64-sector run from LBA 504 ends on LBA 567, the sector that holds the
+`IPODRESOURC` FAT16 boot sector, and the font registry's list head
+(`0x089d4f34`) reads `0x09857a38` rather than 0. The gate `tools/test-classic-ui`
+on its own fresh disk reports PASS at 838,143,169 instructions with 406 exact
+colours, and its captured frame is the Classic language chooser over the main
+menu (`Language`, `Music`, `Videos`, `Photos`, `Podcasts`, `Extras`, `Settings`,
+`Shuffle Songs`, `Welcome`/`Bienvenue`/`Willkom...`), not a panic screen.
+
+Media on that disk, byte for byte: LBA 567 starts `eb 3c 90` `MTOOL399`, `+0x34`
+is `RCF` and `+0x36` is `FAT16   ` (the shipped volume, copied whole); the
+freshly formatted data volume at LBA 187488 has `00 00 00` at `+0x34` and is
+accepted, so no reachable rule on this path needs the `FAT` bytes there, and the
+builder does not write them. The earlier "the classifier rejects the block"
+reading is withdrawn: the `]ih[` compare at `0x806ec94` sees the same word in
+both registers, and the directory and volume reads are served from the 504..567
+run.
+
+Not verified: nothing was deployed and the player was not contacted; the list
+head was read as a number, not walked, so it names no font; the function that
+carries a `memcmp(boot+0x34,"FAT",3)` was not located, so the field statement
+rests on the mounts succeeding, not on disassembly.
+
+Evidence: `docs/evidence/classic-ui-20261210-pass/README.md`.
