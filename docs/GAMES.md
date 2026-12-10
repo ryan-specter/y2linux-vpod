@@ -56,6 +56,26 @@ invented one would produce a bundle no real player would accept.
 An encrypted game can therefore be stored and synced now. Whether it runs is a
 property of the guest OS and its crypto path, not of the copy.
 
+### The authorisation file
+
+The keys that decrypt a purchased game live in one file on the player:
+`iPod_Control/iTunes/IC-Info.sidb`. iTunes creates it when a game is synced to
+that iPod, and it is bound to the iPod's serial number: copying it to a player
+with a different serial authorises nothing. The player's own FairPlay path
+reads the file at launch, decrypts the executable and runs it. No tool in this
+tree extracts a key, because a key removed from that file would not make the
+game run on a different identity.
+
+A vPod therefore needs the same identity and the same file. The runner already
+reads a real identity from `/data/podium/real-identity`,
+`/data/podium/apple-serial` and `/data/podium/firewire-guid`; the guest's USB
+descriptors and the OS both use it. Put the donor's serial and FireWire GUID in
+those files, copy `IC-Info.sidb` beside the games, and the guest's own
+decryption path is the one that runs. `tools/make-firmware-disk.py --games`
+does that copy. iTunes 10.7 is known to delete `IC-Info.sidb` on sync; keep a
+copy and restore it, or lock the file. The file is device data, not source:
+keep it out of the repository.
+
 ## 3. Installing a bundle
 
 `podium-games` installs from the `.ipg` zip or from an already unpacked folder:
@@ -86,6 +106,18 @@ podium-games --root /Volumes/IPOD remove com.popcap.zuma
 - The new tree is staged on the volume and renamed into place, so an
   interrupted copy is never visible as a game.
 
+A whole library installs in one pass. Point `install` at a folder of downloads
+and it installs every `.ipg` (and `.zip`) in name order, stopping at the first
+refusal:
+
+```sh
+podium-games --root /media/iPod --layout classic install ./downloads/
+```
+
+`podium-games` does not write `IC-Info.sidb`; that file belongs to
+`iPod_Control/iTunes`, not to a game bundle, and it is copied by the disk
+builder below.
+
 The tool needs `unzip`, `awk`, `sed` and a POSIX shell. The player ships all of
 them; `firmware/poc/tests/test-games.sh` runs the same checks on a workstation,
 and an earlier revision of it also ran over SSH on the Y2.
@@ -101,21 +133,36 @@ archive, or a bundle copied from another player. The volume layout is
 identical either way, so a game installed by one route is visible to the
 other.
 
+### Carrying a library into a built guest disk
+
+Point `--games` at a backup of a real iPod volume (the folder that holds
+`iPod_Control`) or at its `Games_RO` folder:
+
+```sh
+python3 tools/make-firmware-disk.py /tmp/disk.img --games /media/ipod-backup
+```
+
+Every child directory with a `Manifest.plist` is copied below
+`iPod_Control/Games_RO/`, and `iPod_Control/iTunes/IC-Info.sidb` is copied when
+the source is a volume backup. A source with no game bundle is refused before
+the image is allocated, so a typo cannot produce a disk with an empty library.
+The auth file is copied byte for byte and never read.
+
 ## 4. What runs today, and what does not
 
 | Part | State |
 |---|---|
 | Bundle format, both layouts, install/list/verify/remove | implemented and tested |
 | Sync through disk mode (`podium-usb`) | the volume is a normal iPod disk; games are ordinary files on it |
-| Game discovery by a firmware that scans the directory | the Video 5G/5.5G retailOS scan is the model in this tree; Rockbox uses its own plugins and does not read these bundles |
+| Game discovery by a firmware that scans the directory | both layouts and the bundle shape match what the firmware scans; the Video 5G/5.5G retailOS scan is proven in this tree, the Classic scan is not yet observed; Rockbox uses its own plugins and does not read these bundles |
 | Unencrypted game execution | needs a firmware that accepts an unsigned executable; the retail Video image does not |
-| Encrypted game execution | needs the guest's FairPlay decryption; this runtime does not model the player's crypto block, so an encrypted game is stored but cannot be launched here |
-| Classic 7G execution | **not in this tree.** `firmware/runner` executes the PP502x Video platform; the S5L8702 Classic platform is specified in `docs/SYSTEM-MODEL.md` but has no runtime here yet |
+| Encrypted game execution | the guest's own FairPlay path reads `IC-Info.sidb` and decrypts the executable; the guest needs the donor's serial for the file to be accepted. Not yet observed in vPod because the Classic UI is not reached |
+| Classic 7G execution | `firmware/runner/classic.c` boots the tracked 2.0.5 firmware to its app stage: ATA mount, partition scan and `find_image` are reached (~33 M instructions) and panel output starts. The UI and a game launch are not reached yet, so game playback is unverified |
 
-The current firmware target is the iPod Video 5G/5.5G. A Classic 7G bundle can
-be prepared on the volume, but there is no Classic OS instance on the player to
-launch it. Claiming otherwise would be a lie about a feature that has not been
-built.
+The working runtime is the iPod Video 5G/5.5G. The Classic 7G runtime boots
+the real 2.0.5 firmware to the app stage but does not reach its UI, so a game
+launch has not been observed on either target. The volume and identity
+plumbing is in place; the UI wall is the remaining blocker.
 
 ### Baseline: the rendering path and its frame time today (2026-12-05)
 
@@ -180,17 +227,19 @@ The Classic is a different machine, not a different theme:
    1 MiB NOR, the `0x3C……` interrupt/wheel/RNG block, LCD at `0x38200000`,
    compositor at `0x38900000`, I2S at `0x38400000`, PL080 DMA and CE-ATA.
    `docs/SYSTEM-MODEL.md` carries the register map and the RTXC task list.
-2. **Boot identity** — SysCfg/NOR identity, the 2.0.5 firmware container and
-   its signature check. The current installer rejects an encrypted Classic
-   firmware because it cannot produce a valid image yet.
+2. **Boot identity** — SysCfg/NOR identity and the 2.0.5 firmware container.
+   The set is tracked under `firmware/guest/classic-2.0.5` and built into the
+   disk; the boot path clears the identity, ATA mount and `find_image` stages.
+   The app-stage UI is the remaining wall.
 3. **Display and input** — the compositor's layer descriptors, the panel push
    and the wheel's position/touch protocol. These are the game-visible blocks;
    menus alone do not prove them.
 4. **Audio** — the Classic decodes in a DSP block. Games with music need that
    path replaced by Linux PCM, exactly as the Video path already does.
-5. **Games** — once the OS runs, `Games_RO` is already the right layout and
-   `podium-games` needs no change. Encrypted games still need the guest's
-   FairPlay; that is a separate, deliberate boundary.
+5. **Games** — once the OS reaches its menus, `Games_RO` is already the right
+   layout and `podium-games` needs no change. An encrypted game runs only when
+   the guest's FairPlay finds the donor's `IC-Info.sidb` and the same serial;
+   that is the deliberate boundary.
 
 The storage half is done so that the day the S5L8702 runtime boots, the games
 are already where the OS expects them.
@@ -212,17 +261,20 @@ starts its Rockbox, PodBox or RockPod builds; whether the disk's `.rockbox`
 (Version 4.0) and the selector's builds form a matching set was not
 established. Until that is
 rebuilt, PictureFlow and the 3D demos could not be re-run in the 2026-12-07
-pass. No iPod Classic 7G runtime or RepriseOS image is in this tree, so its
-CoverFlow/games path is not tested here.
+pass. The Classic 7G runner and the Reprise 2.0.5 set are in this tree, but its
+UI is not reached, so its CoverFlow/games path is not tested here.
 
 ## 7. Reproducing the checks
 
 ```sh
 sh firmware/poc/tests/test-games.sh
+sh firmware/poc/tests/test-games-disk.sh
 ```
 
 It builds zip archives in the delivered `.ipg` shape (encrypted, plain,
 one-line manifest, DRM-only, missing executable and unsafe paths), installs
 into both layouts, checks `list`, `verify`, replacement and crash recovery,
-removal, folder installs and a hostile archive, and fails if anything escapes
-the volume.
+removal, folder installs, a batch install and a hostile archive, and fails if
+anything escapes the volume. `test-games-disk.sh` builds a two-game volume in
+the shape of a real backup and reads the bundles and `IC-Info.sidb` back out of
+the image; it skips without the Classic firmware cache.

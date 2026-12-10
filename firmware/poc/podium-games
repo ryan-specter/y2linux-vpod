@@ -20,7 +20,8 @@
 #   podium-games [--root DIR] [--layout ...] verify
 #   podium-games [--root DIR] [--layout ...] remove NAME|GUID...
 #
-# BUNDLE is an .ipg zip or an unpacked folder whose root holds Manifest.plist.
+# BUNDLE is an .ipg zip, an unpacked folder whose root holds Manifest.plist,
+# or a directory of .ipg files (all of them are installed, in name order).
 # --root defaults to PODIUM_GAMES_ROOT, /media/iPod or the folder disk.
 # --layout auto follows the gadget identity file (video/classic/real) and the
 # directories already on the volume. --force replaces an installed game with
@@ -229,6 +230,25 @@ recover_backup() {
     done
 }
 
+# install_arg ARG: install a bundle, or every .ipg/.zip in a directory. A
+# directory that holds Manifest.plist is one unpacked bundle; any other
+# directory is a library folder. This is how a preserved set is installed in
+# one pass without a shell loop guessing which entry is which.
+install_arg() {
+    arg=$1
+    if [ -d "$arg" ] && [ ! -f "$arg/Manifest.plist" ]; then
+        found=0
+        for f in "$arg"/*.ipg "$arg"/*.zip; do
+            [ -f "$f" ] || continue
+            install_one "$f"
+            found=1
+        done
+        [ "$found" = 1 ] || die "$arg holds no .ipg bundles"
+    else
+        install_one "$arg"
+    fi
+}
+
 # install_one BUNDLE: validate and install one bundle. The new tree is staged
 # on the volume and renamed into place. An existing game is moved aside first
 # and restored if the final rename fails; a crash between those two renames
@@ -376,7 +396,7 @@ main() {
             ;;
         install)
             [ $# -gt 0 ] || usage
-            for bundle in "$@"; do install_one "$bundle"; done
+            for bundle in "$@"; do install_arg "$bundle"; done
             ;;
         remove)
             [ $# -gt 0 ] || usage

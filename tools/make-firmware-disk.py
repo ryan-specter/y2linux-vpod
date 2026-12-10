@@ -78,12 +78,19 @@ Layout written (byte offsets are exact; ATA LBA = block x 8):
     after it       the FAT32 data volume, copied from classic-disk.img at ATA
                    LBA 187048, on a block boundary so its MBR entry can name it
 
-Usage: python3 tools/make-firmware-disk.py OUT.img [--rvx DIR]
+Usage: python3 tools/make-firmware-disk.py OUT.img [--rvx DIR] [--games DIR]
 
 `--rvx` copies RepriseOS extensions into the data volume's
 `/Reprise/Extensions/`, the folder the guest reads at boot, so one image
 carries the firmware and its extensions. The files are plain `.rvx`; mtools
 (`mmd`, `mcopy`) writes them inside the FAT32 volume without mounting it.
+
+`--games DIR` copies a game library into `iPod_Control/Games_RO/` and its
+authorisation file `iPod_Control/iTunes/IC-Info.sidb` when the directory is a
+backup of a real iPod volume (`DIR/iPod_Control/...`). It also accepts the
+`Games_RO` folder itself. The authorisation file is bound to the donor iPod's
+serial, so the guest must be given that same identity; this script copies data
+only and never decrypts a game.
 
 Verified against the image's own bytes (`od`, 2026-12-10): offset 0x100 is
 `5b68695d` (`]ih[`) and 0x104 is `0x4000`, so with a 4096-byte block the
@@ -176,7 +183,69 @@ def install_rvx(image, offset, directory):
     return len(files)
 
 
-def main(out_path, rvx_dir=None):
+def find_games(directory):
+    """Return (bundles, licence_file) for a supplied game library.
+
+    A backup of a real iPod volume has `iPod_Control/Games_RO` and
+    `iPod_Control/iTunes/IC-Info.sidb`; a bare library has the `Games_RO`
+    folder. The licence file is optional because an unencrypted or locally
+    built game does not need one. Refuses an empty library before the image is
+    allocated, so a wrong path cannot leave a disk with no games.
+    """
+    root = Path(directory)
+    if not root.is_dir():
+        raise SystemExit(f"--games {directory} is not a directory")
+    if (root / "iPod_Control" / "Games_RO").is_dir():
+        volume = root
+        games = root / "iPod_Control" / "Games_RO"
+    elif (root / "Games_RO").is_dir():
+        volume = root
+        games = root / "Games_RO"
+    else:
+        volume = root
+        games = root
+    bundles = sorted(p for p in games.iterdir()
+                     if p.is_dir() and not p.name.startswith(".")
+                     and (p / "Manifest.plist").is_file())
+    if not bundles:
+        raise SystemExit(
+            f"--games {directory} holds no game bundle (no child directory "
+            "with a Manifest.plist); refusing to build a disk with an empty "
+            "Games_RO folder"
+        )
+    licence = volume / "iPod_Control" / "iTunes" / "IC-Info.sidb"
+    return bundles, (licence if licence.is_file() else None)
+
+
+def install_games(image, offset, bundles, licence):
+    """Copy the game bundles and the donor's auth file into the built volume.
+
+    A bundle is a directory whose root holds `Manifest.plist`, the file the
+    firmware scans for. `IC-Info.sidb` is copied beside them because the
+    guest's own FairPlay path reads it at launch; the file is not opened or
+    altered here. Returns (bundles_copied, licence_copied).
+    """
+    base = f"{image}@@{offset}"
+    subprocess.run(["mmd", "-i", base, "::/iPod_Control",
+                    "::/iPod_Control/Games_RO", "::/iPod_Control/iTunes"],
+                   capture_output=True)
+    for bundle in bundles:
+        subprocess.run(["mcopy", "-s", "-o", "-i", base, str(bundle),
+                        "::/iPod_Control/Games_RO/"],
+                       check=True, capture_output=True)
+    if licence is not None:
+        subprocess.run(["mcopy", "-o", "-i", base, str(licence),
+                        "::/iPod_Control/iTunes/IC-Info.sidb"],
+                       check=True, capture_output=True)
+    return len(bundles), licence is not None
+
+
+def main(out_path, rvx_dir=None, games_dir=None):
+    # Validate the game source before the 364 MB image is allocated, so a
+    # wrong path fails at once and leaves no half-written disk behind.
+    game_bundles = game_licence = None
+    if games_dir is not None:
+        game_bundles, game_licence = find_games(games_dir)
     with open(f"{CACHE}/qemu/Firmware-38.9.0.5", "rb") as handle:
         firmware = handle.read()
     with open(f"{CACHE}/classic-disk.img", "rb") as handle:
@@ -231,8 +300,13 @@ def main(out_path, rvx_dir=None):
 
     directory_block = FW_BLOCK + directory_offset // BLOCK + 1
     written = install_rvx(out_path, data_byte, rvx_dir) if rvx_dir else 0
+    games = licence = 0
+    if games_dir:
+        games, licence = install_games(out_path, data_byte, game_bundles, game_licence)
     print(json.dumps({"data_offset": data_byte, "data_block": data_block,
-                      "extensions": written}) if os.environ.get("CLASSIC_DISK_JSON") else "")
+                      "extensions": written, "games": games,
+                      "licence": bool(licence)})
+          if os.environ.get("CLASSIC_DISK_JSON") else "")
     print(
         f"{out_path}: {total_sectors} sectors of {SEC} bytes\n"
         f"  firmware partition  block {FW_BLOCK} (ATA LBA "
@@ -244,6 +318,9 @@ def main(out_path, rvx_dir=None):
         f"  data volume         block {data_block} (ATA LBA "
         f"{data_block * PER_BLOCK}), {DATA_SEC // PER_BLOCK} blocks"
         + (f"\n  extensions          {written} .rvx in /Reprise/Extensions" if rvx_dir else "")
+        + (f"\n  games               {games} bundle(s) in /iPod_Control/Games_RO"
+           + (" with IC-Info.sidb" if licence else "")
+           if games_dir else "")
     )
 
 
@@ -262,4 +339,11 @@ if __name__ == "__main__":
     elif "--no-rvx" in args:
         args.remove("--no-rvx")
         rvx = None
-    main(args[0] if args else "/tmp/disk-e.img", rvx)
+    games = None
+    if "--games" in args:
+        i = args.index("--games")
+        if i + 1 >= len(args):
+            raise SystemExit("--games needs a directory")
+        games = args[i + 1]
+        del args[i:i + 2]
+    main(args[0] if args else "/tmp/disk-e.img", rvx, games)

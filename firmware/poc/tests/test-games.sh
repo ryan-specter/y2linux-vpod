@@ -226,6 +226,27 @@ mkdir "$tmp/folder"
 [ -d "$classic/iPod_Control/Games_RO/com.popcap.bejeweled" ] \
     || fail "folder install is missing"
 
+# ---- a folder of downloads installs every bundle in one pass -------------
+mkdir "$tmp/downloads" "$tmp/batch"
+cp "$tmp/zuma.ipg" "$tmp/bejeweled.ipg" "$tmp/downloads/"
+"$tool" --root "$tmp/batch" --layout classic install "$tmp/downloads" > "$tmp/batch.out" \
+    || fail "batch install failed"
+[ -d "$tmp/batch/iPod_Control/Games_RO/com.popcap.zuma" ] \
+    || fail "batch install missed Zuma"
+[ -d "$tmp/batch/iPod_Control/Games_RO/com.popcap.bejeweled" ] \
+    || fail "batch install missed Bejeweled"
+grep -q "installed Zuma" "$tmp/batch.out" || fail "batch install did not report Zuma"
+grep -q "installed Bejeweled" "$tmp/batch.out" || fail "batch install did not report Bejeweled"
+
+# ---- a folder without a bundle is refused --------------------------------
+mkdir "$tmp/nothing"
+set +e
+"$tool" --root "$tmp/batch" --layout classic install "$tmp/nothing" > "$tmp/nothing.out" 2>&1
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "empty folder exited $rc, expected 1"
+grep -q "holds no .ipg bundles" "$tmp/nothing.out" || fail "empty folder refusal has no reason"
+
 # ---- hostile paths are refused and nothing escapes -----------------------
 set +e
 "$tool" --root "$classic" --layout classic install "$tmp/slip.ipg" > "$tmp/slip.out" 2>&1
