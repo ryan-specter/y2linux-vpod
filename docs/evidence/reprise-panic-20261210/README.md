@@ -141,3 +141,99 @@ longer reported as success, and `tools/test-classic-ui` still passes. Not proven
 the guest reading those values back, and therefore the boot panic itself. No
 claim is made that the boot gets past `0x0817b444` - it is unchanged on this host
 because page 0 is served here, so that abort cannot be reproduced by a null read.
+
+## Fourth pass: the fault state round-trips, page 0 stays, the guest boots (2026-12-10)
+
+Commit `362fdc8` (test file + the model hunk that orders the fault store before
+the log dedup and prints what it stores). The store itself first reached `HEAD`
+in `0c7b66f`; `362fdc8` adds the ordering, the print, and the check.
+
+### The abort path, by printed value
+
+```
+s5l8702: fault state DFAR 0x3f000000 DFSR 0x00000005 (read)
+s5l8702: fault state DFAR 0x3f000000 DFSR 0x00000805 (write)
+s5l8702: refused 3f000000; MRC(DFSR) ee150f00 -> handled=1 r0=00000005
+s5l8702: MRC(DFAR) ee160f00 -> handled=1 r0=3f000000 (fault address 3f000000)
+s5l8702: data abort reports DFAR 3f000000, DFSR 0x5 (read) and 0x805 (write)
+```
+
+The read and the write both round-trip: DFAR is the address the machine refused,
+DSFR is `0b00101` (translation fault, section) plus bit 11 for the write. The
+earlier zeros were the *test's* encoding, not the handler: `0xEE106F10` puts
+`crn=0` and `rt=6` (bits 19:16 and 15:12), so it read the ID register into r6 and
+the check looked at r0. The check now builds its words from the fields
+(`MRC_CP15(0, 6, 0, 0, 0)` = `0xEE160F00`, `MRC_CP15(0, 5, 0, 0, 0)` =
+`0xEE150F00`), prints them, and asserts the values, so a wrong nibble fails
+visibly instead of passing on the other encoding.
+
+The write case also found a real defect: `note_unmapped()` returned on a repeat
+address *before* writing DFAR/DFSR, so a repeated fault kept the old status. Real
+hardware updates both registers on every fault; the store now comes first.
+
+### Boot, in the configuration of the panic photograph
+
+The photograph prints `HEAP FREE 10685560 OF 54292448`, a 51.8 MiB heap, which
+fits 64 MiB of DRAM. `tools/test-classic-ui` hard-codes `VPOD_CLASSIC_RAM_MB=96`,
+so the same gate was run from a copy of the script with that value set to 64:
+
+```
+s5l8702: page 0 not mappable (Operation not permitted); page 0 runs interpreted (64 MB DRAM)
+runner: S5L8702 cold boot at 08000000 (sp 00000000)
+st pc=0814b418 … frgo=1 ata=79/0 usb=1/0
+st pc=0826b2ac … ata=155/0
+st pc=080977ac … ata=229/0
+cpu: first frame presented at 834696715 instructions
+test-classic-ui: 406 exact colours; first 20: #ffffff #525d62 #5a656a …
+test-classic-ui: PASS
+```
+
+The default 96 MiB gate passes too (first frame at 834422579 instructions, 406
+colours). In both runs `note_unmapped()` printed nothing: **no guest access was
+refused**, so the guest never took an abort and no invented zero was returned.
+It now reaches its own UI instead of the abort entry the photograph shows. What
+this does not prove is that instruction `0x0817b444` was fetched in either run -
+there is no per-PC trace in the gate - so the claim is "the guest boots to its UI
+in the panic's memory configuration", not "that PC was observed executing".
+
+### Page 0: keep it, and why
+
+Decision: **do not stop serving page 0.** Three measured or documented reasons:
+
+1. It is the documented model, not an accident: `docs/CLASSIC-6G.md:65` lists
+   "page 0 aliased to IRAM" as part of the memory picture for both images.
+2. The panel is IRAM, which this SoC really has at `0x22000000`
+   (`firmware/runner/s5l8702.h:27`, 256 KiB = IRAM0 128K + IRAM1 128K;
+   `docs/CLASSIC-6G.md:26`). An ARM926 takes its low exception vectors from
+   address 0, so a guest that boots with them low must find something there.
+3. The panic is not a null read of `0x28`. The measured fault is
+   `DFAR 0xea00002a` with `R1 0xea000002` - an ARM `b` instruction word with
+   bit 1 set - per `docs/CLASSIC-6G.md:674`: the guest used a code word as a
+   structure pointer, then loaded `[r1, #0x28]`. Refusing page 0 would change
+   nothing about that address and would break the boots that pass today.
+
+So the "served page 0" suspect is closed: it is faithful, and it is not the
+source of the panic.
+
+### Still open, and not hidden
+
+- **The null source.** `R1 = 0xea000002` is code the guest's own patch data put
+  where a pointer belongs (`docs/CLASSIC-6G.md:674-680`, measured on the same
+  PC). The repair belongs to the patch data, not to the machine, and it is not
+  done. Today's runs pass the site because the guest does not reach it with that
+  value; the underlying mis-patch is unresolved.
+- **The unit test is not green.** `firmware/poc/tests/test-s5l8702.c` passes its
+  abort checks (above) and then stops in the click-wheel section, which is red
+  at `HEAD` too - measured in a clean worktree with the abort block removed. Two
+  separate causes, both recorded in `362fdc8`: the model measures the 60 ms press
+  guard and the 4 ms step spacing on `CLOCK_MONOTONIC` while the harness only
+  advanced a fake guest clock, and the scroll assertions assume one 2-unit packet
+  per step (`WHEEL_PACKET=1`) while the model's default is 2. The timing is
+  fixed; the config is pinned; the remaining lift expectation (`pos=10` where the
+  check wants `pos=8`) belongs to the session that changed the queue/lift
+  semantics and is not rewritten here.
+- **The build flapped.** Another session edited `firmware/runner/s5l8702.c`
+  while this pass ran; two compile attempts hit their half-written state
+  (`otg_trace_on` declared inside `dev_read32_hw`). Nothing of theirs is staged
+  or committed here; the model hunks were committed through a temporary index so
+  only `note_unmapped()`'s own lines travelled.

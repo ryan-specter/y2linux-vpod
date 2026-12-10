@@ -321,3 +321,36 @@ open defect (the encodings are settled: `0xEE060F10` is `c6,c0` into r0,
 the readback, so it cannot pass silently. `s5l8702.c` hunks stay unstaged because
 the file carries another session's VPOD_USB_HOST work; the test file and these
 documents are committed.
+
+### The abort path is proven, page 0 is faithful, the guest boots (2026-12-10)
+
+Commit `362fdc8`. The ARM926 fault state round-trips through the guest's own
+`MRC` path, printed rather than assumed:
+
+```
+s5l8702: refusal 3f000000; MRC(DFSR) ee150f00 -> r0=00000005
+s5l8702: MRC(DFAR) ee160f00 -> r0=3f000000; DFSR 0x805 for a refused write
+```
+
+The earlier zeros were a wrong nibble in the check (`0xEE106F10` is c0,c0 into
+r6), not the handler. A repeated fault also used to keep the old DFAR/DFSR, so
+the store now precedes the log dedup.
+
+Boot, in the panic photograph's memory size (64 MiB, heap 54,292,448):
+first frame at 834,696,715 instructions, 406 exact colours, PASS, and
+`note_unmapped()` printed nothing - no access was refused in the whole run, so
+the guest never took an abort and reached its own UI. The default 96 MiB gate
+(PASS, 834,422,579 instructions) also passes. What is not proven: that
+`0x0817b444` itself was executed; the gate has no per-PC trace.
+
+Page 0 stays served: it is IRAM (real at `0x22000000`, `s5l8702.h:27`; the model
+documents it at `docs/CLASSIC-6G.md:65`), and the panic's fault is
+`DFAR 0xea00002a` with `R1 0xea000002`, a code word used as a pointer - not a
+read of `0x28`. The mis-patch that put it there is still open.
+
+`firmware/poc/tests/test-s5l8702.c` passes its abort checks and then stops in the
+click-wheel section, red at `HEAD` too: the harness advanced a fake clock while
+the model times the press guard on `CLOCK_MONOTONIC` (fixed), the scroll
+assertions assume `WHEEL_PACKET=1` while the default is 2 (pinned), and the lift
+expectation still disagrees with the current queue/lift semantics, which are the
+other session's.
