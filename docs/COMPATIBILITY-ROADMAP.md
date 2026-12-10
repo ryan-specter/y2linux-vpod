@@ -1424,11 +1424,27 @@ so this is a task retrying a semaphore no producer posts, not a device poll.
 **The cause, stated plainly.** After the display comes up the guest asks for no
 file, polls no display register, and spends the window in an idle dispatch loop
 while one task retries a wait on event 0x46. Nothing is missing from
-`classic-disk.img` in this window: the OS never asks it for anything. The frame
-therefore still has to come from the display pipeline layer it enabled
-(`+0x214 = 0x013F00EF`, `+0x000 = 1`) with no buffer address, which is the same
-wall the section above records: the pipeline's descriptor fetch, inside vPod's
-display model and not derivable from this trace.
+`classic-disk.img` in this window: the OS never asks it for anything.
+
+**Scope of this section: the standalone `classic.c` model.** The product path
+is a different machine, and it does paint: `tools/test-classic-ui` (production
+`s5l8702.c` plus `machine.c`, host build, firmware disk) reports a real first
+frame, not a blank one:
+
+```
+test-classic-ui: frame-capture: event 3 = 13
+test-classic-ui: first frame at 843071637 instructions, 339 sampled colours
+test-classic-ui: 406 exact colours; first 20: #ffffff #525d62 #5a656a ...
+test-classic-ui: PASS
+```
+
+So the pipeline layer does produce 320x240 pixels once the frame path is
+modelled on the machine the product boots, and the six geometry words are
+enough after all - the descriptor fetch the earlier section called missing is
+implemented there. What the `classic.c` measurements above prove is only that
+its own 200 M window never reaches that point: that model has no frame path at
+all, it idles instead. Any further frame work belongs to `s5l8702.c` and to the
+cadence (`1 frames, 0.0 fps` in the same report), not to this runner.
 
 **Why an earlier reading of this field was wrong.** The
 address was watched with `VPOD_WATCH=0xbe51048-0xbe5104c` (and the `0x8`/`0x4`

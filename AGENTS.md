@@ -411,8 +411,12 @@ what it measured.
   with **no signal for 0x46** in 90 M instructions; the waiter is `0x080a9cb0`
   and `0x0804ba88` is the RTXC wait's return check (`cmp r0,#5`), so a task
   retries a semaphore no producer posts.
-  **Conclusion:** the frame still has to come from the display pipeline layer the
-  guest enabled (`+0x214 = 0x013F00EF`, `+0x000 = 1`) with no buffer address.
+  **Scope:** all of the above is the standalone `classic.c` model. The product
+  machine paints: `tools/test-classic-ui` (production `s5l8702.c` + `machine.c`,
+  host build, firmware disk) reports `first frame at 843071637 instructions, 339
+  sampled colours`, `406 exact colours`, `PASS`, so the frame path is implemented
+  on the machine the product boots and the remaining frame work is its cadence
+  (`1 frames, 0.0 fps`) and the `classic.c` model's own missing frame path.
   Nothing is missing from `classic-disk.img` in this window because the OS asks
   it for nothing.
   **Checks:** see the run below.
