@@ -240,6 +240,28 @@ Two related facts from the same pass, both from the decompiled image:
   5..7 of that block. That is where the address 131576 is injected, and it is
   the place to put a breakpoint next.
 
+## A real directory block moves the read, but not to the volume
+
+Measured on the host, 2026-12-10 (`docs/evidence/reprise-boot-20261210/host-20261210-e/`):
+
+- Stock disk: the guest's second read is LBA **131576**, 8 sectors, and the font
+  registry head `0x089d4f2c` stays 1 (empty) after 200 M instructions.
+- With the first 32 KiB replaced by the real `]ih[` header and the 40-byte
+  directory from `Firmware-38.9.0.5` — `rsrc` pointed at the real FAT16
+  `IPODRESOURC` volume (LBA 65600), `osos`/`aupd`/`hash` zeroed — the same guest
+  reads LBA **1311232** twice, and `0x089d4f2c` is still 1.
+- Changing `rsrc`'s devOffset to `0x00040000` leaves the address at 1311232, so
+  the address does not come from that field.
+
+So the parse does respond to a directory block — that is the first host-visible
+effect of the layout on this guest — but the field it uses for the address is
+still unidentified. The finder at `0x0806ec1c` builds an entry with the volume
+LBA at `[entry+0x18] >> 9` and matches names `!ATA`/`!NAND` with types from
+`0x0806edc8`/`0x0806edcc`. The next experiment keeps the `]ih[` magic (it is
+inside sector 0, which our MBR overwrote) and varies one field at a time.
+
+`tools/make-firmware-disk.py` rebuilds that image from the two cached ones.
+
 ## The guest's disk is a file, and another session's run got further
 
 Two facts from the player, both measured while a different session held the
