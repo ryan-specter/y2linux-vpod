@@ -224,3 +224,24 @@ whose `+0x18` is the read buffer, not a device record — both earlier readings 
 withdrawn. What stands: the image's read is entered, issues no ATA command, and
 leaves the buffer cleared, so the descriptor is zero and rejected. Details:
 `docs/evidence/reprise-boot-20261210/host-device-table/README.md`.
+
+### A frame from the guest, and the harness file that is not here (2026-12-10)
+
+`./tools/test-classic-ui` PASSes on this host with no manual post-processing: the
+production machine boots the tracked retail body, builds its own disk, and reads
+**1 frame at 834,632,615 instructions with 339 sampled and 406 exact colours**
+(836,566,229 / 339 / 406 on a second run). The run stops at the first frame, so
+the evidence point is pace-independent. Frame and capture JSON:
+`docs/evidence/reprise-boot-20261210/production-frame/`.
+
+The block-read chain is now read out of `dis.txt`: `0x82d84ac` clears `0x5c`
+bytes, asks `0x82bcc6c` for a page, and `0x82bcc6c` -> `0x835be00` ->
+`0x82bcdf0` -> `0x82bb8ac`, whose cache-miss path `0x8387548` returns 0 without a
+device read, so the page keeps its zeros.
+
+**Named gap:** `firmware/runner/classic.c` and `tools/test-vpod-classic.sh` are
+not in this workspace and never were in git (`git ls-files firmware/runner` shows
+only `usb_classic.c`/`.h`), and `VPOD_REGS_AT` exists only in prose. The
+`VPOD_MEM_AT`/`VPOD_WATCH` call-site dump therefore cannot be built here. Also
+corrected: `cc ... | head; echo $?` reported `head`'s status, so an earlier
+"build=0" this session was not a build.
