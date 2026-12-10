@@ -16,14 +16,14 @@ echo "$log" | tail -1
 blk=$(echo "$log" | sed -n 's/.*data volume *block \([0-9][0-9]*\).*/\1/p')
 [ -n "$blk" ] || { echo "FAIL: no data volume block in output"; exit 1; }
 off=$((blk * 4096))
-mdir -i "$out@@$off" ::/Reprise/Extensions > /tmp/test-classic-disk.ls
-want=$(for f in "$src"/*.rvx; do basename "$f"; done | sort)
-have=$(grep -o '[A-Za-z0-9._-]*\.rvx' /tmp/test-classic-disk.ls | sort -u)
-printf '%s\n' "$want" > /tmp/tcd.want
-printf '%s\n' "$have" > /tmp/tcd.have
-# The stock data volume may already carry extensions of its own; the rule is
-# that every tracked file is present, not that nothing else is.
-missing=$(comm -23 /tmp/tcd.want /tmp/tcd.have)
-[ -z "$missing" ] || { echo "FAIL: tracked extensions missing from the disk:"; echo "$missing"; exit 1; }
-echo "classic disk: $(echo "$have" | wc -l) .rvx present, all $(echo "$want" | wc -l) tracked ones included"
+# mdir prints 8.3 names in one column and the long name in the next, so ask it
+# for each tracked long name directly: a miss is a missing extension.
+n=0
+for f in "$src"/*.rvx; do
+    name=$(basename "$f")
+    mdir -i "$out@@$off" "::/Reprise/Extensions/$name" >/dev/null 2>&1 ||
+        { echo "FAIL: $name is not in /Reprise/Extensions"; exit 1; }
+    n=$((n + 1))
+done
+echo "classic disk: all $n tracked .rvx present in /Reprise/Extensions"
 rm -f "$out" /tmp/test-classic-disk.ls
