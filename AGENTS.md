@@ -245,6 +245,30 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-11 (cable path, static) Buffy (host only; **nothing deployed, no
+  player contact**): **retail's cable consumer exists and is a polling task;
+  the gate is now the model answering the wrong power-chip register.**
+  **Consumer:** `USBPowerSense` at `0x08389A04` loops: four predicates, then
+  `set(4, r1)` (the USB-present flag), then `sleep(51)` from `0x083f6b60`, then
+  back to `0x08389a20`. There is no event object and no missing producer.
+  **Predicates:** `0x082dbe0c` reads power-chip `0x4b` bit 2; `0x082dc598` reads
+  `0x4b` or `0x12`; `0x080bb544` reads DRAM byte `0x089d3571` against `0x64`;
+  `0x080c8e94` reads GPIO pin 86 via `0x8362100`. Counts in 40 M: task 1,
+  A 4, B 1, C 0, D 0, sleep 4 - it stops inside B, so C and D never run.
+  **Path:** `0x8363dec` hardcodes device `0x73`, `0x83625b8` sends the register
+  (`IICSTAT 0xF0` at `0x08362644`), `0x8362384` reads (`IICSTAT 0xB0` at
+  `0x08362414`). In 60 M: 96 transmit starts, 71 receive starts, 19 completed
+  transfers, 323 bytes served, registers `0x67..0x6b` and `0xe6..0xef`.
+  **Gate:** `VPOD_I2C_TRACE` shows `addr 0xe6`, `data 0x67`, then `read 0xe6`
+  at `reg 0xe8`. The model does not carry the guest's register byte across the
+  transmit/receive pair, so `0x4b` and `0x12` are never served, the cable bit
+  never returns set, and USB stays 0 of 11. One missing feature: register
+  selection across the pair. The starvation verdict is withdrawn - the task
+  runs.
+  **Correction:** `0x08389A04` is code and is the task entry (`push {r4,lr}`),
+  confirmed from a `VPOD_DUMP_MEM` dump, not by executing the address.
+  **Checks:** `tools/test-vpod-classic.sh` PASS, `tools/hwmap check` exit 0,
+  `tools/build-poc.sh` exit 0. Write-up: `docs/RETAIL-CABLE-PATH.md`.
 - 2026-12-11 (cable path) Buffy (host only; **nothing deployed, no player
   contact**): **retail arms pin 14, drops bit 3 itself, and its external handler
   has no consumer; the starvation hypothesis is refuted. Rockbox reaches USB by
