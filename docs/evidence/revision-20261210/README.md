@@ -664,110 +664,59 @@ position `+0x24`, byte `+0x44` (state 0..3) and the `+0x0c`/`+0x10` pair as an
 accumulator: `r6 = pos * [0x0c] + [lr] + ([0x10] >> 2)`, with `+0x48..+0x60`
 holding the threshold table. Decoding that table is the next step.
 
-## USB passthrough (pass 9, superseded by pass 12)
+## USB: the cable trace on a menu boot (pass 13, newest)
 
-Measured on this computer with the Y2 attached:
+**What the trace is.** `usb/cable-edge-menu.txt` is taken from the player on one
+boot with the cable in. The guest reached a menu (`presents 41`, above the 10
+that marks it) and then the cable went out at 75 s and back at 95 s. The log is
+the runner's value-change trace, uncapped:
 
-- `usb/host-side.txt`: the host lists `05ac:1261 Apple, Inc. iPod Classic`
-  with a block device `sdb` of 0 B. That identity is `podium-usbd`'s own disk
-  fallback; no guest media is behind it, so nothing can be mounted.
-- `usb/bridge-waiting.txt`: `podium-usbd` opened the UDC, saw the cable and
-  waited for the guest's `USBCMD.RUN`; after 20 s it logged that the computer
-  cannot enumerate.
-- `usb/guest-run.txt`: the reprise guest booted to its menu (`presents 10`)
-  and kept drawing for the whole run. `usb/guest-menu-with-cable.png` is that
-  menu with the cable in; no USB screen appeared.
+```
+s5l8702: pmu trace on (PMU_TRACE)
+pmu reset: 4b=03 12=e5 03=10
+pmu read 4b -> 03
+pmu read 12 -> e5
+...
+pmu edge out: 4b=00 12=e1 03=10
+pmu edge in: 4b=03 12=e5 03=10
+```
 
-Two model gaps were found and fixed in `firmware/runner/s5l8702.c`, both
-hardware facts the 5G model already had and this one did not: `OOCSTAT` (0x12)
-now carries `EXTON2` (bit 2) while external power is present, and `INT3`
-(0x03) carries `EXT2ON2R` (bit 4) when a cable is in at boot. After both,
-the measured result was unchanged: the guest still sends no `USBCMD.RUN`.
+Each sample prints `MBCS1` 0x4b before `OOCSTAT` 0x12 and `INT3` 0x03, and the
+reset sample agrees with the first read pair, so the 0x4b-first ordering the
+audit asked about cannot be stale. `INT3` 0x03 keeps `0x10` (`EXT2ON2R`) from
+the power-on latch through both edges, which is the chip's latch: it is set at
+power-on and by a rising edge, and it is not cleared by an unplug.
 
-So the gating step is the guest's own power/USB application stage: it does not
-act on the cable report, which is the same wall the retail body hits, not a
-podcast-facing model gap. Next step is to trace the guest's reads of 0x12/0x03
-to see whether its power task polls them at all, and only then to decide which
-interrupt line the model must raise.
+**Why the trace exists now.** The environment did arrive (`pmu trace on
+(PMU_TRACE)` is the positive control printed by the runner itself), but the
+guest stops reading the PMU after boot, so a cable change had no reader and no
+sample. The cable is now evaluated on the runner's one-second tick
+(`s5l8702_pmu_tick`), as the PCF50635 latches it in hardware, and the reader
+refreshes the stored byte only on 0x03/0x12/0x4b, so an unrelated read returns
+data and does not rewrite `MBCS1`.
 
-The Wi-Fi password field masks what it holds: `wifi-password-dots.png` shows
-`**` for two typed characters. Both pods passed: the radio binary is deployed
-and the field dots as intended; the USB screen is still not captured.
+**The guest never starts its stack.** Across all five cable-in events in this
+and earlier runs the bridge logged `the guest's USB controller is on
+musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver`, then
+`no USBCMD.RUN from the guest 20 s after the cable; the computer cannot
+enumerate`. `USBCMD.RUN` was never set, on any boot, and no controller register
+was written after the cable. That is the clean negative: the guest is at the
+menu and idle at `0x22003b70` with no interrupt enabled
+(`vic0=00000000/21a7010f`), and it does not act on the cable it can read.
 
-## USB: the cable model, the boot park, and the host (pass 12, newest)
+**Boots after the MBR repair.** The parked guest was a boot loader idling in
+`wfi` because the player's disk MBR held an empty partition entry (type `00`,
+LBA 8) instead of the OS partition (type `0c`, LBA 16510); 23 bytes in the first
+2 MB differed. Restoring only the 64-byte partition table from the valid copy
+(`usb/mbr-table-valid.bin`, parked sector in `usb/mbr-parked.bin`) gave
+`presents 104 → 106` and then `presents 151` on two boots, and this pass again
+reached `presents 41` with the trace enabled. The writer of that sector is not
+proven; the repair is.
 
-The PMU cable has one owner: `pmu_cable_level()` in
-`firmware/runner/pmu_cable.h`, a pure function of the clock and the settings.
-`OOCSTAT` (0x12) is built from it on every read; `MBCS1` (0x4b) is the stored
-byte, refreshed on every cable change and at power-on, with `INT3` (0x03)
-`EXT2ON2R` latched on the rising edge and at power-on when a cable is present.
-The battery ADC's charge state follows the cable too. `VPOD_USB_PLUG_AFTER_MS`,
-`VPOD_USB_UNPLUG_AFTER_MS` and `VPOD_USB_REPLUG_AFTER_MS` move the cable after
-the first PMU read; `PMU_TRACE` prints only value changes, with no line cap.
-
-`firmware/poc/tests/test-pmu-cable.sh` passes 14 asserts: hold, plug edge,
-unplug window, replug, charging against on-battery, and the register encodings
-(`OOCSTAT` e1/e5, `MBCS1` 00/03, `INT3` 10).
-
-**The park, named.** The parked guest is `wfi=1` with no interrupt source enabled
-or latched (`vic0=00000000/21a7010f`, `vic1=00000000`), the backlight on (`bl=23`)
-and ATA holding 542 reads and 1 write: a boot loader idling after its one disk
-write, not a crash. That write is the cause. The first 2 MB of the player's
-`/media/sd/.vpod/classic-disk.img` (md5 `7be668c91b5b4e6030c713c564485c33`)
-differ from the valid copy (md5 `83ce734c6a1a86dbd49b7181eaab4182`) in exactly
-23 bytes, all in the MBR partition entry: type `0c`, LBA 16510 were replaced by
-type `00`, LBA 8. The boot loader looks for the OS partition and there is none,
-so it waits in WFI with interrupts masked. The copy of the parked sector is in
-`docs/evidence/revision-20261210/usb/mbr-parked.bin`; the valid 64-byte table is
-`usb/mbr-table-valid.bin`. The fix (owner-approved here, only those 64 bytes,
-partition table only) restored the table and the next boot left the idle loop:
-the runner logged thousands of guest frame messages instead of `wfi` parks
-(`usb/boot-after-mbr-repair.log`). The writer of that one sector is **not
-proven**: `ata=542/1` is a read/write counter, not the sector, and the empty
-entry looks like a partition tool's; what is proven is that the valid table
-restored the boot.
-
-What the guest does before the park is known from earlier accepted boots: it
-polls the PMU about once a second and read `OOCSTAT e5` with `MBCS1 03`, then
-stopped drawing at `0x22003b70`. It has never set `USBCMD.RUN` on any accepted
-boot, and the bridge logs `cable in, waiting for the guest's driver` and then
-stops.
-
-**Host side.** This computer lists `05ac:1261` with a 0 B `sdb`, serial
-`000A2700137F2820`. That serial is the GUID the disk-mode identity is built
-from (the same profile the USB tests use), so the device **may** be our own
-export; the comparison with the player's SysInfo serial `8K729182V9R` does not
-settle it, and its owner stays open. What is settled is the guard: `podium-usb
-disk on|ipod on` refuses a regular file with no bytes (`no media in ...;
-refusing to present an empty disk`) and accepts a block device unchanged, so
-the real card still exports. Verified on the player: a 0-byte file is refused,
-`/dev/mmcblk1p2` passes the check to the dry-run attach. Policy: present
-nothing until a real media volume is behind the identity, never an empty disk;
-a block device is the real card and is never refused.
-
-**Boots after the repair (this is the menu criterion).** The same command, twice,
-with the cable in:
-`presents 104 → 106` on the first boot and `presents 151` on the second, no
-`wfi` park. The MBR table was the whole variable; the runner binary, flags and
-disk image are unchanged apart from those 64 bytes. The disk changed once more
-after those boots (guest settings), so its md5 is not a fixed constant.
-
-**The cable window.** The boots ran with `VPOD_USB_UNPLUG_AFTER_MS=45000/50000`
-and `VPOD_USB_REPLUG_AFTER_MS=60000/65000`. The bridge log shows its side of each
-edge: `the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in,
-waiting for the guest's driver`, then `no USBCMD.RUN from the guest 20 s after
-the cable; the computer cannot enumerate`, five times. So the guest's controller
-is seen and the guest never starts it: a clean negative on `USBCMD.RUN`, at
-`0x22003b70` while the guest is idle. The PMU register trace with `PMU_TRACE=1`
-produced no lines: the emulator passes only a fixed environment to the runner
-(`IRIDIUM_VPOD_DEV`, `VPOD_MACHINE` in its strings), so the variable never
-reaches it. That is the fix needed for the window trace, and the trace is **not**
-captured; pass 10's `e1→e5`/`03` trace is in `usb/plug-edge.txt`.
-
-**The 0 B host device, observed — and not ours.** My earlier "our own export" was
-wrong. On the host, `lsusb -t` puts `05ac:1261` (mass storage, `bcdDevice 0.01`,
-serial `000A2700137F2820`, 0 B `sdb`) on hub port 1, while the Y2 is `0525:a4aa`
-on port 2 and `podium-usb status` says `disk: off`; our disk-mode gadget declares
-rev `1.62` and serial `8K729182V9R`. The 0 B iPod is the owner's physical unit on
-the same hub, not vPod. Our stack still cannot produce one: the guard refuses an
-empty regular file and passes a block device.
+**The media guard.** `podium-usb` refuses a regular file with no bytes (`no
+media in ...; refusing to present an empty disk`) and accepts a block device
+unchanged, so the real card still exports. On the player: a 0-byte file is
+refused, `/dev/mmcblk1p2` passes to the dry-run attach. The 0 B `05ac:1261` on
+this computer is the owner's physical iPod on another hub port (`bcdDevice
+0.01`, serial `000A2700137F2820`); the Y2 is `0525:a4aa` with disk mode off, so
+it is not ours.

@@ -33,4 +33,11 @@ static inline uint8_t pmu_oocstat(int cable) {
 }
 static inline uint8_t pmu_mbcs1(int cable) { return cable ? 0x03u : 0x00u; }
 static inline uint8_t pmu_int3_edge(void) { return 0x10u; }
+
+/* What a read of `reg` returns at cable level `vbus`: OOCSTAT is derived from
+ * the level on every read; every other register is the stored file, so an
+ * unrelated read returns data and never rewrites MBCS1. */
+static inline uint8_t pmu_read_value(uint8_t reg, int vbus, const uint8_t *stored) {
+    return reg == 0x12u ? pmu_oocstat(vbus) : stored[reg];
+}
 #endif

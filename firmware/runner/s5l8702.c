@@ -734,8 +734,8 @@ static void pmu_update_battery(void) {
     s5l.pmu[0x57] = (uint8_t)(0x80u | (adc & 3u));
     /* Report USB power only (USBPRES|USBOK) rather than wall-adapter ADAPTOK,
      * which puts the retail power manager into a full-screen charging lock.
-     * The level comes from pmu_vbus() alone, so this register, OOCSTAT and the
-     * INT3 latch can never disagree about whether a cable is present. */
+     * All three come from pmu_vbus() alone; MBCS1 is the stored copy, so the
+     * edge refresh below is what keeps it equal to OOCSTAT after a change. */
     s5l.pmu[0x4b] = pmu_mbcs1(pmu_vbus()); /* MBCS1: USBPRES|USBOK */
 }
 
@@ -806,12 +806,19 @@ static void peripheral_reset(void) {
     pmu_replug_us = (uint64_t)read_env_u32("VPOD_USB_REPLUG_AFTER_MS", 0u) * 1000u;
     pmu_boot_clock = 0;                  /* the boot clock is taken on the first read */
     pmu_update_battery();
+    /* Positive control for the trace: the value the launcher set is visible
+     * here, so a run without trace lines proves the guest did not read the
+     * PMU, not that the environment failed to arrive. */
+    fprintf(stderr, "s5l8702: pmu trace %s (PMU_TRACE)\n",
+            getenv("PMU_TRACE") ? "on" : "off");
     /* A cable already on the connector at power-on leaves EXT2ON2R latched,
      * as the chip does, and the guest finds it set at boot. This does not by
      * itself explain the 0x22003b70 wfi park: a build without it and a build
      * with it both park, on the same disk. */
     pmu_cable_state = pmu_vbus();
     if (pmu_cable_state) s5l.pmu[0x03] |= pmu_int3_edge();
+    fprintf(stderr, "pmu reset: 4b=%02x 12=%02x 03=%02x\n",
+            s5l.pmu[0x4b], pmu_oocstat(pmu_cable_state), s5l.pmu[0x03]);
     s5l.pmu[0x28] = 0x20u;               /* initial panel brightness */
     s5l.pmu[0x29] = 0x01u;               /* backlight enable */
     /* BootROM leaves IICCON at 0x184 (CK_REG=4, ACK_GEN, byte IRQ enabled);
@@ -2217,10 +2224,19 @@ static void pmu_cable_edge(void) {
     int live = pmu_vbus();
     if (pmu_cable_state >= 0 && live && !pmu_cable_state)
         s5l.pmu[0x03] |= pmu_int3_edge();
-    if (live != pmu_cable_state)
+    if (live != pmu_cable_state) {
         s5l.pmu[0x4b] = pmu_mbcs1(live);   /* the edge refreshes the stored byte */
+        /* One sample per change, 0x4b before 0x12, the order the guest asks. */
+        fprintf(stderr, "pmu edge %s: 4b=%02x 12=%02x 03=%02x\n",
+                live ? "in" : "out", s5l.pmu[0x4b], pmu_oocstat(live),
+                s5l.pmu[0x03]);
+    }
     pmu_cable_state = live;
 }
+
+/* Called from the runner's tick: the cable can change while the guest is idle,
+ * and a later read must find the value the chip would have latched. */
+void s5l8702_pmu_tick(void) { pmu_cable_edge(); }
 
 static uint8_t pmu_read(uint8_t reg) {
     uint8_t rv;
@@ -2245,12 +2261,13 @@ static uint8_t pmu_read(uint8_t reg) {
      * switch GPIOSTAT (0x87: bit 1 set when unheld) directly on every read. */
     /* ONKEY|SYSOK|BATOK|TMPOK, plus EXTON2 (bit 2) when a cable is present:
      * that bit is the guest power driver's whole cable report. */
-    /* On every read, so a cable change is seen by whichever register the
-     * guest asks for first (it reads 0x4b before 0x12). */
-    pmu_cable_edge();
-    if (reg == 0x12u) rv = pmu_oocstat(pmu_vbus());
+    /* Refresh only on the registers that report the cable, so a read of an
+     * unrelated register returns data and never rewrites MBCS1. The guest
+     * reads 0x4b before 0x12, and both then come from the same level. */
+    if (reg == 0x03u || reg == 0x12u || reg == 0x4bu) pmu_cable_edge();
+    if (reg == 0x12u) rv = pmu_read_value(reg, pmu_vbus(), s5l.pmu);
     else if (reg == 0x87u) rv = s5l.hold_on ? 0x00u : 0x02u;
-    else rv = s5l.pmu[reg];
+    else rv = pmu_read_value(reg, pmu_vbus(), s5l.pmu);
     /* PCF50635 INT1..INT5 (0x02..0x06) and INT6 (0x85) are clear-on-read. */
     if ((reg >= 0x02u && reg <= 0x06u) || reg == 0x85u) s5l.pmu[reg] = 0;
     if (s5l.trace) {

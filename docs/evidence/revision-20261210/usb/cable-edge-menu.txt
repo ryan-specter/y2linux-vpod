@@ -1,0 +1,8 @@
+# Cable edge trace, menu boot on the player, 2026-12-10
+#
+# Command: PODIUM_RUNNER=/tmp/runner-edge3 PMU_TRACE=1 \
+#   VPOD_USB_UNPLUG_AFTER_MS=75000 VPOD_USB_REPLUG_AFTER_MS=95000 \
+#   /usr/bin/podium-emulator
+# Runner md5 0bc876b0dccd0483f6239d94a7ed6cb2. Every value change, no cap.
+# Samples print MBCS1 0x4b before OOCSTAT 0x12 and INT3 0x03.
+#

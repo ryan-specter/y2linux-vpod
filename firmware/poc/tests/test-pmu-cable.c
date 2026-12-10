@@ -28,6 +28,17 @@ int main(void) {
     assert(pmu_mbcs1(0) == 0x00);
     assert(pmu_mbcs1(1) == 0x03);
     assert(pmu_int3_edge() == 0x10);
+    /* The reader itself: a sample of 0x4b then 0x12 after an edge agrees, and
+     * a read of an unrelated register returns stored data without rewriting
+     * MBCS1 (the edge refresh is the only writer). */
+    uint8_t stored[256] = {0};
+    assert(pmu_read_value(0x4b, 0, stored) == 0x00);
+    stored[0x4b] = pmu_mbcs1(1);              /* what pmu_cable_edge stores */
+    assert(pmu_read_value(0x4b, 1, stored) == 0x03);
+    assert(pmu_read_value(0x12, 1, stored) == 0xe5);
+    stored[0x55] = 0xaa;
+    assert(pmu_read_value(0x55, 1, stored) == 0xaa);
+    assert(stored[0x4b] == 0x03);             /* unrelated read wrote nothing */
     puts("pmu cable contract: ok");
     return 0;
 }
