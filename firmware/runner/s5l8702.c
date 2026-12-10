@@ -1868,8 +1868,13 @@ static uint64_t wheel_host_us(void) {
  * Requiring the FIFO to be empty instead was measured to starve the wheel while
  * the guest was busy (pos stuck at 0, presses piling up in the queue), so the
  * gate is "room", not "empty". */
-static int wheel_room(void) {
-    return ((s5l.wheel_ftail + 1u) % 16u) != s5l.wheel_fhead;
+/* Unread packets in the ring: a press may not start while any are left. */
+static int wheel_unread(void) {
+    return (int)((s5l.wheel_ftail + 16u - s5l.wheel_fhead) % 16u);
+}
+
+static int wheel_empty(void) {
+    return s5l.wheel_fhead == s5l.wheel_ftail;
 }
 
 static void wheel_emit(uint32_t packet) {
@@ -1934,6 +1939,7 @@ static uint32_t wheel_click_bit(char ch) {
 static void wheel_sync_buttons(void) {
     uint32_t merged = s5l.wheel_held | s5l.wheel_clicks;
     if (merged == s5l.wheel_btns) return;
+    if (s5l.wheel_touching) return;   /* deferred to the lift; keeps the detent clean */
     s5l.wheel_btns = merged;
     wheel_emit(wheel_pkt_val());
 }
@@ -1971,6 +1977,15 @@ static int wheel_input_msg(char c) {
  * schedule the first position delta after one step interval so guests anchor
  * their initial ring angle before computing movement. */
 static void wheel_start_gesture(int dir, uint64_t now) {
+    /* A press owns the stream: drop whatever the guest has not read yet, so no
+     * stale packet from boot or an earlier gesture lands inside this detent.
+     * Pending button clicks survive in wheel_clicks and ride the anchor.
+     * shortcut: a click already built into a dropped packet is lost, upgrade to
+     * a click counter the guest acks when a guest is shown to need it. */
+    if (!wheel_empty() && wheel_trace_on())
+        fprintf(stderr, "wheel: drop unread=%d queue=%d\n",
+                wheel_unread(), s5l.wheel_queue);
+    s5l.wheel_fhead = s5l.wheel_ftail = 0;
     s5l.wheel_touching = 1;
     s5l.wheel_move = dir * (int)s5l.wheel_cfg_units;
     s5l.wheel_next_us = now + s5l.wheel_cfg_step_us;
@@ -2022,9 +2037,11 @@ void s5l8702_wheel_key(char ch) {
         else
             wheel_start_gesture(dir, now);
         if (wheel_trace_on())
-            fprintf(stderr, "wheel: key %c touch=%d queue=%d move=%d next=%llu now=%llu\n",
+            fprintf(stderr, "wheel: key %c touch=%d queue=%d move=%d unread=%d next=%llu now=%llu\n",
                     ch, s5l.wheel_touching, s5l.wheel_queue, s5l.wheel_move,
-                    (unsigned long long)s5l.wheel_next_us, (unsigned long long)now);
+                    wheel_unread(), (unsigned long long)s5l.wheel_next_us,
+                    (unsigned long long)now);
+
         wheel_wake_standby();
         return;
     }
@@ -2067,7 +2084,7 @@ void s5l8702_wheel_poll(uint64_t now_us) {
      * than the host), so the spacing comes from CLOCK_MONOTONIC, and a step is
      * held until the guest has read what is already queued. */
     int due = host_now >= s5l.wheel_host_gate_us;
-    if ((s5l.wheel_touching || s5l.wheel_queue) && due && wheel_room()) {
+    if ((s5l.wheel_touching || s5l.wheel_queue) && due) {
         if (!s5l.wheel_touching) {
             int dir = s5l.wheel_queue > 0 ? 1 : -1;
             s5l.wheel_queue -= dir;
@@ -2086,6 +2103,9 @@ void s5l8702_wheel_poll(uint64_t now_us) {
             s5l.wheel_next_us = now_us + s5l.wheel_cfg_step_us;
             wheel_emit(wheel_pkt_val());
             s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_step_us;
+            /* A button pressed during the gesture rides after its lift, never
+             * between the anchor and the steps. */
+            wheel_sync_buttons();
         }
     }
     if (s5l.wheel_btn_repeats > 0 && now_us >= s5l.wheel_btn_next_us) {

@@ -1,0 +1,8 @@
+wheel: key e touch=1 queue=0 move=8 unread=1 next=13652087893 now=13652083893
+wheel: read data c000001a pos=0 t=13652087682
+wheel: read data c002001a pos=2 t=13652088093
+wheel: read data c004001a pos=4 t=13652094728
+wheel: read data c006001a pos=6 t=13652099745
+wheel: read data c008001a pos=8 t=13652105958
+wheel: read data 8008001a pos=8 t=13652111138
+wheel: read data c008001a pos=8 t=13661454470

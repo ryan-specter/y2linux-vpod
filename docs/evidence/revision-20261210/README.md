@@ -138,6 +138,74 @@ shape must match what it expects when two packets are pending. The presenter
 and pane code are untouched; the captured pane frames and the 15.7 ms present
 cost in this folder are unchanged.
 
+## One clean detent reaches the guest, and the row still does not move (2026-12-10, fifth pass)
+
+Change in the tree this pass: **a press owns its packet stream.** At the start of
+a gesture the runner now clears whatever the guest has not read yet
+(`wheel_start_gesture`), and a button packet may no longer be emitted while
+the guest is touching; the button state is flushed after that gesture's lift
+(`wheel_sync_buttons` returns while `wheel_touching`, `s5l8702_wheel_poll`
+flushes it after the lift). Wire contract untouched: 2 units per packet, 8 units
+per detent, 4 ms apart, lift after the last step, scan handshake unchanged.
+
+The press the guest now receives, on a boot the `presents` test accepted
+(`presents 10`) with the Music menu drawn:
+
+```
+wheel: drop unread=2 queue=0
+wheel: key e touch=1 queue=0 move=8 unread=1
+wheel: read data c000001a pos=0 t=13652087682   anchor, touch
+wheel: read data c002001a pos=2 t=13652088093
+wheel: read data c004001a pos=4 t=13652094728
+wheel: read data c006001a pos=6 t=13652099745
+wheel: read data c008001a pos=8 t=13652105958
+wheel: read data 8008001a pos=8 t=13652111138   lift, touch released
+```
+
+Six packets, no stale packet inside the detent, no button packet between the
+anchor and the lift, and the whole detent read in 23 ms. Frames before and after
+the press are byte-identical (`9a9c4a3a53b7049dd75ada21c7b775c6`):
+`wheel-clean-detent-no-move.png`, trace in `wheel-clean-detent-trace.txt`. **The
+selection stayed on Music.**
+
+### What was ruled out for the missing row
+
+The guest reads the detent and does not scroll, so the next question is its own
+parse of the packet. Four layouts were tried on the player, one boot each, and
+every one left the frame hash above unchanged:
+
+| Position field | Result |
+|---|---|
+| bits 16-23 (the committed layout) | no move |
+| bits 8-15 | no move, same frame hash |
+| bits 21-27 (the field the controller's own `0x023A` answer uses for buttons) | boot did not reach a menu in that run |
+| bits 0-7 | no move, same frame hash |
+| position added to the `0x023A` answer, which carried none | no move |
+
+So the ring position field is **not** what the guest's driver reads to scroll,
+or it rejects the packet for another reason (opcode, touch semantics, or the
+driver not being the one that runs in the menu). That is the open question, and
+it is now the only one between this tree and one row per press.
+
+A negative worth recording: RevisionOS boot is flaky on this player. Three of
+ten runs this session stopped at `presents 1` with the guest at `pc=0x22003b70`
+(`hold=1 wfi=1`), and the same binary booted to a menu on the retry. A run is
+only evidence when `presents` grows past the boot screen, which is why every
+number above is tied to a boot that did.
+
+### Does the repaired input path explain the slow navigation or the flicker?
+
+No, not for these runs. A press reaches the guest as one clean detent inside
+23 ms and the guest reads every packet of it, so the input path is not adding
+latency here, and the two frames either side of the press are identical, so the
+backdrop did not change state across it. The pane frames already captured
+(`pane-*.png` in this folder) and the 15.7 ms present latency remain the
+candidates for the flicker and for the slow navigation: at 15.7 ms per present,
+the presenter alone caps the frame rate near 64 Hz and spends that time whether
+or not a key arrived. I did not modify the presenter or the pane drawing, and I
+did not measure the present path again this pass, so this is an assessment, not
+a measurement.
+
 ## Both sides of a wheel read, timestamped (2026-12-10, fourth pass)
 
 `WHEEL_TRACE=1` now stamps every guest read of the controller and every change
