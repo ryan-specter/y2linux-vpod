@@ -67,9 +67,13 @@ static struct {
     uint32_t b_wait, b_got;
     unsigned b_arms;             /* the arm the last command block went into */
     uint16_t b_need;
-    uint8_t b_in[600];
+    uint8_t b_in[4096];
     uint32_t bulk_bytes;
     int bulk_match;
+    /* The block length the guest declares in READ CAPACITY. It decides the
+     * size of its own bulk transfer, so the host has to ask for that, not for
+     * an assumed 512. */
+    uint32_t blk_len;
     /* The HID function, if the guest's configuration declares one: its
      * interrupt IN endpoint, and how many IN tokens the host has offered. */
     int hid_ep, hid_tries, hid_reports, hid_state;
@@ -5609,13 +5613,19 @@ static void usb_host_bulk_step(struct classic *c)
         return;
     }
     if (uh.b_state == 0) {
+        uint32_t len = bcmd[uh.b_cmd].len;
+
+        if (bcmd[uh.b_cmd].read10 && uh.blk_len) {
+            /* One block of what the guest says a block is. */
+            len = uh.blk_len;
+        }
         memset(cbw, 0, sizeof cbw);
         cbw[0] = 0x55; cbw[1] = 0x53; cbw[2] = 0x42; cbw[3] = 0x43;  /* USBC */
         cbw[4] = (uint8_t)(0x40u + (unsigned)uh.b_cmd);
-        cbw[8]  = (uint8_t)bcmd[uh.b_cmd].len;
-        cbw[9]  = (uint8_t)(bcmd[uh.b_cmd].len >> 8);
-        cbw[10] = (uint8_t)(bcmd[uh.b_cmd].len >> 16);
-        cbw[11] = (uint8_t)(bcmd[uh.b_cmd].len >> 24);
+        cbw[8]  = (uint8_t)len;
+        cbw[9]  = (uint8_t)(len >> 8);
+        cbw[10] = (uint8_t)(len >> 16);
+        cbw[11] = (uint8_t)(len >> 24);
         cbw[12] = 0x80;                       /* data stage is device to host */
         cbw[13] = 0;                          /* LUN 0 */
         cbw[14] = 10;                         /* CBWCB length */
@@ -5669,7 +5679,7 @@ static void usb_host_bulk_step(struct classic *c)
         }
         uh.b_state = 1;
         uh.b_got = 0;
-        uh.b_need = (uint16_t)bcmd[uh.b_cmd].len;
+        uh.b_need = (uint16_t)len;
         uh.b_wait = 0;
         return;
     }
@@ -5687,11 +5697,26 @@ static void usb_host_bulk_step(struct classic *c)
                    bcmd[uh.b_cmd].name, (unsigned)uh.b_got, uh.b_in[0],
                    uh.b_in[1], uh.b_in[2], uh.b_in[3], uh.b_in[4], uh.b_in[5],
                    uh.b_in[6], uh.b_in[7]);
+            if (uh.b_cmd == 0) {
+                /* READ CAPACITY: last LBA in bytes 0-3, block length in 4-7,
+                 * both big-endian. A length the host cannot hold, or one the
+                 * guest does not describe, leaves the 512-byte default. */
+                uint32_t bl = ((uint32_t)uh.b_in[4] << 24) |
+                              ((uint32_t)uh.b_in[5] << 16) |
+                              ((uint32_t)uh.b_in[6] << 8) |
+                              (uint32_t)uh.b_in[7];
+
+                uh.blk_len = (bl >= 512u && bl <= (uint32_t)sizeof uh.b_in)
+                             ? bl : 512u;
+                printf("vpod-classic: usb host: the guest declares %u-byte "
+                       "blocks, so the read asks for one of those\n",
+                       (unsigned)uh.blk_len);
+            }
             if (uh.b_cmd == (int)ncmd - 1) {
                 static uint8_t ref[512];
 
                 s5l8702_disk_read(0, 1, ref);
-                uh.bulk_match = memcmp(ref, uh.b_in, 512) == 0;
+                uh.bulk_match = uh.b_got >= 512 && memcmp(ref, uh.b_in, 512) == 0;
             }
             uh.b_state = 2;
             uh.b_got = 0;

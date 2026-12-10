@@ -107,6 +107,10 @@ static struct {
     uint8_t tx[DWC2_EP_MAX][DWC2_PKT_MAX * 8];   /* device -> host, per endpoint */
     unsigned oep_arms[DWC2_EP_MAX];              /* receive buffers armed */
     unsigned tx_len[DWC2_EP_MAX];
+    /* Bytes of the armed IN transfer already handed to the host. The core sends
+     * one packet per armed transfer as IN tokens arrive, so a transfer larger
+     * than one packet must not have its DIEPTSIZ rewritten to a single packet. */
+    unsigned tx_off[DWC2_EP_MAX];
     int configured, claimed, connected, address, stalled;
     int host_present;              /* a host is on the port (cable plugged) */
     uint32_t last_setup_dma;       /* where the last setup packet landed */
@@ -304,8 +308,10 @@ int dwc2_mem_write(uint32_t off, uint32_t val, int size)
             d.rx_head = d.rx_tail = 0;
         if (val & 0x20) {                /* transmit FIFO flush */
             unsigned n = (val >> 6) & 0x1f;
-            if (n < DWC2_EP_MAX)
+            if (n < DWC2_EP_MAX) {
                 d.tx_len[n] = 0;
+                d.tx_off[n] = 0;
+            }
         }
         d.core[R_GRSTCTL / 4] = 0x80000000u;  /* AHB idle */
         return 1;
@@ -376,8 +382,14 @@ int dwc2_mem_write(uint32_t off, uint32_t val, int size)
              * buffer the driver named happens here, after the store, or the
              * core sees the previous (disabled) control word and never fetches
              * the packet at all. */
-            if (which == EP_CTL && (val & EPCTL_EPENA))
+            if (which == EP_CTL && (val & EPCTL_EPENA)) {
+                d.tx_off[ep] = 0;      /* a fresh arm starts the transfer again */
+                if (getenv("VPOD_USB_XFER_TRACE"))
+                    fprintf(stderr, "xfer: ep%d IN armed, %u bytes, dma 0x%08x\n",
+                            (int)ep, d.iep[ep][EPI_TSIZ] & 0x7ffffu,
+                            d.iep[ep][EPI_DMA]);
                 dma_fill_in(ep);
+            }
         }
         return 1;
     }
@@ -546,13 +558,20 @@ static void dma_fill_in(unsigned ep)
         d.iep[ep][EPI_CTL] &= ~EPCTL_EPENA;
         return;
     }
-    if (n > DWC2_PKT_MAX)
-        n = DWC2_PKT_MAX;
-    if (n > sizeof d.tx[ep])
-        n = sizeof d.tx[ep];
-    dma_op(d.iep[ep][EPI_DMA], d.tx[ep], n, 0);
+    {
+        unsigned off = d.tx_off[ep];
+
+        if (off >= n)                 /* nothing left of this transfer */
+            return;
+        if (n - off > DWC2_PKT_MAX)
+            n = DWC2_PKT_MAX;         /* one packet; DIEPTSIZ keeps the rest */
+        else
+            n -= off;
+        if (n > sizeof d.tx[ep])
+            n = sizeof d.tx[ep];
+        dma_op(d.iep[ep][EPI_DMA] + off, d.tx[ep], n, 0);
+    }
     d.tx_len[ep] = n;
-    d.iep[ep][EPI_TSIZ] = (d.iep[ep][EPI_TSIZ] & ~0x7ffffu) | n;
 }
 
 /* The interrupt summary bits are level conditions, not latches: the core sets
@@ -916,10 +935,12 @@ int dwc2_host_bulk_in(uint8_t ep, uint8_t *buf, uint32_t cap, uint32_t *got)
         uint32_t left = tsiz & 0x7ffffu;
 
         left = left > n ? left - n : 0;
+        d.tx_off[ep] += n;
         d.iep[ep][EPI_TSIZ] = (tsiz & ~0x7ffffu) | left;
         if (left == 0) {
             d.iep[ep][EPI_INT] |= EPINT_XFERCOMP;
             d.iep[ep][EPI_CTL] &= ~EPCTL_EPENA;
+            d.tx_off[ep] = 0;
         }
     }
     dwc2_device_service();      /* the IN token pulls the next packet */

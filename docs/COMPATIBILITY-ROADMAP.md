@@ -948,11 +948,21 @@ entered once, so the three attempts are the layer below retrying.
 `0x080fa64c` forwards to `[[dev]]+0x14`, so the real work is in `0x08143710`,
 which splits the request into cache-sized chunks and calls `0x8143400`.
 
-**The refusal.** At `0x8143488`, the instruction after the device read,
-`r0 = 8` — an error code, not data. The error map above it asks the device for
-its status through `+0x74` and the value that comes back is **0x40**; with bit
-0x40 set the routine returns `mvn r0,#10` = **-11**. Sampling `0x81434e8`
-shows that `0x40` in `r0` with `0x08270634` in `r1`.
+**The refusal, read out of the code itself** (`0x81434a0..0x8143510`, a plain
+switch on the device read's result): `3 -> mvn r0,#28` (-29), `10 -> mvn
+r0,#32` (-33), `8 -> ask the device for its status through ops +0x74`, and of
+that status byte `0x40` -> `mvn r0,#10` (**-11**), `0x80` -> retry, `0x10` ->
+`mvn r0,#9` (-10). At `0x8143488`, the instruction after the device read,
+`r0 = 8` — an error code, not data — and sampling `0x81434e8` shows `0x40` in
+`r0` with `0x08270634` in `r1`.
+
+**What 0x40 actually is.** `0x08270634` is three instructions: `ldr r0,[r0,#4]`,
+return 0 if that is null, else `ldrb r0,[r0,#0x49]` and return. So the status is
+not an I/O code but **one state byte of the device's inner object, at +0x49**,
+and bit 6 of it says "not ready". The block cache turns "not ready" into -11.
+The writers of that byte are in the `0x0811xxxx` module (the same one that owns
+the status getter at `0x81165fc`), which is the volume/media layer, not the ATA
+driver at `0x080b9xxx`.
 
 **What that rules out.** `VPOD_ATA_TRACE` shows **12 ATA commands in the whole
 200 M run**, all of them during the boot: IDENTIFY, three SET FEATURES, seven

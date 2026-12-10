@@ -245,6 +245,37 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-10 (last) Buffy (host only; nothing deployed, player not retried): **two
+  host-side bulk-transfer defects fixed, and the reprise -11 traced to the exact
+  field it reads.**
+  **1. The host asked for a fixed 512 bytes.** It now parses the block length out
+  of READ CAPACITY (bytes 4-7) and asks for one of those: `the guest declares
+  512-byte blocks` on `firmware/.cache/classic/qemu/E.img`, `4096-byte blocks`
+  on `classic-disk.img` — and 4096 is the unit this firmware's block layer uses,
+  which is why `tools/make-firmware-disk.py` writes the MBR in 4096-byte blocks.
+  **2. Every device IN transfer was capped at one packet.** `dma_fill_in()` copied
+  at most 512 bytes **and rewrote DIEPTSIZ to that size**, so a larger transfer
+  was reported complete after one packet. It now serves the transfer packet by
+  packet from the guest's own buffer and completes only when DIEPTSIZ reaches
+  zero. `VPOD_USB_XFER_TRACE` prints every arm (`xfer: epN IN armed, N bytes`).
+  **Re-stated result:** `qemu/E.img` block 0 = **512 of 512 matched at 40 M, 60 M,
+  100 M and 200 M**; `classic-disk.img` = **no data stage at 40/100/200 M**, and
+  the trace shows the guest arms endpoint 1 only for 8, 13, 36 and 13 bytes and
+  **never after the `READ(10)` command block** — so that refusal is inside the
+  guest's own mass-storage path, not in the plumbing.
+  **The -11 is now read out of the code, not guessed:** `0x81434a0..0x8143510`
+  maps the device read's result (3 -> -29, 10 -> -33, **8 -> ask status**, and of
+  that status byte **0x40 -> -11**, 0x80 -> retry, 0x10 -> -10). `0x08270634` is
+  `ldr r0,[r0,#4]` then `ldrb r0,[r0,#0x49]`, so **0x40 is a state byte of the
+  inner object `0x0be51010` (own vtable `0x0898fb64`)** in the `0x0811xxxx`
+  volume layer, not an ATA status and not a media-present flag the host sets.
+  Still open: what writes that state byte to 0x40 and what would make it ready;
+  no fix invented for it.
+  **Checks:** `tools/test-vpod-classic.sh` PASS (99 checks, plus a new assertion
+  that the host takes the block length from READ CAPACITY), `tools/classic-inputs`
+  14 ok, `tools/test-all --device off` **59 passed / 1 failed** (only
+  `test-s5l8702`, the documented `vm.mmap_min_addr` host limit), ARM build pass.
+
 - 2026-12-10 (later still) Buffy (host only; **nothing deployed, no player contact**;
   the player was not retried over SSH): **the Rockbox 6G HID boot keyboard is now
   named and addressed through the passthrough, the reprise -11 was followed to the

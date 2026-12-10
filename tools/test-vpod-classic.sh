@@ -556,6 +556,13 @@ if [ -f "$cache/reprise.body" ]; then
             echo "test-vpod-classic: FAIL the guest did not answer the host's SET_IDLE to its HID interface"
             fail=1
         fi
+        # The bulk read must ask for the block size the guest declared in READ
+        # CAPACITY, not for an assumed 512: on this image the guest says 512, and
+        # the read that follows has to name it.
+        if ! grep -q 'usb host: the guest declares 512-byte blocks, so the read asks for one of those' "$tmp/rk6g.out"; then
+            echo "test-vpod-classic: FAIL the host did not take the block length from the guest's READ CAPACITY"
+            fail=1
+        fi
         # What a desktop does with the function it found: bulk-only commands the
         # guest's own SCSI code executes, and a block read back through it.
         if ! grep -q 'usb host: READ CAPACITY(10) -> 8 bytes from the guest:' "$tmp/rk6g.out"; then
