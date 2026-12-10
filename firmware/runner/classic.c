@@ -270,6 +270,7 @@ static uint32_t classic_rng_state = 0x13572468u;
 #define ATA_SWRST      0x0Cu
 #define ATA_IRQSTAT    0x10u
 #define ATA_IRQMASK    0x14u
+#define ATA_STATUS     0x1Cu
 #define ATA_XFR_NUM    0x34u
 #define ATA_TBUF_START 0x3Cu
 #define ATA_PIO_DTR    0x54u
@@ -2079,6 +2080,13 @@ static uint32_t ata_read_reg(struct classic *c, uint32_t off, int size)
         return v;
     case ATA_IRQSTAT: return c->ata_reg[ATA_IRQSTAT / 4];
     case ATA_IRQMASK: return c->ata_reg[ATA_IRQMASK / 4];
+    case ATA_STATUS:
+        /* +0x1c carries the same word the PIO registers report. The retail
+         * block driver polls it and treats DRQ (0x08) as "this sector is in
+         * hand": answering zero here made every mount read wait out its
+         * timeout and return 89. */
+        ata_status(c, &st);
+        return st;
     case ATA_PIO_FED:
         return ata_cbr_answer(c, 0);
     case ATA_PIO_CSD:
@@ -2201,7 +2209,6 @@ static void ata_write_reg(struct classic *c, uint32_t off, uint32_t val, int siz
         break;
     case ATA_IRQMASK:
         c->ata_reg[off / 4] = val;
-        ata_update_irq(c);
         break;
     case ATA_COMMAND:
         c->ata_reg[off / 4] = val;
@@ -4264,6 +4271,22 @@ static int selftest(void)
         check("ata: the answer is taken once (bit 0 clears)",
               (ata_read_reg(&m, ATA_PIO_READY, 4) & ATA_READY_RDATA) == 0);
     }
+
+    /* The retail block driver polls the status word at +0x1c instead of going
+     * through the PIO handshake: it reads DRQ (0x08) there as "the sector is in
+     * hand". It is the same word the task file reports, so both states must
+     * agree; answering zero here was what every mount read timed out on. */
+    {
+        uint32_t st2;
+
+        ata_status(&m, &st2);
+        check("ata: +0x1c carries the task-file status word",
+              ata_read_reg(&m, ATA_STATUS, 2) == st2);
+    }
+    ata_sw(&m, ATA_PIO_SCR, 1);
+    ata_sw(&m, ATA_PIO_CSD, 0x20);
+    check("ata: +0x1c reports DRQ once a read is armed",
+          (ata_read_reg(&m, ATA_STATUS, 2) & 0x08u) != 0);
 
     if (m.disk >= 0 && m.disk_size >= (uint64_t)(187048 + 1) * ATA_SECTOR) {
         /* LBA 187048 x 512 (byte 95,768,576) is the FAT32 volume's boot

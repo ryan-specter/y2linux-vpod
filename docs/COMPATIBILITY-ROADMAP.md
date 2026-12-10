@@ -1054,14 +1054,74 @@ succeeded — the pair is a state, not a geometry field.
 `[0x089d313c + 0x0c] = 0x08362f1c`: it returns **7** for a null or wrong handle
 and refuses when `[handle+0x44]` is zero, so the 0x59 comes from further in.
 
-**Still open:** which code produces `0x59` from the IDE read, and whether the
-host's ATA model is what makes it wait. `0x08362f1c` calls `0x080a6cbc` first,
-which waits on `0x80ccd48(0x1388)` (5000) and returns **88** if that wait times
-out, then does a hardware access at `[handle+0x3c] + 24`. No ATA command is
-issued at any of the five attempts, so the refusal is inside that wait. The next
-probe is `0x080ccd48` and the register at `[handle+0x3c]+24`, and the fix, if
-it is ours, belongs in the ATA model's ready/status signalling. **No fix has
-been invented for it and the -11 is not cleared.**
+### Where `0x59` is produced, and the register the model did not have (2026-12-10)
+
+`0x59` is **89**, an error code, not a status byte. The only `mov r0,#89` on
+this path is `0x80b9d18`, at the end of `0x80b9cc0(handle, buf, sectors)` -- the
+PIO sector loop:
+
+```
+80b9ce0: mov r1,#5 ; bl 0x83638b4        ; arm the drive
+80b9cf4: bl 0x80ccd48 (r1 = 0x1388)     ; wait up to 5000 units for the sector
+80b9cf8: cmp r0,#4 ; bne 0x80b9d18      ; not "ready with data" -> 89
+80b9d0c: bl 0x809ea60 (r2 = 0x100)      ; take the 512 bytes
+80b9d18: mov r0,#89                      ; "no data for this sector"
+80b9d30: mov r0,#0                       ; all sectors read
+```
+
+and the wait is a **status word read from `[handle+0x3c] + 0x1c`**, decoded in
+the caller (`0x80ccd54`..`0x80ccd98`): bit 0 -> 2, bit 7 (BSY) -> keep waiting,
+bit 3 (DRQ) -> 4, anything else -> 3. The guest's five attempts return 89, so
+that read answered *not 4*.
+
+**Correction to the earlier note above: the guest does issue the ATA command.**
+With `VPOD_ATA_TRACE=1` the first-block read at `0x82b3820` (entry sampled at
+insn 21,758,996) is followed, inside the same call, by
+
+```
+ata: wr +0x10 = 0x00000001          ; clear the pending command-complete bit
+ata: wr +0x6c = 0x00000040
+ata: wr +0x58 = 0x00000000
+ata: wr +0x5c = 0x00000008          ; 8 sectors = the 4096-byte block
+ata: wr +0x60/0x64/0x68 = 0         ; lba 0
+ata: wr +0x70 = 0x00000020          ; READ SECTORS
+ata: wr +0x18 = 0x00000042            ; transfer control
+ata: wr +0x14 = 0x00000005          ; interrupt mask: complete + error
+```
+
+so the read is issued, the model executes it (`ata: command 20 lba 0 count 8`),
+DRQ is set, and the driver then waits on the status word.
+
+**The gap: `0x3870001c` was not modelled.** The poll returned zero
+(`VPOD_SAMPLE=0x80ccd70` -> `r0 00000000`) while the task file reported
+`ata: rd status = 0x48 (drq 1)` for the same transfer, so the model was
+answering two different words for one drive state. The register is now the same
+word the task file reports (`ATA_STATUS 0x1c`, from `ata_status()`); the
+self-test asserts it in both states (`ata: +0x1c carries the task-file status
+word`, `ata: +0x1c reports DRQ once a read is armed`).
+
+**After that fix the read still returns 89, and the trace says why.** The
+expensive wait runs from the command at insn 21.76 M to the decode at insn
+33,558,165, a gap of 11.8 M instructions with no ATA access at all, and the word
+read then is `0x40` -- DRDY without DRQ (`sample pc 0x080b9d18 ... r3
+0x00000040`). The next attempt (insn 33,674,283) issues a *new* command with no
+`ata: abandoned` line, so the model's transfer had already been ended before the
+waiter looked. The driver is therefore not reading the task file's live DRQ at
+that moment: it is reading its own completion word at `[handle+0x3c] + 0x1c`,
+whose writer is not yet identified (an interrupt handler is the candidate, not a
+measured fact).
+
+**Both disks fail identically**, which rules out geometry: the same sample on
+`firmware/.cache/classic/qemu/E.img` (Rockbox's 512-byte-block image) gives
+`r0 = 0x00000059` at `0x827a224` at insn 30.6 M and 39.6 M. The 4096-byte
+firmware volume is not what the read rejects.
+
+**Still open:** who ends the transfer, and whether the completion the driver
+waits for is an interrupt the model never raises for *this* command (the harness
+sees `ATA 29` serviced twice in a short run, so the line is wired). The next
+probe is the writer of the driver's completion word and the ATA ISR's own
+`+0x10` clear after the mount command -- the trace shows the clear *before* the
+command and none after it. **The `-11` is not cleared.**
 
 **Why an earlier reading of this field was wrong.** The
 address was watched with `VPOD_WATCH=0xbe51048-0xbe5104c` (and the `0x8`/`0x4`

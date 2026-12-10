@@ -96,7 +96,7 @@ else
     # declared.
     # Floors raised with the two >512-byte IN checks and the two store-watch
     # calibration checks (99 -> 103 with a disk, 90 -> 94 without).
-    if [ -n "$disk" ]; then min=103; else min=94; fi
+    if [ -n "$disk" ]; then min=105; else min=96; fi
     if [ "$checks" -lt "$min" ]; then
         echo "test-vpod-classic: FAIL self-test ran $checks checks, expected at least $min"
         fail=1

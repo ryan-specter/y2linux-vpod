@@ -5963,3 +5963,29 @@ is the exception return.
   765 once writes succeed.
 - Do not suppress the ATA interrupt to satisfy the line-29 text; settle the
   check texts first.
+
+## 0x59 is the ATA sector loop's "no data" code; +0x1c was not modelled
+- `0x59` (89) is `mov r0,#89` at `0x80b9d18` in `0x80b9cc0(handle, buf, n)`: the
+  wait `0x80ccd48(handle, 0x1388)` did not return 4 (DRQ), or the 256-word take
+  at `0x80b9d0c` failed.
+- That wait reads a **status word at `[handle+0x3c] + 0x1c`** and maps bit 0 ->
+  2, bit 7 (BSY) -> spin, bit 3 (DRQ) -> 4, else -> 3. The model had no register
+  there and answered 0 (`sample pc 0x80ccd70 r0 00000000`); it now returns the
+  same word the task file reports (`ATA_STATUS 0x1c`, self-tested in both
+  states).
+- Corrected earlier note: the guest **does** issue the command. After the
+  first-block read entry at insn 21,758,996 the trace shows
+  `wr +0x6c=0x40`, `wr +0x5c=8`, `wr +0x60/64/68=0`, `wr +0x70=0x20`
+  (`ata: command 20 lba 0 count 8`), then `wr +0x18=0x42`, `wr +0x14=5`.
+- Still failing, now measured: the decode at insn 33,558,165 sees the word as
+  `0x40` (DRDY, no DRQ) after an 11.8 M-instruction wait with no ATA access, and
+  the model's transfer was already ended (the next command at 33,674,283 does
+  not log `ata: abandoned`). So the driver is reading its own completion word,
+  not the task file. Next probe: the writer of `[handle+0x3c]+0x1c` and the ATA
+  ISR's `+0x10` clear after the mount command (the clear appears *before* the
+  command and never after it).
+- Geometry is excluded: the same sample on `qemu/E.img` returns `0x59` at
+  `0x827a224` at insn 30.6 M and 39.6 M.
+- Suites: `tools/test-vpod-classic.sh` PASS (105 checks with disk),
+  `tools/classic-inputs` 14 ok, `tools/test-all --device off` 59 passed /
+  1 failed (`test-s5l8702` `mmap_min_addr` only).
