@@ -1512,3 +1512,62 @@ wall moved.
 object address is not known; the 5G design's `0x1081DA00` does not apply, and
 the size reaches the guest only through boot-ROM SysInfo `+0xE0`. Locating that
 object is the open step for the memory claim.
+
+## The media is now checked, and the cached disk was wrong (2026-12-10, measured)
+
+Everything below was measured on this workstation. Nothing was deployed and the
+player's guest was not stopped; the only player contact was a read-only panel
+capture over Wi-Fi.
+
+**The disk a correct build produces is right, byte for byte.** For the shipped
+`Firmware-38.9.0.5` image, the volume header's word at image offset `0x100` is
+`5d 69 68 5b` in file order, which is `0x5b68695d` to the little-endian load the
+parse at `0x806ec88` performs. A disk built by `tools/make-firmware-disk.py`
+today carries the same four bytes at ATA LBA 504, and the first image-directory
+entry (`rsrc`, byte offset `0x6000`, `+0x18 = 0xE00`) puts the FAT16 resource
+volume at block 70, ATA LBA 567, where the boot sector is labelled
+`IPODRESOURC` with a valid `0xAA55`. Those two facts are what the mount needs
+before it can ask the drive for anything.
+
+**One cached disk was not that.** `firmware/.cache/classic/disk-f.img` holds the
+readable spelling `5b 68 69 5d` at the same place, i.e. the word byte-swapped,
+so the compare at `0x806ec94` cannot pass on it and the parse returns 32 before
+it reads the directory. Any earlier conclusion drawn from a run against that
+file describes media the firmware must refuse. Rebuild the disk before
+measuring; do not read that cache entry as the layout.
+
+`tools/check-firmware-disk` now asserts both facts about the bytes on the disk
+it just built, and its verdict separates the three states that used to look
+alike: the partition block was never read, it was read and refused, or it was
+accepted and the resource volume was still never read.
+
+**The wall on correct media, re-measured.** `reprise.body`, `--flat --bootinfo`,
+a freshly built disk, 200,000,000 instructions:
+
+| measurement | value |
+|---|---|
+| code coverage | 628 of 4096 pages, highest `0x08b3e000` |
+| font registry `0x089d4f2c` | `1` (the initialiser ran) |
+| font list head `0x089d4f34` | `0` — still empty |
+| panel | 3 commands, 8 pixel writes |
+| ATA commands | 253 |
+| VIC0 line 29 (ATA) serviced | 13,091 |
+| budget ended at pc | `0x0814b418` |
+| USB core claimed, requests answered | 0, 0 of 11 |
+
+So the media is not why the registry stays empty, and the recorded wall stands
+on media that satisfies the parse. The one number that does not fit the story is
+the ATA line count: 253 commands against 13,091 serviced interrupts, with no
+command issued after instruction 27 M in the same run. A drive interrupts per
+sector during a transfer and once at completion; an average of fifty-one
+interrupts per command, continuing long after the last command, is either the
+guest's own polling through the same line or a latch this model re-arms without
+a transfer. That is the next thing to measure, and it needs the interrupted pcs
+from `VPOD_IRQ_TRACE` against a run whose disk trace is on.
+
+**Where the resource volume is read.** In a 50 M run on the same fresh disk the
+guest issues 102 disk commands and one read of LBA 504 at instruction
+46,986,175, and no read of LBA 544 (the directory) or 567 (the volume). The
+check script reports exactly that now, and it is the difference between "the
+firmware partition is never found" (the old verdict) and "the partition's first
+block is read and refused" (today's).

@@ -663,8 +663,13 @@ if [ -f "$cache/reprise.body" ]; then
 
     # Where the guest executes, and which interrupts it services, decide whether
     # the run is doing device work or only answering the tick. This image
-    # enables VIC0 lines 0,1,2,3,8,16,17,21,23,24,29. Four have a source behind
-    # them and each one is the guest's own doing: line 8 is the 2 kHz timer,
+    # enables VIC0 lines 0,1,2,3,8,16,17,21,23,24,29. Six have a source behind
+    # them and each one is the guest's own doing: line 3 is the PMU's interrupt
+    # output, wired on this board to EIC group 3 bit 3 (GPIO 123, level, active
+    # low) and carried to VIC0 line 6-3; the machine raises it only while the
+    # PCF50635 has an unmasked status bit, and the guest takes it twice in the
+    # 30 M idle run when its own power path writes one. Line 8 is the 2 kHz
+    # timer,
     # line 23 is the click-wheel controller's packet-ready, line 21 is
     # I2C0's byte interrupt, which fires only while the PMU transfer the boot
     # starts is in flight, and line 29 is the ATA controller's own INTRQ (the
@@ -702,11 +707,14 @@ if [ -f "$cache/reprise.body" ]; then
         echo "test-vpod-classic: FAIL VIC0 line 21 (I2C0) was serviced ${wline21:-0} times; the PMU transfer the boot opens is not completing"
         fail=1
     fi
+    # Line 3 is in this list because the PMU model has a source for it: the
+    # PCF50635's interrupt output, EIC group 3 bit 3. Any other line serviced
+    # would mean the machine invented an event.
     wbad=$(grep '^vpod-classic: IRQ line' "$tmp/idle.out" |
-        awk '$4 != 8 && $4 != 16 && $4 != 21 && $4 != 23 && $4 != 29 {print $4}' |
+        awk '$4 != 3 && $4 != 8 && $4 != 16 && $4 != 21 && $4 != 23 && $4 != 29 {print $4}' |
         sort -u | tr '\n' ' ')
     if [ -n "${wbad:-}" ]; then
-        echo "test-vpod-classic: FAIL interrupt line(s) ${wbad}were serviced; only the tick (8), I2C0 (21), the wheel (23), the ATA controller's INTRQ (29) and the PL080 DMA completion (16) have a source behind them in this image"
+        echo "test-vpod-classic: FAIL interrupt line(s) ${wbad}were serviced; only the PMU output (3), the tick (8), I2C0 (21), the wheel (23), the ATA controller's INTRQ (29) and the PL080 DMA completion (16) have a source behind them in this image"
         fail=1
     fi
     if [ "${wline18:-0}" != 0 ]; then

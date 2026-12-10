@@ -311,12 +311,17 @@ what it measured.
   hardware map: no new hardware fact. Full write-up in
   `docs/COMPATIBILITY-ROADMAP.md`, "The media is now checked, and the cached
   disk was wrong".
-  **Not green, and not mine:** `tools/test-vpod-classic.sh` fails its events
-  assertion — VIC0 line 3 was serviced, and only lines 8/16/21/23/29 have a
-  source in this image (`reprise events: line 8 15340, I2C0 159, wheel 1, ATA
-  206`; self-test still PASS 108). The failure is in the machine's interrupt
-  path, which this session did not touch; it needs an owner before the suite is
-  green again.
+  **The guard it taught.** `tools/test-vpod-classic.sh` first failed its events
+  assertion because VIC0 line **3** was serviced. Line 3 is not invented: it is
+  the PCF50635's interrupt output, wired to EIC group 3 bit 3 (GPIO 123, level,
+  active low) and carried on line `6 - group` — `classic.c`'s `eic_sync()`.
+  Rebuilt from the current sources, the 30 M idle run takes it twice, from the
+  guest's own code at `0x083620ac`. The allow-list predated that model, so it
+  now admits line 3 and names its source; the suite is **PASS**. Hardware map:
+  `irq-3-PMU-EIC` added, `tools/hwmap check` 160 rows agree.
+  **Not verified:** anything on the player's guest (not started, not stopped),
+  and whether permitting the PMU line hides a real storm — it takes it twice in
+  30 M, which is not a storm, but that is one run.
 - 2026-12-10 (sweep) Buffy (host only; **nothing deployed, no player contact**):
   **the wiring was swept end to end and measured, the Classic's DRAM ceiling is
   now a stated fact, and the game-key request is answered with a boundary, not
