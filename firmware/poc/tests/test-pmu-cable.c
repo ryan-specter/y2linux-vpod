@@ -21,6 +21,13 @@ int main(void) {
     assert(pmu_cable_level(0, 0, 0, 0, 1, 0) == 1);
     assert(pmu_cable_level(0, 0, 0, 0, 0, 0) == 0);
     assert(pmu_cable_level(0, 0, 0, 0, 0, 1) == 1);
+    /* The registers the guest reads, from the same level: the cable bit in
+     * OOCSTAT, USBPRES|USBOK in MBCS1, EXT2ON2R in INT3. */
+    assert(pmu_oocstat(0) == 0xe1);
+    assert(pmu_oocstat(1) == 0xe5);
+    assert(pmu_mbcs1(0) == 0x00);
+    assert(pmu_mbcs1(1) == 0x03);
+    assert(pmu_int3_edge() == 0x10);
     puts("pmu cable contract: ok");
     return 0;
 }

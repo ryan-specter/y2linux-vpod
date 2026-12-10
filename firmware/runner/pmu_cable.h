@@ -24,4 +24,13 @@ static inline int pmu_cable_level(uint64_t now_us, uint64_t plug_us,
         return 1;
     return env_vbus;
 }
+/* The register encodings the guest reads, kept beside the level so the PMU
+ * cable test pins the mapping and not only the level: OOCSTAT 0x12 carries
+ * ONKEY|SYSOK|BATOK|TMPOK plus EXT2ON2 (bit 2) for the cable; MBCS1 0x4b
+ * carries USBPRES|USBOK; INT3 0x03 bit 4 is EXT2ON2R, the edge latch. */
+static inline uint8_t pmu_oocstat(int cable) {
+    return (uint8_t)(0xe1u | (cable ? 0x04u : 0u));
+}
+static inline uint8_t pmu_mbcs1(int cable) { return cable ? 0x03u : 0x00u; }
+static inline uint8_t pmu_int3_edge(void) { return 0x10u; }
 #endif

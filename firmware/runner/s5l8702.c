@@ -726,7 +726,7 @@ static void pmu_update_battery(void) {
     int pct = s5l.batt_pct;
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
-    uint32_t adc = (s5l.batt_state == 'c' || s5l.batt_state == 'f' || pct >= 100)
+    uint32_t adc = (pmu_vbus() || pct >= 100)
                    ? 1023u : (750u + ((uint32_t)pct * 273u) / 100u);
     if (adc > 1023u) adc = 1023u;
     s5l.pmu[0x55] = (uint8_t)((adc >> 2) & 0xffu);
@@ -736,7 +736,7 @@ static void pmu_update_battery(void) {
      * which puts the retail power manager into a full-screen charging lock.
      * The level comes from pmu_vbus() alone, so this register, OOCSTAT and the
      * INT3 latch can never disagree about whether a cable is present. */
-    s5l.pmu[0x4b] = pmu_vbus() ? 0x03u : 0x00u; /* MBCS1: USBPRES|USBOK */
+    s5l.pmu[0x4b] = pmu_mbcs1(pmu_vbus()); /* MBCS1: USBPRES|USBOK */
 }
 
 /* In-RAM write overlay used when the Classic disk image is on a read-only
@@ -2210,7 +2210,7 @@ static int pmu_vbus(void) {
 static void pmu_cable_edge(void) {
     int live = pmu_vbus();
     if (pmu_cable_state >= 0 && live && !pmu_cable_state)
-        s5l.pmu[0x03] |= 0x10u;
+        s5l.pmu[0x03] |= pmu_int3_edge();
     pmu_cable_state = live;
 }
 
@@ -2238,7 +2238,9 @@ static uint8_t pmu_read(uint8_t reg) {
     /* ONKEY|SYSOK|BATOK|TMPOK, plus EXTON2 (bit 2) when a cable is present:
      * that bit is the guest power driver's whole cable report. */
     if (reg == 0x12u || reg == 0x03u) pmu_cable_edge();
-    if (reg == 0x12u) rv = (uint8_t)(0xe1u | (pmu_vbus() ? 0x04u : 0u));
+    if (reg == 0x12u) rv = pmu_oocstat(pmu_vbus());
+    else if (reg == 0x4bu) rv = pmu_mbcs1(pmu_vbus());
+    else if (reg == 0x03u) rv = s5l.pmu[0x03];
     else if (reg == 0x87u) rv = s5l.hold_on ? 0x00u : 0x02u;
     else rv = s5l.pmu[reg];
     /* PCF50635 INT1..INT5 (0x02..0x06) and INT6 (0x85) are clear-on-read. */
@@ -2251,9 +2253,14 @@ static uint8_t pmu_read(uint8_t reg) {
      * order. A cable report nobody reads cannot start a USB stack, and this
      * is the measurement that separates "not told" from "not acted on". */
     {
-        static int on = -1, shown;
+        static int on = -1;
+        static uint8_t seen[256];
+        static int have[256];
         if (on < 0) on = getenv("PMU_TRACE") != NULL;
-        if (on && shown < 200) { shown++; fprintf(stderr, "pmu read %02x -> %02x\n", reg, rv); }
+        if (on && (!have[reg] || seen[reg] != rv)) {
+            have[reg] = 1; seen[reg] = rv;
+            fprintf(stderr, "pmu read %02x -> %02x\n", reg, rv);
+        }
     }
     return rv;
 }
