@@ -700,17 +700,23 @@ not of guest throughput — so it is the front end's compositing order, and the
 fix is to present only completed frames. It is worth doing independently of the
 JIT because it is cheap and it is what the eye notices first.
 
-### Also reported by the owner, not yet investigated
+### Also reported by the owner, investigated in code on 2026-12-10
 
-Recorded here so the next pass does not have to rediscover them. None has been
-measured yet:
+Recorded here so the next pass does not have to rediscover them.
 
-- **The lock (Hold) status does not display correctly** in RevisionOS. The Video
-  retail body's hold switch is already characterised in
-  `firmware/.cache/classic/osos.patches` (GPIO switch class 6, pin 13, port A
-  bit 5, with a release-debounce patch); the Classic bodies' equivalent has not
-  been located, and the front end's absolute `L`/`U` key convention may not be
-  reaching this firmware's reader.
+- **The lock (Hold) status does not display correctly** in RevisionOS. The chain
+  is complete in the tree on both sides, so the defect is not a missing link:
+  a power press returns the absolute byte (`podium-emulator.c`, `hal_power_pressed()`
+  returns `'L'`/`'U'`) and writes it to the runner (`runner_key(runtime, cmd)`,
+  line ~1999); the runner's key path passes every byte to `s5l8702_wheel_key()`,
+  which handles `'L'`, `'U'` and `'H'` by calling `s5l8702_set_hold()`. That
+  function models the whole switch: PMU INT6 latch at `0x85` bit 1, EIC pin 123
+  (group 3, reg 3, bit 3), GPIO `+0x1c4` bit 7, and PMU `0x87` bit 1 answered
+  active-low from `s5l.hold_on` on every read (`s5l8702.c`). **The next check is
+  a panel capture before and after one `'L'` while a guest runs**: if the guest's
+  own lock screen does not appear, the question is which register its reader
+  polls, and that names the missing model row. The older note that the Classic
+  equivalent "has not been located" is out of date.
 - **Reuse the firmware's own on-screen keyboard for Wi-Fi passwords.** The retail
   and RevisionOS search screens already have a text entry the wheel drives; the
   ask is for the menus this project adds to those firmwares to call it instead of
