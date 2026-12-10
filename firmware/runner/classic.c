@@ -103,7 +103,29 @@ static uint64_t usb_insert_after;
  * reads a buffer the controller never wrote (all zeroes) and hands the USB
  * core a zeroed setup packet. */
 #define DRAM_ALIAS     0x48000000u
-#define DRAM_SIZE      (64u << 20)
+
+/* The DRAM the machine puts behind 0x08000000. It is a setting, not a constant:
+ * the real board ships with 64 MiB and this machine can offer 96, which is the
+ * most that fits below the host page at 0x0F000000 (see docs/MEMORY-EXTENSION.md
+ * for the second-window design that a larger size needs). Every region below is
+ * sized from this one value and the boot information block carries it, so the
+ * firmware and the machine cannot disagree about how much memory exists. */
+static uint32_t classic_dram_bytes(void)
+{
+    static uint32_t sz;
+
+    if (!sz) {
+        uint32_t mb = 64u;
+        const char *e = getenv("VPOD_CLASSIC_RAM_MB");
+
+        if (e) mb = (uint32_t)strtoul(e, NULL, 0);
+        if (mb < 32u) mb = 32u;
+        if (mb > 96u) mb = 96u;
+        sz = mb << 20;
+    }
+    return sz;
+}
+#define DRAM_SIZE      classic_dram_bytes()
 
 /* One bit per 64 KiB guest block where the host holds guest RAM at the same
  * address. The interpreter's fast path asks for this mask; without it every
@@ -221,6 +243,15 @@ static int classic_map_dram(uint8_t **dram)
  * undetermined; what the firmware requires is that it follow the drive. */
 #define GPIO_MEDIA_ADDR (10u * 0x20u + 0x04u)
 #define GPIO_MEDIA_BIT  6
+/* The USB power controller's status pins. The retail power path polls these
+ * instead of asking the PMU (33 reads of the two data registers in a 60 M
+ * instruction run, and not one PMU status read): D3 is its "USB inserted"
+ * input (PCON group 12 bits 12-15) and C4 is the charger's open-drain status
+ * (PCON group 11 bits 16-19), low while it is charging. */
+#define GPIO_USB_INS_ADDR (12u * 0x20u + 0x04u)
+#define GPIO_USB_INS_BIT  3
+#define GPIO_CHG_ADDR     (11u * 0x20u + 0x04u)
+#define GPIO_CHG_BIT      4
 #define RTC_BASE       0x3D200000u
 
 #define ATA_BASE       0x38700000u
@@ -300,6 +331,8 @@ static uint32_t classic_rng_state = 0x13572468u;
 #define PMU_GPIOSTAT   0x87u
 #define PMU_OOCSTAT    0x12u
 #define PMU_MBCS1      0x4bu
+#define PMU_INT1M      0x07u
+#define PMU_INT2M      0x08u
 #define PMU_ADCC1      0x54
 #define PMU_ADCS1      0x55
 #define PMU_ADCS2      0x56
@@ -860,12 +893,14 @@ static int cp15_op(void *ctx, struct arm_cpu *c, uint32_t insn)
  * installed and whose source is silent, which is what a boot blocked on an
  * event looks like from the device side. */
 static uint32_t raw_ever[2];
+static uint32_t raw_n[2][32];
 
 static void vic_raise(struct classic *c, int which, unsigned line)
 {
     if (line < 32) {
         c->raw[which] |= 1u << line;
         raw_ever[which] |= 1u << line;
+        raw_n[which][line]++;
     }
 }
 
@@ -882,6 +917,89 @@ static void dwc2_irq_sync(struct classic *c)
     }
 }
 
+/* --- External interrupt controller (0x39A00000) ------------------------ */
+
+/* Four banks of seven words: INTLEVEL at +0x80, INTSTAT at +0xA0, INTEN at
+ * +0xC0, INTTYPE at +0xE0, word g holding the 32 pins of group g. Group g is
+ * wired to EINT(6-g), which is VIC0 line 6-g. The mapping is not invented
+ * here: it is what the Classic's own power driver programs when it arms the PMU
+ * pin (group 3, bit 3, level, low) and what a working firmware on this
+ * hardware relies on. */
+#define EIC_INTLEVEL(g) (EIC_BASE + 0x80u + 4u * (uint32_t)(g))
+#define EIC_INTSTAT(g)  (EIC_BASE + 0xA0u + 4u * (uint32_t)(g))
+#define EIC_INTEN(g)    (EIC_BASE + 0xC0u + 4u * (uint32_t)(g))
+#define EIC_INTTYPE(g)  (EIC_BASE + 0xE0u + 4u * (uint32_t)(g))
+#define EIC_NGROUPS    7
+
+/* The pin the power chip's interrupt output is wired to on this board is group
+ * 3 bit 3 (GPIO 123). VPOD_PMU_PIN=<group>:<bit> moves it, and it is a probe,
+ * not a model: if the firmware's own board wiring puts that output on another
+ * line, every handler the machine wakes belongs to some other pin and the power
+ * path stays asleep while the machine reports success. */
+static int eic_pmu_group = 3;
+static int eic_pmu_bit = 3;
+
+/* Assert or release one pin's status bit, and carry the result to the VIC line
+ * the group is wired to. A level source stays asserted until the guest clears
+ * its own status bit: that is what the PMU's interrupt output does, and a model
+ * that raises the line once would leave the guest waiting for the second half
+ * of a handshake it never had to do. */
+static int pmu_pending(struct classic *c)
+{
+    return (((uint32_t)c->pmu[PMU_INT1] & ~(uint32_t)c->pmu[PMU_INT1M]) |
+            ((uint32_t)c->pmu[0x03]     & ~(uint32_t)c->pmu[PMU_INT2M])) != 0;
+}
+
+static void eic_sync(struct classic *c, int group)
+{
+    struct reg *st, *en;
+    int line;
+
+    if (group < 0 || group >= EIC_NGROUPS) {
+        return;
+    }
+    line = 6 - group;
+    if (line < 0 || line > 31) {
+        return;
+    }
+    st = reg_slot(c, EIC_INTSTAT(group), 1);
+    en = reg_slot(c, EIC_INTEN(group), 1);
+    /* A level source is the wire, not a latch: retiring the status bit while
+     * the source is still asserting it re-asserts at once, and only reading the
+     * source (which clears it inside the PMU) releases the line. A model that
+     * honours the guest's clear instead turns the device's one interrupt into a
+     * single event the guest can drop by accident. */
+    if (st && group == eic_pmu_group) {
+        if (pmu_pending(c)) st->val |= 1u << eic_pmu_bit;
+        else                st->val &= ~(1u << eic_pmu_bit);
+    }
+    if (st && en && (st->val & en->val)) {
+        vic_raise(c, 0, (unsigned)line);
+    } else {
+        c->raw[0] &= ~(1u << line);
+    }
+}
+
+/* The PMU's interrupt output is the OR of its unmasked status bits. On this
+ * board it is wired to EIC group 3 bit 3 (GPIO 123), level, active low. The
+ * cable is the only source this machine has to report. */
+static void pmu_irq_sync(struct classic *c)
+{
+    /* The status latch is set the first time the cable is reported, not at
+     * reset: a pin asserted before the guest's power driver has armed it is an
+     * interrupt the driver finds nothing behind, and the driver answers that by
+     * disabling the pin for the rest of the boot. VPOD_USB_INSERT_AFTER moves
+     * the arrival, which is how the window the driver is ready is measured. */
+    static int latched;
+
+    if (!latched && c->usb_host && c->insn >= usb_insert_after) {
+        c->pmu[PMU_INT1] |= 0x04u;
+        c->pmu[0x03] |= 0x10u;
+        latched = 1;
+    }
+    eic_sync(c, eic_pmu_group);
+}
+
 static uint32_t vic_status(struct classic *c, int which)
 {
     uint32_t en = c->vic[which][0x10 / 4];
@@ -892,6 +1010,12 @@ static uint32_t vic_status(struct classic *c, int which)
 
 static uint32_t vic_irq(struct classic *c)
 {
+    /* The PMU's line is wire state, not a latch. The guest retires a source by
+     * writing the VIC, and that write must not be able to silence a source that
+     * is still asserting: re-derive the line from the controller here, before
+     * the dispatch decides what is pending. */
+    eic_sync(c, eic_pmu_group);
+
     /* VIC1 is an input to VIC0, line 31. */
     if (vic_status(c, 1)) {
         vic_raise(c, 0, 31);
@@ -1313,6 +1437,8 @@ static void pmu_write(struct classic *c, uint8_t reg, uint8_t val)
     pmu_wc[reg]++;
     pmu_trace("write", reg, val);
     c->pmu[reg] = val;
+    /* A mask write is how a driver arms the pin: re-evaluate it here. */
+    pmu_irq_sync(c);
     if (reg == PMU_ADCC1 && (val & 1)) {
         c->pmu[PMU_ADCS1] = (PMU_ADC_BATTERY >> 2) & 0xff;
         c->pmu[PMU_ADCS2] = 0;
@@ -1332,15 +1458,16 @@ static uint8_t pmu_read(struct classic *c, uint8_t reg)
 
     switch (reg) {
     case PMU_INT1:
-        /* USBINS while a host is on the port; reading it clears it, as the
-         * chip's status registers do. */
-        v = c->usb_host ? 0x04 : 0x00;
+        /* USBINS, latched at power-on while a host is on the port. Reading it
+         * clears it, as the chip's status registers do, and that clear is what
+         * drops the chip's interrupt output. */
+        v = c->pmu[reg];
         c->pmu[reg] = 0;
         break;
     case 0x03:
-        /* EXT2ON2R: the cable's rising edge, the interrupt pmu_init() masks in
-         * for the USB input. */
-        v = c->usb_host ? 0x10 : 0x00;
+        /* EXT2ON2R: the cable's rising edge, the interrupt a power driver
+         * unmasks for the USB input. Latched and cleared the same way. */
+        v = c->pmu[reg];
         c->pmu[reg] = 0;
         break;
     case 0x04: case 0x05: case 0x06: case PMU_INT6: case 0x86:
@@ -1369,6 +1496,7 @@ static uint8_t pmu_read(struct classic *c, uint8_t reg)
      * never asks for the charger state cannot report a cable, and one that asks
      * tells us which register carries it. */
     pmu_trace("read", reg, v);
+    pmu_irq_sync(c);
     return v;
 }
 
@@ -1488,19 +1616,24 @@ static void i2c_stop(struct classic *c)
     i2c_update_irq(c);
 }
 
+static int i2c_state_n;
+static int eic_trace_n;
+
 /* One byte clocked by the guest: IICDS is the byte. VPOD_I2C_TRACE prints the
  * first 48 of them with the phase the model thinks it is in, which is how a
  * pointer that has slipped is told from a driver that sends something else. */
 static void i2c_trace_byte(struct classic *c, uint8_t data, const char *phase)
 {
     static int on = -1, n, adc_n;
-    static uint64_t after = 0xffffffffffffffffu, seen;
+    /* 0, not the maximum: VPOD_I2C_TRACE alone has to trace from the start.
+     * Left at the maximum it printed nothing unless the second variable was
+     * also set, which reads as "the driver never clocked a byte". */
+    static uint64_t after, seen;
 
     if (on < 0) {
         on = getenv("VPOD_I2C_TRACE") != NULL;
-        if (getenv("VPOD_I2C_TRACE_AFTER")) {
-            after = strtoull(getenv("VPOD_I2C_TRACE_AFTER"), NULL, 0);
-        }
+        after = getenv("VPOD_I2C_TRACE_AFTER")
+                    ? strtoull(getenv("VPOD_I2C_TRACE_AFTER"), NULL, 0) : 0;
     }
     if (!on) {
         return;
@@ -1536,6 +1669,14 @@ static void i2c_trace_byte(struct classic *c, uint8_t data, const char *phase)
 static void i2c_byte(struct classic *c)
 {
     uint8_t data = (uint8_t)c->iicds;
+    /* The framing question: which register the model used, and what the phase
+     * flags were when the byte arrived. VPOD_I2C_STATE prints one line per
+     * byte with both, because the delivery trace alone cannot say whether a
+     * driver's register index was read as an index or as data. */
+    int rm0 = c->i2c_read_mode, ap0 = c->i2c_addr_pending;
+    int reg0 = c->i2c_reg;
+    uint8_t dev0 = c->i2c_dev;
+    uint32_t pc0 = cur_cpu ? cur_cpu->r[15] : 0;
 
     c->i2c_steps++;
     /* A read byte is decided before it is traced: IICDS holds the register
@@ -1563,6 +1704,12 @@ static void i2c_byte(struct classic *c)
     }
     i2c_trace_byte(c, data, c->i2c_addr_pending ? "addr" :
                    (c->i2c_read_mode ? "read" : "data"));
+
+    if (getenv("VPOD_I2C_STATE") && i2c_state_n < 80) {
+        i2c_state_n++;
+        fprintf(stderr, "vpod: i2cb pc %08" PRIx32 " data %02x rdiv %d ap %d"
+                " dev %02x reg %02x\n", pc0, data, rm0, ap0, dev0, reg0);
+    }
 
     if (c->i2c_addr_pending) {
         c->i2c_dev = (uint8_t)(data >> 1);
@@ -2604,6 +2751,12 @@ static int dev_read(uint32_t a, int size, uint32_t *out)
     } else if (a >= EIC_BASE && a < EIC_BASE + EIC_SIZE) {
         r = reg_slot(&m, a, 1);
         v = r ? r->val : 0;
+        if (getenv("VPOD_EIC_TRACE") && eic_trace_n < 80) {
+            eic_trace_n++;
+            fprintf(stderr, "vpod: eic rd +0x%02" PRIx32 " = %08" PRIx32
+                    " pc %08" PRIx32 "\n", a - EIC_BASE, v,
+                    cur_cpu ? cur_cpu->r[15] : 0);
+        }
         handled = 1;
     } else if (a >= TIMER_BASE && a < TIMER_BASE + TIMER_MEM_SIZE) {
         v = timer_read(&m, a - TIMER_BASE, &handled);
@@ -2671,6 +2824,13 @@ static int dev_read(uint32_t a, int size, uint32_t *out)
         v = r ? r->val : 0;
         if (a - GPIO_BASE == GPIO_MEDIA_ADDR && m.disk >= 0) {
             v |= 1u << GPIO_MEDIA_BIT;
+        }
+        if (a - GPIO_BASE == GPIO_USB_INS_ADDR) {
+            if (m.usb_host) v |= 1u << GPIO_USB_INS_BIT;
+        }
+        if (a - GPIO_BASE == GPIO_CHG_ADDR) {
+            if (m.usb_host) v &= ~(1u << GPIO_CHG_BIT);
+            else           v |= 1u << GPIO_CHG_BIT;
         }
         handled = 1;
     } else if (a >= RTC_BASE && a < RTC_BASE + 0x1000) {
@@ -2755,6 +2915,49 @@ static int dev_write(uint32_t a, int size, uint32_t val)
         }
         handled = 1;
     } else if (a >= MIU_BASE && a < MIU_BASE + MIU_SIZE) {
+        r = reg_slot(&m, a, 1);
+        if (r) {
+            r->val = val;
+        }
+        handled = 1;
+    } else if (a >= EIC_INTSTAT(0) && a < EIC_INTSTAT(0) + 4u * EIC_NGROUPS) {
+        /* Write-1-to-clear: these are the pin latches the guest retires after
+         * it has serviced the source. A plain store would leave the bit set for
+         * ever and the line asserted under it, which reads as an interrupt the
+         * guest can never answer. */
+        int g = (int)((a - EIC_INTSTAT(0)) / 4u);
+        struct reg *st = reg_slot(&m, a, 1);
+
+        /* Status and enable writes are rare and they are the whole question
+         * when a guest stops answering a source, so they are traced without the
+         * read trace's prefix limit. */
+        if (getenv("VPOD_EIC_TRACE")) {
+            fprintf(stderr, "vpod: eic wr stat g%d = %08" PRIx32 " pc %08" PRIx32 "\n",
+                    g, val, cur_cpu ? cur_cpu->r[15] : 0);
+        }
+        if (st) {
+            st->val &= ~val;
+        }
+        eic_sync(&m, g);
+        handled = 1;
+    } else if (a >= EIC_INTEN(0) && a < EIC_INTEN(0) + 4u * EIC_NGROUPS) {
+        int g = (int)((a - EIC_INTEN(0)) / 4u);
+        struct reg *en = reg_slot(&m, a, 1);
+
+        if (getenv("VPOD_EIC_TRACE")) {
+            fprintf(stderr, "vpod: eic wr en g%d = %08" PRIx32 " pc %08" PRIx32 "\n",
+                    g, val, cur_cpu ? cur_cpu->r[15] : 0);
+        }
+        if (en) {
+            en->val = val;
+        }
+        eic_sync(&m, g);
+        handled = 1;
+    } else if (a >= EIC_BASE && a < EIC_BASE + EIC_SIZE &&
+               getenv("VPOD_EIC_TRACE") && eic_trace_n < 80) {
+        eic_trace_n++;
+        fprintf(stderr, "vpod: eic wr +0x%02" PRIx32 " = %08" PRIx32 " pc %08" PRIx32 "\n",
+                a - EIC_BASE, val, cur_cpu ? cur_cpu->r[15] : 0);
         r = reg_slot(&m, a, 1);
         if (r) {
             r->val = val;
@@ -3101,7 +3304,7 @@ static void stack_scan(struct arm_cpu *c)
         }
         /* Return addresses in this image live in both DRAM and IRAM; a scan
          * that accepts only DRAM returns nothing on the boot path. */
-        if ((v >= 0x08000000u && v < 0x09000000u) ||
+        if ((v >= DRAM_BASE && v < DRAM_BASE + DRAM_SIZE) ||
             (v >= 0x22000000u && v < 0x22040000u)) {
             fprintf(stderr, " %08" PRIx32, v);
         }
@@ -3730,6 +3933,61 @@ static int fetch(void *ctx, uint32_t pc, uint32_t *word)
             for (k = 0; k < 16; k++) {
                 fprintf(stderr, "  r%-2d 0x%08" PRIx32 "%s", k,
                         cur_cpu->r[k], (k % 4 == 3) ? "\n" : "");
+            }
+        }
+    }
+    /* VPOD_MEM_AT=<pc>[@<insn>]:<reg>:<len>[;...] prints <len> bytes of guest
+     * memory at the address held in register <reg>, the first time the guest
+     * reaches <pc> at or after <insn>. VPOD_PC_DUMP reads a fixed address; a
+     * caller's stack buffer moves with the mount, so the base has to come from
+     * the register that holds it. Reads state only, changes nothing. */
+    {
+        struct mem_at {
+            uint32_t pc, reg, len;
+            uint64_t at;
+            int done;
+        };
+        static struct mem_at ma[4];
+        static int ma_n = -1;
+
+        if (ma_n < 0) {
+            const char *e = getenv("VPOD_MEM_AT");
+
+            ma_n = 0;
+            while (e && *e && ma_n < 4) {
+                char *q = NULL;
+                uint32_t pc = (uint32_t)strtoul(e, &q, 0);
+
+                if (q == NULL || *q != '@') break;
+                ma[ma_n].at = strtoull(q + 1, &q, 0);
+                if (q == NULL || *q != ':') break;
+                ma[ma_n].reg = (uint32_t)strtoul(q + 1, &q, 0);
+                if (q == NULL || *q != ':') break;
+                ma[ma_n].len = (uint32_t)strtoul(q + 1, &q, 0);
+                ma[ma_n].pc = pc;
+                ma[ma_n].done = 0;
+                ma_n++;
+                e = (q != NULL && *q == ';') ? q + 1 : NULL;
+            }
+        }
+        for (int i = 0; i < ma_n; i++) {
+            if (ma[i].done || !cur_cpu || pc != ma[i].pc || m.insn < ma[i].at) continue;
+            uint32_t base = cur_cpu->r[ma[i].reg & 15u];
+            ma[i].done = 1;
+            fprintf(stderr, "vpod-classic: mem at pc 0x%08" PRIx32 " insn %" PRIu64
+                    " r%u=0x%08" PRIx32 " len 0x%x\n",
+                    pc, m.insn, ma[i].reg, base, ma[i].len);
+            for (uint32_t o = 0; o < ma[i].len; o += 16) {
+                char hex[80];
+                int n = 0;
+
+                for (uint32_t k = 0; k < 16 && o + k < ma[i].len; k++) {
+                    uint32_t v = 0;
+
+                    ram_read(&m, base + o + k, 1, &v);
+                    n += snprintf(hex + n, sizeof hex - (size_t)n, "%02x ", v & 0xffu);
+                }
+                fprintf(stderr, "  %08" PRIx32 "  %s\n", base + o, hex);
             }
         }
     }
@@ -5436,6 +5694,47 @@ static void report(void)
     printf("vpod-classic: panel %" PRIu64 " commands, %" PRIu64 " pixel writes\n",
            panel_cmds, panel_pixels);
     {
+        /* The region table as this run produced it: the memory the machine puts
+         * behind the DRAM window, and the part of it the firmware actually
+         * wrote. "Touched" is a read of the guest's own DRAM after the run, one
+         * megabyte at a time: it is what the firmware used, not a claim about
+         * what the machine offers. */
+        uint32_t sz = DRAM_SIZE, mb, run_start = 0, nused = 0;
+        int in_run = 0;
+
+        printf("vpod-classic: dram %" PRIu32 " MiB at 0x%08" PRIx32
+               ", alias 0x%08" PRIx32 ", uncached 0x%08" PRIx32
+               "; iram 256 KiB at 0x%08" PRIx32 "\n",
+               sz >> 20, DRAM_BASE, DRAM_ALIAS, DRAM_UNCACHED, IRAM0_BASE);
+        for (mb = 0; mb < (sz >> 20); mb++) {
+            const uint8_t *p = m.dram + (size_t)mb * (1u << 20);
+            uint32_t i;
+            int used = 0;
+
+            for (i = 0; i < (1u << 20) && !used; i++) {
+                used = p[i] != 0;
+            }
+            nused += (uint32_t)used;
+            if (used && !in_run) {
+                in_run = 1;
+                run_start = mb;
+            } else if (!used && in_run) {
+                printf("vpod-classic: dram used 0x%08" PRIx32 "..0x%08" PRIx32
+                       " (%" PRIu32 " MiB)\n",
+                       DRAM_BASE + (run_start << 20),
+                       DRAM_BASE + (mb << 20), mb - run_start);
+                in_run = 0;
+            }
+        }
+        if (in_run) {
+            printf("vpod-classic: dram used 0x%08" PRIx32 "..0x%08" PRIx32
+                   " (%" PRIu32 " MiB)\n", DRAM_BASE + (run_start << 20),
+                   DRAM_BASE + sz, (sz >> 20) - run_start);
+        }
+        printf("vpod-classic: dram touched %" PRIu32 " of %" PRIu32 " MiB\n",
+               nused, sz >> 20);
+    }
+    {
         int i, pass;
 
         /* Which PMU registers the boot actually polls, most first. */
@@ -5484,6 +5783,32 @@ static void report(void)
         }
         if (shown) {
             printf("\n");
+        }
+        /* The other half of the same fact: what the machine did assert. A boot
+         * that takes only the timer is a boot with no device event at all. */
+        for (w = 0; w < 2; w++) {
+            for (i = 0; i < 32; i++) {
+                if (raw_n[w][i]) {
+                    printf("vpod-classic: vic%d.%d raised %" PRIu32 " times\n",
+                           w, i, raw_n[w][i]);
+                }
+            }
+        }
+    }
+    {
+        /* The external interrupt controller is a plain register file here, so
+         * a line the guest enabled in it is a source this machine has to drive
+         * by hand. Print every non-zero register it holds at the end: that is
+         * the list of candidates. */
+        int i2;
+
+        for (i2 = 0; i2 < (int)(EIC_SIZE / 4); i2++) {
+            struct reg *r = reg_slot(&m, EIC_BASE + (uint32_t)i2 * 4u, 1);
+
+            if (r && r->val) {
+                printf("vpod-classic: eic +0x%02x = %08" PRIx32 "\n",
+                       i2 * 4, r->val);
+            }
         }
     }
     {
@@ -6572,6 +6897,20 @@ int main(int argc, char **argv)
      * EXTON2, the cable report the guest's power driver reads) and it is what
      * issues the bus reset the guest's stack enumerates against. */
     m.usb_host = 1;
+    if (getenv("VPOD_PMU_PIN")) {
+        int g = 3, b = 3;
+
+        if (sscanf(getenv("VPOD_PMU_PIN"), "%d:%d", &g, &b) == 2 &&
+            g >= 0 && g < EIC_NGROUPS && b >= 0 && b < 32) {
+            eic_pmu_group = g;
+            eic_pmu_bit = b;
+        }
+    }
+    /* Latch the chip's cable status and put the PMU's interrupt output on the
+     * pin the guest expects it. The latch itself is set by pmu_irq_sync() when
+     * the insert window opens, so VPOD_USB_INSERT_AFTER moves the event as a
+     * whole rather than only its value. */
+    pmu_irq_sync(&m);
     dwc2_host_connect(1);
     dwc2_host_bus_reset();
 
