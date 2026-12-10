@@ -64,15 +64,14 @@ import radio_firmware  # noqa: E402  (the owner's radio firmware, checked)
 CACHE = HERE / ".cache"
 
 # Kernel modules this installer stages, by build output name -> player path.
-# This is the one authoritative list, and build-modules.sh builds the same
-# eleven. Loaders: loop (iridium-desktop:151,
+# This is the one authoritative list. build-modules.sh builds these ten and
+# usb_f_hid.ko, which nothing in the tree loads yet (docs/MODES.md), so it is
+# built but not shipped. Loaders: loop (iridium-desktop:151,
 # iridium-vpod:260, iridium-desktop-storage:89, iridium-format-vpod:165),
 # uinput (iridium-desktop:438, iridium-pointer.c:133, iridium-testkeys.c:120),
 # nls_utf8 and hfsplus (S90conduit:326-327), raw_gadget (podium-usbd:488,
 # bridge-session.sh:17), usb_f_uac1 (podium-usb:1278), the usbip trio
-# (tools/S91usbip:9-18), y2_udebug (S85user-debug:26). usb_f_hid has no
-# in-tree loader yet: it is the accessory HID function, kept for that role
-# (docs/MODES.md: built, not loaded).
+# (tools/S91usbip:9-18), y2_udebug (S85user-debug:26).
 KMOD = [
     ("loop.ko", "data/podium/kmod/loop.ko"),
     ("nls_utf8.ko", "data/podium/kmod/nls_utf8.ko"),
@@ -80,7 +79,6 @@ KMOD = [
     ("uinput.ko", "data/podium/kmod/uinput.ko"),
     ("raw_gadget.ko", "data/podium/kmod/raw_gadget.ko"),
     ("usb_f_uac1.ko", "data/podium/kmod/usb_f_uac1.ko"),
-    ("usb_f_hid.ko", "data/podium/kmod/usb_f_hid.ko"),
     ("y2_udebug.ko", "data/podium/y2_udebug.ko"),
     ("usbip-core.ko", "data/podium/kmod/usbip-core.ko"),
     ("usbip-vudc.ko", "data/podium/kmod/usbip-vudc.ko"),

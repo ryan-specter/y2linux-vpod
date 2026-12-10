@@ -24,7 +24,10 @@
 #   RELEASE_DIR  the unpacked Y2Linux first-install folder (metadata/kernel.config)
 #   PATCH_DIR    optional folder of Y2 kernel patches (*.patch, applied in order)
 #   WORK_DIR     where linux-6.18.56 is unpacked and modules are built
-# Output: WORK_DIR/out/{loop,uinput,raw_gadget,usb_f_hid,usb_f_uac1,y2_udebug,usbip-core,usbip-vudc,usbip-host}.ko
+# Output: WORK_DIR/out/{loop,nls_utf8,hfsplus,uinput,raw_gadget,usb_f_hid,
+#         usb_f_uac1,y2_udebug,usbip-core,usbip-vudc,usbip-host}.ko
+# The authoritative set is KMOD in firmware/install-vpod.py; it stages all of
+# these except usb_f_hid.ko, which no code loads yet (docs/MODES.md).
 #
 # Hosts without bc: kernel/time/timeconst.bc is evaluated by timeconst.py
 # (next to this script) through a bc stand-in on PATH.

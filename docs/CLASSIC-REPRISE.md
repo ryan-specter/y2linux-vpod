@@ -143,9 +143,7 @@ python3 firmware/make-flash-package.py \
 
 `build-modules.sh` builds the module set for the release's kernel version. The
 authoritative list is `KMOD` in `firmware/install-vpod.py`, and the builder and
-the installer agree on all 11: `loop`, `nls_utf8`, `hfsplus`, `uinput`,
-`raw_gadget`, `usb_f_uac1`, `usb_f_hid`, `y2_udebug`, `usbip-core`,
-`usbip-vudc` and `usbip-host`. Ten are loaded by code in this tree: `loop`
+the builder agree on the module set: `loans`
 (`iridium-desktop:151`, `iridium-vpod:260`), `uinput` (`iridium-desktop:438`,
 `iridium-pointer.c:133`), `nls_utf8`/`hfsplus` (`S90conduit:326-327`),
 `raw_gadget` (`podium-usbd:488`, `bridge-session.sh:17`), `usb_f_uac1`
