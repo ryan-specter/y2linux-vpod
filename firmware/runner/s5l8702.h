@@ -114,6 +114,9 @@ int  s5l8702_take_reset(struct arm_cpu *c, struct vcpu *v);
 void s5l8702_set_hold(int on);
 
 void s5l8702_status(char *buf, int len);
+/* Guest accesses to the DWC2 window since reset: 0 = reads, non-zero = writes.
+ * A guest that never touches its controller cannot enumerate. */
+unsigned s5l8702_usb_window_accesses(int write);
 void s5l8702_irq_report(void);
 
 /* Execute a 0x101 radio hypercall block from guest RAM (`arg` = guest addr). */

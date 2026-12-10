@@ -299,6 +299,42 @@ what it measured.
   measured usage, not a heap descriptor.
   **Checks:** `tools/test-vpod-classic.sh` PASS, `tools/hwmap check` 164 rows,
   `tools/build-poc.sh` exit 0, all after the last edit.
+- 2026-12-11 (USB wall) Buffy (host only; **nothing deployed, no player
+  contact**): **the guest's USB stack does run on the production machine, and
+  the missing part is the computer: no file outside `dev_dwc2.c` calls the host
+  API.** The "usb window accesses 0" figure came from the removed `classic.c`
+  model and is not true of the machine the player runs.
+  **Measured:** a 900 M-instruction production boot now prints its DWC2 window
+  traffic in the status line - `usb=278/45` (278 reads, 45 writes to
+  `0x38400000`, `USB_OTG_BASE`) with `presents 11`, `irqs: L8=1804 L16=165
+  L21=208`, `cpu: instruction limit 900004491 reached`. A guest that had never
+  started its USB stack would read 0/0 there.
+  **The cause, quoted:** `dwc2_host_control()`, `dwc2_host_bulk_out()`,
+  `dwc2_host_bulk_in()` and the `dwc2_setups_*` counters all exist in
+  `dev_dwc2.c`, and `grep -rn "dwc2_host_control\|dwc2_host_bulk_in\|
+  dwc2_host_bulk_out" firmware/runner/*.c | grep -v dev_dwc2.c` prints **no
+  output**: nothing plays the computer. `usb_classic_service()` (`usb_classic.c`
+  line 421) is the device-side function and its only caller was the deleted
+  runner, so nothing schedules it either. In a host harness the guest's
+  controller is never addressed, which is why 0 of 11 requests is the expected
+  result there and not a fact about the guest.
+  **New instrument + test:** `s5l8702_usb_window_accesses(int write)` counts
+  guest reads and writes to the DWC2 window; the status line carries `usb=R/W`;
+  `firmware/poc/tests/test-s5l8702.c` writes and reads `0x38400000` and asserts
+  each counter moves by one. That test cannot run on this host (the documented
+  `mmap IRAM0_HI` limit), so its assertion is compiled but unexecuted here.
+  **Contract re-quoted where it now lives:** the ATA sector-boundary re-arm is
+  `s5l8702.c:2597-2598` (read) and `:2764` (write), `disk live 968 of 968`, and
+  the builder prints `firmware partition block 63 (ATA LBA 504)`, `image
+  directory block 68 (ATA LBA 544)`, `data volume block 23436 (ATA LBA 187488)`,
+  `extensions 11 .rvx in /Reprise/Extensions`. Sector-0 read `sample pc 0x0827a224
+  r0 00000000 r2 00000040 r3 00000200` (never `0x59`); `0x80a91b0` returns 0 at
+  `0x080bba68` insn 46,980,748; `0x806ec1c` returns 0 at `0x080bba94` insn
+  50,236,323.
+  **Checks:** `test-all --device off` **65 passed / 1 failed** (only
+  `test-s5l8702`, the documented mmap host limit), ARM link PASS (34.0 s),
+  `classic-inputs` **14 ok**. Mass storage unchanged: **0 of 11**, no byte
+  counts to give. HID and iTunes sync not observed.
 - 2026-12-11 (cadence + event 0x46) Buffy (host only; **nothing deployed, no
   player contact**): **the two "live defects" from the last pass are both
   instrument readings, and the production machine draws 8 frames at 53-61 fps.**

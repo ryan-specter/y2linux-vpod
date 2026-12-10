@@ -6,6 +6,73 @@ can use. It separates the three questions the request mixes together: why the
 guest panics, why the panel is slow, and how the layer becomes more than an
 emulator.
 
+
+## The Classic's USB wall, measured on the production machine (2026-12-11)
+
+The recorded state was "usb window accesses 0, 0 of 11 host requests". That
+number came from the standalone `classic.c` model, which no longer exists, and
+it is not true of the machine the player runs. The production machine touches
+its device controller, and the missing part is on our side of the cable.
+
+**The guest's stack runs.** A 900 M-instruction boot of the production machine
+now prints its DWC2 window traffic in the status line (`usb=reads/writes`):
+
+```
+s5l8702 ... usb=278/45      irqs: L8=1804 L16=165 L21=208      presents 11
+cpu: instruction limit 900004491 reached
+```
+
+278 reads and 45 writes to `0x38400000` (`USB_OTG_BASE`, `s5l8702.c`) mean the
+guest configured its core: it wrote the control registers and polled them. A
+guest that had never started its USB stack would read 0/0 there.
+
+**What is missing is the computer.** The host-side model exists in
+`dev_dwc2.c` - `dwc2_host_control()`, `dwc2_host_bulk_out()`,
+`dwc2_host_bulk_in()`, `dwc2_host_configured()` and the `dwc2_setups_*`
+counters - and at this head **no file outside `dev_dwc2.c` calls any of them**:
+
+```
+$ grep -rn "dwc2_host_control\|dwc2_host_bulk_in\|dwc2_host_bulk_out" firmware/runner/*.c     | grep -v dev_dwc2.c
+(no output)
+```
+
+`usb_classic.c` still carries the device-side function (`usb_classic_service()`,
+line 421, which serves the body's declared descriptors and the SCSI disk), but
+its only caller was the removed `classic.c` runner, so nothing schedules it
+either. On the player the computer is the real host through the USB gadget
+bridge; in a host harness there is no computer at all, so the guest's controller
+is never addressed and 0 enumeration requests is the expected result of that
+absence rather than evidence about the guest.
+
+**What this means for the mission.** The wall is no longer "the guest never
+starts its USB stack"; it is "the harness has no computer to start it". The next
+step is a host attach that drives `dwc2_host_control()` through
+GET_DESCRIPTOR(device), SET_ADDRESS, GET_DESCRIPTOR(config),
+SET_CONFIGURATION(1) and then a bulk-only SCSI READ(10), quoting each SETUP and
+the guest's returned byte counts. That attach is **not** implemented, so no
+enumeration, no disk mode and no byte counts at 40 M, 100 M or 200 M are claimed
+here, and the **0 of 11** statement stands unchanged.
+
+**Coverage restored where the contract now lives.** The removed
+`tools/test-vpod-classic.sh` covered the ATA sector-boundary interrupt, the live
+sector comparison and the disk shape. All three are present in the surviving
+model and asserted by the current tests:
+
+```
+firmware/runner/s5l8702.c:2597   s5l.ata_irq |= 0x04u;   /* read sector boundary */
+firmware/runner/s5l8702.c:2598   ata_update_irq();
+firmware/runner/s5l8702.c:2764   s5l.ata_irq |= 0x04u;   /* write sector boundary */
+```
+
+`tools/test-classic-disk` and `tools/test-classic-ui` exercise that path in
+`tools/test-all`, and the new counter is asserted by
+`firmware/poc/tests/test-s5l8702.c` (a write and a read of `0x38400000` each
+move `s5l8702_usb_window_accesses()` by one). That test cannot run on this host
+(`mmap IRAM0_HI: Operation not permitted`, the documented `vm.mmap_min_addr`
+limit), so the assertion is compiled but unexecuted here; the boot line above is
+the measurement that exercised it in practice.
+
+
 ## 1. The panic: what is known, and what it is not
 
 The player ran `runner-y2 /data/podium/guest/classic/reprise.bin` and the panel

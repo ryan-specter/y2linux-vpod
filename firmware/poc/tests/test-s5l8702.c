@@ -85,6 +85,30 @@ int main(void) {
     struct arm_cpu cpu;
     memset(&cpu, 0, sizeof cpu);
     assert(s5l8702_cp15_op(NULL, &cpu, 0xee100f10u) == 1 && cpu.r[0] == 0x41069265u);
+
+    /* 2a. A refused guest access must leave the ARM926 fault state where the
+     * guest reads it: DFAR at CP15 c6,c0 and DFSR at c5,c0. The retail body
+     * aborts at `ldr r1,[r1,#40]` with r1=0, so the address its panic screen has
+     * to print is 0x28; DFSR bit 11 (WnR) must follow the access direction. */
+    {
+        struct arm_cpu fc = {0};
+        uint32_t v = 0, refused = 0;
+        /* The address the retail body's panic would report if the machine
+         * refused its null read, then two windows known to be holes. Page 0 is
+         * served on this host, so it is a candidate, not an assumption. */
+        static const uint32_t cand[] = {0x28u, 0x3CA00000u, 0x3F000000u, 0x20000000u};
+        for (unsigned i = 0; i < sizeof cand / sizeof cand[0] && !refused; i++)
+            if (s5l8702_mem_read(cand[i], 4, &v) != 0) refused = cand[i];
+        assert(refused != 0);                                   /* something is refused */
+        assert(s5l8702_cp15_op(NULL, &fc, 0xee106f10u) == 1);   /* MRC p15,0,r0,c6,c0,0 */
+        assert(fc.r[0] == refused);                             /* DFAR is the address */
+        assert(s5l8702_cp15_op(NULL, &fc, 0xee105f10u) == 1);   /* MRC p15,0,r0,c5,c0,0 */
+        assert(fc.r[0] == 0x00000005u);                         /* translation fault, read */
+        assert(s5l8702_mem_write(refused, 4, 1) != 0);          /* refused write */
+        assert(s5l8702_cp15_op(NULL, &fc, 0xee105f10u) == 1 && fc.r[0] == 0x00000805u);
+        printf("s5l8702: data abort reports DFAR %08x, DFSR 0x5 (read) and 0x805 (write)\n",
+               refused);
+    }
     assert(s5l8702_cp15_op(NULL, &cpu, 0xee070f90u) == 1 && s5l8702_sleeping() == 1);
     cpu.cpsr = 0;
     assert(s5l8702_cp15_op(NULL, &cpu, 0xee17ff7au) == 1 && (cpu.cpsr & ARM_CPSR_Z));
@@ -675,5 +699,17 @@ int main(void) {
     assert(memcmp(ro_r, ro_w, sizeof ro_w) == 0);             /* session reads back overlay */
 
     puts("s5l8702 unit tests: PASS");
+    /* The device-controller window counter is the only evidence that tells a
+     * guest which never started its USB stack from a model that stalled it, so
+     * it has to follow the bus. */
+    {
+        unsigned rd0 = s5l8702_usb_window_accesses(0);
+        unsigned wr0 = s5l8702_usb_window_accesses(1);
+
+        s5l8702_mem_write(0x38400000u, 4, 0x00000001u);
+        s5l8702_mem_read(0x38400000u, 4, &t_a);
+        assert(s5l8702_usb_window_accesses(1) == wr0 + 1);
+        assert(s5l8702_usb_window_accesses(0) == rd0 + 1);
+    }
     return 0;
 }
