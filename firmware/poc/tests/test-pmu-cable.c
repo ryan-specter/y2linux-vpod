@@ -39,6 +39,11 @@ int main(void) {
     stored[0x55] = 0xaa;
     assert(pmu_read_value(0x55, 1, stored) == 0xaa);
     assert(stored[0x4b] == 0x03);             /* unrelated read wrote nothing */
+    /* The latch action: set on the rising edge, kept when the cable leaves. */
+    assert(pmu_latch_next(0x00, 0, 0) == 0x00);
+    assert(pmu_latch_next(0x00, 0, 1) == 0x10);
+    assert(pmu_latch_next(0x10, 1, 0) == 0x10);
+    assert(pmu_latch_next(0x10, 1, 1) == 0x10);
     puts("pmu cable contract: ok");
     return 0;
 }

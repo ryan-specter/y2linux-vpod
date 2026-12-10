@@ -809,14 +809,14 @@ static void peripheral_reset(void) {
     /* Positive control for the trace: the value the launcher set is visible
      * here, so a run without trace lines proves the guest did not read the
      * PMU, not that the environment failed to arrive. */
-    fprintf(stderr, "s5l8702: pmu trace %s (PMU_TRACE)\n",
-            getenv("PMU_TRACE") ? "on" : "off");
+    fprintf(stderr, "s5l8702: pmu trace %s (PMU_TRACE) build %s\n",
+            getenv("PMU_TRACE") ? "on" : "off", PODIUM_BUILD_NOTE);
     /* A cable already on the connector at power-on leaves EXT2ON2R latched,
      * as the chip does, and the guest finds it set at boot. This does not by
      * itself explain the 0x22003b70 wfi park: a build without it and a build
      * with it both park, on the same disk. */
     pmu_cable_state = pmu_vbus();
-    if (pmu_cable_state) s5l.pmu[0x03] |= pmu_int3_edge();
+    s5l.pmu[0x03] = pmu_latch_next(s5l.pmu[0x03], 0, pmu_cable_state);
     fprintf(stderr, "pmu reset: 4b=%02x 12=%02x 03=%02x\n",
             s5l.pmu[0x4b], pmu_oocstat(pmu_cable_state), s5l.pmu[0x03]);
     s5l.pmu[0x28] = 0x20u;               /* initial panel brightness */
@@ -2222,8 +2222,8 @@ static int pmu_vbus(void) {
  * latches it: the guest's power task turns that bit into usb_insert_int(). */
 static void pmu_cable_edge(void) {
     int live = pmu_vbus();
-    if (pmu_cable_state >= 0 && live && !pmu_cable_state)
-        s5l.pmu[0x03] |= pmu_int3_edge();
+    if (pmu_cable_state >= 0)
+        s5l.pmu[0x03] = pmu_latch_next(s5l.pmu[0x03], pmu_cable_state, live);
     if (live != pmu_cable_state) {
         s5l.pmu[0x4b] = pmu_mbcs1(live);   /* the edge refreshes the stored byte */
         /* One sample per change, 0x4b before 0x12, the order the guest asks. */
@@ -2233,6 +2233,12 @@ static void pmu_cable_edge(void) {
     }
     pmu_cable_state = live;
 }
+
+/* The commit this binary was built from, printed with the trace control so the
+ * evidence file names its own source. */
+#ifndef PODIUM_BUILD_NOTE
+#define PODIUM_BUILD_NOTE "unknown"
+#endif
 
 /* Called from housekeeping: the cable can change while the guest is idle,
  * and a later read must find the value the chip would have latched. */

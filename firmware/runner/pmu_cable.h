@@ -40,4 +40,9 @@ static inline uint8_t pmu_int3_edge(void) { return 0x10u; }
 static inline uint8_t pmu_read_value(uint8_t reg, int vbus, const uint8_t *stored) {
     return reg == 0x12u ? pmu_oocstat(vbus) : stored[reg];
 }
+/* The latch after one level sample: a 0-to-1 change adds EXT2ON2R, an unplug
+ * keeps it (the PCF50635 latch is not cleared by the cable going away). */
+static inline uint8_t pmu_latch_next(uint8_t int3, int prev, int now) {
+    return (prev == 0 && now) ? (uint8_t)(int3 | pmu_int3_edge()) : int3;
+}
 #endif
