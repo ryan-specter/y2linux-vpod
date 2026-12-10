@@ -663,3 +663,33 @@ The gate is therefore in `0x080a7c14` itself, which is entered by event type
 position `+0x24`, byte `+0x44` (state 0..3) and the `+0x0c`/`+0x10` pair as an
 accumulator: `r6 = pos * [0x0c] + [lr] + ([0x10] >> 2)`, with `+0x48..+0x60`
 holding the threshold table. Decoding that table is the next step.
+
+## USB passthrough (pass 9, newest)
+
+Measured on this computer with the Y2 attached:
+
+- `usb/host-side.txt`: the host lists `05ac:1261 Apple, Inc. iPod Classic`
+  with a block device `sdb` of 0 B. That identity is `podium-usbd`'s own disk
+  fallback; no guest media is behind it, so nothing can be mounted.
+- `usb/bridge-waiting.txt`: `podium-usbd` opened the UDC, saw the cable and
+  waited for the guest's `USBCMD.RUN`; after 20 s it logged that the computer
+  cannot enumerate.
+- `usb/guest-run.txt`: the reprise guest booted to its menu (`presents 10`)
+  and kept drawing for the whole run. `usb/guest-menu-with-cable.png` is that
+  menu with the cable in; no USB screen appeared.
+
+Two model gaps were found and fixed in `firmware/runner/s5l8702.c`, both
+hardware facts the 5G model already had and this one did not: `OOCSTAT` (0x12)
+now carries `EXTON2` (bit 2) while external power is present, and `INT3`
+(0x03) carries `EXT2ON2R` (bit 4) when a cable is in at boot. After both,
+the measured result was unchanged: the guest still sends no `USBCMD.RUN`.
+
+So the gating step is the guest's own power/USB application stage: it does not
+act on the cable report, which is the same wall the retail body hits, not a
+podcast-facing model gap. Next step is to trace the guest's reads of 0x12/0x03
+to see whether its power task polls them at all, and only then to decide which
+interrupt line the model must raise.
+
+The Wi-Fi password field masks what it holds: `wifi-password-dots.png` shows
+`**` for two typed characters. Both pods passed: the radio binary is deployed
+and the field dots as intended; the USB screen is still not captured.
