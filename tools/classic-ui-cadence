@@ -1,0 +1,112 @@
+#!/bin/sh
+# classic-ui-cadence: measure the production Classic machine's sustained frame
+# cadence, not only its first frame.
+#
+# tools/test-classic-ui asks the runner to stop after one frame
+# (VPOD_EXIT_AFTER_FRAME=1), so its "1 frames, 0.0 fps" says nothing about
+# cadence: fps is (frames-1)/sum(gaps), which is 0.0 for a single frame. This
+# script boots the same production machine, publishes into the same frame pipe
+# and reads N frames with no stop-after-frame, so the number it prints is the
+# guest's own rate.
+#
+# Usage: tools/classic-ui-cadence [frames] [timeout_seconds]
+#   FRAME_WINDOW_INSNS=...  stop the guest after that many instructions
+#   CADENCE_KEEP=DIR        keep the log and the capture output there
+# Exit: 0 when at least two frames arrived and the rate was measured, 1 when
+# the stream stopped early (which is the defect this tool exists to find).
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cache="$root/firmware/.cache/classic/qemu"
+body="$cache/reprise.body"
+firmware="$cache/Firmware-38.9.0.5"
+frames=${1:-40}
+timeout_s=${2:-300}
+cc=${CC:-cc}
+tmp=$(mktemp -d)
+keep=${CADENCE_KEEP:-}
+cleanup() {
+    if [ -n "$keep" ]; then
+        mkdir -p "$keep"
+        cp "$tmp"/runner.log "$tmp"/capture.log "$tmp"/frames.json "$keep"/ 2>/dev/null || true
+    fi
+    rm -rf "$tmp"
+}
+trap cleanup EXIT INT TERM
+
+for f in "$body" "$firmware"; do
+    if [ ! -f "$f" ]; then
+        echo "SKIP: classic-ui-cadence needs $f (the shipped Classic artifacts)"
+        exit 0
+    fi
+done
+
+# The file list is tools/build-poc.sh's runner-y2 target, the machine the
+# player runs.
+(cd "$root/firmware/runner" &&
+    "$cc" -O2 -g -std=gnu99 -D_FILE_OFFSET_BITS=64 -I. \
+        acc.c armemu.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c \
+        dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c \
+        dev_usb.c disk_extent.c dock.c dram_backing.c frameout.c hle.c \
+        hostprof.c image_patch.c interp.c jit.c machine.c main.c media.c \
+        privtrap.c pv.c rb_root.c s5l8702.c usb_bridge.c usb_classic.c \
+        vcpu.c vdisk.c video.c \
+        -lpthread -o "$tmp/runner-host") ||
+    { echo "FAIL: the host build of the production machine failed"; exit 1; }
+
+python3 "$root/tools/make-firmware-disk.py" "$tmp/disk.img" \
+    --rvx "$root/firmware/guest/classic-2.0.5/extensions" >"$tmp/disk.log" 2>&1 ||
+    { cat "$tmp/disk.log"; echo "FAIL: the firmware disk did not build"; exit 1; }
+
+# The capture runs until the requested count or until the stream goes idle.
+# An idle end is not a defect: the guest stops presenting when its screen is
+# static and no input arrives, so this tool judges the rate it measured over
+# what did arrive, not the count it asked for.
+fifo="$tmp/frames.fifo"
+(
+    "$root/tools/frame-capture" read "$fifo" --frames "$frames" \
+        --timeout 8 --out "$tmp/frames" --json "$tmp/frames.json" \
+        >"$tmp/capture.log" 2>&1
+    echo $? >"$tmp/capture.status"
+) &
+capture=$!
+sleep 0.5
+
+# No VPOD_EXIT_AFTER_FRAME: the machine keeps running so the guest can present
+# again. The instruction window is the only bound, and it is a stop, never a
+# budget raised to unlock traffic.
+RUNNER_TMP="$tmp/" VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=96 \
+    VPOD_MAX_INSNS="${FRAME_WINDOW_INSNS:-3000000000}" \
+    timeout "$((timeout_s + 30))" "$tmp/runner-host" "$body" "$tmp/disk.img" \
+    >"$tmp/runner.log" 2>&1 &
+runner=$!
+wait "$capture" || true
+capture_status=$(cat "$tmp/capture.status" 2>/dev/null || echo 1)
+# The capture owns the measurement; stop the machine rather than wait it out.
+kill "$runner" 2>/dev/null || true
+wait "$runner" 2>/dev/null || true
+
+cat "$tmp/capture.log" 2>/dev/null || true
+grep -E "first frame presented|frames presented|present" "$tmp/runner.log" | tail -3 || true
+got=$(python3 - "$tmp/frames.json" <<'PY'
+import json, sys
+try:
+    j = json.load(open(sys.argv[1]))
+except Exception:
+    print("0 0 0 0"); raise SystemExit(0)
+fps = j.get("fps")
+print(j.get("frames", 0), "n/a" if fps is None else f"{fps:.1f}",
+      f"{j.get('p95_ms', 0.0):.1f}", j.get("min_colours") or 0)
+PY
+)
+set -- $got
+if [ "${1:-0}" -lt 2 ] || [ "${2:-n/a}" = "n/a" ]; then
+    tail -20 "$tmp/runner.log"
+    echo "FAIL: the production machine presented fewer than two frames, so no rate exists"
+    exit 1
+fi
+echo "classic-ui-cadence: $1 frames at $2 fps, p95 $3 ms, $4 colours (requested $frames)"
+if [ -f "$tmp/capture.status" ] && [ "$(cat "$tmp/capture.status")" -ne 0 ]; then
+    echo "classic-ui-cadence: the stream then went idle or the guest hibernated; rate is measured over the $1 frames above"
+fi
+echo "classic-ui-cadence: PASS"

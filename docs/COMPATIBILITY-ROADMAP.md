@@ -1426,6 +1426,38 @@ file, polls no display register, and spends the window in an idle dispatch loop
 while one task retries a wait on event 0x46. Nothing is missing from
 `classic-disk.img` in this window: the OS never asks it for anything.
 
+**Note, 2026-12-11:** the standalone `classic.c` model this section measures was
+removed from the tree, so these numbers are a record of that model and not a
+description of the runner the player uses. The ATA contract they depend on
+survives in `s5l8702.c`, which re-arms the sector interrupt on both the read and
+the write path (`s5l.ata_irq |= 0x04u; ata_update_irq();`) and raises the line
+through `vic_raise(0, IRQ_ATA, ...)`.
+
+**Correction, 2026-12-11: event 0x46 is posted, and the poster is the kernel.**
+The paragraph above reads a wait with no matching signal at the user-level
+signal thunk as a semaphore nothing posts. That reading is wrong, and the
+return code says so. `VPOD_SAMPLE=0x0804ba88@120000000` samples the
+instruction after the wait thunk inside the wrapper, so `r0` there is the
+wait's own result:
+
+```
+sample pc 0x0804ba88 insn 145458928 r0 00000005 r1 000002c1
+sample pc 0x0804ba88 insn 149084337 r0 00000000 r1 00000169
+sample pc 0x0804ba88 insn 149106223 r0 00000000 r1 00000129
+sample pc 0x0804ba88 insn 160984111 r0 00000005 r1 00000129
+```
+
+`r0 = 5` is the wrapper's own timeout code (`cmp r0,#5` after the thunk) and
+`r0 = 0` is a posted wait. So event 0x46 is both posted and timed out, and
+`VPOD_COUNT_PC=0x80a9cb0:109000000` counts **21** entries of the waiter after
+the display init: the task runs, waits and runs again; it is not parked.
+
+The post does not pass through `0x0802CFA8`. `VPOD_EVENT_TRACE` watches that
+one thunk, so a release made inside the kernel's timer-expiry path - the IRAM
+timer dispatch that the same window services 2,398 times - is invisible to it.
+A wait that ends in `r0 = 0` is the proof that a producer ran; the missing
+signal row is an instrument limit, not a guest defect.
+
 **Scope of this section: the standalone `classic.c` model.** The product path
 is a different machine, and it does paint: `tools/test-classic-ui` (production
 `s5l8702.c` plus `machine.c`, host build, firmware disk) reports a real first
@@ -1437,6 +1469,38 @@ test-classic-ui: first frame at 843071637 instructions, 339 sampled colours
 test-classic-ui: 406 exact colours; first 20: #ffffff #525d62 #5a656a ...
 test-classic-ui: PASS
 ```
+
+### The production cadence, measured: 8 frames at 53-61 fps (2026-12-11)
+
+The "1 frames, 0.0 fps" in the report above is the harness, not the machine.
+`tools/test-classic-ui` passes `--frames 1` to `tools/frame-capture` and sets
+`VPOD_EXIT_AFTER_FRAME=1`, so the capture stops at the first frame and the
+rate is `(frames-1)/sum(gaps)` = 0 over no gaps. Two frames were never asked
+for, so nothing was ever measured.
+
+`tools/classic-ui-cadence` boots the same production machine, publishes into
+the same pipe and asks for 240 frames with an 8 s idle timeout, with no
+stop-after-frame. Two runs:
+
+```
+frame-capture: 8 frames, 61.3 fps, p95 16.6 ms, max 19.5 ms   ("min_colours": 329)
+frame-capture: 8 frames, 53.3 fps, p95 18.9 ms, max 19.0 ms   (332 colours)
+classic-ui-cadence: PASS
+```
+
+Same machine line, both runs: `presents 8`, `interp=1031105471`, and then
+`of it asleep 1889 ms` of a 2 s window with `wfi` set and `runner:
+hibernated`. So the guest draws a burst of eight 320x240 frames at 53-61 fps,
+then has a static screen with no input and sleeps in WFI - which is the
+correct behaviour of a menu that is not animating, and the reason a longer
+capture ends with an idle stream rather than a stall.
+
+**The instrument fix that made the difference:** `tools/frame-capture` no
+longer prints `0.0 fps` for a one-frame stream. It prints `fps n/a (one
+frame)` and writes `"fps": null`, because one frame has no interval and
+therefore no rate; `firmware/poc/tests/test-frame-capture-fps.sh` proves both
+cases on a synthetic pipe (one frame -> null, two frames -> a positive rate),
+and `tools/classic-ui-cadence` fails only when fewer than two frames arrive.
 
 So the pipeline layer does produce 320x240 pixels once the frame path is
 modelled on the machine the product boots, and the six geometry words are

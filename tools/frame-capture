@@ -71,8 +71,11 @@ def colors(rgb565: bytes) -> int:
 
 
 def interval_stats(stamps: list[float]) -> dict:
+    # A single frame has no interval, so it has no rate either. Reporting 0.0
+    # made a one-frame capture read as "the machine presents at 0 fps" when it
+    # only says the capture stopped after one frame; None says that instead.
     if len(stamps) < 2:
-        return {"frames": len(stamps), "fps": 0.0, "p95_ms": 0.0, "max_ms": 0.0}
+        return {"frames": len(stamps), "fps": None, "p95_ms": 0.0, "max_ms": 0.0}
     gaps = [b - a for a, b in zip(stamps, stamps[1:])]
     ordered = sorted(gaps)
     p95 = ordered[int(0.95 * (len(ordered) - 1))]
@@ -164,7 +167,8 @@ def read_stream(args: argparse.Namespace) -> int:
     stats = interval_stats(stamps)
     stats["last_sequence"] = seq_last
     stats["min_colours"] = min_colors
-    print(f"frame-capture: {stats['frames']} frames, {stats['fps']:.1f} fps, "
+    rate = "fps n/a (one frame)" if stats["fps"] is None else f"{stats['fps']:.1f} fps"
+    print(f"frame-capture: {stats['frames']} frames, {rate}, "
           f"p95 {stats['p95_ms']:.1f} ms, max {stats['max_ms']:.1f} ms")
     if args.json:
         Path(args.json).write_text(json.dumps(stats, indent=2) + "\n")

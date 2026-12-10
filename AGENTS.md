@@ -245,6 +245,29 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-11 (cable path) Buffy (host only; **nothing deployed, no player
+  contact**): **retail arms pin 14, drops bit 3 itself, and its external handler
+  has no consumer; the starvation hypothesis is refuted. Rockbox reaches USB by
+  reading the power chip once, which retail never does.**
+  **Instruction level:** the enable write at `0x083620a8` has `r1 0x4000`,
+  `r2 0x0e` (pin 14), `r3 3`, `lr 0x08362080`; it stores `0x4008` only because
+  the store is a read-modify-write over a bit the firmware had armed earlier.
+  The register ends at `0x4000`: bit 3 is dropped by the firmware's own code.
+  **Correction:** `0x08389A04` (the word paired with `USBPowerSense`) **is
+  code** - `e92d4010 push {r4,lr}`. The old "not a code entry" claim came from
+  executing the address instead of reading it, and is withdrawn.
+  **Handler table:** `0x089d3000` is already populated at 5.2 M instructions
+  (seven entries, 0x1c apart, members above the image at `0x08a6xxxx`), so it is
+  not read before it is filled; the members' targets read zero.
+  **Rockbox vs retail, same model today:** Rockbox `oocstat 1/0`, `mbcs1 1/0`,
+  core claimed 1, 11 of 11, 172 descriptor bytes; retail `0/0`, `0/0`, claimed
+  0, 0 of 11, 0 USB window accesses. Rockbox gets USB by reading the chip once
+  at init, not by the interrupt.
+  **Starvation verdict: not supported** - `0x0814b1a0` has **0 entries in 60 M**
+  and a 120 M run ends at `0x081e4090`, so that loop is not running while the
+  pin fires. The evidence supports "delivered to a handler with no consumer".
+  **Checks:** `tools/test-vpod-classic.sh` PASS, `tools/hwmap check` agrees,
+  `tools/build-poc.sh` exit 0. Full write-up: `docs/RETAIL-CABLE-PATH.md`.
 - 2026-12-11 (handler followed) Buffy (host only; **nothing deployed, no player
   contact**): **the external pin is serviced by the firmware and the firmware
   still never reads the power chip, so the remaining gap is inside the firmware,
@@ -276,6 +299,60 @@ what it measured.
   measured usage, not a heap descriptor.
   **Checks:** `tools/test-vpod-classic.sh` PASS, `tools/hwmap check` 164 rows,
   `tools/build-poc.sh` exit 0, all after the last edit.
+- 2026-12-11 (cadence + event 0x46) Buffy (host only; **nothing deployed, no
+  player contact**): **the two "live defects" from the last pass are both
+  instrument readings, and the production machine draws 8 frames at 53-61 fps.**
+  **Event 0x46 is posted.** `VPOD_SAMPLE=0x0804ba88@120000000` samples the
+  instruction after the wait thunk inside the wrapper, so `r0` is the wait's
+  result: `insn 145458928 r0 00000005 r1 000002c1`, `insn 149084337 r0 00000000
+  r1 00000169`, `insn 149106223 r0 00000000 r1 00000129`, `insn 160984111
+  r0 00000005 r1 00000129`. `r0 = 5` is the wrapper's timeout code and `r0 = 0`
+  is a posted wait, so the semaphore is **both posted and timed out**, and
+  `VPOD_COUNT_PC=0x80a9cb0:109000000` counts **21** entries of the waiter: the
+  task runs, waits and runs again. The post never passes through `0x0802CFA8`,
+  which is the only thunk `VPOD_EVENT_TRACE` watches, so a release from the
+  kernel's timer-expiry path (the IRAM dispatch serviced 2,398 times in the same
+  window) is invisible to it. The earlier "no producer ever posts it" is
+  superseded; the missing signal row is an instrument limit, not a guest defect.
+  **The production cadence is real.** `tools/test-classic-ui` prints
+  `1 frames, 0.0 fps` because it asks for `--frames 1` and sets
+  `VPOD_EXIT_AFTER_FRAME=1`, and `fps = (frames-1)/sum(gaps)`. The new
+  `tools/classic-ui-cadence` boots the same machine with no stop-after-frame and
+  asks for 240 frames: `8 frames, 61.3 fps, p95 16.6 ms, max 19.5 ms`
+  (`min_colours 329`) and, on a second run, `8 frames, 53.3 fps, p95 18.9 ms,
+  max 19.0 ms` (332 colours), both `presents 8`, `interp=1031105471`, then
+  `of it asleep 1889 ms`, `wfi`, `runner: hibernated`. So the guest draws eight
+  320x240 frames at 53-61 fps and then sleeps with a static screen - correct
+  behaviour, not a stall.
+  **Instrument fixed:** `tools/frame-capture` no longer prints `0.0 fps` for one
+  frame; it prints `fps n/a (one frame)` and writes `"fps": null`, because one
+  frame has no interval. `firmware/poc/tests/test-frame-capture-fps.sh` proves
+  both cases on a synthetic pipe (`one frame -> fps None, two frames -> 363.5
+  fps`).
+  **Invariants, re-quoted on a disk built by `tools/make-firmware-disk.py`
+  (not the drifting cache):** sector-0 read `sample pc 0x0827a224 r0 00000000
+  r2 00000040 r3 00000200` at insns 24,740,671 / 25,156,398 / 25,475,434 /
+  26,397,599 - never `0x59`; `0x80a91b0` returns **0** at `0x080bba68`, insn
+  46,980,748; `0x806ec1c` returns **0** at `0x080bba94`, insn 50,236,323;
+  `disk live 968 of 968`; `guest ata commands 252`; panel **3 commands / 8 pixel
+  writes**; builder lines `image directory block 68 (ATA LBA 544)`, `data volume
+  block 23436 (ATA LBA 187488)`, `extensions 11 .rvx in /Reprise/Extensions`.
+  **`classic.c` is gone from HEAD.** A concurrent commit removed the duplicate
+  model, so `HEAD:firmware/runner/classic.c` does not exist and the three
+  `ata_irq_set(c)` sites cannot be re-quoted there. The contract is intact in
+  the model the player runs: `s5l8702.c` re-arms the sector interrupt on both
+  paths - `if (!(s5l.ata_reg[0x74 / 4] & 2u)) { s5l.ata_irq |= 0x04u;
+  ata_update_irq(); }` at the read sector boundary and again at the write sector
+  boundary - and `ata_update_irq()` drives `vic_raise(0, IRQ_ATA, ...)`. Every
+  measurement in this entry was taken with a runner built from the removed
+  source before it went; the numbers are a record, not a claim about today's
+  tree. What the tree keeps from this pass is the cadence tool, the fps fix and
+  its test.
+  **Checks:** `test-all --device off` **65 passed / 1 failed** (only
+  `test-s5l8702`, the documented mmap host limit), with `test-classic-capture`,
+  `test-classic-disk`, `test-classic-ui` and the new `test-frame-capture-fps`
+  all PASS; `tools/classic-inputs` **14 ok**; ARM link PASS. Mass storage
+  unchanged: `usb window accesses 0`, so the **0 of 11** statement stands.
 - 2026-12-11 (EIC live) Buffy (host only; **nothing deployed, no player contact**):
   **the machine now drives the pin the retail firmware armed, and the firmware
   services it.** The external interrupt controller was a plain register file;
