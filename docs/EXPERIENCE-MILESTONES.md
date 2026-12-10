@@ -17,8 +17,9 @@ through it. Measured 2026-12-10:
 
 | What | Number | How |
 | --- | --- | --- |
-| Player, retrofit body | 520,949,486 guest instructions in 183,409 ms, 42 presents | `/data/podium/run/runner.log`, `interp=` and `gt=` fields |
-| Player, `native 0`, JIT counters frozen | the JIT emits host x86-64 only, so an ARMv7 player interprets everything | `firmware/runner/jit.c` (`jit_init`) declines on the target |
+| Player, reprise body | 520,949,486 guest instructions in 183,409 ms (2.84 M per second), 42 presents | `/data/podium/run/runner.log`, `interp=` and `gt=` fields |
+| Player CPU | Cortex-A7, ARMv7-A rev 3, Thumb-2, VFPv4, NEON | `/proc/cpuinfo` on the player, `CPU part 0xc07` |
+| Player, the JIT | **on** (`cpu: JIT on`): 12,511 translated blocks, 5,854,193 block entries and 53.2 M memory operations inside translated code in that session; one trap costs 5,949 ns | `/data/podium/run/runner.log`, the `jit=` and `jit: step/read/write` fields |
 | Host, interpreter, guest RAM on the heap | 427, 452, 426 ms per 20 M instructions | `NOJIT=1 VPOD_NO_DIRECT=1`, three runs |
 | Host, interpreter, guest RAM at its own address | **238, 237, 241 ms** per 20 M instructions (**1.8×**) | `NOJIT=1`, `classic_map_dram` in `firmware/runner/classic.c`, three runs |
 | With instruction fetch also direct | 246 ms in one run | measured, then reverted: it bypassed the fetch instruments, and the suite reported 0 image pages |
@@ -36,11 +37,38 @@ address is taken falls back to the heap and behaves exactly as before. The
 project suite passes with it: `tools/test-vpod-classic.sh` → device self-test
 **PASS (99 checks)**, no FAIL line.
 
-**Next step here:** an ARMv7 translation cache, the same structure as the host
-one (direct-mapped blocks, epoch check, chained static exits), gated by a
-differential run: same image, same instruction budget, compare a digest of
-guest DRAM. Nothing below is worth tuning before that, and no row below claims a
-frame rate until it lands.
+## No JIT is needed
+
+The guest is an ARM926EJ-S and the player's core is a Cortex-A7
+(`docs/CLASSIC-6G.md` line 22 for the guest, `/proc/cpuinfo` `CPU part 0xc07`
+for the core), so the guest's user-mode code runs on the player as written. The
+exceptions are narrow and known: privileged code (CP15, cache maintenance,
+exception entry) must always be trapped, and a trap layer also has to answer for
+anything the newer core refuses, such as a v5 `SWP` under the multiprocessing
+extension. A JIT is therefore not the road to speed. The road is the one the
+Video machine already takes: `firmware/runner/cpu.c` runs guest code **natively
+in this process** and traps
+only what the host cannot do: a device-register access (SIGSEGV, SIGBUS), a
+privileged instruction or semihosting call (SIGILL, the loader having replaced
+each with a trap word), and a 1 ms timer tick for interrupts.
+
+The JIT in `firmware/runner/jit.c` exists because the runner may interpret
+instead, and it is not an x86-64 translator: `jit.h` line 1 says "ARM host
+only" and `jit.c` emits ARM words (`emit()`, `0xe92d4ff8` = `push {r3-r11,
+lr}`). On the player it is on and busy. What it cannot do is remove the
+translation step, and the counters show that speed has not come from it: the
+interpreter still advances 2.84 M guest instructions per second in the same
+session the JIT ran.
+
+**Next step here:** move the Classic machine onto `cpu.c`'s execution model
+instead of writing an ARM translation cache. `classic_map_dram()` above is
+already the memory half: guest data at the address the guest uses, so a guest
+access is a host access. The missing half is the trap: leave the device windows
+out of guest DRAM, decode the faulting access, and hand it to the same `dev_*`
+handlers. `cpu.c` is the worked example, and the measured 5,949 ns trap cost
+bounds how many device accesses per second the player can take. Gate it with a
+differential run against the interpreter: same image, same instruction budget,
+digest of guest DRAM.
 
 ## The rows
 
@@ -59,7 +87,8 @@ frame rate until it lands.
 
 ## The order
 
-1. **Guest speed** (the ARMv7 cache). Every other row is felt through it.
+1. **Guest speed** (native execution in the Classic machine, not a translation
+   cache). Every other row is felt through it.
 2. **The disk handoff**, so the retail body can load its resource volume and
    reach its own screens. That is the same work as the retail menu row.
 3. **Name the guest's entry points** for slideshow, games and Cover Flow by

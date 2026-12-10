@@ -510,27 +510,82 @@ interp=520949486  gt=183409ms  jit=1152698/26154/10/0/116  native 0  presents 42
 - The guest runs **520 M interpreted instructions in 183 s**, about
   **2.8 M guest instructions per second**, while the panel has presented 42
   frames in that time.
-- `native 0` and the frozen `jit=` counters mean **the JIT is not running on the
-  device at all**. `firmware/runner/jit.c` emits **x86-64** host code; the Y2 is
-  32-bit ARMv7, so `jit_init()` declines and the whole guest falls back to the
-  interpreter.
 - A 100 MHz iPod Classic executes in the tens of millions of instructions per
-  second. To match the device's own feel the layer needs roughly a 20–30×
-  improvement, and no amount of tuning the interpreter reaches that.
+  second, so the layer is roughly 20-30x short of the device's own feel.
 
-So the performance answer is a **JIT for ARMv7 with Thumb-2**, reusing the
-structure the x86-64 one already has: a direct-mapped block table, an epoch
-check per block, chained static exits, an indirect-branch cache, and the same
-exit protocol (`EXIT_COUNT`, interworking, link requests). The host register
-plan has to change (ARM has 16 registers, not 16 GPRs plus a flags register),
-which is the real work.
+### Correction: "the JIT is not running" was a misread of the status line
 
-**The owner's reports confirm this is firmware-neutral.** Navigation is reported
-slow in RevisionOS, Rockbox *and* PodBox, not only RepriseOS. Those three share
-nothing but this layer, and the layer interprets every instruction on the device,
-so a per-firmware explanation is ruled out by the report itself. It also means
-the ARMv7 JIT is the one change that is felt in every guest, which is why it
-sits above everything else in the order of work below.
+An earlier revision of this section concluded that `jit.c` emits x86-64 only, so
+`jit_init()` declines on the Y2 and everything falls back to the interpreter, and
+that the fix was therefore to write an ARMv7 JIT. **That is wrong on three
+counts**, and the owner's question ("do we even need a JIT if those instructions
+are natively compatible with our ARMv7 SoC") is the right one.
+
+Read against `cpu.c`'s own format string (the second `fprintf` at `cpu.c:652`):
+
+- **`native` is not a native-execution flag.** It prints `g_n_native_cop`,
+  declared at `cpu.c:357` as "switches to the native COP" — how often the second
+  core ran natively while the CPU was parked. `native 0` says the COP never took
+  over; it says nothing about the CPU.
+- **The JIT is live on the device.** `jit=` prints
+  `jit_n_blocks/jit_n_translated/jit_n_flushes/jit_n_stale/jit_n_collide`, so the
+  recorded `1152698/26154/10/0/116` is 26,154 blocks translated and 1.15 M block
+  entries. Those are not frozen counters.
+- **`jit.c` is compiled into the device runner.** `tools/build-poc.sh` builds
+  `runner-y2` from `... cpu.c ... interp.c jit.c machine.c main.c ... pv.c ...
+  s5l8702.c ... vcpu.c ...` with `-mcpu=cortex-a7 -marm`. The host-only
+  `classic.c` model is built separately, from just `interp.c`, `vcpu.c`,
+  `armemu.c` and `privtrap.c` — that one *is* an interpreter, and it is the
+  analysis model, not what the player runs.
+
+**The guest already executes natively on the Cortex-A7, by design.** `cpu.c:3`:
+"The guest (ARMv4T/ARMv5 firmware) runs natively in this user-mode process."
+`vcpu.h:3` says the same. The pieces that make it possible are all in the tree:
+
+- `privtrap.c` rewrites the instructions a user-mode process cannot execute —
+  `mrs`, `msr`, the exception returns (`ldm sp!, {..., pc}^`, `movs pc, lr`,
+  `subs pc, lr, #4/#8`) and the semihosting `svc` — into `UDF #imm16` words, so
+  they raise an undefined-instruction signal the handler services.
+- `vcpu.c` holds the privileged state those traps need: CPSR mode and control
+  bits, the banked registers for usr/fiq/irq/svc/abt/und, and the exception
+  vectors.
+- `pv.c` is the optimisation that follows from measuring it: "In native code each
+  MRS and MSR is a trap of about 24 us", so MRS/MSR pairs are replaced by native
+  stubs over a shadow word instead of trapping.
+
+So an ARMv7 JIT does not need writing, and writing one would have been weeks
+spent on a component that already exists in two forms.
+
+### What the number actually says, and the measurement that follows
+
+`interp=520949486` counts instructions that went through `g_n_interp` — neither
+run natively nor executed from a translated block. The open question is therefore
+**why so much execution lands in the interpreter instead of running natively**,
+and that is a measurement with instruments already in the tree, not a rewrite.
+
+Two candidates are already written down from earlier passes, both pointing at the
+cost of leaving and re-entering native code rather than at translation:
+
+- The guest interleaves device polling with its work, so a native run is cut
+  short constantly. `cpu.c:45` sets `RUNAHEAD_IDLE 1024`, "stop after this many
+  instructions that would run natively", and an earlier Rockbox measurement found
+  the guest "never takes RUNAHEAD_IDLE fast instructions in a row".
+- The per-check cost was profiled at roughly **2 us per 64-instruction check**,
+  split between the guest-clock read, `timers_tick`, `cop_slice` and
+  `deliver_irq`, with `cop_slice` the largest single item and the audio path never
+  using the COP at all.
+
+The next pass runs the Classic guest with `TICK_PROF=1` and reads the `prof:`
+line beside `g_n_trap`, `g_n_interp` and `jit_n_blocks`, which together say
+whether the time goes to traps, to interpretation, or to the handler. **Not
+verified in this pass:** nothing was executed here, so this correction rests on
+the build file, the format string and the source comments cited above, plus the
+status line recorded in the journal — not on a run.
+
+**The owner's reports stay firmware-neutral either way.** Navigation is slow in
+RevisionOS, Rockbox *and* PodBox, which share nothing but this layer, so no
+per-firmware explanation survives. Whatever is forcing interpretation is in the
+shared path, which is also why fixing it is felt in every guest.
 
 The pane backdrop flicker is a separate, smaller problem, and the owner's second
 report sharpens it: it flickers **white and black**, during navigation, in the
@@ -565,10 +620,14 @@ panel, PMU/I2C, timers, DMA and the watchdog are modelled well enough that a
 retail body paints and a Rockbox build enumerates and reads its disk. The next
 steps, in the order that unlocks the most:
 
-1. **A JIT that exists on the target.** ARMv7 JIT, with the interpreter kept as
-   the correctness reference and a differential run (same image, same budget,
-   compare guest memory hashes) as the gate. This is the single biggest win and
-   everything else is felt through it.
+1. **Find out why execution leaves native code.** Not a new JIT: native ARMv7
+   execution and a translator both already exist and both run on the device (see
+   the correction above). The work is to measure where the 520 M interpreted
+   instructions come from — trap cost, `RUNAHEAD_IDLE` being cut short by device
+   polling, or blocks the translator refuses — and to lengthen the native runs.
+   The interpreter stays the correctness reference, and a differential run (same
+   image, same budget, compare guest memory hashes) stays the gate. This is still
+   the single biggest win and everything else is felt through it.
 2. **A guest-additions channel that is optional by construction.** A block of
    service calls the guest can discover and use, and never needs: firmware that
    ignores it behaves exactly as on hardware. This is where a patch set for
