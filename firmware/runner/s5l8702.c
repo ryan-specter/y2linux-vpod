@@ -11,6 +11,13 @@
  * the runner sleep loop so idle power stays low and playback matches 44.1 kHz.
  */
 #define _GNU_SOURCE
+
+/* The commit this binary was built from, printed with the trace control so the
+ * evidence file names its own source. */
+#ifndef PODIUM_BUILD_NOTE
+#define PODIUM_BUILD_NOTE "unknown"
+#endif
+
 #include "pmu_cable.h"
 #include "s5l8702.h"
 #include "dev.h"
@@ -2233,12 +2240,6 @@ static void pmu_cable_edge(void) {
     }
     pmu_cable_state = live;
 }
-
-/* The commit this binary was built from, printed with the trace control so the
- * evidence file names its own source. */
-#ifndef PODIUM_BUILD_NOTE
-#define PODIUM_BUILD_NOTE "unknown"
-#endif
 
 /* Called from housekeeping: the cable can change while the guest is idle,
  * and a later read must find the value the chip would have latched. */

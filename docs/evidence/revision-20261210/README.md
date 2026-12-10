@@ -667,7 +667,11 @@ holding the threshold table. Decoding that table is the next step.
 ## USB: the cable trace on the current build (pass 14, newest)
 
 **The trace.** `usb/cable-edge-menu.txt` comes from a boot of the tree at commit
-`64f0950` (static ARM runner md5 `dc66b58b…`), started from a clean git archive.
+`14a905e`, built from a clean git archive (static ARM runner md5 `68f598bf…`).
+The binary prints its own commit in the trace control line
+(`pmu trace on (PMU_TRACE) build 14a905e`), so the file and the source cannot
+drift apart. A rebuild does not reproduce the md5 (the compiler seeds some of
+its output naming), which is why the commit, not the digest, is the identity.
 The cable was in from reset, out at 75 s and back at 95 s. The log is the
 runner's value-change trace, uncapped, with the build hash in its header:
 
