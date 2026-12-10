@@ -1,0 +1,121 @@
+# The RepriseOS boot panic on the player, and the road to a compatibility layer
+
+Status, 2026-12-10. This page records what was measured on the attached Y2, what
+that rules out, and the order of work that gets RepriseOS to a screen a tester
+can use. It separates the three questions the request mixes together: why the
+guest panics, why the panel is slow, and how the layer becomes more than an
+emulator.
+
+## 1. The panic: what is known, and what it is not
+
+The player ran `runner-y2 /data/podium/guest/classic/reprise.bin` and the panel
+showed the guest's own `OS PANIC / DATA ABORT` screen: PC `0817B444`,
+EXLR `0817B44C`, DFAR `00000000`, DFSR `00000000`, CPSR `60000013`. The capture
+is `evidence/reprise-panic-20261210/panic.png`, taken over Wi-Fi SSH from
+`/dev/fb0` without a device lock.
+
+Measured facts:
+
+- **The device image is our body behind a container header.** The player's
+  `reprise.bin` is 10,721,092 bytes and md5 `f544f524…`; its bytes from offset
+  `0x800` are byte-identical to the workstation's `qemu/reprise.body`
+  (10,719,044 bytes, md5 `cf03a063…`). The 0x800 bytes are the same header the
+  model already documents for this container, so the guest code under test on
+  the player and on the workstation is the same code.
+- **The faulting instruction is a genuine guest instruction, not a bad load
+  model.** `VPOD_STORE_WATCH=0x0817b444` shows the guest's own loader writing
+  the word there (from the IRAM block-copy routine at pc `0x22000198`), and the
+  image's own post-relocation copy of that site is
+  `ldr r1, [r1, #0x28]` followed by `bx r1`: an indirect call through a
+  structure field at `+0x28`. The `−0xaf98` relocation the guest performs at
+  boot lands the site on body `0x1863dc`, which holds exactly that pair.
+- **The pointer is code.** With the model's fault switch on
+  (`VPOD_ABORT=1`) the same body on the workstation raises one data abort:
+  `DFAR 0xea00002a`, `DFSR 0x00000005`, instruction `0xe5911028`, r1
+  `0xea000002`. `0xea000002` is an ARM `b` instruction word with bit 1 set, so
+  the guest read a code word where it expected an object pointer.
+- **The panel's numbers are the model's, not the guest's.** The device runner
+  that produced this screen does not fill `DFAR`/`DFSR`, which is why the panic
+  prints zeros. The model fix for that is in the tree
+  (`VPOD_ABORT`, section "The data abort names its fault"); it is off by
+  default because a hole in this machine's window map would then become a guest
+  crash.
+
+What this rules out: a load-model fault (same code both sides), a device window
+we do not serve (the run takes no other abort in 400 M instructions), and a
+model-side abort that invented the fault (the guest instruction itself loads
+from the address).
+
+What is not yet known: **which write left `0xea000002` in the object at
+`[object + 0x28]`**, and which structure that object is. Answering it needs the
+payload's patching engine decompiled (it is the code that writes guest text at
+boot) and one store watch on the pointer's source. That is the next experiment;
+it is not a guess this page will dress up as a fix.
+
+## 2. Why the panel is slow: measured, with the cause named
+
+From `/data/podium/run/runner.log` on the player (Linux 6.18.56, armv7l, four
+cores, CPU at 1.04 GHz):
+
+```
+interp=520949486  gt=183409ms  jit=1152698/26154/10/0/116  native 0  presents 42
+```
+
+- The guest runs **520 M interpreted instructions in 183 s**, about
+  **2.8 M guest instructions per second**, while the panel has presented 42
+  frames in that time.
+- `native 0` and the frozen `jit=` counters mean **the JIT is not running on the
+  device at all**. `firmware/runner/jit.c` emits **x86-64** host code; the Y2 is
+  32-bit ARMv7, so `jit_init()` declines and the whole guest falls back to the
+  interpreter.
+- A 100 MHz iPod Classic executes in the tens of millions of instructions per
+  second. To match the device's own feel the layer needs roughly a 20–30×
+  improvement, and no amount of tuning the interpreter reaches that.
+
+So the performance answer is a **JIT for ARMv7 with Thumb-2**, reusing the
+structure the x86-64 one already has: a direct-mapped block table, an epoch
+check per block, chained static exits, an indirect-branch cache, and the same
+exit protocol (`EXIT_COUNT`, interworking, link requests). The host register
+plan has to change (ARM has 16 registers, not 16 GPRs plus a flags register),
+which is the real work.
+
+The black flicker behind icons in the right-hand panes is a separate, smaller
+problem: it is a compositing bug in the front end, not guest throughput, and it
+is fixed by looking at the panes' clear-and-redraw order in the front end.
+
+## 3. From emulator to compatibility layer: the order of work
+
+The layer already does more than execute instructions: disk, USB device stack,
+panel, PMU/I2C, timers, DMA and the watchdog are modelled well enough that a
+retail body paints and a Rockbox build enumerates and reads its disk. The next
+steps, in the order that unlocks the most:
+
+1. **A JIT that exists on the target.** ARMv7 JIT, with the interpreter kept as
+   the correctness reference and a differential run (same image, same budget,
+   compare guest memory hashes) as the gate. This is the single biggest win and
+   everything else is felt through it.
+2. **A guest-additions channel that is optional by construction.** A block of
+   service calls the guest can discover and use, and never needs: firmware that
+   ignores it behaves exactly as on hardware. This is where a patch set for
+   RepriseOS or a retail body plugs in audio mixing, artwork decode, library
+   indexing and video decode, all of which the SoC cannot do at speed.
+3. **The patch format, versioned per guest image.** Hooks are installed by the
+   guest's own loader or by our loader, always recorded as a named patch set
+   with the image md5 it was built for, and always removable. A guest without
+   its patch set must still boot: that is the test that keeps the layer honest.
+4. **Threads where the guest already has them.** The Classic OS runs its own
+   RTOS threads; multi-core use belongs to the *host* side of each service (disk
+   I/O, decode, network), never to reordering guest instructions. A guest
+   thread's observable behaviour must not change because its I/O completed on
+   another core.
+5. **Firmware families as data, not branches.** The front end already chooses
+   which image to boot. Everything below that choice must branch on hardware and
+   protocol state only: iPod Video retail, Classic retail, Rockbox and its
+   forks, RepriseOS, and a nano 3G body all rely on the same contracts.
+6. **The tester gate.** A build is offered to testers when a named list of
+   screens is captured from the player in one session, with the run's own
+   counters beside them: boot to main menu, a menu traversal, playback with
+   audible output verified by microphone, video, a game, and a clean shutdown.
+
+Items 3 to 6 are the framework the request asks for; item 1 is what makes any
+of them worth having on a 100 MHz guest.

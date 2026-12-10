@@ -27,6 +27,7 @@ not looked at.
 | `y2panel-20261205/` | Two panel captures from 2026-12-05: the Classic main menu, and the `Charging` screen the firmware shows on cable power. |
 | `y2panel-20261210/` | The panel capture of 2026-12-10: the Classic Settings list with `Appearance` selected, taken over Wi-Fi SSH while RepriseOS ran on the Y2. Kept from `/tmp` before the machine reset. |
 | `panel-20261201/` | The front end's **Wireless audio** page with `Status: idle` and the `Living Room TV` DLNA receiver. Found unnamed in the git-ignored build output and kept before the reset. |
+| `reprise-panic-20261210/` | The guest's own `OS PANIC / DATA ABORT` screen on the player, PC `0817B444` with `DFAR`/`DFSR` at zero. Read `../../COMPATIBILITY-ROADMAP.md` for what it points at. |
 | `hang-20261207/` | The panel during the hang: what the front end showed while `presents` stayed at 0. |
 | `audio-*` | Microphone and headphone captures as `capture.wav` with the `report.txt` that measured them. |
 | `media-20261205-*`, `menu-20261206`, `video-20261207` | Front-end menu, photo, video and music screens from the UI passes. |
