@@ -104,6 +104,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x38700000` | ATA logical sector size | the Classic volume is addressed in 512-byte logical sectors: IDENTIFY word 60 counts 711,336 of them, word 106 stays 0 and word 117 counts 256 words, and LBA 187048 x 512 is the FAT32 boot sector | code | `#define ATA_SECTOR` in `firmware/runner/classic.c` |
 | `0x48000000` | the same DRAM, cache-bypassing alias | the SoC answers DRAM again 0x40000000 above its base; the USB driver allocates its endpoint-0 buffer in that mirror and hands the physical address to the controller, so both forms must reach the same bytes or the driver reads a buffer the core never wrote | code | `answers the same DRAM again 0x40000000 above it, and code that must` in `firmware/runner/classic.c` |
 | `0x3CC04000` | serial port 1 | the UART block is four ports 0x4000 apart: their receive registers are at 0x3CC00020, 0x3CC04020, 0x3CC08020 and 0x3CC0C020, so one window of 0x10000 covers them and 0x1000 covers only the first | code | `#define UART0_SIZE` in `firmware/runner/classic.c` |
+| `0x3C200000` | click-wheel packet bits 16-25 | the ring scan position: the guest keeps (pkt >> 16) & 0x3ff at wheel state +0x24 while the touch bit is set and clears it on release, then reduces it to a 3-phase position | live | `(pos10 << 16)` in `firmware/runner/s5l8702.c` |
 
 ## Register bits that change behaviour
 
