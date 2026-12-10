@@ -113,8 +113,9 @@ extensions, the tools — is in git.
    file. **No release asset with this hash is published yet**; the `--url` route
    is ready but unexercised, and the IPSW route needs the 2.0.5 IPSW.
 2. **The unpacked Y2Linux first-install folder**, e.g.
-   `firmware/.cache/flash/Y2Linux-1.0.0-beta.9.3.42-first-install-vpod/`. It
-   supplies `metadata/kernel.config`, the boot images and the base images.
+   `firmware/.cache/flash/Y2Linux-1.0.0-beta.9.3.42-first-install-vpod/` in the
+   commands below. It supplies `metadata/kernel.config`, the boot images and
+   the base images; substitute the release you have.
 3. **The kernel modules** built from that config. The release kernel does not
    ship them.
 
@@ -130,7 +131,8 @@ firmware/poc/kmod/kernel/build-modules.sh \
     "$PWD/firmware/poc/kmod/kernel" /tmp/kmod-build
 cp /tmp/kmod-build/out/*.ko firmware/.cache/kmod/
 
-# Package. --ipsw satisfies the guest source; the Classic set comes from
+# Package. --ipsw only satisfies the guest-source flag (the cached Video IPSW
+# is enough for that); the Classic set comes from
 # --classic-osos/--classic-reprise/--classic-rvx defaults, and the extension
 # list is DEFAULT_RVX in tools/make-firmware-disk.py.
 python3 firmware/make-flash-package.py \
@@ -156,5 +158,9 @@ Checked on that build: `/usr/bin/iridium-reprise-update` is mode `0755` in
 `Y2ROOT.img`, the built `/usr/bin/podium-conduit` contains the
 `Update RepriseOS` row, and `Y2DATA.img` carries `reprise.bin`,
 `osos-2.0.5.body` and the 11 tracked `.rvx` at
-`/podium/guest/classic/extensions`. `tools/test-classic-disk` prints `SKIP`
-when the firmware cache is absent; `tools/test-all` reports it as skipped.
+`/podium/guest/classic/extensions`. That is the **seed**, not the guest's
+runtime `/Reprise/Extensions`: the guest disk is built separately by
+`tools/make-firmware-disk.py` (or created on the player), and
+`tools/test-classic-disk` proves the 11 names there. `tools/test-classic-disk`
+prints `SKIP` when the firmware cache is absent; `tools/test-all` reports it as
+skipped.
