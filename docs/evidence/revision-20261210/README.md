@@ -694,7 +694,7 @@ The Wi-Fi password field masks what it holds: `wifi-password-dots.png` shows
 `**` for two typed characters. Both pods passed: the radio binary is deployed
 and the field dots as intended; the USB screen is still not captured.
 
-## USB: the cable is read and still ignored (pass 10, newest)
+## USB: the cable is read and still ignored (pass 10, superseded by pass 11 below)
 
 The model now reports the cable the way the PMU does, and a new instrument
 `VPOD_USB_PLUG_AFTER_MS` plugs it in N host milliseconds after the first PMU
@@ -732,7 +732,7 @@ left that way.
 The Wi-Fi password field shows dots: `wifi-password-dots.png` (`**` for two
 typed characters), deployed and verified on the panel.
 
-## PMU cable: one owner, and what the player showed (pass 11, final for this build)
+## PMU cable: one owner, and what the player showed (pass 11, newest)
 
 The cable now has one owner: `pmu_cable_level()` in `firmware/runner/pmu_cable.h`,
 a pure function of the clock and the settings, used by `pmu_vbus()` so `MBCS1`
@@ -760,11 +760,25 @@ missing. That specific claim (does a post-boot replug start the controller) is
 therefore still unmeasured, not answered; the next pass must trace only value
 changes, without a cap, and read the window after the menu is up.
 
+The registers the guest reads are now synthesised from that one level on every
+read (`pmu_oocstat()`, `pmu_mbcs1()`, `pmu_int3_edge()` in the same header, so
+the test pins the encodings too: 0xe1/0xe5, 0x00/0x03, 0x10), and the battery
+ADC's charge state comes from the cable, not the battery. `test-pmu-cable.sh`
+now asserts 14 cases and passes.
+
+A later run with the same file but the change-only trace (`runner-pmu2`, md5
+`5208e9758d95143fdc725007c2b03ddc`) parked at `presents 1` on all three
+attempts, so it produced no window either; the only PMU reads it recorded are
+the boot ones (`MBCS1 03`, `OOCSTAT e5`). The post-boot unplug/replug question
+is therefore **still unmeasured**; the boot park is the thing that blocks it
+(3 of 3 in that run, 1 of 4 in the run before), not the instrument.
+
 Host side: `podium-usb disk on|ipod on` now refuses an image with no size
 (`no media in ...; refusing to present a disk with no size`), deployed to the
 player and run against a 0-byte file (exit 1). The daemon's fallback therefore
 leaves the port without a disk instead of exporting an identity with no media.
 The `05ac:1261` / 0 B `sdb` on this computer did **not** disappear when the
-player's `y2` gadget was unbound and rebound, so it is not the Y2's
-presentation; it is a different device on this host and is not evidence about
-the player either way.
+player's `y2` gadget was unbound and rebound. That is not enough to attribute it
+to another device (the platform daemon can rebind within seconds), so its owner
+stays unverified; what is proven is the guard: an empty backing store can no
+longer be exported at all.

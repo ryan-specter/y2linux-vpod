@@ -2191,8 +2191,8 @@ static void pmu_write(uint8_t reg, uint8_t val) {
  * registers: MBCS1 (0x4b) USBPRES|USBOK and OOCSTAT (0x12) EXTON2, and its
  * power driver starts the USB stack from the second one.
  *
- * VPOD_USB_PLUG_AFTER_MS holds the cable off for that many guest milliseconds
- * and then plugs it in, which is the order a player sees in use: the machine
+ * VPOD_USB_PLUG_AFTER_MS holds the cable off for that many host milliseconds
+ * after the first PMU read and then plugs it in, which is the order a player sees in use: the machine
  * is running before someone connects it. A cable present from reset is read by
  * the power task before its application is listening for the event, so the
  * machine must be able to make the plug happen late and measure the result. */
