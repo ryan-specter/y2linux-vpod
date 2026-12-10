@@ -70,6 +70,10 @@ static struct {
     uint8_t b_in[600];
     uint32_t bulk_bytes;
     int bulk_match;
+    /* The HID function, if the guest's configuration declares one: its
+     * interrupt IN endpoint, and how many IN tokens the host has offered. */
+    int hid_ep, hid_tries, hid_reports, hid_state;
+    int out_data;                /* the request on the bus carries OUT data */
 } uh;
 
 #define KIB(x) ((uint32_t)(x) * 1024u)
@@ -5742,6 +5746,39 @@ static void usb_host_read_config(void)
 
     uh.ms_ok = 0;
     uh.ms_ep_in = uh.ms_ep_out = 1;
+    /* The HID function is declared after the mass-storage one, and the scan
+     * below returns when it finds that first interface; so the second
+     * interface is read here, in its own pass. */
+    for (i = 0; i + 2 <= uh.cfg_len;) {
+        unsigned len = uh.cfg[i], type = uh.cfg[i + 1];
+        unsigned j;
+
+        if (len < 2 || i + len > uh.cfg_len) {
+            break;
+        }
+        if (type == 4 && len >= 9 && uh.cfg[i + 5] == 3) {
+            /* The interface's descriptors run until the next interface one;
+             * a HID descriptor (type 0x21) sits between the interface and its
+             * endpoint, so only type 0x05 entries are endpoint numbers. */
+            for (j = i + len; j + 2 <= uh.cfg_len && uh.cfg[j + 1] != 4;
+                 j += uh.cfg[j] ? uh.cfg[j] : 1u) {
+                unsigned addr;
+
+                if (uh.cfg[j + 1] != 5 || uh.cfg[j] < 7) {
+                    continue;
+                }
+                addr = uh.cfg[j + 2];
+                if (addr & 0x80) {
+                    uh.hid_ep = (int)(addr & 0x0f);
+                }
+            }
+            printf("vpod-classic: usb host: HID interface %u (class 3, subclass "
+                   "%u, protocol %u), interrupt IN ep %d\n", uh.cfg[i + 2],
+                   uh.cfg[i + 6], uh.cfg[i + 7], uh.hid_ep);
+        }
+        i += len;
+    }
+    i = 0;
     while (i + 2 <= uh.cfg_len) {
         unsigned len = uh.cfg[i], type = uh.cfg[i + 1];
 
@@ -5773,6 +5810,73 @@ static void usb_host_read_config(void)
            "interface in it\n", uh.cfg_len);
 }
 
+/* The guest's configuration can declare a HID boot keyboard beside its
+ * mass-storage function, and nothing moves on that interface until a host
+ * offers an IN token to its interrupt endpoint. This offers one per batch,
+ * prints the report the guest queues, and stops after a fixed number of tokens
+ * so a keyboard that never sends cannot poll for ever. */
+#define HID_TOKENS 4000
+static void usb_host_hid_step(void)
+{
+    uint8_t rep[64];
+    uint32_t got = 0;
+
+    if (uh.hid_ep <= 0 || uh.hid_tries >= HID_TOKENS) {
+        return;
+    }
+    /* One SET_REPORT with an eight-byte LED report, offered the way a host
+     * offers it: setup, then the payload, then the device's status stage. It
+     * runs after the bulk session so a function that refuses the request (a
+     * boot keyboard declares no output report) cannot disturb the disk. */
+    if (uh.hid_state == 0) {
+        static const uint8_t leds[8];        /* every indicator off */
+        uint8_t setup[8] = { 0x21, 0x09, 0x00, 0x02, 1, 0, 8, 0 };
+
+        dwc2_host_send_setup(setup);
+        dwc2_host_send_out(0, leds, (uint32_t)sizeof leds);
+        uh.hid_state = 1;
+        uh.wait = 0;
+        return;
+    }
+    if (uh.hid_state == 1) {
+        if (dwc2_host_stalled(0)) {
+            printf("vpod-classic: usb host: SET_REPORT(output, report 0) -> the "
+                   "guest refused it (STALL), its report descriptor declares "
+                   "no output report\n");
+            dwc2_host_send_status();
+        } else if (dwc2_host_in_ready(0)) {
+            dwc2_host_in_take(0, uh.in, (uint32_t)sizeof uh.in, &got);
+            printf("vpod-classic: usb host: SET_REPORT(output, report 0) -> the "
+                   "guest accepted it (status stage)\n");
+        } else if (++uh.wait > 20000) {
+            printf("vpod-classic: usb host: SET_REPORT(output, report 0) -> "
+                   "unanswered\n");
+        } else {
+            return;
+        }
+        uh.hid_state = 2;
+        return;
+    }
+    dwc2_host_bulk_in((uint8_t)uh.hid_ep, rep, (uint32_t)sizeof rep, &got);
+    if (got) {
+        unsigned i, show = got < 16 ? got : 16;
+
+        printf("vpod-classic: usb host: HID interrupt IN ep 0x%02x -> %u "
+               "byte%s:", (unsigned)(0x80 | uh.hid_ep), (unsigned)got,
+               got == 1 ? "" : "s");
+        for (i = 0; i < show; i++) {
+            printf(" %02x", rep[i]);
+        }
+        printf("%s\n", got > show ? " ..." : "");
+        uh.hid_reports++;
+    }
+    if (++uh.hid_tries == HID_TOKENS) {
+        printf("vpod-classic: usb host: HID interrupt IN: %u report%s in %d IN "
+               "tokens\n", uh.hid_reports, uh.hid_reports == 1 ? "" : "s",
+               HID_TOKENS);
+    }
+}
+
 static void usb_host_step(struct classic *c)
 {
     static const struct {
@@ -5790,13 +5894,22 @@ static void usb_host_step(struct classic *c)
         { 0x80, 6, 0x0302, 0x0409, 255, "GET_DESCRIPTOR(string 2)" },
         { 0x80, 2, 0x0000, 0,   2, "GET_STATUS(device)" },
         { 0x00, 9, 0x0001, 0,   0, "SET_CONFIGURATION(1)" },
+        /* A host's first HID request. The guest's stack answers it, which is
+         * what shows the function is live and not merely declared. */
+        { 0x21, 0x0a, 0x0000, 1, 0, "SET_IDLE(interface 1)" },
     };
     const unsigned nrq = (unsigned)(sizeof rq / sizeof rq[0]);
     uint32_t got = 0;
 
     uh.total = nrq;
 
-    if (uh.done || !c->usb_host) {
+    if (!c->usb_host) {
+        return;
+    }
+    /* The enumeration and the bulk session are over: what is left to exercise
+     * is the function the guest declared beside mass storage. */
+    if (uh.done) {
+        usb_host_hid_step();
         return;
     }
     /* The core's interrupt line is level-driven by its own status: traffic the
@@ -5852,6 +5965,14 @@ static void usb_host_step(struct classic *c)
         uh.issued = 1;
         uh.wait = 0;
         uh.got = 0;
+        /* A host-to-device data stage follows the setup packet on the bus; the
+         * device answers it with the status stage (an IN), not with data. */
+        if (!(rq[uh.state].rt & 0x80) && rq[uh.state].len > 0) {
+            static const uint8_t leds[8];   /* all indicators off */
+
+            dwc2_host_send_out(0, leds, rq[uh.state].len);
+            uh.out_data = 1;
+        }
         return;
     }
     if (++uh.wait > 20000) {
@@ -5877,6 +5998,21 @@ static void usb_host_step(struct classic *c)
         uh.requests++;
         uh.state++;
         uh.issued = 0;
+        return;
+    }
+    if (uh.out_data) {
+        /* The device's status stage is a zero-length IN: taking it is what
+         * retires a request whose data went the other way. */
+        if (!dwc2_host_in_ready(0)) {
+            return;
+        }
+        dwc2_host_in_take(0, uh.in, (uint32_t)sizeof uh.in, &got);
+        printf("vpod-classic: usb host: %s -> the guest completed it%s\n",
+               rq[uh.state].name, got ? " with data" : " (status stage)");
+        uh.requests++;
+        uh.state++;
+        uh.issued = 0;
+        uh.out_data = 0;
         return;
     }
     if (rq[uh.state].len > 0) {

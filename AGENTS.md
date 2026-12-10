@@ -245,6 +245,45 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-10 (later still) Buffy (host only; **nothing deployed, no player contact**;
+  the player was not retried over SSH): **the Rockbox 6G HID boot keyboard is now
+  named and addressed through the passthrough, the reprise -11 was followed to the
+  device object that refuses the read, and the bulk READ(10) claim was corrected
+  and re-measured.**
+  **HID, measured:** the model now reads the whole 57-byte configuration, so the
+  second interface is on the record — `HID interface 1 (class 3, subclass 1,
+  protocol 1), interrupt IN ep 2`. A host's class requests are then sent:
+  `SET_IDLE(interface 1) -> 0 bytes from the guest` (**answered**, so the stack is
+  live), `SET_REPORT(output, report 0) -> unanswered` (its descriptor declares a
+  166-byte input report and no output report), and `HID interrupt IN: 0 reports
+  in 4000 IN tokens` (**no key report observed** — no key was pressed in the run).
+  HID is therefore declared, enumerated and accepts a class request; a report
+  travelling guest to host was **not** observed and is not claimed.
+  **READ(10), corrected:** the earlier note called the 200 M miss a budget effect.
+  It is not. On `firmware/.cache/classic/qemu/E.img` block 0 matches **512 of 512
+  bytes at 40 M, 60 M, 100 M and 200 M**; on `classic-disk.img` it is 0 of 512 at
+  40/100/200 M, because that guest answers READ CAPACITY with a **4096-byte block
+  length** and the host still asks for 512. Mass storage is proven on the harness
+  image and not on the project's media image; the fix is for the host to read the
+  declared block length first.
+  **The -11, followed:** the mount `0x80585a0` is entered once; the cache read
+  entry `0x8143424` runs at 39.6/57.3/78.5 M and each device read returns **8** at
+  48.4/66.1/87.4 M; the status method `+0x74` returns **0x40** and the error map
+  turns that into `mvn r0,#10` (**-11**). The device is `0x0be59108`, ops table
+  `0x0898e4f8`, read `0x080fa64c` forwarding to `0x8143710` then `0x8143400`.
+  **No ATA command is issued at any of those three attempts** (12 commands in the
+  200 M run, all at boot), so the refusal is two layers above the drive and the
+  partition table is no longer a suspect. The device the cache reads from
+  (`0x0be590d8`, vtable `0x089adff4`, status `0x08270634`) is **not** the ATA
+  disk; the next probe is what makes it ready. No fix was invented for it.
+  **Checks:** `tools/test-vpod-classic.sh` PASS (99 checks, now asserting the HID
+  interface and the answered SET_IDLE, request floor 10 -> 11),
+  `tools/classic-inputs` 14 ok, `tools/test-all --device off` **59 passed / 1
+  failed** (only `test-s5l8702`, the documented `vm.mmap_min_addr` host limit)
+  with the ARM build pass. Docs: `docs/CLASSIC-6G.md` (HID trace and the READ(10)
+  table) and `docs/COMPATIBILITY-ROADMAP.md` ("The chain, followed to the device
+  object").
+
 - 2026-12-10 (later) Buffy (host only; **nothing deployed, no player contact** —
   `ssh root@192.168.1.83` answered `Permission denied (publickey,password)`, so
   no run happened on the unit): **the corrected firmware disk was run for the

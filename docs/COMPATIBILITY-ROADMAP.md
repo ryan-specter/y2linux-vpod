@@ -931,17 +931,54 @@ single partition entry. The scan is entered (it is the only caller of that read,
 and its return value is what the mount sees), which is what no earlier run had
 shown.
 
-Open, and the next probe: **which device returns -11, and why.** The candidates
-are a read against a device object whose media is not marked ready (the OS parks
-its disk when it idles) and a transfer the layer completes without the flag the
-driver waits for. `0x8143484` is the vtable read the block cache uses, and its
-error map is documented instructions above it (`3 -> -28`, `10 -> -32`, `8 ->
-query status at +0x74`, `0x40 -> -10`), so the -11 is made either in the device
-layer below it or in the IRAM routine `lr` names. Instrument that address with
-`VPOD_SAMPLE` together with the ATA trace on the same run to see whether a
-command is issued at that moment at all: no command means the refusal is above
-ATA, a command means the completion
-is refused. Neither is yet measured.
+### The chain, followed to the device object (2026-12-10, measured)
+
+A later pass followed the -11 down, and it is **not** the disk and not a missing
+command. The read is refused two layers above the drive.
+
+**The retries.** The mount is attempted **three times**, at instructions
+39.6 M, 57.3 M and 78.5 M (cache-read entry `0x8143424`), and each attempt's
+device read returns **8** at 48.4 M, 66.1 M and 87.4 M. The mount call itself is
+entered once, so the three attempts are the layer below retrying.
+
+**The object.** The device the mount was handed is `0x0be59108`. Its
+`+0x00` is a static operations table at `0x0898e4f8`, whose entries are:
+`+0x0c` = `0x080fa64c` (read), `+0x14` = `0x08143710` (the read it forwards to),
+`+0x2c` = `0x081432b4`, `+0x74` = `0x0815aa2c` (status, a bare `bx lr`).
+`0x080fa64c` forwards to `[[dev]]+0x14`, so the real work is in `0x08143710`,
+which splits the request into cache-sized chunks and calls `0x8143400`.
+
+**The refusal.** At `0x8143488`, the instruction after the device read,
+`r0 = 8` — an error code, not data. The error map above it asks the device for
+its status through `+0x74` and the value that comes back is **0x40**; with bit
+0x40 set the routine returns `mvn r0,#10` = **-11**. Sampling `0x81434e8`
+shows that `0x40` in `r0` with `0x08270634` in `r1`.
+
+**What that rules out.** `VPOD_ATA_TRACE` shows **12 ATA commands in the whole
+200 M run**, all of them during the boot: IDENTIFY, three SET FEATURES, seven
+READs and one `0xE7` FLUSH CACHE. **No ATA command is issued at 48 M, 66 M or
+87 M**, so the refusal happens before the drive is touched: this is not an ATA
+completion the model got wrong, and not the partition table either. The device
+object's read refuses at its own level with code 8, and the layer above reports
+that as -11.
+
+**Still open, and it needs one more pointer.** The device the cache reads from
+(`0x0be590d8`, vtable `0x089adff4`, read `+0x04` = `0x08271b94`, status `+0x74`
+= `0x08270634`) is **not** the ATA disk: its methods live in the `0x0827…`
+region, which is the same block of code the cache consults for its own
+housekeeping (`0x8270b4c`), and its status returns `0x40`. So the guest is
+scanning a media device that is **present but not ready** and never falls back
+to the drive that did answer at boot. The next probe is `0x08270634` and
+`0x08271b94` with `VPOD_SAMPLE`, to name what `0x40` means to that driver and
+what makes it ready: if it is a media-present flag the guest sets from a device
+the layer never describes, that is a host-side honesty bug and the fix belongs
+in the model; if it is a state the firmware expects from its own power path,
+the fix belongs there. Neither is yet measured, and no fix has been invented to
+cover it.
+
+**Correction to the earlier note in this file:** the volume-4 mount does run,
+the disk layout it needs is correct, and the failure is a media device that
+reports not-ready. The partition table is no longer a suspect at all.
 
 `tools/check-firmware-disk` is now executable and its failing verdict names this
 measurement instead of sending the next session back to the partition table.

@@ -510,8 +510,8 @@ if [ -f "$cache/reprise.body" ]; then
             echo "test-vpod-classic: FAIL the host did not read the guest's own identity back (${rkvid:-none}:${rkpid:-none})"
             fail=1
         fi
-        if [ -z "${rkreq:-}" ] || [ "$rkreq" -lt 10 ]; then
-            echo "test-vpod-classic: FAIL the host completed only ${rkreq:-no} of its 10 requests"
+        if [ -z "${rkreq:-}" ] || [ "$rkreq" -lt 11 ]; then
+            echo "test-vpod-classic: FAIL the host completed only ${rkreq:-no} of its 11 requests"
             fail=1
         fi
         if [ -z "${rkbytes:-}" ] || [ "$rkbytes" -lt 172 ]; then
@@ -542,6 +542,18 @@ if [ -f "$cache/reprise.body" ]; then
         fi
         if ! grep -q 'usb host: mass-storage interface 0, bNumInterfaces 2' "$tmp/rk6g.out"; then
             echo "test-vpod-classic: FAIL the host did not find a mass-storage interface in the guest's configuration"
+            fail=1
+        fi
+        # The second interface the guest composes is a HID boot keyboard, and a
+        # host has to name it and address it: the interface line and the class
+        # request the guest answers are what prove the function is live rather
+        # than only declared.
+        if ! grep -q 'usb host: HID interface 1 (class 3, subclass 1, protocol 1), interrupt IN ep 2' "$tmp/rk6g.out"; then
+            echo "test-vpod-classic: FAIL the guest's HID interface and its interrupt endpoint were not read out of the configuration"
+            fail=1
+        fi
+        if ! grep -q 'usb host: SET_IDLE(interface 1) -> 0 bytes from the guest' "$tmp/rk6g.out"; then
+            echo "test-vpod-classic: FAIL the guest did not answer the host's SET_IDLE to its HID interface"
             fail=1
         fi
         # What a desktop does with the function it found: bulk-only commands the

@@ -2264,15 +2264,49 @@ SET_REPORT and no interrupt-IN report has been sent, so HID is declared and
 enumerated but not driven. The same run answered `SET_CONFIGURATION(1)`, read
 both strings and completed the bulk-only session.
 
-**One behaviour difference worth recording.** At 200 M instructions the Rockbox
-6G guest claims the core, answers all ten host requests, returns READ CAPACITY
-and INQUIRY, and then the bulk `READ(10)`'s data stage does not arrive (`0 of 512
-bytes`) before the run ends. At the harness's own 40 M budget the same read
-returns 512 of 512 bytes and matches the image, which is what
-`tools/test-vpod-classic.sh` asserts (`99 checks`, PASS). So the data stage is
-lost when the guest is given five times the budget, and that is a new, measured
-fact about the host's request window rather than a claim that mass storage
-works at every budget.
+**The bulk `READ(10)` result, stated for every budget and both images.** The
+earlier note here said the data stage was lost at 200 M instructions and that
+this was a request-window fact. That was wrong, and the measurement corrects it:
+the variable is the **disk image**, not the budget.
+
+| disk | 40 M | 60 M | 100 M | 200 M |
+| --- | --- | --- | --- | --- |
+| `firmware/.cache/classic/qemu/E.img` (the harness image) | 512 of 512 matched | 512 of 512 | 512 of 512 | 512 of 512 |
+| `firmware/.cache/classic/classic-disk.img` (the project's media image) | data stage never came (0 of 512) | — | 0 of 512 | 0 of 512 |
+
+On the harness image the whole chain is 12 setups delivered, 12 acked, 11 of 11
+host requests answered and block 0 byte-identical to the image, at **every**
+budget tested. `tools/test-vpod-classic.sh` passes on that image (99 checks).
+
+**Why the project's own image fails, measured.** On `classic-disk.img` the same
+guest answers READ CAPACITY with last LBA `0x00015b54` and a **block length of
+0x1000**, and the host's 512-byte `READ(10)` then never gets its data stage;
+on the harness image it answers 512. The guest sizes its bulk transfer from the
+block length it declares, so a host that asks for 512 bytes on a volume the
+guest reports as 4096-byte blocks is asking for a transfer the guest will not
+produce. The host model still issues a fixed 512-byte read, so mass storage is
+proven on the harness image and **not** proven on `classic-disk.img`; making the
+host read the declared block length first is the change that closes it.
+
+**The HID function, driven through the passthrough.** With the model now reading
+the whole configuration, the guest's second interface is named and addressed:
+`HID interface 1 (class 3, subclass 1, protocol 1), interrupt IN ep 2`. A host's
+first HID request is then sent and answered:
+
+```
+vpod-classic: usb host: SET_IDLE(interface 1) -> 0 bytes from the guest:
+vpod-classic: usb host: SET_REPORT(output, report 0) -> unanswered
+vpod-classic: usb host: HID interrupt IN: 0 reports in 4000 IN tokens
+```
+
+So the guest's HID function accepts a class request addressed to interface 1,
+which is proof the stack is live and not merely declared. It does **not** answer
+SET_REPORT: its report descriptor declares a 166-byte input report and no output
+report, so a boot keyboard has nothing to do with an LED report and the silence
+is consistent with that descriptor. And it sends **no interrupt-IN report**:
+4000 IN tokens on endpoint `0x82` produced nothing, because no key was pressed
+inside the run. HID is therefore declared, enumerated and accepts a class
+request; a key report from the guest to the host was **not** observed.
 
 ## Which task the retail boot waits for: settled from the body itself (2026-12-08)
 
