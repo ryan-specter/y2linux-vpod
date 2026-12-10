@@ -251,6 +251,7 @@ static struct {
     uint32_t wheel_cfg_lift_us;
     uint64_t wheel_next_us;
     uint64_t wheel_btn_next_us;
+    uint64_t wheel_host_gate_us;
     int      wheel_btn_repeats;
     int      wheel_touching;
 
@@ -1844,6 +1845,19 @@ static int wheel_trace_on(void) {
     return on;
 }
 
+static uint64_t wheel_host_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+}
+
+/* True while the guest has left a free slot in the 16-word FIFO. A gesture
+ * step is only emitted when it can be queued: overwriting an unread packet is
+ * what lost presses. */
+static int wheel_room(void) {
+    return ((s5l.wheel_ftail + 1u) % 16u) != s5l.wheel_fhead;
+}
+
 static void wheel_emit(uint32_t packet) {
     unsigned next = (s5l.wheel_ftail + 1u) % 16u;
     if (wheel_trace_on())
@@ -2028,8 +2042,14 @@ void s5l8702_wheel_key(char ch) {
 
 /* Advance time-driven ClickWheel release, scroll detents, and lift packets. */
 void s5l8702_wheel_poll(uint64_t now_us) {
+    uint64_t host_now = wheel_host_us();
     wheel_try_release(now_us);
-    if ((s5l.wheel_touching || s5l.wheel_queue) && now_us >= s5l.wheel_next_us) {
+    /* The guest clock stops in wfi, so a gesture paced only on it stalls until
+     * the guest wakes. Wall time carries the 4 ms spacing instead, and a step
+     * is held until the guest has read what is already queued. */
+    int due = now_us >= s5l.wheel_next_us ||
+              (s5l.wfi_sleeping && host_now >= s5l.wheel_host_gate_us);
+    if ((s5l.wheel_touching || s5l.wheel_queue) && due && wheel_room()) {
         if (!s5l.wheel_touching) {
             int dir = s5l.wheel_queue > 0 ? 1 : -1;
             s5l.wheel_queue -= dir;
@@ -2042,10 +2062,12 @@ void s5l8702_wheel_poll(uint64_t now_us) {
             s5l.wheel_move -= dir * (int)k;
             s5l.wheel_next_us = now_us + (s5l.wheel_move ? s5l.wheel_cfg_step_us : s5l.wheel_cfg_lift_us);
             wheel_emit(wheel_pkt_val());
+            s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_step_us;
         } else {
             s5l.wheel_touching = 0;
             s5l.wheel_next_us = now_us + s5l.wheel_cfg_step_us;
             wheel_emit(wheel_pkt_val());
+            s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_step_us;
         }
     }
     if (s5l.wheel_btn_repeats > 0 && now_us >= s5l.wheel_btn_next_us) {

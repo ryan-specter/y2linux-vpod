@@ -96,6 +96,31 @@ while the guest sleeps (so the FIFO is drained or the packets are not emitted
 early), and prove 20 down plus 20 up with one row per press. That work is a
 model change to the wheel queue, not to the presenter.
 
+## The queue repair, written 2026-12-10
+
+`firmware/runner/s5l8702.c` now does two things it did not do before, and both
+are needed for the contract above:
+
+- `wheel_room()` gates every gesture step in `s5l8702_wheel_poll()`. A step is
+  emitted only when the guest has left a free slot in the 16-word FIFO, so a
+  step is never written over an unread packet. The steps stay pending and are
+  delivered when the guest pops.
+- Each delivered step also advances `wheel_host_gate_us`, a `CLOCK_MONOTONIC`
+  deadline. While the guest is in `wfi` its own clock does not move, so the loop
+  paces the remaining steps on wall time instead, still one 2-unit step at a
+  time, still a lift after the detent. Nothing about the packet shape changed.
+
+State: the runner builds clean with `-Wall -Wextra` (md5
+`6f9f047cca7be198782d76d32a10364b` for the test binary). **The on-player proof of
+this repair is not captured yet.** The traced binary was deployed to `/tmp` and
+started, but the run that followed put the front end in front of the guest: the
+six key bytes went to the launcher (it moved its own selection to Rockbox 6G and
+took the Enter), and the runner log holds `0` key lines. The earlier trace runs
+in this folder came from the same direct-start command, so the trigger is a
+front-end state, not the model. The next session must confirm the guest, not the
+launcher, is in front (one `wheel: key` line in `runner.log` before the sequence)
+and then run 20 down plus 20 up at 1.2 s, then the 2 s and 5 s spacings.
+
 ## What was not reached
 
 Input stopped moving the selection partway through the pass. Eight `down` at
