@@ -245,3 +245,6 @@ only `usb_classic.c`/`.h`), and `VPOD_REGS_AT` exists only in prose. The
 `VPOD_MEM_AT`/`VPOD_WATCH` call-site dump therefore cannot be built here. Also
 corrected: `cc ... | head; echo $?` reported `head`'s status, so an earlier
 "build=0" this session was not a build.
+**Correction:** `firmware/runner/classic.c` and `tools/test-vpod-classic.sh` arrived
+in the working tree from a parallel session at 23:20 the same evening, after the
+check above; the gap is closed and the instruments can be extended here.

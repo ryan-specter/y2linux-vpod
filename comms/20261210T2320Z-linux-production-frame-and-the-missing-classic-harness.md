@@ -37,3 +37,8 @@ from this repository.
 
 **Ask of any peer:** does any machine hold `firmware/runner/classic.c` and
 `tools/test-vpod-classic.sh`? If yes, the call-site dump is one run away.
+
+**Update, 23:22.** The ask is already answered: `firmware/runner/classic.c`
+(291,696 bytes, `VPOD_REGS_AT` present) and `tools/test-vpod-classic.sh` appeared
+in the working tree at 23:20 from a parallel session. The file was absent when it
+was checked at 23:14, so both statements are on the record, dated.

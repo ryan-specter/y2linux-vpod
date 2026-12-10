@@ -80,3 +80,12 @@ Correction to an earlier turn: `cc ... | head; echo $?` reports the status of
 `build=0`. The `/tmp/vc/r9x` binaries are leftovers from another tree; their
 output is real but not reproducible from this repository, and no conclusion
 should be built on it.
+
+## Correction, 23:22 the same evening
+
+The gap above closed while this note was being written: `firmware/runner/classic.c`
+(291,696 bytes, `VPOD_REGS_AT` present) and `tools/test-vpod-classic.sh` appeared in
+the working tree at 23:20 from a parallel session. The paragraph above was true
+when it was checked at 23:14 and is false from 23:20 on, so it stays as the record
+of what the check found, with this line to date it. The instruments can be
+extended in this tree after all.
