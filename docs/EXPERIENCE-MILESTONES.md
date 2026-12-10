@@ -1,0 +1,65 @@
+# The full-experience milestones, and what each one waits on
+
+The goal is an iPod Classic in the hand: the firmware's own menus, its slideshow
+with the slow pan and zoom, its games, video, Cover Flow, an FM radio remote, a
+computer that syncs, and a microSD card that Iridium sets up on first use.
+
+This page is the single list. Each row states what the tree has today with a
+file and a function, what blocks the rest, and the check that will prove the
+step. A row is a programme, not a promise: a feature with no entry point named
+is not started.
+
+## The gate that governs every row
+
+Every visual experience above is guest code. It runs at the speed this layer
+executes it, so the interpreter is the first row and the others are felt
+through it. Measured 2026-12-10:
+
+| What | Number | How |
+| --- | --- | --- |
+| Player, retrofit body | 520,949,486 guest instructions in 183,409 ms, 42 presents | `/data/podium/run/runner.log`, `interp=` and `gt=` fields |
+| Player, `native 0`, JIT counters frozen | the JIT emits host x86-64 only, so an ARMv7 player interprets everything | `firmware/runner/jit.c` (`jit_init`) declines on the target |
+| Host, interpreter, guest RAM on the heap | 423 ms per 20 M instructions | `NOJIT=1 VPOD_NO_DIRECT=1` |
+| Host, interpreter, guest RAM at its own address | **321 ms per 20 M instructions** (1.32×) | `NOJIT=1`, `classic_map_dram` in `firmware/runner/classic.c` |
+| Ceiling if instruction fetch also goes direct | 246 ms (1.76×) | measured, then reverted: it bypassed the fetch instruments |
+
+`classic_map_dram()` maps guest DRAM at `0x08000000` so a guest access is a host
+access at the same address, and `interp.c` uses that mask for data. A host whose
+address is taken falls back to the heap and behaves exactly as before. The
+project suite passes with it: `tools/test-vpod-classic.sh` → device self-test
+**PASS (99 checks)**, no FAIL line.
+
+**Next step here:** an ARMv7 translation cache, the same structure as the host
+one (direct-mapped blocks, epoch check, chained static exits), gated by a
+differential run: same image, same instruction budget, compare a digest of
+guest DRAM. Nothing below is worth tuning before that, and no row below claims a
+frame rate until it lands.
+
+## The rows
+
+| Experience | In the tree today | What blocks it | Next check |
+| --- | --- | --- | --- |
+| Retail menus and GUI | the retail body boots to its Language screen in the model; its own drawing reaches the panel (`classic.c` `panel_cmd`/`panel_data`, `docs/CLASSIC-6G.md`) | guest speed; the disk handoff that names the resource volume (`docs/COMPATIBILITY-ROADMAP.md`) | panel capture of the main menu on the player, with the run's counters |
+| Photo slideshow with the slow pan and zoom | not started; the firmware's slideshow is guest code that drives its own scaler | the photo library the guest indexes, and guest speed | `VPOD_COUNT_PC` on the slideshow entry pcs while the guest is given a photo folder; the number must be non-zero before any host-side effect is designed |
+| Games | `docs/GAMES.md` states the bundle layout (`.ipg`, `Manifest.plist`) and the runtime boundary; no loader | the guest's own game runtime pcs are not named yet | the same counting check as the slideshow, with one bundle on the volume |
+| Video | `docs/VIDEO-PIPELINE.md` maps the guest's movie path with file offsets and the host-decode takeover point | the takeover is designed, not built; no movie has played in the model | a movie started in the guest and the panel showing its first decoded frame |
+| Cover Flow and 3D | the layer models the LCD port, not the guest's 3D path; the front end has a host GPU presenter for the finished frame (`iridium-gpu.c`, `panel_present_guest`) | Cover Flow is drawn by guest code through its own libraries, so "acceleration" means either a faster guest or a named hook where the guest's draw calls can be served from the host | name the guest's draw entry points from the disassembly before choosing between those two |
+| FM radio remote | `docs/FM-RADIO.md`: the layer presents an accessory that declares the RF tuner lingo (0x07), so the firmware's Radio menu appears | the accessory protocol path is written; it has not been exercised on the panel in this pass | the guest's Radio menu on the panel while the accessory is presented |
+| USB storage passthrough (guest's own stack) | measured on the 6G: the Rockbox guest claims the core, answers READ CAPACITY, INQUIRY and READ(10), and block 0 read through it matches the image (handoff log, 2026-12-08) | a retailer body does not start its USB stack at all, so it never claims the core | the same bulk-only walk from a second firmware, to keep the path firmware-neutral |
+| USB HID mode | the Rockbox guest enables both storage and HID drivers (`usb_core_enable_driver(1, true)` in the trace) | no HID report has been read from the guest yet | one HID report through the guest's own stack, byte-compared with what the guest composed |
+| iTunes/Finder sync | `docs/USB-SYNC.md`, `docs/STATUS.md`: the volume is HFS+ clean, the native database is version 13 with 148 tracks, and a host-side writer works on a disposable copy | no host has performed a Finder sync; that step needs the Mac and the cable | `SYNC_OBSERVED` from `tools/sync-resume` after a Finder sync |
+| microSD onboarding | **present**: Iridium's `Storage` page inspects the card and offers the split (`podium-conduit.c`, `storage_page`), `card_onboarding` offers set-up for a new card, and the flow restarts to stage it | not exercised on the panel in this pass | insert a blank card, take the offer, and read the staged layout back from the card |
+
+## The order
+
+1. **Guest speed** (the ARMv7 cache). Every other row is felt through it.
+2. **The disk handoff**, so the retail body can load its resource volume and
+   reach its own screens. That is the same work as the retail menu row.
+3. **Name the guest's entry points** for slideshow, games and Cover Flow by
+   counting execution at candidate pcs. A row without a measured entry point is
+   not ready to build.
+4. **USB**: repeat the storage walk from a second firmware, then one HID report.
+5. **Sync and onboarding**: both need the player and a human at the host.
+
+Nothing in this list is a firmware branch. Each row is a hardware or protocol
+contract, or a measurement that names the guest code involved.

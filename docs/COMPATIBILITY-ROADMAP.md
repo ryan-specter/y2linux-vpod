@@ -345,26 +345,79 @@ selects, in the guest's own block unit, multiplied by eight:
 | run | matching MBR entry | start + size | x8 | observed ATA LBA |
 | --- | --- | --- | --- | --- |
 | stock disk | entry 1, type `0x3F`, start 63, size 16384 | 16447 | 131576 | **131576** |
-| this script's earlier output | entry 0, type `0x00`, start 0, size 163904 | 163904 | 1311232 | **1311232** |
+| `g1` | entry 0, type `0x00`, start 0, size 163904 | 163904 | 1311232 | **1311232** |
+| `m1` | entry 0, type `0x00`, start 64, size 8136 | 8200 | 65600 | **65600** |
 
-Both reads are **8 ATA sectors**, which is one 4096-byte block, and the media
-volume's own FAT32 boot sector at ATA LBA 187048 is block 23381 — the same
-factor. So the guest's block layer uses **4096-byte blocks**, it reads the MBR's
-start and size fields as block numbers, and the address those runs landed on is
-the block just past the end of the firmware partition. `[entry+0x18] >> 9` was
-not involved.
+Three runs, three exact matches, and `l1` (entry 0 retyped `0x00` -> `0x0c`,
+leaving no entry of type `0x00` or `0x3F`) produces **no second read at all** —
+which is the type gate in the decompiled scan, behaving as the instructions say.
 
-Three things follow, and the first is the one that unblocks the boot:
+Every one of those reads is **8 ATA sectors**, which is one 4096-byte block, and
+the media volume's own FAT32 boot sector at ATA LBA 187048 is block 23381 — the
+same factor. So the guest's block layer uses **4096-byte blocks** and reads the
+MBR's start and size fields as block numbers. `[entry+0x18] >> 9` is not
+involved.
 
-- The `]ih[` check never ran in either case. The first row's partition starts at
-  block 63, so the magic would have to be at byte `63 * 4096 + 0x100`, where the
-  stock image has zeros; the second row's starts at block 0, which is the MBR.
-  Both return 32 from `0x806ec94` before the directory is consulted, which is why
-  varying `rsrc`'s devOffset changed nothing.
+### The conflict in `host-20261210-parse/FINDINGS.md` is two different reads
+
+That note records the sum-versus-start disagreement and says one of the two
+readings must be wrong. Neither is: they describe different reads, and the factor
+of eight is the block unit above.
+
+`find_image` reads the partition's **start** (`0x806ec78`, `r1 = r5`, the base it
+was handed). The observed second read is at the partition's **end**, so it is not
+`find_image`'s read — it is the consumer that looks for a volume in the block
+immediately after the firmware partition, which is where an iPod's data
+partition begins. That also explains why no field of the firmware directory
+steers it: the directory is on the other path entirely.
+
+So what is still open is not which field, but **whether `find_image` runs at
+all**. On the stock disk its read would be at block 63, ATA LBA 504, and no run
+has ever reported a read there. Two breakpoints settle it in one pass:
+`0x80bba90` (the call into `find_image`) and `0x806ec78` (its own read), with the
+return value at `0x80bba94` saying which of 31, 32, 7 or 0 came back.
+
+Three things follow for the layout, and the first is what unblocks the boot:
+
+- The `]ih[` check cannot have passed in any run so far. `g1`'s partition starts
+  at block 0, which is the MBR; the stock disk's starts at block 63, where the
+  image has zeros. Both give `0x806ec94` something other than `]ih[` and return
+  32 before the directory is consulted, which is why varying `rsrc`'s devOffset,
+  its length and the directory offset all changed nothing.
 - A partition table written in 512-byte sectors puts every partition eight times
   too far in. The earlier version of `tools/make-firmware-disk.py` did that.
-- It is also the storage answer: the media volume is reported missing because no
-  MBR entry names block 23381, where the volume actually is.
+- It is also the storage answer the owner reported: the media volume is missing
+  because no MBR entry names block 23381, where the volume actually is.
+
+### The libraries the firmware carries, and why FreeType closes the font chain
+
+Marker counts in `qemu/reprise.body`, from a case-insensitive scan of the image
+(so these are strings present in the shipped body, not observed calls):
+
+| marker | occurrences |
+| --- | --- |
+| `sqlite` / `SQLite` / `SQLITE` | 80 / 22 / 3 |
+| `ft_` / `FT_` / `freetype` / `FreeType` / `FREETYPE` | 29 / 19 / 14 / 5 / 2 |
+| `zlib` / `ZLIB` | 4 / 1 |
+| `jpeg` / `JPEG` | 2 / 1 |
+| `OpenGL` | 2 |
+
+**FreeType is the font engine, and that completes the panic chain.** The lookup
+that returns NULL is a lookup by font *name* (the key buffer holds `Helv`), the
+resource volume's `Resources/Fonts` holds `HELVET~1.TTF`, `HELVET~2.TTF`,
+`CJK16.TTF` and `CJK11.TTF`, and TrueType is FreeType's format. So the empty
+registry is a FreeType face list with no files to open, which is consistent with
+every other measurement: the initialiser ran, the walker found nothing, and no
+flash or drive read happened near it because the volume was never mounted.
+
+For the owner's graphics question: the three libraries worth reading the sources
+of are **FreeType** (text, and the blocker today), **SQLite** (the library
+database, which is where library-size limits will live) and **zlib**. `OpenGL`
+appears only twice, which is far too sparse to be a renderer — it should be read
+as a string or a capability name, **not** as evidence that the firmware links an
+OpenGL ES implementation, and no claim about how CoverFlow renders can rest on
+it. Naming the actual draw path is a separate decompile, starting from the panel
+command writer rather than from a string.
 
 `tools/make-firmware-disk.py` rebuilds that image from the two cached ones.
 
@@ -472,9 +525,38 @@ exit protocol (`EXIT_COUNT`, interworking, link requests). The host register
 plan has to change (ARM has 16 registers, not 16 GPRs plus a flags register),
 which is the real work.
 
-The black flicker behind icons in the right-hand panes is a separate, smaller
-problem: it is a compositing bug in the front end, not guest throughput, and it
-is fixed by looking at the panes' clear-and-redraw order in the front end.
+**The owner's reports confirm this is firmware-neutral.** Navigation is reported
+slow in RevisionOS, Rockbox *and* PodBox, not only RepriseOS. Those three share
+nothing but this layer, and the layer interprets every instruction on the device,
+so a per-firmware explanation is ruled out by the report itself. It also means
+the ARMv7 JIT is the one change that is felt in every guest, which is why it
+sits above everything else in the order of work below.
+
+The pane backdrop flicker is a separate, smaller problem, and the owner's second
+report sharpens it: it flickers **white and black**, during navigation, in the
+right-hand pane. Two full-pane extremes alternating with the content is the
+signature of a clear-then-draw that is being presented between the two steps,
+not of guest throughput — so it is the front end's compositing order, and the
+fix is to present only completed frames. It is worth doing independently of the
+JIT because it is cheap and it is what the eye notices first.
+
+### Also reported by the owner, not yet investigated
+
+Recorded here so the next pass does not have to rediscover them. None has been
+measured yet:
+
+- **The lock (Hold) status does not display correctly** in RevisionOS. The Video
+  retail body's hold switch is already characterised in
+  `firmware/.cache/classic/osos.patches` (GPIO switch class 6, pin 13, port A
+  bit 5, with a release-debounce patch); the Classic bodies' equivalent has not
+  been located, and the front end's absolute `L`/`U` key convention may not be
+  reaching this firmware's reader.
+- **Reuse the firmware's own on-screen keyboard for Wi-Fi passwords.** The retail
+  and RevisionOS search screens already have a text entry the wheel drives; the
+  ask is for the menus this project adds to those firmwares to call it instead of
+  carrying a second keyboard. That needs its entry point and its result
+  convention named by decompile before any menu work, and it must stay optional:
+  a firmware without that screen has to keep working.
 
 ## 3. From emulator to compatibility layer: the order of work
 

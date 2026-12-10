@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -95,6 +96,36 @@ static uint64_t usb_insert_after;
  * core a zeroed setup packet. */
 #define DRAM_ALIAS     0x48000000u
 #define DRAM_SIZE      (64u << 20)
+
+/* One bit per 64 KiB guest block where the host holds guest RAM at the same
+ * address. The interpreter's fast path asks for this mask; without it every
+ * guest read and write goes through the bus function, which is the difference
+ * between an interpreted guest and a usable one on the player. */
+static uint8_t classic_direct[1u << 16];
+
+/* Map guest DRAM where the guest expects to find it, so that a guest memory
+ * access is a host memory access at the same address. Returns 1 when the
+ * mapping is in place and the mask is filled. On a host where that address is
+ * already taken the caller gets heap memory and the interpreter keeps its slow
+ * path; no guest-visible behaviour differs between the two. */
+static int classic_map_dram(uint8_t **dram)
+{
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
+    void *p = mmap((void *)(uintptr_t)DRAM_BASE, DRAM_SIZE,
+                   PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+
+    if (p == MAP_FAILED) {
+        *dram = calloc(1, DRAM_SIZE);
+        return 0;
+    }
+    *dram = p;
+    for (uint32_t b = DRAM_BASE >> 16; b < (DRAM_BASE + DRAM_SIZE) >> 16; b++)
+        classic_direct[b] = 1;
+    return 1;
+}
 #define IRAM0_BASE     0x22000000u
 #define IRAM1_BASE     0x22020000u
 #define IRAM_SIZE      KIB(128)
@@ -6080,7 +6111,11 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    m.dram = calloc(1, DRAM_SIZE);
+    /* VPOD_NO_DIRECT=1 forces the heap path, so the fast and slow memory
+     * paths can be measured against each other on one host. */
+    int dram_direct = classic_map_dram(&m.dram);
+    if (getenv("VPOD_NO_DIRECT"))
+        dram_direct = 0;
     m.iram0 = calloc(1, IRAM_SIZE);
     m.iram1 = calloc(1, IRAM_SIZE);
     m.nor = calloc(1, KIB(1024));
@@ -6181,7 +6216,7 @@ int main(int argc, char **argv)
             .semihost = semihost,
             .coprocessor = cp15_op,
             .ctx = &m,
-            .direct = NULL,
+            .direct = dram_direct ? classic_direct : NULL,
             .need_stop = NULL,
             .page0_alias = 0,
             .irq_ready = irq_ready_cb,

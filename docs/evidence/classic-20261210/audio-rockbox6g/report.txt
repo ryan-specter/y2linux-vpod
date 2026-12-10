@@ -1,0 +1,9 @@
+audio-mic-check  -
+capture      docs/evidence/classic-20261210/audio-rockbox6g/capture.wav (8 s, 44100 Hz, 2 ch, 16 bit)
+output level 15% (re-applied every second while recording)
+level        RMS -34.7 dBFS, peak -10.7 dBFS
+flatness     0.021 (1.0 is white noise, music is far below)
+peak/median  315.1 (music peaks somewhere, hiss does not)
+clipping     0.000% of samples at full scale
+dropouts     1 over 8 s, longest 100 ms
+verdict      stutter

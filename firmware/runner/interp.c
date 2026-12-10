@@ -995,10 +995,12 @@ int interp_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, 
         uint32_t pc = c->r[15], insn = 0;
         int thumb = (c->cpsr & ARM_CPSR_T) != 0;
 
+        /* Instruction fetch stays on the machine's own path even when data
+         * accesses are direct: fetch carries the coverage, gate and hot-pc
+         * instruments every run is read through, and bypassing it turned a
+         * healthy guest into "0 image pages" (2026-12-10). */
         if (thumb) {
             if (mem_read(&x, pc, 2, &insn)) { rc = INTERP_STOP; break; }
-        } else if (is_direct(x.direct, pc, 4)) {
-            insn = *(const uint32_t *)(uintptr_t)pc;
         } else if (!env->fetch(env->ctx, pc, &insn)) {
             rc = INTERP_STOP; break;
         }
