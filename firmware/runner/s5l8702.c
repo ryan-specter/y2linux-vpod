@@ -301,6 +301,11 @@ static struct {
     int      ata_pio_latched;
     int      ata_cmd_armed;
     int      ata_read, ata_drq, ata_irq;
+    /* Guest traffic to the device controller window (0x38400000). A
+     * controller nobody touches cannot enumerate, and "no host request was
+     * answered" reads the same whether the guest never started its USB stack
+     * or the model stalled it; these two counters tell the two apart. */
+    unsigned usb_otg_rd, usb_otg_wr;
     uint64_t ata_lba;
     uint32_t ata_nsec;
     uint32_t ata_dma_reads;
@@ -404,6 +409,14 @@ static void note_unmapped(uint32_t addr, int is_write, uint32_t val) {
         if (s5l.unknown_addrs[i] == addr) return;
     }
     if (s5l.n_unknown < 32) s5l.unknown_addrs[s5l.n_unknown++] = addr;
+    /* This is the one place the machine has refused a guest access, so it is
+     * where the ARM926's fault state belongs. DFAR (CP15 c6,c0) takes the
+     * address, and DFSR (c5,c0) takes "translation fault, section" = 0b00101
+     * with WnR (bit 11) set for a write. Without this the guest's panic screen
+     * prints DFAR=0/DFSR=0, which real hardware never does, and the faulting
+     * address is lost. */
+    s5l.cp15_far[0] = addr;
+    s5l.cp15_fsr[0] = is_write ? 0x00000805u : 0x00000005u;
     static uint32_t page_hits = 0;
     if (page_hits < 64 || s5l.trace) {
         page_hits++;
@@ -2946,15 +2959,23 @@ uint64_t s5l8702_next_deadline_us(void) {
     return earliest;
 }
 
+/* Guest accesses to the DWC2 window, read and written. The unit test uses it
+ * to prove the counter follows the bus, not that a guest exists. */
+unsigned s5l8702_usb_window_accesses(int write)
+{
+    return write ? s5l.usb_otg_wr : s5l.usb_otg_rd;
+}
+
 void s5l8702_status(char *buf, int len) {
     snprintf(buf, (size_t)len,
-             "s5l8702 vic0=%08x/%08x vic1=%08x bl=%d hold=%d wfi=%d sctlr=%04x ttb=%08x dctl=%08x resets=%d/%d l0=%08x frgo=%u ata=%u/%u blr=%02x/%02x",
+             "s5l8702 vic0=%08x/%08x vic1=%08x bl=%d hold=%d wfi=%d sctlr=%04x ttb=%08x dctl=%08x resets=%d/%d l0=%08x frgo=%u ata=%u/%u blr=%02x/%02x usb=%u/%u",
              s5l.vic_raw[0], s5l.vic[0].intenable, s5l.vic_raw[1],
              s5l.backlight_level, s5l.hold_on, s5l.wfi_sleeping,
              s5l.cp15_sctlr, s5l.cp15_ttb, s5l.disp_reg[0x008 / 4],
              reset_count, RESET_LIMIT, s5l.disp_reg[0x060 / 4],
              s5l.lcd_frgo_count, s5l.ata_dma_reads, s5l.ata_dma_writes,
-             s5l.pmu[0x28], s5l.pmu[0x29]);
+             s5l.pmu[0x28], s5l.pmu[0x29],
+             s5l.usb_otg_rd, s5l.usb_otg_wr);
 }
 
 /* ---------- MMIO Bus Read/Write ---------- */
@@ -3021,6 +3042,7 @@ static int dev_read32_hw(uint32_t a, uint32_t *out) {
         return 0;
     }
     if (a - USB_OTG_BASE < USB_OTG_SIZE) {
+        s5l.usb_otg_rd++;
         dwc2_mem_read(a - USB_OTG_BASE, out);
         return 0;
     }
@@ -3276,6 +3298,7 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
     if (a - USB_OTG_BASE < USB_OTG_SIZE) {
         /* The core's registers and FIFOs; its reset/flush bits complete at
          * once instead of staying set, which the guest polls for. */
+        s5l.usb_otg_wr++;
         dwc2_mem_write(a - USB_OTG_BASE, val, (int)orig_size);
         return 0;
     }

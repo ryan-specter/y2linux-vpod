@@ -292,3 +292,20 @@ that (`mbr[446:462]`, `mbr[510:512]`). **Overturns** the previous note that a ze
 sector 0 "is not what a real drive returns": it is, and the fault was the window.
 The walk also reaches 37488, 67672, 86976, 98312, 110960 and 187488, all with real
 bytes.
+
+### The boot panic: DFAR/DFSR were never written (2026-12-10)
+
+The panel photograph (`docs/evidence/reprise-panic-20261210/`) shows
+`OS PANIC / DATA ABORT`, `PC 0817B444`, `EXLR 0817B44C`, `DFAR 00000000`,
+`DFSR 00000000`, `R1 00000000`. `dis.txt` gives `817b444: ldr r1,[r1,#40]`, so the
+faulting address is `0x28` and `EXLR = PC+8` confirms the abort entry.
+
+**Named cause:** `cp15_fsr`/`cp15_far` in `s5l8702.c` are exposed to `MRC` and
+written nowhere, so the guest reads the zeroes it was initialised with and the
+faulting address is lost. **Fix:** `note_unmapped()` now writes
+`cp15_far[0] = addr` and `cp15_fsr[0] = 0x805` (write) / `0x5` (read) -
+"translation fault, section" with WnR. `tools/test-classic-ui` still PASSes
+(837,761,397 instructions, 406 exact colours). **Not exercised on this host:** the
+run takes zero unmapped accesses and does not reproduce the panic; the deployed
+runner is a different build, so the new `DFAR` needs a deploy or a deliberate null
+dereference to be seen.
