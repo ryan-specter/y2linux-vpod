@@ -6507,3 +6507,28 @@ success, and issues no ATA command; the copy therefore builds a zeroed descripto
 and `0x82d72a0` rejects it.
 
 Evidence: `docs/evidence/reprise-boot-20261210/host-descriptor-bytes/README.md`.
+
+## Handoff - fill, clear, copy: ordered in one run by the insn-stamped watch
+
+The watch log line now carries the instruction count (appended field, existing
+bytes unchanged). One run, same mount:
+
+```
+watch wr pc 0x22000198 addr 0x08b0f3d8 -> 0x41615252 at insn 43164679
+watch wr pc 0x22000198 addr 0x08b0f3d8 -> 0x41615252 at insn 45851581
+watch wr pc 0x082bb96c addr 0x08b0f3d8 -> 0x00000043 at insn 47319010
+watch wr pc 0x22000198 addr 0x08b0f3d8 -> 0x00000000 at insn 55082253
+watch wr pc 0x22000198 addr 0x08b0f3d8 -> 0x00000000 at insn 55085223
+mem at pc 0x082d8504 insn 55082377 r5=0x08b0f3d8  00 00 ... (zeros)
+mem at pc 0x082d729c insn 55086345 r13=0x0beddea0  00 00 ... (92 zeros)
+```
+
+So the buffer is filled by earlier work (43-47 M), **cleared by the read path at
+55,082,253**, and the copy at 55,082,377 reads the cleared page. The image's block
+read clears its destination and never fills it: `0x835be00(1, 0, 0x08b0f3d8, 1)`
+is entered and no ATA command follows.
+
+Overturned: "never filled" (it is filled, then cleared) and "holds 0x41615252 at
+the copy" (that value is 12 M instructions earlier).
+
+Evidence: `docs/evidence/reprise-boot-20261210/host-fill-order/README.md`.

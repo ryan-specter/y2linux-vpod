@@ -206,3 +206,12 @@ block reader `0x835be00(1, 0, buffer, 1)` is entered and no ATA command follows,
 so the image's device answers from an empty cache page — it has no backing store.
 Prior "block reader never entered" claim withdrawn (sample hit cap). Details:
 `docs/evidence/reprise-boot-20261210/host-descriptor-bytes/README.md`.
+
+### Fill, clear, copy: ordered (2026-12-10)
+
+The watch log now prints the instruction count. In one run the image's read buffer
+is filled at insns 43.1/45.8/47.3 M, cleared by the read path at 55,082,253, and
+the descriptor copy at 55,082,377 reads the cleared page, so the 92-byte descriptor
+is zero and `0x82d72a0` rejects it. The image's block read clears and never fills;
+the media volume's read returns its boot sector. Details:
+`docs/evidence/reprise-boot-20261210/host-fill-order/README.md`.
