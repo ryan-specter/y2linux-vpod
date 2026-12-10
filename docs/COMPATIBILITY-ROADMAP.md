@@ -211,6 +211,58 @@ answered by one decompile of the callers of the ATA issue routine at
 `0x080b9d84`, which is now named in every trace line. Until that is done the
 panic stands, and an image patch would be a guess.
 
+## The disk image's own partition table does not describe its volume
+
+Checked byte by byte on `classic-disk.img` (711,336 sectors):
+
+- MBR entry 0: bootable, type `0x0c`, CHS start `(cyl 1, head 7, sector 5)`,
+  LBA **16510**, 72,406 sectors. Its CHS and LBA fields agree with each other.
+- MBR entry 1: type `0x3f` (extended), LBA 63, 16,384 sectors.
+- The only FAT32 volume in the file starts at **LBA 187048** (`mkfs.fat`, label
+  `IPOD`, 524,288 sectors), and no entry points there. The volume was written
+  into the file with an offset that the partition table never learned.
+
+So a guest that follows the partition table reads LBA 16510 and finds no file
+system. That is a real, fixable cause of "the guest shows no storage",
+independent of the font problem, and it also tells the next pass where the
+media volume must actually live.
+
+Two related facts from the same pass, both from the decompiled image:
+
+- The MBR signature check lives at `0x080d2534` (`0x0000aa55` at `0x080d2574`),
+  and the routine that writes a fresh partition table is `0x080d24ac`: it fills
+  a sector, stores `0xaa55` at `+0x1fe`, copies 128 bytes of partition entries
+  from its stack to `+0x1be`, and writes the sector. That is the code path the
+  guest takes when it rejects the disk, and it is what makes an unknown header
+  at LBA 0 dangerous rather than merely useless.
+- A 12-byte command block is written to the ATA task file by `0x083630fc` and
+  `0x08363198`, through the register helper at `0x080b9d74`; the LBA is bytes
+  5..7 of that block. That is where the address 131576 is injected, and it is
+  the place to put a breakpoint next.
+
+## The guest's disk is a file, and another session's run got further
+
+Two facts from the player, both measured while a different session held the
+device lock (this session therefore ran nothing on it):
+
+- The runner's disk is a **file**, not the raw partition:
+  `/data/podium/guest/runner-y2 /data/podium/guest/classic/reprise.bin
+  /media/sd/.vpod/classic-disk.img`, and that file is 364,204,032 bytes — the
+  same size as the workstation's `classic-disk.img`. So the layout that matters
+  can be built and tested on the workstation without touching the owner's
+  partition, and the erase hazard is confined to that file.
+- That session's runner (`runner-y2` md5 `c2bd412d…`, not this session's build)
+  reached `interp 437843510` with `presents 163` and a log of 187 lines that
+  contains **no** `0x817b444`, no `data abort` and no panic. The panel at that
+  moment showed the front end's Wi-Fi page, so it is not proof of a guest home
+  screen, but it is proof that the player can carry this guest far beyond the
+  point where this workstation's run stops.
+
+That is the state the next session starts from: a guest that runs on the player,
+a disk that is a file, a partition table that does not describe its volume, and
+a font lookup whose resource volume still has to be named by a directory the
+guest actually reads.
+
 ## What blocks the pass, 2026-12-10
 
 The boot cannot be fixed from the outside in this pass, and no build was

@@ -411,6 +411,18 @@ static void restore(struct vcpu *v, struct arm_cpu *c, const struct arm_bus *bus
     c->r[15] = c->r[14];
 }
 
+/* Emulate `bx lr`: switch between ARM and Thumb according to bit 0 of lr. */
+static void bx_lr(struct arm_cpu *c) {
+    uint32_t lr = c->r[14];
+    if (lr & 1u) {
+        c->cpsr |= ARM_CPSR_T;
+        c->r[15] = lr & ~1u;
+    } else {
+        c->cpsr &= ~ARM_CPSR_T;
+        c->r[15] = lr & ~3u;
+    }
+}
+
 int pv_emulate(struct vcpu *v, struct arm_cpu *c, const struct arm_bus *bus) {
     if (hle_run(c->r[15], c)) return 1;                 /* a whole-function hook (hle.c) */
     switch (c->r[15]) {
@@ -430,7 +442,7 @@ int pv_emulate(struct vcpu *v, struct arm_cpu *c, const struct arm_bus *bus) {
         c->r[0] = old & (VCPU_I | VCPU_F);
         c->r[1] = old | (VCPU_I | VCPU_F);
         v->ctl |= (VCPU_I | VCPU_F);
-        c->r[15] = c->r[14];
+        bx_lr(c);
         return 1;
     }
     case PV_IF_RESTORE: {
@@ -438,20 +450,20 @@ int pv_emulate(struct vcpu *v, struct arm_cpu *c, const struct arm_bus *bus) {
         c->r[1] = old & ~(VCPU_I | VCPU_F);
         c->r[0] = c->r[1] | c->r[0];
         vcpu_emu_priv(v, c, MSR_CPSR_C_R0, bus);
-        c->r[15] = c->r[14];
+        bx_lr(c);
         return 1;
     }
     case PV_IRQ_ENABLED:
         c->r[0] = vcpu_irq_enabled(v) ? 1u : 0u;
         c->r[1] = 1u;
-        c->r[15] = c->r[14];
+        bx_lr(c);
         return 1;
     case PV_IN_INT: {
         uint32_t mode = v->mode & VCPU_MODE_MASK;
         c->r[1] = mode;
         set_cmp_flags(c, mode, mode == VCPU_FIQ ? VCPU_FIQ : VCPU_IRQ);
         c->r[0] = (mode == VCPU_FIQ || mode == VCPU_IRQ) ? mode : 0u;
-        c->r[15] = c->r[14];
+        bx_lr(c);
         return 1;
     }
     case PV_IF_DISABLE_PTR: {
@@ -461,7 +473,7 @@ int pv_emulate(struct vcpu *v, struct arm_cpu *c, const struct arm_bus *bus) {
         c->r[2] = saved;
         c->r[1] = old | (VCPU_I | VCPU_F);
         v->ctl |= (VCPU_I | VCPU_F);
-        c->r[15] = c->r[14];
+        bx_lr(c);
         return 1;
     }
     case PV_IF_DISABLE_FULL: {
@@ -469,7 +481,7 @@ int pv_emulate(struct vcpu *v, struct arm_cpu *c, const struct arm_bus *bus) {
         c->r[0] = old;
         c->r[1] = old | (VCPU_I | VCPU_F);
         v->ctl |= (VCPU_I | VCPU_F);
-        c->r[15] = c->r[14];
+        bx_lr(c);
         return 1;
     }
     case PV_RB_IRQ_SAVE: {
@@ -477,21 +489,21 @@ int pv_emulate(struct vcpu *v, struct arm_cpu *c, const struct arm_bus *bus) {
         c->r[0] = old;
         c->r[3] = old | VCPU_I;
         v->ctl |= VCPU_I;
-        c->r[15] = c->r[14];
+        bx_lr(c);
         return 1;
     }
     case PV_RB_IRQ_OFF: {
         uint32_t old = vcpu_cpsr(v, c);
         c->r[3] = old | VCPU_I;
         v->ctl |= VCPU_I;
-        c->r[15] = c->r[14];
+        bx_lr(c);
         return 1;
     }
     case PV_RB_IRQ_ON: {
         uint32_t old = vcpu_cpsr(v, c);
         c->r[3] = old & ~VCPU_I;
         v->ctl &= ~VCPU_I;
-        c->r[15] = c->r[14];
+        bx_lr(c);
         return 1;
     }
     default:
@@ -516,11 +528,11 @@ int pv_trap(struct vcpu *v, struct arm_cpu *c, const struct arm_bus *bus) {
     }
     if (pc == PV_IF_RESTORE + 19u * 4u) {
         vcpu_emu_priv(v, c, MSR_CPSR_C_R0, bus);
-        c->r[15] = c->r[14];
+        bx_lr(c);
         return 1;
     }
     if (pc == PV_IF_RESTORE + 22u * 4u || pc == PV_RB_IRQ_ON + 14u * 4u) {
-        c->r[15] = c->r[14];
+        bx_lr(c);
         return 1;
     }
     return 0;

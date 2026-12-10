@@ -5085,6 +5085,27 @@ static void ata_report(void)
                    PRIx32 "\n", wa, w);
         }
     }
+    {
+        /* VPOD_PEEK=addr[,addr...] prints guest words at the end of the run, so
+         * a framework object (a registry head, a volume table entry) can be read
+         * on a machine where no memory dump is possible. Debug only. */
+        const char *peek = getenv("VPOD_PEEK");
+
+        if (peek) {
+            char buf[256];
+
+            snprintf(buf, sizeof buf, "%s", peek);
+            for (char *tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
+                uint32_t a = (uint32_t)strtoul(tok, NULL, 0), w = 0;
+
+                if (a >= DRAM_BASE && a + 4 <= DRAM_BASE + DRAM_SIZE) {
+                    memcpy(&w, m.dram + (a - DRAM_BASE), 4);
+                    printf("vpod-classic: peek 0x%08" PRIx32 " = 0x%08" PRIx32
+                           "\n", a, w);
+                }
+            }
+        }
+    }
     for (i = 0; i < store_hist_used; i++) {
         printf("vpod-classic: store hist 0x%08" PRIx32 " = 0x%08" PRIx32
                " x%u last pc 0x%08" PRIx32 "\n", store_hist[i].addr,

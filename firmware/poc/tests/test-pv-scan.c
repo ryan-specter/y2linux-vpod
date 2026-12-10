@@ -151,13 +151,20 @@ int main(void) {
     struct arm_bus bus = { .read = bus_read, .write = bus_write, .ctx = NULL };
     vcpu_reset(&v, VCPU_SVC);
     memset(&c, 0, sizeof c);
-    c.r[14] = 0x08002222u;
+    c.r[14] = 0x08002220u;
     c.r[15] = PV_IF_RESTORE + 22u * 4u;
-    assert(pv_trap(&v, &c, &bus) == 1 && c.r[15] == 0x08002222u);
+    assert(pv_trap(&v, &c, &bus) == 1 && c.r[15] == 0x08002220u && !(c.cpsr & ARM_CPSR_T));
 
     c.r[14] = 0x08003333u;
     c.r[15] = PV_RB_IRQ_ON + 14u * 4u;
-    assert(pv_trap(&v, &c, &bus) == 1 && c.r[15] == 0x08003333u);
+    assert(pv_trap(&v, &c, &bus) == 1 && c.r[15] == 0x08003332u && (c.cpsr & ARM_CPSR_T));
+
+    /* Verify Thumb interworking bx lr inside pv_emulate() sets CPSR.T and clears bit 0. */
+    vcpu_reset(&v, VCPU_SVC);
+    memset(&c, 0, sizeof c);
+    c.r[14] = 0x0be4a8e7u;
+    c.r[15] = PV_IF_DISABLE_FULL;
+    assert(pv_emulate(&v, &c, &bus) == 1 && c.r[15] == 0x0be4a8e6u && (c.cpsr & ARM_CPSR_T));
 
     puts("pv-scan unit tests: PASS");
     return 0;
