@@ -145,3 +145,43 @@ is the physical-disk one. Closing this needs one more measured step: the guest
 routine that writes those two fields for drive 0, called with the image's device.
 
 No value was forced; `firmware/runner/` is unchanged by this pass.
+
+## Third pass: the two pointers chased, and where they lead (and do not)
+
+Two leads were followed statically so the next pass does not repeat them.
+
+1. **`"IPOD"` at body offset `0x80cbed4`** is a literal in the pool of the
+   function at `0x80cbd70`. That function is not a drive-record fill: it takes a
+   buffer and a device handle, calls `0x80abdc0`, `0x82b3270`, `0x8142208`,
+   `0x8141f18` (the last three with the name pointer), and computes a byte size
+   from `[sp, #0x4ac]` shifted right by 20 before passing it to `0x8026690`
+   (`lsr r6, r0, #20` then `mla r4, r0, r6, r4`). Its whole shape is "describe
+   or create a named volume of N MB", and it has **no `bl 0x80cbd70` caller in
+   the image** — it is reached only indirectly.
+2. **`0x08aee060` at `0x82a8128`** is a literal in the pool of the function at
+   `0x82a7f84`, whose body writes a 135-entry table of 28-byte stride built from
+   `r2 = r2 << 3` indices (`rsb ip, r2, r2, lsl #3` then `add ip, r3, ip, lsl #2`),
+   i.e. a resource record array, not the 508-byte drive table. The drive table
+   base `0x08aee060` simply happens to be the same allocation.
+
+So neither lead reaches the routine that writes `"IPOD"` into
+`drive[0] + 0x08` together with `0x80000003` at `+0x100`. What is established and
+what would close it:
+
+- Established: the drive records are allocated by `0x82d71d8` from the table base
+  at `[0x08a12d7c]` with a 508-byte stride, and the mount zeroes the record
+  before use. Drive 0 ends a mount with `"IPOD"` and `0x80000003`; drive 1 ends
+  with neither.
+- Missing: the writer of `+0x08`/`+0x100` for a freshly mounted record. Finding it
+  needs a write watch on `0x08aee068` and `0x08aee160`, which `classic.c` does not
+  have for DRAM (the recorded `VPOD_WATCH` limitation: guest DRAM is host-mapped,
+  so bus watches see nothing unless `VPOD_NO_DIRECT=1`, and even then only bus
+  accesses, not direct stores).
+
+**Blocker, stated plainly:** this step needs a DRAM write watch on the host side,
+which the runner does not implement (`VPOD_WATCH` covers bus accesses only, per
+the 2026-12-10 instrument entry in `AGENTS.md`). Without it the fill routine
+cannot be named from evidence, and naming it by reading strings or literals is
+exactly the guess the task forbids. Implementing the watch is the next unit of
+work; it is a host-side instrument, not a guest stub, and it does not fake any
+value.
