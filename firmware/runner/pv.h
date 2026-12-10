@@ -22,6 +22,8 @@
 #define PV_RB_IRQ_SAVE      (PV_BASE + 0x700u)  /* mrs r0,cpsr; orr r3,r0,#0x80; msr cpsr_c,r3; bx lr */
 #define PV_RB_IRQ_OFF       (PV_BASE + 0x780u)  /* mrs r3,cpsr; orr r3,r3,#0x80; msr cpsr_c,r3; bx lr */
 #define PV_RB_IRQ_ON        (PV_BASE + 0x800u)  /* mrs r3,cpsr; bic r3,r3,#0x80; msr cpsr_c,r3; bx lr */
+#define PV_CL_RESTORE       (PV_BASE + 0x880u)  /* msr cpsr_c,r0; mov pc,lr */
+#define PV_CL_DISABLE       (PV_BASE + 0x900u)  /* mrs r0,cpsr; msr cpsr_c,#0x93; mov pc,lr */
 
 /* Map the page and write the stubs. Returns 0 on success. */
 int pv_init(void);

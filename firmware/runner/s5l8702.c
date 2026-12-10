@@ -406,6 +406,11 @@ static void note_unmapped(uint32_t addr, int is_write, uint32_t val) {
 
 /* ---------- Public Selection & Startup ---------- */
 
+static uint64_t pmu_plug_us;         /* 0: cable from reset (the default) */
+static int pmu_cable_state = -1;     /* last level, -1 until first read */
+static uint64_t pmu_boot_us;         /* host monotonic time of the first PMU read */
+static int pmu_boot_clock;           /* the clock above has been taken */
+static uint64_t wheel_host_us(void); /* monotonic host microseconds */
 static void peripheral_reset(void);
 
 void s5l8702_select(int on) {
@@ -799,6 +804,7 @@ static void peripheral_reset(void) {
     s5l.pmu[0x12] = 0xe1u;               /* OOCSTAT: ONKEY|SYSOK|BATOK|TMPOK */
     s5l.pmu[0x87] = 0x02;                /* GPIOSTAT: hold switch off */
     pmu_update_battery();
+    pmu_plug_us = (uint64_t)read_env_u32("VPOD_USB_PLUG_AFTER_MS", 0u) * 1000u;
     s5l.pmu[0x28] = 0x20u;               /* initial panel brightness */
     s5l.pmu[0x29] = 0x01u;               /* backlight enable */
     /* BootROM leaves IICCON at 0x184 (CK_REG=4, ACK_GEN, byte IRQ enabled);
@@ -2182,10 +2188,32 @@ static void pmu_write(uint8_t reg, uint8_t val) {
 /* True while the port has external power, i.e. a cable with a host or charger
  * on it. One source for it, because the guest reads the same fact from two
  * registers: MBCS1 (0x4b) USBPRES|USBOK and OOCSTAT (0x12) EXTON2, and its
- * power driver starts the USB stack from the second one. */
+ * power driver starts the USB stack from the second one.
+ *
+ * VPOD_USB_PLUG_AFTER_MS holds the cable off for that many guest milliseconds
+ * and then plugs it in, which is the order a player sees in use: the machine
+ * is running before someone connects it. A cable present from reset is read by
+ * the power task before its application is listening for the event, so the
+ * machine must be able to make the plug happen late and measure the result. */
+
 static int pmu_vbus(void) {
-    return (s5l.batt_state == 'c' || s5l.batt_state == 'f')
-               ? 1 : (int)read_env_u32("VPOD_USB_VBUS", 1u);
+    /* A held-off cable is also not charging: charging is what the cable
+     * supplies, so the battery state cannot override the plug time. */
+    if (!pmu_boot_clock) { pmu_boot_us = wheel_host_us(); pmu_boot_clock = 1; }
+    if (pmu_plug_us && wheel_host_us() - pmu_boot_us < pmu_plug_us)
+        return 0;
+    if (s5l.batt_state == 'c' || s5l.batt_state == 'f')
+        return 1;
+    return (int)read_env_u32("VPOD_USB_VBUS", 1u);
+}
+
+/* The cable's rising edge, latched into INT3.EXT2ON2R the way the PCF50635
+ * latches it: the guest's power task turns that bit into usb_insert_int(). */
+static void pmu_cable_edge(void) {
+    int live = pmu_vbus();
+    if (pmu_cable_state >= 0 && live && !pmu_cable_state)
+        s5l.pmu[0x03] |= 0x10u;
+    pmu_cable_state = live;
 }
 
 static uint8_t pmu_read(uint8_t reg) {
@@ -2211,6 +2239,7 @@ static uint8_t pmu_read(uint8_t reg) {
      * switch GPIOSTAT (0x87: bit 1 set when unheld) directly on every read. */
     /* ONKEY|SYSOK|BATOK|TMPOK, plus EXTON2 (bit 2) when a cable is present:
      * that bit is the guest power driver's whole cable report. */
+    pmu_cable_edge();
     if (reg == 0x12u) rv = (uint8_t)(0xe1u | (pmu_vbus() ? 0x04u : 0u));
     else if (reg == 0x87u) rv = s5l.hold_on ? 0x00u : 0x02u;
     else rv = s5l.pmu[reg];
@@ -2219,6 +2248,14 @@ static uint8_t pmu_read(uint8_t reg) {
     if (s5l.trace) {
         static int pr_n = 0;
         if (pr_n < 80) { pr_n++; fprintf(stderr, "s5l8702: pmu rd 0x%02x => 0x%02x\n", reg, rv); }
+    }
+    /* PMU_TRACE: which power-controller registers the guest asks for, in
+     * order. A cable report nobody reads cannot start a USB stack, and this
+     * is the measurement that separates "not told" from "not acted on". */
+    {
+        static int on = -1;
+        if (on < 0) on = getenv("PMU_TRACE") != NULL;
+        if (on) fprintf(stderr, "pmu read %02x -> %02x\n", reg, rv);
     }
     return rv;
 }

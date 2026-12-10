@@ -1,0 +1,13 @@
+guest PMU reads with VPOD_USB_PLUG_AFTER_MS=40000 (runner-plug3, md5 41650b56e24daf500906723e40730ffe):
+pmu read 12 -> e1
+pmu read 12 -> e1
+pmu read 12 -> e1
+...
+pmu read 12 -> e5
+pmu read 12 -> e5
+pmu read 12 -> e5
+pmu read 12 -> e5
+
+bridge:
+-- enter 1796933208
+1796933209 the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver

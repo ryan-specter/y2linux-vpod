@@ -693,3 +693,28 @@ interrupt line the model must raise.
 The Wi-Fi password field masks what it holds: `wifi-password-dots.png` shows
 `**` for two typed characters. Both pods passed: the radio binary is deployed
 and the field dots as intended; the USB screen is still not captured.
+
+## USB: the cable is read and still ignored (pass 10, newest)
+
+The model now reports the cable the way the PMU does, and a new instrument
+`VPOD_USB_PLUG_AFTER_MS` plugs it in N host milliseconds after the first PMU
+read, which is the order a player sees in use. With the cable in from reset,
+and again with it plugged 40 s in, the guest reads `OOCSTAT` (0x12) about once a
+second: `e1` before the plug (no external power), `e5` after it (`EXTON2` set).
+The plug edge lands in the register, and `MBCS1` (0x4b) reads `03` throughout.
+
+`usb/plug-edge.txt` holds those reads and the bridge's line. After the plug the
+bridge still logs only `cable in, waiting for the guest's driver`, and no
+`USBCMD.RUN 1` appears: the guest sees the cable, reports it, and does not start
+its device controller. Two runs of that build also parked at `presents 1` and
+were not used as results; the earlier builds that reached the menu (`presents
+10+`) never started the controller either.
+
+So the open question is not the cable model and not the PMU. It is the guest's
+own power/USB application stage: it reads the cable and does not act on it,
+which is the same wall the retail 6G body hits. The layer has no further
+faithful device behaviour to add at this point; the next step is a guest-side
+trace of what its power task does with the `EXTON2` answer it receives.
+
+The Wi-Fi password field shows dots: `wifi-password-dots.png` (`**` for two
+typed characters), deployed and verified on the panel.

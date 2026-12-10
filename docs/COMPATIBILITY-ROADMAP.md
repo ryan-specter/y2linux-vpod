@@ -787,9 +787,15 @@ runs unpatched, and nothing anywhere tests for "reprise" or "classic". That is
 the same "optional by construction" rule as the guest-additions item below, and
 it keeps the check honest: a guest with no stubs must still boot.
 
-**Not verified:** no stub has been written and nothing was run. The two
-addresses above are static evidence from the disassembly; what they are worth in
-frames per second is unmeasured, and the measurement needs a guest that boots.
+The whole change — the two stubs with their instruction encodings, the five-word
+backward anchor that makes the two-word `irq_restore` safe to patch, the seven
+integration points in `pv.h`/`pv.c`, and the comparison run that decides it —
+is written up in **`PV-CLASSIC.md`**.
+
+**Not verified:** no stub has been applied, nothing was compiled, and no stub
+has executed. The two addresses and the anchor are static evidence from the
+disassembly; what they are worth in frames per second is unmeasured, and the
+measurement needs a guest that boots.
 
 ### Resolved root causes from live `/data/podium/run/runner.log` (2026-12-10)
 

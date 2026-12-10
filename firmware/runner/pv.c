@@ -42,8 +42,15 @@
 #define TRAP_IF_MODE    0xe7fdeef2u     /* UDF: PV_IF_RESTORE needs another mode */
 #define TRAP_IF_DELIVER 0xe7fdeef3u     /* UDF: PV_IF_RESTORE enabled a pending interrupt */
 #define TRAP_RB_DELIVER 0xe7fdeef4u     /* UDF: PV_RB_IRQ_ON enabled a pending interrupt */
+#define TRAP_CL_MODE    0xe7fdeef5u     /* UDF: PV_CL_DISABLE must change mode to SVC */
+#define TRAP_CL_DELIVER 0xe7fdeef6u     /* UDF: PV_CL_DISABLE unmasked a pending interrupt */
+#define TRAP_CLR_MODE   0xe7fdeef7u     /* UDF: PV_CL_RESTORE needs another mode */
+#define TRAP_CLR_DELIVER 0xe7fdeef8u    /* UDF: PV_CL_RESTORE enabled a pending interrupt */
 #define MSR_CPSR_R0     0xe12ff000u     /* msr CPSR_fsxc, r0 */
 #define MSR_CPSR_C_R0   0xe121f000u     /* msr CPSR_c, r0 */
+#define MSR_CPSR_C_93   0xe321f093u     /* msr CPSR_c, #0x93: SVC mode, I set, F clear */
+#define MRS_R0_CPSR     0xe10f0000u     /* mrs r0, CPSR */
+#define MOV_PC_LR       0xe1a0f00eu     /* mov pc, lr */
 #define LDR_PC_NEXT     0xe51ff004u     /* ldr pc, [pc, #-4] */
 #define CPSR_FLAGS      0xf8000000u
 
@@ -240,6 +247,87 @@ static const uint32_t stub_rb_irq_on[] = {
     TRAP_RB_DELIVER,                    /* 14 */
 };
 
+/*
+ * The Classic bodies' mask pair. Two adjacent leaf functions, five words:
+ *
+ *   irq_restore:  msr CPSR_c, r0        ; the caller's saved CPSR back
+ *                 mov pc, lr
+ *   irq_disable:  mrs r0, CPSR          ; return the old CPSR
+ *                 msr CPSR_c, #0x93     ; SVC mode | I, F clear
+ *                 mov pc, lr
+ *
+ * Three differences from the Video pair above decide these two stubs:
+ *
+ *  - They write CPSR_c only (bits 7:0: mode, T, F, I), so they leave the
+ *    condition flags and A alone. Both stubs therefore save the caller's
+ *    APSR and put it back on every exit, and carry A across from the shadow
+ *    word V rather than from the value being written.
+ *  - irq_disable writes a constant instead of OR-ing the old value, so it
+ *    forces SVC. From SVC that is just "set I"; from any other mode it is a
+ *    banked-register change, which a stub cannot do, so it traps. Clearing F
+ *    can also unmask a pending FIQ, which is why the disable checks P as well
+ *    as the restore does.
+ *  - irq_disable does not touch r1, and irq_restore does not touch r0. The
+ *    callers may be hand-written assembly that relies on that, so both stubs
+ *    push every register they use beyond the one the original writes.
+ */
+
+/* msr CPSR_c, r0; mov pc, lr. Preserves r0 and the caller's flags. */
+static const uint32_t stub_cl_restore[] = {
+    0xe92d100eu,                        /*  0 push {r1, r2, r3, r12} */
+    0xe10fc000u,                        /*  1 mrs r12, apsr: the caller's flags */
+    0xe3a0240fu,                        /*  2 mov r2, #PV_BASE */
+    0xe5921000u,                        /*  3 ldr r1, [r2]: V */
+    0xe0213000u,                        /*  4 eor r3, r1, r0 */
+    0xe313001fu,                        /*  5 tst r3, #0x1f: another mode? */
+    0x1a000009u,                        /*  6 bne 17: 17 - 6 - 2 = 9 */
+    0xe2011c01u,                        /*  7 and r1, r1, #0x100: A stays as V has it */
+    0xe20030dfu,                        /*  8 and r3, r0, #0xdf: mode, F, I (CPSR_c without T) */
+    0xe1811003u,                        /*  9 orr r1, r1, r3: the new V */
+    0xe5821000u,                        /* 10 str r1, [r2] */
+    0xe5923004u,                        /* 11 ldr r3, [r2, #4]: P */
+    0xe1d33001u,                        /* 12 bics r3, r3, r1: pending and now enabled? */
+    0x1a000005u,                        /* 13 bne 20: 20 - 13 - 2 = 5 */
+    0xe128f00cu,                        /* 14 msr apsr_nzcvq, r12 */
+    0xe8bd100eu,                        /* 15 pop {r1, r2, r3, r12} */
+    0xe12fff1eu,                        /* 16 bx lr */
+    0xe128f00cu,                        /* 17 msr apsr_nzcvq, r12 */
+    0xe8bd100eu,                        /* 18 pop {r1, r2, r3, r12} */
+    TRAP_CLR_MODE,                      /* 19 */
+    0xe128f00cu,                        /* 20 msr apsr_nzcvq, r12 */
+    0xe8bd100eu,                        /* 21 pop {r1, r2, r3, r12} */
+    TRAP_CLR_DELIVER,                   /* 22 */
+};
+
+/* mrs r0, CPSR; msr CPSR_c, #0x93; mov pc, lr. Writes r0 only, and the
+ * caller's flags come back unchanged. */
+static const uint32_t stub_cl_disable[] = {
+    0xe92d1006u,                        /*  0 push {r1, r2, r12} */
+    0xe10fc000u,                        /*  1 mrs r12, apsr: the caller's flags, and the host's */
+    0xe3a0240fu,                        /*  2 mov r2, #PV_BASE */
+    0xe5920000u,                        /*  3 ldr r0, [r2]: V */
+    0xe20c14f8u,                        /*  4 and r1, r12, #0xf8000000 */
+    0xe1800001u,                        /*  5 orr r0, r0, r1: the old CPSR as the guest sees it */
+    0xe200101fu,                        /*  6 and r1, r0, #0x1f: the mode */
+    0xe3510013u,                        /*  7 cmp r1, #0x13: already SVC? */
+    0x1a000008u,                        /*  8 bne 18: 18 - 8 - 2 = 8 */
+    0xe2001c01u,                        /*  9 and r1, r0, #0x100: A is not in CPSR_c */
+    0xe3811093u,                        /* 10 orr r1, r1, #0x93: SVC | I, F clear */
+    0xe5821000u,                        /* 11 str r1, [r2]: V */
+    0xe5921004u,                        /* 12 ldr r1, [r2, #4]: P */
+    0xe3d11093u,                        /* 13 bics r1, r1, #0x93: clearing F can unmask an FIQ */
+    0x1a000005u,                        /* 14 bne 21: 21 - 14 - 2 = 5 */
+    0xe128f00cu,                        /* 15 msr apsr_nzcvq, r12 */
+    0xe8bd1006u,                        /* 16 pop {r1, r2, r12} */
+    0xe12fff1eu,                        /* 17 bx lr */
+    0xe128f00cu,                        /* 18 msr apsr_nzcvq, r12 */
+    0xe8bd1006u,                        /* 19 pop {r1, r2, r12} */
+    TRAP_CL_MODE,                       /* 20 */
+    0xe128f00cu,                        /* 21 msr apsr_nzcvq, r12 */
+    0xe8bd1006u,                        /* 22 pop {r1, r2, r12} */
+    TRAP_CL_DELIVER,                    /* 23 */
+};
+
 static volatile uint32_t *g_page;
 
 int pv_init(void) {
@@ -262,6 +350,8 @@ int pv_init(void) {
     memcpy((uint8_t *)p + (PV_RB_IRQ_SAVE - PV_BASE), stub_rb_irq_save, sizeof stub_rb_irq_save);
     memcpy((uint8_t *)p + (PV_RB_IRQ_OFF - PV_BASE), stub_rb_irq_off, sizeof stub_rb_irq_off);
     memcpy((uint8_t *)p + (PV_RB_IRQ_ON - PV_BASE), stub_rb_irq_on, sizeof stub_rb_irq_on);
+    memcpy((uint8_t *)p + (PV_CL_RESTORE - PV_BASE), stub_cl_restore, sizeof stub_cl_restore);
+    memcpy((uint8_t *)p + (PV_CL_DISABLE - PV_BASE), stub_cl_disable, sizeof stub_cl_disable);
     __builtin___clear_cache((char *)p, (char *)p + PV_SIZE);
     g_page = p;
     return 0;
@@ -355,6 +445,26 @@ int pv_patch_scan(uint32_t *image, size_t words) {
         uint32_t w = image[i];
         /* Quick filter: all leaf CPSR helpers begin with `mrs r0..r3, cpsr`. */
         if ((w & 0xffff0fffu) != 0xe10f0000u) continue;
+        /* The adjacent restore/disable pair (see stub_cl_restore). The restore
+         * is two words and does not begin with `mrs`, so it cannot be a row in
+         * pats[] and must not be matched on its own either: `msr CPSR_c, r0;
+         * mov pc, lr` is also the tail of any longer function that restores
+         * CPSR before returning, and redirecting a tail would jump out of the
+         * middle of a function. Anchor on the disable's `mrs`, which passes the
+         * filter above, and look back two words: all five must match. */
+        if (i >= 2u && i + 2u < words && w == MRS_R0_CPSR &&
+            image[i - 2u] == MSR_CPSR_C_R0 && image[i - 1u] == MOV_PC_LR &&
+            image[i + 1u] == MSR_CPSR_C_93 && image[i + 2u] == MOV_PC_LR) {
+            image[i - 2u] = LDR_PC_NEXT;
+            image[i - 1u] = PV_CL_RESTORE;
+            image[i] = LDR_PC_NEXT;
+            image[i + 1u] = PV_CL_DISABLE;
+            /* image[i + 2] is the disable's own `mov pc, lr`, now unreachable:
+             * it is left as it was so the original tail is still readable. */
+            count += 2;
+            i += 2u;
+            continue;
+        }
         for (size_t k = 0; k < sizeof pats / sizeof pats[0]; k++) {
             size_t len = pats[k].len;
             if (i + len > words) continue;
@@ -384,6 +494,8 @@ int pv_is_entry(uint32_t pc) {
     case PV_RB_IRQ_SAVE:
     case PV_RB_IRQ_OFF:
     case PV_RB_IRQ_ON:
+    case PV_CL_RESTORE:
+    case PV_CL_DISABLE:
         return 1;
     default:
         return 0;
@@ -506,6 +618,17 @@ int pv_emulate(struct vcpu *v, struct arm_cpu *c, const struct arm_bus *bus) {
         bx_lr(c);
         return 1;
     }
+    case PV_CL_RESTORE:
+        /* The control-byte-only semantics come from the one place that
+         * implements them, so the stub and this path cannot drift. */
+        vcpu_emu_priv(v, c, MSR_CPSR_C_R0, bus);
+        bx_lr(c);
+        return 1;
+    case PV_CL_DISABLE:
+        c->r[0] = vcpu_cpsr(v, c);                      /* mrs r0, CPSR */
+        vcpu_emu_priv(v, c, MSR_CPSR_C_93, bus);        /* mode, I and F together */
+        bx_lr(c);
+        return 1;
     default:
         return 0;
     }
@@ -532,6 +655,24 @@ int pv_trap(struct vcpu *v, struct arm_cpu *c, const struct arm_bus *bus) {
         return 1;
     }
     if (pc == PV_IF_RESTORE + 22u * 4u || pc == PV_RB_IRQ_ON + 14u * 4u) {
+        bx_lr(c);
+        return 1;
+    }
+    /* The Classic pair. Each stub traps with its own flags and registers
+     * already put back, so the arms only have to finish the CPSR write.
+     * V is unchanged at a mode arm, and already written at a deliver arm,
+     * where pv_sync_in has carried it into v. */
+    if (pc == PV_CL_RESTORE + 19u * 4u) {               /* TRAP_CLR_MODE */
+        vcpu_emu_priv(v, c, MSR_CPSR_C_R0, bus);
+        bx_lr(c);
+        return 1;
+    }
+    if (pc == PV_CL_DISABLE + 20u * 4u) {               /* TRAP_CL_MODE */
+        vcpu_emu_priv(v, c, MSR_CPSR_C_93, bus);        /* r0 already holds the old CPSR */
+        bx_lr(c);
+        return 1;
+    }
+    if (pc == PV_CL_RESTORE + 22u * 4u || pc == PV_CL_DISABLE + 23u * 4u) {
         bx_lr(c);
         return 1;
     }
