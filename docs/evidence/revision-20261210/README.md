@@ -667,8 +667,9 @@ holding the threshold table. Decoding that table is the next step.
 ## USB: the cable trace on a menu boot (pass 13, newest)
 
 **What the trace is.** `usb/cable-edge-menu.txt` is taken from the player on one
-boot with the cable in. The guest reached a menu (`presents 41`, above the 10
-that marks it) and then the cable went out at 75 s and back at 95 s. The log is
+boot with the cable in. The guest reached the project's acceptance threshold
+(`presents 41`, above the 10 that marks a menu; no panel capture backs the word
+"menu" this time) and then the cable went out at 75 s and back at 95 s. The log is
 the runner's value-change trace, uncapped:
 
 ```
@@ -684,25 +685,30 @@ pmu edge in: 4b=03 12=e5 03=10
 Each sample prints `MBCS1` 0x4b before `OOCSTAT` 0x12 and `INT3` 0x03, and the
 reset sample agrees with the first read pair, so the 0x4b-first ordering the
 audit asked about cannot be stale. `INT3` 0x03 keeps `0x10` (`EXT2ON2R`) from
-the power-on latch through both edges, which is the chip's latch: it is set at
-power-on and by a rising edge, and it is not cleared by an unplug.
+the power-on latch through both edges: the model sets it at power-on and by a
+rising edge and does not clear it on an unplug. The guest never reads 0x03 in
+this window (the trace's only read pair is from boot), so the clear-on-read
+behaviour is not exercised by this trace.
 
 **Why the trace exists now.** The environment did arrive (`pmu trace on
 (PMU_TRACE)` is the positive control printed by the runner itself), but the
 guest stops reading the PMU after boot, so a cable change had no reader and no
-sample. The cable is now evaluated on the runner's one-second tick
+sample. The cable is now evaluated in the runner's housekeeping (about every
+5 ms), not on the status print
 (`s5l8702_pmu_tick`), as the PCF50635 latches it in hardware, and the reader
 refreshes the stored byte only on 0x03/0x12/0x4b, so an unrelated read returns
 data and does not rewrite `MBCS1`.
 
-**The guest never starts its stack.** Across all five cable-in events in this
-and earlier runs the bridge logged `the guest's USB controller is on
+**The guest never starts its stack.** This one boot logs five cable-in lines
+(the bridge re-announces its wait after each 20 s timeout), and the bridge
+logged `the guest's USB controller is on
 musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver`, then
 `no USBCMD.RUN from the guest 20 s after the cable; the computer cannot
-enumerate`. `USBCMD.RUN` was never set, on any boot, and no controller register
-was written after the cable. That is the clean negative: the guest is at the
-menu and idle at `0x22003b70` with no interrupt enabled
-(`vic0=00000000/21a7010f`), and it does not act on the cable it can read.
+enumerate`. `USBCMD.RUN` was never set, on any boot. The bridge observes that bit and no
+other: it cannot show that nothing else in the controller was touched. The
+guest also stops reading the PMU after boot (the trace's only `0x4b`/`0x12`
+reads are boot-time), so this is the clean negative as far as the two observers
+go, not a guest-side instruction trace.
 
 **Boots after the MBR repair.** The parked guest was a boot loader idling in
 `wfi` because the player's disk MBR held an empty partition entry (type `00`,

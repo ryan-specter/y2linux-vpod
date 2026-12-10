@@ -16,4 +16,5 @@ rgrep 'pmu trace %s (PMU_TRACE)'
 rgrep 'pmu_read_value(reg, pmu_vbus(), s5l.pmu)'
 rgrep 'void s5l8702_pmu_tick(void) { pmu_cable_edge(); }'
 grep -q 's5l8702_pmu_tick();' "$root/firmware/runner/cpu.c"
+! grep -q 'reg == 0x12u) rv = pmu_read_value' "$root/firmware/runner/s5l8702.c"
 echo "pmu cable wiring: ok"

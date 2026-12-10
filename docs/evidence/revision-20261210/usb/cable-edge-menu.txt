@@ -6,6 +6,14 @@
 # Runner md5 0bc876b0dccd0483f6239d94a7ed6cb2. Every value change, no cap.
 # Samples print MBCS1 0x4b before OOCSTAT 0x12 and INT3 0x03.
 #
+# KEY LINES (the rest is the raw, uncapped log from the same boot):
+#   s5l8702: pmu trace on (PMU_TRACE)
+#   pmu reset: 4b=03 12=e5 03=10
+#   pmu read 4b -> 03
+#   pmu read 12 -> e5
+#   pmu edge out: 4b=00 12=e1 03=10
+#   pmu edge in: 4b=03 12=e5 03=10
+#
 s5l8702: pmu trace on (PMU_TRACE)
 pmu reset: 4b=03 12=e5 03=10
 usb bridge: the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver

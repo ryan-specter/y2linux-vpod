@@ -2234,7 +2234,7 @@ static void pmu_cable_edge(void) {
     pmu_cable_state = live;
 }
 
-/* Called from the runner's tick: the cable can change while the guest is idle,
+/* Called from housekeeping: the cable can change while the guest is idle,
  * and a later read must find the value the chip would have latched. */
 void s5l8702_pmu_tick(void) { pmu_cable_edge(); }
 
@@ -2265,8 +2265,7 @@ static uint8_t pmu_read(uint8_t reg) {
      * unrelated register returns data and never rewrites MBCS1. The guest
      * reads 0x4b before 0x12, and both then come from the same level. */
     if (reg == 0x03u || reg == 0x12u || reg == 0x4bu) pmu_cable_edge();
-    if (reg == 0x12u) rv = pmu_read_value(reg, pmu_vbus(), s5l.pmu);
-    else if (reg == 0x87u) rv = s5l.hold_on ? 0x00u : 0x02u;
+    if (reg == 0x87u) rv = s5l.hold_on ? 0x00u : 0x02u;
     else rv = pmu_read_value(reg, pmu_vbus(), s5l.pmu);
     /* PCF50635 INT1..INT5 (0x02..0x06) and INT6 (0x85) are clear-on-read. */
     if ((reg >= 0x02u && reg <= 0x06u) || reg == 0x85u) s5l.pmu[reg] = 0;

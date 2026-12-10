@@ -123,6 +123,9 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x70006008` | SER0 IIR interrupt identification | 0x04 = received data available; 0x01 = no interrupt pending | code | `? 0x04 : 0x01;` in `firmware/runner/dev_soc.c` |
 | `0x70006014` | SER0 LSR line status | bit 0 DR (byte waiting); 0x60 = THRE|TEMT, the transmitter is always empty | code | `case 5: return 0x60 |` in `firmware/runner/dev_soc.c` |
 | `0x70006018` | SER0 MSR modem status | 0xB0 = DCD|DSR|CTS held asserted (bits 7, 5, 4) | code | `case 6: return 0xb0;` in `firmware/runner/dev_soc.c` |
+| `PMU 0x4b bits 0-1` | MBCS1 USB power | read: USBPRES|USBOK (0x03) when the cable is in, 0x00 when it is out; the guest's power task takes it as the charger state | live | `static inline uint8_t pmu_mbcs1(int cable) { return cable ? 0x03u : 0x00u; }` in `firmware/runner/pmu_cable.h` |
+| `PMU 0x12 bit 2` | OOCSTAT EXT2ON2 | read: 0xe1 base (ONKEY|SYSOK|BATOK|TMPOK) plus bit 2 when the cable is in; the guest power driver turns it into the USB insertion event | live | `return (uint8_t)(0xe1u | (cable ? 0x04u : 0u));` in `firmware/runner/pmu_cable.h` |
+| `PMU 0x03 bit 4` | INT3 EXT2ON2R | the cable's edge latch, set at power-on with a cable and on a rising edge; read-through to the guest, cleared by the PMU's clear-on-read | live | `static inline uint8_t pmu_int3_edge(void) { return 0x10u; }` in `firmware/runner/pmu_cable.h` |
 
 ## Interrupts
 

@@ -633,6 +633,7 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
         const int prof = tick_prof_on();
         uint64_t t0 = prof ? host_now_ns() : 0;
         mach_housekeeping(c, &g_vcpu);
+        if (s5l8702_enabled()) s5l8702_pmu_tick();   /* cable edges, no guest read */
         if (prof) g_pv_ns[PV_HOUSE] += host_now_ns() - t0;
         g_cop_now = NULL;
     }
@@ -643,7 +644,6 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
     if (now - last_status >= STATUS_PERIOD_US) {
         char dev[384];
         last_status = now;
-        if (s5l8702_enabled()) s5l8702_pmu_tick();   /* cable edges, no guest read */
         plat_dev_status(dev, sizeof dev);
         fprintf(stderr, "st pc=%08x cpsr=%08x traps=%llu interp=%llu p0=%llu exec=%llu stop=%llu irq=%llu sleep=%llu"
                 " gt=%llums jit=%llu/%llu/%llu/%llu/%llu | %s\n",

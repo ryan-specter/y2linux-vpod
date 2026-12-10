@@ -57,8 +57,8 @@ void        s5l8702_disk_write(uint64_t lba, uint32_t n, const void *buf);
 const char *s5l8702_serial(void);
 
 /* Evaluate the PMU cable level and latch a rising edge. The PCF50635 does this
- * in hardware, so it must happen without the guest asking; the runner's status
- * tick calls it once a second, after the guest stops polling. */
+ * in hardware, so it must happen without the guest asking; the runner's
+ * housekeeping calls it, because the guest stops polling after boot. */
 void s5l8702_pmu_tick(void);
 
 /* Populate runner mach_direct[] for S5L8702 DRAM and IRAM aliases. */
