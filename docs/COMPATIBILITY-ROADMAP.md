@@ -1239,6 +1239,43 @@ reports not-ready. The partition table is no longer a suspect at all.
 `tools/check-firmware-disk` is now executable and its failing verdict names this
 measurement instead of sending the next session back to the partition table.
 
+## After the fix: the app starts, and the USB driver still does not (2026-12-10, measured)
+
+This supersedes the `find_image` paragraph above. With the sector-boundary ATA
+interrupt (commit `9c6ca7b`), the retail body gets past the storage wall: on
+`osos-2.0.5.body --flat --bootinfo --disk classic-disk.img`, 200 M instructions:
+
+```
+mount method 0x0827A224 returns 0      first at insn 24,726,774 (then four more volumes)
+partition scan 0x080A91B0 entered      insn 33,114,705, returns 0
+find_image 0x0806EC1C entered          insn 33,118,114, returns 0
+panel commands / pixel writes          3 / 8
+ATA commands                           11
+usb window accesses                    0
+core claimed 0, host requests 0 of 11
+```
+
+So the guest now draws its first frame, and the USB stall is not a missing
+event that keeps the app from being created: the app exists and runs. The
+remaining gap is narrower and at a different layer — the guest never touches
+the OTG window at all, so its USB driver is not started in this boot.
+
+**The cable edge is not enough.** The machine already reports Vbus from reset
+(`PMU_OOCSTAT` EXT2ON2), which is the edge the power task would see on a real
+plug-in. Delaying it with `VPOD_USB_INSERT_AFTER=45000000` and running to
+300 M still gives `usb window accesses 0`, `core claimed 0`, `0 of 11`, with
+the budget ending at `0x0829B66C`. A late insertion therefore does not start
+the driver either; the boot is not waiting for the cable.
+
+**Next experiment.** Name the driver entry the boot never reaches: sample the
+first writes the USB stack makes when it powers up (the core-claim write in
+`dev_dwc2.c` and the clock/power gate writes around it) on a body that does
+boot USB (Rockbox 6G), then find that call path's retail counterpart at
+`0x0829B66C` and the task that owns it. If the path exists only in the app's
+power task and requires a state the model never sets, the model or the boot
+info is the owner of the fix; if the path is absent from this boot entirely,
+the next probe is the RTXC task table at 200 M, not another device register.
+
 ## 3. From emulator to compatibility layer: the order of work
 
 The layer already does more than execute instructions: disk, USB device stack,

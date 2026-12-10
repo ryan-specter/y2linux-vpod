@@ -216,7 +216,7 @@ for img in osos-2.0.5 reprise; do
     fans=$(printf '%s\n' "$fusb" | awk '{print $2}')
     echo "test-vpod-classic: $img flat usb: core claimed ${fclaim:-none}, host requests answered ${fans:-none} of ${frank:-none}"
     if [ "${fclaim:-0}" = 0 ] && [ "${fans:-0}" = 0 ]; then
-        echo "test-vpod-classic: NOTE $img never claims the core: its app stage is never created (the only live RTXC receiver, 0x08084884, is parked; volume create 0x0804D6E4 never runs; find_image 0 hits); root cause and next experiment in docs/COMPATIBILITY-ROADMAP.md 'The parked receiver...'"
+        echo "test-vpod-classic: NOTE $img never claims the core: at 200 M it reaches find_image (0x0806EC1C) and paints 3 panel commands, but makes 0 USB-window accesses, so its USB driver is not started in this boot; root cause and next experiment in docs/COMPATIBILITY-ROADMAP.md 'After the fix: the app starts...'"
     fi
     if [ -z "$fusb" ]; then
         echo "test-vpod-classic: FAIL $img flat did not report the USB core state"
