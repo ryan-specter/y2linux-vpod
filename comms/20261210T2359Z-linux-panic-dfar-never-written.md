@@ -18,3 +18,11 @@ instructions, 339 sampled, 406 exact colours).
 **Not verified:** the panel itself. This host run takes zero unmapped accesses, and
 the player's `runner-y2` is a different build, so `DFAR 00000028` can only be seen
 after a deploy (owner's call) or a deliberate null dereference in the guest.
+
+**Attribution warning, same pass.** Commit `a55f6af` also carries a peer's hunks in
+`firmware/runner/s5l8702.c`: `usb_otg_rd`/`usb_otg_wr`, the two increments,
+`s5l8702_usb_window_accesses()` and the `usb=%u/%u` field in the summary line.
+They were staged when the commit ran, and this session did not write them. My own
+lines in that commit are only the `cp15_far`/`cp15_fsr` block in
+`note_unmapped()`. Nothing was lost; if that work belongs to another session, it
+is already in history under the wrong message.
