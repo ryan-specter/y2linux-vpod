@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Print the row of the highlighted (blue) line in the left list pane of a
+panel capture, or -1 when no row is highlighted.
+
+The guest draws the selection as a solid blue band across the left pane. Only
+that band is measured: the row index is the number of list rows above it, taken
+from the band's top edge and the 23-pixel row pitch of this menu, so a capture
+pair can be compared to say whether the selection moved one row.
+
+Usage: tools/panel-row capture.png [...]
+"""
+import sys
+from PIL import Image
+
+ROW_PITCH = 37      # pixels per list row in the 480x360 capture
+LIST_TOP = 31       # first row's top edge below the title bar
+BLUE_MIN = 90       # the selection band's blue channel
+
+
+def selected_row(path):
+    im = Image.open(path).convert("RGB")
+    w, h = im.size
+    x = 6
+    band = []
+    for y in range(h):
+        r, g, b = im.getpixel((x, y))
+        band.append(b > BLUE_MIN and b - r > 40 and b - g > 20)
+    # longest run of selection pixels
+    best = start = None
+    run = 0
+    for y, on in enumerate(band):
+        if on:
+            if run == 0:
+                start = y
+            run += 1
+            if best is None or run > best[0]:
+                best = (run, start)
+        else:
+            run = 0
+    if best is None or best[0] < 10:
+        return -1
+    return round((best[1] - LIST_TOP) / ROW_PITCH)
+
+
+for p in sys.argv[1:]:
+    print(f"{selected_row(p)}\t{p}")

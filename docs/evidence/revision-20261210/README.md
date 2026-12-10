@@ -561,3 +561,85 @@ redraws per selection; the presenter is CPU-scaled at about 16 ms per frame.
 
 Does not prove: anything about the Wi-Fi network list, the Search keyboard, a
 typed password, or a joined network. Nothing was deployed or flashed.
+
+## The position field: what makes the guest scroll (2026-12-10, ninth pass)
+
+Reading the parse instruction by instruction settles the packet. An `0x1A` packet
+carries **two** fields (guest `0x0805f6b4`..`0x0805f6e8`):
+
+```
+805f6b4  lsl  ip, r0, #19
+805f6b8  tst  r0, #0x40000000      ; touch
+805f6bc  lsr  ip, ip, #27          ; bits 8-12
+805f6c0  str  ip, [r3, #0x20]      ; state->buttons = bits 8-12
+805f6cc  mvnne ip, #0xfc00         ; 0xFFFF03FF
+805f6d0  andne r0, ip, r0, lsr #16 ; bits 16-25 = ring scan position
+805f6d8  orrne r0, r0, #0x40000000 ; touch into the stored word
+805f6e0  strne r0, [r3, #0x24]     ; state->position
+805f6d4  streq r2, [r3, #0x24]     ; on release the position is cleared to 0
+```
+
+So bits 16-25 are the ring position and bits 8-12 are the buttons, and a packet
+that leaves the position at zero reads as "the ring did not move". That is what
+the model did until this pass, and it is why every detent was delivered, read and
+then ignored.
+
+The consumer of `state+0x24` is `0x080dae38`, which pops `(time delta, position,
+buttons)` and clears the state's "new" byte, and the position goes through
+`0x080a7bec`:
+
+```
+80a7bec  and  r4, r0, #0x40000000  ; keep touch
+80a7bf4  bic  r0, r0, #0x40000000
+80a7bf8  rsb  r0, r0, #119         ; 119 - position
+80a7bfc  lsl  r0, r0, #3
+80a7c00  mov  r1, #3
+80a7c04  bl   0x8026690            ; modulo three: a 3-phase ring position
+```
+
+and feeds the scroll state machine `0x080a7c14`, whose state byte `+0x44` and
+fields `+0x0c/+0x10/+0x48..+0x60` carry the accumulator and the click thresholds.
+
+**Measured on the player, one boot each, 320x240 frames scaled to 480x360, row
+index from `tools/panel-row`:**
+
+| scan counts per wire unit | counts per detent | selection row after 1..5 presses | moves |
+| --- | --- | --- | --- |
+| none (bits 16-25 zero) | 0 | 0 0 0 0 0 0 | 0 of 6 |
+| 1 | 8 | 0 0 0 0 0 0 | 0 of 6 |
+| 2 | 16 | 0 1 1 2 2 2 | 2 of 5 |
+| 3 | 24 | 0 1 1 1 1 1 | 1 of 5 |
+| 4 | 32 | 0 1 1 2 2 | 2 of 4 |
+| 8 | 64 | 0 0 0 1 1 1 | 1 of 5 |
+
+Frame pair from the accepted boot (`presents 9`, menu drawn):
+`scroll/press-00-before.png` row 0 (Music) and `scroll/press-01-one-row.png` row 1
+(Videos) differ in the selection row and in the pane, so a detent now reaches the
+list; `scroll/press-03-one-row.png` shows row 2 (Photos).
+
+**Exact failing step.** One detent does not yet move exactly one row, because the
+guest's own click conversion does not scale with the position delta: 16, 24, 32
+and 64 counts per detent all give the same handful of moves, and the moves do not
+land on a common lattice (16 and 48 counts at 16/detent; 32 and 96 at 32/detent;
+24 alone at 24/detent; 192 at 64/detent). So the state machine at `0x080a7c14`
+gates on something other than distance travelled — its `+0x44` state byte and
+the `+0x0c/+0x10` time pair, i.e. a velocity or debounce term. Decode those
+fields and set the packet's position sequence to whatever that gate accepts; the
+wire contract (8 units per detent, 2 per unit, 4 ms apart, one lift) stays as it
+is.
+
+**The `0x083604a0` state machine is the standby path, not the menu path.** Its
+only callers pass the argument directly: `0x0807b314` (`mov r0,#2` then
+`mov r0,#5` around a screen update), `0x080ea26c` (`mov r0,#1` then `#4`),
+`0x083603b8` (`#7` then a shutdown call). States 5 and 6 are the only ones that
+poll the `0x063A` engine, and they are entered by those two call sites, so a menu
+never polls it. The menu takes its turn from the `0x1A` position field above.
+That corrects the previous pass's reading, which put the `0x063A` poll on the
+menu's critical path.
+
+**Slow navigation and flicker.** Yes for the first: until this pass every detent
+was parsed and dropped, so a turn did nothing at all, and the frame pairs above
+show the list now responding. The flicker is not explained here: the pane frames
+either side of a press are identical when the selection does not move, and the
+15.7 ms present latency still bounds the rate near 64 Hz whether or not a key
+arrived. The presenter and the pane drawing were not touched.

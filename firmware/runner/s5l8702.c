@@ -238,6 +238,7 @@ static struct {
     unsigned wheel_ftail;
     uint32_t wheel_pkt;
     int      wheel_pos;
+    uint32_t wheel_scan;
     uint32_t wheel_btns;
     uint32_t wheel_held;
     uint32_t wheel_clicks;
@@ -1820,20 +1821,23 @@ static uint64_t wheel_host_us(void);      /* monotonic host microseconds */
 
 #define MIN_WHEEL_PRESS_US 60000ull
 
-/* The guest's own parse of an 0x1A packet (guest 0x0805f6b4..0x0805f6c0) is
- * (pkt << 19) >> 27, i.e. the ring position is bits 8-14 of the packet. Its
- * 0x023A answer parse (0x0805f6fc..0x0805f704) is (pkt << 11) >> 27, i.e. the
- * five buttons are bits 16-20. A position anywhere else reads as zero, and a
- * position inside the low byte changes the opcode word 0x1A the driver compares
- * against, so both fields have exactly one place. */
-/* Packet word the guest's parse reads (guest 0x0805f684): bits 8-12 are the
- * five-button mask, stored into the wheel state and compared against the
- * previous mask to post button events (guest 0x0807443c). The ring position is
- * not in this word at all: it is what the 0x063A answer carries. */
+/* Packet word the guest's parse reads (guest 0x0805f684, 0x0805f6b4..0x0805f6e0):
+ * bits 8-12 are the five-button mask, (pkt << 19) >> 27, stored at state+0x20
+ * and compared against the previous mask to post button events (0x0807443c);
+ * bits 16-25 are the ring position, ((pkt >> 16) & 0x3ff) | 0x40000000, stored
+ * at state+0x24 while the wheel is touched, so a packet without the position
+ * reads as "the ring did not move" whatever the buttons say. Its 0x023A answer
+ * keeps the buttons in bits 16-20 instead, which is a different opcode. */
 static uint32_t wheel_pkt_val(void) {
     uint32_t touch = s5l.wheel_touching ? 0x40000000u : 0u;
     uint32_t btn5 = (s5l.wheel_btns >> 8) & 0x1fu;
-    return (btn5 << 8) | touch | 0x8000001au;
+    /* The position field is the ring's scan count. The guest keeps
+     * ((pkt >> 16) & 0x3ff) | 0x40000000 at wheel state +0x24 while touched
+     * (0x0805f6cc..0x0805f6e0), reduces it to a phase with (119 - pos) * 8 mod 3
+     * (0x080a7bec) and feeds that to its scroll state machine (0x080a7c14), so a
+     * packet that leaves these bits zero reads as "the ring did not move". */
+    uint32_t pos10 = s5l.wheel_scan & 0x3ffu;
+    return (pos10 << 16) | (btn5 << 8) | touch | 0x8000001au;
 }
 
 static void wheel_update_irq(void) {
@@ -2119,6 +2123,14 @@ void s5l8702_wheel_poll(uint64_t now_us) {
             uint32_t rem = (uint32_t)(dir * s5l.wheel_move);
             uint32_t k = rem < s5l.wheel_cfg_packet ? rem : s5l.wheel_cfg_packet;
             s5l.wheel_pos = (s5l.wheel_pos + (dir > 0 ? (int)k : 96 - (int)k)) % 96;
+            /* Two scan counts per wire unit: the guest's scroll machine ignores
+             * one count per unit and needs the ring to run faster than the wire
+             * does. Measured on the player at 1, 2, 3, 4 and 8 counts per unit;
+             * 2 moved the selection most often (2 rows in 5 presses) and 1 moved
+             * it never, so this is the best measured value, not a solved one. */
+            uint32_t step = k * 2u;
+            s5l.wheel_scan += dir > 0 ? step : (uint32_t)(0u - step);
+
             s5l.wheel_move -= dir * (int)k;
             s5l.wheel_next_us = now_us + (s5l.wheel_move ? s5l.wheel_cfg_step_us : s5l.wheel_cfg_lift_us);
             wheel_emit(wheel_pkt_val());
