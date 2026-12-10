@@ -108,6 +108,8 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x3CC04000` | serial port 1 | the UART block is four ports 0x4000 apart: their receive registers are at 0x3CC00020, 0x3CC04020, 0x3CC08020 and 0x3CC0C020, so one window of 0x10000 covers them and 0x1000 covers only the first | code | `#define UART0_SIZE` in `firmware/runner/classic.c` |
 | `0x3C200000` | click-wheel packet bits 16-25 | the ring scan position: the guest keeps (pkt >> 16) & 0x3ff at wheel state +0x24 while the touch bit is set and clears it on release, then reduces it to a 3-phase position | live | `(pos10 << 16)` in `firmware/runner/s5l8702.c` |
 | `0x3870001c` | ATA task-file status cycle | status word of a task-file cycle, DRDY 0x40 and DRQ 0x08 while the command still has data; the register reader takes the answer from +0x7c | code | `case ATA_STATUS:` in `firmware/runner/classic.c` |
+| `0x39A00000` | external interrupt controller banks | four banks of seven words: INTLEVEL at +0x80, INTSTAT at +0xA0, INTEN at +0xC0, INTTYPE at +0xE0, word g holding group g's 32 pins; group g reaches VIC0 line 6-g and INTSTAT is write-1-to-clear | code | `EIC_BASE + 0xA0u` in `firmware/runner/classic.c` |
+| `0x08000000` | DRAM window size | the machine's DRAM is a setting, not a constant: 32 to 96 MiB from VPOD_CLASSIC_RAM_MB, default 64, capped at 96 because the host page sits at 0x0F000000; the boot information block carries the same value at SysInfo+0xe0 so firmware and machine cannot disagree | code | `VPOD_CLASSIC_RAM_MB` in `firmware/runner/classic.c` |
 
 ## Register bits that change behaviour
 
@@ -130,6 +132,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `PMU 0x12 bit 2` | OOCSTAT EXT2ON2 | read: 0xe1 base (ONKEY|SYSOK|BATOK|TMPOK) plus bit 2 when the cable is in; the guest power driver turns it into the USB insertion event | live | `return (uint8_t)(0xe1u | (cable ? 0x04u : 0u));` in `firmware/runner/pmu_cable.h` |
 | `PMU 0x03 bit 4` | INT3 EXT2ON2R | the cable's edge latch, set at power-on with a cable and on a rising edge; read-through to the guest, cleared by the PMU's clear-on-read | live | `static inline uint8_t pmu_int3_edge(void) { return 0x10u; }` in `firmware/runner/pmu_cable.h` |
 | `0x38700070` | DRQ across one READ SECTORS command | DRQ stays asserted between the sectors of one command and clears only when its count is exhausted | code | `DRQ stays asserted across the sectors of one command` in `firmware/runner/classic.c` |
+| `GPIO group 11 PDAT bit 4` | charger status input C4 | low while a host is charging; the retail power path reads it 28 times at 0x3cf00164 | code | `GPIO_CHG_ADDR` in `firmware/runner/classic.c` |
 
 ## Interrupts
 
@@ -191,6 +194,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x930/0x920 DIEPTSIZ/DIEPCTL` | an IN transfer ends when the host takes its last byte | the core subtracts the bytes the host's IN token took from DIEPTSIZ, and at zero it raises XFERCOMP and disables the endpoint; a core that only fills the transmit FIFO leaves the guest's driver waiting for a completion that never comes, so the command is executed and its answer never announced | code | `left = left > n ? left - n : 0;` in `firmware/runner/dev_dwc2.c` |
 | `0x920 EPENA` | an empty transfer completes at once | a transfer of zero bytes needs nothing on the bus, so the core completes it as soon as the endpoint is enabled; without that a device that queued an empty reply waits for ever and the status block behind it never goes out | code | `zero-length transfer needs no bytes on the bus` in `firmware/runner/dev_dwc2.c` |
 | `0xB00 OUT token` | an OUT token to an unarmed endpoint is NAKed | the host keeps its packet and offers it again; a core that queues it into the receive FIFO instead hides it from a DMA-mode driver that never reads that FIFO, and the command is silently lost | code | `if (dma_enabled() && !(d.oep[ep][EPI_CTL] & EPCTL_EPENA))` in `firmware/runner/dev_dwc2.c` |
+| `GPIO group 12 PDAT bit 3` | USB-inserted input | the retail power path's USB-inserted input (PCON group 12 bits 12-15): follows the cable, read 5 times at 0x3cf00184 in a 60 M instruction run | code | `GPIO_USB_INS_ADDR` in `firmware/runner/classic.c` |
 
 ## SCSI commands the firmware answers
 

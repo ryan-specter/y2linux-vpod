@@ -245,6 +245,37 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-11 (handler followed) Buffy (host only; **nothing deployed, no player
+  contact**): **the external pin is serviced by the firmware and the firmware
+  still never reads the power chip, so the remaining gap is inside the firmware,
+  not on the device side.**
+  Sampled at the handler's entry `0x22002f08` (insn 5,249,974): `r0 0x39a000cc`
+  (INTEN g3), `r2 0x39a000ac` (INTSTAT g3), `r3 3`, `r4 0x38e00f00`,
+  `r5 0x089d3000` (handler table), `r6 3`, `r9 0x39a0008c`, `lr 0x22002eec` — a
+  generic per-group pin walker. It reads INTSTAT g3 `0x08`, reads INTEN g3
+  `0x4008`, clears the bit (`0x22002f94`, `0x08361fd4`), then re-programs the
+  enable register `0x4000`/`0x4008` (`0x08362058`/`0x083620a8`). A level source
+  re-asserts, which is what the 20 raises are.
+  **Measured variants, cable reads all `0/0/0`:** cable from reset (20 raises),
+  after 20 M (33), after 40 M (40), pin moved to group 4 bit 14 (0 raises),
+  group 5 bit 15 (0 raises), charger/insert straps on GPIO groups 11 and 12
+  (20). No external line this firmware armed turns into a power-chip access.
+  **Handler table:** `0x089d3000`, seven entries 0x1c apart, members point above
+  the loaded image (`0x08a6xxxx`), which reads zero at 5.2 M instructions.
+  `USBPowerSense`'s paired word `0x08389A04` is still not a code entry.
+  **Starvation hypothesis:** not supported and not excluded — the tick raises
+  VIC0 line 8 373,595 times and 29,223 interrupts are taken, and the pin's
+  handler runs mid-loop, so interrupts preempt the loop; but nothing that reads
+  the power chip runs at any cable time, which fits both "no such task" and
+  "task never scheduled". The run queue has no known address here.
+  **96 MB artifact:** `docs/CLASSIC-96MB-REGIONS.md` records low region
+  `0x08000000..0x08C00000` (12 MiB), gap `0x08C00000..0x09600000` (10 MiB), high
+  region `0x09600000..0x0DF00000` (73 MiB) against `0x0BF00000` (41 MiB) at
+  64 MiB, 85 of 96 touched against 53 of 64, first disk buffer `0x0DE59140`
+  against `0x0BE59140`, and states plainly that it is the machine's window plus
+  measured usage, not a heap descriptor.
+  **Checks:** `tools/test-vpod-classic.sh` PASS, `tools/hwmap check` 164 rows,
+  `tools/build-poc.sh` exit 0, all after the last edit.
 - 2026-12-11 (EIC live) Buffy (host only; **nothing deployed, no player contact**):
   **the machine now drives the pin the retail firmware armed, and the firmware
   services it.** The external interrupt controller was a plain register file;

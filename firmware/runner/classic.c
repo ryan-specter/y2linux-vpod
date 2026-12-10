@@ -3596,9 +3596,12 @@ static void watch_trace(uint32_t a, int size, uint32_t val, int is_write)
         if (g_watch_n >= 4000) { g_watch_dropped++; return; }
         g_watch_n++;
         g_watch_hits[i]++;
-        fprintf(stderr, "watch %s pc 0x%08x addr 0x%08x size %d -> 0x%08x\n",
+        /* The instruction count stamps the line, so a store can be ordered
+         * against a read of the same address in one run instead of across two. */
+        fprintf(stderr, "watch %s pc 0x%08x addr 0x%08x size %d -> 0x%08x"
+                " at insn %llu\n",
                 is_write ? "wr" : "rd", cur_cpu ? cur_cpu->r[15] : 0u, a, size,
-                val);
+                val, (unsigned long long)m.insn);
         return;
     }
 }
