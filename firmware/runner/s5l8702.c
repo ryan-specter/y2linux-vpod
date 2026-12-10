@@ -1857,6 +1857,20 @@ static void wheel_update_irq(void) {
         }
     }
     vic_raise(0, IRQ_WHEEL, active != 0u);
+    if (wheel_trace_on()) {
+        /* What the guest programmed in the VIC for line 23 decides delivery:
+         * enabled for IRQ, enabled for FIQ, or masked. Printed so a packet that
+         * waits while the CPU never takes the line is attributed, not guessed. */
+        static unsigned prints;
+        if (prints < 40) {
+            prints++;
+            fprintf(stderr, "wheel: vic23 raw=%u en=%u fiq=%u wfi=%d t=%llu\n",
+                    (s5l.vic_raw[0] >> IRQ_WHEEL) & 1u,
+                    (s5l.vic[0].intenable >> IRQ_WHEEL) & 1u,
+                    (s5l.vic[0].intselect >> IRQ_WHEEL) & 1u,
+                    s5l.wfi_sleeping, (unsigned long long)wheel_host_us());
+        }
+    }
 }
 
 /* WHEEL_TRACE=1 prints one line per key, emitted packet and packet the guest

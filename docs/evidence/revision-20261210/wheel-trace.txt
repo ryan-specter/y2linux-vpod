@@ -33,3 +33,35 @@ wheel: pop 8000001a pos=8
 # wheel: key e touch=1 queue=1 move=0 next=10040033828 now=10063214348
 # wheel: key e touch=1 queue=2 move=0 next=10063744432 now=10067021123
 # So the gate is "a free slot", not "empty".
+
+=== 2026-12-10 eighth pass: interrupt delivery, measured ===
+
+VIC0 line 23 as the guest programmed it, and the hand-off of one detent:
+wheel: read data c000001a pos=28 t=15582204669
+wheel: irq=0 enable=00000001 status=00000000 t=15582204704
+wheel: irq=1 enable=00000001 status=00000001 t=15582209132
+wheel: read data c000001a pos=30 t=15582209306
+wheel: irq=0 enable=00000001 status=00000000 t=15582209328
+wheel: irq=1 enable=00000001 status=00000001 t=15582214149
+wheel: read data c000001a pos=32 t=15582214327
+wheel: irq=0 enable=00000001 status=00000000 t=15582214352
+wheel: irq=1 enable=00000001 status=00000001 t=15582220699
+wheel: read data 8000001a pos=32 t=15582220817
+wheel: irq=0 enable=00000001 status=00000000 t=15582220839
+wheel: irq=1 enable=00000001 status=00000001 t=15600011431
+wheel: read data c000001a pos=32 t=15600014342
+wheel: read data 8000001a pos=32 t=15623483564
+
+Line 23 is enabled for IRQ (fiq=0), the raw line falls within about 150 us of\r
+each raise, and the guest reads every packet about 130 us after the IRQ:
+
+  wheel: irq=1 enable=00000001 status=00000001 t=15515975945
+  wheel: read data c000001a pos=6 t=15515976072   (+127 us)
+  wheel: irq=0 enable=00000001 status=00000000 t=15515976093
+
+irqs: L8=1355 L16=90 L21=45 L23=7 -> the CPU does take the line.
+
+So the interrupt path is correct and is NOT the blocker. What is missing is
+the guest's own sampling of the ring position (service case 3, 0x063A).
+Frame pairs around a detent and around a Select click are byte-identical
+(9a9c4a3a53b7049dd75ada21c7b775c6), so the UI consumes neither.

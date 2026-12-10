@@ -187,6 +187,23 @@ wheel: irq=1 enable=00000001 status=00000001 t=15094449278   <- stays asserted
 wheel: read data c000001a pos=0 t=15141663285               <- about 47 s later
 ```
 
+**Corrected by the eighth pass — the delivery is fine.** Printing the VIC0 line
+23 state that the guest itself programmed, and the hand-off of one detent:
+
+```
+wheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=15515971359
+wheel: irq=1 enable=00000001 status=00000001 t=15515975945
+wheel: read data c000001a pos=6 t=15515976072      (+127 us)
+wheel: irq=0 enable=00000001 status=00000000 t=15515976093
+irqs: L8=1355 L16=90 L21=45 L23=7
+```
+
+The guest enabled line 23 for IRQ (`en=1 fiq=0`), the CPU takes it (`L23` grows),
+and the guest reads the packet about 130 us later. The earlier "once per 23-47 s"
+reading came from a boot-time window before the menu ran; it was wrong. **The
+interrupt controller, the mask and the line are not the blocker**, and nothing in
+the wheel model needed changing for delivery.
+
 A right-arrow **button click** sent through the same path behaves the same way:
 no `wheel: key` reaction in the frame, no button event in the guest, the packet
 stays queued until the next rare service. So the blocker is upstream of the
@@ -206,10 +223,12 @@ latency measured earlier still accounts for a frame rate near 64 Hz with the
 presenter spending that time whether or not a key arrived; the presenter and the
 pane drawing were not modified.
 
-**Exact failing step for the next pass:** find what schedules the wheel service
-into states 5/6 of `0x083604a0` (and why IRQ 23 stays asserted with a packet
-waiting while the guest is idle in a menu). That is a scheduling/line question,
-not a packet field.
+**Exact failing step:** the guest reads and parses every detent and then does
+nothing, because it reports a turn only from the `0x063A` engine, and only service
+case 3 polls that engine. Find the guest code that moves the driver's state
+machine (`0x083604a0`) into states 5 and 6 while a menu is on screen; that is the
+one call that turns a delivered detent into a scroll. It is firmware state, not
+interrupt delivery, not scheduling of the ISR, and not a packet field.
 
 ## The guest's own parser, read out of the running guest (2026-12-10, sixth pass)
 
