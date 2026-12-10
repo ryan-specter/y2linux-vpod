@@ -141,19 +141,21 @@ python3 firmware/make-flash-package.py \
     --out firmware/.cache/pkg-check --no-zip --no-owner-key
 ```
 
-`build-modules.sh` builds the module set for the release's kernel version. The
-authoritative list is `KMOD` in `firmware/install-vpod.py`, and the builder and
-the builder agree on the module set: `loans`
-(`iridium-desktop:151`, `iridium-vpod:260`), `uinput` (`iridium-desktop:438`,
+`build-modules.sh` builds 11 modules for the release's kernel version. The
+authoritative staged set is `KMOD` in `firmware/install-vpod.py`: ten modules,
+each loaded by code in this tree — `loop` (`iridium-desktop:151`,
+`iridium-vpod:260`), `uinput` (`iridium-desktop:438`,
 `iridium-pointer.c:133`), `nls_utf8`/`hfsplus` (`S90conduit:326-327`),
 `raw_gadget` (`podium-usbd:488`, `bridge-session.sh:17`), `usb_f_uac1`
-(`podium-usb:1278`), the `usbip` trio (`tools/S91usbip:9-18`, which reads
-`/data/podium/kmod`) and `y2_udebug` (`S85user-debug:26`). `usb_f_hid` has no
-loader yet; it is kept for the accessory HID role (`docs/MODES.md`: built, not
-loaded). The installer checks each staged module's vermagic. `fuse.ko` and
-`overlay.ko` are **optional** — they never load on this kernel
-(`backing_file_*`/`exportfs_*` are not built in) — so a package builds with the
-`build-modules.sh` output alone.
+(`podium-usb:1278`), the `usbip` trio (`tools/S91usbip:9-18`, a manual deploy
+that reads `/data/podium/kmod`) and `y2_udebug` (`S85user-debug:26`). The
+eleventh, `usb_f_hid.ko`, is built but not shipped: no code loads it yet
+(`docs/MODES.md`: built, not loaded), so it is reserved for the accessory HID
+role. The release's base seed does carry an older `usb_f_hid.ko`; this
+installer does not add one. The installer checks each staged module's
+vermagic. `fuse.ko` and `overlay.ko` are **optional** — they never load on this
+kernel (`backing_file_*`/`exportfs_*` are not built in) — so a package builds
+with the `build-modules.sh` output alone.
 
 The package carries the Classic set as a **seed** in `Y2DATA.img`. The guest
 disk that RepriseOS reads is built from that seed with the repo's own tool:
