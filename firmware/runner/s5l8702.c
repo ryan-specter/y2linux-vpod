@@ -405,18 +405,25 @@ static int create_mem_fd(const char *tag, uint32_t bytes) {
 /* Track unmapped accesses without flooding stderr. */
 static void note_unmapped(uint32_t addr, int is_write, uint32_t val) {
     uint32_t page = addr & ~0xfffu;
-    for (int i = 0; i < s5l.n_unknown; i++) {
-        if (s5l.unknown_addrs[i] == addr) return;
-    }
-    if (s5l.n_unknown < 32) s5l.unknown_addrs[s5l.n_unknown++] = addr;
     /* This is the one place the machine has refused a guest access, so it is
      * where the ARM926's fault state belongs. DFAR (CP15 c6,c0) takes the
      * address, and DFSR (c5,c0) takes "translation fault, section" = 0b00101
      * with WnR (bit 11) set for a write. Without this the guest's panic screen
      * prints DFAR=0/DFSR=0, which real hardware never does, and the faulting
-     * address is lost. */
+     * address is lost. It is written before the log dedup, because real
+     * hardware updates DFAR/DFSR on every fault, including a repeat of one. */
     s5l.cp15_far[0] = addr;
     s5l.cp15_fsr[0] = is_write ? 0x00000805u : 0x00000005u;
+    static int fault_shown = 0;
+    if (fault_shown < 4) {
+        fault_shown++;
+        fprintf(stderr, "s5l8702: fault state DFAR 0x%08x DFSR 0x%08x (%s)\n",
+                s5l.cp15_far[0], s5l.cp15_fsr[0], is_write ? "write" : "read");
+    }
+    for (int i = 0; i < s5l.n_unknown; i++) {
+        if (s5l.unknown_addrs[i] == addr) return;
+    }
+    if (s5l.n_unknown < 32) s5l.unknown_addrs[s5l.n_unknown++] = addr;
     static uint32_t page_hits = 0;
     if (page_hits < 64 || s5l.trace) {
         page_hits++;
