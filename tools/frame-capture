@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Read the runner's frame pipe, or check captured PPM frames.
+
+The runner publishes each guest present through `frames.fifo` as one message:
+a 16-byte header (magic "IPF1", width, height, sequence, 4 reserved) and
+width*height little-endian RGB565 pixels. Events use the header magic "IPE1"
+and carry a kind and a value. See `firmware/runner/frameout.h`.
+
+This tool is the headless reader for that stream. It timestamps each frame,
+writes PPM images when asked, and reports the measured cadence. It also checks
+a directory of existing PPM frames, which is what the Classic panel model
+writes with `VPOD_FRAMES`.
+
+A blank frame is a failure by default: a firmware that draws one colour has
+not produced a UI, and a test that accepts it would pass on a dead guest.
+Use `--min-colors` to set the floor (the default is 8).
+
+Usage:
+    tools/frame-capture read FIFO [--frames N] [--timeout SEC] [--out DIR]
+                                   [--min-colors N] [--json PATH]
+    tools/frame-capture check DIR [--min-colors N] [--json PATH]
+
+Exit status: 0 when every checked frame is valid, 1 for a blank or missing
+frame, 2 for a bad argument or an unreadable file. A timeout with no frame is
+an error, not an empty success.
+"""
+from __future__ import annotations
+
+import argparse
+import errno
+import json
+import os
+import select
+import struct
+import sys
+import time
+from pathlib import Path
+
+FRAME_MAGIC = 0x31465049       # "IPF1"
+EVENT_MAGIC = 0x31455049       # "IPE1"
+HEADER = 16
+W, H = 320, 240
+
+
+def fail(message: str):
+    print(f"frame-capture: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def save_ppm(path: Path, width: int, height: int, rgb565: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    out = bytearray(width * height * 3)
+    for i in range(width * height):
+        p = rgb565[2 * i] | (rgb565[2 * i + 1] << 8)
+        r = (p >> 11) & 0x1F
+        g = (p >> 5) & 0x3F
+        b = p & 0x1F
+        out[3 * i] = r * 255 // 31
+        out[3 * i + 1] = g * 255 // 63
+        out[3 * i + 2] = b * 255 // 31
+    with path.open("wb") as f:
+        f.write(f"P6\n{width} {height}\n255\n".encode("ascii"))
+        f.write(out)
+
+
+def colors(rgb565: bytes) -> int:
+    """Distinct RGB565 values, sampled. Enough to tell a UI from one fill."""
+    n = len(rgb565) // 2
+    step = max(1, n // 20000)
+    return len({rgb565[2 * i] | (rgb565[2 * i + 1] << 8) for i in range(0, n, step)})
+
+
+def interval_stats(stamps: list[float]) -> dict:
+    if len(stamps) < 2:
+        return {"frames": len(stamps), "fps": 0.0, "p95_ms": 0.0, "max_ms": 0.0}
+    gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+    ordered = sorted(gaps)
+    p95 = ordered[int(0.95 * (len(ordered) - 1))]
+    return {
+        "frames": len(stamps),
+        "fps": (len(stamps) - 1) / sum(gaps) if sum(gaps) else 0.0,
+        "p95_ms": p95 * 1000.0,
+        "max_ms": max(gaps) * 1000.0,
+    }
+
+
+def open_fifo(path: str, timeout: float) -> int:
+    """Open the reader end, waiting for a writer until the deadline."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError as exc:
+            if exc.errno != errno.ENXIO:
+                fail(f"{path}: {exc.strerror}")
+            if time.monotonic() >= deadline:
+                fail(f"no writer on {path} within {timeout:g}s")
+            time.sleep(0.05)
+
+
+def read_exact(fd: int, n: int, deadline: float) -> bytes:
+    """Read n bytes, or return what arrived when the deadline passes."""
+    buf = bytearray()
+    while len(buf) < n:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        ready, _, _ = select.select([fd], [], [], left)
+        if not ready:
+            break
+        try:
+            chunk = os.read(fd, n - len(buf))
+        except OSError as exc:
+            if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                continue
+            fail(f"read: {exc.strerror}")
+        if not chunk:
+            break
+        buf += chunk
+    return bytes(buf)
+
+
+def read_stream(args: argparse.Namespace) -> int:
+    fd = open_fifo(args.fifo, args.timeout)
+    stamps: list[float] = []
+    seq_last = None
+    min_colors = None
+    while True:
+        if args.frames and len(stamps) >= args.frames:
+            break
+        # The timeout is an idle timeout: a live stream may run for minutes.
+        deadline = time.monotonic() + args.timeout
+        header = read_exact(fd, HEADER, deadline)
+        if len(header) < HEADER:
+            if len(header):
+                fail(f"truncated header: {len(header)} of {HEADER} bytes")
+            break
+        magic, width, height, seq = struct.unpack("<IHHI", header[:12])
+        if magic == EVENT_MAGIC:
+            kind, value = struct.unpack("<H2xI", header[4:12])
+            print(f"frame-capture: event {kind} = {value}")
+            continue
+        if magic != FRAME_MAGIC:
+            fail(f"bad frame magic 0x{magic:08x}")
+        if seq_last is not None and seq <= seq_last:
+            fail(f"sequence went backwards ({seq_last} then {seq})")
+        seq_last = seq
+        if width != W or height != H:
+            fail(f"frame {seq}: {width}x{height}, expected {W}x{H}")
+        payload = read_exact(fd, width * height * 2, deadline)
+        if len(payload) != width * height * 2:
+            fail(f"frame {seq}: truncated ({len(payload)} of {width * height * 2} bytes)")
+        ncolors = colors(payload)
+        if ncolors < args.min_colors:
+            fail(f"frame {seq}: blank ({ncolors} colours, floor {args.min_colors})")
+        stamps.append(time.monotonic())
+        if args.out:
+            save_ppm(Path(args.out) / f"frame-{seq:04d}.ppm", width, height, payload)
+        min_colors = ncolors if min_colors is None else min(min_colors, ncolors)
+    os.close(fd)
+    stats = interval_stats(stamps)
+    stats["last_sequence"] = seq_last
+    stats["min_colours"] = min_colors
+    print(f"frame-capture: {stats['frames']} frames, {stats['fps']:.1f} fps, "
+          f"p95 {stats['p95_ms']:.1f} ms, max {stats['max_ms']:.1f} ms")
+    if args.json:
+        Path(args.json).write_text(json.dumps(stats, indent=2) + "\n")
+    if args.frames and len(stamps) < args.frames:
+        fail(f"stream ended after {len(stamps)} frames, expected {args.frames}")
+    if not stamps:
+        fail("no frame arrived")
+    return 0
+
+
+def read_ppm(path: Path) -> tuple[int, int, bytes]:
+    data = path.read_bytes()
+    parts = data.split(b"\n", 3)
+    if len(parts) < 4 or parts[0] != b"P6":
+        fail(f"{path}: not a binary PPM")
+    width, height = (int(x) for x in parts[1].split())
+    if int(parts[2]) != 255:
+        fail(f"{path}: max value {parts[2].decode()} is not 255")
+    if len(parts[3]) != width * height * 3:
+        fail(f"{path}: {len(parts[3])} pixel bytes, expected {width * height * 3}")
+    return width, height, parts[3]
+
+
+def check_dir(args: argparse.Namespace) -> int:
+    files = sorted(Path(args.dir).glob("*.ppm"))
+    if not files:
+        fail(f"{args.dir}: no .ppm files")
+    worst = None
+    for path in files:
+        width, height, rgb = read_ppm(path)
+        if width != W or height != H:
+            fail(f"{path}: {width}x{height}, expected {W}x{H}")
+        n = colors(rgb)
+        if n < args.min_colors:
+            fail(f"{path}: blank ({n} colours, floor {args.min_colors})")
+        if worst is None or n < worst[1]:
+            worst = (path, n)
+    summary = {"frames": len(files), "min_colours": worst[1] if worst else 0,
+               "first": str(files[0]), "last": str(files[-1])}
+    print(f"frame-capture: {len(files)} PPM frames, minimum {summary['min_colours']} colours")
+    if args.json:
+        Path(args.json).write_text(json.dumps(summary, indent=2) + "\n")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Read the runner frame pipe or check PPM frames.")
+    sub = ap.add_subparsers(dest="mode", required=True)
+    rd = sub.add_parser("read")
+    rd.add_argument("fifo")
+    rd.add_argument("--frames", type=int, default=0)
+    rd.add_argument("--timeout", type=float, default=15.0)
+    rd.add_argument("--out")
+    rd.add_argument("--min-colors", type=int, default=8)
+    rd.add_argument("--json")
+    ck = sub.add_parser("check")
+    ck.add_argument("dir")
+    ck.add_argument("--min-colors", type=int, default=8)
+    ck.add_argument("--json")
+    args = ap.parse_args()
+    if args.mode == "read":
+        return read_stream(args)
+    return check_dir(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
