@@ -151,7 +151,6 @@ BUILT = [
     (POC / "S51podium-flags", "etc/init.d/S51podium-flags", 0o755),
     (POC / "S85user-debug", "etc/init.d/S85user-debug", 0o755),
     (CACHE / "poc" / "runner-y2", "data/podium/guest/runner-y2", 0o755),
-    (CACHE / "poc" / "vpod-classic", "usr/bin/vpod-classic", 0o755),
     (POC / "patches" / "ipod-video-1.3.patches", "data/podium/guest/osos.patches", 0o644),
     # podium-drive check marks the HFS+ volume clean after an unejected pull.
     (CACHE / "hfsprogs-build" / "out" / "fsck.hfsplus", "usr/sbin/fsck.hfsplus", 0o755),

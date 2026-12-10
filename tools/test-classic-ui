@@ -7,10 +7,11 @@
 # interp.c (cpu.c has no ARM signal context to execute on x86); no second
 # machine and no test-only screen is involved.
 #
-# The inputs are the shipped Classic body and firmware image already used by
-# the other Classic host tests. The disk is rebuilt here with
-# tools/make-firmware-disk.py, because the OS only mounts its resource volume
-# from the firmware partition that script writes.
+# The body is the tracked guest image. The firmware partition image cannot be
+# tracked (95.7 MB), so this gate fails with the command that obtains it when
+# the cache does not hold it; it never skips. The disk is rebuilt here with
+# tools/make-firmware-disk.py, and its data volume is formatted fresh, so the
+# stock disk image is not an input.
 #
 # Pass: tools/frame-capture reads at least one 320x240 frame from the
 # production frameout pipe at >= 64 colours. No frame is a failure.
@@ -19,17 +20,34 @@ set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cache="$root/firmware/.cache/classic/qemu"
-body="$cache/reprise.body"
+body="$root/firmware/guest/classic-2.0.5/reprise.bin"
 firmware="$cache/Firmware-38.9.0.5"
-volume="$root/firmware/.cache/classic/classic-disk.img"
 cc=${CC:-cc}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-for f in "$body" "$firmware" "$volume"; do
-    if [ ! -f "$f" ]; then
-        echo "SKIP: test-classic-ui needs $f (the shipped Classic artifacts)"
-        exit 0
+if [ ! -f "$body" ]; then
+    echo "FAIL: test-classic-ui needs the tracked Classic body:" >&2
+    echo "  $body" >&2
+    echo "It is a tracked guest file; restore it from this repository." >&2
+    exit 1
+fi
+if [ ! -f "$firmware" ]; then
+    cat >&2 <<EOF
+FAIL: test-classic-ui needs the Classic firmware partition image:
+  $firmware
+It is 95,735,808 bytes and is not in git. Obtain it from a preserved
+2.0.5 IPSW, or from the release asset, and verify it:
+  tools/fetch-classic-firmware --from /path/to/iPod_38.2.0.5.ipsw
+  tools/fetch-classic-firmware --url <release asset URL>
+  tools/fetch-classic-firmware
+EOF
+    exit 1
+fi
+for tool in mkfs.fat mmd mcopy; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "FAIL: test-classic-ui needs $tool (dosfstools and mtools)" >&2
+        exit 1
     fi
 done
 
@@ -48,7 +66,7 @@ echo "test-classic-ui: building the production machine for this host"
     { echo "FAIL: the host build of the production machine failed"; exit 1; }
 
 echo "test-classic-ui: building the firmware disk"
-python3 "$root/tools/make-firmware-disk.py" "$tmp/disk.img" \
+python3 "$root/tools/make-firmware-disk.py" "$tmp/disk.img" --minimal-data \
     --rvx "$root/firmware/guest/classic-2.0.5/extensions" >"$tmp/disk.log" 2>&1 ||
     { cat "$tmp/disk.log"; echo "FAIL: the firmware disk did not build"; exit 1; }
 

@@ -4,10 +4,17 @@ Target specification for bringing up Classic 6G / 7G firmware (`0x05ac:0x1261`)
 in the vPod runtime alongside the existing PP5022 (`5G`/`5.5G`) machine model.
 
 > [!NOTE]
+> Historical record. The standalone `vpod-classic` CLI and
+> `tools/test-vpod-classic.sh` were removed on 2026-12-10. The only Classic
+> machine is `firmware/runner/s5l8702.c`; the live UI gate is
+> `tools/test-classic-ui`. Commands and measurements below that name
+> `vpod-classic` are the bring-up record and no longer run. The current
+> hardware map is `hardware/ipod-map.tsv`.
+>
 > The register base addresses and IRQ assignments below are the ones the vPod
-> Classic machine implements (`firmware/runner/classic.c`), and both shipped
-> images run on them (section 3). Codec part numbers and the accessory-chip
-> registers still need confirmation against physical hardware.
+> Classic machine implements, and both shipped images run on them (section 3).
+> Codec part numbers and the accessory-chip registers still need confirmation
+> against physical hardware.
 
 ## 1. CPU & Memory Map
 
@@ -39,8 +46,9 @@ in the vPod runtime alongside the existing PP5022 (`5G`/`5.5G`) machine model.
 
 ## 3. The vPod Classic machine
 
-`firmware/runner/classic.c` is the S5L8702 machine. It is part of vPod, not a
-second emulator: the body is placed at DRAM base and executed by the same ARM
+The production S5L8702 machine is `firmware/runner/s5l8702.c` (this section
+records the earlier standalone bring-up CLI of the same machine). It is part of
+vPod, not a second emulator: the body is placed at DRAM base and executed by the same ARM
 interpreter the PP502x machine uses, so the machine builds and runs on any host
 and can be measured without the player. It is the guest's own loader that moves
 code into IRAM — see the load-model section below, which is the correction that

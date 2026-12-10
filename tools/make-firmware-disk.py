@@ -79,6 +79,7 @@ Layout written (byte offsets are exact; ATA LBA = block x 8):
                    LBA 187048, on a block boundary so its MBR entry can name it
 
 Usage: python3 tools/make-firmware-disk.py OUT.img [--rvx DIR] [--games DIR]
+                                         [--minimal-data]
 
 `--rvx` copies RepriseOS extensions into the data volume's
 `/Reprise/Extensions/`, the folder the guest reads at boot, so one image
@@ -117,9 +118,11 @@ disk trace showing a read at LBA 63 and then at the directory sector.
 """
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SEC = 512  # the unit the ATA model serves, and the unit of every trace line
@@ -159,6 +162,31 @@ def mbr_entry(boot, typ, start_block, block_count):
     struct.pack_into("<I", entry, 8, start_block)
     struct.pack_into("<I", entry, 12, block_count)
     return entry
+
+
+def minimal_volume():
+    """Return a freshly formatted 256 MiB FAT32 volume with no files.
+
+    The UI gate needs a valid data volume, not a particular one. Formatting it
+    here removes the stock disk image from that gate's inputs. The volume id is
+    fixed, so two builds produce the same bytes; `mkfs.fat` is a host tool and
+    the caller reports it when absent.
+    """
+    if not shutil.which("mkfs.fat"):
+        raise SystemExit("--minimal-data needs mkfs.fat (dosfstools)")
+    with tempfile.TemporaryDirectory(prefix="classic-vol-") as directory:
+        path = Path(directory) / "volume.img"
+        # -C makes the file; the size is in 1024-byte blocks. -i fixes the
+        # volume serial so the image is reproducible.
+        subprocess.run(
+            ["mkfs.fat", "-F", "32", "-i", "1D0D0D0C", "-n", "IPOD",
+             "-C", str(path), str(DATA_SEC * SEC // 1024)],
+            check=True, capture_output=True)
+        volume = path.read_bytes()
+    if len(volume) != DATA_SEC * SEC:
+        raise SystemExit(
+            f"mkfs.fat produced {len(volume)} bytes, expected {DATA_SEC * SEC}")
+    return volume
 
 
 def install_rvx(image, offset, directory):
@@ -240,7 +268,7 @@ def install_games(image, offset, bundles, licence):
     return len(bundles), licence is not None
 
 
-def main(out_path, rvx_dir=None, games_dir=None):
+def main(out_path, rvx_dir=None, games_dir=None, minimal_data=False):
     # Validate the game source before the 364 MB image is allocated, so a
     # wrong path fails at once and leaves no half-written disk behind.
     game_bundles = game_licence = None
@@ -248,8 +276,9 @@ def main(out_path, rvx_dir=None, games_dir=None):
         game_bundles, game_licence = find_games(games_dir)
     with open(f"{CACHE}/qemu/Firmware-38.9.0.5", "rb") as handle:
         firmware = handle.read()
-    with open(f"{CACHE}/classic-disk.img", "rb") as handle:
-        stock = handle.read()
+    # A stock volume carries a library; the UI only needs a mountable FAT32
+    # volume, and the language screen is drawn before any library lookup.
+    stock = None if minimal_data else Path(f"{CACHE}/classic-disk.img").read_bytes()
 
     # Refuse to build a disk the parse cannot accept, rather than emit one that
     # fails 300 M instructions later for a reason nobody can see.
@@ -282,8 +311,11 @@ def main(out_path, rvx_dir=None, games_dir=None):
     out[fw_byte:fw_byte + len(firmware)] = firmware
 
     data_byte = data_block * BLOCK
-    out[data_byte:data_byte + DATA_SEC * SEC] = \
-        stock[SRC_DATA_LBA * SEC:(SRC_DATA_LBA + DATA_SEC) * SEC]
+    if minimal_data:
+        out[data_byte:data_byte + DATA_SEC * SEC] = minimal_volume()
+    else:
+        out[data_byte:data_byte + DATA_SEC * SEC] = \
+            stock[SRC_DATA_LBA * SEC:(SRC_DATA_LBA + DATA_SEC) * SEC]
 
     # Slot 0 carries the firmware partition so the first-match scan cannot lock
     # onto an empty slot, whose zero type byte reads as type 0x00 start 0.
@@ -346,4 +378,7 @@ if __name__ == "__main__":
             raise SystemExit("--games needs a directory")
         games = args[i + 1]
         del args[i:i + 2]
-    main(args[0] if args else "/tmp/disk-e.img", rvx, games)
+    minimal = "--minimal-data" in args
+    if minimal:
+        args.remove("--minimal-data")
+    main(args[0] if args else "/tmp/disk-e.img", rvx, games, minimal)

@@ -160,12 +160,12 @@ The auth file is copied byte for byte and never read.
 | Game discovery by a firmware that scans the directory | both layouts and the bundle shape match what the firmware scans; the Video 5G/5.5G retailOS scan is proven in this tree, the Classic scan is not yet observed; Rockbox uses its own plugins and does not read these bundles |
 | Unencrypted game execution | needs a firmware that accepts an unsigned executable; the retail Video image does not |
 | Encrypted game execution | the guest's own FairPlay path reads `IC-Info.sidb` and decrypts the executable; the guest needs the donor's serial for the file to be accepted. Not yet observed in vPod because the Classic UI is not reached |
-| Classic 7G execution | `firmware/runner/classic.c` boots the tracked 2.0.5 firmware to its app stage: ATA mount, partition scan and `find_image` are reached (~33 M instructions) and panel output starts. The UI and a game launch are not reached yet, so game playback is unverified |
+| Classic 7G execution | The production S5L8702 machine boots the tracked 2.0.5 body and paints its Language / Welcome screen (`tools/test-classic-ui`). The main menu and a game launch are not reached, so game playback is unverified |
 
 The working runtime is the iPod Video 5G/5.5G. The Classic 7G runtime boots
-the real 2.0.5 firmware to the app stage but does not reach its UI, so a game
-launch has not been observed on either target. The volume and identity
-plumbing is in place; the UI wall is the remaining blocker.
+the real 2.0.5 firmware to its Language screen but does not reach its menu, so
+a game launch has not been observed on either target. The volume and identity
+plumbing is in place; the menu and game launch are the remaining blockers.
 
 ### Baseline: the rendering path and its frame time today (2026-12-05)
 
