@@ -381,6 +381,41 @@ what it measured.
   the decryption path, so game playback is gated by the same retail boot wall;
   `docs/GAMES.md` §2 keeps that boundary. Sweep and open questions:
   `comms/20261210T2230Z-linux-wiring-sweep-and-the-game-key-boundary.md`.
+- 2026-12-10 (post-display window) Buffy (host only; player not contacted):
+  **the 40 M-instruction window after the display init is measured, and it is
+  not a file-layer retry.** Every file-layer entry point the boot uses shows
+  zero entries after insn 109 M over a 200 M run (`VPOD_COUNT_PC=<pc>:109000000`):
+  `0x0806ec1c` (find_image) **0**, `0x080bba60` (the volume scan) **0**,
+  `0x082718e8` (image load) **0**, `0x08271b94` (file read) **0**. So the guest
+  asks the disk for no name at all in that window and no lookup can be the
+  cause.
+  **What it does instead:** one ATA transfer pair and an idle dispatch loop.
+  `--servicemap` with `VPOD_SERVICEMAP_AFTER=109000000` shows the ATA host only:
+  `0x38700054` 2B write x2048 (pc `0x080bec28`), 2B read x1239 (pc `0x080b9d4c`),
+  `0x38700078` read x4582 (pc `0x080b9d54`), `0x3870007c` read x1240
+  (pc `0x080b9d60`), one byte each into `+0x58/+0x5c/+0x60/+0x64/+0x68/+0x6c/+0x70`
+  from `0x080b9d84`, `+0x10` read 15 / write 15. `guest ata commands` is **253
+  at 109 M, 254 at 120 M, 254 at 200 M**: one new command, and `VPOD_ATA_TRACE`
+  ends with `write lba 210334 bytes 2e 20 ...` (a `.` directory entry) then
+  `rd +0x10`, `wr +0x10 = 1`, `wr +0x14 = 5`, so the transfer completes and the
+  interrupt is taken. The panel stays at **3 commands / 8 pixel writes**.
+  **The window itself:** `VPOD_COUNT_PC=0x814b238:109000000` = **477,642**
+  entries in the generic container iterator (state read at `0x829247c` compares
+  `[obj+8]` with -1 and 5; walk uses count `[vtable+4]` and cursor `[obj+0xc]`,
+  vtable `0x0898e70c`); `VPOD_SAMPLE=0x814b238@110000000` gives `r0 0beddcb4
+  lr 0814b410`; the hot pcs are its leaf helpers (`0x082924b4` 538,568,
+  `0x0829b3d8` 547,197).
+  **The one unsignalled dependency:** `VPOD_EVENT_TRACE=0x0802CFC8:0x0802CFA8:109000000`
+  gives `S 0x3d from 0x00004e68 x435`, `W 0x81 from 0x0804bac0 x1`, and
+  `W 0x46 from 0x0804ba88 x19` (frame `000002c2 089d2950 089d293c 080a9cbc`)
+  with **no signal for 0x46** in 90 M instructions; the waiter is `0x080a9cb0`
+  and `0x0804ba88` is the RTXC wait's return check (`cmp r0,#5`), so a task
+  retries a semaphore no producer posts.
+  **Conclusion:** the frame still has to come from the display pipeline layer the
+  guest enabled (`+0x214 = 0x013F00EF`, `+0x000 = 1`) with no buffer address.
+  Nothing is missing from `classic-disk.img` in this window because the OS asks
+  it for nothing.
+  **Checks:** see the run below.
 - 2026-12-10 (frame path) Buffy (host only; nothing deployed, player not
   contacted): **the boot's next step after find_image is measured, and the frame
   it never paints goes to the display pipeline at 0x38900000, not the panel's

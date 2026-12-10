@@ -1346,6 +1346,90 @@ capture of the same six writes on the unit.
 **Instrument:** `VPOD_LCD_TRACE` now stamps each write with its instruction
 count, so this timeline can be reproduced without guessing the order.
 
+### The post-display-init window: no file lookup, an idle dispatch loop and one
+### unsignalled wait (2026-12-10)
+
+The window after insn 109 M is now measured rather than described. Every number
+below is from `reprise.bin --flat --bootinfo` on `classic-disk.img`.
+
+**It is not a file-layer retry.** `VPOD_COUNT_PC=<pc>:109000000` over a 200 M
+run counts zero entries at every file-layer point the boot uses:
+
+```
+entries at pc 0x0806ec1c after 109000000: 0    ; find_image
+entries at pc 0x080bba60 after 109000000: 0    ; the volume scan that calls it
+entries at pc 0x082718e8 after 109000000: 0    ; the image load
+entries at pc 0x08271b94 after 109000000: 0    ; the file read method
+```
+
+So no name is requested, no lookup fails, and no name is worth logging: the
+guest asks for no file at all after the display comes up.
+
+**It is not a poll of the display either.** `VPOD_SERVICEMAP_AFTER=109000000
+--servicemap` lists every device register the machine served in the window.
+The panel appears with zero writes (the run still reports `panel commands 3,
+pixel writes 8`), the display pipeline with zero, and the only registers the
+guest touches in the display path are none at all. The ATA host carries all the
+traffic, and it belongs to two transfers:
+
+```
+0x38700054  2B write  2048  first pc 0x080bec28     ; data out
+0x38700054  2B read   1239  first pc 0x080b9d4c     ; data in
+0x38700078  4B read   4582  first pc 0x080b9d54     ; PIO_READY, one per word
+0x3870007c  2B read   1240  first pc 0x080b9d60     ; answer latch, one per word
+0x3870006c/0x58/0x5c/0x60/0x64/0x68/0x70  1B write 1 each  pc 0x080b9d84
+0x38700010  4B read 15 / write 15                    ; IRQ latch
+```
+
+`guest ata commands` reads **253 at 109 M, 254 at 120 M and 254 at 200 M**, so
+the whole window carries one new command, and the trace ends with it:
+
+```
+ata: write lba 210303 bytes 2e 20 20 20 20 20 20 20
+ata: rd +0x10 (4) pc 0x08362d04 lr 0x08362d00
+ata: wr +0x10 = 0x00000001
+ata: wr +0x14 = 0x00000005
+```
+
+A sector labelled `.` (0x2E then spaces) written at LBA 210303: the OS saving a
+directory entry, acknowledged through the IRQ latch. The transfer completes and
+the interrupt is taken, so the block layer is healthy in this window.
+
+**What the rest of the window is.** Two instruments, one per question:
+
+```
+entries at pc 0x0814b238 after 109000000: 477642
+```
+
+`0x0814b238` is the generic container iterator (`0x829247c` is its state read:
+`[obj+8]` compared against -1 and 5; `0x0814b238` walks `count [vtable+4]`
+against `cursor [obj+0xc]`, vtable `0x0898e70c`). `VPOD_SAMPLE=0x0814b238
+@110000000` names the instance (`r0 0beddcb4`, `lr 0814b410`), and the hottest
+pcs of the window are that walk's leaf helpers (`0x082924b4` 538,568 times,
+`0x0829b3d8` 547,197 times, `0x0829b5a4` with `r1` counting 0x17, 0x18, 0x19,
+0x1a).
+
+```
+VPOD_EVENT_TRACE=0x0802CFC8:0x0802CFA8:109000000
+  event S id 0x3d from 0x00004e68 x435
+  event W id 0x81 from 0x0804bac0 x1
+  event W id 0x46 from 0x0804ba88 x19   frame 000002c2 089d2950 089d293c 080a9cbc
+```
+
+Event 0x46 is waited for 19 times and **never signalled** in 90 M instructions.
+The waiter is `0x080a9cb0` (`ldr r0,[r0]; bl 0x0804ba58`), and `0x0804ba88` is
+the RTXC wait's return check (`cmp r0,#5` — a timeout — before waiting again),
+so this is a task retrying a semaphore no producer posts, not a device poll.
+
+**The cause, stated plainly.** After the display comes up the guest asks for no
+file, polls no display register, and spends the window in an idle dispatch loop
+while one task retries a wait on event 0x46. Nothing is missing from
+`classic-disk.img` in this window: the OS never asks it for anything. The frame
+therefore still has to come from the display pipeline layer it enabled
+(`+0x214 = 0x013F00EF`, `+0x000 = 1`) with no buffer address, which is the same
+wall the section above records: the pipeline's descriptor fetch, inside vPod's
+display model and not derivable from this trace.
+
 **Why an earlier reading of this field was wrong.** The
 address was watched with `VPOD_WATCH=0xbe51048-0xbe5104c` (and the `0x8`/`0x4`
 DRAM aliases) for 200 M instructions: 0 hits. That looks like proof the field is
@@ -1508,10 +1592,84 @@ The `vpod-classic: cable int1 ... oocstat ... mbcs1 ...` line is the instrument
 for it: it stays at 0/0/0 until the OS asks, and it is the check that says this
 wall moved.
 
-**Not recorded:** the heap region table at 96 MB. The Classic firmware's heap
-object address is not known; the 5G design's `0x1081DA00` does not apply, and
-the size reaches the guest only through boot-ROM SysInfo `+0xE0`. Locating that
-object is the open step for the memory claim.
+## Correction: those were address bytes, not registers
+
+The table above says retail's I2C traffic names registers `0x67..0x6C` and
+`0xE6..0xF4`. The second half of that is wrong. The delivery trace prints
+`i2c_dev` and `i2c_reg` at the moment a byte is handed over, which for an
+address byte is still the previous transfer's state, so the `0xE6`/`0xE7` in
+those lines are the chip's I2C address in its 8-bit form — `0xE6` write,
+`0xE7` read — and not register numbers.
+
+A byte-phase trace (`VPOD_I2C_STATE`) settles the framing. Every retail
+transfer is address, register index, data, and the registers it names are the
+chip's memory bytes (`0x67..0x6E`) and a block starting at `0xE6`. The second
+block is outside the register map the 6G power driver uses; what retail keeps
+there is written 13 times and read back 5 times, which is state storage, not a
+status register. So the conclusion — retail never asks the power controller
+about the cable — stands, and the reason is not a decode fault in this machine.
+
+## The interrupt controller was a hole, and the PMU pin now reaches the guest
+
+Retail does not poll: it arms the PMU's interrupt output. That pin is EIC group
+3 bit 3 (GPIO 123, level, active low), which is what retail programs
+(`+0xEC = 0x08` type, `+0x8C = 0` level) and what a working firmware on this
+hardware uses for the same chip. The machine had the external interrupt
+controller as a plain register file, so the pin could never be driven.
+
+Modelled now, all of it generic rather than firmware-specific:
+
+- `EICINTLEVEL` `+0x80`, `EICINTSTAT` `+0xA0`, `EICINTEN` `+0xC0`,
+  `EICINTTYPE` `+0xE0`, seven words each, word *g* for group *g*'s 32 pins;
+- group *g* reaches VIC0 line `6-g`, which is why retail's never-raised list
+  was exactly VIC0 lines 0-3 — the four external lines;
+- `INTSTAT` is write-1-to-clear, and a level source re-asserts until the source
+  itself is cleared (the controller is wire state, not a latch);
+- the PMU's interrupt output is the OR of its unmasked status bits, latched when
+  the cable is reported and released by the read that acknowledges it.
+
+Measured after the change: `vic0.3 raised 20 times`, where before it was never
+raised at all, and the guest's own dispatcher at IRAM `0x22002f08` reads
+`INTSTAT` group 3 (`0x08`) and `INTEN` group 3 (`0x4008`). The handler runs.
+
+It still does not ask the PMU anything. After the first interrupt the guest
+clears `INTEN` bit 3 itself (the register ends at `0x4000`) and no status read
+appears at any point. Moving the cable later (`VPOD_USB_INSERT_AFTER` at 20 M
+and 40 M) changes the count (33 and 40) and nothing else.
+
+The retail power path does poll two pins, 33 times in a 60 M run: GPIO group 11
+PDAT bit 4 (the charger's status output) and group 12 PDAT bit 3 (its USB
+inserted input). Both are modelled now and follow the cable. It made no
+difference to the run.
+
+**What is still missing:** the identity of retail's handler for that line. The
+machine now supplies the event the firmware armed for, and the firmware
+services it, so the gate is no longer on the device side.
+
+## The memory setting never applied to this runner
+
+`firmware/runner/classic.c` hardcoded 64 MiB: its DRAM was a compile-time size,
+its bounds checks stopped at `0x09000000`, and the boot information block told
+the firmware 64 MiB whatever the environment said. The 96 MiB work in
+`s5l8702.c` is not part of this binary, which is why 64 MB and 96 MB produced
+the same numbers in the previous section: the second run was 64 MB too.
+
+The window is now a setting (32 to 96 MiB, capped at 96 below the host page at
+`0x0F000000`), every bound is derived from it, and SysInfo `+0xE0` carries the
+same value. The run reports the region table it produced, by reading the guest's
+DRAM back one megabyte at a time:
+
+| | 64 MiB | 96 MiB |
+|---|---|---|
+| low region | `0x08000000..0x08C00000` (12 MiB) | same |
+| untouched gap | `0x08C00000..0x09600000` (10 MiB) | same |
+| high region | `0x09600000..0x0BF00000` (41 MiB) | `0x09600000..0x0DF00000` (73 MiB) |
+| touched | 53 of 64 MiB | 85 of 96 MiB |
+| first disk buffer | `0x0BE59140` | `0x0DE59140` |
+
+The high region grows by exactly the 32 MiB that was added, and the firmware's
+first disk read moves up by 32 MiB with it: the extra memory is taken and used,
+not merely offered.
 
 ## The media is now checked, and the cached disk was wrong (2026-12-10, measured)
 
