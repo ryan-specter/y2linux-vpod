@@ -726,10 +726,13 @@ boot, and the bridge logs `cable in, waiting for the guest's driver` and then
 stops.
 
 **Host side.** This computer lists `05ac:1261` with a 0 B `sdb`, serial
-`000A2700137F2820`. The player's own serial is `8K729182V9R` (guid
-`000A2709203608FA`), so that device is **not** the Y2. Independently, the stack
-can no longer produce such a device: `podium-usb disk on|ipod on` refuses a
-backing store with no size (`no media in ...; refusing to present a disk with
-no size`), deployed to the player and run against a 0-byte file, exit 1. Policy:
-present nothing until a real media volume is behind the identity, rather than a
-mountable fake.
+`000A2700137F2820`. That serial is the GUID the disk-mode identity is built
+from (the same profile the USB tests use), so the device **may** be our own
+export; the comparison with the player's SysInfo serial `8K729182V9R` does not
+settle it, and its owner stays open. What is settled is the guard: `podium-usb
+disk on|ipod on` refuses a regular file with no bytes (`no media in ...;
+refusing to present an empty disk`) and accepts a block device unchanged, so
+the real card still exports. Verified on the player: a 0-byte file is refused,
+`/dev/mmcblk1p2` passes the check to the dry-run attach. Policy: present
+nothing until a real media volume is behind the identity, never an empty disk;
+a block device is the real card and is never refused.

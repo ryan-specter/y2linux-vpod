@@ -807,8 +807,9 @@ static void peripheral_reset(void) {
     pmu_boot_clock = 0;                  /* the boot clock is taken on the first read */
     pmu_update_battery();
     /* A cable already on the connector at power-on leaves EXT2ON2R latched,
-     * as the chip does; the boot loader reads that bit before any power task
-     * runs, which is why a build without it parks at 0x22003b70 in wfi. */
+     * as the chip does, and the guest finds it set at boot. This does not by
+     * itself explain the 0x22003b70 wfi park: a build without it and a build
+     * with it both park, on the same disk. */
     pmu_cable_state = pmu_vbus();
     if (pmu_cable_state) s5l.pmu[0x03] |= pmu_int3_edge();
     s5l.pmu[0x28] = 0x20u;               /* initial panel brightness */
@@ -2244,7 +2245,9 @@ static uint8_t pmu_read(uint8_t reg) {
      * switch GPIOSTAT (0x87: bit 1 set when unheld) directly on every read. */
     /* ONKEY|SYSOK|BATOK|TMPOK, plus EXTON2 (bit 2) when a cable is present:
      * that bit is the guest power driver's whole cable report. */
-    if (reg == 0x12u || reg == 0x03u) pmu_cable_edge();
+    /* On every read, so a cable change is seen by whichever register the
+     * guest asks for first (it reads 0x4b before 0x12). */
+    pmu_cable_edge();
     if (reg == 0x12u) rv = pmu_oocstat(pmu_vbus());
     else if (reg == 0x87u) rv = s5l.hold_on ? 0x00u : 0x02u;
     else rv = s5l.pmu[reg];

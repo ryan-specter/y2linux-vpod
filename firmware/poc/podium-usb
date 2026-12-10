@@ -1180,11 +1180,12 @@ case "${1:-} ${2:-}" in
     [ "$1" = ipod ] && mode=ipod
     [ -n "${4:-}" ] && mode=$4
     [ -f "$image" ] || [ -b "$image" ] || die "no disk image at $image"
-    # A computer must never enumerate an iPod identity with no media behind it:
-    # an empty or missing backing store is refused here, so the port stays
-    # without a disk instead of showing a 0-byte volume.
-    [ "$(stat -L -c%s "$image" 2>/dev/null || echo 0)" -gt 0 ] ||
-        die "no media in $image; refusing to present a disk with no size"
+    # A computer must never enumerate an iPod identity with no media behind it.
+    # Only a regular file can be proven empty here (-s); a block device is the
+    # real card and is always accepted, or disk mode itself would stop working.
+    if [ -f "$image" ]; then
+        [ -s "$image" ] || die "no media in $image; refusing to present an empty disk"
+    fi
     if [ "$DRYRUN" = 1 ]; then
         attach_for "$image" "$mode"
         exit $?
