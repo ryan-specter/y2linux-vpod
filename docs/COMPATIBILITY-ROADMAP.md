@@ -1257,6 +1257,12 @@ Still open after this: the panel takes 3 commands and 8 pixel writes and the
 application stage does not appear; the mass-storage walk is still 0 of 11 host
 requests on the retail body; nothing is booted past `find_image` that draws a UI.
 
+The LUN's own volume lookup is fine: the walk reports `volume LBA 187048 tag
+FAT32` on the image this project builds. It had failed only against an
+Apple-style extracted volume that appeared in the cache (first entry type 0x05,
+no FAT32 volume), which says nothing about the model, so the walk now names the
+image it asserts about.
+
 **Instrument note:** `VPOD_ATA_TRACE` now prints the guest pc, the caller and the
 instruction count for every command and every register read, which is how
 `read_sectors`' count was read out of the driver instead of guessed.

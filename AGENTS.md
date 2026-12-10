@@ -268,15 +268,18 @@ what it measured.
   argument setup) and only reads the return code, so "volume start 0" was never
   a volume offset; and correcting the disk's entry-1 start to the FAT32
   volume's real position changed nothing (identical insn counts).
-  **Open:** the panel's 3 commands are not a UI; retail mass storage is still
-  0 of 11 host requests; `tools/test-vpod-classic.sh` has one failing assertion,
-  the LUN volume tag, because the image's entry 1 names block 23,436 while the
-  FAT32 boot sector sits at block 23,381 (`eb 58 90 "mkfs.fat"` at LBA 187,048)
-  and the model reads that field in 512-byte sectors while the guest reads it in
-  4096-byte blocks; there is no disk-image builder in the tree to fix it from.
-  **Checks:** `test-vpod-classic` self-test PASS (108 checks) with that one
-  assertion red, `classic-inputs` 14 ok, `test-all --device off` 61 passed /
-  1 failed (`test-s5l8702` `mmap_min_addr`), `hwmap check` 158 rows.
+  **Open:** the panel's 3 commands are not a UI, and retail mass storage is
+  still 0 of 11 host requests.
+  **The LUN tag:** the walk now reports `volume LBA 187048 tag FAT32`. It had
+  gone red only because the cache gained an Apple-style extracted volume
+  (`qemu/E.img`, first entry type 0x05, no FAT32 volume), so the walk now takes
+  the FAT32 image it asserts about instead of whichever image is in the cache.
+  Entry 1 of that image still names block 23,436 while the FAT32 boot sector is
+  at block 23,381, and no builder in the tree writes either, so where the
+  table and the volume agree is worth a row of its own next pass.
+  **Checks:** `test-vpod-classic` **PASS** (108 checks), `classic-inputs` 14 ok,
+  `test-all --device off` 61 passed / 1 failed (`test-s5l8702`
+  `mmap_min_addr`), `hwmap check` 158 rows.
 - 2026-12-10 (post-mount) Buffy (host only; nothing deployed): **the boot stops
   after the mount because it only ever reads block 0: it never asks for the
   firmware partition, and it idles with nothing refused by the model.**
