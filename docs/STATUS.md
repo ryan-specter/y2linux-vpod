@@ -195,3 +195,14 @@ image mount too, into a heap record (`0x0beddea1`), so the earlier "empty static
 record" reading was of the wrong object and is withdrawn. The image's buffer holds
 real data (`0x41615252`). Details:
 `docs/evidence/reprise-boot-20261210/host-write-watch/README.md`.
+
+### Descriptor bytes measured, and the image device named as the gap (2026-12-10)
+
+New `VPOD_MEM_AT` prints memory at a register-held address at a gated pc. In one
+run: the media volume's read buffer holds its FAT32 boot sector and its descriptor
+carries the signature, BPB fields and `IPOD` label; the rsrc image's buffer is
+already zeros when copied, its descriptor is zero, and the read returned 1. The
+block reader `0x835be00(1, 0, buffer, 1)` is entered and no ATA command follows,
+so the image's device answers from an empty cache page — it has no backing store.
+Prior "block reader never entered" claim withdrawn (sample hit cap). Details:
+`docs/evidence/reprise-boot-20261210/host-descriptor-bytes/README.md`.

@@ -6418,3 +6418,37 @@ data. Next measurement: the 92-byte descriptor `0x82d84ac` builds from it, again
 that buffer.
 
 Evidence: `docs/evidence/reprise-boot-20261210/host-write-watch/README.md`.
+
+## Handoff - descriptor vs buffer byte for byte: the image's device has no backing store
+
+New opt-in instrument, additive in `classic.c`:
+`VPOD_MEM_AT=<pc>[@<insn>]:<reg>:<len>[;...]` prints guest memory at a
+register-held address at a gated pc. The volume descriptor lives on the caller's
+stack, so a fixed address cannot name it.
+
+Measured in one run, both mounts:
+
+- **Media volume** (the path that works): buffer `0x08b0fe50` holds
+  `eb 58 90 "mkfs.fat" ...` — the real boot sector; the 92-byte descriptor at
+  `0x0bede1e0` carries the boot signature in byte 0, the OEM string from byte 1,
+  the BPB fields, and the label `IPOD      ` at `+0x30`.
+- **Rsrc image**: buffer `0x08b0f3d8` is **already 24 zero bytes at the moment of
+  the copy** (insn 55,058,566), the descriptor at `0x0beddea0` is 92 zero bytes,
+  and `0x82d7290` returns **1** — the read claimed success.
+- The block reader is entered for the image: `0x835be00 r0 00000001 r1 00000000
+  r2 08b0f3d8 r3 00000001` at insns 55,055,434 and 55,058,566, and
+  `VPOD_ATA_TRACE` shows no ATA command in that window. It answers from an empty
+  cache page.
+
+**Correction:** the earlier "`0x835be00` is never sampled in the image's window"
+was a `VPOD_SAMPLE` artifact — four hits per address, all used by the media
+mount. With `@insn` the call is plainly there. Withdrawn.
+
+**Named cause:** the image's device object has no backing store. Nothing in the
+image, the builder or SysInfo can fix it — the disk is never asked for the block.
+Next measurement: which identifier the cache keys on. The trace prints
+`r1 = r9 = 2` at registration `0x80718e8`, `r0 = r6 = 4` at the start call
+`0x80e4694`, and drive index 1 at the mount.
+
+Evidence: `docs/evidence/reprise-boot-20261210/host-descriptor-bytes/README.md`.
+Check: `vpod-classic --selftest` after the instrument addition.
