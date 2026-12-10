@@ -1267,6 +1267,85 @@ image it asserts about.
 instruction count for every command and every register read, which is how
 `read_sectors`' count was read out of the driver instead of guessed.
 
+### After find_image: the display initialises, and no pixel arrives (2026-12-10)
+
+The call chain past `find_image` is measured, not assumed. `find_image` returns 0
+at `0x080bba94` (insn 47,637,457) and the boot immediately does:
+
+```
+0x080bba9c  r0 = [sp+0x14]                  ; the record find_image filled in
+0x080bbaac  strd r2,#1 ; strd ...           ; r2 = 1, [sp+0x0c] = 0
+0x080bbac0  bl 0x80718e8(r0 = volume 0x0be59108, r1 = 2, r2 = 0x46, r3 = 0x5000)
+0x080bbac4  cmp r0, #0 ; moveq r0, r6       ; r6 = 4
+0x080bbad0  r5 = r0
+```
+
+`0x80718e8` is entered at insn 50,893,032 and returns **0**; the boot then calls
+`0x80e4694(r0 = 4)`, which returns **0x10**, and the loader sleeps 1000 ticks
+and returns. So the image the scan found is loaded and started without error.
+
+The guest then runs on: 254 ATA commands, DMA line 16 serviced, and new code
+pages up to insn 181,948,407 (`0x08137000`), after which only the tick fires.
+
+The display comes up at insn **109,410,943**: `0x8144e04` calls the method at
+`[0x089d2a98]+0x0c`, which is `0x80db3a0`, with `(0, 0, 0, 320, 240)`. That
+method is the whole of the panel traffic in a 200 M run:
+
+```
+0x080bebdc  +0x04 = 0x2A   +0x40 = 0x00 0x00 0x01 0x3F   ; columns 0..319
+0x080bebdc  +0x04 = 0x2B   +0x40 = 0x00 0x00 0x00 0xEF   ; pages 0..239
+0x080bebdc  +0x04 = 0x2C                                 ; memory write
+0x080d1014  +0x00 = 0x80100DB1                           ; control, after +0x1C bit 1
+0x08144e7c  +0x74 = 0x014000F0                           ; 320 and 240 as two halfwords
+0x08144e84  +0x70 = 0x00000001                           ; enable
+```
+
+The eight data writes are those four plus four address bytes: **the guest never
+sends a pixel**. It also never touches the controller's other two blocks:
+`VPOD_WATCH=0x38200000,0x39200000,0x38300040` reports the writes at `+0x40` and
+nothing at either `0x38200000` or `0x39200000` over 200 M.
+
+What the guest does after that is not a device wait. `VPOD_HOT=1
+VPOD_HOT_AFTER=150000000` puts the hottest pcs in leaf helpers
+(`0x082924b4` `ldr r0,[r0,#8]` then the error comparison, 538,568 times;
+`0x0829b3d8` `mov r0,#4; bx lr`, 547,197 times), and the interrupt window holds
+only the tick, so the OS is working in its file layer, not polling a register.
+
+**The frame goes to the display pipeline, not the command port.** The same
+display init programs the pipeline block at `0x38900000`, and those six words
+are the whole of its traffic in a 200 M run:
+
+```
+0x08144190  +0x004 = 0x00000001
+0x08144300  +0x20C = 0x00000002
+0x08144308  +0x210 = 0x00010110
+0x08144310  +0x214 = 0x013F00EF      ; 319 and 239: the layer is 320x240
+0x08144318  +0x208 = 0x00000000
+0x08144338  +0x000 = 0x00000001      ; str r7,[r6] with r6 = 0x38900000
+```
+
+**What this means.** The guest describes a 320x240 layer to the display
+pipeline and enables it, and supplies no buffer address and no pixel stream
+anywhere: not through the panel's data port (`+0x40` holds only the eight
+window bytes), not through `0x38200000` or `0x39200000` (`VPOD_WATCH`, zero
+hits), and not through the pipeline (six geometry words). vPod keeps that block
+as a register file (`m.disp_reg`), which is what a guest that composes its own
+frame through the command port needs (the Rockbox guest still paints 359
+commands and 952 pixel writes that way). Turning six geometry words into a
+frame would mean inventing the pipeline's layer-descriptor fetch: where it
+reads a descriptor from and what that descriptor holds is not established by
+anything in this tree, and no source address appears in the guest's traffic.
+
+So the missing piece is inside vPod's display model, not in the retail
+environment: the panel's own composition path (the controller that fills or
+scans a window from its control words) and the display pipeline's descriptor
+fetch are both unimplemented, and the guest's trace shows neither address nor
+data to build them from. The next probe is that descriptor's layout or a live
+capture of the same six writes on the unit.
+
+**Instrument:** `VPOD_LCD_TRACE` now stamps each write with its instruction
+count, so this timeline can be reproduced without guessing the order.
+
 **Why an earlier reading of this field was wrong.** The
 address was watched with `VPOD_WATCH=0xbe51048-0xbe5104c` (and the `0x8`/`0x4`
 DRAM aliases) for 200 M instructions: 0 hits. That looks like proof the field is
@@ -1375,3 +1454,61 @@ steps, in the order that unlocks the most:
 
 Items 3 to 6 are the framework the request asks for; item 1 is what makes any
 of them worth having on a 100 MHz guest.
+
+## The USB gate is a poll this firmware never makes (2026-12-10, measured)
+
+This supersedes the "next experiment" paragraph above. The driver entry is not
+missing from the boot: the boot never asks the power controller about the
+cable.
+
+Measured with two report lines added to `firmware/runner/classic.c` (`cable`,
+`enabled but never raised`), 200 M instructions, `--flat --bootinfo --disk
+classic-disk.img`; for comparison the Rockbox 6G guest on the same machine at
+40 M.
+
+| observable | retail 2.0.5 | Rockbox 6G |
+|---|---|---|
+| PMU reads of INT1 `0x02` (USBINS) | 0 | 0 |
+| PMU reads of OOCSTAT `0x12` (EXT2ON2 = Vbus) | **0** | **1** |
+| PMU reads of MBCS1 `0x4B` (USBPRES/USBOK) | **0** | **1** |
+| USB window accesses | 0 | 718 |
+| core claimed / host requests answered | 0 / 0 of 11 | 1 / 11 of 11 |
+
+The retail body does talk to the power controller at device `0x73` — 1741 I2C
+bytes in the run — but every transfer names a register in `0x67..0x6C` or
+`0xE6..0xF4`, and those are written and read back repeatedly. No transfer names
+a cable status register. On the same bus, Rockbox uses the power controller's
+real map (`0x07`, `0x1E`, `0x29`-`0x2B`, `0x52`-`0x58`, `0x85`-`0x87`) plus the two
+cable registers, and its stack comes up against the same model.
+
+So the wall is one level above the registers: **the retail OS does not sample
+the cable in this window.** The machine is not refusing a read; there is no
+read.
+
+Ruled out this pass by measurement, not argument:
+
+- **A missing interrupt.** Retail leaves VIC0 lines 0-3, 17, 18 and 24 enabled
+  and this machine never raises them. Raising 17, 18 or 24 once at 40 M adds no
+  paint and no USB access.
+- **A GPIO-wired power interrupt.** The retail body leaves GPIO groups 0-3
+  PCON and INT at zero, so it arms no pin interrupt; a pin edge cannot be the
+  event either.
+- **A memory-size effect.** 64 MB and 96 MB boot identically: budget ends at
+  `0x0814B290`, 628 pages of code, 3 panel commands, 11 ATA commands, 0 USB
+  window accesses.
+
+What is left is scheduler state: a power task that was created and never
+released. The body names `USBPowerSense` in its task table (name record at
+`0x2AEA90`), but the word paired with that name (`0x08389A04`) is not a code
+entry — executing there shows a register pattern, not a prologue — so the real
+entry still has to be found. The next probe is that task's control block and
+its wait object, not a register.
+
+The `vpod-classic: cable int1 ... oocstat ... mbcs1 ...` line is the instrument
+for it: it stays at 0/0/0 until the OS asks, and it is the check that says this
+wall moved.
+
+**Not recorded:** the heap region table at 96 MB. The Classic firmware's heap
+object address is not known; the 5G design's `0x1081DA00` does not apply, and
+the size reaches the guest only through boot-ROM SysInfo `+0xE0`. Locating that
+object is the open step for the memory claim.

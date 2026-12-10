@@ -202,6 +202,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `op 0x28` | READ(10) | up to 256 blocks per CBW = 2048 guest 64-byte TDs; the ARC model walks 4096 and coalesces 512-byte packets | code | `A host READ(10) of 256 blocks is 131072 bytes.` in `firmware/runner/dev_arc.c` |
 | `op 0x2A` | WRITE(10) | one host OUT transfer spans several packets; the bridge reads the whole CBW length or a short read stalls the guest | code | `WRITE(10) with 8 blocks is 4096 bytes` in `firmware/runner/usb_bridge.c` |
 | `VIC0 line 16` | PL080 DMA controller completion (unit 0) | the controller raises this line when a channel finishes: dma_run sets INTTCSTATUS and calls vic_raise(c, 0, which == 0 ? 16 : 17), so unit 1 is 17 | code | `vic_raise(c, 0, which == 0 ? 16 : 17);` in `firmware/runner/classic.c` |
+| `0x38900000` | display pipeline layer 0 geometry | the retail boot describes layer 0 as 320x240 and enables the pipeline with six words and no buffer address: +0x20c=2, +0x210=0x00010110, +0x214=0x013F00EF, +0x208=0, +0x004=1 and +0x000=1; vPod keeps the block as a register file only | code | `m.disp_reg[(a - DISP_BASE) / 4u] = val;` in `firmware/runner/classic.c` |
 
 ## Dock connector contacts
 

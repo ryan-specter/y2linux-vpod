@@ -245,6 +245,99 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-10 (USB gate) Buffy (host only; **nothing deployed, no player contact**):
+  **the retail Classic's USB wall is named: the OS never polls the cable, so
+  every previous attempt to change what the cable register returns changed
+  nothing.**
+  **Measured**, 200 M instructions, `--flat --bootinfo --disk
+  classic-disk.img`: `cable int1 0x02 0/0, oocstat 0x12 0/0, mbcs1 0x4b 0/0`
+  on the retail body, against `oocstat 1/0, mbcs1 1/0` and `core claimed 1,
+  answered 11 of 11` on Rockbox 6G at 40 M. Retail's whole I2C traffic on device
+  `0x73` is registers `0x67..0x6C` and `0xE6..0xF4` (1741 bytes); Rockbox uses
+  the power controller's real map plus the two cable registers.
+  **Ruled out by measurement:** a missing interrupt (VIC0 17/18/24 enabled and
+  never raised; poking each once at 40 M adds no paint and no USB access), a
+  GPIO-wired power interrupt (retail leaves GPIO groups 0-3 PCON and INT at
+  zero), and a memory-size effect (64 MB and 96 MB boot identically: budget ends
+  `0x0814B290`, 628 pages, 3 panel commands, 11 ATA commands, 0 USB).
+  **What is left:** scheduler state - a power task created and never released.
+  The body names `USBPowerSense` in its task table (`0x2AEA90`) but the paired
+  word `0x08389A04` is not a code entry (a sample there reads
+  `r0 0000000C r1 1111110C ... lr EEEEEE0C`), so the real entry and its wait
+  object are the next probe.
+  **New instruments, permanent:** `cable` (the three cable registers),
+  `enabled but never raised` (armed VIC lines the machine never asserted) and
+  `gpio0..3 pcon/int/intstat`. `s5l8702_dram_bytes()` is now the one place the
+  DRAM size is computed and `ww_init()` takes its limit from the machine.
+  **96 MB:** accepted and boot-identical; the size reaches the guest at SysInfo
+  `+0xE0`. **The heap region table is not recorded** - the Classic heap object
+  address is unknown, so the memory claim stays open.
+  **Checks:** `tools/test-vpod-classic.sh` PASS (108 checks), `tools/hwmap
+  check` 158 rows, `tools/build-poc.sh` exit 0. Written up in
+  `docs/COMPATIBILITY-ROADMAP.md` ("The USB gate is a poll this firmware never
+  makes") and `comms/20261210T2345Z-linux-retail-usb-gate-is-a-poll-it-never-makes.md`.
+- 2026-12-10 (sweep) Buffy (host only; **nothing deployed, no player contact**):
+  **the wiring was swept end to end and measured, the Classic's DRAM ceiling is
+  now a stated fact, and the game-key request is answered with a boundary, not
+  a tool.**
+  **Measured today:** `tools/hwmap check` 158 rows agree;
+  `tools/test-vpod-classic.sh` **PASS (108 checks)** — the retail body reaches
+  `find_image` (0x0806EC1C) and paints 3 panel commands at 200 M, with
+  `core claimed 0, host requests answered 0 of 11`; Rockbox 6G on the same
+  machine answers **11 of 11** requests with 172 descriptor bytes and
+  `disk live 16 16`. So the older "`find_image` is never reached" text is
+  superseded: storage is past, starting the USB driver is the wall.
+  **Memory, measured:** `VPOD_CLASSIC_RAM_MB=96 tools/test-vpod-classic.sh`
+  PASS with the milestone line identical to the 64 MB run (IRQs 344, wheel
+  34141, ended 0x083CE234) — 96 MB is accepted and unused in this window. The
+  first window cannot reach 196 MB: DRAM must stop below `PV_BASE 0x0F000000`,
+  which is the 96 MB cap; a bigger heap needs the add-region second window in
+  `docs/MEMORY-EXTENSION.md` §4.3, still unbuilt for the Classic.
+  **Changed:** `s5l8702_dram_bytes()` is the single place the configured size is
+  computed (used by the guest ranges and by the mapping), and `ww_init()` takes
+  its DRAM limit from the machine instead of a hardcoded 64 MB and prints when
+  it refuses a range — a silent refusal had already cost a session. `cpu.c` is
+  the ARM fault path and cannot compile on this x86 host; the ARM link
+  (`tools/build-poc.sh` exit 0, which lists both files) is the check.
+  **New finding:** `classic.c` has no DRAM write watch at all, so a field-level
+  trace on the Classic needs a new instrument.
+  **Games:** no key extraction and no bulk decrypter. The key belongs to the
+  player's secure identity and a game runs on the guest OS that already holds
+  the decryption path, so game playback is gated by the same retail boot wall;
+  `docs/GAMES.md` §2 keeps that boundary. Sweep and open questions:
+  `comms/20261210T2230Z-linux-wiring-sweep-and-the-game-key-boundary.md`.
+- 2026-12-10 (frame path) Buffy (host only; nothing deployed, player not
+  contacted): **the boot's next step after find_image is measured, and the frame
+  it never paints goes to the display pipeline at 0x38900000, not the panel's
+  data port.** HEAD carries the sector-interrupt fix (three `ata_irq_set` sites),
+  re-checked at the start of this pass.
+  **Re-quoted from this head:** sector-0 read `regs at pc 0x0827a224 r0 0`
+  (`r2 0x40`, `r3 0x200`); `0x80a91b0` returns **0** at `0x080bba68`;
+  `0x806ec1c` returns **0** at `0x080bba94` (insn 47,637,457).
+  **After find_image:** `0x080bbac0 bl 0x80718e8(volume 0x0be59108, r1 2,
+  r2 0x46, r3 0x5000)` at insn 50,893,032 returns **0**; the boot then calls
+  `0x80e4694(r0 = 4)`, which returns **0x10**, sleeps 1000 and returns.
+  **Display init at insn 109,410,943:** `0x8144e04` calls `[0x089d2a98]+0x0c` =
+  `0x80db3a0` with `(0,0,0,320,240)`, which sends `0x2A` (0..0x13F), `0x2B`
+  (0..0xEF) and `0x2C`, then `+0x00 = 0x80100DB1`, `+0x74 = 0x014000F0`,
+  `+0x70 = 1`. Those are **all** the panel writes in 200 M; the eight `+0x40`
+  writes are the window bytes, so no pixel is streamed.
+  **The pipeline gets geometry only:** `0x38900000+0x004 = 1`,
+  `+0x20C = 2`, `+0x210 = 0x00010110`, `+0x214 = 0x013F00EF` (319/239 = a
+  320x240 layer), `+0x208 = 0`, `+0x000 = 1` at `0x08144338`. No buffer address
+  and no pixel data anywhere; `VPOD_WATCH` on `0x38200000` and `0x39200000` is
+  zero hits, and the hot pcs after 150 M are leaf helpers (`0x082924b4`,
+  `0x0829b3d8`), so the OS is in its file layer, not polling a register.
+  **Wall, named:** turning those six geometry words into a frame needs the
+  display pipeline's layer-descriptor fetch (where it reads a descriptor and
+  what it holds) or the panel controller's own window composition. Neither is
+  established by anything in this tree and the guest supplies no address, so
+  implementing either would fake the device. This is **inside vPod's display
+  model**, not a missing retail file.
+  **Instrument:** `VPOD_LCD_TRACE` now stamps every panel write with its
+  instruction count, so the timeline reproduces without guessing the order.
+  **Checks:** `test-vpod-classic` **PASS (108 checks)**, `classic-inputs` 14 ok,
+  `hwmap check` 159 rows.
 - 2026-12-10 (sector IRQ) Buffy (host only; nothing deployed): **the boot
   parked after one sector of its 64-sector volume read because the model
   latched one ATA interrupt per command. A drive interrupts at every DRQ

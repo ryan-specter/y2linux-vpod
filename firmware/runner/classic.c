@@ -855,10 +855,17 @@ static int cp15_op(void *ctx, struct arm_cpu *c, uint32_t insn)
 
 /* --- VIC (PL192 compatible) -------------------------------------------- */
 
+/* Every line the machine has ever raised, for the report: a line the guest
+ * enabled and the machine never raised is an interrupt whose handler is
+ * installed and whose source is silent, which is what a boot blocked on an
+ * event looks like from the device side. */
+static uint32_t raw_ever[2];
+
 static void vic_raise(struct classic *c, int which, unsigned line)
 {
     if (line < 32) {
         c->raw[which] |= 1u << line;
+        raw_ever[which] |= 1u << line;
     }
 }
 
@@ -2890,8 +2897,8 @@ static int dev_write(uint32_t a, int size, uint32_t val)
         }
         if (lcd_tr && lcd_n < 32) {
             fprintf(stderr, "vpod: lcd: write +0x%02" PRIx32 " = 0x%08" PRIx32
-                    " at pc 0x%08" PRIx32 "\n", a - LCD_BASE, val,
-                    cur_cpu ? cur_cpu->r[15] : 0);
+                    " at pc 0x%08" PRIx32 " insn %" PRIu64 "\n", a - LCD_BASE, val,
+                    cur_cpu ? cur_cpu->r[15] : 0, m.insn);
             lcd_n++;
         }
         off = a - LCD_BASE;
@@ -5448,6 +5455,52 @@ static void report(void)
             printf("vpod-classic: pmu 0x%02x %" PRIu32 " reads, %" PRIu32
                    " writes\n", best, pmu_rc[best], pmu_wc[best]);
             pmu_rc[best] = pmu_wc[best] = 0;
+        }
+        /* The three registers that carry this machine's cable report (INT1,
+         * OOCSTAT, MBCS1). A boot that never reads one of them is not being
+         * refused by this device, and the count is what separates a power task
+         * that never asked from one that asked and got "no cable". */
+        printf("vpod-classic: cable int1 0x02 %" PRIu32 "/%" PRIu32
+               ", oocstat 0x12 %" PRIu32 "/%" PRIu32
+               ", mbcs1 0x4b %" PRIu32 "/%" PRIu32 " (reads/writes)\n",
+               pmu_rc[PMU_INT1], pmu_wc[PMU_INT1], pmu_rc[PMU_OOCSTAT],
+               pmu_wc[PMU_OOCSTAT], pmu_rc[PMU_MBCS1], pmu_wc[PMU_MBCS1]);
+    }
+    {
+        int w, i, shown = 0;
+
+        for (w = 0; w < 2; w++) {
+            uint32_t en = m.vic[w][0x10 / 4];
+
+            for (i = 0; i < 32; i++) {
+                if ((en & (1u << i)) && !(raw_ever[w] & (1u << i))) {
+                    if (!shown) {
+                        printf("vpod-classic: enabled but never raised:");
+                    }
+                    printf(" vic%d.%d", w, i);
+                    shown++;
+                }
+            }
+        }
+        if (shown) {
+            printf("\n");
+        }
+    }
+    {
+        /* The four GPIO groups that feed VIC0 lines 0-3, as the guest left
+         * them: a pin with an interrupt enabled and no status is a source the
+         * guest armed and the machine never drove. Offsets are the group's
+         * PCON (+0x00), INT enable (+0x0C) and INTSTAT (+0x10). */
+        int g;
+
+        for (g = 0; g < 4; g++) {
+            struct reg *pc = reg_slot(&m, GPIO_BASE + (uint32_t)g * 0x20u + 0x00u, 1);
+            struct reg *ie = reg_slot(&m, GPIO_BASE + (uint32_t)g * 0x20u + 0x0cu, 1);
+            struct reg *st = reg_slot(&m, GPIO_BASE + (uint32_t)g * 0x20u + 0x10u, 1);
+
+            printf("vpod-classic: gpio%d pcon %08" PRIx32 " int %08" PRIx32
+                   " intstat %08" PRIx32 "\n", g, pc ? pc->val : 0,
+                   ie ? ie->val : 0, st ? st->val : 0);
         }
     }
     {
