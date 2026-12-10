@@ -151,9 +151,13 @@ each loaded by code in this tree — `loop` (`iridium-desktop:151`,
 that reads `/data/podium/kmod`) and `y2_udebug` (`S85user-debug:26`). The
 eleventh, `usb_f_hid.ko`, is built but not shipped: no code loads it yet
 (`docs/MODES.md`: built, not loaded), so it is reserved for the accessory HID
-role. The release's base seed does carry an older `usb_f_hid.ko`; this
-installer does not add one. The installer checks each staged module's
-vermagic. `fuse.ko` and `overlay.ko` are **optional** — they never load on this
+role, and it is the one entry in `UNSHIPPED`, beside `KMOD`. The release's
+base seed does carry an older `usb_f_hid.ko`; this installer does not add one.
+The installer checks each staged module's vermagic.
+`firmware/poc/tests/test-kmod-set.py` compares the builder's copy list with
+`KMOD` plus `UNSHIPPED` in both directions and fails naming the module and the
+side it is missing from; `tools/test-all --only test-kmod-set` runs it, and it
+needs no kernel build or network. `fuse.ko` and `overlay.ko` are **optional** — they never load on this
 kernel (`backing_file_*`/`exportfs_*` are not built in) — so a package builds
 with the `build-modules.sh` output alone.
 

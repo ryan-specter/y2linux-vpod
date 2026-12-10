@@ -1,18 +1,11 @@
 #!/bin/sh
 # Build the kernel modules Iridium needs but the Y2Linux kernel does not ship:
-#   loop.ko       (the vPod drive's music volume for Reborn and the desktop)
-#   nls_utf8.ko   (Unicode name table HFS+ needs; the release kernel omits it)
-#   hfsplus.ko    (Mac-formatted vPod volumes for Linux, Reborn and the desktop)
-#   uinput.ko     (the desktop's wheel pointer and test keypad)
-#   raw_gadget.ko (the guest's own USB controller bridge)
-#   usb_f_hid.ko  (iPod accessory protocol HID gadget function)
-#   usb_f_uac1.ko (USB Audio Class 1 gadget function)
-#   y2_udebug.ko  (low-overhead debug probe module)
-#   usbip-core.ko, usbip-vudc.ko, usbip-host.ko (USB/IP's virtual device
-#                 controller: the guest's USB, presented to a computer over the
-#                 network instead of the cable - "USB over network" in
-#                 Settings - and the host driver that makes a vUDC bindable so
-#                 a remote client can attach it and enumerate it)
+# the vPod drive's music volume, the Unicode name table HFS+ loads by name,
+# HFS+ itself, the desktop's wheel pointer, the guest's own USB controller
+# bridge, the accessory HID and USB Audio Class 1 gadget functions, the debug
+# probe, and USB/IP's vUDC (the guest's USB presented to a computer over the
+# network) with the host driver that makes a vUDC bindable. The set is not
+# listed here: KMOD plus UNSHIPPED in firmware/install-vpod.py owns it.
 #
 # They are built from the same kernel version and configuration as the
 # player's kernel (6.18.56 with the release's metadata/kernel.config and any
@@ -24,10 +17,10 @@
 #   RELEASE_DIR  the unpacked Y2Linux first-install folder (metadata/kernel.config)
 #   PATCH_DIR    optional folder of Y2 kernel patches (*.patch, applied in order)
 #   WORK_DIR     where linux-6.18.56 is unpacked and modules are built
-# Output: WORK_DIR/out/{loop,nls_utf8,hfsplus,uinput,raw_gadget,usb_f_hid,
-#         usb_f_uac1,y2_udebug,usbip-core,usbip-vudc,usbip-host}.ko
-# The authoritative set is KMOD in firmware/install-vpod.py; it stages all of
-# these except usb_f_hid.ko, which no code loads yet (docs/MODES.md).
+# Output: WORK_DIR/out/*.ko. The set is not listed here: KMOD plus UNSHIPPED
+# in firmware/install-vpod.py is the one owner, and
+# firmware/poc/tests/test-kmod-set.py fails when this script's copy list and
+# that set differ.
 #
 # Hosts without bc: kernel/time/timeconst.bc is evaluated by timeconst.py
 # (next to this script) through a bc stand-in on PATH.

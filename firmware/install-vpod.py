@@ -85,6 +85,12 @@ KMOD = [
     ("usbip-host.ko", "data/podium/kmod/usbip-host.ko"),
 ]
 
+# Built by build-modules.sh but deliberately not staged: nothing in the tree
+# loads usb_f_hid yet (docs/MODES.md), so it is reserved for the accessory HID
+# role. The consistency test compares the builder's output against KMOD plus
+# this set.
+UNSHIPPED = {"usb_f_hid.ko"}
+
 # Built artifacts this installer ships, by source path -> player path, mode.
 BUILT = [
     (POC / "podium-conduit", "usr/bin/podium-conduit", 0o755),
