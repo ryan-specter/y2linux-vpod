@@ -155,3 +155,28 @@ predicates simply never see a cable.
 - Whether fixing register selection alone reaches USB: the core has not been
   claimed yet by this guest, and the run stops before the flag is ever set.
 - Anything on the player: host run only, nothing deployed.
+
+## Measured 2026-12-11 (this tree): register selection is no longer the gap
+
+`VPOD_I2C_TRACE=1 tools/test-vpod-classic.sh` (exit 0, suite PASS) shows the
+guest's two-byte write then read carried through to the chosen register:
+
+```
+vpod: i2c: addr 0xe6 (dev 0x73 reg 0xe6)
+vpod: i2c: data 0x4b (dev 0x73 reg 0xe6)
+vpod: i2c deliver dev 0x73 reg 0x4b
+vpod: i2c: addr 0xe7 (dev 0x73 reg 0x4b)
+vpod: i2c: read 0x00 (dev 0x73 reg 0x4c)
+```
+
+The `data 0x4b` byte selects the register and the following read is served at
+`0x4b`, so the item this document listed first - "fix register selection across
+the transmit/receive pair" - is done in `i2c_step()` with `i2c_reg_saved` taken
+on START and restored on STOP. The byte read there was `0x00`, the no-cable
+value, in a run whose boot log prints `pmu reset: 4b=03` for the cable-present
+case: the register is cable-driven, not stuck.
+
+What still stands: retail claims the USB core **0** times and answers **0 of 11**
+host requests in the same suite, while the other guest on the same machine claims
+it and answers 11 of 11. So the wall is no longer the power-chip read; it is what
+the guest does with the level after it reads it.
