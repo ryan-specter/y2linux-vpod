@@ -232,7 +232,6 @@ static struct {
     unsigned msg_n;
 
     /* ClickWheel controller (0x3C200000, VIC0 IRQ 23) */
-    int wheel_delta;                  /* ring units this packet reports */
     uint32_t wheel_reg[32];
     uint32_t wheel_fifo[16];
     unsigned wheel_fhead;
@@ -1827,16 +1826,14 @@ static uint64_t wheel_host_us(void);      /* monotonic host microseconds */
  * five buttons are bits 16-20. A position anywhere else reads as zero, and a
  * position inside the low byte changes the opcode word 0x1A the driver compares
  * against, so both fields have exactly one place. */
+/* Packet word the guest's parse reads (guest 0x0805f684): bits 8-12 are the
+ * five-button mask, stored into the wheel state and compared against the
+ * previous mask to post button events (guest 0x0807443c). The ring position is
+ * not in this word at all: it is what the 0x063A answer carries. */
 static uint32_t wheel_pkt_val(void) {
     uint32_t touch = s5l.wheel_touching ? 0x40000000u : 0u;
-    /* Bits 8-12 are what the guest's parse keeps (guest 0x0805f6b4..0x0805f6c0:
-     * (pkt << 19) >> 27) and the guest stores it as the wheel's value for that
-     * packet. The controller reports movement as the units the ring turned
-     * since the previous packet, so this field carries the step (2 units), and
-     * four steps add up to one 8-unit detent. Buttons ride the 0x023A answer's
-     * bits 16-20 and are not part of this word. */
-    uint32_t step = (uint32_t)(s5l.wheel_delta & 0x1fu);
-    return (step << 8) | touch | 0x8000001au;
+    uint32_t btn5 = (s5l.wheel_btns >> 8) & 0x1fu;
+    return (btn5 << 8) | touch | 0x8000001au;
 }
 
 static void wheel_update_irq(void) {
@@ -1991,7 +1988,6 @@ static int wheel_input_msg(char c) {
  * schedule the first position delta after one step interval so guests anchor
  * their initial ring angle before computing movement. */
 static void wheel_start_gesture(int dir, uint64_t now) {
-    s5l.wheel_delta = 0;
     /* A press owns the stream: drop whatever the guest has not read yet, so no
      * stale packet from boot or an earlier gesture lands inside this detent.
      * Pending button clicks survive in wheel_clicks and ride the anchor.
@@ -2110,13 +2106,11 @@ void s5l8702_wheel_poll(uint64_t now_us) {
             uint32_t k = rem < s5l.wheel_cfg_packet ? rem : s5l.wheel_cfg_packet;
             s5l.wheel_pos = (s5l.wheel_pos + (dir > 0 ? (int)k : 96 - (int)k)) % 96;
             s5l.wheel_move -= dir * (int)k;
-            s5l.wheel_delta = dir * (int)k;
             s5l.wheel_next_us = now_us + (s5l.wheel_move ? s5l.wheel_cfg_step_us : s5l.wheel_cfg_lift_us);
             wheel_emit(wheel_pkt_val());
             s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_step_us;
         } else {
             s5l.wheel_touching = 0;
-            s5l.wheel_delta = 0;
             s5l.wheel_next_us = now_us + s5l.wheel_cfg_step_us;
             wheel_emit(wheel_pkt_val());
             s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_step_us;

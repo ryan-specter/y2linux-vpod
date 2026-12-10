@@ -138,6 +138,79 @@ shape must match what it expects when two packets are pending. The presenter
 and pane code are untouched; the captured pane frames and the 15.7 ms present
 cost in this folder are unchanged.
 
+## The consumers, read out of the running guest (2026-12-10, seventh pass)
+
+A 10 MiB window of the live guest (the whole loaded image) was copied off the
+player and every `bl`/`b` into the wheel routines was resolved statically, then
+the four consumers were disassembled. All of it is appended to
+`guest-wheel-parse.txt`.
+
+**The parse, read in full** (`0x0805f684`, registered as a callback by the wheel
+thread at `0x0805f738`):
+
+```
+805f6a8  cmp  ip, #0x8000001a      ; pkt & 0xBC0000FF == opcode 0x1A
+805f6b4  lsl  ip, r0, #19
+805f6b8  tst  r0, #0x40000000      ; touch
+805f6bc  lsr  ip, ip, #27          ; five bits: 8-12
+805f6c0  str  ip, [r3, #0x20]      ; state->mask = bits 8-12
+805f6c8  streq r0,[r3,#4] = 6      ; on release, state->[4] = 6
+805f6cc  mvnne ip, #0xfc00         ; 0xFFFF03FF
+805f6d0  andne r0, ip, r0, lsr #16 ; high half, masked
+805f6d8  orrne r0, r0, #0x40000000 ; touch bit
+805f6e0  strne r0, [r3, #0x24]
+805f714  mov r0, #7 ; str r0,[r1,#0x14]   ; ack the controller
+```
+
+So bits 8-12 of an `0x1A` packet are a **five-bit button mask**, not a wheel
+value, and `0x0807443c` compares that field with the previous one
+(`state+0x20` against `state+0x18`) and posts button events 3/1/2/4/0 for bits
+0/1/2/3/4. There is no ring position in the packet at all.
+
+**Where a turn can come from:** the wheel service `0x08364564` is a five-case
+state machine: case 0 polls the buttons (`0x023A`), case 3 sleeps 25, then polls
+the position engine `0x08364450` (`0x063A`) and tail-branches into it. Across the
+whole image only four sites call it: `0x0805f740` (case 0, the thread's init),
+`0x0836052c` (case 2), `0x08360548` (**case 3**, the position poll) and
+`0x083605c0` (case 2). Case 3 is reached only from the switch in `0x083604a0`
+for states 5 and 6.
+
+**Why the selection still does not move — measured, not guessed.** With a packet
+queued and IRQ 23 enabled and asserted, the guest does not service the wheel for
+tens of seconds:
+
+```
+wheel: irq=0 enable=00000000 status=00000001 t=15093755440
+wheel: irq=1 enable=00000001 status=00000001 t=15093758012
+wheel: irq=0 enable=00000001 status=00000000 t=15093758164
+wheel: irq=1 enable=00000001 status=00000001 t=15094449278   <- stays asserted
+wheel: read data c000001a pos=0 t=15141663285               <- about 47 s later
+```
+
+A right-arrow **button click** sent through the same path behaves the same way:
+no `wheel: key` reaction in the frame, no button event in the guest, the packet
+stays queued until the next rare service. So the blocker is upstream of the
+packet: the guest's wheel task services the controller only rarely and never
+enters the position poll (case 3) while a menu is displayed. The packet now
+carries the button mask in bits 8-12 with touch in bit 30 — what the parse
+reads — and the `0x063A` answer carries the ring position in bits 16-30 for the
+moment the guest does poll it.
+
+**This does explain part of the slow-navigation report.** One press produces a
+clean detent and a queued packet, and the guest then takes tens of seconds to
+service it, so the visible reaction to a turn is late by that amount whatever
+the packet contains. That is a scheduling defect in the guest path as emulated
+here, not pane drawing. The **flicker** is not explained by it: the two pane
+frames either side of a press are byte-identical, and the 15.7 ms present
+latency measured earlier still accounts for a frame rate near 64 Hz with the
+presenter spending that time whether or not a key arrived; the presenter and the
+pane drawing were not modified.
+
+**Exact failing step for the next pass:** find what schedules the wheel service
+into states 5/6 of `0x083604a0` (and why IRQ 23 stays asserted with a packet
+waiting while the guest is idle in a menu). That is a scheduling/line question,
+not a packet field.
+
 ## The guest's own parser, read out of the running guest (2026-12-10, sixth pass)
 
 Previous passes guessed the packet layout. This pass read it. The running
