@@ -27,14 +27,16 @@ def tracked():
 
 
 def docs_to_scan():
-    found = ["README.md", "captures/README.md", "docs/evidence/README.md"]
-    for base in ("docs", "docs/evidence"):
-        full = os.path.join(ROOT, base)
-        if not os.path.isdir(full):
-            continue
-        for name in sorted(os.listdir(full)):
-            if name.endswith(".md"):
-                found.append(os.path.join(base, name))
+    """Every README and docs page that can name a capture: the top-level README,
+    every .md under docs/ (including the per-session evidence folders, which is
+    where most captures are named) and captures/README.md."""
+    found = ["README.md", "captures/README.md"]
+    for base in ("docs",):
+        for dirpath, _dirs, names in os.walk(os.path.join(ROOT, base)):
+            rel = os.path.relpath(dirpath, ROOT)
+            for name in sorted(names):
+                if name.endswith(".md"):
+                    found.append(os.path.join(rel, name))
     return [d for d in dict.fromkeys(found) if os.path.isfile(os.path.join(ROOT, d))]
 
 
