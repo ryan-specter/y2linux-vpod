@@ -664,7 +664,7 @@ position `+0x24`, byte `+0x44` (state 0..3) and the `+0x0c`/`+0x10` pair as an
 accumulator: `r6 = pos * [0x0c] + [lr] + ([0x10] >> 2)`, with `+0x48..+0x60`
 holding the threshold table. Decoding that table is the next step.
 
-## USB passthrough (pass 9, newest)
+## USB passthrough (pass 9, superseded by pass 12)
 
 Measured on this computer with the Y2 attached:
 
@@ -722,8 +722,10 @@ so it waits in WFI with interrupts masked. The copy of the parked sector is in
 `usb/mbr-table-valid.bin`. The fix (owner-approved here, only those 64 bytes,
 partition table only) restored the table and the next boot left the idle loop:
 the runner logged thousands of guest frame messages instead of `wfi` parks
-(`usb/boot-after-mbr-repair.log`). That boot is **not yet confirmed at a menu**;
-the log does not carry a `presents` line, so the menu criterion stays open.
+(`usb/boot-after-mbr-repair.log`). The writer of that one sector is **not
+proven**: `ata=542/1` is a read/write counter, not the sector, and the empty
+entry looks like a partition tool's; what is proven is that the valid table
+restored the boot.
 
 What the guest does before the park is known from earlier accepted boots: it
 polls the PMU about once a second and read `OOCSTAT e5` with `MBCS1 03`, then
@@ -743,10 +745,12 @@ the real card still exports. Verified on the player: a 0-byte file is refused,
 nothing until a real media volume is behind the identity, never an empty disk;
 a block device is the real card and is never refused.
 
-**Boots after the repair.** The same command, twice, with the cable in:
+**Boots after the repair (this is the menu criterion).** The same command, twice,
+with the cable in:
 `presents 104 → 106` on the first boot and `presents 151` on the second, no
-`wfi` park. That is the menu criterion. The MBR table was the whole variable;
-the runner binary, flags and disk image are unchanged apart from those 64 bytes.
+`wfi` park. The MBR table was the whole variable; the runner binary, flags and
+disk image are unchanged apart from those 64 bytes. The disk changed once more
+after those boots (guest settings), so its md5 is not a fixed constant.
 
 **The cable window.** The boots ran with `VPOD_USB_UNPLUG_AFTER_MS=45000/50000`
 and `VPOD_USB_REPLUG_AFTER_MS=60000/65000`. The bridge log shows its side of each
@@ -755,17 +759,15 @@ waiting for the guest's driver`, then `no USBCMD.RUN from the guest 20 s after
 the cable; the computer cannot enumerate`, five times. So the guest's controller
 is seen and the guest never starts it: a clean negative on `USBCMD.RUN`, at
 `0x22003b70` while the guest is idle. The PMU register trace with `PMU_TRACE=1`
-produced no lines under this runner build, so the committed 0x4b/0x12/0x03
-window trace is **not** captured; the change-only trace path is unchanged from
-pass 10 and its earlier `e1→e5`/`03` trace is in `usb/plug-edge.txt`.
+produced no lines: the emulator passes only a fixed environment to the runner
+(`IRIDIUM_VPOD_DEV`, `VPOD_MACHINE` in its strings), so the variable never
+reaches it. That is the fix needed for the window trace, and the trace is **not**
+captured; pass 10's `e1→e5`/`03` trace is in `usb/plug-edge.txt`.
 
-**The 0 B host device, observed.** With our boot at the menu the player's UDC is
-bound (`/sys/kernel/config/usb_gadget/*/UDC` = `musb-hdrc.4.auto`) and this
-computer lists `sdb` with `size=0` and `lsusb` `05ac:1261 Apple, Inc. iPod
-Classic`; the bridge says the guest never set `USBCMD.RUN`. So the 0 B device is
-our own export, not the guest's drive and not a second iPod: the player bound its
-gadget and the guest never filled it. The serial the host shows
-(`000A2700137F2820`) is a stored profile, not the SysInfo serial; the earlier
-comparison with `8K729182V9R` was the wrong field. The media guard keeps that
-from being mountable media: an empty regular file is refused, a block device
-passes.
+**The 0 B host device, observed — and not ours.** My earlier "our own export" was
+wrong. On the host, `lsusb -t` puts `05ac:1261` (mass storage, `bcdDevice 0.01`,
+serial `000A2700137F2820`, 0 B `sdb`) on hub port 1, while the Y2 is `0525:a4aa`
+on port 2 and `podium-usb status` says `disk: off`; our disk-mode gadget declares
+rev `1.62` and serial `8K729182V9R`. The 0 B iPod is the owner's physical unit on
+the same hub, not vPod. Our stack still cannot produce one: the guard refuses an
+empty regular file and passes a block device.
