@@ -98,3 +98,37 @@ empty. Two questions remain, in this order:
 2. Why nothing composes a frame once the panel is configured: no write to the
    command port's data window and none to the display window, so the guest's
    own compositor never ran.
+
+## The deciding branch, measured (2026-12-10, second pass)
+
+`VPOD_SAMPLE` on the guest's own instructions names the chain, with no guess:
+
+```
+sample pc 0x0806ec1c r0 0be59108 r1 0000003f r2 72737263 r3 00000000   ; find_image(dev, block 63, "crsr", 0)
+sample pc 0x080718e8 r0 0be59108 r1 00000002 r2 00000046 r3 00005000   ; register image: start block 70, 20480 blocks
+sample pc 0x080bbac4 r0 00000000                                       ; registration returned 0
+sample pc 0x080e4694 r0 00000004                                       ; start image 4
+sample pc 0x080bbad0 r0 00000010                                       ; ... and the start returned 16
+```
+
+Read as code: `0x80bba64` finds the firmware partition, `0x80bba90` calls
+`find_image`, `0x80bbac0` registers the image it found (`0x80718e8`, start block
+`0x46` = 70, length `0x5000` = 20480 blocks), that succeeds, and `0x80e4694`
+then asks the volume layer to open it. `0x80e4694` calls `0x828dbc8`, which
+returns the result of `[object->vtable + 0x48]`; that call returned **16**. The
+boot takes the shared failure path at `0x80bbad0` and never reads the image.
+
+So (a) is answered: the image is located and registered, and the volume open
+refuses it with error 16. Everything after that - the media-volume walk, the
+empty font registry, the configured panel with no pixels - follows from the
+resource volume never being open.
+
+What is still open is which method `[vtable+0x48]` is and which check inside it
+returns 16; that needs the vtable value at the call, not the caller's registers.
+
+Ruled out by test: the resource volume's own boot sector sits at firmware offset
+`0x7E00` while the registered image starts at `0x7000`. Relocating that volume
+to `0x7000` (`eb 3c 90 "MTOOL399"` then `IPODRESOURC` / `FAT16`) did **not**
+change the result - the open still returned 16 - so the offset is not the
+cause. The scratch image was rebuilt from `tools/make-firmware-disk.py` after
+the test.
