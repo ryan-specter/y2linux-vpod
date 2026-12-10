@@ -276,6 +276,47 @@ what it measured.
   check` 158 rows, `tools/build-poc.sh` exit 0. Written up in
   `docs/COMPATIBILITY-ROADMAP.md` ("The USB gate is a poll this firmware never
   makes") and `comms/20261210T2345Z-linux-retail-usb-gate-is-a-poll-it-never-makes.md`.
+- 2026-12-10 (media) Buffy (host only; **nothing deployed, no guest stopped**; the
+  only player contact was a read-only panel capture over Wi-Fi): **the disk a
+  correct build produces is verified against Apple's own image bytes, one cached
+  disk in the tree is byte-swapped and must not be measured, and the wall was
+  re-measured on correct media where it stands.**
+  **The media, checked.** The shipped firmware image holds `5d 69 68 5b` at
+  offset `0x100` — `0x5b68695d` to the little-endian load at `0x806ec88`. A disk
+  built by `tools/make-firmware-disk.py` today carries exactly those bytes at
+  ATA LBA 504, and its first directory entry puts the `IPODRESOURC` FAT16
+  volume at block 70 (ATA LBA 567) with a valid `0xAA55`.
+  `tools/check-firmware-disk` now asserts both on the disk it just built, and
+  its verdict separates "the partition block was never read" from "it was read
+  and refused" from "accepted, and the volume still was not read".
+  **Found: `firmware/.cache/classic/disk-f.img` is wrong.** Its word at the same
+  place is `5b 68 69 5d`, byte-swapped, so the parse must refuse it. Runs made
+  against that file describe media the firmware cannot accept. Rebuild before
+  measuring.
+  **The wall, on correct media, 200 M instructions:** 628 of 4096 pages, font
+  registry `0x089d4f2c` = 1 with list head `0x089d4f34` = **0**, panel 3
+  commands / 8 pixel writes, 253 ATA commands, `disk live 968 of 968`, USB core
+  claimed 0 and 0 of 11 requests answered, budget ended at pc `0x0814b418`. So
+  the media is not why the registry stays empty.
+  **One number that does not fit:** VIC0 line 29 serviced **13,091** times
+  against 253 commands, and no command after instruction 27 M. Next probe: the
+  interrupted pcs for that line with the disk trace on, to say whether it is the
+  guest's polling or a latch the model re-arms with no transfer.
+  **Player, read only:** guest `reprise` running, panel shows its own
+  `OS PANIC / DATA ABORT`, PC `0817B444`, `DFAR`/`DFSR` `00000000`, heap
+  10,685,560 of 54,292,448. Deployed `runner-y2` md5 `91afdd75…` is **not** this
+  tree's `6d416c50…`.
+  **Checks:** `tools/hwmap check` 158 rows agree, `test-pv-scan` PASS,
+  `tools/check-firmware-disk` runs to its new verdict. Nothing added to the
+  hardware map: no new hardware fact. Full write-up in
+  `docs/COMPATIBILITY-ROADMAP.md`, "The media is now checked, and the cached
+  disk was wrong".
+  **Not green, and not mine:** `tools/test-vpod-classic.sh` fails its events
+  assertion — VIC0 line 3 was serviced, and only lines 8/16/21/23/29 have a
+  source in this image (`reprise events: line 8 15340, I2C0 159, wheel 1, ATA
+  206`; self-test still PASS 108). The failure is in the machine's interrupt
+  path, which this session did not touch; it needs an owner before the suite is
+  green again.
 - 2026-12-10 (sweep) Buffy (host only; **nothing deployed, no player contact**):
   **the wiring was swept end to end and measured, the Classic's DRAM ceiling is
   now a stated fact, and the game-key request is answered with a boundary, not
@@ -6173,3 +6214,51 @@ is the exception return.
 - Suites: `tools/test-vpod-classic.sh` PASS (105 checks with disk),
   `tools/classic-inputs` 14 ok, `tools/test-all --device off` 59 passed /
   1 failed (`test-s5l8702` `mmap_min_addr` only).
+
+## Handoff - the rsrc image is found, registered, and then refused at the drive layer
+
+Retail Classic 2.0.5 in `tools/classic-reprise-capture` never reads its resource
+image, so the font registry stays empty and the compositor never runs. This pass
+carried the mounting path to its real refusal and named every value on the way,
+using `VPOD_SAMPLE` on the guest's own instructions. No host-side guess, no stub.
+
+The chain, with the guest's own registers:
+
+```
+0x0806ec1c  find_image(dev, block 63, "crsr", 0)                 -> r0 0be59108
+0x080718e8  register image: id 2, start block 0x46, 0x5000 blocks -> returns 0
+0x080bbac4  registration result                                  -> 0
+0x080e4694  start image                                          -> 16
+```
+
+`0x80e4694` -> `0x828dbc8` -> `[vtable 0x089947e0 + 0x48]` = `0x081b3824`. That
+function assigns a volume letter from the four-slot table at `0x08ad9dec` (the
+letter is `65 + slot`, so the media volume is `'A'` and the image is `'B'`), then
+passes `toupper(letter) - 65` to `0x82d8e8c`. Sampled:
+
+| mount | insn | letter | `0x82d71d8(idx)` | `0x82d7128(idx)` | result |
+|---|---|---|---|---|---|
+| media volume | 26,078,760 | `'A'` | **1** | `0x08aee060` | mount proceeds |
+| rsrc image | 50,909,785 | `'B'` | **0** | not reached | `0x82d8e8c` returns 0, so `0x81b3824` returns 16 |
+
+Inside `0x82d71d8` the index is first checked by `0x82db570` (`idx < 4`, and 1
+passes), the drive table base at `0x08a12d7c` holds `0x08aee060` (non-null), and
+the refusal comes later at:
+
+```
+0x82d7268  bl   0x82bcc4c    ; drive 1 -> backing device / geometry
+0x82d7270  moveq r0, #4      ; not found: error 4
+0x82d7278  beq   0x82d7540   ; and 0x82d71d8 returns 0
+```
+
+so the image is refused **before** any read: the drive-layer entry for index 1
+has no backing device. Slot 0 is the ATA disk; slot 1 is never populated, because
+`0x80718e8` -> `0x813f82c` registers the image in the image registry, not in the
+drive table at `0x08a12d7c`. Ruled out by measurement: the boot sector's offset in
+the firmware partition (moving the volume to `0x7000` still returned 16), the
+letter allocator, `0x82db570`, and the table base pointer.
+
+What the next pass needs is the guest-side record `0x82bcc4c` looks up for an
+index, and which registration call fills it - that is the plumbing to implement,
+and it is the only edit this evidence justifies.
+

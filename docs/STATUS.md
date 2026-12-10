@@ -152,3 +152,14 @@ measured on 2026-12-07). The Mac's
 every 1800 seconds; the player's `/etc/crontabs/root` has one 30-minute council
 entry. The Linux host has the same council tick; the sync detector runs there
 before the task rotation.
+
+## Retail Classic: where the boot is actually stopped (2026-12-10)
+
+The firmware finds and registers its resource image and then refuses it in the
+drive layer, before any read of the image: `0x82d71d8(1)` calls `0x82bcc4c` for
+drive 1, gets 0, and returns error 4, so the open at `0x828dbc8` returns 16 and
+`0x80bbad0` takes the shared failure path. The media volume uses index 0 and
+passes the same code. The full register-level trace, the letter table and the
+ruled-out causes are in
+`docs/evidence/reprise-boot-20261210/host-20261210-lcd/README.md` and the handoff
+log in `AGENTS.md`.
