@@ -23,9 +23,11 @@ build instead of shipping a different guest.
 
 `firmware/make-flash-package.py` stages the set into the data image at
 `/data/podium/guest/classic/` and seeds the extensions for the on-player
-updater. `tools/make-firmware-disk.py --rvx DIR` writes the same extensions
-into the built guest disk at `/Reprise/Extensions/`, where RepriseOS reads them
-at boot.
+updater. `tools/make-firmware-disk.py` writes the tracked extensions into the built
+guest disk at `/Reprise/Extensions/`, where RepriseOS reads them at boot; this
+is the default, and `--rvx DIR` selects a different set (`--no-rvx` skips it).
+`tools/test-classic-disk` builds a disk and checks that every tracked `.rvx` is
+present, so the build fails to certify a set it did not write.
 
 ## One disk, three folders
 
