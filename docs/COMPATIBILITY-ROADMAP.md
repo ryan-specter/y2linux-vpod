@@ -46,11 +46,62 @@ we do not serve (the run takes no other abort in 400 M instructions), and a
 model-side abort that invented the fault (the guest instruction itself loads
 from the address).
 
-What is not yet known: **which write left `0xea000002` in the object at
-`[object + 0x28]`**, and which structure that object is. Answering it needs the
-payload's patching engine decompiled (it is the code that writes guest text at
-boot) and one store watch on the pointer's source. That is the next experiment;
-it is not a guess this page will dress up as a fix.
+### The lookup chain, decompiled (same day)
+
+The faulting sequence is a registry lookup followed by a virtual call through its
+result:
+
+```
+817b42c: mov  r0, sp            ; out: a pair of words
+817b430: mov  r1, r9            ; key: r9 = 0x087f4310 at the fault
+817b434: bl   0x826c0f4         ; resolve(key) -> {object, tag}
+817b438: ldr  r0, [sp]          ; object = 0
+817b440: ldr  r1, [r0]          ; "vtable" = word at address 0 = 0xea000002
+817b444: ldr  r1, [r1, #0x28]   ; the abort
+817b448: blx  r1
+```
+
+The resolver is four instructions of bookkeeping and one call:
+
+```
+826c0f4: push {r2,r3,r4,lr}; mov r4,r0; mov r0,#0
+826c100: cmp r1,#0; str r0,[sp]; str r0,[sp,#4]   ; the pair starts at {0,0}
+826c10c: movne r0,sp; blne 0x826ba3c               ; only if the key is non-zero
+826c114: ldrd r0,[sp]; stm r4,{r0,r1}              ; hand the pair back
+```
+
+`0x826ba3c` initialises the pair, takes a context from `0x814ef2c`, and asks
+`0x82928b0` whether the key resolves; if that returns 0 it never calls the fill
+at `0x826be88`, and the caller receives `{0,0}`. So the guest dereferences a
+null object and the "vtable" it reads is the **first word of the exception
+vector table**, whose opcode is a branch: `0xea000002 + 0x28 = 0xea00002a`.
+That is why the fault address looks like code: it is code, read through a null
+pointer.
+
+The registry itself is lazily built once (a flag byte at `0x089d4f2c`, init at
+`0x826bcbc`), so the question the next pass must answer is **why the registry
+has no entry for key `0x087f4310`**: either the guest never registered it
+(because an earlier boot step, driven by a device reply this layer gives, did
+not happen) or the key is not one the registry serves in this build.
+
+Two measurements answer more than the decompile did:
+
+- **The key is a name, not an object.** `VPOD_STORE_WATCH=0x087f4310` fires
+  once: the guest's block-copy routine stores `0x766c6548` (ASCII `Helv`) into
+  it, over a word that was `0x00000080`. So the key is a font-name buffer, and
+  the failing call is a lookup of a font by name whose answer is null.
+- **It is not RepriseOS's payload.** The stock retail body
+  `qemu/osos-2.0.5.body`, run with the same flags, aborts at the *same* pc with
+  the *same* `DFAR 0xea00002a`, the same `DFSR` and the same `r4 0873d290`.
+  The fault is in the shared OS path, so no patch to the CFW payload can be the
+  fix, and a guest patch would be covering a layer problem.
+
+The next experiment is therefore on the font table: find where the OS registers
+font names (the string is copied from the image, so the table and its lookup are
+both static data plus a loader that relocates them) and watch the registry list
+while the boot runs. A layer bug is named when a lookup that needs no device
+still fails; a guest bug is named when the same lookup fails on the image's own
+terms with the layer serving everything it asks for.
 
 ## 2. Why the panel is slow: measured, with the cause named
 
