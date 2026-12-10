@@ -3079,6 +3079,10 @@ static int runner_start(struct runtime *runtime)
          * the folder disk and its generated library are for players
          * without a drive. */
         static char drive[128];
+        /* Classic retail/Reprise guests require the 4 KiB-sector Classic image
+         * (with its own resource partition); never fall back to the 5G partition
+         * if /media/sd is mounted read-only. */
+        int image_ro = 0;
         if (!image && access(VPOD_DRIVE_IN_USE, F_OK) == 0 && drive_path(drive, sizeof(drive)) &&
             access(drive, R_OK | W_OK) == 0) {
             if (g_mode == MODE_ROCKBOX && access(VPOD_DRIVE_MAC, F_OK) == 0) {
@@ -3130,10 +3134,10 @@ static int runner_start(struct runtime *runtime)
                                     "cannot be mounted; Rockbox keeps its card library\n");
                 }
             } else if (g_classic && g_mode == MODE_IPOD &&
-                       access(CLASSIC_DISK_IMAGE, R_OK | W_OK) == 0) {
-                /* Classic retail/Reprise guests use a 4 KiB-sector MBR with their own
-                 * resource partition rather than the 5G Video firmware extent file. */
+                       access(CLASSIC_DISK_IMAGE, R_OK) == 0) {
                 image = CLASSIC_DISK_IMAGE;
+                if (access(CLASSIC_DISK_IMAGE, W_OK) != 0)
+                    image_ro = 1;
             } else {
                 image = drive;
                 /* Sector 63..N of the drive answer from the internal MMC; every
@@ -3143,10 +3147,20 @@ static int runner_start(struct runtime *runtime)
             }
         }
         if (!image && g_classic && g_mode == MODE_IPOD &&
-            access(CLASSIC_DISK_IMAGE, R_OK | W_OK) == 0)
+            access(CLASSIC_DISK_IMAGE, R_OK) == 0) {
             image = CLASSIC_DISK_IMAGE;
-        if (image && !getenv("PODIUM_DISK_OVERLAY"))
+            if (access(CLASSIC_DISK_IMAGE, W_OK) != 0)
+                image_ro = 1;
+        }
+        if (image_ro) {
+            logline("classic: %s is read-only; booting with in-RAM write overlay",
+                    CLASSIC_DISK_IMAGE);
+            setenv("DISK_RO_OVERLAY", "1", 1);
+            unsetenv("DISK_WRITE");
+        } else if (image && !getenv("PODIUM_DISK_OVERLAY")) {
+            unsetenv("DISK_RO_OVERLAY");
             setenv("DISK_WRITE", "1", 1);
+        }
         const char *classic_osos = access(CLASSIC_REPRISE, R_OK) == 0 ? CLASSIC_REPRISE : CLASSIC_OSOS;
         const char *osos = getenv("PODIUM_OSOS") ? getenv("PODIUM_OSOS")
                            : g_mode == MODE_ROCKBOX ? g_rockbox_image

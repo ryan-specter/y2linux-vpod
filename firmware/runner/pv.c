@@ -39,7 +39,11 @@
 #define MASK_SAVE       0x084644u          /* mrs r2, CPSR in the stack helper */
 #define TRAP_MODE       0xe7fdeef0u     /* UDF: the restore needs another mode */
 #define TRAP_DELIVER    0xe7fdeef1u     /* UDF: the restore enabled a pending interrupt */
+#define TRAP_IF_MODE    0xe7fdeef2u     /* UDF: PV_IF_RESTORE needs another mode */
+#define TRAP_IF_DELIVER 0xe7fdeef3u     /* UDF: PV_IF_RESTORE enabled a pending interrupt */
+#define TRAP_RB_DELIVER 0xe7fdeef4u     /* UDF: PV_RB_IRQ_ON enabled a pending interrupt */
 #define MSR_CPSR_R0     0xe12ff000u     /* msr CPSR_fsxc, r0 */
+#define MSR_CPSR_C_R0   0xe121f000u     /* msr CPSR_c, r0 */
 #define LDR_PC_NEXT     0xe51ff004u     /* ldr pc, [pc, #-4] */
 #define CPSR_FLAGS      0xf8000000u
 
@@ -105,6 +109,137 @@ static const uint32_t stub_mask_save[] = {
     0x00084650u,                        /* back to the instruction after the pair */
 };
 
+/*
+ * Standard ARM leaf CPSR interrupt-mask helpers scanned cleanly across
+ * unknown images by opcode pattern (pv_patch_scan). Every stub except
+ * stub_in_int preserves guest APSR flags and only writes registers that the
+ * original instruction sequence modified.
+ */
+
+/* Disable IRQ+FIQ, returning old (I|F) in r0 without altering APSR flags. */
+static const uint32_t stub_if_disable[] = {
+    0xe3a0c40fu,                        /* mov r12, #PV_BASE */
+    0xe59c1000u,                        /* ldr r1, [r12] */
+    0xe20100c0u,                        /* and r0, r1, #0xc0 */
+    0xe38110c0u,                        /* orr r1, r1, #0xc0 */
+    0xe58c1000u,                        /* str r1, [r12] */
+    0xe12fff1eu,                        /* bx lr */
+};
+
+/* Restore IRQ+FIQ from r0 (preserving mode & APSR); trap on mode change or
+ * newly unmasked pending interrupt. */
+static const uint32_t stub_if_restore[] = {
+    0xe92d1004u,                        /*  0 push {r2, r12} */
+    0xe10fc000u,                        /*  1 mrs r12, apsr */
+    0xe3a0240fu,                        /*  2 mov r2, #PV_BASE */
+    0xe5921000u,                        /*  3 ldr r1, [r2] */
+    0xe3c110c0u,                        /*  4 bic r1, r1, #0xc0 */
+    0xe1810000u,                        /*  5 orr r0, r1, r0 */
+    0xe0211000u,                        /*  6 eor r1, r1, r0 */
+    0xe311001fu,                        /*  7 tst r1, #0x1f */
+    0x1a000007u,                        /*  8 bne 17: mode change trap */
+    0xe7e81050u,                        /*  9 ubfx r1, r0, #0, #9 */
+    0xe5821000u,                        /* 10 str r1, [r2] */
+    0xe5921004u,                        /* 11 ldr r1, [r2, #4] */
+    0xe1d11000u,                        /* 12 bics r1, r1, r0 */
+    0x1a000005u,                        /* 13 bne 20: deliver pending IRQ/FIQ */
+    0xe128f00cu,                        /* 14 msr apsr_nzcvq, r12 */
+    0xe8bd1004u,                        /* 15 pop {r2, r12} */
+    0xe12fff1eu,                        /* 16 bx lr */
+    0xe128f00cu,                        /* 17 msr apsr_nzcvq, r12 */
+    0xe8bd1004u,                        /* 18 pop {r2, r12} */
+    TRAP_IF_MODE,                       /* 19 */
+    0xe128f00cu,                        /* 20 msr apsr_nzcvq, r12 */
+    0xe8bd1004u,                        /* 21 pop {r2, r12} */
+    TRAP_IF_DELIVER,                    /* 22 */
+};
+
+/* Return 1 if IRQs are unmasked (I == 0), else 0; preserves APSR flags. */
+static const uint32_t stub_irq_enabled[] = {
+    0xe3a0c40fu,                        /* mov r12, #PV_BASE */
+    0xe59c0000u,                        /* ldr r0, [r12] */
+    0xe3a01001u,                        /* mov r1, #1 */
+    0xe1c103a0u,                        /* bic r0, r1, r0, lsr #7 */
+    0xe12fff1eu,                        /* bx lr */
+};
+
+/* Return FIQ (0x11) or IRQ (0x12) mode if in interrupt mode, else 0. */
+static const uint32_t stub_in_int[] = {
+    0xe3a0c40fu,                        /* mov r12, #PV_BASE */
+    0xe59c0000u,                        /* ldr r0, [r12] */
+    0xe200101fu,                        /* and r1, r0, #0x1f */
+    0xe3510011u,                        /* cmp r1, #0x11 */
+    0x13510012u,                        /* cmpne r1, #0x12 */
+    0xe3a00000u,                        /* mov r0, #0 */
+    0x01a00001u,                        /* moveq r0, r1 */
+    0xe12fff1eu,                        /* bx lr */
+};
+
+/* Store old (I|F) to *r0 and disable I+F, preserving r0 and APSR flags. */
+static const uint32_t stub_if_disable_ptr[] = {
+    0xe3a0c40fu,                        /* mov r12, #PV_BASE */
+    0xe59c1000u,                        /* ldr r1, [r12] */
+    0xe20120c0u,                        /* and r2, r1, #0xc0 */
+    0xe38110c0u,                        /* orr r1, r1, #0xc0 */
+    0xe5802000u,                        /* str r2, [r0] */
+    0xe58c1000u,                        /* str r1, [r12] */
+    0xe12fff1eu,                        /* bx lr */
+};
+
+/* Return full old CPSR in r0 and disable I+F, preserving APSR flags. */
+static const uint32_t stub_if_disable_full[] = {
+    0xe3a0c40fu,                        /* mov r12, #PV_BASE */
+    0xe59c0000u,                        /* ldr r0, [r12] */
+    0xe38010c0u,                        /* orr r1, r0, #0xc0 */
+    0xe58c1000u,                        /* str r1, [r12] */
+    0xe10f1000u,                        /* mrs r1, apsr */
+    0xe20114f8u,                        /* and r1, r1, #0xf8000000 */
+    0xe1800001u,                        /* orr r0, r0, r1 */
+    0xe38010c0u,                        /* orr r1, r0, #0xc0 */
+    0xe12fff1eu,                        /* bx lr */
+};
+
+/* Return full old CPSR in r0 and mask IRQ (I only), preserving APSR flags. */
+static const uint32_t stub_rb_irq_save[] = {
+    0xe3a0c40fu,                        /* mov r12, #PV_BASE */
+    0xe59c0000u,                        /* ldr r0, [r12] */
+    0xe3803080u,                        /* orr r3, r0, #0x80 */
+    0xe58c3000u,                        /* str r3, [r12] */
+    0xe10f3000u,                        /* mrs r3, apsr */
+    0xe20334f8u,                        /* and r3, r3, #0xf8000000 */
+    0xe1800003u,                        /* orr r0, r0, r3 */
+    0xe3803080u,                        /* orr r3, r0, #0x80 */
+    0xe12fff1eu,                        /* bx lr */
+};
+
+/* Mask IRQ (I only) using r3 scratch, preserving r0..r2 and APSR flags. */
+static const uint32_t stub_rb_irq_off[] = {
+    0xe3a0c40fu,                        /* mov r12, #PV_BASE */
+    0xe59c3000u,                        /* ldr r3, [r12] */
+    0xe3833080u,                        /* orr r3, r3, #0x80 */
+    0xe58c3000u,                        /* str r3, [r12] */
+    0xe12fff1eu,                        /* bx lr */
+};
+
+/* Unmask IRQ (I only) using r3 scratch, preserving r0..r2 and APSR flags. */
+static const uint32_t stub_rb_irq_on[] = {
+    0xe92d1006u,                        /*  0 push {r1, r2, r12} */
+    0xe10fc000u,                        /*  1 mrs r12, apsr */
+    0xe3a0240fu,                        /*  2 mov r2, #PV_BASE */
+    0xe5923000u,                        /*  3 ldr r3, [r2] */
+    0xe3c33080u,                        /*  4 bic r3, r3, #0x80 */
+    0xe5823000u,                        /*  5 str r3, [r2] */
+    0xe5921004u,                        /*  6 ldr r1, [r2, #4] */
+    0xe1d11003u,                        /*  7 bics r1, r1, r3 */
+    0x1a000002u,                        /*  8 bne 12 */
+    0xe128f00cu,                        /*  9 msr apsr_nzcvq, r12 */
+    0xe8bd1006u,                        /* 10 pop {r1, r2, r12} */
+    0xe12fff1eu,                        /* 11 bx lr */
+    0xe128f00cu,                        /* 12 msr apsr_nzcvq, r12 */
+    0xe8bd1006u,                        /* 13 pop {r1, r2, r12} */
+    TRAP_RB_DELIVER,                    /* 14 */
+};
+
 static volatile uint32_t *g_page;
 
 int pv_init(void) {
@@ -118,6 +253,15 @@ int pv_init(void) {
     memcpy((uint8_t *)p + (PV_DISABLE - PV_BASE), stub_disable, sizeof stub_disable);
     memcpy((uint8_t *)p + (PV_RESTORE - PV_BASE), stub_restore, sizeof stub_restore);
     memcpy((uint8_t *)p + (PV_MASK_SAVE - PV_BASE), stub_mask_save, sizeof stub_mask_save);
+    memcpy((uint8_t *)p + (PV_IF_DISABLE - PV_BASE), stub_if_disable, sizeof stub_if_disable);
+    memcpy((uint8_t *)p + (PV_IF_RESTORE - PV_BASE), stub_if_restore, sizeof stub_if_restore);
+    memcpy((uint8_t *)p + (PV_IRQ_ENABLED - PV_BASE), stub_irq_enabled, sizeof stub_irq_enabled);
+    memcpy((uint8_t *)p + (PV_IN_INT - PV_BASE), stub_in_int, sizeof stub_in_int);
+    memcpy((uint8_t *)p + (PV_IF_DISABLE_PTR - PV_BASE), stub_if_disable_ptr, sizeof stub_if_disable_ptr);
+    memcpy((uint8_t *)p + (PV_IF_DISABLE_FULL - PV_BASE), stub_if_disable_full, sizeof stub_if_disable_full);
+    memcpy((uint8_t *)p + (PV_RB_IRQ_SAVE - PV_BASE), stub_rb_irq_save, sizeof stub_rb_irq_save);
+    memcpy((uint8_t *)p + (PV_RB_IRQ_OFF - PV_BASE), stub_rb_irq_off, sizeof stub_rb_irq_off);
+    memcpy((uint8_t *)p + (PV_RB_IRQ_ON - PV_BASE), stub_rb_irq_on, sizeof stub_rb_irq_on);
     __builtin___clear_cache((char *)p, (char *)p + PV_SIZE);
     g_page = p;
     return 0;
@@ -160,8 +304,105 @@ int pv_patch(uint32_t *image, size_t words) {
     return n;
 }
 
+int pv_patch_scan(uint32_t *image, size_t words) {
+    static const uint32_t pat_if_disable[] = {
+        0xe10f1000u, 0xe20100c0u, 0xe38110c0u, 0xe121f001u, 0xe12fff1eu
+    };
+    static const uint32_t pat_if_restore[] = {
+        0xe10f1000u, 0xe3c110c0u, 0xe1810000u, 0xe121f000u, 0xe12fff1eu
+    };
+    static const uint32_t pat_irq_enabled[] = {
+        0xe10f0000u, 0xe3a01001u, 0xe1c103a0u, 0xe12fff1eu
+    };
+    static const uint32_t pat_in_int[] = {
+        0xe10f0000u, 0xe200101fu, 0xe3510011u, 0x13510012u,
+        0xe3a00000u, 0x01a00001u, 0xe12fff1eu
+    };
+    static const uint32_t pat_if_disable_ptr[] = {
+        0xe10f1000u, 0xe20120c0u, 0xe38110c0u, 0xe5802000u, 0xe121f001u, 0xe12fff1eu
+    };
+    static const uint32_t pat_if_disable_full[] = {
+        0xe10f0000u, 0xe38010c0u, 0xe121f001u, 0xe12fff1eu
+    };
+    static const uint32_t pat_rb_irq_save[] = {
+        0xe10f0000u, 0xe3803080u, 0xe121f003u, 0xe12fff1eu
+    };
+    static const uint32_t pat_rb_irq_off[] = {
+        0xe10f3000u, 0xe3833080u, 0xe121f003u, 0xe12fff1eu
+    };
+    static const uint32_t pat_rb_irq_on[] = {
+        0xe10f3000u, 0xe3c33080u, 0xe121f003u, 0xe12fff1eu
+    };
+    static const struct {
+        const uint32_t *pat;
+        size_t len;
+        uint32_t stub;
+    } pats[] = {
+        { pat_if_disable,      sizeof pat_if_disable / 4u,      PV_IF_DISABLE },
+        { pat_if_restore,      sizeof pat_if_restore / 4u,      PV_IF_RESTORE },
+        { pat_irq_enabled,     sizeof pat_irq_enabled / 4u,     PV_IRQ_ENABLED },
+        { pat_in_int,          sizeof pat_in_int / 4u,          PV_IN_INT },
+        { pat_if_disable_ptr,  sizeof pat_if_disable_ptr / 4u,  PV_IF_DISABLE_PTR },
+        { pat_if_disable_full, sizeof pat_if_disable_full / 4u, PV_IF_DISABLE_FULL },
+        { pat_rb_irq_save,     sizeof pat_rb_irq_save / 4u,     PV_RB_IRQ_SAVE },
+        { pat_rb_irq_off,      sizeof pat_rb_irq_off / 4u,      PV_RB_IRQ_OFF },
+        { pat_rb_irq_on,       sizeof pat_rb_irq_on / 4u,       PV_RB_IRQ_ON },
+    };
+    int count = 0;
+
+    if (!image || words < 4u) return 0;
+    for (size_t i = 0; i < words; i++) {
+        uint32_t w = image[i];
+        /* Quick filter: all leaf CPSR helpers begin with `mrs r0..r3, cpsr`. */
+        if ((w & 0xffff0fffu) != 0xe10f0000u) continue;
+        for (size_t k = 0; k < sizeof pats / sizeof pats[0]; k++) {
+            size_t len = pats[k].len;
+            if (i + len > words) continue;
+            if (memcmp(&image[i], pats[k].pat, len * sizeof(uint32_t)) == 0) {
+                image[i] = LDR_PC_NEXT;
+                image[i + 1] = pats[k].stub;
+                count++;
+                i += len - 1u;
+                break;
+            }
+        }
+    }
+    return count;
+}
+
+int pv_is_entry(uint32_t pc) {
+    switch (pc) {
+    case PV_DISABLE:
+    case PV_RESTORE:
+    case PV_MASK_SAVE:
+    case PV_IF_DISABLE:
+    case PV_IF_RESTORE:
+    case PV_IRQ_ENABLED:
+    case PV_IN_INT:
+    case PV_IF_DISABLE_PTR:
+    case PV_IF_DISABLE_FULL:
+    case PV_RB_IRQ_SAVE:
+    case PV_RB_IRQ_OFF:
+    case PV_RB_IRQ_ON:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 int pv_in_page(uint32_t pc) {
     return pc - PV_BASE < PV_SIZE;
+}
+
+/* Update NZCV flags in c->cpsr to match `cmp a, b`. */
+static void set_cmp_flags(struct arm_cpu *c, uint32_t a, uint32_t b) {
+    uint32_t res = a - b;
+    uint32_t f = 0;
+    if (res & 0x80000000u) f |= ARM_CPSR_N;
+    if (res == 0u) f |= ARM_CPSR_Z;
+    if (a >= b) f |= ARM_CPSR_C;
+    if (((a ^ b) & (a ^ res)) & 0x80000000u) f |= ARM_CPSR_V;
+    c->cpsr = (c->cpsr & ~0xf0000000u) | f;
 }
 
 /* msr CPSR_fsxc, r0, then return to lr (of the new mode, as the firmware's mov pc, lr) */
@@ -172,7 +413,8 @@ static void restore(struct vcpu *v, struct arm_cpu *c, const struct arm_bus *bus
 
 int pv_emulate(struct vcpu *v, struct arm_cpu *c, const struct arm_bus *bus) {
     if (hle_run(c->r[15], c)) return 1;                 /* a whole-function hook (hle.c) */
-    if (c->r[15] == PV_DISABLE) {
+    switch (c->r[15]) {
+    case PV_DISABLE: {
         uint32_t old = vcpu_cpsr(v, c);
         c->r[0] = old;
         c->r[1] = old | VCPU_I;
@@ -180,23 +422,104 @@ int pv_emulate(struct vcpu *v, struct arm_cpu *c, const struct arm_bus *bus) {
         c->r[15] = c->r[14];
         return 1;
     }
-    if (c->r[15] == PV_RESTORE) {
+    case PV_RESTORE:
         restore(v, c, bus);
         return 1;
+    case PV_IF_DISABLE: {
+        uint32_t old = vcpu_cpsr(v, c);
+        c->r[0] = old & (VCPU_I | VCPU_F);
+        c->r[1] = old | (VCPU_I | VCPU_F);
+        v->ctl |= (VCPU_I | VCPU_F);
+        c->r[15] = c->r[14];
+        return 1;
     }
-    return 0;
+    case PV_IF_RESTORE: {
+        uint32_t old = vcpu_cpsr(v, c);
+        c->r[1] = old & ~(VCPU_I | VCPU_F);
+        c->r[0] = c->r[1] | c->r[0];
+        vcpu_emu_priv(v, c, MSR_CPSR_C_R0, bus);
+        c->r[15] = c->r[14];
+        return 1;
+    }
+    case PV_IRQ_ENABLED:
+        c->r[0] = vcpu_irq_enabled(v) ? 1u : 0u;
+        c->r[1] = 1u;
+        c->r[15] = c->r[14];
+        return 1;
+    case PV_IN_INT: {
+        uint32_t mode = v->mode & VCPU_MODE_MASK;
+        c->r[1] = mode;
+        set_cmp_flags(c, mode, mode == VCPU_FIQ ? VCPU_FIQ : VCPU_IRQ);
+        c->r[0] = (mode == VCPU_FIQ || mode == VCPU_IRQ) ? mode : 0u;
+        c->r[15] = c->r[14];
+        return 1;
+    }
+    case PV_IF_DISABLE_PTR: {
+        uint32_t old = vcpu_cpsr(v, c);
+        uint32_t saved = old & (VCPU_I | VCPU_F);
+        if (bus->write(bus->ctx, c->r[0], 4, saved)) return 0;
+        c->r[2] = saved;
+        c->r[1] = old | (VCPU_I | VCPU_F);
+        v->ctl |= (VCPU_I | VCPU_F);
+        c->r[15] = c->r[14];
+        return 1;
+    }
+    case PV_IF_DISABLE_FULL: {
+        uint32_t old = vcpu_cpsr(v, c);
+        c->r[0] = old;
+        c->r[1] = old | (VCPU_I | VCPU_F);
+        v->ctl |= (VCPU_I | VCPU_F);
+        c->r[15] = c->r[14];
+        return 1;
+    }
+    case PV_RB_IRQ_SAVE: {
+        uint32_t old = vcpu_cpsr(v, c);
+        c->r[0] = old;
+        c->r[3] = old | VCPU_I;
+        v->ctl |= VCPU_I;
+        c->r[15] = c->r[14];
+        return 1;
+    }
+    case PV_RB_IRQ_OFF: {
+        uint32_t old = vcpu_cpsr(v, c);
+        c->r[3] = old | VCPU_I;
+        v->ctl |= VCPU_I;
+        c->r[15] = c->r[14];
+        return 1;
+    }
+    case PV_RB_IRQ_ON: {
+        uint32_t old = vcpu_cpsr(v, c);
+        c->r[3] = old & ~VCPU_I;
+        v->ctl &= ~VCPU_I;
+        c->r[15] = c->r[14];
+        return 1;
+    }
+    default:
+        return 0;
+    }
 }
 
 int pv_trap(struct vcpu *v, struct arm_cpu *c, const struct arm_bus *bus) {
     if (hle_run(c->r[15], c)) return 1;                 /* a whole-function hook (hle.c) */
-    uint32_t i = (c->r[15] - PV_RESTORE) / 4;
-    if (c->r[15] < PV_RESTORE || i >= sizeof stub_restore / 4) return 0;
-    if (stub_restore[i] == TRAP_MODE) {                 /* V is unchanged */
-        restore(v, c, bus);
+    uint32_t pc = c->r[15];
+    if (pc >= PV_RESTORE && pc < PV_RESTORE + sizeof stub_restore) {
+        uint32_t w = stub_restore[(pc - PV_RESTORE) / 4u];
+        if (w == TRAP_MODE) {                           /* V is unchanged */
+            restore(v, c, bus);
+            return 1;
+        }
+        if (w == TRAP_DELIVER) {                        /* V is in v (pv_sync_in): flags remain */
+            c->cpsr = (c->cpsr & ~CPSR_FLAGS) | (c->r[0] & CPSR_FLAGS);
+            c->r[15] = c->r[14];
+            return 1;
+        }
+    }
+    if (pc == PV_IF_RESTORE + 19u * 4u) {
+        vcpu_emu_priv(v, c, MSR_CPSR_C_R0, bus);
+        c->r[15] = c->r[14];
         return 1;
     }
-    if (stub_restore[i] == TRAP_DELIVER) {              /* V is in v (pv_sync_in): the flags remain */
-        c->cpsr = (c->cpsr & ~CPSR_FLAGS) | (c->r[0] & CPSR_FLAGS);
+    if (pc == PV_IF_RESTORE + 22u * 4u || pc == PV_RB_IRQ_ON + 14u * 4u) {
         c->r[15] = c->r[14];
         return 1;
     }

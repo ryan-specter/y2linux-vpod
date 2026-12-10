@@ -699,6 +699,8 @@ int runner_load_osos(struct runner *r, const char *path) {
         (void)r;
         if (s5l8702_init_memory(&g_page0) != 0) return -1;
         s5l8702_update_direct(mach_direct, g_page0);
+        if (!getenv("PODIUM_NO_PV") && pv_init())
+            fprintf(stderr, "loader: no paravirtual page at %#x\n", PV_BASE);
         if (s5l8702_load_image(path, &g_s5l_entry) != 0) return -1;
         g_s5l_ready = 1;
         return 0;
@@ -800,6 +802,13 @@ int mach_probe_hit(uint32_t pc, uint32_t lr) {
 
 int runner_load_disk(struct runner *r, const char *path) {
     r->disk_fd = open(path, O_RDWR);
+    if (r->disk_fd < 0 && (errno == EROFS || errno == EACCES || !getenv("DISK_WRITE"))) {
+        /* Keep booting with the Classic image (backed by the in-RAM sector overlay
+         * when writes cannot reach storage) instead of failing or switching images. */
+        r->disk_fd = open(path, O_RDONLY);
+        if (r->disk_fd >= 0)
+            fprintf(stderr, "disk: opened %s read-only\n", path);
+    }
     if (r->disk_fd < 0) return -1;
     /* ROCKBOX_ROOT: a Rockbox build's own folder. A build whose folder is not
      * on the disk must not start on the stock one; the front end turns this

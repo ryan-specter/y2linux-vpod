@@ -879,7 +879,7 @@ static struct vcpu *native_vcpu(void) { return g_native_cop ? &g_cop_v : &g_vcpu
  * and the lines of the native core that a stub must not enable silently */
 static void pv_out(void) {
     uint32_t pending = g_native_cop ? (intc_cop_irq() ? VCPU_I : 0) | (intc_cop_fiq() ? VCPU_F : 0)
-                                    : (intc_cpu_irq() ? VCPU_I : 0) | (intc_cpu_fiq() ? VCPU_F : 0);
+                                    : (plat_irq_pending() ? VCPU_I : 0) | (plat_fiq_pending() ? VCPU_F : 0);
     pv_sync_out(native_vcpu(), pending);
 }
 
@@ -889,7 +889,7 @@ static void pv_out(void) {
  * the interpreter to a page it cannot fetch from, and the guest would trap
  * on every entry instead of running the stub. */
 static int mid_stub(uint32_t pc) {
-    return pv_in_page(pc) && pc != PV_DISABLE && pc != PV_RESTORE && pc != PV_MASK_SAVE;
+    return pv_in_page(pc) && !pv_is_entry(pc);
 }
 
 /* 1 if the CPU sleeps and the COP should run natively */

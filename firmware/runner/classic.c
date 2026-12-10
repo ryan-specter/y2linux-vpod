@@ -1862,8 +1862,11 @@ static void ata_command(struct classic *c, uint32_t cmd)
         c->ata_nsec = 256;
     }
     if (ata_tr()) {
-        fprintf(stderr, "ata: command %02" PRIx32 " lba %u count %u\n",
-                cmd, c->ata_lba, c->ata_nsec);
+        /* The pc that issued the command is what identifies the caller: the
+         * firmware reads several volumes and the lba alone does not say which
+         * one it meant. */
+        fprintf(stderr, "ata: command %02" PRIx32 " lba %u count %u pc 0x%08" PRIx32 "\n",
+                cmd, c->ata_lba, c->ata_nsec, cur_cpu ? cur_cpu->r[15] : 0u);
     } else if (cmd != 0xec && cmd != 0x20 && cmd != 0x30 && c->trace) {
         fprintf(stderr, "vpod: ata command 0x%02" PRIx32 " lba %u\n", cmd,
                 c->ata_lba);

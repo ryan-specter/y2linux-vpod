@@ -19,6 +19,7 @@
 #include "jit.h"
 #include "machine.h"
 #include "privtrap.h"
+#include "pv.h"
 #include "rb_root.h"
 
 #include <ctype.h>
@@ -726,7 +727,60 @@ static void pmu_update_battery(void) {
     s5l.pmu[0x4b] = vbus ? 0x03u : 0x00u; /* MBCS1: USBPRES|USBOK */
 }
 
+/* In-RAM write overlay used when the Classic disk image is on a read-only
+ * filesystem or DISK_WRITE is unset, so ATA writes read back consistently
+ * during the session instead of falling back to another disk partition. */
+#define RO_OV_SLOTS 2048u
+static struct {
+    int warned;
+    uint32_t count;
+    uint64_t lba[RO_OV_SLOTS];
+    uint8_t  sec[RO_OV_SLOTS][512];
+} ro_ov;
+
+static void ro_ov_reset(void) {
+    ro_ov.warned = 0;
+    ro_ov.count = 0;
+}
+
+static int ro_ov_find(uint64_t lba) {
+    for (uint32_t i = 0; i < ro_ov.count; i++) {
+        if (ro_ov.lba[i] == lba)
+            return (int)i;
+    }
+    return -1;
+}
+
+static void ro_ov_store_sectors(uint64_t lba, uint32_t n, const uint8_t *buf) {
+    for (uint32_t i = 0; i < n; i++) {
+        int slot = ro_ov_find(lba + i);
+        if (slot < 0) {
+            if (ro_ov.count >= RO_OV_SLOTS) {
+                if (!ro_ov.warned) {
+                    ro_ov.warned = 1;
+                    fprintf(stderr, "s5l8702: in-RAM ATA write overlay full (%u sectors)\n",
+                            RO_OV_SLOTS);
+                }
+                return;
+            }
+            slot = (int)ro_ov.count++;
+            ro_ov.lba[slot] = lba + i;
+        }
+        memcpy(ro_ov.sec[slot], buf + (size_t)i * 512u, 512u);
+    }
+}
+
+static void ro_ov_apply(uint64_t lba, uint32_t n, uint8_t *buf) {
+    if (ro_ov.count == 0u) return;
+    for (uint32_t i = 0; i < n; i++) {
+        int slot = ro_ov_find(lba + i);
+        if (slot >= 0)
+            memcpy(buf + (size_t)i * 512u, ro_ov.sec[slot], 512u);
+    }
+}
+
 static void peripheral_reset(void) {
+    ro_ov_reset();
     memset(&s5l.cp15_sctlr, 0, sizeof s5l - offsetof(typeof(s5l), cp15_sctlr));
     s5l.vic[0].latch = -1;
     s5l.vic[1].latch = -1;
@@ -831,6 +885,11 @@ int s5l8702_load_image(const char *path, struct arm_cpu *cpu) {
     if (is_rb6g) {
         if (len > s5l.dram_size) { free(buf); return -1; }
         memcpy(s5l.dram, body, len);
+        /* Redirect leaf CPSR IRQ helpers to native stubs before priv_patch() replaces
+         * any remaining MRS/MSR instructions with trap UDFs. */
+        int npv = pv_active() ? pv_patch_scan((uint32_t *)s5l.dram, len / 4) : 0;
+        if (npv > 0)
+            fprintf(stderr, "s5l8702: %d interrupt mask functions paravirtual\n", npv);
         /* Patch all privileged ARM instructions across the Rockbox image (safe for
          * crt0 copy to IRAM because trap encodings are position-independent UDFs). */
         size_t patched = priv_patch((uint32_t *)s5l.dram, len / 4);
@@ -857,6 +916,15 @@ int s5l8702_load_image(const char *path, struct arm_cpu *cpu) {
                         tail, CFW_PAYLOAD_LOAD_ADDR);
             }
         }
+        /* Redirect leaf CPSR IRQ helpers to native stubs before priv_patch(). */
+        int npv = 0;
+        if (pv_active()) {
+            npv += pv_patch_scan((uint32_t *)s5l.dram, main_len / 4);
+            if (tail > 0 && cfw_off + tail <= s5l.dram_size)
+                npv += pv_patch_scan((uint32_t *)(s5l.dram + cfw_off), tail / 4);
+        }
+        if (npv > 0)
+            fprintf(stderr, "s5l8702: %d interrupt mask functions paravirtual\n", npv);
         /* Patch privileged instructions in the body and any appended CFW payload. */
         size_t patched = priv_patch((uint32_t *)s5l.dram, main_len / 4);
         if (tail > 0)
@@ -1233,78 +1301,217 @@ static void timer_write(uint32_t off, uint32_t val) {
 
 /* ---------- LCD & DISP Composer -> frameout_send ---------- */
 
-/* Composite active S5L8702 DISP layers (0x058 + k*0x18, k=4..0 back-to-front)
- * with clipping and 32-bit ARGB8888 source-over alpha into s5l.fb[].
- * Leaves s5l.fb untouched when no DISP layer is active (direct LCD/DMAC0 path). */
-static void disp_compose(void) {
-    uint32_t ctl = s5l.disp_reg[0x008 / 4];
-    /* static: 150 KB does not fit the guest thread's stack, and the frame poll is the only caller */
-    static uint16_t composed[PANEL_W * PANEL_H];
-    int any = 0;
+enum disp_blend_mode {
+    DISP_BLEND_OPAQUE = 0,
+    DISP_BLEND_PIXEL  = 1,
+    DISP_BLEND_GLOBAL = 2,
+    DISP_BLEND_BOTH   = 3,
+};
 
-    for (int k = 4; k >= 0; k--) {
-        /* DISP CONTROL (+0x08) enables UI layers 0..4 in bits 6..2. */
+/* Division-free source-over blend of native RGB565 channels (5/6/5) with
+ * 8-bit alpha a (0..255) onto destination pixel dp. */
+static inline uint16_t disp_blend_rgb565(uint16_t dp, uint32_t sr5, uint32_t sg6,
+                                         uint32_t sb5, uint32_t a) {
+    uint32_t a_eff = a + (a >> 7);       /* map 255 -> 256 for exact shift-by-8 */
+    uint32_t ia = 256u - a_eff;
+    uint32_t dr5 = (dp >> 11) & 0x1fu;
+    uint32_t dg6 = (dp >> 5) & 0x3fu;
+    uint32_t db5 = dp & 0x1fu;
+    uint32_t r5 = (sr5 * a_eff + dr5 * ia + 128u) >> 8;
+    uint32_t g6 = (sg6 * a_eff + dg6 * ia + 128u) >> 8;
+    uint32_t b5 = (sb5 * a_eff + db5 * ia + 128u) >> 8;
+    return (uint16_t)((r5 << 11) | (g6 << 5) | b5);
+}
+
+/* Fill composed[] (PANEL_W * PANEL_H RGB565 pixels, even count) with the
+ * 24-bit RGB background colour programmed in DISP+0x024. */
+static void disp_fill_bg(uint16_t *composed, uint32_t bg24) {
+    uint16_t bg565 = (uint16_t)((((bg24 >> 16) & 0xf8u) << 8) |
+                                (((bg24 >> 8) & 0xfcu) << 3) |
+                                ((bg24 & 0xf8u) >> 3));
+    uint32_t bg32 = (uint32_t)bg565 | ((uint32_t)bg565 << 16);
+    uint32_t *w = (uint32_t *)composed;
+    size_t nwords = (size_t)PANEL_W * PANEL_H / 2u;
+    for (size_t i = 0; i < nwords; i++)
+        w[i] = bg32;
+}
+
+/* Composite one UI layer k (0..4, registers at 0x058 + k*0x18) into composed[]
+ * using the parent stage's blend mode and global alpha. */
+static void disp_composite_ui_layer(uint16_t *composed, int k,
+                                    enum disp_blend_mode bmode, uint32_t galpha) {
+    uint32_t b = (0x058u + (uint32_t)k * 0x18u) / 4u;
+    uint32_t stride = s5l.disp_reg[b + 0];
+    uint32_t fmtw   = s5l.disp_reg[b + 1];
+    uint32_t src_a  = s5l.disp_reg[b + 2];
+    uint32_t sizew  = s5l.disp_reg[b + 3];
+    uint32_t posw   = s5l.disp_reg[b + 5];
+    int32_t  w      = (int16_t)(sizew >> 16);
+    int32_t  h      = (int16_t)(sizew & 0xffffu);
+    int32_t  x0     = (int16_t)(posw >> 16);
+    int32_t  y0     = (int16_t)(posw & 0xffffu);
+    uint32_t fmt    = (fmtw >> 8) & 0xffu;
+    uint32_t bpp    = (fmt == 6u || fmt == 7u) ? 4u : 2u;
+
+    if (!src_a || w <= 0 || h <= 0) return;
+    if (!stride) stride = (uint32_t)w * bpp;
+
+    int32_t rx0 = x0 < 0 ? 0 : x0;
+    int32_t ry0 = y0 < 0 ? 0 : y0;
+    int32_t rx1 = x0 + w;
+    int32_t ry1 = y0 + h;
+    if (rx1 > (int32_t)PANEL_W) rx1 = (int32_t)PANEL_W;
+    if (ry1 > (int32_t)PANEL_H) ry1 = (int32_t)PANEL_H;
+    if (rx0 >= rx1 || ry0 >= ry1) return;
+
+    int32_t span = rx1 - rx0;
+    for (int32_t y = ry0; y < ry1; y++) {
+        uint32_t row_off = (uint32_t)(y - y0) * stride + (uint32_t)(rx0 - x0) * bpp;
+        const uint8_t *row = s5l8702_ram_ptr(src_a + row_off, (uint32_t)span * bpp);
+        if (!row) continue;
+        uint16_t *dst = composed + (uint32_t)y * PANEL_W + (uint32_t)rx0;
+
+        /* Fast opaque copy for RGB565 (formats 2/3 and default 16bpp). */
+        if ((fmt != 4u && fmt != 5u && bpp == 2u) &&
+            (bmode == DISP_BLEND_OPAQUE || bmode == DISP_BLEND_PIXEL)) {
+            memcpy(dst, row, (size_t)span * 2u);
+            continue;
+        }
+        for (int32_t i = 0; i < span; i++) {
+            uint32_t sr5, sg6, sb5, pa = 255u;
+            if (bpp == 2u) {
+                uint16_t sp;
+                memcpy(&sp, row + (uint32_t)i * 2u, 2u);
+                if (fmt == 4u) {
+                    /* ARGB1555: bit 15 alpha, 5/5/5 RGB expanded to 5/6/5. */
+                    pa = (sp & 0x8000u) ? 255u : 0u;
+                    sr5 = (sp >> 10) & 0x1fu;
+                    uint32_t g5 = (sp >> 5) & 0x1fu;
+                    sg6 = (g5 << 1) | (g5 >> 4);
+                    sb5 = sp & 0x1fu;
+                } else if (fmt == 5u) {
+                    /* ARGB4444: 4-bit alpha (* 17 -> 0..255), 4/4/4 RGB expanded. */
+                    pa = ((sp >> 12) & 0xfu) * 17u;
+                    uint32_t r4 = (sp >> 8) & 0xfu;
+                    uint32_t g4 = (sp >> 4) & 0xfu;
+                    uint32_t b4 = sp & 0xfu;
+                    sr5 = (r4 << 1) | (r4 >> 3);
+                    sg6 = (g4 << 2) | (g4 >> 2);
+                    sb5 = (b4 << 1) | (b4 >> 3);
+                } else {
+                    sr5 = (sp >> 11) & 0x1fu;
+                    sg6 = (sp >> 5) & 0x3fu;
+                    sb5 = sp & 0x1fu;
+                }
+            } else {
+                uint32_t c;
+                memcpy(&c, row + (uint32_t)i * 4u, 4u);
+                /* Format 6 (XRGB8888) ignores the top byte and is always opaque;
+                 * format 7 (ARGB8888) carries 8-bit per-pixel alpha in bits 31..24. */
+                pa = (fmt == 7u) ? ((c >> 24) & 0xffu) : 255u;
+                sr5 = (c >> 19) & 0x1fu;
+                sg6 = (c >> 10) & 0x3fu;
+                sb5 = (c >> 3) & 0x1fu;
+            }
+            uint32_t eff_a;
+            if (bmode == DISP_BLEND_OPAQUE) eff_a = 255u;
+            else if (bmode == DISP_BLEND_GLOBAL) eff_a = galpha;
+            else if (bmode == DISP_BLEND_BOTH) eff_a = (pa * (galpha + (galpha >> 7))) >> 8;
+            else eff_a = pa;
+
+            if (eff_a == 0u) continue;
+            if (eff_a >= 255u)
+                dst[i] = (uint16_t)((sr5 << 11) | (sg6 << 5) | sb5);
+            else
+                dst[i] = disp_blend_rgb565(dst[i], sr5, sg6, sb5, eff_a);
+        }
+    }
+}
+
+/* Composite active S5L8702 DISP layers back-to-front over DISP+0x024 background
+ * using DISP+0x0D4 3-stage Z-order and DISP+0x0D8..0x0E8 stage blend settings.
+ * Leaves s5l.fb untouched when no DISP UI layer is active (direct LCD/DMAC0 path). */
+static void disp_compose(void) {
+    /* Hardware Z-order permutation table selected by DISP+0x0D4[2:0] (6 valid entries).
+     * Each entry orders groups back-to-front: 0 = UI0 (0x058), 1 = UI1..4 (0x070..0x0B8),
+     * 2 = video layer (0x038). */
+    static const uint8_t stage_map[6][3] = {
+        { 1, 2, 0 }, { 2, 1, 0 }, { 0, 2, 1 },
+        { 2, 0, 1 }, { 0, 1, 2 }, { 1, 0, 2 },
+    };
+    uint32_t ctl = s5l.disp_reg[0x008 / 4];
+    /* static: 150 KB does not fit the guest thread's stack, and frame_poll is the only caller */
+    static uint16_t composed[PANEL_W * PANEL_H];
+    int any_valid = 0;
+
+    for (int k = 0; k < 5; k++) {
         uint32_t en_bit = 1u << (unsigned)(6 - k);
         if (!(ctl & en_bit)) continue;
         uint32_t b = (0x058u + (uint32_t)k * 0x18u) / 4u;
-        uint32_t stride = s5l.disp_reg[b + 0];
-        uint32_t fmtw   = s5l.disp_reg[b + 1];
-        uint32_t src_a  = s5l.disp_reg[b + 2];
-        uint32_t sizew  = s5l.disp_reg[b + 3];
-        uint32_t posw   = s5l.disp_reg[b + 5];
-        int32_t  w      = (int16_t)(sizew >> 16);
-        int32_t  h      = (int16_t)(sizew & 0xffffu);
-        int32_t  x0     = (int16_t)(posw >> 16);
-        int32_t  y0     = (int16_t)(posw & 0xffffu);
-        uint32_t fmt    = (fmtw >> 8) & 0xffu;
-        uint32_t bpp    = (fmt == 6u || fmt == 7u) ? 4u : 2u;
-        if (!src_a || w <= 0 || h <= 0) continue;
-        if (!stride) stride = (uint32_t)w * bpp;
-
-        int32_t rx0 = x0 < 0 ? 0 : x0;
-        int32_t ry0 = y0 < 0 ? 0 : y0;
-        int32_t rx1 = x0 + w;
-        int32_t ry1 = y0 + h;
-        if (rx1 > (int32_t)PANEL_W) rx1 = (int32_t)PANEL_W;
-        if (ry1 > (int32_t)PANEL_H) ry1 = (int32_t)PANEL_H;
-        if (rx0 >= rx1 || ry0 >= ry1) continue;
-
-        if (!any) {
-            memset(composed, 0, sizeof composed);
-            any = 1;
+        uint32_t src_a = s5l.disp_reg[b + 2];
+        uint32_t sizew = s5l.disp_reg[b + 3];
+        if (src_a && (int16_t)(sizew >> 16) > 0 && (int16_t)(sizew & 0xffffu) > 0) {
+            any_valid = 1;
+            break;
         }
-        for (int32_t y = ry0; y < ry1; y++) {
-            uint32_t row_off = (uint32_t)(y - y0) * stride + (uint32_t)(rx0 - x0) * bpp;
-            const uint8_t *row = s5l8702_ram_ptr(src_a + row_off, (uint32_t)(rx1 - rx0) * bpp);
-            if (!row) continue;
-            uint16_t *dst = composed + (uint32_t)y * PANEL_W + (uint32_t)rx0;
-            if (bpp == 2u) {
-                memcpy(dst, row, (size_t)(rx1 - rx0) * 2u);
-            } else {
-                for (int32_t i = 0; i < rx1 - rx0; i++) {
-                    uint32_t c;
-                    memcpy(&c, row + (uint32_t)i * 4u, 4u);
-                    uint32_t a = (c >> 24) & 0xffu;
-                    if (a == 0u) continue;
-                    uint32_t sr = (c >> 16) & 0xffu;
-                    uint32_t sg = (c >> 8) & 0xffu;
-                    uint32_t sb = c & 0xffu;
-                    if (a < 255u) {
-                        uint16_t dp = dst[i];
-                        uint32_t dr = ((dp >> 11) & 0x1fu) * 255u / 31u;
-                        uint32_t dg = ((dp >> 5) & 0x3fu) * 255u / 63u;
-                        uint32_t db = (dp & 0x1fu) * 255u / 31u;
-                        uint32_t ia = 255u - a;
-                        sr = (sr * a + dr * ia + 127u) / 255u;
-                        sg = (sg * a + dg * ia + 127u) / 255u;
-                        sb = (sb * a + db * ia + 127u) / 255u;
-                    }
-                    dst[i] = (uint16_t)(((sr >> 3) << 11) | ((sg >> 2) << 5) | (sb >> 3));
+    }
+    if (!any_valid) return;
+
+    /* Initialise canvas with the hardware RGB24 background (e.g. 0x00FFFFFF white)
+     * rather than black, preventing dark backdrop flicker behind animating icons. */
+    disp_fill_bg(composed, s5l.disp_reg[0x024 / 4]);
+
+    uint32_t order_idx = s5l.disp_reg[0x0D4 / 4] & 7u;
+    if (order_idx >= 6u) order_idx = 0u;
+
+    for (int stage = 0; stage < 3; stage++) {
+        uint8_t grp = stage_map[order_idx][stage];
+        if (grp == 2u) continue;         /* video YUV layer reserved until plane offsets verified */
+
+        uint32_t blend = s5l.disp_reg[(0x0D8u + (uint32_t)stage * 8u) / 4u];
+        uint32_t src_f = (blend >> 28) & 0xfu;
+        uint32_t dst_f = (blend >> 12) & 0xfu;
+        uint32_t galpha = blend & 0xffu;
+
+        /* (src=0, dst=1) hides the stage completely. */
+        if (blend != 0u && src_f == 0u && dst_f == 1u) continue;
+
+        enum disp_blend_mode bmode = DISP_BLEND_PIXEL;
+        if (blend == 0u) bmode = DISP_BLEND_OPAQUE; /* unprogrammed reset default unless fmt has alpha */
+        else if (src_f == 1u && dst_f == 0u) bmode = DISP_BLEND_OPAQUE;
+        else if (src_f == 5u && dst_f == 4u) bmode = DISP_BLEND_PIXEL;
+        else if (src_f == 9u && dst_f == 8u) {
+            if (galpha == 0u) continue;
+            bmode = (galpha >= 255u) ? DISP_BLEND_OPAQUE : DISP_BLEND_GLOBAL;
+        } else if (src_f == 11u && dst_f == 10u) {
+            if (galpha == 0u) continue;
+            bmode = (galpha >= 255u) ? DISP_BLEND_PIXEL : DISP_BLEND_BOTH;
+        }
+
+        if (grp == 0u) {
+            if (ctl & (1u << 6)) {
+                enum disp_blend_mode lb = bmode;
+                if (blend == 0u) {
+                    uint32_t fmt = (s5l.disp_reg[0x058u / 4u + 1u] >> 8) & 0xffu;
+                    lb = (fmt == 4u || fmt == 5u || fmt == 7u) ? DISP_BLEND_PIXEL : DISP_BLEND_OPAQUE;
                 }
+                disp_composite_ui_layer(composed, 0, lb, galpha);
+            }
+        } else {
+            /* Group 1 layers k=4..1 back-to-front so lower layer indices draw on top. */
+            for (int k = 4; k >= 1; k--) {
+                if (!(ctl & (1u << (unsigned)(6 - k)))) continue;
+                enum disp_blend_mode lb = bmode;
+                if (blend == 0u) {
+                    uint32_t fmt = (s5l.disp_reg[(0x058u + (uint32_t)k * 0x18u) / 4u + 1u] >> 8) & 0xffu;
+                    lb = (fmt == 4u || fmt == 5u || fmt == 7u) ? DISP_BLEND_PIXEL : DISP_BLEND_OPAQUE;
+                }
+                disp_composite_ui_layer(composed, k, lb, galpha);
             }
         }
     }
-    if (any && memcmp(s5l.fb, composed, sizeof composed) != 0) {
+
+    if (memcmp(s5l.fb, composed, sizeof composed) != 0) {
         memcpy(s5l.fb, composed, sizeof composed);
         s5l.fb_dirty = 1;
     }
@@ -2005,9 +2212,10 @@ static uint32_t volume_block_bytes(void) {
     return bytes;
 }
 
-/* Read n 512-byte ATA sectors from lba and apply any ROCKBOX_ROOT exchange. */
+/* Read n 512-byte ATA sectors from lba and apply in-RAM RO overlay + ROCKBOX_ROOT exchange. */
 static void s5l_ata_read(uint64_t lba, uint32_t n, uint8_t *buf) {
     mach_disk_read(lba, n, buf);
+    ro_ov_apply(lba, n, buf);
     rb_root_read(lba, n, buf);
 }
 
@@ -2015,7 +2223,8 @@ static void s5l_ata_read(uint64_t lba, uint32_t n, uint8_t *buf) {
 static void s5l_ata_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
     uint8_t *copy = NULL;
     const uint8_t *out = rb_root_write(lba, n, buf, &copy);
-    mach_disk_write(lba, n, out);
+    if (getenv("DISK_RO_OVERLAY") || mach_disk_write(lba, n, out) < 0)
+        ro_ov_store_sectors(lba, n, out);
     free(copy);
 }
 

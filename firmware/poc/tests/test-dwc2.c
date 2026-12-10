@@ -39,6 +39,8 @@ static uint8_t *g_vol;
 
 void jit_flush(void) { g_jit_flushes++; }
 void jit_static_code(uint32_t lo, uint32_t hi) { (void)lo; (void)hi; }
+int pv_active(void) { return 0; }
+int pv_patch_scan(uint32_t *image, size_t words) { (void)image; (void)words; return 0; }
 uint64_t cpu_guest_time_us(void) { return g_test_us; }
 void cpu_clock_poll(void) {}
 void mach_backlight(int level) { (void)level; }

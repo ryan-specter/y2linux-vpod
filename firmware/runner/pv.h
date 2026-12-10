@@ -7,12 +7,21 @@
 #include "armemu.h"
 #include "vcpu.h"
 
-#define PV_BASE         0x0f000000u     /* host page: shadow state and stubs (no guest address) */
-#define PV_DISABLE      (PV_BASE + 0x100u)
-#define PV_RESTORE      (PV_BASE + 0x140u)
-#define PV_MASK_SAVE    (PV_BASE + 0x180u)  /* the run-on-system-stack mask pair */
-#define PV_HLE          (PV_BASE + 0x200u)  /* whole-function hooks (hle.c) */
-#define PV_HLE_COUNT    64                  /* traps of 8 bytes each */
+#define PV_BASE             0x0f000000u /* host page: shadow state and stubs (no guest address) */
+#define PV_DISABLE          (PV_BASE + 0x100u)
+#define PV_RESTORE          (PV_BASE + 0x140u)
+#define PV_MASK_SAVE        (PV_BASE + 0x180u)  /* the run-on-system-stack mask pair */
+#define PV_HLE              (PV_BASE + 0x200u)  /* whole-function hooks (hle.c) */
+#define PV_HLE_COUNT        64                  /* traps of 8 bytes each */
+#define PV_IF_DISABLE       (PV_BASE + 0x400u)  /* mrs r1,cpsr; and r0,r1,#0xc0; orr r1,#0xc0; msr; bx lr */
+#define PV_IF_RESTORE       (PV_BASE + 0x480u)  /* mrs r1,cpsr; bic #0xc0; orr r0,r1,r0; msr; bx lr */
+#define PV_IRQ_ENABLED      (PV_BASE + 0x500u)  /* mrs r0,cpsr; mov r1,#1; bic r0,r1,r0,lsr #7; bx lr */
+#define PV_IN_INT           (PV_BASE + 0x580u)  /* mode==FIQ||IRQ helper returning mode or 0 */
+#define PV_IF_DISABLE_PTR   (PV_BASE + 0x600u)  /* disable I+F, store old I|F to *r0 */
+#define PV_IF_DISABLE_FULL  (PV_BASE + 0x680u)  /* mrs r0,cpsr; orr r1,r0,#0xc0; msr cpsr_c,r1; bx lr */
+#define PV_RB_IRQ_SAVE      (PV_BASE + 0x700u)  /* mrs r0,cpsr; orr r3,r0,#0x80; msr cpsr_c,r3; bx lr */
+#define PV_RB_IRQ_OFF       (PV_BASE + 0x780u)  /* mrs r3,cpsr; orr r3,r3,#0x80; msr cpsr_c,r3; bx lr */
+#define PV_RB_IRQ_ON        (PV_BASE + 0x800u)  /* mrs r3,cpsr; bic r3,r3,#0x80; msr cpsr_c,r3; bx lr */
 
 /* Map the page and write the stubs. Returns 0 on success. */
 int pv_init(void);
@@ -28,6 +37,14 @@ int pv_active(void);
  * at guest address 0) to the stubs, if their words are the expected ones.
  * Call it before priv_patch(). Returns the number of functions redirected. */
 int pv_patch(uint32_t *image, size_t words);
+
+/* Scan image[0..words) for standard ARM leaf CPSR interrupt-mask helpers and
+ * redirect each exact opcode match to its native shadow-state stub. Call before
+ * priv_patch(). Returns the number of functions redirected. */
+int pv_patch_scan(uint32_t *image, size_t words);
+
+/* 1 if pc is a paravirtual stub entry point */
+int pv_is_entry(uint32_t pc);
 
 /* 1 if pc is in the page */
 int pv_in_page(uint32_t pc);

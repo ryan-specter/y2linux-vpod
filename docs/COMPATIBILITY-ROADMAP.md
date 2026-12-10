@@ -139,6 +139,41 @@ image). A layer bug is named when a lookup that needs no device still fails; a
 guest bug is named when the same lookup fails on the image's own terms with the
 layer serving everything it asks for.
 
+## The missing resource volume (measured the same day)
+
+The firmware's font loader does not read a font table in its own image. It
+mounts **resource volume 4** and walks `Resources/Fonts` on it. That volume is a
+FAT16 volume labelled `IPODRESOURC` that lives in the `rsrc` section of the
+firmware image, and the mount reads the firmware-directory entry `rsrc`. The
+layer never gives the guest that directory, so the walk finds no files and the
+lookup returns the NULL that the panic then calls through.
+
+Measured, on the workstation disk image and on the player's drive alike:
+
+- With `VPOD_ATA_TRACE` now printing the issuing pc, every disk command in the
+  boot comes from the single ATA issue routine at `0x080b9d84`; the guest reads
+  only LBA 0 (three times) and LBA 131576 (twice). It never reads the firmware
+  partition at LBA 63, so a firmware image placed there is not what it is
+  looking for.
+- Writing the real 95,735,808-byte firmware image (`Firmware-38.9.0.5`, which
+  holds the `]ih[` header, the image directory at `0x5000` with `osos`/`aupd`
+  entries, and the `IPODRESOURC` FAT16 boot sector at `0x7e00`) into LBA 63 and
+  setting the MBR entry to `type 0 start 63 size 186984` changed nothing: the
+  same 12 ATA commands at the same LBAs, the same 3 panel commands, and the
+  registry global still `flag 1, head 0`. The guest does not look there.
+- The boot is flat: the runner loads the OSOS body at `0x08000000` and supplies
+  only the SysInfo block (`--bootinfo`). On a real player the bootloader reads
+  the firmware image, validates the image directory and hands the OS the record
+  that names `rsrc`. That handoff is the piece this layer does not model.
+
+The volume itself is available to build with: `Firmware-38.9.0.5` carries the
+`IPODRESOURC` FAT16 volume with `Resources/Fonts` (`HELVET~1.TTF`,
+`HELVET~2.TTF`, `CJK16.TTF`, `CJK11.TTF`, `MONOHO*.SBI`) plus `Games/`,
+`Trainers/` and `Voices/`. The next step is to model the loader handoff: name
+volume 4 at the address the OS reads, backed by that FAT16 volume, and check it
+with `VPOD_DUMP_MEM` on the registry global afterwards. Nothing was patched in
+the firmware to do this, and nothing was deployed.
+
 ## What blocks the pass, 2026-12-10
 
 The boot cannot be fixed from the outside in this pass, and no build was

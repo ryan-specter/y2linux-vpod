@@ -586,6 +586,19 @@ static int t_bx(struct tr *t, uint32_t insn, uint32_t pc) {
     return 1;
 }
 
+/* ARMv5TE count leading zeros: single-instruction native pass-through so RTOS
+ * ready-bitmap scans stay in translated code instead of falling back to h_step(). */
+static int t_clz(struct tr *t, uint32_t insn, uint32_t pc) {
+    unsigned cond = insn >> 28, rd = (insn >> 12) & 0xf, rm = insn & 0xf;
+    if (rd == 15 || rm == 15) return -1;
+    if (cond != 0xe) emit_get(t, R0, rd, pc, 8);        /* preserve Rd when condition is false */
+    emit_get(t, R2, rm, pc, 8);
+    if (cond != 0xe) emit_flags_in(t);
+    emit(t, (cond << 28) | 0x016f0f10u | (R0 << 12) | R2);
+    emit_put(t, R0, rd);
+    return 0;
+}
+
 /* one guest instruction: 1 if the block ends after it */
 static int translate_one(struct tr *t, uint32_t insn, uint32_t pc) {
     int r = -1;
@@ -593,6 +606,7 @@ static int translate_one(struct tr *t, uint32_t insn, uint32_t pc) {
         switch ((insn >> 25) & 7) {
         case 0:
             if ((insn & 0x0ffffff0u) == 0x012fff10u || (insn & 0x0ffffff0u) == 0x012fff30u) r = t_bx(t, insn, pc);
+            else if ((insn & 0x0fff0ff0u) == 0x016f0f10u) r = t_clz(t, insn, pc);
             else if ((insn & 0x90u) == 0x90u) {
                 if ((insn & 0x0f0000f0u) == 0x00000090u) r = t_multiply(t, insn, pc);
                 else r = t_single(t, insn, pc, 1);

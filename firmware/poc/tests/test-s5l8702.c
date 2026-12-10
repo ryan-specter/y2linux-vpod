@@ -22,12 +22,15 @@ static uint32_t g_last_vol_l = 0, g_last_vol_r = 0;
 static uint32_t g_i2s_bytes = 0;
 static uint32_t g_last_frame_w = 0, g_last_frame_h = 0;
 static uint16_t g_last_px[8];
+static uint16_t g_last_fb[320 * 240];
 static int g_poweroff_called = 0, g_reboot_called = 0;
 static int g_jit_flushes = 0;
 static uint8_t g_disk[16384];
 
 void jit_flush(void) { g_jit_flushes++; }
 void jit_static_code(uint32_t lo, uint32_t hi) { (void)lo; (void)hi; }
+int pv_active(void) { return 0; }
+int pv_patch_scan(uint32_t *image, size_t words) { (void)image; (void)words; return 0; }
 
 uint64_t cpu_guest_time_us(void) { return g_test_us; }
 void cpu_clock_poll(void) {}
@@ -50,6 +53,7 @@ void frameout_send(const uint8_t *px, uint32_t w, uint32_t h, uint32_t stride, u
     (void)stride; (void)bpp;
     g_last_frame_w = w; g_last_frame_h = h;
     if (px && w * h >= 8u) memcpy(g_last_px, px, sizeof g_last_px);
+    if (px && w == 320u && h == 240u) memcpy(g_last_fb, px, sizeof g_last_fb);
 }
 void frameout_poll(void) {}
 uint32_t dev_access_pc(void) { return 0; }
@@ -521,6 +525,97 @@ int main(void) {
     s5l8702_mem_read(0x38000020u, 4, &h0);
     s5l8702_mem_read(0x38000024u, 4, &h1);
     assert(h0 == 0x363e99a9u && h1 == 0x6a810647u);
+
+    /* 9. S5L8702 DISP composer: BG+0x24, Z-order+0xD4, stage blend+0xD8..0xE8, formats 4..7 */
+    uint8_t *fb_l0 = s5l8702_ram_ptr(0x08500000u, 320u * 240u * 4u);
+    uint8_t *fb_l1 = s5l8702_ram_ptr(0x08600000u, 320u * 240u * 4u);
+    assert(fb_l0 && fb_l1);
+    /* Layer 0 (group 0): 4x4 ARGB8888 (fmt=7) — px(0,0) transparent, px(1,0) solid blue */
+    memset(fb_l0, 0, 320u * 4u);
+    ((uint32_t *)fb_l0)[0] = 0x00000000u;              /* transparent -> should reveal DISP+0x24 */
+    ((uint32_t *)fb_l0)[1] = 0xff0000ffu;              /* opaque pure blue -> 0x001F */
+    /* Layer 1 (group 1): 4x4 XRGB8888 (fmt=6) — top byte 0x00 must still draw opaque red */
+    ((uint32_t *)fb_l1)[0] = 0x00ff0000u;              /* red -> 0xF800 */
+    ((uint32_t *)fb_l1)[1] = 0x0000ff00u;              /* green -> 0x07E0 */
+
+    s5l8702_mem_write(0x38900024u, 4, 0x00ffffffu);    /* hardware white background */
+    s5l8702_mem_write(0x389000d4u, 4, 0u);             /* stage_map[0] = {1, 2, 0}: group 0 on top */
+    s5l8702_mem_write(0x389000d8u, 4, (1u << 28) | 0xffu); /* stage 0: opaque (src=1,dst=0) */
+    s5l8702_mem_write(0x389000e8u, 4, (5u << 28) | (4u << 12) | 0xffu); /* stage 2: per-pixel alpha */
+
+    s5l8702_mem_write(0x38900058u, 4, 8u);             /* L0 stride = 8B */
+    s5l8702_mem_write(0x3890005cu, 4, 7u << 8);        /* L0 fmt = ARGB8888 */
+    s5l8702_mem_write(0x38900060u, 4, 0x08500000u);
+    s5l8702_mem_write(0x38900064u, 4, (2u << 16) | 1u); /* L0 2x1 */
+    s5l8702_mem_write(0x3890006cu, 4, (10u << 16) | 10u);
+
+    s5l8702_mem_write(0x38900070u, 4, 8u);             /* L1 stride = 8B */
+    s5l8702_mem_write(0x38900074u, 4, 6u << 8);        /* L1 fmt = XRGB8888 */
+    s5l8702_mem_write(0x38900078u, 4, 0x08600000u);
+    s5l8702_mem_write(0x3890007cu, 4, (2u << 16) | 1u); /* L1 2x1 at (10,10) */
+    s5l8702_mem_write(0x38900084u, 4, (10u << 16) | 10u);
+
+    s5l8702_mem_write(0x38900008u, 4, (1u << 6) | (1u << 5)); /* enable L0 + L1 */
+    g_test_us += 20000ull;
+    s5l8702_frame_poll(g_test_us);
+    assert(g_last_fb[0] == 0xffffu);                   /* outside layers = white BG */
+    assert(g_last_fb[10 * 320 + 10] == 0xf800u);       /* L0 transparent -> reveals XRGB8888 L1 red */
+    assert(g_last_fb[10 * 320 + 11] == 0x001fu);       /* L0 opaque blue wins over L1 green */
+
+    /* Reverse Z-order (stage_map[2] = {0, 2, 1}: group 1 in front of group 0) */
+    s5l8702_mem_write(0x389000d4u, 4, 2u);
+    s5l8702_mem_write(0x389000d8u, 4, (5u << 28) | (4u << 12) | 0xffu); /* stage 0: L0 pixel alpha */
+    s5l8702_mem_write(0x389000e8u, 4, (1u << 28) | 0xffu);              /* stage 2: L1 opaque */
+    g_test_us += 20000ull;
+    s5l8702_frame_poll(g_test_us);
+    assert(g_last_fb[10 * 320 + 11] == 0x07e0u);       /* L1 green now on top of L0 blue */
+
+    /* Stage blend (src=9, dst=8) constant global alpha over white BG using RGB565 */
+    ((uint16_t *)fb_l1)[0] = 0x0000u;                  /* black RGB565 at 50% alpha over white */
+    s5l8702_mem_write(0x38900070u, 4, 4u);
+    s5l8702_mem_write(0x38900074u, 4, 2u << 8);        /* fmt=2 RGB565 */
+    s5l8702_mem_write(0x38900008u, 4, (1u << 5));      /* L1 only */
+    s5l8702_mem_write(0x389000d4u, 4, 0u);             /* group 1 at stage 0 (0xD8) */
+    s5l8702_mem_write(0x389000d8u, 4, (9u << 28) | (8u << 12) | 128u);
+    g_test_us += 20000ull;
+    s5l8702_frame_poll(g_test_us);
+    uint16_t mid_px = g_last_fb[10 * 320 + 10];
+    assert(((mid_px >> 11) & 0x1fu) >= 14u && ((mid_px >> 11) & 0x1fu) <= 17u);
+
+    /* Formats 4 (ARGB1555) & 5 (ARGB4444) */
+    ((uint16_t *)fb_l1)[0] = 0x0000u;                  /* ARGB1555 alpha=0 -> reveal white BG */
+    ((uint16_t *)fb_l1)[1] = 0xfc00u;                  /* ARGB1555 alpha=1 pure red -> 0xF800 */
+    s5l8702_mem_write(0x38900074u, 4, 4u << 8);
+    s5l8702_mem_write(0x389000d8u, 4, (5u << 28) | (4u << 12) | 0xffu);
+    g_test_us += 20000ull;
+    s5l8702_frame_poll(g_test_us);
+    assert(g_last_fb[10 * 320 + 10] == 0xffffu && g_last_fb[10 * 320 + 11] == 0xf800u);
+    ((uint16_t *)fb_l1)[0] = 0xf0f0u;                  /* ARGB4444 alpha=15 pure green -> 0x07E0 */
+    ((uint16_t *)fb_l1)[1] = 0x0f0fu;                  /* ARGB4444 alpha=0 -> white BG */
+    s5l8702_mem_write(0x38900074u, 4, 5u << 8);
+    g_test_us += 20000ull;
+    s5l8702_frame_poll(g_test_us);
+    assert(g_last_fb[10 * 320 + 10] == 0x07e0u && g_last_fb[10 * 320 + 11] == 0xffffu);
+
+    /* Stage blend (src=0, dst=1) hides stage and shows BG cleanly */
+    s5l8702_mem_write(0x389000d8u, 4, (0u << 28) | (1u << 12));
+    g_test_us += 20000ull;
+    s5l8702_frame_poll(g_test_us);
+    assert(g_last_fb[10 * 320 + 10] == 0xffffu);
+    s5l8702_mem_write(0x38900008u, 4, 0u);             /* restore DISP off */
+
+    /* 10. In-RAM read-only ATA overlay keeps writes coherent without modifying g_disk */
+    uint8_t ro_w[4096], ro_r[4096], orig_zero[4096];
+    memcpy(orig_zero, g_disk, sizeof orig_zero);
+    memset(ro_w, 0x5au, sizeof ro_w);
+    ro_w[0] = 0xebu; ro_w[510] = 0x55u; ro_w[511] = 0xaau;
+    setenv("DISK_RO_OVERLAY", "1", 1);
+    s5l8702_disk_write(0, 1, ro_w);
+    unsetenv("DISK_RO_OVERLAY");
+    assert(memcmp(g_disk, orig_zero, sizeof orig_zero) == 0); /* backing disk untouched */
+    memset(ro_r, 0, sizeof ro_r);
+    s5l8702_disk_read(0, 1, ro_r);
+    assert(memcmp(ro_r, ro_w, sizeof ro_w) == 0);             /* session reads back overlay */
 
     puts("s5l8702 unit tests: PASS");
     return 0;
