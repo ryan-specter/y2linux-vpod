@@ -23,14 +23,25 @@ text = BUILDER.read_text()
 copy = re.search(r"^cp ((?:[^\n]|\\\n)+?)\s*\"\$WORK/out/\"", text, re.M)
 if copy is None:
     sys.exit("FAIL: the builder's copy list into $WORK/out/ was not found")
-built = {pathlib.Path(p).name for p in re.findall(r"[\w./-]+\.ko", copy.group(1))}
-known = {name for name, _ in iv.KMOD} | set(iv.UNSHIPPED)
+# Shell comments inside the block are not build actions; strip them so a
+# commented-out line cannot keep a module "declared".
+lines = [line.split("#", 1)[0] for line in copy.group(1).splitlines()]
+names = [pathlib.Path(p).name for p in re.findall(r"[\w./-]+\.ko", "\n".join(lines))]
+built = set(names)
+known = [name for name, _ in iv.KMOD] + list(iv.UNSHIPPED)
 
 fail = False
-for name in sorted(built - known):
+for name in sorted({n for n in names if names.count(n) > 1}):
+    print(f"FAIL: {name} is copied more than once in {BUILDER}")
+    fail = True
+for name in sorted({n for n in known if known.count(n) > 1}):
+    print(f"FAIL: {name} appears more than once in KMOD/UNSHIPPED in {INSTALLER}")
+    fail = True
+
+for name in sorted(built - set(known)):
     print(f"FAIL: {name} is built but missing from KMOD/UNSHIPPED in {INSTALLER}")
     fail = True
-for name in sorted(known - built):
+for name in sorted(set(known) - built):
     print(f"FAIL: {name} is in KMOD/UNSHIPPED but is not built by {BUILDER}")
     fail = True
 if fail:
