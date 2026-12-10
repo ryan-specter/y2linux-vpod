@@ -1,0 +1,110 @@
+#!/bin/sh
+# test-classic-ui: build the production Classic machine for this host and boot
+# it headless to its first UI frame.
+#
+# The machine is firmware/runner/s5l8702.c + machine.c, the same files the
+# player's runner-y2 is built from. The host build runs the guest through
+# interp.c (cpu.c has no ARM signal context to execute on x86); no second
+# machine and no test-only screen is involved.
+#
+# The inputs are the shipped Classic body and firmware image already used by
+# the other Classic host tests. The disk is rebuilt here with
+# tools/make-firmware-disk.py, because the OS only mounts its resource volume
+# from the firmware partition that script writes.
+#
+# Pass: tools/frame-capture reads at least one 320x240 frame from the
+# production frameout pipe at >= 64 colours. No frame is a failure.
+# CLASSIC_UI_KEEP=DIR copies the captured frame and its JSON there.
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cache="$root/firmware/.cache/classic/qemu"
+body="$cache/reprise.body"
+firmware="$cache/Firmware-38.9.0.5"
+volume="$root/firmware/.cache/classic/classic-disk.img"
+cc=${CC:-cc}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT INT TERM
+
+for f in "$body" "$firmware" "$volume"; do
+    if [ ! -f "$f" ]; then
+        echo "SKIP: test-classic-ui needs $f (the shipped Classic artifacts)"
+        exit 0
+    fi
+done
+
+echo "test-classic-ui: building the production machine for this host"
+# The file list mirrors tools/build-poc.sh's runner-y2 target. The host build
+# compiles the same machine, device and front-end objects.
+(cd "$root/firmware/runner" &&
+    "$cc" -O2 -g -std=gnu99 -D_FILE_OFFSET_BITS=64 -I. \
+        acc.c armemu.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c \
+        dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c \
+        dev_usb.c disk_extent.c dock.c dram_backing.c frameout.c hle.c \
+        hostprof.c image_patch.c interp.c jit.c machine.c main.c media.c \
+        privtrap.c pv.c rb_root.c s5l8702.c usb_bridge.c usb_classic.c \
+        vcpu.c vdisk.c video.c \
+        -lpthread -o "$tmp/runner-host") ||
+    { echo "FAIL: the host build of the production machine failed"; exit 1; }
+
+echo "test-classic-ui: building the firmware disk"
+python3 "$root/tools/make-firmware-disk.py" "$tmp/disk.img" \
+    --rvx "$root/firmware/guest/classic-2.0.5/extensions" >"$tmp/disk.log" 2>&1 ||
+    { cat "$tmp/disk.log"; echo "FAIL: the firmware disk did not build"; exit 1; }
+
+fifo="$tmp/frames.fifo"
+rm -f "$fifo"
+echo "test-classic-ui: booting the production machine headless"
+(
+    "$root/tools/frame-capture" read "$fifo" --frames 1 --timeout 120 \
+        --min-colors 64 --out "$tmp/frames" --json "$tmp/frames.json" \
+        >"$tmp/capture.log" 2>&1
+    echo $? >"$tmp/capture.status"
+) &
+capture=$!
+sleep 0.5
+
+RUNNER_TMP="$tmp/" VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=96 \
+    VPOD_EXIT_AFTER_FRAME=1 VPOD_MAX_INSNS=2000000000 \
+    timeout 150 "$tmp/runner-host" "$body" "$tmp/disk.img" \
+    >"$tmp/runner.log" 2>&1 || run_status=$?
+run_status=${run_status:-0}
+wait "$capture" || true
+capture_status=$(cat "$tmp/capture.status" 2>/dev/null || echo 1)
+
+if [ "$capture_status" -ne 0 ]; then
+    tail -30 "$tmp/runner.log"
+    cat "$tmp/capture.log" 2>/dev/null || true
+    echo "FAIL: no UI-grade frame arrived from the production machine"
+    exit 1
+fi
+if [ "$run_status" -ne 0 ]; then
+    tail -30 "$tmp/runner.log"
+    echo "FAIL: the production machine did not stop cleanly (status $run_status)"
+    exit 1
+fi
+
+if [ -n "${CLASSIC_UI_KEEP:-}" ]; then
+    mkdir -p "$CLASSIC_UI_KEEP"
+    cp "$tmp/frames/frame-0001.ppm" "$tmp/frames.json" "$CLASSIC_UI_KEEP/"
+fi
+frame_insns=$(sed -n 's/^cpu: first frame presented at \([0-9]*\) instructions$/\1/p' "$tmp/runner.log")
+colours=$(sed -n 's/.*"min_colours": \([0-9]*\).*/\1/p' "$tmp/frames.json")
+echo "test-classic-ui: $(cat "$tmp/capture.log")"
+echo "test-classic-ui: first frame at ${frame_insns:-?} instructions, ${colours:-?} sampled colours"
+python3 - "$tmp/frames/frame-0001.ppm" <<'PY'
+import sys
+parts = open(sys.argv[1], 'rb').read().split(b'\n', 3)
+w, h = (int(v) for v in parts[1].split())
+px = parts[3]
+seen, order = set(), []
+for i in range(w * h):
+    c = px[3 * i:3 * i + 3]
+    if c not in seen:
+        seen.add(c)
+        if len(order) < 20:
+            order.append(c)
+print(f"test-classic-ui: {len(seen)} exact colours; first {len(order)}: " +
+      " ".join('#' + c.hex() for c in order))
+PY
+echo "test-classic-ui: PASS"

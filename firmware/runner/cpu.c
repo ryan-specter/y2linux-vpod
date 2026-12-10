@@ -117,9 +117,13 @@ static uint32_t g_cnt_mul_us;            /* us = (delta * mul) >> 32 */
 static int g_cnt_state;                  /* 0 unset, 1 counter, -1 system call */
 
 static uint64_t cnt_read(void) {
+#if defined(__arm__)
     uint32_t lo, hi;
     __asm__ volatile("mrrc p15, 1, %0, %1, c14" : "=r"(lo), "=r"(hi));
     return ((uint64_t)hi << 32) | lo;
+#else
+    return 0;                       /* the host build has no ARM virtual counter */
+#endif
 }
 
 static uint64_t clock_now_ns(void) {
@@ -133,6 +137,9 @@ unsigned long long g_cnt_checks;         /* status line: counter reads used */
 /* One machine cycle's worth of hits on the counter is enough to prove it
  * moves: at 13 MHz a pass through this loop spans thousands of ticks. */
 static int cnt_usable(void) {
+#if !defined(__arm__)
+    return 0;                       /* clock_gettime() is the host clock */
+#else
     uint32_t freq = 0;
     __asm__ volatile("mrc p15, 0, %0, c14, c0, 0" : "=r"(freq));
     if (freq < 1000000u || freq > 1000000000u) return 0;
@@ -147,6 +154,7 @@ static int cnt_usable(void) {
     g_cnt_base_ns = clock_now_ns();
     g_cnt_base_ticks = cnt_read();
     return 1;
+#endif
 }
 
 static uint64_t host_now_ns(void) {
@@ -310,6 +318,7 @@ static void prof_print(void) {
     memset(g_prof, 0, sizeof g_prof);
 }
 
+#if defined(__arm__)
 static void uc_to_cpu(const ucontext_t *uc, struct arm_cpu *c) {
     const unsigned long *r = &uc->uc_mcontext.arm_r0;   /* r0..r10, fp, ip, sp, lr, pc */
     for (int i = 0; i < 16; i++) c->r[i] = (uint32_t)r[i];
@@ -323,6 +332,7 @@ static void cpu_to_uc(const struct arm_cpu *c, ucontext_t *uc) {
     uc->uc_mcontext.arm_cpsr = (uc->uc_mcontext.arm_cpsr & ~(unsigned long)VCPU_HOST_MASK)
                              | (c->cpsr & VCPU_HOST_MASK);
 }
+#endif
 
 /* ---------- the COP ----------
  * The PP502x has a second core, the COP. The retailOS starts it during the
@@ -1077,8 +1087,16 @@ static void ww_protect_all(int on) {
 static void ww_init(void) {
     const char *e = getenv("WATCH_WRITE");
     unsigned long lo, hi;
-    uint32_t dram_max = s5l8702_enabled() ? (64u << 20) : GUEST_DRAM_SIZE;
-    if (!e || sscanf(e, "%lx-%lx", &lo, &hi) != 2 || hi <= lo || hi > dram_max) return;
+    /* The Classic's DRAM is not a fixed 64 MB: VPOD_CLASSIC_RAM_MB sets it, up
+     * to 96 MB. Taking the size from the machine keeps a watch over the extra
+     * region, and a range that is still outside says so, because a silent
+     * refusal reads as "nothing wrote there". */
+    uint32_t dram_max = s5l8702_enabled() ? s5l8702_dram_bytes() : GUEST_DRAM_SIZE;
+    if (!e) return;
+    if (sscanf(e, "%lx-%lx", &lo, &hi) != 2 || hi <= lo || hi > dram_max) {
+        fprintf(stderr, "watch: WATCH_WRITE %s is not inside DRAM (0..%08x); not watching\n", e, dram_max);
+        return;
+    }
     if (getenv("WATCH_MODE") && !strcmp(getenv("WATCH_MODE"), "access")) g_ww_prot = PROT_NONE;
     g_ww_lo = (uint32_t)lo & ~(WW_PAGE - 1);
     g_ww_hi = ((uint32_t)hi + WW_PAGE - 1) & ~(WW_PAGE - 1);
@@ -1088,6 +1106,7 @@ static void ww_init(void) {
 
 /* If addr is a store into the watched range, log it, open its page and
  * return 1 (the caller returns and the store is retried); else 0. */
+#if defined(__arm__)
 static int ww_fault(int sig, uint32_t addr, ucontext_t *uc) {
     if (sig != SIGSEGV || g_ww_hi == 0) return 0;
     const uint32_t *bases = s5l8702_enabled() ? ww_s5l_bases : ww_bases;
@@ -1121,6 +1140,7 @@ static int ww_fault(int sig, uint32_t addr, ucontext_t *uc) {
     }
     return 0;
 }
+#endif
 
 /* Protect the pages ww_fault() opened (from on_tick). */
 static void ww_rearm(void) {
@@ -1128,6 +1148,7 @@ static void ww_rearm(void) {
     g_ww_nopen = 0;
 }
 
+#if defined(__arm__)
 static void on_fault(int sig, siginfo_t *si, void *vctx) {
     ucontext_t *uc = vctx;
     struct arm_cpu c;
@@ -1251,9 +1272,11 @@ static void on_tick(int sig, siginfo_t *si, void *vctx) {
     }
     g_in_handler = 0;
 }
+#endif
 
 /* ---- calibration: the kernel's cost of one trap ---- */
 
+#if defined(__arm__)
 static void on_calibrate(int sig, siginfo_t *si, void *vctx) {
     ucontext_t *uc = vctx;
     (void)sig; (void)si;
@@ -1340,3 +1363,77 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
     kill(getpid(), SIGUSR1);
     for (;;) pause();
 }
+#else /* host: no guest code executes natively, so the interpreter is the CPU */
+/* Run the guest through interp.c until it stops. The devices, timers and
+ * frame pipe are the same objects the ARM build runs; only instruction
+ * execution differs, so a frame seen here is the production machine's. */
+void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
+    struct arm_cpu c = *start;
+    uint64_t insns = 0, max_insns = 0;
+    int failed = 0;
+    const char *limit = getenv("VPOD_MAX_INSNS");
+
+    g_start = *start;
+    g_vcpu = *v;
+    if (s5l8702_enabled()) {
+        g_env.coprocessor = s5l8702_cp15_op;
+        g_env.page0_alias = S5L_IRAM_BASE;
+    }
+    g_prof_on = getenv("PROFILE") != NULL;
+    g_jit_on = 0;                       /* jit.c emits host code for ARM, not x86 */
+    interp_pc_ring_on = getenv("PCRING") != NULL;
+    g_tasklog = getenv("TASKLOG") != NULL;
+    g_cop_on = g_native_cop_on = 0;     /* the COP runs as one core here */
+    if (limit) max_insns = strtoull(limit, NULL, 0);
+    g_time0 = cpu_guest_time_us();
+    fprintf(stderr, "cpu: host interpreter, pc=%08x cpsr=%08x sp=%08x\n",
+            c.r[15], vcpu_cpsr(v, &c), c.r[13]);
+    dev_set_core(0);
+    g_cur = &c;
+    for (;;) {
+        struct interp_run run;
+        int rc;
+
+        cpu_refresh_guest_time();
+        plat_timers_tick_fast(cpu_guest_time_us_cached());
+        if (cpu_int_ready()) deliver_irq(&c);
+        if (plat_sleeping()) {
+            if (!sleep_until_irq(&c)) continue;
+            deliver_irq(&c);
+            continue;
+        }
+        memset(&run, 0, sizeof run);
+        run.budget = 4096;
+        rc = interp_run(&g_vcpu, &c, &g_env, &run);
+        insns += run.n;
+        g_n_interp += run.n;
+        if (rc == INTERP_STOP && pv_emulate(&g_vcpu, &c, &g_bus)) continue;
+        if (rc == INTERP_STOP) {
+            fprintf(stderr, "cpu: cannot interpret %08x at pc %08x (%s)\n",
+                    (unsigned)0, c.r[15], (c.cpsr & ARM_CPSR_T) ? "Thumb" : "no model");
+            failed = 1;
+            break;
+        }
+        if (rc == INTERP_ERROR) {
+            if (mach_probe_hit(c.r[15], c.r[14])) continue;
+            fatal("instruction cannot execute", &c, 0, c.r[15]);
+        }
+        cpu_credit_and_refresh();
+        periodic(&c, 0);
+        mach_take_reset(&c, &g_vcpu);
+        /* The headless gate stops at the first present: the frame is already
+         * in the pipe, and the guest would otherwise idle at its WFI forever. */
+        if (getenv("VPOD_EXIT_AFTER_FRAME") && g_frame_presented) {
+            fprintf(stderr, "cpu: first frame presented at %llu instructions\n",
+                    (unsigned long long)insns);
+            break;
+        }
+        if (max_insns && insns >= max_insns) {
+            fprintf(stderr, "cpu: instruction limit %llu reached\n", (unsigned long long)insns);
+            break;
+        }
+    }
+    mach_disk_sync();
+    exit(failed);
+}
+#endif

@@ -10,7 +10,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/time.h>
+#if defined(__arm__)
 #include <ucontext.h>
+#endif
 
 #define BINS        (1u << 17)          /* 4-byte bins: 512 KB of runner code */
 #define PERIOD_US   500
@@ -30,6 +32,7 @@ static int is_guest_pc(uint32_t pc) {
            (pc >= GUEST_IRAM_BASE && pc < GUEST_IRAM_BASE + GUEST_IRAM_SIZE) || (pc >> 28) == 0x9;
 }
 
+#if defined(__arm__)
 static void on_prof(int sig, siginfo_t *si, void *vctx) {
     ucontext_t *uc = vctx;
     uint32_t pc = (uint32_t)uc->uc_mcontext.arm_pc, base = (uint32_t)(uintptr_t)__executable_start;
@@ -45,6 +48,7 @@ static void on_prof(int sig, siginfo_t *si, void *vctx) {
         g_other_n[k]++;
     }
 }
+#endif
 
 void hostprof_jit_range(uint32_t lo, uint32_t hi) {
     g_jit_lo = lo;
@@ -52,6 +56,9 @@ void hostprof_jit_range(uint32_t lo, uint32_t hi) {
 }
 
 void hostprof_start(void) {
+#if !defined(__arm__)
+    return;                         /* no ARM pc to sample in the host build */
+#else
     struct sigaction sa;
     char line[256];
     FILE *maps = fopen("/proc/self/maps", "r");         /* to name the "other" addresses */
@@ -69,6 +76,7 @@ void hostprof_start(void) {
     sigaction(SIGPROF, &sa, NULL);
     setitimer(ITIMER_PROF, &it, NULL);
     g_on = 1;
+#endif
 }
 
 void hostprof_print(void) {

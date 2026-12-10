@@ -143,6 +143,28 @@ wait "$writer" || true
 [ "$rc" = 1 ] || fail "a truncated frame exited $rc, expected 1"
 grep -q "truncated" "$tmp/trunc.out" || fail "the truncation refusal has no reason"
 
+# ---- a pipe the writer creates later is awaited, not a hard error --------
+python3 - "$tmp/later.fifo" <<'PY' &
+import os, struct, sys, time
+path = sys.argv[1]
+time.sleep(0.4)                         # the reader starts first
+os.mkfifo(path, 0o666)
+fd = os.open(path, os.O_WRONLY)
+w, h = 320, 240
+pixels = bytearray(w * h * 2)
+for i in range(w * h):
+    v = ((i * 37) & 0x1f) << 11 | ((i * 11) & 0x3f) << 5 | (i & 0x1f)
+    pixels[2 * i] = v & 0xff
+    pixels[2 * i + 1] = v >> 8
+os.write(fd, struct.pack("<IHHI4x", 0x31465049, w, h, 1) + pixels)
+os.close(fd)
+PY
+writer=$!
+"$tool" read "$tmp/later.fifo" --frames 1 --timeout 5 \
+    > "$tmp/later.out" 2>&1 || fail "a pipe created by its writer was not awaited"
+wait "$writer"
+grep -q "1 frames" "$tmp/later.out" || fail "the late pipe delivered no frame"
+
 # ---- no writer is a timeout, not an empty success ------------------------
 mkfifo "$tmp/idle.fifo"
 set +e

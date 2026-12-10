@@ -407,8 +407,8 @@ static void note_unmapped(uint32_t addr, int is_write, uint32_t val) {
     static uint32_t page_hits = 0;
     if (page_hits < 64 || s5l.trace) {
         page_hits++;
-        fprintf(stderr, "s5l8702: unmapped %s 0x%08x (page 0x%08x) val=0x%08x\n",
-                is_write ? "write" : "read", addr, page, val);
+        fprintf(stderr, "s5l8702: unmapped %s 0x%08x (page 0x%08x) val=0x%08x pc 0x%08x\n",
+                is_write ? "write" : "read", addr, page, val, dev_access_pc());
     }
 }
 
@@ -487,12 +487,16 @@ int s5l8702_detect_at_startup(const char *image_path) {
     return 0;
 }
 
-void s5l8702_guest_ranges(const uint32_t **starts, const uint32_t **ends, size_t *count) {
-    static uint32_t s_starts[7], s_ends[7];
+uint32_t s5l8702_dram_bytes(void) {
     uint32_t ram_mb = read_env_u32("VPOD_CLASSIC_RAM_MB", S5L_DRAM_DEFAULT_MB);
     if (ram_mb < 32u) ram_mb = 32u;
     if (ram_mb > S5L_DRAM_MAX_MB) ram_mb = S5L_DRAM_MAX_MB;
-    uint32_t ram_sz = ram_mb << 20;
+    return ram_mb << 20;
+}
+
+void s5l8702_guest_ranges(const uint32_t **starts, const uint32_t **ends, size_t *count) {
+    static uint32_t s_starts[7], s_ends[7];
+    uint32_t ram_sz = s5l8702_dram_bytes();
 
     s_starts[0] = 0x00000000u;           s_ends[0] = S5L_IRAM_SIZE;
     s_starts[1] = S5L_DRAM_BASE;         s_ends[1] = S5L_DRAM_BASE + ram_sz;
@@ -518,11 +522,8 @@ static int map_fixed(uint32_t va, uint32_t size, int fd, off_t off, const char *
 }
 
 int s5l8702_init_memory(int *page0_mapped) {
-    uint32_t ram_mb = read_env_u32("VPOD_CLASSIC_RAM_MB", S5L_DRAM_DEFAULT_MB);
-    if (ram_mb < 32u) ram_mb = 32u;
-    if (ram_mb > S5L_DRAM_MAX_MB) ram_mb = S5L_DRAM_MAX_MB;
-
-    s5l.dram_size = ram_mb << 20;
+    s5l.dram_size = s5l8702_dram_bytes();
+    uint32_t ram_mb = s5l.dram_size >> 20;      /* the two log lines below name it */
     s5l.dram_fd = create_mem_fd("s5l_dram", s5l.dram_size);
     s5l.iram_fd = create_mem_fd("s5l_iram", S5L_IRAM_SIZE);
     s5l.nor = calloc(1, S5L_NOR_SIZE);
@@ -547,8 +548,16 @@ int s5l8702_init_memory(int *page0_mapped) {
         fprintf(stderr, "s5l8702: page 0 IRAM mapped natively (%u MB DRAM)\n", ram_mb);
     } else {
         s5l.page0_mapped = 0;
-        if (map_fixed(PAGE0_END, S5L_IRAM_SIZE - PAGE0_END, s5l.iram_fd, PAGE0_END, "IRAM0_HI") < 0)
+        if (map_fixed(PAGE0_END, S5L_IRAM_SIZE - PAGE0_END, s5l.iram_fd, PAGE0_END, "IRAM0_HI") < 0) {
+#if defined(__arm__)
             return -1;
+#else
+            /* The host interpreter fetches IRAM through s5l8702_ram_ptr(); it
+             * needs no fixed mapping above page 0 either. */
+            fprintf(stderr, "s5l8702: host build cannot map IRAM at 0x2000 (%s); the interpreter uses the backing store\n",
+                    strerror(errno));
+#endif
+        }
         fprintf(stderr, "s5l8702: page 0 not mappable (%s); page 0 runs interpreted (%u MB DRAM)\n",
                 strerror(errno), ram_mb);
     }
@@ -568,8 +577,12 @@ void s5l8702_update_direct(uint8_t *direct, int page0_mapped) {
     /* IRAM [0x2000, 0x40000) is always mmap'd at VA 0x2000..0x3ffff even when
      * mmap_min_addr denies page 0 (< 0x2000). Mark the whole 256 KiB IRAM window
      * direct; jit.c (is_direct/emit_check) and interp.c (is_direct) separately
-     * guard [0, PAGE0_END) whenever page 0 is not mapped. */
+     * guard [0, PAGE0_END) whenever page 0 is not mapped. The host interpreter
+     * has no fixed mapping there at all: its accesses go through the backing
+     * store, so no block is direct. */
+#if defined(__arm__)
     mark_direct(direct, 0x0u, S5L_IRAM_SIZE);
+#endif
     mark_direct(direct, S5L_DRAM_BASE, s5l.dram_size);
     mark_direct(direct, S5L_DRAM_UNCACHED48, s5l.dram_size);
     mark_direct(direct, S5L_DRAM_UNCACHED88, s5l.dram_size);

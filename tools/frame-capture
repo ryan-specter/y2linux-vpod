@@ -91,7 +91,10 @@ def open_fifo(path: str, timeout: float) -> int:
         try:
             return os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         except OSError as exc:
-            if exc.errno != errno.ENXIO:
+            # ENXIO: the pipe exists but no writer has opened it yet. ENOENT:
+            # the writer makes the pipe at its first frame, so the reader waits
+            # for it rather than requiring the caller to create it first.
+            if exc.errno not in (errno.ENXIO, errno.ENOENT):
                 fail(f"{path}: {exc.strerror}")
             if time.monotonic() >= deadline:
                 fail(f"no writer on {path} within {timeout:g}s")

@@ -43,6 +43,11 @@ int  s5l8702_detect_at_startup(const char *image_path);
  * or IRAM window (used by main.c host mapping conflict check). */
 void s5l8702_guest_ranges(const uint32_t **starts, const uint32_t **ends, size_t *count);
 
+/* The DRAM size the machine is told to have, from VPOD_CLASSIC_RAM_MB with the
+ * clamps the mapping applies. Safe before s5l8702_init_memory, so a diagnostic
+ * that runs early reads the configured size and not a constant. */
+uint32_t s5l8702_dram_bytes(void);
+
 /* Allocate backing memfds and mmap all S5L8702 DRAM + IRAM + alias regions.
  * Sets *page0_mapped to 1 if VA 0..0x2000 was mappable, else 0. Returns 0 on success. */
 int  s5l8702_init_memory(int *page0_mapped);

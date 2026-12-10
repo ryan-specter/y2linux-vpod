@@ -6,6 +6,12 @@ must be removed before the rest can be trusted, and the order of the remaining
 work. Every milestone has a check that produces a file or a measured number.
 A stage name is not a check.
 
+**M0 and M1 are closed on 2026-12-10.** `tools/test-classic-ui` builds the
+production `s5l8702.c` + `machine.c` machine for the host, boots the shipped
+`reprise.body` headless, and captures its first drawn screen from
+`frames.fifo`. The measured result is in the M0 milestone below and the frame is
+`docs/evidence/classic-ui-host/frame-0001.png`.
+
 The target is a real Classic firmware running its own UI in vPod on the Y2:
 its own frames on the panel, its own volume and brightness controls reaching
 the hardware, its own audio path producing sound, and its own USB stack visible
@@ -19,7 +25,7 @@ There are two Classic machines in the tree.
 | Path | Role | What it has | What it lacks |
 |---|---|---|---|
 | `firmware/runner/classic.c` | standalone CLI, built by `tools/test-vpod-classic.sh` | ATA, panel command port, USB DWC2, PMU/I2C, wheel register file | the DISP compositor, `frameout`, the codec/backlight event path, the production task/front-end integration |
-| `firmware/runner/s5l8702.c` | production machine, built into `runner-y2` and selected by `machine.c` | DISP 2D compositor, LCD/DMAC path, frame pipe, CS42L55 codec, PMU backlight, I2S/DMAC audio, USB | a host test that exercises it |
+| `firmware/runner/s5l8702.c` | production machine, built into `runner-y2` and selected by `machine.c` | DISP 2D compositor, LCD/DMAC path, frame pipe, CS42L55 codec, PMU backlight, I2S/DMAC audio, USB | nothing for UI evidence since M0 added its host gate |
 
 `tools/test-vpod-classic.sh` measures the first. The player runs the second.
 The familiar result, "the app stage is reached and only 3 panel commands are
@@ -28,7 +34,9 @@ machine behaves the same way, and it cannot be used to judge the player.
 
 This is the defect: the test gate and the product are different programs. Any
 UI, cadence, volume or audio claim made through `classic.c` would be a claim
-about a model the owner does not run.
+about a model the owner does not run. M0 closes the UI evidence gap with a host
+gate on the production machine; `classic.c` is now a boot-trace tool only and is
+not used for any frame in this plan.
 
 **Decision:** the production machine is the only Classic machine. `classic.c`
 either becomes a thin host front end over the same machine or it is deleted.
@@ -45,15 +53,15 @@ the production machine headlessly and captures its real frame pipe.
 | Storage | ATA sector-boundary interrupt, 328 of 328 sectors matched, partition scan and `find_image` return 0, `disk live` witness | measured |
 | Image build | `tools/make-firmware-disk.py` writes the 4096-byte layout, firmware block 63, data volume LBA 187048; the LUN reports tag FAT32 | measured |
 | Game library | `podium-games install DIR` and `make-firmware-disk.py --games DIR` carry `Games_RO` and `IC-Info.sidb`; the guest's own FairPlay decrypts | implemented, no launch |
-| Production display | `s5l8702.c` `disp_compose()` reads five layer descriptors, blends RGB565/ARGB1555/ARGB4444/ARGB8888, and `s5l8702_frame_poll()` sends 320x240 frames through `frameout` | implemented, not measured on the retail UI |
+| Production display | `s5l8702.c` `disp_compose()` reads five layer descriptors, blends RGB565/ARGB1555/ARGB4444/ARGB8888, and `s5l8702_frame_poll()` sends 320x240 frames through `frameout` | measured: `tools/test-classic-ui` captured the retail Language screen (320x240, 339 sampled / 406 exact colours) |
 | Front end | `podium-emulator.c` reads the frame pipe, applies volume and backlight events to ALSA and sysfs, and plays the guest's PCM | implemented, not measured end to end |
 | Rockbox USB | `05ac:1261`, 172 descriptor bytes, 11 of 11 host requests, 16 of 16 sectors | measured |
 | Retail USB | 0 of 11 host requests; the guest never claims the OTG core | open |
 | Classic performance | 96 MB DRAM is accepted and ends at 0x0E000000, 16 MB below `PV_BASE` 0x0F000000; Classic PV stubs exist in `pv.c` and are statically verified, but have never run | open |
-| Frame evidence | `tools/frame-capture` now reads the frame pipe, times each frame and rejects a blank image; self-test passes | implemented |
+| Frame evidence | `tools/frame-capture` reads the frame pipe, times each frame and rejects a blank image; its self-test and the production UI gate both pass in `tools/test-all` | measured |
 
-The production display path has never been shown to compose a real Classic UI
-frame. That is the gap this plan closes first.
+The production display path now composes a real Classic UI frame from the
+shipped body. The gap this plan closed first is closed; the numbers are below.
 
 ## 3. Target architecture
 
@@ -93,16 +101,68 @@ Y2 or a host build with the same machine files), captures at least one frame
 through `frames.fifo` with `tools/frame-capture`, and reports the frame's
 colour count and arrival time. It must fail on a blank frame.
 
+**Done 2026-12-10.** The single command is:
+
+```
+tools/test-classic-ui
+```
+
+It needs the shipped Classic artifacts the other Classic host tests use
+(`firmware/.cache/classic/qemu/reprise.body`, `Firmware-38.9.0.5` and
+`classic-disk.img`); without them it prints `SKIP` and exits 0, because those
+files are not in the repository. With them, a missing frame is a failure.
+
+It compiles `firmware/runner/s5l8702.c` + `machine.c` and the rest of the
+runner-y2 source list for the host, builds the firmware disk with
+`tools/make-firmware-disk.py`, starts `tools/frame-capture read` on the
+`frames.fifo` named by `RUNNER_TMP`, boots `reprise.body` headless, and stops the
+first time the production machine presents. It exits non-zero on a capture
+timeout, a blank frame below 64 colours, or a runner that does not stop cleanly.
+`firmware/poc/tests/test-classic-ui.sh` delegates to it, so `tools/test-all`
+discovers and gates it.
+
+Measured run, 2026-12-10:
+
+- one 320x240 frame, sequence 1, **339 distinct sampled colours** (406 exact
+distinct RGB colours in the saved PPM), against the 64-colour UI floor;
+- first present after **about 843 M interpreted guest instructions** (843,154,804
+  in the evidence run; 843,264,823 in the re-run), about 13 s wall time on the
+  host for the full build-and-capture command;
+- a backlight state event (`FRAMEOUT_EVENT_BACKLIGHT = 13`) precedes the frame;
+- the frame is the Classic **Language / Welcome screen** (title `Language`,
+  English row highlighted, `Welcome` / `Bienvenue` / `欢迎`), not a fill and not
+  a host-drawn screen;
+- after the present the guest idles at its WFI loop, which is why the gate stops
+  at the first frame rather than at an instruction budget.
+
+The gate passes under `tools/test-all --device off --build never --only
+classic-ui` (13.8 s in the final run) next to `test-frame-capture` (1.6 s); both
+are discovered from `firmware/poc/tests/`.
+
+Why this body paints and the earlier runs did not: the OS mounts resource volume
+4 (`rsrc`) from the firmware partition before it builds the font registry. A disk
+whose first MBR slot does not hold `Firmware-38.9.0.5` at the guest's 4096-byte
+block 63 leaves that registry empty, and the font lookup then calls a null face
+and reaches the guest's own panic at pc `0x0817B444`. With the firmware disk this
+test builds, the guest reads the data volume, mounts `IPODRESOURC`, and paints;
+the panic path is not entered. This is a disk handoff, not a firmware patch.
+
+Evidence: `docs/evidence/classic-ui-host/frame-0001.png` (md5 in that folder's
+README) and `frames.json` beside it.
+
 Tasks:
 
-1. Add a host build of `s5l8702.c` + `machine.c` with a null/ file HAL, or run
-   the test on the Y2 over SSH inside `tools/e2e-guest`.
-2. Point `tools/test-vpod-classic.sh` at that path for UI claims; keep the
-   standalone `classic.c` only as a boot-trace tool until it is removed.
-3. Make the test's first assertion the frame, not a stage PC.
+1. Host build of `s5l8702.c` + `machine.c`: done. `cpu.c` keeps its ARM signal
+   path under `__arm__` and adds an interpreter-only host `cpu_run` for x86;
+   the machine and devices are the same objects in both builds.
+2. `tools/test-vpod-classic.sh` still boots the standalone `classic.c` as a
+   boot-trace tool; it is no longer a UI evidence path. No UI claim uses it.
+3. The gate's first assertion is the frame: `frame-capture` fails before any
+   stage check, and the only pass condition is a non-blank frame at the floor.
 
-Risk: `machine.c` carries player-only ALSA/DRM code; the host build needs a
-small HAL seam, not a second machine.
+Risk closed: the host build needed no second machine and no player-only HAL
+seam. `machine.c`'s ALSA/DRM code is linked but not reached in this path; the
+frame goes through the production `frameout` pipe.
 
 ### M1 — the retail firmware's own first frame
 
@@ -123,6 +183,12 @@ Current evidence to start from: the standalone model reaches `find_image` and
 issues 3 panel commands; the production DISP path has never been measured with
 the retail body. The first job is to see whether the production path already
 paints and the harness was looking at the wrong machine.
+
+**Done 2026-12-10.** The production path does paint, and the earlier harness was
+looking at the wrong machine. The first frame is the Language / Welcome screen;
+the main menu still needs a key event (M3), and the first-frame capture above is
+the M1 measurement. The test prints the colour count (339 sampled, 406 exact)
+and the first 20 distinct colours; the arrival instruction is in the M0 result.
 
 ### M2 — steady cadence, not bursts
 
