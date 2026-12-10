@@ -6,3 +6,108 @@
 # Runner md5 0bc876b0dccd0483f6239d94a7ed6cb2. Every value change, no cap.
 # Samples print MBCS1 0x4b before OOCSTAT 0x12 and INT3 0x03.
 #
+s5l8702: pmu trace on (PMU_TRACE)
+pmu reset: 4b=03 12=e5 03=10
+usb bridge: the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver
+time: handlers 0 (0 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 0 read 0 write 0 link 0 validate 0 priv 0 cop 0 at 00000000 (asleep) native 0 presents 0
+pmu read 67 -> 00
+pmu read 68 -> 00
+pmu read 69 -> 00
+pmu read 6a -> 00
+pmu read 4b -> 03
+pmu read 12 -> e5
+pmu read 57 -> 83
+pmu read 55 -> ff
+pmu read 1a -> 6f
+time: handlers 5948 (1630 ms, of it asleep 137 ms, COP 0 ms, caught up 110 ms) jit: step 53467 read 52426 write 12971 link 9361 validate 156005 priv 106008 cop 0 at 00000000 (asleep) native 0 presents 0
+time: handlers 4216 (1683 ms, of it asleep 196 ms, COP 0 ms, caught up 69 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 28
+time: handlers 221 (1987 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2025 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 74 (2026 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 74 (2030 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2039 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+usb bridge: the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver
+time: handlers 71 (2050 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2026 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2031 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2031 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2031 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2032 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2033 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2035 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2031 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2034 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+usb bridge: no USBCMD.RUN from the guest 20 s after the cable; the computer cannot enumerate
+time: handlers 73 (2038 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+usb bridge: the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver
+time: handlers 66 (1990 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2032 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2035 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2031 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 75 (2029 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2033 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2032 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2030 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2029 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2023 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+usb bridge: no USBCMD.RUN from the guest 20 s after the cable; the computer cannot enumerate
+time: handlers 73 (2031 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 71 (1996 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+usb bridge: the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver
+time: handlers 69 (2030 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2027 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 75 (2024 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2026 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 74 (2027 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2026 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+pmu edge out: 4b=00 12=e1 03=10
+time: handlers 72 (2025 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2023 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2026 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2027 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+usb bridge: no USBCMD.RUN from the guest 20 s after the cable; the computer cannot enumerate
+time: handlers 72 (2046 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+usb bridge: the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver
+time: handlers 70 (2049 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2027 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2026 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2027 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2024 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+pmu edge in: 4b=03 12=e5 03=10
+time: handlers 73 (2025 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2025 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2034 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2025 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 74 (2026 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+usb bridge: no USBCMD.RUN from the guest 20 s after the cable; the computer cannot enumerate
+time: handlers 72 (2028 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2031 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+usb bridge: the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver
+time: handlers 67 (2000 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 76 (2023 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2026 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2027 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2029 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 75 (2029 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2031 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2035 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2033 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2030 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+usb bridge: no USBCMD.RUN from the guest 20 s after the cable; the computer cannot enumerate
+time: handlers 75 (2036 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 66 (1996 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+usb bridge: the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver
+time: handlers 72 (2033 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2020 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2024 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2025 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2023 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2026 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2025 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2025 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2026 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 72 (2023 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 73 (2047 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+usb bridge: the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver
+time: handlers 58 (2006 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
+time: handlers 65 (2046 ms, of it asleep 0 ms, COP 0 ms, caught up 0 ms) jit: step 76663 read 91639 write 23759 link 11951 validate 262478 priv 181508 cop 0 at 00000000 (asleep) native 0 presents 41
