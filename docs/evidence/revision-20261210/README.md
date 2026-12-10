@@ -138,6 +138,48 @@ shape must match what it expects when two packets are pending. The presenter
 and pane code are untouched; the captured pane frames and the 15.7 ms present
 cost in this folder are unchanged.
 
+## Scan-driven delivery, and the number that decides it (2026-12-10, third pass)
+
+The gesture now starts from the guest's own read of the controller: `wheel_pop()`
+produces exactly one packet per read, 4 ms apart, and nothing is ever queued.
+Build `c21e8f0da1e39de7dc26028d064015ea`.
+
+Accepted by `presents 10` and a visible menu. Then one probe press:
+
+```
+wheel: key e touch=0 queue=1 move=0
+wheel: emit c000001a pos=0 touch=1 queue=1     <- the anchor, produced by the read
+wheel: pop c000001a pos=0                     <- the guest read once, and stopped
+```
+
+The selection stayed on Music. The guest read **one** packet and did not come
+back for the next, so the detent never reached it.
+
+**The number that decides this mission.** The guest's wheel task reads the
+controller about 2.5 to 3 times a second in this emulator: 6 reads in the ~40 s
+of this run, 262 reads in ~100 s of the committed build. A row needs a full
+detent (8 ring units) to pass between two of those reads. At 2 units per packet
+that is **four guest reads per row**, so the fastest this guest can move is one
+row per ~1.4 s — while the proof presses arrive every 1.2 s.
+
+That single number explains both failure shapes seen so far, and they are the
+same fact from two sides:
+
+- queue the packets → the guest reads four at once and folds them into one
+  sample: presses are lost (committed build, 20 presses → 3 rows).
+- deliver one packet per read → nothing is lost and nothing folds, but the guest
+  needs four reads per row it cannot afford at this speed: the row does not move
+  inside the interval (this run).
+
+So the requirement "one row per press at 1.2 s with 2-unit packets" holds only if
+the guest polls the controller at least four times per 1.2 s, i.e. at least
+~3.3 times a second — right at the measured rate, with no margin. The next step
+is therefore about **guest read rate**, not packet shape: measure the interval
+between `wheel: pop` lines when the guest is idle versus scrolling, and find why
+its wheel task waits (a timer period, a task priority, or the emulator's own
+slice length). The scan-driven producer is written and builds clean; it is not in
+the tree because with the current rate it moves nothing.
+
 ## The gate, measured both ways (2026-12-10, second pass)
 
 Three builds, same board, same command, same guest, each judged by `presents`
