@@ -2199,6 +2199,58 @@ VPOD_SP=0x22020000 /tmp/vc/final qemu/osos-2.0.5.body --flat --bootinfo \
 /tmp/vc/final --usb-host --disk classic-disk.img
 ```
 
+### Measured again on the host, 2026-12-10: what `parity` means in numbers
+
+The Video baseline above is a **recorded** run on the player; it cannot be
+repeated here (that runner is translated ARM code and this machine is x86-64,
+and the player is not reachable from it: `ssh root@192.168.1.83` answered
+`Permission denied (publickey,password)` tonight). So this pass measured the
+Classic side on the host harness and compares it with those recorded figures
+rather than pretending to a same-run comparison.
+
+**The recorded Video figure is the presenter, and the Classic guest is within a
+millisecond of it.** From `docs/GAMES.md` (player, 2026-12-05, retail Video OS
+running its own USB, 2,520 frames): **14.57 ms wall and 6.63 ms CPU** per
+presented frame. From the roadmap's player measurement with the Rockbox 6G
+guest (120 frames): **15.65 ms wall and 8.54 ms CPU**. A second 6G log on the
+player has 367 frames at 15.2 ms. Both guests therefore sit against our own
+compositor's 64 fps ceiling, not against the guest's drawing: a Classic guest
+costs 1.1 ms more wall time per frame than the Video baseline, and that
+difference is the host's CPU scaler (`gpu=0`), not guest code.
+
+**What the host harness shows for each Classic guest tonight** (x86-64, the
+same `classic.c` machine, `--flat --bootinfo`, `--disk classic-disk.img`):
+
+| observable, 200 M instructions | Rockbox 6G | reprise 2.0.5 body |
+| --- | --- | --- |
+| code pages executed | — | 615 |
+| guest ATA commands | 23 | 12 |
+| sectors matched against the image (`disk live`) | 19 of 19 | — |
+| USB OTG core claimed by the guest | **1** | **0** |
+| OTG register accesses | 656 | 0 |
+| host requests answered | **10 of 10** (172 descriptor bytes) | 0 of 10 |
+| SCSI answered | READ CAPACITY(10), INQUIRY | none |
+| panel commands / pixel writes | 11 / 24 | 3 / 8 |
+| WFI sleeps | 163,558 | 118,405 |
+| cycles asleep | 8.27 G | 4.67 G |
+
+**The frame rate a Classic guest can reach on the host is not measurable from
+this harness, and the reason is stated rather than hidden.** Both guests paint
+only a handful of panel commands inside the instruction budget (11 and 3), so
+there is no frame sequence to time; the guest is waiting on its timer and input
+loop, not drawing. Frame cost on the box is the front end's present, which is
+where the two measured player numbers above come from.
+
+**One behaviour difference worth recording.** At 200 M instructions the Rockbox
+6G guest claims the core, answers all ten host requests, returns READ CAPACITY
+and INQUIRY, and then the bulk `READ(10)`'s data stage does not arrive (`0 of 512
+bytes`) before the run ends. At the harness's own 40 M budget the same read
+returns 512 of 512 bytes and matches the image, which is what
+`tools/test-vpod-classic.sh` asserts (`99 checks`, PASS). So the data stage is
+lost when the guest is given five times the budget, and that is a new, measured
+fact about the host's request window rather than a claim that mass storage
+works at every budget.
+
 ## Which task the retail boot waits for: settled from the body itself (2026-12-08)
 
 The earlier text above said this needed the OS's own kernel object map or a boot

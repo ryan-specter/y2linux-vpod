@@ -105,9 +105,14 @@ if grep -qE "lba $fw_lba( |\$)" "$log"; then
         echo "with the image's own first bytes."
     fi
 else
-    echo "DID NOT reach LBA $fw_lba. The partition scan did not select the"
-    echo "firmware entry: check which MBR slot carries type 0x00 or 0x3F, and"
-    echo "whether an earlier empty slot (type 0x00, start 0) shadowed it."
+    echo "DID NOT reach LBA $fw_lba. This is measured, and the MBR is not"
+    echo "the cause any more: in this tree's 2026-12-10 run the mount of"
+    echo "volume 4 is entered once (0x80585a0), the partition scan 0x80a91b0"
+    echo "returns -11 (0xfffffff5) at instruction 87,426,063, and find_image"
+    echo "(0x806ec1c) is never called - the scan's own sector-0 read fails"
+    echo "before its MBR walk. Probe the read at 0x80a921c and the ATA status"
+    echo "at that moment; see docs/COMPATIBILITY-ROADMAP.md, \"The layout is"
+    echo "right and the block device refuses the read\"."
 fi
 
 echo

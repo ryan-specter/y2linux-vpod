@@ -876,6 +876,76 @@ change the fix above; no presenter code was touched in that pass.
   convention named by decompile before any menu work, and it must stay optional:
   a firmware without that screen has to keep working.
 
+## The layout is right and the block device refuses the read (2026-12-10, measured)
+
+This is the first pass that **ran** the corrected disk instead of deriving it. It
+answers the open question above, and it moves the wall off the partition table.
+
+**The builder's output is what the parse asks for.**
+`python3 tools/make-firmware-disk.py /tmp/disk-f.img` writes 711,776 sectors and
+prints: firmware partition **block 63** (ATA LBA **504**), image directory block
+68 (ATA LBA 544), data volume block 23,436 (ATA LBA **187,488**). Read back with
+`od`, MBR slot 0 is `80 00 00 00 … 3f 00 00 00 4d 5b 00 00` — type byte **0x00**,
+start 63, size 23,373 — and slot 1 is type `0x0b`, start 23,436, size 65,536.
+That is exactly the shape `0x80a91b0` selects and `0x806ec1c` needs, so for the
+first time no run can fail for a layout reason.
+
+**What the guest did with it** (`qemu/reprise.body`, `--flat --bootinfo --disk
+/tmp/disk-f.img`, 200,000,000 instructions):
+
+| observable | value |
+| --- | --- |
+| code pages executed | 615 |
+| guest ATA commands | 12 |
+| sectors read | LBA 0 three times (8 and 64 sectors), then **LBA 187,488 twice** |
+| reads at LBA 504 (the firmware partition) | **none** |
+| panel commands / pixel writes | 3 / 8 |
+| USB window accesses | 0 |
+| font registry `0x089d4f2c` / head `0x089d4f34` | `1` / `0` (empty) |
+
+Two facts follow. The **data volume is now found where the table names it**: the
+stock image had the FAT32 volume at LBA 187,048 with no MBR entry pointing there
+and the guest probed 131,576; this run's volume sits at 187,488 and the guest
+reads 187,488. The storage half of the layout is therefore correct and measured,
+and the remaining reason a volume may not mount is not its address.
+
+**Why `find_image` still never runs — it is not the MBR walk.** `VPOD_COUNT_PC`
+over the same 200 M instructions:
+
+- `0x80585a0`, the volume-4 mount: **entered once**;
+- `0x80bba90`, its call into `find_image`: **0 entries**;
+- `0x806ec78`, `find_image`'s own read: **0 entries**;
+- so the branch at `0x80bba68` is taken: the partition scan returned an error.
+
+`VPOD_SAMPLE` names it. At `0x80bba68`, instruction 87,426,063, `r0 =
+0xfffffff5` (**-11**), the return of `0x80a91b0`. Sampling inside that function
+shows where the -11 is made: at `0x80a921c`, immediately after its first
+`dev->read(dev, lba 0, buf, 1)` (`0x80a921c`, `r0 = 0xfffffff5`, `lr =
+0x2200434c`), so the MBR walk at `0x80a923c` never executes and the `]ih[` test
+at `0x806ec94` is never reached.
+
+**So the correction to the earlier note is this: the disk is no longer the
+suspect, the block device is.** The layout the builder writes satisfies the
+decompiled parse; the scan fails on its own sector-0 read, before it looks at a
+single partition entry. The scan is entered (it is the only caller of that read,
+and its return value is what the mount sees), which is what no earlier run had
+shown.
+
+Open, and the next probe: **which device returns -11, and why.** The candidates
+are a read against a device object whose media is not marked ready (the OS parks
+its disk when it idles) and a transfer the layer completes without the flag the
+driver waits for. `0x8143484` is the vtable read the block cache uses, and its
+error map is documented instructions above it (`3 -> -28`, `10 -> -32`, `8 ->
+query status at +0x74`, `0x40 -> -10`), so the -11 is made either in the device
+layer below it or in the IRAM routine `lr` names. Instrument that address with
+`VPOD_SAMPLE` together with the ATA trace on the same run to see whether a
+command is issued at that moment at all: no command means the refusal is above
+ATA, a command means the completion
+is refused. Neither is yet measured.
+
+`tools/check-firmware-disk` is now executable and its failing verdict names this
+measurement instead of sending the next session back to the partition table.
+
 ## 3. From emulator to compatibility layer: the order of work
 
 The layer already does more than execute instructions: disk, USB device stack,

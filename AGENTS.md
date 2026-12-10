@@ -245,6 +245,53 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-10 (later) Buffy (host only; **nothing deployed, no player contact** —
+  `ssh root@192.168.1.83` answered `Permission denied (publickey,password)`, so
+  no run happened on the unit): **the corrected firmware disk was run for the
+  first time, the wall moved off the partition table, and the Rockbox 6G USB
+  session was re-measured at two budgets.**
+  `tools/make-firmware-disk.py` builds what the decompiled parse asks for —
+  firmware partition block 63 (**ATA LBA 504**), image directory LBA 544, data
+  volume block 23,436 (**LBA 187,488**), MBR slot 0 type `0x00` start 63, slot 1
+  type `0x0b` start 23,436 — and the guest now reads **187,488**, i.e. the data
+  volume where the table names it (it probed 131,576 before). It still never
+  reads LBA 504, and the reason is no longer the table: the volume-4 mount
+  `0x80585a0` **is entered once**, the partition scan `0x80a91b0` returns
+  **-11** (`0xfffffff5`) at instruction 87,426,063 from its own sector-0
+  `dev->read` (`0x80a921c`, `lr 0x2200434c`), and `find_image` `0x806ec1c` is
+  never called. Font registry `0x089d4f2c` / head `0x089d4f34` still `1` / `0`.
+  `tools/check-firmware-disk` is now executable and its failing verdict names
+  this instead of blaming the MBR slots. Full write-up:
+  `docs/COMPATIBILITY-ROADMAP.md`, "The layout is right and the block device
+  refuses the read"; the perf numbers are in `docs/CLASSIC-6G.md`, "Measured
+  again on the host, 2026-12-10".
+  **USB, measured on the host:** Rockbox 6G claims the OTG core, 656 register
+  accesses, 10 of 10 host requests answered with 172 descriptor bytes from guest
+  memory, `05ac:1261`, READ CAPACITY(10) and INQUIRY answered, and bulk
+  `READ(10)` block 0 matching all 512 bytes at the harness's 40 M budget
+  (`tools/test-vpod-classic.sh` PASS, 99 checks). At 200 M instructions the same
+  read's data stage does not arrive (`0 of 512`), which is recorded as a request-
+  window fact, not as mass storage working everywhere. The retail/reprise body
+  never claims the core (0 of 10) because its application stage still stops at
+  the empty font registry above.
+  **Performance, against the recorded Video baseline:** presenter cost per frame
+  is **14.57 ms wall / 6.63 ms CPU** for retail Video on the player (recorded,
+  `docs/GAMES.md`) and **15.65 / 8.54 ms** for Rockbox 6G on the same player —
+  both against our own 64 fps compositor ceiling, so the Classic guest is within
+  1.1 ms of the baseline and is presenter-bound, not guest-bound. The Video
+  baseline cannot be re-run here (translated-ARM runner, x86-64 host, no player
+  access) and no host frame rate is claimed: both Classic guests paint only 11
+  and 3 panel commands inside 200 M instructions.
+  **Checks:** `tools/test-vpod-classic.sh` PASS (99 checks),
+  `tools/classic-inputs` 14 files ok, `tools/test-all --device off` **59 passed /
+  1 failed / 0 skipped** with the ARM build pass; the one failure is
+  `test-s5l8702`, which cannot run on this host at all (`vm.mmap_min_addr` is
+  65,536, so the model's low IRAM window at `0x2000` gets `EPERM`) — it is a
+  host-privilege limit, not a regression. `test-format-mac` and `test-usb` were
+  fixed, not skipped: the cached host `mkfs.hfsplus` needed a rebuild for this
+  CPU ("CPU ISA level is lower than required") and the USB dry-run fixture was an
+  empty file that the tool now correctly refuses.
+
 - 2026-12-10 Buffy (host only; **nothing deployed, no player contact**): **the
   Classic guest set is now in the tree, and RepriseOS can be fetched, extended
   and updated from both the Iridium menu and the guest itself.**

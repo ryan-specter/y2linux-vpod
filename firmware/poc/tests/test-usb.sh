@@ -269,7 +269,8 @@ cmp "$real_dir/SysInfoExtended" "$tmp/realvol/iPod_Control/Device/SysInfoExtende
     || fail "the unit SysInfoExtended was not copied byte for byte"
 
 # Dry-run checks for podium-msc single-LUN (ipod), dual-LUN (disk), busy SD fallback, and guest.
-: > "$tmp/ipod.img"
+# A sized image, because the tool refuses to present a disk with no media.
+truncate -s 1M "$tmp/ipod.img"
 : > "$tmp/sd.dev"
 PODIUM_USB_DRYRUN=1 \
 PODIUM_IDENTITY_FILE="$tmp/id" PODIUM_GUEST_IDENTITY_FILE="$tmp/guest_id" \
