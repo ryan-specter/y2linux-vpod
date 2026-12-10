@@ -700,23 +700,32 @@ not of guest throughput — so it is the front end's compositing order, and the
 fix is to present only completed frames. It is worth doing independently of the
 JIT because it is cheap and it is what the eye notices first.
 
-### Also reported by the owner, investigated in code on 2026-12-10
+### Also reported by the owner, measured on the player 2026-12-10
 
-Recorded here so the next pass does not have to rediscover them.
-
-- **The lock (Hold) status does not display correctly** in RevisionOS. The chain
-  is complete in the tree on both sides, so the defect is not a missing link:
-  a power press returns the absolute byte (`podium-emulator.c`, `hal_power_pressed()`
-  returns `'L'`/`'U'`) and writes it to the runner (`runner_key(runtime, cmd)`,
-  line ~1999); the runner's key path passes every byte to `s5l8702_wheel_key()`,
-  which handles `'L'`, `'U'` and `'H'` by calling `s5l8702_set_hold()`. That
-  function models the whole switch: PMU INT6 latch at `0x85` bit 1, EIC pin 123
-  (group 3, reg 3, bit 3), GPIO `+0x1c4` bit 7, and PMU `0x87` bit 1 answered
-  active-low from `s5l.hold_on` on every read (`s5l8702.c`). **The next check is
-  a panel capture before and after one `'L'` while a guest runs**: if the guest's
-  own lock screen does not appear, the question is which register its reader
-  polls, and that names the missing model row. The older note that the Classic
-  equivalent "has not been located" is out of date.
+- **The lock (Hold) status does not display correctly.** Both ends of the path are
+  in the tree and the byte arrives: Power returns `'L'`/`'U'`
+  (`podium-emulator.c`, `hal_power_pressed()`) and `runner_key()` writes it to the
+  runner, whose key path reaches `s5l8702_set_hold()` through
+  `s5l8702_wheel_key()`. The model sets PMU `0x85` bit 1 (INT6), EIC pin 123,
+  GPIO `+0x1c4` bit 7, and answers `0x87` bit 1 active-low from `s5l.hold_on`.
+  **Measured on the player (Rockbox 6G guest, one `L` written to
+  `/data/podium/run/keys.fifo`): the guest still turned its wheel.**
+  Panel captures before and after show the selection moving with hold set
+  (`Shortcuts` → `Playlists` without `L`, `Playlists` → `Resume Playback` with
+  it), so the switch state does not reach the guest's input handling today.
+  `VPOD_TRACE=1` shows the guest reads `0x87` (and gets `0x02`, unheld) once at
+  boot, but the trace stops after 80 reads, so whether it polls again is not yet
+  known. The first hypothesis to test is the INT6 mask gate in
+  `s5l8702_set_hold()`: it raises the EIC pin only when PMU `0x86` bit 1 is clear,
+  so a guest that masks INT6 in the PMU gets no edge at all and can cache the old
+  state it read at boot.
+- **The presenter is a measured second speed limit.** With the Rockbox 6G guest
+  running, the front end logged `present: frames=120 gpu=0 avg_latency_us=15652
+  avg_cpu_us=8544`: every frame goes through the CPU scaler (a 15.7 ms floor,
+  8.5 ms of it CPU) and `gpu: CPU scaler default; PODIUM_GPU=1 selects the Lima
+  presenter` says the GPU path was never selected. A 64 fps ceiling is imposed by
+  our own compositor, on top of anything the guest does, and a full-frame copy
+  per present is also a candidate for the white/black pane flicker.
 - **Reuse the firmware's own on-screen keyboard for Wi-Fi passwords.** The retail
   and RevisionOS search screens already have a text entry the wheel drives; the
   ask is for the menus this project adds to those firmwares to call it instead of
