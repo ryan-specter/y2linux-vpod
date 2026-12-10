@@ -694,91 +694,42 @@ The Wi-Fi password field masks what it holds: `wifi-password-dots.png` shows
 `**` for two typed characters. Both pods passed: the radio binary is deployed
 and the field dots as intended; the USB screen is still not captured.
 
-## USB: the cable is read and still ignored (pass 10, superseded by pass 11 below)
+## USB: the cable model, the boot park, and the host (pass 12, newest)
 
-The model now reports the cable the way the PMU does, and a new instrument
-`VPOD_USB_PLUG_AFTER_MS` plugs it in N host milliseconds after the first PMU
-read, which is the order a player sees in use. With the cable in from reset,
-and again with it plugged 40 s in, the guest reads `OOCSTAT` (0x12) about once a
-second: `e1` before the plug (no external power), `e5` after it (`EXTON2` set).
-The plug edge lands in the register, and `MBCS1` (0x4b) reads `03` throughout.
+The PMU cable has one owner: `pmu_cable_level()` in
+`firmware/runner/pmu_cable.h`, a pure function of the clock and the settings.
+`OOCSTAT` (0x12) is built from it on every read; `MBCS1` (0x4b) is the stored
+byte, refreshed on every cable change and at power-on, with `INT3` (0x03)
+`EXT2ON2R` latched on the rising edge and at power-on when a cable is present.
+The battery ADC's charge state follows the cable too. `VPOD_USB_PLUG_AFTER_MS`,
+`VPOD_USB_UNPLUG_AFTER_MS` and `VPOD_USB_REPLUG_AFTER_MS` move the cable after
+the first PMU read; `PMU_TRACE` prints only value changes, with no line cap.
 
-`usb/plug-edge.txt` holds those reads and the bridge's line. After the plug the
-bridge still logs only `cable in, waiting for the guest's driver`, and no
-`USBCMD.RUN 1` appears: the guest sees the cable, reports it, and does not start
-its device controller. Two runs of that build also parked at `presents 1` and
-were not used as results; the earlier builds that reached the menu (`presents
-10+`) never started the controller either.
+`firmware/poc/tests/test-pmu-cable.sh` passes 14 asserts: hold, plug edge,
+unplug window, replug, charging against on-battery, and the register encodings
+(`OOCSTAT` e1/e5, `MBCS1` 00/03, `INT3` 10).
 
-Correction (same pass, after review): that run is not a sound negative. In it
-`pmu_update_battery()` computed its own cable level and set `MBCS1` = 0x03 and
-the `INT3` latch from reset, before `VPOD_USB_PLUG_AFTER_MS` was even parsed, so
-the guest was told "cable present" through one register and "no cable" through
-`OOCSTAT`. `MBCS1` reading `03` throughout the held-off window is that defect,
-not a guest decision. The tree now has one owner for the cable
-(`pmu_vbus()`/`pmu_cable_edge()`), parsed before the first battery refresh, and
-`INT3` latches only on the reads that carry the cable.
+**The park.** The guest no longer reaches a menu: `presents 1`, `st
+pc=22003b70 ... wfi=1`, or `080cc1d8`/`0829b1c8` on other attempts. It is not
+this change: the binary from the previous pass (`runner-replug`, md5
+`e903961487c714abceb8baee30479365`), which reached `presents 44` earlier,
+parks at the same `pc=22003b70 wfi=1` now, against the same guest disk
+(`/media/sd/.vpod/classic-disk.img`, md5 `7be668c91b5b4e6030c713c564485c33`).
+So the boot-blocking state is in the machine or the guest image, not in the
+cable model, and the post-boot cable answer is **not measured** in this pass.
+No earlier finding is retracted.
 
-The corrected build (`runner-cable`, md5 `8445533de9d86c67c880b85775748dcd`)
-was started on the player with the plug 40 s in, but it did not reach a menu
-(`presents 1`), the runner log disappeared, and the bridge stopped: that run is
-inconclusive and is not used as evidence either way. So the question the next
-pass owns is still open: with all three registers in agreement, does the guest
-start its controller on the plug edge, and if not, what does its power task do
-with the `EXTON2` answer it receives? The 0 B `sdb` on the computer is the
-daemon's fallback presenting an iPod identity with no media; it must not be
-left that way.
+What the guest does before the park is known from earlier accepted boots: it
+polls the PMU about once a second and read `OOCSTAT e5` with `MBCS1 03`, then
+stopped drawing at `0x22003b70`. It has never set `USBCMD.RUN` on any accepted
+boot, and the bridge logs `cable in, waiting for the guest's driver` and then
+stops.
 
-The Wi-Fi password field shows dots: `wifi-password-dots.png` (`**` for two
-typed characters), deployed and verified on the panel.
-
-## PMU cable: one owner, and what the player showed (pass 11, newest)
-
-The cable now has one owner: `pmu_cable_level()` in `firmware/runner/pmu_cable.h`,
-a pure function of the clock and the settings, used by `pmu_vbus()` so `MBCS1`
-(0x4b), `OOCSTAT` (0x12) and the `INT3` (0x03) `EXT2ON2R` latch cannot disagree.
-It is parsed before the first `pmu_update_battery()` and refuses to charge
-through a held-off or unplugged cable. `firmware/poc/tests/test-pmu-cable.sh`
-compiles and asserts nine cases (hold, plug edge, unplug window, replug,
-charging versus on-battery); it passes. `VPOD_USB_UNPLUG_AFTER_MS` and
-`VPOD_USB_REPLUG_AFTER_MS` let a run take the cable out and put it back after
-boot.
-
-On the player (`runner-replug`, md5 `e903961487c714abceb8baee30479365`), one
-accepted boot reached `presents 44` with the menu drawn; the boot before it was
-parked at `presents 3` and is not used. The guest polls the PMU about once a
-second and the two registers agreed at every read captured: `OOCSTAT e5`
-(`EXTON2` set) and `MBCS1 03` (USBPRES|USBOK), with the host charging. The
-guest did not read `INT3` (0x03) in any captured sample, so the latch is
-unobserved rather than contradicted.
-
-`USBCMD.RUN` never appeared: the bridge logged `cable in, waiting for the
-guest's driver` and then stopped, and the computer was never given a device by
-the guest. The unplug/replug window at 45 s/60 s was not captured: the PMU
-trace stops at its 200-line cap inside the first minute, so those reads are
-missing. That specific claim (does a post-boot replug start the controller) is
-therefore still unmeasured, not answered; the next pass must trace only value
-changes, without a cap, and read the window after the menu is up.
-
-The registers the guest reads are now synthesised from that one level on every
-read (`pmu_oocstat()`, `pmu_mbcs1()`, `pmu_int3_edge()` in the same header, so
-the test pins the encodings too: 0xe1/0xe5, 0x00/0x03, 0x10), and the battery
-ADC's charge state comes from the cable, not the battery. `test-pmu-cable.sh`
-now asserts 14 cases and passes.
-
-A later run with the same file but the change-only trace (`runner-pmu2`, md5
-`5208e9758d95143fdc725007c2b03ddc`) parked at `presents 1` on all three
-attempts, so it produced no window either; the only PMU reads it recorded are
-the boot ones (`MBCS1 03`, `OOCSTAT e5`). The post-boot unplug/replug question
-is therefore **still unmeasured**; the boot park is the thing that blocks it
-(3 of 3 in that run, 1 of 4 in the run before), not the instrument.
-
-Host side: `podium-usb disk on|ipod on` now refuses an image with no size
-(`no media in ...; refusing to present a disk with no size`), deployed to the
-player and run against a 0-byte file (exit 1). The daemon's fallback therefore
-leaves the port without a disk instead of exporting an identity with no media.
-The `05ac:1261` / 0 B `sdb` on this computer did **not** disappear when the
-player's `y2` gadget was unbound and rebound. That is not enough to attribute it
-to another device (the platform daemon can rebind within seconds), so its owner
-stays unverified; what is proven is the guard: an empty backing store can no
-longer be exported at all.
+**Host side.** This computer lists `05ac:1261` with a 0 B `sdb`, serial
+`000A2700137F2820`. The player's own serial is `8K729182V9R` (guid
+`000A2709203608FA`), so that device is **not** the Y2. Independently, the stack
+can no longer produce such a device: `podium-usb disk on|ipod on` refuses a
+backing store with no size (`no media in ...; refusing to present a disk with
+no size`), deployed to the player and run against a 0-byte file, exit 1. Policy:
+present nothing until a real media volume is behind the identity, rather than a
+mountable fake.

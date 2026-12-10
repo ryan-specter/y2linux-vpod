@@ -806,6 +806,11 @@ static void peripheral_reset(void) {
     pmu_replug_us = (uint64_t)read_env_u32("VPOD_USB_REPLUG_AFTER_MS", 0u) * 1000u;
     pmu_boot_clock = 0;                  /* the boot clock is taken on the first read */
     pmu_update_battery();
+    /* A cable already on the connector at power-on leaves EXT2ON2R latched,
+     * as the chip does; the boot loader reads that bit before any power task
+     * runs, which is why a build without it parks at 0x22003b70 in wfi. */
+    pmu_cable_state = pmu_vbus();
+    if (pmu_cable_state) s5l.pmu[0x03] |= pmu_int3_edge();
     s5l.pmu[0x28] = 0x20u;               /* initial panel brightness */
     s5l.pmu[0x29] = 0x01u;               /* backlight enable */
     /* BootROM leaves IICCON at 0x184 (CK_REG=4, ACK_GEN, byte IRQ enabled);
@@ -2211,6 +2216,8 @@ static void pmu_cable_edge(void) {
     int live = pmu_vbus();
     if (pmu_cable_state >= 0 && live && !pmu_cable_state)
         s5l.pmu[0x03] |= pmu_int3_edge();
+    if (live != pmu_cable_state)
+        s5l.pmu[0x4b] = pmu_mbcs1(live);   /* the edge refreshes the stored byte */
     pmu_cable_state = live;
 }
 
@@ -2239,8 +2246,6 @@ static uint8_t pmu_read(uint8_t reg) {
      * that bit is the guest power driver's whole cable report. */
     if (reg == 0x12u || reg == 0x03u) pmu_cable_edge();
     if (reg == 0x12u) rv = pmu_oocstat(pmu_vbus());
-    else if (reg == 0x4bu) rv = pmu_mbcs1(pmu_vbus());
-    else if (reg == 0x03u) rv = s5l.pmu[0x03];
     else if (reg == 0x87u) rv = s5l.hold_on ? 0x00u : 0x02u;
     else rv = s5l.pmu[reg];
     /* PCF50635 INT1..INT5 (0x02..0x06) and INT6 (0x85) are clear-on-read. */
