@@ -21,6 +21,13 @@ The sender keeps running after the menu closes, so local playback and the
 network stream continue together. Stopping the sender leaves local playback
 untouched.
 
+The page as it renders on the player's panel, before a receiver is chosen:
+status idle, the discovered `Living Room TV` listed with its protocol `dlna`.
+The frame is 480x360, a copy of the panel's own buffer rather than a photograph;
+the repository does not record which host took it (see the folder's README).
+
+![The Wireless audio page on the Y2 panel: Status idle, the Living Room TV DLNA receiver, Search for receivers, Stop sending, Done](evidence/panel-20261201/wireless-audio.png)
+
 ## Per-fork configuration
 
 The active foreground system is read from `/data/podium/mode` (or

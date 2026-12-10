@@ -26,10 +26,38 @@ not looked at.
 | `classic-qemu-20261207/` | The desktop Classic run's own screens: the Language screen, the main menu, the music menus and the library with three tracks. Not a player capture. |
 | `y2panel-20261205/` | Two panel captures from 2026-12-05: the Classic main menu, and the `Charging` screen the firmware shows on cable power. |
 | `y2panel-20261210/` | The panel capture of 2026-12-10: the Classic Settings list with `Appearance` selected, taken over Wi-Fi SSH while RepriseOS ran on the Y2. Kept from `/tmp` before the machine reset. |
+| `panel-20261201/` | The front end's **Wireless audio** page with `Status: idle` and the `Living Room TV` DLNA receiver. Found unnamed in the git-ignored build output and kept before the reset. |
 | `hang-20261207/` | The panel during the hang: what the front end showed while `presents` stayed at 0. |
 | `audio-*` | Microphone and headphone captures as `capture.wav` with the `report.txt` that measured them. |
 | `media-20261205-*`, `menu-20261206`, `video-20261207` | Front-end menu, photo, video and music screens from the UI passes. |
 | `use-*`, `setup*`, `media-sync-20261207` | Interactive and setup sessions, each with the run's own `result.txt`. |
+
+## Scratch and non-evidence, inventoried 2026-12-10
+
+Everything that looks like a picture but is not evidence, and where it lives, so
+the next reset does not need this search again:
+
+- **Killed-capture scratch.** `tools/panel-shot` writes a `.panel-shot.*` copy
+  beside its output and deletes it on success. Interrupted runs left 525 of them
+  in this tree (mostly in `docs/evidence/use-20261205-*`, which had the most
+  captures) and one in `/tmp` from the 2026-12-10 capture. They are git-ignored,
+  incomplete frames, and are not evidence.
+- **Application image mounts under `/tmp`.** `/tmp/.mount_*` are read-only
+  mount points of packaged applications while they run; the icons and wallpapers
+  inside them are that program's own assets, not this project's captures.
+- **Installed tool assets.** `firmware/.cache/` holds unpacked tools and Python
+  environments whose documentation and GUI kits ship their own images (a
+  disassembler's manual figures, a Qt control kit's icons). Not captures.
+- **Build output, logs and dumps.** `firmware/out/`, `logs/` and `/tmp/dumps/`
+  hold build products, run logs and desktop crash dumps. The one image that was
+  sitting in `firmware/out/` is a real panel frame and is now committed in
+  `panel-20261201/`, not left there.
+- **Ignored reference source trees in this workspace.** They carry their own
+  screenshots as part of their projects. They are inputs to the engineering and
+  are never this product's evidence, so none of their files are copied here.
+
+`/tmp` held exactly one capture outside those mounts on 2026-12-10,
+`reprise-y2-20261210.png`, and it is committed in `y2panel-20261210/`.
 
 ## Reading a capture honestly
 
