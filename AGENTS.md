@@ -1726,10 +1726,10 @@ traces if it still idles without a frame.
   library skip line with a fake `runner-y2` guest
   (`docs/evidence/setup20261207/library-skip.png`), the real installer's
   success ("Firefox is installed. Firefox is installed. Open it from the
-  desktop.", `firefox-ok.png`), and a 40-line fake installer's failure showing
+  desktop.", `docs/evidence/setup20261207/firefox-ok.png`), and a 40-line fake installer's failure showing
   only its actual last line ("The installer did not finish. network error:
-  could not reach the update server", `firefox-fail.png`/
-  `firefox-fail-long.png`). `tools/stage-real-mount` now resets the scratch
+  could not reach the update server", `docs/evidence/setup20261207/firefox-fail.png`/
+  `docs/evidence/setup20261207/firefox-fail-long.png`). `tools/stage-real-mount` now resets the scratch
   card before each of its three proofs (a re-staged card made the missing-node
   run answer "card is too small to split"), releases the stage's share mount
   and every stale inner loop before the check mount, and requires a **new**
@@ -1920,8 +1920,10 @@ traces if it still idles without a frame.
   through a fresh read-only volume mount, and the trace names the guest's
   read.** Row 4 (HQSE) gave the solid blue clip and row 1 (HQSC) the solid
   red one, captured in
-  `docs/evidence/video-20261207/selection-row{4-blue,1-red}2.png` with the
-  highlighted lists `selection-row{4,1}-list2.png`; the trace is
+  `docs/evidence/video-20261207/selection-row4-blue2.png` and
+  `docs/evidence/video-20261207/selection-row1-red2.png`, with the highlighted
+  lists `docs/evidence/video-20261207/selection-row4-list2.png` and
+  `docs/evidence/video-20261207/selection-row1-list2.png`; the trace is
   `selection-trace2.txt`. The host path came from a read-only mount of the
   data volume at `/mnt/ipod` (loop at the 16,777,216-byte offset): the
   player's own `/media/internal/music` share mount exists only while no iPod
@@ -1953,9 +1955,9 @@ traces if it still idles without a frame.
   decode waits up to 300 ms for that read (`video.c`) instead of starting the
   fallback on the select. One card with a red row 1 (F03/HQSC) and a blue row
   4 (F08/HQSE) played red for row 1 and blue for row 4 on the panel
-  (`docs/evidence/video-20261207/selection-row1-*.png`,
-  `selection-row4-*.png`); the trace is `selection-trace.txt`, and the earlier
-  race that played F17 red for row 4 is `selection-before-fallback.png`. One
+  (`docs/evidence/video-20261207/selection-row1-list.png`, `docs/evidence/video-20261207/selection-row1-list2.png`, `docs/evidence/video-20261207/selection-row1-play.png`, `docs/evidence/video-20261207/selection-row1-red2.png`,
+  `docs/evidence/video-20261207/selection-row4-blue2.png`, `docs/evidence/video-20261207/selection-row4-list.png`, `docs/evidence/video-20261207/selection-row4-list2.png`, `docs/evidence/video-20261207/selection-row4-play.png`); the trace is `selection-trace.txt`, and the earlier
+  race that played F17 red for row 4 is `docs/evidence/video-20261207/selection-before-fallback.png`. One
   owner now: `firmware/runner/media.{c,h}`; `dev_bcm.c`'s `g_mp_file` and
   `video.c`'s `g_guest`/`resolve()`/`find_movie()` are gone, `dev_ide.c` feeds
   the media on every disk read and `main.c` initializes it. Tests:
@@ -2025,22 +2027,22 @@ traces if it still idles without a frame.
   passed on the panel:** `Photos` now lists `Photo Library`, it drew a grid of
   the photos it lists, and Center on the first photo drew that photo
   full-screen (`docs/evidence/media-sync-20261207/panel-photo-library.png`,
-  `panel-photo-open.png`).
+  `docs/evidence/media-sync-20261207/panel-photo-open.png`).
 
 - 2026-12-07 01:31 Buffy (same session; lock released; no binary deployed):
   **Videos lists all 14 synced movies on a fresh guest; choosing one gives a
   black screen; the earlier freeze followed the photo viewer, not Videos.**
   Fresh guest, straight to `Videos`: the menu drew Video Playlists / Movies /
   Music Videos / Video Podcasts / Video Settings, and `Movies` listed 14 rows
-  (HQSC/HQSE) with movie icons (`panel-videos-only-open.png`,
-  `panel-videos-movies.png`). Center on the first movie gave a black panel
+  (HQSC/HQSE) with movie icons (`docs/evidence/media-sync-20261207/panel-videos-only-open.png`,
+  `docs/evidence/media-sync-20261207/panel-videos-movies.png`). Center on the first movie gave a black panel
   while `present:` kept advancing (120 -> 240) at 28% CPU, so the VideoCore
   handover has no picture; Menu returned to the Videos menu
-  (`panel-video-play.png`, `panel-video-exit.png`). The freeze happened only
+  (`docs/evidence/media-sync-20261207/panel-video-play.png`, `docs/evidence/media-sync-20261207/panel-video-exit.png`). The freeze happened only
   in the session that had opened a photo and returned to the menu: frames
-  stopped at 7320 and keys were ignored (`panel-videos-menu2.png`,
+  stopped at 7320 and keys were ignored (`docs/evidence/media-sync-20261207/panel-videos-menu2.png`,
   `frozen-frame.txt`), and a `S90conduit stop` + detached `start` recovered the
-  selector (`panel-recovered.png`). The simulated-cable switch used for the
+  selector (`docs/evidence/media-sync-20261207/panel-recovered.png`). The simulated-cable switch used for the
   isolation run was removed. **Not verified:** playback (no VideoCore
   application draws), any game (none was synced), music playback (141 tracks
   are listed but none was played), and the exact photo-viewer exit that
@@ -2055,8 +2057,8 @@ traces if it still idles without a frame.
   read-write, `iPod_Control/iTunes/iTunesDB` 21,056 B at 01:01 and 25,190 B at
   01:06, 39 files in `Music`, `Photos/`, `Videos/` and `Add-to-iPod/` empty, no
   `Games` or `Games_RO` yet. The sync in progress is **iOpenPod 2.1.4**'s: it
-  added `iOpenPodSysInfoAuthority`, `IC-Info.sidb`, `iOpenPod/volume-icon.png`
-  and a `.bak` set beside the library. By 01:10 it had moved the live iTunesDB
+  added `iOpenPodSysInfoAuthority`, `IC-Info.sidb`, its own volume-icon file
+  on the device and a `.bak` set beside the library. By 01:10 it had moved the live iTunesDB
   and play counts to `.bak` while it rewrote the library, so a library count
   taken mid-sync is meaningless (the volume held 796 MB). **The guest's
   `/data/podium/disk` is the mount point, not the volume:** while the Mac owns
@@ -4012,7 +4014,7 @@ traces if it still idles without a frame.
 - 2026-12-03 Freebuff (live on the Y2; lock `buffy fw-power-usb`): **the
   retail iPod OS boots in the vPod and its own USB is on the computer.**
   The panel shows the iPod's main menu (Music, Photos, Videos, Extras,
-  Settings, Shuffle Songs) with its battery cell (`/tmp/y2panel5.png`), and
+  Settings, Shuffle Songs) with its battery cell (`docs/evidence/y2panel-20261205/y2panel5.png`), and
   the computer lists `05ac:1209 Apple, Inc. iPod Video` from the guest's
   own USB stack, not the Linux disk-mode stand-in. The bridge now keeps
   the B-session valid when the computer stops driving its port (its probe
@@ -4038,7 +4040,9 @@ traces if it still idles without a frame.
   The power model reports OOCS bit 2 (USB power) only while the platform's
   source is the cable (`state == 'u'`) and never bit 3 (the 30-pin adapter
   input), so the retail firmware answers a USB cable with its Connected screen
-  instead of "FireWire connections are not supported" (`/tmp/y2panel3.png`).
+  instead of "FireWire connections are not supported" (the panel capture was
+  written to `/tmp` and did not survive; `docs/evidence/y2panel-20261205/y2panel5.png`
+  is the Connected-screen capture from the same day that is in the tree).
   The controller model no longer latches a `USBSTS` status the driver would
   spin on (the reset bit and the late connect's port change are gone; the
   driver enables the port-change interrupt after its init), and logs IRQ 20

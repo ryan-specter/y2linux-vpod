@@ -41,8 +41,8 @@ Music submenu **Cover Flow / Genius Mixes / Playlists / Artists / Albums /
 Compilations / Songs / Genres / Composers**; MENU returns to the same frame,
 twice in a row (frame 3 is pixel-identical to frame 1, frame 4 to frame 2).
 
-Saved as `qemu-ipod-classic-main/docs/evidence/reprise-main-menu.png` and
-`reprise-music-menu.png`.
+Saved as `../docs/evidence/classic-qemu-20261207/reprise-main-menu.png` and
+`../docs/evidence/classic-qemu-20261207/reprise-music-menu.png`.
 
 **One correction to something I nearly reported wrongly.** My first navigation
 run selected and came up in **Japanese**, which looked like "RevisionOS ignores

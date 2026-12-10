@@ -62,11 +62,11 @@ playlist.
 |---|---|---|---|
 | language | 75,463 | 405 | — |
 | main menu | 75,707 | 410 | — |
-| Música, panel «3 Songs» | 75,227 | 442 | `docs/evidence/reprise-music-3songs.png` |
-| Canciones, 1st row highlighted | 76,201 | 299 | `docs/evidence/reprise-songs-list-3-tracks.png` |
-| Canciones, 2nd row highlighted | 76,143 | 298 | `docs/evidence/reprise-songs-list-second-row.png` |
-| SELECT → loading note | 76,800 | 240 | `docs/evidence/reprise-song-select-splash.png` |
-| playback refused | 76,797 | 828 | `docs/evidence/reprise-playback-low-battery.png` |
+| Música, panel «3 Songs» | 75,227 | 442 | `../docs/evidence/classic-qemu-20261207/reprise-music-3songs.png` |
+| Canciones, 1st row highlighted | 76,201 | 299 | `../docs/evidence/classic-qemu-20261207/reprise-songs-list-3-tracks.png` |
+| Canciones, 2nd row highlighted | 76,143 | 298 | `../docs/evidence/classic-qemu-20261207/reprise-songs-list-second-row.png` |
+| SELECT → loading note | 76,800 | 240 | `../docs/evidence/classic-qemu-20261207/reprise-song-select-splash.png` |
+| playback refused | 76,797 | 828 | `../docs/evidence/classic-qemu-20261207/reprise-playback-low-battery.png` |
 
 ATA side (`ATALBA=1`): 168 reads inside the data partition, 22 distinct LBAs —
 boot sector, both FATs, root and `iPod_Control` directory clusters, and the

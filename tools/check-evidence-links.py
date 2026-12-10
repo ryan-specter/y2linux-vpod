@@ -1,34 +1,36 @@
 #!/usr/bin/env python3
-"""Resolve every image reference in the documentation the way GitHub does.
+"""Resolve every image reference in every markdown file in the tree the way
+GitHub does.
+
+The gate covers all of it: `git ls-tree -r HEAD` lists the markdown files, and
+every one of them is scanned, including `README.md`, `docs/`, `captures/`,
+`journal/`, `comms/`, `AGENTS.md` and any page added later. Nothing is excluded
+because of which folder it lives in.
 
 Strict by design: a reference must name a path that is relative to the directory
 of the file that contains it, and that path must exist in `git ls-tree -r HEAD`.
 There is no fallback that matches a bare file name somewhere else in the tree, so
 a wrong directory is reported instead of hidden.
 
-The scanned surface is the documentation a reader opens on GitHub: `README.md`,
-every `.md` under `docs/`, and every `.md` under `captures/`. `journal/` and
-`comms/` are append-only logs in which a file name is a citation in the text and
-not a link; they are reported separately by `--logs` and do not fail the check.
-
 What counts as a reference:
 
 * a markdown image target, `![alt](target)` or `![alt](<target>)`;
 * a markdown link whose target ends in an image extension, `[text](target)`;
-* an inline code span that names one image file, `` `target` ``, which is how the
-  evidence READMEs list their captures.
+* an inline code span that names one image file, `` `target` ``.
 
-Fenced blocks are skipped: a command example names paths the operator supplies
-and is not a link. A target may carry an optional `"title"` or `'title'`, may be
-wrapped in `<...>`, may carry a `#fragment` or query, and may be
-percent-encoded; all are removed before the path is resolved. Targets that are
-absolute URLs, start at the repository root (`/`), or point above it are
-reported, because GitHub renders them against a different base, and a glob
-(`*`, `{a,b}`) is reported because GitHub does not expand one.
+A fenced block is skipped: a command example names paths the operator supplies
+and is not a link. Inside a fenced block, a line that embeds an image with
+`![](...)` is still counted, because that does render as text an operator can
+follow.
 
-Usage: check-evidence-links.py [--all] [--logs]
-  --all    also print every resolved reference
-  --logs   also report journal/, comms/ and AGENTS.md, without failing on them
+A target may carry an optional `"title"` or `'title'`, may be wrapped in
+`<...>`, may carry a `#fragment` or a query, and may be percent-encoded; all are
+removed before the path is resolved, which is the order GitHub applies them in.
+Absolute URLs, paths starting at the repository root, paths that climb above it,
+and globs are reported, because GitHub renders none of them.
+
+Usage: check-evidence-links.py [--all]
+  --all   also print every resolved reference
 """
 
 import os
@@ -44,7 +46,6 @@ MD_IMAGE = re.compile(r"!\[[^\]]*\]\(\s*(<[^>]*>|[^\s)]+)(?:\s+[\"'][^\"']*[\"']
 MD_LINK = re.compile(r"(?<!!)\[[^\]]*\]\(\s*(<[^>]*>|[^\s)]+)(?:\s+[\"'][^\"']*[\"'])?\s*\)")
 CODE_SPAN = re.compile(r"`([^`\n]+)`")
 FENCE = re.compile(r"^\s*(```|~~~)")
-LOG_DIRS = ("journal/", "comms/")
 
 
 def git_paths():
@@ -53,15 +54,14 @@ def git_paths():
     return [line for line in out.stdout.splitlines() if line]
 
 
-def surface(paths):
-    """The documentation files the strict gate covers, and the logs it reports."""
-    docs = [p for p in paths
-            if p.endswith(".md") and (p == "README.md"
-                                      or p.startswith("docs/")
-                                      or p.startswith("captures/"))]
-    logs = [p for p in paths
-            if p.endswith(".md") and (p.startswith(LOG_DIRS) or p == "AGENTS.md")]
-    return docs, logs
+def group_of(path):
+    """The file group a reference is counted in, for the per-group report."""
+    if "/" not in path:
+        return "root"
+    head = path.split("/", 1)[0]
+    if head == "docs" and path.startswith("docs/evidence/"):
+        return "docs/evidence"
+    return head
 
 
 def strip_target(raw):
@@ -81,18 +81,17 @@ def references_in(path):
         if FENCE.match(line):
             in_fence = not in_fence
             continue
-        if in_fence:
-            continue
         found = []
         for pattern in (MD_IMAGE, MD_LINK):
             for match in pattern.finditer(line):
                 clean = strip_target(match.group(1))
                 if clean.lower().endswith(IMAGE_EXT):
                     found.append(clean)
-        for match in CODE_SPAN.finditer(line):
-            span = match.group(1).strip()
-            if IMAGE_PATH.fullmatch(span):
-                found.append(strip_target(span))
+        if not in_fence:
+            for match in CODE_SPAN.finditer(line):
+                span = match.group(1).strip()
+                if IMAGE_PATH.fullmatch(span):
+                    found.append(strip_target(span))
         for target in found:
             yield number, target
 
@@ -115,22 +114,23 @@ def classify(doc, target, tree):
 
 def main():
     show_all = "--all" in sys.argv[1:]
-    show_logs = "--logs" in sys.argv[1:]
     paths = git_paths()
     tree = set(paths)
-    docs, logs = surface(paths)
+    docs = [p for p in paths if p.endswith(".md")]
 
-    total = 0
+    per_group = {}
     resolved = []
     problems = []
     for doc in docs:
+        group = group_of(doc)
         for number, target in references_in(doc):
-            total += 1
+            per_group.setdefault(group, {"total": 0, "bad": 0})["total"] += 1
             status, path = classify(doc, target, tree)
             where = f"{doc}:{number}"
             if status == "OK":
                 resolved.append(f"OK       {path:<60} {where}")
             else:
+                per_group[group]["bad"] += 1
                 problems.append(f"{status:<8} {target:<60} {where}")
 
     if show_all:
@@ -138,8 +138,13 @@ def main():
             print(line)
     for line in problems:
         print(line)
-    print(f"\ndocumentation references {total}, resolved {len(resolved)}, "
-          f"unresolved {len(problems)}")
+
+    print(f"\nscanned {len(docs)} markdown files at HEAD")
+    for group in sorted(per_group):
+        counts = per_group[group]
+        print(f"  {group:<14} references {counts['total']:>4}  unresolved {counts['bad']:>3}")
+    total = sum(c["total"] for c in per_group.values())
+    print(f"\nreferences {total}, resolved {len(resolved)}, unresolved {len(problems)}")
 
     named = "\n".join(resolved)
     unnamed = [p for p in sorted(tree)
@@ -150,16 +155,6 @@ def main():
         print(f"\ntracked images no resolved reference names ({len(unnamed)}):")
         for path in unnamed:
             print(f"  {path}")
-
-    if show_logs:
-        log_problems = 0
-        for doc in logs:
-            for number, target in references_in(doc):
-                status, _path = classify(doc, target, tree)
-                if status != "OK":
-                    log_problems += 1
-        print(f"\nlogs (not gated): {len(logs)} files, {log_problems} names that are "
-              f"citations rather than links")
 
     print("\nVERDICT: clean" if not problems else f"\nVERDICT: {len(problems)} unresolved")
     return 1 if problems else 0

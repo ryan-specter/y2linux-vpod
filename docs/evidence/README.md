@@ -23,6 +23,8 @@ not looked at.
 | `classic-20261208/` | The Y2 panel on 2026-12-08: Rockbox 6G's own menu, the iPod Classic main menu and Music screen, Iridium front-end screens, and two photographs of the guest's `OS PANIC / DATA ABORT` screen. Read its `README.md` first; it separates guest pixels from front-end pixels. |
 | `chat-20261210/` | Every image that was still in the chat attachment store on 2026-12-10: two panel photographs, the third-party installer's screens, and desktop observations. The store does not survive a reset, so these copies are the record. |
 | `classic-20261207/` | Rockbox 6G and Reprise boot screens, the album/database screens and the 6G audio check. |
+| `classic-qemu-20261207/` | The desktop Classic run's own screens: the Language screen, the main menu, the music menus and the library with three tracks. Not a player capture. |
+| `y2panel-20261205/` | Two panel captures from 2026-12-05: the Classic main menu, and the `Charging` screen the firmware shows on cable power. |
 | `hang-20261207/` | The panel during the hang: what the front end showed while `presents` stayed at 0. |
 | `audio-*` | Microphone and headphone captures as `capture.wav` with the `report.txt` that measured them. |
 | `media-20261205-*`, `menu-20261206`, `video-20261207` | Front-end menu, photo, video and music screens from the UI passes. |
