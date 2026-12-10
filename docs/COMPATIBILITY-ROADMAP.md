@@ -197,11 +197,19 @@ guest probes LBA 131576 for a volume, and the media volume this project builds
 lives at 187048, so the guest reports no storage even when the volume is
 present and valid.
 
-What is still not known: where the volume-mount code gets 131576 from, and where
-it expects the firmware-directory record to live. Both are answered by one
-decompile of the callers of the ATA issue routine at `0x080b9d84`, which is now
-named in every trace line. Until that is done the panic stands, and an image
-patch would be a guess.
+A fourth run pins that address down: with the same content on a disk image
+doubled to 1,422,672 sectors, the guest still reads LBA 131576. The address is
+therefore parsed out of the disk's first 64 sectors (the region it reads before
+anything else) and not computed from the drive's size, and the only non-zero
+data in that region is this image's partition table. That also explains the
+second row: with no partition table there, the same parser gets nonsense and the
+guest's response is to erase.
+
+What is still not known: which field of the first 64 sectors it reads as that
+address, and where it expects the firmware-directory record to live. Both are
+answered by one decompile of the callers of the ATA issue routine at
+`0x080b9d84`, which is now named in every trace line. Until that is done the
+panic stands, and an image patch would be a guess.
 
 ## What blocks the pass, 2026-12-10
 
