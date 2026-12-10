@@ -309,3 +309,15 @@ faulting address is lost. **Fix:** `note_unmapped()` now writes
 run takes zero unmapped accesses and does not reproduce the panic; the deployed
 runner is a different build, so the new `DFAR` needs a deploy or a deliberate null
 dereference to be seen.
+
+### The fault state is stored, the CP15 readback is still zero (2026-12-10)
+
+`note_unmapped()` now prints what it stores, and the unit-test binary shows
+`s5l8702: fault state DFAR 0x3f000000 DFSR 0x00000005 (read)` - the fault address
+and status are correct. The same values read back through the guest's `MRC` path
+are still zero, with no `unhandled CP15` line, so the handler's read tail is the
+open defect (the encodings are settled: `0xEE060F10` is `c6,c0` into r0,
+`0xEE106F10` is `c0,c0` into r6). The abort test prints every value and fails on
+the readback, so it cannot pass silently. `s5l8702.c` hunks stay unstaged because
+the file carries another session's VPOD_USB_HOST work; the test file and these
+documents are committed.

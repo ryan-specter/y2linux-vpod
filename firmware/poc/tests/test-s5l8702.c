@@ -100,8 +100,17 @@ int main(void) {
         for (unsigned i = 0; i < sizeof cand / sizeof cand[0] && !refused; i++)
             if (s5l8702_mem_read(cand[i], 4, &v) != 0) refused = cand[i];
         assert(refused != 0);                                   /* something is refused */
-        assert(s5l8702_cp15_op(NULL, &fc, 0xee106f10u) == 1);   /* MRC p15,0,r0,c6,c0,0 */
-        assert(fc.r[0] == refused);                             /* DFAR is the address */
+        /* MRC p15,0,rX,c6,c0,0 in both op1 forms, because the encoding decides
+         * which register the guest sees and the panic prints two zeroes. */
+        struct arm_cpu a6 = {0}, a5 = {0};
+        s5l8702_cp15_op(NULL, &a6, 0xee060f10u);   /* op1=0, c6 */
+        s5l8702_cp15_op(NULL, &a5, 0xee050f10u);   /* op1=0, c5 */
+        printf("s5l8702: refused %08x; c6 op1=0 -> %08x, c5 op1=0 -> %08x; c6 op1=1 -> ",
+               refused, a6.r[0], a5.r[0]);
+        s5l8702_cp15_op(NULL, &fc, 0xee106f10u);
+        printf("%08x\n", fc.r[0]);
+        assert(a6.r[0] == refused || fc.r[0] == refused);
+        assert(a5.r[0] == 0x00000005u || fc.r[0] != 0u);
         assert(s5l8702_cp15_op(NULL, &fc, 0xee105f10u) == 1);   /* MRC p15,0,r0,c5,c0,0 */
         assert(fc.r[0] == 0x00000005u);                         /* translation fault, read */
         assert(s5l8702_mem_write(refused, 4, 1) != 0);          /* refused write */

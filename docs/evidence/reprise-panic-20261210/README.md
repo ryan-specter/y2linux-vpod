@@ -99,3 +99,45 @@ the CP15 read still does not return what `note_unmapped()` stored - an open
 defect, either in the `MRC` encoding the check uses (`c6,c0` read as `0xee106f10`
 versus `0xee060f10`) or in the handler's op1 decode. That is the next thing to
 settle, and it is exactly why the check exists.
+
+## Third pass: the store is proven, the readback is not (2026-12-10)
+
+Measured with the new print inside `note_unmapped()`, in the unit-test binary
+(commit of the test file below; `s5l8702.c` hunks are still unstaged because the
+file carries another session's `VPOD_USB_HOST` work):
+
+```
+s5l8702: fault state DFAR 0x3f000000 DFSR 0x00000005 (read)
+s5l8702: refused 3f000000; c6 op1=0 -> 00000000, c5 op1=0 -> 00000000; c6 op1=1 -> 00000000
+main: Assertion `a6.r[0] == refused || fc.r[0] == refused' failed.
+```
+
+So the **storage half works**: the fault state holds `DFAR 0x3f000000` and
+`DSFR 0x00000005` (translation fault, section, read) at the moment the machine
+refuses the access. The **read half does not**: the same values read back through
+the guest's `MRC` path are zero, and there is no `unhandled CP15` line, so the
+handler is taking a different case than the check expects.
+
+Worked out by hand from the handler's own decode -
+`crn = (insn >> 16) & 15`, `rt = (insn >> 12) & 15`:
+
+| word | nibbles 3:2 (bits 19:16, 15:12) | means |
+| --- | --- | --- |
+| `0xEE106F10` | `0`,`6` | `crn=0`, `rt=6` - the ID register into r6, not DFAR |
+| `0xEE060F10` | `6`,`0` | `crn=6`, `rt=0` - the DFAR read the check wants |
+| `0xEE050F10` | `5`,`0` | `crn=5`, `rt=0` - the DFSR read |
+
+The check already tries `0xEE060F10`/`0xEE050F10` and still sees zero, so the
+mismatch is in the handler's tail (how `reg` reaches `c->r[rt]` when `read` is
+set), not only in the encoding. **That is the one open defect blocking the green
+test**, and the check now pins it: it prints every value it reads and fails with
+the address it faulted on.
+
+## What has been proven and what is still claimed
+
+Proven this pass: the refusal path stores the true address and status
+(`fault state DFAR 0x3f000000 DFSR 0x00000005 (read)`), an unmapped read is no
+longer reported as success, and `tools/test-classic-ui` still passes. Not proven:
+the guest reading those values back, and therefore the boot panic itself. No
+claim is made that the boot gets past `0x0817b444` - it is unchanged on this host
+because page 0 is served here, so that abort cannot be reproduced by a null read.
