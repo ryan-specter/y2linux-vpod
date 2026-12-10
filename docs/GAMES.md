@@ -71,8 +71,11 @@ reads a real identity from `/data/podium/real-identity`,
 `/data/podium/apple-serial` and `/data/podium/firewire-guid`; the guest's USB
 descriptors and the OS both use it. Put the donor's serial and FireWire GUID in
 those files, copy `IC-Info.sidb` beside the games, and the guest's own
-decryption path is the one that runs. `tools/make-firmware-disk.py --games`
-does that copy. iTunes 10.7 is known to delete `IC-Info.sidb` on sync; keep a
+decryption path is the one that runs. On the player, the command
+`podium-usb serial set SERIAL` writes the serial and pins it, so a later
+profile change cannot have `serial heal` replace the number the auth file is
+bound to. `tools/make-firmware-disk.py --games` copies the library and the auth
+file. iTunes 10.7 is known to delete `IC-Info.sidb` on sync; keep a
 copy and restore it, or lock the file. The file is device data, not source:
 keep it out of the repository.
 
