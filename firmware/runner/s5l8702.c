@@ -2711,6 +2711,16 @@ static void ata_write(uint32_t off, uint32_t val) {
             s5l.ata_reg[0x38 / 4] = 0u;
             if (nsec > 0 && buf) {
                 uint8_t *dst = s5l8702_ram_ptr(buf, nsec * ATA_SECTOR_BYTES);
+                /* VPOD_STORE_DUMP prints every DMA transfer the guest makes, with
+                 * its LBA, length and the first bytes of the buffer on both sides,
+                 * so a read that returns no data is visible as bytes, not inferred. */
+                static int store_dump = -1;
+                if (store_dump < 0) store_dump = getenv("VPOD_STORE_DUMP") != NULL;
+                if (store_dump && dst)
+                    fprintf(stderr, "store %s lba %llu nsec %u buf %08x before %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                            is_write ? "wr" : "rd", (unsigned long long)s5l.ata_lba,
+                            (unsigned)nsec, (unsigned)buf, dst[0], dst[1], dst[2], dst[3],
+                            dst[4], dst[5], dst[6], dst[7]);
                 if (dst && is_write) {
                     s5l_ata_write(s5l.ata_lba, nsec, dst);
                     s5l.ata_dma_writes++;
@@ -2718,6 +2728,11 @@ static void ata_write(uint32_t off, uint32_t val) {
                     s5l_ata_read(s5l.ata_lba, nsec, dst);
                     s5l.ata_dma_reads++;
                 }
+                if (store_dump && dst)
+                    fprintf(stderr, "store %s lba %llu nsec %u after  %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                            is_write ? "wr" : "rd", (unsigned long long)s5l.ata_lba,
+                            (unsigned)nsec, dst[0], dst[1], dst[2], dst[3],
+                            dst[4], dst[5], dst[6], dst[7]);
                 if (dst) s5l.ata_reg[0x38 / 4] = nsec * ATA_SECTOR_BYTES; /* ATA_XFR_CNT */
                 s5l.ata_lba += nsec;
                 s5l.ata_nsec = (s5l.ata_nsec > nsec) ? (s5l.ata_nsec - nsec) : 0u;

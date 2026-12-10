@@ -248,3 +248,22 @@ corrected: `cc ... | head; echo $?` reported `head`'s status, so an earlier
 **Correction:** `firmware/runner/classic.c` and `tools/test-vpod-classic.sh` arrived
 in the working tree from a parallel session at 23:20 the same evening, after the
 check above; the gap is closed and the instruments can be extended here.
+
+### Every DMA transfer, printed from the storage layer (2026-12-10)
+
+New opt-in instrument `VPOD_STORE_DUMP=1` in `firmware/runner/s5l8702.c` prints
+each DMA transfer with LBA, sector count, buffer and the first eight bytes before
+and after. One run gives 902 lines. **The retail guest does read real image
+data**: LBA 187488 returns `eb 58 90 "mkfs.fat"` (the FAT32 boot sector), LBA 504
+returns `7b 7b 7e 7e` (the firmware partition), and the walk continues at 560,
+568, 576, 600, 648, 672, 888, 920, 928 and 1056.
+
+**Overturned:** "the image device returns an unfilled page and issues no device
+read" describes the duplicate model that peer commit `e007cfb` removed, not the
+retail firmware on the production machine. It is withdrawn for this machine.
+Also measured: `VPOD_ATA_TRACE` prints nothing while `ata=451/0` counts DMA
+transfers, so this guest never uses the PIO path.
+
+Still refused: `lba 0` is read twice and returns zeros, before and after. The run
+ends at its instruction budget, before the application stage. Details:
+`docs/evidence/reprise-boot-20261210/store-dump/README.md`.
