@@ -1,78 +1,202 @@
 #!/usr/bin/env python3
-"""Build a guest disk whose first 32 KiB is a real firmware directory block.
+"""Build a guest disk whose firmware partition satisfies the OS's own parse.
 
-Measured 2026-12-10 on the host runner. The layer's stock disk gives the guest
-no firmware directory, so its second read lands at LBA 131576 and the font
-lookup dead-ends. With a directory block that the parse accepts, the same guest
-reads a different address, which is what this script exists to move around.
+The firmware's resource volume (the one that carries `Resources/Fonts`) is
+reached through two routines in the OS body, both decompiled 2026-12-10 from
+the runtime image. This script writes the only disk layout they accept; the
+layout is derived from their instructions, not from a guess, so each rule below
+cites the address that enforces it.
 
-Layout (512-byte sectors):
+**Finding the firmware partition** (`0x80a91b0`, `find_firmware_partition`):
 
-    0..63        the first 32 KiB of qemu/Firmware-38.9.0.5: the ]ih[ header
-                 and the 40-byte directory at 0x5000 (rsrc/osos/aupd/hash)
-    65600..      the real FAT16 IPODRESOURC volume, copied byte for byte from
-                 that image at 0x6000, 80 MiB
-    229440..     the FAT32 data volume, copied from classic-disk.img at 187048
-    0            the MBR: entry 0 covers the header plus the resource volume,
-                 entry 1 covers the data volume, signature 0xaa55
+    reads sector 0, requires the 0xAA55 signature at offset 0x1FE, then walks
+    the four MBR entries in order and takes the FIRST whose type byte
+    (0x1C2 + 16*i) is 0x00 or 0x3F. Its start LBA is the 32-bit value at
+    0x1C6 + 16*i, its size the one at 0x1CA + 16*i.
 
-Note: sector 0 is the MBR, so the `]ih[` bytes at 0x100 do NOT survive. The
-directory at 0x5000 does. That is deliberate: it is the smallest change that
-moved the guest's second read (131576 -> 1311232).
+    Two consequences drive this layout. An *unused* MBR slot also has type
+    0x00 with start 0, so the firmware entry must occupy slot 0 or the scan
+    locks onto an empty slot and reports the firmware partition as starting at
+    sector 0. And the partition must not start at sector 0, because sector 0 is
+    the MBR and the header checked below would be overwritten by it.
+
+    When sector 0 holds "ER" instead the same routine parses an Apple Partition
+    Map and matches the partition whose uppercased type name is APPLE_MDFW,
+    which is the Mac-formatted path `podium-drive prepare-apm` already writes.
+
+**Finding an image inside it** (`0x806ec1c`, `find_image`):
+
+    reads ONE sector at the partition's start LBA and requires the word at
+    offset 0x100 of it to be `]ih[` (0x5B68695D); anything else returns error
+    32 before the directory is consulted at all. The word at 0x104 is the
+    directory's byte offset relative to the partition start and must be a whole
+    number of sectors. The directory is then read from
+
+        partition_start + offset_at_0x104 / 512 + 1
+
+    and holds up to 12 entries of 40 bytes:
+
+        +0x00  device tag, `!ATA` or `NAND`
+        +0x04  image type as a reversed four-character code (`crsr` = rsrc)
+        +0x08  image id (halfword)
+        +0x0C  image byte offset, relative to the partition start
+        +0x10  image length in bytes
+        +0x18  a size the caller takes >> 9
+
+    The image's start LBA handed back is `partition_start + offset/512 + 1`,
+    the same one-sector bias as the directory.
+
+Because every offset in the header and the directory is relative to the
+partition start, a genuine firmware image is self-consistent only when it is
+written **verbatim, in full, at the partition start**. Relocating the resource
+volume and rewriting the entries to point at it (what this script did before)
+cannot work: the header at 0x100 is clobbered by the MBR when the partition
+starts at sector 0, and the parse never reaches the entries.
+
+**The unit: the guest's blocks are 4096 bytes, not 512.** `find_image` divides
+the header's `0x104` by the block size the device reports through `vtable+0x2c`,
+and every LBA the guest hands the ATA layer is that block number. Two
+independent host runs pin the factor at 8:
+
+- the stock disk's MBR entry 1 is type `0x3F`, start 63, size 16384, and the
+  guest's one-block read lands at ATA LBA 131576 = (63 + 16384) x 8;
+- an earlier rebuild of this script put entry 0 at start 0 with 163904 sectors,
+  and the same read moved to ATA LBA 1311232 = 163904 x 8.
+
+Each of those reads is **8 ATA sectors** — one 4096-byte block. The same factor
+explains the media volume: its FAT32 boot sector sits at ATA LBA 187048, which
+is block 23381. So the MBR's LBA and size fields must be written in 4096-byte
+blocks, which is what this script does; writing them in 512-byte sectors (an
+earlier version of this file) puts every partition eight times too far in.
+
+Layout written (byte offsets are exact; ATA LBA = block x 8):
+
+    block 0        MBR; slot 0 = the firmware partition (type 0x00), slot 1 =
+                   the FAT32 data volume (type 0x0B); signature 0xAA55
+    block 63       Firmware-38.9.0.5 verbatim, so its own `]ih[` at image
+                   offset 0x100 lands at offset 0x100 of this block
+    after it       the FAT32 data volume, copied from classic-disk.img at ATA
+                   LBA 187048, on a block boundary so its MBR entry can name it
 
 Usage: python3 tools/make-firmware-disk.py OUT.img
+
+Not verified: no guest has been run against this layout. The check that would
+prove it is, from firmware/.cache/classic:
+
+    VPOD_SP=0x22020000 RUNNER --flat --bootinfo --disk OUT.img \
+        --max-insns 300000000 --servicemap
+
+and the pass condition is the registry global at 0x089d4f2c reporting a
+non-empty list head (`VPOD_DUMP_MEM`) instead of `flag 1, head 0`, with the
+disk trace showing a read at LBA 63 and then at the directory sector.
 """
 import struct
 import sys
 
-SEC = 512
+SEC = 512  # the unit the ATA model serves, and the unit of every trace line
+BLOCK = 4096  # the unit the guest's block layer uses; see the module docstring
+PER_BLOCK = BLOCK // SEC  # 8
+
 CACHE = "firmware/.cache/classic"
-RSRC_LBA = 65600
-RSRC_BYTES = 0x5000000
-DATA_LBA = RSRC_LBA + RSRC_BYTES // SEC
+
+# The firmware partition starts where a real iPod's does, counted in the
+# guest's own blocks. It must not be block 0: block 0 carries the MBR, and
+# `find_image` needs the `]ih[` header at offset 0x100 of the partition's first
+# block to survive.
+FW_BLOCK = 63
+
+# The data volume's FAT32 boot sector inside the stock image, and how much of
+# it to carry over. 524,288 sectors of 512 bytes is 256 MiB, which is the
+# volume the layer builds today.
+SRC_DATA_LBA = 187048
 DATA_SEC = 524288
-DIR = 0x5000
+
+MBR_TYPE_FIRMWARE = 0x00  # accepted by the scan at 0x80a9244, alongside 0x3F
+MBR_TYPE_FAT32_LBA = 0x0B
+IMAGE_MAGIC = 0x5B68695D  # ']ih[', compared at 0x806ec88
+
+
+def mbr_entry(boot, typ, start_block, block_count):
+    """Return one 16-byte MBR entry, with its addresses in guest blocks.
+
+    Only the fields the firmware reads are filled: the type byte at +4 and the
+    32-bit start and count at +8 and +12, both counted in 4096-byte blocks
+    because that is the unit the guest multiplies by 8 to reach the ATA layer.
+    The CHS fields stay zero; the scan at 0x80a9240 never looks at them.
+    """
+    entry = bytearray(16)
+    entry[0] = 0x80 if boot else 0x00
+    entry[4] = typ
+    struct.pack_into("<I", entry, 8, start_block)
+    struct.pack_into("<I", entry, 12, block_count)
+    return entry
 
 
 def main(out_path):
-    fw = open(f"{CACHE}/qemu/Firmware-38.9.0.5", "rb").read()
-    old = open(f"{CACHE}/classic-disk.img", "rb").read()
-    out = bytearray((DATA_LBA + DATA_SEC) * SEC)
+    with open(f"{CACHE}/qemu/Firmware-38.9.0.5", "rb") as handle:
+        firmware = handle.read()
+    with open(f"{CACHE}/classic-disk.img", "rb") as handle:
+        stock = handle.read()
 
-    out[0:0x8000] = fw[0:0x8000]
-    for i in range(4):
-        start = DIR + 40 * i
-        e = bytearray(out[start:start + 40])
-        kind = bytes(e[4:8])
-        if kind == b"crsr":
-            struct.pack_into("<I", e, 0x0C, RSRC_LBA * SEC)
-            struct.pack_into("<I", e, 0x10, RSRC_BYTES)
-        elif kind == b"hsah":
-            struct.pack_into("<I", e, 0x0C, 0)
-            struct.pack_into("<I", e, 0x10, 0x1000)
-        else:
-            struct.pack_into("<I", e, 0x0C, 0)
-        out[start:start + 40] = e
+    # Refuse to build a disk the parse cannot accept, rather than emit one that
+    # fails 300 M instructions later for a reason nobody can see.
+    header_magic = struct.unpack_from("<I", firmware, 0x100)[0]
+    if header_magic != IMAGE_MAGIC:
+        raise SystemExit(
+            f"{CACHE}/qemu/Firmware-38.9.0.5 has 0x{header_magic:08x} at "
+            f"offset 0x100, not the ]ih[ magic 0x{IMAGE_MAGIC:08x}; this image "
+            "is not a firmware partition image and the guest would reject it"
+        )
+    directory_offset = struct.unpack_from("<I", firmware, 0x104)[0]
+    if directory_offset % BLOCK:
+        raise SystemExit(
+            f"the image's directory offset 0x{directory_offset:x} is not a "
+            f"whole number of {BLOCK}-byte blocks; find_image divides it by "
+            "the device's block size at 0x806eca0 and rejects a remainder"
+        )
+    if FW_BLOCK == 0:
+        raise SystemExit("the firmware partition must not start at block 0")
 
-    out[RSRC_LBA * SEC:RSRC_LBA * SEC + RSRC_BYTES] = fw[0x6000:0x6000 + RSRC_BYTES]
-    out[DATA_LBA * SEC:DATA_LBA * SEC + DATA_SEC * SEC] = \
-        old[187048 * SEC:187048 * SEC + DATA_SEC * SEC]
+    fw_blocks = (len(firmware) + BLOCK - 1) // BLOCK
+    data_block = FW_BLOCK + fw_blocks
+    total_sectors = (data_block + DATA_SEC // PER_BLOCK) * PER_BLOCK
+    out = bytearray(total_sectors * SEC)
 
-    mbr = bytearray(512)
-    for idx, (typ, lba, cnt) in enumerate(((0x00, 0, 64 + RSRC_BYTES // SEC),
-                                           (0x0B, DATA_LBA, DATA_SEC))):
-        e = bytearray(16)
-        e[0] = 0x80 if idx == 0 else 0
-        e[4] = typ
-        struct.pack_into("<I", e, 8, lba)
-        struct.pack_into("<I", e, 12, cnt)
-        mbr[446 + 16 * idx:446 + 16 * (idx + 1)] = e
+    # The firmware image goes down verbatim: every offset in its header and in
+    # its directory entries is relative to this block, so editing or relocating
+    # any part of it breaks the parse that reads them.
+    fw_byte = FW_BLOCK * BLOCK
+    out[fw_byte:fw_byte + len(firmware)] = firmware
+
+    data_byte = data_block * BLOCK
+    out[data_byte:data_byte + DATA_SEC * SEC] = \
+        stock[SRC_DATA_LBA * SEC:(SRC_DATA_LBA + DATA_SEC) * SEC]
+
+    # Slot 0 carries the firmware partition so the first-match scan cannot lock
+    # onto an empty slot, whose zero type byte reads as type 0x00 start 0.
+    mbr = bytearray(SEC)
+    mbr[446:462] = mbr_entry(True, MBR_TYPE_FIRMWARE, FW_BLOCK, fw_blocks)
+    mbr[462:478] = mbr_entry(
+        False, MBR_TYPE_FAT32_LBA, data_block, DATA_SEC // PER_BLOCK
+    )
     mbr[510:512] = b"\x55\xaa"
-    out[0:512] = mbr
+    out[0:SEC] = mbr
 
-    open(out_path, "wb").write(bytes(out))
-    print(f"{out_path}: {len(out) // SEC} sectors, resource volume at LBA "
-          f"{RSRC_LBA}, data volume at LBA {DATA_LBA}")
+    with open(out_path, "wb") as handle:
+        handle.write(bytes(out))
+
+    directory_block = FW_BLOCK + directory_offset // BLOCK + 1
+    print(
+        f"{out_path}: {total_sectors} sectors of {SEC} bytes\n"
+        f"  firmware partition  block {FW_BLOCK} (ATA LBA "
+        f"{FW_BLOCK * PER_BLOCK}), {fw_blocks} blocks; ]ih[ at byte "
+        f"0x{fw_byte + 0x100:x}\n"
+        f"  image directory     block {directory_block} (ATA LBA "
+        f"{directory_block * PER_BLOCK}); header 0x104 = "
+        f"0x{directory_offset:x}, image offset 0x{directory_offset + BLOCK:x}\n"
+        f"  data volume         block {data_block} (ATA LBA "
+        f"{data_block * PER_BLOCK}), {DATA_SEC // PER_BLOCK} blocks"
+    )
 
 
 if __name__ == "__main__":

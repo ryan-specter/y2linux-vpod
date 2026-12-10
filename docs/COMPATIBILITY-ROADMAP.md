@@ -205,11 +205,95 @@ data in that region is this image's partition table. That also explains the
 second row: with no partition table there, the same parser gets nonsense and the
 guest's response is to erase.
 
-What is still not known: which field of the first 64 sectors it reads as that
-address, and where it expects the firmware-directory record to live. Both are
-answered by one decompile of the callers of the ATA issue routine at
-`0x080b9d84`, which is now named in every trace line. Until that is done the
-panic stands, and an image patch would be a guess.
+## The handoff, decompiled (2026-12-10, later)
+
+The two open questions above — which field names the volume address, and where
+the firmware-directory record lives — are answered. The whole path is four
+routines in the OS body, read out of the runtime disassembly (`dis.txt`, based
+at `0x07ff5068` so its addresses are the guest's own):
+
+**1. The mount call, `0x80585a0`.** A leaf that tail-calls the image mount with
+its arguments as immediates, which is why the roadmap could name volume 4
+before the format was known:
+
+```
+80585a8: bl  0x80e4694          ; media check
+80585b8: ldr r1, =0x72737263    ; 'crsr' — "rsrc" as a reversed four-char code
+80585c0: mov r3, #2
+80585c4: mov r2, #0
+80585c8: mov r0, #4             ; volume 4
+80585cc: b   0x80bb9b8          ; mount_image_volume(4, 'rsrc', 0, 2)
+```
+
+**2. The firmware partition, `0x80a91b0`.** Reads sector 0, requires `0xAA55`
+at offset `0x1FE` (the literal `0x1fe` sits at `0x80a9394`), then walks the four
+MBR entries in order and takes the **first** whose type byte at `0x1C2 + 16i` is
+`0x00` **or** `0x3F`; the partition start is the 32-bit value at `0x1C6 + 16i`
+and its size the one at `0x1CA + 16i`. If sector 0 begins `ER` instead it parses
+an Apple Partition Map (`PM` entries, big-endian through the swap helpers at
+`0x8026268`/`0x8052d74`) and matches the partition whose uppercased type name is
+`APPLE_MDFW` — the string at `0x80a9398`. No match returns **31**.
+
+**3. The image lookup, `0x806ec1c`.** This is the gate everything else was
+failing behind:
+
+```
+806ec78: blx ip                 ; dev->read(dev, lba = partition_start, buf, 1)
+806ec84: ldr r1, [r0, #0x100]
+806ec88: ldr r2, =0x5b68695d    ; ']ih['
+806ec90: cmp r1, r2
+806ec94: bne 0x806ed60          ; -> return 32
+806ec98: ldr r0, [r0, #0x104]   ; directory byte offset, relative to the start
+806eca0: bl  0x802c03c          ; / sector size; a remainder returns 32
+806ecd0: blx ip                 ; read(lba = start + offset/512 + 1)
+```
+
+The directory holds up to 12 entries (`cmp r0, #12` at `0x806edac`) of 40 bytes
+(`lr = 5i`, indexed `lsl #3`): `+0x00` device tag, `!ATA` or `NAND` (the
+literals at `0x806edc8`/`0x806edcc`); `+0x04` the reversed type code; `+0x08`
+the id as a halfword; `+0x0C` the image's byte offset relative to the partition
+start; `+0x10` its length in bytes; `+0x18` a size the caller takes `>> 9`. The
+start LBA handed back is `partition_start + offset/512 + 1` — the same
+one-sector bias as the directory. A type that is never found returns **7**.
+
+**4. The task file, for the record.** Every command goes through
+`ata_write_taskfile` at `0x8363198`, which validates the device tag `Ide1` and
+the ready flag at `+0x44`, then writes 12 bytes to `[dev+0x3c] + 4*n` — the
+LBA48 double-write order, features/count/LBA-low/mid/high twice then device and
+command. The byte store the traces name as the issuing pc, `0x080b9d84`, is the
+leaf that waits on `+0x78` bit 1 before each `strb`.
+
+### Why all three placements failed, and what the parse requires
+
+`find_image` reads **one sector at the partition start** and needs `]ih[` at
+`+0x100` of it *before* the directory is consulted. Two rules follow, and all
+three attempts above broke at least one:
+
+- **The firmware partition must not start at sector 0.** Sector 0 is the MBR, so
+  a partition based there has the MBR's bytes where `]ih[` must be, and the
+  lookup returns 32 without reading the directory. `tools/make-firmware-disk.py`
+  described exactly this in its own note ("sector 0 is the MBR, so the `]ih[`
+  bytes at 0x100 do NOT survive") and treated it as acceptable; it is the whole
+  failure.
+- **The firmware entry must be MBR slot 0.** An *unused* slot also has type
+  `0x00` with start `0`, and the scan takes the first match, so a firmware entry
+  in a later slot is shadowed by any empty earlier one — which reports the
+  firmware partition as starting at sector 0 and lands on the same error. This
+  also explains the measurement that the guest "never reads LBA 63" even in the
+  run that put a firmware image there.
+- **The image must be written verbatim and in full at the partition start**,
+  because the header's `0x104` and every entry's `+0x0C` are offsets relative to
+  that sector. Relocating the resource volume and rewriting the entries cannot
+  be made self-consistent by hand.
+
+`tools/make-firmware-disk.py` now writes that layout: MBR slot 0 as type `0x00`
+at LBA 63, `Firmware-38.9.0.5` verbatim from there, the data volume after it,
+and a refusal if the image's own `0x100`/`0x104` fields do not satisfy the
+parse. **Not verified:** no guest has been run against it — this session had no
+ability to execute anything (see "Execution gap" below), so the layout is
+derived from the decompile and is not yet a measurement. The check that decides
+it is the `--disk` run named in that script's docstring, with the registry
+global `0x089d4f2c` expected to stop reading `flag 1, head 0`.
 
 ## The disk image's own partition table does not describe its volume
 
@@ -253,12 +337,34 @@ Measured on the host, 2026-12-10 (`docs/evidence/reprise-boot-20261210/host-2026
 - Changing `rsrc`'s devOffset to `0x00040000` leaves the address at 1311232, so
   the address does not come from that field.
 
-So the parse does respond to a directory block — that is the first host-visible
-effect of the layout on this guest — but the field it uses for the address is
-still unidentified. The finder at `0x0806ec1c` builds an entry with the volume
-LBA at `[entry+0x18] >> 9` and matches names `!ATA`/`!NAND` with types from
-`0x0806edc8`/`0x0806edcc`. The next experiment keeps the `]ih[` magic (it is
-inside sector 0, which our MBR overwrote) and varies one field at a time.
+### The address is identified: those two runs are the MBR fields times eight
+
+Neither read needed a new field. Both are the partition the scan at `0x80a91b0`
+selects, in the guest's own block unit, multiplied by eight:
+
+| run | matching MBR entry | start + size | x8 | observed ATA LBA |
+| --- | --- | --- | --- | --- |
+| stock disk | entry 1, type `0x3F`, start 63, size 16384 | 16447 | 131576 | **131576** |
+| this script's earlier output | entry 0, type `0x00`, start 0, size 163904 | 163904 | 1311232 | **1311232** |
+
+Both reads are **8 ATA sectors**, which is one 4096-byte block, and the media
+volume's own FAT32 boot sector at ATA LBA 187048 is block 23381 — the same
+factor. So the guest's block layer uses **4096-byte blocks**, it reads the MBR's
+start and size fields as block numbers, and the address those runs landed on is
+the block just past the end of the firmware partition. `[entry+0x18] >> 9` was
+not involved.
+
+Three things follow, and the first is the one that unblocks the boot:
+
+- The `]ih[` check never ran in either case. The first row's partition starts at
+  block 63, so the magic would have to be at byte `63 * 4096 + 0x100`, where the
+  stock image has zeros; the second row's starts at block 0, which is the MBR.
+  Both return 32 from `0x806ec94` before the directory is consulted, which is why
+  varying `rsrc`'s devOffset changed nothing.
+- A partition table written in 512-byte sectors puts every partition eight times
+  too far in. The earlier version of `tools/make-firmware-disk.py` did that.
+- It is also the storage answer: the media volume is reported missing because no
+  MBR entry names block 23381, where the volume actually is.
 
 `tools/make-firmware-disk.py` rebuilds that image from the two cached ones.
 
@@ -301,9 +407,43 @@ list after its initialiser ran); flash reads (`VPOD_FLASH_TRACE`, none); the dri
 partition table (rebuilt to point at the real FAT32 volume, no change); the
 populate loop (breakpoint never hits). Not tried: a store watch on the list head
 for the whole run to catch a *clear* after the fill, and a decompile of
-`0x81e5888`/`0x81e5520`, the iterator the walker uses. Those two are the next
-step, and until one of them names a device reply or table this layer answers
-wrong, an image patch would be guesswork and the player would still panic.
+`0x81e5888`/`0x81e5520`, the iterator the walker uses.
+
+That paragraph is superseded in one respect by the decompile above: the step
+that should build the list **is** identified. It is the mount of resource
+volume 4 (`0x80585a0`), which cannot succeed because `find_image` rejects the
+disk at `0x806ec94` before reading a directory. The walker's empty list is the
+symptom; the firmware partition the layer never presents correctly is the cause.
+The decompile of the iterator is no longer on the critical path.
+
+## Execution gap, 2026-12-10 (this pass)
+
+This pass could read the tree and the disassembly but could not **run**
+anything: no compiler, no `tools/test-all`, no host runner, no SSH to the
+player, no panel capture. A sandbox policy in the session blocked process
+execution after the first few read-only commands.
+
+So everything in "The handoff, decompiled" and "The address is identified" is
+static evidence from `firmware/.cache/classic/dis.txt` (an objdump of
+`qemu/reprise.body` based at `0x07ff5068`, so its addresses are the guest's own
+post-relocation ones) plus arithmetic over measurements other sessions recorded.
+None of it was observed executing in this pass, and the rewritten
+`tools/make-firmware-disk.py` has **never been run**. Treat its output as a
+hypothesis with a named check, not as a fix:
+
+```sh
+python3 tools/make-firmware-disk.py /tmp/disk-f.img
+```
+
+It prints the firmware partition's block and ATA LBA, the directory block it
+derives from the image's own `0x104`, and the data volume's block; a mismatch
+with the image's real fields makes it exit with the reason instead of writing a
+disk. Then, from `firmware/.cache/classic`, run the guest against it and read
+two things: a disk trace showing a read at ATA LBA 504 (block 63) followed by
+one at the printed directory LBA, and the registry global `0x089d4f2c` no longer
+reporting `flag 1, head 0`. If the first read still lands at
+`(start + size) * 8` instead, the scan matched a different MBR slot and that is
+what to print next.
 
 ## 2. Why the panel is slow: measured, with the cause named
 
