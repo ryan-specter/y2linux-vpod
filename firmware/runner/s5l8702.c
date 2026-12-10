@@ -2123,11 +2123,12 @@ void s5l8702_wheel_poll(uint64_t now_us) {
             uint32_t rem = (uint32_t)(dir * s5l.wheel_move);
             uint32_t k = rem < s5l.wheel_cfg_packet ? rem : s5l.wheel_cfg_packet;
             s5l.wheel_pos = (s5l.wheel_pos + (dir > 0 ? (int)k : 96 - (int)k)) % 96;
-            /* Two scan counts per wire unit: the guest's scroll machine ignores
-             * one count per unit and needs the ring to run faster than the wire
-             * does. Measured on the player at 1, 2, 3, 4 and 8 counts per unit;
-             * 2 moved the selection most often (2 rows in 5 presses) and 1 moved
-             * it never, so this is the best measured value, not a solved one. */
+            /* shortcut: two scan counts per wire unit is the best measured rate,
+             * not the derived one. The guest's phase helper (0x080a7bec) says a
+             * click is three counts per detent, and that rate moved the selection
+             * never; 2 per unit (16 per detent) moved it most often. Upgrade
+             * when the 0x080a7c14 state byte +0x44 and its +0x0c/+0x10 time pair
+             * are decoded. */
             uint32_t step = k * 2u;
             s5l.wheel_scan += dir > 0 ? step : (uint32_t)(0u - step);
 

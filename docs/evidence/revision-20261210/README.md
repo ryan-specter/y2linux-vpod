@@ -643,3 +643,23 @@ show the list now responding. The flicker is not explained here: the pane frames
 either side of a press are identical when the selection does not move, and the
 15.7 ms present latency still bounds the rate near 64 Hz whether or not a key
 arrived. The presenter and the pane drawing were not touched.
+
+### The derived rate, and why it is not the committed one (tenth pass)
+
+The phase helper `0x080a7bec` is exact: `((119 - pos) * 8) mod 3`, and since 8 is
+2 modulo 3, one scan count is one phase step and three counts make a cycle. A
+detent is eight wire units, so the arithmetic says three counts per detent, i.e.
+`floor(units * 3 / 8)`, which reads 0, 1, 2, 3 across the four step packets.
+
+Measured on the player at that rate: **the selection did not move once in six
+presses** (rows 1 1 1 1 1 1 1 from `tools/panel-row`, trace emitting positions
+36, 38, 40, 40, 42, 44, 46, 48). So a click is not one 3-phase cycle as far as
+this state machine is concerned, and the phase helper is not the gate. The
+committed rate remains the best measured one (two counts per wire unit, sixteen
+per detent, two moves in five presses), marked `shortcut:` in the code.
+
+The gate is therefore in `0x080a7c14` itself, which is entered by event type
+(`[r0+0x1c] -> [lr+8]` is compared against 1, 2, 4, 8, 16 and 32) and reads
+position `+0x24`, byte `+0x44` (state 0..3) and the `+0x0c`/`+0x10` pair as an
+accumulator: `r6 = pos * [0x0c] + [lr] + ([0x10] >> 2)`, with `+0x48..+0x60`
+holding the threshold table. Decoding that table is the next step.
