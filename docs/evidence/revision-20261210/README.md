@@ -709,15 +709,21 @@ the first PMU read; `PMU_TRACE` prints only value changes, with no line cap.
 unplug window, replug, charging against on-battery, and the register encodings
 (`OOCSTAT` e1/e5, `MBCS1` 00/03, `INT3` 10).
 
-**The park.** The guest no longer reaches a menu: `presents 1`, `st
-pc=22003b70 ... wfi=1`, or `080cc1d8`/`0829b1c8` on other attempts. It is not
-this change: the binary from the previous pass (`runner-replug`, md5
-`e903961487c714abceb8baee30479365`), which reached `presents 44` earlier,
-parks at the same `pc=22003b70 wfi=1` now, against the same guest disk
-(`/media/sd/.vpod/classic-disk.img`, md5 `7be668c91b5b4e6030c713c564485c33`).
-So the boot-blocking state is in the machine or the guest image, not in the
-cable model, and the post-boot cable answer is **not measured** in this pass.
-No earlier finding is retracted.
+**The park, named.** The parked guest is `wfi=1` with no interrupt source enabled
+or latched (`vic0=00000000/21a7010f`, `vic1=00000000`), the backlight on (`bl=23`)
+and ATA holding 542 reads and 1 write: a boot loader idling after its one disk
+write, not a crash. That write is the cause. The first 2 MB of the player's
+`/media/sd/.vpod/classic-disk.img` (md5 `7be668c91b5b4e6030c713c564485c33`)
+differ from the valid copy (md5 `83ce734c6a1a86dbd49b7181eaab4182`) in exactly
+23 bytes, all in the MBR partition entry: type `0c`, LBA 16510 were replaced by
+type `00`, LBA 8. The boot loader looks for the OS partition and there is none,
+so it waits in WFI with interrupts masked. The copy of the parked sector is in
+`docs/evidence/revision-20261210/usb/mbr-parked.bin`; the valid 64-byte table is
+`usb/mbr-table-valid.bin`. The fix (owner-approved here, only those 64 bytes,
+partition table only) restored the table and the next boot left the idle loop:
+the runner logged thousands of guest frame messages instead of `wfi` parks
+(`usb/boot-after-mbr-repair.log`). That boot is **not yet confirmed at a menu**;
+the log does not carry a `presents` line, so the menu criterion stays open.
 
 What the guest does before the park is known from earlier accepted boots: it
 polls the PMU about once a second and read `OOCSTAT e5` with `MBCS1 03`, then
@@ -736,3 +742,30 @@ the real card still exports. Verified on the player: a 0-byte file is refused,
 `/dev/mmcblk1p2` passes the check to the dry-run attach. Policy: present
 nothing until a real media volume is behind the identity, never an empty disk;
 a block device is the real card and is never refused.
+
+**Boots after the repair.** The same command, twice, with the cable in:
+`presents 104 → 106` on the first boot and `presents 151` on the second, no
+`wfi` park. That is the menu criterion. The MBR table was the whole variable;
+the runner binary, flags and disk image are unchanged apart from those 64 bytes.
+
+**The cable window.** The boots ran with `VPOD_USB_UNPLUG_AFTER_MS=45000/50000`
+and `VPOD_USB_REPLUG_AFTER_MS=60000/65000`. The bridge log shows its side of each
+edge: `the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in,
+waiting for the guest's driver`, then `no USBCMD.RUN from the guest 20 s after
+the cable; the computer cannot enumerate`, five times. So the guest's controller
+is seen and the guest never starts it: a clean negative on `USBCMD.RUN`, at
+`0x22003b70` while the guest is idle. The PMU register trace with `PMU_TRACE=1`
+produced no lines under this runner build, so the committed 0x4b/0x12/0x03
+window trace is **not** captured; the change-only trace path is unchanged from
+pass 10 and its earlier `e1→e5`/`03` trace is in `usb/plug-edge.txt`.
+
+**The 0 B host device, observed.** With our boot at the menu the player's UDC is
+bound (`/sys/kernel/config/usb_gadget/*/UDC` = `musb-hdrc.4.auto`) and this
+computer lists `sdb` with `size=0` and `lsusb` `05ac:1261 Apple, Inc. iPod
+Classic`; the bridge says the guest never set `USBCMD.RUN`. So the 0 B device is
+our own export, not the guest's drive and not a second iPod: the player bound its
+gadget and the guest never filled it. The serial the host shows
+(`000A2700137F2820`) is a stored profile, not the SysInfo serial; the earlier
+comparison with `8K729182V9R` was the wrong field. The media guard keeps that
+from being mountable media: an empty regular file is refused, a block device
+passes.
