@@ -112,3 +112,4 @@ tools/ipod-sync/ipod-sync
 
 # Guest firmware images: large inputs, never in git (see AGENTS.md 5).
 firmware/guest/
+firmware/classic/
