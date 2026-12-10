@@ -269,7 +269,13 @@ what it measured.
   accesses, 10 of 10 host requests answered with 172 descriptor bytes from guest
   memory, `05ac:1261`, READ CAPACITY(10) and INQUIRY answered, and bulk
   `READ(10)` block 0 matching all 512 bytes at the harness's 40 M budget
-  (`tools/test-vpod-classic.sh` PASS, 99 checks). At 200 M instructions the same
+  (`tools/test-vpod-classic.sh` PASS, 99 checks). With the model's descriptor
+  print widened from 16 to 64 bytes (`classic.c`), the guest's whole 57-byte
+  configuration is on the record: interface 0 mass storage (class 8/6/0x50, two
+  bulk endpoints) **and interface 1 HID boot keyboard** (class 3/1/1, 166-byte
+  report descriptor, interrupt IN `0x82` at 8 ms). HID is therefore declared and
+  enumerated through the passthrough; no SET_IDLE, SET_REPORT or interrupt-IN
+  report has been sent, so HID **function** is still unproven. At 200 M instructions the same
   read's data stage does not arrive (`0 of 512`), which is recorded as a request-
   window fact, not as mass storage working everywhere. The retail/reprise body
   never claims the core (0 of 10) because its application stage still stops at

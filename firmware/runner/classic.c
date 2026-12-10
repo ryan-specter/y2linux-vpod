@@ -5907,7 +5907,10 @@ static void usb_host_step(struct classic *c)
         usb_host_read_config();
     }
     {
-        unsigned i, show = uh.got < 16 ? uh.got : 16;
+        /* Up to 64 bytes, so a whole configuration descriptor is on the
+         * record: the interface a guest declares after its first one (HID,
+         * for instance) is inside that window and nowhere else. */
+        unsigned i, show = uh.got < 64 ? uh.got : 64;
 
         printf("vpod-classic: usb host: %s -> %u byte%s from the guest:",
                rq[uh.state].name, uh.got, uh.got == 1 ? "" : "s");

@@ -2241,6 +2241,29 @@ there is no frame sequence to time; the guest is waiting on its timer and input
 loop, not drawing. Frame cost on the box is the front end's present, which is
 where the two measured player numbers above come from.
 
+**The guest's whole configuration was read out of the passthrough, and it carries
+HID.** The model printed the first 16 bytes of a descriptor, which hid the
+second interface; with that window widened to 64 bytes the guest's own 57-byte
+configuration comes back from its memory through the modelled host:
+
+```
+09 02 39 00 02 01 00 c0 32      config 57 B, 2 interfaces, 0xc0, 100 mA
+09 04 00 00 02 08 06 50 00      interface 0: class 8/6/0x50  (mass storage, SCSI
+                                transparent, bulk-only), 2 endpoints
+07 05 81 02 40 00 00            ep 0x81 bulk IN, 64-byte packets
+07 05 01 02 40 00 00            ep 0x01 bulk OUT, 64-byte packets
+09 04 01 00 01 03 01 01 00      interface 1: class 3/1/1  (HID, boot, keyboard)
+09 21 10 01 00 01 22 a6 00      HID 1.10, one report descriptor, 166 bytes
+07 05 82 03 08 00 08            ep 0x82 interrupt IN, 8-byte packets, 8 ms
+```
+
+So Rockbox 6G's single configuration is mass storage **and** a HID boot
+keyboard, and the guest composed both while the host read them through the
+passthrough. What is **not** exercised is the HID *function*: no SET_IDLE, no
+SET_REPORT and no interrupt-IN report has been sent, so HID is declared and
+enumerated but not driven. The same run answered `SET_CONFIGURATION(1)`, read
+both strings and completed the bulk-only session.
+
 **One behaviour difference worth recording.** At 200 M instructions the Rockbox
 6G guest claims the core, answers all ten host requests, returns READ CAPACITY
 and INQUIRY, and then the bulk `READ(10)`'s data stage does not arrive (`0 of 512
