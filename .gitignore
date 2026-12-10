@@ -109,3 +109,6 @@ tools/ipod-sync/ipod-sync
 
 # A capture killed mid-run leaves its scratch copy beside the output.
 .panel-shot.*
+
+# Guest firmware images: large inputs, never in git (see AGENTS.md 5).
+firmware/guest/

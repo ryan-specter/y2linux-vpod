@@ -1,0 +1,47 @@
+#!/bin/sh
+# classic-inputs - check the tracked 2.0.5 guest files a build needs.
+#
+# The Classic guest boots two images: osos.bin (Apple's 2.0.5 OS, decrypted)
+# and reprise.bin (the CFW body built from it). Both live here, so a fresh
+# clone can build a package with a working Classic guest and no extra download.
+# MANIFEST.sha256 lists every file with its digest; a file that no longer
+# matches stops the build instead of shipping a different guest.
+#
+#   tools/classic-inputs          check and print one line per file
+#   tools/classic-inputs --path   print the guest directory (for a builder)
+#
+# Exit 0 when every listed file matches, 1 when one is missing or changed.
+set -u
+
+dir=$(CDPATH= cd -- "$(dirname -- "$0")/../firmware/guest/classic-2.0.5" && pwd) || exit 1
+manifest=$dir/MANIFEST.sha256
+
+if [ "${1:-}" = "--path" ]; then
+    printf '%s\n' "$dir"
+    exit 0
+fi
+
+[ -f "$manifest" ] || { echo "classic-inputs: $manifest missing" >&2; exit 1; }
+
+bad=0
+n=0
+while read -r want name; do
+    case "$want" in ''|'#'*) continue ;; esac
+    n=$((n + 1))
+    if [ ! -f "$dir/$name" ]; then
+        echo "missing  $name"
+        bad=1
+        continue
+    fi
+    got=$(sha256sum "$dir/$name" | cut -d' ' -f1)
+    if [ "$got" = "$want" ]; then
+        echo "ok       $name"
+    else
+        echo "changed  $name ($got)"
+        bad=1
+    fi
+done < "$manifest"
+
+[ "$n" -gt 0 ] || { echo "classic-inputs: $manifest lists no files" >&2; exit 1; }
+[ "$bad" = 0 ] && echo "$n files ok in $dir"
+exit "$bad"

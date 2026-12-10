@@ -118,6 +118,96 @@ static void chk_rb_on(struct vcpu *v, struct arm_cpu *c, const struct arm_bus *b
     assert((c->cpsr & 0xf0000000u) == (ARM_CPSR_N | ARM_CPSR_C));
 }
 
+/* The Classic bodies' adjacent restore/disable pair: five words, two
+ * functions, and a two-word restore that must never be matched on its own. */
+static void check_classic_pair(const struct arm_bus *bus) {
+    static const uint32_t run[] = {
+        0xe121f000u,            /* irq_restore: msr CPSR_c, r0 */
+        0xe1a0f00eu,            /*              mov pc, lr */
+        0xe10f0000u,            /* irq_disable: mrs r0, CPSR */
+        0xe321f093u,            /*              msr CPSR_c, #0x93 */
+        0xe1a0f00eu,            /*              mov pc, lr */
+    };
+    uint32_t buf[8];
+    struct vcpu v;
+    struct arm_cpu c;
+
+    memcpy(buf, run, sizeof run);
+    assert(pv_patch_scan(buf, sizeof run / 4u) == 2);
+    assert(buf[0] == 0xe51ff004u && buf[1] == PV_CL_RESTORE);
+    assert(buf[2] == 0xe51ff004u && buf[3] == PV_CL_DISABLE);
+    assert(buf[4] == 0xe1a0f00eu);              /* unreachable, left as it was */
+    assert(pv_is_entry(PV_CL_RESTORE) == 1 && pv_is_entry(PV_CL_DISABLE) == 1);
+
+    /* The run is the only thing that may be patched: a two-word restore whose
+     * neighbour is not the disable is the tail of some other function. */
+    static const uint32_t tail_only[] = {
+        0xe121f000u, 0xe1a0f00eu,               /* ...; msr CPSR_c, r0; mov pc, lr */
+        0xe10f0000u, 0xe1a0f00eu,               /* mrs r0, CPSR; mov pc, lr */
+    };
+    memcpy(buf, tail_only, sizeof tail_only);
+    assert(pv_patch_scan(buf, sizeof tail_only / 4u) == 0);
+    assert(memcmp(buf, tail_only, sizeof tail_only) == 0);
+
+    /* irq_disable: r0 is the old CPSR, then SVC | I with F cleared. The
+     * caller's flags and A survive, because CPSR_c is bits 7:0 only. */
+    vcpu_reset(&v, VCPU_SVC);
+    v.ctl = VCPU_A | VCPU_F;
+    memset(&c, 0, sizeof c);
+    c.cpsr = ARM_CPSR_N | ARM_CPSR_C;
+    c.r[14] = 0x08004000u;
+    c.r[15] = PV_CL_DISABLE;
+    assert(pv_emulate(&v, &c, bus) == 1);
+    assert(c.r[0] == ((ARM_CPSR_N | ARM_CPSR_C) | VCPU_A | VCPU_F | VCPU_SVC));
+    assert(v.ctl == (VCPU_A | VCPU_I) && v.mode == VCPU_SVC);
+    assert((c.cpsr & 0xf0000000u) == (ARM_CPSR_N | ARM_CPSR_C));
+    assert(c.r[15] == 0x08004000u);
+
+    /* irq_restore: the mask bits come back from r0 and r0 itself is kept. */
+    vcpu_reset(&v, VCPU_SVC);
+    v.ctl = VCPU_I | VCPU_F;
+    memset(&c, 0, sizeof c);
+    c.cpsr = ARM_CPSR_N | ARM_CPSR_C;
+    c.r[0] = VCPU_SVC;
+    c.r[14] = 0x08004004u;
+    c.r[15] = PV_CL_RESTORE;
+    assert(pv_emulate(&v, &c, bus) == 1);
+    assert(v.ctl == 0u && v.mode == VCPU_SVC && c.r[0] == VCPU_SVC);
+    assert((c.cpsr & 0xf0000000u) == (ARM_CPSR_N | ARM_CPSR_C));
+    assert(c.r[15] == 0x08004004u);
+
+    /* The four trap arms: the two mode arms finish the CPSR write, the two
+     * deliver arms only have to return, because the stub wrote V already.
+     * A mode change swaps the banked r14, and the original's `mov pc, lr`
+     * runs after the write, so both mode arms return to the *new* mode's
+     * lr. That is what makes them traps: a stub cannot swap the banks. */
+    vcpu_reset(&v, VCPU_SVC);
+    v.lr[VCPU_BANK_IRQ] = 0x08005000u;
+    memset(&c, 0, sizeof c);
+    c.r[0] = VCPU_IRQ | VCPU_I;                 /* the restore's own argument */
+    c.r[14] = 0x0800dead;                       /* SVC's lr: banked away, not used */
+    c.r[15] = PV_CL_RESTORE + 19u * 4u;
+    assert(pv_trap(&v, &c, bus) == 1);
+    assert(v.mode == VCPU_IRQ && (v.ctl & VCPU_I));
+    assert(c.r[15] == 0x08005000u && v.lr[VCPU_BANK_SVC] == 0x0800deadu);
+
+    vcpu_reset(&v, VCPU_IRQ);
+    v.ctl = VCPU_F;                             /* the disable clears F */
+    v.lr[VCPU_BANK_SVC] = 0x08005004u;
+    memset(&c, 0, sizeof c);
+    c.r[15] = PV_CL_DISABLE + 20u * 4u;
+    assert(pv_trap(&v, &c, bus) == 1);
+    assert(v.mode == VCPU_SVC && (v.ctl & VCPU_I) && !(v.ctl & VCPU_F));
+    assert(c.r[15] == 0x08005004u);
+
+    c.r[14] = 0x08005008u;
+    c.r[15] = PV_CL_RESTORE + 22u * 4u;
+    assert(pv_trap(&v, &c, bus) == 1 && c.r[15] == 0x08005008u);
+    c.r[14] = 0x0800500cu;
+    c.r[15] = PV_CL_DISABLE + 23u * 4u;
+    assert(pv_trap(&v, &c, bus) == 1 && c.r[15] == 0x0800500cu);
+}
+
 int main(void) {
     if (pv_init() != 0) {
         fprintf(stderr, "pv_init unavailable at 0x%08x; skipping mmap checks\n", PV_BASE);
@@ -165,6 +255,8 @@ int main(void) {
     c.r[14] = 0x0be4a8e7u;
     c.r[15] = PV_IF_DISABLE_FULL;
     assert(pv_emulate(&v, &c, &bus) == 1 && c.r[15] == 0x0be4a8e6u && (c.cpsr & ARM_CPSR_T));
+
+    check_classic_pair(&bus);
 
     puts("pv-scan unit tests: PASS");
     return 0;

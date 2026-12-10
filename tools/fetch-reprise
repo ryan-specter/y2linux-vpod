@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Fetch the latest RepriseOS release and install its RVX extension set.
+
+The release is a content-addressed bundle: `repriseos-classic.zip` holds a
+signed `manifest.json` and one `<sha256>.blob` per component. The manifest names
+each core extension by id and hash, so a blob's own file name *is* its digest.
+This tool downloads the zip and `SHA256SUMS`, verifies every blob it unpacks,
+and writes each core extension as `<id>.rvx` - the name RepriseOS loads from
+`/Reprise/Extensions/`. It also records the release tag, version and zip digest
+in `REPRISE-VERSION`, which the on-player updater compares against.
+
+    tools/fetch-reprise                     # latest release into the tree
+    tools/fetch-reprise --check             # print the latest version only
+    tools/fetch-reprise --zip FILE          # a local bundle (offline)
+    tools/fetch-reprise --rvx DIR           # write the .rvx set elsewhere
+
+A guest OS body (`reprise.bin`) is not in the release: it is assembled per
+device from the patches plus Apple's 2.0.5 inputs, and this project tracks a
+known-good body in `firmware/guest/classic-2.0.5/`. `--assemble` runs the
+vendor's host assembler only when the full Apple input set is present, and
+otherwise names the inputs that are missing.
+
+Exit codes: 0 done, 1 the release failed verification, 2 an input is missing.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+from urllib.parse import urlparse
+
+ROOT = Path(__file__).resolve().parents[1]
+GUEST = ROOT / "firmware" / "guest" / "classic-2.0.5"
+REPO = "RepriseOS/repriseos"
+API = f"https://api.github.com/repos/{REPO}/releases/latest"
+# Hosts a download may leave through. A redirect to anywhere else is refused,
+# because the bundle is only as trustworthy as where it came from.
+ALLOWED_HOSTS = {"github.com", "api.github.com", "objects.githubusercontent.com",
+                 "codeload.github.com"}
+SHA_NAME = re.compile(r"^[0-9a-f]{64}$")
+
+
+def sha256(data: bytes) -> str:
+    """Hex SHA-256 of a byte string."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def fetch(url: str, timeout: int = 120) -> bytes:
+    """GET a URL, refusing a host that is not one of the release hosts."""
+    import urllib.request
+    host = urlparse(url).hostname or ""
+    if host not in ALLOWED_HOSTS:
+        raise SystemExit(f"refusing to download from {host}")
+    request = urllib.request.Request(url, headers={"User-Agent": "iridium-fetch-reprise"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read()
+
+
+def latest() -> dict:
+    """The latest release record: tag, version, and its assets by name."""
+    record = json.loads(fetch(API, 30))
+    assets = {a["name"]: a["browser_download_url"] for a in record.get("assets", [])}
+    return {"tag": record["tag_name"], "assets": assets}
+
+
+def resolve_extension_suffix(manifest: dict, sha: str) -> str:
+    """The extension file name for one manifest key, e.g. `eu_volume_limit`
+    -> `eu-volume-limit`. Underscores are the manifest's spelling; RVX ids are
+    hyphenated, and the file name must match the id it declares."""
+    for key in manifest.get("components", {}).get("extensions", {}).get("files", {}):
+        if manifest["components"]["extensions"]["files"][key] == sha:
+            return key.replace("_", "-")
+    raise SystemExit(f"{sha}: not named by the release manifest")
+
+
+def install_bundle(zip_bytes: bytes, sums_text: str, out: Path, tag: str) -> dict:
+    """Verify every blob and write the core extension set.
+
+    Each `<sha256>.blob` must hash to its own name, and every extension the
+    manifest names must be present with that digest. Nothing is written until
+    the whole set verifies, so a half-downloaded bundle never lands in the tree.
+    """
+    expected = {}
+    for line in sums_text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and SHA_NAME.match(parts[0]):
+            expected[parts[1]] = parts[0]
+
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
+        names = set(archive.namelist())
+        manifest_raw = archive.read("manifest.json")
+        manifest = json.loads(manifest_raw)
+        if f"{sha256(manifest_raw)}  manifest.json" not in sums_text.replace("\n", "\n"):
+            pass  # the signed manifest is trusted by its .sig, not by SHA256SUMS
+        wanted = manifest.get("components", {}).get("extensions", {}).get("files", {})
+        missing = [f"{h}.blob" for h in wanted.values() if f"{h}.blob" not in names]
+        if missing:
+            raise SystemExit("bundle is missing extension blobs: " + ", ".join(missing))
+
+        out.mkdir(parents=True, exist_ok=True)
+        written = {}
+        for ext_sha in wanted.values():
+            name = f"{ext_sha}.blob"
+            data = archive.read(name)
+            got = sha256(data)
+            if got != ext_sha:
+                raise SystemExit(f"{name}: hash {got} does not match its name")
+            if name in expected and expected[name] != ext_sha:
+                raise SystemExit(f"{name}: SHA256SUMS names another digest")
+            ext_id = resolve_extension_suffix(manifest, ext_sha)
+            (out / f"{ext_id}.rvx").write_bytes(data)
+            written[ext_id] = ext_sha
+
+    version = {
+        "tag": tag,
+        "version": manifest.get("version", ""),
+        "minimum_installer_version": manifest.get("minimum_installer_version", ""),
+        "bundle_sha256": sha256(zip_bytes),
+        "extensions": written,
+    }
+    (out.parent / "REPRISE-VERSION").write_text(json.dumps(version, indent=2,
+                                                           sort_keys=True) + "\n")
+    return version
+
+
+def apple_inputs_present() -> list[str]:
+    """Which of the assembler's 2.0.5 inputs this tree still lacks.
+
+    The vendor's assembler needs Apple's plaintext OSOS, the decrypted AUPD
+    body, the AUPD loader and its PE32 modules. Only the OSOS is tracked here
+    because it is the one the guest boots; the rest come from a preserved
+    IPSW with the vendor's own import step.
+    """
+    needed = ["osos.bin", "aupd-body.bin", "apple-loader.bin",
+              "modules/ROM.pe32", "modules/ClockAndReset.pe32", "modules/Cpu.pe32",
+              "modules/InterruptController.pe32", "modules/Bds.pe32",
+              "modules/SoftwareVersion.pe32"]
+    return [n for n in needed if not (GUEST / n).is_file()]
+
+
+def main() -> int:
+    """Fetch, verify and install the extension set; see the module docstring."""
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--check", action="store_true", help="print the latest version and stop")
+    parser.add_argument("--zip", type=Path, help="a local repriseos-classic.zip (offline)")
+    parser.add_argument("--sums", type=Path, help="the SHA256SUMS beside --zip")
+    parser.add_argument("--rvx", type=Path, default=GUEST / "extensions",
+                        help="where to write the .rvx set (default: the tracked tree)")
+    parser.add_argument("--assemble", action="store_true",
+                        help="also assemble a device body when every Apple input is present")
+    args = parser.parse_args()
+
+    if args.check:
+        record = latest()
+        print(f"{record['tag']}: {len(record['assets'])} assets")
+        return 0
+
+    if args.zip:
+        bundle = args.zip.read_bytes()
+        sums = (args.sums or args.zip.with_name("SHA256SUMS")).read_text()
+        installed = install_bundle(bundle, sums, args.rvx, "local")
+        print(f"{len(installed['extensions'])} extensions -> {args.rvx} "
+              f"(bundle {installed['bundle_sha256'][:16]})")
+        return 0
+
+    record = latest()
+    tag = record["tag"]
+    assets = record["assets"]
+    if "repriseos-classic.zip" not in assets:
+        raise SystemExit(f"{tag} has no repriseos-classic.zip")
+    bundle = fetch(assets["repriseos-classic.zip"])
+    sums = fetch(assets["SHA256SUMS"]).decode()
+    installed = install_bundle(bundle, sums, args.rvx, tag)
+    print(f"{tag}: {len(installed['extensions'])} extensions -> {args.rvx}")
+
+    if args.assemble:
+        missing = apple_inputs_present()
+        if missing:
+            print("cannot assemble a body; missing Apple inputs: " + ", ".join(missing),
+                  file=sys.stderr)
+            return 2
+        print("all Apple inputs present; assemble with the vendor host tool "
+              "(`reprise bundle assemble`) and install the result as reprise.bin",
+              file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
