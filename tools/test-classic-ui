@@ -90,6 +90,15 @@ run_status=${run_status:-0}
 wait "$capture" || true
 capture_status=$(cat "$tmp/capture.status" 2>/dev/null || echo 1)
 
+# The runner's stderr holds every instrumented print (VPOD_STORE_DUMP and others),
+# and this script deletes its temp dir, so an instrumented run has no evidence
+# unless it is copied out here. Opt-in: default runs write nothing extra.
+if [ -n "${CLASSIC_UI_RUN_LOG:-}" ]; then
+    mkdir -p "$(dirname "$CLASSIC_UI_RUN_LOG")"
+    cp "$tmp/runner.log" "$CLASSIC_UI_RUN_LOG"
+    echo "test-classic-ui: runner log -> $CLASSIC_UI_RUN_LOG"
+fi
+
 if [ "$capture_status" -ne 0 ]; then
     tail -30 "$tmp/runner.log"
     cat "$tmp/capture.log" 2>/dev/null || true

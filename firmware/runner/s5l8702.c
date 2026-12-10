@@ -2729,10 +2729,16 @@ static void ata_write(uint32_t off, uint32_t val) {
                     s5l.ata_dma_reads++;
                 }
                 if (store_dump && dst)
-                    fprintf(stderr, "store %s lba %llu nsec %u after  %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                    fprintf(stderr, "store %s lba %llu nsec %u after  %02x %02x %02x %02x %02x %02x %02x %02x pt %02x %02x %02x %02x sig %02x %02x\n",
                             is_write ? "wr" : "rd", (unsigned long long)s5l.ata_lba,
                             (unsigned)nsec, dst[0], dst[1], dst[2], dst[3],
-                            dst[4], dst[5], dst[6], dst[7]);
+                            dst[4], dst[5], dst[6], dst[7],
+                            /* A sector's partition entry is at 0x1BE and its
+                             * signature at 0x1FE; eight leading zero bytes say
+                             * nothing about either, which a reader needs to see. */
+                            nsec ? dst[446] : 0u, nsec ? dst[447] : 0u,
+                            nsec ? dst[474] : 0u, nsec ? dst[475] : 0u,
+                            nsec ? dst[510] : 0u, nsec ? dst[511] : 0u);
                 if (dst) s5l.ata_reg[0x38 / 4] = nsec * ATA_SECTOR_BYTES; /* ATA_XFR_CNT */
                 s5l.ata_lba += nsec;
                 s5l.ata_nsec = (s5l.ata_nsec > nsec) ? (s5l.ata_nsec - nsec) : 0u;

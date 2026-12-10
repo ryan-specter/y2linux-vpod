@@ -270,3 +270,20 @@ ends at its instruction budget, before the application stage. Details:
 The `--selftest` error is cleared: this runner takes no flags (`usage: <osos.bin>
 [disk.img]` in `main.c`), so the string was loaded as an image. The check is
 `tools/test-classic-ui`; a default run prints 0 `store` lines.
+
+### One command keeps the store dump, and LBA 0 is explained (2026-12-10)
+
+`tools/test-classic-ui` now copies its runner log when `CLASSIC_UI_RUN_LOG` names a
+path, so
+`VPOD_STORE_DUMP=1 CLASSIC_UI_RUN_LOG=docs/evidence/reprise-boot-20261210/store-dump/run.log ./tools/test-classic-ui`
+is the whole procedure: one run, 73,309-byte log with 902 `store` lines, frame at
+837,437,741 instructions, 406 exact colours, PASS. Default runs write nothing.
+
+**Named cause of the zeros at LBA 0:** the instrument printed eight bytes, and a
+sector whose boot code was never written starts with eight zeros. The dump now also
+prints the partition entry at 0x1BE and the signature at 0x1FE:
+`lba 0 after 00 00 ... pt 80 00 00 00 sig 55 aa`. The disk builder writes exactly
+that (`mbr[446:462]`, `mbr[510:512]`). **Overturns** the previous note that a zero
+sector 0 "is not what a real drive returns": it is, and the fault was the window.
+The walk also reaches 37488, 67672, 86976, 98312, 110960 and 187488, all with real
+bytes.
