@@ -1,0 +1,29 @@
+#!/bin/sh
+# Build a guest disk with the default path and check that the tracked .rvx set
+# landed in /Reprise/Extensions, where RepriseOS loads it at boot. Uses only the
+# build cache; skips (does not fail) when a build input is absent.
+set -e
+root=$(cd "$(dirname "$0")/.." && pwd)
+fw="$root/firmware/.cache/classic/qemu/Firmware-38.9.0.5"
+stock="$root/firmware/.cache/classic/classic-disk.img"
+src="$root/firmware/guest/classic-2.0.5/extensions"
+if [ ! -f "$fw" ] || [ ! -f "$stock" ]; then
+    echo "skip: firmware/classic disk cache absent"; exit 0
+fi
+out="$root/firmware/.cache/test-classic-disk.img"
+log=$(python3 "$root/tools/make-firmware-disk.py" "$out")
+echo "$log" | tail -1
+blk=$(echo "$log" | sed -n 's/.*data volume *block \([0-9][0-9]*\).*/\1/p')
+[ -n "$blk" ] || { echo "FAIL: no data volume block in output"; exit 1; }
+off=$((blk * 4096))
+mdir -i "$out@@$off" ::/Reprise/Extensions > /tmp/test-classic-disk.ls
+want=$(for f in "$src"/*.rvx; do basename "$f"; done | sort)
+have=$(grep -o '[A-Za-z0-9._-]*\.rvx' /tmp/test-classic-disk.ls | sort -u)
+printf '%s\n' "$want" > /tmp/tcd.want
+printf '%s\n' "$have" > /tmp/tcd.have
+# The stock data volume may already carry extensions of its own; the rule is
+# that every tracked file is present, not that nothing else is.
+missing=$(comm -23 /tmp/tcd.want /tmp/tcd.have)
+[ -z "$missing" ] || { echo "FAIL: tracked extensions missing from the disk:"; echo "$missing"; exit 1; }
+echo "classic disk: $(echo "$have" | wc -l) .rvx present, all $(echo "$want" | wc -l) tracked ones included"
+rm -f "$out" /tmp/test-classic-disk.ls

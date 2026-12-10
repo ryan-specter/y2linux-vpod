@@ -243,11 +243,19 @@ def main(out_path, rvx_dir=None):
     )
 
 
+DEFAULT_RVX = (Path(__file__).resolve().parent.parent
+               / "firmware" / "guest" / "classic-2.0.5" / "extensions")
+
 if __name__ == "__main__":
     args = sys.argv[1:]
-    rvx = None
+    # Every built disk carries the tracked extension set unless the caller
+    # names another one, so a fresh build boots RepriseOS with its extensions.
+    rvx = DEFAULT_RVX if DEFAULT_RVX.is_dir() else None
     if "--rvx" in args:
         i = args.index("--rvx")
         rvx = args[i + 1]
         del args[i:i + 2]
+    elif "--no-rvx" in args:
+        args.remove("--no-rvx")
+        rvx = None
     main(args[0] if args else "/tmp/disk-e.img", rvx)
