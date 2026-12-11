@@ -1827,8 +1827,10 @@ static int hst_wait_in(uint8_t ep)
              * one reports the transfer failed. Saying so here is the difference
              * between "the device refused" and a silent zero. */
             fprintf(stderr, "usb host: no data stage after %u retries, "
-                    "session summary: %u requests issued, %u answered\n",
-                    hst.retries, hst.requests, hst.answered);
+                    "session summary: %u requests issued, %u answered, "
+                    "%u setups delivered\n",
+                    hst.retries, hst.requests, hst.answered,
+                    dwc2_setups_delivered());
             hst.step = 99;
         }
     }

@@ -1,3 +1,41 @@
+## 2026-12-11 (later) - the acknowledge path traced: the stack takes the setup and builds nothing
+
+**Where the setup goes once the stack has it.** The interrupt routine at
+`0x08076938` reads `DOEPINT0` (`0xb08`, value `0x8` = SETUP), acknowledges it at
+`0x0807694c`, then reads `DOEPTSIZ0` (`0xb10`) and compares the transfer size with
+the 64 bytes it armed (`and r1,r1,#0x7f` / `sub r1,r1,#0x40`, `0x08076950` and
+`0x08076964`), setting the driver's own flag bytes in the block at
+`0x08a125d1..0x08a125d8`. It then re-arms endpoint 0 at `0x080e4d74`:
+`DOEPTSIZ0 0x60080040`, `DOEPDMA0` from the pointer at `0x08a125e4` (masked with
+`bic #0x102`), `DOEPCTL0 |= 0x88000000` (EPENA|CNAK). That is the whole of the
+driver's setup path, and it is a notification: the request itself is answered by
+whatever the flags wake up.
+
+**What never happens.** No `DIEP0` arm, no `DIEPDMA0` write, no FIFO write and no
+endpoint beyond 0 in a 900 M instruction run, so no data stage is ever built: the
+host's IN token has nothing to take. The host retries its control transfer eight
+times, the stack takes and acknowledges every one (`9 setups delivered`), and the
+session ends `1 requests issued, 0 answered`.
+
+**One negative result, recorded so it is not repeated.** The model's
+`DOEPTSIZ0.XFERSIZE` for a SETUP was changed from the 8 received bytes to the 0x40
+the driver had programmed; the session was unchanged (1 request, 0 answered) and
+the change was reverted. The size bookkeeping is not the gate.
+
+**New test.** `firmware/poc/tests/test-classic-usb.sh` builds the production
+machine and the firmware disk, runs it with `VPOD_USB_HOST=1` for 900 M
+instructions, and fails if the host sees more or fewer than one attach, if
+GET_DESCRIPTOR(device) is never issued, if the guest leaves the bus, or if no
+setup reaches guest memory. It passes with `attach 1, device-descriptor SETUP 1,
+teardowns 0, setups delivered 9` and prints the session summary. It does not
+assert the 11-request session, because the stack does not answer any of it; the
+enumeration and both bulk directions stay proven against the model by `test-dwc2`.
+
+**Next probe:** the flag block at `0x08a125d1..0x08a125d8` and whoever consumes
+it. The driver has signalled a received setup; the task that turns it into a reply
+is the one that never runs, and that is the same shape as the service tables this
+workstream has found empty before.
+
 ## 2026-12-11 - the retail stack stays on the port: the gate was the PHY's VBUS bit
 
 **The gate, found and closed.** With a host on the cable the retail stack used to
