@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Offline check of the Iridium-side RepriseOS updater (iridium-reprise-update).
 
-Exercises the paths that decide what reaches the guest, with no network and no
-mount: a release bundle that verifies, one that does not, an install that keeps
-the previous set, the rollback that puts it back, a source with no extension,
-and the `--status` line a player with no Wi-Fi prints.
+Exercises the paths that decide what reaches the guest, with no network: a
+release bundle that verifies, one that does not, an install that keeps the
+previous set and carries forward an extension the release does not ship, the
+rollback that puts it back, a source with no extension, the `--status` line a
+player with no Wi-Fi prints, and the same install/verify/rollback against a disk
+image through mtools, which needs no root and no mount.
 
     firmware/poc/tests/test-iridium-reprise-update.py   prints ok, or the failure
 """
@@ -16,6 +18,8 @@ import importlib.util
 import io
 import json
 import os
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -49,6 +53,22 @@ def bundle(tmp: Path, blobs: dict[str, bytes], corrupt: bool = False) -> bytes:
             "schema": 2, "version": "9.9.9",
             "components": {"extensions": {"files": files}}}))
     return buffer.getvalue()
+
+
+def fat_image(path: Path, sectors: int = 60000, start: int = 2048) -> None:
+    """An MBR disk whose first partition is a FAT32 volume at LBA `start`."""
+    volume = path.with_suffix(".vol")
+    subprocess.run(["mkfs.vfat", "-F", "32", "-C", str(volume), str(sectors)],
+                   check=True, capture_output=True)
+    mbr = bytearray(512)
+    struct.pack_into("<II", mbr, 446 + 8, start, sectors)
+    mbr[446 + 4] = 0x0C
+    mbr[510:512] = b"\x55\xaa"
+    with path.open("wb") as handle:
+        handle.write(mbr)
+        handle.seek(start * 512)
+        handle.write(volume.read_bytes())
+    volume.unlink()
 
 
 def fail(message: str):
@@ -88,12 +108,13 @@ def main() -> int:
         volume = tmp / "volume"
         (volume / "Reprise" / "Extensions").mkdir(parents=True)
         (volume / "Reprise" / "Extensions" / "previous.rvx").write_bytes(b"OLD")
+        (volume / "Reprise" / "Extensions" / "vendor.rvx").write_bytes(b"VENDOR")
         installed = tool.install(volume, out, "v9.9.9")
         if installed != 2:
             fail(f"install wrote {installed} extensions, expected 2")
         live = sorted(p.name for p in (volume / "Reprise" / "Extensions").glob("*.rvx"))
-        if live != ["eu-volume-limit.rvx", "homebrew.rvx"]:
-            fail(f"the live set is {live}, expected only the new two")
+        if live != ["eu-volume-limit.rvx", "homebrew.rvx", "previous.rvx", "vendor.rvx"]:
+            fail(f"the live set is {live}, expected the new two and the two kept files")
         old = volume / "Reprise" / "Extensions.old"
         if not (old / "previous.rvx").is_file():
             fail("the previous set was not kept as the rollback point")
@@ -101,8 +122,11 @@ def main() -> int:
             fail("the volume marker was not written")
 
         back = tool.rollback(volume)
-        if back != 1 or not (volume / "Reprise" / "Extensions" / "previous.rvx").is_file():
+        if back != 2 or not (volume / "Reprise" / "Extensions" / "previous.rvx").is_file():
             fail(f"rollback returned {back} and the old set is not live")
+        live = sorted(p.name for p in (volume / "Reprise" / "Extensions").glob("*.rvx"))
+        if live != ["previous.rvx", "vendor.rvx"]:
+            fail(f"after rollback the live set is {live}, expected the previous two")
 
         # The RepriseOS row asks for an update by writing this file into its own
         # extension folder; the Iridium side reads it on the next start.
@@ -129,6 +153,42 @@ def main() -> int:
         if before != after:
             fail("a refused install changed the live set")
 
+        # The same install, verify and rollback on a disk image, through mtools:
+        # no root, no loop mount, and the rollback point lives on the disk.
+        image = tmp / "disk.img"
+        if all(shutil.which(binary) for binary in ("mkfs.vfat", "mdir", "mcopy", "mdel")):
+            fat_image(image)
+            tool.image_install(image, out, "v9.9.9")
+            first = tool.image_entries(image, "/Reprise/Extensions")
+            if sorted(first) != ["eu-volume-limit.rvx", "homebrew.rvx"]:
+                fail(f"the image holds {sorted(first)} after the first install")
+            second = tmp / "second"
+            second.mkdir()
+            (second / "clicker-modes.rvx").write_bytes(b"C" * 40)
+            tool.image_install(image, second, "v9.9.10")
+            after = tool.image_entries(image, "/Reprise/Extensions")
+            if sorted(after) != ["clicker-modes.rvx", "eu-volume-limit.rvx", "homebrew.rvx"]:
+                fail(f"the image holds {sorted(after)} after the second install")
+            if tool.image_hash(image, "/Reprise/Extensions", "homebrew.rvx") != \
+                    hashlib.sha256(b"H" * 200).hexdigest():
+                fail("a carried-forward file does not hash to the file that shipped it")
+            if tool.image_hash(image, "/Reprise/Extensions.old", "homebrew.rvx") != \
+                    hashlib.sha256(b"H" * 200).hexdigest():
+                fail("the rollback folder does not hold the set that was live before")
+            marker = image.read_bytes()  # the tag that was installed stays readable
+            if b"v9.9.10" not in marker:
+                fail("the image does not carry the release tag it was given")
+            if tool.image_rollback(image) != 2:
+                fail("the image rollback did not return the previous two extensions")
+            back = tool.image_entries(image, "/Reprise/Extensions")
+            if sorted(back) != ["eu-volume-limit.rvx", "homebrew.rvx"]:
+                fail(f"after the image rollback the folder holds {sorted(back)}")
+            if tool.image_hash(image, "/Reprise/Extensions", "homebrew.rvx") != \
+                    hashlib.sha256(b"H" * 200).hexdigest():
+                fail("the rolled-back file does not hash to the released one")
+        else:
+            print("skip: mkfs.vfat or mtools is not here, image round trip not run")
+
     env = dict(os.environ, IRIDIUM_REPRISE_API="https://127.0.0.1:9/latest")
     result = subprocess.run([sys.executable, str(TOOL), "--status"],
                             capture_output=True, text=True, env=env)
@@ -136,7 +196,8 @@ def main() -> int:
     if "offline" not in text or "fallback" not in text:
         fail("--status without a network printed:\n" + text)
     print("ok: verified install, corrupt bundle refused, previous set kept, "
-          "rollback restores it, empty source refused, offline status reported")
+          "unshipped extension carried forward, rollback restores it, empty source "
+          "refused, offline status reported, image install/rollback verified")
     return 0
 
 

@@ -18,6 +18,10 @@ next start (or when the menu row runs it), installs, and removes it.
     iridium-reprise-update --body F   replace the guest body from file F
     iridium-reprise-update --seed     only copy the seed set into the disk
     iridium-reprise-update --rollback put the previous release back
+    iridium-reprise-update --seed --image IMG   install into a disk image file
+
+`--image` writes through mtools, so a disk image can be updated on a build host
+with no root and no loop mount.
 
 Not done here: assembling a body from the release (needs Apple's plaintext
 inputs and a device identity) and running an update while a guest is live.
@@ -38,7 +42,9 @@ import zipfile
 from pathlib import Path
 
 DISK = Path(os.environ.get("IRIDIUM_CLASSIC_DISK", "/media/sd/.vpod/classic-disk.img"))
-GUEST = Path("/data/podium/guest/classic")
+# IRIDIUM_CLASSIC_GUEST lets a build host or a test drive the same code with a
+# copy of the guest folder outside /data.
+GUEST = Path(os.environ.get("IRIDIUM_CLASSIC_GUEST", "/data/podium/guest/classic"))
 SEED = GUEST / "extensions"
 BODY = GUEST / "reprise.bin"
 VERSION = GUEST / "REPRISE-VERSION"
@@ -114,6 +120,124 @@ def fat_offset(image: Path) -> int:
     die(f"{image}: no FAT32 partition found")
 
 
+def mtools(*args: str, want: bool = True) -> bytes:
+    """Run one mtools command against an image and return its stdout.
+
+    mtools addresses a filesystem inside a file as `image@@offset`, so the
+    guest's FAT volume is reachable without a mount and without root. `want`
+    False means a non-zero exit is expected (a folder that is already there).
+    """
+    result = subprocess.run(list(args), capture_output=True)
+    if want and result.returncode != 0:
+        die(f"{args[0]} failed: " + (result.stderr.decode(errors="replace").strip()
+                                     or f"exit {result.returncode}"))
+    return result.stdout
+
+
+def image_entries(image: Path, folder: str) -> list[str]:
+    """The file names in one image folder, from `mdir -b` (one path a line)."""
+    base = f"{image}@@{fat_offset(image)}"
+    listing = mtools("mdir", "-b", "-i", base, f"::{folder}", want=False)
+    return [line.rsplit("/", 1)[-1] for line in listing.decode(errors="replace").splitlines()
+            if line.startswith("::") and not line.rstrip().endswith("/")]
+
+
+def image_hash(image: Path, folder: str, name: str) -> str:
+    """SHA-256 of one file read back out of the image."""
+    base = f"{image}@@{fat_offset(image)}"
+    return sha256(mtools("mtype", "-i", base, f"::{folder}/{name}"))
+
+
+def image_clear(image: Path, folder: str) -> None:
+    """Remove every file of one image folder, leaving the folder."""
+    base = f"{image}@@{fat_offset(image)}"
+    for name in image_entries(image, folder):
+        mtools("mdel", "-i", base, f"::{folder}/{name}")
+
+
+def image_copy_in(image: Path, folder: str, source: Path, keep: bool = False) -> None:
+    """Copy one host file into an image folder; `keep` keeps an older file."""
+    base = f"{image}@@{fat_offset(image)}"
+    mtools("mmd", "-i", base, f"::{folder}", want=False)
+    mtools("mcopy", "-i", base, *( ["-o"] if keep else [] ), str(source), f"::{folder}/")
+
+
+def image_install(image: Path, rvx_dir: Path, tag: str | None) -> int:
+    """Install a .rvx set into a disk image with mtools, atomically per file.
+
+    The installed set is first copied to /Reprise/Extensions.old inside the
+    image, so the previous release survives on the disk itself and `--rollback`
+    needs nothing from the host. Then the live folder is emptied, the new files
+    are copied in and every one is read back and hashed. A file that does not
+    match removes the new set and puts the previous one back.
+    """
+    files = sorted(rvx_dir.glob("*.rvx"))
+    if not files:
+        die(f"{rvx_dir} holds no .rvx")
+    failed = "::/Reprise/Extensions.failed"
+    base = f"{image}@@{fat_offset(image)}"
+
+    # The rollback point: what is installed now, kept inside the image.
+    mtools("mmd", "-i", base, "::/Reprise", want=False)
+    for folder in ("/Reprise/Extensions.old", "/Reprise/Extensions.failed"):
+        mtools("mmd", "-i", base, f"::{folder}", want=False)
+        image_clear(image, folder)
+    for name in image_entries(image, "/Reprise/Extensions"):
+        base_args = f"{image}@@{fat_offset(image)}"
+        mtools("mcopy", "-i", base_args, f"::/Reprise/Extensions/{name}",
+               f"::/Reprise/Extensions.old/")
+
+    mtools("mmd", "-i", base, "::/Reprise/Extensions", want=False)
+    try:
+        image_clear(image, "/Reprise/Extensions")
+        for rvx in files:
+            image_copy_in(image, "/Reprise/Extensions", rvx)
+            got = image_hash(image, "/Reprise/Extensions", rvx.name)
+            if got != sha256(rvx.read_bytes()):
+                raise OSError(f"{rvx.name} read back as {got}")
+        # Extensions the release does not ship stay in place, read out of the
+        # rollback folder that was just taken from them.
+        shipped = {rvx.name for rvx in files}
+        for name in image_entries(image, "/Reprise/Extensions.old"):
+            if name in shipped:
+                continue
+            mtools("mcopy", "-i", base, f"::/Reprise/Extensions.old/{name}",
+                   "::/Reprise/Extensions/")
+            if image_hash(image, "/Reprise/Extensions", name) != \
+                    image_hash(image, "/Reprise/Extensions.old", name):
+                raise OSError(f"{name} did not carry forward")
+        if tag:
+            marker = Path(tempfile.mkdtemp(prefix="reprise-tag-")) / "reprise-version"
+            marker.write_text(tag + "\n")
+            image_copy_in(image, "/Reprise", marker, keep=True)
+            marker.unlink()
+    except OSError as exc:
+        image_clear(image, "/Reprise/Extensions")
+        for name in image_entries(image, "/Reprise/Extensions.old"):
+            mtools("mcopy", "-i", base, f"::/Reprise/Extensions.old/{name}",
+                   "::/Reprise/Extensions/")
+        die(f"nothing installed: {exc}")
+    return len(files)
+
+
+def image_rollback(image: Path) -> int:
+    """Put /Reprise/Extensions.old back as the live set, verified by hash."""
+    old = image_entries(image, "/Reprise/Extensions.old")
+    if not old:
+        die("no previous release in this image to roll back to")
+    base = f"{image}@@{fat_offset(image)}"
+    image_clear(image, "/Reprise/Extensions.failed")
+    for name in image_entries(image, "/Reprise/Extensions"):
+        mtools("mcopy", "-i", base, f"::/Reprise/Extensions/{name}",
+               "::/Reprise/Extensions.failed/")
+    image_clear(image, "/Reprise/Extensions")
+    for name in old:
+        mtools("mcopy", "-i", base, f"::/Reprise/Extensions.old/{name}",
+               "::/Reprise/Extensions/")
+    image_clear(image, "/Reprise/Extensions.failed")
+    return len(image_entries(image, "/Reprise/Extensions"))
+
+
 def mounted(image: Path):
     """Context manager: mount the image's FAT volume read-write."""
     import contextlib
@@ -168,6 +292,11 @@ def install(volume: Path, rvx_dir: Path, tag: str | None) -> int:
         if count == 0:
             raise OSError(f"{rvx_dir} holds no .rvx")
         if target.is_dir():
+            # An extension the release does not ship belongs to the device or to
+            # another module; an update must not delete it.
+            for extra in sorted(target.glob("*.rvx")):
+                if not (stage / extra.name).exists():
+                    shutil.copyfile(extra, stage / extra.name)
             target.rename(old)
         stage.rename(target)
     except OSError as exc:
@@ -226,8 +355,12 @@ def install_bundle(zip_bytes: bytes, out: Path, tag: str) -> int:
     return len(data)
 
 
-def update_from_release() -> int:
-    """Download the latest bundle, verify it, install it and clear the request."""
+def update_from_release(image: Path | None = None) -> int:
+    """Download the latest bundle, verify it, install it and clear the request.
+
+    With `image` the write goes into that disk image through mtools; without it
+    the player's mounted volume is used.
+    """
     record = json.loads(fetch(API, 30))
     tag = record["tag_name"]
     urls = {a["name"]: a["browser_download_url"] for a in record.get("assets", [])}
@@ -236,6 +369,12 @@ def update_from_release() -> int:
     bundle = fetch(urls[ASSET])
     state = GUEST / "release"
     count = install_bundle(bundle, state, tag)
+    if image is not None:
+        if not image.is_file():
+            die(f"{image} is missing: extensions were fetched but not installed")
+        count = image_install(image, state, tag)
+        print(f"ok\trepriseOS {tag}: {count} extensions installed into {image}")
+        return 0
     if DISK.is_file():
         with mounted(DISK) as volume:
             install(volume, state, tag)
@@ -254,6 +393,8 @@ def main() -> int:
     parser.add_argument("--body", type=Path, metavar="FILE")
     parser.add_argument("--seed", action="store_true")
     parser.add_argument("--rollback", action="store_true")
+    parser.add_argument("--image", type=Path, metavar="IMG",
+                        help="write into a disk image with mtools (no root)")
     args = parser.parse_args()
 
     if subprocess.run(["pidof", "runner-y2"], capture_output=True).returncode == 0:
@@ -281,9 +422,21 @@ def main() -> int:
         return 0
 
     if args.rollback:
-        with mounted(DISK) as volume:
-            count = rollback(volume)
+        if args.image is not None:
+            count = image_rollback(args.image)
+        else:
+            with mounted(DISK) as volume:
+                count = rollback(volume)
         print(f"ok\trolled back to {count} extensions")
+        return 0
+
+    if args.image:
+        if args.update:
+            return update_from_release(image=args.image)
+        if not SEED.is_dir():
+            die(f"no seeded extensions in {SEED}")
+        count = image_install(args.image, SEED, None)
+        print(f"ok\t{count} seeded extensions installed into {args.image}")
         return 0
 
     if args.update:
