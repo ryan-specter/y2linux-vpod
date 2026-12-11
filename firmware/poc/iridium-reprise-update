@@ -17,6 +17,7 @@ next start (or when the menu row runs it), installs, and removes it.
     iridium-reprise-update --update   download, verify and install
     iridium-reprise-update --body F   replace the guest body from file F
     iridium-reprise-update --seed     only copy the seed set into the disk
+    iridium-reprise-update --rollback put the previous release back
 
 Not done here: assembling a body from the release (needs Apple's plaintext
 inputs and a device identity) and running an update while a guest is live.
@@ -41,7 +42,8 @@ GUEST = Path("/data/podium/guest/classic")
 SEED = GUEST / "extensions"
 BODY = GUEST / "reprise.bin"
 VERSION = GUEST / "REPRISE-VERSION"
-API = "https://api.github.com/repos/RepriseOS/repriseos/releases/latest"
+API = os.environ.get("IRIDIUM_REPRISE_API",
+                     "https://api.github.com/repos/RepriseOS/repriseos/releases/latest")
 ASSET = "repriseos-classic.zip"
 SUMS = "SHA256SUMS"
 
@@ -58,10 +60,14 @@ def sha256(data: bytes) -> str:
 
 
 def fetch(url: str, timeout: int = 180) -> bytes:
-    """GET a release URL. Only the release host and its redirects are used."""
+    """GET a release URL. Only the release hosts, and the API host an operator
+    named through IRIDIUM_REPRISE_API, may be used: the bundle is only as
+    trustworthy as where it came from."""
     import urllib.request
     host = url.split("/")[2]
-    if host not in ("github.com", "objects.githubusercontent.com"):
+    allowed = {"github.com", "objects.githubusercontent.com",
+               "release-assets.githubusercontent.com", API.split("/")[2]}
+    if host not in allowed:
         die(f"refusing to download from {host}")
     req = urllib.request.Request(url, headers={"User-Agent": "iridium-reprise-update"})
     with urllib.request.urlopen(req, timeout=timeout) as response:
@@ -69,8 +75,20 @@ def fetch(url: str, timeout: int = 180) -> bytes:
 
 
 def latest_tag() -> str:
-    """The latest published release tag, e.g. v0.5.3."""
+    """The latest published release tag, e.g. v0.5.3.
+
+    Raises OSError when the release host cannot be reached, so the caller can
+    say so in one line and fall back to the set this image ships.
+    """
     return json.loads(fetch(API, 30))["tag_name"]
+
+
+def local_release() -> dict:
+    """The release record this install is seeded with, as a dict (or {})."""
+    try:
+        return json.loads(VERSION.read_text())
+    except (OSError, ValueError):
+        return {}
 
 
 def fat_offset(image: Path) -> int:
@@ -123,16 +141,59 @@ def request_pending(volume: Path) -> bool:
 
 
 def install(volume: Path, rvx_dir: Path, tag: str | None) -> int:
-    """Copy the .rvx set and the release marker into the mounted volume."""
-    target = volume / "Reprise/Extensions"
-    target.mkdir(parents=True, exist_ok=True)
+    """Install the .rvx set atomically and keep the previous one to go back to.
+
+    Nothing is replaced in place: the new set is copied to `Extensions.new`
+    and every copy is hashed against its source, the live `Extensions` is
+    renamed to `Extensions.old`, and only then does `Extensions.new` take its
+    place. A copy or a digest that does not match removes the staging folder
+    and leaves the installed set exactly as it was, so a half-written update
+    cannot reach the guest. `Extensions.old` is the rollback point and stays
+    until the next update overwrites it; `--rollback` swaps it back.
+    """
+    root = volume / "Reprise"
+    target, stage, old = root / "Extensions", root / "Extensions.new", root / "Extensions.old"
+    shutil.rmtree(stage, ignore_errors=True)
+    shutil.rmtree(old, ignore_errors=True)
+    stage.mkdir(parents=True)
     count = 0
-    for rvx in sorted(rvx_dir.glob("*.rvx")):
-        shutil.copyfile(rvx, target / rvx.name)
-        count += 1
+    try:
+        for rvx in sorted(rvx_dir.glob("*.rvx")):
+            copy = stage / rvx.name
+            shutil.copyfile(rvx, copy)
+            want, got = sha256(rvx.read_bytes()), sha256(copy.read_bytes())
+            if want != got:
+                raise OSError(f"{rvx.name} did not survive the copy ({got})")
+            count += 1
+        if count == 0:
+            raise OSError(f"{rvx_dir} holds no .rvx")
+        if target.is_dir():
+            target.rename(old)
+        stage.rename(target)
+    except OSError as exc:
+        shutil.rmtree(stage, ignore_errors=True)
+        if old.is_dir() and not target.is_dir():
+            old.rename(target)
+        die(f"nothing installed: {exc}")
     if tag:
-        (volume / "Reprise/reprise-version").write_text(tag + "\n")
+        marker = root / "reprise-version"
+        marker.write_text(tag + "\n")
     return count
+
+
+def rollback(volume: Path) -> int:
+    """Put the previous .rvx set back and return how many files it holds."""
+    root = volume / "Reprise"
+    target, old = root / "Extensions", root / "Extensions.old"
+    if not old.is_dir():
+        die("no previous release to roll back to")
+    spare = root / "Extensions.failed"
+    shutil.rmtree(spare, ignore_errors=True)
+    if target.is_dir():
+        target.rename(spare)
+    old.rename(target)
+    shutil.rmtree(spare, ignore_errors=True)
+    return len(list(target.glob("*.rvx")))
 
 
 def install_bundle(zip_bytes: bytes, out: Path, tag: str) -> int:
@@ -192,6 +253,7 @@ def main() -> int:
     parser.add_argument("--update", action="store_true")
     parser.add_argument("--body", type=Path, metavar="FILE")
     parser.add_argument("--seed", action="store_true")
+    parser.add_argument("--rollback", action="store_true")
     args = parser.parse_args()
 
     if subprocess.run(["pidof", "runner-y2"], capture_output=True).returncode == 0:
@@ -207,9 +269,21 @@ def main() -> int:
         return 0
 
     if args.status:
-        installed = VERSION.read_text().strip().split("\n")[0] if VERSION.is_file() else "none"
-        print(f"installed\t{installed}")
-        print(f"latest\t\t{latest_tag()}")
+        record = local_release()
+        print(f"installed\t{record.get('tag', 'none')}\t{VERSION}")
+        try:
+            print(f"latest\t\t{latest_tag()}")
+        except (OSError, ValueError) as exc:
+            # No network is a state to report, not a crash: the panel shows
+            # this line, and the set in the image stays usable.
+            print(f"offline\t\t{type(exc).__name__}: {exc}")
+            print(f"fallback\t{SEED}\t{record.get('tag', 'none')}")
+        return 0
+
+    if args.rollback:
+        with mounted(DISK) as volume:
+            count = rollback(volume)
+        print(f"ok\trolled back to {count} extensions")
         return 0
 
     if args.update:

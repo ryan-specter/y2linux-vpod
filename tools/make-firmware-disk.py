@@ -208,6 +208,12 @@ def install_rvx(image, offset, directory):
     for path in files:
         subprocess.run(["mcopy", "-o", "-i", base, str(path), "::/Reprise/Extensions/"],
                        check=True, capture_output=True)
+        # One line per file: the build log then shows each extension landing in
+        # the image, and its size is what the guest will read from that folder.
+        # stderr: stdout is the builder's structured report, which a caller
+        # parses; the human log must not enter it.
+        print(f"  extension           {path.name} ({path.stat().st_size} bytes)"
+              " -> /Reprise/Extensions/", file=sys.stderr)
     return len(files)
 
 

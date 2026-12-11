@@ -13,7 +13,10 @@
 # Exit 0 when every listed file matches, 1 when one is missing or changed.
 set -u
 
-dir=$(CDPATH= cd -- "$(dirname -- "$0")/../firmware/guest/classic-2.0.5" && pwd) || exit 1
+# CLASSIC_INPUTS_DIR lets a test point this check at a small fixture instead of
+# the 21 MB guest set; nothing else changes, so the fixture exercises the same
+# code the build runs.
+dir=${CLASSIC_INPUTS_DIR:-$(CDPATH= cd -- "$(dirname -- "$0")/../firmware/guest/classic-2.0.5" && pwd)} || exit 1
 manifest=$dir/MANIFEST.sha256
 
 if [ "${1:-}" = "--path" ]; then
@@ -43,5 +46,18 @@ while read -r want name; do
 done < "$manifest"
 
 [ "$n" -gt 0 ] || { echo "classic-inputs: $manifest lists no files" >&2; exit 1; }
+
+# A file in the directory that the manifest does not name is an input nobody
+# tracks: a fresh clone would not have it, and the build would ship a guest the
+# manifest never vouched for. Every file except the manifest and its own README
+# must be listed.
+present=$(cd "$dir" && find . -type f ! -name MANIFEST.sha256 ! -name README.md |
+          sed 's|^\./||' | LC_ALL=C sort)
+for name in $present; do
+    if ! grep -qxF "$name" <(awk '{ $1=""; sub(/^ /, ""); print }' "$manifest"); then
+        echo "unlisted $name"
+        bad=1
+    fi
+done
 [ "$bad" = 0 ] && echo "$n files ok in $dir"
 exit "$bad"

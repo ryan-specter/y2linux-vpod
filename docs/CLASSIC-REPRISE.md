@@ -58,6 +58,76 @@ protocol: one request file, one tool.
    `firmware/guest/classic-2.0.5/extensions/` and `REPRISE-VERSION` on the
    build host, so an image always ships the set it was built from.
 
+### What is verified, and how
+
+Each piece below was run on 2026-12-11 and its output is quoted here, so the
+next session starts from a measurement and not from a claim.
+
+**The tracked set.** `firmware/guest/classic-2.0.5/` holds 14 files that
+`MANIFEST.sha256` names — `osos.bin` (10,634,496 bytes), `reprise.bin`
+(10,719,044), `REPRISE-VERSION` (1,062) and eleven `.rvx` from 464 to 141,328
+bytes. `tools/classic-inputs` prints `14 files ok`. It now also fails on a file
+the manifest does not name (`unlisted <name>`), because an input nobody lists is
+an input a fresh clone does not have; `firmware/poc/tests/test-classic-inputs.sh`
+proves both refusals on a two-file fixture.
+
+**The extensions in the built image.** `tools/make-firmware-disk.py` prints one
+line per file as it lands, then the image's shape:
+
+```
+  extension           eu-volume-limit.rvx (552 bytes) -> /Reprise/Extensions/
+  ...
+  extension           reprise-update.rvx (872 bytes) -> /Reprise/Extensions/
+  firmware partition  block 63 (ATA LBA 504), 23373 blocks
+  image directory     block 68 (ATA LBA 544); header 0x104 = 0x4000, image offset 0x5000
+  data volume         block 23436 (ATA LBA 187488), 65536 blocks
+  extensions          11 .rvx in /Reprise/Extensions
+```
+
+`mdir` on the data volume of that same image lists `reprise-update.rvx 872`
+and the rest of the tracked set beside the four extensions the base data image
+already carried (15 files, 219,088 bytes in the folder).
+
+**The release the build resolves.** `tools/fetch-reprise --check` printed
+`v0.5.3: 27 assets`, which is the tag in the tracked `REPRISE-VERSION`
+(`"tag": "v0.5.3"`, `"version": "0.5.3"`). A real fetch into a scratch folder
+printed `v0.5.3: 10 extensions -> /tmp/irx/state` and wrote ten files whose
+first four bytes are `RVX0`, byte-for-byte the sizes the tree tracks.
+
+**The two update paths.**
+
+- *Iridium:* `firmware/poc/podium-conduit.c:1360` adds the row
+  `Update RepriseOS` under `Apps & Software`; the page at `:3086` runs
+  `iridium-reprise-update --update` and shows its last line. `--status` on this
+  machine printed `latest  v0.5.3`. When the release host cannot be reached it
+  prints `offline  <error>` and `fallback  <seed path>` instead of a traceback,
+  which is what a player without Wi-Fi shows.
+- *RepriseOS:* `firmware/rvx/reprise-update/main.c` adds one Settings row after
+  Legal; it writes `request` into
+  `/Reprise/Data/Extensions/reprise-update/`, and `request_pending()` in the
+  Iridium tool is what reads it. `firmware/poc/tests/test-iridium-reprise-update.py`
+  asserts both the pending and the cleared state.
+
+**Atomic install and rollback.** `install()` no longer copies over the live
+folder. It stages the set in `Reprise/Extensions.new`, hashes every copy against
+its source, renames the live folder to `Extensions.old`, and only then moves the
+staging folder into place. A copy that does not match, or a source with no
+`.rvx`, removes the staging folder and leaves the installed set untouched.
+`Extensions.old` stays as the rollback point and
+`iridium-reprise-update --rollback` swaps it back. The test drives the accept
+case, the corrupt-bundle refusal, the rollback and the empty-source refusal.
+
+**Not verified:** the disk write itself ran on a directory tree in the test, not
+on a mounted `/media/sd/.vpod/classic-disk.img`, because mounting needs root on
+the build host. No update has run on the player, and the RVX row has not been
+pressed on hardware.
+
+**The USB enumeration wall is unchanged** by any of this: one SETUP
+(`80 06 0100 0000 0040`), `setups delivered 1`, 0 of 1 requests answered, the
+driver's stop path still taken on `[r4+0x5C]` whose writers are the 25 stores in
+`0x08280000`-`0x082a0000`, and VIC0 source 19 never unmasked
+(`vic0 en 21a7010f`). No budget or re-enumeration cap was raised.
+
 ## What an update can and cannot replace
 
 A published release is a set of **patches and extensions**, not a finished OS
