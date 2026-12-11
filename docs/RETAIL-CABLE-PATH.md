@@ -296,3 +296,37 @@ with the object in `r1` to see whether the release condition is met. That says
 whether the post lands and why the waiter stays parked. Until that is measured,
 no substitute is claimed: posting the semaphore from the model would be inventing
 guest state, not modelling the device.
+
+## The request slot at 0x089d351c, and Rockbox's ep1 order (2026-12-11 late)
+
+**The object the USB power task waits on is a request block, and only the task
+itself ever writes it.** `0x0802cfc0` is a veneer (`ldr pc,[pc,#-4]`) to IRAM
+`0x22004280`. Six sites load `0x089d351c`: the task stub at `0x0838a4f4`
+(`str sp,[r1]`), and five readers - `0x0807cb08` and `0x0809cd04` (call
+`0x813e6e4`/`0x813e6f8` only when the slot is non-null), `0x0809fdd4`
+(`r0+20` then `0x808346c`), `0x080b3d3c` and `0x080bd4f8`. With
+`VPOD_NO_DIRECT=1 VPOD_WATCH=0x089d351c` over 120 M the only non-zero write is
+the stub's own:
+
+```
+watch wr pc 0x0838a4fc addr 0x089d351c size 4 -> 0x08a7a620 at insn 4900661
+```
+
+So the slot holds the task's request frame and nothing in this run ever puts a
+request into it. The signaller is missing in the guest, not dropped by the model.
+
+**Rockbox enables endpoint 1 before it names the buffer.** Watching the four
+ep1 words (`0x38400920` CTL, `+4` SIZ, `+8` DMA, `+c` INT) gives, every time:
+
+```
+watch wr pc 0x0807df04 addr 0x38400920 -> 0x08000000   (EPENA set)
+watch wr pc 0x0807df14 addr 0x38400928 -> 0x00000000   (DIEPDMA written after)
+```
+
+and no write to `0x38400924` (SIZ) at all, so the endpoint is armed with a
+transfer size of zero and a DMA address of zero. That is why the host reports
+`READ CAPACITY(10) -> the data stage never came (0 of 8 bytes)` and the xfer
+trace shows `ep1 IN armed, 0 bytes, dma 0x00000000`. The model captures the arm
+at the enable write, which is where the core acts; the guest's own order is what
+makes the capture empty. Whether the core should instead wait for a later SIZ or
+DMA write is not established, so no fix is claimed.
