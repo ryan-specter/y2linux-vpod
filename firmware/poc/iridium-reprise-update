@@ -162,6 +162,22 @@ def image_copy_in(image: Path, folder: str, source: Path, keep: bool = False) ->
     mtools("mcopy", "-i", base, *( ["-o"] if keep else [] ), str(source), f"::{folder}/")
 
 
+def image_copy_within(image: Path, source: str, target: str, name: str) -> None:
+    """Copy one file between two folders of the same image.
+
+    mtools cannot address the same drive twice in one mcopy, so the bytes go
+    through the host first; the hash check after each copy is what matters.
+    """
+    base = f"{image}@@{fat_offset(image)}"
+    body = mtools("mtype", "-i", base, f"::{source}/{name}")
+    staging = Path(tempfile.mkdtemp(prefix="reprise-move-"))
+    try:
+        (staging / name).write_bytes(body)
+        image_copy_in(image, target, staging / name)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
 def image_install(image: Path, rvx_dir: Path, tag: str | None) -> int:
     """Install a .rvx set into a disk image with mtools, atomically per file.
 
@@ -183,9 +199,7 @@ def image_install(image: Path, rvx_dir: Path, tag: str | None) -> int:
         mtools("mmd", "-i", base, f"::{folder}", want=False)
         image_clear(image, folder)
     for name in image_entries(image, "/Reprise/Extensions"):
-        base_args = f"{image}@@{fat_offset(image)}"
-        mtools("mcopy", "-i", base_args, f"::/Reprise/Extensions/{name}",
-               f"::/Reprise/Extensions.old/")
+        image_copy_within(image, "/Reprise/Extensions", "/Reprise/Extensions.old", name)
 
     mtools("mmd", "-i", base, "::/Reprise/Extensions", want=False)
     try:
@@ -201,8 +215,7 @@ def image_install(image: Path, rvx_dir: Path, tag: str | None) -> int:
         for name in image_entries(image, "/Reprise/Extensions.old"):
             if name in shipped:
                 continue
-            mtools("mcopy", "-i", base, f"::/Reprise/Extensions.old/{name}",
-                   "::/Reprise/Extensions/")
+            image_copy_within(image, "/Reprise/Extensions.old", "/Reprise/Extensions", name)
             if image_hash(image, "/Reprise/Extensions", name) != \
                     image_hash(image, "/Reprise/Extensions.old", name):
                 raise OSError(f"{name} did not carry forward")
@@ -214,8 +227,7 @@ def image_install(image: Path, rvx_dir: Path, tag: str | None) -> int:
     except OSError as exc:
         image_clear(image, "/Reprise/Extensions")
         for name in image_entries(image, "/Reprise/Extensions.old"):
-            mtools("mcopy", "-i", base, f"::/Reprise/Extensions.old/{name}",
-                   "::/Reprise/Extensions/")
+            image_copy_within(image, "/Reprise/Extensions.old", "/Reprise/Extensions", name)
         die(f"nothing installed: {exc}")
     return len(files)
 
@@ -228,12 +240,10 @@ def image_rollback(image: Path) -> int:
     base = f"{image}@@{fat_offset(image)}"
     image_clear(image, "/Reprise/Extensions.failed")
     for name in image_entries(image, "/Reprise/Extensions"):
-        mtools("mcopy", "-i", base, f"::/Reprise/Extensions/{name}",
-               "::/Reprise/Extensions.failed/")
+        image_copy_within(image, "/Reprise/Extensions", "/Reprise/Extensions.failed", name)
     image_clear(image, "/Reprise/Extensions")
     for name in old:
-        mtools("mcopy", "-i", base, f"::/Reprise/Extensions.old/{name}",
-               "::/Reprise/Extensions/")
+        image_copy_within(image, "/Reprise/Extensions.old", "/Reprise/Extensions", name)
     image_clear(image, "/Reprise/Extensions.failed")
     return len(image_entries(image, "/Reprise/Extensions"))
 
