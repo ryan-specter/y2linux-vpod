@@ -463,4 +463,5 @@ cd firmware/.cache/classic && VPOD_I2C_READS=1 /tmp/vpc21 qemu/osos-2.0.5.body \
 ```
 
 Run 1 and run 2 have the same sha256 and `diff` reports 0 lines over the full
-562-line log including the trace. That log is `docs/retail-300m-run.log`.
+562-line log including the trace. The log is build output and is not tracked; its sha256 for both runs is
+`15947d199be978023bde030f3614e0f4364304539176e247573151d5c6986046` (562 lines), so any run that differs can be identified by hash.
