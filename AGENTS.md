@@ -245,6 +245,34 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-11 (cable path, cable bit live) Buffy (host only; **nothing
+  deployed, no player contact**): **retail now reads and writes the power-chip
+  cable registers, `0x4b` and `0x12` are served, and the task's cable flag is
+  posted. USB is still 0 of 11 and the next gate is the event's subscriber.**
+  **The ordering that fixed it:** the driver loads the register index BEFORE the
+  address - `@4898044 IICDS <- 0x004b`, `@4898101 IICCON <- 0x0194`,
+  `@4898411 IICDS <- 0x00e6`, `@4898419 IICSTAT <- 0x00f0` - so a fresh byte
+  clocked while the engine reports receive is held (`i2c_hold_valid`) and
+  latched as the register at the next transmit START. A real receive burst never
+  writes `IICDS`, so replies are unaffected; this is not the direction-switch
+  edit that was measured and reverted earlier.
+  **Served, quoted:** `i2c serve dev 0x73 reg 0x4b mode 1` x3 and
+  `reg 0x12 mode 1` x1 in 20 M (`VPOD_I2C_READS`).
+  **The bit:** `0x4b` returned `0x03` while predicate A tests bit 2 (`and #4`,
+  `lsr #2`), so it now returns `0x07` with a cable present. Map gained
+  `mmio-pmu-mbcs1-bit2`.
+  **Counters, one 60 M run:** `cable int1 0x02 0/5, oocstat 0x12 7/7, mbcs1 0x4b
+  12/12`, panel 3 commands / 8 pixel writes, `disk live 328 of 328`, USB 0 of 11.
+  **Predicates:** A is entered 4 times and now returns set, so the branch at
+  `0x08389a28` skips B, C and D - they are only reached on a pass where A says
+  no cable, which is the firmware's own design, not a model gap.
+  **Gate left:** the task posts event `(4,1)` via `0x80cccd4` to the object at
+  `0x089d2fa8` (method `+0x10`); nothing then touches the USB core. Next: find
+  who subscribes to event 4 and whether that task is entered.
+  **Rockbox, same build:** `oocstat 1/0`, `mbcs1 1/0`, core claimed, **11 of 11**,
+  172 descriptor bytes - unchanged by all four model changes.
+  **Checks:** `tools/test-vpod-classic.sh` PASS (110 checks), `tools/hwmap check`
+  159 rows, `tools/build-poc.sh` exit 0. Write-up: `docs/RETAIL-CABLE-PATH.md`.
 - 2026-12-11 (cable path, register selection) Buffy (host only; **nothing
   deployed, no player contact**): **the model now clocks the register index the
   power driver sends; the guest's `0x4b` is loaded and taken, and is still
