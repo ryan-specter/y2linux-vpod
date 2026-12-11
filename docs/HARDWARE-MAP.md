@@ -107,7 +107,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x3C200000` | click-wheel packet bits 16-25 | the ring scan position: the guest keeps (pkt >> 16) & 0x3ff at wheel state +0x24 while the touch bit is set and clears it on release, then reduces it to a 3-phase position | live | `(pos10 << 16)` in `firmware/runner/s5l8702.c` |
 | `0x39A00000` | external interrupt controller banks | four banks of seven words: INTLEVEL at +0x80, INTSTAT at +0xA0, INTEN at +0xC0, INTTYPE at +0xE0, word g holding group g's 32 pins; group g reaches VIC0 line 6-g and INTSTAT is write-1-to-clear | code | `EIC pending registers (0x0A0..0x0BC): write-1-to-clear.` in `firmware/runner/s5l8702.c` |
 | `0x08000000` | DRAM window size | the machine's DRAM is a setting, not a constant: 32 to 96 MiB from VPOD_CLASSIC_RAM_MB, default 64, capped at 96 because the host page sits at 0x0F000000; the boot information block carries the same value at SysInfo+0xe0 so firmware and machine cannot disagree | code | `VPOD_CLASSIC_RAM_MB` in `firmware/runner/s5l8702.c` |
-| `0x38400000` | USB OTG core | Synopsys device controller the Classic firmware drives; IN endpoint block at +0x900 and OUT block at +0xb00, stride 0x20 | code | `EP_IN_BASE  0x900` in `firmware/runner/dev_dwc2.c` |
+| `0x38400000` | USB OTG core | Synopsys device controller the Classic firmware drives; IN endpoint block at +0x900 and OUT block at +0xb00, stride 0x20 | code | `EP_IN_BASE` in `firmware/runner/dev_dwc2.c` |
 
 ## Register bits that change behaviour
 
