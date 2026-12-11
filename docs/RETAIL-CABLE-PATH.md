@@ -750,3 +750,13 @@ over the full 562-line log including the trace, and the log's sha256 begins
 `guest ata commands 11, usb window accesses 0, panel commands 3, pixel writes 8`.
 Rockbox on the same build: `11 requests, 172 descriptor bytes`, and READ
 CAPACITY refused as above.
+
+### Commit note: a peer's edit rode in with ae64fa5
+
+`ae64fa5` also carries another session's in-progress event-trace work in
+`firmware/runner/classic.c` (`ev_tab` gaining a `tgt` field, `ev_cur_task()` at
+`0x2200adb4`, the `ev_note` signature change). It was staged by mistake when the
+disk failure path was committed. It is preserved in history rather than reverted,
+so that work is not lost; it is not part of this change and has not been
+verified here. The build and the tests below were run with it in the tree.
+
