@@ -3528,3 +3528,30 @@ does not stand is any claim about which bytes the interrupt stamps, until the
 store base is re-measured with `lr` printed. That is the next number, and the
 probe needs `lr` in its stamp at the store sites (`r0`–`r3`, `r5`, `r8`, `r11`
 and `lr` are now printed; `r4`/`r1`, the indices, are not).
+
+### Corrected stamp: each store site printed with its own base and index
+
+The probe now prints `r1`, `r4`, `lr` and, at the two store sites, the base and
+index the decoded instruction actually uses (`lr`/`r1` at `0x08076adc`,
+`r11`/`r4` at `0x08076a98`). Measured at the fixed 900 M budget:
+
+```
+0x08076adc  entry 1  storebase=08aedb58 storeidx=00000001  (r8=08a125d3)
+0x08076adc  entry 2  storebase=08aedb58 storeidx=00000002
+0x08076a98  entry 1  storebase=08aedb61 storeidx=00000000  (r4=0)
+stop: instruction limit 900003854 reached, pcwatch=2
+stop: instruction limit 900003244 reached, pcwatch=1
+```
+
+So the interrupt stamps **two byte arrays in one object**: one at `0x08aedb58`
+(`lr`, earlier loop, index `r4`), one at `0x08aedb61` (`r11`, the endpoint loop,
+index `r1`) — the second is exactly nine bytes above the first, which is why
+`r11` looked like a stray pointer. Both are far from the poll's record array at
+`0x089d8b1c`, and the poll's records at `+17`/`+20` are therefore not these
+bytes.
+
+The corrected measurement settles the register lane, and it still says the
+poll's two flag bytes have a different writer than either store here. The next
+number is the one that was owed two passes ago and is still owed: `VPOD_WATCH`
+on `0x089d8b1c + 17` and `+ 20` across the array, to name that writer. Nothing
+in the machine has been changed on the strength of an unmeasured root cause.
