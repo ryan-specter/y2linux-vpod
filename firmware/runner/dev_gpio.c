@@ -1,3 +1,8 @@
+/* Copyright (c) spirk0.
+ * Derived from native-runner in retailos-y1 (GPL-2.0):
+ *   https://github.com/spirk0/retailos-y1
+ * This file remains GPL-2.0. See the repository LICENSE and
+ * licenses/THIRD-PARTY.md. */
 /* The PP502x GPIO ports A-L and their interrupts.
  *
  * Twelve 8-bit ports in three groups of four (A-D, E-H, I-L), 0x80 bytes

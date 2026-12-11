@@ -2931,15 +2931,21 @@ static void vnc_page(struct panel *p, struct inputs *in)
     page_wait(in);
 }
 
-/* Settings > About this player: credits, addresses, and installed components. */
+/* Settings > About this player: credits, licences, addresses, and installed
+ * components. The licence lines come first so they survive the word wrap on
+ * small panels; the full texts ship at /usr/share/podium/LICENSE and
+ * /usr/share/podium/NOTICE (staged by make-flash-package.py). */
 static void about_page(struct panel *p, struct inputs *in)
 {
-    char ip[96], text[384], kernel[64];
+    char ip[96], text[640], kernel[64];
     run_capture("ip -4 -o addr show 2>/dev/null | awk '$2 != \"lo\" {sub(\"/.*\", \"\", $4); printf \"%s \", $4}'",
                 ip, sizeof(ip));
     run_capture("uname -r", kernel, sizeof(kernel));
     snprintf(text, sizeof(text),
-             "Iridium — built on Y2Linux %s, includes Reborn. Addresses: %s. Systems: %d. Desktop: %s.",
+             "Iridium — built on Y2Linux %s, includes Reborn. Licensed GPL-2.0; "
+             "text at /usr/share/podium/LICENSE, third-party notices at "
+             "/usr/share/podium/NOTICE (the vPod runner derives from retailos-y1, "
+             "copyright spirk0). Addresses: %s. Systems: %d. Desktop: %s.",
              kernel, ip[0] ? ip : "none", N_SYSTEMS,
              access(DESKTOP_ROOT "/usr/bin/Xorg", X_OK) == 0 ? "installed" : "not installed");
     message_render(p, "About this player", text);

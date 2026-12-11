@@ -1,3 +1,8 @@
+> **Attribution:** `firmware/runner/` derives substantially from
+> [retailos-y1](https://github.com/spirk0/retailos-y1) by **spirk0**
+> (GPL-2.0). Copyright (c) spirk0; those files remain GPL-2.0. See
+> `LICENSE` and `licenses/THIRD-PARTY.md`.
+
 # Iridium
 
 Iridium is a modular Linux distribution for the Innioasis Y2, built on

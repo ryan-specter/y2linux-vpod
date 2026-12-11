@@ -1,3 +1,8 @@
+/* Copyright (c) spirk0.
+ * Derived from native-runner in retailos-y1 (GPL-2.0):
+ *   https://github.com/spirk0/retailos-y1
+ * This file remains GPL-2.0. See the repository LICENSE and
+ * licenses/THIRD-PARTY.md. */
 /* HOSTPROF=1: a sampling profile of the runner itself (the target kernel
  * has no perf events). SIGPROF arrives every 500 us of process CPU time and
  * records the host pc. hostprof_print() writes the most frequent pcs as

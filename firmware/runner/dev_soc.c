@@ -1,3 +1,8 @@
+/* Copyright (c) spirk0.
+ * Derived from native-runner in retailos-y1 (GPL-2.0):
+ *   https://github.com/spirk0/retailos-y1
+ * This file remains GPL-2.0. See the repository LICENSE and
+ * licenses/THIRD-PARTY.md. */
 /* PP502x system-on-chip registers and the device address decoder.
  *
  * Processor id and control, timers, cache control, remap unit, GPIO,

@@ -1,3 +1,8 @@
+/* Copyright (c) spirk0.
+ * Derived from native-runner in retailos-y1 (GPL-2.0):
+ *   https://github.com/spirk0/retailos-y1
+ * This file remains GPL-2.0. See the repository LICENSE and
+ * licenses/THIRD-PARTY.md. */
 /* The I2S unit of the PP502x (0x70002800) and the audio output of the runner.
  *
  * Without an I2S unit the firmware's playback never starts. The register

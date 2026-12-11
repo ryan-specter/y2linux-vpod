@@ -1,0 +1,25 @@
+Iridium / vPod firmware — third-party notices
+
+This product includes software developed by others. The complete text of
+the GNU General Public License, Version 2, is in /usr/share/podium/LICENSE
+on the player (and LICENSE in the source repository).
+
+- The vPod runner (firmware/runner/) derives substantially from
+  native-runner in retailos-y1, copyright (c) spirk0,
+  https://github.com/spirk0/retailos-y1 — GPL-2.0.
+
+- Linux kernel, copyright Linus Torvalds and contributors — GPL-2.0.
+  The player's base system (Y2Linux) is built on it.
+
+- Rockbox, copyright the Rockbox contributors — GPL-2.0-or-later.
+  https://www.rockbox.org/ — offered as a guest system.
+
+- iPod Video software, copyright Apple Inc., from Apple's iPod_25.1.3.ipsw
+  (or a later .ipsw the owner supplies); unmodified, run as a guest.
+
+- Reborn and the stock interface components belong to the Y2Linux release
+  this package extends, under that release's licences; they are credited on
+  the boot splash and in Settings > About this player.
+
+A per-file breakdown lives in licenses/THIRD-PARTY.md in the source
+repository.

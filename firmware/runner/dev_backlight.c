@@ -1,3 +1,8 @@
+/* Copyright (c) spirk0.
+ * Derived from native-runner in retailos-y1 (GPL-2.0):
+ *   https://github.com/spirk0/retailos-y1
+ * This file remains GPL-2.0. See the repository LICENSE and
+ * licenses/THIRD-PARTY.md. */
 /* The backlight of the iPod 5G/5.5G LCD, from the firmware's pins.
  *
  * Traced on retailOS 1.3 (MMIO_TRACE) and the same as Rockbox
