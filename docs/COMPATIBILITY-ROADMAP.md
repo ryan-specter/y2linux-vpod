@@ -2693,3 +2693,56 @@ LBA 187048 of 524288 sectors. The retail body is `0xa23d00` bytes and carries no
 CFW payload. Nothing in the boot path reads the firmware partition before the
 gate: the guest issues 11 ATA commands and none of them is an LBA-63 read, so
 that partition is not the missing service table either.
+
+### The gate, pinned: the delivered data itself is null at the slot
+
+Run at the documented budget, no shortcut:
+
+```
+$ VPOD_NO_DIRECT=1 VPOD_UNSERVED_TRACE=1 /tmp/vpc35 qemu/osos-2.0.5.body --flat --bootinfo \
+    --disk classic-disk.img --max-insns 300000000 --seconds 7200
+unserved trace: printed 0, dropped 0
+vpod-classic: stopped: instruction limit
+vpod-classic: usb host 0 requests, 0 descriptor bytes; core claimed 0, 0 setups delivered,
+              0 acked by the guest, host requests answered 0 of 11
+vpod-classic: guest ata commands 11, usb window accesses 0, panel commands 3, pixel writes 8
+```
+
+**The read at the gate.** `0x080cccd4` is `ldr r3,=0x089d2fa8; ldr r3,[r3];
+mov r2,#17; cmp r3,#0; beq`. The guest reads the slot as **one 32-bit word**
+from `0x089d2fa8`, and the branch it takes writes `0x11` into `r2`, which the
+sampled runs at `0x080ccce4` confirm (`r2 0x11`, `r3 0`). So the only value the
+firmware needs is a non-null pointer; its object's method at `+0x10` is the
+event post and `+0x14` the second entry point.
+
+**Why the slot is null at that moment, from bytes.** The guest fills
+`0x089d2ee0 .. 0x089d6cc0` (0x453e0 bytes) with the 32-byte block move at IRAM
+`0x22000188`, which reads from `0x089dde88`. In the body both the source word
+for this entry (`0x089ddf50`, body offset `0x9ddf50`) and the source base
+(`0x089dde88`) are `00 00 00 00`, while the region around them is not: 22,231
+of the next 32 KiB are non-zero. So the copy is a live table transfer, not a
+zero-fill, and the entry the table carries for this slot is null.
+
+The delivered image's own bytes at the destination are something else again:
+body offset `0x9d2fa8` holds `6e 74 00 50` (`0x5000746e`) and `0x9d2ee0` holds
+`73 42 61 72` ("sBar"), so the destination area is text in the file and the
+boot overwrites it with the table. The null is in the transferred table.
+
+**What the artifact declares, and what it does not.** `qemu/E.img` declares a
+type `0x3f` partition at LBA 63 (16384 sectors) and a type `0x0c` volume at LBA
+187048 (524288 sectors); the retail body is `0xa23d00` bytes flat at
+`0x08000000`. The boot reads neither LBA 63 nor the image directory at block 68
+(`4,096` bytes there are all zero) before the gate: it issues 11 ATA commands,
+none addressed to LBA 63, and it makes `usb window accesses 0`. A search of the
+firmware partition for the transferred 32 KiB window finds no copy of it.
+
+**The pinned requirement, stated as the branch it is.** The slot needs, in
+guest memory at `0x089d2fa8`, a **32-bit non-null pointer** to an object whose
+method table provides an entry point at `+0x10` (called with the event word
+`0x11` in `r2`) and one at `+0x14`. The delivered artifacts do not declare that
+pointer: the value the boot transfers in is zero, the firmware's own code takes
+the null branch, and no partition carries a substitute. Producing it is a
+runtime registration by a module the image does not deliver — which is a fact
+about the delivered software, not about any register, line or window the device
+model could answer, and the model has been shown (0 unserved accesses at 300 M)
+to answer everything the guest asks.
