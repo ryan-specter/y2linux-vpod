@@ -2559,3 +2559,53 @@ thing it does before that silence is post event 4 to the object at `0x089d2fa8`
 and the object is null, measured 12 times. So the gate is not a window, not a
 register value, and not an interrupt: it is the empty service table, and the
 firmware proceeds without a subscriber by design.
+
+### The unserved trace works now, and retail makes no unserved access
+
+The guard was unreachable. `bus_read` called `unserved_trace` only when
+`dev_read` failed, and `dev_read` serves every block through its register
+fallback, so no address could ever fail it. Every earlier "printed 0" was
+therefore the instrument's silence, not a measurement. The trace now fires on the
+one condition that means a gap: the address names no modelled window
+(`firmware/runner/classic.c`, `bus_read`: `if (!is_device(a)) unserved_trace(...)`).
+
+**Non-zero, through the guest's own bus entry.** A new self-test check reads an
+address with no window through `bus_read` and asserts the counter moves:
+
+```
+ok   unserved trace: a read with no window increments the counter
+selftest: PASS (0 failed)
+unserved trace: printed 5, dropped 0
+unserved rd pc 0x00000000 addr 0x31205300 size 4 -> 0x00000000
+unserved rd pc 0x00000000 addr 0x31300000 size 4 -> 0x00000000
+unserved rd pc 0x00000000 addr 0x31400000 size 4 -> 0x00000000
+```
+
+**Zero, on the documented retail image.**
+
+```
+$ VPOD_NO_DIRECT=1 VPOD_UNSERVED_TRACE=1 ... --max-insns 20000000
+unserved rd: 0
+unserved trace: printed 0, dropped 0
+host requests answered 0 of 11
+```
+
+The two cases are now visibly different. This closes the missing-window
+hypothesis for real: across 20 M instructions the retail body touches no address
+the model fails to answer, so no region needs to be added to the device layer.
+
+**Where the walk goes next, and why it is not a device input.** The guest never
+reaches the USB window (`usb window accesses 0`), so nothing it reads from the
+controller is wrong - it never reads it. The last device-facing act before that
+silence is the post at `0x080cccd4` to the object at `0x089d2fa8`, which is null
+(12 observed accesses, one zero write by the guest's own block copy). The
+firmware is written to proceed when no subscriber exists; there is no register,
+line or window whose value would change that branch, and the delivered image
+supplies no module that populates the table. That is a firmware-content limit,
+not a device-model gap, and the two settled findings (95770b0 and this one) stand
+on their own.
+
+**Correction to the count.** The counter now increments whether or not printing
+is enabled, because a check that asserts it must not depend on `VPOD_UNSERVED_TRACE`.
+Measured with the final build: self-test `printed 5` and its assertion `ok`, the
+documented retail run `printed 0` at 20 M. The two cases are distinguishable.

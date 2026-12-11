@@ -3597,9 +3597,11 @@ static void unserved_trace(uint32_t a, int size, uint32_t val)
         on = getenv("VPOD_UNSERVED_TRACE") != NULL;
         g_unserved_trace_on = on;
     }
-    if (!on) return;
+    /* Counted whether or not printing is enabled: the count is the fact, and
+     * a check that asserts it must not depend on this variable. */
     if (g_unserved_n >= 4000) { g_unserved_dropped++; return; }
     g_unserved_n++;
+    if (!on) return;
     fprintf(stderr, "unserved rd pc 0x%08x addr 0x%08x size %d -> 0x%08x\n",
             cur_cpu ? cur_cpu->r[15] : 0u, a, size, val);
 }
@@ -3726,8 +3728,13 @@ static int bus_read(void *ctx, uint32_t a, int size, uint32_t *val)
         if (!is_device(a) && m.devmap_on) {
             devmap_hit_kind(a, DEVMAP_READ);
         }
+        /* dev_read serves every block through its register fallback, so waiting
+         * for its failure made this trace unreachable and its zero meaningless.
+         * The gap is an address that names no modelled window at all. */
+        if (!is_device(a)) {
+            unserved_trace(a, size, *val);
+        }
         rc = dev_read(a, size, val);
-        if (rc != 0) unserved_trace(a, size, *val);
     }
     if (rc == 0 && size == 4) {
         watch_load(a, *val);
@@ -5256,6 +5263,18 @@ static int selftest(void)
         m.abort.pending = 0;
         m.cp15.sctlr = saw_sctlr;
         unsetenv("VPOD_ABORT");
+    }
+
+    /* The unserved trace must count a read taken through the same bus entry the
+     * guest uses. Until this increment is seen, a zero from that trace cannot
+     * be told apart from a trace that never fired. */
+    {
+        uint32_t ignored = 0;
+        unsigned before = g_unserved_n;
+
+        (void)bus_read(&m, 0x5f000000u, 4, &ignored);
+        check("unserved trace: a read with no window increments the counter",
+              g_unserved_n == before + 1);
     }
 
     printf("selftest: %s (%d failed)\n", self_fail ? "FAIL" : "PASS", self_fail);
