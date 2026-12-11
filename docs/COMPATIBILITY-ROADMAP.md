@@ -3227,3 +3227,37 @@ on, and it is answerable now: watch `0x0828b240` (the device read the wrapper
 calls) and the driver's OUT completion to see which one is entered after the
 block, and with which registers. Neither the IN arming nor the CSW exists yet, so
 READ CAPACITY, READ(10), WRITE(10) and the byte-checked bulk IN stay unreached.
+
+### The read is not starved of data: the alias hypothesis is dead
+
+Followed the blocked read one step further this pass, with the counter from the
+previous one.
+
+**Killed: the buffer was not empty or aliased away.** The reader asks for 31
+bytes at `0x8bef4960` (uncached alias) while the core's DMA wrote `0x0bef4960`
+(cached alias). Both read back the command block:
+
+```
+peek 0x0bef4960 = 0x43425355   peek 0x8bef4960 = 0x43425355
+peek 0x0bef4964 = 0x00000002   peek 0x8bef4964 = 0x00000002
+```
+
+So the bytes the mass-storage loop would parse are present and visible at the
+address it names; the model's alias window is correct and the reader is not
+reading a hole.
+
+**Killed last pass, re-quoted:** the OUT completion is delivered and
+acknowledged. The register trace shows the interrupt routine reading `DAINT` =
+`0x00040000` (OUT endpoint 2) at `0x08076994`, reading `DOEPINT2` = 1 at
+`0x08076ac8` and writing it back at `0x08076ad0`, with `DOEPTSIZ2` reading
+`0x00000000` afterwards at `0x080fd35c`. So the controller side of the exchange
+is complete.
+
+**Where it stands.** The loop enters `0x081566c0` once, hands the read 31 bytes
+at a buffer that holds them, and never returns; `DIEPTSIZ1` and `DIEPDMA1` stay
+zero for the rest of the run. Neither the data nor the interrupt is missing, so
+the wait is inside the driver's own device-read path, between the transfer
+completion it just acknowledged and the wake-up of the task that called read.
+The next step is to watch that read's own entry (`0x0828b240`, the call the
+wrapper makes with `r1` = 2, `r2` = buffer, `r3` = 31) and the routine it waits
+in, and to identify the wait object it sleeps on.
