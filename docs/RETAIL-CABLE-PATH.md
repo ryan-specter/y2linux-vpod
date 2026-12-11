@@ -777,3 +777,54 @@ Verdict: firmware short-circuit.
 `8193fc0: str r1, [r0], #24`, and a virtual call (`8193e90: ldrne r2, [r0, #116]`, `8193e9c: bxne r2`). No load from a
 sector buffer and no reference to an ATA register. Verdict: it reads the already-loaded image, and it needs no medium;
 firmware short-circuit, not a resource the image lacks.
+
+## The four channels outside the signal thunk, measured 2026-12-11
+
+The sweep above covers callers of `0x0802cfb0`. Four other ways to set slot 60
+exist in principle, and each was measured rather than argued.
+
+**Direct store.** No word in DRAM or either IRAM half holds the slot address
+`0x08a2c850`. Nine sites compute the base `0x08a2c760` (DRAM `0x082b5e60`,
+`0x082b6724`, `0x082b6dfc`, `0x082dd38c`, `0x082dd4d0`, `0x082dd548`,
+`0x0838cfe0`; IRAM `0x22000640`, `0x22003ec0`), and four of them write with an
+id-indexed address: `0x082dd398` `str r2,[r3,r1,lsl #2]` posts `-1`,
+`0x082dd4f4` `str r10,[r0]` writes a task id, `0x082dd564` does the same
+conditionally, and `0x0838cff0` stores conditionally through the index. Two of
+those execute and were sampled with their operands - ids 0x3d, 0x07, 0x60 and
+slots 6, 7, 70 - never 0x3c.
+
+The complete answer is the bus watch, because it sees every access whatever
+code performs it: `VPOD_NO_DIRECT=1 VPOD_WATCH=0x08a2c850,0x08a2c760,0x08a2c764`
+over 60 M instructions. Slot 60 has four accesses in the whole run - a zero
+fill at 2,009,466, the per-slot init `-1` at 2,154,422, one read and the wait
+arming `0x13` at 4,914,336 - and the per-address counts (4, 1, 2) show no cap
+was reached. Nothing writes it afterwards, and a post would appear as
+`wr -> 0xffffffff`.
+
+**Interrupts.** `SCTLR 0x00001005 TTB 0x2200c000` (MMU on); first-level
+descriptor 0 is `0x22000c12`, a section to `0x22000000`, so vaddr `0x0` is IRAM0
+and the live vector table is there: reset `b 0x22000010`, undef `0x22003428`,
+swi `0x22003430`, prefetch abort `0x22003438`, data abort `0x22003440`,
+reserved `0x22003448`, **IRQ `0x22003080`**, fiq `0x22003450`. The page is live -
+`pc 0x18` is sampled 407 times with `lr` inside the interrupted code. The IRQ
+handler saves state, switches to SVC and calls the dispatcher `0x22008150`, which
+calls `0x22004d9c` and `0x22004e1c` and tail-jumps `0x22001d10`. All of it runs
+inside the watch window, and none of it wrote slot 60.
+
+**The emulated USB controller.** The OTG core drives **VIC0 source 19**, raised
+while `GINTSTS & GINTMSK` is non-zero and re-evaluated only after a guest access
+to the window; both registers are guest-programmed. The run shows `usb window
+accesses 0`, `usb host 0 requests`, and interrupts taken on lines 3, 8, 16, 21,
+23 and 29 - line 19 never. The model cannot assert a condition the guest never
+armed, and the one task that would arm it is the role manager, behind the wait.
+
+**Other waits and code from outside the image.** Task 0x13 has exactly one wait,
+id 0x3c; every other task's waits carry its own single id (0x07, 0x08, 0x50,
+0x55, 0x5a, 0x5b, 0x5d, 0x5e, 0x5f, 0x61, 0x62, 0x63), none of them 0x3c and
+none able to release 0x13. Disk extensions never load - `find_image` returns 0 -
+so there is no second-stage code to be the signaller, and the CFW payload that
+does run at `0x08b3c000` (1,802 pc samples) is inside the same watch.
+
+**Verdict.** No channel sets slot 60 for task 0x13. Only harness-typed guest
+state would move the role manager, and none is written. The mount/read check is
+not added in this pass.

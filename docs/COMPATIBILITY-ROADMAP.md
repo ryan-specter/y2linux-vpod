@@ -1929,6 +1929,35 @@ The mount/read check is **not** added and no enumeration is claimed. **The next
 open item is the frame content pipeline**, not USB. Detail in
 `docs/RETAIL-CABLE-PATH.md`.
 
+**The four channels outside the signal thunk, each measured (same pass).** The
+`sweep above covered callers of `0x0802cfb0` only, so every other way to set slot
+60 was measured in one 60 M run:
+
+- **Direct store.** No word in DRAM or either IRAM half holds `0x08a2c850`;
+Nine sites compute the base `0x08a2c760` and four of them are id-indexed writers
+  (`0x082dd398` posts `-1`, `0x082dd4f4`/`0x082dd564` arm a task id, `0x0838cff0`
+  conditionally). Two execute, with ids 0x3d/0x07/0x60 and slots 6/7/70 -
+  never 0x3c. The bus watch (`VPOD_NO_DIRECT=1`, every access visible, per-address
+  hit counts) shows slot 60 has **four accesses in the whole run**: zero fill,
+  per-slot init, one read, and the wait arming `0x13`. Nothing after.
+- **Interrupts.** MMU on, TTB `0x2200c000`, descriptor 0 = `0x22000c12` = section
+  to `0x22000000`, so the live vector table is IRAM0 `0x22000000`: undef
+  `0x22003428`, swi `0x22003430`, pabt `0x22003438`, dabt `0x22003440`, res
+  `0x22003448`, **IRQ `0x22003080`**, fiq `0x22003450`. The IRQ handler calls the
+  dispatcher `0x22008150`. The page is live (`pc 0x18` sampled 407 times), and
+  no handler wrote slot 60 - the watch covers them all.
+- **Emulated USB.** The core drives VIC0 source 19 while `GINTSTS & GINTMSK` is
+  non-zero, and both are guest-programmed. `usb window accesses 0` in 60 M, and
+  the lines taken are 3, 8, 16, 21, 23, 29 - **never 19**. The model cannot
+  assert a condition the guest never armed.
+- **Other waits and non-image code.** Task 0x13 has one wait (0x3c); every other
+  task has its own single id, none of them 0x3c. Extensions never load
+  (`find_image` = 0); the CFW payload at `0x08b3c000` runs inside the same watch
+  and never wrote the slot.
+
+**Conclusion: only harness-typed guest state would move the role manager.** The
+mount/read check stays out of the script.
+
 **Superseded form of this experiment, kept for the record.** The RTXC resume is now
 named and measured, and it is a dead end for a hardware fix. The op table read
 from the image (`0x22000664 + 4 N`) makes op 0x19 the suspend at `0x220008ec` -
