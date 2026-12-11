@@ -658,14 +658,14 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
         last_status = now;
         plat_dev_status(dev, sizeof dev);
         fprintf(stderr, "st pc=%08x cpsr=%08x traps=%llu interp=%llu p0=%llu exec=%llu stop=%llu irq=%llu sleep=%llu"
-                " gt=%llums jit=%llu/%llu/%llu/%llu/%llu | %s\n",
+                " gt=%llums jit=%llu/%llu/%llu/%llu/%llu pcwatch=%llu | %s\n",
                 c->r[15], vcpu_cpsr(&g_vcpu, c), (unsigned long long)g_n_trap, (unsigned long long)g_n_interp,
                 (unsigned long long)jit_n_page0,
                 (unsigned long long)g_n_exec, (unsigned long long)g_n_stop, (unsigned long long)g_n_irq,
                 (unsigned long long)g_n_sleep, (unsigned long long)((cpu_guest_time_us() - g_time0) / 1000),
                 (unsigned long long)jit_n_blocks, (unsigned long long)jit_n_translated,
                 (unsigned long long)jit_n_flushes, (unsigned long long)jit_n_stale,
-                (unsigned long long)jit_n_collide, dev);
+                (unsigned long long)jit_n_collide, (unsigned long long)interp_pc_hit_count(), dev);
         fprintf(stderr, "time: handlers %llu (%llu ms, of it asleep %llu ms, COP %llu ms, caught up %llu ms) jit: step %llu"
                 " read %llu write %llu link %llu validate %llu priv %llu cop %llu at %08x%s native %llu presents %llu\n",
                 (unsigned long long)g_n_handler, (unsigned long long)(g_ns_handler / 1000000u),
@@ -1326,7 +1326,9 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
     }
     g_prof_on = getenv("PROFILE") != NULL;
     if (getenv("HOSTPROF")) hostprof_start();
-    g_jit_on = !getenv("NOJIT") && jit_init() == 0;
+    /* A watched pc needs every instruction to pass through the interpreter,
+     * or the count is only what the JIT happened to hand it. */
+    g_jit_on = !getenv("NOJIT") && !getenv("VPOD_PC_HIT") && jit_init() == 0;
     interp_pc_ring_on = getenv("PCRING") != NULL;
     g_tasklog = getenv("TASKLOG") != NULL;
     g_cop_on = (mach_cold_boot() || g_cop_from_snap) && !getenv("NOCOP");

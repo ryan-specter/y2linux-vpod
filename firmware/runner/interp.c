@@ -985,6 +985,13 @@ static void arg_probe(const struct arm_cpu *c, uint32_t pc)
  * means the probe is a single predictable branch per instruction. */
 static uint32_t pc_hit_want;
 static int pc_hit_on = -1, pc_hit_state;
+static uint64_t pc_hit_count;
+
+/* Entries counted at the watched pc (VPOD_PC_HIT). The loop calls pc_hit only
+ * while the watch is on: pc_hit_on is resolved on the first instruction and is
+ * 0 afterwards, so a run without the watch pays one branch once, not per
+ * instruction. The total goes out with the status line in cpu.c. */
+uint64_t interp_pc_hit_count(void) { return pc_hit_count; }
 
 static void pc_hit(const struct arm_cpu *c, uint32_t pc, uint32_t insn)
 {
@@ -995,6 +1002,17 @@ static void pc_hit(const struct arm_cpu *c, uint32_t pc, uint32_t insn)
         pc_hit_on = pc_hit_want != 0;
     }
     if (!pc_hit_on) return;
+    if (pc == pc_hit_want) {
+        pc_hit_count++;
+        /* The first entries carry the registers and the USB endpoint state: a
+         * count alone cannot say which transfer was in flight when it ran. */
+        if (pc_hit_count <= 8) {
+            fprintf(stderr, "pc hit: %08x entry %llu r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x\n",
+                    pc, (unsigned long long)pc_hit_count, c->r[0], c->r[1], c->r[2],
+                    c->r[3], c->r[14]);
+            s5l8702_usb_watch_dump();
+        }
+    }
     if (pc_hit_state == 0 && pc == pc_hit_want) {
         fprintf(stderr, "pc hit: %08x fetched insn=%08x, r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x sp=%08x\n",
                 pc, insn, c->r[0], c->r[1], c->r[2], c->r[3], c->r[14], c->r[13]);

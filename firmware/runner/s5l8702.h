@@ -117,6 +117,8 @@ void s5l8702_status(char *buf, int len);
 /* Guest accesses to the DWC2 window since reset: 0 = reads, non-zero = writes.
  * A guest that never touches its controller cannot enumerate. */
 unsigned s5l8702_usb_window_accesses(int write);
+/* The DWC2 endpoint registers, printed for a watched pc (VPOD_PC_HIT). */
+void s5l8702_usb_watch_dump(void);
 void s5l8702_irq_report(void);
 
 /* Execute a 0x101 radio hypercall block from guest RAM (`arg` = guest addr). */

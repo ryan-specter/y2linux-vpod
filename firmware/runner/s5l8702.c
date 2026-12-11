@@ -3304,6 +3304,31 @@ uint64_t s5l8702_next_deadline_us(void) {
 
 /* Guest accesses to the DWC2 window, read and written. The unit test uses it
  * to prove the counter follows the bus, not that a guest exists. */
+/* The USB endpoint state at a watched pc (VPOD_PC_HIT): what the guest's own
+ * controller registers hold when its code reaches the watched address. Read
+ * through the model's raw register path, so a read that would clear a flag in
+ * the guest does not clear it here. */
+static int dev_read32_hw(uint32_t a, uint32_t *out);
+
+void s5l8702_usb_watch_dump(void)
+{
+    static const struct { const char *name; uint32_t off; } regs[] = {
+        { "DIEPCTL1", 0x920u }, { "DIEPTSIZ1", 0x930u }, { "DIEPDMA1", 0x934u },
+        { "DOEPCTL2", 0xb40u }, { "DOEPTSIZ2", 0xb50u }, { "DAINT", 0x818u },
+        { "DIEPINT1", 0x928u }, { "GINTSTS", 0x014u },
+    };
+    size_t i;
+
+    fprintf(stderr, "pc hit:");
+    for (i = 0; i < sizeof regs / sizeof regs[0]; i++) {
+        uint32_t v = 0;
+
+        dev_read32_hw(0x38400000u + regs[i].off, &v);
+        fprintf(stderr, " %s=%08x", regs[i].name, v);
+    }
+    fprintf(stderr, "\n");
+}
+
 unsigned s5l8702_usb_window_accesses(int write)
 {
     return write ? s5l.usb_otg_wr : s5l.usb_otg_rd;

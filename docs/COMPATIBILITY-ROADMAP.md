@@ -3188,3 +3188,42 @@ one that existed belonged to the removed duplicate model, and the JIT has no
 hook), so "did `0x081566c0` run" cannot be answered today. A block-entry counter
 keyed on a watched pc in `jit.c`, off by default, is the smallest thing that
 answers it, and it is what the next pass should add before anything else.
+
+### The watched-pc counter, and the loop it found
+
+**The instrument.** `VPOD_PC_HIT=<pc>` now counts every entry at that guest pc and
+prints the first eight with the caller's registers and the DWC2 endpoint state;
+the total rides the status line as `pcwatch=N`. It lives in the interpreter
+(`interp.c`), which every host uses, and a watch forces the interpreter on
+(`cpu.c`) so a count on an ARM host is the same count. With the watch off the
+loop resolves the flag on the first instruction and skips the call afterwards, so
+a normal run pays one branch, once. `firmware/poc/tests/test-pc-watch.sh` runs
+the machine twice - with the watch (entry printed, register dump printed,
+`pcwatch` non-zero) and without it (no `pc hit:` line, `pcwatch=0`) - and
+`tools/test-all` runs that test.
+
+**What it measured, 900 M instructions, host attached.**
+`0x081566c0` is entered **once**, and never again:
+
+```
+pc hit: 081566c0 entry 1 r0=0bef59c8 r1=8bef4960 r2=0000001f r3=0bef4109 lr=08156630
+pc hit: DIEPCTL1=10000000 DIEPTSIZ1=00000000 DIEPDMA1=00000000 DOEPCTL2=18088040
+        DOEPTSIZ2=00000000 DAINT=00000001 DIEPINT1=00000000 GINTSTS=00040040
+```
+
+So the mass-storage loop **does** run: it asks its device for 31 bytes into
+`0x8bef4960` (the uncached alias of the block's buffer) with the OUT endpoint
+armed (`DOEPCTL2 = 0x18088040`) and no transfer size left (`DOEPTSIZ2 = 0`).
+After that one call nothing else happens: `DIEPTSIZ1` and `DIEPDMA1` stay zero,
+`DIEPINT1` stays zero, and the loop is never entered again. The read is where the
+guest waits, not the ISR.
+
+**Corrected from the previous pass.** The earlier statement that the loop never
+ran its body was wrong; it was made without a pc counter. It runs once and
+blocks inside the device read, which is what the counter now shows.
+
+**Open, with the instrument in place.** The next question is what the read waits
+on, and it is answerable now: watch `0x0828b240` (the device read the wrapper
+calls) and the driver's OUT completion to see which one is entered after the
+block, and with which registers. Neither the IN arming nor the CSW exists yet, so
+READ CAPACITY, READ(10), WRITE(10) and the byte-checked bulk IN stay unreached.

@@ -70,6 +70,9 @@ struct interp_run {
  * c->r[15], which did not execute. */
 int interp_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, struct interp_run *run);
 
+/* Entries counted at the pc named by VPOD_PC_HIT, 0 when no watch is set. */
+uint64_t interp_pc_hit_count(void);
+
 /* Execute the instruction at c->r[15]. *slow is set to 1 if the
  * instruction is privileged or a trap word. */
 int interp_step(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, int *slow);
