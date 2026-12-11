@@ -1898,12 +1898,36 @@ the same module (`0x0838a47c`, `0x0838a328`, `0x0838a2cc`, `0x0838a1ac`,
 with no timeout**; `sample pc 0x08060bb4 insn 4913462 r0 0000003c ...` records the
 wait, and `VPOD_SAMPLE=0x08060bb8,0x08060bd4,0x08060be4,0x08060c00,0x08060bf0,
 0x08060c18@0` prints nothing in 60 M, so `0x08060bb8` - the instruction after the
-wait - is never reached. The only signal of id 60 is `event S id 0x3c from
-0x0838a4a8`, which decodes as `mov r1,#60; mov r0,#0; bl 0x0802cfb0` at
-`0x0838a49c`: task 8 (`0x0838a47c`) signalling **itself**, not the role manager.
-**The next probe is which task is meant to signal the role manager's event 60 and
-what device state it acts on** - not the parked power task, whose only exit is
-the console. Detail in `docs/RETAIL-CABLE-PATH.md`.
+wait - is never reached.
+
+**Resolved to a decision, with the target task measured on both sides.**
+`VPOD_EVENT_TRACE` now records the task a call is for as well as its id, because
+op 0x14 takes the target task in r0 (0 = "the caller") while a wait always
+carries the waiter's own id from its control block at +0x20:
+
+```
+event W id 0x3c task 0x13 from 0x08060bb8 x1    (the role manager, insn 4,913,462)
+event S id 0x3c task 0x00 from 0x0838a4a8 x1    (the only signal, insn 7,290,096)
+```
+
+The waiter is task **0x13**, the role manager's own kernel id; the end-of-run dump
+has `slot 60 (0x3c) = 0x00000013` at `0x08a2c760`, so it is armed and still
+blocked. The only signal of that id targets **0x00**, "the caller itself", so it
+writes its own control block and never 0x13's. It is not early (2.38 M
+instructions late), it cannot be another event slot (op 0x14 never writes the
+event table), and the slot is sticky, not level. The handler does implement the
+cross-task release - it unlinks the target, clears bit 2 and re-queues it at
+`0x22000e48`-`0x22000e5c` - and **nothing calls it that way**: all 21 `bl` sites
+of the signal thunk `0x0802cfb0` set `r0 = 0`, every signal id in the run (0x01,
+0x0a, 0x32, 0x3c, 0x64, 0x7d0) carries `task 0x00`, and signals targeting 0x13
+number **0**.
+
+**Decision: the USB investigation closes here as a measured negative.** Only
+`signal(task 0x13, event 0x3c)` would move the role manager and no such call
+exists in DRAM or either IRAM half; typing it in would be hand-set guest state.
+The mount/read check is **not** added and no enumeration is claimed. **The next
+open item is the frame content pipeline**, not USB. Detail in
+`docs/RETAIL-CABLE-PATH.md`.
 
 **Superseded form of this experiment, kept for the record.** The RTXC resume is now
 named and measured, and it is a dead end for a hardware fix. The op table read
@@ -2178,3 +2202,48 @@ guest issues 102 disk commands and one read of LBA 504 at instruction
 check script reports exactly that now, and it is the difference between "the
 firmware partition is never found" (the old verdict) and "the partition's first
 block is read and refused" (today's).
+
+## The plan from the verified baseline (2026-12-11)
+
+The committed tree at `577558c` is the baseline: it builds, `test-vpod-classic`
+passes, `hwmap check` passes, and one documented Rockbox run at 40 M with
+`VPOD_SP=0x22020000` on `qemu/E.img` answers READ CAPACITY with 711,335 blocks of
+512 bytes, status 0, after enumerating 11 of 11 requests with 172 descriptor
+bytes. Two runs of it are byte-identical.
+
+What is not working is the retail path: `0 of 11` host requests, 0 USB window
+accesses, 11 ATA commands at 300 M. The measured chain says why, and the plan
+follows it rather than guessing.
+
+**The one blocking gate.** The firmware's dispatch reads the object pointer at
+`0x089d2fa8` and it is zero (`peek 0x089d2fa8 = 0`, and `0x080ccce4` is
+`ldr r3,=0x089d2fa8; ldr r3,[r3]; mov r2,#17; cmp r3,#0; beq ...`). Everything
+downstream - the storage task, the USB stack, mass storage - sits behind that
+missing object. No model change can supply it: the model serves the registers
+the firmware reads, and the firmware never asks for the one it needs to build
+that object.
+
+**Ordered steps, each with its own check.**
+
+1. Find the constructor of the object type at `0x089d2fa8` and its registration
+   call. Evidence: the object's vtable literal and the store that fills it, at
+   file/offset. Check: the store exists and its caller is named with an
+   instruction.
+2. Find why that registration never runs in a 300 M run: the task that owns it,
+   its creation call, and the entry count of that entry point (`VPOD_COUNT_PC`,
+   one address per run). Check: entry count is 0 and the task-table entry that
+   should run it is quoted.
+3. If the task exists but is never scheduled, name the scheduling primitive and
+   the state it waits on. This is where the peer's event trace becomes useful:
+   the target task field (`ev_tab.tgt`) makes a wait attributable to a task id.
+   Check: a wait with no matching signal, by task id.
+4. Only then touch the model, and only in the contract that is failing - a
+   register, a timing window, a queue primitive - never a firmware name. Check:
+   retail improves AND Rockbox keeps 11 of 11 / 172 bytes in the same build.
+5. Media and sync after that: the SCSI path already answers for Rockbox, so the
+   retail check is `host requests answered 11 of 11` in one 300 M run.
+
+**Explicitly out of scope until step 3 lands.** Game key extraction (the key
+belongs to the player's secure identity, and playback is gated by the same
+retail boot wall), radio-remote iAP work, 196 MB heap mapping, and any change
+that widens a wait or raises the instruction budget.
