@@ -327,6 +327,59 @@ Changed (files only — nothing built, nothing deployed, nothing committed):
 
 ---
 
+## 6a. Device state at the end of this session (2026-12-11)
+
+The shell came back, so the checks in §6 were run: **`tools/hwmap check` passes
+at 165 rows, all sources agree**, and `test-pv-scan.sh` passes. The four
+documentation files were committed as `dc0f961` and pushed to both `lab` and
+`origin/main`.
+
+**The player is powered and on the network but has no shell.**
+
+- ICMP to `10.42.0.1` answers at **0.21 ms**, and the gadget `0525:a4aa` is on
+  the bus, so the ECM link is healthy.
+- **Port 22 is refused** — the dropbear listener is down, which is a service
+  state, not a network fault. It was up earlier the same session (`ssh y2`
+  logged in, `up 5:21`); a guest was started on the device between the two
+  attempts by a concurrent `tools/e2e-guest.sh … --modes reprise --soak 20`.
+- Wi-Fi is down too: nothing answers on `192.168.1.2-.99` or `.100-.254`.
+- There is **no `/dev/ttyACM*`**, so the composite gadget's ACM function is not
+  giving a console on this host.
+- **Port 5900 is open** (the Iridium remote listener; `experience` carries
+  `remote=yes`). That is a screen, not a shell, and the password lives in
+  `/data/iridium/vnc.pass` on the device.
+
+**Recovery is most likely owner-side**: let the guest exit or power-cycle, then
+re-check `podium-flags status`. Remember that `ssh_on=no` was the flag state
+read earlier, so the Wi-Fi listener is gated during a guest unless
+`/data/podium/flags/manual/wifi_ssh_guest` exists. **Before starting any guest
+from a USB-SSH session, create that flag**, or the session strands itself —
+which is what happened here.
+
+### The PV-Classic A/B is ready to run and needs no rebuild
+
+Worth knowing before the next attempt, because it removes the slowest step:
+
+- The device-side machine **`s5l8702.c` already calls `pv_patch_scan()`** — at
+  `:994` for a Rockbox image, and at `:1026` plus `:1028` for an OS body and
+  its CFW tail. (`classic.c` has no PV calls and should not: it is the
+  host-side model, which interprets.) `pv.c` is linked into `runner-y2` by
+  `tools/build-poc.sh:99`.
+- The deployed runner md5 `91afdd75e223e56383451c1bceaa3146` was built at 20:04
+  on 2026-12-10, and `pv.c` gained the Classic stubs at 19:58 — **so the binary
+  already on the player contains them.**
+- **The number to read** is the runner's own line:
+  `s5l8702: %d interrupt mask functions paravirtual` (`s5l8702.c:995`, `:1030`).
+  The Classic pair contributes **+2** (`pv_patch_scan` does `count += 2` for
+  it). On a reprise body expect `2`, or `4` if the CFW tail carries a pair too;
+  **`0` means the scan did not reach the sites** and the A/B is meaningless.
+- **The A/B knob is `pv_active()`**, not `PODIUM_NO_PV` — that env var is only
+  read at `machine.c:702`, on the Video path. Check how `pv_init()` is reached
+  for the S5L path before assuming the env var disables the Classic sites; if
+  it does not, add a gate rather than reporting an uncontrolled run.
+- Then compare `g_n_trap` / `g_n_interp` under `TICK_PROF=1`, per
+  `docs/PV-CLASSIC.md`. An unpatched comparison run is mandatory.
+
 ## 7. Next actions, in order
 
 1. `tools/hwmap check`, then `tools/hwmap doc`; commit the map and the doc
