@@ -3896,3 +3896,46 @@ means the record is marked, `+20 = 0` is the byte the poll needs non-zero before
 it will call the transfer at `0x0828b254`, and only record 3's `+19` is written
 by `0x08289d58`. No writer of any record's `+20` exists in the image after the
 exhaustive literal scan of all **16** pool words that hold `0x089d8b1c`.
+
+### Record ownership: `+19` is written through pointers, `+20` is not written at all
+
+Exit state of the four records, from `VPOD_PEEK` after a 900 M run:
+
+```
+rec0 0x089d8b1c  word@+16 = 0x01000000  -> +19 = 0x01   word@+20 = 0x00000000 -> +20 = 0
+rec1 0x089d8b34  word@+16 = 0x00000000  -> +19 = 0x00   word@+20 = 0x00000000 -> +20 = 0
+rec2 0x089d8b4c  word@+16 = 0x00000000  -> +19 = 0x00   word@+20 = 0x00000000 -> +20 = 0
+rec3 0x089d8b64  word@+16 = 0x01000000  -> +19 = 0x01   word@+20 = 0x00000000 -> +20 = 0
+```
+
+`0x08289d58` fires twice (`pcwatch=2`) and only ever with `r0 = 0x089d8b64`,
+which is record 3. So record 0's `+19 = 1` has **no writer among the sites that
+load the literal**, yet it is set. That is direct evidence that record bytes are
+written **through a pointer passed in**, which a literal scan cannot see. The
+"external producer" question therefore has a real channel, and the earlier
+"no writer exists" statement is withdrawn as an artifact of the scan.
+
+**The computed-base check, done properly.** My first `add #20` scan used a mask
+that could only match `add r0,r0,#20`, so its "0" was an artifact. With the
+correct encoding there are **2478** `add rD,rN,#20` in the image and exactly
+**three** in the USB range:
+
+```
+0x08289364: add r1, sp, #20      ; stack
+0x08289e54: add sp, sp, #20      ; stack epilogue
+0x0828af54: add sp, sp, #20      ; stack epilogue
+```
+
+All three are stack adjustments, so no `record + 20` base is formed that way.
+
+**Endpoint identity, settled by observation.** At `0x0828ab8c` the 31-byte
+request runs with `r3 = 0x0000001f` (31), `r4 = 0x089d8b1c` (record 0) and
+`r5 = 0x0beea8c0` (buffer). Record 0's byte 0 is `0x02`. So **the 31-byte
+transfer is EP2 OUT, record 0**. Record 3's byte 0 is `0x83`, and record 3 is
+the one `0x08289d58` marks with `+19 = 1`, so **EP3 IN is record 3** - the bulk
+in record, distinct from the one that carries the 31-byte CBW.
+
+Also worth recording: `0x08289e20` scans the array for a record with
+`+19 != 0 && +12 != 0` (`ldrbne r0,[r8,#19]; cmpne r0,#0; ldrne r5,[r8,#12];
+cmpne r5,#0; beq`), so `+19` is the "record in use" byte and `+12` its data
+pointer. `+20` remains unaccounted for by any store found.
