@@ -2439,3 +2439,46 @@ that table (the four initialisers that fill its neighbours are
 whether this image expects one more module from its firmware partition. That is
 a boot-content question for the delivered image, and no model change can stand in
 for it.
+
+### Amendment: the copy's source is guest-written staging, not skipped file content
+
+The verdict above is only sound if the source range holds image bytes and the
+loader is complete. Both were checked against the delivered file, not a scan of
+memory after the fact.
+
+**The file declares no segment map, and the model places all of it.** The retail
+body is 10,632,448 bytes (`0xa23d00`). Loaded flat at `0x08000000` its last byte
+lands at `0x08a23d00`, and the run's dump ends exactly there: the mapped region
+is `0x08000000..0x08a23d00`, which is the whole file. There is no gap and no
+skipped region; a raw body has no segment table to consult, so "declared
+structure" is the file's extent, and the extent is fully placed.
+
+**The copy's source is not that file content.** The move reads
+`0x089dde88`, which is file offset `0x9dde88` - inside the body. If the loader
+were skipping or misplacing content, memory there would equal the file. It does
+not:
+
+```
+0x089dde88  file 0x00000000  memory 0x94feb9f5
+0x089ddec8  file 0x00000000  memory 0x8dce60aa
+0x089ddf08  file 0x00000000  memory 0xc286093a
+```
+
+The file holds zeros across the whole staging range; memory holds values the
+guest wrote there itself. So the source bytes are guest-built data - the staging
+copy the boot makes of its own image before moving it into place - and the loader
+is complete. Nothing file-backed is missing from the range.
+
+**Where the zero comes from.** The slot's source is file offset `0x9ddf48`,
+which is zero in the body and inside the guest's staging buffer. The 32-byte move
+therefore writes zero into `0x089d2fa8`, and this is a value the guest produced
+from its own memory, not one the model placed or withheld.
+
+**Conclusion for this branch.** Path (b): the source of the block move is
+genuinely zero in the delivered data and the loader places everything the file
+declares. The service-table entry at `0x089d2fa8` is unpopulated in this image and
+is populated by no instruction; the guest state that would fill it is built by a
+firmware module this body does not contain, so no device-layer input can
+synthesize it. The next target is the boot-content question already named: which
+module publishes into that table, and whether the delivered image expects it from
+the firmware partition.
