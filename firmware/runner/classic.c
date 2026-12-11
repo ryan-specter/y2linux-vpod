@@ -2005,6 +2005,9 @@ static void ata_identify(struct classic *c)
         w[27 + i / 2] = (uint16_t)model[i] |
                         (uint16_t)((model[i + 1] ? model[i + 1] : ' ') << 8);
     }
+    /* General configuration: bit 6 means a fixed (non-removable) ATA device.
+     * A zero word says "no device" to a driver that checks it first. */
+    w[0] = 0x0040;
     w[49] = 1 << 9;                      /* LBA supported */
     w[60] = (uint16_t)sectors;
     w[61] = (uint16_t)(sectors >> 16);
