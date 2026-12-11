@@ -3755,3 +3755,45 @@ property of the guest's own code as measured, not of the machine, and no
 device-side repair can make it true without writing the flag - which the rules
 forbid. The remaining honest step is to find the computed-address store and
 show whether the caller that would reach it executes.
+
+### The enqueue side is found: `0x0828a1cc` submits a record and marks its direction
+
+The computed-address search closed through the getter instead of the offsets.
+Scanning the body for every `b`/`bl` whose destination is `0x08289a54` (the
+record-index getter) gives **9** call sites, and one of them is the submit
+path, which also holds a **seventh** literal site at `0x0828a278` that the
+earlier six-site scan missed:
+
+```
+0x0828a1cc: push {r3-r11, lr}
+0x0828a1e8: bl   #-1948            ; = 0x08289a54 -> record index
+0x0828a1ec: cmn  r0, #1
+0x0828a1f0: beq  #120              ; index == -1 -> return -1
+0x0828a1f4: add  r1, r0, r0, lsl #1
+0x0828a1f8: ldr  r0, [pc, #120]    ; = 0x089d8b1c   (pool word at 0x0828a278)
+0x0828a1fc: mov  r8, #0
+0x0828a200: add  r4, r0, r1, lsl #3 ; record
+0x0828a204: strb r8, [r4, #17]     ; +17 = 0
+0x0828a208: strb r8, [r4, #18]     ; +18 = 0
+0x0828a20c: cmp  r7, #1
+0x0828a210: mov  r0, #1
+0x0828a214: strbeq r0, [r4, #17]   ; direction 1 -> +17 = 1
+0x0828a21c: cmp  r7, #3
+0x0828a220: strbeq r0, [r4, #18]   ; direction 3 -> +18 = 1
+0x0828a250: bl   #-1629836         ; hand the request down
+0x0828a25c: str  r0, [r4, #12]     ; +12 = result
+```
+
+So the record's flag bytes are a **direction pair**, not a single pending byte:
+`+17` means "this record is busy with direction 1" and `+18` means direction 3.
+The poll skips `+17 != 0`, which is exactly the correct behaviour for a record
+that the submit path has claimed for the other direction.
+
+That settles which gate is unreal: `+17` is satisfied by *absence* (0 means
+free), so the poll's first gate is normal and reachable. The second gate,
+`+20 != 0` at `0x0828b244`, has **no writer anywhere in the image** that this
+session could find: not an immediate offset, not through the getter, not in the
+submit path. `0x0828b25c` writes it only *after* a transfer, and
+`0x08289dc8` writes it to zero. On this evidence `+20` is a field the poll
+reads but the shipped code never fills, so the 31-byte transfer at
+`0x0828b254` cannot be reached and no device-side repair can open it.
