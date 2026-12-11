@@ -107,6 +107,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x3C200000` | click-wheel packet bits 16-25 | the ring scan position: the guest keeps (pkt >> 16) & 0x3ff at wheel state +0x24 while the touch bit is set and clears it on release, then reduces it to a 3-phase position | live | `(pos10 << 16)` in `firmware/runner/s5l8702.c` |
 | `0x39A00000` | external interrupt controller banks | four banks of seven words: INTLEVEL at +0x80, INTSTAT at +0xA0, INTEN at +0xC0, INTTYPE at +0xE0, word g holding group g's 32 pins; group g reaches VIC0 line 6-g and INTSTAT is write-1-to-clear | code | `EIC pending registers (0x0A0..0x0BC): write-1-to-clear.` in `firmware/runner/s5l8702.c` |
 | `0x08000000` | DRAM window size | the machine's DRAM is a setting, not a constant: 32 to 96 MiB from VPOD_CLASSIC_RAM_MB, default 64, capped at 96 because the host page sits at 0x0F000000; the boot information block carries the same value at SysInfo+0xe0 so firmware and machine cannot disagree | code | `VPOD_CLASSIC_RAM_MB` in `firmware/runner/s5l8702.c` |
+| `0x38400000` | USB OTG core | Synopsys device controller the Classic firmware drives; IN endpoint block at +0x900 and OUT block at +0xb00, stride 0x20 | code | `EP_IN_BASE  0x900` in `firmware/runner/dev_dwc2.c` |
 
 ## Register bits that change behaviour
 
@@ -129,6 +130,9 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `PMU 0x12 bit 2` | OOCSTAT EXT2ON2 | read: 0xe1 base (ONKEY|SYSOK|BATOK|TMPOK) plus bit 2 when the cable is in; the guest power driver turns it into the USB insertion event | live | `return (uint8_t)(0xe1u | (cable ? 0x04u : 0u));` in `firmware/runner/pmu_cable.h` |
 | `PMU 0x03 bit 4` | INT3 EXT2ON2R | the cable's edge latch, set at power-on with a cable and on a rising edge; read-through to the guest, cleared by the PMU's clear-on-read | live | `static inline uint8_t pmu_int3_edge(void) { return 0x10u; }` in `firmware/runner/pmu_cable.h` |
 | `0x38700070` | DRQ across one READ SECTORS command | DRQ stays asserted between the sectors of one command and clears only when its count is exhausted | code | `optional DRQ (bit 3)` in `firmware/runner/s5l8702.c` |
+| `0x40` | GINTSTS bit 6 endpoint event | summary of pending endpoint interrupts under DIEPMSK/DOEPMSK and DAINTMSK; the firmware's handler tests 0x40 and then walks both endpoint blocks | code | `GINT_EPEVT` in `firmware/runner/dev_dwc2.c` |
+| `0x2` | DSTS ENUMSPD full speed | bits 2:1 of DSTS hold the speed detected during the bus reset; 1 is full speed, which is the Classic port | code | `R_DSTS` in `firmware/runner/dev_dwc2.c` |
+| `0x80000` | GOTGCTL BSESVLD | B-session valid: the core reports VBUS on the port; a driver reads it before it connects | code | `0x00090000u` in `firmware/runner/dev_dwc2.c` |
 
 ## Interrupts
 

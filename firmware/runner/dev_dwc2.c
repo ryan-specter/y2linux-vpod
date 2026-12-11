@@ -66,6 +66,11 @@
 #define GINT_RXFLVL   (1u << 4)
 #define GINT_USBRST   (1u << 12)
 #define GINT_ENUMDNE  (1u << 13)
+/* The endpoint event this core's device driver services: its interrupt routine
+ * tests 0x40 of the presented status and then walks the OUT and IN endpoint
+ * blocks (0xb00 and 0x900), so a core that only ever reports the per-direction
+ * bits leaves that driver with nothing to do. */
+#define GINT_EPEVT    (1u << 6)
 #define GINT_IEPINT   (1u << 18)
 #define GINT_OEPINT   (1u << 19)
 
@@ -345,6 +350,8 @@ int dwc2_mem_write(uint32_t off, uint32_t val, int size)
                 d.iep[e][EPI_INT] = 0;
                 d.oep[e][EPI_INT] = 0;
             }
+            d.core[R_DSTS / 4] = (d.core[R_DSTS / 4] & ~0x6u) | 0x2u;
+            d.core[R_GOTGCTL / 4] |= 0x00090000u;   /* VBUS is on the port */
             set_int(GINT_USBRST | GINT_ENUMDNE);
         }
         return 1;
@@ -436,7 +443,14 @@ int dwc2_mem_write(uint32_t off, uint32_t val, int size)
 /* Power-on state: the core's reset values, no device on the bus. */
 void dwc2_reset(void)
 {
+    /* What the host has delivered and the guest acknowledged is a measurement
+     * of the port, not core state: a guest that soft-resets the core must not
+     * erase the count that says the setup arrived. */
+    unsigned delivered = d.setups_delivered, acked = d.setups_acked;
+
     memset(&d, 0, sizeof d);
+    d.setups_delivered = delivered;
+    d.setups_acked = acked;
     /* The core's four description words, at the offsets this guest's driver
      * probes: endpoint map, 9 device endpoints with internal DMA, 0x820 FIFO
      * words, dedicated transmit FIFOs. */
@@ -615,6 +629,13 @@ static uint32_t gintsts_value(void)
         v |= GINT_OEPINT;
     else
         v &= ~GINT_OEPINT;
+    /* The same endpoints, summarised in one bit: this core's driver acts on
+     * 0x40 and reads the endpoint blocks itself, so the summary carries the
+     * pending count and not a direction. */
+    if (v & (GINT_IEPINT | GINT_OEPINT))
+        v |= GINT_EPEVT;
+    else
+        v &= ~GINT_EPEVT;
     if (d.rx_head != d.rx_tail || d.rx_popped)
         v |= GINT_RXFLVL;
     else
@@ -780,6 +801,11 @@ void dwc2_host_bus_reset(void)
     d.rx_head = d.rx_tail = 0;
     d.rx_popped = 0;
     memset(d.tx_len, 0, sizeof d.tx_len);
+    /* DSTS carries the speed the core detected during the reset: a full-speed
+     * device reports ENUMSPD = 1 (bits 2:1 = 0x2). A core that leaves DSTS at
+     * zero tells its driver the bus runs at high speed, and the driver then
+     * takes a path this device cannot be on. The Classic's port is full speed. */
+    d.core[R_DSTS / 4] = (d.core[R_DSTS / 4] & ~0x6u) | 0x2u;
     set_int(GINT_USBRST | GINT_ENUMDNE);
 }
 
@@ -787,6 +813,15 @@ void dwc2_host_connect(int on)
 {
     d.host_present = on;
     d.connected = on;
+    /* GOTGCTL's session-valid bits are the core's report that VBUS is on the
+     * port: BSESVLD (bit 19) for the B side, ASESVLD (bit 16) for the A side.
+     * A driver that reads them to decide whether it may connect at all gets
+     * "no session" from a core that leaves them at zero, and stays disconnected
+     * however many times its pull-up is asked for. */
+    if (on)
+        d.core[R_GOTGCTL / 4] |= 0x00090000u;
+    else
+        d.core[R_GOTGCTL / 4] &= ~0x00090000u;
     if (on) {
         d.core[R_DCTL / 4] &= ~1u;
         set_int(GINT_ENUMDNE);

@@ -374,6 +374,21 @@ int main(int argc, char **argv) {
             assert((tsiz & 0x60000000u) == 0x40000000u);
         }
 
+        /* The endpoint event the guest's own interrupt routine services: with
+         * the masks its driver programs (DIEPMSK 9, DOEPMSK 9, DAINTMSK
+         * 0x00010001) a pending endpoint interrupt shows as bit 6 of GINTSTS,
+         * beside the per-direction bit 19. */
+        s5l8702_mem_write(0x38400810u, 4, 0x00000009u);
+        s5l8702_mem_write(0x38400814u, 4, 0x00000009u);
+        s5l8702_mem_write(0x3840081cu, 4, 0x00010001u);
+        {
+            uint32_t g = 0;
+            assert(s5l8702_mem_read(0x38400014u, 4, &g) == 0);
+            assert((g & 0x40u) == 0x40u);
+            assert((g & 0x80000u) == 0x80000u);
+        }
+
+
         /* The guest answers with its own descriptor bytes on EP0 IN. */
         memset(buf + 0x100, 0, 18);
         for (n = 0; n < 18; n++)
@@ -385,6 +400,22 @@ int main(int argc, char **argv) {
         dwc2_host_in_take(0x80, got, sizeof got, &k);
         assert(k == 18);
         assert(got[0] == 0x12 && got[17] == 0x12 + 17);
+        /* A delivery count is a measurement of the port, not core state: the
+         * guest's own soft reset must not erase it. */
+        s5l8702_mem_write(0x38400010u, 4, 1u);
+        assert(dwc2_setups_delivered() == 1);
+
+        /* The port's state bits: session valid while a host is on it, and the
+         * speed the core detected during its reset (full speed, DSTS 2:1 = 1). */
+        dwc2_host_connect(1);
+        {
+            uint32_t v = 0;
+            assert(s5l8702_mem_read(0x38400000u, 4, &v) == 0);
+            assert((v & 0x00090000u) == 0x00090000u);
+            dwc2_host_bus_reset();
+            assert(s5l8702_mem_read(0x38400808u, 4, &v) == 0);
+            assert((v & 0x6u) == 0x2u);
+        }
         printf("dwc2 DMA-mode guest: setup delivered to 0x08100000, %u bytes returned\n",
                (unsigned)k);
     }
