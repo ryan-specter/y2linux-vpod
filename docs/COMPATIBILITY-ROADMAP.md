@@ -3129,3 +3129,62 @@ exactly one command block delivered, and that block read back out of the guest's
 own buffer (`0x0bef4960` = `USBC`, tag 1-2, length 8, `0x25` = READ CAPACITY).
 New map rows: `usb-core-out-xfersize-counts-down`, `usb-core-epena-driver-owned`,
 `usb-core-nak-no-room`.
+
+### A decode tool, and what it says about the missing IN
+
+**The decoder.** `tools/arm-disasm <start> <stop>` decodes a guest address range
+one word at a time with `llvm-mc --triple=armv7-none-eabi`, printing each
+instruction with its guest address. It exists because a decode quoted in a
+document has to be checkable, and hand-decoding produced wrong claims in earlier
+passes. `firmware/poc/tests/test-arm-disasm.sh` asserts three cited words decode
+to their exact text and that an address outside the body is refused, so the tool
+is covered by `tools/test-all`.
+
+**The mass-storage consumer, decoded.** `0x081565f4` is a blocking loop:
+
+```
+0x08156620: ldr r1, [r4, #36]     ; the drive object's command block buffer
+0x08156624: mov r2, #31           ; a command block is 31 bytes
+0x08156628: mov r0, r4
+0x0815662c: bl  0x081566c0        ; read(dev=[r4+12], channel 2, buf, 31)
+0x08156630: cmp r0, #31           ; short read?
+0x08156634: bne 0x08156664
+0x08156638: ldr r1, [r4, #36]
+0x0815663c: mov r0, r4
+0x08156640: bl  0x08156174        ; cbw_parse(obj, buf)
+0x08156644: cmp r0, #0
+0x08156648: bne 0x08156664        ; not a command block: reset and resync
+0x0815664c: ldr r0, [r4, #12]     ; the failure path resets the endpoints ...
+0x08156654: mov r1, #2            ; ... OUT 2
+0x08156664: mov r1, #131          ; ... and 0x83, then loops back
+0x08156674: bne 0x08156620
+```
+`cbw_parse` (`0x08156174`) reads the only `USBC` literal in the image
+(`0x08156358`) at `0x08156190`, and validates the direction byte at `+12`
+(`0x081561a8`). The null-object wrapper in front of the parse is `0x0815615c`
+(`cmp r0, #0` / `pop eq`), and the table slot that names it is `0x0898f9d8`.
+
+**Measured against that loop.** After the command block lands, a 900 M
+instruction run with a host attached writes **no
+endpoint register at all** - no `DIEPTSIZ1` (`0x930`), no `DIEPDMA1` (`0x934`),
+and also none of the resets `0x0815664c`-`0x08156668` would issue on a failed
+parse. The only traffic after the block is the driver's own idle poll of
+`GINTSTS` from `0x080fc2fc`/`0x080fc30c`. So the loop never ran its body: the
+driver took the block and the mass-storage layer never asked for it.
+
+**Ruled out by that measurement.** It is not a missing IN arming, an IN length
+the model refuses, or a DMA read-back fault: nothing reaches the IN endpoint, in
+either direction of the branch. The DWC2 path is complete up to and including
+the command block; what is missing is the guest's own service start.
+
+**The OS-side precondition, measured.** The same run reads the power-chip cable
+registers `0x4b` and `0x12` **zero times** in 900 M instructions, so the firmware
+never polls the cable, and a previous pass proved the object its event dispatch
+needs at `0x089d2fa8` is never written by anything in the delivered image. Disk
+mode is started from that service.
+
+**Next instrument, named.** The production machine has no pc-entry counter (the
+one that existed belonged to the removed duplicate model, and the JIT has no
+hook), so "did `0x081566c0` run" cannot be answered today. A block-entry counter
+keyed on a watched pc in `jit.c`, off by default, is the smallest thing that
+answers it, and it is what the next pass should add before anything else.

@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Decode a range of a Classic guest body as ARM, one line per word.
+
+usage: tools/arm-disasm <start> <stop> [body]
+
+<start> and <stop> are guest addresses (hex, e.g. 0x080fd334). <body> defaults
+to firmware/guest/classic-2.0.5/reprise.bin. The guest body is linked at
+0x08000000 and starts at file offset 0xAF98, so file = guest - 0x08000000 +
+0xAF98.
+
+Every word is decoded by llvm-mc with the armv7 triple, the same instruction
+set the guest runs in ARM state, so a decode quoted in a document can be
+reproduced by running this tool. A word that llvm-mc cannot decode prints as
+`.word` with its value, which is how literal pools and data appear.
+
+Needs llvm-mc on PATH. It decodes, it does not analyse: reading the output is
+still a human job, and a claim about behaviour needs the call path next to it.
+"""
+import shutil
+import subprocess
+import sys
+
+BASE = 0x08000000
+BODY_OFFSET = 0xAF98
+DEFAULT_BODY = "firmware/guest/classic-2.0.5/reprise.bin"
+TRIPLE = "armv7-none-eabi"
+
+
+def decode(word: int) -> str:
+    """Return the ARM mnemonic llvm-mc gives for one 32-bit word."""
+    raw = word.to_bytes(4, "little")
+    out = subprocess.run(
+        ["llvm-mc", "--disassemble", f"--triple={TRIPLE}"],
+        input=" ".join(f"0x{b:02x}" for b in raw),
+        capture_output=True, text=True, check=False,
+    )
+    text = " ".join(out.stdout.split())
+    return text if text else f".word 0x{word:08x}"
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) not in (3, 4):
+        print(__doc__.strip().splitlines()[2], file=sys.stderr)
+        return 2
+    if not shutil.which("llvm-mc"):
+        print("arm-disasm: llvm-mc is not on PATH", file=sys.stderr)
+        return 1
+    start = int(argv[1], 0)
+    stop = int(argv[2], 0)
+    body = argv[3] if len(argv) == 4 else DEFAULT_BODY
+    data = open(body, "rb").read()
+    for addr in range(start, stop, 4):
+        i = addr - BASE + BODY_OFFSET
+        if i < 0 or i + 4 > len(data):
+            print(f"arm-disasm: 0x{addr:08x} is outside {body}", file=sys.stderr)
+            return 1
+        word = int.from_bytes(data[i:i + 4], "little")
+        print(f"0x{addr:08x}: {decode(word)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
