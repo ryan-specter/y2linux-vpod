@@ -259,6 +259,30 @@ A scan of the image finds 25 stores to offset `0x5C` in `0x08280000`-`0x082a0000
 on); the next probe is a budgeted run with `VPOD_WATCH` on the object once its
 address is taken from `r4` at `0x0828b36c`.
 
+**The controller's interrupt now exists, and the guest never unmasks the line
+we number for it (2026-12-11).** The production machine defined `IRQ_USB_OTG 19`
+and never drove it, so a firmware whose `GINTMSK` is `0xA01C1806` - OEPINT
+`0x80000` and USBRST `0x1000` enabled - polled for an interrupt the core never
+asked for. The line is now driven from `dwc2_irq_pending()`, the one view of
+status-under-mask that a `GINTSTS` read also returns, so it is a level and it
+follows the guest's own acknowledgement down.
+
+Measured on a 900 M run: behaviour is unchanged, and the status line names why.
+
+```
+irqs: L8=3580 L16=170 L21=73  vic0 en 21a7010f raw 00000000 vic1 en 00000002
+usb host: SETUP 80 06 0100 0000 0040
+usb host: guest dropped off the bus (DCTL 0x804 = 2), re-enumerating, pass 1
+```
+
+`vic0 en 21a7010f` is bits 0-3, 8, 16-18, 21, 23, 24 and 29. **Source 19 is not
+unmasked**, so driving it can do nothing, and `L19` never appears in the
+serviced list. The firmware's USB interrupt on this machine is therefore not
+source 19 as this tree numbers it; which of the enabled sources it is has not
+been established, and no line is being moved to fit a guess. The device-side
+state that matters still stands: one SETUP issued, `setups delivered 1`,
+**0 of 1 answered**.
+
 **What this means for the mission.** The wall is no longer "the guest never
 starts its USB stack"; it is "the harness has no computer to start it". The next
 step is a host attach that drives `dwc2_host_control()` through
@@ -1851,7 +1875,29 @@ plug-in. Delaying it with `VPOD_USB_INSERT_AFTER=45000000` and running to
 the budget ending at `0x0829B66C`. A late insertion therefore does not start
 the driver either; the boot is not waiting for the cable.
 
-**Next experiment (revised 2026-12-11, third time).** The RTXC resume is now
+**Next experiment (revised 2026-12-11, fourth time).** The producer question is
+answered and the park is **not** the USB gate. The resume's only caller is the
+firmware's own **debug console**: `0x082b64ac` reads a line through
+`0x082cd140` and switches on its first character (`!` `#` `$` `C` `G` `H` `K`
+`M`-`U` `X`); `$` calls `0x0838a730`, a second-level interpreter where `R`
+(`0x0838a8cc`) parses a task id and calls the resume and `S` calls the suspend.
+The `0x24` byte is the ASCII letter, not an opcode; the earlier reading came from
+a hand-written decoder, and this one is read with `llvm-objdump` over an ELF
+wrapper of the dump. Exhaustively: 47 state-word stores in both IRAM halves, one
+bit-0 clear (inside op 0x1a), and the ready-queue push `0x22001a44` referenced
+once in all of IRAM by `b 0x22001a44` inside op 0x1a. **No task and no interrupt
+handler in the image can re-queue a suspended task**, so nothing the model can
+raise resumes it, and typing `R` from the harness would be hand-set guest state.
+Measured: `0x082cd140` and `0x082b6510` 0 entries in 60 M, `0x0838a8d4` 0 in
+200 M, against `0x0802cfc0` = 2 as the self-check. **The task that must be
+followed next is USBRoleManager `0x08060b60`**, which starts at insn 4,903,021 -
+2,938 instructions after the power task parks - while every other task entry of
+the same module (`0x0838a47c`, `0x0838a328`, `0x0838a2cc`, `0x0838a1ac`,
+`0x0838a3e4`) also starts. The probe is what the role manager is blocked on,
+counted at its own callees, because the OTG window still shows 0 accesses in
+this model. Detail in `docs/RETAIL-CABLE-PATH.md`.
+
+**Superseded form of this experiment, kept for the record.** The RTXC resume is now
 named and measured, and it is a dead end for a hardware fix. The op table read
 from the image (`0x22000664 + 4 N`) makes op 0x19 the suspend at `0x220008ec` -
 which ORs bit 0 into the current task's state word and unlinks its block - and op

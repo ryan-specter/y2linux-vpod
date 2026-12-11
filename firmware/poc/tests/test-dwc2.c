@@ -388,6 +388,18 @@ int main(int argc, char **argv) {
             assert((g & 0x40u) == 0x40u);    /* bit 6: the endpoint event */
         }
 
+        /* The line the core drives is one view: status under mask. An enabled
+         * endpoint interrupt must assert it, and the guest's own write-one-to-
+         * clear on DOEPINT0 must take the summary bit down with it. */
+        s5l8702_mem_write(0x38400018u, 4, 0x00080000u);   /* GINTMSK: OEPINT */
+        assert(dwc2_irq_pending() != 0);
+        s5l8702_mem_write(0x38400b08u, 4, 0xffffffffu);   /* DOEPINT0: W1C */
+        {
+            uint32_t g = 0;
+            assert(s5l8702_mem_read(0x38400014u, 4, &g) == 0);
+            assert((g & 0x80000u) == 0);
+        }
+
 
         /* The guest answers with its own descriptor bytes on EP0 IN. */
         memset(buf + 0x100, 0, 18);

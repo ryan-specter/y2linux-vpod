@@ -1162,7 +1162,12 @@ void s5l8702_irq_report(void) {
             s5l.irq_counts[i] = 0;
         }
     }
-    fputc('\n', stderr);
+    /* What the guest enables is the fact a pending line cannot show: a source
+     * the machine raises but the guest never unmasks is serviced zero times
+     * for a reason that lives in the guest, not in the model. */
+    fprintf(stderr, "  vic0 en %08x raw %08x vic1 en %08x raw %08x\n",
+            s5l.vic[0].intenable, s5l.vic_raw[0],
+            s5l.vic[1].intenable, s5l.vic_raw[1]);
 }
 
 static uint32_t vic_read(int w, uint32_t off) {
@@ -1812,6 +1817,14 @@ static void usb_host_poll(void)
     }
     if (!hst.on)
         return;
+    /* The controller's interrupt line is the AND of its status and its mask -
+     * the same view a read of GINTSTS returns - so the line is driven from
+     * that one function and follows the guest's own acknowledgement down. The
+     * firmware's mask 0xA01C1806 enables OEPINT (0x80000) and USBRST (0x1000);
+     * a core whose line is never asserted leaves it polling for an interrupt
+     * its mask says it will get. Level, not latched: a latched line stays up
+     * after the guest clears the endpoint and the handler re-enters for ever. */
+    vic_raise(0, (int)IRQ_USB_OTG, dwc2_irq_pending() != 0);
     switch (hst.step) {
     case 0:
         if (!dwc2_device_attached())
