@@ -418,7 +418,9 @@ five verdicts above and `s5l8702 unit tests: PASS`, and
 `VPOD_PC_HIT=0x0817b444 ./tools/test-classic-ui` to exit 0 with
 `pc hit: guard passed (site word e5911028, slot 0898baec)` followed by
 `cpu: first frame presented at 834894444 instructions` and `test-classic-ui:
-PASS`, with no `fault state` line. The assertion at `test-s5l8702.c:112` that
+PASS`, with no `fault state` line. The order is part of the contract: the
+guard-passed line is printed before the frame-presentation line, so the check
+runs at the site and the run continues to a frame only after it passes. The assertion at `test-s5l8702.c:112` that
 made a clean export red was not relaxed: it now reads DFSR (c5) then DFAR (c6)
 with op1=1 and requires DFAR to equal the refused address exactly, which is
 stricter than the version that accepted a zero.

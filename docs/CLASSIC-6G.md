@@ -2631,7 +2631,9 @@ archive` into an empty directory, nothing uncommitted applied - runs
 `s5l8702 unit tests: PASS`, and `VPOD_PC_HIT=0x0817b444 ./tools/test-classic-ui`
 to exit 0 with `pc hit: guard passed (site word e5911028, slot 0898baec)`, then
 `cpu: first frame presented at 834894444 instructions` and `test-classic-ui:
-PASS`, and no `fault state` line. The assertion that made a clean export red at
+PASS`, and no `fault state` line. The order is part of the contract: the
+guard-passed line comes before the frame-presentation line, so a run reaches a
+frame only after the site check has passed. The assertion that made a clean export red at
 `test-s5l8702.c:112` was replaced by a stricter one, not relaxed: it reads DFSR
 (c5) then DFAR (c6) with op1=1 and requires DFAR to equal the refused address
 exactly, where the old form accepted a zero from an encoding the guest never
