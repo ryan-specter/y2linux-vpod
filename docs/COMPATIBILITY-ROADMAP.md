@@ -3581,3 +3581,39 @@ an instrument change, which this pass closed: either add a minimal read/write
 watch to the production runner (same eight-address form as `classic.c`, zero cost
 when unset), or keep the machine unchanged and leave the flag-byte writer
 unmeasured.
+
+### The writer is found statically and it never executes: `pcwatch=0` at `0x08289dc8`
+
+All six sites that reference the literal `0x089d8b1c` are now read. Five share a
+pool word; the informative one is the function whose pool word sits at
+`0x08289de8`:
+
+```
+0x08289db8: ldr   r1, [pc, #40]    ; = 0x089d8b1c, the record array base, no index
+0x08289dc4: strb  r0, [r1, #19]    ; record[0]+19
+0x08289dc8: strb  r0, [r1, #20]    ; record[0]+20  <- the poll's second flag byte
+0x08289dcc: str   r0, [r1, #8]     ; record[0]+8
+0x08289dd4: strb  r0, [r1, #16]    ; record[0]+16
+```
+
+So the code that writes `[0x089d8b1c+20]` exists at **`0x08289dc8`**, with the
+base taken straight from the literal (record 0, no index) and the value in `r0`.
+A second writer of the same byte family is `0x08289d58: strb r1, [r0, #19]`.
+
+**Measured, same fixed budget, one address per run:**
+
+```
+0x08289dc8  stop: instruction limit 900003357 reached, pcwatch=0
+0x08289dc4  stop: instruction limit 900000254 reached, pcwatch=0
+```
+
+Both runs reach the limit, so the probe is live and the zero is a real count:
+**this initialiser never runs in the 900 M boot.** The record array is therefore
+written by no executed instruction, `[record+20]` stays 0, and the poll's service
+condition `[record+17] == 0 && [record+20] != 0` can never be satisfied - not
+because the completion is missed, but because the object the completion would be
+recorded in is never set up.
+
+That is a different fault from the six: not a lost signal, but a missing
+initialiser. The next question is what the guest waits for before it calls
+`0x08289db8` and whether the machine leaves that unmet.
