@@ -3452,3 +3452,37 @@ the interrupt's store, which are not yet captured: the poll keeps its record bas
 in `r8`, and the runner has no probe that prints a register at a pc, only the
 first eight sampled `r0`-`r3`/`lr` with the pc. Adding that probe (a register dump
 on the watch hit) is the next instrument change.
+
+### The interrupt's flag bytes and the poll's records are two different arrays
+
+The watch probe now prints `r5`, `r8`, `r11` and the computed record
+`r8 + r5*24` on each entry, so the identity of the record is measurable:
+
+```
+0x08076adc  (IRQ flag store)  entry 1  r8=08a125d3 r11=08aedb61 r5=0  rec=08a125d3
+0x08076adc  (IRQ flag store)  entry 2  r8=08a125d3 r11=08aedb61 r5=0  rec=08a125d3
+0x0828b238  (poll's [rec+17]) entry 1  r8=089d8b1c r5=0  rec=089d8b1c
+0x0828b238  (poll's [rec+17]) entry 2  r8=089d8b1c r5=1  rec=089d8b34
+```
+
+The poll walks records based at `0x089d8b1c`, 24 bytes apart
+(`0x089d8b1c`, `0x089d8b34`, …, 24 entries in the run). The interrupt's two
+`strb`s land on `0x08a125d3` and on `0x08aedb61 + r1`, which are not in that
+array and are 1.5 MiB away from it.
+
+**One fault is named: the interrupt does not write the flag bytes the poll
+tests.** The other five candidates are out on the counts already taken — the
+poll runs 24 times, the interrupt stores twice, and both are reached in the run
+that delivers the command block — so this is "the poll visits a different record
+than the IRQ writes" in its exact measured form: not a wrong index inside one
+array, but two separate arrays, so `[record+17] == 0` and `[record+20] != 0` can
+never both hold for the record the completion marked.
+
+What that means for the machine: the completion path the guest's controller
+provides must raise the signal the poll's own record array carries. The model's
+job is to deliver the endpoint's transfer-complete event the way the device does,
+not to write the driver's private bytes; the two stores above are the firmware's
+own bookkeeping in its ISR context, and the poll's array is filled by the layer
+that owns it. The next step is to find who writes `0x089d8b1c + 17` and
+`+ 20` (`VPOD_WATCH` on those two bytes), because that writer is the completion
+path the endpoint must actually trigger.

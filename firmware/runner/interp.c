@@ -1007,9 +1007,14 @@ static void pc_hit(const struct arm_cpu *c, uint32_t pc, uint32_t insn)
         /* The first entries carry the registers and the USB endpoint state: a
          * count alone cannot say which transfer was in flight when it ran. */
         if (pc_hit_count <= 8) {
-            fprintf(stderr, "pc hit: %08x entry %llu r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x\n",
+            /* r5/r8/r11 and the record the loop is on: the USB poll keeps its
+             * four 24-byte records at [r8 + r5*24] and the interrupt stamps the
+             * same array, so the identity of the record is the measurement. */
+            fprintf(stderr, "pc hit: %08x entry %llu r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x"
+                    " r5=%08x r8=%08x r11=%08x rec=%08x\n",
                     pc, (unsigned long long)pc_hit_count, c->r[0], c->r[1], c->r[2],
-                    c->r[3], c->r[14]);
+                    c->r[3], c->r[14], c->r[5], c->r[8], c->r[11],
+                    c->r[8] + c->r[5] * 24u);
             s5l8702_usb_watch_dump();
         }
     }
