@@ -373,3 +373,35 @@ load read a structure instead of a code word.
 
 Still open: the patch data that put `0xea000002` where a pointer belongs is not
 repaired; a run that reaches that state would fault again.
+
+### The pointer slot is valid in this build, measured at the fetch (2026-12-11)
+
+Commit `6bc7813`'s probe now also prints the fetched instruction and the two
+fetches after it. `VPOD_PC_HIT=0x0817b444 ./tools/test-classic-ui` prints:
+
+```
+pc hit: 0817b444 fetched insn=e5911028, r0=097150c0 r1=0898baec … lr=0826bf5c
+pc hit: continued at 0817b448 · then at 0829149c · then at 082914a0
+cpu: first frame presented at 834713184 instructions → test-classic-ui: PASS
+```
+
+`R1` is `0x0898baec`, the value held at the slot `0x097150c0`; the load is served,
+the call goes to `0x0829149c`, and `note_unmapped()` prints nothing, so the run
+takes zero data aborts. Nothing in this tree writes `0xea000002` into guest
+memory (the patchers plant `0xe51ff004` or a UDF trap), and neither guest file
+pairs `0x0817b444` with that word. So no document claims the mis-patch is
+outstanding any more; the open question is how a guest can place a code word in
+that field itself, which the boot path does not do.
+
+### The mis-patch is closed with a guard (2026-12-11)
+
+`s5l8702_panic_site_check()` (in `s5l8702.c`, applied by the fetch probe at
+`S5L_PANIC_SITE_PC`) requires the site word to be `ldr r1,[r1,#40]` and the slot
+to hold a DRAM address in the machine's range. A run that reaches the site with
+a branch encoding such as `0xea000002` exits 1 with the reason, so the
+photographed abort cannot pass unnoticed again. Measured: the unit test prints
+`guard site=e5911028 slot=0898baec -> pass` and four failing verdicts for
+`ea000002`, `eb000002`, `e1a0000d` and `0x28`, then `s5l8702 unit tests: PASS`
+(exit 0); the boot run prints `guard passed (site word e5911028, slot 0898baec)`
+and the first frame at `834817575` instructions. The guard also covers the one
+path still unexplained - a guest writing the slot itself.

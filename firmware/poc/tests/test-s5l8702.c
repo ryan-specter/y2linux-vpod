@@ -118,6 +118,26 @@ int main(void) {
         printf("s5l8702: data abort reports DFAR %08x, DFSR 0x5 (read) and 0x805 (write)\n",
                refused);
     }
+    /* 2b. The panic site's guard, demonstrated rather than asserted: it passes
+     * on the values the boot run prints and fails on the photographed slot, so
+     * a run that reaches the site with a branch in the pointer slot cannot pass
+     * unnoticed. */
+    {
+        static const struct { uint32_t site, slot; int fails; } g[] = {
+            {0xe5911028u, 0x0898baecu, 0},   /* the boot run's own observation */
+            {0xe5911028u, 0xea000002u, 1},   /* the photographed slot value */
+            {0xe5911028u, 0xeb000002u, 1},   /* a branch-link encoding */
+            {0xe1a0000du, 0x0898baecu, 1},   /* the unpatched site word */
+            {0xe5911028u, 0x00000028u, 1},   /* page 0 IRAM: maps, but is not DRAM */
+        };
+        for (unsigned i = 0; i < sizeof g / sizeof g[0]; i++) {
+            const char *why = s5l8702_panic_site_check(g[i].site, g[i].slot);
+
+            fprintf(stderr, "s5l8702: guard site=%08x slot=%08x -> %s\n",
+                    g[i].site, g[i].slot, why ? why : "pass");
+            assert((why != NULL) == g[i].fails);
+        }
+    }
     assert(s5l8702_cp15_op(NULL, &cpu, 0xee070f90u) == 1 && s5l8702_sleeping() == 1);
     cpu.cpsr = 0;
     assert(s5l8702_cp15_op(NULL, &cpu, 0xee17ff7au) == 1 && (cpu.cpsr & ARM_CPSR_Z));

@@ -329,3 +329,35 @@ the same site with a valid pointer.
 What stays open is narrower and is stated as such in `docs/CLASSIC-6G.md` and
 `docs/STATUS.md`: how a guest can place a code word in that field by itself. No
 repair is claimed for that, because no writer exists here to repair.
+
+## Seventh pass: the site is enforced, not just measured (2026-12-11)
+
+`s5l8702_panic_site_check()` is the contract the photographed abort broke, and
+the fetch probe applies it at `S5L_PANIC_SITE_PC`: the site word must be
+`ldr r1,[r1,#40]` (`0xe5911028`) and the slot must hold a DRAM address inside the
+machine's size. A branch encoding there ends the run with exit 1 and the reason.
+
+The unit test prints every verdict, so the guard is shown working:
+
+```
+s5l8702: guard site=e5911028 slot=0898baec -> pass
+s5l8702: guard site=e5911028 slot=ea000002 -> the slot holds a branch encoding, not a pointer
+s5l8702: guard site=e5911028 slot=eb000002 -> the slot holds a branch encoding, not a pointer
+s5l8702: guard site=e1a0000d slot=0898baec -> the site word is not ldr r1,[r1,#40]
+s5l8702: guard site=e5911028 slot=00000028 -> the slot is not a DRAM address in the guest's range
+s5l8702 unit tests: PASS
+```
+
+The first version of the check passed `0x28` (page 0 IRAM maps) and called
+`0xeb000002` unmapped; the test failed on both, and the predicate was corrected
+to the DRAM window and to the B/BL opcode bits. The boot run then prints:
+
+```
+pc hit: 0817b444 fetched insn=e5911028, r0=097150c0 r1=0898baec … lr=0826bf5c
+pc hit: guard passed (site word e5911028, slot 0898baec)
+pc hit: continued at 0817b448 · then at 0829149c · then at 082914a0
+cpu: first frame presented at 834817575 instructions → test-classic-ui: PASS
+```
+
+with no `fault state` line. The guard covers the one path still unexplained: a
+guest writing that slot itself now fails at the site instead of at the abort.

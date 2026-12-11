@@ -122,4 +122,9 @@ void s5l8702_irq_report(void);
 /* Execute a 0x101 radio hypercall block from guest RAM (`arg` = guest addr). */
 int32_t s5l8702_radio_data(uint32_t block_addr);
 
+/* The address whose load produced the 2026-12-08 panic photograph, and the
+ * guard that keeps a run from reaching that abort unnoticed. */
+#define S5L_PANIC_SITE_PC 0x0817b444u
+const char *s5l8702_panic_site_check(uint32_t site_word, uint32_t slot_value);
+
 #endif

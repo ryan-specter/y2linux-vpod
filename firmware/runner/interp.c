@@ -9,6 +9,7 @@
 #include "interp.h"
 #include "privtrap.h"
 #include "dev.h"
+#include "s5l8702.h"
 #include <inttypes.h>
 #include <string.h>
 #include <stdlib.h>
@@ -978,6 +979,48 @@ static void arg_probe(const struct arm_cpu *c, uint32_t pc)
     }
 }
 
+/* VPOD_PC_HIT=0xADDR reports the first fetch of one address with the guest's
+ * registers, then the address it fetched next, so "this run passed that pc" is
+ * a measurement. The window is one address, not an instruction log, and unset
+ * means the probe is a single predictable branch per instruction. */
+static uint32_t pc_hit_want;
+static int pc_hit_on = -1, pc_hit_state;
+
+static void pc_hit(const struct arm_cpu *c, uint32_t pc, uint32_t insn)
+{
+    if (pc_hit_on < 0) {
+        const char *e = getenv("VPOD_PC_HIT");
+
+        pc_hit_want = e ? (uint32_t)strtoul(e, NULL, 0) : 0;
+        pc_hit_on = pc_hit_want != 0;
+    }
+    if (!pc_hit_on) return;
+    if (pc_hit_state == 0 && pc == pc_hit_want) {
+        fprintf(stderr, "pc hit: %08x fetched insn=%08x, r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x sp=%08x\n",
+                pc, insn, c->r[0], c->r[1], c->r[2], c->r[3], c->r[14], c->r[13]);
+        /* At the panic site the observation is also a contract: the load must
+         * still be that load and its slot a mapped pointer, or the run is one
+         * step from the photographed abort and must fail here, not there. */
+        if (pc == S5L_PANIC_SITE_PC) {
+            const char *why = s5l8702_panic_site_check(insn, c->r[1]);
+
+            if (why) {
+                fprintf(stderr, "pc hit: GUARD FAILED at %08x: %s (slot value %08x)\n",
+                        pc, why, c->r[1]);
+                exit(1);
+            }
+            fprintf(stderr, "pc hit: guard passed (site word %08x, slot %08x)\n", insn, c->r[1]);
+        }
+        pc_hit_state = 1;
+    } else if (pc_hit_state >= 1 && pc_hit_state <= 3 && pc != pc_hit_want) {
+        /* The two fetches after the watched address show whether its load and
+         * the call it guards executed, and where the call went. */
+        fprintf(stderr, "pc hit: %s at %08x\n",
+                pc_hit_state == 1 ? "continued" : "then", pc);
+        pc_hit_state++;
+    }
+}
+
 int interp_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, struct interp_run *run) {
     struct ictx x = { { ibus_read, ibus_write, 0 }, env, env->direct ? env->direct : g_no_direct, c, 0, 0 };
 
@@ -1006,6 +1049,7 @@ int interp_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, 
         }
         x.pc = pc;
         if (arg_n != 0) arg_probe(c, pc);
+        if (pc_hit_on != 0) pc_hit(c, pc, insn);
         x.slow = 0;
         if (interp_pc_ring_on) interp_pc_ring[interp_pc_ring_i++ % INTERP_PC_RING] = pc | (v->mode == VCPU_IRQ);
         if (thumb && interp_thumb_trace && interp_thumb_trace-- > 0) {

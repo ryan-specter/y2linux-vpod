@@ -2575,3 +2575,51 @@ The 2026-12-08 entry that read every Classic-looking capture as the front end is
 wrong for the frames above: the md5s and the pixels say the guest painted them.
 The correction is carried in `captures/README.md`, where each frame is listed
 with its md5 and with whether it was re-read.
+
+**Correction 2026-12-11: the pointer, measured.** A one-address fetch probe
+(`VPOD_PC_HIT=0x0817b444`) reports the instruction the core actually executed
+there and the runs that follow it:
+
+```
+pc hit: 0817b444 fetched insn=e5911028, r0=097150c0 r1=0898baec r2=097150c0 r3=00000000 lr=0826bf5c sp=0dede198
+pc hit: continued at 0817b448
+pc hit: then at 0829149c
+pc hit: then at 082914a0
+cpu: first frame presented at 834713184 instructions
+test-classic-ui: PASS
+```
+
+The site executes `ldr r1, [r1, #0x28]`, and `R1` there is `0x0898baec`, a DRAM
+pointer; the load is served, the call at `0x0817b448` goes to `0x0829149c`, and
+the boot reaches its first frame with no data abort at all (`note_unmapped()`
+prints nothing, so no access was refused). The slot the load reads is
+`0x097150c0` (the `r0` above) and it holds the pointer, so the state that made
+the photographed panic - `R1 = 0xea000002`, a branch instruction used as a
+pointer - is not produced by this build. Nothing in this tree writes that word:
+the two patch mechanisms plant `0xe51ff004` (`ldr pc, [pc, #-4]`) or a `0xe7fdeefx`
+UDF trap, and the guest files carry no record pairing `0x0817b444` with
+`0xea000002`. What remains open is only how a guest can put a code word in that
+field on its own; the boot path itself does not.
+
+**The site is a guard now, not a note (2026-12-11).** `s5l8702_panic_site_check()`
+states the contract the photographed abort broke: the word at `0x0817b444` must
+be `ldr r1,[r1,#40]` (`0xe5911028`), and the slot it reads must hold a DRAM
+address inside the machine's own size. The fetch probe applies it whenever the
+watched address is that site, so a run that arrives with a branch encoding in the
+slot exits 1 with the reason instead of continuing to the abort:
+
+```
+pc hit: 0817b444 fetched insn=e5911028, r0=097150c0 r1=0898baec … lr=0826bf5c
+pc hit: guard passed (site word e5911028, slot 0898baec)
+pc hit: continued at 0817b448 · then at 0829149c · then at 082914a0
+cpu: first frame presented at 834817575 instructions → test-classic-ui: PASS
+```
+
+The unit test feeds the checker five observations and prints each verdict, so the
+guard is demonstrated rather than asserted: `(e5911028, 0898baec)` passes;
+`0xea000002` and `0xeb000002` fail as branch encodings (B and BL share bits
+27:25 = 101); the unpatched site word `0xe1a0000d` fails; and page 0 IRAM
+`0x00000028` fails because it maps but is not DRAM. The first version of the
+check passed `0x28` and called `0xeb000002` unmapped, and the test caught both
+from the printed values. The guard covers the one path still unexplained - a
+guest writing that slot itself - because such a run now fails at the site.

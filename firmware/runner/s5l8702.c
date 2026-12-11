@@ -3859,3 +3859,20 @@ int32_t s5l8702_radio_data(uint32_t block_addr) {
     s5l8702_mem_write(reply_ptr + (uint32_t)n, 1, 0);
     return 0;
 }
+
+/* The panic site's contract, checked instead of remembered. The photographed
+ * abort came from S5L_PANIC_SITE_PC executing `ldr r1,[r1,#40]` with r1 holding
+ * 0xea000002 - a branch encoding used as a pointer - so a sound run has that
+ * load at the site and a mapped guest address in the slot it reads. Returns
+ * NULL when the observation is sound, or a static reason when it is not. */
+const char *s5l8702_panic_site_check(uint32_t site_word, uint32_t slot_value) {
+    if (site_word != 0xe5911028u)
+        return "the site word is not ldr r1,[r1,#40]";
+    /* B and BL share bits 27:25 = 101; the photographed value was 0xea000002. */
+    if ((slot_value & 0x0e000000u) == 0x0a000000u)
+        return "the slot holds a branch encoding, not a pointer";
+    /* Page 0 is IRAM and maps, so the window is DRAM, not "any mapped page". */
+    if (slot_value < S5L_DRAM_BASE || slot_value - S5L_DRAM_BASE + 4u > s5l8702_dram_bytes())
+        return "the slot is not a DRAM address in the guest's range";
+    return NULL;
+}
