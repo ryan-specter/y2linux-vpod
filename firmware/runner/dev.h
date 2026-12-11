@@ -116,6 +116,12 @@ int dev_write_burst(uint32_t addr, const uint8_t *data, uint32_t count, unsigned
 
 /* Guest pc of the following accesses, for the trace */
 void dev_set_access_pc(uint32_t pc);
+/* The link register and stack pointer of the core at the access: the pc alone
+ * cannot say who called the function that touched the register, and on this
+ * firmware the caller is what tells a teardown path from a normal one. */
+void dev_set_access_regs(uint32_t lr, uint32_t sp);
+uint32_t dev_access_lr(void);
+uint32_t dev_access_sp(void);
 uint32_t dev_access_pc(void);
 
 /* 1 after the firmware's remap unit put DRAM at address 0 */

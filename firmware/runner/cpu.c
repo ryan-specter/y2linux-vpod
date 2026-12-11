@@ -425,11 +425,13 @@ static const struct arm_cpu *g_cur;
 static int bus_read(void *ctx, uint32_t addr, int size, uint32_t *val) {
     (void)ctx;
     dev_set_access_pc(g_cur ? g_cur->r[15] : 0);
+    dev_set_access_regs(g_cur ? g_cur->r[14] : 0u, g_cur ? g_cur->r[13] : 0u);
     return mach_mem_read(addr, size, val);
 }
 static int bus_write(void *ctx, uint32_t addr, int size, uint32_t val) {
     (void)ctx;
     dev_set_access_pc(g_cur ? g_cur->r[15] : 0);
+    dev_set_access_regs(g_cur ? g_cur->r[14] : 0u, g_cur ? g_cur->r[13] : 0u);
     return mach_mem_write(addr, size, val);
 }
 static const struct arm_bus g_bus = { bus_read, bus_write, 0 };

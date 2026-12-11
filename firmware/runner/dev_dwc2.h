@@ -43,6 +43,8 @@ uint32_t dwc2_irq_pending(void);
 /* 1 once the guest's stack has connected the device and armed its control
  * endpoint: what a host on the port can see. */
 int  dwc2_device_attached(void);
+/* 1 while the guest holds the core in soft disconnect (DCTL bit 1). */
+int  dwc2_device_off_bus(void);
 /* The device address the guest's stack programmed into DCFG. */
 int  dwc2_device_address(void);
 /* Where the core's DMA put the last setup packet it delivered. */

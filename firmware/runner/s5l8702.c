@@ -1768,6 +1768,7 @@ static struct {
     uint32_t tag;
     unsigned requests;          /* SETUP packets this host issued */
     unsigned answered;          /* requests that returned bytes or status */
+    unsigned reenum;            /* times the guest left the bus and came back */
 } hst;
 
 /* Log one SETUP the way a bus monitor shows it: direction, request, value,
@@ -1837,6 +1838,27 @@ static void usb_host_poll(void)
         hst.step = 1;
         return;
     case 1:
+        /* The guest's stack takes the controller down after the reset it
+         * answered (DCTL 0x804 = 2, GINTMSK 0x018 = 0) and its own init then
+         * re-enables the port. A host on a real cable sees exactly that: the
+         * device leaves the bus, reappears, and the host resets it again before
+         * the first request. Sitting in the wait instead made the harness
+         * report "0 answered" while the device was simply re-initialising.
+         * shortcut: eight re-enumerations, then stop and say so; raise it only
+         * with a trace that shows the guest cycling more than that. */
+        if (dwc2_device_off_bus()) {
+            if (++hst.reenum > 8u) {
+                fprintf(stderr, "usb host: guest left the bus %u times, giving up "
+                        "with %u of %u requests answered\n",
+                        hst.reenum - 1u, hst.answered, hst.requests);
+                hst.step = 99;
+                return;
+            }
+            fprintf(stderr, "usb host: guest dropped off the bus (DCTL 0x804 = 2), "
+                    "re-enumerating, pass %u\n", hst.reenum);
+            hst.step = 0;
+            return;
+        }
         if (!dwc2_host_in_pending(0x80)) {
             /* Say what the endpoint looks like while the guest has not yet
              * queued the data stage: a silent wait cannot tell "the guest never
@@ -3235,6 +3257,15 @@ static int otg_trace_on(void)
 
 static unsigned otg_trace_lines;
 
+/* The caller of the function that touched a register. The pc alone is the last
+ * retired address, so it names the value that arrived, not the code that asked
+ * for it; the link register names the caller and is what separates a shutdown
+ * path from a normal one. */
+static uint32_t s5l_access_lr, s5l_access_sp;
+void dev_set_access_regs(uint32_t lr, uint32_t sp) { s5l_access_lr = lr; s5l_access_sp = sp; }
+uint32_t dev_access_lr(void) { return s5l_access_lr; }
+uint32_t dev_access_sp(void) { return s5l_access_sp; }
+
 static void otg_trace(const char *what, uint32_t off, uint32_t val)
 {
     /* The guest's own pc is stamped on every line: a register read that a task
@@ -3243,7 +3274,15 @@ static void otg_trace(const char *what, uint32_t off, uint32_t val)
     if (!otg_trace_on() || off >= 0x1000u || otg_trace_lines >= 4000u)
         return;
     otg_trace_lines++;
-    fprintf(stderr, "otg %s %03x = %08x pc %08x\n", what, off, val, dev_access_pc());
+    /* Control writes carry the caller too: the pc is the last retired address,
+     * so a write shows which value reached the core, and lr shows which
+     * function asked for it. */
+    if (off == 0x804u || off == 0x804u - 0u || off == 0x018u || off == 0x010u ||
+        off == 0x800u || off == 0x000u)
+        fprintf(stderr, "otg %s %03x = %08x pc %08x lr %08x sp %08x\n", what, off, val,
+                dev_access_pc(), dev_access_lr(), dev_access_sp());
+    else
+        fprintf(stderr, "otg %s %03x = %08x pc %08x\n", what, off, val, dev_access_pc());
 }
 
 

@@ -384,8 +384,8 @@ int main(int argc, char **argv) {
         {
             uint32_t g = 0;
             assert(s5l8702_mem_read(0x38400014u, 4, &g) == 0);
-            assert((g & 0x40u) == 0x40u);
             assert((g & 0x80000u) == 0x80000u);
+            assert((g & 0x40u) == 0x40u);    /* bit 6: the endpoint event */
         }
 
 
@@ -400,6 +400,21 @@ int main(int argc, char **argv) {
         dwc2_host_in_take(0x80, got, sizeof got, &k);
         assert(k == 18);
         assert(got[0] == 0x12 && got[17] == 0x12 + 17);
+        /* EPENA belongs to the driver: a setup completes on the endpoint
+         * without the core shutting it, or a driver that scans EPCTL for work
+         * stops answering. */
+        {
+            uint32_t ctl = 0;
+            assert(s5l8702_mem_read(0x38400b00u, 4, &ctl) == 0);
+            assert(ctl & 0x80000000u);
+            assert(dwc2_device_off_bus() == 0);
+            s5l8702_mem_write(0x38400804u, 4, 2u);        /* DCTL: soft disconnect */
+            assert(dwc2_device_off_bus() == 1);
+            s5l8702_mem_write(0x38400010u, 4, 1u);        /* back to the core reset */
+            s5l8702_mem_write(0x38400804u, 4, 0u);
+            assert(dwc2_device_off_bus() == 0);
+        }
+
         /* A delivery count is a measurement of the port, not core state: the
          * guest's own soft reset must not erase it. */
         s5l8702_mem_write(0x38400010u, 4, 1u);
@@ -411,7 +426,7 @@ int main(int argc, char **argv) {
         {
             uint32_t v = 0;
             assert(s5l8702_mem_read(0x38400000u, 4, &v) == 0);
-            assert((v & 0x00090000u) == 0x00090000u);
+            assert((v & 0x000f0000u) == 0x00080000u);   /* B-session only */
             dwc2_host_bus_reset();
             assert(s5l8702_mem_read(0x38400808u, 4, &v) == 0);
             assert((v & 0x6u) == 0x2u);

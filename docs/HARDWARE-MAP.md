@@ -130,9 +130,10 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `PMU 0x12 bit 2` | OOCSTAT EXT2ON2 | read: 0xe1 base (ONKEY|SYSOK|BATOK|TMPOK) plus bit 2 when the cable is in; the guest power driver turns it into the USB insertion event | live | `return (uint8_t)(0xe1u | (cable ? 0x04u : 0u));` in `firmware/runner/pmu_cable.h` |
 | `PMU 0x03 bit 4` | INT3 EXT2ON2R | the cable's edge latch, set at power-on with a cable and on a rising edge; read-through to the guest, cleared by the PMU's clear-on-read | live | `static inline uint8_t pmu_int3_edge(void) { return 0x10u; }` in `firmware/runner/pmu_cable.h` |
 | `0x38700070` | DRQ across one READ SECTORS command | DRQ stays asserted between the sectors of one command and clears only when its count is exhausted | code | `optional DRQ (bit 3)` in `firmware/runner/s5l8702.c` |
-| `0x40` | GINTSTS bit 6 endpoint event | summary of pending endpoint interrupts under DIEPMSK/DOEPMSK and DAINTMSK; the firmware's handler tests 0x40 and then walks both endpoint blocks | code | `GINT_EPEVT` in `firmware/runner/dev_dwc2.c` |
 | `0x2` | DSTS ENUMSPD full speed | bits 2:1 of DSTS hold the speed detected during the bus reset; 1 is full speed, which is the Classic port | code | `R_DSTS` in `firmware/runner/dev_dwc2.c` |
-| `0x80000` | GOTGCTL BSESVLD | B-session valid: the core reports VBUS on the port; a driver reads it before it connects | code | `0x00090000u` in `firmware/runner/dev_dwc2.c` |
+| `0x80000` | GOTGCTL BSESVLD | B-session valid: the core reports VBUS on the port; a driver reads it before it connects | code | `0x00080000u` in `firmware/runner/dev_dwc2.c` |
+| `0x40` | GINTSTS bit 6 endpoint event | a level summary of the pending endpoint interrupts under DIEPMSK/DOEPMSK and DAINTMSK; the firmware's dispatch mask 0x5320e45f carries bit 6 and its handler tests and clears 0x40 before it reads the endpoint blocks | code | `GINT_EPEVT` in `firmware/runner/dev_dwc2.c` |
+| `0x2` | DCTL soft disconnect | when the driver sets it the core drops off the bus and a host on the cable sees a disconnect and re-enumerates; the harness reads this bit instead of guessing from timers | code | `int dwc2_device_off_bus(void)` in `firmware/runner/dev_dwc2.c` |
 
 ## Interrupts
 
@@ -194,6 +195,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x930/0x920 DIEPTSIZ/DIEPCTL` | an IN transfer ends when the host takes its last byte | the core subtracts the bytes the host's IN token took from DIEPTSIZ, and at zero it raises XFERCOMP and disables the endpoint; a core that only fills the transmit FIFO leaves the guest's driver waiting for a completion that never comes, so the command is executed and its answer never announced | code | `left = left > n ? left - n : 0;` in `firmware/runner/dev_dwc2.c` |
 | `0x920 EPENA` | an empty transfer completes at once | a transfer of zero bytes needs nothing on the bus, so the core completes it as soon as the endpoint is enabled; without that a device that queued an empty reply waits for ever and the status block behind it never goes out | code | `zero-length transfer needs no bytes on the bus` in `firmware/runner/dev_dwc2.c` |
 | `0xB00 OUT token` | an OUT token to an unarmed endpoint is NAKed | the host keeps its packet and offers it again; a core that queues it into the receive FIFO instead hides it from a DMA-mode driver that never reads that FIFO, and the command is silently lost | code | `if (dma_enabled() && !(d.oep[ep][EPI_CTL] & EPCTL_EPENA))` in `firmware/runner/dev_dwc2.c` |
+| `0x900/0xb00 bit 31` | endpoint enable ownership | EPENA stays as the driver wrote it; a completed setup does not clear it, because this firmware scans EPCTL.EPENA to find the endpoint with work | code | `EPENA is the driver's bit` in `firmware/runner/dev_dwc2.c` |
 
 ## SCSI commands the firmware answers
 

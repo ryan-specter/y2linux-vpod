@@ -6422,6 +6422,25 @@ static void usb_host_bulk_step(struct classic *c)
                 s5l8702_disk_read(0, 1, ref);
                 uh.bulk_match = uh.b_got >= 512 && memcmp(ref, uh.b_in, 512) == 0;
             }
+            if (uh.b_in[0] == 0x55 && uh.b_in[1] == 0x53 &&
+                uh.b_in[2] == 0x42 && uh.b_in[3] == 0x53 &&
+                uh.b_got < 13) {
+                /* The guest answered the data phase with its status block: a
+                 * phase error, and the status byte says why. Read the rest of
+                 * the block so the report names the reason, not the symptom. */
+                uint32_t rest = 0;
+
+                dwc2_host_bulk_in((uint8_t)uh.ms_ep_in, uh.b_in + uh.b_got,
+                                  (uint32_t)(13 - (int)uh.b_got), &rest);
+                uh.b_got += rest;
+                if (uh.b_got >= 13)
+                    printf("vpod-classic: usb host: %s -> the guest sent no "
+                           "data and refused it: status %u, residue %u\n",
+                           bcmd[uh.b_cmd].name, uh.b_in[12],
+                           (unsigned)(uh.b_in[8] | (unsigned)uh.b_in[9] << 8 |
+                                      (unsigned)uh.b_in[10] << 16 |
+                                      (unsigned)uh.b_in[11] << 24));
+            }
             uh.b_state = 2;
             uh.b_got = 0;
             uh.b_wait = 0;

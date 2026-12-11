@@ -70,8 +70,8 @@
  * tests 0x40 of the presented status and then walks the OUT and IN endpoint
  * blocks (0xb00 and 0x900), so a core that only ever reports the per-direction
  * bits leaves that driver with nothing to do. */
-#define GINT_EPEVT    (1u << 6)
 #define GINT_IEPINT   (1u << 18)
+#define GINT_EPEVT    (1u << 6)   /* endpoint event: the bit this core's driver tests */
 #define GINT_OEPINT   (1u << 19)
 
 /* DIEPCTL / DOEPCTL bits. */
@@ -351,7 +351,7 @@ int dwc2_mem_write(uint32_t off, uint32_t val, int size)
                 d.oep[e][EPI_INT] = 0;
             }
             d.core[R_DSTS / 4] = (d.core[R_DSTS / 4] & ~0x6u) | 0x2u;
-            d.core[R_GOTGCTL / 4] |= 0x00090000u;   /* VBUS is on the port */
+            d.core[R_GOTGCTL / 4] |= 0x00080000u;   /* B-session: VBUS, we are the peripheral */
             set_int(GINT_USBRST | GINT_ENUMDNE);
         }
         return 1;
@@ -493,6 +493,15 @@ uint32_t dwc2_last_setup_dma(void) { return d.last_setup_dma; }
 unsigned dwc2_setups_delivered(void) { return d.setups_delivered; }
 unsigned dwc2_setups_acked(void) { return d.setups_acked; }
 
+/* 1 while the guest's driver holds the controller in soft disconnect (DCTL
+ * bit 1). That write is the guest saying it has left the bus; a host on the
+ * other end of the cable sees a disconnect and re-enumerates, so the harness
+ * needs to read it as state, not guess from its own timers. */
+int dwc2_device_off_bus(void)
+{
+    return (d.core[R_DCTL / 4] & 0x2) != 0;
+}
+
 int dwc2_device_attached(void)
 {
     /* The setup stage is accepted whether or not the endpoint is enabled: the
@@ -562,7 +571,13 @@ static int dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
         sups--;
     d.oep[ep][EPI_TSIZ] = (sups << 29) | (pkts << 19) | ((uint32_t)len & 0x7ffffu);
     d.oep[ep][EPI_INT] |= (psts == PKTSTS_SETUP) ? EPINT_SETUP : EPINT_XFERCOMP;
-    d.oep[ep][EPI_CTL] &= ~EPCTL_EPENA;
+    /* EPENA is the driver's bit. The core reports the completion and the
+     * driver decides when the endpoint stops: this firmware scans EPCTL.EPENA
+     * to find work, so clearing it here told the driver its endpoint was shut
+     * and it stopped answering setups. A normal OUT transfer does consume the
+     * queued sizes, but the enable bit stays as the driver wrote it. */
+    if (psts != PKTSTS_SETUP)
+        d.oep[ep][EPI_CTL] &= ~EPCTL_EPENA;
     set_int(GINT_OEPINT);
     return 1;
 }
@@ -575,10 +590,16 @@ static void dma_fill_in(unsigned ep)
 
     if (!dma_enabled() || ep >= DWC2_EP_MAX)
         return;
-    if (!(d.iep[ep][EPI_CTL] & EPCTL_EPENA) || !d.iep[ep][EPI_DMA])
+    if (!(d.iep[ep][EPI_CTL] & EPCTL_EPENA))
         return;
     n = d.iep[ep][EPI_TSIZ] & 0x7ffffu;
     if (!n) {
+        /* A driver that enables the endpoint before it programs DIEPDMA is
+         * arming a zero-length transfer: the part completes it at the enable
+         * because there are no bytes to fetch, so the DMA register has no say
+         * here. Requiring it left such an arm enabled with no event, and every
+         * command behind it waited. */
+
         /* A zero-length transfer needs no bytes on the bus, and the core
          * completes it as soon as the endpoint is enabled: the host's IN token
          * is answered with a zero-length packet. Returning here without that
@@ -629,9 +650,12 @@ static uint32_t gintsts_value(void)
         v |= GINT_OEPINT;
     else
         v &= ~GINT_OEPINT;
-    /* The same endpoints, summarised in one bit: this core's driver acts on
-     * 0x40 and reads the endpoint blocks itself, so the summary carries the
-     * pending count and not a direction. */
+        /* The same endpoints, summarised in one bit. The firmware's interrupt
+     * routine tests 0x40 and then reads the endpoint blocks itself, and its
+     * dispatch mask (0x5320e45f at 0x08107324) carries bit 6: on this core the
+     * endpoint event is a level summary of the pending endpoint interrupts,
+     * exactly as IEPINT/OEPINT are, so it drops as soon as the guest clears
+     * the last one. */
     if (v & (GINT_IEPINT | GINT_OEPINT))
         v |= GINT_EPEVT;
     else
@@ -819,9 +843,9 @@ void dwc2_host_connect(int on)
      * "no session" from a core that leaves them at zero, and stays disconnected
      * however many times its pull-up is asked for. */
     if (on)
-        d.core[R_GOTGCTL / 4] |= 0x00090000u;
+        d.core[R_GOTGCTL / 4] |= 0x00080000u;
     else
-        d.core[R_GOTGCTL / 4] &= ~0x00090000u;
+        d.core[R_GOTGCTL / 4] &= ~0x00080000u;
     if (on) {
         d.core[R_DCTL / 4] &= ~1u;
         set_int(GINT_ENUMDNE);
