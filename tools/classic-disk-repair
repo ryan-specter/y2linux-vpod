@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Repair a Classic guest disk so the OS finds its own firmware partition.
+
+Why this is needed. RepriseOS and retail 2.0.5 mount resource volume 4 (the
+fonts) from the firmware partition the disk's own MBR names, and the font
+registry is built from the files on that volume. A disk whose table does not
+name a firmware image still boots, but the mount fails, the registry stays
+empty, the font lookup returns NULL and the guest panics through that null
+face. That is the OS PANIC / DATA ABORT screen at PC 0x0817B444.
+
+The two routines the repair serves, decompiled 2026-12-10 from the OS body:
+
+* `find_firmware_partition`, 0x80a91b0: reads sector 0, requires 0xAA55 at
+  offset 0x1FE, then takes the FIRST MBR entry whose type byte
+  (0x1C2 + 16i) is 0x00 or 0x3F. Its start is the 32-bit value at
+  0x1C6 + 16i, its size the one at 0x1CA + 16i.
+* `find_image`, 0x806ec1c: reads one block at that start and requires
+  `]ih[` (0x5B68695D) at offset 0x100. Anything else returns 32 before the
+  image directory is read.
+
+The block is 4096 bytes. Both the OS's block layer and the disk's own table
+count in 4096-byte units, which is why a start of 63 means byte 258048
+(measured: the guest reads ATA LBA 504 when the table says 63).
+
+What the repair writes, and what it never writes:
+
+* the firmware image is written at the LOWEST 4096-byte block that leaves it
+  wholly before the data volume, and that block number goes in the firmware
+  entry, so the image is self-consistent at its own position;
+* the data volume's own entry is corrected to the volume's real block, which
+  is found from the volume's FAT boot sector, not from the table (that is the
+  value the repair is fixing);
+* every byte of the data volume is left alone. The tool reads it before and
+  after and fails if one byte changed.
+
+Refusals, not guesses: an Apple Partition Map (HFS+), a missing 0xAA55, no
+data volume, a firmware image without `]ih[`, or a disk too small for the
+image and the volume together.
+
+Usage:
+    tools/classic-disk-repair DISK [--firmware FILE] [--check]
+
+    --firmware FILE  the Firmware-* image (default: the build cache's
+                     2.0.5 image, verified by size and `]ih[`)
+    --check          report only; exit 0 when the disk needs no repair,
+                     exit 1 when it does
+"""
+
+import argparse
+import hashlib
+import os
+import stat
+import struct
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_FIRMWARE = os.path.join(ROOT, "firmware/.cache/classic/qemu/Firmware-38.9.0.5")
+BLOCK = 4096
+SECTOR = 512
+ENTRY = 446                      # first MBR partition entry
+FW_HEAD = b"\x5d\x69\x68\x5b"    # ']ih[' at image offset 0x100
+
+
+def disk_bytes(path):
+    st = os.stat(path)
+    if stat.S_ISBLK(st.st_mode):
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            return f.tell()
+    return st.st_size
+
+
+def read_at(f, off, n):
+    f.seek(off)
+    data = f.read(n)
+    if len(data) != n:
+        raise SystemExit("FAIL: short read at %d (%d of %d bytes)" % (off, len(data), n))
+    return data
+
+
+def entries(mbr):
+    out = []
+    for i in range(4):
+        e = mbr[ENTRY + i * 16: ENTRY + i * 16 + 16]
+        out.append({"slot": i, "type": e[4],
+                    "start": struct.unpack_from("<I", e, 8)[0],
+                    "size": struct.unpack_from("<I", e, 12)[0], "raw": bytearray(e)})
+    return out
+
+
+def is_fat_boot(s):
+    return len(s) == SECTOR and s[0] in (0xEB, 0xE9) and s[510:512] == b"\x55\xaa"
+
+
+def find_data_volume(f, total):
+    """The FAT volume that fills the disk: its boot sector is at a 4096-byte
+    block, its BPB total-sector count reaches the end of the disk."""
+    best = None
+    for off in range(BLOCK, total - 2 * SECTOR, BLOCK):
+        s = read_at(f, off, SECTOR)
+        if not is_fat_boot(s):
+            continue
+        total_sec = struct.unpack_from("<I", s, 32)[0]
+        if not total_sec or off + total_sec * SECTOR < total - BLOCK:
+            continue
+        if best is None or off > best[0]:
+            best = (off, total_sec, s)
+    return best
+
+
+def main():
+    ap = argparse.ArgumentParser(add_help=True)
+    ap.add_argument("disk")
+    ap.add_argument("--firmware", default=DEFAULT_FIRMWARE)
+    ap.add_argument("--check", action="store_true")
+    a = ap.parse_args()
+
+    with open(a.firmware, "rb") as fw:
+        fw_bytes = fw.read()
+    if len(fw_bytes) % BLOCK or fw_bytes[0x100:0x104] != FW_HEAD:
+        raise SystemExit("FAIL: %s is not a firmware image (']ih[' at +0x100, 4096-byte size)" % a.firmware)
+    fw_len = len(fw_bytes)
+    fw_blocks = fw_len // BLOCK
+
+    total = disk_bytes(a.disk)
+    if total % BLOCK:
+        raise SystemExit("FAIL: the disk is not a whole number of 4096-byte blocks")
+    with open(a.disk, "r+b" if not a.check else "rb") as f:
+        mbr = read_at(f, 0, SECTOR)
+        if mbr[0:2] == b"ER":
+            raise SystemExit("FAIL: the disk carries an Apple Partition Map; this repair is for MBR")
+        if mbr[510:512] != b"\x55\xaa":
+            raise SystemExit("FAIL: sector 0 has no 0xAA55 signature")
+        dv = find_data_volume(f, total)
+        if not dv:
+            raise SystemExit("FAIL: no FAT volume reaches the end of the disk")
+        dv_off, dv_sec, dv_boot = dv
+        dv_block = dv_off // BLOCK
+        before = hashlib.sha256(read_at(f, dv_off, total - dv_off)).hexdigest()
+
+        # Room for the firmware before the volume, from block 1 (block 0 holds
+        # the table). The image must end at or before the volume's first byte.
+        fw_block = 1
+        if fw_block * BLOCK + fw_len > dv_off:
+            raise SystemExit("FAIL: the data volume at block %d leaves %d bytes for a %d-byte "
+                             "firmware image" % (dv_block, dv_off - BLOCK, fw_len))
+
+        n = entries(mbr)
+        fw_slot = next((e for e in n if e["type"] in (0x00, 0x3F) and e["start"]), None)
+        dv_slot = next((e for e in n if e["type"] not in (0x00, 0x3F) and e["start"]), None)
+        if fw_slot is None:
+            raise SystemExit("FAIL: the table has no firmware entry slot (type 0x00 or 0x3F)")
+        if dv_slot is None:
+            raise SystemExit("FAIL: the table has no data-volume entry slot")
+        if fw_slot["slot"] < dv_slot["slot"]:
+            raise SystemExit("FAIL: the firmware entry is slot %d and the volume slot %d; the OS takes "
+                             "the FIRST type-0 entry, so the volume would be read as the firmware"
+                             % (fw_slot["slot"], dv_slot["slot"]))
+
+        want = {fw_slot["slot"]: (0x3F, fw_block, fw_blocks),
+                dv_slot["slot"]: (0x0C, dv_block, (total - dv_off) // BLOCK)}
+        ok = read_at(f, fw_block * BLOCK + 0x100, 4) == FW_HEAD
+        for e in n:
+            if e["slot"] in want:
+                t, s, n2 = want[e["slot"]]
+                ok = ok and e["type"] == t and e["start"] == s and e["size"] == n2
+        print("disk        %s, %d bytes, %d blocks" % (a.disk, total, total // BLOCK))
+        print("data volume block %d (byte %d), %d sectors from its own boot sector"
+              % (dv_block, dv_off, dv_sec))
+        print("firmware    %s, %d bytes, block %d (byte %d)"
+              % (a.firmware, fw_len, fw_block, fw_block * BLOCK))
+        for slot, (t, s, n2) in want.items():
+            print("entry %d     type 0x%02x start %d size %d" % (slot, t, s, n2))
+        if ok:
+            print("ok: the disk already names a firmware image and the volume")
+            return 0
+        if a.check:
+            print("needs repair: run tools/classic-disk-repair %s" % a.disk)
+            return 1
+
+        f.seek(fw_block * BLOCK)
+        f.write(fw_bytes)
+        for slot, (t, s, n2) in want.items():
+            e = bytearray(read_at(f, ENTRY + slot * 16, 16))
+            e[4] = t
+            struct.pack_into("<I", e, 8, s)
+            struct.pack_into("<I", e, 12, n2)
+            f.seek(ENTRY + slot * 16)
+            f.write(e)
+        f.flush()
+        os.fsync(f.fileno())
+
+        if read_at(f, fw_block * BLOCK + 0x100, 4) != FW_HEAD:
+            raise SystemExit("FAIL: the firmware header does not read back")
+        after = hashlib.sha256(read_at(f, dv_off, total - dv_off)).hexdigest()
+        if after != before:
+            raise SystemExit("FAIL: the data volume changed (%s -> %s)" % (before, after))
+        print("repaired: firmware at block %d, volume at block %d, volume bytes unchanged (%s)"
+              % (fw_block, dv_block, after[:16]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

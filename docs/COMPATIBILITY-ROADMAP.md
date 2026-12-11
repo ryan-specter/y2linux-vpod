@@ -1,3 +1,68 @@
+## 2026-12-11 (this pass) - the boot panic is the guest disk's partition table, and the repair is proved
+
+**The cause, in the disk's own bytes.** The image the player boots
+(`/media/sd/.vpod/classic-disk.img`, the layout of
+`firmware/.cache/classic/classic-disk.img`) names no firmware image. Its table
+reads `entry 0 type 0x0c start 16510 size 72406` and
+`entry 1 type 0x3f start 63 size 16384`; the OS takes the first type-`0x00` or
+`0x3F` entry and counts its start in 4096-byte blocks, so it reads byte
+**258048**, where the image holds `0xbc030008` filler instead of the `]ih[`
+header at `+0x100` that `find_image` (`0x806ec1c`) requires. The parse returns
+32 before the directory is read, the volume-4 mount (`0x80585a0`) fails, the
+font registry stays `flag 1, head 0`, the `Helv` lookup returns NULL, and the
+guest calls through that null object and data-aborts at `0x0817b444` - the
+`OS PANIC / DATA ABORT` screen the owner photographed.
+
+**Why earlier host boots did not show it.** Every host boot that reached the UI
+used a disk built by `tools/make-firmware-disk.py`, which writes the table the
+parse accepts. The device boots the old image, so the same guest panics there
+and only there.
+
+**The repair, `tools/classic-disk-repair`.** It finds the data volume from the
+volume's own FAT boot sector (the table's value is the thing being fixed),
+writes the firmware image at the lowest 4096-byte block that leaves it wholly
+before the volume, sets the firmware entry to `type 0x3F` at that block and the
+volume entry to the volume's real block, and refuses an Apple Partition Map, a
+missing `0xAA55`, no volume that reaches the end of the disk, a firmware file
+without `]ih[`, and a disk with no room. It hashes every byte of the data volume
+before and after the write and fails if one changed.
+
+**Measured on the image layout the player uses:**
+
+| command | result |
+| --- | --- |
+| `tools/classic-disk-repair classic-disk.img --check` | `needs repair`, rc 1 |
+| `tools/classic-disk-repair /tmp/fix2.img` | `repaired: firmware at block 1, volume at block 23381, volume bytes unchanged (76d86f5af19472b8)` |
+| the same command again | `ok: the disk already names a firmware image and the volume`; the image's md5 does not change |
+| boot of the repaired image, production machine, `VPOD_EXIT_AFTER_FRAME=1` | `first frame presented at 834048096`; `peek 0x089d4f2c = 1`, `peek 0x089d4f34 = 0x09857a18` (registry populated) |
+| the same boot, frame capture | 320x240, 406 colours, the Classic language chooser over the main menu with fonts drawn - `docs/evidence/classic-disk-repair-20261211/booting.png` |
+| the new runner guard on the broken image | one line: `disk: no partition carries a firmware image header (']ih[' at +0x100); ... repair the disk with tools/classic-disk-repair` |
+| the same guard on the repaired image | zero such lines |
+
+The guard is `firmware_partition_report()` in `machine.c`, called once at disk
+open: it says on the device, where none of this tooling runs, that the guest
+is about to panic and why, instead of leaving the next session to read the
+screen. `firmware/poc/tests/test-classic-disk-repair.sh` drives the tool on a
+small disk built to the same broken shape and asserts the repair is exact,
+idempotent and leaves the volume's bytes alone.
+
+**Not verified, and the device step.** The player refused port 22 this pass
+(`10.42.0.1` answers ping), so the repaired image has not run on the device and
+the panicked guest there is **not yet fixed**. The repair ran on a copy of the
+player's image layout. Owner-side steps, either one:
+
+1. on a workstation, `tools/classic-disk-repair` a copy of the player's
+   `classic-disk.img` with `--firmware Firmware-38.9.0.5`, then copy it back;
+2. on the player, copy the tool and `Firmware-38.9.0.5` there and run
+   `tools/classic-disk-repair /media/sd/.vpod/classic-disk.img --firmware
+   Firmware-38.9.0.5`.
+
+Then deploy the current runner (the guard is in it), start the guest and check
+the panel shows the language chooser. Pass the IPSW firmware image, not
+`/data/podium/guest/firmware.bin`: that file's image directory is rewritten for
+the 512-byte-sector layout (`make-firmware-bin.py`), and the Classic's parse
+counts 4096-byte blocks.
+
 ## 2026-12-11 (final) - the refusal is not about descriptors: SET_ADDRESS is stalled too
 
 **The probe.** The first request in `usb_host_poll` was changed from

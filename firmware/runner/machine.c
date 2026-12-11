@@ -800,6 +800,38 @@ int mach_probe_hit(uint32_t pc, uint32_t lr) {
     return 0;
 }
 
+/* Say once, at open, when the disk names no firmware image.
+ *
+ * The OS mounts resource volume 4 (the fonts) from the firmware partition the
+ * disk's own MBR names: the first entry whose type is 0x00 or 0x3F, whose
+ * start and size are counted in 4096-byte blocks, and whose first block must
+ * carry `]ih[` at +0x100 (find_image, 0x806ec1c). With no header the mount
+ * fails, the font registry stays empty, the font lookup returns NULL and the
+ * guest panics through that null face (PC 0x0817b444). The guest cannot say
+ * any of that from its screen, so the layer says it here, once. It is a report
+ * about the disk, not a knob: the disk is repaired with tools/classic-disk-repair.
+ */
+static void firmware_partition_report(void) {
+    unsigned char mbr[512], blk[512];
+    if (mach_disk_read_raw(0, 1, mbr) != 0) return;
+    if (mbr[0] == 'E' && mbr[1] == 'R') return;          /* an Apple Partition Map */
+    if (mbr[510] != 0x55 || mbr[511] != 0xaa) return;    /* no MBR to read */
+    for (int i = 0; i < 4; i++) {
+        const unsigned char *e = mbr + 446 + i * 16;
+        uint32_t start = (uint32_t)e[8] | ((uint32_t)e[9] << 8) |
+                         ((uint32_t)e[10] << 16) | ((uint32_t)e[11] << 24);
+        if ((e[4] != 0x00 && e[4] != 0x3f) || !start) continue;
+        for (uint32_t unit = 4096; unit >= 512u; unit /= 8u) {
+            if (mach_disk_read_raw((uint64_t)start * (unit / 512u), 1, blk) != 0) continue;
+            if (blk[0x100] == 0x5d && blk[0x101] == 0x69 &&
+                blk[0x102] == 0x68 && blk[0x103] == 0x5b) return;   /* ']ih[' */
+        }
+    }
+    fprintf(stderr, "disk: no partition carries a firmware image header (']ih[' at +0x100); the "
+                    "resource volume cannot mount and a retail/RepriseOS guest panics through a "
+                    "null font - repair the disk with tools/classic-disk-repair\n");
+}
+
 int runner_load_disk(struct runner *r, const char *path) {
     r->disk_fd = open(path, O_RDWR);
     if (r->disk_fd < 0 && (errno == EROFS || errno == EACCES || !getenv("DISK_WRITE"))) {
@@ -814,6 +846,7 @@ int runner_load_disk(struct runner *r, const char *path) {
      * on the disk must not start on the stock one; the front end turns this
      * exit code into a message instead of a silently shared /.rockbox. */
     if (rb_root_init() == RB_ROOT_MISSING) return RUNNER_EXIT_FORK_ROOT;
+    firmware_partition_report();
     return 0;
 }
 

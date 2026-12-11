@@ -7116,3 +7116,44 @@ Not verified: no player was contacted and nothing was deployed; the Left, Right,
 Play and Menu button bits and the hold/touch paths were not pressed (only Select
 was); the chosen language was not shown to persist across a reboot; nothing
 inside the main menu was entered; the list head was read as a number, not walked.
+
+- 2026-12-11 (boot panic) Buffy (host only; **nothing deployed, no player
+  contact**): **the RepriseOS panic is the guest disk's partition table: the
+  image names no firmware partition, so resource volume 4 never mounts, the
+  font registry stays empty and the guest calls through a NULL font. It is
+  repaired in place by `tools/classic-disk-repair`, and the repaired image
+  boots to the guest's own UI.**
+  **The bytes:** the player's image (same layout as
+  `firmware/.cache/classic/classic-disk.img`) reads `entry 0 type 0x0c start
+  16510 size 72406`, `entry 1 type 0x3f start 63 size 16384`; the OS counts the
+  start in 4096-byte blocks, reads byte 258048, and gets `0xbc030008` instead
+  of `]ih[` at `+0x100`, so `find_image` (`0x806ec1c`) returns 32, the mount
+  fails and the `Helv` lookup returns NULL. Earlier host boots all used the
+  disk `tools/make-firmware-disk.py` builds, which is why the fault showed only
+  on the device.
+  **The repair:** the volume is found from its own FAT boot sector, the
+  firmware image is written at block 1 (the lowest block that leaves it wholly
+  before the volume), the firmware entry becomes `type 0x3F start 1 size
+  23373` and the volume entry `type 0x0C start 23381 size 65536`; the volume's
+  sha256 is compared before and after and a second run writes nothing.
+  **Measured:** `--check` on the player's layout says `needs repair` (rc 1);
+  the repair prints `volume bytes unchanged (76d86f5af19472b8)`; the boot of
+  the repaired image presents its first frame at 834,048,096 instructions with
+  `peek 0x089d4f2c = 1` and `peek 0x089d4f34 = 0x09857a18` (a populated font
+  registry, where the broken disk ends at head 0); the captured frame
+  (`docs/evidence/classic-disk-repair-20261211/booting.png`) is the Classic
+  language chooser over the main menu with fonts drawn, not `OS PANIC`.
+  **The guard so it cannot recur quietly:** `firmware_partition_report()` in
+  `machine.c` prints one line at disk open when no partition carries `]ih['`,
+  naming the repair; it fires once on the broken image and not at all on the
+  repaired one. `firmware/poc/tests/test-classic-disk-repair.sh` drives the
+  tool on a small disk of the same broken shape (exact, idempotent, volume
+  untouched, a non-firmware file refused).
+  **Not verified:** nothing on the player - `10.42.0.1` answers ping and
+  refuses port 22 - so `/media/sd/.vpod/classic-disk.img` is unchanged and the
+  device still panics until the image is repaired there and the current runner
+  deployed. Pass the IPSW `Firmware-38.9.0.5` to `--firmware`, not
+  `/data/podium/guest/firmware.bin` (that file is rewritten for 512-byte
+  sectors). The repaired image's menus were not navigated and its library was
+  not listed; the volume is byte-identical but no run walked its files. No
+  hardware map row is owed: no register, address, IRQ or bit is new.
