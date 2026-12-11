@@ -3417,3 +3417,38 @@ What this rules out and what it leaves:
   the poll's own count has not been read from a stop line yet. That is the next
   single number to take: `VPOD_PC_HIT=0x0828b240` and read `pcwatch` on the stop
   line, with `0x0828b238` in a separate run.
+
+### The six counts, read off the stop line
+
+One address per run, `VPOD_MAX_INSNS=900000000`, stdin from `/dev/null`, each run
+reaching the command block (`xfer: ep2 out 31 bytes` = 1 in every run):
+
+```
+0x0828b240  the poll's [record+20] test       hits=24   cbw=1
+0x0828b238  the poll's [record+17] test       hits=24   cbw=1
+0x081566c0  the mass-storage read entry       hits=1    cbw=1
+0x08076a94  IRQ strb into the record base     hits=1    cbw=1
+0x08076ad8  IRQ strbne, second flag store     hits=2    cbw=1
+0x08076adc  IRQ strbne, [r11,r1] index store  hits=2    cbw=1
+```
+
+What these settle:
+
+- **The poll runs, and it runs its whole four-record sweep**: 24 entries at both
+  tests is six full passes over four records. "Poll never runs again after the
+  first entry" and "deferred-work path never runs" are both out.
+- **The interrupt writes its flags once and twice**, in the same run that
+  delivers the command block, so the completion callback *is* scheduled and the
+  store sites are reached.
+- **The read entry is entered once** and never returns, so the caller is the
+  thing that never comes back: the poll's 24 passes all happen while the read is
+  already blocked.
+
+"The completion callback is never scheduled" is out on the same evidence. What
+is left is a mismatch between the record the interrupt stamps and the record the
+poll tests, or a wake-up that is raised on an object the caller is not waiting
+on. That needs the four `[record+17]`/`[record+20]` pairs and the `r8`/`r5` of
+the interrupt's store, which are not yet captured: the poll keeps its record base
+in `r8`, and the runner has no probe that prints a register at a pc, only the
+first eight sampled `r0`-`r3`/`lr` with the pc. Adding that probe (a register dump
+on the watch hit) is the next instrument change.
