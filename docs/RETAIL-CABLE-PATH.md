@@ -246,3 +246,93 @@ business. The USB power task is a separate task that waits on event 0, which
 this boot never signals. The next probe is who signals event 0 and what the
 task start at `0x0807486c` does after the timeout, not another look at
 `0x089d2fa8`.
+
+## The USB power task's wait object is never posted (2026-12-11, measured)
+
+The premise of the previous section is wrong in one part: **event 0 is signalled
+constantly in this boot.** The earlier "no signal for event 0" came from
+watching the thunk at `0x0802cfa8`; the kernel signals through the IRAM primitive
+it jumps to. Tracing the primitives themselves
+(`VPOD_EVENT_TRACE=0x220043e0:0x22003d64`, 60 M instructions) gives:
+
+```
+event S id 0x00 from 0x083623c0 x64    frame 00000000 00000004 00000004 08a1e0f0
+event S id 0x00 from 0x083625f4 x64    frame 44444418 55555518 66666618 77777718
+event S id 0x00 from 0x22002dc8 x194   frame 5da35da3 00000000 5da35da3 00000000
+event S id 0x00 from 0x0807c5f4 x19240 frame 00000004 00000184 089d2fac 66666618
+event S id 0x00 from 0x0838a4a8 x1     frame 55555511 66666611 77777711 88888811
+event S id 0x00 from 0x080c08a8 x1     frame 11111115 22222215 33333315 44444415
+event S id 0x00 from 0x08362cb4 x1     frame 00000000 00000000 00000000 082b36ec
+event S id 0x00 from 0x08362cc8 x1     frame 00000000 00000000 00000000 082b36ec
+event S id 0x00 from 0x08362a5c x1     frame 38700000 08362ccc 00000000 00000000
+event S id 0x00 from 0x081f0528 x1     frame 0bae5258 00000000 089d2bcc 081f03fc
+```
+
+So the USB power task is not waiting on "event 0" as an id. Its stub stores its
+own stack pointer into the object at `0x089d351c` and waits on **that object**:
+
+```
+0838a4f4  ldr r1, [pc,#28] -> 0x089d351c
+0838a4f8  mov r0, #0
+0838a4fc  str sp, [r1]
+0838a500  bl 0x0802cfc0          ; -> IRAM 0x220043e0
+0838a504  (never reached)
+```
+
+**Measured, three ways.**
+
+1. The call is reached: `sample pc 0x0838a500 insn 4900083 r0 00000000
+   r1 089d351c r2 60000013 r3 333333c8 lr 22003dbc`.
+2. It never returns: `entries at pc 0x0838a504 after 0: 0` over 60 M.
+3. Nothing posts the object: `VPOD_NO_DIRECT=1 VPOD_WATCH=0x089d351c` over 40 M
+   prints exactly three accesses, and only the last is the task itself:
+
+```
+watch rd pc 0x22000194 addr 0x089d351c size 4 -> 0x6b636f6c at insn 1934660   ; region init copy
+watch wr pc 0x220001a0 addr 0x089d351c size 4 -> 0x00000000 at insn 1943088   ; region init copy
+watch wr pc 0x0838a4fc addr 0x089d351c size 4 -> 0x08a7a620 at insn 4900661   ; the task's own store
+```
+
+**The posters are six image sites, and five never run.** Every literal reference
+to `0x089d351c` in the image is one of `0x08087aa0`, `0x080a7c9c`, `0x080aad6c`,
+`0x080becd4`, `0x080c8490`, `0x0839548c`. Entry counts over 40 M:
+
+```
+0x08395414 (the wrapper holding 0x0839548c)   1
+0x08087aa0                                    0
+0x080a7c9c                                    0
+0x080aad6c                                    0
+0x080becd4                                    0
+0x080c8490                                    0
+```
+
+The one wrapper that does run returns before the reference. Its guard is the
+first instruction pair after the prologue:
+
+```
+08395414  push {r4,r5,r6,r7,r8,r9,r10,r11,lr}
+08395418  sub sp, #0x38
+0839541c  mov r4, r0
+08395438  bl 0x08258734
+0839543c  ldrb r0, [r4, #4]
+08395440  cmp r0, #0
+08395444  bge 0x0839545c          ; -> the body that reaches 0x0839548c
+08395448  ...                     ; -> returns 0
+```
+
+So the wrapper is entered once with an object whose byte `+4` is negative, and
+it returns without touching the semaphore.
+
+**What this means for the USB gate.** The retail USB power task is blocked on a
+semaphore that only six code sites post, and five of them never execute while
+the sixth exits on a state byte. The gate is therefore not a device register and
+not event 0: it is the state byte at `[object+4]` of the object passed to
+`0x08395414`, and the code that would set it.
+
+**The single experiment that settles it.** Find the caller of `0x08395414` and
+the object it passes (sample `0x08395414` with `VPOD_SAMPLE` and read `r0`), then
+find every writer of that object's `+4` byte with a write watch on the object.
+That names the state the boot never reaches and whether a device register the
+model already has is what sets it. Until that is measured, no substitute is
+claimed: posting the semaphore from the model would be inventing guest state,
+not modelling the device.

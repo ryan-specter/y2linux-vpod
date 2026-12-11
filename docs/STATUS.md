@@ -440,3 +440,18 @@ audio task; `VPOD_COUNT_PC=0x0838a4e4` gives one entry with `r0 = 0x0d`, and
 `VPOD_EVENT_TRACE=0x0802cfc0:0x0802cfa8` shows `W id 0x00 from 0x0838a504` with
 no signal for it at the traced signal pc in 60 M (bounded by that instrument). The USB gate is event 0, not the audio task's event 4. Full
 table and disassembly in `docs/RETAIL-CABLE-PATH.md`.
+
+### The USB power task waits on a semaphore nothing posts (2026-12-11)
+
+Event 0 is signalled constantly in this boot (`VPOD_EVENT_TRACE=0x220043e0:0x22003d64`
+shows `S id 0x00` from nine callers, including `0x22002dc8` x194 and `0x0807c5f4`
+x19240), so the earlier "no signal for event 0" was an instrument artifact. The
+USB power task waits on the object at `0x089d351c` instead: its stub reaches the
+wait (`sample pc 0x0838a500 insn 4900083 r0 00000000 r1 089d351c`), never returns
+(`entries at pc 0x0838a504 after 0: 0`), and a write watch over 40 M shows only
+the region-init copy and the task's own store. The six image sites that reference
+the object are `0x08087aa0`, `0x080a7c9c`, `0x080aad6c`, `0x080becd4`,
+`0x080c8490`, `0x0839548c`; five never run and the sixth's wrapper (`0x08395414`,
+one entry) returns early on a negative byte at `[object+4]`. The retail USB driver
+therefore still does not start, no host enumeration or mount is claimed, and the
+next experiment is the caller of `0x08395414` and the writer of that byte.
