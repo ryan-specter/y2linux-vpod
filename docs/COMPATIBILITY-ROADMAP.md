@@ -238,6 +238,27 @@ answered** and 0 of the 11 steps of a full enumeration. The next probe is the
 byte at `[r4 + 0x5C]` in the driver's state object: what set it, and which
 register read makes the firmware conclude the port is not usable.
 
+**The state byte has a setter, and it is a global, not a register (2026-12-11).**
+`[r4 + 0x5C]` is not written by the USB driver itself. Two functions copy it from
+one global byte, `0x089d359e`:
+
+```
+0x0828b294  ldr r0, [pc, #16]     ; 0x0828b2ac -> 0x089d359e
+0x0828b298  ldrb r0, [r0]
+0x0828b29c  cmp r0, #0
+0x0828b2a0  movne r0, #1
+0x0828b2a4  strb r0, [r4, #92]    ; the byte 0x0828b36c later tests
+```
+
+and the same at `0x0828b3b0`-`0x0828b3c0`. The word `0x089d359e` at `0x089d359c`
+reads **zero** at the end of a 300 M run (`peek 0x089d359c = 0x00000000`), so the
+global itself is clear; the object the driver stops must therefore carry a
+non-zero byte from a writer that reaches `+0x5C` through another base register.
+A scan of the image finds 25 stores to offset `0x5C` in `0x08280000`-`0x082a0000`
+(`0x08282ed0` `strb r8,[r5,#0x5c]`, `0x08283b78`/`0x08283d98`/`0x0828436c`, and so
+on); the next probe is a budgeted run with `VPOD_WATCH` on the object once its
+address is taken from `r4` at `0x0828b36c`.
+
 **What this means for the mission.** The wall is no longer "the guest never
 starts its USB stack"; it is "the harness has no computer to start it". The next
 step is a host attach that drives `dwc2_host_control()` through
@@ -1830,7 +1851,26 @@ plug-in. Delaying it with `VPOD_USB_INSERT_AFTER=45000000` and running to
 the budget ending at `0x0829B66C`. A late insertion therefore does not start
 the driver either; the boot is not waiting for the cable.
 
-**Next experiment (revised 2026-12-11, second time).** The task table is decoded
+**Next experiment (revised 2026-12-11, third time).** The RTXC resume is now
+named and measured, and it is a dead end for a hardware fix. The op table read
+from the image (`0x22000664 + 4 N`) makes op 0x19 the suspend at `0x220008ec` -
+which ORs bit 0 into the current task's state word and unlinks its block - and op
+0x1a the resume at `0x22000938`, which clears bit 0 and re-links the block through
+`0x22001a44`. The resume's only thunk, `0x0802d3b8`, has **one** `bl` in the whole
+image, at `0x0838a8d4`, and the ready-queue link has one `bl`, inside that
+handler. That site is a case in the message handler `0x0838a730`, entered only
+from `0x082b6510` on command `0x24` of a 0x28-byte message. Measured:
+`entries at pc 0x0838a8d4 after 0: 0` in 200 M, `0x082b6510` and the kernel's
+message receive `0x082cd140` both 0 in 60 M, against `0x0802cfc0` = 2 as the
+instrument's self-check. **The gate is a software message that nothing sends, so
+no device register the model can raise makes the task resume**; injecting the
+message would be hand-set guest state. The next probe is therefore the producer of
+that message - who writes a 0x28-byte message whose first byte is `0x24` into the
+queue behind `0x22008af8`, and what device condition it acts on. Detail in
+`docs/RETAIL-CABLE-PATH.md`. USB is not the next open item until that producer is
+found; the frame content pipeline is.
+
+**Superseded form of this experiment, kept for the record.** The task table is decoded
 (`docs/RETAIL-CABLE-PATH.md`): `USBPowerSense` is entry `0x0838a4e4`, and the
 address earlier passes called the power task (`0x08389a04`) is
 `AudioOutStateTask`. The thunk table at `0x0802cfa8` is `ldr pc,[pc,#-4]`, so the

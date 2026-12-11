@@ -448,10 +448,96 @@ state.
 |---|---|---|---|
 | ep1 IN enabled with size 0 and DMA 0 | `xfer: ep1 IN armed, 0 bytes, dma 0x00000000`, then the 13-byte CSW arm; before the fix nothing completed the arm | **model gap** | `dma_fill_in` completes a zero-length arm at the enable, because the part has no bytes to fetch and the DMA register has no say. Fixed in `dev_dwc2.c`. |
 | READ CAPACITY data stage 0 of 8 | `READ CAPACITY(10) -> ... 55 53 42 53 40 00 00 00` (the CSW signature, not capacity data) | **host harness gap** | the CBW left CDB byte 8 (allocation length) zero, so the guest was asked for zero bytes. Fixed in `classic.c`; the CBW now carries 8 there. |
-| READ CAPACITY refused | `the guest sent no data and refused it: status 1, residue 0` | **firmware refusal** | the guest executes the CBW and answers with a failed CSW. Cause not yet traced; no wait widened. |
+| READ CAPACITY refused | `the guest sent no data and refused it: status 1, residue 0` | **firmware refusal, medium-dependent** | the guest answers INQUIRY (36 bytes, status 0) and refuses every command that needs the medium. See "The status-1 refusal" below for the trace and the one instrument limit that stops the branch being named. |
 | `0x089d351c` request frame never written | only non-zero write is the stub's own at insn 4900661 | **media gap (unproven)** | producer not yet located by instruction; the `RVLS` lookup at `0x0829b2f8` scans 72,972 entries and the token is absent from `classic-disk.img`. |
 | `0x089d2fa8` null | `peek 0x089d2fa8 = 0`, no writer in the image | **boot-state fact** | no fix invented. |
 | retail answers 0 of 11 | `host requests answered 0 of 11`; `usb window accesses 0` | **firmware short-circuit** | retail never reaches its USB power task; unchanged by the core fix because retail enables no endpoint. |
+
+## The resume has exactly one call site, and it never runs (2026-12-11)
+
+Earlier passes guessed the op table from the handler addresses they happened to
+find. It is now read out of the image. The dispatcher's `addls pc, pc, r12, lsl #2`
+at `0x2200065c` makes pc `0x22000664`, so op N runs the entry at
+`0x22000664 + 4 N`. Every entry computed that way:
+
+| op | handler | op | handler |
+|---|---|---|---|
+| 0x01 | `0x220007a4` wait | 0x15 | `0x22001940` start task |
+| 0x02 | `0x22000728` | 0x16 | `0x22001a4c` create task |
+| 0x03 | `0x220008b0` | 0x17 | `0x22001af8` pop from a list |
+| 0x04 | `0x22000f3c` | 0x18 | `0x22001b18` |
+| 0x05 | `0x220010c8` | **0x19** | **`0x220008ec` suspend** |
+| 0x0c | `0x220011cc` | **0x1a** | **`0x22000938` resume** |
+| 0x0d | `0x220013e8` | 0x1b | `0x22001c3c` |
+| 0x0e | `0x22000968` | 0x1c | `0x22001c04` |
+| 0x0f | `0x22000a74` | 0x1d | `0x22000ba8` |
+| 0x10 | `0x22000c78` | 0x1e | `0x22000c1c` |
+| 0x12 | `0x22000ca8` | 0x1f | `0x220017a0` |
+| 0x13 | `0x22000ca8` | 0x2e | `0x22003c20` |
+| 0x14 | `0x22000de8` signal | | |
+
+Ops 0x00 and 0x06-0x0b all point at `0x22001c80`, the return path.
+
+**The two ops the USB power task's park depends on, decoded.** `0x220008ec` reads
+the first argument from block+8. For `arg0 = 0` - the value `USBPowerSense` passes -
+the `movne`/`mulne` group is skipped, so the base is the current task's control
+block: it ORs bit 0 into the state word at +28 and unlinks the block from the
+doubly-linked list through +0 and +4. `0x22000938` is the inverse: it clears
+bit 0, and when the state word then reads zero it links the block back through
+`0x22001a44`.
+
+**The resume has one caller in the whole image.** Scanning DRAM and both IRAM
+halves for branches and literals:
+
+- the resume wrapper is `0x22004158` (it stores the task id from r0 at block+8 and
+  op 0x1a at block+0); its only thunk is `0x0802d3b8`;
+- that thunk has **one** `bl`, at `0x0838a8d4`; no other thunk and no literal
+  anywhere points at the wrapper;
+- the ready-queue link `0x22001a44` has **one** `bl`, at `0x22000964`, inside the
+  resume handler itself;
+- no instruction in either IRAM half clears bit 0 into a block+28 store, so no
+  code frees a suspended task behind the kernel's back.
+
+**What gates that one call site.** `0x0838a8d4` is a case in the switch at
+`0x0838a730`, a 16-byte message handler. It is entered from exactly one place,
+`0x082b6510`, in the dispatcher at `0x082b64ac`, which receives a 0x28-byte
+message with `bl 0x082cd140` and switches on its first byte; the case taken is
+command `0x24`. The bytes around that dispatcher are ASCII command codes and the
+string `\n** RTXC bug - `, so this is the kernel's own message console, and the
+resume in it is one of its commands.
+
+**Measured.** The same documented invocation, `--flat --bootinfo`:
+
+```
+VPOD_COUNT_PC=0x0802cfc0:0   -> entries at pc 0x0802cfc0 after 0: 2      (instrument self-check)
+VPOD_SAMPLE=0x0838a4e4,0x0838a500@0
+  sample pc 0x0838a4e4 insn 4899014 r0 0000000d ... (task start)
+  sample pc 0x0838a500 insn 4900083 r0 00000000 r1 089d351c r3 333333c8 lr 22003dbc
+VPOD_COUNT_PC=0x0838a8d4:0   -> entries at pc 0x0838a8d4 after 0: 0      (200 M instructions)
+VPOD_SAMPLE=0x0838a8cc,0x0838a730,0x082cd140@0 -> no line, 60 M
+VPOD_COUNT_PC=0x082b6510:0   -> entries at pc 0x082b6510 after 0: 0      (60 M)
+VPOD_COUNT_PC=0x082cd140:0   -> entries at pc 0x082cd140 after 0: 0      (60 M)
+```
+
+The 2 at `0x0802cfc0` is the two suspends the samples show (lr `0x08389e68` and
+lr `0x0838a504`), so the counter agrees with the sampler and the zeros above are
+measurements, not a dead instrument.
+
+**What this means for the gate.** The task's park is released by exactly one
+instruction in the image, that instruction is behind a message, and the kernel's
+message receive is never called at all in this boot. The condition the task waits
+for is therefore not a device register the model can raise: it is a software
+message that no task sends. Forcing the message in from the harness would be
+hand-setting guest state, so it is not done, and the retail USB driver still does
+not start, no host enumeration or mount is claimed.
+
+**The one remaining experiment.** Find the producer of that message: who writes a
+0x28-byte message whose first byte is `0x24` into the queue behind `0x22008af8`,
+and which hardware or task condition it acts on. If a producer exists and is
+gated on a device state, model that state and the message becomes real; if no
+producer exists in this image, the retail boot never resumes this task and the
+layer must supply the power and connection condition at the device level, in
+front of the task rather than inside the scheduler.
 
 ### Two-run check on the committed build
 
@@ -465,3 +551,64 @@ cd firmware/.cache/classic && VPOD_I2C_READS=1 /tmp/vpc21 qemu/osos-2.0.5.body \
 Run 1 and run 2 have the same sha256 and `diff` reports 0 lines over the full
 562-line log including the trace. The log is build output and is not tracked; its sha256 for both runs is
 `15947d199be978023bde030f3614e0f4364304539176e247573151d5c6986046` (562 lines), so any run that differs can be identified by hash.
+
+### The status-1 refusal: what the guest does and does not refuse
+
+The CBW reaches the guest's own buffer (`bulk: READ CAPACITY(10) into guest
+buffer 0x08183380 (arm 1)`), the LUN byte is read as 0, and the opcode byte is
+read as `0x25`. Then the guest sends its 13-byte CSW with no data stage at all:
+`the guest sent no data and refused it: status 1, residue 0`.
+
+That is not a transport or LUN failure, because the same interface answers a
+command that needs no medium:
+
+```
+usb host: INQUIRY -> 36 bytes from the guest: 00 80 04 02 1f 00 00 00 ...
+usb host: INQUIRY -> command status 0, residue 0
+```
+
+and every command that needs the medium is refused the same way, with no data
+stage and a status-1 CSW:
+
+```
+usb host: READ(10) block 0 -> the data stage never came (13 of 512 bytes)
+usb host: READ CAPACITY(10) -> the guest sent no data and refused it: status 1, residue 0
+```
+
+The guest's ATA path is not the reason. Two IDENTIFY commands and one SET
+FEATURES are issued and answered, DRQ asserts, status reads `0x48`, and both
+512-word blocks are taken:
+
+```
+ata: command ec lba 0 count 256 pc 0x0807f8f8 lr 0x080806c4 insn 2976862
+ata: rd status = 0x48 (drq 1)
+ata: command ef lba 0 count 256 pc 0x0807f8f8 lr 0x080800f8 insn 2982952
+ata: command ec lba 0 count 256 pc 0x0807f8f8 lr 0x080806c4 insn 2983090
+```
+
+The guest never issues a sector read, so nothing in the model refused the disk.
+A 120 M run refuses the same way, so it is not a transient state that passes.
+
+Two model-side candidates were tested and one was kept because it is simply
+correct hardware behaviour, not because it changed the result: IDENTIFY word 0
+(general configuration) now carries bit 6, the fixed-device bit, where it was
+zero (a zero word says "no device"). It made no difference to the refusal, so
+the refusal is not decided from that word.
+
+The branch itself cannot be named yet, and the instrument is why. `VPOD_WATCH`
+reports the program counter of an access two to three instructions away from
+the instruction that made it: watching the CBW's opcode byte reports
+`watch rd pc 0x0807bba0`, and the instruction at `0x0807bba0` is `bl
+0x82593c8`, which cannot be the byte read that returned `0x25`. Until that
+skew is fixed, no `ldr`/`cmp`/`b` chain can be read back reliably, and inventing
+one would be a guess. No wait was widened and nothing about the guest's status 1
+was papered over.
+
+### Two-run check on this build
+
+The documented invocation, 300 M instructions, twice: `diff` reports 0 lines
+over the full 562-line log including the trace, and the log's sha256 begins
+`15947d199be97802`. Retail on this build: `host requests answered 0 of 11`,
+`guest ata commands 11, usb window accesses 0, panel commands 3, pixel writes 8`.
+Rockbox on the same build: `11 requests, 172 descriptor bytes`, and READ
+CAPACITY refused as above.
