@@ -417,6 +417,13 @@ struct classic {
      * follow it. The power driver and its state machine both start a byte, and
      * stepping on both advanced the register pointer twice per byte. */
     int i2c_ds_fresh;
+    /* A byte the guest loads and clocks while the engine is still holding
+     * receive mode is the register index of the transfer it is about to
+     * start, not a reply: the power driver loads IICDS, starts the byte, and
+     * only then loads the device address and the transmit START. Held here and
+     * latched as the register when that START arrives. */
+    int i2c_hold_valid;
+    uint8_t i2c_hold_byte;
     /* Counters that tell a driver waiting on the bus from a model that never
      * clocked the byte: a step refused while one was already in flight, and
      * bytes actually clocked. A transfer that times out with steps refused is
@@ -1489,12 +1496,12 @@ static uint8_t pmu_read(struct classic *c, uint8_t reg)
         v = 0xe1 | ((c->usb_host && c->insn >= usb_insert_after) ? 0x04 : 0x00);
         break;
     case PMU_MBCS1:
-        /* USBPRES|USBOK while the port is powered by a host. Adding a battery
-         * status bit here was measured inert for the disk power-up: that path
-         * reads 0x4B through 0x08363DEC and the read never reaches pmu_read
-         * (the per-register read histogram has no 0x4b entry), so the value
-         * this returns is not what the waiter sees. */
-        v = (c->usb_host && c->insn >= usb_insert_after) ? 0x03 : 0x00;
+        /* Bit 0 is USB present and bit 1 is USB ok. Bit 2 is what the power
+         * task's first predicate tests (0x082dbe0c: and #4, lsr #2), so it is
+         * the bit the guest reads as "the cable is on this port" and it has to
+         * follow Vbus or the task can never report a cable. Bit 2's name on
+         * the chip is not established; the consumer is what is measured. */
+        v = (c->usb_host && c->insn >= usb_insert_after) ? 0x07 : 0x00;
         break;
     }
     /* Which registers the guest polls is the measurement: a power task that
@@ -1597,6 +1604,15 @@ static void i2c_start(struct classic *c, int read)
     c->iicstat2 &= ~0x2000u;            /* the previous STOP is retired by START */
     i2c_byte(c);                        /* the address is clocked on START */
     c->i2c_addr_ev = 1;
+    /* A transmit that was preceded by a held byte is the one that names a
+     * register: the held byte is its index, and every read of this transfer is
+     * served from it until the guest names another. */
+    if (!read && c->i2c_hold_valid) {
+        c->i2c_reg = c->i2c_hold_byte;
+        c->i2c_reg_saved = c->i2c_hold_byte;
+        c->i2c_reg_pending = 0;
+        c->i2c_hold_valid = 0;
+    }
     i2c_arm(c);
     /* Measured 2026-12-11: leaving the transmit slot unarmed so the driver's
      * own IICCON bit 4 clocks the register index makes every byte read as an
@@ -1843,8 +1859,15 @@ static void i2c_write(struct classic *c, uint32_t off, uint32_t val)
             }
             if (c->i2c_busy && !c->i2c_addr_pending &&
                 (!c->i2c_armed || c->i2c_ds_fresh)) {
-                i2c_byte(c);
-                i2c_arm(c);
+                if (c->i2c_read_mode && c->i2c_ds_fresh) {
+                    c->i2c_hold_valid = 1;
+                    c->i2c_hold_byte = (uint8_t)c->iicds;
+                    c->i2c_ds_fresh = 0;
+                    i2c_arm(c);
+                } else {
+                    i2c_byte(c);
+                    i2c_arm(c);
+                }
             } else if (c->i2c_busy) {
                 c->i2c_refused++;
             }
@@ -4396,6 +4419,18 @@ __attribute__((weak)) int mach_page0(void)
 }
 
 /* --- image loading ------------------------------------------------------ */
+
+/* The shared interpreter asks the production machine to explain a panic site.
+ * This standalone machine has no such table, so the answer is "no explanation"
+ * and the link succeeds whether or not the production machine is linked in: its
+ * strong definition wins wherever both are present. */
+__attribute__((weak)) const char *s5l8702_panic_site_check(uint32_t site_word,
+                                                          uint32_t slot_value)
+{
+    (void)site_word;
+    (void)slot_value;
+    return NULL;
+}
 
 static uint8_t *read_file(const char *path, size_t *len)
 {
