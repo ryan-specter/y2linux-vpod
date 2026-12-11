@@ -100,7 +100,35 @@ static inline int mem_read(struct ictx *x, uint32_t a, int size, uint32_t *val) 
     return slow_read(x, a, size, val);
 }
 
+/*
+ * VPOD_STORE_WATCH=addr[,addr...]: print the pc, size and value of any store
+ * whose bytes cover a watched address. The equivalent watch lives in the
+ * standalone model, which is not compiled into this runner, so the production
+ * build needs its own to answer "who writes this byte". Empty by default, and
+ * a sampled write costs one comparison per watched address.
+ */
+static struct { uint32_t a[8]; int n; } sw_watch;
+
+static void sw_watch_load(void) {
+    const char *s = getenv("VPOD_STORE_WATCH");
+    if (!s) return;
+    while (*s && sw_watch.n < 8) {
+        while (*s == ',' || *s == ' ') s++;
+        if (!*s) break;
+        sw_watch.a[sw_watch.n++] = (uint32_t)strtoul(s, (char **)&s, 0);
+    }
+}
+
+static inline void sw_watch_check(uint32_t pc, uint32_t a, int size, uint32_t val) {
+    if (sw_watch.n == 0) return;
+    for (int i = 0; i < sw_watch.n; i++)
+        if (sw_watch.a[i] >= a && sw_watch.a[i] < a + (uint32_t)size)
+            fprintf(stderr, "store pc %08x addr %08x size %d val %08x\n",
+                    pc, a, size, val);
+}
+
 static inline int mem_write(struct ictx *x, uint32_t a, int size, uint32_t val) {
+    sw_watch_check(x->pc, a, size, val);
     if (is_direct(x->direct, a, (uint32_t)size)) { host_write(a, size, val); return 0; }
     return slow_write(x, a, size, val);
 }
@@ -1000,6 +1028,7 @@ static void pc_hit(const struct arm_cpu *c, uint32_t pc, uint32_t insn)
 
         pc_hit_want = e ? (uint32_t)strtoul(e, NULL, 0) : 0;
         pc_hit_on = pc_hit_want != 0;
+        sw_watch_load();
     }
     if (!pc_hit_on) return;
     if (pc == pc_hit_want) {

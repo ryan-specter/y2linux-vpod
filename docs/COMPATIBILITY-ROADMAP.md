@@ -3939,3 +3939,50 @@ Also worth recording: `0x08289e20` scans the array for a record with
 `+19 != 0 && +12 != 0` (`ldrbne r0,[r8,#19]; cmpne r0,#0; ldrne r5,[r8,#12];
 cmpne r5,#0; beq`), so `+19` is the "record in use" byte and `+12` its data
 pointer. `+20` remains unaccounted for by any store found.
+
+### The transfer does execute, and the gate was never the blocker
+
+A store watch was added to the production build - `VPOD_STORE_WATCH=addr[,...]`
+in `interp.c`, printed by `mem_write` so it sees every store, direct or slow,
+with the pc that issued it. It replaces the watch that lived only in the model
+that is not compiled here.
+
+**Proven to fire before it was trusted**, on an address already known to be
+written:
+
+```
+VPOD_STORE_WATCH=0x08aedb58
+store pc 080fc700 addr 08aedb58 size 1 val 00000000
+store pc 0807696c addr 08aedb58 size 1 val 00000001
+```
+
+**Pointed at the record bytes** (`+19` and `+20` of records 0 and 3):
+
+```
+store pc 08289d58 addr 089d8b2f size 1 val 00000001   ; record 0, +19 = 1
+store pc 08289d58 addr 089d8b77 size 1 val 00000001   ; record 3, +19 = 1
+store pc 08289e9c addr 089d8b30 size 1 val 00000001   ; record 0, +20 = 1
+store pc 0828b25c addr 089d8b30 size 1 val 00000000   ; record 0, +20 = 0
+```
+
+So `+20` **is** produced: `0x08289e9c` fills record 0's queue byte with 1, and
+the poll consumes it at `0x0828b25c`. And `0x08289d58` writes both records -
+its two hits are `r0 = 0x089d8b1c` (record 0) and `r0 = 0x089d8b64` (record 3).
+The earlier "no producer exists" conclusion is **withdrawn**; it was a scan
+artifact, exactly as suspected.
+
+**And the transfer runs:**
+
+```
+0x0828b254  r0=0bef5920 r1=00000002 r2=0bef58f8 r3=20080000 lr=0828b224 r5=00000000 r8=089d8b1c  pcwatch=2
+0x0828b25c  r0=fffffffd r1=00000002 r2=00000002                             r8=089d8b1c  pcwatch=2
+```
+
+`r1 = 2` is the endpoint byte, `r2 = 0x0bef58f8` the buffer, `r0 = 0x0bef5920`
+the handle. The call executes **twice** in 900 M and returns **`r0 = 0xfffffffd`
+(-3)**, so the poll takes its retry path and the request never completes.
+
+That moves the fault from the queue to the transfer result: EP2 OUT is issued
+and answered `-3`. The next target is the routine at `0x0828b254`'s callee and
+what `-3` means there - busy, NAK or no room - and whether the model's DWC2
+endpoint state is what makes it say so.
