@@ -20,11 +20,12 @@ and only there.
 
 **The repair, `tools/classic-disk-repair`.** It finds the data volume from the
 volume's own FAT boot sector (the table's value is the thing being fixed),
-writes the firmware image at the lowest 4096-byte block that leaves it wholly
-before the volume, sets the firmware entry to `type 0x3F` at that block and the
-volume entry to the volume's real block, and refuses an Apple Partition Map, a
-missing `0xAA55`, no volume that reaches the end of the disk, a firmware file
-without `]ih[`, and a disk with no room. It hashes every byte of the data volume
+keeps the firmware where it already sits when that block holds the header and
+leaves room, otherwise writes the image at the lowest 4096-byte block that
+leaves it wholly before the volume, sets the firmware entry to `type 0x3F` at
+that block and the volume entry to the volume's real block, and refuses an Apple
+Partition Map, a missing `0xAA55`, no volume that reaches the end of the disk, a
+firmware file without `]ih[`, and a disk with no room. It hashes every byte of the data volume
 before and after the write and fails if one changed.
 
 **Measured on the image layout the player uses:**
@@ -46,22 +47,44 @@ screen. `firmware/poc/tests/test-classic-disk-repair.sh` drives the tool on a
 small disk built to the same broken shape and asserts the repair is exact,
 idempotent and leaves the volume's bytes alone.
 
-**Not verified, and the device step.** The player refused port 22 this pass
-(`10.42.0.1` answers ping), so the repaired image has not run on the device and
-the panicked guest there is **not yet fixed**. The repair ran on a copy of the
-player's image layout. Owner-side steps, either one:
+**Now measured on the player (same day, later).** The player is reached over
+Wi-Fi SSH at **192.168.1.83**; the USB address `10.42.0.1` answered ping but
+refused port 22, and `~/.ssh/config` still named the stale Wi-Fi lease `.229`.
+With the address that works, the repair ran on the player's own image and the
+guest boots to the language menu:
 
-1. on a workstation, `tools/classic-disk-repair` a copy of the player's
-   `classic-disk.img` with `--firmware Firmware-38.9.0.5`, then copy it back;
-2. on the player, copy the tool and `Firmware-38.9.0.5` there and run
-   `tools/classic-disk-repair /media/sd/.vpod/classic-disk.img --firmware
-   Firmware-38.9.0.5`.
+- the image before the repair (`classic-disk.img.panic-backup`, restored to the
+  boot path first) read md5 `70ec4878cbb4b1d38399ff910f1f1c8b`; the tool
+  repaired it to `579ad80284ba75817a7ff3da14c2a1b1` and the file on the card is
+  the same md5;
+- the data volume (sector 187048, 524288 sectors) read
+  `b38f9269b9249c5d852661b5cc494ea0` before and after the repair, and the tool
+  printed `volume bytes unchanged (922c94bd7a9da89e)` (its SHA-256);
+- a second run printed `ok: the disk already names a firmware image and the
+  volume` and wrote nothing (the image's md5 did not change);
+- the table on the card now reads `entry 0 type 0x0c start 23381 size 65536`,
+  `entry 1 type 0x3f start 1 size 23373`, and block 1 holds `]ih[` at `+0x100`;
+- the runner was replaced with the build that carries the guard (md5
+  `bd0233908947efd202ec07ac874c9071`), the guest was started from the front end
+  and the panel shows the language menu with fonts drawn
+  (`evidence/classic-device-repair-20261211/language-menu.png`);
+- after 100 s of guest time `grep -c -E "no partition carries|PANIC|panic|data
+  abort" /data/podium/run/runner.log` printed **0**: the guard did not fire on
+  the repaired image and no panic is in the log. The guest painted 8 frames and
+  then slept with a static screen, which is its own idle.
 
-Then deploy the current runner (the guard is in it), start the guest and check
-the panel shows the language chooser. Pass the IPSW firmware image, not
-`/data/podium/guest/firmware.bin`: that file's image directory is rewritten for
-the 512-byte-sector layout (`make-firmware-bin.py`), and the Classic's parse
-counts 4096-byte blocks.
+**One state to know about:** the image on the card before this pass had been
+rebuilt at 05:18 by another session (364,429,312 bytes, its data volume at block
+23436, md5 `1492e1db…`), so it was not the player's own image and its data
+volume differed from the player's (`217a8cea…` against `b38f9269…`). It is kept
+as `classic-disk.img.rebuilt-20261211` beside the repaired player image and the
+pre-work backup. `/data` was 100% full, so the runner could not be written until
+logs, library backups and the 683 MB `linux.undo` split record were moved to the
+card under `/media/sd/.vpod/rescue-20261211/`; `/data` is now 14% used.
+
+Pass the IPSW firmware image, not `/data/podium/guest/firmware.bin`: that file's
+image directory is rewritten for the 512-byte-sector layout
+(`make-firmware-bin.py`), and the Classic's parse counts 4096-byte blocks.
 
 ## 2026-12-11 (final) - the refusal is not about descriptors: SET_ADDRESS is stalled too
 

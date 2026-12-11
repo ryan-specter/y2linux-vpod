@@ -245,6 +245,46 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-11 (device repair, live) Buffy (Wi-Fi SSH **192.168.1.83**; lock
+  `buffy classic-disk-repair-device` taken 05:28Z and released at the end;
+  **deployed:** `/data/podium/guest/runner-y2` md5
+  `bd0233908947efd202ec07ac874c9071`; **repaired in place:**
+  `/media/sd/.vpod/classic-disk.img` md5
+  `579ad80284ba75817a7ff3da14c2a1b1`): **the player's own disk is repaired, and
+  its guest now boots to the language menu with no `OS PANIC / DATA ABORT`.**
+  - *The channel.* `10.42.0.1` answers ping and refuses port 22; the Wi-Fi
+    Dropbear at `192.168.1.83` accepts the `y2_ed25519` key. `~/.ssh/config`
+    `y2wifi`/`y2pod` still name the stale lease `.229`, which does not answer.
+  - *What was on the card.* Another session had rebuilt the image at 05:18
+    (364,429,312 bytes, volume at block 23436, md5 `1492e1db…`) and its data
+    volume read `217a8cea…`, not the player's `b38f9269…`. The player's own image
+    was restored from `classic-disk.img.panic-backup` (md5
+    `70ec4878cbb4b1d38399ff910f1f1c8b`, table
+    `entry 0 type 0x0c start 16510`, `entry 1 type 0x3f start 63 size 16384`) and
+    the rebuilt one is kept as `classic-disk.img.rebuilt-20261211`.
+  - *The repair, on the player's image.* Pulled over SSH, repaired with
+    `tools/classic-disk-repair --firmware Firmware-38.9.0.5`, pushed back through
+    `classic-disk.img.new` and `mv`. The data volume (sector 187048, 524288
+    sectors) is `b38f9269b9249c5d852661b5cc494ea0` before and after; the tool
+    printed `volume bytes unchanged (922c94bd7a9da89e)`; a second run printed
+    `ok: the disk already names a firmware image and the volume` and wrote
+    nothing. The card now reads `entry 0 type 0x0c start 23381 size 65536`,
+    `entry 1 type 0x3f start 1 size 23373`, `]ih[` at block 1 `+0x100`.
+  - *The boot on the player.* Front end restarted with
+    `/etc/init.d/S90conduit restart`; the runner is the guard build (its message
+    string is in the binary), and after 100 s of guest time
+    `grep -c -E "no partition carries|PANIC|panic|data abort"` on
+    `/data/podium/run/runner.log` prints **0**. `presents 8`, `ata=449/0`,
+    `usb=6225/93`, then the guest sleeps in WFI with a static screen. Panel:
+    `docs/evidence/classic-device-repair-20261211/language-menu.png`.
+  - *Space had to be made first.* `/data` was 100 % full and the first runner
+    copy stopped at 261,120 bytes, leaving a truncated binary in place for a few
+    minutes. Logs, library backups and the 683 MB `linux.undo` split record were
+    moved to `/media/sd/.vpod/rescue-20261211/` (md5 checked first) and the old
+    runner saved to the card as `runner-y2.prev-c2bd`; `/data` is now 14 % used.
+  - **Not verified:** the menus were not navigated, the library was not listed
+    or played, and USB disk mode was not exercised.
+
 - 2026-12-11 Buffy (live over Wi-Fi SSH 192.168.1.83; lock `buffy pv-classic-ab`
   taken and released; guest stopped and the conduit restarted detached; **nothing
   deployed** - the runner on the player was already md5

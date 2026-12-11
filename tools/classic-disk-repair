@@ -138,15 +138,21 @@ def main():
         dv_block = dv_off // BLOCK
         before = hashlib.sha256(read_at(f, dv_off, total - dv_off)).hexdigest()
 
-        # Room for the firmware before the volume, from block 1 (block 0 holds
-        # the table). The image must end at or before the volume's first byte.
+        # Keep the firmware where it already is when that position holds the
+        # header and leaves room, so repairing a disk that is already correct
+        # writes nothing at all. Otherwise use block 1: block 0 holds the
+        # table, and the image must end at or before the volume's first byte.
+        n = entries(mbr)
+        cur = next((e for e in n if e["type"] in (0x00, 0x3F) and e["start"]), None)
         fw_block = 1
+        if cur and cur["start"] * BLOCK + fw_len <= dv_off and \
+                read_at(f, cur["start"] * BLOCK + 0x100, 4) == FW_HEAD:
+            fw_block = cur["start"]
         if fw_block * BLOCK + fw_len > dv_off:
             raise SystemExit("FAIL: the data volume at block %d leaves %d bytes for a %d-byte "
                              "firmware image" % (dv_block, dv_off - BLOCK, fw_len))
 
-        n = entries(mbr)
-        fw_slot = next((e for e in n if e["type"] in (0x00, 0x3F) and e["start"]), None)
+        fw_slot = cur
         dv_slot = next((e for e in n if e["type"] not in (0x00, 0x3F) and e["start"]), None)
         if fw_slot is None:
             raise SystemExit("FAIL: the table has no firmware entry slot (type 0x00 or 0x3F)")
