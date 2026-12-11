@@ -2247,3 +2247,59 @@ that object.
 belongs to the player's secure identity, and playback is gated by the same
 retail boot wall), radio-remote iAP work, 196 MB heap mapping, and any change
 that widens a wait or raises the instruction budget.
+
+## The dispatch gate cannot be closed from the host side (measured)
+
+The plan's step 1 asked for the constructor of the object at `0x089d2fa8`.
+It has none in the image, and that is now read out of the image rather than
+assumed.
+
+**No instruction anywhere stores to it.** A byte scan of the 64 MiB image for
+the literal `1c 35 9d 08` finds six occurrences; five are literal-pool copies of
+the address (`0x0807cb34`, `0x0809cd30`, `0x0809fdec`, `0x080b3d6c`, `0x080bd538`)
+and the sixth is the dispatch table itself (`0x0838a518`, the stub's own word).
+All twelve PC-relative loads that build the address are readers; there is no
+`movw`/`movt` pair and no `str` through the literal. The only runtime write ever
+seen is the zero store in the 32-byte IRAM copy loop at `0x22000198`: `wr pc
+0x22000198 -> 0` at instruction 1,942,826, preceded by its read at 1,934,400.
+
+**What it sits in.** The slot is the first word of a six-entry table of
+service pointers whose neighbours are filled by ordinary init code:
+`0x0838a2e8` writes `[0x089d2fac + 4]` with a stack address
+(`0x838a2e4: add r0, sp, #8` / `0x838a2e8: str r0, [r1, #4]`), `0x082db5f0`
+clears `[0x089d2fac + 12]` (`0x82db5f0: str r0, [r1, #12]`, `r0 = 0`), and
+`0x0804d9cc` stores a function pointer with a two-literal pair
+(`0x804d9c4: ldr r0, [pc, #312]` = `0x08063640`, `0x804d9c8: ldr r1, [pc, #312]`
+= `0x089d2fbc`, `0x804d9cc: str r0, [r1]`). So the table is reached by four
+different initialisers and the first entry is not touched by any of them.
+
+**Why the host cannot supply it.** The dispatch reads the pointer, tests it and
+branches (`0x080ccce4: ldr r3, [r3]; mov r2, #17; cmp r3, #0; beq 0x080ccd04`),
+so the only thing that could satisfy it is firmware code storing a pointer. The
+device model has no register, interrupt or timing input in that path: the guest
+never asks the hardware anything between the null load and the branch. A value
+written into that word by the model would be an invented object, and every
+method call after it (`+0x10`, `+0x14`) would run against memory the firmware
+never built. That is not a model fix; it is fabricating guest state.
+
+**The named next target.** The producer is not missing code: the task that owns
+it does run. `0x08060b60` (the role-manager entry) builds three objects on its
+stack and publishes one of them - `0x8060b78: str r0, [r4]` with `r4 =
+0x089d2f08`, `r0 = sp + 0x2c` - then enters its loop at `0x8060bf4`
+(`bl 0x809cd04`, `bne 0x8060bf0`). It stores `0x089d2f08`, not `0x089d2fa8`.
+The next measurement is therefore concrete and bounded: find the sub-object
+registrations that hang off that stack object (`0x8156b5c`, `0x81568ec`,
+`0x8156920` are the three calls that index it) and check whether one of them is
+supposed to publish into `0x089d2fa8` through a pointer rather than a literal.
+That is a register-offset store, which the literal scan by construction cannot
+see, and it is the one class of writer still unexamined.
+
+**One more reader, and what it shows.** `0x0807cb08` loads the slot
+(`0x807cb08: ldr r0, [pc, #36]` = `0x089d2fa8`, `0x807cb10: ldr r0, [r0]`,
+`0x807cb14: cmp r0, #0`, `0x807cb18: beq 0x807cb2c`) and only tears the object
+down when it is non-null (`0x807cb1c: bl 0x813e6e4`). So the firmware is written
+for a service that is alive only while something activates it: this is its
+release path, and the activation half is the half that never runs. That is the
+shape of a service whose owner task is created but never reaches its publish
+step - which points back at the role-manager loop and its three object lookups,
+not at the device model.
