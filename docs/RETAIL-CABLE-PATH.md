@@ -449,9 +449,8 @@ state.
 | ep1 IN enabled with size 0 and DMA 0 | `xfer: ep1 IN armed, 0 bytes, dma 0x00000000`, then the 13-byte CSW arm; before the fix nothing completed the arm | **model gap** | `dma_fill_in` completes a zero-length arm at the enable, because the part has no bytes to fetch and the DMA register has no say. Fixed in `dev_dwc2.c`. |
 | READ CAPACITY data stage 0 of 8 | `READ CAPACITY(10) -> ... 55 53 42 53 40 00 00 00` (the CSW signature, not capacity data) | **host harness gap** | the CBW left CDB byte 8 (allocation length) zero, so the guest was asked for zero bytes. Fixed in `classic.c`; the CBW now carries 8 there. |
 | READ CAPACITY refused | `READ CAPACITY(10) -> command status 0, residue 0` with `00 0a da a7 ... 00 00 02 00` | **model gap (fixed)** | the drive had zero sectors because `--disk E.img` did not exist; the runner now exits 1 instead of running with a zero-size disk. Answered on `qemu/E.img`. |
-| `0x089d351c` request frame never written | only non-zero write is the stub's own at insn 4900661 | **media gap (unproven)** | producer not located by instruction this pass; the `RVLS` scan at `0x0829b2f8` walks 72,972 entries and the token is absent from `classic-disk.img`. Reachability without that lookup is **not settled**. |
-| `0x8193fa8` reads the disk or only the loaded image | `find_image` returns 0; three panel commands and eleven ATA commands at 300 M | **unsettled** | no instruction trace this pass proves either way, so neither row is claimed. |
-| `0x089d351c` request frame never written | only non-zero write is the stub's own at insn 4900661 | **media gap (unproven)** | producer not yet located by instruction; the `RVLS` lookup at `0x0829b2f8` scans 72,972 entries and the token is absent from `classic-disk.img`. |
+| `0x089d351c` request frame | only writer: `838a4fc: str sp, [r1]` with literal `838a518: 089d351c` | **firmware short-circuit** | The frame is the firmware's own stack object, not a request to the device. `838a4f0: bl 0x813e798` builds it: `813e7a4: mov r1, #200` and `813e7b4: mov r2, #400` ask for `0x190` bytes, `813e7d4: str r1, [r4]` stamps the vtable literal `813e7e8: 08992a88`, and `813e7d8: bl 0x8083458` starts its queue. The stub then records only the pointer (`838a4fc`) and calls the IRAM veneer (`838a500: bl 0x802cfc0`). Reachability is not gated by a resolver: `829b2f8: ldr r0, [r0, #4]` / `cmp r0, r1` / `movle r0, #0` / `movgt r0, #1` / `bx lr` is a two-argument comparison, and it is where the 300 M run ends, so calling it a lookup was wrong. No medium, no model gap. |
+| `0x8193fa8` reads the disk or only the loaded image | `8193fc0: str r1, [r0], #24` with literal `8193fe8: 08992a88`; `8193fdc: bl 0x8193e6c`; `8193e9c: bxne r2` | **firmware short-circuit** | It touches no disk buffer and no ATA register. It allocates a `0x190`-byte frame (`8193fb8: bl 0x8268e6c`), stamps the same in-heap object tag, and dispatches through the object's own slot: `8193e90: ldrne r2, [r0, #116]` then `8193e9c: bxne r2`. So it works on the already-loaded image, not on the medium; nothing here needs a resource the image lacks. |
 | `0x089d2fa8` null | `peek 0x089d2fa8 = 0`, no writer in the image | **boot-state fact** | no fix invented. |
 | retail answers 0 of 11 | `host requests answered 0 of 11`; `usb window accesses 0` | **firmware short-circuit** | retail never reaches its USB power task; unchanged by the core fix because retail enables no endpoint. |
 
@@ -760,3 +759,21 @@ disk failure path was committed. It is preserved in history rather than reverted
 so that work is not lost; it is not part of this change and has not been
 verified here. The build and the tests below were run with it in the tree.
 
+
+### The two traces, settled from the image
+
+**`0x089d351c`.** One instruction writes it: `838a4fc: str sp, [r1]`, with `838a518: 089d351c` as the only
+literal for it in the image (byte scan of the 64 MiB dump found five other occurrences, all literal-pool copies of the
+same address in `0x807cb34`, `0x809cd30`, `0x809fdec`, `0x80b3d6c`, `0x80bd538`). The frame is produced inside the stub
+itself: `838a4f0: bl 0x813e798`, and that constructor asks the heap for `0x190` bytes (`813e7a4: mov r1, #200`,
+`813e7b4: mov r2, #400`), stamps `813e7d4: str r1, [r4]` with the tag `813e7e8: 08992a88`, and queues it
+(`813e7d8: bl 0x8083458`). The type the frame carries is that tagged task object, not a block request, so the
+producer is reachable exactly as far as the firmware's own task machinery runs - and the 300 M run ends inside
+`0x0829b2f8`, which is `ldr r0, [r0, #4]` / `cmp r0, r1` / `movle r0, #0` / `movgt r0, #1` / `bx lr`, a comparison
+of two words. It is not a lookup and it resolves nothing, so there was never a resolver for reachability to die on.
+Verdict: firmware short-circuit.
+
+**`0x8193fa8`.** Instructions touch three things: the heap frame (`8193fb8: bl 0x8268e6c`), the tag store
+`8193fc0: str r1, [r0], #24`, and a virtual call (`8193e90: ldrne r2, [r0, #116]`, `8193e9c: bxne r2`). No load from a
+sector buffer and no reference to an ATA register. Verdict: it reads the already-loaded image, and it needs no medium;
+firmware short-circuit, not a resource the image lacks.
