@@ -1,3 +1,54 @@
+## 2026-12-11 - interpreter throughput, measured, and the order to a working layer
+
+**The interpreter now builds at `-O3`, and the win is measured.** The workload is
+the production Classic machine (`s5l8702.c` + `machine.c` + `interp.c`) booting
+the tracked RepriseOS body on a disk built by `tools/make-firmware-disk.py`, held
+at exactly 150 M guest instructions so the work is the same in every run:
+
+| build | run 1 | run 2 | guest instructions/s |
+| --- | --- | --- | --- |
+| `-O2` (was) | 1281 ms | 1317 ms | ~103 M |
+| `-O3` | 1137 ms | 1176 ms | ~117 M |
+| `-O3 -flto` | 1154 ms | 1124 ms | ~118 M |
+
+Link-time optimisation added nothing beyond `-O3`, so only the one flag changed:
+`tools/build-poc.sh`'s `ARCH` (the binary the player runs) and the host builds in
+`tools/test-classic-ui` and `tools/classic-ui-cadence`, so the gates measure the
+same code generation that ships.
+
+**Gates after the change:** `tools/test-classic-ui` PASS with the first frame at
+834,297,958 instructions and 339 sampled colours (834,589,472 at `-O2`, so the
+guest does the same work); `tools/classic-ui-cadence` PASS with 8 frames at
+65.5 fps, p95 15.4 ms; `tools/test-all --device off` 68 passed, 0 failed; ARM
+link PASS (36.9 s). **Not verified:** the win is measured on this x86-64 host.
+The player's runner is the ARM binary and its speedup there is unmeasured until a
+`TICK_PROF` run on the Y2.
+
+### The order to a working layer
+
+Each step names the check that decides it. The first is the one that matters:
+without it the Classic has no host-facing USB at all.
+
+1. **Join the DWC2 device model to the real port.** `usb_bridge.c` drives only
+   the Video controller: it calls `arc_connect`, `arc_reset`, `arc_setup` and
+   `arc_ep_done` directly, and `dev_dwc2.c` calls nothing in it, so on the player
+   the Classic guest's USB stack has no host on the other side (`0 of 11`
+   requests answered is the model's own device function, not a transfer). The
+   smallest correct shape is a controller-agnostic entry point in
+   `usb_bridge.h`, implemented by both `dev_arc.c` and `dev_dwc2.c`.
+   *Check:* a host test that plays the computer against the DWC2 model and
+   reaches 11 of 11 requests with a mass-storage tree, then the same over the
+   Y2's port with a Mac.
+2. **HID and iAP on the same join**, once the port carries MSC: descriptor sets
+   the guest declares, not a disguised identity.
+   *Check:* `tools/test-usb-presentation.sh` extended to the Classic device, and
+   a host that sees the interface the guest declared.
+3. **Boot cost:** 834 M instructions to the first frame is the product's start-up
+   time. `interp.c`'s direct-memory path and `cpu.c`'s run-ahead are the levers;
+   the `-O3` change above is the cheap zero-risk one and is now in.
+   *Check:* `tools/test-classic-ui`'s instruction count, which is deterministic
+   to a few hundred instructions between runs.
+
 ## 2026-12-11 - the USB enumeration wall, re-recorded unchanged
 
 The pass that made the RepriseOS update write into a disk image did not touch

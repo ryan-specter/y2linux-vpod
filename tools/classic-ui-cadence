@@ -44,7 +44,7 @@ done
 # The file list is tools/build-poc.sh's runner-y2 target, the machine the
 # player runs.
 (cd "$root/firmware/runner" &&
-    "$cc" -O2 -g -std=gnu99 -D_FILE_OFFSET_BITS=64 -I. \
+    "$cc" -O3 -g -std=gnu99 -D_FILE_OFFSET_BITS=64 -I. \
         acc.c armemu.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c \
         dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c \
         dev_usb.c disk_extent.c dock.c dram_backing.c frameout.c hle.c \

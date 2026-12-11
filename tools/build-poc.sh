@@ -59,7 +59,7 @@ fi
 
 CC="${cross}gcc"
 STRIP="${cross}strip"
-ARCH="-O2 -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -marm -D_FILE_OFFSET_BITS=64"
+ARCH="-O3 -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -marm -D_FILE_OFFSET_BITS=64"
 WARN="-Wall -Wextra"
 # A target sysroot with EGL/GBM/DRM and OpenSSL is needed to rebuild the
 # dynamic front end, wireless sender and OAuth helper. Point SYSROOT at a
