@@ -3723,3 +3723,35 @@ runs. The literal-offset scan cannot see it, so it is reached through a computed
 pointer (add to `record+20`) rather than an immediate offset. That is the next
 search, and it is a scan for `add rX, rX, #20` followed by `strb`, not for
 `strb [rX, #20]`.
+
+### The enqueue store is not an immediate-offset store: the scan's boundary, in numbers
+
+The corrected poll reads `+17` and `+20` of `base + index*24`, and writes
+`+16` and `+20` itself after a transfer. Re-scanning the body for `strb` with
+an immediate offset of 17 or 20 gives exactly two sites for `+17`:
+
+```
+0x07ffa93c: ldrb r3, [r1, #21]
+0x07ffa940: strb r3, [r5, #17]     ; r5 is a copy target, no 0x089d8b1c nearby
+0x083de350: strb r0, [r4, #17]     ; r4 is a C++ object, called through [r0,#16]
+```
+
+Both belong to unrelated structures: `0x07ffa93c` is a field-by-field copy of
+one object into another, and `0x083de350` stores a virtual call's result into a
+method receiver. Neither computes `base + index*24`, and neither loads the
+literal.
+
+So on the evidence gathered, the only immediate-offset stores that can touch
+`+17` or `+20` of the record array are the three known ones - `0x08289d58`
+(`+19 = 1`), `0x08289dc8` (`+20 = 0`), and the poll's own `0x0828b25c`
+(`+20 = r9`). The store that makes `+20` non-zero for the poll to act on is
+therefore a **computed-address** store (`add rX, rX, #20` then `strb`, or a
+register-indexed form), and it is still unlocated.
+
+Consequence, stated plainly: with `+20` written only by the poll's own
+post-transfer store and the constant-zero clear, the `+20 != 0` gate at
+`0x0828b244` can never be satisfied in the shipped path that runs. That is a
+property of the guest's own code as measured, not of the machine, and no
+device-side repair can make it true without writing the flag - which the rules
+forbid. The remaining honest step is to find the computed-address store and
+show whether the caller that would reach it executes.
