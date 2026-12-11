@@ -2746,3 +2746,55 @@ runtime registration by a module the image does not deliver — which is a fact
 about the delivered software, not about any register, line or window the device
 model could answer, and the model has been shown (0 unserved accesses at 300 M)
 to answer everything the guest asks.
+
+### Who installs the table: nobody in this artifact
+
+The block mover at IRAM `0x22000188` is a forward memcpy, decoded from the dump:
+
+```
+0x22000188  e2522020  subs r2, r2, #0x20
+0x2200018c  e92d4010  push {r4, lr}
+0x22000190  3a000005  bcc  +0x14              ; tail for the last <32 bytes
+0x22000194  28b15018  ldmia r1!, {r3,r4,r12,lr}   ; r1 = source
+0x22000198  28a05018  stmia r0!, {r3,r4,r12,lr}   ; r0 = destination
+0x2200019c  28b15018  ldmia r1!, ...
+0x220001a0  28a05018  stmia r0!, ...
+0x220001a4  22522020  subs r2, r2, #0x20
+0x220001a8  2afffff9  bcs  -0x18
+```
+
+So a watch at `pc 0x2200019c` is a **source** load and one at `0x22000198` a
+**destination** store. With that, the earlier trace resolves exactly:
+
+```
+watch rd pc 0x2200019c addr 0x089d2fa8 size 4 -> 0x5000746e at insn 1934400
+watch rd pc 0x2200019c addr 0x089dde88 size 4 -> 0x00000000 at insn 1942794
+watch rd pc 0x2200019c addr 0x089ddf50 size 4 -> 0x00000000 at insn 1942830
+```
+
+The transfer destination is `0x089d2ee0` and the source `0x089dde88`, so the
+word that lands in the slot is `0x089d2fa8 + 0xc8 = 0x089ddf50`, and the guest
+reads `0x00000000` from it. The body itself holds zero there: file offset
+`0x9ddf50` is `00 00 00 00`, as is the source base `0x9dde88`, while 22,231 of
+the following 32 KiB are non-zero, so this is a live table with one null field,
+not a zero-fill.
+
+**No instruction writes the source.** A 5 M-instruction run watching
+`0x089dde88`, `0x089ddf50` and `0x089d2fa8` reports those reads and **no store**
+to the source window; across 300 M the slot at `0x089d2fa8` sees eleven loads
+and one zero store (the memcpy itself). So there is no installer to find: the
+table is shipped with a null entry and the firmware posts event 4 into it.
+
+**The artifact's declared structures do not supply it.** `qemu/E.img` declares a
+type `0x3f` partition at LBA 63 (16384 sectors) and a type `0x0c` volume at LBA
+187048 (524288 sectors); block 68, the image directory, is 4,096 zero bytes. The
+boot issues 11 ATA commands and none names LBA 63, and the firmware partition
+contains no copy of the transferred 32 KiB window.
+
+**Terminal negative proof.** Address: `0x089d2fa8`. Width: one 32-bit word.
+Required value: any non-null pointer whose object provides an entry point at
+`+0x10` (the event post, called with `0x11` in `r2`) and one at `+0x14`.
+Produced by: nothing in the delivered body (file `0x9ddf50` is zero), nothing in
+`E.img` (partition, volume and image directory checked), and no executed store
+in 300 M. The gate cannot be opened from the device side without a synthetic
+write into guest RAM, which this project refuses.
