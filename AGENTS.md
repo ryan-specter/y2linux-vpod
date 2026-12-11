@@ -6827,6 +6827,22 @@ highlighted; 25 `e` steps then scrolled the list to its end and left the highlig
 on `繁體中文` (frame 38, 11,815 of 76,800 pixels changed, all inside the list
 pane). A single step is under one row and only moves the 6-pixel scrollbar strip
 before the list springs back, which is the guest's own acceleration, not a drop.
+
+**2026-12-11, the same path in both directions plus Select, one boot, disk
+`/tmp/nav6`:** 25 `e` → frame 36 (`繁體中文` at the bottom), 25 `q` → frame 55
+part-way (`Italiano` highlighted, 11,897 px changed) and frame 76 at the top,
+**byte-identical to frame 9** (`84885d04…`), then one `\n` → frame 81, the main
+menu (`iPod`, `Music`, `Videos`, `Photos`, `Podcasts`, `Extras`, `Settings`,
+`Shuffle Songs`, `No Music`, 12,489 px changed). Same log: `ata: read lba 504
+count 64 last 567`, `peek 0x089d4f34 = 0x09857a10`. Frames:
+`docs/evidence/classic-nav-20261210-pass/{wheel-up-mid-0055,wheel-up-top-0076,select-main-menu-0081}.png`.
+
+**Select needs the ring at rest.** With the ring left displaced (`pos=24`, 34
+counter-clockwise steps against 25 clockwise) the guest read `8370011a` — the
+Select bit plus the displaced position — repainted once and stayed on the list;
+with `pos=0` the same click (`8000011a`) opened the main menu. The click arrives
+in both cases, so this is the firmware's own rule, not a lost event, and no
+model change was made for it: return the wheel to rest before pressing Select.
 Places to look: `docs/evidence/classic-nav-20261210-pass/README.md`.
 
 `tools/test-vpod-classic.sh` was retired twice (`e007cfb` deleted the duplicate
@@ -6838,6 +6854,7 @@ production path keeps its own gates: `tools/test-classic-ui`,
 `tools/classic-ui-cadence`, `test-s5l8702`, `test-msc`/`test-dwc2`,
 `test-classic-disk`. The mapping is in the evidence README.
 
-Not verified: no player was contacted and nothing was deployed; only clockwise
-steps were sent; the moved selection was not persisted; the list head was read as
-a number, not walked.
+Not verified: no player was contacted and nothing was deployed; the Left, Right,
+Play and Menu button bits and the hold/touch paths were not pressed (only Select
+was); the chosen language was not shown to persist across a reboot; nothing
+inside the main menu was entered; the list head was read as a number, not walked.
