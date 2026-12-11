@@ -1,3 +1,13 @@
+## 2026-12-11 - the USB enumeration wall, re-recorded unchanged
+
+The pass that made the RepriseOS update write into a disk image did not touch
+USB, VIC or `[r4+0x5C]`. Measured state, unchanged: one SETUP
+`80 06 0100 0000 0040`, `setups delivered 1`, **0 of 1 answered**, the driver's
+stop path still taken on `[r4+0x5C]`, VIC0 source 19 never unmasked
+(`vic0 en 21a7010f`), and no budget or re-enumeration cap raised. The 25 stores
+into `+0x5C` in `0x08280000`-`0x082a0000` remain unexamined, which is where the
+next session starts.
+
 # The RepriseOS boot panic on the player, and the road to a compatibility layer
 
 Status, 2026-12-10. This page records what was measured on the attached Y2, what
@@ -2482,3 +2492,36 @@ firmware module this body does not contain, so no device-layer input can
 synthesize it. The next target is the boot-content question already named: which
 module publishes into that table, and whether the delivered image expects it from
 the firmware partition.
+
+### The unserved-access walk, and why its silence is not yet a result
+
+The step asked for is: start at the unpopulated table entry and walk the boot path
+back to the first access the guest makes to an address the model does not answer.
+Two retail runs were made with the trace that records those accesses:
+
+```
+VPOD_NO_DIRECT=1 VPOD_UNSERVED_TRACE=1 ... --max-insns 300000000
+VPOD_NO_DIRECT=1 VPOD_UNSERVED_TRACE=1 ... --max-insns  20000000
+```
+
+Both ended at their instruction limit (`stopped: instruction limit`,
+`host requests answered 0 of 11`) and neither printed one `unserved rd` record.
+**That silence cannot be read as "zero unserved accesses" yet.** The trace arms
+its exit summary on its first hit (`if (on && !registered) { registered = 1;
+atexit(trace_summary); }`), so a run with no hits prints no summary line at all -
+the very ambiguity `trace_summary()`'s own comment warns about. A missing
+`unserved trace: printed 0, dropped 0` and a trace that never fired are
+indistinguishable in these logs.
+
+**What is established.** The run reaches the instruction limit, serves the disk
+(`disk live 328 of 328`), answers every window the guest touches well enough to
+run 300 M instructions, and still reports `0 of 11`. Whatever stops the dispatch
+is not a fault the guest takes: there is no abort, no parked access, and no
+stall in these logs.
+
+**Next target, small and concrete.** Register the summary unconditionally when
+`VPOD_UNSERVED_TRACE` is set, so a zero prints as `printed 0, dropped 0`. Then
+re-run the documented invocation and read the first `unserved rd` if any exists.
+Only that makes the "no missing window" statement a measurement instead of an
+inference, and only then is it worth asking whether the address falls in a
+NOR or firmware-partition window.
