@@ -479,3 +479,10 @@ line appears.
 | direct map | `dummy_direct[0] == 1u` on ARM, `== 0u` when page 0 is not mapped | both directions pinned; the old single case is kept |
 | DFAR | `MRC(DFAR) ee160f00 -> handled=1 r0=3f000000` | exact: DFAR equals the refused address |
 | DFSR | `MRC(DFSR) ee150f00 -> handled=1 r0=00000005`, then `0x805` after the refused write | exact for both directions |
+
+The same two commands were run again on a clean export of `6838310` (the tree
+after the next peer commit) and gave the same result: unit test exit 0 with the
+five verdicts and `OOCSTAT 0xe5`; boot exit 0 with `pc hit: guard passed (site
+word e5911028, slot 0898baec)` at log line 23 and `cpu: first frame presented at
+834777339 instructions` at line 33, then `test-classic-ui: PASS`, no `fault
+state`. The guard-passed line comes ten lines before the frame line in that log.
