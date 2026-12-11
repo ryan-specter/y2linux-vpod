@@ -348,11 +348,12 @@ watch wr pc 0x0807df04 addr 0x38400920 -> 0x08000000      (DIEPCTL, EPENA)
 watch wr pc 0x0807df14 addr 0x38400928 -> 0x00000000      (DIEPINT, write one to clear)
 ```
 
-`0x00080000` is one packet with a transfer size of zero, so the guest arms a
-zero-length transfer on purpose, and a core that sends a zero-length packet and
-completes it is modelling the part correctly. Capture-at-enable is therefore
-**not** the defect: the size and the DMA address are written before the enable,
-and the enable is where the part latches them. Rockbox's `READ CAPACITY(10)`
-data stage is answered with that zero-length packet, so the host's 8-byte read
-gets 0 bytes. That is the guest's own behaviour for that stage in this image,
-not a wait the model should widen.
+`0x00080000` is one packet with a transfer size of zero, and it is written **at
+insn 3,457,773**, while the enable that answers the host's `READ CAPACITY(10)`
+is the one at insn 3,189,113 - so the size is programmed only for a later
+transfer, and the arm the host sees was enabled before any size was written for
+it. The field map is correct and the enable is where the part latches its
+fields, so capture-at-enable is faithful to the register writes; what the trace
+does **not** establish is whether Rockbox intends that arm to carry the previous
+size, so no fix is claimed for it and no wait is widened. Two facts stand:
+`READ CAPACITY(10)` still reports 0 of 8 bytes, and no disk-live line prints.
