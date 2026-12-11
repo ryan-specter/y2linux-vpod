@@ -3687,3 +3687,39 @@ This corrects the poll predicate as recorded earlier: the pair to read is
 `+19` and `+20`, and the "+17" in this file is not supported by any store in
 the image. `+20` still has no non-zero writer in the scan, and the guest still
 does not leave `0x0828b240`.
+
+### The poll, read from its own instructions: `0x0828b240` is a compare, not a block
+
+```
+0x0828b228: add  r0, r5, r5, lsl #1     ; index * 3
+0x0828b22c: add  r6, r8, r0, lsl #3     ; r6 = record base + index*24
+0x0828b230: ldrb r1, [r6, #17]          ; +17
+0x0828b234: cmp  r1, #0
+0x0828b238: bne  #52                    ; +17 != 0 -> next record (0x0828b270)
+0x0828b23c: ldrb r1, [r6, #20]          ; +20
+0x0828b240: cmp  r1, #0                 ; <-- this is the "blocked" pc
+0x0828b244: beq  #40                    ; +20 == 0 -> next record
+0x0828b248: ldrb r1, [r8, r0, lsl #3]   ; endpoint byte at base + index*24 + 0
+0x0828b254: bl   #-1630300              ; the 31-byte OUT transfer
+0x0828b258: cmn  r0, #3
+0x0828b25c: strbne r9, [r6, #20]        ; on success: [record+20] = r9
+0x0828b264: strne  r1, [r6, #8]
+0x0828b268: strbne r0, [r6, #16]
+```
+
+Read from the instructions, the offsets are **+17** and **+20** after all, and
+`0x0828b240` is `cmp r1, #0` on the `+20` byte. The guest is not blocked there:
+it is looping over the array and skipping every record whose `+20` is zero. The
+earlier statement that the stack "stays at `0x0828b240`" describes the skip
+branch, and the poll is the consumer, not the waiter.
+
+The poll also **writes** `+20` itself, at `0x08289d58`'s sibling `0x0828b25c`
+(`strbne r9, [r6, #20]`) once a transfer returns something other than `-3`. So
+`+20` is a queue byte the poll consumes, and its non-zero producer is on the
+requesting side, not the completion side.
+
+Still unlocated: the store that puts a non-zero byte at `+20` before the poll
+runs. The literal-offset scan cannot see it, so it is reached through a computed
+pointer (add to `record+20`) rather than an immediate offset. That is the next
+search, and it is a scan for `add rX, rX, #20` followed by `strb`, not for
+`strb [rX, #20]`.
