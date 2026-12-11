@@ -166,6 +166,7 @@ static int pkt_pop(struct pkt **out)
 /* Internal DMA, defined below the register map. */
 static int  dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
                          unsigned len);
+static int  dma_enabled(void);
 static void dma_fill_in(unsigned ep);
 static uint32_t gintsts_value(void);
 
@@ -176,6 +177,13 @@ static void pkt_push(uint8_t ep, uint8_t pid, uint8_t psts, const uint8_t *data,
     struct pkt *p;
     if (dma_take_out(ep, psts, data, len))
         return;                          /* the core wrote it into guest memory */
+    /* A packet the endpoint cannot take is answered with a NAK, not parked in
+     * the receive FIFO, when the driver uses the core's internal DMA: such a
+     * driver never reads GRXSTSP, so a parked packet raises RXFLVL for ever and
+     * the stack spins clearing a bit that its own queue re-raises (measured as
+     * repeated `wr 0x014 <- 0x10` with no GRXSTSP read). */
+    if (dma_enabled() && psts != PKTSTS_SETUP)
+        return;
     if ((d.rx_tail + 1) % 16 == d.rx_head)
         return;
     p = &d.rxq[d.rx_tail];
@@ -590,10 +598,21 @@ static int dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
      * descriptor. */
     if (psts != PKTSTS_SETUP && !(d.oep[ep][EPI_CTL] & EPCTL_EPENA))
         return 0;
-    if (len)
-        dma_op(d.oep[ep][EPI_DMA], (uint8_t *)data, len, 1);
+    /* A setup packet does not land at the DMA address itself: the driver reads
+     * it at (bytes received + 0x28) past that address. Measured on the guest's
+     * own code - the interrupt routine stores 0x38 there for an 8-byte setup
+     * (`str r1,[0x08a125e0]` at 0x08076968) and the request reader turns that
+     * number into ((0x38 >> 2) - 2) words, i.e. +0x30, from the value it
+     * programmed into DOEPDMA0 (0x080fc954-0x080fc978). A core that writes the
+     * setup at DOEPDMA leaves the driver reading zeroes, and its dispatcher then
+     * refuses every request with a stall on endpoint 0. */
+    if (len) {
+        uint32_t at = d.oep[ep][EPI_DMA] + (psts == PKTSTS_SETUP ? 0x28u + len : 0u);
+
+        dma_op(at, (uint8_t *)data, len, 1);
+    }
     if (psts == PKTSTS_SETUP) {
-        d.last_setup_dma = d.oep[ep][EPI_DMA];
+        d.last_setup_dma = d.oep[ep][EPI_DMA] + 0x28u + len;
         d.setups_delivered++;
     }
     tsiz = d.oep[ep][EPI_TSIZ];
@@ -618,6 +637,11 @@ static int dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
      * queued sizes, but the enable bit stays as the driver wrote it. */
     if (psts != PKTSTS_SETUP)
         d.oep[ep][EPI_CTL] &= ~EPCTL_EPENA;
+    if (getenv("VPOD_USB_XFER_TRACE"))
+        fprintf(stderr, "xfer: ep%u %s %u bytes -> 0x%08x\n", (unsigned)ep,
+                psts == PKTSTS_SETUP ? "setup" : "out", len,
+                d.oep[ep][EPI_DMA] +
+                    (psts == PKTSTS_SETUP ? 0x28u + len : 0u));
     set_int(GINT_OEPINT);
     return 1;
 }

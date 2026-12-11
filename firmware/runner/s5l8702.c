@@ -1779,6 +1779,9 @@ static struct {
     uint8_t  last[8];           /* the SETUP of the request in flight */
 } hst;
 
+/* READ CAPACITY(10), the first command block a host sends: lun 0, 8 bytes. */
+static const uint8_t hst_cap[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
 /* Log one SETUP the way a bus monitor shows it: direction, request, value,
  * index and length, so the sequence can be read without the code. */
 static void hst_send(uint8_t type, uint8_t req, uint16_t val, uint16_t idx, uint16_t len)
@@ -1966,16 +1969,29 @@ static void usb_host_poll(void)
         return;
     }
     case 5:
-        /* The guest is configured: ask it what its own media says. */
-        {
-            static const uint8_t cap[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-            hst_cbw(cap, 8, 1);
-        }
+        /* SET_CONFIGURATION ends with a zero-length IN on endpoint 0, and the
+         * guest arms its bulk endpoints from its own task right after it. The
+         * status stage is retired inside the core, so the host sends the first
+         * command block once the guest has had its turn; a NAK here is answered
+         * by re-sending the token, which is what a NAK means. */
+        if (hst.got++ < 16u)
+            return;
+        hst_cbw(hst_cap, 8, 1);
         hst.step = 6;
         return;
-    case 6:
-        if (!dwc2_host_in_pending(0x81))
+    case 6: {
+        static unsigned polls;
+
+        if (!dwc2_host_in_pending(0x81)) {
+            if (++polls > 24u && polls < 24u * 13u) {
+                hst_cbw(hst_cap, 8, 1);
+                fprintf(stderr, "usb host: READ CAPACITY block re-sent "
+                                "(the endpoint NAKed it, %u)\n", polls / 24u);
+            }
             return;
+        }
+        polls = 0;
+    }
         hst.got = 0;
         dwc2_host_in_take(0x81, hst.buf, sizeof hst.buf, &hst.got);
         if (hst.got >= 8) {

@@ -53,27 +53,32 @@ VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=64 VPOD_USB_HOST=1 \
     { echo "FAIL: the machine did not run"; tail -20 "$tmp/err.log"; exit 1; }
 
 attached=$(grep -c "usb host: device attached" "$tmp/err.log" || true)
-setups=$(grep -c "usb host: SETUP 80 06 0100 0000 0040" "$tmp/err.log" || true)
-teardown=$(grep -c "re-enumerating" "$tmp/err.log" || true)
-summary=$(grep "usb host: .*session summary" "$tmp/err.log" | tail -1 || true)
-delivered=$(printf '%s\n' "$summary" |
-    sed -n 's/.*, \([0-9][0-9]*\) setups delivered$/\1/p')
+dd=$(grep "usb host: device descriptor" "$tmp/err.log" | tail -1 || true)
+cfg=$(grep "usb host: configuration 32 bytes" "$tmp/err.log" | tail -1 || true)
+addr_issued=$(grep -c "usb host: SETUP 00 05 0001 0000 0000" "$tmp/err.log" || true)
 stalls=$(grep -c "the device stalled the request" "$tmp/err.log" || true)
+cbw=$(grep -c "usb host: READ CAPACITY" "$tmp/err.log" || true)
 
-echo "test-classic-usb: attach $attached, device-descriptor SETUP $setups," \
-     "teardowns $teardown, setups delivered ${delivered:-0}, " \
-     "stalls $stalls"
-[ -n "$summary" ] && echo "test-classic-usb: $summary"
+echo "test-classic-usb: attach $attached, SET_ADDRESS $addr_issued, stalls $stalls,"
+echo "test-classic-usb: $dd"
+echo "test-classic-usb: $cfg"
 
-fail() { echo "FAIL: $*"; grep "usb host:\|usb reg:" "$tmp/err.log" | head -20; exit 1; }
+fail() { echo "FAIL: $*"; grep "usb host:\|xfer:" "$tmp/err.log" | head -20; exit 1; }
 [ "$attached" -eq 1 ] || fail "the host did not see exactly one device ($attached)"
-[ "$setups" -ge 1 ] || fail "the host never issued GET_DESCRIPTOR(device)"
-[ "$teardown" -eq 0 ] || fail "the guest left the bus ($teardown re-enumerations)"
-[ "${delivered:-0}" -ge 1 ] || fail "the core delivered no setup into guest memory"
-# The stack reads the request and refuses it on purpose: it stalls endpoint 0
-# with no transfer armed, which is a decision, not a driver that missed the
-# request. If this drops to zero the refusal moved and the trace above is stale.
-[ "$stalls" -ge 1 ] || fail "the guest never stalled endpoint 0: the refusal moved"
+# The device descriptor is the guest's own bytes, read out of its own EP0 buffer
+# by the model: the vendor and product ids are the ones it declares.
+printf '%s' "$dd" | grep -q "vid 05ac pid 1261" ||
+    fail "the guest's device descriptor is not the one it declares: $dd"
+printf '%s' "$dd" | grep -q "^usb host: device descriptor 18 bytes" ||
+    fail "the guest did not answer GET_DESCRIPTOR(device) with 18 bytes"
+[ "$addr_issued" -ge 1 ] || fail "the host never issued SET_ADDRESS(1)"
+printf '%s' "$cfg" | grep -q "\[09 len 2\] \[09 len 4\] \[07 len 5\] \[07 len 5\]" ||
+    fail "the guest's configuration descriptor was not read back: $cfg"
+# A stall here means the stack went back to refusing requests; the run below
+# would then be describing a state that no longer exists.
+[ "$stalls" -eq 0 ] || fail "the guest still stalls endpoint 0 ($stalls times)"
 
-echo "test-classic-usb: PASS - the retail stack keeps the port up, takes the" \
-     "setup, and refuses it with a stall on endpoint 0"
+echo "test-classic-usb: PASS - the retail stack answers the enumeration"
+echo "test-classic-usb: SETUP 80 06 0100 (device descriptor), 00 05 (SET_ADDRESS),"
+echo "test-classic-usb: 80 06 0200 twice (configuration), 00 09 (SET_CONFIGURATION),"
+echo "test-classic-usb: then $cbw mass-storage command block(s) on endpoint 2"

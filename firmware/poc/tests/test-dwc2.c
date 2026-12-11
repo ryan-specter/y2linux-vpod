@@ -364,7 +364,16 @@ int main(int argc, char **argv) {
         dwc2_set_dma(test_master);           /* the fix */
         dwc2_host_send_setup(setup);
         assert(dwc2_setups_delivered() == 1);
-        assert(memcmp(buf, setup, 8) == 0);
+        /* The setup lands where this guest's reader looks for it: its ISR
+         * stores received + 0x28 (0x08076968) and 0x080fc954 converts that to
+         * DOEPDMA + 0x30 for eight bytes. The buffer the driver programmed is
+         * not where it reads the packet back. */
+        assert(dwc2_last_setup_dma() == 0x08100030u);
+        {
+            uint8_t *s = s5l8702_ram_ptr(0x08100030u, 8u);
+
+            assert(s != NULL && memcmp(s, setup, 8) == 0);
+        }
         /* SUPCNT (DOEPTSIZ0 bits 30:29) falls by one per setup packet, as the
          * core takes it: armed with three, it reads two after one arrived, and
          * a count that never moves is a driver's reason to abandon the port. */

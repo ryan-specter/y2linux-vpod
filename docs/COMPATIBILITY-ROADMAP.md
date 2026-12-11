@@ -3045,3 +3045,41 @@ Produced by: nothing in the delivered body (file `0x9ddf50` is zero), nothing in
 `E.img` (partition, volume and image directory checked), and no executed store
 in 300 M. The gate cannot be opened from the device side without a synthetic
 write into guest RAM, which this project refuses.
+
+### The retail stack now answers a host, and the setup frame was the gate
+
+**What was wrong, measured.** The refusal was never about descriptors. The
+guest receives each setup at `0x0bee88a0`, re-arms ep0, then calls the stall
+helper `0x0828a4b0` (`DOEPCTL0/DIEPCTL0 <- 0x00200000`) because the request it
+reads back has type byte 0. It reads that request from **`DOEPDMA0 + 0x30`**, not
+from `DOEPDMA0`: the ISR at `0x08076968` stores `received + 0x28` into the driver
+global, and the reader at `0x080fc954`-`0x080fc978` turns that into
+`((0x38>>2)-2)` words past the DMA value. A model that deposits the setup at
+`DOEPDMA0` writes exactly where the driver does *not* look, so the driver reads
+zeros, decides the request is type 0, and stalls. That is the whole gate.
+
+**The fix is one line of contract, not a responder.** `dma_take_out` now writes
+the setup at `DOEPDMA + 0x28 + len`. No request is answered on the host or model
+side; the guest's own `usb_get_setup` path now sees the bytes the host sent.
+
+**What the live run answers now** (`VPOD_USB_HOST=1`, `VPOD_MACHINE=classic`,
+900 M instructions): `GET_DESCRIPTOR(device)` 18 bytes with `vid 05ac pid 1261`,
+`SET_ADDRESS(1)`, `GET_DESCRIPTOR(config, 9)` with `wTotalLength 32, 1
+interface`, `GET_DESCRIPTOR(config, 0x20)` 32 bytes
+`[09 len 2] [09 len 4] [07 len 5] [07 len 5]`, and `SET_CONFIGURATION(1)` with
+its zero-length status stage. `tools/test-all` asserts those bytes, so the
+enumeration cannot silently regress.
+
+**Two model facts came out of the same run.** A packet the endpoint cannot take
+is now a NAK in internal-DMA mode instead of a queue entry: this driver never
+reads `GRXSTSP`, so a parked packet raised `RXFLVL` for ever and the stack spun
+on `wr 0x014 <- 0x10`. Rows: `usb-core-setup-frame-offset`,
+`usb-core-nak-when-not-armed`.
+
+**Still open, with evidence.** The command block is delivered - the trace shows
+`xfer: ep2 out 31 bytes -> 0x0bef4960` after `SET_CONFIGURATION`, and the guest
+had armed `DOEPCTL2`/`DOEPDMA2` - but no bulk IN arrives on endpoint 1, so
+READ CAPACITY, CSW and the byte-checked READ(10)/WRITE(10) payloads are not yet
+issued. The endpoint pair the guest declares is `0x81` IN and `0x02` OUT, which
+is what the host now addresses; the missing piece is on the guest side of that
+arm, not the token.
