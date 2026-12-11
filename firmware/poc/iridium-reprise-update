@@ -100,10 +100,15 @@ def local_release() -> dict:
 def fat_offset(image: Path) -> int:
     """Byte offset of the image's FAT data volume.
 
-    The iPod disk has an MBR whose entries are 512-byte sectors; the data
-    volume is the entry with type 0x0B or 0x0C. A Mac-formatted disk starts
-    with "ER" (an Apple Partition Map) and is not handled here: it has no
-    FAT volume for RepriseOS to read.
+    The partition table entries hold a start in the disk's own block size, and
+    the Classic's block layer counts 4096-byte blocks: the built image puts the
+    data volume at block 23436, which is LBA 187488 only when the unit is 4096.
+    A stock disk counts 512-byte sectors. Both units are tried and the one whose
+    first sector carries a FAT boot record wins, so mtools (which always wants a
+    byte offset) is right on either disk.
+
+    A Mac-formatted disk starts with "ER" (an Apple Partition Map) and is not
+    handled here: it has no FAT volume for RepriseOS to read.
     """
     with image.open("rb") as handle:
         mbr = handle.read(512)
@@ -111,13 +116,26 @@ def fat_offset(image: Path) -> int:
         die(f"{image} is Mac-formatted (APM); RepriseOS needs a FAT32 volume")
     if mbr[510:512] != b"\x55\xaa":
         die(f"{image}: no partition table at sector 0")
+    size = image.stat().st_size
     for i in range(4):
         entry = mbr[446 + 16 * i: 462 + 16 * i]
-        if not entry or entry[4] in (0x0B, 0x0C):
-            start, count = struct.unpack_from("<II", entry, 8)
-            if start:
-                return start * 512
-    die(f"{image}: no FAT32 partition found")
+        if entry[4] not in (0x0B, 0x0C):
+            continue
+        start = struct.unpack_from("<I", entry, 8)[0]
+        if not start:
+            continue
+        for unit in (4096, 512):
+            offset = start * unit
+            if offset + 512 > size:
+                continue
+            with image.open("rb") as handle:
+                handle.seek(offset)
+                boot = handle.read(512)
+            if boot[510:512] != b"\x55\xaa":
+                continue
+            if b"FAT" in boot[54:62] or b"FAT" in boot[82:90]:
+                return offset
+    die(f"{image}: no FAT volume found in any partition entry")
 
 
 def mtools(*args: str, want: bool = True) -> bytes:
