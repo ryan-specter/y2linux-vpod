@@ -1428,12 +1428,12 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
         /* The headless gate stops at the first present: the frame is already
          * in the pipe, and the guest would otherwise idle at its WFI forever. */
         if (getenv("VPOD_EXIT_AFTER_FRAME") && g_frame_presented) {
-            fprintf(stderr, "cpu: first frame presented at %llu instructions\n",
+            fprintf(stderr, "stop: first frame presented, VPOD_EXIT_AFTER_FRAME at %llu instructions\n",
                     (unsigned long long)insns);
             break;
         }
         if (max_insns && insns >= max_insns) {
-            fprintf(stderr, "cpu: instruction limit %llu reached\n", (unsigned long long)insns);
+            fprintf(stderr, "stop: instruction limit %llu reached\n", (unsigned long long)insns);
             break;
         }
     }

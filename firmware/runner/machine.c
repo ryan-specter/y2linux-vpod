@@ -1275,7 +1275,9 @@ void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
             overlay_file(1);
         }
         mach_disk_sync();
-        fprintf(stderr, "runner: hibernated\n");
+        /* Prefix every run-ending line with "stop:" so a status tail cannot
+         * drop the reason and leave an unexplained truncation behind. */
+        fprintf(stderr, "stop: hibernated (input asked for it)\n");
         exit(0);
     }
 }

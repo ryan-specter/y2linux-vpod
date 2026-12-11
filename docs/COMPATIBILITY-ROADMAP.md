@@ -3323,3 +3323,46 @@ A channel is serviced when `[record+17] == 0` **and** `[record+20] != 0`. The
 earlier note that both bytes must be nonzero would have made the poll reachable
 only in the state where it does nothing, so the dump to take next is
 `[record+17] == 0` and `[record+20] != 0` for the record the interrupt wrote.
+
+### The run was never truncated: the stop reason is now printed, and the budget is reached
+
+The disagreement between runs is settled. The runner ends a run in one of four
+ways and only some of them said so, so a filtered log tail could show a status
+line from 85% of the budget and look like an unexplained stop. Every run-ending
+line now starts with `stop:`:
+
+```
+stop: instruction limit <n> reached
+stop: first frame presented, VPOD_EXIT_AFTER_FRAME at <n> instructions
+stop: hibernated (input asked for it)
+```
+
+Measured, same machine, same disk, stdin from `/dev/null`, `VPOD_MAX_INSNS=900000000`:
+
+```
+$ ... /tmp/usb/r3 reprise.bin peek.disk < /dev/null
+st pc=0802dcac ... interp=790030291 irq=10090 ata=428/0 usb=1/0
+stop: instruction limit 900003577 reached
+```
+
+and with the transfer trace on, the same budget reaches the command block:
+
+```
+xfer: ep0 out 0 bytes -> 0x0bee88a0
+xfer: ep0 setup 8 bytes -> 0x0bee88d0
+xfer: ep2 refused: master 1, GAHBCFG 0x0000002b, DOEPDMA 0x00000000
+xfer: ep0 IN armed, 0 bytes, dma 0x0bee8620
+xfer: ep2 out 31 bytes -> 0x0bef4960
+stop: instruction limit 900003699 reached
+```
+
+So `interp=764467165` in the earlier three-address run was the last *periodic*
+status line, not the end of the run: the limit path printed its message and my
+own filter dropped it. The budget is reached every time; `0x0806a844` was simply
+where a shorter run stopped, in the packed-table lookup described above.
+
+**One new seam is visible in that trace and is not yet explained:** an ep2
+transfer is refused with `master 1, GAHBCFG 0x0000002b, DOEPDMA 0x00000000` — a
+device-OUT packet offered while the endpoint's DMA address is still zero. The
+command block arrives afterwards, so this is an earlier attempt, and whether the
+guest ever learns that it was refused is the next question to measure.
