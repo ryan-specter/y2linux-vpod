@@ -3486,3 +3486,45 @@ own bookkeeping in its ISR context, and the poll's array is filled by the layer
 that owns it. The next step is to find who writes `0x089d8b1c + 17` and
 `+ 20` (`VPOD_WATCH` on those two bytes), because that writer is the completion
 path the endpoint must actually trigger.
+
+### Correction: the store at `0x08076adc` is `[lr, r1]`, not `[r11, r1]` — the previous fault was a phantom
+
+The named fault from the last pass does not survive its own decode. The window
+around both store sites, taken from the guest body:
+
+```
+0x08076a80: ldr  r0, [r2, r4, lsl #5]     ; DWC2 per-endpoint register, 0x20 stride
+0x08076a8c: orreq r0, r0, #134217728
+0x08076a90: streq r0, [r2, r4, lsl #5]
+0x08076a94: strb r7, [r8]                 ; one byte: "some endpoint fired"
+0x08076a98: strb r7, [r11, r4]            ; per-endpoint bytes, index r4
+0x08076aac: ldr  r3, [pc, #200]
+0x08076ab0: ldr  lr, [pc, #160]           ; the base used by the store below
+0x08076ac4: tst  r0, r2
+0x08076ac8: ldrne r12, [r3, r1, lsl #5]   ; read the endpoint's interrupt word
+0x08076acc: bicne r2, r2, r0
+0x08076ad0: strne r12, [r3, r1, lsl #5]   ; write it back: acknowledge
+0x08076ad4: tstne r12, #1
+0x08076ad8: strbne r7, [r8]               ; one byte, again
+0x08076adc: strbne r7, [lr, r1]           ; per-endpoint bytes, index r1
+```
+
+The second per-endpoint store is indexed by **`lr`**, which the routine loads
+two instructions above (`ldr lr, [pc, #160]`), and the probe printed
+`lr = 0x08aedb58` with index `r1` = 1 then 2. The previous pass reported the
+base as `r11 = 0x08aedb61`; `r11` belongs to the *other* store (`0x08076a98`,
+index `r4`). So "the interrupt writes `0x08a125d3` and `0x08aedb61 + r1`" was
+wrong in its base register, and the fault built on it — "two different arrays" —
+is not established and is withdrawn here.
+
+Also visible in the same window: this loop indexes DWC2 endpoint registers as
+`[r3 + ep*32]` with `r3 = 0x38400b08` (`DIEPINT0`), reading, clearing and
+writing back per endpoint, and the model's per-endpoint blocks are 0x20 bytes
+apart, which matches.
+
+What stands from the measurement: the poll walks records at `0x089d8b1c` with a
+24-byte stride, in the same run that delivers the command block, 24 times. What
+does not stand is any claim about which bytes the interrupt stamps, until the
+store base is re-measured with `lr` printed. That is the next number, and the
+probe needs `lr` in its stamp at the store sites (`r0`–`r3`, `r5`, `r8`, `r11`
+and `lr` are now printed; `r4`/`r1`, the indices, are not).
