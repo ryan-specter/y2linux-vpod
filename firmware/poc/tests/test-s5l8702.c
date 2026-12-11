@@ -481,13 +481,12 @@ int main(void) {
     g_test_us += 300ull; s5l8702_tick(g_test_us);
     uint32_t oocstat = 0;
     s5l8702_mem_read(0x3c60000cu, 4, &oocstat);
-    /* The machine boots with a cable on the connector, as the power chip leaves
-     * EXT2ON2R latched, so OOCSTAT carries the four health bits 0xe1 plus bit 2
-     * (external power) = 0xe5. A run with no cable reads 0xe1; the healthy half
-     * is asserted on its own so this stays about the chip, not the cable. */
+    /* The machine boots with a cable on the connector, so the power chip leaves
+     * EXT2ON2R latched: OOCSTAT is the four health bits 0xe1 (ONKEY|SYSOK|BATOK|
+     * TMPOK) plus bit 2 (external power) = 0xe5. The run prints that value, so it
+     * is asserted exactly; a mask would let bits 4-7 change unnoticed. */
     fprintf(stderr, "s5l8702: OOCSTAT 0x%02x\n", oocstat & 0xffu);
-    assert((oocstat & 0xe1u) == 0xe1u);
-    assert((oocstat & 0x04u) != 0u);
+    assert((oocstat & 0xffu) == 0xe5u);
     s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
     s5l8702_mem_write(0x3c600004u, 4, 0x90u);
     s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
