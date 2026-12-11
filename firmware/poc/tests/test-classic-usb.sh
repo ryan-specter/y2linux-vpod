@@ -47,7 +47,8 @@ python3 "$root/tools/make-firmware-disk.py" "$tmp/disk.img" --minimal-data \
 
 echo "test-classic-usb: booting with a host on the cable"
 VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=64 VPOD_USB_HOST=1 \
-    VPOD_MAX_INSNS=900000000 timeout 300 \
+    VPOD_MAX_INSNS=900000000 VPOD_USB_XFER_TRACE=1 \
+    VPOD_PEEK=0x0bef4960,0x0bef4964,0x0bef4968,0x0bef496c timeout 300 \
     "$tmp/runner-host" "$body" "$tmp/disk.img" \
     >"$tmp/out.log" 2>"$tmp/err.log" ||
     { echo "FAIL: the machine did not run"; tail -20 "$tmp/err.log"; exit 1; }
@@ -78,7 +79,26 @@ printf '%s' "$cfg" | grep -q "\[09 len 2\] \[09 len 4\] \[07 len 5\] \[07 len 5\
 # would then be describing a state that no longer exists.
 [ "$stalls" -eq 0 ] || fail "the guest still stalls endpoint 0 ($stalls times)"
 
+# The bulk OUT payload: the command block the host sent must be the one the
+# guest holds in the buffer it programmed into DOEPDMA2. Read back from guest
+# memory, byte for byte, not asserted as a flag.
+cbw=$(grep -c "xfer: ep2 out 31 bytes -> 0x0bef4960" "$tmp/err.log" || true)
+[ "$cbw" -eq 1 ] || fail "the guest's OUT endpoint took $cbw command blocks, expected 1"
+peek() { sed -n "s/^peek $1 = 0x\([0-9a-f]*\)$/\1/p" "$tmp/err.log" | tail -1; }
+[ "$(peek 0x0bef4960)" = "43425355" ] || fail "no command block signature in the guest's buffer: $(peek 0x0bef4960)"
+# The tag is whichever command block the guest took once it re-armed: the host
+# issues tag 1 and re-sends it, so 1 or 2 means the guest's own buffer holds a
+# block the host actually sent, not a value written from this test.
+case "$(peek 0x0bef4964)" in
+    00000001|00000002) ;;
+    *) fail "the command block tag is not one the host sent: $(peek 0x0bef4964)" ;;
+esac
+[ "$(peek 0x0bef4968)" = "00000008" ] || fail "the command block length is not 8: $(peek 0x0bef4968)"
+[ "$(peek 0x0bef496c)" = "250a0080" ] || \
+    fail "the command block flags/CDB are not READ CAPACITY(10): $(peek 0x0bef496c)"
+
 echo "test-classic-usb: PASS - the retail stack answers the enumeration"
 echo "test-classic-usb: SETUP 80 06 0100 (device descriptor), 00 05 (SET_ADDRESS),"
 echo "test-classic-usb: 80 06 0200 twice (configuration), 00 09 (SET_CONFIGURATION),"
-echo "test-classic-usb: then $cbw mass-storage command block(s) on endpoint 2"
+echo "test-classic-usb: then the READ CAPACITY command block on endpoint 2,"
+echo "test-classic-usb: byte-identical in the guest's own buffer (USBC, tag 1, len 8, 0x25)"

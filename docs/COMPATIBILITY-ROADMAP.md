@@ -3083,3 +3083,49 @@ READ CAPACITY, CSW and the byte-checked READ(10)/WRITE(10) payloads are not yet
 issued. The endpoint pair the guest declares is `0x81` IN and `0x02` OUT, which
 is what the host now addresses; the missing piece is on the guest side of that
 arm, not the token.
+
+### The command block is taken, and the transfer status was the last thing wrong
+
+**What the guest does with the block, measured.** After `SET_CONFIGURATION` the
+guest arms the pair it declares - `DOEPCTL2`/`DOEPDMA2` (OUT, address `0x02`)
+and `DIEPCTL1` (IN, `0x81`) - and the host's block reaches `0x0bef4960`
+(`xfer: ep2 out 31 bytes -> 0x0bef4960`). The guest's interrupt routine then
+reads `DAINT` = `0x00040000` (OUT endpoint 2), reads `DOEPINT2` = 1 and clears
+it (`0x08076994`, `0x08076ac8`, `0x08076ad0`), and its transfer engine reads
+`DOEPTSIZ2` at `0x080fd35c` to ask how many bytes are left.
+
+**Three model faults sat in that one status word**, and each was fixed in
+`dev_dwc2.c` and measured live:
+
+1. `DOEPTSIZ.XFERSIZE` was *assigned* the packet length instead of decremented,
+   so after a 31-byte block the driver read `0x2000001f` - 31 bytes still to
+   come - and re-armed the OUT endpoint waiting for data that never arrives.
+   The size and `PKTCNT` now count down as each packet lands, and a completed
+   transfer reads `0x00000000`.
+2. `EPENA` was cleared by the core after a data OUT. It is the driver's bit; a
+   completion does not touch it. Clearing it told the driver its endpoint had
+   been shut.
+3. An enabled endpoint with no room in its transfer accepted another packet into
+   the same buffer. It now answers NAK, as the core does, so one completed
+   transfer cannot keep swallowing command blocks (58 copies of one block went
+   into `0x0bef4960` before this).
+
+**Where it still stops, with evidence.** The guest takes the block and then
+writes neither `DIEPTSIZ1` (`0x930`) nor `DIEPDMA1` (`0x934`) in a 900 M
+instruction run: zero accesses to both. So no data stage and no CSW are queued,
+and READ CAPACITY, READ(10) and WRITE(10) cannot be issued yet. The guest's only
+consumer of a command block signature is at `0x08156190`-`0x0815619c` (the only
+`USBC` literal in the image, at `0x08156358`, read from there), reached through
+the wrapper `0x0815615c` that returns at once when its object pointer in `r0` is
+null; that pointer is supplied at run time, and the table entry that names the
+wrapper is `0x0898f9d8`. The function that should hand it the block is the
+transfer engine's completion callback, and nothing in this boot binds it.
+
+**The proof that landed.** `firmware/poc/tests/test-classic-usb.sh` now boots the
+production machine with `VPOD_USB_HOST=1` and checks the guest's own answers
+byte for byte: 18-byte device descriptor with `vid 05ac pid 1261`, SET_ADDRESS,
+`SET_CONFIGURATION` with its status stage, both configuration reads, no stall,
+exactly one command block delivered, and that block read back out of the guest's
+own buffer (`0x0bef4960` = `USBC`, tag 1-2, length 8, `0x25` = READ CAPACITY).
+New map rows: `usb-core-out-xfersize-counts-down`, `usb-core-epena-driver-owned`,
+`usb-core-nak-no-room`.

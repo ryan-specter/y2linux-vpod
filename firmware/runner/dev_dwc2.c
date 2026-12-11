@@ -598,6 +598,12 @@ static int dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
      * descriptor. */
     if (psts != PKTSTS_SETUP && !(d.oep[ep][EPI_CTL] & EPCTL_EPENA))
         return 0;
+    /* An enabled endpoint with no bytes left in its transfer has no room for
+     * another packet and answers the token with a NAK; without this the same
+     * buffer of a completed transfer keeps swallowing data the driver never
+     * asked for (measured: 58 copies of one command block into 0x0bef4960). */
+    if (psts != PKTSTS_SETUP && len && !(d.oep[ep][EPI_TSIZ] & 0x7ffffu))
+        return 0;
     /* A setup packet does not land at the DMA address itself: the driver reads
      * it at (bytes received + 0x28) past that address. Measured on the guest's
      * own code - the interrupt routine stores 0x38 there for an 8-byte setup
@@ -628,15 +634,41 @@ static int dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
         pkts--;
     if (psts == PKTSTS_SETUP && sups)
         sups--;
-    d.oep[ep][EPI_TSIZ] = (sups << 29) | (pkts << 19) | ((uint32_t)len & 0x7ffffu);
+    /* XFERSIZE is what the transfer has left, and the core takes each packet's
+     * bytes off it as the packet lands: a driver that reads a size still equal
+     * to the 31 bytes of a command block after that block arrived believes the
+     * block is incomplete and waits for more data instead of queueing its reply.
+     * Measured: with the size assigned rather than decremented, the guest took
+     * the CBW (DOEPINT2 cleared at 0x08076ad0), re-armed DOEPCTL2 and never
+     * armed the IN endpoint, and 0x080fd35c read DOEPTSIZ2 = 0x2000001f. A setup
+     * keeps the assignment, because the driver re-arms endpoint 0 for each one. */
+    {
+        uint32_t xfer = tsiz & 0x7ffffu;
+
+        if (psts == PKTSTS_SETUP)
+            xfer = (uint32_t)len & 0x7ffffu;
+        else
+            xfer = xfer > len ? xfer - len : 0;
+        /* A transfer with no bytes left has no packets left either: the count and
+         * the size are one status word, and a driver that reads them together
+         * (measured: 0x080fd35c reads DOEPTSIZ2 and masks XFERSIZE) sees a stale
+         * packet count as work still to come. */
+        if (!xfer && psts != PKTSTS_SETUP)
+            pkts = 0;
+        d.oep[ep][EPI_TSIZ] = (sups << 29) | (pkts << 19) | xfer;
+    }
     d.oep[ep][EPI_INT] |= (psts == PKTSTS_SETUP) ? EPINT_SETUP : EPINT_XFERCOMP;
     /* EPENA is the driver's bit. The core reports the completion and the
      * driver decides when the endpoint stops: this firmware scans EPCTL.EPENA
      * to find work, so clearing it here told the driver its endpoint was shut
      * and it stopped answering setups. A normal OUT transfer does consume the
      * queued sizes, but the enable bit stays as the driver wrote it. */
-    if (psts != PKTSTS_SETUP)
-        d.oep[ep][EPI_CTL] &= ~EPCTL_EPENA;
+    /* EPENA is the driver's bit and a completed OUT transfer does not touch it:
+     * the core reports the completion and the driver re-arms when it wants
+     * another packet. Clearing it here told this driver its endpoint had been
+     * shut, so after the command block it neither asked for the next packet nor
+     * answered on the IN endpoint (measured: no write to DIEPTSIZ1/DIEPDMA1 at
+     * all in a 900 M run, and `rd 0xb50 = 0x20000000` with EPENA already 0). */
     if (getenv("VPOD_USB_XFER_TRACE"))
         fprintf(stderr, "xfer: ep%u %s %u bytes -> 0x%08x\n", (unsigned)ep,
                 psts == PKTSTS_SETUP ? "setup" : "out", len,
