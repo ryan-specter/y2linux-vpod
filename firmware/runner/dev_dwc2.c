@@ -9,6 +9,7 @@
  * and the model's own function drive the same machine).
  */
 #include "dev_dwc2.h"
+#include "dev.h"          /* dev_access_pc(): the pc of the current access */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -124,6 +125,19 @@ static struct {
 } d;
 
 static void set_int(uint32_t bit) { d.core[R_GINTSTS / 4] |= bit; }
+
+/* VPOD_USB_REG_TRACE=1 prints the device-side writes that decide whether the
+ * port is up -- the address, the soft disconnect, the core reset and endpoint
+ * 0's arm -- with the guest pc that made them. The pc is the point of it: a
+ * device that leaves the bus is a device whose own code asked to, and the line
+ * names the instruction in the body that did. */
+static int reg_trace(void)
+{
+    static int on = -1;
+    if (on < 0)
+        on = getenv("VPOD_USB_REG_TRACE") != NULL;
+    return on;
+}
 
 /* The status word the core reports for a received packet: GRXSTSP layout. */
 static uint32_t rx_status_word(const struct pkt *p)
@@ -330,6 +344,9 @@ int dwc2_mem_write(uint32_t off, uint32_t val, int size)
     case R_DCTL: {
         int was_off = (d.core[R_DCTL / 4] & 0x2) != 0;
 
+        if (reg_trace())
+            fprintf(stderr, "usb reg: DCTL <- 0x%08x from pc 0x%08x (was_off %d, setups %u acked %u)\n",
+                    val, dev_access_pc(), was_off, d.setups_delivered, d.setups_acked);
         d.core[R_DCTL / 4] = val;
         if (val & 0x2) {                 /* SFTDISCONNECT */
             d.connected = 0;
@@ -357,6 +374,9 @@ int dwc2_mem_write(uint32_t off, uint32_t val, int size)
         return 1;
     }
     case R_DCFG:
+        if (reg_trace())
+            fprintf(stderr, "usb reg: DCFG <- 0x%08x from pc 0x%08x (address %d)\n",
+                    val, dev_access_pc(), (int)((val >> 4) & 0x7f));
         d.core[R_DCFG / 4] = val;
         d.address = (int)((val >> 4) & 0x7f);
         if (d.address)

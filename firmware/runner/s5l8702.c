@@ -1978,6 +1978,18 @@ static void usb_host_poll(void)
                 hst.buf[11], hst.buf[12], hst.buf[13], hst.buf[14], hst.buf[15]);
         hst.step = 9;
         return;
+    case 9:
+        /* Take the command status block the guest queued behind the data, then
+         * say what the session did. A host that stops here without a line
+         * leaves the next reader unable to tell a refusal from a silence. */
+        if (dwc2_host_in_pending(0x81)) {
+            hst.got = 0;
+            dwc2_host_in_take(0x81, hst.buf, sizeof hst.buf, &hst.got);
+        }
+        fprintf(stderr, "usb host: session summary: %u requests issued, %u answered\n",
+                hst.requests, hst.answered);
+        hst.step = 99;
+        return;
     default:
         return;
     }

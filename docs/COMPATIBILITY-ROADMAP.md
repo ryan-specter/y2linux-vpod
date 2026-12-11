@@ -1,3 +1,63 @@
+## 2026-12-11 - the Classic USB join, measured: the host exists, the device stops
+
+**What was already there, and what the tree proves today.** Two halves of the
+join exist and one of them is proven. `firmware/poc/tests/test-dwc2.c` (run by
+`firmware/poc/tests/test-dwc2.sh`, part of `tools/test-all`) drives the DWC2
+model from a simulated host: device descriptor, SET_ADDRESS, configuration and
+string descriptors, SET_CONFIGURATION, Get Max LUN, then TUR, INQUIRY, READ
+CAPACITY, READ(10) of the boot sector compared byte for byte with the volume,
+and WRITE(10) of a 0x5a block read back and compared with the backing image —
+all through the guest's own endpoint FIFOs. The production machine has the other
+half: `s5l8702.c`'s `usb_host_poll()` issues real SETUP tokens through
+`dwc2_host_send_setup()` and takes the guest's answer with
+`dwc2_host_in_take()`, which is what `VPOD_USB_HOST=1` turns on.
+
+**What does not happen: the retail guest's stack stays on the bus.** Measured on
+2026-12-11 with a host on the cable, the tracked RepriseOS body and a disk from
+`tools/make-firmware-disk.py`, 900 M instructions:
+
+```
+usb host: device attached at address 0, bus reset done
+usb host: SETUP 80 06 0100 0000 0040
+usb host: guest dropped off the bus (DCTL 0x804 = 2), re-enumerating, pass 1
+```
+
+One request issued, none answered, and the guest never returns to the bus inside
+the run. `VPOD_USB_REG_TRACE=1` (new, in `dev_dwc2.c`) names the instructions:
+
+```
+usb reg: DCTL <- 0x00000d00 from pc 0x080fd438 (was_off 1, setups 0 acked 5)
+usb reg: DCTL <- 0x00000002 from pc 0x080fd470
+usb reg: GRSTCTL <- 0x00000001 from pc 0x080fd71c
+```
+
+`0x080fd438` stores `0xd00` — SGNPINNAK|SGOUTNAK, which NAKs both directions
+while the device reconfigures; it is **not** a connect, and reading DCTL bit 1
+alone as "on the bus" was wrong. The disconnect itself is
+`str r6, [r4, #0x804]` with `r6 = 2`, SDIS, at `0x080fd470`; the body has
+exactly one call site for that routine, `bl 0x080fd460` at `0x0828b374`, inside
+the USB-stop function whose body begins `push {r4, lr}`, `str r1, [r0, #0xc4]`,
+`ldr r0, [r0, #0x34]`, `bl 0x080fd460` at `0x0828b364`. So the guest is not
+failing to answer a request it received: its own code is stopping the
+controller, before a data stage exists to answer.
+
+Two variants, both run: with the core reset raising only USBRST instead of
+USBRST|ENUMDNE, and with the host waiting for EP0 to be armed before it treats
+the device as attached, the same three lines appear — so neither the reset
+event set nor the host's timing is the cause. With the cable out at boot and
+plugged 4 s in (`VPOD_USB_VBUS=0`, `VPOD_USB_PLUG_AFTER_MS=4000`) the guest
+never attaches at all within 900 M.
+
+**Next probe, in order:** who calls `0x0828b364` and what condition selects the
+stop (the only remaining unknown in this chain), then whether that condition is
+a device fact the model is missing or a service the guest starts only on an
+event the machine does not raise. `VPOD_USB_REG_TRACE=1` and
+`VPOD_USB_XFER_TRACE=1` are the instruments; both are env-gated and cost
+nothing when unset.
+
+**Not verified:** any answer from the retail guest's own stack, a host session
+longer than one SETUP, and the player.
+
 ## 2026-12-11 - interpreter throughput, measured, and the order to a working layer
 
 **The interpreter now builds at `-O3`, and the win is measured.** The workload is
