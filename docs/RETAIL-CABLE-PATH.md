@@ -54,9 +54,11 @@ the address and the START (`@4898044 IICDS 0x004b`, `@4898101 IICCON 0x0194`,
 byte and latches it at the transmit START, so `0x4b` and `0x12` are served as
 reads and `0x4b` returns `0x07` with a cable on the port.
 
-## The cable consumer and its next gate
+## The poll loop and its next gate
 
-`0x08389A04` polls A, B, C, D, then posts `(4, r1)` through `0x80cccd4`, which
+`0x08389A04` is **AudioOutStateTask** (task id `0x0c`; the correction below
+records why earlier passes called it the USB power task). It polls A, B, C, D,
+then posts `(4, r1)` through `0x80cccd4`, which
 calls method `+0x10` of the object at `0x089d2fa8`. The slot is **0 for the whole
 run** (`peek = 0x00000000`), so the post returns `0x11` and no subscriber runs.
 Twelve PC-relative loads produce that address and every one is a reader; the
@@ -104,6 +106,10 @@ model should have filled.
 
 ## Not verified
 
+- The real USB power task (`USBPowerSense`, id `0x0d`, entry `0x0838a4e4`) is
+  entered once and then waits at `0x0802cfc0` on the object at `0x089d351c`;
+  nothing posts it. That wait, not the audio task's event, is where retail's USB
+  power path stops, and it is not yet followed.
 - Whether the `"RVLS"` lookup reads the disk or only the loaded image; the
   string is in the body, not on the disk, and the lookup function
   `0x8193fa8` is not yet traced.
@@ -114,3 +120,179 @@ model should have filled.
   real zero-length packet or an arm whose size and DMA address are written
   after the enable is not established, so no fix is invented for it.
 - Anything on the player: host runs only.
+## Correction: the task called USBPowerSense in earlier passes is AudioOutStateTask (2026-12-11)
+
+The guest's task table is in DRAM and can be read from a run's own memory dump.
+At 60 M instructions (`--flat --bootinfo`, `VPOD_DUMP_MEM`) it sits at
+`0x08a7dab8..0x08a7dc3c`, twenty entries of `0x14` bytes:
+
+```
+{context ptr, entry pc, name ptr, id, priority}
+0x08a7dab8 0x08a6e9b8 0x08389e7c 0x082a3aa0 0x09 0x1f   GraphicsManager
+0x08a7dacc 0x08a6f1c0 0x08389e48 0x082a3ab8 0x0a 0x04   FirewireTask
+0x08a7dae0 0x08a6f5c8 0x0805f738 0x082a3acc 0x0b 0x04   TouchwheelTask
+0x08a7daf4 0x08a6fdd8 0x08389a04 0x082a3ae0 0x0c 0x04   AudioOutStateTask
+0x08a7db08 0x08a7a278 0x0838a4e4 0x082a3af8 0x0d 0x05   USBPowerSense
+0x08a7db1c 0x08a721e8 0x08389b1c 0x082a3b0c 0x0e 0x0a   DiskMgrTask
+0x08a7db30 0x08a725f0 0x08389f14 0x082a3b1c 0x0f 0x03   HoldSwitchTask
+0x08a7db44 0x08a7d2a8 0x08389f50 0x082a3b30 0x10 0x04   MikeyTask
+0x08a7db58 0x08a73200 0x0838a47c 0x082a3b40 0x11 0x04   TopPlugTask
+0x08a7db6c 0x08a73608 0x08389e8c 0x082a3b50 0x12 0x04   HPhoneDetTask
+0x08a7db80 0x08a75e48 0x08060b60 0x089b0f57 0x13 0x04   AsyncPiezo
+0x08a7db94 0x08a76e50 0x0838a328 0x082a3b6c 0x14 0x07   BotSerAccsryMgr
+0x08a7dba8 0x08a78260 0x080c3394 0x082a3b7c 0x15 0x07   RsistrAccsryMgr
+0x08a7dbbc 0x08a79268 0x080bed40 0x082a3b90 0x16 0x07   DeviceDiscovery
+0x08a7dbd0 0x08a7ae90 0x08389a70 0x082a3ba4 0x17 0x09   PCFPowerMgr
+0x08a7dbe4 0x08a75238 0x0838a2cc 0x082a3bb8 0x18 0x0a   LowBattDebounceTask
+0x08a7dbf8 0x08a73a10 0x0838a1ac 0x082a3bc8 0x19 0x04   RTCTimerMgr
+0x08a7dc0c 0x08a74220 0x0838a3e4 0x082a3be0 0x1a 0x04   AlarmTask
+0x08a7dc20 0x08a74a28 0x083898b4 0x082a3bf0 0x1b 0x04   PowerMgmt
+0x08a7dc34 0x08a7c2a0 0x22002a58 0x082a3c00 0x1c 0x04   USBAudioTask
+```
+
+**`0x08389A04` is AudioOutStateTask (id `0x0c`), not USBPowerSense.** The USB
+power task is id `0x0d`, entry `0x0838a4e4`, context `0x08a7a278`. Every earlier
+pass that sampled `0x08389A04` and called it the power task was reading the
+audio task's code: its predicates, its cable read and its event post all belong
+to `AudioOutStateTask`.
+
+**Measured, and it confirms the correction.** `VPOD_SAMPLE=0x080cccd4` (the
+event post) prints `lr 08389a20` for event 2 and `lr 08389a60` for event 4, so
+the post of `(4,1)` comes from the task entered at `0x08389a04` - the audio
+task. The USB power task's own entry is a different path:
+
+```
+VPOD_COUNT_PC=0x0838a4e4  ->  entries at pc 0x0838a4e4 after 0: 1
+VPOD_SAMPLE=0x0838a4e4@0  ->  insn 4899014 r0 0000000d r1 1111110d r2 2222220d r3 3333330d lr eeeeee0d
+```
+
+`r0 = 0x0d` is the task id from the table, and the `1111110d`/`2222220d`/`3333330d`
+registers are the RTXC task-start stub's own pattern. The stub waits and then
+tail-calls the task start:
+
+```
+0838a4e4  push {lr}
+0838a4e8  sub sp, #0x1c
+0838a4ec  mov r0, sp
+0838a4f0  bl 0x0813e798
+0838a4f4  ldr r1, [pc,#28] -> 0x089d351c
+0838a4f8  mov r0, #0
+0838a4fc  str sp, [r1]
+0838a500  bl 0x0802cfc0          ; the RTXC wait
+0838a504  mov r0, sp
+0838a508  bl 0x0813e7ec
+0838a50c  add sp, #0x1c
+0838a510  pop {lr}
+0838a514  b 0x0807486c           ; the task start
+```
+
+`VPOD_EVENT_TRACE=0x0802cfc0:0x0802cfa8` shows `event W id 0x00 from 0x0838a504
+x1` and no `S id 0x00` in 60 M instructions: the USB power task waits on event 0,
+and no signal for it appears at the traced signal pc. That is bounded by the
+instrument - a release through another primitive would not show - so the next
+probe is the signal side, not a conclusion that the event is never posted. `VPOD_COUNT_PC=0x0807486c` gives **1**
+entry, so the wait returned once (its timeout) and the task start ran once.
+
+**What this changes.** The USB gate is not "the audio task's event 4 has no
+subscriber" as the earlier section concluded; that post is the audio task's own
+business. The USB power task is a separate task that waits on event 0, which
+this boot never signals. The next probe is who signals event 0 and what the
+task start at `0x0807486c` does after the timeout, not another look at
+`0x089d2fa8`.
+
+## The USB power task's wait object is never posted (2026-12-11, measured)
+
+The premise of the previous section is wrong in one part: **event 0 is signalled
+constantly in this boot.** The earlier "no signal for event 0" came from
+watching the thunk at `0x0802cfa8`; the kernel signals through the IRAM primitive
+it jumps to. Tracing the primitives themselves
+(`VPOD_EVENT_TRACE=0x220043e0:0x22003d64`, 60 M instructions) gives:
+
+```
+event S id 0x00 from 0x083623c0 x64    frame 00000000 00000004 00000004 08a1e0f0
+event S id 0x00 from 0x083625f4 x64    frame 44444418 55555518 66666618 77777718
+event S id 0x00 from 0x22002dc8 x194   frame 5da35da3 00000000 5da35da3 00000000
+event S id 0x00 from 0x0807c5f4 x19240 frame 00000004 00000184 089d2fac 66666618
+event S id 0x00 from 0x0838a4a8 x1     frame 55555511 66666611 77777711 88888811
+event S id 0x00 from 0x080c08a8 x1     frame 11111115 22222215 33333315 44444415
+event S id 0x00 from 0x08362cb4 x1     frame 00000000 00000000 00000000 082b36ec
+event S id 0x00 from 0x08362cc8 x1     frame 00000000 00000000 00000000 082b36ec
+event S id 0x00 from 0x08362a5c x1     frame 38700000 08362ccc 00000000 00000000
+event S id 0x00 from 0x081f0528 x1     frame 0bae5258 00000000 089d2bcc 081f03fc
+```
+
+So the USB power task is not waiting on "event 0" as an id. Its stub stores its
+own stack pointer into the object at `0x089d351c` and waits on **that object**:
+
+```
+0838a4f4  ldr r1, [pc,#28] -> 0x089d351c
+0838a4f8  mov r0, #0
+0838a4fc  str sp, [r1]
+0838a500  bl 0x0802cfc0          ; -> IRAM 0x220043e0
+0838a504  (never reached)
+```
+
+**Measured, three ways.**
+
+1. The call is reached: `sample pc 0x0838a500 insn 4900083 r0 00000000
+   r1 089d351c r2 60000013 r3 333333c8 lr 22003dbc`.
+2. It never returns: `entries at pc 0x0838a504 after 0: 0` over 60 M.
+3. Nothing posts the object: `VPOD_NO_DIRECT=1 VPOD_WATCH=0x089d351c` over 40 M
+   prints exactly three accesses, and only the last is the task itself:
+
+```
+watch rd pc 0x22000194 addr 0x089d351c size 4 -> 0x6b636f6c at insn 1934660   ; region init copy
+watch wr pc 0x220001a0 addr 0x089d351c size 4 -> 0x00000000 at insn 1943088   ; region init copy
+watch wr pc 0x0838a4fc addr 0x089d351c size 4 -> 0x08a7a620 at insn 4900661   ; the task's own store
+```
+
+**The posters are six image sites; one runs, late.** Every literal reference to
+`0x089d351c` in the image is one of `0x08087aa0`, `0x080a7c9c`, `0x080aad6c`,
+`0x080becd4`, `0x080c8490`, `0x0839548c`. Entry counts over 60 M:
+
+```
+0x0839548c (inside the wrapper at 0x08395414)  1   (insn ~34.8 M)
+0x08087aa0                                     0
+0x080a7c9c                                     0
+0x080aad6c                                     0
+0x080becd4                                     0
+0x080c8490                                     0
+```
+
+A 40 M count reported 0 for `0x0839548c`; at 60 M the site is reached once, at
+about 34.8 M, and it is `ldr r1, [pc, #...]` loading `0x089d351c` followed by
+`bl 0x08258708`, a call that takes the object as its argument. The wrapper's
+guard is the first instruction pair after the prologue:
+
+```
+08395414  push {r4,r5,r6,r7,r8,r9,r10,r11,lr}
+08395418  sub sp, #0x38
+0839541c  mov r4, r0
+08395438  bl 0x08258734
+0839543c  ldrb r0, [r4, #4]
+08395440  cmp r0, #0
+08395444  bge 0x0839545c          ; -> the body that reaches 0x0839548c
+08395448  ...                     ; -> returns 0
+```
+
+The wrapper is called once, at insn 34,830,753, with `r0 09848460 r1 00000000
+r2 0bede280 r3 0bede284 lr 081cdc90`, so its object is `0x09848460`; that object's
+byte `+4` is `0x01` at 60 M, which takes the `bge` into the body. A watch on the
+object shows the wrapper writing it (`wr pc 0x08395468 -> 0x00000000`) and the
+caller reading it back, so the body does run.
+
+**What this means for the USB gate.** The retail USB power task is blocked on the
+object at `0x089d351c`. One site does call into the kernel with that object, once,
+at about 34.8 M instructions, and the task's wait still never returns (`entries at
+pc 0x0838a504 after 0: 0` over 60 M). So the post either lands on a field the
+first-word watch does not cover, or the kernel does not release this waiter. The
+gate is not a device register and not event 0; it is the kernel's handling of
+that object.
+
+**The single experiment that settles it.** Watch the whole object across the
+34.8 M call (the current `VPOD_WATCH` covers one word; the kernel's wait list and
+count live in the words after it), and sample the kernel's wait at `0x220043e0`
+with the object in `r1` to see whether the release condition is met. That says
+whether the post lands and why the waiter stays parked. Until that is measured,
+no substitute is claimed: posting the semaphore from the model would be inventing
+guest state, not modelling the device.
