@@ -5832,6 +5832,14 @@ static void report(void)
     }
     {
         int i, pass;
+        /* The top-register loop below clears the counters it prints, so the
+         * cable line takes its own copy first. Without this, a register that
+         * happens to be the busiest in the run is reported as zero on the very
+         * next line, which is how two runs of this machine at different
+         * instruction budgets appeared to disagree about the cable. */
+        uint32_t cab[6] = { pmu_rc[PMU_INT1], pmu_wc[PMU_INT1],
+                            pmu_rc[PMU_OOCSTAT], pmu_wc[PMU_OOCSTAT],
+                            pmu_rc[PMU_MBCS1], pmu_wc[PMU_MBCS1] };
 
         /* Which PMU registers the boot actually polls, most first. */
         for (pass = 0; pass < 8; pass++) {
@@ -5858,8 +5866,7 @@ static void report(void)
         printf("vpod-classic: cable int1 0x02 %" PRIu32 "/%" PRIu32
                ", oocstat 0x12 %" PRIu32 "/%" PRIu32
                ", mbcs1 0x4b %" PRIu32 "/%" PRIu32 " (reads/writes)\n",
-               pmu_rc[PMU_INT1], pmu_wc[PMU_INT1], pmu_rc[PMU_OOCSTAT],
-               pmu_wc[PMU_OOCSTAT], pmu_rc[PMU_MBCS1], pmu_wc[PMU_MBCS1]);
+               cab[0], cab[1], cab[2], cab[3], cab[4], cab[5]);
     }
     {
         int w, i, shown = 0;

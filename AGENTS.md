@@ -245,6 +245,36 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-11 (determinism) Buffy (host only; **nothing deployed, no player
+  contact**): **the machine was already deterministic - two 300 M runs are
+  byte-identical, trace included - and the budget-to-budget disagreement was the
+  report zeroing the counters it then quoted.**
+  **The defect:** the top-register loop printed `pmu 0x4b 36 reads, 36 writes`
+  and then cleared `pmu_rc/pmu_wc[0x4b]`, so the cable line one line below
+  printed `mbcs1 0x4b 0/0`. The cable line now takes its own copy first
+  (`classic.c:5822`). After the fix a 120 M and a 300 M run agree (`0x4b` read
+  36 times at 300 M, 20 at 120 M, and the trace shows 20 / 13 serves).
+  **Guest time is already virtual:** `wfi_sleep()` (`classic.c:1289`) advances
+  the model's timers with `timer_advance()` by the ticks the next event needs,
+  and the batch budget is fixed at 4096. The only `clock_gettime` uses are the
+  radio helper's subprocess deadline (`:4212`) and the elapsed report
+  (`:7052`, `:7215`); neither reaches the guest.
+  **Single documented run (300 M, `VPOD_I2C_READS=1`):** budget ended at
+  `0x0829b2f8`; `cable int1 0x02 0/11, oocstat 0x12 25/25, mbcs1 0x4b 36/36`;
+  `usb 0 of 11`, `usb window accesses 0`, core claimed 0; 11 ATA commands; panel
+  3 commands / 8 pixel writes; `disk live 328 of 328`; `peek 0x089d2fa8 = 0`.
+  **The next gate is guest-side:** the run ends inside a linear container scan
+  whose comparison callback (`ldrge r0,[r0,#4]; cmpge r0,r1`) is entered
+  **72,972 times in 60 M** with `r5 = 0x534c5652` ("RVLS") as the tag. The
+  model refuses nothing there - no unserved register, no unanswered request.
+  **Rockbox, same build:** core claimed, **11 of 11**, 172 descriptor bytes,
+  `oocstat 1/0`, `mbcs1 1/0`, `int1 0x02 2/0`. Its `READ CAPACITY` data stage
+  reports **0 of 8 bytes** with the current `E.img` at 40 M and 100 M, and no
+  disk-live line prints, so that number stays unmeasured and is written down.
+  **Checks:** `tools/test-vpod-classic.sh` PASS (110 checks), `tools/hwmap
+  check` 163 rows, `tools/build-poc.sh` exit 0. Write-up:
+  `docs/RETAIL-CABLE-PATH.md` (documented invocation included).
+
 - 2026-12-11 (cable dispatch) Buffy (host only; **nothing deployed, no player
   contact**): **the event dispatch has no object, and the machine proves it: the
   `0x11` is the null test at `0x080ccce4`, not a handler refusing event 4. No
