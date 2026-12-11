@@ -441,3 +441,26 @@ clears the `0xc01` state and re-queues the control block) and its callers, then
 measure which caller runs and what gates it. Until that is measured, no
 substitute is claimed: posting the task from the model would be inventing guest
 state.
+
+## Unserved gates: short-circuit versus model gap (2026-12-11, latest)
+
+| Gate | Evidence line | Class | Action |
+|---|---|---|---|
+| ep1 IN enabled with size 0 and DMA 0 | `xfer: ep1 IN armed, 0 bytes, dma 0x00000000`, then the 13-byte CSW arm; before the fix nothing completed the arm | **model gap** | `dma_fill_in` completes a zero-length arm at the enable, because the part has no bytes to fetch and the DMA register has no say. Fixed in `dev_dwc2.c`. |
+| READ CAPACITY data stage 0 of 8 | `READ CAPACITY(10) -> ... 55 53 42 53 40 00 00 00` (the CSW signature, not capacity data) | **host harness gap** | the CBW left CDB byte 8 (allocation length) zero, so the guest was asked for zero bytes. Fixed in `classic.c`; the CBW now carries 8 there. |
+| READ CAPACITY refused | `the guest sent no data and refused it: status 1, residue 0` | **firmware refusal** | the guest executes the CBW and answers with a failed CSW. Cause not yet traced; no wait widened. |
+| `0x089d351c` request frame never written | only non-zero write is the stub's own at insn 4900661 | **media gap (unproven)** | producer not yet located by instruction; the `RVLS` lookup at `0x0829b2f8` scans 72,972 entries and the token is absent from `classic-disk.img`. |
+| `0x089d2fa8` null | `peek 0x089d2fa8 = 0`, no writer in the image | **boot-state fact** | no fix invented. |
+| retail answers 0 of 11 | `host requests answered 0 of 11`; `usb window accesses 0` | **firmware short-circuit** | retail never reaches its USB power task; unchanged by the core fix because retail enables no endpoint. |
+
+### Two-run check on the committed build
+
+Both runs are the one documented invocation at 300 M instructions:
+
+```
+cd firmware/.cache/classic && VPOD_I2C_READS=1 /tmp/vpc21 qemu/osos-2.0.5.body \
+  --flat --bootinfo --disk classic-disk.img --max-insns 300000000 --seconds 3600
+```
+
+Run 1 and run 2 have the same sha256 and `diff` reports 0 lines over the full
+562-line log including the trace. That log is `docs/retail-300m-run.log`.
