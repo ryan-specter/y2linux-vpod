@@ -245,6 +245,48 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-11 (cable dispatch) Buffy (host only; **nothing deployed, no player
+  contact**): **the event dispatch has no object, and the machine proves it: the
+  `0x11` is the null test at `0x080ccce4`, not a handler refusing event 4. No
+  code in the image registers the slot, so there is no subscriber to enter.**
+  **Sampled where it decides:** `sample pc 0x080ccce4 insn 4897882 r0 2 r1 1
+  r2 0x11 r3 0` and `insn 4930815 r0 4 r1 1 r2 0x11 r3 0` - `r3` is
+  `*(0x089d2fa8)` and it is zero. `0x080cccd4` is
+  `ldr r3,=0x089d2fa8; ldr r3,[r3]; mov r2,#17; cmp r3,#0; beq` and
+  `0x080ccd04` is the same object's method `+0x14`.
+  **Only one instruction ever writes the slot:** `VPOD_NO_DIRECT=1
+  VPOD_WATCH=0x089d2fa8` in 20 M gives `rd pc 0x2200019c -> 0x5000746e` at insn
+  1,934,400 and `wr pc 0x22000198 -> 0` at 1,942,826, both inside the 32-byte
+  copy loop at IRAM `0x22000188`, so the zero is copied data, not a
+  registration. `VPOD_PEEK` after the run reads 0.
+  **Static search, with its boundary:** twelve PC-relative loads produce the slot
+  address and all twelve are readers (`0x806dbe4`, `0x8091c38`, `0x80a6bfc`,
+  `0x80b0618`, `0x80b0640`, `0x80b0668`, `0x80b9c7c`, `0x80beb10`, `0x80c325c`,
+  `0x80c9c84`, `0x80cccd4`, `0x80ccd04`); no `movw`/`movt` pair builds it; the
+  IRAM images do not contain the literal. The stores that do exist in that
+  neighbourhood go elsewhere - `0x089d2fb0` from `0x0838a2e8`, `0x089d2fb4`
+  from `0x08055a20`/`0x080d88ac`, `0x089d2fb8` from `0x082db5f0`, `0x089d2fbc`
+  from `0x0804d9cc`. Register-offset stores are outside the scan.
+  **What the model does not lack:** the dispatch asks for one pointer and the
+  guest never supplies it, so nothing is dropped or swallowed at that address.
+  The chain points at the guest's own startup: it never reaches the service
+  initialisation that fills this table, which matches `find_image` returning 0,
+  three panel commands and eleven ATA commands in 120 M.
+  **Single documented run (120 M, `VPOD_I2C_READS=1`):** `i2c serve dev 0x73
+  reg 0x4b mode 1` x20 and `reg 0x12 mode 1` x13; `cable int1 0x02 0/7, oocstat
+  0x12 13/13, mbcs1 0x4b 0/0`; `usb 0 of 11`, `usb window accesses 0`; 11 ATA
+  commands; panel 3 commands / 8 pixel writes; `disk live 328 of 328`; budget
+  ended at `0x0814b288`. The `mbcs1` counter reads 0/0 while twenty reads are
+  served, so the serve log is the witness, not that counter.
+  **Rockbox, same build (`/tmp/vpc17`):** `oocstat 1/0`, `mbcs1 1/0`, core
+  claimed, **11 of 11**, 172 descriptor bytes.
+  **Checks:** `tools/test-vpod-classic.sh` PASS (110 checks), `tools/hwmap
+  check` 159 rows, `tools/build-poc.sh` exit 0. Write-up:
+  `docs/RETAIL-CABLE-PATH.md`.
+  **One hazard for the next pass:** the guest's sleep is host wall-clock based,
+  so runs interleave differently - a 300 M run read none of the cable registers
+  while a 120 M run served both. Quote one log, not a mix.
+
 - 2026-12-11 (cable path, cable bit live) Buffy (host only; **nothing
   deployed, no player contact**): **retail now reads and writes the power-chip
   cable registers, `0x4b` and `0x12` are served, and the task's cable flag is
