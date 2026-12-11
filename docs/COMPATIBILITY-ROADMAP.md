@@ -35,7 +35,7 @@ before and after the write and fails if one changed.
 | `tools/classic-disk-repair /tmp/fix2.img` | `repaired: firmware at block 1, volume at block 23381, volume bytes unchanged (76d86f5af19472b8)` |
 | the same command again | `ok: the disk already names a firmware image and the volume`; the image's md5 does not change |
 | boot of the repaired image, production machine, `VPOD_EXIT_AFTER_FRAME=1` | `first frame presented at 834048096`; `peek 0x089d4f2c = 1`, `peek 0x089d4f34 = 0x09857a18` (registry populated) |
-| the same boot, frame capture | 320x240, 406 colours, the Classic language chooser over the main menu with fonts drawn - `docs/evidence/classic-disk-repair-20261211/booting.png` |
+| the same boot, frame capture | 320x240, 406 colours, the Classic language chooser over the main menu with fonts drawn - `evidence/classic-disk-repair-20261211/booting.png` |
 | the new runner guard on the broken image | one line: `disk: no partition carries a firmware image header (']ih[' at +0x100); ... repair the disk with tools/classic-disk-repair` |
 | the same guard on the repaired image | zero such lines |
 
