@@ -594,18 +594,11 @@ static void dma_fill_in(unsigned ep)
         return;
     n = d.iep[ep][EPI_TSIZ] & 0x7ffffu;
     if (!n) {
-        /* A driver that enables the endpoint before it programs DIEPDMA is
-         * arming a zero-length transfer: the part completes it at the enable
-         * because there are no bytes to fetch, so the DMA register has no say
-         * here. Requiring it left such an arm enabled with no event, and every
-         * command behind it waited. */
-
-        /* A zero-length transfer needs no bytes on the bus, and the core
-         * completes it as soon as the endpoint is enabled: the host's IN token
-         * is answered with a zero-length packet. Returning here without that
-         * completion leaves a device that queued an empty reply waiting for an
-         * event that never comes, and everything behind it -- the status block
-         * of the same command, and every command after it -- never happens. */
+        /* A driver may enable the endpoint before it programs DIEPDMA: with a
+         * size of zero there are no bytes to fetch, so the part completes the
+         * transfer at the enable and the DMA register has no say. Requiring it
+         * left the arm enabled with no event, and every command behind it --
+         * the status block of the same command included -- waited for ever. */
         d.iep[ep][EPI_INT] |= EPINT_XFERCOMP;
         d.iep[ep][EPI_CTL] &= ~EPCTL_EPENA;
         return;

@@ -6113,6 +6113,28 @@ calibration real hardware needs, anything the user asked for.
 | **full** | The rules above. Default. |
 | **ultra** | Also question the request: before building, push back on any part the need does not justify. |
 
+## 2026-12-11 (late) - Buffy (deck): a zero-length IN arm completes at the enable
+
+The ep1 enable that had no size behind it is answered. `dma_fill_in` required
+DIEPDMA to be non-zero before it would complete a zero-length transfer, but a
+size of zero means there are no bytes to fetch and the part completes at the
+enable, so the arm sat enabled with no event and every command behind it waited.
+The host harness had a second defect of its own: the CBW left CDB byte 8 (READ
+CAPACITY's allocation length) at zero, so the guest was asked for a zero-byte
+data stage and answered with its status block. Both fixed in one commit.
+
+Measured on build `/tmp/vpc21` (`dev_dwc2.c` and `classic.c` changes only):
+Rockbox 40 M still enumerates 11 of 11 with 172 descriptor bytes, and READ
+CAPACITY now comes back as the guest's own refusal, `status 1, residue 0`,
+printed by the harness instead of a silent wait. Retail at 300 M is unchanged:
+0 of 11, `usb window accesses 0`, `0x089d2fa8` null. Two runs of the documented
+invocation have one sha256 and diff to 0 lines over 562 lines of log.
+`tools/test-vpod-classic.sh`, `tools/build-poc.sh` and `tools/hwmap check` pass.
+Nothing was deployed and the player was not contacted.
+
+Next: why the guest refuses READ CAPACITY with status 1 after taking the CBW.
+That is the last gate before the disk-live numbers can print.
+
 ## 2026-12-07 14:55Z - Buffy (deck): vPod Classic clears the interrupt wall
 
 The emulated Classic now runs instead of storming IRQs. Cause: `VIC+0xF00` was
