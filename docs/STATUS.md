@@ -405,3 +405,7 @@ photographed abort cannot pass unnoticed again. Measured: the unit test prints
 (exit 0); the boot run prints `guard passed (site word e5911028, slot 0898baec)`
 and the first frame at `834817575` instructions. The guard also covers the one
 path still unexplained - a guest writing the slot itself.
+
+The first-frame instruction count varies between runs on the same tree
+(`834391231`, `834817575`, `838926346` measured), so the check is that the line
+appears, not the number in it.

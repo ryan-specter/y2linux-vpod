@@ -361,3 +361,8 @@ cpu: first frame presented at 834817575 instructions → test-classic-ui: PASS
 
 with no `fault state` line. The guard covers the one path still unexplained: a
 guest writing that slot itself now fails at the site instead of at the abort.
+
+The instruction count of the first frame is not a constant: the same tree
+printed `834391231`, `834817575` and `838926346` on three runs, because host
+timing changes how many guest instructions run before the frame is presented.
+The line to check is that one is printed at all, not its value.
