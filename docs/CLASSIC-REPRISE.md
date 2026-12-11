@@ -108,25 +108,66 @@ first four bytes are `RVX0`, byte-for-byte the sizes the tree tracks.
   Iridium tool is what reads it. `firmware/poc/tests/test-iridium-reprise-update.py`
   asserts both the pending and the cleared state.
 
-**Atomic install and rollback.** `install()` no longer copies over the live
-folder. It stages the set in `Reprise/Extensions.new`, hashes every copy against
-its source, renames the live folder to `Extensions.old`, and only then moves the
-staging folder into place. A copy that does not match, or a source with no
-`.rvx`, removes the staging folder and leaves the installed set untouched.
-`Extensions.old` stays as the rollback point and
-`iridium-reprise-update --rollback` swaps it back. The test drives the accept
-case, the corrupt-bundle refusal, the rollback and the empty-source refusal.
+**Atomic install, carry-forward and rollback.** `install()` does not copy over
+the live folder. It stages the set in `Reprise/Extensions.new`, hashes every copy
+against its source, renames the live folder to `Extensions.old`, and only then
+moves the staging folder into place. A copy that does not match, or a source with
+no `.rvx`, removes the staging folder and leaves the installed set untouched.
 
-**Not verified:** the disk write itself ran on a directory tree in the test, not
-on a mounted `/media/sd/.vpod/classic-disk.img`, because mounting needs root on
-the build host. No update has run on the player, and the RVX row has not been
-pressed on hardware.
+Two rules came out of running it against a real image:
 
-**The USB enumeration wall is unchanged** by any of this: one SETUP
-(`80 06 0100 0000 0040`), `setups delivered 1`, 0 of 1 requests answered, the
-driver's stop path still taken on `[r4+0x5C]` whose writers are the 25 stores in
-`0x08280000`-`0x082a0000`, and VIC0 source 19 never unmasked
-(`vic0 en 21a7010f`). No budget or re-enumeration cap was raised.
+- **An extension the release does not ship is kept.** The built image carries
+  `reprise-update.rvx`, which no release ships; replacing the folder wholesale
+  deleted it, together with the vendor `bluetooth.rvx` and `wifi.rvx` on a stock
+  data volume. Both paths now copy forward every `.rvx` the new set does not
+  contain, and hash what they carried.
+- **The release tag moves with the set.** `/Reprise/reprise-version` is written
+  on install, its previous contents are kept in `Extensions.old`, and
+  `--rollback` restores it or removes it when the previous set had none, so the
+  version the guest reports always names the files that are live.
+
+`Extensions.old` is the rollback point and
+`iridium-reprise-update --rollback` puts it back. The test drives the accept case,
+the corrupt-bundle refusal, the carry-forward, the rollback, the tag and the
+empty-source refusal.
+
+**Updating a disk image with no root.** `--image IMG` writes through mtools at
+the volume's own FAT offset, so a build host, a CI job or a user without root can
+update a disk image file. `fat_offset()` had to learn the disk's block size
+first: the built image writes its partition table in 4096-byte blocks (data
+volume block 23436 = ATA LBA 187488), so the old `start * 512` landed inside the
+firmware partition and every mtools call answered `init :: non DOS media`. It now
+tries both units and takes the one whose first sector carries a FAT boot record.
+
+The whole cycle, run on 2026-12-11 against an image built by the clone's own
+tools (`tools/make-firmware-disk.py --minimal-data`):
+
+```
+BEFORE:   album-artists.rvx appearance.rvx clicker-modes.rvx dsp.rvx
+          equalizer.rvx eu-volume-limit.rvx file-info.rvx homebrew.rvx
+          iap-auth-bypass.rvx playback-queue.rvx reprise-update.rvx
+          tag: mtype: File "::/Reprise/reprise-version" not found
+update:   ok	repriseOS v0.5.3: 10 extensions installed into /tmp/clone-disk.img
+AFTER:    the same eleven names, tag: v0.5.3
+rollback: ok	rolled back to 11 extensions
+FINAL:    the same eleven names, tag: mtype: File "::/Reprise/reprise-version"
+          not found
+```
+
+The ten downloaded files hash to the tracked ones, because the tracked set *is*
+release v0.5.3, so this run shows the tag and the folder rather than a byte
+change. A second run with one byte flipped in a copy of `appearance.rvx` shows
+the bytes: after the install the image read
+`0787c9aa0f2fc923d9a24d8837d6c3bbf62d79722560300031f3f0946b94c8de`, and after
+`--rollback` it read
+`90fa04ac36f8544c7ad661212eac83ff0426631e61c96eaf8ac1bf52d8e9ee0e` again — the
+tracked file's own hash.
+
+**Not verified:** nothing here has run on the player. The mounted path
+(`/media/sd/.vpod/classic-disk.img`) still needs root, so it was exercised on a
+directory tree and, through the same `fat_offset()`, on the image; the RVX row
+has not been pressed on hardware, and the panel's rendering of the update page
+is unobserved.
 
 ## What an update can and cannot replace
 
@@ -164,7 +205,8 @@ which is why the file can only load on this OS.
 ## Not verified
 
 - No update has run on the player; the tool's disk paths were exercised on the
-  host with a built image, not on `/media/sd/.vpod/classic-disk.img`.
+  host against a disk image this tree built, not on
+  `/media/sd/.vpod/classic-disk.img`, which needs a root mount.
 - The RVX builds and packs (`RVX0`, five core imports), but it has not been
   loaded by RepriseOS on the player, so the Settings row and the request file
   are unobserved on hardware.
@@ -210,6 +252,32 @@ python3 firmware/make-flash-package.py \
     --ipsw firmware/.cache/ipod/iPod_25.1.3.ipsw \
     --out firmware/.cache/pkg-check --no-zip --no-owner-key
 ```
+
+Run from a fresh `git clone` of `origin/main` on 2026-12-11, that first pair gave:
+
+```
+$ tools/classic-inputs
+14 files ok in /tmp/clone-main/firmware/guest/classic-2.0.5
+
+$ tools/fetch-classic-firmware --from <cached Firmware-38.9.0.5>
+ok	.../firmware/.cache/classic/qemu/Firmware-38.9.0.5: 95735808 bytes, sha256 9450c5b51f8785d41c1eef041eac3c7a521d0b325d730f591759b49d041086aa
+
+$ tools/make-firmware-disk.py --minimal-data /tmp/clone-disk.img
+  firmware partition  block 63 (ATA LBA 504), 23373 blocks
+  image directory     block 68 (ATA LBA 544); header 0x104 = 0x4000, image offset 0x5000
+  data volume         block 23436 (ATA LBA 187488), 65536 blocks
+  extensions          11 .rvx in /Reprise/Extensions
+```
+
+`--minimal-data` is the switch that removes the third non-git input; without it
+the builder wants the stock `classic-disk.img` and says so in one line. The
+firmware image is still needed, which is what step 1 supplies.
+
+Two things fixed in this pass, both found by running the clone build rather than
+reading it: `tools/make-firmware-disk.py` was committed mode `100644`, so the
+documented command failed with `Permission denied` on a fresh clone (it is now
+`100755`), and its two missing inputs raised a `FileNotFoundError` traceback
+instead of a line naming the tool (both now print one line).
 
 `build-modules.sh` builds 11 modules for the release's kernel version. The
 authoritative staged set is `KMOD` in `firmware/install-vpod.py`: ten modules,

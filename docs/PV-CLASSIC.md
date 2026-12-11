@@ -1,5 +1,10 @@
 # Paravirtualising the Classic bodies' interrupt mask
 
+Status, 2026-12-11: nothing in this pass touches the interrupt-mask work below —
+no code, no build, no device run. The pass changed the Classic guest's extension
+update path only; its evidence is in `docs/CLASSIC-REPRISE.md`. The text below
+still holds the 2026-12-10 state.
+
 Status, 2026-12-10 (second pass). The change below is **applied and statically
 verified; it has never run.** `pv.h` carries the two addresses, `pv.c` carries
 both stubs, the five-word anchored match, the `pv_is_entry`/`pv_emulate` cases
