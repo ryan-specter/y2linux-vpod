@@ -3647,3 +3647,43 @@ Two facts are now fixed and usable: the record index for a device object comes
 from `0x08289a54(r0=object)`, and the array is `0x089d8b1c + index*24`. The
 next search is the setter: a store into `+20` whose value register is not
 constant zero, reached from the completion path.
+
+### The setter is found and it does run: `0x08289d58` writes 1 to `[record+19]`, twice
+
+Exhaustive scan of the body for every `str`/`strb`/`strb!` word with a
+literal offset of 17 or 20 gives **2092** sites, almost all stack (`rn=r13`)
+or other structures. Filtering to the six sites that load the literal
+`0x089d8b1c` leaves one that writes a non-zero value, and its body is:
+
+```
+0x08289d28: push {r4, r5, r6, lr}
+0x08289d34: bl   #-744            ; = 0x08289a54 -> record index in r0
+0x08289d38: mov  r6, r0
+0x08289d3c: ldr  r0, [r4, #52]
+0x08289d44: bl   #-1627308
+0x08289d48: ldr  r2, [pc, #16]    ; = 0x089d8b1c
+0x08289d4c: add  r0, r6, r6, lsl #1
+0x08289d50: add  r0, r2, r0, lsl #3   ; base + index*24
+0x08289d54: mov  r1, #1           ; value = 1
+0x08289d58: strb r1, [r0, #19]    ; [record+19] = 1
+0x08289d5c: pop  {r4, r5, r6, pc}
+```
+
+Measured on the fixed budget, one address per run:
+
+```
+0x08289d58  entry 1 r0=089d8b64 r1=00000001 r2=089d8b1c r5=00000083 lr=08289d48  pcwatch=2  stop 900003308
+0x08289d28  entry 1 r0=0bee87c8 r1=00000083 r3=00000000 lr=08156534               pcwatch=2  stop 900002875
+peek 0x089d8b1c = 0x00000002 (record 0, field 0 = 2)
+```
+
+`r0 = 0x089d8b64` is `0x089d8b1c + 0x48` = **record 3**, and `r1 = 1` is the
+value. So the flag byte the completion sets is **`+19`**, not `+20`, and the
+setter runs twice per boot. The clear at `0x08289dc4`/`0x08289dc8` clears `+19`
+and `+20` together, which fits a record whose state byte is `+19` and whose
+`+20` field is something else.
+
+This corrects the poll predicate as recorded earlier: the pair to read is
+`+19` and `+20`, and the "+17" in this file is not supported by any store in
+the image. `+20` still has no non-zero writer in the scan, and the guest still
+does not leave `0x0828b240`.
