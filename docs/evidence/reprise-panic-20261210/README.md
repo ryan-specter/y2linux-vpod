@@ -293,3 +293,39 @@ code-word-as-pointer state that produced the photographed panic is not present
 in this run, and no fault state was printed at all. The mis-patch that put
 `0xea000002` there is still unrepaired (it is the build's patch data, not the
 machine), so a run that reaches that state would fault again.
+
+## Sixth pass: the slot is measured valid, and the "mis-patch" claim is withdrawn (2026-12-11)
+
+Commit `68726f2`. The fetch probe now prints the executed word and the two
+fetches after it, so the chain is evidence rather than inference:
+
+```
+pc hit: 0817b444 fetched insn=e5911028, r0=097150c0 r1=0898baec r2=097150c0 r3=00000000 lr=0826bf5c sp=0dede198
+pc hit: continued at 0817b448
+pc hit: then at 0829149c
+pc hit: then at 082914a0
+cpu: first frame presented at 834713184 instructions
+test-classic-ui: PASS
+```
+
+- **The slot** is `0x097150c0` (`r0`) and it holds **`0x0898baec`**, a DRAM
+  pointer - not `0xea000002`. The load at that instruction is served.
+- **The call** at `0x0817b448` reaches `0x0829149c`, and execution continues.
+- **No data abort:** `note_unmapped()` printed nothing in the run, so no guest
+  access was refused and DFAR/DFSR were never written.
+- **The unit tests** still exit 0 with `s5l8702 unit tests: PASS`.
+
+### The earlier "mis-patch is outstanding" line is replaced
+
+Nothing in this tree writes `0xea000002` into guest memory. Both patch
+mechanisms plant a different word - `0xe51ff004` (`ldr pc, [pc, #-4]`) for the
+HLE and paravirtual hooks, and `0xe7fdeefx` UDF traps for the interrupt-mask
+bodies. The guest body contains 813 occurrences of `0xea000002`, all ordinary
+`b` instructions in code, and neither the body, the firmware partition image nor
+the extension set pairs `0x0817b444` with that word. The photographed panic
+state is therefore not produced by the build's patch data, and this boot reaches
+the same site with a valid pointer.
+
+What stays open is narrower and is stated as such in `docs/CLASSIC-6G.md` and
+`docs/STATUS.md`: how a guest can place a code word in that field by itself. No
+repair is claimed for that, because no writer exists here to repair.
