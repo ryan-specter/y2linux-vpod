@@ -161,6 +161,39 @@ reads 0 at the wait diagnostic even though the guest's status word changes at
 the token, so the evidence for arrival is the `GINTSTS` change, not that
 counter; that counter is the next thing to make honest.
 
+**Four port-state gaps closed, and the guest still does not answer (2026-12-11,
+later still).** Each change below is a state the core owns that the model left at
+zero, and each was found from the guest's own register reads and writes. None of
+them produced an EP0 IN payload yet.
+
+- **The endpoint event is summarised in bit 6.** The guest's interrupt routine
+  (`0x081072b4`: `tst r4, #64`) services the endpoints when `GINTSTS` bit 6 is
+  set, and its two call targets walk the OUT block at `0xb00` and the IN block at
+  `0x900`. With `DIEPMSK` 0x810 = 9, `DOEPMSK` 0x814 = 9 and `DAINTMSK` 0x81c =
+  0x00010001 -- the values its driver writes -- a pending endpoint interrupt now
+  also sets bit 6. Measured: the guest reads `0x00081040` 88 times and clears
+  bit 6 88 times, so it is servicing the event.
+- **`DSTS` (0x808) reports the speed.** `0x0810807c` reads `0x38400808` and tests
+  bits 2:1; a core that leaves them at zero tells its driver the bus is at high
+  speed. The port is full speed, so a reset now leaves `ENUMSPD = 1` (value 2).
+- **`GOTGCTL` (0x000) reports the session.** `0x080fcb84` reads it; a core with a
+  host on the port drives `BSESVLD` (bit 19) and `ASESVLD` (bit 16), and now does.
+- **`DOEPTSIZ0` SUPCNT (bits 30:29) falls per setup packet**, as the hardware
+  does, and `dwc2_setups_delivered()` survives a core reset because it measures
+  the port, not the core: the wait diagnostic now prints `delivered 1`.
+
+Where it stops, unchanged: after the SETUP the guest clears bit 13 once and then
+writes `DCTL` (0x804) = `0x00000002` (soft disconnect) and `GINTMSK` (0x018) = 0.
+It never writes `DIEPCTL0` (0x900), `DIEPDMA0` (0x914) or reads `DOEPINT0`
+(0xb08). The host's request counter is still **0 of 11**, there are no descriptor
+bytes, no `READ CAPACITY`, and no mass-storage read at 40 M, 100 M or 200 M.
+
+**Correction to the previous entry:** the pc stamped on a trace line is the pc of
+the last instruction the interpreter retired before the access, so a write's pc
+is within a few instructions of the access, not the access itself. The
+attribution to `0x080fd470` for `DCTL = 2` is therefore approximate, and the
+decoded routine there is a generic driver function, not a USB teardown.
+
 **What this means for the mission.** The wall is no longer "the guest never
 starts its USB stack"; it is "the harness has no computer to start it". The next
 step is a host attach that drives `dwc2_host_control()` through
@@ -1753,7 +1786,16 @@ plug-in. Delaying it with `VPOD_USB_INSERT_AFTER=45000000` and running to
 the budget ending at `0x0829B66C`. A late insertion therefore does not start
 the driver either; the boot is not waiting for the cable.
 
-**Next experiment.** Name the driver entry the boot never reaches: sample the
+**Next experiment (revised 2026-12-11).** The task table is now decoded
+(`docs/RETAIL-CABLE-PATH.md`): `USBPowerSense` is id `0x0d`, entry `0x0838a4e4`,
+and the address earlier passes called the power task (`0x08389a04`) is
+`AudioOutStateTask`. The power task's entry waits at `0x0802cfc0` on event 0 and
+its task start `0x0807486c` is entered once. So the next probe is the signal side
+of event 0 and what the task start does after its timeout - not another look at
+`0x089d2fa8`, which belongs to the audio task's post.
+
+The older form of this experiment, kept because it still applies to the driver
+entry itself: name the driver entry the boot never reaches: sample the
 first writes the USB stack makes when it powers up (the core-claim write in
 `dev_dwc2.c` and the clock/power gate writes around it) on a body that does
 boot USB (Rockbox 6G), then find that call path's retail counterpart at

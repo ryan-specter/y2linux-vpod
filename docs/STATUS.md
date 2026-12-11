@@ -438,5 +438,5 @@ sampled `0x08389a04` as the power task was reading the audio task. Measured:
 `VPOD_SAMPLE=0x080cccd4` shows the event-4 post with `lr 08389a60`, inside the
 audio task; `VPOD_COUNT_PC=0x0838a4e4` gives one entry with `r0 = 0x0d`, and
 `VPOD_EVENT_TRACE=0x0802cfc0:0x0802cfa8` shows `W id 0x00 from 0x0838a504` with
-no signal in 60 M. The USB gate is event 0, not the audio task's event 4. Full
+no signal for it at the traced signal pc in 60 M (bounded by that instrument). The USB gate is event 0, not the audio task's event 4. Full
 table and disassembly in `docs/RETAIL-CABLE-PATH.md`.

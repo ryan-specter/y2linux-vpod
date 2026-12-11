@@ -234,8 +234,10 @@ tail-calls the task start:
 ```
 
 `VPOD_EVENT_TRACE=0x0802cfc0:0x0802cfa8` shows `event W id 0x00 from 0x0838a504
-x1` and no `S id 0x00` in 60 M instructions: the USB power task waits on event 0
-and nothing signals it in this boot. `VPOD_COUNT_PC=0x0807486c` gives **1**
+x1` and no `S id 0x00` in 60 M instructions: the USB power task waits on event 0,
+and no signal for it appears at the traced signal pc. That is bounded by the
+instrument - a release through another primitive would not show - so the next
+probe is the signal side, not a conclusion that the event is never posted. `VPOD_COUNT_PC=0x0807486c` gives **1**
 entry, so the wait returned once (its timeout) and the task start ran once.
 
 **What this changes.** The USB gate is not "the audio task's event 4 has no
