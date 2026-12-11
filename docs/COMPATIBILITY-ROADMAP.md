@@ -3555,3 +3555,29 @@ poll's two flag bytes have a different writer than either store here. The next
 number is the one that was owed two passes ago and is still owed: `VPOD_WATCH`
 on `0x089d8b1c + 17` and `+ 20` across the array, to name that writer. Nothing
 in the machine has been changed on the strength of an unmeasured root cause.
+
+### `VPOD_WATCH` does not exist on the production machine, so the silence was the instrument
+
+The watch on `0x089d8b2d`/`0x089d8b30` printed nothing at all. The cause is in the
+source, not the guest: `VPOD_WATCH` is parsed only by `classic.c`
+(`watch_load()`, `VPOD_WATCH=0xADDR[,0xADDR...]`, up to eight addresses, logging
+the pc, width and value of every read and write). The production runner that
+boots the retail firmware — `s5l8702.c` and `machine.c` — has no such probe, so
+the variable is **silently ignored** there and a run with it set is identical to
+a run without it.
+
+That is why the value form did not help: no form works on this machine. The
+measured absence of output was therefore an absence of instrument, not of
+accesses, and no conclusion about the poll's flag bytes follows from it.
+
+Stop pc and counts for the repeat runs at `VPOD_MAX_INSNS=900000000`, stdin from
+`/dev/null`, for the record: `st pc=0802dcac` and `stop: instruction limit
+900003202 reached` on the watch run, `900003854`/`pcwatch=2` and
+`900003244`/`pcwatch=1` on the store-site runs — the same pc and the same counts
+as the previous pass.
+
+The next step needs a decision, because a read-watch on the production machine is
+an instrument change, which this pass closed: either add a minimal read/write
+watch to the production runner (same eight-address form as `classic.c`, zero cost
+when unset), or keep the machine unchanged and leave the flag-byte writer
+unmeasured.
