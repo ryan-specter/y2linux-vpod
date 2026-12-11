@@ -58,9 +58,11 @@ teardown=$(grep -c "re-enumerating" "$tmp/err.log" || true)
 summary=$(grep "usb host: .*session summary" "$tmp/err.log" | tail -1 || true)
 delivered=$(printf '%s\n' "$summary" |
     sed -n 's/.*, \([0-9][0-9]*\) setups delivered$/\1/p')
+stalls=$(grep -c "the device stalled the request" "$tmp/err.log" || true)
 
 echo "test-classic-usb: attach $attached, device-descriptor SETUP $setups," \
-     "teardowns $teardown, setups delivered ${delivered:-0}"
+     "teardowns $teardown, setups delivered ${delivered:-0}, " \
+     "stalls $stalls"
 [ -n "$summary" ] && echo "test-classic-usb: $summary"
 
 fail() { echo "FAIL: $*"; grep "usb host:\|usb reg:" "$tmp/err.log" | head -20; exit 1; }
@@ -68,5 +70,10 @@ fail() { echo "FAIL: $*"; grep "usb host:\|usb reg:" "$tmp/err.log" | head -20; 
 [ "$setups" -ge 1 ] || fail "the host never issued GET_DESCRIPTOR(device)"
 [ "$teardown" -eq 0 ] || fail "the guest left the bus ($teardown re-enumerations)"
 [ "${delivered:-0}" -ge 1 ] || fail "the core delivered no setup into guest memory"
+# The stack reads the request and refuses it on purpose: it stalls endpoint 0
+# with no transfer armed, which is a decision, not a driver that missed the
+# request. If this drops to zero the refusal moved and the trace above is stale.
+[ "$stalls" -ge 1 ] || fail "the guest never stalled endpoint 0: the refusal moved"
 
-echo "test-classic-usb: PASS - the retail stack keeps the port up and takes the setup"
+echo "test-classic-usb: PASS - the retail stack keeps the port up, takes the" \
+     "setup, and refuses it with a stall on endpoint 0"

@@ -1825,10 +1825,13 @@ static int hst_wait_in(uint8_t ep)
         } else {
             /* A host does not wait for ever either: after its retries a real
              * one reports the transfer failed. Saying so here is the difference
-             * between "the device refused" and a silent zero. */
-            fprintf(stderr, "usb host: no data stage after %u retries, "
+             * between "the device refused" and a silent zero, and a stall the
+             * guest put on the endpoint is a refusal it made on purpose. */
+            fprintf(stderr, "usb host: %s after %u retries, "
                     "session summary: %u requests issued, %u answered, "
                     "%u setups delivered\n",
+                    dwc2_host_stalled(0) ? "the device stalled the request"
+                                         : "no data stage",
                     hst.retries, hst.requests, hst.answered,
                     dwc2_setups_delivered());
             hst.step = 99;

@@ -392,6 +392,14 @@ static int mem_write(uint32_t off, uint32_t val, int size)
             if (val & EPCTL_EPENA) {
                 d.claimed = 1;
                 d.stalled = 0;
+            } else if (ep == 0 && (val & 0x00200000u) && reg_trace()) {
+                /* Control endpoint 0 stalled with no transfer armed: the
+                 * stack has looked at the request and refused it, which is a
+                 * different state from one that never saw the request. */
+                fprintf(stderr, "usb reg: ep0 %s stalled from pc 0x%08x "
+                        "(setups %u acked %u)\n",
+                        off < EP_OUT_BASE ? "in" : "out", dev_access_pc(),
+                        d.setups_delivered, d.setups_acked);
             }
         }
         if (which == EP_INT) {

@@ -1,3 +1,49 @@
+## 2026-12-11 (last) - the refusal measured: the retail stack reads the request and stalls endpoint 0
+
+**The stack is live and the request reaches it.** With `VPOD_USB_REG_TRACE=2` the
+whole port is 3,106 accesses, and the sequence repeats once per setup:
+
+1. the interrupt routine at `0x0807685c` reads `GINTSTS`, then `DOEPINT0`
+   (`0xb08`) = `0x8` (SETUP) at `0x08076938`, acknowledges it at `0x0807694c`,
+   reads `DOEPTSIZ0` (`0xb10`) = `0x40000008` (8 bytes received) at `0x08076950`,
+   and re-arms endpoint 0 at `0x080e4d74` (`DOEPTSIZ0 0x60080040`,
+   `DOEPDMA0 0x0bee88a0`, `DOEPCTL0 0x88000000`);
+2. `VPOD_PEEK` of that buffer at the end of the run shows `0x8bee88a0 =
+   0x01000680` and `0x8bee88a4 = 0x00400000`, in both the cached and the
+   `0x0b…` mirror: the eight bytes in guest memory are exactly
+   `80 06 00 01 00 00 40 00`, i.e. GET_DESCRIPTOR(device), 64 bytes;
+3. the protocol layer then **stalls endpoint 0 on purpose**: `DOEPCTL0 <- 0x00200000`
+   and `DIEPCTL0 <- 0x00200000` (STALL, no EPENA) at `0x080fd808`, inside the
+   endpoint-stall helper `0x080fd7b0`, whose callers are all in the USB protocol
+   layer at `0x08289xxx`.
+
+So the guest is not deaf and not idle: it takes the setup, it has the bytes, and
+it refuses the request. The host now says exactly that: "the device stalled the
+request after 8 retries, session summary: 1 requests issued, 0 answered, 9 setups
+delivered".
+
+**Correction to the previous entry.** The flag block at `0x08a125d1..d8` is not
+where the decision happens. The interrupt routine does set a byte at
+`0x08a125d3` (`strb r7,[r8]` at `0x08076948`), but a watch on
+`0x08a125d0..0xdf` saw no access at all in a 900 M instruction run and the whole
+block reads zero at the end: the guest writes DRAM through the JIT's direct
+table, so the bus-level watch could not see it, and the block is not the gate
+either way. The gate is the protocol layer's request dispatch: its
+feature-request lookup at `0x0828abb4` answers only requests 0..4
+(`cmp r1,#4` / `bhi` to "return NULL") and the standard dispatcher is the switch
+at `0x0828abf0`; a request with no handler there leaves the endpoint stalled.
+
+**What this changes for the next pass.** The remaining work is not in the core
+model any more. The guest's stack must be given a reason to answer: a
+registered device function (the same service-registration wall this workstream
+has hit before) or the configuration step that installs one. The evidence to
+follow is the standard dispatcher at `0x0828abf0` and the handler object it
+looks up (`[handler + 0x1000] -> [+0x24]`, context at `[usb + 0x90]`).
+
+**Instrument.** `dev_dwc2.c` now logs an endpoint-0 stall with the pc that made
+it (`VPOD_USB_REG_TRACE=1`), because "the stack refused" and "the stack never
+saw the request" looked the same in a run's output before.
+
 ## 2026-12-11 (later) - the acknowledge path traced: the stack takes the setup and builds nothing
 
 **Where the setup goes once the stack has it.** The interrupt routine at
