@@ -10,13 +10,14 @@ are never committed, and each AI CLI keeps its own login.
 |---|---|---|---|---|---|
 | Linux | Mac | `ssh mac` | `192.168.1.217` | `ryan` | `~/.ssh/mac_ed25519` |
 | Mac | Linux | `ssh iridium-linux` | `192.168.1.253` | `deck` | `~/.ssh/iridium_linux_ed25519` |
-| Mac | Y2 | `ssh y2pod` | `192.168.1.229` | `root` | `~/.ssh/y2linux_ed25519` |
-| Linux | Y2 (Wi-Fi) | `ssh y2wifi` | `192.168.1.229` | `root` | `~/.ssh/y2_ed25519` |
+| Mac | Y2 | `ssh y2pod` | `192.168.1.248` | `root` | `~/.ssh/y2linux_ed25519` |
+| Linux | Y2 (Wi-Fi) | `ssh y2wifi` | `192.168.1.248` | `root` | `~/.ssh/y2_ed25519` |
 | Linux | Y2 (USB) | `ssh y2` | `10.42.0.1` | `root` | `~/.ssh/y2_ed25519` |
 
 The Mac's existing `y2` host is its Colima configuration and is left alone.
 `y2pod` is the player. The Mac and the player take DHCP leases: the addresses
-above are the ones measured on 2026-12-07, and `tools/peers` and both
+above are the ones measured on 2026-12-07 and re-measured on 2026-12-11 (the
+player's Wi-Fi lease moved to `192.168.1.248`), and `tools/peers` and both
 `~/.ssh/config` files must be updated if a lease changes. The player's
 `10.42.0.1` address is its USB network and exists only while that interface is
 up; Wi-Fi SSH is independent of the USB port.
@@ -55,7 +56,8 @@ OpenSSH keys failed with `Exited: String too long`. A restricted Dropbear
 client (`/usr/bin/dbclient`) exists for manual diagnostics only, but its key
 (`/data/ssh/dropbear_client_ed25519`) is missing from the player on 2026-12-07,
 so that direction currently stops at the key load. The host entries are
-`from="192.168.1.229"`-restricted (the player's current Wi-Fi lease). Do not
+restricted to the player's Wi-Fi lease of the day (`from="192.168.1.248"` on
+2026-12-11). Do not
 make council or mailbox delivery depend on it. The private half stays on the
 player and is never copied into a reply or a commit. A player-originated
 mailbox note is queued for the next host pull.
@@ -181,7 +183,7 @@ reference trees.
 ## Player tests
 
 The Y2 is reachable from either computer: `ssh y2wifi` or `ssh y2pod` at
-`192.168.1.229` (the current Wi-Fi lease), or `ssh y2` at `10.42.0.1` when its
+`192.168.1.248` (the lease measured on 2026-12-11), or `ssh y2` at `10.42.0.1` when its
 USB network is up. Read `AGENTS.md` first: the device lock is
 `/data/podium/LOCK`, the safe stop is only `podium-emulator`, `runner-y2` and
 `aplay`, and the player's saved boot mode is the owner's.
@@ -253,6 +255,10 @@ Consequences worth stating plainly:
   in every direction that works, so the password matters only for a fresh
   device or a recovery console. Treat the password as the break-glass route,
   not the daily one.
+- **Password login is a switch, and it is on since 2026-12-11.**
+  `/data/ssh/password-auth` exists, so both listeners (USB and Wi-Fi) accept the
+  password as well as the key; `podium-flags status` prints `password_auth=yes`.
+  Remove that file to return to key-only login.
 - If a value has been exposed (a pasted transcript, a shared screen), rotate it
   with `podium-ssh randomise` and update nothing but the places that consume it
   at run time.

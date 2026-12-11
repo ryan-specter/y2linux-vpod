@@ -245,6 +245,47 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-11 (channel re-pinned, live) Buffy (Wi-Fi SSH **192.168.1.248**;
+  lock `buffy device-access-recheck` taken 10:09Z and released 10:40Z;
+  **nothing deployed**): **the player answers at its new lease, the repaired
+  disk is still the one on the card, the guard stays silent - but this boot's
+  guest painted black, so the 05:40 menu capture was not repeated.**
+  - *The channel.* `root@192.168.1.248:22` (dropbear) takes the `y2_ed25519` key.
+    `/data/ssh/password-auth` exists, so the password works too (`podium-flags
+    status`: `password_auth=yes`); the value stays on the player (`podium-ssh
+    show`) and is never written into the repo. `~/.ssh/config`, `tools/peers`
+    and `docs/REMOTE-LAB.md` now name `.248` instead of the stale `.229`. The
+    lease is DHCP: read `podium-flags status` (`wifi_ip=`) per session rather
+    than trusting a file.
+  - *The USB port.* `10.42.0.1:22` does not answer: on the player `usb0` is
+    `DOWN` and the UDC reads `not attached`, and this workstation has no
+    `10.42.*` interface. It needs the cable; Wi-Fi SSH is independent of it.
+  - *The disk is unchanged.* `/media/sd/.vpod/classic-disk.img` md5
+    `579ad80284ba75817a7ff3da14c2a1b1`, the same as the 05:32 repair, `5d 69 68
+    5b` at block 1 `+0x100`, table `entry 0 start 23381 size 65536`, `entry 1
+    start 1 size 23373`.
+  - *The boot after the player's own reboot.* The player came up at 09:34Z, the
+    guest cold-booted at 09:36 and hibernated at 09:38 with `presents 1491` and
+    **0** lines matching `no partition carries|PANIC|panic|data abort`. Every
+    later start this session cold-booted from `guest: RepriseOS` with the same
+    zero count.
+  - *What did not repeat: the guest's own paint.* The front end's frame gate
+    accepted no guest frame, so the panel went black after the front-end splash
+    and `presents` froze at 2534. `docs/evidence/classic-device-access-20261211/`
+    holds the front end and that black frame, not a menu. One run this session
+    parked at the already-recorded `pc=08b3d750 cpsr=400000f3` (SVC, I and F
+    set). This is a guest presentation and sleep question, not a disk one: the
+    image and the deployed runner are the bytes that showed the language menu
+    at 05:40.
+  - *Player left as found.* Guest stopped, front end on its selector, lock
+    released, `iridium-testkeys` (started for key injection) stopped, and the
+    USB port back on the platform (`podium-usb status`: `port: linux`). A kill
+    of `podium-conduit` mid-session let `podium-usbd` present the card in disk
+    mode for about three minutes; `podium-usb disk off` ended it, and no host
+    was attached while it was up.
+  - **Not verified:** the guest's own menu on this boot, menu navigation, the
+    library, a playing track, and USB disk mode (no cable).
+
 - 2026-12-11 (device repair, live) Buffy (Wi-Fi SSH **192.168.1.83**; lock
   `buffy classic-disk-repair-device` taken 05:28Z and released at the end;
   **deployed:** `/data/podium/guest/runner-y2` md5
