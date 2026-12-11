@@ -269,7 +269,7 @@ the model already implements, and none by loosening an assertion:
 | --- | --- | --- |
 | scroll steps | `pos` +2 per step, 4 steps per detent | a step is one wire packet of `WHEEL_PACKET` units and reports two scan counts per unit, so a detent of 4 units is 4 steps of one unit: the test now pins that wire shape (`WHEEL_UNITS=4`, `WHEEL_PACKET=1`) instead of inheriting a front-end default of 8/2 |
 | direct map | page 0 direct even without a mapping | `s5l8702_update_direct()` marks IRAM at 0x2000 direct only on the ARM build, because a host build with `mmap_min_addr` has no mapping there and reads through the backing store; the test now asserts each build's own contract and that `s5l8702_ram_ptr(0x2000)` still returns the bytes |
-| OOCSTAT | `0xe1` | the machine boots with a cable on the connector and the power chip leaves `EXT2ON2R` latched, so the register reads `0xe5`; the four health bits and bit 2 are now asserted separately |
+| OOCSTAT | `0xe1` | the machine boots with a cable on the connector and the power chip leaves `EXT2ON2R` latched, so the register reads `0xe5`; the assertion is now exact, `(oocstat & 0xffu) == 0xe5u` |
 
 ### The boot, with the panic PC observed
 
@@ -428,8 +428,54 @@ replacement, and none is a deletion:
   `0x805` after the refused write.
 - `dummy_direct[0] == 1u` is kept, and a second case now requires `0` when page 0
   is not mapped, so the direct map is pinned in both directions.
-- `oocstat == 0xe1` became `(oocstat & 0xe1) == 0xe1` plus `(oocstat & 0x04) != 0`.
-  It cannot stay `== 0xe1`: the run prints `OOCSTAT 0xe5`, which is `0xe1 | 0x04`,
-  because the harness boots with a cable on the connector and bit 2 (EXT2ON2R)
-  latches. The two assertions pin the four health bits exactly and require the
-  cable bit, which is what the printed value says.
+- `oocstat == 0xe1` became `(oocstat & 0xffu) == 0xe5u`. It cannot stay `== 0xe1`:
+  the run prints `s5l8702: OOCSTAT 0xe5`, which is `0xe1 | 0x04`, because the
+  harness boots with a cable on the connector and bit 2 (EXT2ON2R) latches. An
+  intermediate mask form (`& 0xe1` plus `& 0x04`) was rejected in review: it
+  accepted values the old form rejected and left bits 4-7 free, so it was not at
+  least as strict. The exact form rejects every value the old one rejected.
+
+## Ninth pass: the guard and the exact assertions on the committed tree (2026-12-11)
+
+Clean export of `14aa359` (`git archive HEAD` into an empty directory, no git
+dir, nothing uncommitted applied). `sh firmware/poc/tests/test-s5l8702.sh` exits
+**0**:
+
+```
+s5l8702: guard site=e5911028 slot=0898baec -> pass
+s5l8702: guard site=e5911028 slot=ea000002 -> the slot holds a branch encoding, not a pointer
+s5l8702: guard site=e5911028 slot=eb000002 -> the slot holds a branch encoding, not a pointer
+s5l8702: guard site=e1a0000d slot=0898baec -> the site word is not ldr r1,[r1,#40]
+s5l8702: guard site=e5911028 slot=00000028 -> the slot is not a DRAM address in the guest's range
+s5l8702: OOCSTAT 0xe5
+s5l8702 unit tests: PASS
+```
+
+`VPOD_PC_HIT=0x0817b444 ./tools/test-classic-ui` from the same export exits **0**:
+
+```
+pc hit: 0817b444 fetched insn=e5911028, r0=097150c0 r1=0898baec r2=097150c0 r3=00000000 lr=0826bf5c sp=0dede198
+pc hit: guard passed (site word e5911028, slot 0898baec)
+pc hit: continued at 0817b448
+pc hit: then at 0829149c
+pc hit: then at 082914a0
+cpu: first frame presented at 834250808 instructions
+test-classic-ui: PASS
+```
+
+The guard-passed line precedes the frame-presentation line, and no `fault state`
+line appears.
+
+### Per-assertion verdicts
+
+| assertion | printed value | verdict |
+| --- | --- | --- |
+| guard, good pair | `site=e5911028 slot=0898baec -> pass` | passes; the site word and a DRAM pointer |
+| guard, slot `0xea000002` | `the slot holds a branch encoding, not a pointer` | refused for its own reason |
+| guard, slot `0xeb000002` | `the slot holds a branch encoding, not a pointer` | refused; BL shares bits 27:25 = 101 with B |
+| guard, site word `0xe1a0000d` | `the site word is not ldr r1,[r1,#40]` | refused; the unpatched site word |
+| guard, slot `0x00000028` | `the slot is not a DRAM address in the guest's range` | refused; page 0 IRAM maps but is not DRAM |
+| OOCSTAT | `0xe5` | exact equality `(oocstat & 0xffu) == 0xe5u`; the old `== 0xe1` cannot hold because bit 2 (EXT2ON2R) latches with the cable |
+| direct map | `dummy_direct[0] == 1u` on ARM, `== 0u` when page 0 is not mapped | both directions pinned; the old single case is kept |
+| DFAR | `MRC(DFAR) ee160f00 -> handled=1 r0=3f000000` | exact: DFAR equals the refused address |
+| DFSR | `MRC(DFSR) ee150f00 -> handled=1 r0=00000005`, then `0x805` after the refused write | exact for both directions |
