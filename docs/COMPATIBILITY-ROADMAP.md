@@ -2332,3 +2332,58 @@ release path, and the activation half is the half that never runs. That is the
 shape of a service whose owner task is created but never reaches its publish
 step - which points back at the role-manager loop and its three object lookups,
 not at the device model.
+
+### The indirect-store class, closed by observation
+
+The literal scan could not see a store whose address is computed at run time, so
+the address was watched on the machine instead. A DRAM watch only works with DRAM
+off the direct host mapping - with `VPOD_NO_DIRECT=1` the interpreter calls the
+bus for every access, and the runner's own self-test says so - so the earlier
+zero without it meant nothing.
+
+**Retail, 300 M, `VPOD_NO_DIRECT=1 VPOD_WATCH=0x089d2fa8`, 12 accesses:**
+
+```
+watch rd pc 0x2200019c addr 0x089d2fa8 size 4 -> 0x5000746e at insn 1934400
+watch wr pc 0x22000198 addr 0x089d2fa8 size 4 -> 0x00000000 at insn 1942826
+watch rd pc 0x080cccdc addr 0x089d2fa8 size 4 -> 0x00000000 at insn 4897982
+watch rd pc 0x080cccdc addr 0x089d2fa8 size 4 -> 0x00000000 at insn 4930884
+watch rd pc 0x080ccd0c addr 0x089d2fa8 size 4 -> 0x00000000 at insn 37362126
+watch rd pc 0x080c3264 addr 0x089d2fa8 size 4 -> 0x00000000 at insn 37362211
+watch rd pc 0x08091c40 addr 0x089d2fa8 size 4 -> 0x00000000 at insn 42685889
+watch rd pc 0x080a6c04 addr 0x089d2fa8 size 4 -> 0x00000000 at insn 42688201
+watch rd pc 0x080b0648 addr 0x089d2fa8 size 4 -> 0x00000000 at insn 42688201
+watch rd pc 0x080beb18 addr 0x089d2fa8 size 4 -> 0x00000000 at insn 42688201
+watch rd pc 0x08091c40 addr 0x089d2fa8 size 4 -> 0x00000000 at insn 42691716
+watch rd pc 0x080cccdc addr 0x089d2fa8 size 4 -> 0x00000000 at insn 42976862
+watch range 0x089d2fa8..0x089d2fab: 12 hits
+```
+
+This closes the indirect class for the run, because the watch is not a scan: it
+fires on the final address of every access, whatever instruction or copy loop
+formed it, and it is calibrated by a self-test that proves it counts a store in
+range and stays quiet out of range. Eleven accesses are loads of zero from six
+different readers (`0x080cccdc`, `0x080ccd0c`, `0x080c3264`, `0x08091c40`,
+`0x080a6c04`, `0x080b0648`, `0x080beb18`). There is exactly one write, at
+instruction 1,942,826, by IRAM code at `0x22000198`, and it writes zero - a clear,
+immediately after a load of `0x5000746e` from the same address by `0x2200019c`.
+
+**The un-synthesizable sequence.** The dispatch is
+`0x080cccdc: ldr r3, [pc, ...]` -> `0x080ccce4: ldr r3, [r3]`,
+`mov r2, #17`, `cmp r3, #0`, `beq 0x080ccd04`. Between the load and the branch
+the guest performs no hardware access at all - the watch shows the read at
+`0x080cccdc/0x080ccce4` and nothing else in between - so there is no register,
+interrupt or timing value the model could change to make `r3` non-zero. The only
+honest ways to satisfy it are to write a pointer into guest memory that the guest
+never built, or to intercept the call. Both fabricate guest state, and every
+later use (`+0x10`, `+0x14`) would run against invented memory. A model change
+cannot produce this object.
+
+**The named next target.** The single zero write is IRAM code at `0x22000198`,
+and its source is the 20-byte block copied at `0x22000188`. That block is the
+only place the value could come from, so the next measurement is to disassemble
+`0x22000188..0x220001ac` from a `VPOD_DUMP_MEM` image and name the source field
+it copies. If that source is a boot parameter the model already writes, the fix
+is a model contract after all and this is where it will show. If the source is
+zero in the image itself, the service is data the firmware expects the loader to
+supply and the gate is outside this layer.
