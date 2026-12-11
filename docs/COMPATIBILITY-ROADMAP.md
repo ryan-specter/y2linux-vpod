@@ -3797,3 +3797,41 @@ submit path. `0x0828b25c` writes it only *after* a transfer, and
 `0x08289dc8` writes it to zero. On this evidence `+20` is a field the poll
 reads but the shipped code never fills, so the 31-byte transfer at
 `0x0828b254` cannot be reached and no device-side repair can open it.
+
+### Overturned premise: `0x089d8b1c` is not a 24-byte record array, it holds USB descriptors
+
+The one check that could overturn the report was run: read the shipped image at
+the array, guest to file `- 0x08000000 + 0xAF98`, so `0x089d8b1c` is file
+offset `0x9e3ab4`. The image is 10,719,044 bytes and its last guest address is
+`0x08a2dfac`, so the whole region is loaded content, not `.bss`.
+
+```
+rec0 0x089d8b1c f0x9e3ab4 0200000000000000...  +17=00 +19=00 +20=00
+rec1 0x089d8b34 f0x9e3acc 0400000000000000...  +17=00 +19=00 +20=00
+rec2 0x089d8b4c f0x9e3ae4 8100000000000000...  +17=00 +19=00 +20=00
+rec3 0x089d8b64 f0x9e3afc 8300000000000000...  +17=00 +19=00 +20=00
+rec4 0x089d8b7c f0x9e3b14 09020000000100c0fa0a06000200000040ff001201000200
+rec5 0x089d8b94 f0x9e3b2c 000040ac0500120012010203ff0004040401020304000000
+```
+
+Records 0 to 3 hold the words **2, 4, 0x81, 0x83** and nothing else. From
+record 4 the bytes are a USB descriptor set: `09 02` is a 9-byte configuration
+descriptor, `12 01 00 02` is an 18-byte device descriptor with `bcdUSB 0x0200`,
+and `12 01 02 03` in record 5 is a further descriptor.
+
+So `0x089d8b1c` is **not** the poll's record array. It is USB descriptor and
+enumeration data that happens to sit where the literal pointed. The 24-byte
+stride and the record semantics were an inference built on that literal, and
+they are withdrawn.
+
+The poll's base is `r8`, a **runtime** value read into the loop at
+`0x0828b22c` (`add r6, r8, r0, lsl #3`); nothing in the loop loads a literal for
+it. That is why every scan of `0x089d8b1c` found only readers of unrelated
+data, and why no producer for `+20` appeared: the bytes the poll tests live at
+`r8 + index*24`, wherever `r8` points at that moment, and an earlier probe in
+this file measured `r8 = 0x08a125d3` at a different site.
+
+Consequence: all statements in this file that name `0x089d8b1c + index*24` as
+the poll's record array, and the `+17`/`+19`/`+20` flag-byte story built on it,
+are withdrawn. The next pass must establish `r8` at `0x0828b228` from a run, not
+from a literal.
