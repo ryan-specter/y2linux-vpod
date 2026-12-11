@@ -1815,7 +1815,24 @@ static void usb_host_poll(void)
     case 0:
         if (!dwc2_device_attached())
             return;
-        fprintf(stderr, "usb host: device attached at address %d\n", dwc2_device_address());
+        /* A computer does not address a device it has not reset: the port is
+         * powered, the bus is reset, and only then is the first request issued.
+         * The guest's stack needs the reset event to finish its own init, and a
+         * SETUP that arrives before it makes the stack tear the controller down
+         * (DCTL 0x804 = 2, GINTMSK 0x018 = 0) instead of answering it. */
+        dwc2_host_connect(1);
+        dwc2_host_bus_reset();
+        hst.got = 0;                             /* polls spent after the reset */
+        hst.step = 10;
+        return;
+    case 10:
+        /* Let the guest run its reset path before the first SETUP: a host that
+         * requests a descriptor on the same token as the reset gets an answer
+         * from whatever state the device happened to be in. */
+        if (hst.got++ < 8u)
+            return;
+        fprintf(stderr, "usb host: device attached at address %d, bus reset done\n",
+                dwc2_device_address());
         hst_send(0x80, 6, 0x0100, 0, 64);        /* GET_DESCRIPTOR(device) */
         hst.step = 1;
         return;
@@ -3220,10 +3237,13 @@ static unsigned otg_trace_lines;
 
 static void otg_trace(const char *what, uint32_t off, uint32_t val)
 {
-    if (!otg_trace_on() || off >= 0x1000u || otg_trace_lines >= 900u)
+    /* The guest's own pc is stamped on every line: a register read that a task
+     * repeats for ever is identifiable from the code that reads it, and no
+     * amount of summary counters says which loop is spinning. */
+    if (!otg_trace_on() || off >= 0x1000u || otg_trace_lines >= 4000u)
         return;
     otg_trace_lines++;
-    fprintf(stderr, "otg %s %03x = %08x\n", what, off, val);
+    fprintf(stderr, "otg %s %03x = %08x pc %08x\n", what, off, val, dev_access_pc());
 }
 
 

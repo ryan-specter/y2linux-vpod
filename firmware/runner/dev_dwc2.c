@@ -506,7 +506,7 @@ static int dma_enabled(void)
 static int dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
                         unsigned len)
 {
-    uint32_t tsiz, pkts;
+    uint32_t tsiz, pkts, sups;
 
     ep &= 0x7fu;
     if (!dma_enabled() || ep >= DWC2_EP_MAX || !d.oep[ep][EPI_DMA]) {
@@ -535,9 +535,18 @@ static int dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
     }
     tsiz = d.oep[ep][EPI_TSIZ];
     pkts = (tsiz >> 19) & 0x3ff;
+    /* SUPCNT (bits 30:29) is how many setup packets this endpoint may still
+     * accept, and the core takes one off as each arrives. A driver reads it
+     * back to decide whether the endpoint still has room for the setup stage;
+     * a count that never falls says the setup it just completed never
+     * happened, and this guest's stack answers that by shutting the controller
+     * down (DCTL 0x804 = 0x00000002, GINTMSK 0x018 = 0). */
+    sups = (tsiz >> 29) & 3u;
     if (pkts)
         pkts--;
-    d.oep[ep][EPI_TSIZ] = (tsiz & (3u << 29)) | (pkts << 19) | ((uint32_t)len & 0x7ffffu);
+    if (psts == PKTSTS_SETUP && sups)
+        sups--;
+    d.oep[ep][EPI_TSIZ] = (sups << 29) | (pkts << 19) | ((uint32_t)len & 0x7ffffu);
     d.oep[ep][EPI_INT] |= (psts == PKTSTS_SETUP) ? EPINT_SETUP : EPINT_XFERCOMP;
     d.oep[ep][EPI_CTL] &= ~EPCTL_EPENA;
     set_int(GINT_OEPINT);

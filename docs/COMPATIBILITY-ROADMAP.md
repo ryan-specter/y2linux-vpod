@@ -115,6 +115,52 @@ leaves the guest's buffer untouched, installs a master, and gets the same
 SETUP into guest memory at 0x08100000 plus 18 bytes back through
 `dwc2_host_in_take(0x80, ...)`. It fails on the pre-fix core.
 
+**The guest answers the first SETUP by taking the controller down (2026-12-11,
+later the same day).** With the DMA master in place the SETUP reaches the
+guest's buffer, and the guest's own driver is then visible instruction by
+instruction. `VPOD_OTG_TRACE=1` now stamps the guest pc on every core access, so
+each write below is attributed to the code that made it:
+
+```
+otg wr b10 = 60080040 pc 080e4d7c      ; DOEPTSIZ0: SUPCNT 3, 64 bytes
+otg wr b14 = 0dee88a0 pc 080e4d8c      ; DOEPDMA0
+otg wr b00 = 88000000 pc 080e4d98      ; DOEPCTL0: EPENA|CNAK
+otg wr 014 = 00002000 pc 080fc368      ; GINTSTS: clear bit 13 -- the event it got
+otg wr 014 = 00000000 pc 080fc370
+otg wr 804 = 00000002 pc 080fd470      ; DCTL: soft disconnect -- the stack leaves
+otg wr 018 = 00000000 pc 080fd4b8      ; GINTMSK: 0 -- every source masked
+```
+
+Its poll loop reads `GOTGINT` (0x004) at pc `0x080fc2fc` and `GINTSTS` (0x014) at
+`0x080fc30c`; before the SETUP every read is `0x00081000`, and the one read after
+it is `0x00083000`. The driver's own snapshot mask, loaded from `0x08107324`, is
+`0x5320e45f`: it carries bit 13 (0x2000) and bit 6 (0x40), and it does **not**
+carry bit 12 (0x1000, the model's USBRST) or bit 19 (0x80000, the model's
+OEPINT). So the two bits this core has been raising for the whole boot are
+invisible to it, the single bit it does act on arrives once per connect, and its
+answer to that bit is to clear it and disconnect.
+
+Two changes from this pass, both kept:
+
+- The host now drives the bus the way a computer does: `dwc2_host_connect(1)`
+  and `dwc2_host_bus_reset()` before the first request, eight polls of slack for
+  the guest's reset path, and only then `GET_DESCRIPTOR`. The SETUP no longer
+  races the reset event.
+- `DOEPTSIZ0` SUPCNT (bits 30:29) now falls by one for every setup packet the
+  core delivers, which is what the hardware does and what a driver reads back to
+  know the setup stage completed. `test-dwc2.c` asserts 3 -> 2 on the same
+  transfer that proves the DMA delivery.
+
+What is still missing is the event the guest needs after the setup stage. It
+acts on bit 13 and on bit 6; the model raises bit 13 only at connect and at a
+bus reset, never when a setup completes. Until the core raises the bit this
+driver watches for a completed setup, it will keep clearing it and leaving the
+port. No descriptor bytes came back, so **0 of 11 host requests answered**, and
+there are still no mass-storage byte counts. `dwc2_setups_delivered()` also
+reads 0 at the wait diagnostic even though the guest's status word changes at
+the token, so the evidence for arrival is the `GINTSTS` change, not that
+counter; that counter is the next thing to make honest.
+
 **What this means for the mission.** The wall is no longer "the guest never
 starts its USB stack"; it is "the harness has no computer to start it". The next
 step is a host attach that drives `dwc2_host_control()` through

@@ -365,6 +365,14 @@ int main(int argc, char **argv) {
         dwc2_host_send_setup(setup);
         assert(dwc2_setups_delivered() == 1);
         assert(memcmp(buf, setup, 8) == 0);
+        /* SUPCNT (DOEPTSIZ0 bits 30:29) falls by one per setup packet, as the
+         * core takes it: armed with three, it reads two after one arrived, and
+         * a count that never moves is a driver's reason to abandon the port. */
+        {
+            uint32_t tsiz = 0;
+            assert(s5l8702_mem_read(0x38400b10u, 4, &tsiz) == 0);
+            assert((tsiz & 0x60000000u) == 0x40000000u);
+        }
 
         /* The guest answers with its own descriptor bytes on EP0 IN. */
         memset(buf + 0x100, 0, 18);
