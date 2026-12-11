@@ -1,3 +1,8 @@
+/* Copyright (c) spirk0.
+ * Derived from native-runner in retailos-y1 (GPL-2.0):
+ *   https://github.com/spirk0/retailos-y1
+ * This file remains GPL-2.0. See the repository LICENSE and
+ * licenses/THIRD-PARTY.md. */
 /* ARM interpreter for the guest (ARMv5TE, ARM and Thumb state). See interp.h.
  *
  * Speed matters here: the runner interprets every IRQ handler and every

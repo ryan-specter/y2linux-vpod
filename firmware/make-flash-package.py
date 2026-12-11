@@ -1040,6 +1040,15 @@ def main() -> int:
         pub_key = Path(__file__).resolve().parent / "iridium-release.pub"
         if pub_key.is_file():
             inst.put(stage, "usr/share/podium/iridium-release.pub", pub_key.read_bytes(), 0o644)
+        # The image redistributes GPL code (the retailos-y1-derived runner,
+        # the kernel, Rockbox), so the licence texts travel with it:
+        # GPL-2.0 requires the license and attribution to accompany the
+        # binaries. The selector's About page points at these files.
+        for doc in ("LICENSE", "NOTICE"):
+            doc_src = HERE.parent / doc
+            if doc_src.is_file():
+                inst.put(stage, f"usr/share/podium/{doc}",
+                         doc_src.read_bytes(), 0o644)
         # A public package carries nobody's key, and a sealed one has no SSH to
         # use it with.
         if not args.no_owner_key and remote_ok:
