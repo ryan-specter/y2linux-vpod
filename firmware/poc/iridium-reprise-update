@@ -173,11 +173,11 @@ def image_clear(image: Path, folder: str) -> None:
         mtools("mdel", "-i", base, f"::{folder}/{name}")
 
 
-def image_copy_in(image: Path, folder: str, source: Path, keep: bool = False) -> None:
-    """Copy one host file into an image folder; `keep` keeps an older file."""
+def image_copy_in(image: Path, folder: str, source: Path) -> None:
+    """Copy one host file into an image folder, replacing an older copy."""
     base = f"{image}@@{fat_offset(image)}"
     mtools("mmd", "-i", base, f"::{folder}", want=False)
-    mtools("mcopy", "-i", base, *( ["-o"] if keep else [] ), str(source), f"::{folder}/")
+    mtools("mcopy", "-o", "-i", base, str(source), f"::{folder}/")
 
 
 def image_copy_within(image: Path, source: str, target: str, name: str) -> None:
@@ -218,6 +218,8 @@ def image_install(image: Path, rvx_dir: Path, tag: str | None) -> int:
         image_clear(image, folder)
     for name in image_entries(image, "/Reprise/Extensions"):
         image_copy_within(image, "/Reprise/Extensions", "/Reprise/Extensions.old", name)
+    if "reprise-version" in image_entries(image, "/Reprise"):
+        image_copy_within(image, "/Reprise", "/Reprise/Extensions.old", "reprise-version")
 
     mtools("mmd", "-i", base, "::/Reprise/Extensions", want=False)
     try:
@@ -231,7 +233,7 @@ def image_install(image: Path, rvx_dir: Path, tag: str | None) -> int:
         # rollback folder that was just taken from them.
         shipped = {rvx.name for rvx in files}
         for name in image_entries(image, "/Reprise/Extensions.old"):
-            if name in shipped:
+            if name in shipped or name == "reprise-version":
                 continue
             image_copy_within(image, "/Reprise/Extensions.old", "/Reprise/Extensions", name)
             if image_hash(image, "/Reprise/Extensions", name) != \
@@ -240,7 +242,7 @@ def image_install(image: Path, rvx_dir: Path, tag: str | None) -> int:
         if tag:
             marker = Path(tempfile.mkdtemp(prefix="reprise-tag-")) / "reprise-version"
             marker.write_text(tag + "\n")
-            image_copy_in(image, "/Reprise", marker, keep=True)
+            image_copy_in(image, "/Reprise", marker)
             marker.unlink()
     except OSError as exc:
         image_clear(image, "/Reprise/Extensions")
@@ -263,7 +265,16 @@ def image_rollback(image: Path) -> int:
     for name in old:
         image_copy_within(image, "/Reprise/Extensions.old", "/Reprise/Extensions", name)
     image_clear(image, "/Reprise/Extensions.failed")
-    return len(image_entries(image, "/Reprise/Extensions"))
+    base = f"{image}@@{fat_offset(image)}"
+    if "reprise-version" in image_entries(image, "/Reprise/Extensions"):
+        image_copy_within(image, "/Reprise/Extensions", "/Reprise", "reprise-version")
+        # The tag describes the set; it does not belong in the folder the guest
+        # scans for extensions.
+        mtools("mdel", "-i", base, "::/Reprise/Extensions/reprise-version", want=False)
+    else:
+        mtools("mdel", "-i", base, "::/Reprise/reprise-version", want=False)
+    return len([name for name in image_entries(image, "/Reprise/Extensions")
+                if name.endswith(".rvx")])
 
 
 def mounted(image: Path):
@@ -350,6 +361,12 @@ def rollback(volume: Path) -> int:
         target.rename(spare)
     old.rename(target)
     shutil.rmtree(spare, ignore_errors=True)
+    # The tag describes the set, so rolling the set back rolls the tag back too.
+    marker = root / "reprise-version"
+    if (target / "reprise-version").is_file():
+        shutil.copyfile(target / "reprise-version", marker)
+    else:
+        marker.unlink(missing_ok=True)
     return len(list(target.glob("*.rvx")))
 
 

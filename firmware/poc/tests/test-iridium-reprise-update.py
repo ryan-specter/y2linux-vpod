@@ -127,6 +127,8 @@ def main() -> int:
         live = sorted(p.name for p in (volume / "Reprise" / "Extensions").glob("*.rvx"))
         if live != ["previous.rvx", "vendor.rvx"]:
             fail(f"after rollback the live set is {live}, expected the previous two")
+        if (volume / "Reprise" / "reprise-version").exists():
+            fail("the release tag survived a rollback to a set that had none")
 
         # The RepriseOS row asks for an update by writing this file into its own
         # extension folder; the Iridium side reads it on the next start.
@@ -175,8 +177,8 @@ def main() -> int:
             if tool.image_hash(image, "/Reprise/Extensions.old", "homebrew.rvx") != \
                     hashlib.sha256(b"H" * 200).hexdigest():
                 fail("the rollback folder does not hold the set that was live before")
-            marker = image.read_bytes()  # the tag that was installed stays readable
-            if b"v9.9.10" not in marker:
+            base = f"{image}@@{tool.fat_offset(image)}"
+            if tool.mtools("mtype", "-i", base, "::/Reprise/reprise-version").strip() != b"v9.9.10":
                 fail("the image does not carry the release tag it was given")
             if tool.image_rollback(image) != 2:
                 fail("the image rollback did not return the previous two extensions")
@@ -186,6 +188,9 @@ def main() -> int:
             if tool.image_hash(image, "/Reprise/Extensions", "homebrew.rvx") != \
                     hashlib.sha256(b"H" * 200).hexdigest():
                 fail("the rolled-back file does not hash to the released one")
+            base = f"{image}@@{tool.fat_offset(image)}"
+            if tool.mtools("mtype", "-i", base, "::/Reprise/reprise-version").strip() != b"v9.9.9":
+                fail("the image tag did not roll back with the set")
         else:
             print("skip: mkfs.vfat or mtools is not here, image round trip not run")
 
