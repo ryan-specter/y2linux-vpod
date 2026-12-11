@@ -576,18 +576,34 @@ VPOD_SAMPLE=0x08060bb8,0x08060bd4,0x08060be4,0x08060c00,0x08060bf0,0x08060c18@0
 manager never runs its post-wait path or its polling loop, and the OTG window
 stays at 0 accesses for a reason one wait away.
 
-The only signal of that id is not this waiter's:
+`VPOD_EVENT_TRACE` now records the task a call is for as well as its id - op 0x14
+takes the target in r0 and 0 means "the caller", so a non-zero value is a real
+task id, while a wait always carries the waiter's own id from its control block
+at +0x20. One 60 M run, with the targets measured:
 
 ```
-event W id 0x3c from 0x08060bb8 x1     (the role manager's wait, insn 4,913,462)
-event S id 0x3c from 0x0838a4a8 x1     (the only signal, insn 7,290,096)
+event W id 0x3c task 0x13 from 0x08060bb8 x1    (the role manager, insn 4,913,462)
+event S id 0x3c task 0x00 from 0x0838a4a8 x1    (the only signal, insn 7,290,096)
 ```
 
-`0x0838a49c` is `mov r1,#60; mov r0,#0; bl 0x0802cfb0`, inside task 8
-(`0x0838a47c`) - `signal(task 0, event 60)`, a task flagging itself. The equal ids
-are a numbering coincidence, not a producer meeting a consumer. The next probe is
-which task is meant to signal the role manager's event 60 and what device state
-it acts on.
+**The waiter is task 0x13** - the role manager's own kernel id - and the
+end-of-run dump has `slot 60 (0x3c) = 0x00000013` in the event table at
+`0x08a2c760`, so it is armed and still blocked. **The only signal of that id
+targets 0x00**, "the caller itself", so it sets bit 2 of its own control block
+and never touches 0x13. It is not a race (7,290,096 is 2.38 M instructions after
+the wait arms), it cannot be a different event slot (op 0x14 never writes the
+event table), and the slot is sticky rather than level (it still holds 0x13).
 
-The mount/read check is **not** added, no enumeration or mount is claimed, and no
-guest state is set from the harness.
+The cross-task release does exist in the handler: with a target other than 0 it
+unlinks that task, clears bit 2 and pushes it back on the ready list at
+`0x22000e48`-`0x22000e5c`. **Nothing calls it that way.** The signal thunk
+`0x0802cfb0` has 21 `bl` sites in DRAM and every one sets `r0 = 0` first; in the
+run every signal id - 0x01, 0x0a, 0x32, 0x3c, 0x64, 0x7d0 - carries `task 0x00`,
+and the count of signals targeting 0x13 is **0**.
+
+So the USB investigation closes as a measured negative: only
+`signal(task 0x13, event 0x3c)` would move the role manager, no such call exists
+in DRAM or either IRAM half, and typing it in from the harness would be hand-set
+guest state. The mount/read check is **not** added, no enumeration or mount is
+claimed, and no guest state is set from the harness. The next open item is the
+frame content pipeline.
