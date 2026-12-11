@@ -1433,7 +1433,11 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
             break;
         }
         if (max_insns && insns >= max_insns) {
-            fprintf(stderr, "stop: instruction limit %llu reached\n", (unsigned long long)insns);
+            /* The periodic status line is the only other place this counter is
+             * printed, so a hit late in the run was invisible: the last status
+             * tick can be 150 M instructions before the limit. */
+            fprintf(stderr, "stop: instruction limit %llu reached, pcwatch=%llu\n",
+                    (unsigned long long)insns, (unsigned long long)interp_pc_hit_count());
             break;
         }
     }

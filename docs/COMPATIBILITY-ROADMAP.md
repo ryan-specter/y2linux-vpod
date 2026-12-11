@@ -3389,3 +3389,31 @@ delivery, where the poll and its two flag bytes live.
 The stop reason is stable across runs (`900001978` and `900003577` and
 `900003699` instructions on three runs, always the limit, always after the
 command block).
+
+### The watch counter's final value was never printed, and the read is entered exactly once
+
+`pcwatch` appeared only in the periodic status line, which prints every two
+seconds of guest time. The last one lands around 750 M instructions, so a hit in
+the last 150 M was invisible and every per-address count read `0`. The stop line
+now carries the counter too:
+
+```
+stop: instruction limit 900002124 reached, pcwatch=1        (VPOD_PC_HIT=0x081566c0)
+```
+
+That is the measurement the earlier passes could not take: the mass-storage
+loop's read entry `0x081566c0` is entered **exactly once** in a 900 M run, so it
+never comes back. Six separate runs, one address each, all reached the command
+block (`xfer: ep2 out 31 bytes -> 0x0bef4960` exactly once per run), so the
+budget is reproducible at that point and the `ep2` refusal remains a single
+early attempt.
+
+What this rules out and what it leaves:
+
+- **"deferred-work path never runs" is out**: the interrupt routine, the poll
+  entry and the read entry are all in the run's reachable set.
+- **"poll never runs again after the first entry"** cannot be settled by this
+  counter alone, because a hit count of one at `0x081566c0` is the *caller*, and
+  the poll's own count has not been read from a stop line yet. That is the next
+  single number to take: `VPOD_PC_HIT=0x0828b240` and read `pcwatch` on the stop
+  line, with `0x0828b238` in a separate run.
