@@ -2387,3 +2387,55 @@ it copies. If that source is a boot parameter the model already writes, the fix
 is a model contract after all and this is where it will show. If the source is
 zero in the image itself, the service is data the firmware expects the loader to
 supply and the gate is outside this layer.
+
+### Final verdict: the zero at 0x089d2fa8 is the firmware's own image copy
+
+The fill is not an initialization of one field. It is a bulk 32-byte block copy,
+and the slot is inside the copied block.
+
+**The routine.** IRAM `0x22000188` is
+`22000188: subs r2, r2, #32` / `2200018c: push {r4, lr}` / `22000194: ldmcs r1!, {r3, r4, ip, lr}` /
+`22000198: stmiacs r0!, {r3, r4, ip, lr}` / `220001a4: subscs r2, r2, #32` /
+`220001a8: bcs 0x22000194` - a 32-byte-per-iteration memory move. The store the
+watch caught at instruction 1,942,826 is the `stmia` in that loop.
+
+**Its registers at that moment**, read with `VPOD_NO_DIRECT=1 VPOD_SAMPLE=0x22000198@1942790`:
+
+```
+sample pc 0x22000198 insn 1942790 r0 089d2ee0 r1 089dde88 r2 000453e0 r3 4c4b4a49 lr 00000000
+sample pc 0x22000198 insn 1942796 r0 089d2f00 r1 089ddea8 r2 000453c0 r3 00000000 lr 089b0f57
+sample pc 0x22000198 insn 1942802 r0 089d2f20 r1 089ddec8 r2 000453a0 r3 00000000
+sample pc 0x22000198 insn 1942808 r0 089d2f40 r1 089ddee8 r2 00045380 r3 00000000
+```
+
+So the move is `0x089dde88 -> 0x089d2ee0`, `0x453e0` = 283,616 bytes, and it ends
+at `0x089d2ee0 + 0x453e0 = 0x08a182c0` - exactly the end of the loaded OS image.
+`0x089d2fa8` is `0xc8` bytes into the destination (`0x089d2ee0 + 0xc8`), which is
+the seventh 32-byte block, matching the store at instruction 1,942,826
+(`0x2200019c` load, `0x22000198` store, five instructions per block).
+
+**Its provenance.** The block is copied out of DRAM into the image's own address
+range by the firmware itself, at instruction 1.94 M, before any service starts.
+The source word that lands at the slot is zero in that block, and the destination
+is zero at the end of a 300 M run (dump word `0x089d2fa8 = 0`). Nothing else ever
+writes the address: the same watch recorded 12 accesses in 300 M, of which this
+one store is the only write.
+
+**Why no model input reaches it.** The value is produced by a register-to-register
+block move between two DRAM addresses that the firmware chooses. A store in that
+loop is invisible to the model by construction: `VPOD_NO_DIRECT=1` puts the store
+on the bus, but the address and the data both come from guest registers the guest
+loaded from guest memory. There is no device register, interrupt line, timing
+window or bus response between `0x22000194: ldmcs r1!` and `0x22000198: stmiacs
+r0!`. The only thing the layer could do is change the DRAM contents of a block
+the guest copies into itself - that is fabricating guest memory, not modelling a
+device, and it would put a pointer in a table the firmware never filled.
+
+**Next target.** The value is zero in the image's own copied block, so the
+service table entry is unpopulated in the shipped data. The next target is
+therefore not in the layer: it is to find which firmware module publishes into
+that table (the four initialisers that fill its neighbours are
+`0x0838a2e8`, `0x082db5f0`, `0x0804d9cc` and the stub at `0x0838a4e0`) and
+whether this image expects one more module from its firmware partition. That is
+a boot-content question for the delivered image, and no model change can stand in
+for it.
