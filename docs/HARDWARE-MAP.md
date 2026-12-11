@@ -39,7 +39,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x38900000` | video compositor | layer descriptors in DRAM, panel push (Classic SoC; the 5.5G guest draws through the BCM2722 instead, docs/RENDERING-PATHS.md) | doc | `0x38900000` in `docs/SYSTEM-MODEL.md` |
 | `0x38C00000` | AES engine | AES-128-CBC for IMG1 firmware containers, family GID key | doc | `0x38C00000` in `docs/CLASSIC-6G.md` |
 | `0x3C000000` | interrupt controller | SoC IRQ controller | doc | `0x3C000000` in `docs/SYSTEM-MODEL.md` |
-| `0x3C100000` | RNG | random number generator | doc | `0x3C100000` in `docs/SYSTEM-MODEL.md` |
+| `0x3C100000` | RNG | random number generator | code | `RNG_BASE` in `firmware/runner/classic.c` |
 | `0x3C200000` | click wheel | position, touch, mask and mode registers | doc | `0x3C200000` in `docs/SYSTEM-MODEL.md` |
 | `0xC5000000` | USB OTG block | ChipIdea/ARC device controller of the PP502x, modelled register by register | code | `ARC/ChipIdea, at 0xC5000000, IRQ 20` in `firmware/runner/dev_arc.c` |
 | `0xC5000140` | USBCMD | operational command register (RUN 0x1, CTRL_RESET 0x2) | code | `R_USBSTS` in `firmware/runner/dev_arc.c` |

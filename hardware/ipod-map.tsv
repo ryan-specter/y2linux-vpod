@@ -23,7 +23,7 @@ mmio-0x38400000-I2S	mmio	0x38400000	I2S	DMA-fed audio FIFO to the codec	docs/SYS
 mmio-0x38900000-video-compositor	mmio	0x38900000	video compositor	layer descriptors in DRAM, panel push (Classic SoC; the 5.5G guest draws through the BCM2722 instead, docs/RENDERING-PATHS.md)	docs/SYSTEM-MODEL.md	0x38900000	doc
 mmio-0x38C00000-AES-engine	mmio	0x38C00000	AES engine	AES-128-CBC for IMG1 firmware containers, family GID key	docs/CLASSIC-6G.md	0x38C00000	doc
 mmio-0x3C000000-interrupt-controller	mmio	0x3C000000	interrupt controller	SoC IRQ controller	docs/SYSTEM-MODEL.md	0x3C000000	doc
-mmio-0x3C100000-RNG	mmio	0x3C100000	RNG	random number generator	docs/SYSTEM-MODEL.md	0x3C100000	doc
+mmio-0x3C100000-RNG	mmio	0x3C100000	RNG	random number generator	firmware/runner/classic.c	RNG_BASE	code
 mmio-0x3C200000-click-wheel	mmio	0x3C200000	click wheel	position, touch, mask and mode registers	docs/SYSTEM-MODEL.md	0x3C200000	doc
 mmio-0xC5000000-USB-OTG-block	mmio	0xC5000000	USB OTG block	ChipIdea/ARC device controller of the PP502x, modelled register by register	firmware/runner/dev_arc.c	ARC/ChipIdea, at 0xC5000000, IRQ 20	code
 irq-20-USB-OTG-interrupt	irq	20	USB OTG interrupt	level-triggered controller IRQ raised from USBSTS/USBINTR and OTGSC bits	firmware/runner/dev_arc.c	intc_set_irq(IRQ_USB	code

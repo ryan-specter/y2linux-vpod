@@ -3841,6 +3841,7 @@ static int is_device(uint32_t a)
            (a >= DMAC0_BASE && a < DMAC0_BASE + DMAC_SIZE) ||
            (a >= DMAC1_BASE && a < DMAC1_BASE + DMAC_SIZE) ||
            (a >= DWC2_BASE && a < DWC2_BASE + DWC2_SIZE) ||
+           (a >= RNG_BASE && a < RNG_BASE + 0x1000) ||
            (a >= LCD_BASE && a < LCD_BASE + 0x1000) ||
            (a >= LCD_WIN_BASE && a < LCD_WIN_BASE + LCD_WIN_SIZE) ||
            (a >= CLK_BASE && a < CLK_BASE + 0x1000) ||

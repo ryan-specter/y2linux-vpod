@@ -2609,3 +2609,36 @@ on their own.
 is enabled, because a check that asserts it must not depend on `VPOD_UNSERVED_TRACE`.
 Measured with the final build: self-test `printed 5` and its assertion `ok`, the
 documented retail run `printed 0` at 20 M. The two cases are distinguishable.
+
+### Full budget: the RNG window was unmodelled, and that is all
+
+The 20 M shortcut understated the instrument. At the documented budget the
+retail body does reach a window the model did not answer:
+
+```
+$ VPOD_NO_DIRECT=1 VPOD_UNSERVED_TRACE=1 ... --max-insns 300000000 --seconds 7200
+unserved trace: printed 85, dropped 0
+unserved rd pc 0x08364300 addr 0x3c100000 size 4 -> 0x3c100000
+unserved rd pc 0x0836430c addr 0x3c100004 size 4 -> 0xb26645ac
+...
+host requests answered 0 of 11
+```
+
+All 85 are the RNG at `0x3C100000`: 42 reads of `+0` from `0x08364300`, 43 reads
+of `+4` from `0x0836430c`. The value returned for `+0` was the address itself,
+which is the echo fallback, so `bus_read` was not routing the window to
+`dev_read` even though `dev_read` models the RNG. The cause was one line:
+`is_device()` listed every modelled peripheral except `RNG_BASE`, and `bus_read`
+uses `is_device()` to choose the device path.
+
+`is_device()` now includes `RNG_BASE .. RNG_BASE+0x1000`, and the same run
+prints `unserved trace: printed 0, dropped 0`. So the full budget reaches no
+unmodelled window, and the guest still makes `usb window accesses 0` and
+`host requests answered 0 of 11`.
+
+Facts about the artifact itself, read from it: `qemu/E.img` declares a type
+`0x3f` partition at LBA 63 of 16384 sectors (8 MiB) and a type `0x0c` volume at
+LBA 187048 of 524288 sectors. The retail body is `0xa23d00` bytes and carries no
+CFW payload. Nothing in the boot path reads the firmware partition before the
+gate: the guest issues 11 ATA commands and none of them is an LBA-63 read, so
+that partition is not the missing service table either.
