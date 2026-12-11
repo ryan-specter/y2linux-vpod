@@ -1771,9 +1771,12 @@ static struct {
     uint16_t total;             /* configuration descriptor wTotalLength */
     uint16_t block;             /* READ CAPACITY block size, from the guest */
     uint32_t tag;
-    unsigned requests;          /* SETUP packets this host issued */
+    unsigned requests;          /* requests this host issued, one per step */
     unsigned answered;          /* requests that returned bytes or status */
+    unsigned retries;           /* SETUP tokens re-issued after a timeout */
+    unsigned wait;              /* polls spent waiting for the last one */
     unsigned reenum;            /* times the guest left the bus and came back */
+    uint8_t  last[8];           /* the SETUP of the request in flight */
 } hst;
 
 /* Log one SETUP the way a bus monitor shows it: direction, request, value,
@@ -1783,6 +1786,8 @@ static void hst_send(uint8_t type, uint8_t req, uint16_t val, uint16_t idx, uint
     uint8_t s[8] = { type, req, (uint8_t)val, (uint8_t)(val >> 8),
                      (uint8_t)idx, (uint8_t)(idx >> 8), (uint8_t)len, (uint8_t)(len >> 8) };
     fprintf(stderr, "usb host: SETUP %02x %02x %04x %04x %04x\n", type, req, val, idx, len);
+    memcpy(hst.last, s, sizeof s);
+    hst.wait = 0;
     dwc2_host_send_setup(s);
     hst.requests++;
 }
@@ -1801,6 +1806,33 @@ static void hst_cbw(const uint8_t cdb[10], uint32_t len, int dir_in)
     cbw[14] = 10;
     memcpy(cbw + 15, cdb, 10);
     dwc2_host_send_out(0x02, cbw, sizeof cbw);
+}
+
+/* 1 when the guest has queued data for this endpoint. A control transfer that
+ * is still waiting is re-issued: a device NAKs a SETUP it is not ready for yet,
+ * and a real host retries the token on its timeout instead of waiting for ever.
+ * A bulk wait is not retried, because re-issuing a command block would re-run
+ * the command; those steps report what they are waiting for instead. */
+static int hst_wait_in(uint8_t ep)
+{
+    if (dwc2_host_in_pending(ep))
+        return 1;
+    if (ep == 0x80u && ++hst.wait >= 40u) {
+        hst.wait = 0;
+        if (hst.retries < 8u) {
+            hst.retries++;
+            dwc2_host_send_setup(hst.last);
+        } else {
+            /* A host does not wait for ever either: after its retries a real
+             * one reports the transfer failed. Saying so here is the difference
+             * between "the device refused" and a silent zero. */
+            fprintf(stderr, "usb host: no data stage after %u retries, "
+                    "session summary: %u requests issued, %u answered\n",
+                    hst.retries, hst.requests, hst.answered);
+            hst.step = 99;
+        }
+    }
+    return 0;
 }
 
 /* Run one step of the host's side of the cable. Called from the frame poll, so
@@ -1872,7 +1904,7 @@ static void usb_host_poll(void)
             hst.step = 0;
             return;
         }
-        if (!dwc2_host_in_pending(0x80)) {
+        if (!hst_wait_in(0x80)) {
             /* Say what the endpoint looks like while the guest has not yet
              * queued the data stage: a silent wait cannot tell "the guest never
              * armed EP0" from "it armed it and the core owes us the copy". */
@@ -1900,7 +1932,7 @@ static void usb_host_poll(void)
         hst.step = 3;
         return;
     case 3:
-        if (!dwc2_host_in_pending(0x80))
+        if (!hst_wait_in(0x80))
             return;
         hst.got = 0;
         dwc2_host_in_take(0x80, hst.buf, sizeof hst.buf, &hst.got);
@@ -1914,7 +1946,7 @@ static void usb_host_poll(void)
         return;
     case 4: {
         uint32_t i;
-        if (!dwc2_host_in_pending(0x80))
+        if (!hst_wait_in(0x80))
             return;
         hst.got = 0;
         dwc2_host_in_take(0x80, hst.buf, sizeof hst.buf, &hst.got);
@@ -1986,8 +2018,8 @@ static void usb_host_poll(void)
             hst.got = 0;
             dwc2_host_in_take(0x81, hst.buf, sizeof hst.buf, &hst.got);
         }
-        fprintf(stderr, "usb host: session summary: %u requests issued, %u answered\n",
-                hst.requests, hst.answered);
+        fprintf(stderr, "usb host: session summary: %u requests issued, %u answered, "
+                "%u retried\n", hst.requests, hst.answered, hst.retries);
         hst.step = 99;
         return;
     default:
@@ -3410,6 +3442,17 @@ static int dev_read32_hw(uint32_t a, uint32_t *out) {
     if (a - UPHY_BASE < UPHY_SIZE) {
         uint32_t o = (a - UPHY_BASE) / 4u;
         *out = (o < sizeof s5l.uphy / 4u) ? s5l.uphy[o] : 0;
+        /* +0x28 bit 0 is the PHY's own report that VBUS is on the port. The
+         * guest's USB stack asks for it by name at 0x08364b9c (`ldr r0,[r0,#0x28]`
+         * / `and r0,r0,#1`) as the second half of "the session is valid", the
+         * first being GOTGCTL's B-session-valid bit; the machine held this word
+         * as written, the guest never writes it, so it always read 0 and the
+         * stack stopped its own controller (DCTL 0x804 <- 2 at pc 0x080fd470).
+         * VBUS comes from the cable, so it reports the cable: no VBUS, no
+         * session, and the stack stays off by its own decision. */
+        if (o == 0x28u / 4u)
+            *out = (*out & ~1u) | (pmu_vbus() ? 1u : 0u);
+        otg_trace("phy rd", a - UPHY_BASE, *out);
         return 0;
     }
     if (a - CLKCON_BASE < CLKCON_SIZE) {
@@ -3675,6 +3718,7 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
     if (a - UPHY_BASE < UPHY_SIZE) {
         uint32_t o = (a - UPHY_BASE) / 4u;
         if (o < sizeof s5l.uphy / 4u) s5l.uphy[o] = val;
+        otg_trace("phy wr", a - UPHY_BASE, val);
         return 0;
     }
     if (a - CLKCON_BASE < CLKCON_SIZE) {

@@ -1,3 +1,68 @@
+## 2026-12-11 - the retail stack stays on the port: the gate was the PHY's VBUS bit
+
+**The gate, found and closed.** With a host on the cable the retail stack used to
+NAK everything and then disconnect. The reason is a two-part test the stack runs
+before it will keep the port up:
+
+```
+0x08364b98: mov r0,#0x3C400000      ; the USB PHY block
+0x08364b9c: ldr r0,[r0,#0x28]       ; PHY status
+0x08364ba0: and r0,r0,#1            ; VBUS present?
+0x08364ba4: bx  lr
+```
+
+and its caller, `0x08364b7c`, is `if (!(GOTGCTL & BSESVLD)) return 0; return
+phy_vbus();` - GOTGCTL's bit 19 (`tst r0,#0x80000`; the immediate encodes as
+`e3100702`) and the PHY's bit 0 together decide "the session is valid". Six sites
+in the body call it (`0x08289990`, `0x08289b98`, `0x0828b008`, `0x0828b030`,
+`0x0828b33c`, `0x0828b5b8`), the last being the stack's own start method. The
+machine held `0x3C400028` as written, the guest never writes it, so it always
+read 0 and the start method returned "no session", and the caller stopped the
+controller (`DCTL 0x804 <- 2` at `0x080fd470`). Measured with
+`VPOD_OTG_TRACE=1`: `otg phy rd 028 = 00000000 pc 08364b9c`. The PHY now reports
+VBUS from the cable (`firmware/runner/s5l8702.c`, `o == 0x28u / 4u`), and the
+core's GOTGCTL reports B-session-valid when the device connects.
+
+**A second defect, from the first fix.** Once the stack stayed up it looped:
+connect, reset, re-initialise, connect. The model raised USBRST|ENUMDNE inside the
+guest's own connect write, so every connect was answered with a reset, and the
+guest re-initialises on a reset. 2,800 register accesses, one SETUP delivered into
+a buffer the next re-init retired. The reset is the host's: `dwc2_host_bus_reset()`
+raises it once, when the host finds a device. The model now only latches
+GOTGCTL.BSESVLD on connect.
+
+**Where it stands now: the port stays up and the stack refuses the requests.**
+One connect, no teardown, and the stack arms endpoint 0 for each setup
+(`DOEPTSIZ0 0x60080040`, `DOEPDMA0 0x0bee88a0`, `DOEPCTL0 0x88000000`), takes the
+setup (`DOEPINT0 = 0x8`, acknowledged), and then answers it with a stall:
+
+```
+wr 0xb00 <- 0x00200000     ; DOEPCTL0 = STALL
+wr 0x900 <- 0x00200000     ; DIEPCTL0 = STALL
+```
+
+and no bulk endpoint is ever configured - the only endpoint writes in a 900 M
+instruction run are endpoint 0's. So the stack is running, its control endpoint is
+answering, and no device function (the mass-storage interface) is registered
+behind it. The host's session ends with `no data stage after 8 retries, session
+summary: 1 requests issued, 0 answered`: a control transfer whose data stage never
+comes is retried as a real host retries it on its timeout (`hst_wait_in`, counted
+as retries, not as new requests), and after the last retry the host says the
+transfer failed instead of waiting for ever.
+
+**Explicit: the WRITE(10) step is not in `usb_host_poll`.** It was left out of the
+last pass as dead code, and it is still unreachable, because the guest stalls the
+first request: no command block is ever accepted, so a write step would never run.
+The bulk path is proven against the DWC2 model instead - `test-dwc2` writes a
+`0x5a` block with WRITE(10) and compares the readback with the backing image - and
+that is stated as a model-level proof, not as the retail stack's.
+
+**Next probe:** who registers the interface. The stall is written by
+`0x080fd808` (the endpoint configure helper's stall branch), reached from the
+interrupt routine whose SETUP path acknowledges at `0x0807694c` and dispatches
+through `0x0810d684`. That dispatch is where a function driver is looked up, and a
+lookup that finds nothing stalls the control endpoint rather than answering.
+
 ## 2026-12-11 - the Classic USB join, measured: the host exists, the device stops
 
 **What was already there, and what the tree proves today.** Two halves of the

@@ -134,8 +134,12 @@ static void set_int(uint32_t bit) { d.core[R_GINTSTS / 4] |= bit; }
 static int reg_trace(void)
 {
     static int on = -1;
-    if (on < 0)
-        on = getenv("VPOD_USB_REG_TRACE") != NULL;
+    if (on < 0) {
+        const char *v = getenv("VPOD_USB_REG_TRACE");
+        /* The value is a level: 1 names the writes that take the port up or
+         * down, 2 adds every access, with the pc of each. Unset is 0. */
+        on = v ? (atoi(v) > 1 ? 2 : 1) : 0;
+    }
     return on;
 }
 
@@ -163,7 +167,6 @@ static int pkt_pop(struct pkt **out)
 static int  dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
                          unsigned len);
 static void dma_fill_in(unsigned ep);
-static int  dwc_host_present(void);
 static uint32_t gintsts_value(void);
 
 /* Queue a packet for the device, as the host's bus traffic would arrive. */
@@ -223,7 +226,7 @@ static void fifo_write(unsigned ep, unsigned off, uint32_t v)
 }
 
 /* Register reads: identity, status and the receive path come from the model. */
-int dwc2_mem_read(uint32_t off, uint32_t *out)
+static int mem_read(uint32_t off, uint32_t *out)
 {
     unsigned ep, which;
     switch (off) {
@@ -300,7 +303,7 @@ int dwc2_mem_read(uint32_t off, uint32_t *out)
 
 /* Register writes. Writes the core acts on are acted on; the rest is stored so
  * the guest's stack reads back what it wrote. */
-int dwc2_mem_write(uint32_t off, uint32_t val, int size)
+static int mem_write(uint32_t off, uint32_t val, int size)
 {
     unsigned ep, which;
     if (size != 4)
@@ -351,25 +354,16 @@ int dwc2_mem_write(uint32_t off, uint32_t val, int size)
         if (val & 0x2) {                 /* SFTDISCONNECT */
             d.connected = 0;
             set_int(GINT_USBRST);
-        } else if (was_off && dwc_host_present()) {
-            /* The device just put its pull-up on the bus: what a host does next
-             * is drive a bus reset, and the core reports it as USBRST/ENUMDNE.
-             * Without it the stack connects and then waits for a reset that
-             * never comes, which is exactly a device that never enumerates. */
-            unsigned e;
-
-            d.address = 0;
-            d.configured = 0;
-            d.rx_head = d.rx_tail = 0;
-            d.rx_popped = 0;
-            memset(d.tx_len, 0, sizeof d.tx_len);
-            for (e = 0; e < DWC2_EP_MAX; e++) {
-                d.iep[e][EPI_INT] = 0;
-                d.oep[e][EPI_INT] = 0;
-            }
-            d.core[R_DSTS / 4] = (d.core[R_DSTS / 4] & ~0x6u) | 0x2u;
+        } else if (was_off) {
+            /* The device just put its pull-up on the bus, so the core now sees
+             * VBUS on the B side. The reset itself is the host's: a host resets
+             * the bus once, when it finds a device on it, and it is the host's
+             * driver (dwc2_host_bus_reset) that raises USBRST/ENUMDNE. Raising
+             * it here as well makes every connect answer with a reset, and a
+             * stack that re-initialises on a reset then loops: connect, reset,
+             * re-init, connect, reset (measured: 2,800 register accesses, one
+             * SETUP delivered into a buffer the next re-init retired). */
             d.core[R_GOTGCTL / 4] |= 0x00080000u;   /* B-session: VBUS, we are the peripheral */
-            set_int(GINT_USBRST | GINT_ENUMDNE);
         }
         return 1;
     }
@@ -460,6 +454,27 @@ int dwc2_mem_write(uint32_t off, uint32_t val, int size)
     return 0;
 }
 
+
+/* VPOD_USB_REG_TRACE=2 logs every access to the window with the guest pc that
+ * made it. The port's whole history on this machine is a few hundred accesses,
+ * so the sequence that leads to a disconnect can be read instead of guessed. */
+int dwc2_mem_read(uint32_t off, uint32_t *out)
+{
+    int ok = mem_read(off, out);
+    if (reg_trace() >= 2)
+        fprintf(stderr, "usb acc: rd 0x%03x = 0x%08x from pc 0x%08x\n",
+                off, ok ? *out : 0u, dev_access_pc());
+    return ok;
+}
+
+int dwc2_mem_write(uint32_t off, uint32_t val, int size)
+{
+    if (reg_trace() >= 2)
+        fprintf(stderr, "usb acc: wr 0x%03x <- 0x%08x from pc 0x%08x\n",
+                off, val, dev_access_pc());
+    return mem_write(off, val, size);
+}
+
 /* Power-on state: the core's reset values, no device on the bus. */
 void dwc2_reset(void)
 {
@@ -505,9 +520,6 @@ int dwc2_guest_claimed(void) { return d.claimed; }
 /* 1 once the guest's stack has connected the device (DCTL soft disconnect
  * clear) and armed its control endpoint: a host sees a device on the bus from
  * that point, and not from the moment the core was merely powered up. */
-/* 1 while a host is on the port: the cable, independent of whether the device
- * has connected yet. */
-int dwc_host_present(void) { return d.host_present; }
 
 uint32_t dwc2_last_setup_dma(void) { return d.last_setup_dma; }
 unsigned dwc2_setups_delivered(void) { return d.setups_delivered; }
