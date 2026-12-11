@@ -3835,3 +3835,64 @@ Consequence: all statements in this file that name `0x089d8b1c + index*24` as
 the poll's record array, and the `+17`/`+19`/`+20` flag-byte story built on it,
 are withdrawn. The next pass must establish `r8` at `0x0828b228` from a run, not
 from a literal.
+
+### The array is confirmed and the waiter is found: four endpoint records, `+19` set, `+20` zero
+
+`VPOD_SAMPLE` is not the instrument for this machine: it is parsed only in
+`classic.c`, which is not part of the production build, so it is **silently
+dropped** - a sample at `0x08076adc`, a pc that `VPOD_PC_HIT` counts twice,
+printed nothing. `VPOD_PC_HIT` is parsed (`cpu.c`, `interp.c`, `s5l8702.c`) and
+it stamps `r8`, so it is the instrument that answers this.
+
+**Measured at the poll head, one address per run, fixed budget:**
+
+```
+0x0828b228  r4=0bee87c8 r5=00000000 r8=089d8b1c lr=00000000  pcwatch=24  stop 900001688
+0x0828b22c  r4=0bee87c8 r5=00000000 r8=089d8b1c              pcwatch=24  stop 900002020
+0x0828b230  r4=0bee87c8 r5=00000000 r8=089d8b1c              pcwatch=24  stop 900000028
+```
+
+So `r8 = 0x089d8b1c` **is** the base, `r5 = 0` is the index, and the 24-byte
+stride holds. The previous pass's "not a record array" is withdrawn: the array
+is exactly **4 records**, `0x089d8b1c` to `0x089d8b7c` (4 x 24 = 0x60), and the
+descriptor bytes start at `0x089d8b7c` because the array ends there. Byte 0 of
+records 0..3 is **0x02, 0x04, 0x81, 0x83** - the four endpoint addresses, which
+is what the poll loads at `0x0828b248` to pick the endpoint.
+
+**The real waiter is `0x0828ab6c`, not `0x0828b240`:**
+
+```
+0x0828ab70: ldr  r0, [pc, #56]     ; = 0x089d8b1c
+0x0828ab78: add  r4, r0, r1, lsl #3
+0x0828ab84: ldr  r0, [r4, #4]
+0x0828ab88: bl   #-2127644
+0x0828ab8c: ldrb r0, [r4, #19]     ; +19  <- the byte 0x08289d58 sets
+0x0828ab90: cmp  r0, #0
+0x0828ab94: ldrbne r0, [r4, #20]   ; +20
+0x0828ab98: cmpne r0, #0
+0x0828ab9c: bne  #-32              ; retry while both are non-zero
+0x0828aba0: ldr  r0, [r4, #8]
+0x0828aba4: str  r0, [r5]          ; out-parameter
+```
+
+**Measured, and it is the 31-byte request:**
+
+```
+0x0828ab8c  r0=089d8b1c r2=0beea8c0 r3=0000001f r4=089d8b1c r5=0beea8c0 lr=08289eec  pcwatch=2  stop 900001080
+peek 0x089d8b74 = 0x01000000   -> record 0, +19 = 0x01
+peek 0x089d8b78 = 0x00000000   -> record 0, +20 = 0x00
+peek 0x089d8b1c = 0x00000002   -> record 0, byte 0 = endpoint 0x02 (EP2 OUT)
+peek 0x089d8b64 = 0x00000083   -> record 3, byte 0 = endpoint 0x83 (EP3 IN)
+```
+
+`r3 = 0x1f` is 31, `r4 = 0x089d8b1c` is record 0 (endpoint `0x02`), and
+`lr = 0x08289eec` is the caller. So the 31-byte transfer belongs to **record 0,
+EP2 OUT**, and its `+19` is already **1** at the end of the run while `+20` is
+**0**. The retry condition `+19 != 0 && +20 != 0` is therefore false on the
+first test, the loop exits at once, and the wait was never a wait.
+
+That reframes the fault again, and this time with the record named: `+19 = 1`
+means the record is marked, `+20 = 0` is the byte the poll needs non-zero before
+it will call the transfer at `0x0828b254`, and only record 3's `+19` is written
+by `0x08289d58`. No writer of any record's `+20` exists in the image after the
+exhaustive literal scan of all **16** pool words that hold `0x089d8b1c`.
