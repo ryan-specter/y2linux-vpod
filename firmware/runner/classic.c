@@ -3664,6 +3664,16 @@ static void watch_trace(uint32_t a, int size, uint32_t val, int is_write)
     }
 }
 
+/* VPOD_SYSCALL_TRACE counters. The kernel is guest code, so a capped trace is
+ * the only way to see a task's request and the scheduler's choice; the summary
+ * says when the cap was hit so a short log is not read as a quiet one. */
+static unsigned g_syscall_n, g_syscall_dropped;
+static void syscall_summary(void)
+{
+    fprintf(stderr, "syscall trace: printed %u, dropped %u\n",
+            g_syscall_n, g_syscall_dropped);
+}
+
 static void flash_trace(uint32_t a, int size, uint32_t val, int rc)
 {
     static int on = -1;
@@ -4108,10 +4118,54 @@ static int fetch(void *ctx, uint32_t pc, uint32_t *word)
         }
     }
     if (ev_wait_pc && cur_cpu && m.insn >= ev_after) {
+        /* The kernel's request block is {op, result, event, timeout} at the
+         * caller's stack. The wait wrapper fills it from r0/r1 and the signal
+         * wrapper from r0/r1 too, but the signal's event lands at block+8 from
+         * r1, so reading r0 there reports the result field and hides the id. */
         if (pc == ev_wait_pc) {
             ev_note('W', cur_cpu->r[0], cur_cpu->r[14]);
         } else if (pc == ev_signal_pc) {
-            ev_note('S', cur_cpu->r[0], cur_cpu->r[14]);
+            ev_note('S', cur_cpu->r[1], cur_cpu->r[14]);
+        }
+    }
+    /* VPOD_SYSCALL_TRACE: log every RTXC system call and every context switch.
+     * The call entry at 0x0802dca8 receives the request block in r0, laid out
+     * {op, result, arg0, arg1}; the switch point at 0x0802dcd8 receives in r0
+     * the stack pointer of the task the scheduler picked. Together they say
+     * which task asked for what and which task ran next, which no register or
+     * memory watch can show. */
+    {
+        static int st_on = -1;
+
+        if (st_on < 0) {
+            st_on = getenv("VPOD_SYSCALL_TRACE") != NULL;
+            if (st_on) atexit(syscall_summary);
+        }
+        if (st_on && cur_cpu) {
+            if (pc == 0x0802dca8u) {
+                uint32_t blk = cur_cpu->r[0], op = 0, a0 = 0, a1 = 0;
+
+                if (ram_read(&m, blk, 4, &op) == 0 &&
+                    ram_read(&m, blk + 8, 4, &a0) == 0 &&
+                    ram_read(&m, blk + 12, 4, &a1) == 0) {
+                    if (g_syscall_n >= 4000) g_syscall_dropped++;
+                    else {
+                        g_syscall_n++;
+                        fprintf(stderr, "syscall op 0x%02" PRIx32
+                                " a0 0x%08" PRIx32 " a1 0x%08" PRIx32
+                                " sp 0x%08" PRIx32 " at insn %" PRIu64 "\n",
+                                op, a0, a1, cur_cpu->r[13], m.insn);
+                    }
+                }
+            } else if (pc == 0x0802dcd8u) {
+                if (g_syscall_n >= 4000) g_syscall_dropped++;
+                else {
+                    g_syscall_n++;
+                    fprintf(stderr, "switch to sp 0x%08" PRIx32
+                            " at insn %" PRIu64 "\n",
+                            cur_cpu->r[0], m.insn);
+                }
+            }
         }
     }
     if (bt_pc && cur_cpu && pc == bt_pc && bt_hits < 3) {
@@ -6234,11 +6288,11 @@ static void usb_host_bulk_step(struct classic *c)
         const char *name;
         uint8_t op;
         int read10;
-        int alloc4;      /* the length goes in CDB byte 4 (allocation length) */
+        int alloc_at;    /* CDB byte that carries the allocation length, 0 = none */
         uint32_t len;
     } bcmd[] = {
-        { "READ CAPACITY(10)", 0x25, 0, 0, 8 },
-        { "INQUIRY",           0x12, 0, 1, 36 },
+        { "READ CAPACITY(10)", 0x25, 0, 8, 8 },
+        { "INQUIRY",           0x12, 0, 4, 36 },
         { "READ(10) block 0",  0x28, 1, 0, 512 },
     };
     const unsigned ncmd = (unsigned)(sizeof bcmd / sizeof bcmd[0]);
@@ -6280,11 +6334,11 @@ static void usb_host_bulk_step(struct classic *c)
         cbw[13] = 0;                          /* LUN 0 */
         cbw[14] = 10;                         /* CBWCB length */
         cbw[15] = bcmd[uh.b_cmd].op;
-        if (bcmd[uh.b_cmd].alloc4) {
-            /* INQUIRY: CDB byte 4 is the allocation length, and the guest caps
-             * the data stage at it -- a zero there is a request for zero bytes,
-             * which is answered with an empty data stage, not with the page. */
-            cbw[15 + 4] = (uint8_t)bcmd[uh.b_cmd].len;
+        if (bcmd[uh.b_cmd].alloc_at) {
+            /* The guest caps the data stage at the CDB's allocation length -- a
+             * zero there is a request for zero bytes, which it answers with an
+             * empty data stage (INQUIRY: byte 4, READ CAPACITY: byte 8). */
+            cbw[15 + bcmd[uh.b_cmd].alloc_at] = (uint8_t)bcmd[uh.b_cmd].len;
         }
         if (bcmd[uh.b_cmd].read10) {
             /* READ(10): LBA 0 in bytes 2-5, one block in bytes 7-8, all of it

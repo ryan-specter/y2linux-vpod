@@ -456,3 +456,20 @@ the object are `0x08087aa0`, `0x080a7c9c`, `0x080aad6c`, `0x080becd4`,
 The retail USB driver therefore still does not start, no host enumeration or
 mount is claimed, and the next experiment is a watch over the whole object plus a
 sample of the kernel wait at `0x220043e0`.
+
+### The USB power task suspends itself and is never resumed (2026-12-11)
+
+The thunk table at `0x0802cfa8` is `ldr pc,[pc,#-4]`, so each entry's target is
+the word after the instruction; the earlier map was off by one. `USBPowerSense`'s
+`bl 0x0802cfc0` at `0x0838a500` is therefore RTXC op 0x19 (25), not a wait on
+`0x089d351c`, and the signal's event id is r1, not r0. With the id read from r1
+the signals in 60 M are events 1, 2, 0x0a, 0x28, 0x32, 0x3c, 0x64, 0xe7d and
+0xffa; no site signals event 0. `VPOD_SYSCALL_TRACE=1` shows the task's own
+sequence: two op-0x0d calls, then `syscall op 0x19 a0 0x00000000 a1 0x333333c8
+sp 0x08a7a608 at insn 4900083`, then a switch away at insn 4900159. The handler
+at `0x22001b18` sets the task's state to `0xc01` and links its control block into
+the list at `[0x22008af4+16]`. A watch over the block at `0x08a2ce78` shows its
+saved sp written for the last time at insn 4,900,688 and never again, and
+`0x0838a504` is entered 0 times. The retail USB driver still does not start, no
+host enumeration or mount is claimed, and the next experiment is the RTXC resume
+handler and its callers.

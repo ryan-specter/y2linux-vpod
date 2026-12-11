@@ -357,3 +357,87 @@ fields, so capture-at-enable is faithful to the register writes; what the trace
 does **not** establish is whether Rockbox intends that arm to carry the previous
 size, so no fix is claimed for it and no wait is widened. Two facts stand:
 `READ CAPACITY(10)` still reports 0 of 8 bytes, and no disk-live line prints.
+
+## The USB power task suspends itself, and nothing resumes it (2026-12-11, measured)
+
+Two earlier readings in this file were instrument faults, and both are corrected
+here.
+
+**The thunk table is `ldr pc,[pc,#-4]`.** Each entry at `0x0802cfa8` is one
+instruction followed by its target, so the target of the instruction at `A` is
+the word at `A+4`, not `A+12`. The corrected map:
+
+```
+0x0802cfa8 -> 0x22001cbc   0x0802cfb0 -> 0x22003d64  signal, op 0x14
+0x0802cfb8 -> 0x22004414   0x0802cfc0 -> 0x22004280  op 0x19
+0x0802cfc8 -> 0x220043e0   wait, op 1
+0x0802cfd0 -> 0x22004388   wait, timeout 0
+```
+
+So `USBPowerSense`'s `bl 0x0802cfc0` at `0x0838a500` is **op 0x19 (25)**, not a
+wait on the object at `0x089d351c`. That object is a data global the stub writes
+its stack pointer into (`str sp,[r1]` at `0x0838a4fc`); it is not a semaphore,
+and the six "poster" sites were a scan artifact: `0x0839548c` is `mov r1, r9`,
+not a literal load.
+
+**The signal's event id is in r1.** The signal wrapper at `0x22003d64` builds
+`{op=0x14, r0, r1, sp+4, lr}` at `sp+0x24`, so the event lands at block+8 from
+r1. The trace read r0, which is the block's first argument, and reported every
+signal as event 0. With the id read from r1, the signals in 60 M are:
+
+```
+event S id 0x01 from 0x083623c0 x64     event S id 0x3c from 0x0838a4a8 x1
+event S id 0x01 from 0x083625f4 x64     event S id 0x7d0 from 0x080c08a8 x1
+event S id 0x0a from 0x08362cb4 x1      event S id 0x64 from 0x22002dc8 x194
+event S id 0x0a from 0x08362cc8 x1      event S id 0x32 from 0x08362a5c x1
+event S id 0x01 from 0x0807c5f4 x19240  event S id 0x0a from 0x081f0528 x1
+```
+
+No site signals event 0, and the event table's slot 0 (`0x08a2c760`) is written
+once, at init, with 0.
+
+**The task's own syscalls, measured.** `VPOD_SYSCALL_TRACE=1` logs every RTXC
+call and every context switch. Around the USB task's start:
+
+```
+switch to sp 0x08a7a600 at insn 4898994
+syscall op 0x0d a0 0x00000000 a1 0x00000002 sp 0x08a7a5c8 at insn 4899014
+switch to sp 0x08a7a588 at insn 4899457
+syscall op 0x0d a0 0x00000000 a1 0x00000002 sp 0x08a7a5d8 at insn 4899552
+switch to sp 0x08a7a598 at insn 4899988
+syscall op 0x19 a0 0x00000000 a1 0x333333c8 sp 0x08a7a608 at insn 4900083
+switch to sp 0x08a1e110 at insn 4900159
+```
+
+The last call is op 0x19 (25). Its handler at `0x22001b18` sets the current
+task's state to `0xc01` and links its control block into the list at
+`[0x22008af4+16]`. That is a suspend, and the task is not switched back.
+
+**The control block proves it.** The kernel's task table is at `0x08a2cbc8`; the
+USB task's block is `0x08a2ce78` (entry `0x0838a4e4`, saved sp `0x08a7a5c8`).
+A watch over the block's entry, saved sp and state words in 60 M gives:
+
+```
+wr pc 0x22001a90 addr 0x08a2ce84 -> 0x00000400 at insn 2933705   created
+wr pc 0x22001a98 addr 0x08a2ce78 -> 0x0838a4e4 at insn 2933707
+rd pc 0x22001970 addr 0x08a2ce84 -> 0x00000400 at insn 4899428   started
+wr pc 0x22001984 addr 0x08a2ce7c -> 0x08a7a600 at insn 4899428
+wr pc 0x22000628 addr 0x08a2ce7c -> 0x08a7a588 at insn 4900029   syscall saves sp
+wr pc 0x22000628 addr 0x08a2ce7c -> 0x08a7a598 at insn 4900560
+wr pc 0x22000628 addr 0x08a2ce7c -> 0x08a7a5c8 at insn 4900688   last write
+```
+
+Nothing writes the block after insn 4,900,688, and `0x0838a504` (the instruction
+after the suspend call) is entered 0 times in 60 M.
+
+**What this means.** The kernel is guest code and the model executes it; the
+park is the firmware's own suspend, not a missing model primitive. The resume
+must come from another task calling the RTXC resume path, and no task in this
+boot does. The USB power task therefore never reaches its start function, and
+the retail USB driver never starts.
+
+**The one remaining experiment.** Find the RTXC resume handler (the one that
+clears the `0xc01` state and re-queues the control block) and its callers, then
+measure which caller runs and what gates it. Until that is measured, no
+substitute is claimed: posting the task from the model would be inventing guest
+state.

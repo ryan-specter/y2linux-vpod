@@ -177,7 +177,7 @@ them produced an EP0 IN payload yet.
   bits 2:1; a core that leaves them at zero tells its driver the bus is at high
   speed. The port is full speed, so a reset now leaves `ENUMSPD = 1` (value 2).
 - **`GOTGCTL` (0x000) reports the session.** `0x080fcb84` reads it; a core with a
-  host on the port drives `BSESVLD` (bit 19) and `ASESVLD` (bit 16), and now does.
+  host on the port drives `BSESVLD` (bit 19) only, because a peripheral sits in the B session (ASESVLD bit 16 must stay clear: the firmware reads GOTGCTL, and 0x00090000 sends it down its host path), and now does.
 - **`DOEPTSIZ0` SUPCNT (bits 30:29) falls per setup packet**, as the hardware
   does, and `dwc2_setups_delivered()` survives a core reset because it measures
   the port, not the core: the wait diagnostic now prints `delivered 1`.
@@ -193,6 +193,50 @@ the last instruction the interpreter retired before the access, so a write's pc
 is within a few instructions of the access, not the access itself. The
 attribution to `0x080fd470` for `DCTL = 2` is therefore approximate, and the
 decoded routine there is a generic driver function, not a USB teardown.
+
+**The teardown has a caller, and it is the driver's own stop path (2026-12-11,
+last pass of the day).** The pc on a trace line is the last retired address, so
+the trace now also prints the link register and stack pointer for every control
+write (0x000, 0x010, 0x018, 0x800, 0x804). With that, the write that ends
+enumeration is named:
+
+```
+otg wr 804 = 00000002 pc 080fd470 lr 0828b378 sp 0def58f0
+otg wr 018 = 00000000 pc 080fd4b8 lr 22001f94 sp 0def58f0
+```
+
+`0x0828b378` is inside the driver's own state machine: `0x0828b36c` is
+`ldrb r0, [r4, #92]`, then `cmp r0, #0` / `beq`; when that byte is not zero it
+calls the vtable slot at +24 of the chip object, which is the routine at
+`0x080fd3f8`-`0x080fd4bc` that writes `DCTL` (0x804) = 2, `GINTMSK` (0x018) = 0
+and `GAHBCFG` (0x008) `0x2b -> 0x2a`. So the shutdown is the firmware's "stop the
+controller" path, taken on its own state byte, not a crash and not a stall.
+
+Four model corrections landed with it, each from a register the firmware reads or
+writes itself:
+
+- **GOTGCTL reports the B session only (`0x00080000`).** Last pass reported
+  `0x00090000`, which is an A session: the core claiming it is the host. The
+  firmware read GOTGCTL twice immediately before the stop path. It now gets
+  `00080000`, and still stops, so this was a real error but not the trigger.
+- **EPENA is the driver's bit.** A delivered setup no longer clears
+  `DOEPCTL0.EPENA` (0xb00 bit 31): the firmware scans that bit to find work, and
+  a core that shuts the endpoint behind its back is a core with nothing to do.
+- **GINTSTS bit 6 is the endpoint event and is a level summary**, derived from
+  the pending endpoint interrupts under `DIEPMSK` 0x810 = 9, `DOEPMSK` 0x814 = 9
+  and `DAINTMSK` 0x81c = 0x00010001. The firmware's dispatch mask
+  `0x5320e45f` (`0x08107324`) carries bit 6, and its handler tests 0x40 and then
+  reads both endpoint blocks. Measured: 88 services in a 900 M run.
+- **The harness follows the guest off the bus.** `dwc2_device_off_bus()` reads
+  `DCTL` bit 1, the guest's own soft disconnect; when it is set the host
+  re-enumerates (connect, reset, wait, request) instead of waiting on a device
+  that left the cable. It stops after eight passes and says so.
+
+Still unchanged: one SETUP issued (`80 06 0100 0000 0040`), `setup delivered 1`,
+no descriptor bytes, no `SET_ADDRESS`, no `READ CAPACITY`, **0 of 1 requests
+answered** and 0 of the 11 steps of a full enumeration. The next probe is the
+byte at `[r4 + 0x5C]` in the driver's state object: what set it, and which
+register read makes the firmware conclude the port is not usable.
 
 **What this means for the mission.** The wall is no longer "the guest never
 starts its USB stack"; it is "the harness has no computer to start it". The next
@@ -1786,13 +1830,18 @@ plug-in. Delaying it with `VPOD_USB_INSERT_AFTER=45000000` and running to
 the budget ending at `0x0829B66C`. A late insertion therefore does not start
 the driver either; the boot is not waiting for the cable.
 
-**Next experiment (revised 2026-12-11).** The task table is now decoded
-(`docs/RETAIL-CABLE-PATH.md`): `USBPowerSense` is id `0x0d`, entry `0x0838a4e4`,
-and the address earlier passes called the power task (`0x08389a04`) is
-`AudioOutStateTask`. The power task's entry waits at `0x0802cfc0` on event 0 and
-its task start `0x0807486c` is entered once. So the next probe is the signal side
-of event 0 and what the task start does after its timeout - not another look at
-`0x089d2fa8`, which belongs to the audio task's post.
+**Next experiment (revised 2026-12-11, second time).** The task table is decoded
+(`docs/RETAIL-CABLE-PATH.md`): `USBPowerSense` is entry `0x0838a4e4`, and the
+address earlier passes called the power task (`0x08389a04`) is
+`AudioOutStateTask`. The thunk table at `0x0802cfa8` is `ldr pc,[pc,#-4]`, so the
+call at `0x0838a500` is RTXC op 0x19 (25), a suspend, not a wait on event 0; the
+signal trace's event id is r1, and no site signals event 0. `VPOD_SYSCALL_TRACE`
+shows the task's whole sequence - two op-0x0d calls, then the suspend at insn
+4,900,083 - and a watch over its control block at `0x08a2ce78` shows the saved sp
+written for the last time at insn 4,900,688 and never again. So the next probe is
+the RTXC resume handler (the one that clears the `0xc01` state and re-queues the
+block) and its callers, and what gates them - not another look at `0x089d2fa8`,
+which belongs to the audio task's post.
 
 The older form of this experiment, kept because it still applies to the driver
 entry itself: name the driver entry the boot never reaches: sample the
