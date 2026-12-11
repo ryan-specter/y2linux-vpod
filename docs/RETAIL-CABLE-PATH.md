@@ -600,7 +600,25 @@ entries at pc 0x0802cfc0 after 0: 2     (self-check: the two suspends)
 
 **Conclusion.** The producer of the resume is a human typing `R <id>` at the firmware's own console. It is not a firmware task, not an interrupt handler and not a device condition, so there is nothing for the model to raise and nothing to implement: making it fire would mean typing into a debugger from the harness, which is hand-set guest state. The park is the task's **designed end state**, and USB enablement in this boot must come from a task that runs later - the role manager is the first and only candidate above.
 
-**The next probe is therefore the role manager, not this park.** `0x08060b60` starts and the OTG window still shows 0 accesses in this model, so the question is what it is blocked on - measured with `VPOD_COUNT_PC` on its own callees, not by returning to this resume.
+**The boot's real USB park is the role manager, and it is a different one.** `0x08060b60 push {r4,r5,lr}`; `sub sp,sp,#68`; `add r0,sp,#44; bl 0x0808156b90`; `ldr r4,=0x08060c24`; ... `mov r0,#60; bl 0x0802cfd0`. That last call is the op-1 wait wrapper (`0x22004388`), so it waits on **event 60 with no timeout**. Measured:
+
+```
+sample pc 0x08060bb4 insn 4913462 r0 0000003c r1 00000000 r2 08a2cfa4 lr 2200434c
+VPOD_SAMPLE=0x08060bb8,0x08060bd4,0x08060be4,0x08060c00,0x08060bf0,0x08060c18@0 -> no line in 60 M
+```
+
+`0x08060bb8` is the instruction after the wait and it is never reached, so **the role manager never gets past its first wait** and its init (`0x08060bd4`), its post-wait dispatch (`0x08060c00`) and its polling loop (`0x08060bf0`) never run. The OTG window therefore stays at 0 accesses for a reason that is one wait away.
+
+**The one signal of id 60 is not this waiter's.** `VPOD_EVENT_TRACE=0x0802cfd0:0x0802cfb0` in 60 M:
+
+```
+event W id 0x3c from 0x08060bb8 x1        (the role manager's wait)
+event S id 0x3c from 0x0838a4a8 x1        (the only signal)
+```
+
+and the signal site is `mov r1,#60; mov r0,#0; bl 0x0802cfb0` at `0x0838a49c`, inside task 8 (`0x0838a47c`). So it is `signal(task 0, event 60)` - a task flagging **itself**, in the same register position where the wait passed its own id. The two ids being equal is a coincidence of numbering, not a producer and a consumer meeting.
+
+**So the next probe is this wait, not the other park**: which task is the intended signaller of the role manager's event 60, and what device state it is meant to act on. The parked power task is finished business - the console is its only exit and no task can take it.
 
 ### The status-1 refusal: what the guest does and does not refuse
 

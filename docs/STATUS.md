@@ -514,3 +514,80 @@ hand-set guest state and is not done. Nothing about enumeration or mount is
 claimed. The one remaining experiment is the producer of that message - who
 writes a 0x28-byte message whose first byte is `0x24` into the queue behind
 `0x22008af8`, and what device condition it acts on.
+
+### The producer is the debug console, and no task can replace it (2026-12-11)
+
+The "message" above is a **line typed at the firmware's own console**, and the
+`0x24` is the ASCII letter `$`, not an opcode. The earlier reading came from a
+hand-written decoder that mis-decoded several encodings; every address in this
+section is read from `llvm-objdump -d --arch-name=arm --triple=armv7-none-eabi`
+over a minimal ELF wrapper of the dump at its real address.
+
+`0x082b64ac` loads `r4 = 0x22008af8`, then loops at `0x082b64b8`: `bl 0x082cd140`
+reads one line of text (`r0 = sp+4`, `r1 = 40`) after pushing a prompt through the
+`udf #0x6005` trap, and `0x082b64d0 ldrb r0,[sp+4]` binary-searches the first
+character - `!` `#` `$` `C` `G` `H` `K` `M`-`U` `X`. `$` (`0x24`) calls
+`0x0838a730`, a second-level interpreter on the same line: `H`/`h` prints about
+twenty help strings, `S` goes to `0x0838a8b0` (parse a task id, then
+`blne 0x0802cfc0`, op 0x19), and `R`/`r` goes to `0x0838a8cc` (parse a task id,
+then `blne 0x22004158`, op 0x1a). It is a debugger: park a task and resume a task.
+
+**Exhaustive inside the loaded image.** Both IRAM halves disassemble to 9,475
+instructions; 47 stores to a task state word (`#0x1c`), of which only
+`0x22000954 bics r1,r1,#1` / `0x22000958 str r1,[r0,#0x1c]` in op 0x1a clears
+bit 0. The ready-queue push `0x22001a44 str r0,[r7,#8]` is referenced once in all
+of IRAM, by `b 0x22001a44` at `0x22000964`, inside op 0x1a. Across DRAM
+`0x08000000..0x0C000000` and both IRAM halves the resume wrapper `0x22004158` is
+one literal and one thunk target (`0x0802d3b8`), whose only `bl` is `0x0838a8d4`.
+No task and no interrupt handler in the image can re-queue a suspended task.
+
+**Measured.**
+
+```
+entries at pc 0x082cd140 after 0: 0     (console read, 60 M)
+entries at pc 0x082b6510 after 0: 0     ('$' case, 60 M)
+entries at pc 0x0838a8d4 after 0: 0     (resume, 200 M)
+VPOD_SAMPLE=0x0838a8cc,0x0838a730@0 -> no line in 60 M
+entries at pc 0x0802cfc0 after 0: 2     (self-check: the two suspends)
+```
+
+**No alternate USB enable task is missing.** All six task entries of the module
+start, sampled in one 60 M run: `0x0838a47c` at 4,902,401 (id `0x11`),
+`0x08060b60` USBRoleManager at 4,903,021 (`0x13`), `0x0838a328` at 5,030,631
+(`0x14`), `0x0838a2cc` at 5,161,228 (`0x18`), `0x0838a1ac` at 5,164,808 (`0x19`),
+`0x0838a3e4` at 5,165,127 (`0x1a`). The role manager starts 2,938 instructions
+after the power task parks.
+
+So this park is the task's designed end state and is not the USB gate. Nothing
+the model can raise resumes it: the unlock is typed at a debugger.
+
+### The boot's USB gate is the role manager's first wait (2026-12-11)
+
+`0x08060b60` (USBRoleManager) ends its init with `mov r0,#60; bl 0x0802cfd0`, the
+op-1 wait wrapper `0x22004388`, so it waits on **event 60 with no timeout**.
+
+```
+sample pc 0x08060bb4 insn 4913462 r0 0000003c r1 00000000 r2 08a2cfa4 lr 2200434c
+VPOD_SAMPLE=0x08060bb8,0x08060bd4,0x08060be4,0x08060c00,0x08060bf0,0x08060c18@0
+  -> no line in 60 M
+```
+
+`0x08060bb8` is the instruction after that wait. It is never reached, so the role
+manager never runs its post-wait path or its polling loop, and the OTG window
+stays at 0 accesses for a reason one wait away.
+
+The only signal of that id is not this waiter's:
+
+```
+event W id 0x3c from 0x08060bb8 x1     (the role manager's wait, insn 4,913,462)
+event S id 0x3c from 0x0838a4a8 x1     (the only signal, insn 7,290,096)
+```
+
+`0x0838a49c` is `mov r1,#60; mov r0,#0; bl 0x0802cfb0`, inside task 8
+(`0x0838a47c`) - `signal(task 0, event 60)`, a task flagging itself. The equal ids
+are a numbering coincidence, not a producer meeting a consumer. The next probe is
+which task is meant to signal the role manager's event 60 and what device state
+it acts on.
+
+The mount/read check is **not** added, no enumeration or mount is claimed, and no
+guest state is set from the harness.

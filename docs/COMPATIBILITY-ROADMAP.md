@@ -1890,12 +1890,20 @@ handler in the image can re-queue a suspended task**, so nothing the model can
 raise resumes it, and typing `R` from the harness would be hand-set guest state.
 Measured: `0x082cd140` and `0x082b6510` 0 entries in 60 M, `0x0838a8d4` 0 in
 200 M, against `0x0802cfc0` = 2 as the self-check. **The task that must be
-followed next is USBRoleManager `0x08060b60`**, which starts at insn 4,903,021 -
+followed is USBRoleManager `0x08060b60`**, which starts at insn 4,903,021 -
 2,938 instructions after the power task parks - while every other task entry of
 the same module (`0x0838a47c`, `0x0838a328`, `0x0838a2cc`, `0x0838a1ac`,
-`0x0838a3e4`) also starts. The probe is what the role manager is blocked on,
-counted at its own callees, because the OTG window still shows 0 accesses in
-this model. Detail in `docs/RETAIL-CABLE-PATH.md`.
+`0x0838a3e4`) also starts. And it is blocked, measured: its init ends with
+`mov r0,#60; bl 0x0802cfd0`, the op-1 wait wrapper, so it waits on **event 60
+with no timeout**; `sample pc 0x08060bb4 insn 4913462 r0 0000003c ...` records the
+wait, and `VPOD_SAMPLE=0x08060bb8,0x08060bd4,0x08060be4,0x08060c00,0x08060bf0,
+0x08060c18@0` prints nothing in 60 M, so `0x08060bb8` - the instruction after the
+wait - is never reached. The only signal of id 60 is `event S id 0x3c from
+0x0838a4a8`, which decodes as `mov r1,#60; mov r0,#0; bl 0x0802cfb0` at
+`0x0838a49c`: task 8 (`0x0838a47c`) signalling **itself**, not the role manager.
+**The next probe is which task is meant to signal the role manager's event 60 and
+what device state it acts on** - not the parked power task, whose only exit is
+the console. Detail in `docs/RETAIL-CABLE-PATH.md`.
 
 **Superseded form of this experiment, kept for the record.** The RTXC resume is now
 named and measured, and it is a dead end for a hardware fix. The op table read
