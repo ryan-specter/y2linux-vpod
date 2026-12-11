@@ -3617,3 +3617,33 @@ recorded in is never set up.
 That is a different fault from the six: not a lost signal, but a missing
 initialiser. The next question is what the guest waits for before it calls
 `0x08289db8` and whether the machine leaves that unmet.
+
+### Correction: `0x08289dc8` is an indexed clear, not the setter
+
+The function containing `0x08289dc8` starts at **`0x08289d90`**, and its body
+shows the store is indexed and writes zero:
+
+```
+0x08289d90: push  {r4, r5, r6, lr}
+0x08289da0: bl    #-1627336        ; setup on [r0,#52]
+0x08289dac: bl    #-864            ; = 0x08289a54, returns the record index in r0
+0x08289db0: mov   r1, r0
+0x08289db4: add   r2, r1, r1, lsl #1
+0x08289db8: ldr   r1, [pc, #40]    ; = 0x089d8b1c
+0x08289dbc: mov   r0, #0           ; value = 0
+0x08289dc0: add   r1, r1, r2, lsl #3   ; base + index*24
+0x08289dc4: strb  r0, [r1, #19]
+0x08289dc8: strb  r0, [r1, #20]
+```
+
+So the previous entry in this file was wrong on one point: the base is **not**
+unindexed record 0. The index comes from `0x08289a54`, and the value written is
+`r0 = 0`. This function therefore **clears** `[record+20]`; it cannot be the
+writer that makes the poll's `[record+20] != 0` true. The setter is still
+unlocated, and the `pcwatch=0` measurement stands as the count for the clear
+path only.
+
+Two facts are now fixed and usable: the record index for a device object comes
+from `0x08289a54(r0=object)`, and the array is `0x089d8b1c + index*24`. The
+next search is the setter: a store into `+20` whose value register is not
+constant zero, reached from the completion path.
