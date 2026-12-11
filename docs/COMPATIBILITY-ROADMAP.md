@@ -1,3 +1,41 @@
+## 2026-12-11 (final) - the refusal is not about descriptors: SET_ADDRESS is stalled too
+
+**The probe.** The first request in `usb_host_poll` was changed from
+GET_DESCRIPTOR(device) to `SET_ADDRESS(1)` (`00 05 0001 0000 0000`) and the run
+was repeated. The guest's answer is the same: `ep0 in stalled from pc 0x080fd808`
+on every attempt, nine setups delivered, zero answered. SET_ADDRESS is the one
+request every device must answer, so the refusal is not "no descriptor table".
+Nothing is registered behind endpoint 0 at all.
+
+**More time does not help.** The retry limit was raised from 8 to 4000 for one
+run (then reverted). At 400 polls the host reported `waiting for EP0 data after
+400 polls, pending 0, ready 0, setups delivered 11 acked 20`, and the run ended
+at 900 M instructions with the host still waiting and the device still silent.
+So the answer is not late; it never comes, and the guest keeps acknowledging and
+stalling every setup it is given.
+
+**The stall is one helper, called from the control-transfer completion.**
+The stall log records `lr 0x080fd7d0`, which is inside the helper itself (its inner
+`bl 0x080fc5d8`); the two stores are `DOEPCTL0`/`DIEPCTL0 <- 0x00200000` at
+`0x080fd808`, made by the pair of calls at `0x0828a4bc`/`0x0828a4cc` in
+`0x0828a4b0`, a stall-both-directions helper with no direct `bl` caller - it is
+reached from a jump-table arm or a tail branch in the protocol layer.
+
+**What this rules out.** Descriptor content, request type, request length and
+retry timing. What it leaves is the one thing left: the OS never installs a
+device function, so the request dispatcher has nothing to hand the setup to and
+answers with a stall. That is the same shape as the empty service tables met
+elsewhere in this firmware, and it is a serial port that cannot be probed from
+the device side: the model gives the guest everything the core owes it (claim,
+setups, endpoint 0 armed, DMA buffer written, correct bytes in memory, interrupt
+line), and the guest still declines.
+
+**Where the next pass starts.** `0x0828a4b0` and its reachable arms, then the
+registration that fills the handler object the dispatcher reads
+(`[handler + 0x1000] -> [+0x24]`). Until that runs, no host sequence can be
+answered, so a WRITE(10) step in `usb_host_poll` stays unreachable: the host
+never gets past its first request (`0 of N answered`, N = 1).
+
 ## 2026-12-11 (last) - the refusal measured: the retail stack reads the request and stalls endpoint 0
 
 **The stack is live and the request reaches it.** With `VPOD_USB_REG_TRACE=2` the

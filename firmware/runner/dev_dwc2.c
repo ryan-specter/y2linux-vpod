@@ -397,9 +397,9 @@ static int mem_write(uint32_t off, uint32_t val, int size)
                  * stack has looked at the request and refused it, which is a
                  * different state from one that never saw the request. */
                 fprintf(stderr, "usb reg: ep0 %s stalled from pc 0x%08x "
-                        "(setups %u acked %u)\n",
+                        "lr 0x%08x (setups %u acked %u)\n",
                         off < EP_OUT_BASE ? "in" : "out", dev_access_pc(),
-                        d.setups_delivered, d.setups_acked);
+                        dev_access_lr(), d.setups_delivered, d.setups_acked);
             }
         }
         if (which == EP_INT) {
