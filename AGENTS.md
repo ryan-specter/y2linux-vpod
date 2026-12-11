@@ -245,6 +245,62 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-11 Buffy (live over Wi-Fi SSH 192.168.1.83; lock `buffy pv-classic-ab`
+  taken and released; guest stopped and the conduit restarted detached; **nothing
+  deployed** - the runner on the player was already md5
+  `91afdd75e223e56383451c1bceaa3146`, and no binary was replaced): **the
+  PV-Classic A/B that `docs/PV-CLASSIC.md` named as the deciding measurement has
+  run: the change removes 36% of the guest's traps. And the Classic guests are
+  not slow, they are parked with interrupts masked - which is a different
+  problem, measured three ways.**
+  - *The A/B.* `PODIUM_NO_PV=1` is the switch (it skips `pv_init()`, so
+    `pv_patch_scan()` never runs). Runner driven directly on
+    `guest/classic/reprise.bin`, disk left read-only (`DISK_WRITE` unset) so a
+    throwaway run could not touch the owner's media. At the same ~32.6 s
+    guest-time window: PV on logs `s5l8702: 8 interrupt mask functions
+    paravirtual`, 224 trap words, **traps 7,714** and **7,726** over two runs;
+    PV off logs no paravirtual line, 233 trap words, **traps 12,026**. IRQs
+    5,111/5,144 against 8,082; JIT blocks translated 588,115/591,480 against
+    1,235,662. The two PV-on runs are 0.2% apart, so it is reproducible.
+  - *Why 8, predicted before the run.* A scan of the shipped bodies driven by
+    the pattern arrays read out of `pv.c` itself gives six single-pattern sites
+    plus the Classic pair, and the scan counts the pair twice because it
+    installs two stubs. 6 + 2 = 8, which is what the device logged.
+  - *A premise in the doc was wrong, and it is corrected.* It claimed "a Classic
+    body matches none of them, so no Classic firmware is accelerated". Measured:
+    the retail body matches `if_disable_ptr` at guest `0x081A5CA4` and the
+    Classic pair at `0x083924D8` (plus four sites in the loader prefix, file
+    `0x1e70`..`0x1ea8`, below the `0xAF98` load base); RepriseOS adds
+    `if_disable_full` at `0x08A1AC48`; Rockbox 6G matches 3 sites and has no
+    Classic pair; the **Video retail body matches only 2**. The Classic bodies
+    match more existing patterns than the Video one does, so pattern coverage
+    was never the Video's advantage. The doc's conclusion survives its premise:
+    the Classic pair is still the site worth having.
+  - *The real blocker, and PV is exonerated.* Both A/B sides end parked at the
+    same pc `0x08b3d750` (in the CFW payload) with `cpsr=0x400000f3` - SVC mode
+    with **both I and F set**, so no interrupt can ever be delivered. It parks
+    identically with PV off, so the stubs are not the cause. The same park
+    appears in production through the front end: `tools/e2e-guest.sh --modes
+    reprise --soak 15` draws a first frame (presents 19) and then reports
+    **interrupts frozen 5,287 -> 5,287**, **0 frames in 15.47 s**, and every
+    injected key (`M`, `e`, `q`, `C`, `P`, `B`) failing with "no interrupts since
+    the previous check" - 5/12 checks passed. A guest with interrupts masked is
+    not paying a trap tax; it is waiting. Trap cost is a real second-order win.
+  - *Rockbox 6G shows nothing, for a measured reason.* Same A/B on
+    `/data/podium/rb/ipod6g/rockbox.bin`: traps 127 with PV against 126 without,
+    `interp` 3.09 M either way, because that guest spends the window asleep
+    (`sleep` 2,789, `irq` 2,808, ~110 K instructions/s at pc `0x08083844`), so
+    there are almost no mask calls to remove.
+  - *Also found, not fixed:* `tools/e2e-guest.sh` prints two `cut: ": No such
+    file or directory` errors during the reprise run - a quoting fault in the
+    harness, not a device fault; it does not change the verdicts above.
+  - Checks: `tools/hwmap check` 173 rows all sources agree (two new `cpu` rows
+    for the mask pair and the stub pair); `firmware/poc/tests/test-pv-scan.sh`
+    PASS. Player left sane: lock released, mode `reprise`, conduit, front end and
+    runner running, `/tmp` logs removed. **Not verified:** a navigation or frame
+    A/B with a guest that is actually taking interrupts - that needs the park
+    fixed first, and it is the next step, not this one.
+
 - 2026-12-10 (blocked session, **filed late** - it predates the two 2026-12-11
   entries below, and sits here only because its first item unblocks them)
   Buffy (**host only; nothing built, deployed, committed or checked** - a host

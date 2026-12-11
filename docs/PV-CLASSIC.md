@@ -5,14 +5,60 @@ no code, no build, no device run. The pass changed the Classic guest's extension
 update path only; its evidence is in `docs/CLASSIC-REPRISE.md`. The text below
 still holds the 2026-12-10 state.
 
-Status, 2026-12-10 (second pass). The change below is **applied and statically
-verified; it has never run.** `pv.h` carries the two addresses, `pv.c` carries
-both stubs, the five-word anchored match, the `pv_is_entry`/`pv_emulate` cases
-and the four trap arms, and `firmware/poc/tests/test-pv-scan.sh` passes. What
-is still missing is the only thing that decides the change: **a device A/B.**
-The host cannot stand in for it, because this change removes traps from
-*natively executing ARM code* and the host build runs the interpreter on
-x86-64, where there are no traps to remove.
+Status, 2026-12-11 (third pass). **The device A/B has now run, on the player,
+and the change works: it removes 36% of the guest's traps.** The measurement and
+its limits are in "What the device measured" below. The earlier status is kept
+for the record:
+
+> Status, 2026-12-10 (second pass). The change below is **applied and statically
+> verified; it has never run.** `pv.h` carries the two addresses, `pv.c` carries
+> both stubs, the five-word anchored match, the `pv_is_entry`/`pv_emulate` cases
+> and the four trap arms, and `firmware/poc/tests/test-pv-scan.sh` passes. What
+> is still missing is the only thing that decides the change: **a device A/B.**
+> The host cannot stand in for it, because this change removes traps from
+> *natively executing ARM code* and the host build runs the interpreter on
+> x86-64, where there are no traps to remove.
+
+## What the device measured
+
+Run on the player over Wi-Fi SSH, 2026-12-11, runner `runner-y2` md5
+`91afdd75e223e56383451c1bceaa3146`, guest `reprise.bin`, disk
+`/media/sd/.vpod/classic-disk.img`. `PODIUM_NO_PV=1` is the A/B switch: it skips
+`pv_init()`, so `pv_active()` is false and `pv_patch_scan()` never runs. The
+runner was driven directly rather than through the front end, and the disk was
+left read-only (`DISK_WRITE` unset) so a throwaway run could not touch the
+owner's media. Window: the `st` status line at ~32.6 s of guest time.
+
+| | PV on | PV on (repeat) | PV off |
+| --- | --- | --- | --- |
+| mask functions paravirtual | 8 | 8 | — (none) |
+| trap words left by `priv_patch` | 224 | 224 | 233 |
+| **traps** | **7,714** | **7,726** | **12,026** |
+| IRQs | 5,111 | 5,144 | 8,082 |
+| JIT blocks translated | 588,115 | 591,480 | 1,235,662 |
+| guest time | 32,576 ms | 32,668 ms | 32,547 ms |
+
+**Traps fall 36%** (7,714/7,726 against 12,026), IRQs 37%, and JIT translation
+less than half, over the same guest-time window. The two PV-on runs are 0.2%
+apart, so the figure is reproducible rather than a single sample.
+
+**What this does not say, and it matters.** Both sides end parked at the same
+pc, `0x08b3d750` in the CFW payload, with `cpsr=0x400000f3` — SVC mode, I and F
+set. So this is a 36% trap reduction *measured in a park*, not in drawing or
+navigation. The same A/B on Rockbox 6G
+(`/data/podium/rb/ipod6g/rockbox.bin`) is a flat no-change — traps 127 with PV
+against 126 without, `interp` 3.09 M either way — because that guest spends the
+window asleep (`sleep=2,789`, `irq=2,808`, ~110 K instructions/s at
+pc `0x08083844`), so there are almost no mask calls to remove.
+
+**The conclusion to carry forward: the Classic guests are not slow here, they
+are parked.** A guest executing 110 K instructions/s while sleeping 100 times a
+second is not paying a trap tax; it is waiting. Trap cost is a real and now
+measured second-order win, but the first-order problem is whatever each body is
+waiting for. Driving the runner standalone may itself be part of the park — the
+front end supplies the panel handshake and the key path — so the next A/B worth
+running is through `podium-emulator` with injected input, where a navigating
+guest can show whether 36% fewer traps is visible as frames.
 
 Two claims in the draft below are now settled and are kept only to show the
 reasoning:
@@ -47,16 +93,32 @@ Its three hardcoded sites are the **iPod Video's**: `IRQ_RESTORE 0x289eb8`,
 `IRQ_DISABLE 0x289ec0`, `MASK_SAVE 0x084644`. `pv_patch_scan()` adds nine
 opcode-matched patterns on top, but every one of them is anchored on
 `mrs r0..r3, cpsr` followed by an `orr`/`bic` of `#0x80`/`#0xc0` — the shapes
-Rockbox and the Video retailOS use. **A Classic body matches none of them**, so
-no Classic firmware is accelerated: every `mrs`/`msr` in its kernel locks and
-drawing code is a full trap, and each trap drags up to `RUNAHEAD_MAX`
-(200,000) instructions of handler execution behind it.
+Rockbox and the Video retailOS use.
 
-That is the mechanism behind slow navigation in RevisionOS, RepriseOS and the
-retail Classic body. It is not the JIT: `jit.c` emits ARM (its header's register
-plan is `r11`/`r10`/`r9`/`r8`/`r7`/`r4-r6` and the host APSR) and the device log
-shows it translating blocks. The acceleration exists; the Classic path is simply
-not wired into it.
+**Corrected 2026-12-11 by measurement — the draft's premise here was wrong.**
+It claimed "a Classic body matches none of them, so no Classic firmware is
+accelerated". A pattern-by-pattern scan of the shipped bodies, driven by the
+arrays read out of `pv.c` itself so the count cannot drift from the code, says
+otherwise:
+
+| image | leaf sites matched (pattern, guest address) |
+| --- | --- |
+| retail 2.0.5 body | `if_disable_ptr` `0x081A5CA4`, the Classic pair `0x083924D8`, plus four in the loader prefix (file `0x1e70`..`0x1ea8`, below the `0xAF98` load base) |
+| RepriseOS body | the same, plus `if_disable_full` `0x08A1AC48` |
+| Rockbox 6G | `rb_irq_save`, `rb_irq_off`, `rb_irq_on` — 3 sites, no Classic pair |
+| Video retail 5.5G | `if_disable_full`, `if_disable_ptr` — 2 sites |
+
+So the Classic bodies match *more* existing patterns than the Video body does,
+and the Video's own advantage was never pattern coverage. The device agrees with
+the scan exactly: a reprise boot logs `s5l8702: 8 interrupt mask functions
+paravirtual` — six single-pattern sites plus the Classic pair, which the scan
+counts twice because it installs two stubs.
+
+The draft's conclusion survives its premise: the Classic pair is still the
+valuable site, because it is the pair the kernel locks and drawing code call.
+But "the Classic path is not wired into the acceleration" was not the
+explanation for slow Classic navigation, and the next section records what the
+device actually measured.
 
 ## The two functions, from the disassembly
 
