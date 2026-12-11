@@ -245,6 +245,83 @@ what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
 
+- 2026-12-10 (blocked session, **filed late** - it predates the two 2026-12-11
+  entries below, and sits here only because its first item unblocks them)
+  Buffy (**host only; nothing built, deployed, committed or checked** - a host
+  safety classifier refused every `Bash` call, the research subagent and REA
+  byte reads; only file reads and writes worked). Full write-up:
+  **`docs/HANDOVER-20261210-blocked-session.md`**.
+  **1. Read this first: the player is reachable, and "no player contact" has
+  been a host fault, not a device fault.** The USB gadget `0525:a4aa` is on the
+  bus as `enp0s20f0u3u2i1` with **no IPv4**, because NetworkManager sits in
+  `connecting (getting IP configuration)` waiting for DHCP the player does not
+  serve. `sudo` needs a password on this workstation, so use nmcli, not
+  `ip addr add`:
+  `nmcli connection add type ethernet ifname enp0s20f0u3u2i1 con-name y2usb ip4 10.42.0.100/24 && nmcli connection up y2usb`.
+  `10.42.0.1` then answered at 0.30 ms and `ssh y2` logged in (`up 5:21`). The
+  Wi-Fi lease is now **192.168.1.83**; `~/.ssh/config` and `tools/peers` still
+  say `.229`, and a sweep of `.100-.254` misses it because the player is below
+  `.100`. `known_hosts:3` is stale and prints a MITM warning.
+  **2. The RepriseOS boot panic is a null C++ object, and it is the wall this
+  log already knows.** The owner photographed `PC 0817B444`, `EXLR 0817B44C`,
+  `DFAR 0`, `DFSR 0`. The zeros are **not** a defect: `data_abort()`
+  (`classic.c:2745`) is gated behind `VPOD_ABORT=1` and is off by default, so a
+  normal build returns early and never sets the fault registers. (An earlier
+  draft of this entry called it a `vcpu.h:76` contract violation; that was
+  wrong and is corrected here and in the handover.) The gate is deliberate -
+  with aborts on, Rockbox 6G dies at instruction 2,480,325 reading
+  `0x7000c100`, an address the SoC map has no window for, while with the access
+  reading zero the same guest boots, claims USB and reads the disk.
+  **This PC was already measured:** `classic.c:2756` records *"2026-12-10: DFAR
+  0xea00002a at pc 0x0817b444"*, the same PC as the photograph. Decoding the
+  site settles it - it is a virtual dispatch:
+  `ldr r0,[sp]` / `bic r0,r0,#1` / `ldr r1,[r0]` (vtable) /
+  **`ldr r1,[r1,#0x28]`** (slot 10, faults) / `blx r1`. The fault address is
+  `r1 + 0x28`, so `DFAR 0xea00002a` means **`r1 = 0xea000002`** - an ARM `b`
+  instruction word, not a pointer. Branch words at low addresses are the
+  exception vector table, so `ldr r1,[r0]` read the vector table and **the
+  object pointer was null**. That is the same failure as the font registry
+  calling through a null head: a registry or factory is never populated.
+  **Chase what fails to populate that object, not the abort path.** Start with
+  `VPOD_ABORT=1` plus a watch on `[sp]` at `0x0817B438`, and the two `bl`s
+  above it (`0x0817B410` -> `0x0826C594`, `0x0817B434` -> `0x0826C0F4`). The
+  code is in the **shared OS image** (ends `0x08A182C0`), so retail Classic has
+  the path too; body offset **`0x1863DC`** of
+  `firmware/guest/classic-2.0.5/reprise.bin` (sha256 `fd1c157d…`), or load that
+  body as raw ARM at base **`0x07FF5068`** so addresses equal guest addresses
+  (`file = guest - 0x08000000 + 0xAF98`).
+  **3. PV-Classic is applied and statically verified, and has never executed.**
+  `docs/PV-CLASSIC.md` said "not applied"; stale, now corrected. All four stub
+  branch offsets resolve to the right trap arms and match `pv_trap()`'s pcs
+  (19/20/22/23); every instruction word decodes to its comment; and the draft's
+  open worry - the restore stub clobbering `r0` - does not apply, because the
+  applied array uses `r3` as the temp. The five-word anchor hits **exactly once
+  in each of eight shipped artifacts**, file `0x39d470` -> guest `0x083924D8`,
+  at the **same offset in `osos-2.0.5` and `reprise`**, so one patch covers
+  retail Classic and RepriseOS. The A/B needs the device and has no host
+  substitute: it removes traps from natively executing ARM, and the host build
+  interprets on x86-64.
+  **4. The 196 MB DRAM goal is corroborated twice.** The recorded "without
+  `--bootinfo` the allocator reads DRAM size 0 and faults" means the size is
+  read at runtime from SysInfo `0x2203FE00+0xE0`; and the panic's `HEAP FREE
+  10685560 OF 54292448` is 64 MiB less ~12.2 MiB (image plus reserves), so the
+  heap tracks DRAM size. Still capped by whether the guest's first-level table
+  maps the extra sections, and by fixed-size pools.
+  Also: the owner's real Classic is on the bus (`05ac:1261`, serial
+  `000A2700137F2820`, config 1 MSC + config 2 Audio/HID), and
+  `tools/classic-hwprobe` already builds the `hwprobe.rvx` probe for it - do
+  not rebuild it.
+  **Checked once the shell returned:** `tools/hwmap check` **165 rows, all
+  sources agree**, including the two rows this session added
+  (`cpu-classic-irq-mask-pair`, `cpu-classic-pv-stub-pair`); an earlier
+  malformed version had been rejected with "address looks empty" and was fixed
+  by hand. `firmware/poc/tests/test-pv-scan.sh` PASS.
+  **Still not verified:** `tools/hwmap doc` has not regenerated
+  `docs/HARDWARE-MAP.md`; no other suite was run; **nothing was deployed and
+  the PV-Classic A/B has still never executed**. `firmware/runner/s5l8702.c`,
+  `firmware/poc/tests/test-dwc2.c` and `docs/COMPATIBILITY-ROADMAP.md` were
+  left uncommitted because a concurrent session owns them.
+
 - 2026-12-11 (determinism) Buffy (host only; **nothing deployed, no player
   contact**): **the machine was already deterministic - two 300 M runs are
   byte-identical, trace included - and the budget-to-budget disagreement was the

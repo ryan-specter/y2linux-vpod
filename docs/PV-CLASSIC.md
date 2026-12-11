@@ -1,10 +1,34 @@
 # Paravirtualising the Classic bodies' interrupt mask
 
-Status, 2026-12-10. This page carries a change that is **specified and encoded
-but not applied**, because the session that derived it had no compiler and no
-device. Everything here is derived from the shipped bytes; nothing was run. The
-file exists so the next session applies and measures it instead of re-deriving
-it.
+Status, 2026-12-10 (second pass). The change below is **applied and statically
+verified; it has never run.** `pv.h` carries the two addresses, `pv.c` carries
+both stubs, the five-word anchored match, the `pv_is_entry`/`pv_emulate` cases
+and the four trap arms, and `firmware/poc/tests/test-pv-scan.sh` passes. What
+is still missing is the only thing that decides the change: **a device A/B.**
+The host cannot stand in for it, because this change removes traps from
+*natively executing ARM code* and the host build runs the interpreter on
+x86-64, where there are no traps to remove.
+
+Two claims in the draft below are now settled and are kept only to show the
+reasoning:
+
+- **The anchor is unambiguous in the real bodies.** The five words occur
+  **exactly once** in every shipped image: file offset `0x39d470` in the
+  `0xAF98`-based bodies (`0x39dc70` in the `0x800`-headered containers), which
+  is guest `0x083924D8`, matching the disassembly below. The same offset holds
+  in the retail and the CFW body, so the pair is stock OS code and one patch
+  covers both. Measured by byte search over eight shipped artifacts.
+- **The restore stub does not clobber `r0`.** The draft worried about this (see
+  "the one semantic wrinkle" below); the applied array avoids it by pushing
+  `{r1, r2, r3, r12}` and using `r3` as the compare temp, so `r0` is read and
+  never written. The mandatory unpatched comparison run stands for every other
+  reason, but not for this one.
+
+One further measured note on the anchoring argument: the bare two-word tail
+`msr CPSR_c, r0; mov pc, lr` occurs **once** in the whole 10 MB body, and that
+occurrence is the pair itself. The five-word anchor is therefore correct and
+cheap, but in these bodies it is not load-bearing — it prevents a collision
+that does not exist here, and would matter for a different image.
 
 ## Why this is the performance change
 
