@@ -451,7 +451,8 @@ wait (`sample pc 0x0838a500 insn 4900083 r0 00000000 r1 089d351c`), never return
 (`entries at pc 0x0838a504 after 0: 0`), and a write watch over 40 M shows only
 the region-init copy and the task's own store. The six image sites that reference
 the object are `0x08087aa0`, `0x080a7c9c`, `0x080aad6c`, `0x080becd4`,
-`0x080c8490`, `0x0839548c`; five never run and the sixth's wrapper (`0x08395414`,
-one entry) returns early on a negative byte at `[object+4]`. The retail USB driver
-therefore still does not start, no host enumeration or mount is claimed, and the
-next experiment is the caller of `0x08395414` and the writer of that byte.
+`0x080c8490`, `0x0839548c`; five never run and `0x0839548c` runs once at about
+34.8 M, calling `0x08258708` with the object, and the wait still never returns.
+The retail USB driver therefore still does not start, no host enumeration or
+mount is claimed, and the next experiment is a watch over the whole object plus a
+sample of the kernel wait at `0x220043e0`.
