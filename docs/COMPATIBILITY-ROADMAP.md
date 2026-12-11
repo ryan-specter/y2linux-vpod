@@ -3261,3 +3261,65 @@ completion it just acknowledged and the wake-up of the task that called read.
 The next step is to watch that read's own entry (`0x0828b240`, the call the
 wrapper makes with `r1` = 2, `r2` = buffer, `r3` = 31) and the routine it waits
 in, and to identify the wait object it sleeps on.
+
+### The stop at `0x0806a844` is a table scan, and the poll's skip condition is `==`/`!=`, not "both nonzero"
+
+Two facts settled by disassembly this pass, with the run that produced them.
+
+**`0x0806a844` is ordinary code, not a halt or a fault.** Decoded from the guest
+body:
+
+```
+0x0806a844: ldr r1, [r5, #1224]     ; entry count
+0x0806a848: add r0, r1, r1, lsl #1
+0x0806a84c: add r0, r5, r0, lsl #1  ; three-byte stride
+0x0806a850: add r2, r0, #1024
+0x0806a854: cmp r1, #0
+0x0806a858: add r2, r2, #2
+0x0806a85c: ble #40                 ; empty table -> done
+0x0806a860: ldr r0, [r5, #1236]
+0x0806a864: cmp r0, r6
+0x0806a868: ldrsheq r3, [r2]
+0x0806a86c: ldrheq r0, [r2, #2]
+0x0806a870: addeq r3, r3, r0
+0x0806a874: cmpeq r3, r7
+0x0806a878: ldrbeq r3, [r2, #4]
+0x0806a87c: cmpeq r3, r4
+```
+
+So the previous run's last pc is a lookup walking a packed table (count at
+`[r5+1224]`, three bytes per entry). It is a spin that needs budget, not an
+abort and not an idle loop.
+
+**The run still stopped short of its own budget**, and that is the open defect:
+`VPOD_MAX_INSNS=900000000` with the status line reporting
+`interp=764467165 ... stop=0`, exit 0. A budget that stops at 85% of itself
+without a stop reason cannot be used to compare runs, and it is why the
+three-address watch reported `pcwatch=0` on all three addresses while the
+earlier single-address run entered `0x081566c0`. The next change is to make the
+runner print why it stopped, and to make that reason part of the status line, so
+every measurement names its own end.
+
+**Corrected predicate at the poll.** `0x0828b240` is `cmp r1, #0`, and the
+branches around it are not what "both bytes nonzero" said:
+
+```
+0x0828b22c: add r6, r8, r0, lsl #3   ; record = r8 + r5*24
+0x0828b230: ldrb r1, [r6, #17]
+0x0828b234: cmp r1, #0
+0x0828b238: bne #52                  ; [record+17] != 0 -> skip past the service block
+0x0828b23c: ldrb r1, [r6, #20]
+0x0828b240: cmp r1, #0
+0x0828b244: beq #40                  ; [record+20] == 0 -> skip
+0x0828b248: ldrb r1, [r8, r0, lsl #3] ; channel byte from the record base
+0x0828b24c: ldr r0, [r4, #52]
+0x0828b250: mov r2, sp
+0x0828b254: bl #-1630300             ; the service call
+0x0828b258: cmn r0, #3
+0x0828b25c: strbne r9, [r6, #20]     ; clear [record+20] unless the service said 3 = retry
+```
+
+A channel is serviced when `[record+17] == 0` **and** `[record+20] != 0`. The
+earlier note that both bytes must be nonzero would have made the poll reachable
+only in the state where it does nothing, so the dump to take next is
+`[record+17] == 0` and `[record+20] != 0` for the record the interrupt wrote.
