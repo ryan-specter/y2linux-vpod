@@ -448,7 +448,9 @@ state.
 |---|---|---|---|
 | ep1 IN enabled with size 0 and DMA 0 | `xfer: ep1 IN armed, 0 bytes, dma 0x00000000`, then the 13-byte CSW arm; before the fix nothing completed the arm | **model gap** | `dma_fill_in` completes a zero-length arm at the enable, because the part has no bytes to fetch and the DMA register has no say. Fixed in `dev_dwc2.c`. |
 | READ CAPACITY data stage 0 of 8 | `READ CAPACITY(10) -> ... 55 53 42 53 40 00 00 00` (the CSW signature, not capacity data) | **host harness gap** | the CBW left CDB byte 8 (allocation length) zero, so the guest was asked for zero bytes. Fixed in `classic.c`; the CBW now carries 8 there. |
-| READ CAPACITY refused | `the guest sent no data and refused it: status 1, residue 0` | **firmware refusal, medium-dependent** | the guest answers INQUIRY (36 bytes, status 0) and refuses every command that needs the medium. See "The status-1 refusal" below for the trace and the one instrument limit that stops the branch being named. |
+| READ CAPACITY refused | `watch rd pc 0x0807bb3c addr 0x08183368 size 1 -> 0x00000001`, then `entries at pc 0x0807c094 after 1: 0` | **firmware short-circuit** | the per-LUN ready byte at `0x08183368` is 1 because the open at `0x80685fc` returned 0 (`.` `entries at pc 0x0806860c = 1`, the acquire-returned-0 branch); `0x0807c08c` then branches to the refusal at `0x807be00`. See "The status-1 condition". |
+| `0x089d351c` request frame never written | only non-zero write is the stub's own at insn 4900661 | **media gap (unproven)** | producer not located by instruction this pass; the `RVLS` scan at `0x0829b2f8` walks 72,972 entries and the token is absent from `classic-disk.img`. Reachability without that lookup is **not settled**. |
+| `0x8193fa8` reads the disk or only the loaded image | `find_image` returns 0; three panel commands and eleven ATA commands at 300 M | **unsettled** | no instruction trace this pass proves either way, so neither row is claimed. |
 | `0x089d351c` request frame never written | only non-zero write is the stub's own at insn 4900661 | **media gap (unproven)** | producer not yet located by instruction; the `RVLS` lookup at `0x0829b2f8` scans 72,972 entries and the token is absent from `classic-disk.img`. |
 | `0x089d2fa8` null | `peek 0x089d2fa8 = 0`, no writer in the image | **boot-state fact** | no fix invented. |
 | retail answers 0 of 11 | `host requests answered 0 of 11`; `usb window accesses 0` | **firmware short-circuit** | retail never reaches its USB power task; unchanged by the core fix because retail enables no endpoint. |
@@ -552,6 +554,54 @@ Run 1 and run 2 have the same sha256 and `diff` reports 0 lines over the full
 562-line log including the trace. The log is build output and is not tracked; its sha256 for both runs is
 `15947d199be978023bde030f3614e0f4364304539176e247573151d5c6986046` (562 lines), so any run that differs can be identified by hash.
 
+## The resume's producer is the debug console, and no task can replace it (2026-12-11)
+
+Earlier sections called the resume's trigger "a 0x28-byte message with command `0x24`". That was read with a hand-written ARM decoder that mis-decoded several encodings (it printed `ldrb`, `bl` and `b` for words that are none of them). Decoded properly, the chain is a **debug console command interpreter**, and the byte is the ASCII letter, not a message opcode.
+
+**How the bytes were read.** Each dump slice is wrapped in a minimal ELF32 image with one executable `.text` section at its real address and disassembled with `llvm-objdump -d --arch-name=arm --triple=armv7-none-eabi`. That is the instrument every address below comes from; the older ad-hoc decoder is not used for any claim in this section.
+
+**The console, top level.** `0x082b64ac` is `push {r4,r5,lr}`, `ldr r4,=0x22008af8`, `sub sp,sp,#44`, and then loops at `0x082b64b8`:
+
+- `0x082b64cc bl 0x082cd140` with `r0 = sp+4`, `r1 = 40` reads **one line of text**. `0x082cd140` pushes a prompt through the `udf #0x6005` trap and sets `[0x089d29fc+8]` so the prompt prints only once;
+- `0x082b64d0 ldrb r0,[sp+4]` takes the first character and binary-searches it: `!` `0x082b6608`, `#` `0x082b6628`, `$` `0x082b6510`, `C` `0x082b6600`, `G`/`X` `0x082b6638`, `H` `0x082b6630`, `K` `0x082b6618`, `M`-`U` through the jump table at `0x082b6534`;
+- `$` is `0x24`, the byte the earlier pass called a command id, and it calls `0x0838a730`.
+
+**The console, second level.** `0x0838a730` is `push {r4,r5,r6,lr}` and switches on the same line's first character: `H`/`h` `0x0838a7f4` prints about twenty help strings through the trap, `S` `0x0838a8b0`, `R` `0x0838a8cc`, `T` `0x0838a8dc`, `B`/`b` `0x0838aa50`, `C`/`c` `0x0838a8ec`, `E`/`e` `0x0838aa40`, `U` `0x0838aa88`, `/` `0x0838aac8`, `X` `0x0838a89c`.
+
+- `0x0838a8cc`: `bl 0x082c75b4` parses a task id out of the line, then `blne 0x22004158` - **op 0x1a, resume**;
+- `0x0838a8b0`: the same parse, then `blne 0x0802cfc0` - op 0x19, suspend.
+
+So `S` parks a named task and `R` resumes one. That is a debugger, not a scheduling path.
+
+**The negative is exhaustive inside the loaded image.** Both IRAM halves disassemble to 9,475 instructions, and every store to a task state word is listed by `grep 'str.*#0x1c]'`: 47 sites, of which only `0x22000954 bics r1,r1,#1` / `0x22000958 str r1,[r0,#0x1c]` in op 0x1a clears bit 0. The ready-queue push is `0x22001a44 str r0,[r7,#8]`, and it is referenced **once** in the whole of IRAM, by `b 0x22001a44` at `0x22000964` inside op 0x1a. Across DRAM `0x08000000..0x0C000000` and both IRAM halves the resume wrapper `0x22004158` appears as a literal once and as one thunk target (`0x0802d3b8`), whose only `bl` is `0x0838a8d4`. **No task and no interrupt handler in the image can put a suspended task back on the ready queue.**
+
+**No alternate USB enable task, and the one that exists does run.** The module's six task entries, sampled in one 60 M run:
+
+| entry | task id passed in r0 | first entry (insn) |
+|---|---|---|
+| `0x0838a47c` | `0x11` | 4,902,401 |
+| `0x08060b60` USBRoleManager | `0x13` | 4,903,021 |
+| `0x0838a328` | `0x14` | 5,030,631 |
+| `0x0838a2cc` | `0x18` | 5,161,228 |
+| `0x0838a1ac` | `0x19` | 5,164,808 |
+| `0x0838a3e4` | `0x1a` | 5,165,127 |
+
+Every one starts. The role manager begins 2,938 instructions after the power task parks, so the parked task is not the only USB entry point and the boot is not waiting on its release.
+
+**Measured, same documented invocation.**
+
+```
+entries at pc 0x082cd140 after 0: 0     (the console read, 60 M)
+entries at pc 0x082b6510 after 0: 0     (the '$' case, 60 M)
+entries at pc 0x0838a8d4 after 0: 0     (the resume, 200 M)
+VPOD_SAMPLE=0x0838a8cc,0x0838a730@0 -> no line in 60 M
+entries at pc 0x0802cfc0 after 0: 2     (self-check: the two suspends)
+```
+
+**Conclusion.** The producer of the resume is a human typing `R <id>` at the firmware's own console. It is not a firmware task, not an interrupt handler and not a device condition, so there is nothing for the model to raise and nothing to implement: making it fire would mean typing into a debugger from the harness, which is hand-set guest state. The park is the task's **designed end state**, and USB enablement in this boot must come from a task that runs later - the role manager is the first and only candidate above.
+
+**The next probe is therefore the role manager, not this park.** `0x08060b60` starts and the OTG window still shows 0 accesses in this model, so the question is what it is blocked on - measured with `VPOD_COUNT_PC` on its own callees, not by returning to this resume.
+
 ### The status-1 refusal: what the guest does and does not refuse
 
 The CBW reaches the guest's own buffer (`bulk: READ CAPACITY(10) into guest
@@ -595,14 +645,67 @@ correct hardware behaviour, not because it changed the result: IDENTIFY word 0
 zero (a zero word says "no device"). It made no difference to the refusal, so
 the refusal is not decided from that word.
 
-The branch itself cannot be named yet, and the instrument is why. `VPOD_WATCH`
-reports the program counter of an access two to three instructions away from
-the instruction that made it: watching the CBW's opcode byte reports
-`watch rd pc 0x0807bba0`, and the instruction at `0x0807bba0` is `bl
-0x82593c8`, which cannot be the byte read that returned `0x25`. Until that
-skew is fixed, no `ldr`/`cmp`/`b` chain can be read back reliably, and inventing
-one would be a guess. No wait was widened and nothing about the guest's status 1
-was papered over.
+### Correction: the watch pc was right, the disassembly was the wrong image
+
+The previous pass said `VPOD_WATCH` prints a pc two to three instructions early.
+That was wrong. The pc it printed came from the interpreter's own contract
+(`interp.h`: while a device access runs, `c->r[15]` is the address of the
+instruction that makes it, and the JIT sets it with `emit_set_pc` before the
+helper call). The mistake was mine: I disassembled a memory dump taken from a
+retail run and applied it to a Rockbox address. Dumped from Rockbox, the pc
+`0x0807bba0` is exactly
+
+```
+807bba0: e5d4300f  ldrb r3, [r4, #15]     ; the CBW's CDB[0]
+807bba4: e3530025  cmp  r3, #37           ; 0x25 = READ CAPACITY(10)
+807bba8: e5853014  str  r3, [r5, #20]
+807bbac: 0a000136  beq  0x807c08c
+```
+
+So no instrument fix was needed and none was made. The lesson is recorded
+because the wrong claim was written down.
+
+### The status-1 condition: the firmware refuses because it has no open object
+
+Following the taken branch from the corrected pc gives one condition, and it is
+the firmware's own. The per-LUN USB-storage state lives at `0x08183320`; its
+byte `+0x48` is a ready flag. It is written once, by the storage init:
+
+```
+807c740: bl   0x80685fc        ; open/acquire, returns 1 on success
+807c748: eor  r0, r0, #1       ; the flag is the inverse of that answer
+807c74c: strb r0, [r4, #72]    ; r4 = 0x08183320  -> 0x08183368
+```
+
+`0x80685fc` is `bl 0x8084e50` and then `clz` of the answer: it returns 0 when
+the acquire returns 0. `0x8084e50` compares a list head with its first node
+(`ldr r4,[r5,#1544]; ldr r3,[r4]; cmp r4,r3`) and returns 0 when they are equal,
+which is an empty list.
+
+Measured, in one 40 M run with the flag watch on:
+
+```
+watch wr pc 0x0807c72c addr 0x08183360 size 4 -> 0x08183380 at insn 3453687
+watch wr pc 0x0807c74c addr 0x08183368 size 1 -> 0x00000001 at insn 3454111
+watch rd pc 0x0807bb3c addr 0x08183368 size 1 -> 0x00000001 at insn 3456089
+watch wr pc 0x0807be08 addr 0x08183364 size 1 -> 0x00000002 at insn 3456837
+watch wr pc 0x0807c60c addr 0x08183366 size 1 -> 0x0000003a at insn 3456840
+entries at pc 0x0806860c after 1: 1        ; the "acquire returned 0" branch
+entries at pc 0x0807c094 after 1: 0        ; the success continuation never runs
+```
+
+`0x0807bb3c` loads the flag into `r9`, `0x0807bb58` inverts it, and
+`0x0807c08c` is `cmp r9,#0; beq 0x807be00`: the refusal. `0x807be08` stores 2
+into the state byte and `0x807c60c` stores `0x3a` into the sense field. So the
+guest takes its own "no object" path, with no register or transfer of ours
+involved.
+
+This is a **firmware short-circuit**: the object it would open does not exist,
+because the firmware never created it. It is also why INQUIRY is answered - the
+INQUIRY handler needs no open object - and why READ(10) refuses the same way.
+The firmware never issues a sector read in this run, so it never mounted the
+image. Whether that mount is blocked by a model defect is the next question; it
+is not decided by this trace and is not claimed here.
 
 ### Two-run check on this build
 
