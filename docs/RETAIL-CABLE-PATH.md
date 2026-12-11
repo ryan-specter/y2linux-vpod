@@ -330,3 +330,29 @@ trace shows `ep1 IN armed, 0 bytes, dma 0x00000000`. The model captures the arm
 at the enable write, which is where the core acts; the guest's own order is what
 makes the capture empty. Whether the core should instead wait for a later SIZ or
 DMA write is not established, so no fix is claimed.
+
+## Endpoint arming: the capture is right, the guest writes a zero-length size (2026-12-11 late)
+
+The core's endpoint field map is word indices, not byte offsets:
+`EPI_CTL 0`, `EPI_INT 2`, `EPI_TSIZ 4`, `EPI_DMA 5` (`dev_dwc2.c:57-60`), so
+`0x38400920` CTL, `0x38400928` INT, `0x38400930` TSIZ, `0x38400934` DMA - the
+same layout the part uses. The earlier note that read `0x38400924` as the size
+register was reading the wrong word; nothing writes it.
+
+Watching the right words in a Rockbox run gives the whole sequence:
+
+```
+watch wr pc 0x0807dd24 addr 0x38400934 -> 0x00000000      (DIEPDMA, word 5)
+watch wr pc 0x0807dd30 addr 0x38400930 -> 0x00080000      (DIEPTSIZ, word 4)
+watch wr pc 0x0807df04 addr 0x38400920 -> 0x08000000      (DIEPCTL, EPENA)
+watch wr pc 0x0807df14 addr 0x38400928 -> 0x00000000      (DIEPINT, write one to clear)
+```
+
+`0x00080000` is one packet with a transfer size of zero, so the guest arms a
+zero-length transfer on purpose, and a core that sends a zero-length packet and
+completes it is modelling the part correctly. Capture-at-enable is therefore
+**not** the defect: the size and the DMA address are written before the enable,
+and the enable is where the part latches them. Rockbox's `READ CAPACITY(10)`
+data stage is answered with that zero-length packet, so the host's 8-byte read
+gets 0 bytes. That is the guest's own behaviour for that stage in this image,
+not a wait the model should widen.
