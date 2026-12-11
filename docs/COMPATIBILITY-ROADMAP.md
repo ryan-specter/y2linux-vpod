@@ -2525,3 +2525,37 @@ re-run the documented invocation and read the first `unserved rd` if any exists.
 Only that makes the "no missing window" statement a measurement instead of an
 inference, and only then is it worth asking whether the address falls in a
 NOR or firmware-partition window.
+
+### The unserved trace reports zero now (and the gate is not a missing window)
+
+The summary is armed when the run starts, not on the first hit
+(`firmware/runner/classic.c`, next to `watch_on`), so a run with no unserved
+access prints its counters. Measured:
+
+```
+$ VPOD_NO_DIRECT=1 VPOD_UNSERVED_TRACE=1 /tmp/vpc31 qemu/osos-2.0.5.body \
+    --flat --bootinfo --disk classic-disk.img --max-insns 20000000
+unserved trace: printed 0, dropped 0
+unserved trace: printed 0, dropped 0
+```
+
+The line appears twice because `trace_summary` is also reached from the exit
+path; harmless, but it is the reason the count is quoted rather than the line.
+
+**The positive direction is not yet observed.** The self-test drives
+`dev_read` directly and does not pass through the bus hook that calls
+`unserved_trace`, so `--selftest` with the variable set also prints
+`printed 0`. The instrument's printing path is therefore unproven for a non-zero
+count, and that gap is stated rather than papered over. What the zero does
+establish is weaker but real: in 20 M instructions the retail body reaches its
+instruction limit, serves the disk, and records no unserved read through the one
+call site that reports them.
+
+**The next candidate at the gate, carried forward.** The guest makes zero
+accesses to the USB window (`usb window accesses 0`) across the run, so it never
+polls the controller at all - there is no register readback to fix. The last
+thing it does before that silence is post event 4 to the object at `0x089d2fa8`
+(`0x080cccd4`: `ldr r3,=0x089d2fa8; ldr r3,[r3]; mov r2,#17; cmp r3,#0; beq`),
+and the object is null, measured 12 times. So the gate is not a window, not a
+register value, and not an interrupt: it is the empty service table, and the
+firmware proceeds without a subscriber by design.

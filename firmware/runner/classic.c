@@ -3592,12 +3592,10 @@ static void trace_summary(void)
 static void unserved_trace(uint32_t a, int size, uint32_t val)
 {
     static int on = -1;
-    static int registered;
 
     if (on < 0) {
         on = getenv("VPOD_UNSERVED_TRACE") != NULL;
         g_unserved_trace_on = on;
-        if (on && !registered) { registered = 1; atexit(trace_summary); }
     }
     if (!on) return;
     if (g_unserved_n >= 4000) { g_unserved_dropped++; return; }
@@ -6865,6 +6863,13 @@ int main(int argc, char **argv)
     m.disk = -1;
     m.vic_latch[0] = m.vic_latch[1] = -1;
     watch_on = getenv("VPOD_WATCH") != NULL;
+    /* Arm the unserved summary now, not on the first hit: a run that records
+     * none must print "printed 0" so it cannot be read as a trace that never
+     * ran. */
+    if (getenv("VPOD_UNSERVED_TRACE")) {
+        g_unserved_trace_on = 1;
+        atexit(trace_summary);
+    }
     if (getenv("VPOD_STORE_WATCH")) {
         char *copy = strdup(getenv("VPOD_STORE_WATCH"));
         char *tok = strtok(copy, ",");
