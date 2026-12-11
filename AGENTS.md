@@ -6113,6 +6113,37 @@ calibration real hardware needs, anything the user asked for.
 | **full** | The rules above. Default. |
 | **ultra** | Also question the request: before building, push back on any part the need does not justify. |
 
+## 2026-12-11 (status 1) - Buffy (deck): the refusal is medium-dependent, and the watch pc is not trustworthy
+
+READ CAPACITY is still refused, and the reason is now classified rather than
+guessed. On the same build that answers `INQUIRY -> 36 bytes, command status 0`,
+every command that needs the medium is refused with no data stage at all:
+`READ CAPACITY(10) -> the guest sent no data and refused it: status 1, residue 0`
+and `READ(10) block 0 -> the data stage never came (13 of 512 bytes)`. The CBW
+reaches the guest's own buffer (`bulk: READ CAPACITY(10) into guest buffer
+0x08183380 (arm 1)`), the LUN byte reads 0 and the opcode byte reads `0x25`. So
+it is not a transport or LUN failure and it is not a model register.
+
+The guest's ATA path works: two IDENTIFY plus one SET FEATURES are answered,
+DRQ asserts, `status = 0x48`, and both 512-word blocks are taken. It never
+issues a sector read, so no model reply refused the disk. 120 M refuses
+identically, so it is not a transient state.
+
+Kept because it is correct hardware behaviour, not because it moved the result:
+IDENTIFY word 0 (general configuration) now sets bit 6, the fixed-device bit. It
+made no difference.
+
+The blocking limit is the instrument: `VPOD_WATCH` prints a pc two to three
+instructions before the accessing instruction (it reports `bl 0x82593c8` as the
+reader of the CBW's opcode byte), so the `ldr`/`cmp`/`b` chain cannot be read
+back. Fix that first; a session that guesses the branch from those pcs will be
+wrong.
+
+Checks: build `/tmp/vpc24`; retail 300 M twice, `diff` 0 lines over 562 lines,
+sh+a256 `15947d199be97802`, `0 of 11`, `usb window accesses 0`; Rockbox 40 M and
+120 M, 11 requests, 172 descriptor bytes. `tools/test-vpod-classic.sh` PASS,
+`tools/build-poc.sh` exit 0, `tools/hwmap check` 165 rows. Nothing deployed.
+
 ## 2026-12-11 (late) - Buffy (deck): a zero-length IN arm completes at the enable
 
 The ep1 enable that had no size behind it is answered. `dma_fill_in` required
