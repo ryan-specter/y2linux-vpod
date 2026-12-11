@@ -3366,3 +3366,26 @@ transfer is refused with `master 1, GAHBCFG 0x0000002b, DOEPDMA 0x00000000` — 
 device-OUT packet offered while the endpoint's DMA address is still zero. The
 command block arrives afterwards, so this is an earlier attempt, and whether the
 guest ever learns that it was refused is the next question to measure.
+
+### The refused ep2 transfer is a single early attempt, not a retry loop
+
+The `ep2 refused` line was the strongest unmeasured candidate: a device-OUT
+packet offered while `DOEPDMA` was still zero could have been a transfer the
+driver waits on. Measured at the fixed 900 M budget, with the transfer trace on:
+
+```
+xfer: ep2 refused: master 1, GAHBCFG 0x0000002b, DOEPDMA 0x00000000
+xfer: ep2 out 31 bytes -> 0x0bef4960
+stop: instruction limit 900001978 reached
+```
+
+It happens **once** in the whole run, before the command block is delivered, and
+never again. There is no retry loop and no repeated refusal, so nothing in the
+guest is waiting on that refused transfer: the driver sets `DOEPDMA` afterwards
+and the same endpoint takes the 31-byte block. That removes the "driver waits on
+a refused transfer" form of the block and leaves the wait downstream of the
+delivery, where the poll and its two flag bytes live.
+
+The stop reason is stable across runs (`900001978` and `900003577` and
+`900003699` instructions on three runs, always the limit, always after the
+command block).
