@@ -3302,7 +3302,7 @@ static uint32_t ev_wait_pc, ev_signal_pc;
 static uint64_t ev_after;
 static struct {
     char kind;
-    uint32_t id, caller;
+    uint32_t id, tgt, caller;
     uint32_t frame[4];      /* saved registers on the caller's stack */
     unsigned long n;
 } ev_tab[EV_N];
@@ -3320,16 +3320,37 @@ static int sample_used;
 static unsigned sample_hits[SAMPLE_N];
 static uint64_t sample_after;
 
+/* The task the kernel is running, read from its own table: [0x2200adb4] is the
+ * current control block and +0x20 of it is the task id, the same field op 0x14
+ * compares its first argument against. -1 means the model could not read it. */
+static uint32_t ev_cur_task(void)
+{
+    uint32_t tcb = 0, id = 0;
+
+    if (ram_read(&m, 0x2200adb4u, 4, &tcb) != 0 || tcb == 0) {
+        return 0xffffffffu;
+    }
+    if (ram_read(&m, tcb + 0x20u, 4, &id) != 0) {
+        return 0xffffffffu;
+    }
+    return id;
+}
+
 /* Record one entry of an event primitive: 'W' wait, 'S' signal. The first four
  * words of the caller's stack frame are kept because the immediate caller is
  * often a one-line wrapper; a saved lr inside those words is the task's own
- * code, which is what names the waiting task. */
-static void ev_note(char kind, uint32_t id, uint32_t caller)
+ * code, which is what names the waiting task. `tgt` is the task the call is
+ * for: op 0x14 takes it in r0 and 0 means "the caller itself", while a wait is
+ * always for the caller, so the waiter's own id is recorded there. Without it an
+ * event id alone cannot tell a real cross-task producer from a task flagging
+ * itself under the same number. */
+static void ev_note(char kind, uint32_t id, uint32_t tgt, uint32_t caller)
 {
     int i, k;
 
     for (i = 0; i < ev_used; i++) {
-        if (ev_tab[i].kind == kind && ev_tab[i].id == id && ev_tab[i].caller == caller) {
+        if (ev_tab[i].kind == kind && ev_tab[i].id == id && ev_tab[i].tgt == tgt &&
+            ev_tab[i].caller == caller) {
             ev_tab[i].n++;
             return;
         }
@@ -3340,6 +3361,7 @@ static void ev_note(char kind, uint32_t id, uint32_t caller)
     }
     ev_tab[ev_used].kind = kind;
     ev_tab[ev_used].id = id;
+    ev_tab[ev_used].tgt = tgt;
     ev_tab[ev_used].caller = caller;
     ev_tab[ev_used].n = 1;
     for (k = 0; k < 4; k++) {
@@ -4126,9 +4148,10 @@ static int fetch(void *ctx, uint32_t pc, uint32_t *word)
          * wrapper from r0/r1 too, but the signal's event lands at block+8 from
          * r1, so reading r0 there reports the result field and hides the id. */
         if (pc == ev_wait_pc) {
-            ev_note('W', cur_cpu->r[0], cur_cpu->r[14]);
+            ev_note('W', cur_cpu->r[0], ev_cur_task(), cur_cpu->r[14]);
         } else if (pc == ev_signal_pc) {
-            ev_note('S', cur_cpu->r[1], cur_cpu->r[14]);
+            /* r0 is the target task (0 = the caller), r1 is the event id. */
+            ev_note('S', cur_cpu->r[1], cur_cpu->r[0], cur_cpu->r[14]);
         }
     }
     /* VPOD_SYSCALL_TRACE: log every RTXC system call and every context switch.
@@ -5803,11 +5826,12 @@ static void report(void)
             int i;
 
             for (i = 0; i < ev_used; i++) {
-                printf("vpod-classic: event %c id 0x%02" PRIx32 " from 0x%08" PRIx32
-                       " x%lu frame %08" PRIx32 " %08" PRIx32 " %08" PRIx32
-                       " %08" PRIx32 "\n", ev_tab[i].kind, ev_tab[i].id,
-                       ev_tab[i].caller, ev_tab[i].n, ev_tab[i].frame[0],
-                       ev_tab[i].frame[1], ev_tab[i].frame[2], ev_tab[i].frame[3]);
+                printf("vpod-classic: event %c id 0x%02" PRIx32 " task 0x%02" PRIx32
+                       " from 0x%08" PRIx32 " x%lu frame %08" PRIx32 " %08" PRIx32
+                       " %08" PRIx32 " %08" PRIx32 "\n", ev_tab[i].kind,
+                       ev_tab[i].id, ev_tab[i].tgt, ev_tab[i].caller, ev_tab[i].n,
+                       ev_tab[i].frame[0], ev_tab[i].frame[1], ev_tab[i].frame[2],
+                       ev_tab[i].frame[3]);
             }
             if (ev_dropped) {
                 printf("vpod-classic: event trace dropped %d pairs\n", ev_dropped);
@@ -7046,7 +7070,11 @@ int main(int argc, char **argv)
             m.disk_size = (uint64_t)st.st_size;
         }
     } else if (disk) {
+        /* A disk the caller named but the machine cannot open is fatal: with no
+         * size the drive reports no sectors, every read fails and the guest
+         * refuses every command, which reads exactly like a firmware wall. */
         fprintf(stderr, "vpod: %s: %s\n", disk, strerror(errno));
+        return 1;
     }
 
     if (usb_host) {

@@ -448,7 +448,7 @@ state.
 |---|---|---|---|
 | ep1 IN enabled with size 0 and DMA 0 | `xfer: ep1 IN armed, 0 bytes, dma 0x00000000`, then the 13-byte CSW arm; before the fix nothing completed the arm | **model gap** | `dma_fill_in` completes a zero-length arm at the enable, because the part has no bytes to fetch and the DMA register has no say. Fixed in `dev_dwc2.c`. |
 | READ CAPACITY data stage 0 of 8 | `READ CAPACITY(10) -> ... 55 53 42 53 40 00 00 00` (the CSW signature, not capacity data) | **host harness gap** | the CBW left CDB byte 8 (allocation length) zero, so the guest was asked for zero bytes. Fixed in `classic.c`; the CBW now carries 8 there. |
-| READ CAPACITY refused | `watch rd pc 0x0807bb3c addr 0x08183368 size 1 -> 0x00000001`, then `entries at pc 0x0807c094 after 1: 0` | **firmware short-circuit** | the per-LUN ready byte at `0x08183368` is 1 because the open at `0x80685fc` returned 0 (`.` `entries at pc 0x0806860c = 1`, the acquire-returned-0 branch); `0x0807c08c` then branches to the refusal at `0x807be00`. See "The status-1 condition". |
+| READ CAPACITY refused | `READ CAPACITY(10) -> command status 0, residue 0` with `00 0a da a7 ... 00 00 02 00` | **model gap (fixed)** | the drive had zero sectors because `--disk E.img` did not exist; the runner now exits 1 instead of running with a zero-size disk. Answered on `qemu/E.img`. |
 | `0x089d351c` request frame never written | only non-zero write is the stub's own at insn 4900661 | **media gap (unproven)** | producer not located by instruction this pass; the `RVLS` scan at `0x0829b2f8` walks 72,972 entries and the token is absent from `classic-disk.img`. Reachability without that lookup is **not settled**. |
 | `0x8193fa8` reads the disk or only the loaded image | `find_image` returns 0; three panel commands and eleven ATA commands at 300 M | **unsettled** | no instruction trace this pass proves either way, so neither row is claimed. |
 | `0x089d351c` request frame never written | only non-zero write is the stub's own at insn 4900661 | **media gap (unproven)** | producer not yet located by instruction; the `RVLS` lookup at `0x0829b2f8` scans 72,972 entries and the token is absent from `classic-disk.img`. |
@@ -609,16 +609,22 @@ VPOD_SAMPLE=0x08060bb8,0x08060bd4,0x08060be4,0x08060c00,0x08060bf0,0x08060c18@0 
 
 `0x08060bb8` is the instruction after the wait and it is never reached, so **the role manager never gets past its first wait** and its init (`0x08060bd4`), its post-wait dispatch (`0x08060c00`) and its polling loop (`0x08060bf0`) never run. The OTG window therefore stays at 0 accesses for a reason that is one wait away.
 
-**The one signal of id 60 is not this waiter's.** `VPOD_EVENT_TRACE=0x0802cfd0:0x0802cfb0` in 60 M:
+**The target task, measured on both sides.** `VPOD_EVENT_TRACE` now records the task a call is for as well as its id. Op 0x14 takes the target in r0 and 0 means "the caller itself", so a non-zero value is a real task id; a wait is always for the caller, so its row carries the waiter's own id read from its control block at +0x20. One 60 M run:
 
 ```
-event W id 0x3c from 0x08060bb8 x1        (the role manager's wait)
-event S id 0x3c from 0x0838a4a8 x1        (the only signal)
+event W id 0x3c task 0x13 from 0x08060bb8 x1     (the role manager, insn 4,913,462)
+event S id 0x3c task 0x00 from 0x0838a4a8 x1     (the only signal, insn 7,290,096)
 ```
 
-and the signal site is `mov r1,#60; mov r0,#0; bl 0x0802cfb0` at `0x0838a49c`, inside task 8 (`0x0838a47c`). So it is `signal(task 0, event 60)` - a task flagging **itself**, in the same register position where the wait passed its own id. The two ids being equal is a coincidence of numbering, not a producer and a consumer meeting.
+**The waiter is task 0x13** - the role manager's own kernel id, the value its entry `0x08060b60` is started with - and the end-of-run dump has `slot 60 (0x3c) = 0x00000013` in the event table at `0x08a2c760`, so it is armed and still blocked. **The only signal of that id targets task 0x00**, which the handler reads as "the caller itself": it sets bit 2 of its own control block and never touches task 0x13. The equal ids are a numbering coincidence, not a producer meeting a consumer.
 
-**So the next probe is this wait, not the other park**: which task is the intended signaller of the role manager's event 60, and what device state it is meant to act on. The parked power task is finished business - the console is its only exit and no task can take it.
+**Not a race, not a different mask, not a level.** The signal runs at insn 7,290,096 and the wait arms at 4,913,462, so it arrives 2.38 M instructions too late rather than too early. Op 0x14 never writes the event table - it writes the target's control block and a notification block - so it cannot land in another event slot. And the slot is sticky, not level: it still holds 0x13 at the end of the run.
+
+**The handler does support a real cross-task release.** Given a target other than 0, op 0x14 looks up that task's control block, tests bit 2 of its state, unlinks it, clears the bit and pushes it back on the ready list at `0x22000e48`-`0x22000e5c` - exactly the release this wait needs. Nothing calls it that way.
+
+**No cross-task signal exists in the image at all.** The signal thunk `0x0802cfb0` has 21 `bl` sites in DRAM and every one sets `r0 = 0` before the call (several conditionally, `movne r0,#0`), including the last, `0x0838a4a4` (`mov r1,#60; mov r0,#0`). In the run every signal id that appears - 0x01, 0x0a, 0x32, 0x3c, 0x64, 0x7d0 - carries `task 0x00`, and the count of signals targeting 0x13 is **0**.
+
+**Decision.** No task and no interrupt handler in this image can serve the role manager's wait. Only `signal(task 0x13, event 0x3c)` would, and no such call exists anywhere in DRAM or either IRAM half. Making it fire would mean writing that task id into a guest call from the harness, which is hand-set guest state, so it is not done. The USB investigation closes here as a measured negative and the next open item is the frame content pipeline. The parked power task is finished business too - the console is its only exit and no task can take it.
 
 ### The status-1 refusal: what the guest does and does not refuse
 
@@ -683,47 +689,58 @@ retail run and applied it to a Rockbox address. Dumped from Rockbox, the pc
 So no instrument fix was needed and none was made. The lesson is recorded
 because the wrong claim was written down.
 
-### The status-1 condition: the firmware refuses because it has no open object
+### Resolved: the disk file was missing, so the drive reported no sectors
 
-Following the taken branch from the corrected pc gives one condition, and it is
-the firmware's own. The per-LUN USB-storage state lives at `0x08183320`; its
-byte `+0x48` is a ready flag. It is written once, by the storage init:
+READ CAPACITY is answered. The wall was not the firmware and not the USB model:
+the Rockbox run named `--disk E.img`, and no such file exists in
+`firmware/.cache/classic` (the image is `qemu/E.img`). The runner printed
+`vpod: E.img: No such file or directory` and then continued with a zero-size
+disk, so IDENTIFY reported zero sectors, the guest's drive limit was zero, its
+first block read failed with `0x80000000` before any ATA command, the acquire at
+`0x80685fc` returned 0, and the per-LUN ready byte at `0x08183368` was set - the
+refusal this project spent three passes following.
 
-```
-807c740: bl   0x80685fc        ; open/acquire, returns 1 on success
-807c748: eor  r0, r0, #1       ; the flag is the inverse of that answer
-807c74c: strb r0, [r4, #72]    ; r4 = 0x08183320  -> 0x08183368
-```
-
-`0x80685fc` is `bl 0x8084e50` and then `clz` of the answer: it returns 0 when
-the acquire returns 0. `0x8084e50` compares a list head with its first node
-(`ldr r4,[r5,#1544]; ldr r3,[r4]; cmp r4,r3`) and returns 0 when they are equal,
-which is an empty list.
-
-Measured, in one 40 M run with the flag watch on:
+With the real image, one 40 M run:
 
 ```
-watch wr pc 0x0807c72c addr 0x08183360 size 4 -> 0x08183380 at insn 3453687
-watch wr pc 0x0807c74c addr 0x08183368 size 1 -> 0x00000001 at insn 3454111
-watch rd pc 0x0807bb3c addr 0x08183368 size 1 -> 0x00000001 at insn 3456089
-watch wr pc 0x0807be08 addr 0x08183364 size 1 -> 0x00000002 at insn 3456837
-watch wr pc 0x0807c60c addr 0x08183366 size 1 -> 0x0000003a at insn 3456840
-entries at pc 0x0806860c after 1: 1        ; the "acquire returned 0" branch
-entries at pc 0x0807c094 after 1: 0        ; the success continuation never runs
+usb host: guest enumerated 0x05ac:0x1261, 11 requests, 172 descriptor bytes from guest memory
+usb host: READ CAPACITY(10) -> 8 bytes from the guest: 00 0a da a7 00 00 02 00 ...
+usb host: READ CAPACITY(10) -> command status 0, residue 0
+usb host: READ(10) block 0 -> 512 bytes from the guest: 00 00 00 00 00 00 00 00 ...
+usb host: READ(10) block 0 -> command status 0, residue 0
+usb host: block 0 read through the guest's own SCSI path matches the image, 512 of 512 bytes
 ```
 
-`0x0807bb3c` loads the flag into `r9`, `0x0807bb58` inverts it, and
-`0x0807c08c` is `cmp r9,#0; beq 0x807be00`: the refusal. `0x807be08` stores 2
-into the state byte and `0x807c60c` stores `0x3a` into the sense field. So the
-guest takes its own "no object" path, with no register or transfer of ours
-involved.
+Last LBA `0x000adaa7` = 711,335, block length `0x00000200` = 512, status 0,
+residue 0, and the descriptor exchange still 11 of 11 / 172 bytes. No wait was
+widened and the budget is the same 40 M.
 
-This is a **firmware short-circuit**: the object it would open does not exist,
-because the firmware never created it. It is also why INQUIRY is answered - the
-INQUIRY handler needs no open object - and why READ(10) refuses the same way.
-The firmware never issues a sector read in this run, so it never mounted the
-image. Whether that mount is blocked by a model defect is the next question; it
-is not decided by this trace and is not claimed here.
+The instruction chain that produced the refusal, now read correctly: the acquire
+`0x8084e50` returns a handle (`entries at pc 0x08068610 after 99: 1` - the
+non-zero path, so my earlier "empty list" reading was wrong), and the failure is
+the block read at `0x807323c` -> `0x8081380`, which bounds the request against
+the drive's size (`ldrd r2,[r3,#-8]` at `0x808102c`, `movhi r0,#-2147483648` at
+`0x808103c`). With a zero-size drive that bound is zero and every read is
+refused there, which is why no ATA READ command ever appeared.
+
+### The model change this earned
+
+A disk the caller names but the machine cannot open is now fatal
+(`firmware/runner/classic.c`, the `open(disk, O_RDWR)` failure path): the runner
+prints the reason and exits 1 instead of running a machine with a zero-size
+drive, which is indistinguishable from a firmware wall. Measured:
+`--disk E.img` exits 1 and prints `vpod: E.img: No such file or directory`.
+
+### Rockbox invocation
+
+```
+cd firmware/.cache/classic && VPOD_SP=0x22020000 /tmp/vpc28 \
+  ../rockbox/ipod6g/rockbox.bin --flat --disk qemu/E.img \
+  --max-insns 40000000 --seconds 3600
+```
+
+`VPOD_SP` is required: Rockbox takes its stack from it and derails otherwise.
+Two runs of this command are byte-identical (`ROCKBOX DIFF 0`).
 
 ### Two-run check on this build
 
