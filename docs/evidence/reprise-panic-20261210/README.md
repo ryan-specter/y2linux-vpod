@@ -417,3 +417,19 @@ form it replaces, which accepted a zero from an encoding the guest never issues.
 A guest writing the slot itself. The guard converts that into a hard failure at
 `0x0817b444` with the reason printed, so no run can reach the photographed abort
 unnoticed; the writer is still unidentified, and no search for it was repeated.
+
+### Assertion audit for that commit
+
+The test file lost six `assert` lines and gained thirteen. Each removal is a
+replacement, and none is a deletion:
+
+- four in the fault-register block: the old form accepted a zero from c6 op1=0;
+  the new form requires DFSR `0x5`, DFAR equal to the refused address, and DFSR
+  `0x805` after the refused write.
+- `dummy_direct[0] == 1u` is kept, and a second case now requires `0` when page 0
+  is not mapped, so the direct map is pinned in both directions.
+- `oocstat == 0xe1` became `(oocstat & 0xe1) == 0xe1` plus `(oocstat & 0x04) != 0`.
+  It cannot stay `== 0xe1`: the run prints `OOCSTAT 0xe5`, which is `0xe1 | 0x04`,
+  because the harness boots with a cable on the connector and bit 2 (EXT2ON2R)
+  latches. The two assertions pin the four health bits exactly and require the
+  cable bit, which is what the printed value says.
