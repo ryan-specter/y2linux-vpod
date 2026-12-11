@@ -428,3 +428,15 @@ stricter than the version that accepted a zero.
 The first-frame instruction count varies between runs on the same tree
 (`834391231`, `834817575`, `838926346` measured), so the check is that the line
 appears, not the number in it.
+
+### Correction: the task called USBPowerSense was AudioOutStateTask (2026-12-11)
+
+The guest's task table (twenty entries of `0x14` bytes at `0x08a7dab8`, read
+from a 60 M run's own DRAM dump) puts `AudioOutStateTask` at entry `0x08389a04`
+and `USBPowerSense` at entry `0x0838a4e4`, id `0x0d`. Every earlier pass that
+sampled `0x08389a04` as the power task was reading the audio task. Measured:
+`VPOD_SAMPLE=0x080cccd4` shows the event-4 post with `lr 08389a60`, inside the
+audio task; `VPOD_COUNT_PC=0x0838a4e4` gives one entry with `r0 = 0x0d`, and
+`VPOD_EVENT_TRACE=0x0802cfc0:0x0802cfa8` shows `W id 0x00 from 0x0838a504` with
+no signal in 60 M. The USB gate is event 0, not the audio task's event 4. Full
+table and disassembly in `docs/RETAIL-CABLE-PATH.md`.
