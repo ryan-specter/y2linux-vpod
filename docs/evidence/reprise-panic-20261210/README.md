@@ -366,3 +366,54 @@ The instruction count of the first frame is not a constant: the same tree
 printed `834391231`, `834817575` and `838926346` on three runs, because host
 timing changes how many guest instructions run before the frame is presented.
 The line to check is that one is printed at all, not its value.
+
+## Eighth pass: the guard holds on the committed tree (2026-12-11)
+
+A clean export of `53964cf` - `git archive HEAD` into an empty directory, with
+nothing uncommitted applied - is the tree that was measured. `sh
+firmware/poc/tests/test-s5l8702.sh` exits **0**:
+
+```
+s5l8702: refused 3f000000; MRC(DFSR) ee150f00 -> handled=1 r0=00000005
+s5l8702: MRC(DFAR) ee160f00 -> handled=1 r0=3f000000 (fault address 3f000000)
+s5l8702: guard site=e5911028 slot=0898baec -> pass
+s5l8702: guard site=e5911028 slot=ea000002 -> the slot holds a branch encoding, not a pointer
+s5l8702: guard site=e5911028 slot=eb000002 -> the slot holds a branch encoding, not a pointer
+s5l8702: guard site=e1a0000d slot=0898baec -> the site word is not ldr r1,[r1,#40]
+s5l8702: guard site=e5911028 slot=00000028 -> the slot is not a DRAM address in the guest's range
+s5l8702 unit tests: PASS
+```
+
+`VPOD_PC_HIT=0x0817b444 ./tools/test-classic-ui` from the same export exits **0**:
+
+```
+pc hit: 0817b444 fetched insn=e5911028, r0=097150c0 r1=0898baec r2=097150c0 r3=00000000 lr=0826bf5c sp=0dede198
+pc hit: guard passed (site word e5911028, slot 0898baec)
+pc hit: continued at 0817b448
+pc hit: then at 0829149c
+pc hit: then at 082914a0
+cpu: first frame presented at 834894444 instructions
+test-classic-ui: PASS
+```
+
+No `fault state` line appears in that log.
+
+### Why a clean export was red before this pass
+
+`test-s5l8702.c:112` asserted `a6.r[0] == refused || fc.r[0] == refused` after
+reading c6 with op1=0. On a clean export of the previous HEAD that run printed
+
+```
+s5l8702: refused 3f000000; c6 op1=0 -> 00000000, c5 op1=0 -> 00000000; c6 op1=1 -> 00000000
+```
+
+and aborted (exit 134): every read returned zero. The block now reads DFSR (c5)
+then DFAR (c6) with op1=1 and requires DFAR to equal the refused address exactly,
+plus DFSR `0x5` for the read and `0x805` for the write. That is stricter than the
+form it replaces, which accepted a zero from an encoding the guest never issues.
+
+### The remaining path
+
+A guest writing the slot itself. The guard converts that into a hard failure at
+`0x0817b444` with the reason printed, so no run can reach the photographed abort
+unnoticed; the writer is still unidentified, and no search for it was repeated.

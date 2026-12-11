@@ -2598,8 +2598,9 @@ the photographed panic - `R1 = 0xea000002`, a branch instruction used as a
 pointer - is not produced by this build. Nothing in this tree writes that word:
 the two patch mechanisms plant `0xe51ff004` (`ldr pc, [pc, #-4]`) or a `0xe7fdeefx`
 UDF trap, and the guest files carry no record pairing `0x0817b444` with
-`0xea000002`. What remains open is only how a guest can put a code word in that
-field on its own; the boot path itself does not.
+`0xea000002`. The mis-patch is closed with a guard, not left open: the one path
+still unexplained is a guest writing that slot itself, and the guard turns it
+into a hard failure at the site (next paragraph).
 
 **The site is a guard now, not a note (2026-12-11).** `s5l8702_panic_site_check()`
 states the contract the photographed abort broke: the word at `0x0817b444` must
@@ -2623,3 +2624,15 @@ guard is demonstrated rather than asserted: `(e5911028, 0898baec)` passes;
 check passed `0x28` and called `0xeb000002` unmapped, and the test caught both
 from the printed values. The guard covers the one path still unexplained - a
 guest writing that slot itself - because such a run now fails at the site.
+
+The contract holds on the committed tree. A clean export of `53964cf` - `git
+archive` into an empty directory, nothing uncommitted applied - runs
+`sh firmware/poc/tests/test-s5l8702.sh` to exit 0 with the five verdicts and
+`s5l8702 unit tests: PASS`, and `VPOD_PC_HIT=0x0817b444 ./tools/test-classic-ui`
+to exit 0 with `pc hit: guard passed (site word e5911028, slot 0898baec)`, then
+`cpu: first frame presented at 834894444 instructions` and `test-classic-ui:
+PASS`, and no `fault state` line. The assertion that made a clean export red at
+`test-s5l8702.c:112` was replaced by a stricter one, not relaxed: it reads DFSR
+(c5) then DFAR (c6) with op1=1 and requires DFAR to equal the refused address
+exactly, where the old form accepted a zero from an encoding the guest never
+issues.

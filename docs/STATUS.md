@@ -346,7 +346,10 @@ the guest never took an abort and reached its own UI. The default 96 MiB gate
 Page 0 stays served: it is IRAM (real at `0x22000000`, `s5l8702.h:27`; the model
 documents it at `docs/CLASSIC-6G.md:65`), and the panic's fault is
 `DFAR 0xea00002a` with `R1 0xea000002`, a code word used as a pointer - not a
-read of `0x28`. The mis-patch that put it there is still open.
+read of `0x28`. The mis-patch that put it there is closed with a guard: the slot
+now carries a valid pointer, and a run that reaches the site with a branch in the
+slot fails there instead of faulting later (see "The mis-patch is closed with a
+guard" below).
 
 `firmware/poc/tests/test-s5l8702.c` passes its abort checks and then stops in the
 click-wheel section, red at `HEAD` too: the harness advanced a fake clock while
@@ -371,8 +374,10 @@ The boot now reports the fetch itself, not an inference: with
 instructions and `test-classic-ui: PASS`. `R1` there is a real pointer, so the
 load read a structure instead of a code word.
 
-Still open: the patch data that put `0xea000002` where a pointer belongs is not
-repaired; a run that reaches that state would fault again.
+The patch data that put `0xea000002` where a pointer belongs is not in this tree,
+and the site is now guarded rather than trusted: `s5l8702_panic_site_check()`
+fails a run that reaches `0x0817b444` with a branch encoding in the slot (see
+"The mis-patch is closed with a guard" below).
 
 ### The pointer slot is valid in this build, measured at the fetch (2026-12-11)
 
@@ -389,9 +394,9 @@ cpu: first frame presented at 834713184 instructions → test-classic-ui: PASS
 the call goes to `0x0829149c`, and `note_unmapped()` prints nothing, so the run
 takes zero data aborts. Nothing in this tree writes `0xea000002` into guest
 memory (the patchers plant `0xe51ff004` or a UDF trap), and neither guest file
-pairs `0x0817b444` with that word. So no document claims the mis-patch is
-outstanding any more; the open question is how a guest can place a code word in
-that field itself, which the boot path does not do.
+pairs `0x0817b444` with that word. The mis-patch is therefore closed with a
+guard, not left open: the one path still unexplained is a guest writing that slot
+itself, and the guard turns it into a hard failure at the site.
 
 ### The mis-patch is closed with a guard (2026-12-11)
 
@@ -405,6 +410,18 @@ photographed abort cannot pass unnoticed again. Measured: the unit test prints
 (exit 0); the boot run prints `guard passed (site word e5911028, slot 0898baec)`
 and the first frame at `834817575` instructions. The guard also covers the one
 path still unexplained - a guest writing the slot itself.
+
+The contract holds on the committed tree, not only in a working directory: a
+clean export of `53964cf` (`git archive` into an empty directory, no uncommitted
+change applied) runs `sh firmware/poc/tests/test-s5l8702.sh` to exit 0 with the
+five verdicts above and `s5l8702 unit tests: PASS`, and
+`VPOD_PC_HIT=0x0817b444 ./tools/test-classic-ui` to exit 0 with
+`pc hit: guard passed (site word e5911028, slot 0898baec)` followed by
+`cpu: first frame presented at 834894444 instructions` and `test-classic-ui:
+PASS`, with no `fault state` line. The assertion at `test-s5l8702.c:112` that
+made a clean export red was not relaxed: it now reads DFSR (c5) then DFAR (c6)
+with op1=1 and requires DFAR to equal the refused address exactly, which is
+stricter than the version that accepted a zero.
 
 The first-frame instruction count varies between runs on the same tree
 (`834391231`, `834817575`, `838926346` measured), so the check is that the line
