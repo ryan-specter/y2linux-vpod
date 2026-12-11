@@ -280,11 +280,28 @@ def main(out_path, rvx_dir=None, games_dir=None, minimal_data=False):
     game_bundles = game_licence = None
     if games_dir is not None:
         game_bundles, game_licence = find_games(games_dir)
-    with open(f"{CACHE}/qemu/Firmware-38.9.0.5", "rb") as handle:
-        firmware = handle.read()
+    try:
+        with open(f"{CACHE}/qemu/Firmware-38.9.0.5", "rb") as handle:
+            firmware = handle.read()
+    except FileNotFoundError:
+        # Apple's partition image is not in git; the fetch tool is the way in.
+        raise SystemExit(
+            f"missing {CACHE}/qemu/Firmware-38.9.0.5; run "
+            "tools/fetch-classic-firmware --url (release asset) or --from "
+            "(local Firmware-38.9.0.5 or 2.0.5 IPSW)"
+        )
     # A stock volume carries a library; the UI only needs a mountable FAT32
     # volume, and the language screen is drawn before any library lookup.
-    stock = None if minimal_data else Path(f"{CACHE}/classic-disk.img").read_bytes()
+    if minimal_data:
+        stock = None
+    else:
+        try:
+            stock = Path(f"{CACHE}/classic-disk.img").read_bytes()
+        except FileNotFoundError:
+            raise SystemExit(
+                f"missing {CACHE}/classic-disk.img; pass --minimal-data to build "
+                "a fresh empty data volume instead of the stock one"
+            )
 
     # Refuse to build a disk the parse cannot accept, rather than emit one that
     # fails 300 M instructions later for a reason nobody can see.
