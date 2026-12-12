@@ -4949,8 +4949,11 @@ static uint32_t dsp_get16(uint32_t addr) {
 
 /* The program starts (+0x984): a fresh decoder, an empty ring of DSP_SLOTS
  * slots, and a status block that says nothing is ready yet. */
+static void aac_reset(void);
+
 static void dsp_start(void) {
     mp3dec_init(&dsp.mp3);
+    aac_reset();
     dsp.wr = 0;
     dsp.warned = 0;               /* one "no decoder" line per program, not per process */
     dsp_put16(DSP_RING + 2u, DSP_SLOTS);
@@ -4972,6 +4975,110 @@ static unsigned mpeg_frame_samples(const uint8_t *h, uint32_t len) {
     return (h[1] & 0x08u) ? 1152u : 576u;            /* MPEG-1, or MPEG-2/2.5 */
 }
 
+/* AAC-LC is the other codec the Classic sends to its DSP. FAAD2 is linked from
+ * nugget-y1-main/video/faad_objs (ARM, no runtime decoder library). The guest
+ * sends raw access units, so the decoder is configured from the I2S rate and
+ * stereo channel count; ADTS frames are accepted too. */
+#ifdef __arm__
+typedef void *aac_handle;
+typedef struct {
+    unsigned long bytesconsumed, samples;
+    unsigned char error, channels;
+    unsigned long samplerate;
+    unsigned char sbr, object_type;
+    unsigned long header_type;
+    unsigned char num_front_channels, num_side_channels, num_back_channels, num_lfe_channels;
+    unsigned char channel_position[64];
+    unsigned char ps;
+} aac_info;
+extern aac_handle NeAACDecOpen(void);
+extern char NeAACDecInit2(aac_handle, unsigned char *, unsigned long, unsigned long *, unsigned char *);
+extern char NeAACDecInit(aac_handle, unsigned char *, unsigned long, unsigned long *, unsigned char *);
+extern void *NeAACDecDecode(aac_handle, aac_info *, unsigned char *, unsigned long);
+static aac_handle g_aac;
+static unsigned g_aac_rate, g_aac_mode;
+static int g_aac_ready, g_aac_logged;
+
+static unsigned aac_asc(unsigned rate, unsigned char *asc) {
+    int idx;
+    switch (rate) {
+    case 96000: idx = 0; break;
+    case 88200: idx = 1; break;
+    case 64000: idx = 2; break;
+    case 48000: idx = 3; break;
+    case 44100: idx = 4; break;
+    case 32000: idx = 5; break;
+    case 24000: idx = 6; break;
+    case 22050: idx = 7; break;
+    case 16000: idx = 8; break;
+    case 12000: idx = 9; break;
+    case 11025: idx = 10; break;
+    case 8000:  idx = 11; break;
+    default:    idx = 4; break;
+    }
+    unsigned v = (2u << 11) | ((unsigned)idx << 7) | (2u << 3);
+    asc[0] = (unsigned char)(v >> 8);
+    asc[1] = (unsigned char)v;
+    return 2u;
+}
+
+static void aac_reset(void) {
+    g_aac_ready = 0;
+    g_aac_logged = 0;
+    g_aac_rate = 0;
+    g_aac_mode = 0;
+}
+
+static unsigned aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
+                           unsigned max, int *channels) {
+    unsigned rate = s5l.i2s_bytes_per_sec / 4u;
+    int adts = n >= 7u && in[0] == 0xffu && (in[1] & 0xf6u) == 0xf0u;
+    if (rate < 8000u || rate > 96000u) rate = 44100u;
+    if (!g_aac) g_aac = NeAACDecOpen();
+    if (!g_aac) return 0;
+    if (!g_aac_ready || g_aac_rate != rate || g_aac_mode != (unsigned)adts) {
+        unsigned char asc[2];
+        unsigned long sr = 0;
+        unsigned char ch = 0;
+        aac_asc(rate, asc);
+        if (adts) {
+            if (NeAACDecInit(g_aac, (unsigned char *)in, n, &sr, &ch) != 0) return 0;
+        } else if (NeAACDecInit2(g_aac, asc, 2u, &sr, &ch) != 0) {
+            return 0;
+        }
+        g_aac_rate = rate;
+        g_aac_mode = (unsigned)adts;
+        g_aac_ready = 1;
+    }
+    union { aac_info i; unsigned char pad[512]; } info;
+    memset(&info, 0, sizeof info);
+    void *out = NeAACDecDecode(g_aac, &info.i, (unsigned char *)in, n);
+    /* FAAD reports a frame warning in error while still returning full PCM
+     * (error 2 on this AAC-LC stream); only a missing output or zero samples
+     * means there is nothing to play. */
+    if (!out || !info.i.samples) return 0;
+    int ch = info.i.channels ? info.i.channels : 2;
+    unsigned frames = (unsigned)(info.i.samples / (unsigned)ch);
+    if (frames > max) frames = max;
+    if (!frames) return 0;
+    memcpy(pcm, out, (size_t)frames * (size_t)ch * sizeof *pcm);
+    if (!g_aac_logged) {
+        g_aac_logged = 1;
+        fprintf(stderr, "dsp: AAC frame -> %u frames, %d channel(s), %lu Hz\n",
+                frames, ch, info.i.samplerate);
+    }
+    *channels = ch;
+    return frames;
+}
+#else
+static void aac_reset(void) { }
+static unsigned aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
+                           unsigned max, int *channels) {
+    (void)in; (void)n; (void)pcm; (void)max; (void)channels;
+    return 0;
+}
+#endif
+
 /* Run one job posted to the mailbox: gather its frame from the SDRAM
  * descriptor list (bit 0 of each link marks SDRAM, 0x080CD0F0), decode it and
  * fill the next slot. Returns the stereo frames written, 0 for none. */
@@ -4987,29 +5094,36 @@ static unsigned dsp_job(uint32_t posted) {
         d = nx & ~3u;
     }
     unsigned want = mpeg_frame_samples(dsp.in, n);
+    unsigned got;
+    int ch = 2;
     if (!want) {
-        if (!dsp.warned++) fprintf(stderr, "dsp: a %u-byte job is not an MPEG audio frame (%02x %02x); no output\n",
-                                   n, n ? dsp.in[0] : 0u, n > 1u ? dsp.in[1] : 0u);
-        return 0;
+        got = aac_decode(dsp.in, n, (int16_t *)dsp.pcm, DSP_STRIDE / 2u, &ch);
+        if (!got) {
+            if (!dsp.warned++) fprintf(stderr, "dsp: a %u-byte job is not an MPEG or AAC frame (%02x %02x); no output\n",
+                                       n, n ? dsp.in[0] : 0u, n > 1u ? dsp.in[1] : 0u);
+            return 0;
+        }
+    } else {
+        /* The decoder accepts a frame only when the next frame's header follows it,
+         * and a job carries one frame, so its own header is repeated behind it. */
+        memcpy(dsp.in + n, dsp.in, 4u);
+        mp3dec_frame_info_t info;
+        memset(&info, 0, sizeof info);
+        int frames = mp3dec_decode_frame(&dsp.mp3, dsp.in, (int)(n + 4u), dsp.pcm, &info);
+        ch = info.channels == 1 ? 1 : 2;
+        if (frames <= 0) {
+            /* A frame whose bit reservoir is not there yet (a stream's start, a seek)
+             * decodes to nothing; it still covers its own length of time. */
+            frames = (int)want;
+            ch = 2;
+            memset(dsp.pcm, 0, sizeof dsp.pcm);
+        }
+        got = (unsigned)frames;
     }
-    /* The decoder accepts a frame only when the next frame's header follows it,
-     * and a job carries one frame, so its own header is repeated behind it. */
-    memcpy(dsp.in + n, dsp.in, 4u);
-    mp3dec_frame_info_t info;
-    memset(&info, 0, sizeof info);
-    int got = mp3dec_decode_frame(&dsp.mp3, dsp.in, (int)(n + 4u), dsp.pcm, &info);
-    int ch = info.channels == 1 ? 1 : 2;
-    if (got <= 0) {
-        /* A frame whose bit reservoir is not there yet (a stream's start, a seek)
-         * decodes to nothing; it still covers its own length of time. */
-        got = (int)want;
-        ch = 2;
-        memset(dsp.pcm, 0, sizeof dsp.pcm);
-    }
-    if ((unsigned)got > DSP_STRIDE / 2u) got = (int)(DSP_STRIDE / 2u);
+    if (got > DSP_STRIDE / 2u) got = DSP_STRIDE / 2u;
     uint8_t *out = s5l8702_ram_ptr(DSP_PCM + dsp.wr * DSP_STRIDE * 2u, DSP_STRIDE * 2u);
     if (!out) return 0;
-    for (int i = 0; i < got; i++) {
+    for (unsigned i = 0; i < got; i++) {
         int16_t lr[2] = { dsp.pcm[i * ch], dsp.pcm[i * ch + ch - 1] };
         memcpy(out + 4 * i, lr, 4u);
     }
