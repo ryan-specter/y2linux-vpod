@@ -1,0 +1,18 @@
+id = "wifi"
+name = "Wi-Fi"
+description = "View Wi-Fi connection status, scan access points and manage saved networks from Settings."
+version = "0.1.0"
+author = "RepriseOS contributors"
+license = "GPL-3.0-only"
+api = "2.4"
+stability = "beta"
+category = "system"
+
+[[module]]
+name = "main"
+trigger = "always"
+
+[[asset]]
+name = "settings-wifi"
+file = "assets/settings-wifi.png"
+kind = "icon"

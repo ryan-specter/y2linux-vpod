@@ -1,0 +1,18 @@
+id = "bluetooth"
+name = "Bluetooth"
+description = "Pair, connect and switch Bluetooth audio headphones and speakers from Settings."
+version = "0.1.0"
+author = "RepriseOS contributors"
+license = "GPL-3.0-only"
+api = "2.4"
+stability = "beta"
+category = "system"
+
+[[module]]
+name = "main"
+trigger = "always"
+
+[[asset]]
+name = "settings-bluetooth"
+file = "assets/settings-bluetooth.png"
+kind = "icon"

@@ -1,0 +1,13 @@
+id = "chapter-marks"
+name = "Chapter Marks"
+description = "Leave the chapter marks off the Now Playing bar when there are too many to tell apart."
+version = "0.1.5"
+author = "RepriseOS contributors"
+license = "GPL-3.0-only"
+api = "2.4"
+stability = "beta"
+category = "media"
+
+[[module]]
+name = "main"
+trigger = "always"

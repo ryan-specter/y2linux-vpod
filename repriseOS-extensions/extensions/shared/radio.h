@@ -1,0 +1,85 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+/* The radio data channel: what a guest menu asks the host for, and how the
+ * tab-separated answer is read (docs/GUEST-MENUS.md holds the contract).
+ *
+ * A call goes out as one trap word the host's runner answers; the answer is
+ * the control tool's own tab-separated lines, so the guest menus and the
+ * host menu read one implementation. The call is synchronous: it returns when
+ * the answer is complete, the tool failed, or the host's deadline passed, and
+ * it can hold the UI for that long (a scan asks for its seconds and the host
+ * allows four more). Menus therefore call it when a screen opens or a row is
+ * chosen, never while a row is drawn.
+ *
+ * On an iPod that runs without the host, the trap word is an undefined
+ * instruction. Nothing here can probe for that safely, so the channel is used
+ * only where the caller knows it runs under the host. */
+
+#ifndef RADIO_H
+#define RADIO_H
+#include <stdint.h>
+
+/* The operations the host answers. The numbers are the wire values. */
+enum radio_op {
+    RADIO_OP_FEATURES = 1,
+    RADIO_OP_BT_STATE = 2,
+    RADIO_OP_BT_SCAN = 3,
+    RADIO_OP_BT_PAIR = 4,
+    RADIO_OP_BT_CONNECT = 5,
+    RADIO_OP_BT_FORGET = 6,
+    RADIO_OP_WIFI_STATE = 7,
+    RADIO_OP_WIFI_SCAN = 8,
+    RADIO_OP_WIFI_JOIN = 9,
+    RADIO_OP_AUDIO_ROUTES = 10,
+    RADIO_OP_AUDIO_ROUTE = 11,
+    RADIO_OP_ASK_TEXT = 12,
+    RADIO_OP_BT_LIST = 13,
+    RADIO_OP_BT_DISCONNECT = 14,
+    RADIO_OP_BT_POWER = 15,
+    RADIO_OP_WIFI_POWER = 16,
+    RADIO_OP_WIFI_SAVED = 17,
+    RADIO_OP_WIFI_FORGET = 18,
+};
+
+/* What a call returned: RADIO_ANSWERED and `reply` holds the lines, or one of
+ * the host's own failures, which a menu shows as its own state rather than as
+ * an empty list. The values are the host's return values. */
+enum radio_status {
+    RADIO_ANSWERED = 0,
+    RADIO_NO_CONTROL = -1, /* no control tool on the host: no radios here */
+    RADIO_FAILED = -2,     /* the tool ran and failed with nothing to say */
+    RADIO_TIMED_OUT = -3,  /* the tool outlasted its deadline and was killed */
+};
+
+/* Asks the host for `op`, with `request` as the request text (NULL for none),
+ * and copies up to `capacity` bytes of the answer into `reply`, NUL-terminated.
+ * Returns RADIO_ANSWERED or the failure. `reply` and its capacity are also
+ * what tells the host how much room it has; a capacity under two bytes is
+ * refused as RADIO_FAILED without a call. */
+int radio_call(enum radio_op op, const char *request, char *reply, uint32_t capacity);
+
+/* The words a menu shows for a failed call ("No radio control", "Radio
+ * control failed", "Radio control timed out"), or NULL when it answered. */
+const char *radio_status_text(int result);
+
+/* The line at `index` in `reply` (0 the first), without its newline, or NULL
+ * past the last line. The pointer stays valid while `reply` is unchanged. */
+const char *radio_line(const char *reply, uint32_t index);
+
+/* Field `index` of `line` (tab separated) copied into `out`, NUL-terminated
+ * within `capacity`. 1 when the field exists, 0 when the line ends first. */
+int radio_field(const char *line, uint32_t index, char *out, uint32_t capacity);
+
+/* How many non-empty lines `reply` holds. */
+uint32_t radio_line_count(const char *reply);
+
+/* String/reply helpers a freestanding module needs; the SDK's libc does
+ * not bring in <string.h>. `radio_add` appends at most what fits and always
+ * leaves `dst` terminated. */
+uint32_t radio_strlen(const char *text);
+void radio_copy(char *dst, uint32_t capacity, const char *src);
+void radio_add(char *dst, uint32_t capacity, const char *src);
+int radio_is_ok(const char *reply);
+int radio_error_detail(const char *reply, char *out, uint32_t capacity);
+
+#endif
