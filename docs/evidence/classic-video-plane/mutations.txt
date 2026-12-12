@@ -1,0 +1,20 @@
+Classic video-plane guard proof, 2026-12-12, current tree.
+Each mutation was applied to firmware/runner/s5l8702.c, built with
+firmware/poc/tests/test-s5l8702.sh under ASan/UBSan, then reverted.
+
+1. plane removed: exit 1
+VIDEO-PLANE FAIL: video plane is absent or hidden (0 px)
+
+2. destination shifted by 8 px: exit 1
+VIDEO-PLANE FAIL: video plane is not at the guest's destination origin: (0,0) (got 0xffff, want 0x0000)
+
+3. video drawn after the UI stage: exit 1
+VIDEO-PLANE FAIL: guest menu is not above video at (40,40) (got 0x0000, want 0xf800)
+
+4. stage alpha forced opaque: exit 1
+VIDEO-PLANE FAIL: video plane alpha is ignored: red at (10,50) (got 0, want 14..16)
+
+Restored source: s5l8702 unit tests: PASS
+
+The current test also covers padded Y stride, +0x054 crop, activation
+without a format descriptor, and the +0x030/+0x034 destination rectangle.

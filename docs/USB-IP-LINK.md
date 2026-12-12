@@ -5,8 +5,17 @@ device over TCP so a second computer can import it without a cable, which is
 how a Mac can mount and initialise the vPod while the player sits next to
 another machine.
 
-This is a runbook, not a claim that the link is up. State on 2026-12-05 05:00
-(the player is offline at the time of writing; see the last row):
+This is a runbook, not a claim that the link is up. State on 2026-12-11 22:45:
+
+| Piece | State |
+|---|---|
+| Player kernel | 6.18.56-y2linux-1.0.0-beta.9.3.53. USB/IP is disabled in its shipped config and the OTA removed the 9.3.42 modules, so the player had no USB/IP after the upgrade |
+| Player modules | rebuilt 2026-12-11 from the 9.3.53 release config with `USBIP_CORE`, `USBIP_VUDC`, `USBIP_HOST` and now `USBIP_VHCI_HCD` (the client side); `build-modules.sh` copies `vhci-hcd.ko` too |
+| Player userspace | static `usbip` and `usbipd` from `firmware/.cache/usbip-build/out`, now shipped by `install-vpod.py` with `/etc/init.d/S91usbip` |
+| Mac (`192.168.1.174`) | `usbipd-mac` installed with Homebrew (`beriberikix/usbipd-mac` tap); daemon listens on TCP 3240 in userspace IOKit mode. It can share only devices macOS has not bound a driver to |
+| Real iPod on the Mac | **cannot be shared**: macOS owns it (`IOUSBMassStorageInterfaceNub`). `usbipd bind` refuses it, and unmount/eject does not release it; releasing needs an Apple DriverKit entitlement. A device in DFU or vendor-specific mode is shareable |
+
+Historical state on 2026-12-05 05:00 (the player is offline at the time of writing; see the last row):
 
 | Piece | State |
 |---|---|

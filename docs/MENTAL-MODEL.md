@@ -96,11 +96,13 @@ The important files:
 | Area | Entry point | Contract |
 |---|---|---|
 | machine and devices | `firmware/runner/` | `docs/RUNTIME-HAL.md`, `docs/HARDWARE-MAP.md` |
+| Rockbox driver model (5G/6G) | `firmware/.cache/rockbox-src` (cache) | `docs/ROCKBOX-DRIVERS.md` |
 | guest USB | `firmware/runner/usb_bridge.c`, `dev_arc.c` | `docs/USB-BRIDGE.md`, `docs/USB-ACCESS.md` |
 | front end / selector | `firmware/poc/podium-emulator.c`, `podium-conduit.c` | `docs/MODES.md` |
 | disk and layouts | `firmware/poc/podium-drive`, `firmware/make-vpod-drive.py` | `docs/STORAGE.md`, `docs/USB-FORMAT.md` |
 | Linux disk mode | `firmware/poc/podium-usb`, `podium-msc.c`, `podium-usbd` | `docs/USB-SYNC.md` |
 | identity | `podium-usb identity`, `SysInfo`, Checkpoint EVPD | `docs/USB-SYNC.md` §1 |
+| host conformance | init, sync and status behaviour on a Mac, PC and Linux | `docs/HOST-CONFORMANCE.md` |
 | tests | `tools/test-all` | `docs/TESTING.md` |
 
 ## 4. What an iPod is, at the level that matters

@@ -138,7 +138,7 @@ point and do the job with Linux:
 | Disk (ATA) | Already a virtual disk; can become a direct sector-copy hypercall |
 | LCD/video chip frame updates | Already captured as whole frames and scaled 1.5× to 480×360 |
 | Audio DAC (I2S/DMA) | Guest PCM is already produced (44.1 kHz stereo, continuous); route it to ALSA |
-| Codec volume (I2C) | The guest's OUT1 attenuation is the Y2's Master level: full volume is unity (0 dB, no sample scaling) and the bottom step mutes it, so the guest's volume is the player's volume |
+| Codec volume (I2C) | The guest's master (0x18/0x19) and headphone (0x1a/0x1b) attenuation are summed and applied to the Y2's Master level; full volume is unity (0 dB) and the bottom step mutes it. The same value sets the Bluetooth level. The guest PCM is not rescaled |
 | Power chip (battery, charger) | Already fed from `/sys/class/power_supply`; the battery icon and the charging screen work |
 | Piezo clicker | The runtime already emits a click event per wheel step; play it through the haptic motor or as a short sample |
 | Click wheel and buttons | Already mapped from the Y2 evdev devices; one detent moves one item |
@@ -359,9 +359,11 @@ that a general mechanism:
 - the handler runs the native function with the guest's registers and returns
   to the caller's `lr`.
 
-Nothing is hooked unless `HLE=` names it, and a hook is installed only when the
-entry's first words match the recorded ones, because a wrong hook corrupts
-guest memory without any visible failure. A default run is unchanged.
+The default is none: nothing is hooked unless `HLE=` names it, and a hook is
+installed only when the entry's first words match the recorded ones, because a
+wrong hook corrupts guest memory without any visible failure. A default run is
+unchanged. The `memcpy`/`memmove` hooks were once installed when `HLE` was
+unset; that default is gone, so the reference boot is unmodified guest code.
 
 The first hook is the firmware's `memmove`. The image at `0x07cb94` starts with
 the overlap decision (`subs r3, r0, r1` / `cmpcs r2, r3` / `bls <forward>`),
@@ -383,9 +385,10 @@ overlap_ok=1 pc=33334444            (dst = src + 8 behaves as memmove)
 foreign=0                           (a pc outside the hook slots is not claimed)
 ```
 
-Still to measure on the player: the same workload with and without
-`HLE=memmove HOOK_STATS=1`, comparing `PROFILE` samples and wall time. The hook
-changes nothing on the device until that A/B says it is a win.
+Recorded: the hook showed no gain (`AGENTS.md`, 2026-12-12), so hooks stay
+opt-in and an unset `HLE` leaves the image unmodified. To repeat the A/B on
+the player: run the same workload with and without
+`HLE=memmove HOOK_STATS=1`, comparing `PROFILE` samples and wall time.
 
 ## 4. Features beyond the iPod
 
@@ -617,3 +620,11 @@ item, while Rockbox's clickwheel driver divides by four and moved two rows per
 click. The front end now sets `WHEEL_UNITS=4` for Rockbox guests and leaves 8
 for the stock firmware; measured one click → one row and six clicks → six rows
 in PodBox.
+
+The Classic stock shape is one 8-count packet per physical notch. A 24-count
+packet also moved the list one row in the 2026-12-12 measurement, but it was
+three guest clicks: the list steps once per event, while volume and Coverflow
+use the event's magnitude and moved three steps. The 8-count packet was measured
+in the real Classic guest and moves the Language list exactly one row per key,
+so volume and Coverflow also receive one click. Rockbox keeps its separate
+4-count override, which leaves its audio and video wheel behavior unchanged.
