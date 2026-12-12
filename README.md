@@ -5,6 +5,13 @@ Iridium is a modular Linux distribution for the Innioasis Y2, built on
 in **Settings > About this player**). One flash gives the player three
 experiences, chosen from the Iridium menu:
 
+> **Credits and licences.** The vPod runner (`firmware/runner/`) derives from
+> the native runner of retailos-y1 by **spirk0** and is GPL-2.0
+> (`licenses/GPL-2.0.txt`). `repriseOS-extensions/` and the RepriseOS guest
+> files are GPL-3.0 work by lgreitis and the RepriseOS contributors. Every
+> third-party file, its authors and its licence are listed in
+> `licenses/THIRD-PARTY.md`.
+
 - **iPod systems.** The iPod software (iPod Video 1.3), stock Rockbox and the
   Rockbox builds PodBox and RockPod, run natively by the vPod runtime: the
   iPod software runs on the Y2's own CPU and Linux serves its disk, panel,
