@@ -19,7 +19,13 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
 
 ctlsh="$poc/podium-radio-ctl"
-mkdir -p "$tmp/config" "$tmp/ui1" "$tmp/ui2"
+mkdir -p "$tmp/config" "$tmp/ui1" "$tmp/ui2" "$tmp/fm" "$tmp/bin"
+printf '0\n' > "$tmp/fm/power"
+: > "$tmp/fm/frequency"
+# The kernel's tuner capture, without ALSA: only the device name is needed.
+printf '#!/bin/sh\ncase "$1" in -l) echo "card 0: MT [MT], device 2: FM Capture [FM Capture]";; *) exit 1;; esac\n' \
+    > "$tmp/bin/arecord"
+chmod 755 "$tmp/bin/arecord"
 
 # --- the action layer -------------------------------------------------------
 sh -n "$ctlsh" || fail "podium-radio-ctl has a syntax error"
@@ -30,7 +36,9 @@ run_ctl() {          # run_ctl MODE VERB [ARG...]
     PODIUM_MODE="$mode" PODIUM_CONFIG_DIR="$tmp/config" \
     PODIUM_PRESENT_FILE="$tmp/usb-present" PODIUM_ACCESSORY_DIR="$tmp/acc" \
     PODIUM_MIC_CAPTURE="${PODIUM_MIC_CAPTURE-alsa:test-mic}" \
-    PODIUM_FM_CAPTURE="${PODIUM_FM_CAPTURE-alsa:test-fm}" \
+    PODIUM_FM_CAPTURE="${PODIUM_FM_CAPTURE-}" \
+    PODIUM_FM_SYSFS="$tmp/fm" \
+    PATH="$tmp/bin:$PATH" \
         "$ctlsh" "$@"
 }
 
@@ -74,6 +82,9 @@ run_ctl rockbox present-set charge > /dev/null || fail "a Rockbox guest was refu
 run_ctl rockbox acc-mic on > /dev/null || fail "acc-mic on failed"
 [ "$(cat "$tmp/acc/mic")" = on ] || fail "the microphone state was not stored"
 run_ctl rockbox acc-fm on 101700 > /dev/null || fail "acc-fm on failed"
+[ "$(cat "$tmp/fm/power")" = 1 ] || fail "the tuner was not powered"
+[ "$(cat "$tmp/fm/frequency")" = 101700 ] || fail "the tuner was not tuned"
+[ "$(cat "$tmp/acc/fm-device")" = alsa:hw:0,2 ] || fail "the tuner capture was not recorded"
 [ "$(sed -n 1p "$tmp/acc/fm")" = on ] || fail "the FM switch was not stored"
 [ "$(sed -n 2p "$tmp/acc/fm")" = 101700 ] || fail "the frequency was not stored"
 run_ctl rockbox acc-state > "$tmp/acc.txt" || fail "acc-state failed"
@@ -83,6 +94,7 @@ grep -qx "freq	101700" "$tmp/acc.txt" || fail "acc-state misses the frequency"
 grep -qx "mic_available	1" "$tmp/acc.txt" || fail "acc-state misses the microphone device"
 grep -qx "fm_available	1" "$tmp/acc.txt" || fail "acc-state misses the FM device"
 run_ctl rockbox acc-fm off > /dev/null || fail "acc-fm off failed"
+[ "$(cat "$tmp/fm/power")" = 0 ] || fail "the tuner was not powered off"
 [ "$(sed -n 1p "$tmp/acc/fm")" = off ] || fail "the FM switch was not cleared"
 [ "$(sed -n 2p "$tmp/acc/fm")" = 101700 ] || fail "switching the radio dropped the station"
 run_ctl rockbox acc-fm on 12 > /dev/null 2>&1 && fail "a kHz value of 12 was accepted"

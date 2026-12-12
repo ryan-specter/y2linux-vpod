@@ -17,7 +17,7 @@ if command -v cc >/dev/null 2>&1 && [ -e /usr/include/linux/usb/ch9.h ]; then
         "$root/firmware/runner/dock.c" \
         "$root/firmware/runner/dev_i2s.c" "$root/firmware/runner/dev_i2c.c" \
         "$root/firmware/runner/dev_gpio.c" "$root/firmware/runner/usb_bridge.c" \
-        "$root/firmware/runner/dev_arc.c" -lpthread -o "$tmp/test-accessory"
+        "$root/firmware/runner/dev_arc.c" -lpthread -lm -o "$tmp/test-accessory"
     "$tmp/test-accessory"
     exit 0
 fi
@@ -32,5 +32,5 @@ docker run --rm --network host -v "$root":/src -w /src debian:bookworm \
                 /src/firmware/runner/dock.c \
                 /src/firmware/runner/dev_i2s.c /src/firmware/runner/dev_i2c.c \
                 /src/firmware/runner/dev_gpio.c /src/firmware/runner/usb_bridge.c \
-                /src/firmware/runner/dev_arc.c -lpthread -o /tmp/test-accessory &&
+                /src/firmware/runner/dev_arc.c -lpthread -lm -o /tmp/test-accessory &&
             /tmp/test-accessory'

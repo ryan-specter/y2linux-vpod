@@ -162,14 +162,15 @@ becomes a status bit or an RDS notification, whichever mask it enabled.
 
 The **sound** is the platform's capture path: `acc.c` feeds the tuner's audio
 into the guest's PCM as 44.1 kHz stereo, repeating the last frame on an
-underrun so the guest's timing and its recording clock are undisturbed. The
-menu's FM row starts that capture (`acc_present()` turns on with the same
-file the remote reads); the sound comes from whatever capture device the
-platform provides (`/data/podium/accessory/fm-device`, an ALSA capture PCM),
-not from this emulation, and the test checks that the capture path follows
-the menu's row. Tuning the real MT6627 is the Y2 radio service's job; this
-layer records the requested frequency and presents the accessory, it cannot
-scan the air itself.
+underrun so the guest's timing and its recording clock are undisturbed. On the
+first **Connect FM**, `podium-radio-ctl` reads the kernel's
+`FM Capture` line from `arecord -l` and writes
+`/data/podium/accessory/fm-device` as `alsa:hw:CARD,DEVICE` (card 0, device 2
+on the stock Y2). `acc.c` opens that ALSA capture, so the guest's radio app
+hears the station the remote tuned. A test can name a raw file instead, and
+`fm.pcm` remains the fallback when no ALSA device exists. `test-accessory`
+checks the file source, and `test-present` checks that the menu records
+`alsa:hw:0,2`.
 
 ## What it cannot do
 
@@ -183,11 +184,17 @@ scan the air itself.
   services are refused, as the capability answer says.
 - **Raw RDS mode.** Parsed RadioText and service name only; setting the raw
   mode is refused.
-- **Tuning the hardware.** No I2C tuning path exists on this board; the
-  frequency in the file labels what the platform's capture carries. If the
-  platform's radio service tunes, the label and the sound agree; if it does
-  not, the guest's tuner screen moves while the sound stays silent, which
-  the log shows as a capture without a source.
+- **Tuning the hardware.** The Y2 kernel exposes the MT6627 at
+  `/sys/devices/platform/18070000.connectivity/fm/{power,frequency,signal,scan}`.
+  The virtual remote writes `power` and `frequency` when the guest sends
+  `SetTunerCtrl` and `SetTunerFreq`, so the tuner screen and the capture follow
+  the same station. The first Y2 revision has the chip but receives no stations;
+  there the search finds nothing and no software can change that. A test points
+  `PODIUM_FM_SYSFS` at a directory, and the writes are checked in `test-dock`
+  and `test-present`.
+- **Volume and EQ.** The tuner is one capture source. Its sound enters the
+  guest's own radio path, so the guest's volume, pause and any EQ it applies run
+  where they always do. The host does not add a second volume or EQ.
 - **A real iOS device.** This is a 30-pin accessory for the iPod firmware,
   not an iOS accessory; iOS devices do not use this lingo set.
 
@@ -211,7 +218,8 @@ in all, `test-dock.sh`, 2026-12-03). `tools/build-poc.sh` builds the runner
 with these files (exit 0, 2026-12-03).
 
 `sh -n` checks the script and `test-accessory.sh`/`test-power.sh` still
-pass with `acc.c` calling the remote's presentation. What is **not** checked
+pass with `acc.c` calling the remote's presentation. `test-present.sh` checks
+that the menu's FM row powers and tunes the host sysfs. What is **not** checked
 anywhere: the UART's registers and interrupt line (dev_soc.c needs the whole
 machine to link, so only its syntax is checked on the host), and any run
 against a real retail firmware in `PODIUM_GUEST=retail` with the Y2's FM

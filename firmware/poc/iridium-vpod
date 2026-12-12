@@ -572,6 +572,12 @@ do_sync() {
             "$GAMES_TOOL" --root "$mnt" --layout auto install "$g" >> "$LOG" 2>&1 || \
                 log "game install failed: $g"
         done
+        # Refresh the catalog and replace each encrypted executable with its
+        # digest-checked plain payload. The bundle's art and resources stay as
+        # they are, and the encrypted original is kept in the tool's ledger.
+        # No network leaves the cached catalog and payloads usable.
+        "$GAMES_TOOL" --root "$mnt" --layout auto refresh >> "$LOG" 2>&1 || \
+            log "game refresh failed; encrypted games stay installed"
     fi
 
     ok=1

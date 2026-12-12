@@ -286,9 +286,13 @@ cmp "$tmp/catalog-base/com.popcap.zuma/Executables/game.bin" \
     > "$tmp/status" || fail "status failed"
 grep -q "Zuma.*encrypted.*ready" "$tmp/status" || fail "status does not mark Zuma ready"
 
-"$tool" --root "$classic" --layout classic --catalog "$tmp/catalog" \
-    --ledger "$tmp/ledger" patch > "$tmp/patch.out" || fail "patch failed"
-grep -q "patched com.popcap.zuma" "$tmp/patch.out" || fail "patch did not report Zuma"
+# `refresh` is the one command a sync runs: fetch, then patch. It must do
+# both with the catalog it was given.
+PODIUM_GAME_BASE="file://$tmp/catalog-base" \
+    "$tool" --root "$classic" --layout classic --catalog "$tmp/catalog" \
+    --ledger "$tmp/ledger" refresh > "$tmp/patch.out" || fail "refresh failed"
+grep -q "fetched com.popcap.zuma" "$tmp/patch.out" || fail "refresh did not fetch Zuma"
+grep -q "patched com.popcap.zuma" "$tmp/patch.out" || fail "refresh did not report Zuma"
 cmp "$tmp/catalog-base/com.popcap.zuma/Executables/game.bin" \
     "$classic/iPod_Control/Games_RO/com.popcap.zuma/Executables/game.bin" \
     || fail "patch did not install the catalog payload"

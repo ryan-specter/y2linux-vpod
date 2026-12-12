@@ -253,6 +253,22 @@ int main(void)
     assert(!strcmp(acc_source_name(), "fm"));
     w = i2s_read(IIS_FIFO_RD);
     assert(word_left(w) == 7000 && word_right(w) == 8000);
+    /* The menu's ALSA capture is a path, not a special case: a file named by
+     * fm-device replaces fm.pcm and is read the same way. */
+    {
+        static const int16_t hw[1][2] = { { 9000, 10000 } };
+        char dev[400];
+        unlink_text("fm.pcm");
+        write_pcm("fm-hw.pcm", hw, 1);
+        snprintf(dev, sizeof dev, "%s/fm-hw.pcm", g_dir);
+        write_text("fm-device", dev);
+        acc_refresh_now();
+        assert(!strcmp(acc_source_name(), "fm"));
+        w = i2s_read(IIS_FIFO_RD);
+        assert(word_left(w) == 9000 && word_right(w) == 10000);
+        unlink_text("fm-device");
+        acc_refresh_now();
+    }
     write_text("fm", "on\n12000\n");        /* 12 MHz: below the FM band */
     acc_refresh_now();
     assert(acc_fm_khz() == 0);
@@ -322,6 +338,7 @@ int main(void)
     unlink(path);
     snprintf(path, sizeof path, "%s/fm.pcm", g_dir);
     unlink(path);
+    unlink_text("fm-hw.pcm");
     snprintf(path, sizeof path, "%s/mic.fifo", g_dir);
     unlink(path);
     assert(rmdir(g_dir) == 0);

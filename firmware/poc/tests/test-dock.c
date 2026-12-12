@@ -388,6 +388,8 @@ static void test_tuner(void) {
     if (strcmp(text, "on")) fail("the FM state is not on after SetTunerCtrl");
     if (read_khz("fm") != 87600)
         fail("SetTunerCtrl clobbered the frequency the menu recorded");
+    read_state("fm-hw/power", text, sizeof text);
+    if (strcmp(text, "1")) fail("SetTunerCtrl did not power the host tuner");
 
     guest_send(0x07, 0x08, (uint8_t[]){ 0x01 }, 1);       /* FM band EU/US */
     if (expect(0x00, 0x02, "ACK SetTunerBand", data, &n)) {
@@ -405,6 +407,8 @@ static void test_tuner(void) {
     read_state("fm", text, sizeof text);
     if (strcmp(text, "on")) fail("the FM state lost its power");
     if (read_khz("fm") != 98700) fail("the FM state does not carry 98700 kHz");
+    read_state("fm-hw/frequency", text, sizeof text);
+    if (strcmp(text, "98700")) fail("SetTunerFreq did not tune the host tuner");
 
     guest_send(0x07, 0x09, NULL, 0);
     if (expect(0x07, 0x0A, "RetTunerFreq", data, &n)) {
@@ -562,6 +566,8 @@ static void test_jack_and_off(void) {
     read_state("fm", text, sizeof text);
     if (strcmp(text, "on")) fail("the power off turned the menu's FM row off");
     if (read_khz("fm") != 98700) fail("the power off lost the tuned frequency");
+    read_state("fm-hw/power", text, sizeof text);
+    if (strcmp(text, "0")) fail("the power off left the host tuner on");
     guest_send(0x07, 0x03, NULL, 0);
     if (expect(0x07, 0x04, "RetTunerCtrl off", data, &n)) {
         if (n != 1 || (data[0] & 0x01)) fail("the tuner is still on");
@@ -579,6 +585,8 @@ static void test_jack_and_off(void) {
     poll_wait();
     if (dock_presented()) fail("the menu's FM row is off: still presented");
     if (acc_present_wait()) fail("the menu's FM row is off: the capture path runs");
+    read_state("fm-hw/power", text, sizeof text);
+    if (strcmp(text, "0")) fail("the detached remote left the host tuner on");
     digest("jack and power", packets);
 }
 
@@ -680,6 +688,15 @@ int main(void) {
     snprintf(dir, sizeof dir, "/tmp/test-dock-%ld", (long)getpid());
     mkdir(dir, 0700);
     setenv("PODIUM_ACCESSORY_DIR", dir, 1);
+    /* The host tuner's files: the guest's commands must reach them. */
+    {
+        char fm[300];
+        snprintf(fm, sizeof fm, "%s/fm-hw", dir);
+        mkdir(fm, 0700);
+        write_state("fm-hw/power", "0\n");
+        write_state("fm-hw/frequency", "0\n");
+        setenv("PODIUM_FM_SYSFS", fm, 1);
+    }
     unsetenv("PODIUM_DOCK_JACK");
 
     test_detached();

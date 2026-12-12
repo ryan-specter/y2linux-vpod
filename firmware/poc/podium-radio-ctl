@@ -99,6 +99,10 @@ fail() { printf 'error\t%s\n' "$*"; exit 1; }
 # files so every process sees the same choice without a daemon in the middle.
 PRESENT_FILE=${PODIUM_PRESENT_FILE:-/data/podium/usb-present}
 ACC_DIR=${PODIUM_ACCESSORY_DIR:-/data/podium/accessory}
+# The Y2 kernel's MT6627 tuner: power, frequency (kHz), signal and scan. The
+# remote's SetTunerCtrl/SetTunerFreq writes these, so the guest tunes the same
+# tuner whose capture ALSA feeds into its radio app.
+FM_SYSFS=${PODIUM_FM_SYSFS:-/sys/devices/platform/18070000.connectivity/fm}
 
 # The foreground guest as the capability table names it. The mode file is the
 # same one the front end and the config directories use, so an accessory the
@@ -204,7 +208,34 @@ mic_available() {
 fm_available() {
     [ -n "${PODIUM_FM_CAPTURE:-}" ] && return 0
     [ -s "$ACC_DIR/fm.pcm" ] && return 0
+    [ -e "$FM_SYSFS/power" ] && return 0
     arecord -l 2>/dev/null | grep -q 'FM Capture'
+}
+
+# The ALSA capture the kernel exposes for the tuner, as acc.c's arecord needs
+# it. "card 0: ..., device 2: FM Capture" becomes alsa:hw:0,2. No arecord or
+# no such line means no file; the state file's fm.pcm fallback still works.
+fm_capture_device() {
+    line=$(arecord -l 2>/dev/null | grep 'FM Capture' | head -n 1) || :
+    [ -n "$line" ] || return 1
+    card=$(printf '%s\n' "$line" | sed -n 's/^card \([0-9][0-9]*\).*/\1/p')
+    dev=$(printf '%s\n' "$line" | sed -n 's/.*device \([0-9][0-9]*\):.*/\1/p')
+    [ -n "$card" ] && [ -n "$dev" ] || return 1
+    printf 'alsa:hw:%s,%s\n' "$card" "$dev"
+}
+
+# fm_tune KHZ: power the tuner and select the station. No sysfs means an
+# older kernel or a test that names a capture source directly; then this is a
+# no-op and the state file still labels the capture.
+fm_tune() {
+    [ -e "$FM_SYSFS/power" ] || return 0
+    printf '1\n' > "$FM_SYSFS/power" 2>/dev/null || return 1
+    printf '%s\n' "$1" > "$FM_SYSFS/frequency" 2>/dev/null || return 1
+}
+
+fm_tune_off() {
+    [ -e "$FM_SYSFS/power" ] || return 0
+    printf '0\n' > "$FM_SYSFS/power" 2>/dev/null || :
 }
 
 case "${1:-}" in
@@ -464,6 +495,20 @@ acc-fm)
         [ ${#freq} -ge 4 ] || fail "the frequency must be in kHz"
     fi
     state_write "$ACC_DIR/fm" "$2" "$freq" || fail "could not save the FM radio state"
+    if [ "$2" = on ]; then
+        # acc.c opens an ALSA source when one is named; record the kernel's
+        # capture so the guest's radio app gets the sound, not just a label.
+        if [ -z "${PODIUM_FM_CAPTURE:-}" ] && [ ! -s "$ACC_DIR/fm.pcm" ]; then
+            dev=$(fm_capture_device) || dev=
+            [ -n "$dev" ] && state_write "$ACC_DIR/fm-device" "$dev" 2>/dev/null || :
+        fi
+        fm_tune "$freq" || {
+            state_write "$ACC_DIR/fm" off "$freq" 2>/dev/null || :
+            fail "could not tune the FM tuner to $freq kHz"
+        }
+    else
+        fm_tune_off
+    fi
     ok;;
 usb-state)
     port="Linux (MTP/SSH)"
