@@ -118,12 +118,15 @@ static void tee_out(const void *pcm, uint32_t len) {
  * outgoing PCM while music plays, or written on its own when nothing plays.
  * Either way it goes to wherever the music goes (the speaker, the
  * headphones, Bluetooth). CLICKER=0 turns it off; CLICKER_LEVEL sets the
- * peak (default 6000 of 32767: about -15 dBFS, a soft tick). */
+ * peak (default 9830 of 32767: 30% of full scale). */
 #define CLICK_FRAMES 502u
 #define CLICK_IDLE_NS 50000000u         /* no PCM for this long: the output is idle */
+#define CLICK_DEDUPE_NS 120000000u      /* one press can reach both the guest and the front end */
 static int16_t g_click[CLICK_FRAMES];
 static uint32_t g_click_pos = CLICK_FRAMES;     /* next frame to mix; CLICK_FRAMES: none */
 static uint64_t g_last_music_ns;                /* host time of the guest's last PCM */
+static uint64_t g_last_click_ns;
+static int g_last_click_host = -1;
 static int g_click_on = -1;
 
 static void pcm_write(const void *pcm, uint32_t len);
@@ -132,15 +135,18 @@ static void pcm_write(const void *pcm, uint32_t len);
  * A square wave sounds like a contact click rather than a beep. */
 static void click_build(void) {
     const char *lv = getenv("CLICKER_LEVEL");
-    double peak = lv ? atof(lv) : 6000.0, level = peak;
+    double peak = lv ? atof(lv) : 9830.0, level = peak;
     for (uint32_t i = 0; i < CLICK_FRAMES; i++) {
         g_click[i] = (int16_t)(((i / 7u) & 1u) ? -level : level);   /* 44100 / 14 = 3.15 kHz */
         level *= 0.98962;                                           /* 0.5 per 66 frames (1.5 ms) */
     }
 }
 
-/* The firmware pulsed the piezo: start a click. */
-void i2s_click(void) {
+/* Start one click. host is 1 when the front end generated it, 0 when the
+ * guest pulsed its piezo. Some firmware reports a press through both paths:
+ * the second report of that press is dropped, but a rapid turn (same source)
+ * keeps every detent. */
+static void click_start(int host) {
     if (g_dev_replay) return;
     if (g_click_on < 0) {
         const char *e = getenv("CLICKER");
@@ -152,6 +158,10 @@ void i2s_click(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+    if (g_last_click_host >= 0 && g_last_click_host != host &&
+        now - g_last_click_ns < CLICK_DEDUPE_NS) return;
+    g_last_click_host = host;
+    g_last_click_ns = now;
     if (g_last_music_ns && now - g_last_music_ns < CLICK_IDLE_NS) {
         g_click_pos = 0;                /* music plays: the next PCM carries it */
         return;
@@ -160,6 +170,12 @@ void i2s_click(void) {
     for (uint32_t i = 0; i < CLICK_FRAMES; i++) buf[2 * i] = buf[2 * i + 1] = g_click[i];
     pcm_write(buf, sizeof buf);
 }
+
+/* The firmware pulsed the piezo: start a click. */
+void i2s_click(void) { click_start(0); }
+
+/* The front end saw a key and no guest hook reported its piezo pulse. */
+void i2s_click_host(void) { click_start(1); }
 
 /* Add the rest of a pending click to stereo 16-bit PCM, with clipping. */
 static void click_mix(int16_t *pcm, uint32_t frames) {

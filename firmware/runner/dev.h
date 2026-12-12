@@ -65,6 +65,8 @@ void mach_key_log_present(void);
 
 /* The firmware ticked the clicker (dev_soc.c): an event for the app */
 void mach_click(void);
+/* The front end saw a key: click even when the guest has no clicker hook */
+void mach_click_host(void);
 
 /* The backlight (dev_backlight.c): GPIO B3 (driver on) and L7 (LED on),
  * the pulses of the unit at 0x7000c300 that step the level. The visible
@@ -212,6 +214,7 @@ void i2s_reset(void);
 void i2s_access(uint32_t off, int is_write, uint32_t *value, int size);
 void i2s_out(const void *pcm, uint32_t len);    /* samples to the audio output */
 void i2s_click(void);                           /* the piezo ticked: a click in the audio output */
+void i2s_click_host(void);                      /* the front end saw a key: a click, unless the guest also reports it */
 void i2s_status(char *buf, int len);
 int  i2s_snapshot(FILE *f, int save);
 

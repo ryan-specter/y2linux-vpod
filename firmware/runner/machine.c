@@ -1113,6 +1113,15 @@ void mach_click(void) {
     frameout_event(FRAMEOUT_EVENT_CLICK, CLICK_US);
 }
 
+/* The front end saw a key. Some firmware has no piezo model (the Classic
+ * hook is not found yet), so the click is generated here as well; dev_i2s.c
+ * drops the second report when the guest also pulses its piezo. */
+void mach_click_host(void) {
+    if (g_dev_replay) return;
+    i2s_click_host();
+    frameout_event(FRAMEOUT_EVENT_CLICK, CLICK_US);
+}
+
 /* The headphone volume of the codec: the app applies it to its audio track,
  * at once. A scale of the samples here would come as late as the app's
  * audio buffer (0.5 s or more). */
@@ -1181,9 +1190,17 @@ void mach_request_poweroff(void) {
     }
 }
 
+/* The keys that make one click: a wheel detent, a button press, or Select.
+ * The lowercase releases (c/m/b/f/p) and 0 are not presses. */
+static int click_key(char c) {
+    return c == 'e' || c == 'q' || c == 'C' || c == 'M' || c == 'B' ||
+           c == 'F' || c == 'P' || c == '\n' || c == '\r' || c == ' ';
+}
+
 static void key_dispatch(char c) {
     if (s5l8702_enabled()) s5l8702_wheel_key(c);
     else wheel_key(c);
+    if (click_key(c)) mach_click_host();
 }
 
 static void poll_input(void) {

@@ -49,29 +49,57 @@ PODIUM_LIBRARY_BIN="$tmp/podium-library" \
 grep -q "usage:" "$tmp/log" && fail "the builder rejected the service's arguments"
 grep -q "library updated: 2 files" "$tmp/log" || fail "the service did not report the scan"
 
+# A signed iTunesDB from iTunes/libgpod must survive a scheduled scan. The
+# builder used to replace it with its bare 0x0d database, which a Classic
+# shows as "No Music". Remove the signature skip so the guard itself runs.
+python3 - "$tmp/mnt/iPod_Control/iTunes/iTunesDB" <<'PY'
+import struct, sys
+h = bytearray(0x68)
+h[:4] = b"mhbd"
+struct.pack_into("<I", h, 0x04, 0x68)
+struct.pack_into("<I", h, 0x08, 0x68)
+struct.pack_into("<I", h, 0x10, 0x75)
+open(sys.argv[1], "wb").write(h)
+PY
+cp "$tmp/mnt/iPod_Control/iTunes/iTunesDB" "$tmp/native.db"
+rm -f "$tmp/manifest.sig"
+IRIDIUM_SHARE="$tmp/mnt" IRIDIUM_VIEWS="$tmp/views" \
+IRIDIUM_MANIFEST="$tmp/manifest" IRIDIUM_LIBRARY_STATE="$tmp/state" \
+IRIDIUM_BACKUP="$tmp/backup" IRIDIUM_RUN="$tmp/run" \
+IRIDIUM_LIBRARY_LOG="$tmp/log" IRIDIUM_SYNC_STAMP="$tmp/sync.stamp" \
+PODIUM_LIBRARY_BIN="$tmp/podium-library" \
+    sh "$here/../iridium-library" sync >/dev/null || fail "the native-DB scan failed"
+cmp "$tmp/native.db" "$tmp/mnt/iPod_Control/iTunes/iTunesDB" \
+    || fail "the scan replaced a native iTunesDB"
+grep -q "preserved native iTunesDB" "$tmp/log" || fail "the native-DB guard did not run"
+
 # A guest holds the volume: the service must report a skipped scan, not a
 # rebuild. The menu page shows this line and its non-zero status instead of
 # claiming the database is current.
-# Host fixture: the player's /bin/sleep is BusyBox, so a live guest
-# fixture must be a static ARM binary named runner-y2.
-cp /bin/sleep "$tmp/runner-y2"
-"$tmp/runner-y2" 30 &
-guest=$!
-sleep 0.1
-rc=0
-out=$(IRIDIUM_SHARE="$tmp/mnt" IRIDIUM_VIEWS="$tmp/views" \
-      IRIDIUM_MANIFEST="$tmp/manifest" IRIDIUM_LIBRARY_STATE="$tmp/state" \
-      IRIDIUM_BACKUP="$tmp/backup" IRIDIUM_RUN="$tmp/run" \
-      IRIDIUM_LIBRARY_LOG="$tmp/log" IRIDIUM_SYNC_STAMP="$tmp/sync.stamp" \
-      PODIUM_LIBRARY_BIN="$tmp/podium-library" \
-      sh "$here/../iridium-library" sync 2>&1) || rc=$?
-kill "$guest" 2>/dev/null || :
-wait "$guest" 2>/dev/null || :
-[ "$rc" -ne 0 ] || fail "a running guest was reported as a successful scan"
-case "$out" in
-    *"scan skipped: the iPod system is running; stop it to rebuild the library"*) ;;
-    *) fail "the guest skip was not reported: $out" ;;
-esac
+# This fixture needs Linux's pidof and a process whose name is runner-y2, so
+# it runs on the player and its CI, not on a developer Mac.
+if [ "$(uname -s)" = Linux ]; then
+    # Host fixture: the player's /bin/sleep is BusyBox, so a live guest
+    # fixture must be a static ARM binary named runner-y2.
+    cp /bin/sleep "$tmp/runner-y2"
+    "$tmp/runner-y2" 30 &
+    guest=$!
+    sleep 0.1
+    rc=0
+    out=$(IRIDIUM_SHARE="$tmp/mnt" IRIDIUM_VIEWS="$tmp/views" \
+          IRIDIUM_MANIFEST="$tmp/manifest" IRIDIUM_LIBRARY_STATE="$tmp/state" \
+          IRIDIUM_BACKUP="$tmp/backup" IRIDIUM_RUN="$tmp/run" \
+          IRIDIUM_LIBRARY_LOG="$tmp/log" IRIDIUM_SYNC_STAMP="$tmp/sync.stamp" \
+          PODIUM_LIBRARY_BIN="$tmp/podium-library" \
+          sh "$here/../iridium-library" sync 2>&1) || rc=$?
+    kill "$guest" 2>/dev/null || :
+    wait "$guest" 2>/dev/null || :
+    [ "$rc" -ne 0 ] || fail "a running guest was reported as a successful scan"
+    case "$out" in
+        *"scan skipped: the iPod system is running; stop it to rebuild the library"*) ;;
+        *) fail "the guest skip was not reported: $out" ;;
+    esac
+fi
 
 # A builder failure must reach the page as its own line and a non-zero
 # status, not as the guest-stop advice.
