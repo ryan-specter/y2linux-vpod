@@ -79,6 +79,15 @@ Where to put a flag:
 | `wifi_ssh_guest` | keep Wi-Fi SSH up while a vPod owns USB (only lifts the guest suppression; `ssh_no` wins) |
 | neither | SSH on both |
 
+`keep_awake_usb` is not an SSH switch. With it present, the front end sends the
+guest one wheel nudge every 20 s while the player has USB or charger power, so a
+test or a panel capture finds a live screen. The nudge is a detent down and a
+detent up: a measured host run of the Classic machine shows a still touch does
+not wake its backlight while a detent does, and the pair returns the wheel to
+its starting position, so the selection ends where it started. The cost is two
+bytes per period and nothing else. Settings > Keep screen on (USB) writes the
+same file.
+
 An image built with `--ssh-on` also carries `wifi_ssh_guest`, so the owner
 can reach the player over Wi-Fi while a guest has the USB port. Wi-Fi SSH is
 a separate listener from the platform's USB one; the switch only decides

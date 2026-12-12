@@ -62,6 +62,7 @@
 #include "iridium-brightness.h"
 #include "iridium-click.h"
 #include "iridium-inputs.h"
+#include "keep_awake.h"
 #include "iridium-gpu.h"
 #include "iridium-overlay.h"
 #include "iridium-theme.h"
@@ -92,12 +93,19 @@
 #define CLASSIC_REPRISE "/data/podium/guest/classic/reprise.bin"
 #define CLASSIC_OSOS    "/data/podium/guest/classic/osos-2.0.5.body"
 #define CLASSIC_DISK_IMAGE "/media/sd/.vpod/classic-disk.img"
+/* The owner's library as a Classic disk (built by tools/classic-real-view): a
+ * view file holding the 4 KiB-block MBR, its size in bytes, and an extent map
+ * that serves the firmware partition from the firmware image and the data
+ * volume from the card's vPod partition. */
+#define CLASSIC_VIEW_IMAGE   "/data/podium/classic-view/real/classic-view.img"
+#define CLASSIC_VIEW_SIZE    "/data/podium/classic-view/real/classic-view.size"
+#define CLASSIC_VIEW_EXTENTS "/data/podium/classic-view/real/classic.extents"
 
 /* Boot-screen handover policy. The guest's first frames can be black while
  * its boot path runs; the status screen owns the panel until the guest has
  * painted, not merely until it has sent a frame. See fifo_message(). */
 #define BOOT_FRAME_FRACTION    100u  /* 1% of the guest frame has pixels */
-#define BOOT_VISIBLE_FRAMES    2     /* consecutive frames before handover */
+#define BOOT_VISIBLE_FRAMES    1     /* consecutive frames before handover */
 #define BOOT_DARK_GRACE_S      30    /* then a small icon is enough */
 #define BOOT_DARK_MIN_PIXELS   16
 #define BOOT_HINT_S            45    /* say the guest has not drawn yet */
@@ -520,6 +528,7 @@ struct runtime {
     pid_t audio_pid;        /* the ALSA sink process, or 0 when there is none */
     int audio_read_fd;      /* the read end of the guest's PCM pipe, kept for re-routing */
     char audio_device[160]; /* the ALSA PCM the sink plays to now */
+    uint32_t audio_rate_playing; /* rate the running sink was opened with */
     char fifo_path[256];
     char tmp[256];
 };
@@ -1266,6 +1275,7 @@ static void splash_render(struct panel *panel, const char *heading,
 #define FRAMEOUT_EVENT_VOLUME 2      /* value: left | right << 16, attenuation in cB */
 #define FRAMEOUT_EVENT_BACKLIGHT 3   /* value: 0 = dark, 1-32 = brightness */
 #define FRAMEOUT_EVENT_RADIO 4       /* value: the radio menu page (0 top, 1 Bluetooth, 2 Wi-Fi) */
+#define FRAMEOUT_EVENT_AUDIO_RATE 5  /* value: I2S sample rate in Hz */
 
 /* ---- Radio menu ----
  *
@@ -1306,6 +1316,9 @@ static struct {
  * A BlueALSA route plays through a separate PCM, so the guest's volume has to
  * go to that device's mixer; card 0's Master is not in the path. */
 static char hal_sink[160];
+/* The guest's I2S rate, updated by FRAMEOUT_EVENT_AUDIO_RATE. 44.1 kHz is
+ * the power-on value every machine starts with. */
+static uint32_t guest_audio_rate = 44100u;
 /* The guest has reported its volume at least once. Until it has, a Bluetooth
  * sink is left at its own volume: the runtime has only a guess, and writing a
  * guessed level would override what the listener set on the headset. */
@@ -1319,6 +1332,9 @@ static int hal_bt_route(void)
 /* How long the panel stays lit after Power toggles hold on, or after Center
  * is pressed while held, before the backlight turns off to save power. */
 #define HOLD_WAKE_MS 5000
+/* A button on a dark guest lights the real panel just long enough to read the
+ * guest's screen or the always-on display, then it goes out again. */
+#define SCREEN_WAKE_MS 2000
 
 /* 1 when the music goes to the headphone pin: the choice in Music plays on
  * when one was made, else the jack. */
@@ -1501,6 +1517,8 @@ static int bt_mac(char *out, size_t size)
  * nothing while there is nothing to change or the volume period has not
  * passed. Routing is applied before volume so the new pin gets its own
  * ceiling. */
+static int guest_screen_off(void);
+
 static void hal_poll(void)
 {
     amixer_pump();
@@ -1526,11 +1544,22 @@ static void hal_poll(void)
             backlight_write(0);
         }
     }
+    /* Some guests time the display out without a backlight write the front
+     * end can see. The runner's exported state is then the only evidence. */
+    if (!hal.dark && !hal.wake_until_ms && guest_screen_off()) {
+        hal.dark = 1;
+        backlight_write(0);
+    }
 audio:
     if (hal.route_dirty) {
         hal.route_dirty = 0;
         amixer3("Speaker", hal_on_headphones() ? "off" : "on", NULL);
         amixer3("Headphone", hal_on_headphones() ? "on" : "off", NULL);
+        /* The analog headphone amp has its own three-step gain. Its power-on
+         * default is Low, which made the guest's full scale quiet even with
+         * Master at 0 dB. The guest's volume is the only level control; this
+         * fixed gain just gives the amp the headroom the Y2 was built with. */
+        amixer3("HP Output Level", "High", NULL);
         logline("audio: output %s%s", hal_on_headphones() ? "headphones" : "speaker",
                 hal.force_route ? " (chosen in Music plays on)" : "");
         hal.volume_dirty = 1;
@@ -1602,6 +1631,9 @@ static void hal_event(uint16_t kind, uint32_t value)
             hal.attenuation = att;
             hal.volume_dirty = 1;
         }
+    } else if (kind == FRAMEOUT_EVENT_AUDIO_RATE) {
+        if (value >= 8000u && value <= 96000u)
+            guest_audio_rate = value;
     } else if (kind == FRAMEOUT_EVENT_RADIO) {
         static int warned;
         if (!radio.pid) {
@@ -1676,6 +1708,25 @@ static void hal_event(uint16_t kind, uint32_t value)
     }
 }
 
+/* Whether the guest has turned its own display off. The runner exports this
+ * state; the guest's backlight writes are not modeled on every image, so the
+ * front end cannot infer it from mach_backlight alone. */
+static int guest_screen_off(void)
+{
+    char text[64];
+    int fd = open("/run/podium/guest-power", O_RDONLY | O_CLOEXEC);
+    ssize_t n;
+
+    if (fd < 0)
+        return 0;
+    n = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    if (n <= 0)
+        return 0;
+    text[n] = 0;
+    return strstr(text, "screen-off") != NULL || strstr(text, "idle") != NULL;
+}
+
 /* Presses of Power closer together than this are one press (contact bounce
  * and accidental double taps would otherwise toggle hold twice). */
 #define POWER_DEBOUNCE_MS 300
@@ -1696,11 +1747,30 @@ static char hal_power_pressed(void)
     if (now - last_ms < POWER_DEBOUNCE_MS)
         return 0;
     last_ms = now;
-    if (hal.held && hal.dark) {          /* first press on a dark, locked device: wake only */
+    if (!hal.held && guest_screen_off()) {  /* guest display timed out */
+        hal.dark = 0;
+        hal.wake_until_ms = now + SCREEN_WAKE_MS;
+        backlight_write(hal.guest_level ? hal.guest_level : 32);
+        logline("screen: power wake");
+        /* Menu is a no-op on the guest's dark screen and wakes its UI. Send
+         * the release too, or the guest sees Menu held down. */
+        return 'M';
+    }
+    if (hal.held && hal.dark) {          /* locked: light the last frame only */
         hal.dark = 0;
         hal.wake_until_ms = now + HOLD_WAKE_MS;
         backlight_write(hal.guest_level ? hal.guest_level : 32);
         logline("hold: wake");
+        return 0;
+    }
+    /* Not locked, but the guest turned its own display off while playing.
+     * Power is a wake key here, not a lock: locking would leave the owner on
+     * a dark screen with the music still playing. */
+    if (!hal.held && hal.dark) {
+        hal.dark = 0;
+        hal.wake_until_ms = now + SCREEN_WAKE_MS;
+        backlight_write(hal.guest_level ? hal.guest_level : 32);
+        logline("screen: power wake");
         return 0;
     }
     hal.held = !hal.held;
@@ -1724,16 +1794,23 @@ static char hal_hold_reset(void)
     return 'U';
 }
 
-/* A button was pressed while held: wake the panel for another HOLD_WAKE_MS so
- * the iPod's hold or charging screen is visible. The wheel does not wake it,
- * so a brushed wheel cannot keep a locked device lit. */
-static void hal_held_key(void)
+/* An allowed button on a dark screen lights the real panel for a glance. The
+ * guest keeps its own screen-off state, so its next backlight request is 0;
+ * hal_poll applies that when the wake window ends. This covers both a held
+ * guest (its lock screen) and a guest that timed its own display out while
+ * playing. The wheel is deliberately not an allowed button. The panel holds
+ * the guest's own last frame (a real Classic's transflective LCD needs no
+ * separate image). A locked device only lights it; an unlocked device also
+ * gets the press, so Select works from a dark screen. Returns 1 when the
+ * press must not reach the guest. */
+static int hal_screen_wake_key(void)
 {
-    if (!hal.held)
-        return;
+    if (!hal.dark)
+        return 0;
     hal.dark = 0;
-    hal.wake_until_ms = now_ms() + HOLD_WAKE_MS;
+    hal.wake_until_ms = now_ms() + SCREEN_WAKE_MS;
     backlight_write(hal.guest_level ? hal.guest_level : 32);
+    return hal.held;
 }
 
 /* ---- Leaving a guest ----
@@ -1762,6 +1839,9 @@ static long long menu_down_ms;   /* when Menu went down, 0 when it is up */
 static int leave_armed;
 static int key_trace = -1;       /* PODIUM_KEY_TRACE: log every key event */
 static int vol_invert = -1;      /* /data/podium/vol-invert or PODIUM_VOL_INVERT=1 */
+/* A locked wake press was not sent to the guest; drop its release as well so
+ * the guest does not see a key-up without a key-down. */
+static int swallow_wake_release;
 
 /* Return 1 when key code acts as Menu/Back for navigation and leave hold. */
 static int is_menu_key(unsigned code)
@@ -1925,6 +2005,11 @@ static void runner_key(struct runtime *runtime, char key)
         logline("input: guest pipe write failed: %s", strerror(errno));
 }
 
+/* When a person last pressed a key or turned the wheel (time(NULL) seconds,
+ * 0 = never). Set by handle_event(); read by the keep-awake nudge, which must
+ * not interleave its own detents with a person's. */
+static long g_last_input_s;
+
 /* Translate one evdev event into the guest's key protocol.
  *
  * Wheel: up/anticlockwise is 'q', down/clockwise is 'e'.
@@ -1938,6 +2023,8 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     }
     if (event->type != EV_KEY)
         return;
+    /* A person is using the player: the keep-awake nudge stands aside. */
+    g_last_input_s = (long)time(NULL);
     /* The radio menu reads the keys itself while it is open. */
     if (radio.pid > 0)
         return;
@@ -1961,6 +2048,23 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
         key_trace = getenv("PODIUM_KEY_TRACE") != NULL;
     if (key_trace)
         logline("key: code %d value %d", event->code, event->value);
+
+    /* A locked, dark screen lights its last frame and swallows the press. On
+     * an unlocked device the press also goes to the guest, so one Select or
+     * Menu both wakes the screen and acts. */
+    if (event->value == 1 &&
+        (event->code == KEY_ENTER || is_menu_key(event->code) ||
+         event->code == KEY_LEFT || event->code == KEY_RIGHT ||
+         event->code == KEY_PLAYPAUSE || event->code == KEY_VOLUMEUP ||
+         event->code == KEY_VOLUMEDOWN)) {
+        if (hal_screen_wake_key()) {
+            swallow_wake_release = 1;
+            return;
+        }
+    } else if (event->value == 0 && swallow_wake_release) {
+        swallow_wake_release = 0;
+        return;
+    }
 
     /* Menu doubling as "leave this system": remember when it went down so
      * the main loop can time the hold. Deliberate chord buttons cancel the
@@ -1995,20 +2099,19 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     if (event->code == KEY_POWER) {
         if (event->value == 1) {
             char cmd = hal_power_pressed();
-            if (cmd)
+            if (cmd == 'M') {
+                runner_key(runtime, 'M');
+                runner_key(runtime, 'm');
+            } else if (cmd == 'U' && guest_screen_off()) {
+                runner_key(runtime, 'U');
+                runner_key(runtime, 'M');
+                runner_key(runtime, 'm');
+            } else if (cmd) {
                 runner_key(runtime, cmd);
+            }
         }
         return;
     }
-    /* Any control lights a locked, dark panel, as a real iPod shows its hold
-     * screen when the wheel is turned; the device stays locked. */
-    if (event->value == 1 && (event->code == KEY_ENTER || is_menu_key(event->code) ||
-                              event->code == KEY_LEFT || event->code == KEY_RIGHT ||
-                              event->code == KEY_PLAYPAUSE || event->code == KEY_VOLUMEUP ||
-                              event->code == KEY_VOLUMEDOWN || event->code == KEY_UP ||
-                              event->code == KEY_DOWN || event->code == KEY_PAGEUP ||
-                              event->code == KEY_PAGEDOWN))
-        hal_held_key();
     /* Hold on means every button is ignored: the switch is the only control.
      * The front end has already used the press to light the panel, but the
      * guest must not see it - a firmware that does not mask its own input
@@ -2018,15 +2121,25 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     if (hal.held)
         return;
 
-    /* Page-up/down are the wheel's accelerated detents; send several steps so
-     * a fast flick moves through a list at a useful rate. */
+    /* Page-up/down are the wheel's accelerated detents; one page is one row. */
+    /* The driver emits one down/up pulse when its node opens, before the guest
+     * has painted anything. On the stock guest that moved the language
+     * selection one row. Ignore wheel keys until the guest's first frame is
+     * two seconds old; the UI is not usable before that anyway. */
+    if ((event->code == KEY_UP || event->code == KEY_DOWN ||
+         event->code == KEY_PAGEUP || event->code == KEY_PAGEDOWN) &&
+        (!runtime->first_frame_at || time(NULL) - runtime->first_frame_at < 2))
+        return;
+
     /* The iPod's piezo click, as a pulse of the Y2's vibration motor
-     * (iridium-click.h): every wheel step and button press, never while the
-     * hold switch is on, as on the iPod. */
+     * (iridium-click.h): one per row and per button press, never while the
+     * hold switch is on, as on the iPod. The wheel rows click in their own
+     * branches below, so the catch-all excludes the wheel codes. */
     if (event->value != 0 && !hal.held &&
-        (event->code == KEY_UP || event->code == KEY_DOWN || event->code == KEY_PAGEUP ||
-         event->code == KEY_PAGEDOWN || event->code == KEY_VOLUMEUP || event->code == KEY_VOLUMEDOWN ||
-         (event->value == 1 && event->code != KEY_POWER)))
+        (event->code == KEY_VOLUMEUP || event->code == KEY_VOLUMEDOWN ||
+         (event->value == 1 && event->code != KEY_POWER &&
+          event->code != KEY_UP && event->code != KEY_DOWN &&
+          event->code != KEY_PAGEUP && event->code != KEY_PAGEDOWN)))
         click();
 
     /* Hardware volume buttons act as click-wheel steps in vPod mode so users
@@ -2044,27 +2157,45 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     }
 
     if (event->code == KEY_PAGEUP || event->code == KEY_PAGEDOWN) {
-        char key = event->code == KEY_PAGEUP ? 'q' : 'e';
         if (event->value == 0)
             return;
-        /* Cap accelerated flick burst at 2 steps so fast turns stay responsive
-         * without overflowing the guest's serialised wheel queue. */
-        for (int i = 0; i < 2; i++)
-            runner_key(runtime, key);
+        /* One page event is one row, like one unit event. The host menu's
+         * four-step page is not the asked behavior. */
+        static long long page_last_ms;
+        long long now = now_ms();
+        if (page_last_ms && now - page_last_ms < 25)
+            return;
+        page_last_ms = now;
+        runner_key(runtime, event->code == KEY_PAGEUP ? 'q' : 'e');
+        click();
+        logline("haptic: page %s", event->code == KEY_PAGEUP ? "up" : "down");
         return;
     }
 
     if (event->code == KEY_UP || event->code == KEY_DOWN) {
-        char key = event->code == KEY_UP ? 'q' : 'e';
         if (event->value == 0)
             return;
-        runner_key(runtime, key);
+        /* The Iridium menu moves one step per unit event. Send one key; the
+         * runner's gesture queue is the only pacer. */
+        runner_key(runtime, event->code == KEY_DOWN ? 'e' : 'q');
+        click();
+        logline("haptic: row");
+        return;
+    }
+
+    /* Select is a click, not a hold: the stock parser treats the held Select
+     * bit as a scroll and moved two rows (measured). The click bit is set by
+     * '\n' and cleared by a zero byte. */
+    if (event->code == KEY_ENTER) {
+        if (event->value == 1)
+            runner_key(runtime, '\n');
+        else if (event->value == 0)
+            runner_key(runtime, 0);
         return;
     }
 
     char press = 0;
     switch (event->code) {
-    case KEY_ENTER: press = 'C'; break;
     case KEY_BACK:
     case KEY_MENU:
     case KEY_ESC: press = 'M'; break;
@@ -2142,7 +2273,7 @@ static void test_keys_poll(struct runtime *runtime)
         return;
     while ((n = read(fd, buf, sizeof(buf))) > 0)
         for (ssize_t i = 0; i < n; i++)
-            if (strchr("MBPFCmbpfcqeLU", buf[i]) && buf[i])
+            if (buf[i] == '\n' || (strchr("MBPFCmbpfcqeLU", buf[i]) && buf[i]))
                 runner_key(runtime, buf[i]);
 }
 
@@ -2157,7 +2288,7 @@ static void inputs_close(struct inputs *inputs)
 /* Where Y2Linux's power service publishes battery state, and how often the
  * front end forwards it to the guest. */
 #define POWER_STATE_PATH "/run/y2/power.json"
-#define BATTERY_POLL_S 15
+#define BATTERY_POLL_S 2
 
 /* Read the platform's battery state from POWER_STATE_PATH.
  * Outputs: *percent (0-100) and *state ('c' charging, 'f' full, 'u' on
@@ -2191,6 +2322,37 @@ static int platform_battery(int *percent, char *state)
     else if (strstr(battery, "\"charging\":true"))
         *state = 'c';
     return 0;
+}
+
+/* Keep the guest awake while the player has external power.
+ *
+ * The decision and the input it sends live in keep_awake.c, which a host test
+ * drives with fakes; this file only supplies the two things it needs: the
+ * setting file and a way to hand a wheel byte to the guest exactly as a finger
+ * does. The power state comes from the same poll as the charge message, so a
+ * cable that is attached in Y2Linux but not yet reported cannot hold the guest
+ * awake by itself, and nothing is sent on battery. */
+static struct runtime *g_keep_awake_rt;
+static long keep_awake_last_input(void)
+{
+    return g_last_input_s;
+}
+static int keep_awake_flag_present(void)
+{
+    return access(KEEP_AWAKE_FLAG, F_OK) == 0;
+}
+static void keep_awake_key(char ch)
+{
+    if (g_keep_awake_rt)
+        runner_key(g_keep_awake_rt, ch);
+}
+static void keep_awake_poll(struct runtime *runtime, char power_state, long *next)
+{
+    static const struct keep_awake_io io = { keep_awake_flag_present, keep_awake_key,
+                                             keep_awake_last_input };
+
+    g_keep_awake_rt = runtime;
+    keep_awake_tick(&io, power_state, runtime->started, (long)time(NULL), next);
 }
 
 /* Forward the Y2 battery state as the guest's power message: '%', three digits
@@ -2677,6 +2839,8 @@ static void audio_route_wanted(char *out, size_t size)
 static pid_t audio_spawn(struct runtime *runtime, const char *device)
 {
     int bt = strncmp(device, "bluealsa", 8) == 0;
+    char rate[16];
+    snprintf(rate, sizeof rate, "%u", guest_audio_rate);
     fcntl(runtime->audio_read_fd, F_SETPIPE_SZ, bt ? BT_PIPE_BYTES : AUDIO_PIPE_BYTES);
     pid_t pid = fork();
 
@@ -2685,7 +2849,7 @@ static pid_t audio_spawn(struct runtime *runtime, const char *device)
         if (access(WIRELESS_TAP, R_OK) == 0)
             setenv("LD_PRELOAD", WIRELESS_TAP, 1);
         execl(AUDIO_PLAYER, "aplay", "-q", "-t", "raw", "-f", "S16_LE",
-              "-r", "44100", "-c", "2", "-B", bt ? BT_BUFFER_US : PLAYER_BUFFER_US,
+              "-r", rate, "-c", "2", "-B", bt ? BT_BUFFER_US : PLAYER_BUFFER_US,
               "-D", device, (char *)NULL);
         _exit(127);
     }
@@ -2773,8 +2937,13 @@ static void audio_route_apply(struct runtime *runtime, int force)
         failed_at = now;
         snprintf(want, sizeof(want), "default");
     }
-    if (runtime->audio_pid > 0 && !strcmp(want, runtime->audio_device))
+    if (runtime->audio_pid > 0 && !strcmp(want, runtime->audio_device) &&
+        runtime->audio_rate_playing == guest_audio_rate)
         return;
+    if (runtime->audio_pid > 0 && !strcmp(want, runtime->audio_device)) {
+        logline("audio: rate %u -> %u Hz; restarting the sink",
+                runtime->audio_rate_playing, guest_audio_rate);
+    }
     if (runtime->audio_pid > 0) {
         audio_sink_terminate(runtime->audio_pid, runtime->audio_device);
         runtime->audio_pid = 0;
@@ -2782,6 +2951,7 @@ static void audio_route_apply(struct runtime *runtime, int force)
     pid_t pid = audio_spawn(runtime, want);
     if (pid > 0) {
         runtime->audio_pid = pid;
+        runtime->audio_rate_playing = guest_audio_rate;
         snprintf(runtime->audio_device, sizeof(runtime->audio_device), "%s", want);
         /* A new stream is a new PCM: it starts in native (AVRCP) mode and has
          * been given no level, even when the route itself did not change, so
@@ -2795,14 +2965,15 @@ static void audio_route_apply(struct runtime *runtime, int force)
          * separate from card 0's Master, so it must be written on arrival. */
         hal.volume_dirty = 1;
         hal.volume_at_ms = 0;
-        logline("audio: sink pid %d on %s", (int)pid, want);
+        logline("audio: sink pid %d on %s at %u Hz", (int)pid, want, guest_audio_rate);
     }
 }
 
 /* Start the audio sink: an aplay process that plays the guest's PCM.
  *
  * The guest runtime writes the iPod's DAC output to its stdout as raw signed
- * 16-bit little-endian stereo at 44.1 kHz. This creates a pipe, starts aplay
+ * 16-bit little-endian stereo at the rate its I2S clock selects (44.1 kHz at
+ * power-on, then 32/44.1/48 kHz as the codec programs it). This creates a pipe, starts aplay
  * with the pipe's read end as stdin, and returns the write end for the
  * runtime's stdout. The runtime writes without blocking and drops samples if
  * the sink falls behind, so a stalled sink can never stall the guest.
@@ -2942,6 +3113,46 @@ static void restore_usb_export_swap(void)
                 "the exported build's folder", drive);
 }
 
+/* Whether the Classic library view is complete: its view file, size file and
+ * extent map are all readable. Reads nothing else and changes nothing. */
+static int classic_view_ready(void)
+{
+    return access(CLASSIC_VIEW_IMAGE, R_OK) == 0 && access(CLASSIC_VIEW_SIZE, R_OK) == 0 &&
+           access(CLASSIC_VIEW_EXTENTS, R_OK) == 0;
+}
+
+/* Point the runner at the Classic library view, in the guest child before it
+ * execs the runner.
+ *
+ * Returns the view's image path after setting the runner's view switches
+ * (PODIUM_DISK_VIEW, PODIUM_DISK_BYTES from the size file, DISK_EXTENTS), or
+ * NULL with nothing changed when the view is incomplete or its size file does
+ * not hold a byte count, so the caller falls back to CLASSIC_DISK_IMAGE.
+ *
+ * The caller must boot it with the in-RAM write overlay: the data volume is
+ * the partition Linux mounts and lends to a computer, and a second writer on
+ * one FAT volume corrupts it. Guest writes (play counts, settings) therefore
+ * last until the guest stops. */
+static const char *classic_library_view(void)
+{
+    char size[32] = "";
+    FILE *f;
+    size_t n;
+
+    if (!classic_view_ready() || !(f = fopen(CLASSIC_VIEW_SIZE, "r")))
+        return NULL;
+    n = fread(size, 1, sizeof(size) - 1, f);
+    fclose(f);
+    size[n] = 0;
+    size[strcspn(size, " \t\r\n")] = 0;
+    if (!size[0] || strspn(size, "0123456789") != strlen(size))
+        return NULL;
+    setenv("PODIUM_DISK_VIEW", "1", 1);
+    setenv("PODIUM_DISK_BYTES", size, 1);
+    setenv("DISK_EXTENTS", CLASSIC_VIEW_EXTENTS, 1);
+    return CLASSIC_VIEW_IMAGE;
+}
+
 /* Release the Linux-side MTP view of the shared vPod drive before a guest
  * writes it. The conduit normally does this too; doing it here covers a
  * direct emulator start and a stale mount left by an interrupted selector.
@@ -3019,6 +3230,17 @@ static int runner_start(struct runtime *runtime)
 
     if (release_drive_share() != 0)
         return -1;
+    /* A Classic guest boots only its own 4 KiB-block disk. Given the Video
+     * drive instead it finds no firmware image header (']ih[' at +0x100),
+     * cannot mount its font volume and stops at OS PANIC / DATA ABORT, PC
+     * 0x0817B444, so when that disk cannot be read the guest is not started. */
+    if (g_classic && g_mode == MODE_IPOD && !getenv("PODIUM_DISK_IMAGE") &&
+        !getenv("PODIUM_DISK") && access(CLASSIC_DISK_IMAGE, R_OK) != 0 &&
+        !classic_view_ready()) {
+        logline("runner: %s is not readable; the Classic guest is not started on the Video drive",
+                CLASSIC_DISK_IMAGE);
+        return -1;
+    }
     if (pipe2(pipefd, O_CLOEXEC) < 0) {
         logline("runner: pipe failed: %s", strerror(errno));
         return -1;
@@ -3083,6 +3305,11 @@ static int runner_start(struct runtime *runtime)
          * (with its own resource partition); never fall back to the 5G partition
          * if /media/sd is mounted read-only. */
         int image_ro = 0;
+        /* The owner's library first: a Classic guest given the library view
+         * shows the synced music; the standalone image has none. */
+        if (!image && g_classic && g_mode == MODE_IPOD && !getenv("PODIUM_DISK") &&
+            (image = classic_library_view()) != NULL)
+            image_ro = 1;
         if (!image && access(VPOD_DRIVE_IN_USE, F_OK) == 0 && drive_path(drive, sizeof(drive)) &&
             access(drive, R_OK | W_OK) == 0) {
             if (g_mode == MODE_ROCKBOX && access(VPOD_DRIVE_MAC, F_OK) == 0) {
@@ -3153,8 +3380,7 @@ static int runner_start(struct runtime *runtime)
                 image_ro = 1;
         }
         if (image_ro) {
-            logline("classic: %s is read-only; booting with in-RAM write overlay",
-                    CLASSIC_DISK_IMAGE);
+            logline("classic: %s is read-only; booting with in-RAM write overlay", image);
             setenv("DISK_RO_OVERLAY", "1", 1);
             unsetenv("DISK_WRITE");
         } else if (image && !getenv("PODIUM_DISK_OVERLAY")) {
@@ -3569,6 +3795,7 @@ int main(int argc, char **argv)
     int last_percent = -1;
     char last_state = 0;
     time_t battery_next = 0;
+    long keep_awake_next = 0;
     int progress = 0;
     int progress_dir = 1;
     int guest_running = 0;
@@ -3620,6 +3847,20 @@ int main(int argc, char **argv)
      * must be one click on every firmware: Rockbox guests get four units. */
     if (g_mode == MODE_ROCKBOX && !getenv("WHEEL_UNITS"))
         setenv("WHEEL_UNITS", "4", 1);
+    /* Rockbox reads the wheel position as one count per detent, and its
+     * driver posts a row every four counts. The 6G machine's default doubles
+     * each wire unit for the stock guest's measured shape, which gave Rockbox
+     * two rows per key; the Classic Rockbox front end asks for the plain shape:
+     * one packet of four counts per key, i.e. exactly one row. Video keeps the
+     * 5G model's own 1:1 counts. */
+    if (g_mode == MODE_ROCKBOX && g_classic) {
+        if (!getenv("WHEEL_PACKET")) setenv("WHEEL_PACKET", "4", 1);
+        if (!getenv("WHEEL_SCALE")) setenv("WHEEL_SCALE", "1", 1);
+    }
+    /* The stock Classic now uses the machine default: one 8-count packet per
+     * key. That is one stock click, so a list, the volume and Coverflow each
+     * advance once. The wire step stays 4 ms: 8 ms made the parser flip
+     * direction and 15 ms made it drop the packet entirely. */
     /* Each key is a gesture of its own (dev_soc.c). The default lift waits
      * 80 ms after the last step, because the stock firmware read rapid
      * gestures as a fast finger and accelerated the list. Rockbox's own
@@ -3710,6 +3951,14 @@ int main(int argc, char **argv)
             snprintf(storage_line, sizeof storage_line,
                      "The %s keeps its library on it", model_name());
             storage_heading = "Insert the microSD card";
+            no_runner = 1;
+        } else if (g_classic && g_mode == MODE_IPOD && access(CLASSIC_DISK_IMAGE, R_OK) != 0) {
+            /* The drive is there but the card's FAT volume, which holds the
+             * Classic disk, is not (a computer holds it, or it is not mounted
+             * yet). runner_start() refuses this too; here it gets a screen. */
+            logline("storage: %s is not readable; the guest is not started", CLASSIC_DISK_IMAGE);
+            snprintf(storage_line, sizeof storage_line, "The iPod Classic disk is on the card");
+            storage_heading = "Classic disk not found";
             no_runner = 1;
         }
     }
@@ -3952,6 +4201,7 @@ int main(int argc, char **argv)
         leave_poll(&inputs, &panel);
         hal_poll();
         battery_poll(&runtime, &last_percent, &last_state, &battery_next);
+        keep_awake_poll(&runtime, last_state, &keep_awake_next);
 
         /* Without a guest frame, keep the status screen alive. A progress bar
          * that creeps forward tells the user the process is running during a

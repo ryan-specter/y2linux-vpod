@@ -222,15 +222,15 @@ tv_ready() {
 # answer to $TV_RESP and prints the HTTP status. Returns 1 on transport error.
 tv_post() {
     _endpoint=$1; _body=$2
-    _hdr=(-H 'Content-Type: application/json' \
+    set -- -H 'Content-Type: application/json' \
         -H "X-YouTube-Client-Name: $TV_CLIENT_ID_NUM" \
         -H "X-YouTube-Client-Version: $TV_CLIENT_VERSION" \
         -H 'Origin: https://www.youtube.com' \
         -H 'Referer: https://www.youtube.com/' \
         -H 'Accept-Language: en' \
-        -A "$TV_UA")
-    [ -n "$TV_ACCESS" ] && _hdr+=(-H "Authorization: Bearer $TV_ACCESS")
-    curl -sS -m 30 -o "$TV_RESP" -w '%{http_code}' "${_hdr[@]}" \
+        -A "$TV_UA"
+    [ -n "$TV_ACCESS" ] && set -- "$@" -H "Authorization: Bearer $TV_ACCESS"
+    curl -sS -m 30 -o "$TV_RESP" -w '%{http_code}' "$@" \
         -d "$_body" "https://www.youtube.com/youtubei/v1/$_endpoint?prettyPrint=false" 2>/dev/null
 }
 

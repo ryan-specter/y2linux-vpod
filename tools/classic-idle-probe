@@ -1,0 +1,123 @@
+#!/bin/sh
+# classic-idle-probe: what the Classic guest does to its screen when nobody
+# touches it, and whether a wheel input delays it.
+#
+# Boots the production Classic machine headless (the same runner source the
+# player runs), feeds it the chosen input at a chosen interval, and prints every
+# backlight event the guest itself asks for: the runner logs `backlight: level 0`
+# when the guest's own timer turns the screen off and `backlight: level 32` when
+# it comes back. That is the guest deciding, not the front end, so it is the
+# evidence for "an input resets the idle timer".
+#
+# Usage: tools/classic-idle-probe [seconds] [input] [interval_s]
+#   input:      none  (no bytes after boot)
+#               touch (one still wheel touchdown, 'T')
+#               detent(one click of the wheel, 'e')
+#               pair  (the Keep screen on nudge: 'e' then 'q', net zero)
+#   interval_s: how often the input is sent while the guest runs (default 20)
+#
+# PROBE_SAY='%100c' PROBE_SAY_AT=20 injects that exact string once, at that
+# second: the front end's power frame reaches the runner through the same key
+# channel, so this is how the charge/cable path is measured without the player.
+#
+# Exit: 0 when the run completed and the log was summarised, 1 when the guest's
+# artifacts are missing. It changes nothing outside a temp folder.
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cache="$root/firmware/.cache/classic/qemu"
+body="$cache/reprise.body"
+firmware="$cache/Firmware-38.9.0.5"
+secs=${1:-100}
+what=${2:-none}
+every=${3:-20}
+cc=${CC:-cc}
+
+for f in "$body" "$firmware"; do
+    if [ ! -f "$f" ]; then
+        echo "SKIP: classic-idle-probe needs $f (the shipped Classic artifacts)"
+        exit 1
+    fi
+done
+
+tmp=$(mktemp -d)
+cleanup() {
+    [ -n "${PROBE_KEEP:-}" ] && { mkdir -p "$PROBE_KEEP"; cp "$tmp"/runner.log "$PROBE_KEEP"/ 2>/dev/null || true; }
+    rm -rf "$tmp"
+}
+trap cleanup EXIT INT TERM
+
+# The source list is the runner-y2 target in tools/build-poc.sh, so this probes
+# the machine the player runs, not a host-only variant.
+(cd "$root/firmware/runner" &&
+    "$cc" -O3 -g -std=gnu99 -D_FILE_OFFSET_BITS=64 -I. \
+        acc.c armemu.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c \
+        dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c \
+        dev_usb.c disk_extent.c dock.c dram_backing.c frameout.c hle.c \
+        hostprof.c image_patch.c interp.c jit.c machine.c main.c media.c \
+        privtrap.c pv.c rb_root.c s5l8702.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c \
+        vcpu.c vdisk.c video.c \
+        -lpthread -o "$tmp/runner-host") ||
+    { echo "FAIL: the host build of the production machine failed"; exit 1; }
+
+python3 "$root/tools/make-firmware-disk.py" "$tmp/disk.img" \
+    --rvx "$root/firmware/guest/classic-2.0.5/extensions" >"$tmp/disk.log" 2>&1 ||
+    { cat "$tmp/disk.log"; echo "FAIL: the firmware disk did not build"; exit 1; }
+
+# The shell holds both ends of the pipe open (3<>), so the runner never sees
+# EOF between inputs; that keeps a zero-byte read from being read as "no input
+# forever" when this probe sends nothing at all.
+mkfifo "$tmp/in"
+exec 3<>"$tmp/in"
+(
+    i=0
+    while [ "$i" -lt "$secs" ]; do
+        sleep "$every"
+        case $what in
+        touch) printf 'T' >&3 ;;
+        detent) printf 'e' >&3 ;;
+        pair) printf 'eq' >&3 ;;
+        esac
+        i=$((i + every))
+    done
+) &
+writer=$!
+if [ -n "${PROBE_SAY:-}" ]; then
+    ( sleep "${PROBE_SAY_AT:-20}"; printf '%s' "$PROBE_SAY" >&3 ) &
+fi
+# PROBE_SAY_LIST='35:%080u,65:%080c' injects several strings at several seconds,
+# which is how a cable unplug and re-plug are measured in one run.
+if [ -n "${PROBE_SAY_LIST:-}" ]; then
+    ( prev=0
+      for item in $(printf '%s' "$PROBE_SAY_LIST" | tr ',' ' '); do
+          at=${item%%:*}; txt=${item#*:}
+          sleep "$((at - prev))"; prev=$at
+          printf '%s' "$txt" >&3
+      done ) &
+fi
+
+# The cable is in, as these measurements were taken; a host test must not follow
+# the build machine's own charger (the runner's live cable switch).
+RUNNER_TMP="$tmp/" VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=96 VPOD_USB_VBUS=${VPOD_USB_VBUS:-1} \
+    VPOD_MAX_INSNS=${PROBE_INSNS:-20000000000} \
+    timeout "$((secs + 40))" "$tmp/runner-host" "$body" "$tmp/disk.img" \
+    <"$tmp/in" >"$tmp/runner.log" 2>&1 &
+runner=$!
+
+sleep "$secs"
+kill "$runner" 2>/dev/null || true
+wait "$runner" 2>/dev/null || true
+kill "$writer" 2>/dev/null || true
+exec 3>&-
+
+echo "== $what every ${every}s over ${secs}s =="
+grep -nE "backlight: level|stop:|hibernat|poweroff|PMU GOSTDBY|presents [0-9]+" "$tmp/runner.log" |
+    tail -20 || true
+echo "-- power-chip registers the guest read --"
+grep -oE "i2c serve dev 0x73 reg 0x[0-9a-f]+ mode 1" "$tmp/runner.log" | sort | uniq -c | head -10 || true
+printf 'pmu 0x55/0x57/0x4b read counts: %s\n' \
+    "$(grep -oE 'pmu 0x(55|57|4b) [0-9]+ reads' "$tmp/runner.log" | tail -3 | tr '\n' ' ')"
+echo "-- counts --"
+printf 'backlight off (level 0): %s\n' "$(grep -c 'backlight: level 0$' "$tmp/runner.log" || true)"
+printf 'backlight on  (level 32): %s\n' "$(grep -c 'backlight: level 32$' "$tmp/runner.log" || true)"
+printf 'guest status lines: %s\n' "$(grep -c '^st ' "$tmp/runner.log" || true)"

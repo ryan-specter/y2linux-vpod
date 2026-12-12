@@ -78,7 +78,7 @@ cp "$RELEASE/metadata/kernel.config" .config
 scripts/config -e BLK_DEV -m BLK_DEV_LOOP --set-val BLK_DEV_LOOP_MIN_COUNT 8 \
                -m HFSPLUS_FS \
                -m INPUT_UINPUT -e USB_GADGET -m USB_RAW_GADGET \
-               -m USBIP_CORE -m USBIP_VUDC -d USBIP_VHCI_HCD -m USBIP_HOST
+               -m USBIP_CORE -m USBIP_VUDC -m USBIP_VHCI_HCD -m USBIP_HOST
 
 M="ARCH=arm CROSS_COMPILE=$CC_PREFIX"
 make $M olddefconfig
@@ -120,6 +120,7 @@ cp drivers/block/loop.ko \
    drivers/usb/usbip/usbip-core.ko \
    drivers/usb/usbip/usbip-vudc.ko \
    drivers/usb/usbip/usbip-host.ko \
+   drivers/usb/usbip/vhci-hcd.ko \
    "$WORK/gadget/usb_f_hid.ko" \
    "$WORK/gadget/usb_f_uac1.ko" \
    "$WORK/y2_udebug/y2_udebug.ko" \
@@ -128,5 +129,6 @@ cp drivers/block/loop.ko \
 for m in "$WORK"/out/*.ko; do
     "${CC_PREFIX}strip" --strip-debug "$m"
     printf '%s: ' "$(basename "$m")"
-    modinfo -F vermagic "$m"
+    # The host may have no modinfo (macOS): read the string the module stores.
+    "${CC_PREFIX}strings" "$m" | sed -n 's/^vermagic=//p' | head -1
 done

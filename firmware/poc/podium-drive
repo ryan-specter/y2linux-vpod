@@ -23,6 +23,10 @@
 #                                  whose files cannot be larger, at most
 #                                  65536 MB otherwise); refuses if one exists
 #   podium-drive check             repair the FAT volume after an unclean stop
+#   podium-drive mark [DRIVE]      write the iPod OS's volume mark (below) into
+#                                  the FAT32 boot sector and its backup; an
+#                                  existing drive made before the mark needs it
+#                                  once, a new one gets it from format
 #   podium-drive mount DIR [ro|rw] | umount DIR
 #                                  look inside from Linux (nothing else may use
 #                                  the drive meanwhile); vfat and hfsplus are
@@ -72,6 +76,21 @@ FIRMWARE=${PODIUM_FIRMWARE:-/data/podium/guest/firmware.bin}
 ROCKBOX_SRC=/data/podium/disk/.rockbox
 FW_LBA=63
 PART_LBA=32768           # 16 MB: room for the firmware partition, aligned
+
+# The iPod Classic OS probes its data volume's first sector like a disk: it
+# needs 0xAA55 and either a partition table at 0x1BE (the OS's own format
+# writes one) or the bytes "FAT" at offset 0x34. mkfs.fat writes neither, and
+# the Classic OS then never mounts the volume: no music, no settings, no
+# RepriseOS extensions, 0 KB free (measured 2026-12-12). Offset 0x34 is in the
+# 12 bytes FAT32 reserves after the FSInfo/backup fields; Linux, macOS and
+# Windows ignore it, and the iPod Video and Rockbox drivers do not read it.
+# mark_volume FILE|DEVICE SECTOR writes the mark into the boot sector at
+# SECTOR and its backup six sectors later (BPB_BkBootSec); it changes nothing
+# else and leaves a FAT32 volume that already carries the mark unchanged.
+mark_volume() {
+    printf FAT | dd of="$1" bs=1 seek=$(($2 * 512 + 52)) conv=notrunc 2>/dev/null &&
+        printf FAT | dd of="$1" bs=1 seek=$((($2 + 6) * 512 + 52)) conv=notrunc 2>/dev/null
+}
 
 die() { echo "podium-drive: $*" >&2; exit 1; }
 
@@ -627,6 +646,7 @@ format)
         # the partition never counted as a drive and every daemon start
         # re-formatted it. mkfs a block device directly; it needs no loop.
         mkdosfs -n IPOD "$f" >/dev/null || die "mkdosfs failed on $f"
+        mark_volume "$f" 0 || die "marking the volume failed on $f"
         echo "podium-drive: $f formatted as a FAT32 volume"
         exit 0
     fi
@@ -653,6 +673,7 @@ format)
     le32() { printf "$(printf '\\%03o\\%03o\\%03o\\%03o' $(($1 & 255)) $(($1 >> 8 & 255)) $(($1 >> 16 & 255)) $(($1 >> 24 & 255)))"; }
     le32 $PART_LBA | dd of="$scratch" bs=1 seek=28 conv=notrunc 2>/dev/null
     le32 $PART_LBA | dd of="$scratch" bs=1 seek=$((6 * 512 + 28)) conv=notrunc 2>/dev/null
+    mark_volume "$scratch" 0 || { rm -f "$scratch"; die "marking the volume failed"; }
     # The metadata: reserved sectors + the FATs + the root folder's cluster,
     # from the boot sector (BPB offsets 13, 14, 16 and 36).
     bpb() { od -An -tu"$2" -j "$1" -N "$2" "$scratch" | tr -d ' '; }
@@ -661,6 +682,26 @@ format)
     dd if="$scratch" of="$f" bs=512 count=$meta seek=$PART_LBA conv=notrunc 2>/dev/null || { rm -f "$scratch"; die "copying the volume failed"; }
     rm -f "$scratch"
     echo "podium-drive: $f formatted ($meta metadata sectors)"
+    ;;
+mark)
+    # Mark an existing drive's FAT32 volume for the iPod Classic OS (see
+    # mark_volume). The volume is found where `fs` finds it; the two boot
+    # sectors are saved beside the drive's state first, so the change can be
+    # undone with dd. Refuses anything that is not a FAT32 boot sector.
+    d=${2:-$(drive_path)} || die "no drive"
+    base=$(volume_base "$d") || die "no volume in $d"
+    [ "$(volume_type "$d" "$base")" = vfat ] || die "the volume in $d is not FAT32"
+    sec=$((base / 512))
+    [ "$(dd if="$d" bs=1 skip=$((sec * 512 + 82)) count=5 2>/dev/null)" = FAT32 ] ||
+        die "no FAT32 boot sector at sector $sec of $d"
+    if [ "$(dd if="$d" bs=1 skip=$((sec * 512 + 52)) count=3 2>/dev/null)" = FAT ]; then
+        echo "podium-drive: $d is already marked"; exit 0
+    fi
+    save=/data/podium/bootsectors-before-mark.bin
+    dd if="$d" of="$save" bs=512 skip=$sec count=7 2>/dev/null || die "cannot save the boot sectors"
+    mark_volume "$d" "$sec" || die "marking failed"
+    sync
+    echo "podium-drive: marked $d at sector $sec (previous sectors in $save)"
     ;;
 check)
     # The drive is a partition of the card when the card was laid out that way

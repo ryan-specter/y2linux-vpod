@@ -255,6 +255,11 @@ stage)
     "$MKFS" -F 32 -n IPOD "$vp_fat" >/dev/null || { rm -f "$vp_fat"; die "mkfs.fat p2 failed"; }
     put32 "$vp_fat" 28 "$HEAD"
     put32 "$vp_fat" $((6 * 512 + 28)) "$HEAD"
+    # The iPod Classic OS accepts the volume only with "FAT" at boot-sector
+    # offset 0x34 (FAT32 reserved; ignored by computers): see podium-drive's
+    # mark_volume. Written into the boot sector and its backup (sector 6).
+    printf FAT | dd of="$vp_fat" bs=1 seek=52 conv=notrunc 2>/dev/null
+    printf FAT | dd of="$vp_fat" bs=1 seek=$((6 * 512 + 52)) conv=notrunc 2>/dev/null
     bpb2() { od -An -tu"$2" -j "$1" -N "$2" "$vp_fat" | tr -d ' \n'; }
     m2=$(( $(bpb2 14 2) + $(bpb2 16 1) * $(bpb2 36 4) + $(bpb2 13 1) ))
     dd if="$vp_fat" of="$CARD" bs=512 count="$m2" seek=$((nb + HEAD)) conv=notrunc,fsync 2>/dev/null || { rm -f "$vp_fat"; die "write p2 fat failed"; }

@@ -54,7 +54,7 @@ done < "$manifest"
 present=$(cd "$dir" && find . -type f ! -name MANIFEST.sha256 ! -name README.md |
           sed 's|^\./||' | LC_ALL=C sort)
 for name in $present; do
-    if ! grep -qxF "$name" <(awk '{ $1=""; sub(/^ /, ""); print }' "$manifest"); then
+    if ! awk '{ $1=""; sub(/^ /, ""); print }' "$manifest" | grep -qxF "$name"; then
         echo "unlisted $name"
         bad=1
     fi

@@ -53,6 +53,16 @@ if [ -z "$DEV" ] && [ -x /usr/bin/podium-drive ]; then
     DEV=$(/usr/bin/podium-drive path 2>/dev/null || :)
 fi
 DEV=${DEV:-/dev/mmcblk1p2}
+# The persistent copy is the one that survives a reboot; /usr/bin is a
+# convenience copy that an image update can replace with an older build.
+PODIUM_USB=${PODIUM_USB_BIN:-}
+if [ -z "$PODIUM_USB" ]; then
+    if [ -x /data/podium/bin/podium-usb ]; then
+        PODIUM_USB=/data/podium/bin/podium-usb
+    else
+        PODIUM_USB=/usr/bin/podium-usb
+    fi
+fi
 KMOD=${IRIDIUM_KMOD:-/data/podium/kmod}
 RUN=/run/iridium
 LOG=/data/podium/logs/vpod-mount.log
@@ -336,13 +346,13 @@ do_umount() {
 # path calls it and it must finish in well under a second. It creates no music
 # folders, does not rebuild iTunesDB and does not touch the library views.
 refresh_identity() {
-    [ -x /usr/bin/podium-usb ] || { log "no podium-usb; SysInfo not refreshed"; return 1; }
+    [ -x "$PODIUM_USB" ] || { log "no podium-usb; SysInfo not refreshed"; return 1; }
     # Another owner is a reason not to start the guest, not merely to skip the
     # refresh: the guest would open a volume that something else still has.
     busy && { log "identity refresh refused: the volume has another user"; return 2; }
     # The serial names the model, so a profile change must not leave the old
     # model's number in the file the runner hands to the firmware.
-    /usr/bin/podium-usb serial heal >/dev/null 2>&1 || :
+    "$PODIUM_USB" serial heal >/dev/null 2>&1 || :
     if mountpoint -q "$SHARE" 2>/dev/null; then
         do_umount "$SHARE"
         mountpoint -q "$SHARE" 2>/dev/null && {
@@ -361,6 +371,11 @@ refresh_identity() {
     # there (so a matching launch is a no-op) and let the guest start; a
     # missing SysInfo is repaired by the next Mac sync, not by Linux.
     _id_fs=$(volume_fs "$(offset 2>/dev/null)" 2>/dev/null || :)
+    _id_fmt=
+    case "$_id_fs" in
+    vfat) _id_fmt=FAT32 ;;
+    hfsplus) _id_fmt=HFS+ ;;
+    esac
     if [ "$_id_fs" = hfsplus ]; then
         if ! do_mount "$dir" ro 0 0; then
             rmdir "$dir" 2>/dev/null || :
@@ -385,7 +400,7 @@ refresh_identity() {
         do_umount "$dir"; rmdir "$dir" 2>/dev/null || :
         return 1
     }
-    if ! /usr/bin/podium-usb write-sysinfo "$tmp" >/dev/null 2>&1; then
+    if ! "$PODIUM_USB" write-sysinfo "$tmp" "$_id_fmt" >/dev/null 2>&1; then
         rm -rf "$tmp"
         do_umount "$dir"
         rmdir "$dir" 2>/dev/null || :
@@ -420,7 +435,7 @@ refresh_identity() {
         log "the volume did not mount for the identity write"
         return 1
     fi
-    /usr/bin/podium-usb write-sysinfo "$dir" >/dev/null 2>&1
+    "$PODIUM_USB" write-sysinfo "$dir" "$_id_fmt" >/dev/null 2>&1
     rc=$?
     do_umount "$dir"
     if mountpoint -q "$dir" 2>/dev/null; then
@@ -526,7 +541,7 @@ do_sync() {
             mv -f "$f" "$mnt/Music/" 2>/dev/null || log "could not move $f"
         done
     fi
-    [ -x /usr/bin/podium-usb ] && /usr/bin/podium-usb write-sysinfo "$mnt" >/dev/null 2>&1 || :
+    [ -x "$PODIUM_USB" ] && "$PODIUM_USB" write-sysinfo "$mnt" >/dev/null 2>&1 || :
 
     # Move audio dropped on the microSD card (/media/sd/Add-to-iPod) onto the
     # vPod volume's Music folder (one copy) and rebuild iTunesDB + tag views.
