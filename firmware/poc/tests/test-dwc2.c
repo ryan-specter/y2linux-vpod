@@ -52,6 +52,9 @@ void mach_volume(uint32_t l, uint32_t r) { (void)l; (void)r; }
 void mach_request_poweroff(void) {}
 void mach_request_reboot(void) {}
 void mach_key_log_present(void) {}
+/* The front-end report and the audio status line have no consumer here. */
+void frameout_state(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
+void i2s_status(char *buf, int len) { if (len > 0) buf[0] = 0; }
 uint64_t mach_disk_sectors(void) { return VOL_BYTES / 512ull; }
 void mach_disk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
     memset(buf, 0, n * 512u);
@@ -368,15 +371,19 @@ int main(int argc, char **argv) {
         dwc2_set_dma(test_master);           /* the fix */
         dwc2_host_send_setup(setup);
         assert(dwc2_setups_delivered() == 1);
-        /* The setup lands where this guest's reader looks for it: its ISR
-         * stores received + 0x28 (0x08076968) and 0x080fc954 converts that to
-         * DOEPDMA + 0x30 for eight bytes. The buffer the driver programmed is
-         * not where it reads the packet back. */
-        assert(dwc2_last_setup_dma() == 0x08100030u);
+        /* The setup lands at the buffer the driver armed, which is where
+         * Rockbox reads it, and XFERSIZE falls by its eight bytes, which is how
+         * retail finds it: its ISR takes 0x40 - XFERSIZE as the bytes received
+         * (0x08076964) and its reader fetches base + received - 8 (0x080fc954). */
+        assert(dwc2_last_setup_dma() == 0x08100000u);
         {
-            uint8_t *s = s5l8702_ram_ptr(0x08100030u, 8u);
+            uint8_t *s = s5l8702_ram_ptr(0x08100000u, 8u);
+            uint32_t tsiz = 0;
 
             assert(s != NULL && memcmp(s, setup, 8) == 0);
+            assert(s5l8702_mem_read(0x38400b10u, 4, &tsiz) == 0);
+            assert((tsiz & 0x7fu) == 0x38u);
+            assert(0x08100000u + (0x40u - (tsiz & 0x7fu)) - 8u == 0x08100000u);
         }
         /* SUPCNT (DOEPTSIZ0 bits 30:29) falls by one per setup packet, as the
          * core takes it: armed with three, it reads two after one arrived, and
@@ -385,6 +392,16 @@ int main(int argc, char **argv) {
             uint32_t tsiz = 0;
             assert(s5l8702_mem_read(0x38400b10u, 4, &tsiz) == 0);
             assert((tsiz & 0x60000000u) == 0x40000000u);
+        }
+        /* A second setup before the driver re-arms (a host retrying) lands
+         * eight bytes on, which is where retail's arithmetic then points. */
+        dwc2_host_send_setup(setup);
+        {
+            uint32_t tsiz = 0;
+
+            assert(s5l8702_mem_read(0x38400b10u, 4, &tsiz) == 0);
+            assert(dwc2_last_setup_dma() == 0x08100008u);
+            assert(0x08100000u + (0x40u - (tsiz & 0x7fu)) - 8u == 0x08100008u);
         }
 
         /* The endpoint event the guest's own interrupt routine services: with
@@ -443,7 +460,7 @@ int main(int argc, char **argv) {
         /* A delivery count is a measurement of the port, not core state: the
          * guest's own soft reset must not erase it. */
         s5l8702_mem_write(0x38400010u, 4, 1u);
-        assert(dwc2_setups_delivered() == 1);
+        assert(dwc2_setups_delivered() == 2);
 
         /* The port's state bits: session valid while a host is on it, and the
          * speed the core detected during its reset (full speed, DSTS 2:1 = 1). */

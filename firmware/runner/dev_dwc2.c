@@ -501,6 +501,9 @@ static int mem_write(uint32_t off, uint32_t val, int size)
             uint32_t was = d.oep[ep][which / 4];
 
             d.oep[ep][which / 4] = val;
+            /* A new DMA address is where the core's next packet lands. */
+            if (which == EP_DMA)
+                d.out_off[ep] = 0;
             if (which == EP_CTL && ((was ^ val) & EPCTL_STALL))
                 bridge_ev(DWC2_EV_STALL, ep, (val & EPCTL_STALL) != 0);
             /* A new receive buffer: the bridge's bytes land from its start. */
@@ -638,7 +641,7 @@ static int dma_enabled(void)
 static int dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
                         unsigned len)
 {
-    uint32_t tsiz, pkts, sups;
+    uint32_t tsiz, pkts, sups, at;
 
     ep &= 0x7fu;
     if (!dma_enabled() || ep >= DWC2_EP_MAX || !d.oep[ep][EPI_DMA]) {
@@ -665,21 +668,22 @@ static int dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
      * asked for (measured: 58 copies of one command block into 0x0bef4960). */
     if (psts != PKTSTS_SETUP && len && !(d.oep[ep][EPI_TSIZ] & 0x7ffffu))
         return 0;
-    /* A setup packet does not land at the DMA address itself: the driver reads
-     * it at (bytes received + 0x28) past that address. Measured on the guest's
-     * own code - the interrupt routine stores 0x38 there for an 8-byte setup
-     * (`str r1,[0x08a125e0]` at 0x08076968) and the request reader turns that
-     * number into ((0x38 >> 2) - 2) words, i.e. +0x30, from the value it
-     * programmed into DOEPDMA0 (0x080fc954-0x080fc978). A core that writes the
-     * setup at DOEPDMA leaves the driver reading zeroes, and its dispatcher then
-     * refuses every request with a stall on endpoint 0. */
-    if (len) {
-        uint32_t at = d.oep[ep][EPI_DMA] + (psts == PKTSTS_SETUP ? 0x28u + len : 0u);
-
+    /* The core's DMA writes each packet, a setup packet included, at the
+     * address DOEPDMA was programmed with plus the bytes this arming already
+     * took, and takes those bytes off XFERSIZE. Both drivers on this core read
+     * a setup back by that rule. Rockbox reads the buffer it armed. Retail
+     * arms 0x60080040 and a base (0x080e4d74), takes 0x40 - DOEPTSIZ0 as the
+     * bytes received (0x08076950-0x08076968) and reads the last setup at base
+     * + received - 8 (0x080fc954), so one setup is at the base for it too.
+     * Writing the setup at base + 0x30 instead fitted only retail's arithmetic:
+     * Rockbox read zeroes, answered GET_DESCRIPTOR with 2 bytes and then
+     * faulted at 0xeadaead8. */
+    at = d.oep[ep][EPI_DMA] + d.out_off[ep];
+    if (len)
         dma_op(at, (uint8_t *)data, len, 1);
-    }
+    d.out_off[ep] += len;
     if (psts == PKTSTS_SETUP) {
-        d.last_setup_dma = d.oep[ep][EPI_DMA] + 0x28u + len;
+        d.last_setup_dma = at;
         d.setups_delivered++;
     }
     tsiz = d.oep[ep][EPI_TSIZ];
@@ -702,14 +706,11 @@ static int dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
      * Measured: with the size assigned rather than decremented, the guest took
      * the CBW (DOEPINT2 cleared at 0x08076ad0), re-armed DOEPCTL2 and never
      * armed the IN endpoint, and 0x080fd35c read DOEPTSIZ2 = 0x2000001f. A setup
-     * keeps the assignment, because the driver re-arms endpoint 0 for each one. */
+     * packet's eight bytes come off it the same way. */
     {
         uint32_t xfer = tsiz & 0x7ffffu;
 
-        if (psts == PKTSTS_SETUP)
-            xfer = (uint32_t)len & 0x7ffffu;
-        else
-            xfer = xfer > len ? xfer - len : 0;
+        xfer = xfer > len ? xfer - len : 0;
         /* A transfer with no bytes left has no packets left either: the count and
          * the size are one status word, and a driver that reads them together
          * (measured: 0x080fd35c reads DOEPTSIZ2 and masks XFERSIZE) sees a stale
@@ -732,9 +733,7 @@ static int dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
      * all in a 900 M run, and `rd 0xb50 = 0x20000000` with EPENA already 0). */
     if (getenv("VPOD_USB_XFER_TRACE"))
         fprintf(stderr, "xfer: ep%u %s %u bytes -> 0x%08x\n", (unsigned)ep,
-                psts == PKTSTS_SETUP ? "setup" : "out", len,
-                d.oep[ep][EPI_DMA] +
-                    (psts == PKTSTS_SETUP ? 0x28u + len : 0u));
+                psts == PKTSTS_SETUP ? "setup" : "out", len, at);
     set_int(GINT_OEPINT);
     return 1;
 }

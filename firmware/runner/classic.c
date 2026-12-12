@@ -6239,6 +6239,15 @@ const char *s5l8702_serial(void)
     return (s && *s) ? s : "000000000000";
 }
 
+/* The USB serial string a host sees: a real unit reports its FireWire GUID
+ * there. Like the serial it is stored identity, supplied through VPOD_GUID. */
+const char *s5l8702_guid(void)
+{
+    const char *s = getenv("VPOD_GUID");
+
+    return (s && *s) ? s : "0000000000000000";
+}
+
 /* Print one descriptor as hex, so a reader can check the bytes a host got. */
 static void usb_hex(const char *label, const uint8_t *b, int n)
 {

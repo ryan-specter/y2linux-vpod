@@ -127,7 +127,7 @@ static uint32_t rd(uint32_t off)
 #define ENUMDNE  (1u << 13)
 #define XFERCOMP 1u
 #define EP0_SETUP_BUF 0x1000u   /* where the guest asks for setups */
-#define SETUP_AT (EP0_SETUP_BUF + 0x28u + 8u)   /* where the core puts one (dev_dwc2.c) */
+#define SETUP_AT EP0_SETUP_BUF  /* the core writes a setup at the armed address */
 
 /* The guest arms endpoint 0 for the next SETUP (three setups, 24 bytes). */
 static void arm_ep0_out(void)
