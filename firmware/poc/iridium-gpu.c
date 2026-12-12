@@ -25,6 +25,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <gbm.h>
+#include <poll.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,6 +78,22 @@ struct iridium_gpu {
     GLint pos_attr;
     GLint tex_attr;
     GLint tex_uniform;
+    int guest_w, guest_h;
+    GLint guest_internal;
+    GLenum guest_format, guest_type;
+
+    /* Two display-owned XRGB8888 buffers imported into Lima. The GPU renders
+     * into the back buffer and KMS flips it; there is no readback or copy.
+     * This path needs only the export direction, which the MediaTek driver
+     * supports, and avoids the card1 PRIME import that failed. */
+    int direct;
+    struct scanout {
+        uint32_t handle, fb;
+        int dma_fd;
+        EGLImageKHR image;
+        GLuint tex, fbo;
+    } scan[2];
+    int scan_back;
 
     /* MediaTek display node and KMS state. */
     int drm_fd;
@@ -97,6 +114,9 @@ struct iridium_gpu {
     int flip_pending;
     int flip_done;
 };
+
+static int init_direct(struct iridium_gpu *g, char *why, size_t why_size);
+static void free_scanouts(struct iridium_gpu *g);
 
 static void set_why(char *why, size_t why_size, const char *text)
 {
@@ -533,6 +553,21 @@ static int init_drm(struct iridium_gpu *g, char *why, size_t why_size)
     }
     g->orig_crtc = drmModeGetCrtc(g->drm_fd, g->crtc_id);
 
+    /* The fastest path first: render into the display controller's own
+     * buffers. If any step is unavailable, keep trying the old GBM path. */
+    if (init_direct(g, why, why_size) == 0) {
+        if (drmModeSetCrtc(g->drm_fd, g->crtc_id, g->scan[0].fb, 0, 0,
+                           &g->connector_id, 1, &g->mode) != 0) {
+            set_why(why, why_size, "drmModeSetCrtc(direct scanout) failed");
+            free_scanouts(g);
+            return -1;
+        }
+        fprintf(stderr, "gpu: direct scanout active (Lima renders into card1 buffers, no readback)\n");
+        return 0;
+    }
+    fprintf(stderr, "gpu: direct scanout unavailable (%s); trying the old copy path\n",
+            why && why[0] ? why : "unknown");
+
     {
         uint32_t own_handle = 0;
         struct stat st;
@@ -618,10 +653,178 @@ static int wait_flip(struct iridium_gpu *g)
     event.version = 2;
     event.page_flip_handler = page_flip_handler;
     while (!g->flip_done) {
+        struct pollfd p = { g->drm_fd, POLLIN, 0 };
+        int ready = poll(&p, 1, 200);
+
+        if (ready < 0 && errno == EINTR)
+            continue;
+        if (ready <= 0)
+            return -1;
         if (drmHandleEvent(g->drm_fd, &event) != 0)
             return -1;
     }
     g->flip_pending = 0;
+    return 0;
+}
+
+static void free_scanouts(struct iridium_gpu *g)
+{
+    for (int i = 0; i < 2; i++) {
+        struct scanout *s = &g->scan[i];
+
+        if (s->fbo && g->egl_context != EGL_NO_CONTEXT)
+            glDeleteFramebuffers(1, &s->fbo);
+        if (s->tex && g->egl_context != EGL_NO_CONTEXT)
+            glDeleteTextures(1, &s->tex);
+        if (s->image != EGL_NO_IMAGE_KHR && g->destroy_image)
+            g->destroy_image(g->egl_display, s->image);
+        if (g->drm_fd >= 0) {
+            if (s->fb)
+                drmModeRmFB(g->drm_fd, s->fb);
+            if (s->handle)
+                drmModeDestroyDumbBuffer(g->drm_fd, s->handle);
+        }
+        if (s->dma_fd >= 0)
+            close(s->dma_fd);
+        memset(s, 0, sizeof(*s));
+        s->dma_fd = -1;
+    }
+    g->direct = 0;
+}
+
+/* Allocate both scanout buffers on card1 and import them into Lima. The
+ * MediaTek dumb buffer is linear and exportable; Lima imported it in the
+ * 2026-12-12 probe and rendered into the exported FBO. */
+static int init_direct(struct iridium_gpu *g, char *why, size_t why_size)
+{
+    for (int i = 0; i < 2; i++) {
+        struct scanout *s = &g->scan[i];
+        struct drm_mode_create_dumb create = {0};
+        EGLint attrs[] = {
+            EGL_WIDTH, g->width,
+            EGL_HEIGHT, g->height,
+            EGL_LINUX_DRM_FOURCC_EXT, DRM_FORMAT_XRGB8888,
+            EGL_DMA_BUF_PLANE0_FD_EXT, -1,
+            EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
+            EGL_DMA_BUF_PLANE0_PITCH_EXT, 0,
+            EGL_NONE
+        };
+
+        s->dma_fd = -1;
+        create.width = (uint32_t)g->width;
+        create.height = (uint32_t)g->height;
+        create.bpp = 32;
+        if (ioctl(g->drm_fd, DRM_IOCTL_MODE_CREATE_DUMB, &create) < 0) {
+            set_why(why, why_size, "card1 cannot create the direct scanout buffer");
+            goto fail;
+        }
+        s->handle = create.handle;
+        if (drmModeAddFB(g->drm_fd, (uint32_t)g->width, (uint32_t)g->height,
+                         24, 32, create.pitch, s->handle, &s->fb) != 0) {
+            set_why(why, why_size, "card1 cannot make the direct scanout FB");
+            goto fail;
+        }
+        if (drmPrimeHandleToFD(g->drm_fd, s->handle, DRM_CLOEXEC, &s->dma_fd) != 0) {
+            set_why(why, why_size, "card1 cannot export the direct scanout buffer");
+            goto fail;
+        }
+        attrs[7] = s->dma_fd;
+        attrs[11] = (EGLint)create.pitch;
+        s->image = g->create_image(g->egl_display, EGL_NO_CONTEXT,
+                                   EGL_LINUX_DMA_BUF_EXT, NULL, attrs);
+        if (s->image == EGL_NO_IMAGE_KHR) {
+            set_why(why, why_size, "Lima cannot import the card1 scanout buffer");
+            goto fail;
+        }
+        glGenTextures(1, &s->tex);
+        glBindTexture(GL_TEXTURE_2D, s->tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        g->image_target_texture(GL_TEXTURE_2D, (GLeglImageOES)s->image);
+        if (glGetError() != GL_NO_ERROR) {
+            set_why(why, why_size, "Lima cannot bind the card1 scanout texture");
+            goto fail;
+        }
+        glGenFramebuffers(1, &s->fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_2D, s->tex, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            set_why(why, why_size, "Lima FBO on the card1 scanout buffer is incomplete");
+            goto fail;
+        }
+    }
+    g->scan_back = 1;
+    g->direct = 1;
+    return 0;
+
+fail:
+    free_scanouts(g);
+    return -1;
+}
+
+/* Render one guest or UI frame into the next display buffer and flip it. The
+ * previous flip is completed first, so the buffer about to be written is not
+ * on screen. The flip itself is not waited for here: the next present does it,
+ * which lets a frame at the guest's rate go out at the next vblank. */
+static int present_direct(struct iridium_gpu *g, const void *pixels,
+                          int width, int height, GLenum format, GLenum type)
+{
+    int b;
+    GLint internal = format == GL_RGBA ? GL_RGBA : GL_RGB;
+
+    if (g->flip_pending && wait_flip(g) != 0) {
+        fprintf(stderr, "gpu: direct page flip wait failed\n");
+        return -1;
+    }
+    b = g->scan_back;
+    glBindFramebuffer(GL_FRAMEBUFFER, g->scan[b].fbo);
+    glViewport(0, 0, g->width, g->height);
+    glUseProgram(g->program);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, g->guest_tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    if (g->guest_w != width || g->guest_h != height ||
+        g->guest_internal != internal || g->guest_format != format ||
+        g->guest_type != type) {
+        glTexImage2D(GL_TEXTURE_2D, 0, internal, width, height, 0,
+                     format, type, pixels);
+        g->guest_w = width;
+        g->guest_h = height;
+        g->guest_internal = internal;
+        g->guest_format = format;
+        g->guest_type = type;
+    } else {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height,
+                        format, type, pixels);
+    }
+    glUniform1i(g->tex_uniform, 0);
+    glBindBuffer(GL_ARRAY_BUFFER, g->vbo);
+    glEnableVertexAttribArray((GLuint)g->pos_attr);
+    glVertexAttribPointer((GLuint)g->pos_attr, 2, GL_FLOAT, GL_FALSE,
+                          4 * sizeof(GLfloat), (const void *)0);
+    glEnableVertexAttribArray((GLuint)g->tex_attr);
+    glVertexAttribPointer((GLuint)g->tex_attr, 2, GL_FLOAT, GL_FALSE,
+                          4 * sizeof(GLfloat),
+                          (const void *)(2 * sizeof(GLfloat)));
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glFinish();
+    {
+        GLenum err = glGetError();
+
+        if (err != GL_NO_ERROR) {
+            fprintf(stderr, "gpu: direct draw GL error 0x%x\n", (unsigned int)err);
+            return -1;
+        }
+    }
+    if (drmModePageFlip(g->drm_fd, g->crtc_id, g->scan[b].fb,
+                        DRM_MODE_PAGE_FLIP_EVENT, g) != 0) {
+        fprintf(stderr, "gpu: direct page flip failed: %s\n", strerror(errno));
+        return -1;
+    }
+    g->flip_pending = 1;
+    g->flip_done = 0;
+    g->scan_back ^= 1;
     return 0;
 }
 
@@ -630,6 +833,8 @@ static int present(struct iridium_gpu *g, const void *pixels,
 {
     if (!g || !pixels)
         return -1;
+    if (g->direct)
+        return present_direct(g, pixels, width, height, format, type);
     if (width != 320 || height != 240)
         return -1;
     if (g->flip_pending && wait_flip(g) != 0)
@@ -809,6 +1014,8 @@ void iridium_gpu_close(struct iridium_gpu *gpu)
             drmModeSetCrtc(gpu->drm_fd, gpu->crtc_id, gpu->orig_crtc->buffer_id,
                            gpu->orig_crtc->x, gpu->orig_crtc->y,
                            &gpu->connector_id, 1, &gpu->orig_crtc->mode);
+        if (gpu->direct)
+            free_scanouts(gpu);
         if (gpu->fb_id)
             drmModeRmFB(gpu->drm_fd, gpu->fb_id);
         if (gpu->dumb_map)

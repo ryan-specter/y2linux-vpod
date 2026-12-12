@@ -96,8 +96,8 @@ mkdir -p "$root/firmware/.cache/poc"
         dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c dev_usb.c \
         disk_extent.c dock.c dram_backing.c frameout.c hle.c hostprof.c \
         image_patch.c interp.c jit.c machine.c main.c media.c privtrap.c \
-        pv.c rb_root.c s5l8702.c usb_bridge.c usb_classic.c vcpu.c vdisk.c video.c \
-        -lpthread -Wl,-Ttext-segment=0x30000000 -Wl,-z,noseparate-code \
+        pv.c rb_root.c s5l8702.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c vcpu.c vdisk.c video.c \
+        -lpthread -lm -Wl,-Ttext-segment=0x30000000 -Wl,-z,noseparate-code \
         -o "$root/firmware/.cache/poc/runner-y2") || die "the runner failed to build"
 "$STRIP" "$root/firmware/.cache/poc/runner-y2"
 
@@ -163,6 +163,7 @@ fi
 if [ -d "$SYSROOT/usr/lib" ]; then
     build_dyn "$root/firmware/poc/podium-emulator.c" "$root/firmware/poc/podium-emulator" \
         "$root/firmware/poc/iridium-gpu.c" "$root/firmware/poc/snapshot_guard.c" \
+        "$root/firmware/poc/keep_awake.c" \
         -L"$SYSROOT/usr/lib" -Wl,-rpath-link,"$SYSROOT/usr/lib:$SYSROOT/lib" \
         -Wl,--allow-shlib-undefined -lgbm -ldrm -lEGL -lGLESv2 -lm -lpthread
     build_dyn "$root/firmware/poc/podium-wireless.c" "$root/firmware/poc/podium-wireless" \

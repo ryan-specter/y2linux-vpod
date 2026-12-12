@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Build the Classic 6G guest's 4 KiB-block view of the real vPod partition.
+
+Why this exists. The vPod drive on the card (`/dev/mmcblk1p2`) is an iPod disk
+in 512-byte sectors: its MBR names a small firmware partition at sector 63 and
+the FAT32 library volume at sector 32768. The Classic 6G OS counts its
+partition table in 4096-byte blocks and needs its own ~96 MB firmware image
+(`]ih[` at offset 0x100) at the block its table names, ahead of the data
+volume. The library cannot move, so the guest is given a different disk that
+is made of the same bytes:
+
+    guest block 0           a 4096-byte MBR made here (counts in 4 KiB blocks)
+    guest block 1..         the firmware image file, read-only
+    guest block 1+fw..      the real data partition, sector for sector,
+                            starting at the first block after the firmware
+
+Two facts about the OS decide that layout, both measured on the player
+(2026-12-12, runner ATA trace) and read from the OS (2.0.5 body):
+
+  * The OS opens the data volume at the block right after the firmware
+    partition, whatever the table's FAT32 entry says. With the volume at block
+    23381 and the firmware ending at 23374 it read block 23374 (empty space)
+    and never the volume, so Music, settings and RepriseOS's extensions were
+    never loaded and About reported 0 KB free.
+  * That block is probed like a disk (0x0809B7E8 -> 0x08082CE0): it needs the
+    0xAA55 signature and either a partition table at 0x1BE (the OS's own
+    format writes one; see its boot-sector template at 0x08905F24) or the
+    three bytes "FAT" at offset 0x34 (or 0x2B). A FAT32 volume made by
+    mkfs.fat has neither, so the volume is refused before its FAT is read.
+    The volume therefore has to carry "FAT" at 0x34, a field FAT32 reserves
+    and that computers ignore; `podium-drive mark` writes it, and this tool
+    refuses a volume without it.
+
+The runner reads that map from an extent file (`DISK_EXTENTS`, see
+`firmware/runner/disk_extent.h`). Linux, a computer on USB (through the
+guest's own mass-storage stack) and the guest itself then read and write the
+same library bytes. Nothing on the card is written by this tool, and no byte
+of the volume is copied or changed: its boot sector, FSInfo and FATs are the
+ones on the card.
+
+The data volume is served whole. A view sized to the card partition would end
+79 MB short of it, and fitting the volume in would mean shrinking its BPB, so
+the clusters at the end would vanish from one view and stay allocated in the
+other. The view is virtual and simply ends where the volume ends.
+
+Inputs, read over SSH (or locally with --host ''): sector 0 of the partition,
+the volume's boot sector, and the firmware image's first block and size.
+Refusals, not guesses: no 0xAA55, not exactly one FAT32 entry, a boot sector
+that is not FAT32 with 512-byte sectors or that lacks the "FAT" mark at 0x34,
+a volume larger than its entry, a partition whose size is not whole 4 KiB
+blocks, or a firmware image without `]ih[`.
+
+Outputs (in --out): classic-view.img (the 4096-byte MBR block),
+classic.extents, classic-view.size (the view's byte size, for
+PODIUM_DISK_BYTES). Copy them to --dir on the player.
+
+Usage:
+    tools/classic-real-view --out DIR [--host y2pod] [--disk /dev/mmcblk1p2]
+        [--firmware /data/podium/fw-38.9.0.5] [--dir /data/podium/classic-view]
+        [--writable]
+
+    --writable  let the guest write the data partition (the `w` flag on its
+                extent). Without it every guest write stays in the runner's
+                in-RAM overlay and the card is never written.
+"""
+
+import argparse
+import os
+import struct
+import subprocess
+import sys
+
+SEC = 512
+BLOCK = 4096
+PER_BLOCK = BLOCK // SEC
+FW_BLOCK = 1             # firmware image at guest block 1; block 0 is the MBR
+# The data volume starts at FW_BLOCK + the firmware's blocks (see above): the
+# OS opens the block right after the firmware partition, so a gap hides it.
+FAT_MARK_AT = 0x34       # "FAT" here lets the OS's disk probe accept the volume
+FW_MAGIC = b"]ih["        # at image offset 0x100
+TYPE_FW = 0x00            # the OS takes the first entry of type 0x00 or 0x3F
+TYPE_FAT32 = 0x0B
+
+
+def fetch(host, path, skip_sectors, count_sectors):
+    """Return count_sectors*512 bytes of path from sector skip_sectors.
+
+    Reads with dd over ssh when host is set, else from a local file or device.
+    Raises SystemExit on a short read."""
+    want = count_sectors * SEC
+    if host:
+        cmd = ["ssh", "-o", "BatchMode=yes", host,
+               "dd if=%s bs=512 skip=%d count=%d 2>/dev/null" % (path, skip_sectors, count_sectors)]
+        data = subprocess.run(cmd, check=True, stdout=subprocess.PIPE).stdout
+    else:
+        with open(path, "rb") as f:
+            f.seek(skip_sectors * SEC)
+            data = f.read(want)
+    if len(data) != want:
+        raise SystemExit("FAIL: %s: read %d of %d bytes at sector %d" % (path, len(data), want, skip_sectors))
+    return data
+
+
+def size_of(host, path):
+    """Return the byte size of a file on the player (or locally)."""
+    if host:
+        cmd = ["ssh", "-o", "BatchMode=yes", host, "wc -c < %s" % path]
+        out = subprocess.run(cmd, check=True, stdout=subprocess.PIPE).stdout
+        return int(out.strip())
+    return os.path.getsize(path)
+
+
+def data_entry(mbr):
+    """Return (start, count) in 512-byte sectors of the one FAT32 MBR entry."""
+    if mbr[510:512] != b"\x55\xaa":
+        raise SystemExit("FAIL: partition sector 0 has no 0xAA55 signature")
+    found = []
+    for i in range(4):
+        e = mbr[446 + 16 * i: 462 + 16 * i]
+        if e[4] in (0x0B, 0x0C):
+            found.append(struct.unpack_from("<II", e, 8))
+    if len(found) != 1:
+        raise SystemExit("FAIL: expected one FAT32 entry in the partition's MBR, found %d" % len(found))
+    return found[0]
+
+
+def check_volume(boot, count):
+    """Refuse a boot sector that is not a FAT32 volume of 512-byte sectors
+    fitting inside its entry. Returns the volume's total sectors."""
+    if boot[510:512] != b"\x55\xaa" or boot[82:90] != b"FAT32   ":
+        raise SystemExit("FAIL: the data entry does not start with a FAT32 boot sector")
+    bps, = struct.unpack_from("<H", boot, 11)
+    total, = struct.unpack_from("<I", boot, 32)
+    if bps != SEC:
+        raise SystemExit("FAIL: the volume has %d-byte sectors; this view serves 512-byte ones" % bps)
+    if boot[FAT_MARK_AT:FAT_MARK_AT + 3] != b"FAT":
+        raise SystemExit("FAIL: the volume's boot sector has no \"FAT\" at 0x%02x, so the Classic OS "
+                         "refuses it; run `podium-drive mark` on the player first" % FAT_MARK_AT)
+    if not 0 < total <= count:
+        raise SystemExit("FAIL: the volume's %d sectors do not fit its %d-sector entry" % (total, count))
+    return total
+
+
+def mbr_entry(typ, start_block, blocks):
+    """One 16-byte MBR entry with LBA fields in 4 KiB blocks and CHS fields
+    marked unusable (FE FF FF), as on a disk larger than CHS can address."""
+    return struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", typ, b"\xfe\xff\xff", start_block, blocks)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--host", default="y2pod")
+    ap.add_argument("--disk", default="/dev/mmcblk1p2")
+    ap.add_argument("--firmware", default="/data/podium/fw-38.9.0.5")
+    ap.add_argument("--dir", default="/data/podium/classic-view")
+    ap.add_argument("--writable", action="store_true")
+    a = ap.parse_args()
+
+    start, count = data_entry(fetch(a.host, a.disk, 0, 1))
+    total = check_volume(fetch(a.host, a.disk, start, 1), count)
+    if count % PER_BLOCK:
+        raise SystemExit("FAIL: the data partition (%d sectors) is not whole 4 KiB blocks" % count)
+
+    fw_bytes = size_of(a.host, a.firmware)
+    if fetch(a.host, a.firmware, 0, 1)[0x100:0x104] != FW_MAGIC or fw_bytes % SEC:
+        raise SystemExit("FAIL: %s is not a firmware image (no ]ih[ at 0x100)" % a.firmware)
+    fw_blocks = -(-fw_bytes // BLOCK)
+    data_block = FW_BLOCK + fw_blocks
+
+    mbr = bytearray(BLOCK)
+    mbr[446:462] = mbr_entry(TYPE_FW, FW_BLOCK, fw_blocks)
+    mbr[462:478] = mbr_entry(TYPE_FAT32, data_block, count // PER_BLOCK)
+    mbr[510:512] = b"\x55\xaa"
+    view_bytes = (data_block * PER_BLOCK + count) * SEC
+
+    os.makedirs(a.out, exist_ok=True)
+    with open(os.path.join(a.out, "classic-view.img"), "wb") as f:
+        f.write(mbr)
+    with open(os.path.join(a.out, "classic.extents"), "w") as f:
+        f.write("# Classic 6G 4 KiB-block view of %s (made by tools/classic-real-view).\n" % a.disk)
+        f.write("# guest_sector count store store_sector [w]; the data partition is served whole.\n")
+        f.write("0 %d %s/classic-view.img 0\n" % (PER_BLOCK, a.dir))
+        f.write("%d %d %s 0\n" % (FW_BLOCK * PER_BLOCK, fw_bytes // SEC, a.firmware))
+        f.write("%d %d %s %d%s\n" % (data_block * PER_BLOCK, count, a.disk, start,
+                                     " w" if a.writable else ""))
+    with open(os.path.join(a.out, "classic-view.size"), "w") as f:
+        f.write("%d\n" % view_bytes)
+    print("view: firmware %d blocks at block %d; data %d sectors (FAT32 %d) from %s sector %d at block %d; "
+          "%d bytes; data %s" % (fw_blocks, FW_BLOCK, count, total, a.disk, start, data_block,
+                                 view_bytes, "read-write" if a.writable else "read-only"))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

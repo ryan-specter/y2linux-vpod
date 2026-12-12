@@ -60,7 +60,7 @@ echo "test-classic-ui: building the production machine for this host"
         dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c \
         dev_usb.c disk_extent.c dock.c dram_backing.c frameout.c hle.c \
         hostprof.c image_patch.c interp.c jit.c machine.c main.c media.c \
-        privtrap.c pv.c rb_root.c s5l8702.c usb_bridge.c usb_classic.c \
+        privtrap.c pv.c rb_root.c s5l8702.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c \
         vcpu.c vdisk.c video.c \
         -lpthread -o "$tmp/runner-host") ||
     { echo "FAIL: the host build of the production machine failed"; exit 1; }
@@ -82,7 +82,9 @@ echo "test-classic-ui: booting the production machine headless"
 capture=$!
 sleep 0.5
 
-RUNNER_TMP="$tmp/" VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=96 \
+# The cable is in, as these measurements were taken; a host test must not follow
+# the build machine's own charger (the runner's live cable switch).
+RUNNER_TMP="$tmp/" VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=96 VPOD_USB_VBUS=${VPOD_USB_VBUS:-1} \
     VPOD_EXIT_AFTER_FRAME=1 VPOD_MAX_INSNS=2000000000 \
     timeout 150 "$tmp/runner-host" "$body" "$tmp/disk.img" \
     >"$tmp/runner.log" 2>&1 || run_status=$?
@@ -115,10 +117,30 @@ if [ -n "${CLASSIC_UI_KEEP:-}" ]; then
     mkdir -p "$CLASSIC_UI_KEEP"
     cp "$tmp/frames/frame-0001.ppm" "$tmp/frames.json" "$CLASSIC_UI_KEEP/"
 fi
-frame_insns=$(sed -n 's/^cpu: first frame presented at \([0-9]*\) instructions$/\1/p' "$tmp/runner.log")
+# The runner names the instruction at which it stopped. Match the stop line it
+# actually prints: an earlier pattern read "cpu: first frame presented at N",
+# which the runner stopped emitting when every run-ending path was given an
+# explicit stop reason, so this gate printed "?" and passed for days while the
+# one performance number it owns went unread.
+frame_insns=$(sed -n 's/^stop: first frame presented, VPOD_EXIT_AFTER_FRAME at \([0-9]*\) instructions$/\1/p' "$tmp/runner.log")
 colours=$(sed -n 's/.*"min_colours": \([0-9]*\).*/\1/p' "$tmp/frames.json")
 echo "test-classic-ui: $(cat "$tmp/capture.log")"
 echo "test-classic-ui: first frame at ${frame_insns:-?} instructions, ${colours:-?} sampled colours"
+
+# Boot cost is the product's start-up time: at the rate the player measures,
+# every 100 M guest instructions here is about 11 seconds of the owner staring
+# at a splash. The count is deterministic to a few hundred instructions between
+# runs, so a ceiling is a real gate rather than a flaky one. Raise CEILING only
+# with a measurement that says why.
+: "${CLASSIC_UI_INSN_CEILING:=900000000}"
+if [ -z "$frame_insns" ]; then
+    echo "FAIL: the runner printed no first-frame instruction count; the stop line changed again"
+    exit 1
+fi
+if [ "$frame_insns" -gt "$CLASSIC_UI_INSN_CEILING" ]; then
+    echo "FAIL: first frame cost $frame_insns instructions, over the $CLASSIC_UI_INSN_CEILING ceiling"
+    exit 1
+fi
 python3 - "$tmp/frames/frame-0001.ppm" <<'PY'
 import sys
 parts = open(sys.argv[1], 'rb').read().split(b'\n', 3)

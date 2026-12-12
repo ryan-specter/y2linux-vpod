@@ -278,7 +278,23 @@ start_msc() {
     # Only the retail software has an Apple checkpoint/SysInfo record; a
     # Rockbox disk must not carry one.
     if [ -n "${MSC_CHECKPOINT:-}" ]; then
-        write_checkpoint_xml "$MSC_CHECKPOINT"
+        # The plist must name the volume the computer mounts, not the format
+        # the captured unit had. A block device is read directly; a file is
+        # the volume at its base.
+        cp_fmt=
+        prev=
+        for a in "$@"; do
+            if [ "$prev" = --lun ]; then cp_fmt=$a; break; fi
+            case "$a" in --lun=*) cp_fmt=${a#--lun=}; break ;; esac
+            prev=$a
+        done
+        cp_fmt=${cp_fmt%%:*}
+        if [ -n "$cp_fmt" ] && [ "$cp_fmt" != none ]; then
+            cp_fmt=$(image_volume_format "$cp_fmt")
+        else
+            cp_fmt=
+        fi
+        write_checkpoint_xml "$MSC_CHECKPOINT" "$cp_fmt"
         set -- "$@" --checkpoint "$MSC_CHECKPOINT"
     fi
     if [ "$DRYRUN" = 1 ]; then
@@ -501,16 +517,18 @@ attach() {
         solo
     fi
     if use_userspace_msc; then
+        ro_tag=
+        [ "${PODIUM_USB_RO:-0}" = 1 ] && ro_tag=:ro
         if [ "$mode" = ipod ]; then
             if [ -n "$img" ]; then
-                start_msc --lun "$img:ipod" || return 1
+                start_msc --lun "$img$ro_tag:ipod" || return 1
             else
-                start_msc --lun "none:ipod" || return 1
+                start_msc --lun "none$ro_tag:ipod" || return 1
             fi
         else
-            lun0=${img:-none}:disk:label="vPod Media"
+            lun0=${img:-none}$ro_tag:disk:label="vPod Media"
             if [ -n "$img" ] && prepare_sd_lun1; then
-                start_msc --lun "$lun0" --lun "$SD_DEV:disk:label=Y2Linux" || return 1
+                start_msc --lun "$lun0" --lun "$SD_DEV$ro_tag:disk:label=Y2Linux" || return 1
             else
                 start_msc --lun "$lun0" || return 1
             fi
@@ -519,7 +537,7 @@ attach() {
     fi
     mkdir -p "$FUNC" "$FUNC/lun.0" || return 1   # the kernel creates lun.0 with the instance; a leftover instance may not have it
     echo 1 > "$FUNC/lun.0/removable"        # shown as a removable disk
-    echo 0 > "$FUNC/lun.0/ro"
+    echo "${PODIUM_USB_RO:-0}" > "$FUNC/lun.0/ro"
     echo 0 > "$FUNC/lun.0/cdrom"
     echo "$img" > "$FUNC/lun.0/file" || return 1
     [ -e "$CONFIG/mass_storage.vpod" ] || ln -s "$FUNC" "$CONFIG/mass_storage.vpod"
@@ -950,7 +968,15 @@ write_checkpoint_xml() {
     # instead of regenerating a near-copy with different extra fields.
     if [ "$IDENTITY" = real ] && [ -s "$REAL_SYSINFO_EXTENDED" ]; then
         mkdir -p "${out%/*}" || return 1
-        cp "$REAL_SYSINFO_EXTENDED" "$out.tmp" || return 1
+        # The captured plist is the unit's own, except for the volume format:
+        # a host compares it with the mounted volume, and a drive reformatted
+        # as FAT32 must not still claim HFS+. Only that one value changes.
+        if [ -n "$fmt" ] && ! grep -q "<string>$fmt</string>" "$REAL_SYSINFO_EXTENDED" 2>/dev/null; then
+            sed "s#<string>HFS+</string>#<string>$fmt</string>#; s#<string>FAT32</string>#<string>$fmt</string>#" \
+                "$REAL_SYSINFO_EXTENDED" > "$out.tmp" || return 1
+        else
+            cp "$REAL_SYSINFO_EXTENDED" "$out.tmp" || return 1
+        fi
         mv -f "$out.tmp" "$out" || return 1
         return 0
     fi
@@ -991,7 +1017,13 @@ EOF
 # Falls back to the profile's value when the volume cannot be identified, so a
 # Checkpoint written from a bare directory still names something.
 volume_format() {
-    t=$(stat -f -c %T "$1" 2>/dev/null) || t=
+    dir=$1
+    t=
+    # BusyBox has no stat; /proc/mounts names the file system of the mount
+    # that holds the directory. df gives the mount point for a path inside it.
+    mp=$(df -P "$dir" 2>/dev/null | awk 'NR==2 {print $6}')
+    [ -n "$mp" ] && t=$(awk -v m="$mp" '$2 == m {print $3; exit}' /proc/mounts 2>/dev/null)
+    [ -n "$t" ] || t=$(stat -f -c %T "$dir" 2>/dev/null) || t=
     case "$t" in
     hfs|hfsplus) echo "HFS+" ;;
     msdos|vfat|fat) echo "FAT32" ;;
@@ -999,11 +1031,46 @@ volume_format() {
     esac
 }
 
+# The file system of the volume a disk image or block device holds, read from
+# its boot sector: HFS+ or FAT32. A whole-disk image carries a partition table,
+# so the first partition's start is followed. Empty when neither is found, and
+# then the profile's value stands.
+image_volume_format() {
+    img=$1
+    [ -n "$img" ] || return 0
+    # The player's own drive is already identified by podium-drive, which
+    # knows the partition offset; do not guess it from the boot sector.
+    if [ "$img" = "$(/usr/bin/podium-drive path 2>/dev/null)" ]; then
+        t=$(/usr/bin/podium-drive fs 2>/dev/null | awk '{print $1}')
+        case "$t" in
+        vfat|msdos|fat) echo "FAT32"; return 0 ;;
+        hfs|hfsplus) echo "HFS+"; return 0 ;;
+        esac
+    fi
+    [ -r "$img" ] || return 0
+    # A partition or a whole disk: try the base and the usual 16 MiB start.
+    for off in 0 32768; do
+        sig=$(dd if="$img" bs=512 skip=$((off + 2)) count=1 2>/dev/null | od -An -tx1 -N2 | tr -d ' \n')
+        case "$sig" in
+        482b|4858) echo "HFS+"; return 0 ;;   # 'H+' or 'HX' at 1024
+        esac
+        bps=$(dd if="$img" bs=512 skip="$off" count=1 2>/dev/null |
+            od -An -tu1 -j11 -N2 | awk '{print $1 + $2 * 256}')
+        [ "$bps" = 512 ] || continue
+        fat=$(dd if="$img" bs=512 skip="$off" count=1 2>/dev/null | od -An -c -j82 -N8 | tr -d ' \n')
+        case "$fat" in *FAT32*) echo "FAT32"; return 0 ;; esac
+        fat=$(dd if="$img" bs=512 skip="$off" count=1 2>/dev/null | od -An -c -j54 -N8 | tr -d ' \n')
+        case "$fat" in *FAT*) echo "FAT32"; return 0 ;; esac
+    done
+    return 0
+}
+
 # Write /iPod_Control/Device/SysInfo and SysInfoExtended inside a mounted iPod
 # volume root ($1) so iTunes, Finder, Apple Devices, and libgpod identify the
 # active model, hardware revision, serial number, and FireWire GUID identically.
 write_sysinfo() {
     root=$1
+    fmt=${2:-}
     [ -d "$root" ] || die "not a mounted volume directory: $root"
     load_identity
     guid=$(firewire_guid | tr -d '\r\n')
@@ -1023,7 +1090,7 @@ write_sysinfo() {
     mkdir -p "$devdir"
 
     visible_rev=$FIRMWARE_VERSION
-    fmt=$(volume_format "$root")
+    [ -n "$fmt" ] || fmt=$(volume_format "$root")
     if [ "$IDENTITY" = real ] && [ -s "$REAL_SYSINFO" ]; then
         cp "$REAL_SYSINFO" "$devdir/SysInfo.tmp" || die "could not copy $REAL_SYSINFO"
     else
@@ -1197,6 +1264,12 @@ case "${1:-} ${2:-}" in
     /etc/init.d/S90conduit stop >/dev/null 2>&1    # the iPod system lets go of the disk
     iridium-vpod unshare >/dev/null 2>&1            # and so does MTP's folder
     sync
+    # The volume's own record must name the same model as the bus and the
+    # Checkpoint, or a sync host reads two devices. Written here, while the
+    # drive is unmounted, from the same identity presentation() uses.
+    if [ "$mode" = ipod ] && [ -x /usr/bin/iridium-vpod ]; then
+        /usr/bin/iridium-vpod refresh-identity >/dev/null 2>&1 || :
+    fi
     # Present the owner's selected Rockbox fork at /.rockbox while on USB.
     if [ -x /usr/bin/iridium-rbroot ]; then
         /usr/bin/iridium-rbroot apply "$image" >/dev/null 2>&1 || :
@@ -1299,6 +1372,26 @@ case "${1:-} ${2:-}" in
     rebind detach                     # own_identity() and unsolo() restore Linux's
     port_release linux
     echo "podium-usb: the USB sound card is gone"
+    ;;
+"guest-disk on")
+    # Export the vPod drive to the computer while the guest keeps running.
+    # The guest's own USB stack is not used: Rockbox crashes when the host
+    # enumerates it (journal 2026-12-12, FATAL eadaead8). Read-only by default
+    # so the guest and the host never write the same FAT volume.
+    image=${3:-$(podium-drive path 2>/dev/null || echo "$DEFAULT_IMAGE")}
+    [ -f "$image" ] || [ -b "$image" ] || die "no disk image at $image"
+    [ -d "$GADGET" ] || die "no USB gadget at $GADGET"
+    port_check linux || die "$(port_why linux)"
+    port_claim linux guest-disk || die "could not take the USB port"
+    rebind attach "$image" || die "could not add the disk"
+    echo "$image" > "$STATE"
+    echo "podium-usb: $image is on USB (guest-disk, ro=${PODIUM_USB_RO:-0})"
+    ;;
+"guest-disk off")
+    rebind detach
+    rm -f "$STATE"
+    port_release linux
+    echo "podium-usb: the guest disk is off USB"
     ;;
 "desktop-disk on"|"desktop-ipod on")
     # Desktop-safe USB mode switch: releases the desktop's /media/iPod mount
@@ -1657,7 +1750,7 @@ case "${1:-} ${2:-}" in
     fi
     ;;
 "write-sysinfo "*)
-    write_sysinfo "${2:-}"
+    write_sysinfo "${2:-}" "${3:-}"
     ;;
 *)
     sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'

@@ -87,6 +87,17 @@ static int wifi_guest_on(void)
 {
     return access(WIFI_GUEST_FLAG, F_OK) == 0;
 }
+
+/* Keep the guest awake while the player is on USB or charger power. A Classic
+ * guest sleeps on its own idle timer, which leaves a test or a capture looking
+ * at a dark panel; the flag makes the front end send one still wheel touch per
+ * period, so the guest stays up with no menu movement and no extra SoC work.
+ * Off by default: a real iPod sleeps, and the setting exists for testing. */
+#define KEEP_AWAKE_FLAG "/data/podium/flags/manual/keep_awake_usb"
+static int keep_awake_on(void)
+{
+    return access(KEEP_AWAKE_FLAG, F_OK) == 0;
+}
 static int click_enabled(void);
 #define LOG_PATH "/data/podium/logs/conduit.log"
 /* The selector writes the chosen guest here; the emulator reads it. */
@@ -1042,7 +1053,7 @@ enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_QUICK, TOOL_USB, T
                TOOL_SSH_SHOW, TOOL_SSH_NEW,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_UPDATE, TOOL_REPRISE_UPDATE,
                TOOL_BRIGHTNESS, TOOL_THEME, TOOL_TIMEZONE, TOOL_CLICK, TOOL_SSH_TOGGLE,
-               TOOL_WIFI_GUEST,
+               TOOL_WIFI_GUEST, TOOL_KEEP_AWAKE,
                TOOL_VNC, TOOL_VNC_MODE, TOOL_VNC_SHOW, TOOL_DESKTOP_PASSWORD,
                TOOL_RB_USB, TOOL_REPAIR, TOOL_ABOUT, TOOL_IPSW, TOOL_STORAGE, TOOL_LIBRARY,
                TOOL_FIREFOX, TOOL_PKG_BROWSE, TOOL_PKG_SEARCH, TOOL_PKG_INSTALLED,
@@ -1427,6 +1438,8 @@ static void menu_build(struct menu *m, int id, int mac)
         menu_add(m, "Click", click_enabled() ? "Vibrate" : "Off", ROW_TOOL, TOOL_CLICK);
         menu_add(m, "Start last system at power-on", access(AUTOBOOT_FILE, F_OK) == 0 ? "On" : "Off",
                  ROW_TOOL, TOOL_AUTOSTART);
+        menu_add(m, "Keep screen on (USB)", keep_awake_on() ? "On" : "Off",
+                 ROW_TOOL, TOOL_KEEP_AWAKE);
         if (xp_remote) {
             menu_add(m, "SSH", ssh_is_off() ? "Off" : "On", ROW_TOOL, TOOL_SSH_TOGGLE);
             menu_add(m, "Wi-Fi SSH in guest", wifi_guest_on() ? "On" : "Off", ROW_TOOL, TOOL_WIFI_GUEST);
@@ -2934,12 +2947,17 @@ static void vnc_page(struct panel *p, struct inputs *in)
 /* Settings > About this player: credits, addresses, and installed components. */
 static void about_page(struct panel *p, struct inputs *in)
 {
-    char ip[96], text[384], kernel[64];
+    char ip[96], text[512], kernel[64];
     run_capture("ip -4 -o addr show 2>/dev/null | awk '$2 != \"lo\" {sub(\"/.*\", \"\", $4); printf \"%s \", $4}'",
                 ip, sizeof(ip));
     run_capture("uname -r", kernel, sizeof(kernel));
+    /* The credit line is required by the licences of the code the player
+     * carries; the full texts are staged by make-flash-package.py. */
     snprintf(text, sizeof(text),
-             "Iridium — built on Y2Linux %s, includes Reborn. Addresses: %s. Systems: %d. Desktop: %s.",
+             "Iridium — built on Y2Linux %s, includes Reborn. The vPod runner derives from "
+             "retailos-y1 by spirk0 (GPL-2.0); RepriseOS by lgreitis and contributors "
+             "(GPL-3.0); Rockbox by its contributors (GPL-2.0+). Licences and credits: "
+             "/usr/share/podium/licenses. Addresses: %s. Systems: %d. Desktop: %s.",
              kernel, ip[0] ? ip : "none", N_SYSTEMS,
              access(DESKTOP_ROOT "/usr/bin/Xorg", X_OK) == 0 ? "installed" : "not installed");
     message_render(p, "About this player", text);
@@ -3161,6 +3179,25 @@ static void wifi_guest_toggle(struct panel *p, struct inputs *in)
                         "USB SSH is off then. Menu: back."
                       : "SSH is off on Wi-Fi while a firmware runs, and USB SSH is off then "
                         "too. Menu: back.");
+    page_wait(in);
+}
+
+/* Settings > Keep screen on (USB): stop the guest sleeping while the player
+ * has external power, so a test or a panel capture always finds a live screen.
+ * The front end does the work, one wheel nudge every 20 s: a detent down and a
+ * detent up, which is the smallest input the guest's backlight timer answers
+ * to, and it leaves the selection where it was. */
+static void keep_awake_toggle(struct panel *p, struct inputs *in)
+{
+    int on = !keep_awake_on();
+    flag_set(KEEP_AWAKE_FLAG, on);
+    logline("conduit: keep awake on USB %s", on ? "on" : "off");
+    message_render(p, on ? "Keep screen on: on" : "Keep screen on: off",
+                   on ? "USB or charger power keeps the guest awake. It gets one wheel nudge "
+                        "every 20 s: a click down and back, so the selection stays put. "
+                        "Menu: back."
+                      : "The guest sleeps on its own idle timer again, as a real iPod does. "
+                        "Menu: back.");
     page_wait(in);
 }
 
@@ -3815,6 +3852,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
                     ssh_toggle(p, in);
                 else if (r->arg == TOOL_WIFI_GUEST)
                     wifi_guest_toggle(p, in);
+                else if (r->arg == TOOL_KEEP_AWAKE)
+                    keep_awake_toggle(p, in);
                 else if (r->arg == TOOL_VNC)
                     flag_set(IRIDIUM_STATE "/vnc-off", access(IRIDIUM_STATE "/vnc-off", F_OK) != 0);
                 else if (r->arg == TOOL_VNC_MODE)

@@ -221,6 +221,7 @@ GUEST_LOG=${PODIUM_GUEST_LOG:-/data/podium/run/runner.log}
 # Frames the guest has presented, read from the runtime's status line
 # ("... presents N"). 0 when the log is missing or has no such line yet.
 guest_presents() {
+    [ -r "$GUEST_LOG" ] || { echo 0; return 0; }
     n=$(awk '{ for (i = 1; i < NF; i++) if ($i == "presents") v = $(i + 1) + 0 }
               END { print (v ? v : 0) }' "$GUEST_LOG" 2>/dev/null)
     echo "${n:-0}"
@@ -339,6 +340,20 @@ vbus() {
         ;;
     esac
     [ "$(cat "$VBUS" 2>/dev/null)" = 1 ]
+}
+
+# The running guest as this daemon's session kind, from the front end's mode
+# file: the Rockbox mode as written (rockbox, rockbox:<target>), or ipod for the
+# iPod software - the Video's retail OS (ipod) and the Classic's, which the
+# front end also boots as its iPod mode (reprise, classic, ipod:<model>).
+# Empty for anything else. Without the Classic names here a RepriseOS guest
+# was never offered the computer at all.
+guest_kind() {
+    m=$(cat "$MODE_FILE" 2>/dev/null | tr -d ' \t\r\n') || m=
+    case "$m" in
+    rockbox|rockbox:*) echo "$m" ;;
+    ipod|reprise|classic|ipod:*) echo ipod ;;
+    esac
 }
 
 want_guest_bridge() {
@@ -527,8 +542,11 @@ enter_guest() {
     # register_driver succeed (it failed with EBUSY while "y2" stayed bound).
     echo "" > "$GADGET/UDC"                 # Linux lets go of the controller
     : > "$BRIDGE"
-    # The bridge must take the controller within 20 s, or Linux gets it back.
-    for _ in $(seq 1 20); do
+    # The bridge must take the controller within 60 s, or Linux gets it back.
+    # A Classic guest can spend longer than 20 s on its first boot (mounting
+    # the data volume) before its USB driver raises USBCMD.RUN; taking the
+    # controller back then left that driver waiting for a host that was gone.
+    for _ in $(seq 1 60); do
         sleep 1
         if bridge_up; then
             start_iap
@@ -1069,11 +1087,7 @@ while :; do
         net_said=0
         if guest_running && want_guest_bridge && vbus && [ ! -e "$BRIDGE" ] &&
            [ "$present" != charge ] && [ "$present" != audio ]; then
-            mode=$(cat "$MODE_FILE" 2>/dev/null)
-            case "$mode" in
-            ipod|rockbox|rockbox:*) ;;
-            *) mode= ;;
-            esac
+            mode=$(guest_kind)
             case "$present:$mode" in
             dock:rockbox*|serial:rockbox*)
                 log "$present needs the iPod software's iAP support; Rockbox has none"
@@ -1119,8 +1133,8 @@ while :; do
             fi
             continue
         fi
-        mode=$(cat "$MODE_FILE" 2>/dev/null)
-        case "$mode" in ipod|rockbox|rockbox:*) ;; *) continue;; esac
+        mode=$(guest_kind)
+        [ -n "$mode" ] || continue
         podium-drive path > /dev/null && guest_running || continue
         # With the guest bridge off, a computer gets the exported disk at
         # once.  Calling guest_session here would fail enter_guest(), then

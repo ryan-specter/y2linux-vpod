@@ -83,6 +83,7 @@ KMOD = [
     ("usbip-core.ko", "data/podium/kmod/usbip-core.ko"),
     ("usbip-vudc.ko", "data/podium/kmod/usbip-vudc.ko"),
     ("usbip-host.ko", "data/podium/kmod/usbip-host.ko"),
+    ("vhci-hcd.ko", "data/podium/kmod/vhci-hcd.ko"),
 ]
 
 # Built by build-modules.sh but deliberately not staged: nothing in the tree
@@ -151,6 +152,11 @@ BUILT = [
     (POC / "S51podium-flags", "etc/init.d/S51podium-flags", 0o755),
     (POC / "S85user-debug", "etc/init.d/S85user-debug", 0o755),
     (CACHE / "poc" / "runner-y2", "data/podium/guest/runner-y2", 0o755),
+    # USB/IP: the daemon and client the S91usbip unit starts (build-usbip.sh),
+    # and the boot unit itself, so a flash package carries the whole link.
+    (CACHE / "usbip-build" / "out" / "usbip", "usr/sbin/usbip", 0o755),
+    (CACHE / "usbip-build" / "out" / "usbipd", "usr/sbin/usbipd", 0o755),
+    (HERE.parent / "tools" / "S91usbip", "etc/init.d/S91usbip", 0o755),
     (POC / "patches" / "ipod-video-1.3.patches", "data/podium/guest/osos.patches", 0o644),
     # podium-drive check marks the HFS+ volume clean after an unejected pull.
     (CACHE / "hfsprogs-build" / "out" / "fsck.hfsplus", "usr/sbin/fsck.hfsplus", 0o755),

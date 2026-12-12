@@ -13,6 +13,11 @@
 #                keep Wi-Fi SSH on while a vPod guest owns the USB port;
 #                ssh_no still wins, and an image built with --ssh-on
 #                carries it
+#   keep_awake_usb
+#                keep the guest awake while the player is on USB or charger
+#                power: the front end sends one still wheel touch every 20 s,
+#                so the screen stays up for tests and captures. Settings >
+#                Keep screen on (USB) writes the same file
 #   (none)       SSH on Wi-Fi and USB
 #
 # ssh_on wins over both negatives. ssh_no wins over ssh_usb_no and over
@@ -344,6 +349,7 @@ status()
     printf 'ssh_usb_no=%s\n' "$(present ssh_usb_no && echo yes || echo no)"
     printf 'guest=%s\n' "$(guest_running && echo running || echo stopped)"
     printf 'wifi_ssh_guest=%s\n' "$(present wifi_ssh_guest && echo yes || echo no)"
+    printf 'keep_awake_usb=%s\n' "$(present keep_awake_usb && echo yes || echo no)"
     printf 'wifi_ip=%s\n' "$(wifi_ip)"
     printf 'password_auth=%s\n' "$(password_auth && echo yes || echo no)"
     printf 'wifi_ssh=%s\n' "$(wifi_alive && echo running || echo stopped)"
@@ -372,10 +378,11 @@ import_disk()
         return 1
     fi
     mkdir -p "$DISK" 2>/dev/null || return 1
-    rm -f "$DISK/ssh_on" "$DISK/ssh_no" "$DISK/ssh_usb_no" "$DISK/wifi_ssh_guest"
+    rm -f "$DISK/ssh_on" "$DISK/ssh_no" "$DISK/ssh_usb_no" "$DISK/wifi_ssh_guest" \
+          "$DISK/keep_awake_usb"
     for f in $out; do
         case "$f" in
-        ssh_on|ssh_no|ssh_usb_no|wifi_ssh_guest) : > "$DISK/$f" ;;
+        ssh_on|ssh_no|ssh_usb_no|wifi_ssh_guest|keep_awake_usb) : > "$DISK/$f" ;;
         esac
     done
     log "disk: imported ${out:-no flags} from $dev"
