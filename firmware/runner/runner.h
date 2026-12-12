@@ -1,3 +1,8 @@
+/* Derived from the native runner of retailos-y1, Copyright (c) spirk0,
+ * licensed under the GNU General Public License version 2
+ * (licenses/GPL-2.0.txt). Modified for vPod since 2026-12-01; each change
+ * and its date are in this repository's history. Third-party notices:
+ * licenses/THIRD-PARTY.md. */
 /* native-runner: run the iPod 5G (PP502x) firmware natively on an ARMv7 host.
  *
  * The host CPU executes the guest's ARM code directly, in a user-mode

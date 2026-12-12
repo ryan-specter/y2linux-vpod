@@ -1,3 +1,8 @@
+/* Derived from the native runner of retailos-y1, Copyright (c) spirk0,
+ * licensed under the GNU General Public License version 2
+ * (licenses/GPL-2.0.txt). Modified for vPod since 2026-12-01; each change
+ * and its date are in this repository's history. Third-party notices:
+ * licenses/THIRD-PARTY.md. */
 /* ARM interpreter for the guest (ARMv5TE, ARM and Thumb state). See interp.h.
  *
  * Speed matters here: the runner interprets every IRQ handler and every
@@ -1032,10 +1037,19 @@ static void pc_hit(const struct arm_cpu *c, uint32_t pc, uint32_t insn)
     }
     if (!pc_hit_on) return;
     if (pc == pc_hit_want) {
+        /* A shared helper is entered from many callers: an entry whose return
+         * address is new is reported too (up to 32 callers), so one run names
+         * every caller instead of only the first eight entries. */
+        static uint32_t lrs[32];
+        static unsigned nlr;
+        int new_lr = 0;
+        unsigned k;
+        for (k = 0; k < nlr && lrs[k] != c->r[14]; k++) {}
+        if (k == nlr && nlr < 32) { lrs[nlr++] = c->r[14]; new_lr = 1; }
         pc_hit_count++;
         /* The first entries carry the registers and the USB endpoint state: a
          * count alone cannot say which transfer was in flight when it ran. */
-        if (pc_hit_count <= 8) {
+        if (pc_hit_count <= 8 || new_lr) {
             /* r5/r8/r11 and the record the loop is on: the USB poll keeps its
              * four 24-byte records at [r8 + r5*24] and the interrupt stamps the
              * same array, so the identity of the record is the measurement. */

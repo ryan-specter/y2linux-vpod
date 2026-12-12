@@ -92,7 +92,9 @@ static void build_descriptors(void)
     str_len[0] = 4;
     set_string(1, "Apple Inc.");                     /* 0x967e8 */
     set_string(2, "iPod");                           /* 0x967cc */
-    set_string(3, s5l8702_serial());
+    /* A real Classic reports the FireWire GUID here, not the printed serial
+     * (ioreg of JOHNJ 2026-12-11: "USB Serial Number" = 000A2700137F2820). */
+    set_string(3, s5l8702_guid());
 }
 
 uint16_t usb_classic_vid(void) { return (uint16_t)(device_desc[8] | device_desc[9] << 8); }

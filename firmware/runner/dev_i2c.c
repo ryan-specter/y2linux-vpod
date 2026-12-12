@@ -1,3 +1,8 @@
+/* Derived from the native runner of retailos-y1, Copyright (c) spirk0,
+ * licensed under the GNU General Public License version 2
+ * (licenses/GPL-2.0.txt). Modified for vPod since 2026-12-01; each change
+ * and its date are in this repository's history. Third-party notices:
+ * licenses/THIRD-PARTY.md. */
 /* The PP502x I2C controller and the PCF50605 power management unit on its
  * bus, and the battery state the PMU's ADC reports to the guest.
  *
@@ -228,7 +233,10 @@ void power_set(unsigned percent, char state) {
      * guest charging. Read the live switch once, so the state and the pins
      * cannot disagree if the cable changes between two reads. */
     cable = usb_bridge_cable();
-    if (!cable)
+    /* Keep the charge letter on a wall adapter: it has no USB host, but the
+     * charger pin and the battery icon still follow it. The live cable only
+     * decides the USB-presence pins. */
+    if (!cable && state != 'c' && state != 'f')
         state = 'u';
     /* Keep PCF50605 OOCS (0x08) synchronized with the cable alongside GPIO
      * L4/L5 so PMU-polling firmwares reflect live power state. Bit 2 is USB

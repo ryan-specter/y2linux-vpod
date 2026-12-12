@@ -1,3 +1,10 @@
+/* Derived from the native runner of retailos-y1, Copyright (c) spirk0,
+ * licensed under the GNU General Public License version 2
+ * (licenses/GPL-2.0.txt). Modified for vPod since 2026-12-01; each change
+ * and its date are in this repository's history. Third-party notices:
+ * licenses/THIRD-PARTY.md.
+ * The VideoCore mailbox offsets and gencmd name table are also in the
+ * iPod Video VideoCore model of qemu-ipod-classic (GPL-2.0). */
 /* Broadcom BCM2722 video companion chip of the iPod 5G, and the host
  * interface of its VideoCore processor.
  *

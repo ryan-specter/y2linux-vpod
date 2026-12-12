@@ -1,3 +1,8 @@
+/* Derived from the native runner of retailos-y1, Copyright (c) spirk0,
+ * licensed under the GNU General Public License version 2
+ * (licenses/GPL-2.0.txt). Modified for vPod since 2026-12-01; each change
+ * and its date are in this repository's history. Third-party notices:
+ * licenses/THIRD-PARTY.md. */
 /* The I2S unit of the PP502x (0x70002800) and the audio output of the runner.
  *
  * Without an I2S unit the firmware's playback never starts. The register
@@ -83,7 +88,9 @@ static void out_open(void) {
 
 /* AUDIO_TEE=<file>: also write the first AUDIO_TEE_MAX bytes of PCM to a
  * file, exactly as they leave the guest, so the stream can be checked
- * sample by sample against the source track. Off by default. */
+ * sample by sample against the source track. Off by default. The file starts
+ * at the first chunk that is not silence: a guest streams silence while it
+ * sits in its menus, and that would fill the file before a song starts. */
 #define AUDIO_TEE_MAX (8u << 20)
 static void tee_out(const void *pcm, uint32_t len) {
     static int fd = -2;
@@ -93,6 +100,12 @@ static void tee_out(const void *pcm, uint32_t len) {
         fd = e && *e ? open(e, O_WRONLY | O_CREAT | O_TRUNC, 0644) : -1;
     }
     if (fd < 0 || written >= AUDIO_TEE_MAX) return;
+    if (!written) {
+        const uint8_t *p = pcm;
+        uint32_t i = 0;
+        while (i < len && !p[i]) i++;
+        if (i == len) return;
+    }
     if (len > AUDIO_TEE_MAX - written) len = AUDIO_TEE_MAX - written;
     if (write(fd, pcm, len) > 0) written += len;
 }

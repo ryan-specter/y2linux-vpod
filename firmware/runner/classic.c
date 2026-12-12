@@ -331,6 +331,8 @@ static uint32_t classic_rng_state = 0x13572468u;
 #define PMU_GPIOSTAT   0x87u
 #define PMU_OOCSTAT    0x12u
 #define PMU_MBCS1      0x4bu
+#define PMU_MBCS2      0x4cu
+#define PMU_MBCS3      0x4du
 #define PMU_INT1M      0x07u
 #define PMU_INT2M      0x08u
 #define PMU_ADCC1      0x54
@@ -591,6 +593,27 @@ struct classic {
 
 static struct classic m;
 static struct arm_cpu *cur_cpu;    /* for the fault dump only */
+
+/* The access-context accessors `dev.h` declares, for this harness's own link.
+ *
+ * The production runner gets them from the two machines it links together:
+ * `dev_access_pc` from the Video SoC and `dev_access_lr` from the S5L8702. This
+ * file is an alternative implementation of the same machine - it has its own
+ * `main()` and its own `s5l8702_disk_*` - so it can never be linked beside
+ * either of them, and the shared device models it does link (`dev_dwc2.c`,
+ * `interp.c`) still call all three. Defining them here is therefore the whole
+ * fix and it cannot collide: no build compiles `classic.c` together with
+ * `s5l8702.c` or `dev_soc.c`.
+ *
+ * They answer from the live core rather than returning 0, because `dev_dwc2.c`
+ * prints the pc and lr as the guest instruction that touched a register and a
+ * hard zero would put a false address into a trace we then quote as evidence. */
+uint32_t dev_access_pc(void) { return cur_cpu ? cur_cpu->r[15] : 0; }
+uint32_t dev_access_lr(void) { return cur_cpu ? cur_cpu->r[14] : 0; }
+
+/* This machine serves the OTG window from its own register table and keeps no
+ * DWC2 shadow to print, so the watch dump has nothing to say here. */
+void s5l8702_usb_watch_dump(void) { }
 
 /* --- small helpers ----------------------------------------------------- */
 
@@ -1502,6 +1525,18 @@ static uint8_t pmu_read(struct classic *c, uint8_t reg)
          * follow Vbus or the task can never report a cable. Bit 2's name on
          * the chip is not established; the consumer is what is measured. */
         v = (c->usb_host && c->insn >= usb_insert_after) ? 0x07 : 0x00;
+        break;
+    case PMU_MBCS2:
+        /* Main battery charger status 2. mbcmod 0x0a is "battery full" and
+         * chgstat 0x20 names the USB port as the source; Play Only (0) is
+         * what the connected screen drew as the charging bolt. */
+        v = (c->usb_host && c->insn >= usb_insert_after) ? 0x2au : 0x00;
+        break;
+    case PMU_MBCS3:
+        /* VBATSTAT (the cell is above the charge condition) and VLIM (the
+         * cell is at Vmax); ILIM is clear because the current is below the
+         * cutoff. This is the chip's "charge finished" report. */
+        v = (c->usb_host && c->insn >= usb_insert_after) ? 0x60u : 0x40u;
         break;
     }
     /* Which registers the guest polls is the measurement: a power task that
@@ -2890,8 +2925,10 @@ static int dev_read(uint32_t a, int size, uint32_t *out)
             if (m.usb_host) v |= 1u << GPIO_USB_INS_BIT;
         }
         if (a - GPIO_BASE == GPIO_CHG_ADDR) {
-            if (m.usb_host) v &= ~(1u << GPIO_CHG_BIT);
-            else           v |= 1u << GPIO_CHG_BIT;
+            /* C4 is the charger's open-drain status, low while the cell
+             * charges. The model's cell is full, so the charge is terminated
+             * and the pin is released; USB presence is GPIO 12.3. */
+            v |= 1u << GPIO_CHG_BIT;
         }
         handled = 1;
     } else if (a >= RTC_BASE && a < RTC_BASE + 0x1000) {
@@ -2903,6 +2940,10 @@ static int dev_read(uint32_t a, int size, uint32_t *out)
         handled = 1;
     } else if (a >= I2S0_BASE && a < I2S0_BASE + I2S0_SIZE) {
         v = m.i2s_reg[(a - I2S0_BASE) / 4u];
+        /* IISCON bit 1 is TX FIFO ready. The boot's first sample path at
+         * 0x22008948 polls it (`ldr r0,[r4]; tst r0,#2`) with r4 the I2S
+         * base; a plain register file answers 0 and the guest spins. */
+        if (a == I2S0_BASE) v |= 0x2u;
         handled = 1;
     } else if (a >= WDT_BASE && a < WDT_BASE + WDT_SIZE) {
         v = m.wdt_reg[(a - WDT_BASE) / 4u];
@@ -4368,6 +4409,7 @@ static int32_t radio_data(uint32_t block)
     args[2] = NULL;
     args[3] = NULL;
     switch (w[0]) {
+    case 1: args[1] = (char *)"features"; break;
     case 2: args[1] = (char *)"bt-state"; break;
     case 3: {
             /* The seconds are the request text, not a register: the contract
@@ -4386,18 +4428,31 @@ static int32_t radio_data(uint32_t block)
             timeout = (int)s * 1000 + 4000;   /* a scan needs its own time */
             break;
         }
-    case 4: case 5:
-            if (!req[0] || strchr(req, '\n')) {
-                return -1;
-            }
-            args[1] = (char *)"bt-connect"; args[2] = req; break;
-    case 6: if (!req[0] || strchr(req, '\n')) {
-                return -1;
-            }
-            args[1] = (char *)"bt-forget"; args[2] = req; break;
+    case 4: args[1] = (char *)"bt-pair"; timeout = 15000; break;
+    case 5: args[1] = (char *)"bt-connect"; timeout = 12000; break;
+    case 6: args[1] = (char *)"bt-forget"; break;
     case 7: args[1] = (char *)"wifi-state"; break;
-    case 8: args[1] = (char *)"wifi-scan"; break;
+    case 8: args[1] = (char *)"wifi-scan"; timeout = 10000; break;
+    case 9: args[1] = (char *)"wifi-join"; timeout = 20000; break;
+    case 10: args[1] = (char *)"audio-routes"; break;
+    case 11: args[1] = (char *)"audio-route"; break;
+    case 13: args[1] = (char *)"bt-list"; break;
+    case 14: args[1] = (char *)"bt-disconnect"; break;
+    case 15: args[1] = (char *)"bt-power"; break;
+    case 16: args[1] = (char *)"wifi-power"; break;
+    case 17: args[1] = (char *)"wifi-saved"; break;
+    case 18: args[1] = (char *)"wifi-forget"; break;
     default: return -1;
+    }
+    /* A request that carries two fields (an address and a mode, or an SSID
+     * and a key) reaches the control tool as argv[2] and argv[3]. */
+    if (args[1] && req[0] && !strchr(req, '\n')) {
+        char *tab = strchr(req, '\t');
+        if (tab) {
+            *tab++ = 0;
+            args[3] = tab;
+        }
+        args[2] = req;
     }
     len = run_radio_ctl(args, out, cap, timeout);
     if (len < 0) {
@@ -5222,12 +5277,18 @@ static int selftest(void)
               bus_write(&m, DISP_BASE + 0x58, 4, 0x08900000u) == 0 &&
               bus_read(&m, DISP_BASE + 0x58, 4, &out) == 0 &&
               out == 0x08900000u);
-        check("i2s0: the control register reads back",
+        check("i2s0: the control register reads back with TX ready",
               bus_write(&m, I2S0_BASE, 4, 0x00000001u) == 0 &&
-              bus_read(&m, I2S0_BASE, 4, &out) == 0 && out == 1u);
+              bus_read(&m, I2S0_BASE, 4, &out) == 0 && (out & ~2u) == 1u && (out & 2u));
         check("wdt: the reset control register reads back",
               bus_write(&m, WDT_BASE, 4, 0x00100000u) == 0 &&
               bus_read(&m, WDT_BASE, 4, &out) == 0 && out == 0x00100000u);
+        m.usb_host = 1;
+        m.insn = usb_insert_after;
+        check("pmu: the full cell reports BAT_FULL on USB",
+              pmu_read(&m, PMU_MBCS2) == 0x2au &&
+              pmu_read(&m, PMU_MBCS3) == 0x60u);
+        m.usb_host = 0;
     }
 
     /* The data abort: an unserved access with the MMU on must raise the fault

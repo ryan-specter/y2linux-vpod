@@ -97,6 +97,51 @@ unsigned dwc2_host_in_pending(uint8_t ep);
 unsigned dwc2_host_in_take(uint8_t ep, uint8_t *buf, uint32_t cap, uint32_t *got);
 int      dwc2_host_in_ready(uint8_t ep);
 
+/* --- a real computer on the cable (the runner's USB bridge, usb_bridge_dwc2.c) ---
+ *
+ * The bridge needs to hear what the guest's driver does at the moment it does
+ * it, because a computer is waiting on the other end: */
+enum dwc2_guest_event {
+    DWC2_EV_RUN,      /* a DCTL write; arg 1 = soft disconnect clear (pull-up on) */
+    DWC2_EV_IN_ARM,   /* DIEPCTLn.EPENA written: DIEPTSIZ bytes at DIEPDMA to send */
+    DWC2_EV_OUT_ARM,  /* DOEPCTLn.EPENA written: a receive buffer is offered */
+    DWC2_EV_STALL,    /* EPCTL.STALL changed; arg bit 1 = IN, bit 0 = stalled */
+    DWC2_EV_ACK,      /* the guest cleared core interrupts (GINTSTS write) */
+};
+/* Install the bridge's handler (NULL removes it). It runs inside the guest's
+ * register write, after the write took effect. For DWC2_EV_IN_ARM a return of
+ * 1 says the bridge owns the transfer, so the model does not also stage it
+ * for its own host. Not cleared by dwc2_reset(). */
+void dwc2_set_bridge(int (*fn)(int ev, unsigned ep, uint32_t arg));
+/* The core's interrupt output: called with the new level after every register
+ * write and every bridge event, so the line drops the moment the guest clears
+ * the last cause. Not cleared by dwc2_reset(). */
+void dwc2_set_irq(void (*fn)(int level));
+/* VBUS from a computer: B-session valid (GOTGCTL bit 19), no bus event. */
+void dwc2_bridge_vbus(int on);
+/* 1 when a SETUP can land in guest memory: internal DMA on, DOEPDMA0 named and
+ * no unacknowledged bus reset or enumeration-done interrupt. */
+int  dwc2_bridge_setup_ready(void);
+/* The IN transfer the guest armed on `ep`: its bytes are copied out of guest
+ * memory into a malloc()ed buffer at *out (NULL for zero bytes); returns the
+ * length, or -1 when the guest runs the core without internal DMA (its data
+ * is then in the FIFO windows, which only the model's own host serves). The
+ * endpoint stays armed until dwc2_bridge_in_done(). */
+int dwc2_bridge_in_take(unsigned ep, uint8_t **out);
+/* The computer took that transfer: DIEPTSIZ to zero, XFERCOMP, EPENA clear. */
+void dwc2_bridge_in_done(unsigned ep);
+/* Bytes the OUT transfer armed on `ep` still accepts. */
+uint32_t dwc2_bridge_out_room(unsigned ep);
+/* Put host bytes into the OUT transfer armed on `ep`, after what is already
+ * there. `last` = these bytes end the computer's transfer (a short packet).
+ * Returns the bytes taken; *done is set when the guest's transfer completed
+ * (its buffer is full, or `last` and everything was taken), which raises
+ * XFERCOMP. A zero-length `last` put is a status-stage packet. */
+uint32_t dwc2_bridge_out_put(unsigned ep, const uint8_t *data, uint32_t len,
+                             int last, int *done);
+/* The control endpoint's packet size the guest programmed (DIEPCTL0 bits 1:0). */
+unsigned dwc2_bridge_ep0_mps(void);
+
 /* 1 when the device has been given a configuration by SET_CONFIGURATION. */
 int dwc2_host_configured(void);
 /* The device function records the configuration the host selected. */

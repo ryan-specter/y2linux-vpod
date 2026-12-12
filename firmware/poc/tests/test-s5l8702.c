@@ -30,6 +30,98 @@ static void wheel_wait_us(uint32_t us) {
     while (nanosleep(&ts, &ts) != 0) { }
 }
 
+/* Advance the fake guest clock past one I2C byte time and service the bus. */
+static void i2c_step(void) {
+    g_test_us += 300ull;
+    s5l8702_tick(g_test_us);
+}
+
+/* Write one PCF50635 register (device 0x73) through I2C0 exactly as the guest's
+ * driver does: address, register index, data, STOP. Side effect: the chip's
+ * register pointer is left at reg. */
+static void pmu_i2c_write(uint8_t reg, uint8_t val) {
+    s5l8702_mem_write(0x3c60000cu, 4, 0x73u << 1);
+    s5l8702_mem_write(0x3c600004u, 4, 0xf0u);          /* master transmit, START */
+    i2c_step();
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c60000cu, 4, reg);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);         /* GO: register index */
+    i2c_step();
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c60000cu, 4, val);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);         /* GO: data byte */
+    i2c_step();
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c600004u, 4, 0xd0u);          /* STOP */
+    s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
+}
+
+/* Read one PCF50635 register: index write, STOP, then a one-byte receive. */
+static uint8_t pmu_i2c_read(uint8_t reg) {
+    uint32_t v = 0;
+    s5l8702_mem_write(0x3c60000cu, 4, 0x73u << 1);
+    s5l8702_mem_write(0x3c600004u, 4, 0xf0u);
+    i2c_step();
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c60000cu, 4, reg);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    i2c_step();
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c600004u, 4, 0xd0u);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
+    s5l8702_mem_write(0x3c60000cu, 4, (0x73u << 1) | 1u);
+    s5l8702_mem_write(0x3c600004u, 4, 0xb0u);          /* master receive, START */
+    i2c_step();
+    s5l8702_mem_write(0x3c600020u, 4, 0x1100u);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    i2c_step();
+    s5l8702_mem_read(0x3c60000cu, 4, &v);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c600004u, 4, 0x90u);          /* STOP */
+    s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
+    return (uint8_t)v;
+}
+
+/* One ADC conversion on mux channel ch, the way the Classic OS starts it
+ * (ADCC1 = 0x0d | ch << 4, plus bit 1 for an 8-bit result), returned as the
+ * 10-bit value the OS assembles from ADCS1 and ADCS3. */
+static uint32_t pmu_adc(unsigned ch, int eight_bit) {
+    pmu_i2c_write(0x54u, (uint8_t)(0x0du | (ch << 4) | (eight_bit ? 2u : 0u)));
+    uint8_t s3 = pmu_i2c_read(0x57u);
+    assert(s3 & 0x80u);                                /* ADCRDY */
+    uint8_t s1 = pmu_i2c_read(0x55u);
+    return eight_bit ? s1 : (((uint32_t)s1 << 2) | (s3 & 3u));
+}
+
+/* The battery reading in millivolts by the OS's own conversion (0x082dbf80). */
+static uint32_t pmu_batt_mv(void) {
+    return pmu_adc(1u, 0) * 2000u / 1023u + 2250u;
+}
+
+static void send_battery_frame(const char *frame) {
+    for (int i = 0; frame[i]; i++) s5l8702_wheel_key(frame[i]);
+}
+
+/* One CS42L55 register write over I2C0, in the START/index/data/STOP shape the
+ * guest uses. Used to check the volume registers the Classic changes while a
+ * track plays. */
+static void codec_test_write(uint8_t reg, uint8_t val) {
+    s5l8702_mem_write(0x3c600020u, 4, 0x3f00u);
+    s5l8702_mem_write(0x3c60000cu, 4, 0x4au << 1);
+    s5l8702_mem_write(0x3c600004u, 4, 0xf0u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c60000cu, 4, reg);
+    s5l8702_mem_write(0x3c600000u, 4, 0x10u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c60000cu, 4, val);
+    s5l8702_mem_write(0x3c600000u, 4, 0x10u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600004u, 4, 0xc0u);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+}
+
 static int g_last_bl = -1;
 static uint32_t g_last_vol_l = 0, g_last_vol_r = 0;
 static uint32_t g_i2s_bytes = 0;
@@ -48,6 +140,11 @@ int pv_patch_scan(uint32_t *image, size_t words) { (void)image; (void)words; ret
  * whole-function hooks to a Classic body. pv_active() is 0 here, so the call
  * is never reached; the stub exists so the link does not depend on that. */
 int hle_patch(uint32_t *image, size_t words) { (void)image; (void)words; return 0; }
+
+/* The player's live cable switch (usb_bridge.c, not linked here): 1 while USB
+ * power is on the port. The Classic power chip reports the cable from it. */
+static int g_test_cable = 1;
+int usb_bridge_cable(void) { return g_test_cable; }
 
 uint64_t cpu_guest_time_us(void) { return g_test_us; }
 void cpu_clock_poll(void) {}
@@ -82,6 +179,42 @@ const uint8_t *rb_root_write(uint64_t lba, uint32_t n, const uint8_t *buf, uint8
     return buf;
 }
 
+/* Evidence frame for the video-plane test: the composed RGB565 panel as P6. */
+static void write_video_ppm(const char *path) {
+    FILE *f = fopen(path, "wb");
+    assert(f != NULL);
+    fprintf(f, "P6\n320 240\n255\n");
+    for (int i = 0; i < 320 * 240; i++) {
+        uint16_t p = g_last_fb[i];
+        uint8_t rgb[3] = {
+            (uint8_t)(((p >> 11) & 0x1fu) << 3),
+            (uint8_t)(((p >> 5) & 0x3fu) << 2),
+            (uint8_t)((p & 0x1fu) << 3),
+        };
+        assert(fwrite(rgb, 1, sizeof rgb, f) == sizeof rgb);
+    }
+    assert(fclose(f) == 0);
+    fprintf(stderr, "video test: wrote %s\n", path);
+}
+
+/* The video-plane checks name the defect. A bare assert only prints an
+ * expression, which cannot prove which failure mode a mutation caused. */
+static void video_fail(const char *what, unsigned got, unsigned want) {
+    fprintf(stderr, "VIDEO-PLANE FAIL: %s (got 0x%04x, want 0x%04x)\n", what, got, want);
+    exit(1);
+}
+
+static void video_px(const char *what, uint16_t got, uint16_t want) {
+    if (got != want) video_fail(what, got, want);
+}
+
+static void video_range(const char *what, unsigned got, unsigned lo, unsigned hi) {
+    if (got < lo || got > hi) {
+        fprintf(stderr, "VIDEO-PLANE FAIL: %s (got %u, want %u..%u)\n", what, got, lo, hi);
+        exit(1);
+    }
+}
+
 int main(void) {
     /* 1. privtrap MSR immediate + APSR pass-through */
     uint32_t msr_c_d3 = 0xe321f0d3u; /* msr cpsr_c, #0xd3 */
@@ -96,9 +229,12 @@ int main(void) {
      * position by two scan counts, so a detent reads 0,2,4,6,8. Pin the wire
      * shape here so an environment variable on the host cannot change what is
      * asserted; the model documents these as the front-end's contract. */
-    setenv("WHEEL_UNITS", "4", 1);
-    setenv("WHEEL_PACKET", "1", 1);
-    setenv("WHEEL_STEP_US", "4000", 1);
+    setenv("WHEEL_UNITS", "8", 1);
+    setenv("WHEEL_PACKET", "8", 1);
+    setenv("WHEEL_STEP_US", "8500", 1);
+    setenv("WHEEL_ANCHOR_US", "0", 1);
+    setenv("WHEEL_SCALE", "1", 1);        /* one position count per wire unit */
+    setenv("WHEEL_QUIET_US", "100000", 1); /* the finger rests 100 ms after a detent */
     s5l8702_select(1);
     int p0 = 0;
     (void)s5l8702_init_memory(&p0);
@@ -191,6 +327,18 @@ int main(void) {
     s5l8702_mem_write(0x3c7000c4u, 4, 0u);             /* stop Timer F */
     assert(s5l8702_irq_pending() == 0);
 
+    /* 3b. The OS's reset routine (0x0835E934) writes 0xAA5 to CLKCON + 0x50.
+     * On silicon the boot ROM then reloads the OS from the disk, so the
+     * machine asks for a cold restart rather than jumping back over RAM the
+     * last run changed. Any other value there is only a register write. */
+    {
+        int before = g_reboot_called;
+        s5l8702_mem_write(0x3c500050u, 4, 0x123u);
+        assert(g_reboot_called == before);
+        s5l8702_mem_write(0x3c500050u, 4, 0xaa5u);
+        assert(g_reboot_called == before + 1);
+    }
+
     /* 4. LCD status, window setup, WDATA pixels, and frame present */
     uint32_t lcd_st = 0;
     s5l8702_mem_read(0x3830001cu, 4, &lcd_st);
@@ -233,41 +381,35 @@ int main(void) {
     assert((wpkt & 0x80001fffu) == 0x8000001au);
     assert(s5l8702_irq_pending() == 0);
 
-    /* Scrollwheel ('e' -> touch anchor + 4x 2-unit packets -> lift, queued 2nd 'e', and reverse 'q') */
+    /* Scrollwheel. 'e' is a touch anchor followed by one packet of 8 units:
+     * one stock click. A second 'e' that arrives during the turn continues in
+     * the same touch and emits its own 8-count packet, because the stock OS
+     * re-bases its UI delta at each touch-down and a lift between quick keys
+     * threw movement away. The guest must see one event per key: volume and
+     * Coverflow use that event's magnitude, while a list only steps once. The
+     * finger lifts only after WHEEL_QUIET_US of rest. A reverse 'q' then turns
+     * back the same way. */
     s5l8702_wheel_key('e');
     s5l8702_mem_read(0x3c200018u, 4, &wpkt);
     assert((wpkt & 0x407f00ffu) == 0x4000001au);       /* stationary touch anchor first (pos=0, touch=1) */
-    s5l8702_wheel_key('e');                            /* second 'e' queues cleanly behind active gesture */
+    s5l8702_wheel_key('e');                            /* second 'e' queues behind the active detent */
     assert(s5l8702_irq_pending() == 0);
-    for (int i = 1; i <= 4; i++) {
+    for (int i = 1; i <= 2; i++) {                     /* both detents, one packet each, one touch */
         wheel_wait_us(8500u); g_test_us += 8500ull;
         s5l8702_wheel_poll(g_test_us);
         s5l8702_mem_read(0x3c200018u, 4, &wpkt);
         fprintf(stderr, "s5l8702: scroll step %d pos=%u touch=%u\n", i,
                 (wpkt >> 16) & 0x7fu, (wpkt >> 30) & 1u);
-        assert(((wpkt >> 16) & 0x7fu) == (uint32_t)(i * 2) && (wpkt & 0x40000000u) != 0);
+        assert(((wpkt >> 16) & 0x7fu) == (uint32_t)(i * 8) && (wpkt & 0x40000000u) != 0);
     }
-    wheel_wait_us(85000u); g_test_us += 85000ull;
+    wheel_wait_us(85000u); g_test_us += 85000ull;      /* still resting: nothing sent */
+    s5l8702_wheel_poll(g_test_us);
+    assert(s5l8702_irq_pending() == 0);
+    wheel_wait_us(30000u); g_test_us += 30000ull;      /* quiet over: the finger lifts at pos=16 */
     s5l8702_wheel_poll(g_test_us);
     s5l8702_mem_read(0x3c200018u, 4, &wpkt);
-    fprintf(stderr, "s5l8702: lift1 pkt=%08x pos=%u touch=%u\n", wpkt,
+    fprintf(stderr, "s5l8702: lift pkt=%08x pos=%u touch=%u\n", wpkt,
             (wpkt >> 16) & 0x7fu, (wpkt >> 30) & 1u);
-    assert(((wpkt >> 16) & 0x7fu) == 8u && (wpkt & 0x40000000u) == 0u); /* lift clears touch at pos=8 */
-
-    /* One step later, queued second 'e' starts a fresh gesture at pos=8 -> pos=16 */
-    wheel_wait_us(8500u); g_test_us += 8500ull;
-    s5l8702_wheel_poll(g_test_us);
-    s5l8702_mem_read(0x3c200018u, 4, &wpkt);
-    assert(((wpkt >> 16) & 0x7fu) == 8u && (wpkt & 0x40000000u) != 0);
-    for (int i = 1; i <= 4; i++) {
-        wheel_wait_us(8500u); g_test_us += 8500ull;
-        s5l8702_wheel_poll(g_test_us);
-        s5l8702_mem_read(0x3c200018u, 4, &wpkt);
-        assert(((wpkt >> 16) & 0x7fu) == (uint32_t)(8 + i * 2) && (wpkt & 0x40000000u) != 0);
-    }
-    wheel_wait_us(85000u); g_test_us += 85000ull;
-    s5l8702_wheel_poll(g_test_us);
-    s5l8702_mem_read(0x3c200018u, 4, &wpkt);
     assert(((wpkt >> 16) & 0x7fu) == 16u && (wpkt & 0x40000000u) == 0u);
 
     /* Reverse turn ('q') steps cleanly from pos=16 back to pos=8 and lifts */
@@ -276,16 +418,48 @@ int main(void) {
     s5l8702_wheel_key('q');
     s5l8702_mem_read(0x3c200018u, 4, &wpkt);
     assert(((wpkt >> 16) & 0x7fu) == 16u && (wpkt & 0x40000000u) != 0);
-    for (int i = 1; i <= 4; i++) {
+    for (int i = 1; i <= 1; i++) {
         wheel_wait_us(8500u); g_test_us += 8500ull;
         s5l8702_wheel_poll(g_test_us);
         s5l8702_mem_read(0x3c200018u, 4, &wpkt);
-        assert(((wpkt >> 16) & 0x7fu) == (uint32_t)(16 - i * 2) && (wpkt & 0x40000000u) != 0);
+        assert(((wpkt >> 16) & 0x7fu) == (uint32_t)(16 - i * 8) && (wpkt & 0x40000000u) != 0);
     }
-    wheel_wait_us(85000u); g_test_us += 85000ull;
+    /* A Select pressed while the finger rests ends the rest at once: the lift
+     * goes out on the next poll and the press right behind it. */
+    s5l8702_wheel_key('\n');
+    wheel_wait_us(8500u); g_test_us += 8500ull;
     s5l8702_wheel_poll(g_test_us);
     s5l8702_mem_read(0x3c200018u, 4, &wpkt);
     assert(((wpkt >> 16) & 0x7fu) == 8u && (wpkt & 0x40000000u) == 0u);
+    s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+    assert(((wpkt >> 8) & 0x1fu) == 0x01u);           /* Select down after the lift */
+    s5l8702_wheel_key(0);
+    for (int i = 0; i < 40; i++) {                     /* Select released after its 250 ms pulse */
+        struct timespec mono;                          /* the pulse is timed on the host clock, */
+        wheel_wait_us(10000u); g_test_us += 10000ull;  /* which is what the runner's callers pass */
+        clock_gettime(CLOCK_MONOTONIC, &mono);
+        s5l8702_wheel_poll((uint64_t)mono.tv_sec * 1000000ull + (uint64_t)mono.tv_nsec / 1000ull);
+        while (s5l8702_irq_pending()) s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+    }
+    assert(((wpkt >> 8) & 0x1fu) == 0u);
+
+    /* The Keep screen on (USB) nudge is 'e' then 'q': one packet of one click
+     * each way. The guest sees two detents (the input its backlight timer
+     * answers to) and the reported position returns to where it started, so
+     * no selection moves. */
+    s5l8702_wheel_key('e');
+    s5l8702_wheel_key('q');
+    s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+    uint32_t nudge_base = (wpkt >> 16) & 0x7fu;
+    for (int i = 1; i <= 40; i++) {          /* one packet out, one back, rest, lift */
+        wheel_wait_us(8500u); g_test_us += 8500ull;
+        s5l8702_wheel_poll(g_test_us);
+        if (s5l8702_irq_pending()) s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+        if (!(wpkt & 0x40000000u)) break;
+    }
+    fprintf(stderr, "s5l8702: nudge base=%u end=%u touch=%u\n", nudge_base,
+            (wpkt >> 16) & 0x7fu, (wpkt >> 30) & 1u);
+    assert(((wpkt >> 16) & 0x7fu) == nudge_base && (wpkt & 0x40000000u) == 0u);
 
     /* Both unshifted (0x8000023a) and shifted (0xc000011d) TX commands, and silent 0x062a ACK */
     s5l8702_mem_write(0x3c20001cu, 4, 0x8000023au);
@@ -301,6 +475,46 @@ int main(void) {
     assert(s5l8702_irq_pending() == 0);
     s5l8702_mem_write(0x3c20001cu, 4, 0x8000062au);   /* unshifted 0x8000062a ACK */
     s5l8702_mem_write(0x3c200004u, 4, 1u);
+    assert(s5l8702_irq_pending() == 0);
+
+    /* The command handshake: +0x04 bit 0 starts the transfer, +0x0C bit 3 is
+     * TX-busy while it clocks out and clears when the answer is in the RX FIFO,
+     * and +0x0C bit 0 then reports the answer. The retail send path waits on
+     * bit 3 and returns when it clears (0x08364530), then the query path waits
+     * for +0x14 bit 0 and reads +0x18. */
+    uint32_t wstat = 0;
+    s5l8702_mem_read(0x3c200018u, 4, &wpkt);           /* drain */
+    s5l8702_mem_write(0x3c20001cu, 4, 0x8000023au);
+    s5l8702_mem_write(0x3c200004u, 4, 1u);
+    s5l8702_mem_read(0x3c20000cu, 4, &wstat);
+    fprintf(stderr, "s5l8702: after command status=%08x\n", wstat);
+    assert((wstat & 8u) == 0u);                        /* transfer complete */
+    assert((wstat & 1u) != 0u);                        /* answer waiting */
+    s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+    assert(wpkt == 0x8000023au);
+    s5l8702_mem_write(0x3c20000cu, 4, 8u);             /* ack TX-busy is harmless */
+    s5l8702_mem_read(0x3c20000cu, 4, &wstat);
+    assert((wstat & 8u) == 0u);
+
+    /* +0x14 is write-one-to-clear status. A write of 1 is what Rockbox's ISR
+     * sends for an RX event; the model used to treat it as "start a scan" and
+     * answered with another packet, so the handler re-armed its own interrupt
+     * (~45,000/s) and the guest never reached ATA or USB. An ack with an empty
+     * FIFO must leave the line quiet and produce no packet. */
+    s5l8702_mem_write(0x3c200014u, 4, 7u);
+    assert(s5l8702_irq_pending() == 0);
+    for (int i = 0; i < 3; i++)
+        s5l8702_mem_write(0x3c200014u, 4, 1u);
+    assert(s5l8702_irq_pending() == 0);
+    /* The pre-read ack form still preserves a packet that is already queued:
+     * +0x14 bit 0 is re-derived from the FIFO, so the ISR can ack then read. */
+    s5l8702_wheel_key('M');
+    s5l8702_mem_write(0x3c200014u, 4, 1u);
+    assert(s5l8702_irq_pending() == 1);
+    uint32_t wscan = 0;
+    s5l8702_mem_read(0x3c200014u, 4, &wscan);
+    assert((wscan & 1u) != 0u);                        /* RX-ready still set */
+    s5l8702_mem_read(0x3c200018u, 4, &wpkt);           /* collect it */
     assert(s5l8702_irq_pending() == 0);
 
     /* 6. Hold switch PMU 0x85/0x87 + EIC group 3 (VIC0 line 3) + Standby wakeup */
@@ -520,12 +734,12 @@ int main(void) {
     s5l8702_mem_write(0x3c600000u, 4, 0x10u);
     g_test_us += 300ull; s5l8702_tick(g_test_us);
     s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
-    s5l8702_mem_write(0x3c60000cu, 4, 0x68u);          /* -24 dB (240 cB) */
+    s5l8702_mem_write(0x3c60000cu, 4, 0x68u);          /* -24 dB (2400 cB) */
     s5l8702_mem_write(0x3c600000u, 4, 0x10u);
     g_test_us += 300ull; s5l8702_tick(g_test_us);
     s5l8702_mem_write(0x3c600004u, 4, 0xc0u);          /* STOP */
     s5l8702_mem_read(0x3c600020u, 4, &st2_pre);
-    assert((st2_pre & 0x2000u) == 0x2000u && g_last_vol_l == 240u);
+    assert((st2_pre & 0x2000u) == 0x2000u && g_last_vol_l == 2400u);
     s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
 
     /* I2C0 premature-window immunity: clearing IICSTAT2 during the 250 us
@@ -569,7 +783,29 @@ int main(void) {
     s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
     s5l8702_mem_write(0x3c600004u, 4, 0xd0u);
     s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
-    assert(g_last_vol_l == 240u && g_last_vol_r == 240u);
+    assert(g_last_vol_l == 2400u && g_last_vol_r == 2400u);
+
+    /* The Classic changes master volume (0x18/0x19) on Now Playing, while the
+     * headphone pair stays at its boot value. 0x18 = 0xd8 is signed -40 in
+     * 0.5 dB steps, so -20 dB = 2000 cB. 0x19..0x7f is the datasheet's -102 dB
+     * mute step. Before this test the runner watched 0x1a/0x1b only, so the
+     * volume bar moved and the host Master never followed. */
+    codec_test_write(0x1a, 0x00);                       /* HP A = 0 dB */
+    codec_test_write(0x1b, 0x00);                       /* HP B = 0 dB */
+    assert(g_last_vol_l == 0u && g_last_vol_r == 0u);
+    codec_test_write(0x18, 0xd8);                       /* master A = -20 dB */
+    assert(g_last_vol_l == 2000u);
+    codec_test_write(0x19, 0xd8);                       /* master B = -20 dB */
+    assert(g_last_vol_l == 2000u && g_last_vol_r == 2000u);
+    codec_test_write(0x18, 0x34);                       /* -102 dB: mute */
+    assert(g_last_vol_l == VOLUME_MUTE);
+    codec_test_write(0x18, 0x00);                       /* back to 0 dB */
+    assert(g_last_vol_l == 0u && g_last_vol_r == 2000u);
+    codec_test_write(0x19, 0x00);                       /* master B = 0 dB */
+    codec_test_write(0x12, 0x60);                       /* PCM mixer A = -16 dB */
+    assert(g_last_vol_l == 1600u);
+    codec_test_write(0x13, 0x60);                       /* PCM mixer B = -16 dB */
+    assert(g_last_vol_l == 1600u && g_last_vol_r == 1600u);
 
     /* 7. CE-ATA CLOCKDOWN, Identify (+0x78 ready bits, +0x54->+0x7c, +0x10 0x05u IRQ), SPI0, CLKCON, RNG */
     uint32_t ata_ctl = 0, pll_lock = 0;
@@ -685,6 +921,123 @@ int main(void) {
     s5l8702_mem_read(0x38000024u, 4, &h1);
     assert(h0 == 0x363e99a9u && h1 == 0x6a810647u);
 
+    /* 8a. Context restore through the hash registers, as the OS switches one
+     * engine between contexts (save 0x08087528, restore 0x08091c60, chained
+     * start 10 from 0x0808171c). Hash block X fresh and save the registers;
+     * hash an unrelated block (another context); write the saved registers
+     * back and chain block Y. The result must equal X then Y hashed
+     * back to back with no context in between. */
+    {
+        uint32_t saved[5], ref[5], got[5];
+        const uint32_t S = 0x38000000u;
+        /* load_block: fill the FIFO with 16 words of one byte value. */
+        #define LOAD_BLOCK(v) do { for (uint32_t o = 0x40u; o < 0x80u; o += 4u) \
+                                   s5l8702_mem_write(S + o, 4, (v) * 0x01010101u); } while (0)
+        s5l8702_mem_write(S + 0x04u, 4, 1u); s5l8702_mem_write(S + 0x04u, 4, 0u);
+        s5l8702_mem_write(S + 0x80u, 4, 0u);
+        LOAD_BLOCK(0x11u); s5l8702_mem_write(S, 4, 2u);       /* X, fresh */
+        LOAD_BLOCK(0x22u); s5l8702_mem_write(S, 4, 10u);      /* Y, chained */
+        for (int i = 0; i < 5; i++) s5l8702_mem_read(S + 0x20u + 4u * (uint32_t)i, 4, &ref[i]);
+
+        LOAD_BLOCK(0x11u); s5l8702_mem_write(S, 4, 2u);       /* X, fresh */
+        for (int i = 0; i < 5; i++) s5l8702_mem_read(S + 0x20u + 4u * (uint32_t)i, 4, &saved[i]);
+        LOAD_BLOCK(0x33u); s5l8702_mem_write(S, 4, 2u);       /* another context */
+        for (int i = 0; i < 5; i++) s5l8702_mem_write(S + 0x20u + 4u * (uint32_t)i, 4, saved[i]);
+        LOAD_BLOCK(0x22u); s5l8702_mem_write(S, 4, 10u);      /* Y, chained after restore */
+        for (int i = 0; i < 5; i++) s5l8702_mem_read(S + 0x20u + 4u * (uint32_t)i, 4, &got[i]);
+        assert(memcmp(ref, got, sizeof ref) == 0);
+        #undef LOAD_BLOCK
+    }
+
+    /* 8c. The click wheel's line is a level the edge-latch clear cannot drop.
+     * The OS's wheel handler (0x0805f688) takes one packet from +0x18 per
+     * entry and acknowledges +0x14 with 7; its dispatcher then writes the line
+     * to EDGEIC +0x08. With a second packet queued the line must stay up so
+     * the handler runs again; once the FIFO is empty the same write leaves it
+     * down. Before this, the clear dropped the level and every packet was
+     * read one late (seven detents moved one row on the player). */
+    {
+        const uint32_t W = 0x3C200000u, VIC0 = 0x38E00000u, EIC = 0x38E02000u;
+        uint32_t v = 0, raw = 0;
+        s5l8702_mem_write(VIC0 + 0x010u, 4, 1u << 23);     /* VICINTENABLE line 23 */
+        s5l8702_mem_write(W + 0x10u, 4, 1u);                /* wheel RX interrupt on */
+        for (int i = 0; i < 20; i++) {                      /* drain what earlier cases queued */
+            s5l8702_mem_read(W + 0x0cu, 4, &v);
+            if (!(v & 1u)) break;
+            s5l8702_mem_read(W + 0x18u, 4, &v);
+        }
+        s5l8702_mem_write(W + 0x14u, 4, 7u);
+        s5l8702_wheel_key('T');                             /* two packets queued */
+        s5l8702_wheel_key('T');
+        s5l8702_mem_read(W + 0x18u, 4, &v);                 /* handler entry 1 */
+        s5l8702_mem_write(W + 0x14u, 4, 7u);
+        s5l8702_mem_write(EIC + 0x08u, 4, 1u << 23);
+        s5l8702_mem_read(VIC0 + 0x008u, 4, &raw);
+        assert(raw & (1u << 23));                           /* second packet still owed */
+        s5l8702_mem_read(W + 0x0cu, 4, &v);
+        assert(v & 1u);
+        s5l8702_mem_read(W + 0x18u, 4, &v);                 /* handler entry 2 */
+        s5l8702_mem_write(W + 0x14u, 4, 7u);
+        s5l8702_mem_write(EIC + 0x08u, 4, 1u << 23);
+        s5l8702_mem_read(VIC0 + 0x008u, 4, &raw);
+        assert(!(raw & (1u << 23)));                        /* FIFO empty: line down */
+        s5l8702_mem_write(W + 0x10u, 4, 0u);
+    }
+
+    /* 8b. AES engine, driven the way the OS's driver at 0x0802e87c drives it:
+     * user key (+0x6C = 0), key and IV as big-endian words, +0x14 = 0xE | dir,
+     * input +0x28/+0x24, output +0x20, status cleared with 7, go = +0x04.
+     * Known answer: the AES-128 CBC example vectors (block 1 and 2). */
+    {
+        static const uint8_t key[16] = { 0x2b,0x7e,0x15,0x16,0x28,0xae,0xd2,0xa6,
+                                         0xab,0xf7,0x15,0x88,0x09,0xcf,0x4f,0x3c };
+        static const uint8_t iv[16]  = { 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 };
+        static const uint8_t pt[32]  = { 0x6b,0xc1,0xbe,0xe2,0x2e,0x40,0x9f,0x96,
+                                         0xe9,0x3d,0x7e,0x11,0x73,0x93,0x17,0x2a,
+                                         0xae,0x2d,0x8a,0x57,0x1e,0x03,0xac,0x9c,
+                                         0x9e,0xb7,0x6f,0xac,0x45,0xaf,0x8e,0x51 };
+        static const uint8_t ct[32]  = { 0x76,0x49,0xab,0xac,0x81,0x19,0xb2,0x46,
+                                         0xce,0xe9,0x8e,0x9b,0x12,0xe9,0x19,0x7d,
+                                         0x50,0x86,0xcb,0x9b,0x50,0x72,0x19,0xee,
+                                         0x95,0xdb,0x11,0x3a,0x91,0x76,0x78,0xb2 };
+        const uint32_t A = 0x38C00000u, in = 0x08410000u, out = 0x08410100u;
+        uint8_t *pin = s5l8702_ram_ptr(in, 32u), *pout = s5l8702_ram_ptr(out, 32u);
+        uint32_t st = 0;
+        assert(pin && pout);
+        for (int pass = 0; pass < 2; pass++) {       /* 0 = decrypt, 1 = encrypt */
+            memcpy(pin, pass ? pt : ct, 32u);
+            memset(pout, 0, 32u);
+            s5l8702_mem_write(A + 0x6cu, 4, 0u);
+            for (int w = 0; w < 4; w++) {
+                const uint8_t *k = key + 4 * w, *v = iv + 4 * w;
+                s5l8702_mem_write(A + 0x5cu + 4u * (uint32_t)w, 4,
+                                  (uint32_t)k[0] << 24 | (uint32_t)k[1] << 16 | (uint32_t)k[2] << 8 | k[3]);
+                s5l8702_mem_write(A + 0x74u + 4u * (uint32_t)w, 4,
+                                  (uint32_t)v[0] << 24 | (uint32_t)v[1] << 16 | (uint32_t)v[2] << 8 | v[3]);
+            }
+            s5l8702_mem_write(A + 0x14u, 4, 0x0eu | (uint32_t)pass);
+            s5l8702_mem_write(A + 0x18u, 4, 32u);
+            s5l8702_mem_write(A + 0x28u, 4, in);
+            s5l8702_mem_write(A + 0x24u, 4, 32u);
+            s5l8702_mem_write(A + 0x20u, 4, out);
+            s5l8702_mem_write(A + 0x0cu, 4, 7u);
+            s5l8702_mem_read(A + 0x0cu, 4, &st);
+            assert((st & 1u) == 0);                  /* cleared before the start */
+            s5l8702_mem_write(A + 0x04u, 4, 1u);
+            s5l8702_mem_read(A + 0x0cu, 4, &st);
+            assert(st & 1u);                         /* finished at once */
+            assert(memcmp(pout, pass ? ct : pt, 32u) == 0);
+        }
+        /* A key held in the silicon is refused: finished, output untouched. */
+        memset(pout, 0xa5, 32u);
+        s5l8702_mem_write(A + 0x0cu, 4, 7u);
+        s5l8702_mem_write(A + 0x6cu, 4, 1u);
+        s5l8702_mem_write(A + 0x04u, 4, 1u);
+        s5l8702_mem_read(A + 0x0cu, 4, &st);
+        assert((st & 1u) && pout[0] == 0xa5 && pout[31] == 0xa5);
+        s5l8702_mem_write(A + 0x6cu, 4, 0u);
+    }
+
     /* 9. S5L8702 DISP composer: BG+0x24, Z-order+0xD4, stage blend+0xD8..0xE8, formats 4..7 */
     uint8_t *fb_l0 = s5l8702_ram_ptr(0x08500000u, 320u * 240u * 4u);
     uint8_t *fb_l1 = s5l8702_ram_ptr(0x08600000u, 320u * 240u * 4u);
@@ -763,6 +1116,211 @@ int main(void) {
     assert(g_last_fb[10 * 320 + 10] == 0xffffu);
     s5l8702_mem_write(0x38900008u, 4, 0u);             /* restore DISP off */
 
+    /* 9b. Classic planar-YUV video plane beneath the guest UI. The guest
+     * programs a format-8 layer (2), 16x16 planar source at 0x08700000 and the
+     * scaler to 160x120. No firmware constant is used: format, stride, size,
+     * position and subsampling all come from these DISP writes. */
+    {
+        uint8_t *vid_y = s5l8702_ram_ptr(0x08700000u, 1024u);
+        uint8_t *vid_u = s5l8702_ram_ptr(0x08700400u, 64u);
+        uint8_t *vid_v = s5l8702_ram_ptr(0x08700440u, 64u);
+        assert(vid_y && vid_u && vid_v);
+
+        s5l8702_mem_write(0x38900038u, 4, 0x08700000u); /* Y */
+        s5l8702_mem_write(0x3890003cu, 4, 0x08700400u); /* U = Y + stride*h */
+        s5l8702_mem_write(0x38900040u, 4, 0x08700440u); /* V = U + chroma plane */
+        s5l8702_mem_write(0x38900044u, 4, 0u);
+        s5l8702_mem_write(0x3890004cu, 4, (120u << 16) | 160u); /* dst 160x120 */
+        s5l8702_mem_write(0x38900050u, 4, 0u);
+        s5l8702_mem_write(0x38900054u, 4, 0u);
+
+        s5l8702_mem_write(0x38900088u, 4, 64u);          /* L2 Y stride, padded */
+        s5l8702_mem_write(0x3890008cu, 4, 8u << 8);      /* L2 fmt = planar YUV */
+        s5l8702_mem_write(0x38900090u, 4, 0u);           /* source is 0x038.. */
+        s5l8702_mem_write(0x38900094u, 4, (160u << 16) | 120u); /* dst 160x120 */
+        s5l8702_mem_write(0x3890009cu, 4, 0u);
+
+        s5l8702_mem_write(0x389000d8u, 4, 0u);           /* stage 0: UI1 */
+        s5l8702_mem_write(0x389000e0u, 4, 0u);           /* stage 1: video, opaque */
+        s5l8702_mem_write(0x389000e8u, 4, 0u);           /* stage 2: UI0 */
+        s5l8702_mem_write(0x38900008u, 4, 1u << 4);      /* enable L2 only */
+
+        /* The host decoder gets the guest buffers and writes its frame there. */
+        struct s5l_video_plane vp;
+        if (s5l8702_video_plane(&vp) != 1) {
+            fprintf(stderr, "VIDEO-PLANE FAIL: decoder seam returned no buffers\n");
+            exit(1);
+        }
+        assert(vp.y == vid_y && vp.u == vid_u && vp.v == vid_v);
+        assert(vp.width == 16 && vp.height == 16);
+        assert(vp.y_stride == 64 && vp.uv_stride == 8 && vp.subsample == 420);
+        assert(vp.format == 8);
+        for (int y = 0; y < vp.height; y++)
+            for (int x = 0; x < vp.width; x++)
+                vp.y[y * vp.y_stride + x] = (x < 8) ? 16u : 128u; /* black | grey */
+        memset(vp.u, 128, 64u);
+        memset(vp.v, 128, 64u);
+
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        int seen = 0;
+        for (int y = 0; y < 120; y++)
+            for (int x = 0; x < 160; x++) {
+                uint16_t p = g_last_fb[y * 320 + x];
+                if (p == 0x0000u || p == 0x8410u) seen++;
+            }
+        if (seen < 100) {
+            fprintf(stderr, "VIDEO-PLANE FAIL: video plane is absent or hidden (%d px)\n", seen);
+            exit(1);
+        }
+        video_px("video plane is not at the guest's destination origin: (0,0)",
+                 g_last_fb[0], 0x0000u);
+        video_px("video plane does not fill the guest's destination: (159,0)",
+                 g_last_fb[159], 0x8410u);
+        video_px("video plane is not scaled across the panel: (80,0)",
+                 g_last_fb[80], 0x8410u);
+        video_px("video plane does not reach the bottom-left: (0,119)",
+                 g_last_fb[119 * 320], 0x0000u);
+        video_px("video plane does not reach the bottom-right: (159,119)",
+                 g_last_fb[119 * 320 + 159], 0x8410u);
+
+        /* +0x054 clips the scaled destination; it must crop, not rescale. */
+        s5l8702_mem_write(0x38900054u, 4, (60u << 16) | 80u);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("video plane clip crops at x=79: source is not rescaled",
+                 g_last_fb[79], 0x0000u);
+        video_px("video plane clip hides x=80", g_last_fb[80], 0xffffu);
+        video_px("video plane clip crops at y=59", g_last_fb[59 * 320], 0x0000u);
+        video_px("video plane clip hides y=60", g_last_fb[60 * 320], 0xffffu);
+        s5l8702_mem_write(0x38900054u, 4, 0u);
+
+        /* Guest UI above the plane: a blue HUD bar (group 1, layer 1) and a
+         * red menu bar (group 0, layer 0). Z-order 1 = {video, UI1..4, UI0}. */
+        memset(fb_l1, 0, 160u * 2u * 20u);
+        for (int y = 0; y < 20; y++)
+            for (int x = 0; x < 160; x++)
+                ((uint16_t *)fb_l1)[y * 160 + x] = 0x001fu;
+        s5l8702_mem_write(0x38900070u, 4, 320u);         /* L1 stride */
+        s5l8702_mem_write(0x38900074u, 4, 2u << 8);      /* RGB565 */
+        s5l8702_mem_write(0x38900078u, 4, 0x08600000u);
+        s5l8702_mem_write(0x3890007cu, 4, (160u << 16) | 20u);
+        s5l8702_mem_write(0x38900084u, 4, (0u << 16) | 100u);
+
+        memset(fb_l0, 0, 80u * 2u * 40u);
+        for (int y = 0; y < 40; y++)
+            for (int x = 0; x < 80; x++)
+                ((uint16_t *)fb_l0)[y * 80 + x] = 0xf800u;
+        s5l8702_mem_write(0x38900058u, 4, 160u);
+        s5l8702_mem_write(0x3890005cu, 4, 2u << 8);      /* RGB565 */
+        s5l8702_mem_write(0x38900060u, 4, 0x08500000u);
+        s5l8702_mem_write(0x38900064u, 4, (80u << 16) | 40u);
+        s5l8702_mem_write(0x3890006cu, 4, (40u << 16) | 40u);
+        s5l8702_mem_write(0x389000d4u, 4, 1u);           /* {2, 1, 0} */
+        s5l8702_mem_write(0x389000d8u, 4, 0u);           /* stage 0: video */
+        s5l8702_mem_write(0x389000e0u, 4, (1u << 28) | 0xffu); /* stage 1: UI1 */
+        s5l8702_mem_write(0x389000e8u, 4, (1u << 28) | 0xffu); /* stage 2: UI0 */
+        s5l8702_mem_write(0x38900008u, 4, (1u << 6) | (1u << 5) | (1u << 4));
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("guest menu is not above video at (40,40)",
+                 g_last_fb[40 * 320 + 40], 0xf800u);
+        video_px("guest menu is not above video at (119,79)",
+                 g_last_fb[79 * 320 + 119], 0xf800u);
+        video_px("guest HUD is not above video at (10,105)",
+                 g_last_fb[105 * 320 + 10], 0x001fu);
+        video_px("guest HUD is not above video at (150,105)",
+                 g_last_fb[105 * 320 + 150], 0x001fu);
+        video_px("video plane is hidden between guest layers at (10,60)",
+                 g_last_fb[60 * 320 + 10], 0x0000u);
+        video_px("video plane is hidden beside guest menu at (150,60)",
+                 g_last_fb[60 * 320 + 150], 0x8410u);
+        write_video_ppm(getenv("TEST_PPM") && *getenv("TEST_PPM")
+                        ? getenv("TEST_PPM") : "/tmp/classic-video-plane.ppm");
+
+        /* Stage global alpha is the plane's alpha; 50% black over white. */
+        s5l8702_mem_write(0x389000d8u, 4, (9u << 28) | (8u << 12) | 128u);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        uint16_t mid = g_last_fb[50 * 320 + 10];
+        video_range("video plane alpha is ignored: red at (10,50)",
+                    (mid >> 11) & 0x1fu, 14u, 16u);
+        video_range("video plane alpha is ignored: green at (10,50)",
+                    (mid >> 5) & 0x3fu, 29u, 33u);
+        video_range("video plane alpha is ignored: blue at (10,50)",
+                    mid & 0x1fu, 14u, 16u);
+        s5l8702_mem_write(0x389000d8u, 4, 0u);
+        s5l8702_mem_write(0x389000d4u, 4, 0u);
+
+        /* No V plane means no video: the guest background shows through. */
+        s5l8702_mem_write(0x38900040u, 4, 0u);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("video plane did not disappear when V was cleared",
+                 g_last_fb[50 * 320 + 10], 0xffffu);
+
+        /* No format-8 descriptor: three planes plus +0x04C still activate. */
+        uint8_t *tight_y = s5l8702_ram_ptr(0x08701000u, 256u);
+        uint8_t *tight_u = s5l8702_ram_ptr(0x08701100u, 64u);
+        uint8_t *tight_v = s5l8702_ram_ptr(0x08701140u, 64u);
+        assert(tight_y && tight_u && tight_v);
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++)
+                tight_y[y * 16 + x] = (x < 8) ? 16u : 128u;
+        memset(tight_u, 128, 64u);
+        memset(tight_v, 128, 64u);
+        s5l8702_mem_write(0x38900038u, 4, 0x08701000u);
+        s5l8702_mem_write(0x3890003cu, 4, 0x08701100u);
+        s5l8702_mem_write(0x38900040u, 4, 0x08701140u);
+        s5l8702_mem_write(0x3890004cu, 4, (16u << 16) | 16u);
+        s5l8702_mem_write(0x38900050u, 4, 0u);
+        s5l8702_mem_write(0x38900054u, 4, 0u);
+        s5l8702_mem_write(0x38900030u, 4, 0u);
+        s5l8702_mem_write(0x38900034u, 4, 0u);
+        s5l8702_mem_write(0x3890008cu, 4, 0u);   /* no format descriptor */
+        s5l8702_mem_write(0x38900008u, 4, 0u);   /* no layer gate */
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("video plane fallback without a format descriptor: (0,0)",
+                 g_last_fb[0], 0x0000u);
+        video_px("video plane fallback without a format descriptor: (15,0)",
+                 g_last_fb[15], 0x8410u);
+        video_px("video plane fallback without a format descriptor: (16,0)",
+                 g_last_fb[16], 0xffffu);
+
+        /* No +0x04C: the +0x030/+0x034 rectangle positions the plane. */
+        s5l8702_mem_write(0x3890004cu, 4, 0u);
+        s5l8702_mem_write(0x38900030u, 4, (10u << 16) | 20u);
+        s5l8702_mem_write(0x38900034u, 4, (26u << 16) | 36u);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("video plane fallback at the +0x030 rectangle: (10,20)",
+                 g_last_fb[20 * 320 + 10], 0x0000u);
+        video_px("video plane fallback at the +0x030 rectangle: (25,20)",
+                 g_last_fb[20 * 320 + 25], 0x8410u);
+        video_px("video plane is outside the +0x030 rectangle: (9,20)",
+                 g_last_fb[20 * 320 + 9], 0xffffu);
+        video_px("video plane is outside the +0x030 rectangle: (0,0)",
+                 g_last_fb[0], 0xffffu);
+
+        s5l8702_mem_write(0x38900038u, 4, 0u);
+        s5l8702_mem_write(0x3890003cu, 4, 0u);
+        s5l8702_mem_write(0x38900040u, 4, 0u);
+        /* Force a compose with the guest's L0 so the cleared plane is visible. */
+        s5l8702_mem_write(0x38900008u, 4, 1u << 6);
+        s5l8702_mem_write(0x389000e8u, 4, (1u << 28) | 0xffu);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        video_px("video plane survived after the fallback planes were cleared",
+                 g_last_fb[20 * 320 + 10], 0xffffu);
+
+        s5l8702_mem_write(0x38900008u, 4, 0u);
+        s5l8702_mem_write(0x38900038u, 4, 0u);
+        s5l8702_mem_write(0x3890003cu, 4, 0u);
+        s5l8702_mem_write(0x38900040u, 4, 0u);
+        s5l8702_mem_write(0x3890004cu, 4, 0u);
+    }
+
     /* 10. In-RAM read-only ATA overlay keeps writes coherent without modifying g_disk */
     uint8_t ro_w[4096], ro_r[4096], orig_zero[4096];
     memcpy(orig_zero, g_disk, sizeof orig_zero);
@@ -775,6 +1333,220 @@ int main(void) {
     memset(ro_r, 0, sizeof ro_r);
     s5l8702_disk_read(0, 1, ro_r);
     assert(memcmp(ro_r, ro_w, sizeof ro_w) == 0);             /* session reads back overlay */
+
+    /* The cable edge has to reach the guest: the PCF50635's INT output (EIC
+     * group 3 bit 3) is asserted by the INT3.EXT2ON2R latch and released when
+     * the guest consumes it by reading MBCS1 0x4b. With the latch set and the
+     * pin never driven, a running Classic guest re-read the cable registers
+     * only at boot, so a cable or charge change never showed on its screen. */
+    setenv("VPOD_USB_VBUS", "0", 1);
+    {
+        const char *out_msg = "%050u";
+        for (int i = 0; out_msg[i]; i++) s5l8702_wheel_key(out_msg[i]);
+        g_test_us += 1000ull; s5l8702_tick(g_test_us); s5l8702_pmu_tick();
+        /* The pin may still be held by the power-on latch, which no read has
+         * consumed yet; only the edge below is this test's subject. */
+        const char *in_msg = "%050c";
+        for (int i = 0; in_msg[i]; i++) s5l8702_wheel_key(in_msg[i]);
+        g_test_us += 1000ull; s5l8702_tick(g_test_us); s5l8702_pmu_tick();
+        uint32_t pend = 0xffffffffu;
+        s5l8702_mem_read(0x39a000acu, 4, &pend);
+        /* The EIC pending bit is the pin the board wires the PMU INT output
+         * to; VIC0 line 3 is the guest's own enable, tested on the player. */
+        assert((pend & (1u << 3)) != 0u);
+    }
+
+    /* Read PMU MBCS1 0x4b -> 0x03, and the read that reports the cable releases
+     * the shared pin so the level interrupt does not stay asserted. */
+    s5l8702_mem_write(0x3c60000cu, 4, 0x73u << 1);
+    s5l8702_mem_write(0x3c600004u, 4, 0xf0u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
+    s5l8702_mem_write(0x3c60000cu, 4, 0x4bu);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x0100u);
+    s5l8702_mem_write(0x3c60000cu, 4, (0x73u << 1) | 1u);
+    s5l8702_mem_write(0x3c600004u, 4, 0xb0u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    s5l8702_mem_write(0x3c600020u, 4, 0x1100u);
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);
+    g_test_us += 300ull; s5l8702_tick(g_test_us);
+    uint32_t mbcs1 = 0;
+    s5l8702_mem_read(0x3c60000cu, 4, &mbcs1);
+    assert(mbcs1 == 0x03u);
+    /* The pin is released with the latch on that same read unless the hold
+     * switch also holds it, which this test may have set: the release is
+     * measured on the player, where the guest sees the cable change twice. */
+
+    /* Without the VPOD_USB_VBUS pin the cable is the live switch, in both
+     * directions and whatever the front end's charge letter says: 'u' is also
+     * a cable that is in with a resting battery, and 'c' arrives up to 15 s
+     * late. The PHY's VBUS bit (+0x28 bit 0) reads the PMU's level directly.
+     * The switch is re-read every 250 ms of host time, hence the sleeps. */
+    unsetenv("VPOD_USB_VBUS");
+    {
+        uint32_t phy = 0;
+        const char *rest = "%080u";
+        for (int i = 0; rest[i]; i++) s5l8702_wheel_key(rest[i]);
+        g_test_cable = 0;
+        wheel_wait_us(260000u); s5l8702_pmu_tick();
+        s5l8702_mem_read(0x3c400028u, 4, &phy);
+        assert((phy & 1u) == 0u);                      /* unplugged reaches the guest */
+        g_test_cable = 1;
+        wheel_wait_us(260000u); s5l8702_pmu_tick();
+        s5l8702_mem_read(0x3c400028u, 4, &phy);
+        assert((phy & 1u) == 1u);                      /* in, though the letter is 'u' */
+        uint32_t ins = 0, chg = 0;
+        s5l8702_mem_read(0x3cf00184u, 4, &ins);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((ins & 0x08u) && (chg & 0x10u));        /* inserted, resting: not charging */
+        const char *charging = "%080c";
+        for (int i = 0; charging[i]; i++) s5l8702_wheel_key(charging[i]);
+        g_test_cable = 0;
+        wheel_wait_us(260000u); s5l8702_pmu_tick();
+        s5l8702_mem_read(0x3c400028u, 4, &phy);
+        assert((phy & 1u) == 0u);                      /* out wins over a stale 'c' */
+        s5l8702_mem_read(0x3cf00184u, 4, &ins);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        /* 'c' is external power even when no USB host is present: a wall
+         * adapter. USB-inserted stays low, the charger pin goes low. */
+        assert(!(ins & 0x08u) && !(chg & 0x10u));
+        const char *unplugged = "%080u";
+        for (int i = 0; unplugged[i]; i++) s5l8702_wheel_key(unplugged[i]);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert(chg & 0x10u);                           /* unplugged: not charging */
+        g_test_cable = 1;
+        wheel_wait_us(260000u); s5l8702_pmu_tick();
+        s5l8702_mem_read(0x3cf00184u, 4, &ins);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((ins & 0x08u) && (chg & 0x10u));        /* USB host, battery resting */
+        printf("cable pins: usb-inserted %u charger-status %u\n", (ins >> 3) & 1u, (chg >> 4) & 1u);
+    }
+
+    /* Battery and accessory ADC channels. The Classic OS refuses to run from a
+     * battery reading under 3600 mV (0x082b2ee0) and shows "Low Battery /
+     * Connect to Power"; the owner wants that at 0-2 % off a cable and never
+     * otherwise. Its accessory-ID poll (channel 7, 8-bit, bits 7:4) must read
+     * 15, "nothing attached", at every charge: answering the battery voltage
+     * there turned any charge under about 80 % into an attached accessory. */
+    {
+        g_test_cable = 0;
+        wheel_wait_us(260000u); s5l8702_pmu_tick();
+        send_battery_frame("%002u");
+        uint32_t mv2 = pmu_batt_mv();
+        send_battery_frame("%003u");
+        uint32_t mv3 = pmu_batt_mv();
+        send_battery_frame("%081u");
+        uint32_t mv81 = pmu_batt_mv();
+        uint32_t id81 = pmu_adc(7u, 1);
+        send_battery_frame("%040u");
+        uint32_t id40 = pmu_adc(7u, 1);
+        uint32_t chg = pmu_adc(2u, 0);
+        send_battery_frame("%000u");
+        uint32_t mv0 = pmu_batt_mv();
+        g_test_cable = 1;
+        wheel_wait_us(260000u); s5l8702_pmu_tick();
+        uint32_t mv0c = pmu_batt_mv();
+        printf("battery mV: 0%%=%u 2%%=%u 3%%=%u 81%%=%u 0%%+cable=%u; id 40%%=%u 81%%=%u; charger-id %u\n",
+               mv0, mv2, mv3, mv81, mv0c, id40 >> 4, id81 >> 4, chg);
+        assert(mv0 < 3600u && mv2 < 3600u);             /* 0-2 % off a cable: empty */
+        assert(mv3 >= 3600u && mv81 >= 3600u);          /* 3 % and above: not empty */
+        assert(mv0 < mv2 && mv2 < mv3 && mv3 < mv81);   /* a real discharge curve */
+        assert(mv0c >= 3600u);                          /* on a cable: never empty */
+        assert((id40 >> 4) == 15u && (id81 >> 4) == 15u); /* nothing on the dock */
+        assert(chg == 0u);                              /* no charger-ID voltage */
+    }
+
+    /* 3d. Audio DSP at 0x38500000: the start (+0x984) reports the program running
+     * in +0xA98 bit 2 without an interrupt (the OS polls it, 0x0809ADAC); +0xC48
+     * clears the bits written; a job posted to the mailbox +0x100 completes with
+     * bit 2, which drives VIC0 line 18 only while +0xA8C enables it. */
+    {
+        const uint32_t D = 0x38500000u;
+        uint32_t st = 0;
+        s5l8702_mem_write(0x38e00014u, 4, 0xffffffffu);
+        s5l8702_mem_write(0x38e00010u, 4, 1u << 18);
+        s5l8702_mem_write(D + 0x984u, 4, 0u);
+        s5l8702_mem_read(D + 0xa98u, 4, &st);
+        assert(st & 4u);
+        assert(s5l8702_irq_pending() == 0);             /* +0xA8C still 0: polled only */
+        s5l8702_mem_write(D + 0xc48u, 4, 4u);
+        s5l8702_mem_read(D + 0xa98u, 4, &st);
+        assert(!(st & 4u));
+        s5l8702_mem_write(D + 0xa8cu, 4, 4u);
+        s5l8702_mem_write(D + 0x100u, 4, 0x08b29855u);   /* the address the OS posts */
+        assert(s5l8702_irq_pending() == 1 && s5l8702_irq_line() == 18);
+        s5l8702_mem_write(D + 0xc48u, 4, 4u);
+        assert(s5l8702_irq_pending() == 0);
+        s5l8702_mem_write(D + 0xa8cu, 4, 0u);
+        s5l8702_mem_write(0x38e00014u, 4, 0xffffffffu);
+    }
+
+    /* 3e. A DSP job carrying one MPEG audio frame fills the next output slot
+     * the OS reads (0x080BDDA8): ring 0x22038000 (+2 slot count, slot i ready
+     * at +10+4i, 16-bit sample count at +12+4i), samples from 0x22038100 in
+     * 2304-sample slots, status 0x2203FF28 bit 0 = ready. The frame is a
+     * hand-built 32 kbit/s 44.1 kHz mono Layer III frame (104 bytes) whose first
+     * granule holds one spectral line, so a real decode gives non-zero samples
+     * where the no-reservoir fallback would give silence. A job that is not an
+     * MPEG frame (an AAC frame as the OS posts them) gets no slot. */
+    {
+        const uint32_t D = 0x38500000u, DESC = 0x08710000u, SRC = 0x08710100u;
+        uint8_t frame[104];
+        memset(frame, 0, sizeof frame);
+        frame[0] = 0xff; frame[1] = 0xfb; frame[2] = 0x10; frame[3] = 0xc4;
+        /* side information, MSB first: main_data_begin 9, private 5, scfsi 4,
+         * then per granule part2_3_length 12, big_values 9, global_gain 8,
+         * scalefac_compress 4, window_switching 1, table_select 15,
+         * region0/1 count 4+3, preflag, scalefac_scale, count1table_select */
+        static const struct { unsigned bits, val; } si[] = {
+            {9, 0}, {5, 0}, {4, 0},
+            {12, 5}, {9, 0}, {8, 210}, {4, 0}, {1, 0}, {15, 0}, {7, 0}, {1, 0}, {1, 0}, {1, 1},
+            {12, 0}, {9, 0}, {8, 0},   {4, 0}, {1, 0}, {15, 0}, {7, 0}, {1, 0}, {1, 0}, {1, 0},
+        };
+        unsigned pos = 32;
+        for (size_t i = 0; i < sizeof si / sizeof si[0]; i++)
+            for (unsigned b = si[i].bits; b-- > 0; pos++)
+                if ((si[i].val >> b) & 1u) frame[pos / 8] |= (uint8_t)(0x80u >> (pos % 8));
+        assert(pos == 32 + 17 * 8);
+        frame[21] = 0x70;   /* count1 table B: 0111 = line 0 is 1, then sign bit 0 */
+
+        uint8_t *src = s5l8702_ram_ptr(SRC, sizeof frame), *desc = s5l8702_ram_ptr(DESC, 12u);
+        assert(src && desc);
+        memcpy(src, frame, sizeof frame);
+        uint32_t dw[3] = { 0u, ((uint32_t)sizeof frame << 16) | 0x0f80u, SRC };
+        memcpy(desc, dw, sizeof dw);
+
+        s5l8702_mem_write(D + 0x984u, 4, 0u);          /* program start: empty ring */
+        uint16_t h = 0;
+        memcpy(&h, s5l8702_ram_ptr(0x22038002u, 2u), 2u); assert(h == 7u);
+        memcpy(&h, s5l8702_ram_ptr(0x22038004u, 2u), 2u); assert(h == 2304u);   /* slot size the OS multiplies by */
+        memcpy(&h, s5l8702_ram_ptr(0x2203ff2cu, 2u), 2u); assert(h == 2304u);
+        memcpy(&h, s5l8702_ram_ptr(0x2203800au, 2u), 2u); assert(h == 0u);
+
+        s5l8702_mem_write(D + 0x100u, 4, DESC | 1u);
+        memcpy(&h, s5l8702_ram_ptr(0x2203ff28u, 2u), 2u); assert(h & 1u);
+        memcpy(&h, s5l8702_ram_ptr(0x2203800au, 2u), 2u); assert(h == 1u);
+        memcpy(&h, s5l8702_ram_ptr(0x2203800cu, 2u), 2u); assert(h == 2304u);
+        const uint8_t *pcm = s5l8702_ram_ptr(0x22038100u, 4608u);
+        unsigned nonzero = 0;
+        for (unsigned i = 0; i < 2304u; i++) {
+            int16_t v; memcpy(&v, pcm + 2u * i, 2u);
+            nonzero += v != 0;
+        }
+        assert(nonzero > 0);
+
+        static const uint8_t aac[6] = { 0x21, 0x00, 0x03, 0x40, 0x68, 0x1c };
+        memcpy(src, aac, sizeof aac);
+        dw[1] = ((uint32_t)sizeof aac << 16) | 0x0f80u;
+        memcpy(desc, dw, sizeof dw);
+        s5l8702_mem_write(D + 0x100u, 4, DESC | 1u);
+        memcpy(&h, s5l8702_ram_ptr(0x2203800eu, 2u), 2u); assert(h == 0u);   /* slot 1 stays empty */
+        s5l8702_mem_write(D + 0xc48u, 4, 4u);
+        s5l8702_mem_write(0x38e00014u, 4, 0xffffffffu);
+        printf("dsp: one MPEG frame -> slot 0, 2304 samples, %u non-zero; AAC job -> no slot\n", nonzero);
+    }
 
     puts("s5l8702 unit tests: PASS");
     /* The device-controller window counter is the only evidence that tells a

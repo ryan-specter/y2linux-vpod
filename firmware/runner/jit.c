@@ -1,3 +1,8 @@
+/* Derived from the native runner of retailos-y1, Copyright (c) spirk0,
+ * licensed under the GNU General Public License version 2
+ * (licenses/GPL-2.0.txt). Modified for vPod since 2026-12-01; each change
+ * and its date are in this repository's history. Third-party notices:
+ * licenses/THIRD-PARTY.md. */
 /* Template JIT for interpreted guest code. See jit.h.
  *
  * Host register use in translated code:
@@ -18,8 +23,9 @@
  * Chaining: a static exit (a branch, the next instruction) jumps straight
  * to the next block, once jit_run() patched it. The target block starts
  * with a check of its epoch word: jit_run() validates a block (compares its
- * guest words) once per epoch, and the runner starts a new epoch at each
- * handler entry, because native guest code can change code between them.
+ * guest words) once per epoch. A guest code change invalidates the caches and
+ * the machine answers that with jit_flush(), so that is the block-validity
+ * signal, not a handler entry.
  * Block layout: epoch word, chain entry (the check), entry (the body).
  *
  * Indirect jumps (a function return, ldr pc, bx) to an ARM address look in
@@ -121,15 +127,58 @@ static int g_rc;
 
 uint64_t jit_n_translated, jit_n_blocks, jit_n_flushes, jit_n_stale, jit_n_collide;
 uint64_t jit_n_page0;
+uint64_t jit_n_thumb;
 uint64_t jit_n_step, jit_n_read, jit_n_write, jit_n_link, jit_n_validate, jit_n_priv;
+/* runtime classes of the instructions h_step interprets: SWP, LDRD/STRD,
+ * other coprocessor, everything else */
+uint64_t jit_n_step_run[4];
 
 /* ---------- helpers that translated code calls ---------- */
+
+/* VPOD_READ_PROF=1: histogram of non-direct read addresses in 16-byte units.
+ * A boot spin is one register polled in a tight loop; this names the address
+ * and the count so the device model can be checked against the guest's test. */
+static uint32_t g_rp[512];
+static int g_rp_on = -1;
+static int g_low_logged;
+static int g_spin_logged;
+void jit_read_prof_print(void) {
+    if (g_rp_on <= 0) return;
+    uint64_t total = 0;
+    for (int i = 0; i < 512; i++) total += g_rp[i];
+    if (!total) return;
+    fprintf(stderr, "rprof (%llu reads):", (unsigned long long)total);
+    for (int k = 0; k < 8; k++) {
+        int best = 0;
+        for (int i = 1; i < 512; i++) if (g_rp[i] > g_rp[best]) best = i;
+        if (!g_rp[best]) break;
+        fprintf(stderr, " %08x:%llu", best << 4, (unsigned long long)g_rp[best]);
+        g_rp[best] = 0;
+    }
+    fprintf(stderr, "\n");
+    memset(g_rp, 0, sizeof g_rp);
+}
 
 /* a load that is not direct: kind is the size, | 0x10 for sign extension */
 static uint32_t h_read(struct arm_cpu *c, uint32_t addr, uint32_t kind) {
     uint32_t val = 0, size = kind & 7;
-    (void)c;
     jit_n_read++;
+    /* The boot poll at 0x22008948 is ldr r0,[r4]; a base below 0x100 is the
+     * field the caller left unset. Log the first exact address and the
+     * return address (lr) so the caller that set r4 can be disassembled. */
+    if (addr < 0x100 && !g_low_logged) {
+        g_low_logged = 1;
+        fprintf(stderr, "low read: addr=%08x pc=%08x lr=%08x r4=%08x r5=%08x sp=%08x\n",
+                addr, c->r[15], c->r[14], c->r[4], c->r[5], c->r[13]);
+    }
+    /* The 0x22008948 loop is ldr r0,[r4]: name the exact address and caller. */
+    if (c->r[15] == 0x22008948u && !g_spin_logged) {
+        g_spin_logged = 1;
+        fprintf(stderr, "spin read: addr=%08x pc=%08x lr=%08x r4=%08x r5=%08x r6=%08x sp=%08x\n",
+                addr, c->r[15], c->r[14], c->r[4], c->r[5], c->r[6], c->r[13]);
+    }
+    if (g_rp_on < 0) g_rp_on = getenv("VPOD_READ_PROF") != NULL;
+    if (g_rp_on) g_rp[(addr >> 4) & 511]++;
     g_flags |= JF_SLOW;
     g_env->bus->read(g_env->bus->ctx, addr, (int)size, &val);
     if (size == 1) val = (kind & 0x10) ? (uint32_t)(int32_t)(int8_t)val : val & 0xff;
@@ -151,9 +200,19 @@ static uint32_t h_write(struct arm_cpu *c, uint32_t addr, uint32_t size, uint32_
 /* Interpret the instruction at c->r[15]. Returns 0 to continue the block,
  * else the exit code of the block. */
 static uint32_t h_step(struct arm_cpu *c, uint32_t flags, uint32_t idx) {
-    uint32_t pc = c->r[15];
+    uint32_t pc = c->r[15], w = 0;
     struct interp_run one;
     jit_n_step++;
+    /* Count the class at run time, not at translation time: a translation
+     * count cannot name the interpreter's share, because the hot forms are
+     * the ones that actually run. Order: SWP, LDRD/STRD, other coprocessor,
+     * everything else (MRS/MSR, ^-form LDM/STM, SVC). */
+    if (g_env->fetch && g_env->fetch(g_env->ctx, pc, &w)) {
+        if ((w & 0x0fb00ff0u) == 0x01000090u) jit_n_step_run[0]++;
+        else if ((w & 0x0e0000f0u) == 0x000000d0u) jit_n_step_run[1]++;
+        else if (((w >> 25) & 7) == 3 && (w & 0x10u)) jit_n_step_run[2]++;
+        else jit_n_step_run[3]++;
+    }
     memset(&one, 0, sizeof one);
     one.budget = 1;
     c->cpsr = (c->cpsr & 0x07ffffffu) | (flags & 0xf8000000u);
@@ -843,11 +902,6 @@ void jit_flush(void) {
     flush_all();
 }
 
-void jit_new_epoch(void) {
-    g_epoch++;
-    if (!g_epoch) g_epoch = 1;                          /* 0 marks a block that was never valid */
-}
-
 int jit_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, struct interp_run *run) {
     uint32_t n = 0, idle = run->idle;
     int rc = INTERP_OK;
@@ -859,16 +913,26 @@ int jit_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, str
     run->stop = 0;
     run->last_slow = 0;
     while (n < run->budget) {
-        struct block *b = (c->cpsr & ARM_CPSR_T) ? NULL : lookup(c->r[15], env->direct);
+        /* Thumb is read once, before the call: interp_run may leave ARM state
+         * behind (a bx into ARM), and the budget and the counter below must
+         * both describe the stretch that actually ran, not the state after it. */
+        int was_thumb = (c->cpsr & ARM_CPSR_T) != 0;
+        struct block *b = was_thumb ? NULL : lookup(c->r[15], env->direct);
         if (!b) {                    /* no JIT block here: batch Thumb stretches, single-step page 0 */
             struct interp_run one;
             memset(&one, 0, sizeof one);
-            one.budget = (c->cpsr & ARM_CPSR_T) ? (run->budget - n) : 1u;
+            one.budget = was_thumb ? (run->budget - n) : 1u;
             one.idle = idle;
             one.idle_limit = run->idle_limit;
             rc = interp_run(v, c, env, &one);
             if (rc != INTERP_OK) break;
-            jit_n_page0 += one.n;
+            /* Two different costs shared one counter until now, and they call
+             * for opposite fixes: Thumb is the JIT declining to translate a
+             * whole instruction set, page 0 is one unmappable guest page being
+             * single-stepped. Keeping them apart is what makes either one
+             * measurable. */
+            if (was_thumb) jit_n_thumb += one.n;
+            else jit_n_page0 += one.n;
             n += one.n;
             idle = one.idle;
             if (one.last_slow) run->last_slow = 1;

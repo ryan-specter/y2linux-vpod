@@ -1,3 +1,8 @@
+/* Derived from the native runner of retailos-y1, Copyright (c) spirk0,
+ * licensed under the GNU General Public License version 2
+ * (licenses/GPL-2.0.txt). Modified for vPod since 2026-12-01; each change
+ * and its date are in this repository's history. Third-party notices:
+ * licenses/THIRD-PARTY.md. */
 /* native-runner: the machine. Guest memory map, loader, capture and
  * snapshot loading. The devices are in dev_*.c, the CPU side in cpu.c.
  *
@@ -324,27 +329,42 @@ void mach_disk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
 int mach_disk_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
     static fwguard_range fw_guard;
     static int fw_guard_ready;
+    int view = getenv("PODIUM_DISK_VIEW") != NULL;
     extent_map_once();
     int fd = mach_disk_fd();
     int rc = 0;
     /* The guest's USB stack also writes through this path. Keep the firmware
      * partition out of reach here too; a host MAC/PC erase may replace the
      * media but not the OS that is running it. */
-    if (fd >= 0) {
+    if (fd >= 0 && !view) {
         if (!fw_guard_ready) {
             fwguard_detect(fd, &fw_guard);
             fw_guard_ready = 1;
         }
         if (fwguard_overlaps(&fw_guard, lba, n)) return -1;
     }
-    if (fd >= 0 && pwrite(fd, buf, (size_t)n * 512, (off_t)(lba * 512)) < 0)
+    /* In a view the small MBR file is not the authority: every data sector is
+     * written to the real card partition through its extent.  Writing the
+     * base file first would grow it into a second copy of the library. */
+    if (fd >= 0 && !view && pwrite(fd, buf, (size_t)n * 512, (off_t)(lba * 512)) < 0)
         rc = -1;
-    disk_extent_write(lba, n, buf);
+    /* In a view the extents are the only place a write can land. A sector no
+     * writable extent took (the MBR block, the read-only firmware, the gap
+     * before the data volume, a refused pwrite) is reported as not written,
+     * so the caller keeps it in its in-RAM overlay and the guest reads back
+     * what it wrote, instead of the write vanishing. */
+    if (disk_extent_write(lba, n, buf) != n && view)
+        rc = -1;
     return rc;
 }
 
 uint64_t mach_disk_sectors(void) {
     struct stat st;
+    /* A block view can be a small MBR file whose sectors come from extents;
+     * the real disk's byte size is then the capacity, not the file's size. */
+    const char *over = getenv("PODIUM_DISK_BYTES");
+    if (over && *over)
+        return strtoull(over, NULL, 0) / 512u;
     if (vdisk_active()) return vdisk_sectors();
     if (mach_disk_fd() >= 0 && fstat(mach_disk_fd(), &st) == 0) {
         /* A partition or whole disk (the vPod drive on the microSD) has no
@@ -702,6 +722,8 @@ int runner_load_osos(struct runner *r, const char *path) {
         if (!getenv("PODIUM_NO_PV") && pv_init())
             fprintf(stderr, "loader: no paravirtual page at %#x\n", PV_BASE);
         if (s5l8702_load_image(path, &g_s5l_entry) != 0) return -1;
+        /* The Y2's USB port reaches this machine's DWC2 core, not the ARC. */
+        usb_bridge_dwc2_install();
         g_s5l_ready = 1;
         return 0;
     }
@@ -813,7 +835,10 @@ int mach_probe_hit(uint32_t pc, uint32_t lr) {
  */
 static void firmware_partition_report(void) {
     unsigned char mbr[512], blk[512];
-    if (mach_disk_read_raw(0, 1, mbr) != 0) return;
+    /* Read the disk the guest reads, not the bare image: with a view
+     * (DISK_EXTENTS) the MBR block and the firmware partition live in the
+     * extents, and the raw image is only the 4 KiB MBR block. */
+    mach_disk_read(0, 1, mbr);
     if (mbr[0] == 'E' && mbr[1] == 'R') return;          /* an Apple Partition Map */
     if (mbr[510] != 0x55 || mbr[511] != 0xaa) return;    /* no MBR to read */
     for (int i = 0; i < 4; i++) {
@@ -822,7 +847,7 @@ static void firmware_partition_report(void) {
                          ((uint32_t)e[10] << 16) | ((uint32_t)e[11] << 24);
         if ((e[4] != 0x00 && e[4] != 0x3f) || !start) continue;
         for (uint32_t unit = 4096; unit >= 512u; unit /= 8u) {
-            if (mach_disk_read_raw((uint64_t)start * (unit / 512u), 1, blk) != 0) continue;
+            mach_disk_read((uint64_t)start * (unit / 512u), 1, blk);
             if (blk[0x100] == 0x5d && blk[0x101] == 0x69 &&
                 blk[0x102] == 0x68 && blk[0x103] == 0x5b) return;   /* ']ih[' */
         }
@@ -1263,25 +1288,6 @@ static void overlay_checkpoint(void) {
         fprintf(stderr, "vdisk: the written sectors are saved\n");
 }
 
-/* Apply a software reset the guest asked for by writing the SoC's reset magic.
- *
- * The request is latched by the device write (s5l8702.c); carrying it out here,
- * from the fault path that the write itself entered, is what makes it effective:
- * this is the CPU state the handler writes back into the context the translated
- * code resumes from. Applied from housekeeping instead, the restart is lost and
- * the machine is left half reset (interrupts masked, pc still in the routine
- * that asked), which reads as a guest that boots and then sleeps for ever.
- *
- * Inputs: the live CPU and virtual-CPU state (non-const: a reset overwrites
- * them). Returns 1 when a reset was applied and logged, 0 when none was due or
- * this machine has no software reset. */
-int mach_take_reset(struct arm_cpu *c, struct vcpu *v) {
-    if (!s5l8702_enabled()) return 0;
-    if (!s5l8702_take_reset(c, v)) return 0;
-    fprintf(stderr, "runner: the guest is back at its boot entry after a software reset\n");
-    return 1;
-}
-
 void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
     poll_input();
     serial_tick();              /* the accessory UART link, when a bridge is up */
@@ -1290,10 +1296,7 @@ void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
     if (s5l8702_enabled()) {
         s5l8702_frame_poll(cpu_guest_time_us());
         s5l8702_wheel_poll(host_ns() / 1000u);
-        /* A software reset is applied by mach_take_reset() from the fault path,
-         * where the CPU state is the one that gets written back. Applying it
-         * from housekeeping loses it: the translated block that asked resumes
-         * and stores its own registers over the boot entry. */
+        s5l8702_volume_poll(host_ns() / 1000u);
     } else {
         bcm_frame_poll(cpu_guest_time_us());
     }

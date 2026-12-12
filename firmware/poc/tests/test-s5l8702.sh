@@ -7,5 +7,5 @@ out=$(mktemp)
 trap 'rm -f "$out"' EXIT
 cc -std=gnu99 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I"$runner" "$here/test-s5l8702.c" "$runner/s5l8702.c" "$runner/privtrap.c" \
-    "$runner/dev_dwc2.c" "$runner/usb_classic.c" -o "$out"
+    "$runner/dev_dwc2.c" "$runner/usb_classic.c" -lm -o "$out"
 "$out"

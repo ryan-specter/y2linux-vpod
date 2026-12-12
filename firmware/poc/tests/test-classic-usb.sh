@@ -35,7 +35,7 @@ echo "test-classic-usb: building the production machine for this host"
         dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c \
         dev_usb.c disk_extent.c dock.c dram_backing.c frameout.c hle.c \
         hostprof.c image_patch.c interp.c jit.c machine.c main.c media.c \
-        privtrap.c pv.c rb_root.c s5l8702.c usb_bridge.c usb_classic.c \
+        privtrap.c pv.c rb_root.c s5l8702.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c \
         vcpu.c vdisk.c video.c \
         -lpthread -o "$tmp/runner-host") ||
     { echo "FAIL: the host build of the production machine failed"; exit 1; }
@@ -46,7 +46,8 @@ python3 "$root/tools/make-firmware-disk.py" "$tmp/disk.img" --minimal-data \
     { cat "$tmp/disk.log"; echo "FAIL: the firmware disk did not build"; exit 1; }
 
 echo "test-classic-usb: booting with a host on the cable"
-VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=64 VPOD_USB_HOST=1 \
+# A host on the cable means the cable is in, whatever this machine's charger says.
+VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=64 VPOD_USB_HOST=1 VPOD_USB_VBUS=1 \
     VPOD_MAX_INSNS=900000000 VPOD_USB_XFER_TRACE=1 \
     VPOD_PEEK=0x0bef4960,0x0bef4964,0x0bef4968,0x0bef496c timeout 300 \
     "$tmp/runner-host" "$body" "$tmp/disk.img" \
