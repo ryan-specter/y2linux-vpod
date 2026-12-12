@@ -240,11 +240,26 @@ static int open_alsa(const char *name) {
  * file in the accessory directory. */
 static void source_path(int kind, char *out, size_t len) {
     const char *env = kind == ACC_FM ? getenv("PODIUM_FM_CAPTURE") : getenv("PODIUM_MIC_CAPTURE");
+    char path[320], device[128];
 
-    if (env && *env)
+    if (env && *env) {
         snprintf(out, len, "%s", env);
-    else
-        snprintf(out, len, "%s/%s.pcm", acc_dir(), kind == ACC_FM ? "fm" : "mic");
+        return;
+    }
+    /* The radio menu records the ALSA capture the kernel exposes for the
+     * MT6627. A player with no such file falls back to fm.pcm, which a test
+     * or a demo can fill. */
+    if (kind == ACC_FM) {
+        snprintf(path, sizeof path, "%s/fm-device", acc_dir());
+        if (read_text(path, device, sizeof device) > 0) {
+            device[strcspn(device, "\r\n")] = 0;
+            if (device[0]) {
+                snprintf(out, len, "%s", device);
+                return;
+            }
+        }
+    }
+    snprintf(out, len, "%s/%s.pcm", acc_dir(), kind == ACC_FM ? "fm" : "mic");
 }
 
 /* Open the source of one accessory. Returns its descriptor, or -1 when there

@@ -294,6 +294,31 @@ static int dock_read_fm(int *power, unsigned *khz) {
     return found && *power;
 }
 
+/* The Y2 kernel's MT6627 tuner. The guest's SetTunerCtrl/SetTunerFreq is
+ * the same remote command a real radio remote sends, so apply it to the
+ * hardware here; the state file remains the platform's record. A path that
+ * is absent is an older kernel or a host test, not an error. */
+static void dock_hw_fm(void) {
+    const char *env = getenv("PODIUM_FM_SYSFS");
+    char path[256], value[24];
+    FILE *f;
+
+    if (!env || !*env) env = "/sys/devices/platform/18070000.connectivity/fm";
+    if (snprintf(path, sizeof path, "%s/power", env) >= (int)sizeof path) return;
+    if (access(path, W_OK) != 0) return;
+    f = fopen(path, "w");
+    if (!f) return;
+    fputs(dock.power ? "1\n" : "0\n", f);
+    fclose(f);
+    if (!dock.power) return;
+    if (snprintf(path, sizeof path, "%s/frequency", env) >= (int)sizeof path) return;
+    f = fopen(path, "w");
+    if (!f) return;
+    snprintf(value, sizeof value, "%u\n", dock.khz);
+    fputs(value, f);
+    fclose(f);
+}
+
 /* Write the frequency the guest tuned, keeping the menu's switch (line 1):
  * this accessory does not turn the menu's FM radio on or off, so a real
  * remote stays attached when a firmware powers its tuner down, and the
@@ -301,6 +326,7 @@ static int dock_read_fm(int *power, unsigned *khz) {
 static void dock_write_fm(void) {
     char path[128] = "", text[64];
 
+    dock_hw_fm();
     if (dock_file("fm", path, sizeof path)) return;
     /* The format acc.c and the Wireless menu read: on/off, then the kHz. */
     snprintf(text, sizeof text, "%s\n%u\n", dock.fm_power ? "on" : "off", dock.khz);
@@ -1082,6 +1108,8 @@ void dock_poll(void) {
             pkt_n = 0;
             dock.tx_n = 0;
             dock.tx_next = 0;
+            dock.power = 0;
+            dock_hw_fm();
             fprintf(stderr, "dock: a host is on the USB port; the FM remote is withdrawn\n");
         }
         return;
@@ -1098,6 +1126,8 @@ void dock_poll(void) {
             if (khz) dock.khz = khz;
             dock_identify();
         } else {
+            dock.power = 0;
+            dock_hw_fm();
             fprintf(stderr, "dock: the FM remote was detached\n");
         }
     }

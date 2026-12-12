@@ -24,6 +24,7 @@
 #   podium-games [--root DIR] [--layout ...] [--catalog DIR] [--ledger DIR] patch
 #   podium-games [--root DIR] [--layout ...] [--ledger DIR] restore
 #   podium-games [--root DIR] [--layout ...] [--catalog DIR] fetch
+#   podium-games [--root DIR] [--layout ...] [--catalog DIR] [--ledger DIR] refresh
 #   podium-games [--root DIR] [--layout ...] status
 #
 # BUNDLE is an .ipg zip, an unpacked folder whose root holds Manifest.plist,
@@ -61,6 +62,7 @@ Usage:
   podium-games [--root DIR] [--layout ...] [--catalog DIR] [--ledger DIR] patch
   podium-games [--root DIR] [--layout ...] [--ledger DIR] restore
   podium-games [--root DIR] [--layout ...] [--catalog DIR] fetch
+  podium-games [--root DIR] [--layout ...] [--catalog DIR] [--ledger DIR] refresh
   podium-games [--root DIR] [--layout ...] status
 
 BUNDLE is an .ipg zip or an unpacked folder whose root holds Manifest.plist.
@@ -289,9 +291,10 @@ fetch_row() {
     mkdir -p "$(dirname "$dest")"
     tmp=$dest.part.$$
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "$url" -o "$tmp" || { rm -f "$tmp"; die "cannot download $url"; }
+        curl -fsSL --connect-timeout 8 --max-time 60 --retry 1 "$url" -o "$tmp" ||
+            { rm -f "$tmp"; die "cannot download $url"; }
     elif command -v wget >/dev/null 2>&1; then
-        wget -q -O "$tmp" "$url" || { rm -f "$tmp"; die "cannot download $url"; }
+        wget -q -T 8 -t 2 -O "$tmp" "$url" || { rm -f "$tmp"; die "cannot download $url"; }
     else
         die "fetch needs curl or wget"
     fi
@@ -661,6 +664,14 @@ main() {
             ;;
         fetch)
             fetch_catalog
+            ;;
+        refresh)
+            # One pass for a sync: download the catalog rows for the installed
+            # encrypted games, then replace each executable after its digest.
+            [ -n "$CATALOG" ] || CATALOG=/data/podium/games/clickwheel
+            default_ledger
+            fetch_catalog
+            each_manifest patch_game
             ;;
         status)
             optional_catalog

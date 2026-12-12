@@ -130,6 +130,31 @@ podium-games --root /media/iPod --layout classic install ./downloads/
 builder below. `patch` removes only that game's `.sinf` and changes its own
 `DRM` value; the authorisation file is untouched.
 
+### The on-device sync pass
+
+`iridium-vpod sync` is the path a computer sync takes. After it installs any
+bundle dropped in `/media/sd/Games` or the volume's `Games` folder, it runs one
+`podium-games refresh`. That command downloads `catalog.tsv` and only the
+payloads for installed encrypted games, then replaces each encrypted executable
+whose GUID and `ExecutablePath` have a digest-checked row. The bundle's art,
+audio and resources stay where the computer put them; only the executable and
+`.sinf` change, the manifest becomes `DRM false`, and the encrypted original is
+kept in the ledger.
+
+With no network the refresh fails as one line in `/data/podium/iridium-vpod.log`
+and the encrypted games stay installed, so a cable-only sync still works. With
+a network, a game that the computer re-synced as encrypted is playable without a
+second computer pass. This is automatic replacement, not redistribution: the
+catalog has the plain executables only, so the full `.ipg` (art and resources)
+still comes from a bundle the owner already has. A game deleted entirely from
+the volume cannot be rebuilt from the catalog alone.
+
+The catalog base is fixed at
+`https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main/games/clickwheel`.
+`PODIUM_GAME_BASE` overrides it for a mirror or a test. The catalog in this tree
+has 123 rows and its payloads are tracked under `games/clickwheel`; a loop over
+the catalog is the source of truth, not this count.
+
 ### Catalog fetch, patch and restore
 
 `fetch` downloads `catalog.tsv` and only the payloads for encrypted games that
@@ -190,6 +215,26 @@ The working runtime is the iPod Video 5G/5.5G. The Classic 7G runtime boots
 the real 2.0.5 firmware to its Language screen but does not reach its menu, so
 a game launch has not been observed on either target. The volume and identity
 plumbing is in place; the menu and game launch are the remaining blockers.
+
+### The graphics API a game is built on
+
+The Classic 2.0.5 image contains the string `OpenGL ES-CM 1.1`. That is the
+conformance string of Vincent, the software OpenGL ES 1.1 implementation
+credited on iPods; it is fixed point, needs no GPU and runs on the ARM core.
+So a Classic click-wheel game draws through a software GLES 1.1 library inside
+the firmware, not through a separate graphics processor. On the Y2's Cortex-A7
+the shortest path is native execution of that same ARM code (the runner's
+template JIT already emits host ARM), not a new GLES emulator. Emulating a GPU
+would add work the guest never does.
+
+The Video image is different: its game services expose a 179-entry OpenGLES
+table and put commands in the VideoCore ring, as the section below records. A
+Video guest therefore needs the ring and its presenter modelled, or a T1
+service that consumes the guest's GL commands; a Classic guest does not.
+
+This is why the two machines share the HAL but not a graphics backend. The
+presentation stays the firmware's: Vincent writes the guest's own framebuffer,
+and `disp_compose()` copies what the guest programmed.
 
 ### Baseline: the rendering path and its frame time today (2026-12-05)
 
