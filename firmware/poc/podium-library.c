@@ -713,6 +713,27 @@ static void track_location(int i, const struct track *t, const char *disk,
     ipod_name(i, t, colon, cn, slash, sn);
 }
 
+/* True when the volume already carries an iTunesDB that this builder did
+ * not write. iTunes/libgpod write version 0x30 or later with a signature;
+ * this builder writes 0x0d. A Classic rejects the bare 0x0d file as "No
+ * Music", so a scheduled scan must leave the synced database alone unless
+ * the caller passes --force. */
+static int native_db(const char *disk)
+{
+    char path[1200];
+    unsigned char h[0x14];
+    FILE *f;
+    snprintf(path, sizeof path, "%s/iPod_Control/iTunes/iTunesDB", disk);
+    f = fopen(path, "rb");
+    if (!f) return 0;
+    size_t n = fread(h, 1, sizeof h, f);
+    fclose(f);
+    if (n < sizeof h || memcmp(h, "mhbd", 4)) return 0;
+    uint32_t v = (uint32_t)h[0x10] | (uint32_t)h[0x11] << 8 |
+                 (uint32_t)h[0x12] << 16 | (uint32_t)h[0x13] << 24;
+    return v >= 0x30u;
+}
+
 /* Write the database and the manifest atomically (temporary file + rename). */
 static int write_outputs(const char *disk, const char *manifest)
 {
@@ -845,6 +866,11 @@ int main(int argc, char **argv)
         int moved = ingest(drop, argv[first_root]);
         if (moved < 0) fprintf(stderr, "podium-library: cannot read %s\n", drop);
         else if (moved) printf("podium-library: %d files added from %s\n", moved, drop);
+    }
+
+    if (!force && native_db(disk)) {
+        printf("podium-library: preserved native iTunesDB (version >= 0x30)\n");
+        return 0;
     }
 
     for (i = first_root; i < argc; i++) sig_walk(argv[i], 0);

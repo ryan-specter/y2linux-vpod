@@ -1,5 +1,6 @@
 #!/bin/sh
-# podium-games - install, list and verify click-wheel game bundles on a vPod.
+# podium-games - install, list, verify, fetch, patch and restore click-wheel
+# game bundles on a vPod.
 #
 # The iPod finds a game by scanning a directory for Manifest.plist; there is no
 # iTunesDB row for games. A store download is one .ipg file, a zip archive; on
@@ -160,6 +161,17 @@ default_catalog() {
     die "no game catalog; run fetch or pass --catalog DIR"
 }
 
+# optional_catalog: set CATALOG when a cache or checkout exists. `status` uses
+# this so a plain game can be reported without a catalog; a missing catalog
+# means `no-payload`, not a usage failure.
+optional_catalog() {
+    [ -n "$CATALOG" ] && return 0
+    for d in /data/podium/games/clickwheel "$(dirname "$0")/../../games/clickwheel"; do
+        if [ -d "$d" ] && [ -f "$d/catalog.tsv" ]; then CATALOG=$d; return 0; fi
+    done
+    return 0
+}
+
 # default_ledger: keep the encrypted originals outside the game folders.
 default_ledger() {
     [ -n "$LEDGER" ] || LEDGER=$ROOT/.podium-games/ledger
@@ -216,6 +228,8 @@ patch_game() {
     guid=$(xml_value "$m" GUID)
     exe=$(xml_value "$m" ExecutablePath)
     [ -n "$guid" ] && [ -n "$exe" ] || return 0
+    check_guid "$guid"
+    check_exec_path "$exe"
     is_encrypted "$game" || return 0
     want=$(catalog_sha "$guid" "$exe")
     [ -n "$want" ] || { printf 'skip %s: no catalog payload\n' "$guid"; return 0; }
@@ -253,6 +267,8 @@ restore_one() {
     [ -f "$b/original.tsv" ] || return 0
     guid=$(cut -f1 "$b/original.tsv")
     exe=$(cut -f3 "$b/original.tsv")
+    check_guid "$guid"
+    check_exec_path "$exe"
     game=$(find_game "$guid")
     [ -n "$game" ] || { printf 'skip %s: game is not installed\n' "$guid"; return 0; }
     mkdir -p "$game/$(dirname "$exe")"
@@ -297,11 +313,17 @@ fetch_catalog() {
         guid=$(xml_value "$m" GUID)
         exe=$(xml_value "$m" ExecutablePath)
         [ -n "$guid" ] && [ -n "$exe" ] || continue
+        check_guid "$guid"
+        check_exec_path "$exe"
         want=$(catalog_sha "$guid" "$exe")
         [ -n "$want" ] || continue
-        fetch_row "$CATALOG_BASE/$guid/$exe" "$CATALOG/$guid/$exe"
-        got=$(sha256 "$CATALOG/$guid/$exe")
-        [ "$got" = "$want" ] || die "$guid payload digest $got does not match the catalog"
+        dest=$CATALOG/$guid/$exe
+        fetch_row "$CATALOG_BASE/$guid/$exe" "$dest"
+        got=$(sha256 "$dest")
+        if [ "$got" != "$want" ]; then
+            rm -f "$dest"
+            die "$guid payload digest $got does not match the catalog"
+        fi
         printf 'fetched %s\n' "$guid"
     done
 }
@@ -314,7 +336,9 @@ status_game() {
     name=$(manifest_name "$m")
     [ -n "$name" ] || name=$(basename "$1")
     if is_encrypted "$1"; then
-        if [ -n "$guid" ] && [ -n "$exe" ] && [ -n "$(catalog_sha "$guid" "$exe" 2>/dev/null)" ]; then
+        if [ -n "$guid" ] && [ -n "$exe" ] && [ -n "$CATALOG" ] && \
+           [ -f "$CATALOG/catalog.tsv" ] && \
+           [ -n "$(catalog_sha "$guid" "$exe" 2>/dev/null)" ]; then
             printf '%s\tencrypted\tready\n' "$name"
         else
             printf '%s\tencrypted\tno-payload\n' "$name"
@@ -322,6 +346,22 @@ status_game() {
     else
         printf '%s\tplain\t-\n' "$name"
     fi
+}
+
+# check_guid TEXT: die unless the GUID is one non-empty path component. A
+# catalog or ledger path is built from it, so a slash or `..` must never pass.
+check_guid() {
+    case "$1" in
+        ''|.|..|*/*|*\\*) die "unsafe GUID $1" ;;
+    esac
+}
+
+# check_exec_path PATH: die unless PATH is relative and stays in the bundle.
+# This is the same rule install uses, applied to every command that writes.
+check_exec_path() {
+    case "$1" in
+        ''|/*|*\\*|../*|*/../*|*/..|.) die "unsafe ExecutablePath $1" ;;
+    esac
 }
 
 # safe_id TEXT: turn a GUID or a game name into one FAT-safe directory name.
@@ -466,12 +506,11 @@ install_one() {
     name=$(manifest_name "$manifest")
     [ -n "$name" ] || name=$(basename "$src" .ipg)
     guid=$(xml_value "$manifest" GUID)
+    [ -z "$guid" ] || check_guid "$guid"
     id=$(safe_id "${guid:-$name}")
     exe=$(xml_value "$manifest" ExecutablePath)
     [ -n "$exe" ] || die "$name has no ExecutablePath"
-    case "$exe" in
-        /*|../*|*/../*|*/..) die "$name has an unsafe ExecutablePath $exe" ;;
-    esac
+    check_exec_path "$exe"
     [ -f "$tmp/bundle/$exe" ] || die "$name is missing its executable $exe"
     enc=no
     if is_encrypted "$tmp/bundle"; then enc=yes; fi
@@ -528,10 +567,17 @@ check_game() {
     # the directory name is enough to report it, so a missing title is not a
     # verification failure.
     [ -n "$name" ] || name=$(basename "$1")
+    guid=$(xml_value "$m" GUID)
+    if [ -n "$guid" ]; then
+        case "$guid" in
+            ''|.|..|*/*|*\\*)
+                echo "bad  $name: unsafe GUID $guid"; FAILED=1; return ;;
+        esac
+    fi
     exe=$(xml_value "$m" ExecutablePath)
     [ -n "$exe" ] || { echo "bad  $name: Manifest.plist has no ExecutablePath"; FAILED=1; return; }
     case "$exe" in
-        /*|../*|*/../*|*/..)
+        /*|*\\*|../*|*/../*|*/..|.)
             echo "bad  $name: unsafe ExecutablePath $exe"; FAILED=1; return ;;
     esac
     [ -f "$1/$exe" ] || { echo "bad  $name: executable $exe is missing"; FAILED=1; return; }
@@ -617,7 +663,7 @@ main() {
             fetch_catalog
             ;;
         status)
-            default_catalog
+            optional_catalog
             each_manifest status_game
             ;;
         *)

@@ -63,6 +63,14 @@ guest_running() {
     return 1
 }
 
+# Modification time of one file, or "missing". GNU stat first (the player);
+# BSD stat on a developer Mac has no -c. The marker only has to differ after
+# a write, so seconds are enough on the fallback.
+file_mtime() {
+    [ -e "$1" ] || { echo missing; return; }
+    stat -c %y "$1" 2>/dev/null || stat -f '%m' "$1" 2>/dev/null || echo missing
+}
+
 # Take the single writer lock. A watcher and a menu action must never rebuild
 # the same database at once. The lock is a directory, atomic on FAT/ext4.
 take_lock() {
@@ -157,7 +165,7 @@ sync_one() {
     import_drop "$mount"
     backup_db "$mount"
     db="$mount/iPod_Control/iTunes/iTunesDB"
-    db_before=$(stat -c %y "$db" 2>/dev/null || echo missing)
+    db_before=$(file_mtime "$db")
     force=
     [ -s "$db" ] || force=--force
     log "scanning $mount"
@@ -167,7 +175,7 @@ sync_one() {
     if "$TOOL" $force --in-place --views "$VIEWS" --state "$STATE" \
         "$mount" "$MANIFEST" \
         "$mount/Music" "$mount/Audiobooks" "$mount/iPod_Control/Music" >> "$LOG" 2>&1; then
-        db_after=$(stat -c %y "$db" 2>/dev/null || echo missing)
+        db_after=$(file_mtime "$db")
         if [ -n "$import_had" ] || [ "$db_before" != "$db_after" ]; then
             : > "$SYNC_STAMP" 2>/dev/null || :
         fi
