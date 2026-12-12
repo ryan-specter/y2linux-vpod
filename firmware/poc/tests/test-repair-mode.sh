@@ -17,6 +17,8 @@ cp "$poc/podium-flags" "$root/usr/bin/podium-flags"
 chmod 755 "$root/usr/bin/podium-flags"
 cp "$poc/iridium-repair" "$root/usr/bin/iridium-repair"
 chmod 755 "$root/usr/bin/iridium-repair"
+printf 'old deployed front end\n' > "$root/usr/bin/podium-emulator"
+chmod 755 "$root/usr/bin/podium-emulator"
 
 # A stat that rejects the GNU form makes mode_octal take the ls path.
 mkdir -p "$tmp/no-gnu-stat"
@@ -50,6 +52,35 @@ if ! run_repair_busybox check --quiet; then
     exit 1
 fi
 
+# A deployment without a snapshot is drift: the overlay build returns. The
+# deploy path must snapshot after it copies a new binary.
+printf 'fixed deployed front end\n' > "$root/usr/bin/podium-emulator"
+chmod 755 "$root/usr/bin/podium-emulator"
+if run_repair check --quiet; then
+    echo "FAIL: an unsnapshotted front end passed check" >&2
+    exit 1
+fi
+run_repair repair >/dev/null 2>&1 ||
+    { echo "FAIL: repair failed after a deployment" >&2; exit 1; }
+[ "$(cat "$root/usr/bin/podium-emulator")" = "old deployed front end" ] ||
+    { echo "FAIL: repair did not restore the snapshot front end" >&2; exit 1; }
+
+# After the deploy snapshots it, the fixed build is the one repaired against.
+printf 'fixed deployed front end\n' > "$root/usr/bin/podium-emulator"
+chmod 755 "$root/usr/bin/podium-emulator"
+run_repair snapshot >/dev/null 2>&1 ||
+    { echo "FAIL: snapshot after deployment failed" >&2; exit 1; }
+if ! run_repair check --quiet; then
+    echo "FAIL: the deployed build still reports drift" >&2
+    exit 1
+fi
+printf 'stale rootfs build\n' > "$root/usr/bin/podium-emulator"
+chmod 755 "$root/usr/bin/podium-emulator"
+run_repair repair >/dev/null 2>&1 ||
+    { echo "FAIL: repair failed against a stale front end" >&2; exit 1; }
+[ "$(cat "$root/usr/bin/podium-emulator")" = "fixed deployed front end" ] ||
+    { echo "FAIL: repair did not restore the snapshotted fixed build" >&2; exit 1; }
+
 chmod 644 "$root/usr/bin/podium-flags"
 if run_repair check --quiet; then
     echo "FAIL: a non-executable podium-flags passed check" >&2
@@ -63,7 +94,7 @@ fi
 run_repair repair >/dev/null 2>&1 ||
     { echo "FAIL: repair failed" >&2; exit 1; }
 
-[ "$(stat -c '%a' "$root/usr/bin/podium-flags")" = "755" ] ||
+[ "$(ls -ld "$root/usr/bin/podium-flags" | cut -c2-10)" = "rwxr-xr-x" ] ||
     { echo "FAIL: repair did not restore mode 755" >&2; exit 1; }
 if ! run_repair check --quiet; then
     echo "FAIL: the restored file still reports drift" >&2
