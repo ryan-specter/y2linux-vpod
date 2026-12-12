@@ -97,7 +97,7 @@ mkdir -p "$root/firmware/.cache/poc"
         disk_extent.c dock.c dram_backing.c frameout.c hle.c hostprof.c \
         image_patch.c interp.c jit.c machine.c main.c media.c privtrap.c \
         pv.c rb_root.c s5l8702.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c vcpu.c vdisk.c video.c \
-        "$root"/nugget-y1-main/video/faad_objs/*.o \
+        "$root"/firmware/runner/faad/*.o \
         -lpthread -lm -Wl,-Ttext-segment=0x30000000 -Wl,-z,noseparate-code \
         -o "$root/firmware/.cache/poc/runner-y2") || die "the runner failed to build"
 "$STRIP" "$root/firmware/.cache/poc/runner-y2"

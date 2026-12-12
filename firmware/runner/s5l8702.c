@@ -4976,9 +4976,8 @@ static unsigned mpeg_frame_samples(const uint8_t *h, uint32_t len) {
 }
 
 /* AAC-LC is the other codec the Classic sends to its DSP. FAAD2 is linked from
- * nugget-y1-main/video/faad_objs (ARM, no runtime decoder library). The guest
- * sends raw access units, so the decoder is configured from the I2S rate and
- * stereo channel count; ADTS frames are accepted too. */
+ * firmware/runner/faad (ARM, no runtime decoder library). The guest sends raw
+ * access units; the decoder is configured from the I2S rate and stereo. */
 #ifdef __arm__
 typedef void *aac_handle;
 typedef struct {
@@ -4993,10 +4992,10 @@ typedef struct {
 } aac_info;
 extern aac_handle NeAACDecOpen(void);
 extern char NeAACDecInit2(aac_handle, unsigned char *, unsigned long, unsigned long *, unsigned char *);
-extern char NeAACDecInit(aac_handle, unsigned char *, unsigned long, unsigned long *, unsigned char *);
+extern void NeAACDecPostSeekReset(aac_handle, long);
 extern void *NeAACDecDecode(aac_handle, aac_info *, unsigned char *, unsigned long);
 static aac_handle g_aac;
-static unsigned g_aac_rate, g_aac_mode;
+static unsigned g_aac_rate;
 static int g_aac_ready, g_aac_logged;
 
 static unsigned aac_asc(unsigned rate, unsigned char *asc) {
@@ -5023,31 +5022,25 @@ static unsigned aac_asc(unsigned rate, unsigned char *asc) {
 }
 
 static void aac_reset(void) {
+    if (g_aac && g_aac_ready) NeAACDecPostSeekReset(g_aac, 0);
     g_aac_ready = 0;
     g_aac_logged = 0;
     g_aac_rate = 0;
-    g_aac_mode = 0;
 }
 
 static unsigned aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
                            unsigned max, int *channels) {
     unsigned rate = s5l.i2s_bytes_per_sec / 4u;
-    int adts = n >= 7u && in[0] == 0xffu && (in[1] & 0xf6u) == 0xf0u;
     if (rate < 8000u || rate > 96000u) rate = 44100u;
     if (!g_aac) g_aac = NeAACDecOpen();
     if (!g_aac) return 0;
-    if (!g_aac_ready || g_aac_rate != rate || g_aac_mode != (unsigned)adts) {
+    if (!g_aac_ready || g_aac_rate != rate) {
         unsigned char asc[2];
         unsigned long sr = 0;
         unsigned char ch = 0;
         aac_asc(rate, asc);
-        if (adts) {
-            if (NeAACDecInit(g_aac, (unsigned char *)in, n, &sr, &ch) != 0) return 0;
-        } else if (NeAACDecInit2(g_aac, asc, 2u, &sr, &ch) != 0) {
-            return 0;
-        }
+        if (NeAACDecInit2(g_aac, asc, 2u, &sr, &ch) != 0) return 0;
         g_aac_rate = rate;
-        g_aac_mode = (unsigned)adts;
         g_aac_ready = 1;
     }
     union { aac_info i; unsigned char pad[512]; } info;
