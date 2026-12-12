@@ -1,3 +1,8 @@
+/* Derived from the native runner of retailos-y1, Copyright (c) spirk0,
+ * licensed under the GNU General Public License version 2
+ * (licenses/GPL-2.0.txt). Modified for vPod since 2026-12-01; each change
+ * and its date are in this repository's history. Third-party notices:
+ * licenses/THIRD-PARTY.md. */
 /* The PP502x GPIO ports A-L and their interrupts.
  *
  * Twelve 8-bit ports in three groups of four (A-D, E-H, I-L), 0x80 bytes

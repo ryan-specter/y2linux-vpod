@@ -96,6 +96,18 @@
  * own memory, so without this side of the bus nothing is ever delivered. */
 static void (*dma_op)(uint32_t addr, uint8_t *buf, uint32_t len, int to_guest);
 
+/* A computer on the real cable (dwc2_set_bridge) and the core's interrupt
+ * output (dwc2_set_irq). Both live outside the register file so a core reset,
+ * which the guest does several times per boot, does not unplug them. */
+static int (*bridge_fn)(int ev, unsigned ep, uint32_t arg);
+static void (*irq_fn)(int level);
+
+/* Tell the bridge what the guest just did; 1 when it took the event over. */
+static int bridge_ev(int ev, unsigned ep, uint32_t arg)
+{
+    return bridge_fn ? bridge_fn(ev, ep, arg) : 0;
+}
+
 static struct {
     uint32_t core[0x900 / 4];          /* 0x000..0x8ff, plain register file */
     uint32_t pcgcctl;
@@ -117,6 +129,9 @@ static struct {
      * one packet per armed transfer as IN tokens arrive, so a transfer larger
      * than one packet must not have its DIEPTSIZ rewritten to a single packet. */
     unsigned tx_off[DWC2_EP_MAX];
+    /* Bytes the bridge has put into the OUT transfer armed on each endpoint,
+     * so a host transfer delivered in parts lands after the earlier part. */
+    unsigned out_off[DWC2_EP_MAX];
     int configured, claimed, connected, address, stalled;
     int host_present;              /* a host is on the port (cable plugged) */
     uint32_t last_setup_dma;       /* where the last setup packet landed */
@@ -125,6 +140,15 @@ static struct {
 } d;
 
 static void set_int(uint32_t bit) { d.core[R_GINTSTS / 4] |= bit; }
+
+/* Drive the interrupt output from the presented status (dwc2_irq_pending). */
+static void irq_sync(void)
+{
+    /* Only while a computer is on the port: with no cable this core raises
+     * nothing a real one would, and the guest's boot must stay as measured. */
+    if (irq_fn && d.host_present)
+        irq_fn(dwc2_irq_pending() != 0);
+}
 
 /* VPOD_USB_REG_TRACE=1 prints the device-side writes that decide whether the
  * port is up -- the address, the soft disconnect, the core reset and endpoint
@@ -175,8 +199,10 @@ static void pkt_push(uint8_t ep, uint8_t pid, uint8_t psts, const uint8_t *data,
                      unsigned len)
 {
     struct pkt *p;
-    if (dma_take_out(ep, psts, data, len))
+    if (dma_take_out(ep, psts, data, len)) {
+        irq_sync();
         return;                          /* the core wrote it into guest memory */
+    }
     /* A packet the endpoint cannot take is answered with a NAK, not parked in
      * the receive FIFO, when the driver uses the core's internal DMA: such a
      * driver never reads GRXSTSP, so a parked packet raises RXFLVL for ever and
@@ -195,6 +221,7 @@ static void pkt_push(uint8_t ep, uint8_t pid, uint8_t psts, const uint8_t *data,
         memcpy(p->data, data, len);
     d.rx_tail = (d.rx_tail + 1) % 16;
     set_int(GINT_RXFLVL);
+    irq_sync();
     if (psts == PKTSTS_OUT_DATA || psts == PKTSTS_OUT_DONE) {
         /* The packet reached the endpoint's FIFO: that is its transfer-complete,
          * which is what a driver that enabled the endpoint is waiting for. */
@@ -325,11 +352,18 @@ static int mem_write(uint32_t off, uint32_t val, int size)
              * does) leaves the guest's stack waiting for a reset event that
              * never arrives, and nothing is ever answered on the bus. */
             int connected = d.connected, claimed = d.claimed;
+            int present = d.host_present;
 
             dwc2_reset();
             d.connected = connected;
             d.claimed = claimed;
-            d.host_present = 1;
+            /* The cable is not core state either: VBUS (B-session valid,
+             * GOTGCTL bit 19) is the PHY's comparator and survives the reset.
+             * Forcing "present" here would drive the interrupt line on a
+             * player with no cable at all (irq_sync). */
+            d.host_present = present;
+            if (present)
+                d.core[R_GOTGCTL / 4] |= 0x00080000u;
             if (connected)
                 set_int(GINT_USBRST | GINT_ENUMDNE);
             return 1;
@@ -348,6 +382,8 @@ static int mem_write(uint32_t off, uint32_t val, int size)
     case R_GINTSTS:
     case R_GOTGINT:
         d.core[off / 4] &= ~val;         /* write one to clear */
+        if (off == R_GINTSTS)
+            bridge_ev(DWC2_EV_ACK, 0, val);
         return 1;
     case R_GRXSTSR:
     case R_GRXSTSP:
@@ -373,6 +409,9 @@ static int mem_write(uint32_t off, uint32_t val, int size)
              * SETUP delivered into a buffer the next re-init retired). */
             d.core[R_GOTGCTL / 4] |= 0x00080000u;   /* B-session: VBUS, we are the peripheral */
         }
+        /* The pull-up is what a computer sees: soft disconnect (bit 1) clear
+         * means the device is on the bus. */
+        bridge_ev(DWC2_EV_RUN, 0, !(val & 0x2));
         return 1;
     }
     case R_DCFG:
@@ -413,7 +452,11 @@ static int mem_write(uint32_t off, uint32_t val, int size)
         if (which == EP_INT) {
             d.iep[ep][EPI_INT] &= ~val;        /* write one to clear */
         } else {
+            uint32_t was = d.iep[ep][which / 4];
+
             d.iep[ep][which / 4] = val;
+            if (which == EP_CTL && ((was ^ val) & EPCTL_STALL))
+                bridge_ev(DWC2_EV_STALL, ep, 2u | ((val & EPCTL_STALL) != 0));
             /* The endpoint is enabled only once this write has landed, and it
              * is the enabled state the core acts on: the DMA read of the
              * buffer the driver named happens here, after the store, or the
@@ -425,7 +468,10 @@ static int mem_write(uint32_t off, uint32_t val, int size)
                     fprintf(stderr, "xfer: ep%d IN armed, %u bytes, dma 0x%08x\n",
                             (int)ep, d.iep[ep][EPI_TSIZ] & 0x7ffffu,
                             d.iep[ep][EPI_DMA]);
-                dma_fill_in(ep);
+                /* With a computer on the cable the bridge sends the whole
+                 * transfer itself and completes it when the computer took it. */
+                if (!bridge_ev(DWC2_EV_IN_ARM, ep, 0))
+                    dma_fill_in(ep);
             }
         }
         return 1;
@@ -451,8 +497,18 @@ static int mem_write(uint32_t off, uint32_t val, int size)
             if (val & EPINT_SETUP)
                 d.setups_acked++;
             d.oep[ep][EPI_INT] &= ~val;
-        } else
+        } else {
+            uint32_t was = d.oep[ep][which / 4];
+
             d.oep[ep][which / 4] = val;
+            if (which == EP_CTL && ((was ^ val) & EPCTL_STALL))
+                bridge_ev(DWC2_EV_STALL, ep, (val & EPCTL_STALL) != 0);
+            /* A new receive buffer: the bridge's bytes land from its start. */
+            if (which == EP_CTL && (val & EPCTL_EPENA)) {
+                d.out_off[ep] = 0;
+                bridge_ev(DWC2_EV_OUT_ARM, ep, 0);
+            }
+        }
         return 1;
     }
     if (off >= FIFO_BASE) {
@@ -488,7 +544,12 @@ int dwc2_mem_write(uint32_t off, uint32_t val, int size)
     if (reg_trace() >= 2)
         fprintf(stderr, "usb acc: wr 0x%03x <- 0x%08x from pc 0x%08x\n",
                 off, val, dev_access_pc());
-    return mem_write(off, val, size);
+    {
+        int ok = mem_write(off, val, size);
+
+        irq_sync();                      /* the write may have cleared the last cause */
+        return ok;
+    }
 }
 
 /* Power-on state: the core's reset values, no device on the bus. */
@@ -920,6 +981,7 @@ void dwc2_host_bus_reset(void)
      * takes a path this device cannot be on. The Classic's port is full speed. */
     d.core[R_DSTS / 4] = (d.core[R_DSTS / 4] & ~0x6u) | 0x2u;
     set_int(GINT_USBRST | GINT_ENUMDNE);
+    irq_sync();
 }
 
 void dwc2_host_connect(int on)
@@ -1108,4 +1170,125 @@ int dwc2_host_bulk_in(uint8_t ep, uint8_t *buf, uint32_t cap, uint32_t *got)
     }
     dwc2_device_service();      /* the IN token pulls the next packet */
     return (int)n;
+}
+
+/* --- the bridge's side of the core (usb_bridge_dwc2.c) --- */
+
+void dwc2_set_bridge(int (*fn)(int ev, unsigned ep, uint32_t arg)) { bridge_fn = fn; }
+void dwc2_set_irq(void (*fn)(int level)) { irq_fn = fn; }
+
+/* A computer's cable powers the port: the core reports a valid B-session.
+ * No bus event is raised here; the computer resets the bus once the guest's
+ * pull-up is on, through dwc2_host_bus_reset(). On the way out the line is
+ * dropped, because irq_sync() stops driving it without a host. */
+void dwc2_bridge_vbus(int on)
+{
+    d.host_present = on;
+    if (on)
+        d.core[R_GOTGCTL / 4] |= 0x00080000u;
+    else
+        d.core[R_GOTGCTL / 4] &= ~0x00080000u;
+    if (!on && irq_fn)
+        irq_fn(0);
+    irq_sync();
+}
+
+int dwc2_bridge_setup_ready(void)
+{
+    return dma_enabled() && d.oep[0][EPI_DMA] != 0 &&
+           !(d.core[R_GINTSTS / 4] & d.core[R_GINTMSK / 4] &
+             (GINT_USBRST | GINT_ENUMDNE));
+}
+
+/* DIEPTSIZ0/DOEPTSIZ0 carry a 7-bit transfer size; the other endpoints 19. */
+static uint32_t xfer_mask(unsigned ep) { return ep ? 0x7ffffu : 0x7fu; }
+
+/* The packet size an endpoint was programmed with: DxEPCTL0 bits 1:0 encode
+ * 64/32/16/8 on the control endpoint, bits 10:0 hold it on the others. */
+static uint32_t ep_mps(unsigned ep, int in)
+{
+    uint32_t ctl = in ? d.iep[ep][EPI_CTL] : d.oep[ep][EPI_CTL];
+
+    if (!ep)
+        return 64u >> (ctl & 3u);
+    return (ctl & 0x7ffu) ? (ctl & 0x7ffu) : 64u;
+}
+
+unsigned dwc2_bridge_ep0_mps(void) { return ep_mps(0, 1); }
+
+/* -1 when the guest's driver runs the core without internal DMA: its data is
+ * then in the FIFO windows, which only the model's own host path serves. */
+int dwc2_bridge_in_take(unsigned ep, uint8_t **out)
+{
+    uint32_t n;
+
+    *out = NULL;
+    if (ep >= DWC2_EP_MAX || !dma_enabled())
+        return -1;
+    n = d.iep[ep][EPI_TSIZ] & xfer_mask(ep);
+    if (n) {
+        *out = malloc(n);
+        if (!*out)
+            return -1;
+        dma_op(d.iep[ep][EPI_DMA], *out, n, 0);
+    }
+    return (int)n;
+}
+
+void dwc2_bridge_in_done(unsigned ep)
+{
+    if (ep >= DWC2_EP_MAX)
+        return;
+    /* XferSize and PktCnt (bits 28:19) both reach zero: the transfer is spent. */
+    d.iep[ep][EPI_TSIZ] &= ~(xfer_mask(ep) | (0x3ffu << 19));
+    d.iep[ep][EPI_INT] |= EPINT_XFERCOMP;
+    d.iep[ep][EPI_CTL] &= ~EPCTL_EPENA;
+    d.tx_len[ep] = 0;
+    set_int(GINT_IEPINT);
+    irq_sync();
+}
+
+uint32_t dwc2_bridge_out_room(unsigned ep)
+{
+    if (ep >= DWC2_EP_MAX || !(d.oep[ep][EPI_CTL] & EPCTL_EPENA))
+        return 0;
+    return d.oep[ep][EPI_TSIZ] & xfer_mask(ep);
+}
+
+uint32_t dwc2_bridge_out_put(unsigned ep, const uint8_t *data, uint32_t len,
+                             int last, int *done)
+{
+    uint32_t tsiz, room, n, pkts, mps, used;
+
+    *done = 0;
+    if (ep >= DWC2_EP_MAX || !dma_enabled() || !d.oep[ep][EPI_DMA] ||
+        !(d.oep[ep][EPI_CTL] & EPCTL_EPENA))
+        return 0;
+    tsiz = d.oep[ep][EPI_TSIZ];
+    room = tsiz & xfer_mask(ep);
+    n = len < room ? len : room;
+    /* After what earlier parts of the same transfer already wrote: the core's
+     * DMA moves on through the buffer as packets land. */
+    if (n)
+        dma_op(d.oep[ep][EPI_DMA] + d.out_off[ep], (uint8_t *)data, n, 1);
+    d.out_off[ep] += n;
+    room -= n;
+    /* The packet count falls by the packets those bytes took (a zero-length
+     * packet is one), exactly as the size falls by the bytes. */
+    mps = ep_mps(ep, 0);
+    used = n ? (n + mps - 1) / mps : 1u;
+    pkts = (tsiz >> 19) & 0x3ffu;
+    pkts = pkts > used ? pkts - used : 0;
+    /* A transfer ends when its buffer is full or the computer's transfer ended
+     * short; a driver that reads the size left then knows what arrived. */
+    if (!room || (last && n == len)) {
+        *done = 1;
+        if (!room)
+            pkts = 0;
+        d.oep[ep][EPI_INT] |= EPINT_XFERCOMP;
+        set_int(GINT_OEPINT);
+    }
+    d.oep[ep][EPI_TSIZ] = (tsiz & ~(xfer_mask(ep) | (0x3ffu << 19))) | (pkts << 19) | room;
+    irq_sync();
+    return n;
 }

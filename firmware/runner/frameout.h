@@ -1,3 +1,8 @@
+/* Derived from the native runner of retailos-y1, Copyright (c) spirk0,
+ * licensed under the GNU General Public License version 2
+ * (licenses/GPL-2.0.txt). Modified for vPod since 2026-12-01; each change
+ * and its date are in this repository's history. Third-party notices:
+ * licenses/THIRD-PARTY.md. */
 /* The frame stream to the app: each present of the guest, at once, through
  * the named pipe frames.fifo in RUNNER_TMP. See frameout.c. */
 #ifndef FRAMEOUT_H
@@ -24,6 +29,7 @@ void frameout_poll(void);
 #define FRAMEOUT_EVENT_VOLUME 2             /* value: left | right << 16, attenuation in cB, 0xffff = mute */
 #define FRAMEOUT_EVENT_BACKLIGHT 3          /* value: 0 = dark, 1-32 = the brightness level */
 #define FRAMEOUT_EVENT_RADIO 4              /* value: the radio menu page the guest asked for (pv call 0x100) */
+#define FRAMEOUT_EVENT_AUDIO_RATE 5         /* value: the I2S sample rate in Hz (8000..96000) */
 void frameout_event(uint32_t kind, uint32_t value);
 
 /* A state for the app (volume, backlight): an event now, and the last

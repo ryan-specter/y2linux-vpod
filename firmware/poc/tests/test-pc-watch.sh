@@ -18,7 +18,7 @@ echo "test-pc-watch: building the production machine for this host"
     dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c \
     dev_ide.c dev_soc.c dev_usb.c disk_extent.c dock.c dram_backing.c frameout.c hle.c \
     hostprof.c image_patch.c interp.c jit.c machine.c main.c media.c privtrap.c pv.c rb_root.c \
-    s5l8702.c usb_bridge.c usb_classic.c vcpu.c vdisk.c video.c -lpthread -o "$tmp/runner" ) \
+    s5l8702.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c vcpu.c vdisk.c video.c -lpthread -o "$tmp/runner" ) \
     >"$tmp/build.log" 2>&1 || { tail -5 "$tmp/build.log"; echo "FAIL: build"; exit 1; }
 
 run() { VPOD_MACHINE=classic VPOD_CLASSIC_RAM_MB=64 VPOD_MAX_INSNS=6000000 \

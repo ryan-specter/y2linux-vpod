@@ -87,6 +87,32 @@ int usb_bridge_remap_config(uint8_t *cfg, uint32_t cfg_len,
                             struct usb_bridge_ep_map *map_out, int max_map,
                             int high_speed);
 
+/* The device controller the bridge hands the computer's traffic to. Every call
+ * comes from usb_bridge_poll() on the guest's own thread:
+ *   connect(1)  the port is the guest's and a cable powers it (B-session valid);
+ *   disconnect  the cable or the bridge went away: end the session;
+ *   reset       the computer reset the bus;
+ *   setup       a control request (`data`/`len` = an OUT data stage; `local`
+ *               = the bridge's own request, whose answer is not forwarded);
+ *   ep_done     a bulk/interrupt transfer finished on the computer's side
+ *               (IN: `len` bytes sent; OUT: `data`, `len` received);
+ *   connected   1 between connect(1) and disconnect().
+ * The default is the iPod Video's ARC controller (dev_arc.c); a machine with
+ * another core installs its own with usb_bridge_set_controller() before the
+ * guest runs. The bridge's answer API above is the same for every core. */
+struct usb_bridge_controller {
+    void (*connect)(int on);
+    void (*disconnect)(void);
+    void (*reset)(void);
+    void (*setup)(const uint8_t setup[8], const uint8_t *data, uint32_t len, int local);
+    void (*ep_done)(int ep, int in, const uint8_t *data, uint32_t len);
+    int  (*connected)(void);
+};
+void usb_bridge_set_controller(const struct usb_bridge_controller *c);
+
+/* The iPod Classic's DWC2 core behind the bridge (usb_bridge_dwc2.c). */
+void usb_bridge_dwc2_install(void);
+
 /* The controller model (dev_arc.c), called by usb_bridge_poll: */
 void arc_reset_state(void);
 void arc_connect(int on);

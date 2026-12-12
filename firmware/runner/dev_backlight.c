@@ -1,3 +1,8 @@
+/* Derived from the native runner of retailos-y1, Copyright (c) spirk0,
+ * licensed under the GNU General Public License version 2
+ * (licenses/GPL-2.0.txt). Modified for vPod since 2026-12-01; each change
+ * and its date are in this repository's history. Third-party notices:
+ * licenses/THIRD-PARTY.md. */
 /* The backlight of the iPod 5G/5.5G LCD, from the firmware's pins.
  *
  * Traced on retailOS 1.3 (MMIO_TRACE) and the same as Rockbox

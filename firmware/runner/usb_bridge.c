@@ -189,6 +189,13 @@ static int g_host_lifts_halt[16][2];
  * one fact that separates "the guest refused the page" from "the answer was
  * lost on the way". */
 static int g_evpd_page = -1;
+/* The SCSI opcode and tag of the last command block the computer sent, or -1
+ * before the first one.  Set and read on the guest thread only.  A failed CSW
+ * is logged with them, and the guest's answers to REQUEST SENSE and READ
+ * CAPACITY are decoded by them: "status 1" alone does not say which command
+ * the guest refused, nor why. */
+static int g_cbw_op = -1;
+static uint32_t g_cbw_tag;
 
 
 static int g_wake_fd = -1;              /* eventfd: an event is queued for the guest */
@@ -232,6 +239,14 @@ static void spawn(pthread_t *t, void *(*fn)(void *), void *arg) {
 }
 
 /* ---- bridge state ---- */
+/* The guest's device controller (see usb_bridge.h): the iPod Video's ARC core
+ * unless the machine installed another before its guest ran. */
+static const struct usb_bridge_controller g_arc = {
+    arc_connect, arc_disconnect, arc_reset, arc_setup, arc_ep_done, arc_connected,
+};
+static const struct usb_bridge_controller *g_ctl = &g_arc;
+void usb_bridge_set_controller(const struct usb_bridge_controller *c) { g_ctl = c ? c : &g_arc; }
+
 static int g_fd = -1, g_running;
 static int g_bus;                   /* RUN issued: pull-up is on the bus */
 static int g_guest_run;             /* guest USBCMD.RUN */
@@ -1516,7 +1531,7 @@ static void bridge_start(void) {
      * lifts without moving it): no menu changes, and the
      * firmware wakes fully and starts its USB driver. */
     g_touch = 1;
-    arc_connect(1);
+    g_ctl->connect(1);
     usb_bridge_log("the guest's USB controller is on %s (%s speed); cable in, waiting for the guest's driver",
                    UDC_DEVICE, init.speed == USB_SPEED_FULL ? "full" : "high");
     if (g_guest_run) bridge_connect();
@@ -1733,7 +1748,7 @@ void usb_bridge_poll(void) {
          * left both on screen for as long as the guest kept RUN. */
         if (g_fd >= 0 && !usb_bridge_cable()) {
             usb_bridge_log("the cable is out; disconnecting the guest's USB");
-            arc_disconnect();
+            g_ctl->disconnect();
             bridge_stop();
             return;
         }
@@ -1754,7 +1769,7 @@ void usb_bridge_poll(void) {
             usb_bridge_log("guest cleared USBCMD.RUN (eject); stopping bridge");
             want = 0;
         }
-        if (!want && g_fd >= 0) { arc_disconnect(); bridge_stop(); }
+        if (!want && g_fd >= 0) { g_ctl->disconnect(); bridge_stop(); }
         /* The guest wants the port but RUN was refused (the platform's
          * gadget still held the controller): retry on this same 250 ms
          * tick, so a stale platform rebind cannot leave the guest off the
@@ -1776,8 +1791,8 @@ void usb_bridge_poll(void) {
         pthread_mutex_unlock(&g_lock);
         if (!e) break;
         switch (e->type) {
-        case EV_CONNECT: usb_bridge_log("to guest: connect"); arc_connect(1); break;
-        case EV_RESET: usb_bridge_log("to guest: bus reset"); memset(g_host_lifts_halt, 0, sizeof g_host_lifts_halt); if (!arc_connected()) arc_connect(1); arc_reset(); break;
+        case EV_CONNECT: usb_bridge_log("to guest: connect"); g_ctl->connect(1); break;
+        case EV_RESET: usb_bridge_log("to guest: bus reset"); memset(g_host_lifts_halt, 0, sizeof g_host_lifts_halt); if (!g_ctl->connected()) g_ctl->connect(1); g_ctl->reset(); break;
         /* The computer stopped driving the port (its probe gave up, a
          * charger's brief probe ended): that is not the cable coming out.
          * The cable still powers the port, so the B-session stays valid and
@@ -1788,21 +1803,25 @@ void usb_bridge_poll(void) {
          * session (bridge_stop, below). */
         case EV_SETUP:
             usb_bridge_log("to guest: setup %02x %02x%s", e->setup[0], e->setup[1], !e->local ? "" : e->setup[1] == USB_REQ_SET_ADDRESS ? " (own SET_ADDRESS)" : " (own, for the computer's halt clear)");
-            arc_setup(e->setup, e->data, e->len, e->local);
+            g_ctl->setup(e->setup, e->data, e->len, e->local);
             break;
         case EV_EP_DONE:
             /* A Bulk-Only command block is exactly 31 bytes and starts
              * "USBC".  Log the small part of it that says what the computer
              * asked for: the opcode, LBA and block count of READ(10) are the
              * difference between a working mount and a CSW status that only
-             * names a residue.  The CDB starts at byte 15. */
-            if (!e->in && e->ep == 1 && e->len == 31 && e->data &&
+             * names a residue.  The CDB starts at byte 15.  Any bulk OUT
+             * endpoint can carry it: the Video's guest uses endpoint 1 and
+             * the Classic's endpoint 2, so the test is the block itself. */
+            if (!e->in && e->len == 31 && e->data &&
                 !memcmp(e->data, "USBC", 4)) {
                 lat_event(0);
                 uint32_t xfer = (uint32_t)e->data[8] | ((uint32_t)e->data[9] << 8) |
                                 ((uint32_t)e->data[10] << 16) | ((uint32_t)e->data[11] << 24);
                 unsigned op = e->data[15];
                 g_evpd_page = -1;   /* a new command ends the last one's page */
+                g_cbw_op = (int)op;
+                memcpy(&g_cbw_tag, e->data + 4, 4);
                 if (op == 0x28 || op == 0x2a || op == 0xa8) {
                     uint32_t lba = ((uint32_t)e->data[17] << 24) |
                                    ((uint32_t)e->data[18] << 16) |
@@ -1829,7 +1848,7 @@ void usb_bridge_poll(void) {
                                    op, xfer, e->data[4], e->data[5], e->data[6], e->data[7]);
                 }
             }
-            arc_ep_done(e->ep, e->in, e->data, e->len);
+            g_ctl->ep_done(e->ep, e->in, e->data, e->len);
             break;
         case EV_DISCONNECT:
             /* The computer stopped driving the port, not the cable leaving:
@@ -1837,7 +1856,7 @@ void usb_bridge_poll(void) {
              * valid, so the retail driver does not re-run its cable-out
              * workaround, which never clears the read-only B-session-end bit
              * and so spins without answering the next setup. */
-            if (g_fd < 0) arc_disconnect();
+            if (g_fd < 0) g_ctl->disconnect();
             break;
         }
         free(e->data);
@@ -1971,9 +1990,39 @@ void usb_bridge_ep_write(int ep, uint8_t *data, uint32_t len,
     if (is_csw && data[12]) {
         uint32_t residue = (uint32_t)data[8] | ((uint32_t)data[9] << 8) |
                            ((uint32_t)data[10] << 16) | ((uint32_t)data[11] << 24);
-        usb_bridge_log("SCSI CSW status %u, residue %u: the guest refused the command",
-                       data[12], residue);
+        uint32_t tag;
+
+        /* The tag says whether this status answers the command the bridge
+         * last delivered (Bulk-Only pairs them one to one) or is left over
+         * from an earlier one, which is a transport fault, not a refusal. */
+        memcpy(&tag, data + 4, 4);
+        usb_bridge_log("SCSI CSW status %u, residue %u: the guest refused command 0x%02x%s",
+                       data[12], residue, g_cbw_op < 0 ? 0u : (unsigned)g_cbw_op,
+                       g_cbw_op < 0 ? " (no command block seen)" :
+                       tag == g_cbw_tag ? "" : " (tag does not match it)");
     }
+    /* The two answers that explain a refusal and a disk's size, decoded from
+     * the guest's own data stage: REQUEST SENSE (0x03) gives the sense key,
+     * ASC and ASCQ in fixed format (bytes 2, 12, 13); READ CAPACITY(10)
+     * (0x25) gives the last block and the block length, both big-endian.
+     * A sense of "no sense" is not logged, so a working disk stays quiet. */
+    if (!is_csw && data && g_cbw_op == 0x03 && len >= 14 &&
+        ((data[2] & 0x0f) || data[12] || data[13]))
+        usb_bridge_log("REQUEST SENSE: key 0x%x, ASC 0x%02x, ASCQ 0x%02x",
+                       data[2] & 0x0fu, data[12], data[13]);
+    if (!is_csw && data && g_cbw_op == 0x25 && len >= 8) {
+        uint32_t last = (uint32_t)data[0] << 24 | (uint32_t)data[1] << 16 |
+                        (uint32_t)data[2] << 8 | data[3];
+        uint32_t blen = (uint32_t)data[4] << 24 | (uint32_t)data[5] << 16 |
+                        (uint32_t)data[6] << 8 | data[7];
+        usb_bridge_log("READ CAPACITY: last block %u, %u-byte blocks (%llu MB)",
+                       last, blen,
+                       (unsigned long long)(((uint64_t)last + 1) * blen / 1000000u));
+    }
+    /* REQUEST SENSE data (fixed format, 0x70/0x71): the reason behind the
+     * refusal just logged, as key/ASC/ASCQ (02/04/xx is "not ready"). */
+    if (!is_csw && data && len >= 14 && len <= 252 && (data[0] & 0x7e) == 0x70 && (data[2] & 0x0f))
+        usb_bridge_log("SCSI sense key %x asc %02x ascq %02x", data[2] & 0x0f, data[12], data[13]);
     if (g_evpd_page >= 0 && !is_csw) {
         usb_bridge_log("INQUIRY page 0x%02x: the guest answered %u bytes (%02x %02x %02x %02x)",
                        (unsigned)g_evpd_page, (unsigned)len,
@@ -2009,7 +2058,7 @@ void usb_bridge_ep_write(int ep, uint8_t *data, uint32_t len,
         }
         free(data);
         free(copy);
-        arc_ep_done(ep, 1, NULL, len);
+        g_ctl->ep_done(ep, 1, NULL, len);
         return;
     }
     pthread_mutex_lock(&t->lock);

@@ -22,6 +22,7 @@
 #include "s5l8702.h"
 #include "dev.h"
 #include "dev_dwc2.h"
+#include "usb_bridge.h"
 #include "usb_classic.h"
 #include "frameout.h"
 #include "hle.h"
@@ -32,6 +33,7 @@
 #include "rb_root.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -39,6 +41,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* The MPEG audio decoder that stands in for the DSP program (licence in
+ * licenses/minimp3.LICENSE). Layer III only: the iPod formats are MP3 and AAC. */
+#define MINIMP3_IMPLEMENTATION
+#define MINIMP3_ONLY_MP3
+#include "minimp3.h"
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -54,6 +61,8 @@
 /* ---------- S5L8702 MMIO window map ---------- */
 #define SHA1_BASE       0x38000000u
 #define SHA1_SIZE       0x00001000u
+#define AES_BASE        0x38C00000u   /* AES-128 engine; see aes_engine_go() */
+#define AES_SIZE        0x00001000u
 #define MIU_BASE        0x38100000u
 #define MIU_SIZE        0x00001000u
 #define DMAC0_BASE      0x38200000u
@@ -118,6 +127,7 @@
 #define IRQ_LCD         14u
 #define IRQ_DMAC0       16u
 #define IRQ_DMAC1       17u
+#define IRQ_DSP         18u   /* audio DSP at 0x38500000: +0xA98 & +0xA8C (the OS's IRAM setup creates its interrupt object on 18 and installs 0x0802EB20) */
 #define IRQ_USB_OTG     19u
 #define IRQ_I2C0        21u
 #define IRQ_WHEEL       23u
@@ -209,6 +219,7 @@ static struct {
     /* Dual PL192 VIC + EDGEIC */
     struct pl192_vic vic[2];
     uint32_t vic_raw[2];
+    uint32_t vic_level[2];   /* lines a source currently drives high (vic_raise) */
     uint32_t edgeic[64];
     uint64_t irq_counts[64];
     int      note_irq_pending;
@@ -232,6 +243,7 @@ static struct {
     uint8_t  i2c_dev, i2c_reg, i2c_reg_saved;
     uint8_t  pmu[256];
     uint8_t  codec[256];
+    int      codec_rate_set;             /* CLKCTL2 named a rate: it owns pacing */
     int      backlight_level;
     int      hold_on;
     int      batt_pct;
@@ -248,18 +260,25 @@ static struct {
     int      wheel_pos;
     uint32_t wheel_scan;
     uint32_t wheel_btns;
+    uint32_t wheel_read_pos;        /* ring position the guest last read */
     uint32_t wheel_held;
     uint32_t wheel_clicks;
     uint32_t wheel_release_wait;
     uint64_t wheel_release_at;
+    uint64_t wheel_click_until;     /* minimum Select pulse the guest can sample */
+    int      wheel_click_pending;
     int      wheel_move;
     int      wheel_queue;
     uint32_t wheel_cfg_units;
     uint32_t wheel_cfg_packet;
+    uint32_t wheel_cfg_scale;       /* position counts per wire unit */
     uint32_t wheel_cfg_step_us;
     uint32_t wheel_cfg_lift_us;
     uint64_t wheel_next_us;
     uint64_t wheel_btn_next_us;
+    uint32_t wheel_cfg_anchor_us;    /* touch anchor before a detent's first step */
+    uint32_t wheel_cfg_quiet_us;     /* finger stays down this long after a detent */
+    uint64_t wheel_quiet_until_us;   /* host time the resting finger lifts */
     uint64_t wheel_host_gate_us;
     int      wheel_btn_repeats;
     int      wheel_touching;
@@ -276,6 +295,7 @@ static struct {
     uint16_t fb[PANEL_W * PANEL_H];
     int      fb_dirty;
     uint64_t last_present_us;
+    uint64_t last_compose_us;
     uint64_t presents;
     uint32_t lcd_frgo_count;
 
@@ -317,6 +337,10 @@ static struct {
     uint32_t sm1[0x2000 / 4];
     uint32_t sha[0x100 / 4];
     uint32_t sha_h[5];
+    uint32_t sha_h_written;              /* +0x20..+0x33 bytes the guest wrote since the last block */
+    /* AES engine register file (0x38C00000..+0x100); word 3 is the status
+     * register, the rest hold what the guest wrote. See aes_engine_go(). */
+    uint32_t aes[0x100 / 4];
     uint32_t adm[0x400 / 4];
     uint32_t eic[0x400 / 4];
     uint32_t uphy[0x100 / 4];
@@ -329,6 +353,11 @@ static struct {
     uint32_t unknown_addrs[32];
     int      n_unknown;
     int      trace;
+
+    /* The pc of the instruction whose access this machine refused, so the
+     * handler can enter the guest's own data abort instead of ending the
+     * runner. Zero when no refusal is pending. */
+    uint32_t abort_pc;
 } s5l;
 
 /* ---------- Helpers & Identity ---------- */
@@ -414,6 +443,11 @@ static void note_unmapped(uint32_t addr, int is_write, uint32_t val) {
      * hardware updates DFAR/DFSR on every fault, including a repeat of one. */
     s5l.cp15_far[0] = addr;
     s5l.cp15_fsr[0] = is_write ? 0x00000805u : 0x00000005u;
+    /* Remember which instruction was refused, so the handler can enter the
+     * guest's data abort instead of ending the runner (see
+     * s5l8702_take_pending_abort). Set before the dedup below, because a repeat
+     * of the same address still faults on hardware and still owns DFAR. */
+    s5l.abort_pc = dev_access_pc();
     static int fault_shown = 0;
     if (fault_shown < 4) {
         fault_shown++;
@@ -432,6 +466,42 @@ static void note_unmapped(uint32_t addr, int is_write, uint32_t val) {
     }
 }
 
+/* SM1_TRACE=1: log every guest access to the block at 0x38500000 (the OS's
+ * device 0 in its table at 0x08B37CA0; see the playback wait at 0x0809ADAC)
+ * as "sm1: rd|wr +OFF VALUE pc PC". A run of identical accesses from one pc (a
+ * poll) is folded into one "(xN more)" line. Capped at 20000 lines so a stuck
+ * poll cannot fill /data. Off by default; costs one branch per access. */
+static void sm1_trace(int is_write, uint32_t off, uint32_t val) {
+    static int on = -1;
+    static unsigned lines, repeat;
+    static uint32_t last_off = ~0u, last_val, last_pc;
+    static int last_write = -1;
+    if (on < 0) on = getenv("SM1_TRACE") != NULL;
+    if (!on || lines >= 20000u) return;
+    uint32_t pc = dev_access_pc();
+    if (is_write == last_write && off == last_off && val == last_val && pc == last_pc) {
+        repeat++;
+        return;
+    }
+    if (repeat) fprintf(stderr, "sm1: (x%u more)\n", repeat);
+    repeat = 0;
+    last_write = is_write; last_off = off; last_val = val; last_pc = pc;
+    lines++;
+    fprintf(stderr, "sm1: %s +0x%03x %08x pc %08x\n", is_write ? "wr" : "rd", off, val, pc);
+}
+
+/* The pc of the instruction whose access this machine refused, or 0.
+ *
+ * A refused access is a data abort on an ARM926, not a runner failure: the
+ * firmware's own abort vector decides what happens next, exactly as it would on
+ * the device. The caller takes the abort (cpu.c holds the CPU's exception code),
+ * so this file keeps no dependency on it; DFAR/DFSR are already written by
+ * note_unmapped(). Returns 0 when no refusal is pending. */
+uint32_t s5l8702_pending_abort_pc(void) { return s5l.abort_pc; }
+
+/* Forget the pending refusal once its abort has been taken. */
+void s5l8702_clear_pending_abort(void) { s5l.abort_pc = 0; }
+
 /* ---------- Public Selection & Startup ---------- */
 
 static uint64_t pmu_plug_us;         /* 0: cable from reset (the default) */
@@ -441,6 +511,10 @@ static uint64_t pmu_unplug_us;       /* cable removed this long after it (0: nev
 static uint64_t pmu_replug_us;       /* and put back here (0: never) */
 static int pmu_boot_clock;           /* the clock above has been taken */
 static int pmu_vbus(void);           /* the one cable-state owner */
+static int pmu_charge_power(void);   /* external power, USB session or not */
+static uint8_t pmu_mbcs1_power(void); /* MBCS1 for both external sources */
+static void pmu_cable_edge(void);     /* latch and announce an external-power edge */
+static void pmu_int_pin_update(void); /* the shared PMU interrupt pin, EIC g3 b3 */
 static void peripheral_reset(void);
 
 void s5l8702_select(int on) {
@@ -662,6 +736,9 @@ static void otg_dma(uint32_t addr, uint8_t *buf, uint32_t len, int to_guest)
 }
 
 
+/* The core's interrupt output, VIC0 line 19 (defined after vic_raise). */
+static void otg_irq(int level);
+
 uint32_t s5l8702_exec_alias(uint32_t pc) {
     if (s5l.page0_mapped) return 0;
     return pc < PAGE0_END ? S5L_IRAM_BASE + pc : 0;
@@ -669,61 +746,40 @@ uint32_t s5l8702_exec_alias(uint32_t pc) {
 
 /* ---------- Identity, SysCfg NOR, & BootInfo ---------- */
 
-/* This machine has no reset of its own and the body asks for one: at
+/* This machine has no reset line of its own and the body asks for one: at
  * 0x0835E934 it clears the watchdog (0x3C800000 <= 0), writes the 0xAA5 magic
- * to CLKCON + 0x50 (0x3C500050) and then loops (0x0835E94C: b 0x0835DF30),
- * because on silicon that write reboots the SoC and the loop is never run. So
- * the write itself is the reset: the request is latched here and applied
- * between guest blocks by s5l8702_take_reset(), which puts the core back at the
- * boot entry in the register state the image starts in. RAM, IRAM and the
- * machine's devices are left alone: a warm reset does not clear them, and the
- * boot code re-initialises every device it wants. A guest that keeps asking is
- * capped, so a boot loop reads as a boot loop instead of a hang. */
+ * to CLKCON + 0x50 (0x3C500050) and then loops (0x0835E94C), because on
+ * silicon that write reboots the SoC. Seven paths branch to it (0x08039320,
+ * 0x080EEFB8, 0x0812FE90, 0x081DC210, 0x082513B8, 0x083603CC, 0x083899D4).
+ *
+ * A reboot on the device runs the boot ROM and the bootloader again, and they
+ * load the OS image from the disk over whatever DRAM held. Jumping back to the
+ * entry with RAM preserved is not that: the run has changed the image's
+ * initialised data, and the restarted OS faulted at 0x0802DD40 writing
+ * 0xFFFFFFC8 with interrupts off (player, 2026-12-12). So the write asks the
+ * front end for a cold restart through mach_request_reboot() (disk overlay
+ * saved, snapshot dropped, exit status 75), exactly as the watchdog bit does. */
 #define RESET_MAGIC_REG (CLKCON_BASE + 0x50u)
-#define RESET_LIMIT     3
-static int reset_pending;
-static int reset_count;
-static struct arm_cpu entry_state;      /* the registers s5l8702_load_image produced */
 
 static void vic_update_levels(void);
 
-/* Called between guest blocks with the live core; 1 if a reset was applied. */
-int s5l8702_take_reset(struct arm_cpu *c, struct vcpu *v) {
-    if (!reset_pending) return 0;
-    reset_pending = 0;
-    *c = entry_state;
-    vcpu_reset(v, VCPU_SVC | VCPU_I | VCPU_F);
-    /* Silicon reset returns VIC masks, CP15 MMU control, I2C state, and WFI to power-on idle. */
-    s5l.vic[0].intenable = 0;
-    s5l.vic[1].intenable = 0;
-    s5l.vic_raw[0] = 0;
-    s5l.vic_raw[1] = 0;
-    s5l.cp15_sctlr = 0;
-    s5l.wfi_sleeping = 0;
-    s5l.i2c_armed = 0;
-    vic_update_levels();
-    fprintf(stderr, "s5l8702: reset %d applied: boot entry 0x%08x, RAM preserved\n",
-            reset_count, S5L_DRAM_BASE);
-    return 1;
-}
-
+/* The guest wrote the reset magic: report it and reboot the machine. Returns
+ * only where mach_request_reboot() is a test stub. */
 static void note_software_reset(void) {
-    reset_count++;
-    if (reset_count > RESET_LIMIT) {
-        if (reset_count == RESET_LIMIT + 1)
-            fprintf(stderr, "s5l8702: reset %d requested; not rebooting again, the guest stays parked\n",
-                    reset_count);
-        return;
-    }
-    fprintf(stderr, "s5l8702: reset %d requested (watchdog cleared, 0x%08x <= 0xAA5)\n",
-            reset_count, RESET_MAGIC_REG);
-    reset_pending = 1;
+    fprintf(stderr, "s5l8702: software reset requested (watchdog cleared, 0x%08x <= 0xAA5)\n",
+            RESET_MAGIC_REG);
+    fflush(stderr);
+    mach_request_reboot();
 }
 
 /* The unit's serial number as the guest's SysInfo carries it; the USB function
  * reports the same string the host and the guest both see. */
 static char g_serial[32] = "8M8371TA2C7";
 const char *s5l8702_serial(void) { return g_serial; }
+/* The host-visible USB serial is the FireWire GUID, as on the real unit
+ * (ioreg 2026-12-11: iPod 05ac:1261, USB Serial Number 000A2700137F2820). */
+static char g_guid[32] = "000A2700137F2820";
+const char *s5l8702_guid(void) { return g_guid; }
 
 static void populate_identity(void) {
     char model[32] = "MB565", serial[32] = "8M8371TA2C7", guid[32] = "000A2700137F2820";
@@ -745,6 +801,7 @@ static void populate_identity(void) {
     }
     hwvr = read_env_u32("IPOD_HWVR", hwvr);
     snprintf(g_serial, sizeof g_serial, "%s", serial);
+    snprintf(g_guid, sizeof g_guid, "%s", guid);
 
     /* Boot ROM handoff block at IRAM1 top (0x2203FE00..0x2203FFFF). */
     uint8_t *sysinfo = s5l.iram + (0x2203fe00u - S5L_IRAM_BASE);
@@ -793,22 +850,98 @@ static void populate_identity(void) {
             model, serial, guid, hwvr, scfg_hwvr);
 }
 
+/* Open-circuit voltage of one Li-ion cell at a state of charge, in mV.
+ *
+ * Input: pct, clamped to 0..100. Output: millivolts, linearly interpolated
+ * between the points below. No side effects.
+ *
+ * The points follow the usual Li-ion discharge shape: a steep knee in the
+ * last few percent, a long plateau around 3.7-3.9 V and 4.15 V when full.
+ * The knee sits between 2 % and 3 %, so a cell at 0-2 % reads under 3600 mV
+ * and one at 3 % reads over it. 3600 mV is where the Classic OS treats a
+ * battery as empty: its check at 0x082b2ee0 compares the battery reading
+ * against 0xE10 mV and, off external power, holds the "Low Battery / Connect
+ * to Power" screen (0x082b3754) until the reading recovers or a cable
+ * arrives. The owner's requirement is that screen at 0-2 % and never above.
+ *
+ * The previous mapping (750 + pct * 2.73 ADC counts) started at 3716 mV, so
+ * an empty Y2 could never look empty and a full one read 4.25 V. */
+static uint32_t pmu_cell_mv(int pct) {
+    static const struct { int pct; int mv; } curve[] = {
+        {0, 3500}, {2, 3580}, {3, 3620}, {5, 3660}, {10, 3690}, {20, 3730},
+        {30, 3760}, {40, 3790}, {50, 3820}, {60, 3860}, {70, 3910},
+        {80, 3970}, {90, 4050}, {100, 4150},
+    };
+    if (pct <= 0) return (uint32_t)curve[0].mv;
+    for (size_t i = 1; i < sizeof curve / sizeof curve[0]; i++) {
+        if (pct <= curve[i].pct) {
+            int p0 = curve[i - 1].pct, v0 = curve[i - 1].mv;
+            int p1 = curve[i].pct, v1 = curve[i].mv;
+            return (uint32_t)(v0 + (v1 - v0) * (pct - p0) / (p1 - p0));
+        }
+    }
+    return (uint32_t)curve[sizeof curve / sizeof curve[0] - 1].mv;
+}
+
+/* The 10-bit result of one PCF50635 ADC conversion on mux channel ch
+ * (ADCC1 0x54 bits 7:4, as the guest wrote them before setting bit 0).
+ *
+ * Output: 0..1023. An 8-bit conversion (ADCC1 bit 1) reads ADCS1 alone, which
+ * holds the top eight bits of this value, so one number serves both widths.
+ *
+ * The guest asks the chip about three different inputs, and each has its own
+ * physical answer (Classic OS ADC read 0x08363c94, its only caller 0x082dc208):
+ *  - channel 1, the battery through the subtractor: 2250 mV + adc * 2000 / 1023
+ *    (the OS's conversion at 0x082dbf80). Off a cable it follows the cell
+ *    curve above; on a cable it reads full scale, as before, so a charging
+ *    player never looks empty.
+ *  - channel 7, the dock's accessory-ID line with the chip's current source
+ *    on (8-bit). Nothing is plugged into a Y2's dock, and an open line sits at
+ *    full scale: the OS keeps bits 7:4 of the 8-bit result and reads 15 as
+ *    "nothing attached" (0x080d08f0 returns 100 for it, the poller at
+ *    0x080bed40 starts from 100). Answering the battery voltage here made
+ *    every charge under about 80 % look like an attached accessory, and the
+ *    OS refused playback with "Low Battery / Connect to Power".
+ *  - channel 2, the charger-identification input, measured only while the OS
+ *    classifies a USB charger (0x080c8ef8, x6000/1023 mV). No charger is
+ *    driving it here, so it reads 0 V.
+ * Any other channel keeps the battery reading the model has always returned,
+ * so a firmware that reads the battery on another channel is unchanged. */
+static uint32_t pmu_adc_sample(unsigned ch) {
+    if (ch == 7u) return 1023u;
+    if (ch == 2u) return 0u;
+    if (pmu_vbus()) return 1023u;
+    uint32_t mv = pmu_cell_mv(s5l.batt_pct);
+    uint32_t adc = mv > 2250u ? ((mv - 2250u) * 1023u + 1999u) / 2000u : 0u;
+    return adc > 1023u ? 1023u : adc;
+}
+
 /* Refresh PCF50635 battery ADC (0x55..0x57) and charger status (0x4b) from batt_pct/state. */
 static void pmu_update_battery(void) {
-    int pct = s5l.batt_pct;
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
-    uint32_t adc = (pmu_vbus() || pct >= 100)
-                   ? 1023u : (750u + ((uint32_t)pct * 273u) / 100u);
-    if (adc > 1023u) adc = 1023u;
+    uint32_t adc = pmu_adc_sample((unsigned)(s5l.pmu[0x54] >> 4));
     s5l.pmu[0x55] = (uint8_t)((adc >> 2) & 0xffu);
     s5l.pmu[0x56] = 0;
     s5l.pmu[0x57] = (uint8_t)(0x80u | (adc & 3u));
     /* Report USB power only (USBPRES|USBOK) rather than wall-adapter ADAPTOK,
      * which puts the retail power manager into a full-screen charging lock.
-     * All three come from pmu_vbus() alone; MBCS1 is the stored copy, so the
-     * edge refresh below is what keeps it equal to OOCSTAT after a change. */
-    s5l.pmu[0x4b] = pmu_mbcs1(pmu_vbus()); /* MBCS1: USBPRES|USBOK */
+     * MBCS1 is the stored copy; a wall adapter gets USBOK without USBPRES so
+     * the battery icon can charge while OOCSTAT keeps the USB stack off. */
+    s5l.pmu[0x4b] = pmu_mbcs1_power();
+    /* MBCS2/MBCS3: a full cell on external power reports BAT_FULL (0x0a) with
+     * the USB source (0x20), and VBATSTAT|VLIM (0x60) with the charge current
+     * under the cutoff (ILIM clear). The retail power task draws its "charged"
+     * icon from this; Play Only (0) reads as still charging. External power is
+     * the charge letter, not pmu_vbus: a wall adapter has no USB data session. */
+    {
+        int external = s5l.batt_state == 'c' || s5l.batt_state == 'f';
+        int full = s5l.batt_pct >= 100 || s5l.batt_state == 'f';
+        s5l.pmu[0x4c] = (uint8_t)((external && full) ? 0x2au : 0x00u);
+        s5l.pmu[0x4d] = (uint8_t)((external && full) ? 0x60u : 0x40u);
+    }
+    /* The guest power task re-reads MBCS1 only on the PMU edge. A wall adapter
+     * changes external power with no USB cable, so announce that transition
+     * here; OOCSTAT still gets the live USB cable alone. */
+    pmu_cable_edge();
 }
 
 /* In-RAM write overlay used when the Classic disk image is on a read-only
@@ -889,6 +1022,7 @@ static void peripheral_reset(void) {
      * with it both park, on the same disk. */
     pmu_cable_state = pmu_vbus();
     s5l.pmu[0x03] = pmu_latch_next(s5l.pmu[0x03], 0, pmu_cable_state);
+    pmu_int_pin_update();
     fprintf(stderr, "pmu reset: 4b=%02x 12=%02x 03=%02x\n",
             s5l.pmu[0x4b], pmu_oocstat(pmu_cable_state), s5l.pmu[0x03]);
     s5l.pmu[0x28] = 0x20u;               /* initial panel brightness */
@@ -919,6 +1053,10 @@ static void peripheral_reset(void) {
     /* dwc2_reset() clears the core, callback included: the master goes back on
      * the port straight after it, or the guest's own driver's DMA never lands. */
     dwc2_set_dma(otg_dma);
+    /* With a computer on the cable the core drives its own line at once; the
+     * frame poll alone would leave the guest re-entering a handler it has
+     * already satisfied until the next poll (dev_dwc2.c irq_sync()). */
+    dwc2_set_irq(otg_irq);
     s5l.gpio[0x144 / 4] = (mach_disk_sectors() > 0) ? (1u << 6) : 0u; /* Pin 86: ATA media present */
     s5l.gpio[0x1c4 / 4] = 1u << 7;       /* PDAT14 bit 7: active-low hold/sense high */
     s5l.wheel_reg[0x10 / 4] = 1u;        /* ClickWheel RX interrupt unmasked */
@@ -934,16 +1072,40 @@ static void peripheral_reset(void) {
     s5l.sha_h[3] = 0x10325476u;
     s5l.sha_h[4] = 0xc3d2e1f0u;
     s5l.i2s_bytes_per_sec = I2S_BYTES_PER_SEC;
+    s5l.codec_rate_set = 0;
+    frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, 44100u);
     s5l.rng_state = 0x13572468u;
-    /* Default ClickWheel gesture: 8 ring units (4-unit touch settle plus
-     * 4-unit scroll detent) sent 2 units per packet, 4 ms apart, followed by
-     * a 30 ms lift pause. Front-ends override WHEEL_UNITS/WHEEL_LIFT_US per
-     * guest contract (e.g. 4 units / 20 ms for quarter-turn drivers). */
+    /* Default ClickWheel gesture: one key is one stock ring click, eight
+     * position counts, sent as one packet. The guest's per-packet filter
+     * accepts deltas of 6..35 counts whole; eight is the smallest value that
+     * survives it and still represents one click. A 24-count packet also moved
+     * the list one row, but the guest saw three clicks: list screens step by
+     * one event, while volume and Coverflow use the event's magnitude. That
+     * made one key add three volume steps and jump three covers. Measured in
+     * the real Classic guest 2026-12-12: 8 counts in one packet moved the
+     * Language list exactly one row per key.
+     * Front-ends override WHEEL_UNITS/WHEEL_PACKET/WHEEL_SCALE per guest
+     * contract: Rockbox reads the position as one count per detent, so its
+     * front end sets 4 units at scale 1. Keeping that override separate is
+     * what makes Rockbox audio and video keep their own one-click wheel. */
     s5l.wheel_cfg_units = read_env_u32("WHEEL_UNITS", 8u);
-    s5l.wheel_cfg_packet = read_env_u32("WHEEL_PACKET", 2u);
+    s5l.wheel_cfg_packet = read_env_u32("WHEEL_PACKET", 8u);
     if (!s5l.wheel_cfg_packet) s5l.wheel_cfg_packet = 1u;
+    s5l.wheel_cfg_scale = read_env_u32("WHEEL_SCALE", 1u);
+    if (!s5l.wheel_cfg_scale) s5l.wheel_cfg_scale = 1u;
     s5l.wheel_cfg_step_us = read_env_u32("WHEEL_STEP_US", 4000u);
     s5l.wheel_cfg_lift_us = read_env_u32("WHEEL_LIFT_US", 30000u);
+    /* One 8-count packet needs a much shorter settling anchor than the old
+     * four-packet gesture. 20 ms was measured on the real Classic guest with
+     * five keys 50 ms apart: every key still moved exactly one row, and a burst
+     * that used to wait 100 ms per detent now keeps up with the finger. */
+    s5l.wheel_cfg_anchor_us = read_env_u32("WHEEL_ANCHOR_US", 20000u);
+    /* The finger rests on the ring between detents: a turn of several keys is
+     * one touch, as on the player. The stock OS re-bases its UI delta at each
+     * touch-down (0x08093748 stores the position into its "taken" mark), so a
+     * lift and a fresh touch between quick keys threw away movement its UI
+     * had not fetched yet: seven keys 180 ms apart moved one row. */
+    s5l.wheel_cfg_quiet_us = read_env_u32("WHEEL_QUIET_US", 250000u);
     s5l.trace = getenv("VPOD_TRACE") != NULL;
 }
 
@@ -1052,7 +1214,6 @@ int s5l8702_load_image(const char *path, struct arm_cpu *cpu) {
         cpu->r[15] = S5L_DRAM_BASE;
         cpu->r[13] = 0;
         cpu->cpsr = 0x10u;
-        entry_state = *cpu;
         fprintf(stderr, "s5l8702: loaded flat S5L8702 body (%zu B main, %zu B cfw, %zu trap words)\n",
                 main_len, tail, patched);
     }
@@ -1071,12 +1232,20 @@ static void vic_update_levels(void) {
         s5l.wfi_sleeping = 0;
 }
 
+/* Drive one VIC input line from its source. Every source in this machine is a
+ * level: it holds the line while its own status is set and lowers it when the
+ * guest clears that status. vic_level records what each source is driving, so
+ * an edge-latch clear (EDGEIC +0x08/+0x0C) cannot drop a line its source still
+ * holds. */
 static void vic_raise(int which, int src, int level) {
     uint32_t mask = 1u << (unsigned)(src & 31);
-    if (level) s5l.vic_raw[which] |= mask;
-    else       s5l.vic_raw[which] &= ~mask;
+    if (level) { s5l.vic_raw[which] |= mask;  s5l.vic_level[which] |= mask; }
+    else       { s5l.vic_raw[which] &= ~mask; s5l.vic_level[which] &= ~mask; }
     vic_update_levels();
 }
+
+/* dwc2_set_irq() callback: the OTG core's level on VIC0 line 19. */
+static void otg_irq(int level) { vic_raise(0, (int)IRQ_USB_OTG, level); }
 
 /* Propagate enabled pending EIC external interrupt groups 0..3 onto VIC0 lines 0..3.
  * Register index follows `r = 6 - group` with pending at +0xA0+4*r and enable at +0xC0+4*r. */
@@ -1087,6 +1256,21 @@ static void eic_update_levels(void) {
         uint32_t en   = s5l.eic[(0x0c0u + 4u * r) / 4u];
         vic_raise(0, (int)g, (pend & en) != 0u);
     }
+}
+
+/* The PCF50635's INT output is one pin on this board: EIC group 3 bit 3
+ * (GPIO 123, level, active low). It stays asserted while a latched status bit
+ * the guest has not consumed is set, so the cable's edge latch (INT3.EXT2ON2R)
+ * and the hold switch (INT6) share it. Without this the latch is set and the
+ * guest is never told, so it never re-reads the cable registers. */
+static void pmu_int_pin_update(void) {
+    int hold  = (s5l.pmu[0x85] & 0x02u) && !(s5l.pmu[0x86] & 0x02u);
+    int cable = (s5l.pmu[0x03] & pmu_int3_edge()) != 0u;
+    if (hold || cable)
+        s5l.eic[0x0acu / 4u] |= (1u << 3);
+    else
+        s5l.eic[0x0acu / 4u] &= ~(1u << 3);
+    eic_update_levels();
 }
 
 int s5l8702_irq_pending(void) {
@@ -1144,10 +1328,7 @@ void s5l8702_set_hold(int on) {
     else             s5l.gpio[0x1c4 / 4] |= (1u << 7);
     if (changed) {
         s5l.pmu[0x85] |= 0x02u;
-        if (!(s5l.pmu[0x86] & 0x02u)) {
-            s5l.eic[0x0acu / 4u] |= (1u << 3);
-            eic_update_levels();
-        }
+        pmu_int_pin_update();
     }
 }
 
@@ -1492,6 +1673,7 @@ static void disp_composite_ui_layer(uint16_t *composed, int k,
     uint32_t fmt    = (fmtw >> 8) & 0xffu;
     uint32_t bpp    = (fmt == 6u || fmt == 7u) ? 4u : 2u;
 
+    if (fmt >= 8u) return;      /* planar YUV: disp_video_blit owns it */
     if (!src_a || w <= 0 || h <= 0) return;
     if (!stride) stride = (uint32_t)w * bpp;
 
@@ -1567,10 +1749,227 @@ static void disp_composite_ui_layer(uint16_t *composed, int k,
     }
 }
 
+/* The Classic video layer. A layer descriptor whose format is 8..10 selects the
+ * planar source at DISP+0x038 (Y), +0x03C (U), +0x040 (V), written together by
+ * the firmware's blit at 0x081276dc. Everything below is read from that state;
+ * the fallbacks are the source size when the planes are not one allocation and
+ * the chroma layout when U and V are not adjacent. The format code then picks
+ * 4:2:0/4:2:2/4:4:4 until a trace of the case-5 format argument settles it. */
+struct disp_video {
+    int valid, fmt, sw, sh, dw, dh, dx, dy, cw, ch;
+    int y_stride, uv_stride, sub;
+    uint32_t y, u, v;
+};
+
+/* Source dimensions are not in the layer descriptor: that word is the
+ * destination size. While Y, U and V are one allocation the source is
+ * recoverable: U-Y is stride*height, and V-U is chroma_stride*chroma_height.
+ * The candidate whose width matches the Y stride wins. Separate allocations
+ * leave the frame size to the decoder, which DISP does not carry; then fall
+ * back to 1:1 and make it exact with a trace of the scaler setup at
+ * 0x08127d8c/0x08127e20 or the decoder's buffer handoff. */
+static int disp_video_source(struct disp_video *v) {
+    if (v->y_stride <= 0 || v->u <= v->y || v->v <= v->u) return 0;
+    uint32_t ysz = v->u - v->y;
+    if (ysz % (uint32_t)v->y_stride) return 0;
+    int h = (int)(ysz / (uint32_t)v->y_stride);
+    if (h <= 0 || h > 4096) return 0;
+
+    static const int sy[3] = { 2, 1, 1 };
+    static const int subs[3] = { 420, 422, 444 };
+    uint32_t d = v->v - v->u;
+    int best = -1, bestw = 0, bestuv = 0, bestdiff = 0x7fffffff;
+    for (int i = 0; i < 3; i++) {
+        int uh = (h + sy[i] - 1) / sy[i];
+        if (uh <= 0 || d % (uint32_t)uh) continue;
+        if (d / (uint32_t)uh > 4096u) continue;
+        int uv = (int)(d / (uint32_t)uh);
+        int w = (subs[i] == 444) ? uv : uv * 2;
+        if (w <= 0 || w > 4096 || uv <= 0 || uv > 4096) continue;
+        int diff = w > v->y_stride ? w - v->y_stride : v->y_stride - w;
+        if (diff < bestdiff) { bestdiff = diff; best = i; bestw = w; bestuv = uv; }
+    }
+    /* A padded luma stride is normal: accept any source width that fits it. */
+    if (best < 0 || bestw > v->y_stride) return 0;
+    v->sw = bestw; v->sh = h;
+    v->sub = subs[best]; v->uv_stride = bestuv;
+    return 1;
+}
+
+static int disp_video_find(struct disp_video *v) {
+    memset(v, 0, sizeof *v);
+    uint32_t ctl = s5l.disp_reg[0x008 / 4];
+    uint32_t py = s5l.disp_reg[0x038 / 4];
+    uint32_t pu = s5l.disp_reg[0x03c / 4];
+    uint32_t pv = s5l.disp_reg[0x040 / 4];
+    if (!py || !pu || !pv) return 0;
+    /* Rotated video has no measured mapping yet; leave the direct path intact. */
+    if (s5l.disp_reg[0x3ac / 4] & 1u) return 0;
+
+    /* +0x04C is (dstW | dstH<<16); +0x050 is (x | y<<16). +0x030/+0x034 are
+     * the older destination rectangle; use it when the scaler is unset. */
+    uint32_t ds = s5l.disp_reg[0x04c / 4];
+    int dsw = (int16_t)(ds & 0xffffu);
+    int dsh = (int16_t)(ds >> 16);
+    uint32_t offw = s5l.disp_reg[0x050 / 4];
+    uint32_t rect0 = s5l.disp_reg[0x030 / 4];
+    uint32_t rect1 = s5l.disp_reg[0x034 / 4];
+    int r0x = (int16_t)(rect0 >> 16), r0y = (int16_t)(rect0 & 0xffffu);
+    int r1x = (int16_t)(rect1 >> 16), r1y = (int16_t)(rect1 & 0xffffu);
+
+    for (int k = 0; k < 5; k++) {
+        if (k < 3 && !(ctl & (1u << (unsigned)(6 - k)))) continue;
+        uint32_t b = (0x058u + (uint32_t)k * 0x18u) / 4u;
+        uint32_t sizew = s5l.disp_reg[b + 3];
+        uint32_t fmt = (s5l.disp_reg[b + 1] >> 8) & 0xffu;
+        int dw = (int16_t)(sizew >> 16);
+        int dh = (int16_t)(sizew & 0xffffu);
+        if (fmt < 8u || fmt > 10u || dw <= 0 || dh <= 0) continue;
+
+        int stride = (int)s5l.disp_reg[b + 0];
+        if (stride <= 0) stride = dw;
+
+        uint32_t posw = s5l.disp_reg[b + 5];
+        if (dsw > 0 && dsh > 0) {
+            dw = dsw; dh = dsh;
+            v->dx = (int16_t)(offw & 0xffffu);
+            v->dy = (int16_t)(offw >> 16);
+        } else if (r1x > r0x && r1y > r0y) {
+            dw = r1x - r0x; dh = r1y - r0y;
+            v->dx = r0x; v->dy = r0y;
+        } else {
+            v->dx = (int16_t)(posw >> 16);
+            v->dy = (int16_t)(posw & 0xffffu);
+        }
+        uint32_t clip = s5l.disp_reg[0x054 / 4];
+        int cw = (int16_t)(clip & 0xffffu);
+        int ch = (int16_t)(clip >> 16);
+        v->cw = (cw > 0 && cw < dw) ? cw : dw;
+        v->ch = (ch > 0 && ch < dh) ? ch : dh;
+
+        v->y = py; v->u = pu; v->v = pv;
+        v->fmt = (int)fmt; v->y_stride = stride;
+        v->dw = dw; v->dh = dh;
+        if (!disp_video_source(v)) {
+            /* Separate plane allocations: the decoded size is not in DISP. */
+            v->sw = dw > stride ? stride : dw;
+            v->sh = dh;
+            v->sub = (fmt == 9u) ? 422 : (fmt == 10u) ? 444 : 420;
+            v->uv_stride = (v->sub == 444) ? v->sw : (v->sw + 1) / 2;
+        }
+        v->valid = 1;
+        return 1;
+    }
+
+    /* No format-8/9/10 descriptor. The guest may still have programmed the
+     * three plane addresses and a destination; activate then, with the source
+     * size/stride as the 1:1 fallback. Exact selector trace is the descriptor
+     * write at 0x0812705c..0x0812716c or the 0x081276dc case-5 format. */
+    int dw, dh;
+    if (dsw > 0 && dsh > 0) {
+        dw = dsw; dh = dsh;
+        v->dx = (int16_t)(offw & 0xffffu);
+        v->dy = (int16_t)(offw >> 16);
+    } else if (r1x > r0x && r1y > r0y) {
+        dw = r1x - r0x; dh = r1y - r0y;
+        v->dx = r0x; v->dy = r0y;
+    } else {
+        return 0;
+    }
+    if (dw <= 0 || dh <= 0) return 0;
+    uint32_t clip = s5l.disp_reg[0x054 / 4];
+    int cw = (int16_t)(clip & 0xffffu);
+    int ch = (int16_t)(clip >> 16);
+    v->cw = (cw > 0 && cw < dw) ? cw : dw;
+    v->ch = (ch > 0 && ch < dh) ? ch : dh;
+    v->y = py; v->u = pu; v->v = pv;
+    v->fmt = 8; v->y_stride = dw;
+    v->sw = dw; v->sh = dh;
+    v->sub = 420; v->uv_stride = (dw + 1) / 2;
+    v->dw = dw; v->dh = dh;
+    v->valid = 1;
+    return 1;
+}
+
+/* BT.601 limited-range YUV to RGB565, the SD video matrix the firmware's
+ * H.264 path uses. The per-pixel alpha is the stage's global alpha: planar YUV
+ * has no alpha channel of its own. */
+static void disp_video_blit(uint16_t *composed, const struct disp_video *v,
+                            enum disp_blend_mode bmode, uint32_t galpha) {
+    if (!v->valid || v->dw <= 0 || v->dh <= 0) return;
+    int uh = (v->sub == 420) ? (v->sh + 1) / 2 : v->sh;
+    int uvsz = v->uv_stride * uh;
+    const uint8_t *yp = s5l8702_ram_ptr(v->y, (uint32_t)(v->y_stride * v->sh));
+    const uint8_t *up = s5l8702_ram_ptr(v->u, (uint32_t)uvsz);
+    const uint8_t *vp = s5l8702_ram_ptr(v->v, (uint32_t)uvsz);
+    if (!yp || !up || !vp) return;
+
+    int eff_a = 255;
+    if (bmode == DISP_BLEND_GLOBAL || bmode == DISP_BLEND_BOTH) eff_a = (int)galpha;
+    if (eff_a <= 0) return;
+
+    int rx0 = v->dx < 0 ? 0 : v->dx;
+    int ry0 = v->dy < 0 ? 0 : v->dy;
+    int rx1 = v->dx + v->cw;
+    int ry1 = v->dy + v->ch;
+    if (rx1 > (int)PANEL_W) rx1 = (int)PANEL_W;
+    if (ry1 > (int)PANEL_H) ry1 = (int)PANEL_H;
+    if (rx0 >= rx1 || ry0 >= ry1) return;
+
+    for (int dy = ry0; dy < ry1; dy++) {
+        int sy = (int)(((long long)(dy - v->dy) * v->sh) / v->dh);
+        int uy = sy / (v->sub == 420 ? 2 : 1);
+        const uint8_t *yrow = yp + sy * v->y_stride;
+        const uint8_t *urow = up + uy * v->uv_stride;
+        const uint8_t *vrow = vp + uy * v->uv_stride;
+        uint16_t *dst = composed + (uint32_t)dy * PANEL_W;
+        for (int dx = rx0; dx < rx1; dx++) {
+            int sx = (int)(((long long)(dx - v->dx) * v->sw) / v->dw);
+            int ux = sx / (v->sub == 444 ? 1 : 2);
+            int c = (int)yrow[sx] - 16;
+            int d = (int)urow[ux] - 128;
+            int e = (int)vrow[ux] - 128;
+            int r = (298 * c + 409 * e + 128) >> 8;
+            int g = (298 * c - 100 * d - 208 * e + 128) >> 8;
+            int b = (298 * c + 516 * d + 128) >> 8;
+            if (r < 0) r = 0; else if (r > 255) r = 255;
+            if (g < 0) g = 0; else if (g > 255) g = 255;
+            if (b < 0) b = 0; else if (b > 255) b = 255;
+            uint32_t r5 = (uint32_t)r >> 3, g6 = (uint32_t)g >> 2, b5 = (uint32_t)b >> 3;
+            uint16_t px = (uint16_t)((r5 << 11) | (g6 << 5) | b5);
+            dst[dx] = (eff_a >= 255) ? px : disp_blend_rgb565(dst[dx], r5, g6, b5, (uint32_t)eff_a);
+        }
+    }
+}
+
+int s5l8702_video_plane(struct s5l_video_plane *out) {
+    struct disp_video v;
+    if (!out || !disp_video_find(&v)) return 0;
+    int uh = (v.sub == 420) ? (v.sh + 1) / 2 : v.sh;
+    uint8_t *yp = s5l8702_ram_ptr(v.y, (uint32_t)(v.y_stride * v.sh));
+    uint8_t *up = s5l8702_ram_ptr(v.u, (uint32_t)(v.uv_stride * uh));
+    uint8_t *vp = s5l8702_ram_ptr(v.v, (uint32_t)(v.uv_stride * uh));
+    if (!yp || !up || !vp) return 0;
+    out->y = yp; out->u = up; out->v = vp;
+    out->width = v.sw; out->height = v.sh;
+    out->y_stride = v.y_stride; out->uv_stride = v.uv_stride;
+    out->subsample = v.sub; out->format = v.fmt;
+    return 1;
+}
+
 /* Composite active S5L8702 DISP layers back-to-front over DISP+0x024 background
  * using DISP+0x0D4 3-stage Z-order and DISP+0x0D8..0x0E8 stage blend settings.
  * Leaves s5l.fb untouched when no DISP UI layer is active (direct LCD/DMAC0 path). */
-static void disp_compose(void) {
+static void disp_compose(uint64_t now_us) {
+    /* The compose is a full PANEL_W x PANEL_H fill, layer blit and compare. Both
+     * the frame poll and the guest's FRGO write ask for it; composing more than
+     * once per 16 ms panel frame is wasted work, so refuse a second compose in
+     * the same frame here rather than in one caller. A still screen previously
+     * composed on every housekeeping call: about 1.03 s of every 2 s of host CPU
+     * on the player (TICK_PROF). */
+    if (now_us - s5l.last_compose_us < 16000ull) return;
+    s5l.last_compose_us = now_us;
+
     /* Hardware Z-order permutation table selected by DISP+0x0D4[2:0] (6 valid entries).
      * Each entry orders groups back-to-front: 0 = UI0 (0x058), 1 = UI1..4 (0x070..0x0B8),
      * 2 = video layer (0x038). */
@@ -1579,9 +1978,11 @@ static void disp_compose(void) {
         { 2, 0, 1 }, { 0, 1, 2 }, { 1, 0, 2 },
     };
     uint32_t ctl = s5l.disp_reg[0x008 / 4];
-    /* static: 150 KB does not fit the guest thread's stack, and frame_poll is the only caller */
+    /* static: 150 KB does not fit the guest thread's stack; the frame poll and the
+     * guest's FRGO write both call this function */
     static uint16_t composed[PANEL_W * PANEL_H];
-    int any_valid = 0;
+    struct disp_video vid;
+    int any_valid = disp_video_find(&vid);
 
     for (int k = 0; k < 5; k++) {
         uint32_t en_bit = 1u << (unsigned)(6 - k);
@@ -1605,7 +2006,6 @@ static void disp_compose(void) {
 
     for (int stage = 0; stage < 3; stage++) {
         uint8_t grp = stage_map[order_idx][stage];
-        if (grp == 2u) continue;         /* video YUV layer reserved until plane offsets verified */
 
         uint32_t blend = s5l.disp_reg[(0x0D8u + (uint32_t)stage * 8u) / 4u];
         uint32_t src_f = (blend >> 28) & 0xfu;
@@ -1625,6 +2025,11 @@ static void disp_compose(void) {
         } else if (src_f == 11u && dst_f == 10u) {
             if (galpha == 0u) continue;
             bmode = (galpha >= 255u) ? DISP_BLEND_PIXEL : DISP_BLEND_BOTH;
+        }
+
+        if (grp == 2u) {
+            disp_video_blit(composed, &vid, bmode, galpha);
+            continue;
         }
 
         if (grp == 0u) {
@@ -1748,7 +2153,7 @@ static void lcd_write(uint32_t off, uint32_t val, int size) {
         lcd_wdata_word(val, size);
     } else if (off == 0x70u && (val & 1u)) {
         s5l.lcd_frgo_count++;
-        disp_compose();
+        disp_compose(cpu_guest_time_us());
         s5l.lcd_reg[0x8cu / 4u] = 0u;
     }
 }
@@ -2052,6 +2457,12 @@ void s5l8702_frame_poll(uint64_t now_us) {
     /* A guest that writes pixels yet never presents is either not polled, or
      * polled with a clock that does not move; the trace names which. */
     static int polls;
+    /* The present gate below only moves last_present_us when the composed
+     * frame differs, so on a still screen it stays open. disp_compose() itself
+     * now refuses a second compose within one 16 ms panel frame, whichever
+     * caller asks. Measured with TICK_PROF on the player: a still Classic screen
+     * fell from about 1.03 s of every 2 s of host CPU to 0.23-0.39 s (0.39 s
+     * while the menu animates). */
     if (s5l.trace && polls < 12) {
         polls++;
         fprintf(stderr, "frame_poll: now=%llu last=%llu dirty=%d presents=%llu\n",
@@ -2059,7 +2470,7 @@ void s5l8702_frame_poll(uint64_t now_us) {
                 s5l.fb_dirty, (unsigned long long)s5l.presents);
     }
     if (now_us - s5l.last_present_us >= 16000ull) {
-        disp_compose();
+        disp_compose(now_us);
         if (s5l.fb_dirty) {
             s5l.fb_dirty = 0;
             s5l.last_present_us = now_us;
@@ -2079,6 +2490,25 @@ uint64_t s5l8702_presents(void) {
 
 /* ---------- PL080 DMAC + I2S0 Audio ---------- */
 
+/* The FIFO window is the only audio endpoint on DMAC0. */
+static int dmac_audio_dest(const struct pl080_ch *c) {
+    return c->dst >= I2S0_BASE && c->dst < I2S0_BASE + I2S0_SIZE;
+}
+
+/* Load one linked-list item into the channel's live registers. The PL080
+ * fetches src/dst/link/control from these four words; a guest that writes only
+ * DMACCxLLI (Rockbox does) would otherwise run the transfer from zeroed
+ * registers. Building the next link is the caller's business. */
+static void dmac_load_lli(int which, int ch, uint32_t link) {
+    struct pl080_ch *c = &s5l.dmac[which][ch];
+    uint32_t a = link & ~3u;
+
+    s5l8702_mem_read(a + 0x0u, 4, &c->src);
+    s5l8702_mem_read(a + 0x4u, 4, &c->dst);
+    s5l8702_mem_read(a + 0x8u, 4, &c->lli);
+    s5l8702_mem_read(a + 0xcu, 4, &c->ctl);
+}
+
 static void dmac_drain_channel(int which, int ch, uint64_t now_us) {
     struct pl080_ch *c = &s5l.dmac[which][ch];
     int safety = 256;
@@ -2095,6 +2525,15 @@ static void dmac_drain_channel(int which, int ch, uint64_t now_us) {
         /* Audio TX FIFO (I2S0 +0x10 or +0x08/FIFO) runs at real 44.1 kHz playback cadence. */
         if (c->dst >= I2S0_BASE && c->dst < I2S0_BASE + I2S0_SIZE) {
             const uint8_t *src = s5l8702_ram_ptr(c->src, bytes);
+            /* AUDIO_TRACE=1: the first 400 audio transfers with source, size and
+             * the next link, so a repeated or skipped buffer shows by address. */
+            static int atrace = -1, an;
+            if (atrace < 0) atrace = getenv("AUDIO_TRACE") != NULL;
+            if (atrace && an < 400) {
+                an++;
+                fprintf(stderr, "audio dma%d ch%d: src 0x%08x %u bytes ctl 0x%08x lli 0x%08x t %llu\n",
+                        which, ch, c->src, bytes, c->ctl, c->lli, (unsigned long long)now_us);
+            }
             uint8_t tmp[16384];
             if (!src && bytes <= sizeof tmp) {
                 for (uint32_t i = 0; i < count; i++) {
@@ -2200,17 +2639,40 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
         switch (off & 0x1fu) {
         case 0x00: c->src = val; break;
         case 0x04: c->dst = val; break;
-        case 0x08: c->lli = val; break;
+        case 0x08:
+            /* Rockbox starts every task by writing the LLI register alone and
+             * then setting CONF.E. Load it now; while an audio transfer is in
+             * flight only replace the next link, as the hardware does. */
+            if (val) {
+                if (!(c->cfg & 1u) || (dmac_audio_dest(c) && !s5l.audio_dma_armed[w][ch])) {
+                    uint64_t now = cpu_guest_time_us();
+                    dmac_load_lli(w, ch, val);
+                    if ((c->cfg & 1u) && dmac_audio_dest(c) && !s5l.audio_dma_armed[w][ch]) {
+                        s5l.audio_dma_due_us[w][ch] = now;
+                        s5l.audio_dma_armed[w][ch] = 1;
+                    }
+                } else {
+                    c->lli = val;
+                }
+            } else {
+                c->lli = 0;
+            }
+            break;
         case 0x0c: c->ctl = val; break;
-        case 0x10:
+        case 0x10: {
+            uint32_t was = c->cfg;
             c->cfg = val;
-            if ((val & 1u) && !(val & (1u << 18))) {
+            if ((val & 1u) && !(was & 1u) && !(val & (1u << 18))) {
+                /* Only a real 0->1 transition starts a task. Rockbox's
+                 * lock/unlock helpers rewrite CONF with E already set; a
+                 * drain on that write would replay the last audio buffer. */
                 s5l.audio_dma_armed[w][ch] = 0;
                 dmac_drain_channel(w, ch, cpu_guest_time_us());
             } else if (!(val & 1u)) {
                 s5l.audio_dma_armed[w][ch] = 0;
             }
             break;
+        }
         }
     }
 }
@@ -2283,7 +2745,9 @@ static void wheel_update_irq(void) {
  * default and silent unless set. */
 static int wheel_trace_on(void) {
     static int on = -1;
-    if (on < 0) on = getenv("WHEEL_TRACE") != NULL;
+    if (on < 0)
+        on = getenv("WHEEL_TRACE") != NULL ||
+             access("/run/podium/wheel-trace", F_OK) == 0;
     return on;
 }
 
@@ -2293,18 +2757,12 @@ static uint64_t wheel_host_us(void) {
     return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
 }
 
-/* True while the 16-word FIFO has a free slot. A gesture step is emitted only
- * when it can be queued: overwriting an unread packet is what lost presses.
- * Requiring the FIFO to be empty instead was measured to starve the wheel while
- * the guest was busy (pos stuck at 0, presses piling up in the queue), so the
- * gate is "room", not "empty". */
-/* Unread packets in the ring: a press may not start while any are left. */
+/* Unread packets in the ring. The poll and the button path wait for room
+ * (fewer than 15) instead of overwriting an unread packet, which lost
+ * presses. Requiring the ring to be empty starved the wheel while the guest
+ * was busy, so the gate is "room", not "empty". */
 static int wheel_unread(void) {
     return (int)((s5l.wheel_ftail + 16u - s5l.wheel_fhead) % 16u);
-}
-
-static int wheel_empty(void) {
-    return s5l.wheel_fhead == s5l.wheel_ftail;
 }
 
 static void wheel_emit(uint32_t packet) {
@@ -2314,7 +2772,8 @@ static void wheel_emit(uint32_t packet) {
                 packet, s5l.wheel_pos, s5l.wheel_touching, s5l.wheel_queue);
     s5l.wheel_pkt = packet;
     if (next == s5l.wheel_fhead) {
-        /* Overwrite oldest packet on full 16-word FIFO instead of stalling input. */
+        /* Last resort only: the poll and buttons wait for room, so a full
+         * ring here means a packet was emitted outside those paths. */
         s5l.wheel_fhead = (s5l.wheel_fhead + 1u) % 16u;
     }
     s5l.wheel_fifo[s5l.wheel_ftail] = packet;
@@ -2328,12 +2787,36 @@ static uint32_t wheel_pop(void) {
     int had = (s5l.wheel_fhead != s5l.wheel_ftail);
     if (had) {
         pkt = s5l.wheel_fifo[s5l.wheel_fhead];
+        s5l.wheel_read_pos = (pkt >> 16) & 0x3ffu;
         s5l.wheel_fhead = (s5l.wheel_fhead + 1u) % 16u;
     }
-    if (wheel_trace_on())
+    if (wheel_trace_on()) {
         fprintf(stderr, "wheel: read %s %08x pos=%d t=%llu\n",
                 had ? "data" : "empty", pkt, s5l.wheel_pos,
                 (unsigned long long)wheel_host_us());
+        /* WHEEL_TRACE_PEEK=addr prints ten guest words at addr with each read:
+         * the firmware's own wheel state as it stood after the previous
+         * packet, so what the guest made of a gesture (dead zone, position,
+         * what its UI took) is read off the trace instead of guessed from the
+         * panel. Diagnostic only; the address is the operator's. */
+        static int peek_init;
+        static uint32_t peek_addr;
+        if (!peek_init) {
+            const char *e = getenv("WHEEL_TRACE_PEEK");
+            peek_addr = e ? (uint32_t)strtoul(e, NULL, 0) : 0u;
+            peek_init = 1;
+        }
+        const uint8_t *pw = peek_addr ? s5l8702_ram_ptr(peek_addr, 40u) : NULL;
+        if (pw) {
+            uint32_t w[10];
+            memcpy(w, pw, sizeof w);
+            fprintf(stderr, "wheel: peek %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
+                    w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9]);
+        }
+    }
+    /* Reading +0x18 pops the packet; the RX-ready flag is re-derived from the
+     * FIFO, not from a scan that +0x14 started (there is no such scan: +0x14 is
+     * write-one-to-clear status). */
     wheel_update_irq();
     return pkt;
 }
@@ -2366,12 +2849,48 @@ static uint32_t wheel_click_bit(char ch) {
     }
 }
 
+/* Button-only packet: the position field stays zero. Carrying the live ring
+ * scan made Select after a scroll read as wheel movement (the same packet that
+ * advanced at boot, with scan 0, scrolled ten rows after a ten-detent burst).
+ * The guest parses button edges from this mask and reads a zero position as
+ * "the ring did not move". */
+static uint32_t wheel_btn_pkt_val(void) {
+    uint32_t btn5 = (s5l.wheel_btns >> 8) & 0x1fu;
+    /* Repeat the position the guest last read, so a button packet reads as
+     * "the ring did not move". Zero (or the live scan) made the stock parser
+     * see a jump and scroll the list on every Select. */
+    return ((s5l.wheel_read_pos & 0x3ffu) << 16) | (btn5 << 8) | 0x8000001au;
+}
+
+/* A button packet is also a lift packet (touch clear), so an unread
+ * stationary lift before it carries nothing the button packet does not carry.
+ * The stock wheel thread takes one packet per interrupt: a stale lift at the
+ * head swallowed the press interrupt, and the press then waited for the next
+ * packet (the release) before the guest read it. A single click therefore
+ * arrived as two reads 250 ms apart. Measured on the player: press emitted,
+ * lift read, release emitted, press read 250 ms later. */
+static void wheel_drop_stale_lifts(void) {
+    while (s5l.wheel_fhead != s5l.wheel_ftail) {
+        uint32_t pkt = s5l.wheel_fifo[s5l.wheel_fhead];
+        if ((pkt & 0x40000000u) || ((pkt >> 8) & 0x1fu)) break;   /* touched or a button: keep */
+        s5l.wheel_fhead = (s5l.wheel_fhead + 1u) % 16u;
+    }
+}
+
 static void wheel_sync_buttons(void) {
     uint32_t merged = s5l.wheel_held | s5l.wheel_clicks;
     if (merged == s5l.wheel_btns) return;
     if (s5l.wheel_touching) return;   /* deferred to the lift; keeps the detent clean */
+    if (wheel_unread() >= 15) return; /* the poll retries when there is room */
+    uint32_t prev = s5l.wheel_btns;
     s5l.wheel_btns = merged;
-    wheel_emit(wheel_pkt_val());
+    wheel_drop_stale_lifts();
+    wheel_emit(wheel_btn_pkt_val());
+    /* Start the 250 ms hold when the press reaches the queue, not when the
+     * key arrived: with a full FIFO the old deadline expired before the
+     * press was ever sent and the click was lost. */
+    if (s5l.wheel_click_pending && (merged & 0x100u) && !(prev & 0x100u))
+        s5l.wheel_click_until = wheel_host_us() + 250000ull;
 }
 
 static void wheel_try_release(uint64_t now) {
@@ -2407,19 +2926,17 @@ static int wheel_input_msg(char c) {
  * schedule the first position delta after one step interval so guests anchor
  * their initial ring angle before computing movement. */
 static void wheel_start_gesture(int dir, uint64_t now) {
-    /* A press owns the stream: drop whatever the guest has not read yet, so no
-     * stale packet from boot or an earlier gesture lands inside this detent.
-     * Pending button clicks survive in wheel_clicks and ride the anchor.
-     * shortcut: a click already built into a dropped packet is lost, upgrade to
-     * a click counter the guest acks when a guest is shown to need it. */
-    if (!wheel_empty() && wheel_trace_on())
-        fprintf(stderr, "wheel: drop unread=%d queue=%d\n",
-                wheel_unread(), s5l.wheel_queue);
-    s5l.wheel_fhead = s5l.wheel_ftail = 0;
+    /* Never clear unread packets here: the previous detent's lift may still be
+     * in the FIFO, and dropping it merged two detents into one fast gesture
+     * (measured as random list jumps). The callers wait for room instead. */
     s5l.wheel_touching = 1;
     s5l.wheel_move = dir * (int)s5l.wheel_cfg_units;
-    s5l.wheel_next_us = now + s5l.wheel_cfg_step_us;
-    s5l.wheel_host_gate_us = wheel_host_us() + s5l.wheel_cfg_step_us;
+    /* The stock touch sensor settles before the finger moves: give the guest
+     * a WHEEL_ANCHOR_US anchor (default 20 ms) before the first step. That was
+     * measured with the one-packet gesture; the old 100 ms value belonged to
+     * four-subpacket gestures and made a burst feel paced. */
+    s5l.wheel_next_us = now + s5l.wheel_cfg_anchor_us;
+    s5l.wheel_host_gate_us = wheel_host_us() + s5l.wheel_cfg_anchor_us;
     wheel_emit(wheel_pkt_val());
 }
 
@@ -2435,8 +2952,20 @@ static void wheel_wake_standby(void) {
             s5l.eic[0x0acu / 4u] |= (1u << 3);
             eic_update_levels();
         }
+        /* The OS masks the wheel line when it blanks the display and expects
+         * the PMU wake line to carry the press. The Y2 has no PMU key, so put
+         * the wheel line back for this user press; otherwise every button
+         * wakes WFI but the firmware never sees the event and the screen
+         * stays dark. */
+        s5l.vic[0].intenable |= 1u << IRQ_WHEEL;
+        vic_update_levels();
     }
     s5l.wfi_sleeping = 0;
+}
+
+/* Counts per detent for the scroll-step hook (s5l8702.h). */
+uint32_t s5l8702_wheel_detent_counts(void) {
+    return s5l.wheel_cfg_units * s5l.wheel_cfg_scale;
 }
 
 /* Inject one control byte from the podium front end or e2e test harness. */
@@ -2446,6 +2975,17 @@ void s5l8702_wheel_key(char ch) {
     uint32_t hbit = wheel_hold_bit(ch, &rel);
 
     if (wheel_input_msg(ch)) return;
+    /* A deliberate button press takes priority over a wheel gesture. If the
+     * touch sensor is still latched (or a detent is queued), wheel_sync_buttons
+     * waits for a lift that may never come, which made Select do nothing until
+     * the wheel was touched again. The button packet carries the last ring
+     * position, so dropping the pending detent cannot look like movement. */
+    if ((hbit && !rel) || wheel_click_bit(ch)) {
+        s5l.wheel_quiet_until_us = 0;
+        s5l.wheel_touching = 0;
+        s5l.wheel_move = 0;
+        s5l.wheel_queue = 0;
+    }
     if (ch == 'H' || ch == 'L' || ch == 'U') {
         s5l8702_set_hold(ch == 'H' ? !s5l.hold_on : (ch == 'L'));
         wheel_emit(wheel_pkt_val());
@@ -2462,7 +3002,7 @@ void s5l8702_wheel_key(char ch) {
     }
     if (ch == 'e' || ch == 'q') {
         int dir = (ch == 'e') ? 1 : -1;
-        if (s5l.wheel_touching || s5l.wheel_queue)
+        if (s5l.wheel_touching || s5l.wheel_queue || wheel_unread() >= 15)
             s5l.wheel_queue += dir;
         else
             wheel_start_gesture(dir, now);
@@ -2491,8 +3031,13 @@ void s5l8702_wheel_key(char ch) {
         return;
     }
     if (ch == 0) {
-        if (s5l.wheel_clicks) {
+        /* The release arrives early: the front end's click is 60 ms and the
+         * guest ignored it, so two clicks were needed for one action. Keep the
+         * bit down for the minimum width; the poll clears it. */
+        if (s5l.wheel_clicks && s5l.wheel_click_until &&
+            now >= s5l.wheel_click_until) {
             s5l.wheel_clicks = 0;
+            s5l.wheel_click_pending = 0;
             wheel_sync_buttons();
         }
         return;
@@ -2500,6 +3045,11 @@ void s5l8702_wheel_key(char ch) {
     uint32_t cbit = wheel_click_bit(ch);
     if (cbit) {
         s5l.wheel_clicks |= cbit;
+        /* 250 ms: a 150 ms pulse was read by the guest (trace) but ignored,
+         * while a 200 ms hold selected. The stock debounces near 200 ms, so a
+         * 60 ms click needed two presses and a single press did nothing. */
+        s5l.wheel_click_until = 0;      /* set when the press is queued */
+        s5l.wheel_click_pending = 1;
         wheel_sync_buttons();
         wheel_wake_standby();
     }
@@ -2509,12 +3059,28 @@ void s5l8702_wheel_key(char ch) {
 void s5l8702_wheel_poll(uint64_t now_us) {
     uint64_t host_now = wheel_host_us();
     wheel_try_release(now_us);
+    /* End a Select click only after the guest has had time to sample it. */
+    if (s5l.wheel_click_pending && s5l.wheel_click_until &&
+        now_us >= s5l.wheel_click_until) {
+        s5l.wheel_click_pending = 0;
+        s5l.wheel_clicks = 0;
+        wheel_sync_buttons();
+    }
+    /* A button pressed while the FIFO was full waits here, not in a lost
+     * packet: the Select press must never be overwritten. */
+    if (!s5l.wheel_touching && wheel_unread() < 15)
+        wheel_sync_buttons();
     /* The wire contract is 4 ms between step packets in real time. The guest
      * clock is neither wall time nor steady (it stops in wfi and runs slower
      * than the host), so the spacing comes from CLOCK_MONOTONIC, and a step is
      * held until the guest has read what is already queued. */
     int due = host_now >= s5l.wheel_host_gate_us;
     if ((s5l.wheel_touching || s5l.wheel_queue) && due) {
+        /* Backpressure: a full guest FIFO means the guest has not read the
+         * previous packet yet. Wait for it instead of overwriting, so every
+         * detent lands in order. */
+        if (wheel_unread() >= 15)
+            return;
         if (!s5l.wheel_touching) {
             int dir = s5l.wheel_queue > 0 ? 1 : -1;
             s5l.wheel_queue -= dir;
@@ -2524,24 +3090,58 @@ void s5l8702_wheel_poll(uint64_t now_us) {
             uint32_t rem = (uint32_t)(dir * s5l.wheel_move);
             uint32_t k = rem < s5l.wheel_cfg_packet ? rem : s5l.wheel_cfg_packet;
             s5l.wheel_pos = (s5l.wheel_pos + (dir > 0 ? (int)k : 96 - (int)k)) % 96;
-            /* shortcut: two scan counts per wire unit is the best measured rate,
-             * not the derived one. The guest's phase helper (0x080a7bec) says a
-             * click is three counts per detent, and that rate moved the selection
-             * never; 2 per unit (16 per detent) moved it most often. Upgrade
-             * when the 0x080a7c14 state byte +0x44 and its +0x0c/+0x10 time pair
-             * are decoded. */
-            uint32_t step = k * 2u;
+            /* One wire unit is one position count unless the guest asks for the
+             * stock's doubled shape (WHEEL_SCALE). Rockbox's driver reads the
+             * 7-bit position as one detent per count and divides by four, so a
+             * doubled count there moved two rows per key. */
+            uint32_t step = k * s5l.wheel_cfg_scale;
             s5l.wheel_scan += dir > 0 ? step : (uint32_t)(0u - step);
 
             s5l.wheel_move -= dir * (int)k;
-            s5l.wheel_next_us = now_us + (s5l.wheel_move ? s5l.wheel_cfg_step_us : s5l.wheel_cfg_lift_us);
+            if (s5l.wheel_move == 0 && s5l.wheel_queue) {
+                /* The finger stays on the wheel between detents, as on the
+                 * stock player: continue the same touch. A lift per detent
+                 * made the guest ignore the next touch (five detents moved
+                 * one row). */
+                int nd = s5l.wheel_queue > 0 ? 1 : -1;
+                s5l.wheel_queue -= nd;
+                s5l.wheel_move = nd * (int)s5l.wheel_cfg_units;
+                /* The next detent continues the same touch but gets the same
+                 * settle anchor before its step. With one 8-count packet this
+                 * is 20 ms; five keys 50 ms apart still moved exactly five
+                 * rows, while 4 ms read as one fast flick with the old
+                 * four-subpacket gesture. */
+                s5l.wheel_next_us = now_us + s5l.wheel_cfg_anchor_us;
+                s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_anchor_us;
+            } else {
+                /* Lift only after a quiet period, so a slow turn keeps one
+                 * touch across its detents. The quiet is measured on the
+                 * host clock the poll is gated on. */
+                s5l.wheel_next_us = now_us + (s5l.wheel_move ? s5l.wheel_cfg_step_us : 250000ull);
+                if (!s5l.wheel_move)
+                    s5l.wheel_quiet_until_us = host_now + s5l.wheel_cfg_quiet_us;
+            }
             wheel_emit(wheel_pkt_val());
             s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_step_us;
+        } else if (s5l.wheel_queue) {
+            /* A key arrived while the finger rested: the next detent moves on
+             * in the same touch, so the guest keeps its baseline. */
+            int nd = s5l.wheel_queue > 0 ? 1 : -1;
+            s5l.wheel_queue -= nd;
+            s5l.wheel_move = nd * (int)s5l.wheel_cfg_units;
+            s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_step_us;
+        } else if (host_now < s5l.wheel_quiet_until_us) {
+            /* The finger is still resting on the ring; nothing to send. */
         } else {
             s5l.wheel_touching = 0;
+            s5l.wheel_quiet_until_us = 0;
             s5l.wheel_next_us = now_us + s5l.wheel_cfg_step_us;
             wheel_emit(wheel_pkt_val());
             s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_step_us;
+            /* A queued detent starts after a real gap, not 4 ms after the
+             * lift: the guest needs the lift-to-touch gap to end the gesture
+             * and start a new one. Without it, five detents moved one row. */
+            if (s5l.wheel_queue) s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_lift_us;
             /* A button pressed during the gesture rides after its lift, never
              * between the anchor and the steps. */
             wheel_sync_buttons();
@@ -2586,26 +3186,76 @@ static void pmu_write(uint8_t reg, uint8_t val) {
  * the power task before its application is listening for the event, so the
  * machine must be able to make the plug happen late and measure the result. */
 
+/* How often the live cable switch is re-read, in host microseconds. It reads
+ * sysfs, and the PMU asks on every 5 ms housekeeping tick, every cable-register
+ * read and every PHY status read; four reads a second is the cadence the
+ * Video machine's bridge uses for the same switch. */
+#define PMU_CABLE_POLL_US 250000u
+
+/* The cable as the player sees it right now: usb_bridge_cable(), the switch
+ * the Video machine's power pins read (the kernel's USB supply, or the
+ * /run/podium/usb-cable-sim test switch). Cached for PMU_CABLE_POLL_US. */
+static int pmu_live_cable(void) {
+    static int cached = -1;
+    static uint64_t next_us;
+    uint64_t now = wheel_host_us();
+    if (cached < 0 || now >= next_us) {
+        cached = usb_bridge_cable();
+        next_us = now + PMU_CABLE_POLL_US;
+    }
+    return cached;
+}
+
 static int pmu_vbus(void) {
     if (!pmu_boot_clock) { pmu_boot_us = wheel_host_us(); pmu_boot_clock = 1; }
+    /* VPOD_USB_VBUS pins the level for a test, with the front end's charge
+     * letter able to raise it as before. Otherwise the cable is the live
+     * switch, never that letter: 'u' means "not charging", which is also a
+     * cable that is in with a full or resting battery, and with the old
+     * default of 1 behind it an unplug could never reach the guest. */
+    const char *pin = getenv("VPOD_USB_VBUS");
     return pmu_cable_level(wheel_host_us() - pmu_boot_us, pmu_plug_us,
                            pmu_unplug_us, pmu_replug_us,
-                           s5l.batt_state == 'c' || s5l.batt_state == 'f',
-                           (int)read_env_u32("VPOD_USB_VBUS", 1u));
+                           pin && (s5l.batt_state == 'c' || s5l.batt_state == 'f'),
+                           pin ? atoi(pin) != 0 : pmu_live_cable());
+}
+
+/* Charging power that is not a USB data session: a wall adapter. MBCS1 gets
+ * USBOK only, but OOCSTAT and the USB-inserted pin stay off, because the guest
+ * power driver starts its USB stack from OOCSTAT.EXTON2, not from MBCS1. */
+static int pmu_charge_power(void) {
+    return pmu_vbus() || s5l.batt_state == 'c' || s5l.batt_state == 'f';
+}
+
+static uint8_t pmu_mbcs1_power(void) {
+    /* USBPRES|USBOK on any external power. OOCSTAT and the USB-inserted pin
+     * stay off for a wall adapter, so this is the only place it is visible. */
+    return pmu_charge_power() ? 0x03u : 0x00u;
 }
 
 /* The cable's rising edge, latched into INT3.EXT2ON2R the way the PCF50635
  * latches it: the guest's power task turns that bit into usb_insert_int(). */
 static void pmu_cable_edge(void) {
-    int live = pmu_vbus();
+    /* External power, not just a USB host: the guest power task takes MBCS1
+     * as the charger state, and a wall adapter has no OOCSTAT cable bit. */
+    int live = pmu_charge_power();
     if (pmu_cable_state >= 0)
         s5l.pmu[0x03] = pmu_latch_next(s5l.pmu[0x03], pmu_cable_state, live);
     if (live != pmu_cable_state) {
-        s5l.pmu[0x4b] = pmu_mbcs1(live);   /* the edge refreshes the stored byte */
+        s5l.pmu[0x4b] = pmu_mbcs1_power(); /* the edge refreshes the stored byte */
         /* One sample per change, 0x4b before 0x12, the order the guest asks. */
         fprintf(stderr, "pmu edge %s: 4b=%02x 12=%02x 03=%02x\n",
-                live ? "in" : "out", s5l.pmu[0x4b], pmu_oocstat(live),
+                live ? "in" : "out", s5l.pmu[0x4b], pmu_oocstat(pmu_vbus()),
                 s5l.pmu[0x03]);
+        /* Whether the pin this edge asserts can reach the guest at all: EIC
+         * group 3 pending and enable, VIC0 enable, and the WFI park. */
+        if (getenv("PMU_TRACE"))
+            fprintf(stderr, "pmu pin: eic pend=%08x en=%08x vic0en=%08x wfi=%d\n",
+                    s5l.eic[0x0acu / 4u], s5l.eic[0x0ccu / 4u],
+                    s5l.vic[0].intenable, s5l.wfi_sleeping);
+        /* The chip asserts its INT output on the latch, which is the only way
+         * a running guest learns the cable moved; it re-reads on that. */
+        pmu_int_pin_update();
     }
     pmu_cable_state = live;
 }
@@ -2641,10 +3291,20 @@ static uint8_t pmu_read(uint8_t reg) {
      * unrelated register returns data and never rewrites MBCS1. The guest
      * reads 0x4b before 0x12, and both then come from the same level. */
     if (reg == 0x03u || reg == 0x12u || reg == 0x4bu) pmu_cable_edge();
+    /* Reading the cable report consumes the edge event: the guest has seen it
+     * and the chip drops INT3.EXT2ON2R, so the pin is released here. Without
+     * this the level pin would stay asserted after one cable change. */
+    if (reg == 0x4bu && (s5l.pmu[0x03] & pmu_int3_edge())) {
+        s5l.pmu[0x03] &= (uint8_t)~pmu_int3_edge();
+        pmu_int_pin_update();
+    }
     if (reg == 0x87u) rv = s5l.hold_on ? 0x00u : 0x02u;
     else rv = pmu_read_value(reg, pmu_vbus(), s5l.pmu);
     /* PCF50635 INT1..INT5 (0x02..0x06) and INT6 (0x85) are clear-on-read. */
-    if ((reg >= 0x02u && reg <= 0x06u) || reg == 0x85u) s5l.pmu[reg] = 0;
+    if ((reg >= 0x02u && reg <= 0x06u) || reg == 0x85u) {
+        s5l.pmu[reg] = 0;
+        pmu_int_pin_update();          /* clear-on-read releases the shared pin */
+    }
     if (s5l.trace) {
         static int pr_n = 0;
         if (pr_n < 80) { pr_n++; fprintf(stderr, "s5l8702: pmu rd 0x%02x => 0x%02x\n", reg, rv); }
@@ -2665,15 +3325,138 @@ static uint8_t pmu_read(uint8_t reg) {
     return rv;
 }
 
-/* Write one CS42L55 register (7-bit MAP index) and update host DAC attenuation. */
+/* Decode one CS42L55 headphone-volume register (0x1a/0x1b) to cB.
+ * HPxMUTE is bit 7. HPxVOL[6:0] is signed in 1 dB steps: 0x00 = 0 dB,
+ * 0x7f = -1 dB and 0x40 = -60 dB. Positive gain above +12 dB is clamped
+ * to 0 attenuation because the host cannot add gain without clipping. */
+/* The OSOS volume object stores the applied 0..256 level here. The value was
+ * found by changing the guest volume and diffing two 64 MiB DRAM snapshots:
+ * this word went 15 -> 0 with the bar, while the codec registers did not
+ * change. The address is part of the fixed runtime image, not the heap. */
+#define OSOS_VOLUME_WORD 0x08b70688u
+/* CS42L55 Playback Control 1: master mute bits. The codec powers the DSP
+ * down by default, but the DAC still passes PCM; only these two bits mute
+ * the playback path. */
+#define CS42L55_PLAYCTL 0x0fu
+
+static uint32_t volume_poll_last = 0xffffffffu;
+static uint64_t volume_poll_next_us;
+static int volume_from_hook;    /* an output-level hook reports the volume */
+
+/* Called by the classic-output hook (hle.c) after it reported a level. The
+ * hook sees the level after the guest's volume limit; the word polled below
+ * is the requested level before it, so once the hook speaks the poll stops. */
+void s5l8702_volume_hooked(void) { volume_from_hook = 1; }
+
+static uint32_t volume_cb(uint32_t level) {
+    if (!level) return VOLUME_MUTE;
+    if (level >= 256u) return 0;
+    double db = 20.0 * log10((double)level / 256.0);
+    if (db <= -57.0) return VOLUME_MUTE;
+    return (uint32_t)(-db * 100.0 + 0.5);
+}
+
+void s5l8702_volume_poll(uint64_t now_us) {
+    uint32_t level;
+    const uint8_t *p;
+
+    if (volume_from_hook || !s5l8702_audio_active() || now_us < volume_poll_next_us) return;
+    volume_poll_next_us = now_us + 100000u;
+    p = s5l8702_ram_ptr(OSOS_VOLUME_WORD, 4u);
+    if (!p) return;
+    memcpy(&level, p, sizeof level);
+    if (level > 256u) return;             /* not the volume object */
+    if (volume_poll_last == 0xffffffffu) { /* seed: do not override boot level */
+        volume_poll_last = level;
+        return;
+    }
+    if (level == volume_poll_last) return;
+    volume_poll_last = level;
+    mach_volume(volume_cb(level), volume_cb(level));
+}
+
+static uint32_t codec_hp_cb(uint8_t v) {
+    if (v & 0x80u) return VOLUME_MUTE;
+    int db = v & 0x7f;
+    if (db & 0x40) db -= 0x80;
+    if (db > 12) db = 12;
+    if (db < -60) db = -60;
+    return db < 0 ? (uint32_t)(-db) * 100u : 0u;
+}
+
+/* Decode one CS42L55 master-volume register (0x18/0x19) to cB. The value is
+ * signed in 0.5 dB steps: 0x00 = 0 dB, 0xff = -0.5 dB, 0x18 = +12 dB.
+ * Values 0x19..0x7f are the datasheet's -102 dB step, which is a mute. */
+static uint32_t codec_master_cb(uint8_t v) {
+    if (v > 0x18u && v < 0x80u) return VOLUME_MUTE;
+    int db2 = (v <= 0x18u) ? (int)v : (int)v - 256;
+    return db2 < 0 ? (uint32_t)(-db2) * 50u : 0u;
+}
+
+/* Decode one CS42L55 PCM-mixer register (0x12/0x13) to cB. PMIXxVOL[6:0]
+ * is signed in 0.5 dB steps: 0x00 = 0 dB, 0x7f = -0.5 dB, 0x40 = the
+ * -51.5 dB bottom step. This is the stage the stock Classic moves when its
+ * on-screen volume bar changes on some builds. */
+static uint32_t codec_pcm_cb(uint8_t v) {
+    if (v & 0x80u) return VOLUME_MUTE;   /* PMIXxMUTE */
+    int db2 = v & 0x7f;
+    if (db2 & 0x40) db2 -= 0x80;
+    if (db2 > 24) db2 = 24;
+    if (db2 < -103) db2 = -103;
+    return db2 < 0 ? (uint32_t)(-db2) * 50u : 0u;
+}
+
+/* The codec applies PCM mixer, master and headphone attenuation in series;
+ * report the sum so the host reproduces the level the guest's volume UI shows. */
+static uint32_t codec_play_cb(uint8_t hp, uint8_t master, uint8_t pcm) {
+    /* PLAYCTL bits 0/1 mute both DAC channels before the headphone stage. */
+    if (s5l.codec[CS42L55_PLAYCTL] & 0x03u) return VOLUME_MUTE;
+    uint32_t h = codec_hp_cb(hp), m = codec_master_cb(master), p = codec_pcm_cb(pcm);
+    if (h == VOLUME_MUTE || m == VOLUME_MUTE) return VOLUME_MUTE;
+    return h + m + p;
+}
+
+/* Write one CS42L55 register (7-bit MAP index) and report the playback volume.
+ * The Classic guest changes master volume (0x18/0x19) when the wheel moves on
+ * Now Playing; its headphone volume (0x1a/0x1b) is usually set once at boot.
+ * Watching only the headphone pair was why the on-screen volume bar moved but
+ * the host output stayed at full scale. */
+/* CS42L55 CLKCTL2 values, from the codec's sample-rate table. */
+static uint32_t codec_rate(uint8_t v) {
+    switch (v) {
+    case 0x1du: return 8000u;
+    case 0x1bu: return 11025u;
+    case 0x19u: return 12000u;
+    case 0x15u: return 16000u;
+    case 0x13u: return 22050u;
+    case 0x11u: return 24000u;
+    case 0x0du: return 32000u;
+    case 0x0bu: return 44100u;
+    case 0x09u: return 48000u;
+    default: return 0u;
+    }
+}
+
 static void codec_write(uint8_t reg, uint8_t val) {
     uint8_t r = reg & 0x7fu;
+    static int trace = -1;
+    if (trace < 0) trace = getenv("CODEC_TRACE") != NULL;
+    /* CODEC_TRACE: every register write that changes the DAC, so a guest volume
+     * change can be matched to the register that carries it. */
+    if (trace && s5l.codec[r] != val) fprintf(stderr, "codec: %02x <= %02x\n", r, val);
     s5l.codec[r] = val;
-    if (r == 0x1au || r == 0x1bu || r == 0x0eu) {
-        uint8_t la = s5l.codec[0x1au];
-        uint8_t ra = s5l.codec[0x1bu];
-        uint32_t lc = (la & 0x80u) ? VOLUME_MUTE : ((la & 0x40u) ? (128u - (la & 0x7fu)) * 10u : 0u);
-        uint32_t rc = (ra & 0x80u) ? VOLUME_MUTE : ((ra & 0x40u) ? (128u - (ra & 0x7fu)) * 10u : 0u);
+    if (r == 0x05u) {                     /* CLKCTL2: the codec's sample rate */
+        uint32_t rate = codec_rate(val);
+        if (rate) {
+            s5l.codec_rate_set = 1;
+            s5l.i2s_bytes_per_sec = rate * 4u;
+            frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, rate);
+        }
+    }
+    if (r == CS42L55_PLAYCTL || r == 0x12u || r == 0x13u || r == 0x18u || r == 0x19u ||
+        r == 0x1au || r == 0x1bu) {
+        uint32_t lc = codec_play_cb(s5l.codec[0x1au], s5l.codec[0x18], s5l.codec[0x12]);
+        uint32_t rc = codec_play_cb(s5l.codec[0x1bu], s5l.codec[0x19], s5l.codec[0x13]);
         mach_volume(lc, rc);
     }
 }
@@ -2850,9 +3633,31 @@ static int ata_trace_on = -1, ata_trace_n;
 static void ata_trace(const char *how, uint64_t lba, uint32_t n) {
     if (ata_trace_on < 0) ata_trace_on = getenv("VPOD_ATA_TRACE") != NULL;
     if (!ata_trace_on || ata_trace_n++ > 4000) return;
-    fprintf(stderr, "ata: %s lba %llu count %u last %llu\n", how,
+    fprintf(stderr, "ata: %s lba %llu count %u last %llu pc %08x lr %08x calls", how,
             (unsigned long long)lba, (unsigned)n,
-            (unsigned long long)(n ? lba + n - 1 : lba));
+            (unsigned long long)(n ? lba + n - 1 : lba), dev_access_pc(), dev_access_lr());
+    /* The command is issued deep inside the guest's disk driver, so pc and lr
+     * only name the driver. The callers that asked for the transfer are the
+     * return addresses on the guest's stack: a word inside the OS image whose
+     * preceding instruction is an ARM BL (cond 0xE, bits 27:24 = 0xB) or a
+     * BLX register (0xE12FFF3x). Stale words can pass that test too, so the
+     * list is a candidate call chain, innermost first, not a proven one. */
+    uint32_t sp = dev_access_sp(), shown = 0;
+    const uint8_t *st = s5l8702_ram_ptr(sp & ~3u, 256u * 4u);
+    for (uint32_t i = 0; st && i < 256u && shown < 24u; i++) {
+        uint32_t ra;
+        memcpy(&ra, st + 4u * i, 4);
+        if (ra < 0x08000004u || ra >= 0x08c00000u || (ra & 3u)) continue;
+        const uint8_t *ip = s5l8702_ram_ptr(ra - 4u, 4u);
+        uint32_t insn;
+        if (!ip) continue;
+        memcpy(&insn, ip, 4);
+        if ((insn & 0xff000000u) == 0xeb000000u || (insn & 0xfffffff0u) == 0xe12fff30u) {
+            fprintf(stderr, " %08x", ra);
+            shown++;
+        }
+    }
+    fputc('\n', stderr);
 }
 
 /* Read n 512-byte ATA sectors from lba and apply in-RAM RO overlay + ROCKBOX_ROOT exchange. */
@@ -3259,14 +4064,21 @@ void s5l8702_tick(uint64_t now_us) {
             }
             if (c->lli) {
                 uint32_t lli_addr = c->lli & ~3u;
-                s5l8702_mem_read(lli_addr + 0x0u, 4, &c->src);
-                s5l8702_mem_read(lli_addr + 0x4u, 4, &c->dst);
-                s5l8702_mem_read(lli_addr + 0x8u, 4, &c->lli);
-                s5l8702_mem_read(lli_addr + 0xcu, 4, &c->ctl);
-                dmac_drain_channel(w, ch, now_us);
-            } else {
+                /* The next buffer starts where the last one ended, not when this
+                 * tick noticed: timing from now_us added each tick's lateness
+                 * to every 23 ms buffer, and the stream ran ~0.6 % slow, which
+                 * aplay heard as an underrun every ~11 s. A deadline more than
+                 * 100 ms old (the guest stalled) restarts from now. */
+                uint64_t due = s5l.audio_dma_due_us[w][ch];
+                if (now_us - due > 100000ull) due = now_us;
+                dmac_load_lli(w, ch, lli_addr);
+                dmac_drain_channel(w, ch, due);
+            } else if (!dmac_audio_dest(c)) {
                 c->cfg &= ~1u;
             }
+            /* An audio channel at the terminal link keeps CONF.E set. Rockbox
+             * extends the chain from its terminal-count ISR and panics if E is
+             * already clear; the next LLI write rearms the tick above. */
         }
     }
     s5l8702_wheel_poll(now_us);
@@ -3335,15 +4147,17 @@ unsigned s5l8702_usb_window_accesses(int write)
 }
 
 void s5l8702_status(char *buf, int len) {
+    char audio[96];
+    i2s_status(audio, sizeof audio);
     snprintf(buf, (size_t)len,
-             "s5l8702 vic0=%08x/%08x vic1=%08x bl=%d hold=%d wfi=%d sctlr=%04x ttb=%08x dctl=%08x resets=%d/%d l0=%08x frgo=%u ata=%u/%u blr=%02x/%02x usb=%u/%u",
+             "s5l8702 vic0=%08x/%08x vic1=%08x bl=%d hold=%d wfi=%d sctlr=%04x ttb=%08x dctl=%08x l0=%08x frgo=%u ata=%u/%u blr=%02x/%02x usb=%u/%u %s",
              s5l.vic_raw[0], s5l.vic[0].intenable, s5l.vic_raw[1],
              s5l.backlight_level, s5l.hold_on, s5l.wfi_sleeping,
              s5l.cp15_sctlr, s5l.cp15_ttb, s5l.disp_reg[0x008 / 4],
-             reset_count, RESET_LIMIT, s5l.disp_reg[0x060 / 4],
+             s5l.disp_reg[0x060 / 4],
              s5l.lcd_frgo_count, s5l.ata_dma_reads, s5l.ata_dma_writes,
              s5l.pmu[0x28], s5l.pmu[0x29],
-             s5l.usb_otg_rd, s5l.usb_otg_wr);
+             s5l.usb_otg_rd, s5l.usb_otg_wr, audio);
 }
 
 /* ---------- MMIO Bus Read/Write ---------- */
@@ -3448,6 +4262,11 @@ static int dev_read32_hw(uint32_t a, uint32_t *out) {
     if (a - I2S0_BASE < I2S0_SIZE) {
         uint32_t o = (a - I2S0_BASE) / 4u;
         *out = (o < sizeof s5l.i2s_reg / 4u) ? s5l.i2s_reg[o] : 0;
+        /* IISCON bit 1 is TX FIFO ready. The boot's first-sample path at
+         * 0x22008948 polls it (`ldr r0,[r4]; tst r0,#2`) with r4 the I2S
+         * base before any FIFO or DMA write; a bare register file never
+         * sets it and the guest parks there. */
+        if ((a - I2S0_BASE) == 0) *out |= 0x2u;
         return 0;
     }
     if (a - USB_OTG_BASE < USB_OTG_SIZE) {
@@ -3468,11 +4287,17 @@ static int dev_read32_hw(uint32_t a, uint32_t *out) {
     if (a - SM1_BASE < SM1_SIZE) {
         uint32_t o = (a - SM1_BASE) / 4u;
         *out = (o < sizeof s5l.sm1 / 4u) ? s5l.sm1[o] : 0;
+        sm1_trace(0, a - SM1_BASE, *out);
         return 0;
     }
     if (a - SHA1_BASE < SHA1_SIZE) {
         uint32_t o = (a - SHA1_BASE) / 4u;
         *out = (o < sizeof s5l.sha / 4u) ? s5l.sha[o] : 0;
+        return 0;
+    }
+    if (a - AES_BASE < AES_SIZE) {
+        uint32_t o = (a - AES_BASE) / 4u;
+        *out = (o < sizeof s5l.aes / 4u) ? s5l.aes[o] : 0;
         return 0;
     }
     if (a - ADM_BASE < ADM_SIZE) {
@@ -3525,6 +4350,17 @@ static int dev_read32_hw(uint32_t a, uint32_t *out) {
         uint32_t o = (a - GPIO_BASE) / 4u;
         if (o == 0x144u / 4u)
             s5l.gpio[o] = (s5l.gpio[o] & ~(1u << 6)) | (mach_disk_sectors() > 0 ? (1u << 6) : 0u);
+        /* The retail power path reads two board inputs beside the PMU: group 12
+         * PDAT bit 3 (0x3CF00184), "USB inserted", high with a USB host; and
+         * group 11 PDAT bit 4 (0x3CF00164), the charger's open-drain status, low
+         * while it charges. A wall adapter has no USB host but does pull the
+         * charger low, so the charge letter alone drives bit 4. */
+        if (o == 0x184u / 4u)
+            s5l.gpio[o] = (s5l.gpio[o] & ~(1u << 3)) | (pmu_vbus() ? (1u << 3) : 0u);
+        if (o == 0x164u / 4u)
+            s5l.gpio[o] = (s5l.gpio[o] & ~(1u << 4)) |
+                          (s5l.batt_state == 'c' && s5l.batt_pct < 100
+                               ? 0u : (1u << 4));
         *out = (o < sizeof s5l.gpio / 4u) ? s5l.gpio[o] : 0;
         return 0;
     }
@@ -3589,10 +4425,25 @@ static void sha1_compress(uint32_t h[5], const uint8_t blk[64]) {
     h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
 }
 
-/* Handle writes to S5L8702 SHA-1 engine (FIFO +0x40..0x7c or memory DMA +0x80..0x8c). */
+/* Handle writes to S5L8702 SHA-1 engine (FIFO +0x40..0x7c or memory DMA +0x80..0x8c).
+ *
+ * The hash registers +0x20..+0x30 hold the state as five byte-swapped words
+ * (the digest in byte order). The OS keeps one engine for many hash contexts:
+ * it saves a context by reading those registers (0x08087528) and restores it
+ * by writing them back (0x08091c60) before a chained start (control 10, bit 3
+ * set, issued by 0x0808171c). A chained start therefore continues from what
+ * the registers hold. Continuing from the engine's last internal state
+ * instead hands the second of two interleaved contexts the first one's state:
+ * the HMAC that signs the iTunesDB (its inner and outer hashes interleave)
+ * then never verifies, and the OS shows an empty library (measured
+ * 2026-12-12: JOHNJ's database read whole, "No Music"). A chained start with
+ * no register write in between keeps the internal state, which is the same
+ * value the registers were last given. */
 static void sha1_write(uint32_t off, uint32_t val) {
     if (off / 4u < sizeof s5l.sha / 4u)
         s5l.sha[off / 4u] = val;
+    if (off >= 0x20u && off < 0x34u)
+        s5l.sha_h_written = 1;
     if (off == 0x04u && (val & 1u)) {
         s5l.sha_h[0] = 0x67452301u;
         s5l.sha_h[1] = 0xefcdab89u;
@@ -3600,6 +4451,7 @@ static void sha1_write(uint32_t off, uint32_t val) {
         s5l.sha_h[3] = 0x10325476u;
         s5l.sha_h[4] = 0xc3d2e1f0u;
         memset(&s5l.sha[0x20 / 4], 0, 20u);
+        s5l.sha_h_written = 0;
         return;
     }
     if (off == 0x00u && (val & 2u)) {
@@ -3609,7 +4461,15 @@ static void sha1_write(uint32_t off, uint32_t val) {
             s5l.sha_h[2] = 0x98badcfeu;
             s5l.sha_h[3] = 0x10325476u;
             s5l.sha_h[4] = 0xc3d2e1f0u;
+        } else if (s5l.sha_h_written) {
+            /* A restored context: undo the byte swap the registers carry. */
+            for (int i = 0; i < 5; i++) {
+                uint32_t r = s5l.sha[0x20 / 4 + i];
+                s5l.sha_h[i] = ((r & 0xffu) << 24) | ((r & 0xff00u) << 8) |
+                               ((r >> 8) & 0xff00u) | ((r >> 24) & 0xffu);
+            }
         }
+        s5l.sha_h_written = 0;
         if (s5l.sha[0x80 / 4] & 1u) {
             uint32_t addr = s5l.sha[0x84 / 4];
             uint32_t sz   = s5l.sha[0x8c / 4];
@@ -3630,6 +4490,376 @@ static void sha1_write(uint32_t off, uint32_t val) {
     }
 }
 
+/* ---------- AES engine (0x38C00000) ----------
+ *
+ * The SoC's AES-128 block. The OS drives it from one routine (guest
+ * 0x0802e87c in the 2.0.5 body, reached through 0x0802ea90), and that routine
+ * is the whole contract modelled here:
+ *
+ *   +0x6C  key select: 0 = the key in +0x5C..+0x68; any other value names a
+ *          key held inside the silicon, which this machine does not have
+ *   +0x5C..+0x68  the 128-bit key, four big-endian words (key byte 0 is the
+ *          most significant byte of +0x5C)
+ *   +0x74..+0x80  the CBC IV, four big-endian words (zero when the caller
+ *          passes none)
+ *   +0x14  bit 0 = 1 to encrypt, 0 to decrypt; bits 3:1 = 7 is the only mode
+ *          the OS selects (chained, AES-128)
+ *   +0x28 / +0x24  input address / size in bytes (the OS also mirrors the
+ *          size into +0x18, +0x2C, +0x34 and the input address into +0x30)
+ *   +0x20  output address
+ *   +0x0C  status: bit 0 = the operation finished; writing a 1 clears a bit
+ *          (the OS writes 7 before starting)
+ *   +0x04  writing 1 starts the operation; the OS then polls +0x0C bit 0
+ *
+ * The operation completes inside the write to +0x04, so the guest's poll sees
+ * it at once. A request this machine cannot carry out faithfully (a silicon
+ * key, another mode, a size that is not whole blocks, memory it does not map)
+ * still finishes, leaves the output untouched and says so once on stderr:
+ * inventing bytes for a key we do not have would hand the guest garbage that
+ * looks like data. No interrupt is raised; the OS polls. */
+
+static uint8_t aes_sbox[256], aes_isbox[256];
+
+/* Multiply by x in GF(2^8) with the AES polynomial x^8+x^4+x^3+x+1. */
+static uint8_t aes_xtime(uint8_t x) {
+    return (uint8_t)((x << 1) ^ ((x & 0x80u) ? 0x1bu : 0u));
+}
+
+/* General GF(2^8) product, for the inverse column mix. */
+static uint8_t aes_mul(uint8_t a, uint8_t b) {
+    uint8_t p = 0;
+    while (b) {
+        if (b & 1u) p ^= a;
+        a = aes_xtime(a);
+        b >>= 1;
+    }
+    return p;
+}
+
+/* Build the S-box and its inverse once: walk the multiplicative group with
+ * generator 3 and its inverse, then apply the AES affine map. Computing the
+ * table avoids 512 hand-copied constants; the known-answer test proves it. */
+static void aes_tables(void) {
+    uint8_t p = 1, q = 1;
+    if (aes_sbox[0] == 0x63u) return;
+    do {
+        p = (uint8_t)(p ^ aes_xtime(p));          /* p *= 3 */
+        q ^= (uint8_t)(q << 1);                   /* q /= 3 */
+        q ^= (uint8_t)(q << 2);
+        q ^= (uint8_t)(q << 4);
+        if (q & 0x80u) q ^= 0x09u;
+        uint8_t x = (uint8_t)(q ^ (uint8_t)((q << 1) | (q >> 7)) ^
+                              (uint8_t)((q << 2) | (q >> 6)) ^
+                              (uint8_t)((q << 3) | (q >> 5)) ^
+                              (uint8_t)((q << 4) | (q >> 4)));
+        aes_sbox[p] = (uint8_t)(x ^ 0x63u);
+    } while (p != 1);
+    aes_sbox[0] = 0x63u;
+    for (int i = 0; i < 256; i++) aes_isbox[aes_sbox[i]] = (uint8_t)i;
+}
+
+/* Expand a 128-bit key into the 11 round keys (176 bytes). */
+static void aes128_expand(const uint8_t key[16], uint8_t rk[176]) {
+    uint8_t rcon = 1;
+    memcpy(rk, key, 16);
+    for (int i = 16; i < 176; i += 4) {
+        uint8_t t[4] = { rk[i - 4], rk[i - 3], rk[i - 2], rk[i - 1] };
+        if (i % 16 == 0) {                         /* RotWord, SubWord, Rcon */
+            uint8_t u = t[0];
+            t[0] = (uint8_t)(aes_sbox[t[1]] ^ rcon);
+            t[1] = aes_sbox[t[2]];
+            t[2] = aes_sbox[t[3]];
+            t[3] = aes_sbox[u];
+            rcon = aes_xtime(rcon);
+        }
+        for (int j = 0; j < 4; j++) rk[i + j] = (uint8_t)(rk[i - 16 + j] ^ t[j]);
+    }
+}
+
+/* One block. The state is the 16 bytes in memory order: byte i sits in row
+ * i % 4, column i / 4, as the standard defines it. */
+static void aes128_block(const uint8_t rk[176], uint8_t s[16], int encrypt) {
+    uint8_t t[16];
+    if (encrypt) {
+        for (int i = 0; i < 16; i++) s[i] ^= rk[i];
+        for (int r = 1; r <= 10; r++) {
+            for (int i = 0; i < 16; i++)           /* SubBytes + ShiftRows */
+                t[i] = aes_sbox[s[((i / 4 + i % 4) % 4) * 4 + i % 4]];
+            if (r != 10) {                         /* MixColumns */
+                for (int c = 0; c < 4; c++) {
+                    uint8_t *a = &t[c * 4], all = (uint8_t)(a[0] ^ a[1] ^ a[2] ^ a[3]);
+                    uint8_t a0 = a[0];
+                    a[0] ^= (uint8_t)(all ^ aes_xtime((uint8_t)(a[0] ^ a[1])));
+                    a[1] ^= (uint8_t)(all ^ aes_xtime((uint8_t)(a[1] ^ a[2])));
+                    a[2] ^= (uint8_t)(all ^ aes_xtime((uint8_t)(a[2] ^ a[3])));
+                    a[3] ^= (uint8_t)(all ^ aes_xtime((uint8_t)(a[3] ^ a0)));
+                }
+            }
+            for (int i = 0; i < 16; i++) s[i] = (uint8_t)(t[i] ^ rk[r * 16 + i]);
+        }
+    } else {
+        for (int i = 0; i < 16; i++) s[i] ^= rk[160 + i];
+        for (int r = 9; r >= 0; r--) {
+            for (int i = 0; i < 16; i++)           /* InvShiftRows + InvSubBytes */
+                t[i] = aes_isbox[s[((i / 4 - i % 4 + 4) % 4) * 4 + i % 4]];
+            for (int i = 0; i < 16; i++) t[i] ^= rk[r * 16 + i];
+            if (r) {                               /* InvMixColumns */
+                for (int c = 0; c < 4; c++) {
+                    uint8_t *a = &t[c * 4];
+                    uint8_t b0 = a[0], b1 = a[1], b2 = a[2], b3 = a[3];
+                    a[0] = (uint8_t)(aes_mul(b0, 14) ^ aes_mul(b1, 11) ^ aes_mul(b2, 13) ^ aes_mul(b3, 9));
+                    a[1] = (uint8_t)(aes_mul(b0, 9) ^ aes_mul(b1, 14) ^ aes_mul(b2, 11) ^ aes_mul(b3, 13));
+                    a[2] = (uint8_t)(aes_mul(b0, 13) ^ aes_mul(b1, 9) ^ aes_mul(b2, 14) ^ aes_mul(b3, 11));
+                    a[3] = (uint8_t)(aes_mul(b0, 11) ^ aes_mul(b1, 13) ^ aes_mul(b2, 9) ^ aes_mul(b3, 14));
+                }
+            }
+            memcpy(s, t, 16);
+        }
+    }
+}
+
+/* The four big-endian key or IV words at register offset off, as bytes. */
+static void aes_reg_bytes(uint32_t off, uint8_t out[16]) {
+    for (int w = 0; w < 4; w++) {
+        uint32_t v = s5l.aes[off / 4u + (uint32_t)w];
+        out[w * 4 + 0] = (uint8_t)(v >> 24);
+        out[w * 4 + 1] = (uint8_t)(v >> 16);
+        out[w * 4 + 2] = (uint8_t)(v >> 8);
+        out[w * 4 + 3] = (uint8_t)v;
+    }
+}
+
+/* Report an unmodelled request once per kind, so a game launch that needs it
+ * names the reason instead of failing silently. */
+static void aes_refuse(int kind, const char *why, uint32_t a, uint32_t b) {
+    static unsigned said;
+    if (said & (1u << kind)) return;
+    said |= 1u << kind;
+    fprintf(stderr, "s5l8702: aes engine: %s (0x%x 0x%x); output left untouched\n", why, a, b);
+}
+
+/* +0x04 bit 0: run one operation over guest memory and mark it finished. */
+static void aes_engine_go(void) {
+    uint32_t ctl = s5l.aes[0x14 / 4], sel = s5l.aes[0x6c / 4];
+    uint32_t in = s5l.aes[0x28 / 4], out = s5l.aes[0x20 / 4], len = s5l.aes[0x24 / 4];
+    uint8_t key[16], iv[16], rk[176], blk[16], prev[16];
+    uint8_t *src, *dst;
+
+    if (sel != 0) {
+        aes_refuse(0, "a key held in the silicon was selected", sel, 0);
+    } else if (((ctl >> 1) & 7u) != 7u) {
+        aes_refuse(1, "a mode the OS never selects", ctl, 0);
+    } else if (len == 0 || (len & 15u)) {
+        aes_refuse(2, "a size that is not whole 16-byte blocks", len, 0);
+    } else if (!(src = s5l8702_ram_ptr(in, len)) || !(dst = s5l8702_ram_ptr(out, len))) {
+        aes_refuse(3, "an address outside guest memory", in, out);
+    } else {
+        aes_tables();
+        aes_reg_bytes(0x5c, key);
+        aes_reg_bytes(0x74, iv);
+        aes128_expand(key, rk);
+        for (uint32_t pos = 0; pos < len; pos += 16u) {
+            memcpy(blk, src + pos, 16);            /* in and out may overlap */
+            if (ctl & 1u) {                        /* CBC encrypt */
+                for (int i = 0; i < 16; i++) blk[i] ^= iv[i];
+                aes128_block(rk, blk, 1);
+                memcpy(iv, blk, 16);
+            } else {                               /* CBC decrypt */
+                memcpy(prev, blk, 16);
+                aes128_block(rk, blk, 0);
+                for (int i = 0; i < 16; i++) blk[i] ^= iv[i];
+                memcpy(iv, prev, 16);
+            }
+            memcpy(dst + pos, blk, 16);
+        }
+    }
+    s5l.aes[0x0c / 4] |= 1u;                       /* finished */
+}
+
+/* A guest write to the AES window: +0x0C clears status bits, +0x04 bit 0
+ * starts, everything else is stored for the next operation. */
+static void aes_engine_write(uint32_t off, uint32_t val) {
+    if (off / 4u >= sizeof s5l.aes / 4u) return;
+    if (off == 0x0cu) {
+        s5l.aes[0x0c / 4] &= ~val;
+        return;
+    }
+    s5l.aes[off / 4u] = val;
+    if (off == 0x04u && (val & 1u)) aes_engine_go();
+}
+
+/* The guest word at addr, or 0 when the address is not guest RAM. */
+static uint32_t ram_word(uint32_t addr) {
+    const uint8_t *p = s5l8702_ram_ptr(addr, 4u);
+    uint32_t w = 0;
+    if (p) memcpy(&w, p, 4u);
+    return w;
+}
+
+/* SM1_TRACE: log one DSP job as the OS posts it to the mailbox (+0x100), and
+ * the playback state block at 0x08A172B4 the OS keeps for the DSP (0x0809A898
+ * fills it, 0x080BDDA8 reads the decoded frame back through it). posted is the
+ * address the OS wrote: bit 0 set means an SDRAM descriptor (0x080CD0F0). Each
+ * descriptor is {next, control | length << 16, source, word 3}. Read-only. */
+static void dsp_job_trace(uint32_t posted) {
+    static int on = -1;
+    static unsigned n;
+    if (on < 0) on = getenv("SM1_TRACE") != NULL;
+    if (!on || n >= 400u) return;
+    n++;
+    uint32_t S = 0x08a172b4u;
+    fprintf(stderr, "dsp: job %08x S:", posted);
+    for (unsigned i = 0; i < 12u; i++) fprintf(stderr, " %08x", ram_word(S + 4u * i));
+    fputc('\n', stderr);
+    uint32_t d = posted & ~3u;
+    for (int k = 0; k < 4 && d && (posted & 1u); k++) {
+        uint32_t nx = ram_word(d), ctl = ram_word(d + 4u), src = ram_word(d + 8u), w3 = ram_word(d + 12u);
+        uint32_t len = ctl >> 16;
+        const uint8_t *b = s5l8702_ram_ptr(src, len ? (len < 16u ? len : 16u) : 1u);
+        fprintf(stderr, "dsp:  desc %08x next %08x ctl %04x len %u src %08x w3 %08x data", d, nx, ctl & 0xffffu, len, src, w3);
+        for (unsigned i = 0; b && i < (len < 16u ? len : 16u); i++) fprintf(stderr, " %02x", b[i]);
+        fputc('\n', stderr);
+        d = nx & ~3u;
+        if (!(nx & 1u)) break;
+    }
+    uint32_t st = ram_word(S + 4u), ring = ram_word(S + 12u);
+    fprintf(stderr, "dsp:  status %08x: %08x %08x ring %08x: %08x %08x %08x %08x\n",
+            st, ram_word(st), ram_word(st + 4u), ring, ram_word(ring), ram_word(ring + 4u),
+            ram_word(ring + 8u), ram_word(ring + 12u));
+}
+
+/* ---------- Audio DSP output (0x38500000) ----------
+ * Every DSP program the OS loads shares one layout in the DSP's IRAM window,
+ * fixed in the OS's playback state at 0x08A172B4:
+ *   - status block 0x2203FF28: +0 flags (bit 0, or bit 1 for one codec, means a
+ *     decoded frame is ready), +2 an error code (0 for none), +4 the slot size
+ *     again (no reader of this copy has been traced; the slot reader uses the
+ *     ring's);
+ *   - output ring 0x22038000: +2 the slot count, +4 the slot size in 16-bit
+ *     samples (the OS reads the slot address as base + index * [ring+4] * 2 at
+ *     0x080BDDFC; left at 0 every read lands on slot 0, so each seventh frame
+ *     plays seven times); slot i's ready flag at +10+4i and its 16-bit sample
+ *     count at +12+4i;
+ *   - the slots, from 0x22038100 up to the status area at 0x2203FF00.
+ * Per job the OS takes one slot (0x080BDDA8), clears its ready flag and copies
+ * its samples into its own output queue, which its DMA sends to I2S
+ * (0x0820250C/0x08202564). A job with no slot ends the track. The OS's read
+ * index starts at 0 on the same open that starts the program (0x0809B378).
+ * Each job is one compressed frame; the jobs traced on the player carry one
+ * MPEG audio frame each. The program itself is not run: an MPEG audio frame is
+ * decoded natively here and its stereo 16-bit samples go into the next slot.
+ * Any other stream gets no slot, so the OS moves on as it does today. */
+#define DSP_STATUS   0x2203ff28u
+#define DSP_RING     0x22038000u
+#define DSP_PCM      0x22038100u
+#define DSP_PCM_END  0x2203ff00u
+#define DSP_STRIDE   2304u        /* 16-bit samples per slot: 1152 stereo frames */
+#define DSP_SLOTS    ((DSP_PCM_END - DSP_PCM) / (DSP_STRIDE * 2u))   /* 7 */
+
+static struct {
+    mp3dec_t mp3;
+    unsigned wr;                  /* next output slot since the program started */
+    int warned;                   /* the "no decoder" line was printed */
+    uint8_t in[8192 + 4];         /* one frame plus a copy of its header */
+    mp3d_sample_t pcm[MINIMP3_MAX_SAMPLES_PER_FRAME];
+} dsp;
+
+static void dsp_put16(uint32_t addr, uint32_t v) {
+    uint8_t *p = s5l8702_ram_ptr(addr, 2u);
+    uint16_t h = (uint16_t)v;
+    if (p) memcpy(p, &h, 2u);
+}
+
+static uint32_t dsp_get16(uint32_t addr) {
+    const uint8_t *p = s5l8702_ram_ptr(addr, 2u);
+    uint16_t h = 0;
+    if (p) memcpy(&h, p, 2u);
+    return h;
+}
+
+/* The program starts (+0x984): a fresh decoder, an empty ring of DSP_SLOTS
+ * slots, and a status block that says nothing is ready yet. */
+static void dsp_start(void) {
+    mp3dec_init(&dsp.mp3);
+    dsp.wr = 0;
+    dsp.warned = 0;               /* one "no decoder" line per program, not per process */
+    dsp_put16(DSP_RING + 2u, DSP_SLOTS);
+    dsp_put16(DSP_RING + 4u, DSP_STRIDE);
+    for (unsigned i = 0; i < DSP_SLOTS; i++) {
+        dsp_put16(DSP_RING + 10u + 4u * i, 0u);
+        dsp_put16(DSP_RING + 12u + 4u * i, 0u);
+    }
+    dsp_put16(DSP_STATUS, 0u);
+    dsp_put16(DSP_STATUS + 2u, 0u);
+    dsp_put16(DSP_STATUS + 4u, DSP_STRIDE);
+}
+
+/* Samples per channel in the MPEG audio frame whose header starts at h, or 0
+ * when the bytes are not a Layer III frame header. */
+static unsigned mpeg_frame_samples(const uint8_t *h, uint32_t len) {
+    if (len < 4u || h[0] != 0xffu || (h[1] & 0xe0u) != 0xe0u) return 0;
+    if (((h[1] >> 1) & 3u) != 1u) return 0;          /* Layer III only */
+    return (h[1] & 0x08u) ? 1152u : 576u;            /* MPEG-1, or MPEG-2/2.5 */
+}
+
+/* Run one job posted to the mailbox: gather its frame from the SDRAM
+ * descriptor list (bit 0 of each link marks SDRAM, 0x080CD0F0), decode it and
+ * fill the next slot. Returns the stereo frames written, 0 for none. */
+static unsigned dsp_job(uint32_t posted) {
+    uint32_t n = 0, d = posted & ~3u;
+    for (int k = 0; k < 8 && (posted & 1u) && d; k++) {
+        uint32_t ctl = ram_word(d + 4u), len = ctl >> 16, nx = ram_word(d);
+        const uint8_t *b = s5l8702_ram_ptr(ram_word(d + 8u), len ? len : 1u);
+        if (!b || n + len > sizeof dsp.in - 4u) return 0;
+        memcpy(dsp.in + n, b, len);
+        n += len;
+        if (!(nx & 1u)) break;
+        d = nx & ~3u;
+    }
+    unsigned want = mpeg_frame_samples(dsp.in, n);
+    if (!want) {
+        if (!dsp.warned++) fprintf(stderr, "dsp: a %u-byte job is not an MPEG audio frame (%02x %02x); no output\n",
+                                   n, n ? dsp.in[0] : 0u, n > 1u ? dsp.in[1] : 0u);
+        return 0;
+    }
+    /* The decoder accepts a frame only when the next frame's header follows it,
+     * and a job carries one frame, so its own header is repeated behind it. */
+    memcpy(dsp.in + n, dsp.in, 4u);
+    mp3dec_frame_info_t info;
+    memset(&info, 0, sizeof info);
+    int got = mp3dec_decode_frame(&dsp.mp3, dsp.in, (int)(n + 4u), dsp.pcm, &info);
+    int ch = info.channels == 1 ? 1 : 2;
+    if (got <= 0) {
+        /* A frame whose bit reservoir is not there yet (a stream's start, a seek)
+         * decodes to nothing; it still covers its own length of time. */
+        got = (int)want;
+        ch = 2;
+        memset(dsp.pcm, 0, sizeof dsp.pcm);
+    }
+    if ((unsigned)got > DSP_STRIDE / 2u) got = (int)(DSP_STRIDE / 2u);
+    uint8_t *out = s5l8702_ram_ptr(DSP_PCM + dsp.wr * DSP_STRIDE * 2u, DSP_STRIDE * 2u);
+    if (!out) return 0;
+    for (int i = 0; i < got; i++) {
+        int16_t lr[2] = { dsp.pcm[i * ch], dsp.pcm[i * ch + ch - 1] };
+        memcpy(out + 4 * i, lr, 4u);
+    }
+    /* DSP_TEE=FILE: every decoded slot as written, to set against AUDIO_TEE
+     * (what left the guest) when the two disagree. */
+    static FILE *tee;
+    static int tee_init;
+    if (!tee_init++ && getenv("DSP_TEE")) tee = fopen(getenv("DSP_TEE"), "wb");
+    if (tee) fwrite(out, 4u, (size_t)got, tee);
+    dsp_put16(DSP_RING + 10u + 4u * dsp.wr, 1u);
+    dsp_put16(DSP_RING + 12u + 4u * dsp.wr, (uint32_t)got * 2u);
+    dsp.wr = (dsp.wr + 1u) % DSP_SLOTS;
+    /* shortcut: both "ready" bits are set because the OS tests bit 1 for one
+     * codec index and bit 0 for the rest (0x080BDDCC); revisit if a reader is
+     * found that gives bit 1 another meaning. */
+    dsp_put16(DSP_STATUS, dsp_get16(DSP_STATUS) | 3u);
+    dsp_put16(DSP_STATUS + 2u, 0u);
+    return (unsigned)got;
+}
+
 static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
     if (s5l.trace) {
         static uint32_t wlog = 0;
@@ -3647,8 +4877,19 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
     if (a - EDGEIC_BASE < EDGEIC_SIZE) {
         uint32_t o = a - EDGEIC_BASE;
         if ((o == 0x08u || o == 0x0cu) && val) {
+            /* An edge-latch clear. The guest's interrupt dispatcher writes the
+             * serviced line here after its handler returns, so it clears only
+             * an edge latch: a level the source still drives stays asserted,
+             * as on the silicon. Clearing it anyway dropped the click wheel's
+             * line while a packet was still queued (the handler at 0x0805f688
+             * takes one packet per entry and acknowledges +0x14 first, which
+             * re-raised the line just before this write lowered it), so every
+             * packet was read one late and the lift that ends a detent waited
+             * for the next turn: steps merged or vanished (measured on the
+             * player 2026-12-12, WHEEL_TRACE: active 1 since boot while VIC0
+             * raw read 0, seven detents moved one row). */
             int which = (o == 0x0cu);
-            s5l.vic_raw[which] &= ~val;
+            s5l.vic_raw[which] &= ~(val & ~s5l.vic_level[which]);
             vic_update_levels();
         }
         if (o / 4u < 64u) s5l.edgeic[o / 4u] = val;
@@ -3673,9 +4914,22 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
         uint32_t o = a - WHEEL_BASE;
         if (o / 4u < sizeof s5l.wheel_reg / 4u && o != 0x14u && o != 0x0cu)
             s5l.wheel_reg[o / 4u] = val;
-        if (o == 0x14u) {
-            /* Clear RX status bits unless a queued packet still waits in the FIFO,
-             * supporting both pre-read (ack then +0x18) and post-read drivers. */
+        if (o == 0x0cu) {
+            /* +0x0C bit 0 is RX-ready; bit 3 is TX-busy. Writing either back
+             * acknowledges it (write-one-to-clear). RX-ready is re-derived from
+             * the FIFO by wheel_update_irq(), so clearing it cannot hide a
+             * queued packet. */
+            s5l.wheel_reg[0x0c / 4] &= ~(val & 9u);
+            wheel_update_irq();
+        } else if (o == 0x14u) {
+            /* +0x14 bits 0..2 are the controller's three interrupt flags and
+             * are write-one-to-clear. In particular, a write of 1 from an ISR
+             * is an acknowledgement, never a request for another scan: the
+             * Rockbox 6G handler writes each asserted bit back separately
+             * (`if (events & 4) WHEELINT = 4; ...`), so treating value 1 as a
+             * scan start made its own acknowledgement queue a fresh packet and
+             * re-raise the line: the measured ~45,000 interrupts/s storm that
+             * stopped the guest before it reached ATA or USB. */
             s5l.wheel_reg[0x14 / 4] &= ~(val & 7u);
             wheel_update_irq();
         } else if (o == 0x10u) {
@@ -3700,11 +4954,20 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
                 /* 0x062a is the controller's RX ACK command; stay silent for it. */
                 pkt = 0x80000000u | op;
             }
-            s5l.wheel_reg[0x0c / 4] &= ~8u; /* TXDONE (BUSY=0) */
+            /* The command transfer is busy while it clocks out, then the
+             * answer waits in the RX FIFO. The retail send path polls this bit
+             * and returns only when it is clear (0x08364530: `ldr r0,[r5,#0x0c];
+             * tst r0,#8; popeq`). The model used to do the opposite (clear at
+             * the start, set after the answer), which parked the guest in that
+             * loop for 600 s of guest time on the player. Set it for the
+             * transfer and clear it once the answer is queued. */
+            s5l.wheel_reg[0x0c / 4] |= 8u;
             if (wheel_trace_on())
                 fprintf(stderr, "wheel: cmd %08x -> %08x t=%llu\n", op, pkt,
                         (unsigned long long)wheel_host_us());
-            if (pkt) wheel_emit(pkt);
+            if (pkt)
+                wheel_emit(pkt);
+            s5l.wheel_reg[0x0c / 4] &= ~8u;
         }
         return 0;
     }
@@ -3713,10 +4976,15 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
         if (o / 4u < sizeof s5l.i2s_reg / 4u) s5l.i2s_reg[o / 4u] = val;
         if (o == 0x10u) {
             i2s_out(&val, (uint32_t)orig_size);
-        } else if (o == 0x40u && val > 0) {
-            /* Direct clock divisor on 12 MHz / 256*fs or 12 MHz / div */
-            uint32_t fs = (val >= 200u && val <= 400u) ? (12000000u / val) : 44100u;
-            if (fs >= 8000u && fs <= 96000u) s5l.i2s_bytes_per_sec = fs * 4u;
+        } else if (o == 0x40u && val > 0 && !s5l.codec_rate_set) {
+            /* I2SCLKDIV = MCLK / rate. It is only a fallback: the 32 kHz
+             * path runs the codec at 48 kHz with an 8 MHz MCLK, so CLKCTL2
+             * names the real rate and stays authoritative once written. */
+            uint32_t fs = val >= 200u ? 12000000u / val : 44100u;
+            if (fs >= 8000u && fs <= 96000u) {
+                s5l.i2s_bytes_per_sec = fs * 4u;
+                frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, fs);
+            }
         }
         return 0;
     }
@@ -3736,11 +5004,32 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
     }
     if (a - SM1_BASE < SM1_SIZE) {
         uint32_t o = (a - SM1_BASE) / 4u;
+        sm1_trace(1, a - SM1_BASE, val);
         if (o < sizeof s5l.sm1 / 4u) s5l.sm1[o] = val;
+        /* The block is the audio DSP. The OS uploads a program into its window
+         * (IRAM 0x22020000, the word at 0x08927968), writes +0x984 to start it
+         * (0x080d76f0) and polls +0xA98 bit 2 until the program reports it is
+         * running (0x0809ADAC -> 0x080c1818), then writes 4 to +0xC48 to clear
+         * that bit (0x080c1860). The program is not executed here, so the start
+         * itself raises the ready bit; +0xC48 clears the bits written to it.
+         * A job is posted by writing its DSP-space address to the mailbox +0x100
+         * (0x0808ECEC); the program halts with bit 2 when it is done, and with
+         * +0xA8C bit 2 enabled (0x0802EB0C) that is line 18, whose handler
+         * (0x0802EB20) stops the clock and posts the job semaphore 0x22008DA8 the
+         * decode loop waits on (0x080A4814, 500 ticks). */
+        if (o == 0x984u / 4u) dsp_start();
+        if (o == 0x100u / 4u) { dsp_job_trace(val); dsp_job(val); }
+        if (o == 0x984u / 4u || o == 0x100u / 4u) s5l.sm1[0xa98u / 4u] |= 4u;
+        if (o == 0xc48u / 4u) s5l.sm1[0xa98u / 4u] &= ~val;
+        vic_raise(0, (int)IRQ_DSP, (s5l.sm1[0xa98u / 4u] & s5l.sm1[0xa8cu / 4u] & 0x07ffffffu) != 0);
         return 0;
     }
     if (a - SHA1_BASE < SHA1_SIZE) {
         sha1_write(a - SHA1_BASE, val);
+        return 0;
+    }
+    if (a - AES_BASE < AES_SIZE) {
+        aes_engine_write(a - AES_BASE, val);
         return 0;
     }
     if (a - ADM_BASE < ADM_SIZE) {

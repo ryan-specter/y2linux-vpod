@@ -1,3 +1,8 @@
+/* Derived from the native runner of retailos-y1, Copyright (c) spirk0,
+ * licensed under the GNU General Public License version 2
+ * (licenses/GPL-2.0.txt). Modified for vPod since 2026-12-01; each change
+ * and its date are in this repository's history. Third-party notices:
+ * licenses/THIRD-PARTY.md. */
 /* Guest CPU glue.
  *
  * The guest (ARMv4T/ARMv5 firmware) runs natively in this user-mode process.
@@ -38,7 +43,11 @@
 
 #define TICK_US             1000u   /* period of the asynchronous timer check */
 #define STATUS_PERIOD_US    2000000u
-#define HOUSEKEEP_PERIOD_US 5000u   /* key input and frame output: a key waits at most this long */
+#define HOUSEKEEP_PERIOD_US 10000u  /* Key input and frame output: a key waits at most this
+                                     * long. 10 ms still feels immediate. The compose gate in
+                                     * the display path is the main CPU saving; this period
+                                     * also halves the key-file opens and power-supply reads
+                                     * that every housekeeping call does. */
 #define SLEEP_MAX_US        2000u   /* longest wait step of a sleeping core */
 #define SLEEP_MIN_US        50u
 #define RING_SIZE           64
@@ -49,6 +58,11 @@
                                      * lets a guest's DMA complete. Measured: at 512 and
                                      * 1024 the guest stopped answering and the platform
                                      * rebooted, so this stride stays. */
+/* The stride above is the default; CHECK_INSNS changes it for one run so the
+ * cost of a check can be measured against the frame rate without a rebuild.
+ * It is a measurement switch, not a tuning knob: a stride the guest's DMA or
+ * timer path cannot tolerate shows up as a stall, not as a slower guest. */
+static uint32_t g_check_insns = TIMER_CHECK_INSNS;
 /* Guest time is the host clock minus the parts of it that are not guest time
  * (see credit_at()). A fixed cost per interpreted instruction was wrong: the
  * interpreter runs far slower than 250 M instructions/s, so 4 ns each made the
@@ -87,7 +101,6 @@ static void task_check(void) {
             w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
 }
 static int g_jit_on;
-static int g_ran_native;
 static uint32_t g_idle_limit = RUNAHEAD_IDLE;
 
 static struct { uint32_t pc, addr; int sig; } g_ring[RING_SIZE];
@@ -637,7 +650,7 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
     const struct arm_cpu *c = g_native_cop ? &g_cpu_parked : native;      /* the CPU */
     const struct arm_cpu *cop = g_native_cop ? native : &g_cop;
     uint64_t now = ns_to_us(now_ns ? now_ns : host_now_ns());
-    /* USB events go to the guest at once, not on the 5 ms housekeeping. */
+    /* USB events go to the guest at once, not on the 10 ms housekeeping. */
     if (usb_bridge_pending()) usb_bridge_poll();
     if (now - last_housekeep >= HOUSEKEEP_PERIOD_US) {
         last_housekeep = now;
@@ -657,25 +670,36 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
         char dev[384];
         last_status = now;
         plat_dev_status(dev, sizeof dev);
-        fprintf(stderr, "st pc=%08x cpsr=%08x traps=%llu interp=%llu p0=%llu exec=%llu stop=%llu irq=%llu sleep=%llu"
-                " gt=%llums jit=%llu/%llu/%llu/%llu/%llu pcwatch=%llu | %s\n",
-                c->r[15], vcpu_cpsr(&g_vcpu, c), (unsigned long long)g_n_trap, (unsigned long long)g_n_interp,
-                (unsigned long long)jit_n_page0,
-                (unsigned long long)g_n_exec, (unsigned long long)g_n_stop, (unsigned long long)g_n_irq,
-                (unsigned long long)g_n_sleep, (unsigned long long)((cpu_guest_time_us() - g_time0) / 1000),
+        /* guest is every instruction the core ran; interp is the part the
+         * interpreter ran (h_step + Thumb + page 0), jit is the rest. The
+         * old st printed g_n_interp as "interp" and block entries as "jit",
+         * so it read as 97% interpreter when the share was ~0.1%. */
+        uint64_t interp_total = jit_n_step + jit_n_thumb + jit_n_page0;
+        uint64_t jit_total = g_n_interp > interp_total ? g_n_interp - interp_total : 0;
+        fprintf(stderr, "st pc=%08x cpsr=%08x traps=%llu guest=%llu interp=%llu jit=%llu blocks=%llu/%llu/%llu/%llu/%llu p0=%llu thumb=%llu exec=%llu stop=%llu irq=%llu sleep=%llu"
+                " gt=%llums pcwatch=%llu | %s\n",
+                c->r[15], vcpu_cpsr(&g_vcpu, c), (unsigned long long)g_n_trap,
+                (unsigned long long)g_n_interp, (unsigned long long)interp_total, (unsigned long long)jit_total,
                 (unsigned long long)jit_n_blocks, (unsigned long long)jit_n_translated,
                 (unsigned long long)jit_n_flushes, (unsigned long long)jit_n_stale,
-                (unsigned long long)jit_n_collide, (unsigned long long)interp_pc_hit_count(), dev);
+                (unsigned long long)jit_n_collide, (unsigned long long)jit_n_page0, (unsigned long long)jit_n_thumb,
+                (unsigned long long)g_n_exec, (unsigned long long)g_n_stop, (unsigned long long)g_n_irq,
+                (unsigned long long)g_n_sleep, (unsigned long long)((cpu_guest_time_us() - g_time0) / 1000),
+                (unsigned long long)interp_pc_hit_count(), dev);
         fprintf(stderr, "time: handlers %llu (%llu ms, of it asleep %llu ms, COP %llu ms, caught up %llu ms) jit: step %llu"
-                " read %llu write %llu link %llu validate %llu priv %llu cop %llu at %08x%s native %llu presents %llu\n",
+                " read %llu write %llu link %llu validate %llu priv %llu stepcls %llu/%llu/%llu/%llu cop %llu at %08x%s native %llu presents %llu\n",
                 (unsigned long long)g_n_handler, (unsigned long long)(g_ns_handler / 1000000u),
                 (unsigned long long)(g_ns_sleep / 1000000u), (unsigned long long)(g_ns_cop / 1000000u),
                 (unsigned long long)(g_ns_catchup / 1000000u),
                 (unsigned long long)jit_n_step, (unsigned long long)jit_n_read, (unsigned long long)jit_n_write,
                 (unsigned long long)jit_n_link, (unsigned long long)jit_n_validate,
-                (unsigned long long)jit_n_priv, (unsigned long long)g_n_cop, cop->r[15],
+                (unsigned long long)jit_n_priv,
+                (unsigned long long)jit_n_step_run[0], (unsigned long long)jit_n_step_run[1],
+                (unsigned long long)jit_n_step_run[2], (unsigned long long)jit_n_step_run[3],
+                (unsigned long long)g_n_cop, cop->r[15],
                 proc_cop_sleeping() ? " (asleep)" : "", (unsigned long long)g_n_native_cop,
                 (unsigned long long)(s5l8702_enabled() ? s5l8702_presents() : bcm_presents()));
+        jit_read_prof_print();
         if (tick_prof_on()) {
             fprintf(stderr, "prof: ticks %llu faults %llu | enter %llu us timers %llu cop %llu irq %llu sched %llu house %llu exit %llu other %llu"
                     " | per tick %llu us | guest %llu ms of %llu ms wall\n",
@@ -928,18 +952,37 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
     struct interp_run run;
     memset(&run, 0, sizeof run);
     run.idle_limit = g_idle_limit;
+    /* Thumb has no JIT block, so a Thumb guest run from this handler is a pure
+     * interpreter: measured on the player 2026-12-11, 1.23 G of 1.31 G guest
+     * instructions (94 %) were single-stepped at about 3.4 M/s, while the same
+     * instructions execute natively on this host at hardware speed and cost one
+     * trap only where they touch a device or a privileged register (one in
+     * about 90). The stretch exists to reach RUNAHEAD_IDLE fast instructions,
+     * but a Thumb guest whose loop polls a device register marks every iteration
+     * slow, so idle never reaches 1024 and each trap paid the whole RUNAHEAD_MAX
+     * budget of interpreted work - tens of milliseconds per trap, which is the
+     * multi-second frame the owner reports. For Thumb the handler therefore
+     * hands control back to native code as soon as the trap that brought it here
+     * is serviced. THUMB_NATIVE=0 restores the old stretch without a rebuild. */
+    static int thumb_native = -1;
+    if (thumb_native < 0) {
+        const char *e = getenv("THUMB_NATIVE");
+        thumb_native = (e && *e && atoi(e) == 0) ? 0 : 1;
+    }
+    const int to_native = core == 0 && thumb_native && (c->cpsr & ARM_CPSR_T) != 0 &&
+                          (c->r[15] >= PAGE0_END || mach_page0());
     g_cur = c;
     dev_set_core(core);
-    /* Only bump the JIT validation epoch when native guest execution actually
-     * ran since the previous handler; sequential handler entries keep epochs valid. */
-    if (g_jit_on && g_ran_native) {
-        jit_new_epoch();
-        g_ran_native = 0;
-    }
+    /* Do not bump the JIT validation epoch here. Bumping it after every native
+     * stretch made each interrupt force every chained block to revalidate:
+     * 3.8 M block validations per 2 s (64 % of the JIT steps), measured on the
+     * player while a menu pane redrew. Guest code that changes must follow the
+     * ARM contract and invalidate the caches; the machine answers that with
+     * jit_flush(), which discards the blocks, so the epoch adds no safety. */
     /* Never return to native code in page 0 unless it is mapped: then its code
      * compiles like any other and no interpreted stretch is needed. */
     while (n < RUNAHEAD_MAX || (c->r[15] < PAGE0_END && !mach_page0())) {
-        run.budget = TIMER_CHECK_INSNS - since_check;
+        run.budget = g_check_insns - since_check;
         int rc = g_jit_on ? jit_run(v, c, env, &run) : interp_run(v, c, env, &run);
         n += run.n;
         since_check += run.n;
@@ -956,7 +999,20 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
             if (g_jit_on) jit_flush();                  /* the probe changed static code */
             continue;
         }
-        if (rc == INTERP_ERROR) fatal("instruction cannot execute", c, sig, addr);
+        if (rc == INTERP_ERROR) {
+            /* A guest access the machine refused is the guest's own data abort,
+             * not the end of the runner: the firmware's abort vector handles it
+             * the way it would on the device. Measured 2026-12-11: a display
+             * write to 0x39300280 after 271 s of guest time ended the runner
+             * here instead, which is a frozen screen with a dead process. */
+            if (s5l8702_enabled() && s5l8702_pending_abort_pc() == c->r[15]) {
+                s5l8702_clear_pending_abort();
+                vcpu_take_data_abort(v, c, c->r[15] + 8u);
+                run.idle = 0;
+                continue;
+            }
+            fatal("instruction cannot execute", c, sig, addr);
+        }
         if (rc == INTERP_STOP) {
             if (n == 0 && sig != SIGALRM) fatal("trapped instruction cannot be interpreted", c, sig, addr);
             g_n_stop++;
@@ -964,7 +1020,7 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
         }
         if (core) {                                     /* the native COP's code */
             if (proc_cop_sleeping()) break;             /* schedule() goes back to the CPU */
-            if (since_check >= TIMER_CHECK_INSNS) {
+            if (since_check >= g_check_insns) {
                 cpu_credit_and_refresh();               /* the tick needs the new time */
                 timers_tick_fast(cpu_guest_time_us_cached());
                 if (cpu_wants_back()) break;            /* schedule() goes back to the CPU */
@@ -979,7 +1035,7 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
             deliver_irq(c);
             run.idle = 0;
             since_check = 0;
-        } else if (since_check >= TIMER_CHECK_INSNS) {
+        } else if (since_check >= g_check_insns) {
             const int cprof = tick_prof_on();
             uint64_t cnow = cprof ? host_now_ns() : 0;
             cpu_credit_and_refresh();
@@ -998,6 +1054,9 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
             deliver_irq(c);
         }
         if (run.idle >= g_idle_limit && (c->r[15] >= PAGE0_END || mach_page0())) break;
+        /* At least one instruction must have run, or the trap that brought us
+         * here would fire again unchanged and the handler would loop. */
+        if (to_native && n > 0) break;
     }
     g_cur = NULL;
     dev_set_core(0);
@@ -1207,14 +1266,7 @@ static void on_fault(int sig, siginfo_t *si, void *vctx) {
         if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_HOUSE] += n - ft; ft = n; }
     }
     pv_out();
-    /* A device write handled in this fault may have asked the SoC for a
-     * software reset. Apply it here, where `c` is exactly the state written
-     * back to the context the guest resumes from: applied anywhere else the
-     * restart is overwritten by the block that asked for it, and the machine
-     * ends up parked with interrupts masked. */
-    mach_take_reset(&c, &g_vcpu);
     cpu_to_uc(&c, uc);
-    g_ran_native = 1;
     thaw();
     if (fprof) {
         uint64_t n = host_now_ns();
@@ -1265,7 +1317,6 @@ static void on_tick(int sig, siginfo_t *si, void *vctx) {
     periodic(&c, 0);
     if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_EXIT] += n - t; t = n; }
     pv_out();
-    g_ran_native = 1;
     thaw();
     if (prof) {
         uint64_t n = host_now_ns();
@@ -1307,7 +1358,6 @@ static void on_enter(int sig, siginfo_t *si, void *vctx) {
     fix_native_pc(&c);
     pv_sync_out(&g_vcpu, 0);
     cpu_to_uc(&c, uc);
-    g_ran_native = 1;
     sigemptyset(&uc->uc_sigmask);
     struct itimerval it = { { 0, TICK_US }, { 0, TICK_US } };
     setitimer(ITIMER_REAL, &it, NULL);
@@ -1336,6 +1386,14 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
     fprintf(stderr, "cpu: COP %s%s\n", g_cop_on ? "on" : "off", g_native_cop_on ? ", native while the CPU sleeps" : "");
     fprintf(stderr, "cpu: %s\n", g_jit_on ? "JIT on" : "JIT off");
     if (getenv("RUNAHEAD_IDLE")) g_idle_limit = (uint32_t)atoi(getenv("RUNAHEAD_IDLE"));
+    /* The measurement switch for the check stride (see g_check_insns). A value
+     * below 8 would make the check itself the workload, so it is refused, and
+     * the stride that ran is logged so a run can be attributed afterwards. */
+    if (getenv("CHECK_INSNS")) {
+        uint32_t stride = (uint32_t)atoi(getenv("CHECK_INSNS"));
+        if (stride >= 8) g_check_insns = stride;
+        fprintf(stderr, "cpu: check stride %u instructions\n", g_check_insns);
+    }
     sigaltstack(&ss, NULL);
     calibrate();
     g_time0 = cpu_guest_time_us();
@@ -1420,11 +1478,15 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
         }
         if (rc == INTERP_ERROR) {
             if (mach_probe_hit(c.r[15], c.r[14])) continue;
+            if (s5l8702_enabled() && s5l8702_pending_abort_pc() == c.r[15]) {
+                s5l8702_clear_pending_abort();
+                vcpu_take_data_abort(&g_vcpu, &c, c.r[15] + 8u);
+                continue;
+            }
             fatal("instruction cannot execute", &c, 0, c.r[15]);
         }
         cpu_credit_and_refresh();
         periodic(&c, 0);
-        mach_take_reset(&c, &g_vcpu);
         /* The headless gate stops at the first present: the frame is already
          * in the pipe, and the guest would otherwise idle at its WFI forever. */
         if (getenv("VPOD_EXIT_AFTER_FRAME") && g_frame_presented) {

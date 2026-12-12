@@ -69,6 +69,9 @@ void frameout_send(const uint8_t *px, uint32_t w, uint32_t h, uint32_t stride, u
 }
 void frameout_poll(void) {}
 uint32_t dev_access_pc(void) { return 0; }
+/* The player's live cable switch (usb_bridge.c, not linked here): the cable
+ * is in, which is what this test's host assumes. */
+int usb_bridge_cable(void) { return 1; }
 void vcpu_reset(struct vcpu *v, uint32_t cpsr) { (void)v; (void)cpsr; }
 void rb_root_read(uint64_t lba, uint32_t n, uint8_t *buf) { (void)lba; (void)n; (void)buf; }
 const uint8_t *rb_root_write(uint64_t lba, uint32_t n, const uint8_t *buf, uint8_t **copy) {
@@ -251,7 +254,8 @@ int main(int argc, char **argv) {
     assert(n == 4 && buf[2] == 0x09 && buf[3] == 0x04);
     expect_string(1, usb_classic_manufacturer());
     expect_string(2, usb_classic_product());
-    expect_string(3, s5l8702_serial());
+    /* iSerialNumber is the FireWire GUID; the printed 8M... serial is SysInfo. */
+    expect_string(3, s5l8702_guid());
     assert(get_descriptor(3, 9, buf, sizeof buf) == -1);   /* no such string */
 
     assert(dwc2_host_control(0x00, 9, 1, 0, 0, NULL, 0, NULL, 0) == 0);

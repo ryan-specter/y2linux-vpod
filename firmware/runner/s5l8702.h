@@ -60,6 +60,8 @@ uint64_t    s5l8702_disk_blocks(void);
 void        s5l8702_disk_read(uint64_t lba, uint32_t n, void *buf);
 void        s5l8702_disk_write(uint64_t lba, uint32_t n, const void *buf);
 const char *s5l8702_serial(void);
+/* The FireWire GUID as 16 hex digits; the USB iSerial string of a real unit. */
+const char *s5l8702_guid(void);
 
 /* Evaluate the PMU cable level and latch a rising edge. The PCF50635 does this
  * in hardware, so it must happen without the guest asking; the runner's
@@ -71,6 +73,20 @@ void s5l8702_update_direct(uint8_t *direct, int page0_mapped);
 
 /* Return host pointer inside DRAM or IRAM for guest addr..addr+len, else NULL. */
 uint8_t *s5l8702_ram_ptr(uint32_t addr, uint32_t len);
+
+/* The planar-YUV video plane the guest display controller has programmed.
+ * A host decoder writes its Y/U/V frame into these guest buffers and the next
+ * compose shows it beneath the guest's own UI. Zero when the guest has no
+ * active format-8/9/10 layer. Geometry, stride and subsampling come from the
+ * DISP registers, not from a per-firmware table. */
+struct s5l_video_plane {
+    uint8_t *y, *u, *v;
+    int width, height;      /* luma source size */
+    int y_stride, uv_stride;
+    int subsample;          /* 420, 422 or 444 */
+    int format;             /* descriptor format code 8, 9 or 10 */
+};
+int s5l8702_video_plane(struct s5l_video_plane *out);
 
 /* Return alternate executable host address for guest VA 0..0x2000 when page 0
  * could not be mmap'd, else 0. */
@@ -107,10 +123,22 @@ uint64_t s5l8702_next_deadline_us(void);
 
 void s5l8702_wheel_key(char ch);
 void s5l8702_wheel_poll(uint64_t now_us);
+void s5l8702_volume_poll(uint64_t now_us);
+/* An HLE hook now reports the guest volume; the snapshot poll stands down. */
+void s5l8702_volume_hooked(void);
+/* Position counts the wheel model sends for one detent ('e' or 'q'):
+ * WHEEL_UNITS times WHEEL_SCALE, as carried in the packet's scan field. The
+ * Classic scroll-step hook (hle.c, wheel-detent) divides the OS's delta by it,
+ * so one detent moves one item. */
+uint32_t s5l8702_wheel_detent_counts(void);
 void s5l8702_frame_poll(uint64_t now_us);
 uint64_t s5l8702_presents(void);
-/* Apply a latched software reset with the live core; 1 if one was applied. */
-int  s5l8702_take_reset(struct arm_cpu *c, struct vcpu *v);
+
+/* The pc of the instruction whose access this machine last refused, or 0 when
+ * nothing is pending. The caller takes the guest's data abort; DFAR/DFSR are
+ * already written. */
+uint32_t s5l8702_pending_abort_pc(void);
+void s5l8702_clear_pending_abort(void);
 void s5l8702_set_hold(int on);
 
 void s5l8702_status(char *buf, int len);

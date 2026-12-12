@@ -1,3 +1,8 @@
+/* Derived from the native runner of retailos-y1, Copyright (c) spirk0,
+ * licensed under the GNU General Public License version 2
+ * (licenses/GPL-2.0.txt). Modified for vPod since 2026-12-01; each change
+ * and its date are in this repository's history. Third-party notices:
+ * licenses/THIRD-PARTY.md. */
     0x0040, 0x0886, 0x0000, 0x0010, 0x7e00, 0x0200, 0x003f, 0x0000,
     0x0000, 0x0000, 0x514d, 0x3030, 0x3030, 0x3120, 0x2020, 0x2020,
     0x2020, 0x2020, 0x2020, 0x2020, 0x0003, 0x0200, 0x0004, 0x322e,
