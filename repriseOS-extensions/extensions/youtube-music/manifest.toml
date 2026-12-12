@@ -1,0 +1,13 @@
+id = "youtube-music"
+name = "YouTube Music"
+description = "Sign in to YouTube Music and send Liked Music or a playlist track to the player's library."
+version = "0.1.0"
+author = "vPod contributors"
+license = "GPL-3.0-only"
+api = "2.4"
+stability = "beta"
+category = "media"
+
+[[module]]
+name = "main"
+trigger = "always"

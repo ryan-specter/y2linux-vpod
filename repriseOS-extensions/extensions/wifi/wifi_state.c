@@ -289,6 +289,7 @@ void wifi_model_scan(struct wifi_model *m)
 static void run_action(struct wifi_model *m, enum radio_op op, const char *req)
 {
     char reply[512];
+    char said[sizeof m->notice];
     int res;
 
     m->notice[0] = 0;
@@ -297,7 +298,12 @@ static void run_action(struct wifi_model *m, enum radio_op op, const char *req)
         record_failure(m, res, reply);
     else if (!radio_is_ok(reply) && reply[0])
         radio_copy(m->notice, sizeof m->notice, "Action failed");
+    /* The rescan clears the notice, so keep the action's own answer ("could
+     * not join: check the password") unless the rescan has a newer one. */
+    radio_copy(said, sizeof said, m->notice);
     wifi_model_scan(m);
+    if (said[0] && !m->notice[0])
+        wifi_model_note(m, said);
 }
 
 void wifi_model_toggle_power(struct wifi_model *m)
@@ -305,29 +311,50 @@ void wifi_model_toggle_power(struct wifi_model *m)
     run_action(m, RADIO_OP_WIFI_POWER, m->powered ? "off" : "on");
 }
 
-void wifi_model_connect(struct wifi_model *m, uint32_t idx)
+int wifi_model_needs_password(const struct wifi_model *m, uint32_t idx)
 {
+    return idx < m->net_count && m->nets[idx].secure && !m->nets[idx].saved;
+}
+
+void wifi_model_note(struct wifi_model *m, const char *text)
+{
+    radio_copy(m->notice, sizeof m->notice, text);
+    update_status_detail(m);
+}
+
+void wifi_model_connect(struct wifi_model *m, uint32_t idx, const char *password)
+{
+    /* SSID (32 bytes), a tab and a passphrase (63) fit with room to spare. */
     char req[196];
-    char pass[128];
+    uint32_t plen = radio_strlen(password);
 
     if (idx >= m->net_count)
         return;
-    radio_copy(req, sizeof req, m->nets[idx].ssid);
-    radio_add(req, sizeof req, "\t");
-
-    if (m->nets[idx].secure && !m->nets[idx].saved) {
-        int res = radio_call(RADIO_OP_ASK_TEXT, "Wi-Fi Password", pass, sizeof pass);
-        if (res != RADIO_ANSWERED || radio_error_detail(pass, m->notice, sizeof m->notice)) {
-            if (res == RADIO_NO_CONTROL)
-                radio_copy(m->notice, sizeof m->notice, "Password entry needs host menu");
-            else
-                record_failure(m, res, pass);
-            update_status_detail(m);
+    if (wifi_model_needs_password(m, idx)) {
+        /* WPA's own bounds, checked before a join that takes the host up to
+         * twenty seconds to refuse. */
+        if (plen == 0) {
+            wifi_model_note(m, "Password needed");
             return;
         }
-        radio_add(req, sizeof req, pass);
+        if (plen < 8 || plen > 63) {
+            wifi_model_note(m, "Passwords are 8 to 63 characters");
+            return;
+        }
     }
+    radio_copy(req, sizeof req, m->nets[idx].ssid);
+    radio_add(req, sizeof req, "\t");
+    if (plen)
+        radio_add(req, sizeof req, password);
     run_action(m, RADIO_OP_WIFI_JOIN, req);
+    /* The request held the password; it is not needed any more. */
+    {
+        volatile char *p = req;
+        uint32_t i;
+
+        for (i = 0; i < sizeof req; i++)
+            p[i] = 0;
+    }
 }
 
 void wifi_model_forget(struct wifi_model *m, uint32_t idx)

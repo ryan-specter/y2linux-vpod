@@ -7,6 +7,12 @@ the core RVX extensions and the release marker come from the published release
 bundle, which this tool downloads, verifies blob by blob and installs into the
 guest disk at `/Reprise/Extensions`.
 
+Where the set goes is the disk the front end boots. A player on the real
+library view (`/data/podium/classic-view/real/`, the vPod partition served to
+the guest as its own disk) keeps `/Reprise/Extensions` on the vPod data volume
+itself, which Linux opens with `iridium-vpod mount` while no guest runs; an
+older player boots `classic-disk.img` and gets the set inside that image.
+
 The guest side asks for an update through its own volume: the bundled
 `reprise-update.rvx` row writes
 `/Reprise/Data/Extensions/reprise-update/request`; this tool reads it on the
@@ -42,6 +48,12 @@ import zipfile
 from pathlib import Path
 
 DISK = Path(os.environ.get("IRIDIUM_CLASSIC_DISK", "/media/sd/.vpod/classic-disk.img"))
+# The front end boots the real library view when its extent map is readable
+# (podium-emulator's classic_view_ready), so the same file decides here which
+# volume holds the guest's extensions.
+VIEW = Path(os.environ.get("IRIDIUM_CLASSIC_VIEW",
+                           "/data/podium/classic-view/real/classic.extents"))
+VPOD = os.environ.get("IRIDIUM_VPOD", "/usr/bin/iridium-vpod")
 # IRIDIUM_CLASSIC_GUEST lets a build host or a test drive the same code with a
 # copy of the guest folder outside /data.
 GUEST = Path(os.environ.get("IRIDIUM_CLASSIC_GUEST", "/data/podium/guest/classic"))
@@ -298,6 +310,41 @@ def mounted(image: Path):
     return cm()
 
 
+def vpod_mounted():
+    """Context manager: the vPod data volume, read-write, through iridium-vpod.
+
+    iridium-vpod refuses while a guest runs or the drive is on USB, so this
+    cannot become a second writer next to the guest or a computer; its
+    `umount` flushes before it releases the volume.
+    """
+    import contextlib
+
+    @contextlib.contextmanager
+    def cm():
+        directory = tempfile.mkdtemp(prefix="reprise-vpod-")
+        try:
+            result = subprocess.run([VPOD, "mount", directory, "rw"],
+                                    capture_output=True, text=True)
+            if result.returncode != 0:
+                why = (result.stderr.strip() or result.stdout.strip()
+                       or "iridium-vpod refused").splitlines()[-1]
+                die("could not open the vPod volume: " + why)
+            yield Path(directory)
+        finally:
+            subprocess.run([VPOD, "umount", directory], capture_output=True)
+            shutil.rmtree(directory, ignore_errors=True)
+    return cm()
+
+
+def guest_volume():
+    """The volume the guest reads its extensions from, mounted read-write."""
+    if VIEW.is_file():
+        return vpod_mounted()
+    if DISK.is_file():
+        return mounted(DISK)
+    die(f"no guest disk: neither the library view ({VIEW}) nor {DISK}")
+
+
 def request_pending(volume: Path) -> bool:
     """True when the guest asked for an update since the last one."""
     return (volume / "Reprise/Data/Extensions/reprise-update/request").is_file()
@@ -420,12 +467,11 @@ def update_from_release(image: Path | None = None) -> int:
         count = image_install(image, state, tag)
         print(f"ok\trepriseOS {tag}: {count} extensions installed into {image}")
         return 0
-    if DISK.is_file():
-        with mounted(DISK) as volume:
-            install(volume, state, tag)
-            (volume / "Reprise/Data/Extensions/reprise-update/request").unlink(missing_ok=True)
-    else:
-        die(f"{DISK} is missing: extensions were fetched but not installed")
+    if not (VIEW.is_file() or DISK.is_file()):
+        die(f"no guest disk ({VIEW}, {DISK}): extensions were fetched but not installed")
+    with guest_volume() as volume:
+        install(volume, state, tag)
+        (volume / "Reprise/Data/Extensions/reprise-update/request").unlink(missing_ok=True)
     print(f"ok\trepriseOS {tag}: {count} extensions installed")
     return 0
 
@@ -470,7 +516,7 @@ def main() -> int:
         if args.image is not None:
             count = image_rollback(args.image)
         else:
-            with mounted(DISK) as volume:
+            with guest_volume() as volume:
                 count = rollback(volume)
         print(f"ok\trolled back to {count} extensions")
         return 0
@@ -489,10 +535,8 @@ def main() -> int:
 
     if not SEED.is_dir():
         die(f"no seeded extensions in {SEED}")
-    if not DISK.is_file():
-        die(f"{DISK} is missing")
     asked = False
-    with mounted(DISK) as volume:
+    with guest_volume() as volume:
         # The guest's request is what the row in RepriseOS writes; honour it
         # unless --seed says this run is only the packaged set.
         if not args.seed and request_pending(volume):

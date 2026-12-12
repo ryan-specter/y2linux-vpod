@@ -86,6 +86,14 @@ void mach_backlight(int level);
 #define VOLUME_MUTE 0xffffu
 void mach_volume(uint32_t left_cb, uint32_t right_cb);
 
+/* The firmware's clicker preference (RepriseOS Preference_Clicker). The
+ * values are the guest's own, so a hook can pass the word through unchanged. */
+#define CLICKER_BOTH        0x608du
+#define CLICKER_OFF         0x608eu
+#define CLICKER_HEADPHONES  0x608fu
+#define CLICKER_SPEAKER     0x6090u
+void mach_clicker_route(uint32_t route);
+
 /* Guest time in microseconds (cpu.c) */
 uint64_t cpu_guest_time_us(void);
 /* The same value, refreshed at the 64-instruction checks and each tick: see
@@ -213,6 +221,15 @@ int  dma_snapshot(FILE *f, int save);
 void i2s_reset(void);
 void i2s_access(uint32_t off, int is_write, uint32_t *value, int size);
 void i2s_out(const void *pcm, uint32_t len);    /* samples to the audio output */
+/* The guest volume is applied here, after the clicker is kept separate from
+ * it. Routing it in the runner (not ALSA Master) is what lets a click stay at
+ * its own level when the music is quiet, muted, or sent to a headset. */
+void i2s_set_volume(uint32_t left_cb, uint32_t right_cb);
+/* The path the player is on now: 's' speaker, 'h' headphones, 'b' Bluetooth.
+ * A click is not sent to Bluetooth; it follows the route otherwise. */
+void i2s_set_route(char route);
+/* The firmware's clicker preference: Off, Speaker, Headphones or Both. */
+void i2s_set_clicker_route(uint32_t route);
 void i2s_click(void);                           /* the piezo ticked: a click in the audio output */
 void i2s_click_host(void);                      /* the front end saw a key: a click, unless the guest also reports it */
 void i2s_status(char *buf, int len);

@@ -42,48 +42,43 @@ of each step is decided by how many counts arrive between two fetches.
 ## Why the volume bar moves in chunks on the Y2
 
 A real wheel reports the finger every few milliseconds, 1-3 counts at a time, so
-the volume screen fetches small deltas and its bar creeps. The model sends one
-detent as a single 8-count packet (`s5l8702.c`, `WHEEL_UNITS`/`WHEEL_PACKET`),
-because list screens measured one row per packet: a 24-count packet also moved
-one row but added three volume steps. So every detent reaches the volume screen
-as 8 counts at once.
+the volume screen fetches small deltas and its bar creeps. The model used to send
+one detent as a single 8-count packet, and the volume screen doubles each count
+into two levels (`0x081ed7a4: lsl r4, r1, #1`), so one detent jumped 16 levels.
+
+**Changed on 2026-12-12 (host-tested, not yet on the player):** a detent is now
+four packets of two counts, 4 ms apart, inside one touch. A two-count packet
+moves the volume 4 levels, close to the finger's own feed. The first movement
+is a four-count settle packet inside the 6-count dead zone, so the OS discards
+it and the detent's own eight counts all count. List and Cover Flow screens
+still move one item: the wheel-detent hook keeps the remainder and moves one
+item per `WHEEL_UNITS` counts. `test-s5l8702` models this and reports `2 counts`
+per packet and `4 levels` per volume step. The defaults are `WHEEL_PACKET=2`,
+`WHEEL_SETTLE=4`, `WHEEL_UNITS=8`; Rockbox overrides them (4 units, one packet,
+no settle) because its driver reads one count per detent.
 
 `SetVolume` is `0x08155d00` (level in r1, capped at 168 when the limit applies,
-stored at `[this+0x58]`, sent to the output setter `0x081a66c0`). It is called
-directly from one site, `0x08155efc`, and sits in the volume object's vtable at
-`0x0898f8f4`. How the volume screen scales counts into a level is not traced yet.
+stored at `[this+0x58]`, sent to the output setter `0x081a66c0`).
 
-**Next change (not made):** keep the first packet of a touch whole, so it clears
-the dead zone as now, and send later detents in the same touch as smaller
-packets 4 ms apart (the wire rate), so the screen sees the same total in finer
-steps. This is safe for lists only if a list moves by accumulated counts and not
-once per fetch. Settle that first: trace one list screen's use of the delta, then
-check on the player that 1 detent = 1 row in Music, Settings and Cover Flow and
-that the volume bar moves in small steps.
+**Open:** the player still has to confirm 1 detent = 1 row in Music, Settings and
+Cover Flow and a smooth volume bar. The player was offline when the model test
+passed.
 
 ## The clicker (dev_i2s.c, machine.c)
 
-Today the click is a 30%-of-full-scale tick mixed into the guest's PCM
-(`dev_i2s.c`, `click_mix`). It therefore passes through the host Master volume
-and goes wherever the music goes (speaker, headphones, Bluetooth). On the Classic
-the front end clicks on every key (`mach_click_host`), because the guest's piezo
-is not modelled, so the guest's own Clicker setting is not followed.
+The click is a tick mixed into the guest's PCM (`dev_i2s.c`, `click_mix`).
+Master stays at 0 dB on the host; the guest volume is applied in software before
+the tick, so changing volume does not change the click. The tick is fixed at 30%
+of full scale on the speaker and about 3% on headphones, and it is silent on
+Bluetooth. The Classic front end sends its route (`~s`, `~h`, `~b`) and the
+runner gates the tick by that route and by the guest's Clicker mode
+(Off/Speaker/Headphones/Both), so a headphone-only or off setting does not
+click the speaker.
 
-What the iPod does: the piezo is a separate transducer at a fixed loudness, driven
-by the OS only when its Clicker setting includes the speaker. The setting's
-headphone option is a click the OS itself mixes into its audio, which is already
-in the guest's PCM.
-
-**Next change (not made):**
-1. Find the GPIO or PWM the 2.0.5 OS pulses for its piezo and report it through
-   `i2s_click()`, then stop host clicks for that guest. The guest's setting then
-   decides.
-2. Play the piezo click at a fixed level that does not depend on Master: scale
-   the tick by the inverse of the current Master gain, with a cap, or give it a
-   mixer path of its own.
-3. Send it only to the Y2's speaker. With headphones or Bluetooth active, the
-   speaker shares the DAC, so either drop the piezo click or use the Y2's haptic
-   motor (`regulator-haptic`) as the tick. That choice is the owner's.
+The `clicker-route` HLE hook at file offset `0x51594` reports the guest's own
+routing when a firmware calls it; bare firmware still gets the host route. The
+GPIO/PWM the OS pulses for the piezo is still not modelled, so the host tick is
+the click source.
 
 ## Not verified
 

@@ -40,6 +40,7 @@
 #include "dev.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -115,30 +116,95 @@ static void tee_out(const void *pcm, uint32_t len) {
  * through a GPO (dev_soc.c, PIEZO_ON) and never sends it as audio. The Y2 has
  * no piezo, so the click is a sound: a short decaying tick, CLICK_FRAMES
  * long (the 11.4 ms the firmware's own audio click lasts), mixed into the
- * outgoing PCM while music plays, or written on its own when nothing plays.
- * Either way it goes to wherever the music goes (the speaker, the
- * headphones, Bluetooth). CLICKER=0 turns it off; CLICKER_LEVEL sets the
- * peak (default 9830 of 32767: 30% of full scale). */
+ * outgoing PCM.
+ *
+ * The click must not follow the listener volume. The guest PCM therefore gets
+ * the guest volume here (i2s_set_volume), and the click is added after that:
+ * at 30% of full scale when the firmware wants it from the speaker, at 3%
+ * when it wants it from the headphones, and never on Bluetooth. The
+ * firmware's own clicker preference is passed through mach_clicker_route().
+ * CLICKER=0 turns it off; CLICKER_LEVEL sets the speaker peak. */
 #define CLICK_FRAMES 502u
 #define CLICK_IDLE_NS 50000000u         /* no PCM for this long: the output is idle */
 #define CLICK_DEDUPE_NS 120000000u      /* one press can reach both the guest and the front end */
+#define CLICK_SPEAKER_PEAK 9830.0       /* 30% of S16 full scale */
+#define CLICK_HEADPHONE_GAIN 0.1        /* 3%: audible, not a shout in the ear */
 static int16_t g_click[CLICK_FRAMES];
 static uint32_t g_click_pos = CLICK_FRAMES;     /* next frame to mix; CLICK_FRAMES: none */
+static uint32_t g_click_gain = 65536u;          /* Q16.16, chosen at click start */
 static uint64_t g_last_music_ns;                /* host time of the guest's last PCM */
 static uint64_t g_last_click_ns;
 static int g_last_click_host = -1;
 static int g_click_on = -1;
+static char g_route = 'b';                      /* unknown: no click until the front end says */
+static uint32_t g_clicker_route = CLICKER_SPEAKER;
+static uint32_t g_vol_cb[2] = { 0, 0 };          /* guest attenuation, centibels */
+static uint32_t g_gain_q16[2] = { 65536u, 65536u };
 
 static void pcm_write(const void *pcm, uint32_t len);
+
+/* Linear gain from centibels, or 0 for mute. Above the codec's -57 dB floor
+ * the guest is at its bottom step, which is silence. */
+static uint32_t volume_gain(uint32_t cb) {
+    if (cb == VOLUME_MUTE || cb >= 5700u) return 0u;
+    if (cb == 0u) return 65536u;
+    double g = pow(10.0, -(double)cb / 2000.0) * 65536.0;
+    return (uint32_t)(g + 0.5);
+}
+
+static void apply_volume(void) {
+    for (int ch = 0; ch < 2; ch++)
+        /* Bluetooth applies the level in its own transport; scaling there
+         * too would attenuate the guest volume twice. */
+        g_gain_q16[ch] = g_route == 'b' ? 65536u : volume_gain(g_vol_cb[ch]);
+}
+
+void i2s_set_volume(uint32_t left_cb, uint32_t right_cb) {
+    g_vol_cb[0] = left_cb;
+    g_vol_cb[1] = right_cb;
+    apply_volume();
+}
+
+void i2s_set_route(char route) {
+    if (route != 's' && route != 'h' && route != 'b') return;
+    g_route = route;
+    apply_volume();
+}
+
+void i2s_set_clicker_route(uint32_t route) {
+    if (route == CLICKER_OFF || route == CLICKER_SPEAKER ||
+        route == CLICKER_HEADPHONES || route == CLICKER_BOTH)
+        g_clicker_route = route;
+}
 
 /* Build the tick once: a 3 kHz square wave whose level halves every 1.5 ms.
  * A square wave sounds like a contact click rather than a beep. */
 static void click_build(void) {
     const char *lv = getenv("CLICKER_LEVEL");
-    double peak = lv ? atof(lv) : 9830.0, level = peak;
+    double peak = lv ? atof(lv) : CLICK_SPEAKER_PEAK, level = peak;
     for (uint32_t i = 0; i < CLICK_FRAMES; i++) {
         g_click[i] = (int16_t)(((i / 7u) & 1u) ? -level : level);   /* 44100 / 14 = 3.15 kHz */
         level *= 0.98962;                                           /* 0.5 per 66 frames (1.5 ms) */
+    }
+}
+
+/* The click level for the output now, or 0 for no click. A speaker-only
+ * preference is silent on headphones, and a headphone preference is silent
+ * on the speaker: the two are not the same transducer, as on the iPod. */
+static uint32_t click_gain_now(void) {
+    int speaker = g_route == 's', headphones = g_route == 'h';
+
+    switch (g_clicker_route) {
+    case CLICKER_OFF:
+        return 0u;
+    case CLICKER_HEADPHONES:
+        return headphones ? (uint32_t)(65536.0 * CLICK_HEADPHONE_GAIN) : 0u;
+    case CLICKER_BOTH:
+        if (speaker) return 65536u;
+        return headphones ? (uint32_t)(65536.0 * CLICK_HEADPHONE_GAIN) : 0u;
+    case CLICKER_SPEAKER:
+    default:
+        return speaker ? 65536u : 0u;
     }
 }
 
@@ -154,6 +220,8 @@ static void click_start(int host) {
         if (g_click_on) click_build();
     }
     if (!g_click_on) return;
+    uint32_t gain = click_gain_now();
+    if (!gain) return;                  /* wrong output for this preference */
     if (g_out_fd == -2) out_open();
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -162,12 +230,16 @@ static void click_start(int host) {
         now - g_last_click_ns < CLICK_DEDUPE_NS) return;
     g_last_click_host = host;
     g_last_click_ns = now;
+    g_click_gain = gain;
     if (g_last_music_ns && now - g_last_music_ns < CLICK_IDLE_NS) {
         g_click_pos = 0;                /* music plays: the next PCM carries it */
         return;
     }
     int16_t buf[CLICK_FRAMES * 2];      /* idle: the click alone, both channels */
-    for (uint32_t i = 0; i < CLICK_FRAMES; i++) buf[2 * i] = buf[2 * i + 1] = g_click[i];
+    for (uint32_t i = 0; i < CLICK_FRAMES; i++) {
+        int32_t v = (int32_t)(((int64_t)g_click[i] * gain) >> 16);
+        buf[2 * i] = buf[2 * i + 1] = (int16_t)v;
+    }
     pcm_write(buf, sizeof buf);
 }
 
@@ -179,11 +251,21 @@ void i2s_click_host(void) { click_start(1); }
 
 /* Add the rest of a pending click to stereo 16-bit PCM, with clipping. */
 static void click_mix(int16_t *pcm, uint32_t frames) {
-    for (uint32_t i = 0; i < frames && g_click_pos < CLICK_FRAMES; i++, g_click_pos++)
+    for (uint32_t i = 0; i < frames && g_click_pos < CLICK_FRAMES; i++, g_click_pos++) {
+        int32_t tick = (int32_t)(((int64_t)g_click[g_click_pos] * g_click_gain) >> 16);
         for (int ch = 0; ch < 2; ch++) {
-            int32_t v = pcm[2 * i + ch] + g_click[g_click_pos];
+            int32_t v = pcm[2 * i + ch] + tick;
             pcm[2 * i + ch] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
         }
+    }
+}
+
+/* Apply the guest volume to the music only, leaving the click at its own
+ * level. Q16.16 keeps this cheap enough for the audio path. */
+static void volume_apply(int16_t *pcm, uint32_t frames) {
+    for (uint32_t i = 0; i < frames; i++)
+        for (int ch = 0; ch < 2; ch++)
+            pcm[2 * i + ch] = (int16_t)(((int32_t)pcm[2 * i + ch] * (int32_t)g_gain_q16[ch]) >> 16);
 }
 
 void i2s_out(const void *pcm, uint32_t len) {
@@ -197,19 +279,21 @@ void i2s_out(const void *pcm, uint32_t len) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     g_last_music_ns = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
-    if (g_click_pos < CLICK_FRAMES) {   /* mix a pending click into a copy */
-        static int16_t mixed[PCM_CHUNK / 2];
-        const uint8_t *src = pcm;
-        while (len) {
-            uint32_t n = len < sizeof mixed ? len : (uint32_t)sizeof mixed;
-            memcpy(mixed, src, n);
-            click_mix(mixed, n / 4);
-            pcm_write(mixed, n);
-            src += n; len -= n;
-        }
+    int unity = g_gain_q16[0] == 65536u && g_gain_q16[1] == 65536u;
+    if (unity && g_click_pos >= CLICK_FRAMES) {     /* the common path: no copy */
+        pcm_write(pcm, len);
         return;
     }
-    pcm_write(pcm, len);
+    static int16_t mixed[PCM_CHUNK / 2];
+    const uint8_t *src = pcm;
+    while (len) {
+        uint32_t n = len < sizeof mixed ? len : (uint32_t)sizeof mixed;
+        memcpy(mixed, src, n);
+        if (!unity) volume_apply(mixed, n / 4);
+        if (g_click_pos < CLICK_FRAMES) click_mix(mixed, n / 4);
+        pcm_write(mixed, n);
+        src += n; len -= n;
+    }
 }
 
 /* One buffer of samples to the audio output and the tee file. len is cut to
@@ -256,6 +340,8 @@ static void direct_flush(void) {
 void i2s_reset(void) {
     memset(&i2s, 0, sizeof i2s);
     g_direct_n = 0;
+    g_vol_cb[0] = g_vol_cb[1] = 0;
+    g_gain_q16[0] = g_gain_q16[1] = 65536u;
     /* A reset ends whatever the guest was recording: drop the cached
      * accessory state and close its source, so the next session re-reads the
      * menu's files and cannot inherit samples from the previous run. */

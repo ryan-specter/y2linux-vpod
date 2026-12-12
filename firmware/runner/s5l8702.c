@@ -20,12 +20,14 @@
 
 #include "pmu_cable.h"
 #include "s5l8702.h"
+#include "video_yuv.h"
 #include "dev.h"
 #include "dev_dwc2.h"
 #include "usb_bridge.h"
 #include "usb_classic.h"
 #include "frameout.h"
 #include "hle.h"
+#include "media.h"
 #include "jit.h"
 #include "machine.h"
 #include "privtrap.h"
@@ -286,6 +288,8 @@ static struct {
     uint64_t wheel_btn_next_us;
     uint32_t wheel_cfg_anchor_us;    /* touch anchor before a detent's first step */
     uint32_t wheel_cfg_quiet_us;     /* finger stays down this long after a detent */
+    uint32_t wheel_cfg_settle;       /* counts of a touch's first, discarded movement */
+    uint32_t wheel_settle;           /* settle counts this touch has still to send */
     uint64_t wheel_quiet_until_us;   /* host time the resting finger lifts */
     uint64_t wheel_host_gate_us;
     int      wheel_btn_repeats;
@@ -1184,22 +1188,40 @@ static void peripheral_reset(void) {
     s5l.codec_rate_set = 0;
     frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, 44100u);
     s5l.rng_state = 0x13572468u;
-    /* Default ClickWheel gesture: one key is one stock ring click, eight
-     * position counts, sent as one packet. The guest's per-packet filter
-     * accepts deltas of 6..35 counts whole; eight is the smallest value that
-     * survives it and still represents one click. A 24-count packet also moved
-     * the list one row, but the guest saw three clicks: list screens step by
-     * one event, while volume and Coverflow use the event's magnitude. That
-     * made one key add three volume steps and jump three covers. Measured in
-     * the real Classic guest 2026-12-12: 8 counts in one packet moved the
-     * Language list exactly one row per key.
-     * Front-ends override WHEEL_UNITS/WHEEL_PACKET/WHEEL_SCALE per guest
-     * contract: Rockbox reads the position as one count per detent, so its
-     * front end sets 4 units at scale 1. Keeping that override separate is
-     * what makes Rockbox audio and video keep their own one-click wheel. */
+    s5l8702_wheel_config();
+    s5l.trace = getenv("VPOD_TRACE") != NULL;
+}
+
+/* Read the ClickWheel gesture settings (WHEEL_* environment) into the model.
+ * Init calls it once; a test may change the environment and call it again.
+ * It changes only the settings, never a gesture in flight.
+ *
+ * Default gesture: one key is one ring click of eight position counts, sent
+ * as four packets of two counts. What the 2.0.5 OS does with them (static
+ * reads of the shipped body):
+ * - Volume moves two levels per count (0x081ed7a4: lsl r4, r1, #1), so one
+ *   8-count packet was a 16-level jump; two-count packets move it 4 levels at
+ *   a time, the way a finger on the real ring feeds it.
+ * - Lists and Cover Flow go through the scroll converter (0x081b0d4c), which
+ *   the wheel-detent hook (hle.c) replaces: it keeps the leftover counts
+ *   between calls and moves one item per WHEEL_UNITS counts, so four 2-count
+ *   packets still move exactly one item.
+ * - Each touch starts with a dead zone (0x0805f6c4 sets a 6-count threshold
+ *   on every lift). Slower counts are collected, and once four are held they
+ *   are discarded and the threshold drops to 0 (0x080937c0..0x080937d0).
+ *   WHEEL_SETTLE (4) is that first movement of a finger: one packet sent
+ *   after the touch anchor, which the OS throws away, so the key's own eight
+ *   counts all count. A packet of 6 or more skips the dead zone, which is why
+ *   the old one-packet shape (WHEEL_PACKET=8) needs WHEEL_SETTLE=0.
+ * Front-ends override these per guest contract: Rockbox reads the position
+ * as one count per detent, so its front end sets 4 units at scale 1, one
+ * packet, and no settle movement. Keeping that override separate is what makes
+ * Rockbox audio and video keep their own one-click wheel. */
+void s5l8702_wheel_config(void) {
     s5l.wheel_cfg_units = read_env_u32("WHEEL_UNITS", 8u);
-    s5l.wheel_cfg_packet = read_env_u32("WHEEL_PACKET", 8u);
+    s5l.wheel_cfg_packet = read_env_u32("WHEEL_PACKET", 2u);
     if (!s5l.wheel_cfg_packet) s5l.wheel_cfg_packet = 1u;
+    s5l.wheel_cfg_settle = read_env_u32("WHEEL_SETTLE", 4u);
     s5l.wheel_cfg_scale = read_env_u32("WHEEL_SCALE", 1u);
     if (!s5l.wheel_cfg_scale) s5l.wheel_cfg_scale = 1u;
     s5l.wheel_cfg_step_us = read_env_u32("WHEEL_STEP_US", 4000u);
@@ -1215,7 +1237,6 @@ static void peripheral_reset(void) {
      * lift and a fresh touch between quick keys threw away movement its UI
      * had not fetched yet: seven keys 180 ms apart moved one row. */
     s5l.wheel_cfg_quiet_us = read_env_u32("WHEEL_QUIET_US", 250000u);
-    s5l.trace = getenv("VPOD_TRACE") != NULL;
 }
 
 int s5l8702_load_image(const char *path, struct arm_cpu *cpu) {
@@ -2065,6 +2086,14 @@ int s5l8702_video_plane(struct s5l_video_plane *out) {
     out->width = v.sw; out->height = v.sh;
     out->y_stride = v.y_stride; out->uv_stride = v.uv_stride;
     out->subsample = v.sub; out->format = v.fmt;
+    return 1;
+}
+
+int s5l8702_video_write_rgb565(const uint8_t *rgb, int width, int height) {
+    if (!s5l.enabled) return 0;
+    struct s5l_video_plane p;
+    if (!rgb || width <= 0 || height <= 0 || !s5l8702_video_plane(&p)) return -1;
+    s5l8702_rgb565_to_plane(&p, rgb, width, height);
     return 1;
 }
 
@@ -3011,11 +3040,18 @@ static void wheel_try_release(uint64_t now) {
     wheel_sync_buttons();
 }
 
-/* Parse the front end's 5-byte battery frame ("%NNNu"/"%NNNc"/"%NNNf"). */
+/* Parse the front end's control frames: a 5-byte battery frame
+ * ("%NNNu"/"%NNNc"/"%NNNf") or "~" and one output route letter ('s'
+ * speaker, 'h' headphones, 'b' Bluetooth). */
 static int wheel_input_msg(char c) {
     if (!s5l.msg_n) {
-        if (c != '%') return 0;
+        if (c != '%' && c != '~') return 0;
         s5l.msg[s5l.msg_n++] = c;
+        return 1;
+    }
+    if (s5l.msg[0] == '~') {
+        if (c == 's' || c == 'h' || c == 'b') i2s_set_route(c);
+        s5l.msg_n = 0;
         return 1;
     }
     if (!c) return 1;
@@ -3042,6 +3078,7 @@ static void wheel_start_gesture(int dir, uint64_t now) {
      * (measured as random list jumps). The callers wait for room instead. */
     s5l.wheel_touching = 1;
     s5l.wheel_move = dir * (int)s5l.wheel_cfg_units;
+    s5l.wheel_settle = s5l.wheel_cfg_settle;   /* a fresh touch starts in the dead zone */
     /* The stock touch sensor settles before the finger moves: give the guest
      * a WHEEL_ANCHOR_US anchor (default 20 ms) before the first step. That was
      * measured with the one-packet gesture; the old 100 ms value belonged to
@@ -3196,10 +3233,28 @@ void s5l8702_wheel_poll(uint64_t now_us) {
             int dir = s5l.wheel_queue > 0 ? 1 : -1;
             s5l.wheel_queue -= dir;
             wheel_start_gesture(dir, now_us);
+        } else if (s5l.wheel_move && s5l.wheel_settle) {
+            /* The touch's first movement, in one packet below the OS's 6-count
+             * threshold: it fills the dead zone and is discarded there
+             * (0x080937c0), so the detent's own counts that follow all count. */
+            int dir = s5l.wheel_move > 0 ? 1 : -1;
+            uint32_t k = s5l.wheel_settle % 96u;
+            s5l.wheel_settle = 0;
+            s5l.wheel_pos = (s5l.wheel_pos + (dir > 0 ? (int)k : 96 - (int)k)) % 96;
+            s5l.wheel_scan += dir > 0 ? k * s5l.wheel_cfg_scale
+                                      : (uint32_t)(0u - k * s5l.wheel_cfg_scale);
+            s5l.wheel_next_us = now_us + s5l.wheel_cfg_step_us;
+            wheel_emit(wheel_pkt_val());
+            s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_step_us;
         } else if (s5l.wheel_move) {
             int dir = s5l.wheel_move > 0 ? 1 : -1;
             uint32_t rem = (uint32_t)(dir * s5l.wheel_move);
-            uint32_t k = rem < s5l.wheel_cfg_packet ? rem : s5l.wheel_cfg_packet;
+            /* Small packets while the finger keeps up; each key already waiting
+             * widens the packet by one more step, so a fast spin drains as
+             * fast as it arrives instead of lagging behind the hand. */
+            int backlog = s5l.wheel_queue < 0 ? -s5l.wheel_queue : s5l.wheel_queue;
+            uint32_t cap = s5l.wheel_cfg_packet * (1u + (uint32_t)backlog);
+            uint32_t k = rem < cap ? rem : cap;
             s5l.wheel_pos = (s5l.wheel_pos + (dir > 0 ? (int)k : 96 - (int)k)) % 96;
             /* One wire unit is one position count unless the guest asks for the
              * stock's doubled shape (WHEEL_SCALE). Rockbox's driver reads the
@@ -3775,6 +3830,10 @@ static void ata_trace(const char *how, uint64_t lba, uint32_t n) {
 static void s5l_ata_read(uint64_t lba, uint32_t n, uint8_t *buf) {
     ata_trace("read", lba, n);
     mach_disk_read(lba, n, buf);
+    /* The movie identity tap is the same on both machines. Without it a
+     * Classic/Rockbox movie never reaches the host decoder, because those
+     * guests read the disk through this ATA model, not dev_ide.c. */
+    media_disk_read(lba, n, buf);
     ro_ov_apply(lba, n, buf);
     rb_root_read(lba, n, buf);
 }
@@ -5315,28 +5374,53 @@ int s5l8702_fetch(uint32_t pc, uint32_t *word) {
 
 /* ---------- 0x101 Radio Hypercall Bridge ---------- */
 
-static int run_radio_ctl(char *const argv[], char *out, size_t cap, int timeout_ms) {
-    const char *tool = getenv("VPOD_RADIO_CTL");
-    int fds[2], status = 0;
+static int run_radio_ctl(const char *env, const char *fallback, char *const argv[],
+                         char *out, size_t cap, int timeout_ms, const char *input) {
+    const char *tool = env ? getenv(env) : NULL;
+    int fds[2], in[2] = { -1, -1 }, status = 0;
     size_t used = 0;
     pid_t pid;
     struct pollfd pfd;
     struct timespec t0, tn;
     int timed_out = 1;
 
-    if (!tool || !*tool) tool = "/usr/bin/podium-radio-ctl";
+    if (!tool || !*tool) tool = fallback;
     if (pipe(fds) != 0) return -1;
+    if (input && pipe(in) != 0) { close(fds[0]); close(fds[1]); return -1; }
     pid = fork();
-    if (pid < 0) { close(fds[0]); close(fds[1]); return -1; }
+    if (pid < 0) {
+        close(fds[0]); close(fds[1]);
+        if (input) { close(in[0]); close(in[1]); }
+        return -1;
+    }
     if (pid == 0) {
         setpgid(0, 0);
         close(fds[0]);
         dup2(fds[1], 1);
         close(fds[1]);
+        if (input) {
+            close(in[1]);
+            dup2(in[0], 0);
+            close(in[0]);
+        }
         execv(tool, argv);
         _exit(127);
     }
     close(fds[1]);
+    if (input) {
+        /* A passphrase is under PIPE_BUF and the reader starts at exec, so
+         * this one write cannot block. It is never on the process list. */
+        size_t n = strlen(input);
+        char *line = malloc(n + 2);
+        close(in[0]);
+        if (line) {
+            memcpy(line, input, n);
+            line[n] = '\n';
+            (void)!write(in[1], line, n + 1);
+            free(line);
+        }
+        close(in[1]);
+    }
     pfd.fd = fds[0];
     pfd.events = POLLIN;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -5373,12 +5457,81 @@ static void guest_str(uint32_t addr, char *buf, size_t cap) {
     buf[i] = 0;
 }
 
+/* Validate a YouTube video id before it reaches an argv entry. */
+static int yt_id_ok(const char *id) {
+    size_t n = 0;
+    for (; id[n]; n++) {
+        char c = id[n];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_'))
+            return 0;
+    }
+    return n > 0 && n <= 64;
+}
+
+/* Start one download and return at once. A download takes longer than a
+ * guest menu can wait; the library ingest that follows is the host's job. */
+static int yt_download_async(const char *req, uint32_t reply_ptr, uint32_t reply_cap) {
+    const char *tool = getenv("VPOD_YOUTUBE_CTL");
+    const char *ok = "ok\tqueued\n";
+    const char *bad = "error\tInvalid video id\n";
+    const char *err = "error\tno radio control\n";
+    const char *msg;
+    char buf[280], *id = buf, *title = (char *)"", *artist = (char *)"", *tab;
+    int fd;
+    pid_t pid;
+
+    if (!tool || !*tool) tool = "/usr/bin/iridium-youtube-ctl";
+    snprintf(buf, sizeof buf, "%s", req);
+    if ((tab = strchr(buf, '\t')) != NULL) {
+        *tab++ = 0;
+        title = tab;
+        if ((tab = strchr(title, '\t')) != NULL) {
+            *tab++ = 0;
+            artist = tab;
+        }
+    }
+    if (!yt_id_ok(id)) msg = bad;
+    else if (access(tool, X_OK) != 0) msg = err;
+    else {
+        pid = fork();
+        if (pid < 0) msg = "error\tCould not start download\n";
+        else if (pid == 0) {
+            char *const args[] = { "iridium-youtube-ctl", "download", id,
+                                   title[0] ? title : NULL,
+                                   artist[0] ? artist : NULL, NULL };
+            pid_t worker = fork();
+            if (worker != 0) _exit(0);       /* the runner reaps this first child */
+            setsid();
+            fd = open("/dev/null", O_RDWR);
+            if (fd >= 0) {
+                dup2(fd, 0); dup2(fd, 1); dup2(fd, 2);
+                if (fd > 2) close(fd);
+            }
+            execv(tool, args);
+            _exit(127);
+        } else {
+            int st;
+            while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+            msg = ok;
+        }
+    }
+    size_t n = strlen(msg);
+    if (n >= reply_cap) n = reply_cap - 1u;
+    for (size_t i = 0; i < n; i++)
+        s5l8702_mem_write(reply_ptr + (uint32_t)i, 1, (uint8_t)msg[i]);
+    s5l8702_mem_write(reply_ptr + (uint32_t)n, 1, 0);
+    return 0;
+}
+
 int32_t s5l8702_radio_data(uint32_t block_addr) {
     uint32_t hdr[6];
-    char req[256] = "", out[8192] = "";
-    const char *cmd = NULL;
+    char req[1024] = "", out[8192] = "";
+    const char *cmd = NULL, *tool_env = "VPOD_RADIO_CTL";
+    const char *tool = "/usr/bin/podium-radio-ctl";
     char *argv[6] = { "podium-radio-ctl", NULL, NULL, NULL, NULL, NULL };
-    int timeout_ms = 3000;
+    const char *input = NULL;
+    int timeout_ms = 3000, rc;
 
     for (int i = 0; i < 6; i++)
         s5l8702_mem_read(block_addr + 4u * (uint32_t)i, 4, &hdr[i]);
@@ -5408,8 +5561,26 @@ int32_t s5l8702_radio_data(uint32_t block_addr) {
     case 16: cmd = "wifi-power"; break;
     case 17: cmd = "wifi-saved"; break;
     case 18: cmd = "wifi-forget"; break;
+    case 19: cmd = "auth-state"; goto youtube;
+    case 20: cmd = "auth-begin"; timeout_ms = 20000; goto youtube;
+    case 21: cmd = "auth-poll"; timeout_ms = 20000; goto youtube;
+    case 22: cmd = "auth-logout"; goto youtube;
+    case 23: cmd = "playlist"; req[0] = 0; argv[2] = (char *)"LM"; goto youtube;
+    case 24: cmd = "playlists"; timeout_ms = 20000; goto youtube;
+    case 25: cmd = "playlist"; timeout_ms = 20000; goto youtube;
+    case 26:
+        return yt_download_async(req, reply_ptr, reply_cap);
+    case 27: cmd = "search"; timeout_ms = 20000; goto youtube;
     default: return -2;
     }
+
+youtube:
+    tool_env = "VPOD_YOUTUBE_CTL";
+    tool = "/usr/bin/iridium-youtube-ctl";
+    argv[0] = (char *)"iridium-youtube-ctl";
+    argv[1] = (char *)cmd;
+    if (op == 23)
+        goto run;
 
     argv[1] = (char *)cmd;
     if (req[0]) {
@@ -5417,12 +5588,16 @@ int32_t s5l8702_radio_data(uint32_t block_addr) {
         if (tab) {
             *tab++ = 0;
             argv[2] = req;
-            argv[3] = tab;
+            if (op == 9)
+                input = tab;              /* podium-radio-ctl reads the PSK from stdin */
+            else
+                argv[3] = tab;
         } else {
             argv[2] = req;
         }
     }
-    int rc = run_radio_ctl(argv, out, sizeof out, timeout_ms);
+run:
+    rc = run_radio_ctl(tool_env, tool, argv, out, sizeof out, timeout_ms, input);
     if (rc != 0) {
         s5l8702_mem_write(reply_ptr, 1, 0);
         return rc;

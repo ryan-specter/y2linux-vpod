@@ -39,6 +39,16 @@ int video_active(void);
  * Called from the runner's housekeeping. */
 void video_poll(void);
 
+/* Install the Classic plane sink (s5l8702_video_write_rgb565) at startup.
+ * Without one, frames go to frameout as on VideoCore. */
+void video_set_sink(int (*sink)(const uint8_t *, int, int));
+
+/* Classic/Rockbox have no VideoCore select command. The guest programming its
+ * own planar video plane is the start signal; a movie-file read is the second
+ * one. `plane_active` is s5l8702_video_plane()'s result for this tick. Starts
+ * or restarts the decoder, then polls it. Called from housekeeping. */
+void video_classic_tick(int plane_active);
+
 unsigned video_frames(void);        /* frames put on the panel */
 int video_duration_ms(void);
 int video_elapsed_ms(void);

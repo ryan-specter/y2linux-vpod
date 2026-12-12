@@ -2,10 +2,11 @@
  *
  * The file identity is media.c's (the movie the guest opened on its disk);
  * this file decodes that host file. podium-video writes 16-byte headers and
- * 320x240 RGB565 frames to a named pipe. They arrive here and go to the app
- * through frameout_send(), which already knows how to carry RGB565. The
- * guest's own presents are skipped while this service owns the panel
- * (bcm_scanout()).
+ * 320x240 RGB565 frames to a named pipe. On VideoCore boards they go to the
+ * app through frameout_send(); on Classic they go into the guest's own
+ * planar-YUV video plane, so the firmware still draws its scrubber and HUD
+ * above the picture. The guest's own presents are skipped only on VideoCore
+ * (bcm_scanout()): Classic composes them and must keep doing so.
  */
 #define _GNU_SOURCE
 #include "video.h"
@@ -50,6 +51,11 @@ static unsigned g_seq;
 static uint8_t *g_in;               /* bytes read but not yet a whole frame */
 static size_t g_in_len;
 static uint8_t *g_frame;            /* a whole frame, then passed to frameout */
+static int g_classic_serial = -1;   /* the media serial the decoder last saw */
+static int g_plane_seen;            /* this video-plane epoch already started */
+static long long g_plane_lost_at;   /* when an inactive plane stops the decoder */
+static int g_no_plane;              /* Classic frames dropped: no active plane */
+static int (*g_sink)(const uint8_t *, int, int); /* Classic plane sink, if any */
 
 static long long now_ms(void) {
     struct timespec ts;
@@ -205,6 +211,7 @@ void video_pause(int on) {
 
 int video_paused(void) { return g_paused; }
 int video_active(void) { return g_active; }
+void video_set_sink(int (*sink)(const uint8_t *, int, int)) { g_sink = sink; }
 unsigned video_frames(void) { return (unsigned)g_frames; }
 
 int video_duration_ms(void) { return g_duration; }
@@ -235,7 +242,13 @@ static int take_frame(void) {
         size_t need = FRAME_HDR + (size_t)w * h * 2;
         if (g_in_len < need) return 0;
         memcpy(g_frame, g_in + FRAME_HDR, (size_t)w * h * 2);
-        frameout_send(g_frame, w, h, w * 2, 2);
+        int sink = g_sink ? g_sink(g_frame, (int)w, (int)h) : 0;
+        if (sink == 0)
+            frameout_send(g_frame, w, h, w * 2, 2);
+        else if (sink < 0 && !g_no_plane) {
+            g_no_plane = 1;
+            fprintf(stderr, "video: Classic plane is not active; dropping frames\n");
+        }
         g_seq++;
         g_frames++;
         if (g_frames == 1 || g_frames % 15 == 0)
@@ -245,6 +258,46 @@ static int take_frame(void) {
         g_in_len -= need;
     }
     return (int)g_frames;
+}
+
+/* Start on the movie the guest named, or on the first movie on the media tree.
+ * Classic opens a movie from its database, so its disk read may name nothing;
+ * the plane is then the only signal, and the library's one movie is the film. */
+static void classic_start(void) {
+    video_stop();
+    if (media_current(g_file, sizeof g_file) < 0 &&
+        media_file(g_file, sizeof g_file) < 0)
+        return;
+    decode_start();
+}
+
+void video_classic_tick(int plane_active) {
+    int serial = media_serial();
+    if (serial != g_classic_serial) {
+        g_classic_serial = serial;
+        /* A movie-file read names the picture on a guest that reads its
+         * folder table (Rockbox, a FAT VideoCore library). */
+        if (serial > 0) classic_start();
+    }
+
+    /* The guest's own video plane is the firmware-neutral start signal: it is
+     * programmed by the movie player and by nothing else, and the host frame
+     * then lands under the guest's scrubber and HUD. */
+    if (plane_active && !g_plane_seen) {
+        g_plane_seen = 1;
+        g_plane_lost_at = 0;
+        if (!g_active) classic_start();
+    } else if (!plane_active && g_plane_seen) {
+        /* A screen transition can drop the plane for a frame; stop only after
+         * a second without it, when the guest has really left the player. */
+        if (!g_plane_lost_at) g_plane_lost_at = now_ms() + 1000;
+        else if (now_ms() >= g_plane_lost_at) {
+            g_plane_seen = 0;
+            g_plane_lost_at = 0;
+            video_stop();
+        }
+    }
+    video_poll();
 }
 
 void video_poll(void) {

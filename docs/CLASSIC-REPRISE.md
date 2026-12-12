@@ -63,10 +63,13 @@ protocol: one request file, one tool.
 Each piece below was run on 2026-12-11 and its output is quoted here, so the
 next session starts from a measurement and not from a claim.
 
-**The tracked set.** `firmware/guest/classic-2.0.5/` holds 14 files that
+**The tracked set.** `firmware/guest/classic-2.0.5/` holds the files that
 `MANIFEST.sha256` names — `osos.bin` (10,634,496 bytes), `reprise.bin`
-(10,719,044), `REPRISE-VERSION` (1,062) and eleven `.rvx` from 464 to 141,328
-bytes. `tools/classic-inputs` prints `14 files ok`. It now also fails on a file
+(10,719,044), `REPRISE-VERSION` and the `.rvx` set, including the vendor
+`bluetooth.rvx`, the rebuilt `wifi.rvx` (click-wheel password entry) and
+`youtube-music.rvx` (device sign-in, Liked Music, playlists and search via
+`iridium-youtube-ctl`). `tools/classic-inputs` prints one `ok` per file. It now
+also fails on a file
 the manifest does not name (`unlisted <name>`), because an input nobody lists is
 an input a fresh clone does not have; `firmware/poc/tests/test-classic-inputs.sh`
 proves both refusals on a two-file fixture.

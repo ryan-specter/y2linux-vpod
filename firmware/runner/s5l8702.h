@@ -88,6 +88,12 @@ struct s5l_video_plane {
 };
 int s5l8702_video_plane(struct s5l_video_plane *out);
 
+/* Write one decoded RGB565 frame into that plane, scaling to the source
+ * geometry the guest programmed. This is the decoder sink for firmware that
+ * draws its own movie UI: the next compose shows the frame underneath it.
+ * 1 wrote the frame, 0 not Classic mode, -1 Classic but no active plane. */
+int s5l8702_video_write_rgb565(const uint8_t *rgb, int width, int height);
+
 /* Return alternate executable host address for guest VA 0..0x2000 when page 0
  * could not be mmap'd, else 0. */
 uint32_t s5l8702_exec_alias(uint32_t pc);
@@ -123,6 +129,10 @@ uint64_t s5l8702_next_deadline_us(void);
 
 void s5l8702_wheel_key(char ch);
 void s5l8702_wheel_poll(uint64_t now_us);
+/* Re-read the WHEEL_* gesture settings from the environment (init does this
+ * once). Changes the shape of later keys only; a key already in flight keeps
+ * going. */
+void s5l8702_wheel_config(void);
 void s5l8702_volume_poll(uint64_t now_us);
 /* An HLE hook now reports the guest volume; the snapshot poll stands down. */
 void s5l8702_volume_hooked(void);

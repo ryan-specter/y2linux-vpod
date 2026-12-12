@@ -3,6 +3,7 @@
  * test exists because the default used to be memcpy,memmove, which quietly
  * patched every boot while the header and the measurement record said hooks
  * were opt-in. Run by test-hle-default.sh; it needs no player and no page. */
+#include "dev.h"
 #include "hle.h"
 #include "pv.h"
 #include <assert.h>
@@ -19,7 +20,7 @@ static unsigned g_installs;
 /* A few words of guest memory for the scroll-step hook's object; every other
  * address reads 0 and ignores writes. Word accesses only, as the hook makes. */
 #define OBJ_BASE 0x09000000u
-static uint32_t g_obj[16];
+static uint32_t g_obj[0x2000];
 
 int mach_mem_read(uint32_t addr, int size, uint32_t *val) {
     (void)size;
@@ -65,6 +66,8 @@ static uint32_t g_vol_cb = 0xffffffffu;
 static unsigned g_vol_n;
 void mach_volume(uint32_t left, uint32_t right) { (void)right; g_vol_cb = left; g_vol_n++; }
 void s5l8702_volume_hooked(void) {}
+static uint32_t g_clicker_route;
+void mach_clicker_route(uint32_t route) { g_clicker_route = route; }
 
 /* Run the classic-output hook once: SetOutputLevel(level, channel). Returns
  * the level the guest's own stage keeps (r5). */
@@ -154,6 +157,23 @@ int main(void) {
     assert(output(out_trap, 200, 1) == 200u);        /* a fade ramp is not forced to full */
     assert(g_vol_cb == 602u && g_vol_n == 1);       /* and never reaches the host */
     assert(output(out_trap, 0, 0) == 256u && g_vol_cb == 0xffffu); /* mute */
+
+    /* Preferences_GetClickerRoute reads [browser+0xf00]+0xb00 and returns it;
+     * the hook publishes the same word to the host's click gate. */
+    prologue(0x51594u, 0xe5900f00u, 0xe5900b00u, 0xe12fff1eu);
+    setenv("HLE", "clicker-route", 1);
+    assert(hle_patch(g_image, IMAGE_WORDS) == 1);
+    uint32_t route_trap = g_image[0x51594u / 4 + 1];
+    g_obj[0xf00 / 4] = OBJ_BASE + 0x100u;
+    g_obj[0xc00 / 4] = CLICKER_BOTH;      /* prefs + 0xb00 */
+    struct arm_cpu c;
+    memset(&c, 0, sizeof c);
+    c.r[0] = OBJ_BASE;
+    c.r[14] = 0x08001234u;
+    assert(hle_run(route_trap, &c) == 1);
+    assert(c.r[0] == CLICKER_BOTH);
+    assert(c.r[15] == 0x08001234u);
+    assert(g_clicker_route == CLICKER_BOTH);
 
     puts("test-hle-default: PASS (one item per call, merged detents drain, reversal, volume channel 0 only)");
     return 0;

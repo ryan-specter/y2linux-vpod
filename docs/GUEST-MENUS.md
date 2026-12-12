@@ -28,13 +28,16 @@ out, exactly as the Iridium menu does from `/data/podium/experience`.
 | Rockbox plugins `bluetooth.rock`, `wi-fi.rock`, `wireless.rock` | shipped; each opens the Linux radio menu over Rockbox (hypercall `0x100`) |
 | Linux side of every action (`podium-radio-ctl` verbs, `y2-radiod`) | shipped |
 | Data hypercall `0x101` (below) | **shipped in the Classic machine** (`classic.c`,
-  `radio_data`): operations 2, 3, 4, 5, 6, 7 and 8 answer from
-  `podium-radio-ctl` through separate argv entries (no shell): a query gets 3 s,
-  a scan the seconds its request asks for plus 4 s, and a tool that fails
-  without output answers `error<TAB>radio control failed` and one that outlasts
-  its deadline is killed with its helpers and answers `...timed out`; 9 and 12 (join, text entry) are refused on purpose so a
-  passphrase stays out of guest memory, and 1, 10, 11 have no control verb
-  yet. It answers synchronously, so the `-2` ticket path is unused here. |
+  `s5l8702.c`): operations 1-11 and 13-27 answer from `podium-radio-ctl` or
+  `iridium-youtube-ctl` through separate argv entries (no shell). A query gets
+  3 s, a scan the seconds its request asks for plus 4 s, Wi-Fi join 20 s and
+  YouTube playlists/search 20 s. A tool that fails without output answers
+  `error<TAB>radio control failed`; one that outlasts its deadline is killed
+  with its helpers and answers `...timed out`. Wi-Fi join passes the SSID as
+  argv and the passphrase on stdin, so it never appears in the process list.
+  Operation 12 returns an empty string on the native path. The call answers
+  synchronously, so the `-2` ticket path is unused here. |
+| RepriseOS Settings rows | `bluetooth.rvx`, `wifi.rvx` (with the click-wheel password keyboard) and `youtube-music.rvx` are in `firmware/guest/classic-2.0.5/extensions/` |
 | Native Rockbox list plugin (`iridium.rock`) | specified here; needs the Rockbox 4.0 plugin headers |
 | retailOS Settings rows | hook points known (`RUNTIME-HAL.md` §4.1); row list not yet located |
 
@@ -99,7 +102,16 @@ implementation.
 | `9 WIFI_JOIN` | `ssid\tpassword` | `ok` or `error\t<text>` |
 | `10 AUDIO_ROUTES` | — | `<id>\t<label>\t<active 0\|1>`: speaker, headphones, each Bluetooth sink, each AirPlay/DLNA/Cast receiver |
 | `11 AUDIO_ROUTE` | id | `ok` or `error\t<text>` |
-| `12 ASK_TEXT` | prompt | the text typed on the Linux entry screen (retailOS only) |
+| `12 ASK_TEXT` | prompt | the text typed on the Linux entry screen (retailOS only; the native path answers empty) |
+| `19 YTM_STATE` | — | `signed_in\t<0|1>\t<name>\t<handle>` |
+| `20 YTM_AUTH_BEGIN` | — | `code\t<user code>\t<url>\t<interval>\t<seconds>` or `error\t<text>` |
+| `21 YTM_AUTH_POLL` | — | `pending` or `ok\t<name>\t<handle>` or `error\t<text>` |
+| `22 YTM_LOGOUT` | — | `ok` |
+| `23 YTM_LIKED` | — | tracks: `<id>\t<duration>\t<title>\t<artist>\t<album>\t<thumb>` then `ok` |
+| `24 YTM_PLAYLISTS` | — | `<id>\t<count>\t<title>` lines then `ok` |
+| `25 YTM_PLAYLIST` | playlist id | track lines as 23, then `ok` |
+| `26 YTM_DOWNLOAD` | `id\ttitle\tartist` | `ok\tqueued` (the download runs in the background; the host uses the title and artist for the file name and tags) |
+| `27 YTM_SEARCH` | query | track lines as 23, then `ok` |
 
 `AUDIO_ROUTES` and `AUDIO_ROUTE` are absent when `wireless=no` (only speaker,
 headphones and Bluetooth are listed). On a sealed build no operation reaches

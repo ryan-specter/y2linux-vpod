@@ -19,6 +19,13 @@
 int g_frame_presented = 0;
 void frameout_state(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 void i2s_status(char *buf, int len) { if (len > 0) buf[0] = 0; }
+void i2s_set_route(char route) { (void)route; }
+void i2s_set_volume(uint32_t l, uint32_t r) { (void)l; (void)r; }
+void i2s_set_clicker_route(uint32_t route) { (void)route; }
+void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf)
+{
+    (void)lba; (void)n; (void)buf;
+}
 static uint64_t g_test_us = 1000000ull;
 
 /* The click wheel measures its 60 ms press guard and its step spacing on
@@ -30,6 +37,42 @@ static void wheel_wait_us(uint32_t us) {
     ts.tv_sec = (time_t)(us / 1000000u);
     ts.tv_nsec = (long)(us % 1000000u) * 1000L;
     while (nanosleep(&ts, &ts) != 0) { }
+}
+
+/* The 2.0.5 OS's own wheel path, copied from the shipped body for the scroll
+ * checks: the interrupt handler (0x0805f688) re-arms a 6-count dead zone on
+ * every packet without the finger and keeps (pos & 0x3ff) | touch otherwise;
+ * the decoder (0x08093718) wraps a delta into -72..72, collects deltas under
+ * the threshold until four counts are held, then discards them and opens the
+ * threshold (0x080937c0), and adds a delta within -35..35 to the total as one
+ * event. Volume moves two levels per counted count (0x081ed7a4). */
+struct os_wheel {
+    uint32_t prev;
+    int32_t thr, held, total, events, biggest;
+};
+
+/* Feed every packet the model has queued through os_wheel. Side effect: pops
+ * the model's wheel FIFO. */
+static void os_wheel_take(struct os_wheel *w) {
+    uint32_t pkt, cur;
+    while (s5l8702_irq_pending()) {
+        s5l8702_mem_read(0x3c200018u, 4, &pkt);
+        if ((pkt & 0xbc0000ffu) != 0x8000001au) continue;    /* not a ring packet */
+        if (!(pkt & 0x40000000u)) { w->thr = 6; w->held = 0; cur = 0; }
+        else cur = ((pkt >> 16) & 0x3ffu) | 0x40000000u;
+        if ((cur & 0x40000000u) && (w->prev & 0x40000000u)) {
+            int32_t d = (int32_t)(cur - w->prev);
+            if (d > 72) d -= 96;
+            else if (d < -72) d += 96;
+            if (d < w->thr && d > -w->thr) w->held += d;
+            else if ((uint32_t)(d + 35) < 71u) {
+                w->total += d; w->held = 0; w->events++;
+                if (abs(d) > w->biggest) w->biggest = abs(d);
+            }
+            if ((uint32_t)(w->held + 3) >= 7u) { w->thr = 0; w->held = 0; }
+        }
+        w->prev = cur;
+    }
 }
 
 /* Advance the fake guest clock past one I2C byte time and service the bus. */
@@ -237,6 +280,7 @@ int main(void) {
     setenv("WHEEL_ANCHOR_US", "0", 1);
     setenv("WHEEL_SCALE", "1", 1);        /* one position count per wire unit */
     setenv("WHEEL_QUIET_US", "100000", 1); /* the finger rests 100 ms after a detent */
+    setenv("WHEEL_SETTLE", "0", 1);       /* the one-packet shape has no settle movement */
     s5l8702_select(1);
     int p0 = 0;
     (void)s5l8702_init_memory(&p0);
@@ -503,6 +547,59 @@ int main(void) {
     fprintf(stderr, "s5l8702: nudge base=%u end=%u touch=%u\n", nudge_base,
             (wpkt >> 16) & 0x7fu, (wpkt >> 30) & 1u);
     assert(((wpkt >> 16) & 0x7fu) == nudge_base && (wpkt & 0x40000000u) == 0u);
+
+    /* The default gesture: eight counts per key in 2-count packets, after a
+     * 4-count settle movement at touch-down, replayed through a copy of the
+     * 2.0.5 OS's own wheel path (os_wheel_take). Without the settle movement
+     * the first key of a touch loses four counts to the dead zone, which is
+     * what the setting is for. Keys 50 ms apart are a hand turning slowly:
+     * every packet stays at two counts, a 4-level volume step. Keys pressed
+     * together drain in wider packets and still deliver every count. */
+    for (int settle = 4; settle >= 0; settle -= 4) {
+        char sv[4];
+        struct os_wheel w = { 0, 6, 0, 0, 0, 0 };
+        snprintf(sv, sizeof sv, "%d", settle);
+        setenv("WHEEL_PACKET", "2", 1);
+        setenv("WHEEL_SETTLE", sv, 1);
+        s5l8702_wheel_config();
+        for (int key = 0; key < 3; key++) {
+            s5l8702_wheel_key('e');
+            for (int i = 0; i < 6; i++) {
+                wheel_wait_us(8500u); g_test_us += 8500ull;
+                s5l8702_wheel_poll(g_test_us);
+                os_wheel_take(&w);
+            }
+        }
+        for (int i = 0; i < 40 && (w.prev & 0x40000000u); i++) {
+            wheel_wait_us(8500u); g_test_us += 8500ull;
+            s5l8702_wheel_poll(g_test_us);
+            os_wheel_take(&w);
+        }
+        fprintf(stderr, "s5l8702: 3 slow keys, settle %d: OS counts %d in %d events, "
+                "largest %d counts (volume step %d levels)\n",
+                settle, w.total, w.events, w.biggest, 2 * w.biggest);
+        assert(!(w.prev & 0x40000000u));                  /* the finger lifted */
+        assert(w.biggest == 2 && w.events >= 10);
+        assert(w.total == (settle ? 24 : 20));
+    }
+    {
+        struct os_wheel w = { 0, 6, 0, 0, 0, 0 };
+        setenv("WHEEL_SETTLE", "4", 1);
+        s5l8702_wheel_config();
+        for (int key = 0; key < 4; key++) s5l8702_wheel_key('e');
+        for (int i = 0; i < 60; i++) {
+            wheel_wait_us(8500u); g_test_us += 8500ull;
+            s5l8702_wheel_poll(g_test_us);
+            os_wheel_take(&w);
+            if (i > 4 && !(w.prev & 0x40000000u)) break;
+        }
+        fprintf(stderr, "s5l8702: 4 keys at once: OS counts %d in %d events, largest %d\n",
+                w.total, w.events, w.biggest);
+        assert(!(w.prev & 0x40000000u) && w.total == 32 && w.biggest <= 8);
+    }
+    setenv("WHEEL_PACKET", "8", 1);
+    setenv("WHEEL_SETTLE", "0", 1);
+    s5l8702_wheel_config();
 
     /* Both unshifted (0x8000023a) and shifted (0xc000011d) TX commands, and silent 0x062a ACK */
     s5l8702_mem_write(0x3c20001cu, 4, 0x8000023au);
@@ -1198,6 +1295,18 @@ int main(void) {
         assert(vp.width == 16 && vp.height == 16);
         assert(vp.y_stride == 64 && vp.uv_stride == 8 && vp.subsample == 420);
         assert(vp.format == 8);
+
+        /* The decoder sink lands in the guest's planes. Solid red RGB565 is
+         * BT.601 limited range: Y=82, U=90, V=240. */
+        uint8_t red[16 * 16 * 2];
+        for (int i = 0; i < 16 * 16; i++) {
+            red[i * 2] = 0x00u; red[i * 2 + 1] = 0xf8u;
+        }
+        assert(s5l8702_video_write_rgb565(red, 16, 16) == 1);
+        video_px("decoder sink did not write luma", vp.y[0], 82u);
+        video_px("decoder sink did not write U", vp.u[0], 90u);
+        video_px("decoder sink did not write V", vp.v[0], 240u);
+
         for (int y = 0; y < vp.height; y++)
             for (int x = 0; x < vp.width; x++)
                 vp.y[y * vp.y_stride + x] = (x < 8) ? 16u : 128u; /* black | grey */

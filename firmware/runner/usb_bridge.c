@@ -37,8 +37,17 @@
 
 #define BRIDGE_REQUEST "/run/podium-usb-bridge"
 #define RAW_DEVICE "/dev/raw-gadget"
-#define UDC_DRIVER "musb-hdrc"
-#define UDC_DEVICE "musb-hdrc.4.auto"
+/* The gadget controller the bridge binds: the Y2's musb port by default.
+ * PODIUM_UDC_DRIVER / PODIUM_UDC_DEVICE name another one, so the same bridge
+ * runs against a Linux machine's virtual controller (dummy_hcd's "dummy_udc",
+ * "dummy_udc.0"), whose host side is a real USB stack: that is how a guest's
+ * USB is tested without the player. */
+static const char *udc_name(const char *env, const char *dflt) {
+    const char *v = getenv(env);
+    return v && *v ? v : dflt;
+}
+#define UDC_DRIVER udc_name("PODIUM_UDC_DRIVER", "musb-hdrc")
+#define UDC_DEVICE udc_name("PODIUM_UDC_DEVICE", "musb-hdrc.4.auto")
 #define GUEST_ANSWER_MS 5000        /* stall EP0 if guest does not respond within 5 s */
 /* Class/vendor housekeeping (HID SET_IDLE, SET_PROTOCOL) is something a
  * guest's stack may simply not implement. Waiting the full 5 s for it is as
@@ -1440,8 +1449,9 @@ static void query_udc_eps(void) {
  * port cannot run the full-speed fallback: INIT accepts it but RUN answers
  * EINVAL, so falling back only adds a second failed probe per attempt. */
 static int udc_is_high_speed(void) {
-    char b[32] = "";
-    FILE *f = fopen("/sys/class/udc/" UDC_DEVICE "/maximum_speed", "r");
+    char b[32] = "", path[128];
+    snprintf(path, sizeof path, "/sys/class/udc/%s/maximum_speed", UDC_DEVICE);
+    FILE *f = fopen(path, "r");
     if (!f) return 0;
     if (!fgets(b, sizeof b, f)) b[0] = 0;
     fclose(f);
@@ -1882,7 +1892,9 @@ void usb_bridge_poll(void) {
  * guest's own session (and its cable state) is untouched. */
 
 static void soft_connect(int on) {
-    int fd = open("/sys/class/udc/" UDC_DEVICE "/soft_connect", O_WRONLY | O_CLOEXEC);
+    char path[128];
+    snprintf(path, sizeof path, "/sys/class/udc/%s/soft_connect", UDC_DEVICE);
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
     if (fd < 0) { usb_bridge_log("soft_connect: %s", strerror(errno)); return; }
     const char *v = on ? "connect" : "disconnect";
     if (write(fd, v, strlen(v)) < 0) usb_bridge_log("soft_connect %s: %s", v, strerror(errno));
