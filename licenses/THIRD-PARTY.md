@@ -11,6 +11,7 @@ and stays with the file.
 | `firmware/runner/dev_bcm.c` (VideoCore mailbox offsets and gencmd name table) | The same table appears in the iPod Video VideoCore model of qemu-ipod-classic (`hw/arm/ipod_video/ipod_video_vc.c`). | GPL-2.0 |
 | `firmware/runner/raw_gadget.h` | Linux kernel UAPI header, the Linux kernel authors | GPL-2.0 WITH Linux-syscall-note |
 | `firmware/runner/minimp3.h` | minimp3, unmodified (`licenses/minimp3.LICENSE`, file sha256 `5fb296a790734772b65a5514438cc06d14f24e539c13475ff2a7f737681c82c0`) | CC0 1.0 |
+| `firmware/runner/faad/*.o` | FAAD2 AAC decoder objects, built for ARM EABI5 hard-float by nugget-y1 (Copyright (c) 2026 norocoral, MIT build wrapper); vendored from `nugget-y1-main/video/faad_objs` on 2026-12-12. FAAD2 is Copyright (C) 2003-2005 M. Bakker and contributors, https://github.com/knik0/faad2. | GPL-2.0 (`licenses/GPL-2.0.txt`) |
 | `firmware/poc/stb_image.h` | stb_image v2.34, Copyright (c) 2017 Sean Barrett, unmodified (`licenses/stb_image.LICENSE`) | MIT or public domain, at the user's choice |
 | `firmware/poc/podium-ui-font.h`, `assets/fonts/source-sans-3-*.woff2` | Source Sans 3, Adobe; tables rendered by `make-ui-font.py` | SIL Open Font License 1.1 |
 | `firmware/poc/podium-font.h` | Bitmaps rendered from an OFL monospace font; notice in the file | SIL Open Font License 1.1 |
