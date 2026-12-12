@@ -27,6 +27,9 @@
  *       capture from that ALSA PCM through arecord, one child process
  *   PODIUM_MIC_CAPTURE / PODIUM_FM_CAPTURE = PATH
  *       read raw PCM from that file or FIFO
+ *   <accessory dir>/fm-device
+ *       the tuner's "alsa:NAME" or PATH, written by the radio menu when no
+ *       env value is set (fm.pcm remains the last fallback)
  *   <accessory dir>/mic.pcm or fm.pcm
  *       read raw PCM from that file when it exists
  *

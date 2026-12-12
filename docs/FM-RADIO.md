@@ -165,12 +165,14 @@ into the guest's PCM as 44.1 kHz stereo, repeating the last frame on an
 underrun so the guest's timing and its recording clock are undisturbed. On the
 first **Connect FM**, `podium-radio-ctl` reads the kernel's
 `FM Capture` line from `arecord -l` and writes
-`/data/podium/accessory/fm-device` as `alsa:hw:CARD,DEVICE` (card 0, device 2
-on the stock Y2). `acc.c` opens that ALSA capture, so the guest's radio app
-hears the station the remote tuned. A test can name a raw file instead, and
-`fm.pcm` remains the fallback when no ALSA device exists. `test-accessory`
-checks the file source, and `test-present` checks that the menu records
-`alsa:hw:0,2`.
+`/data/podium/accessory/fm-device` as `alsa:plughw:CARD,DEVICE` (card 0,
+device 2 on the stock Y2). The MT6627 capture runs at 48 kHz; `plughw`
+resamples it to the 44.1 kHz stereo `acc.c` requests, so `arecord` does not
+fail on the rate. `acc.c` opens that capture, so the guest's radio app hears
+the station the remote tuned. A test can name a raw file instead, and `fm.pcm`
+remains the fallback when no ALSA device exists. `test-accessory` checks the
+file source, and `test-present` checks that the menu records
+`alsa:plughw:0,2`.
 
 ## What it cannot do
 

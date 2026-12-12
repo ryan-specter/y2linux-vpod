@@ -219,10 +219,14 @@ plumbing is in place; the menu and game launch are the remaining blockers.
 ### The graphics API a game is built on
 
 The Classic 2.0.5 image contains the string `OpenGL ES-CM 1.1`. That is the
-conformance string of Vincent, the software OpenGL ES 1.1 implementation
-credited on iPods; it is fixed point, needs no GPU and runs on the ARM core.
-So a Classic click-wheel game draws through a software GLES 1.1 library inside
-the firmware, not through a separate graphics processor. On the Y2's Cortex-A7
+GL ES 1.1 Common profile version string; the image does not name the library
+that produced it. Vincent is the open-source software GLES 1.1 implementation
+by Hans-Martin Will, and SourceForge's 2007 news records Apple crediting
+Vincent on the new iPod nano, specifically for Cover Flow
+(<https://sourceforge.net/p/ogl-es/news/2007/09/vincent-mobile-3d-rendering-library-credited-on-new-ipods/>).
+The Classic shares the S5L8702 family and the same GL ES string, so Cover Flow
+and the click-wheel games are software 3D, not a separate GPU: fixed point,
+no hardware acceleration, running on the ARM core. On the Y2's Cortex-A7
 the shortest path is native execution of that same ARM code (the runner's
 template JIT already emits host ARM), not a new GLES emulator. Emulating a GPU
 would add work the guest never does.

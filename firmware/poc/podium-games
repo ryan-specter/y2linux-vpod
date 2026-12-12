@@ -668,9 +668,11 @@ main() {
         refresh)
             # One pass for a sync: download the catalog rows for the installed
             # encrypted games, then replace each executable after its digest.
+            # A failed download must not lose a cable-only sync: the cached
+            # catalog and payloads still patch what they already cover.
             [ -n "$CATALOG" ] || CATALOG=/data/podium/games/clickwheel
             default_ledger
-            fetch_catalog
+            ( fetch_catalog ) || printf 'refresh: no network; using the cached catalog\n' >&2
             each_manifest patch_game
             ;;
         status)
