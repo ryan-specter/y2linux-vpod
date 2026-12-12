@@ -102,9 +102,21 @@ before.
 
 ## What is not fixed
 
-- **One wheel step is not one row.** Five injected steps moved one row on the
+- ~~**One wheel step is not one row.** Five injected steps moved one row on the
   main menu, and `up` is not a word the injector accepts (the wheel words are
-  `left` and `right`). This is the pre-existing wheel-rate issue, not the panic.
+  `left` and `right`).~~
+  **Corrected 2026-12-11: both halves of that sentence were wrong, and the
+  measurement behind it did not touch the wheel.** `up` *is* a word — the
+  injector's table is `up down pageup pagedown enter menu left right play
+  power` (`firmware/poc/iridium-testkeys.c:39-44`). And `left`/`right` are not
+  wheel words at all: `firmware/poc/podium-emulator.c:2071-2072` maps them to
+  `'B'`/`'F'`, which `firmware/runner/s5l8702.c:2346-2349` puts in the Rew/Fwd
+  **button** bits of the packet with `touch` clear, so the guest's parse takes
+  its release branch and *clears* the ring position rather than moving it. The
+  words that mimic the real wheel are `up` and `down` (one notch each), matching
+  the hardware driver's own scroll codes. The "five steps, one row" figure is
+  therefore not a measurement of the wheel and is withdrawn; the rate question
+  is still open, but it has to be re-measured with `down*N`/`up*N`.
 - **The language ended up Danish**, because the three blind steps used to prove
   input landed on `Dansk` before Select. Changing it back needs the wheel-rate
   issue above, or a fresh data volume.

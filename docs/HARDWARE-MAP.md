@@ -72,7 +72,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x38E02000` | interrupt-pending block behind the two VIC pages | write-1-to-clear of a serviced source: +0x08 retires VIC0 sources, +0x0C VIC1; the IRQ dispatcher writes 1<<source there after servicing it | code | `0x38E02000u` in `firmware/runner/s5l8702.c` |
 | `0x38100000` | memory interface unit | config word at +0x00, read-modify-written with bits [2:0] set to 1, 3 or 5 while every other bit is preserved | code | `0x38100000u` in `firmware/runner/s5l8702.c` |
 | `0x38500000` | clock divider | divider written at +0x1000 just before the GPIO pins that select the same clock | code | `0x38500000u` in `firmware/runner/s5l8702.c` |
-| `0x3C200000` | click-wheel controller | scan handshake: +0x14 bit 0 starts a scan and the controller clears it, +0x0C bit 0 is the result ready, +0x0C bit 3 answers a command written to +0x04 bit 0, +0x18 is the position | code | `ClickWheel controller` in `firmware/runner/s5l8702.c` |
+| `0x3C200000` | click-wheel controller | +0x14 bits 0-2 are interrupt flags and are write-one-to-clear; +0x0C bit 0 is RX-ready and bit 3 is TX-busy; +0x04 bit 0 starts the command in +0x1C; reading +0x18 pops the oldest received packet | code | `ClickWheel controller` in `firmware/runner/s5l8702.c` |
 | `0x3C200000` | click-wheel packet bits 8-12 | the five-button mask: the guest keeps (pkt << 19) >> 27, stores it in its wheel state and posts a button event when it differs from the previous packet | live | `btn5 << 8` in `firmware/runner/s5l8702.c` |
 | `0x3C200000` | click-wheel packet bit 30 | set while the ring is touched and clear in the lift packet; the guest tests it with tst #0x40000000 | live | `0x40000000u` in `firmware/runner/s5l8702.c` |
 | `0x3C200000` | click-wheel 0x063A answer bits 16-30 | the guest reads this answer as (answer << 1) >> 17, fifteen bits of ring value | live | `(pkt << 1) >> 17` in `firmware/runner/s5l8702.c` |
@@ -110,11 +110,13 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x38400000` | USB OTG core | Synopsys device controller the Classic firmware drives; IN endpoint block at +0x900 and OUT block at +0xb00, stride 0x20 | code | `EP_IN_BASE` in `firmware/runner/dev_dwc2.c` |
 | `0x3C400028` | USB PHY status, bit 0 | bit 0 reads 1 while VBUS is on the port (cable present) and 0 without it; the firmware's USB stack reads this word and GOTGCTL's B-session-valid bit together as "the session is valid" and stops its controller when either is clear | code | `o == 0x28u / 4u` in `firmware/runner/s5l8702.c` |
 | `0x38400000` | USB OTG control, bit 19 | GOTGCTL bit 19 is B-session valid: the core reports VBUS on the port from the B (peripheral) side; the firmware reads it as the other half of the session test and the core latches it when the device connects | code | `d.core[R_GOTGCTL / 4] |= 0x00080000u` in `firmware/runner/dev_dwc2.c` |
+| `0x38500000` | audio DSP | program window in IRAM 0x22020000, start +0x984, status +0xA98 bit 2 (running or job done), clear +0xC48, mailbox +0x100 takes a job address, halt +0x400 | code | `if (o == 0x984u / 4u || o == 0x100u / 4u) s5l.sm1[0xa98u / 4u] |= 4u;` in `firmware/runner/s5l8702.c` |
 
 ## Register bits that change behaviour
 
 | Address | Name | Meaning | Grade | Evidence |
 | --- | --- | --- | --- | --- |
+| `0x38C00000+0x04/+0x0C/+0x14/+0x20/+0x24/+0x28/+0x5C/+0x6C/+0x74` | AES engine registers | +0x04 go; +0x0C bit0 done (W1C); +0x14 bit0 encrypt, bits3:1 mode (OS uses 7); +0x28/+0x24 in addr/size; +0x20 out addr; +0x5C..+0x68 key BE words; +0x6C key select (0 = software key); +0x74..+0x80 IV BE words | code | `key select: 0 = the key in +0x5C..+0x68` in `firmware/runner/s5l8702.c` |
 | `0x1` | USBSTS.INT | interrupt summary; the only bit the guest's USB task needs to wake | code | `STS_WAKE_BITS` in `firmware/runner/dev_arc.c` |
 | `0x40` | USBSTS.RESET | bus reset latched for the driver, not just reflected | code | `0x40` in `firmware/runner/dev_arc.c` |
 | `0x1` | PORTSC.CCS | connected: a host is on the port | code | `PORTSC_CCS` in `firmware/runner/dev_arc.c` |
@@ -136,6 +138,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x80000` | GOTGCTL BSESVLD | B-session valid: the core reports VBUS on the port; a driver reads it before it connects | code | `0x00080000u` in `firmware/runner/dev_dwc2.c` |
 | `0x40` | GINTSTS bit 6 endpoint event | a level summary of the pending endpoint interrupts under DIEPMSK/DOEPMSK and DAINTMSK; the firmware's dispatch mask 0x5320e45f carries bit 6 and its handler tests and clears 0x40 before it reads the endpoint blocks | code | `GINT_EPEVT` in `firmware/runner/dev_dwc2.c` |
 | `0x2` | DCTL soft disconnect | when the driver sets it the core drops off the bus and a host on the cable sees a disconnect and re-enumerates; the harness reads this bit instead of guessing from timers | code | `int dwc2_device_off_bus(void)` in `firmware/runner/dev_dwc2.c` |
+| `GPIO group 11 PDAT bit 4` | charger status input | the charger's open-drain status at 0x3CF00164: low while the cable is in and the front end reports charging ('c'), high otherwise | code | `if (o == 0x164u / 4u)` in `firmware/runner/s5l8702.c` |
 
 ## Interrupts
 
@@ -148,6 +151,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `23` | WHEEL classic | S5L8702 clickwheel interrupt on VIC0 line 23 (+0x14 W1C ack bits 0..2, +0x18 packet) | code | `#define IRQ_WHEEL` in `firmware/runner/s5l8702.c` |
 | `23` | click-wheel controller interrupt | the controller asserts it when a scan it started completes or a command it was sent has a packet to hand back; guest enable write 0x00800000 to 0x38E00010 from IRAM 0x22004E14, no VECTCNTL priority programmed | code | `#define IRQ_WHEEL` in `firmware/runner/s5l8702.c` |
 | `3` | PMU interrupt output | PCF50635 INT output wired to EIC group 3 bit 3 (GPIO 123, level, active low), group g on line 6-g to VIC0 line 3 | code | `uint32_t r = 6u - g;` in `firmware/runner/s5l8702.c` |
+| `18` | audio DSP interrupt (VIC0) | level: +0xA98 status and +0xA8C enable of the DSP at 0x38500000; the OS installs 0x0802EB20 on it, which halts the DSP and posts the job semaphore | code | `vic_raise(0, (int)IRQ_DSP,` in `firmware/runner/s5l8702.c` |
 
 ## NOR flash and identity offsets
 
@@ -204,6 +208,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0xB00/0x900 EPENA` | endpoint enable belongs to the driver | a completed OUT transfer does not clear EPCTL.EPENA: the core reports the completion in DOEPINT and the driver re-arms or disables the endpoint itself. A model that clears it tells the driver its endpoint was shut, and this stack then stops asking for the next packet | code | `EPENA is the driver's bit and a completed OUT transfer does not touch it` in `firmware/runner/dev_dwc2.c` |
 | `DOEPTSIZ bits 18:0` | enabled endpoint with no room answers NAK | an enabled OUT endpoint whose transfer has no bytes left NAKs another data packet instead of writing it into the same buffer; without the check one completed transfer keeps swallowing command blocks the driver never asked for (measured: 58 copies into 0x0bef4960 in a 900 M run) | code | `if (psts != PKTSTS_SETUP && len && !(d.oep[ep][EPI_TSIZ] & 0x7ffffu))` in `firmware/runner/dev_dwc2.c` |
 | `0x08156358` | the guest's command block parser | the only `USBC` signature literal in the retail body sits at 0x08156358 and is read at 0x08156190, in the parser at 0x08156174 that the blocking mass-storage loop at 0x081565f4 calls with a 31-byte buffer; the wrapper in front of it (0x0815615c) returns at once when its object pointer in r0 is null, and the table slot naming the wrapper is 0x0898f9d8. Decoded with tools/arm-disasm | code | `tools/arm-disasm 0x0815615c 0x08156164` in `firmware/poc/tests/test-arm-disasm.sh` |
+| `GPIO group 12 PDAT bit 3` | USB-inserted input | the retail power path's USB-inserted input at 0x3CF00184: high while the live cable (pmu_vbus) is in, low when it is out | code | `if (o == 0x184u / 4u)` in `firmware/runner/s5l8702.c` |
 
 ## SCSI commands the firmware answers
 

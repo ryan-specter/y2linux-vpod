@@ -25,6 +25,12 @@ our engineering, never part of our product's story.
   notices, SHA-256 inventories of inputs) goes in `licenses/` or a build
   manifest — nowhere else, and it names licences and files, not sibling
   projects.
+- **Exception: copyright and licence notices.** Code that comes from another
+  project keeps the attribution its licence requires: the derived file opens
+  with a header naming the original project, its authors and the licence, and
+  `licenses/THIRD-PARTY.md` lists it with the same names. That header is a
+  legal notice, not a citation. Never remove, shorten or reword it away, and
+  add one whenever you bring in someone else's code.
 
 ## 2. Documentation voice
 
@@ -244,6 +250,276 @@ the end of a session: a later agent must be able to see what ran, when, and
 what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
+
+- 2026-12-12 16:12Z (iPod Classic disk mode identifies as the real unit; **Mac mounts it read-write, Finder device UI running; a Finder/iTunes sync was not clicked**) Buffy on the Mac. `podium-usb ipod on` exports `/dev/mmcblk1p2` through `podium-msc` with `05ac:1261`, `Apple Inc.` / `iPod`, serial `000A2700137F2820`, and the captured `SysInfo`/`SysInfoExtended` (md5 `77a3e537…` / `789fecf1…`). Mac `ioreg` shows `idVendor 1452`, `idProduct 4705`, `USB Product Name iPod`, `USB Serial Number 000A2700137F2820`; `diskutil info disk7s2` = `IPOD`, `MS-DOS FAT32`, `Media Read-Only: No`, `Volume Read-Only: No`; `iTunesDB` md5 `6d6539ac…`; a `touch` write test succeeded and was removed. `podium-msc` loaded the 3115-byte, 13-page checkpoint. Code: `podium-usb` reads the volume's real format and passes it to the Checkpoint/SysInfo, parses the `--lun` value correctly, and `ipod on` refreshes identity while unmounted; `iridium-vpod` prefers `/data/podium/bin/podium-usb` and passes the format. Deployed to `/data/podium/bin/` and `/usr/bin/` (`a547e23c…` / `a3c88fc5…`). State: mode `ipod`, `usb-present=computer`, `/data/podium/usb-linux-disk` present, disk on USB as `ipod`, guest stopped in disk mode, `podium-usbd` running, lock released.
+
+- 2026-12-12 15:57Z (Rockbox USB storage works through the bridge; **player left with read-only export on**) Buffy on the Mac. `PODIUM_USB_RO=1 podium-usb guest-disk on` exports `/dev/mmcblk1p2` through `podium-msc` as `/dev/mmcblk1p2:ro:disk`; the Mac sees `/dev/disk7` 103.6 GB `IPOD` FAT32, `Media Read-Only: Yes`, mounts read-only, and reads `iTunesDB` md5 `6d6539ac…`. Rockbox stays up: `presents 274 -> 282`, `FATAL` 0. `usb-present=charge`; `podium-msc` running; `podium-usbd` stopped; lock released. Isolation: `9391fddb`, `933944a6` and `560025ad` all boot clean on charge and all fault at `eadaead8` after guest USB enumeration (2-byte descriptor for GET_DESCRIPTOR 18), so the volume hook is not the cause. Next for Claude: fix `firmware/runner/dev_dwc2.c` lines 668-683 (setup at `DOEPDMA + 0x28 + len`; Rockbox likely reads `DOEPDMA`) or the Rockbox USB driver, re-test all three, and restore `usb-present=computer` only after 18 bytes and no FATAL. Leave the bridge export until then.
+
+- 2026-12-12 (Classic guest volume reaches the host; **running, RepriseOS path not yet measured**) Claude on the Mac (Wi-Fi SSH; lock `claude-mac classic-volume-channel` taken and released). **Deployed:** `/data/podium/guest/runner-y2` `9391fddb67b654fd0f9b928b33f14916` (previous `933944a6…` kept as `runner-y2.prev-9339`). Loaded by a conduit restart at ~15:58Z (lock `claude-mac classic-volume-load`); the player's mode was `rockbox:ipod6g`, set by another session and left as found, so Rockbox 6G is what runs on it now and the RepriseOS hook was not exercised.
+  - **Cause:** the OS's SetVolume (`0x08155d00`) calls the output-level setter (`0x081a66c0`, hooked as `classic-output` at file `0x1b165c`) twice per change: channel 0 with the user level after the volume limit (0..256), then channel 1, the play/pause fade stage, at 256. The hook forwarded both, so the host ended every change at 256/256 = 0 cB (full) — runner.log showed `176/256 -> host 325 cB` followed by `256/256 -> host 0 cB`. Now only channel 0 goes to the host (`mach_volume`, Master in cB, which every route — speaker, 3.5 mm, Bluetooth software volume — follows) and the guest stage is held at unity; channel 1 stays in the guest so its fade ramp still works. The 100 ms snapshot poll of `0x08b70688` (the level before the limit) stands down once the hook reports, so a volume limit is not overridden.
+  - **Checked:** `poc/tests/test-hle-default.sh` PASS (128/256 -> 602 cB, channel 1 at 256 and 200 changes nothing on the host and is passed through, 0 -> mute); ARM build rc 0. **Not verified:** the level change on the player after a guest restart, measured at each route.
+
+- 2026-12-12 10:45-11:05Z (Classic audio DSP decode bridge; **music plays on the test runner, not deployed**) Claude on the Mac (Wi-Fi SSH; lock `claude-mac dsp-decode-bridge-test` held while the owner listens; test front end on `/data/podium/runner-test` `3842c83aff0e7e9ae56618ac0089cb2c` with `SM1_TRACE=1`, conduit stopped, volume held at 15 % by pid 12000 on the player for up to 2 h). Production `runner-y2` is still `560025ad`.
+  - **What it does:** every DSP program shares one output layout fixed in the OS's playback state `0x08A172B4`: status `0x2203FF28` (+0 ready bit 0/1, +2 error, +4 slot size), ring `0x22038000` (+2 slot count, slot i ready +10+4i, sample count +12+4i), seven 2304-sample slots from `0x22038100`. The OS takes one slot per job (`0x080BDDA8`); none ends the track. Each job posted to +0x100 is one compressed frame; the runner now decodes an MPEG audio frame natively (vendored `firmware/runner/minimp3.h`, CC0, `licenses/`) and fills the next slot. AAC jobs get no slot (the owner's library is 205 MP3, 0 AAC).
+  - **Measured:** `test-s5l8702` PASS with a hand-built Layer III frame (2230 of 2304 samples non-zero) and an AAC job that gets no slot; on the player Now Playing advances (0:04 -> 0:08), line 18 runs ~38 jobs/s (real time for 1152-sample frames), the slots read from `/proc/<runner>/mem` are music (lag-1 correlation 0.84-0.99, L/R 0.97-0.99), ALSA `pcm0p` RUNNING. The owner heard nothing at the 5 % hold: on this DAC 5 % is -121 dB. Not mic-checked: this Mac has no `arecord`.
+  - **Open before deploying:** (1) the guest's volume wheel moves its bar but no CS42L55 volume write reaches `codec_write`, so the front end keeps Master at the guest's 0 cB = 0 dB, i.e. full scale; find where the guest sends its volume (likely the DSP program's gain) before production plays music. (2) ALSA underruns every ~11 s: the guest delivers ~0.6 % under 44.1 kHz into aplay's 120 ms buffer.
+
+- 2026-12-12 09:25-10:45Z (Classic battery + audio DSP; **music still does not play: the DSP's decoder is the next job**) Claude on the Mac (Wi-Fi SSH; locks `claude-mac dsp-boot-ack-test`, `dsp-job-irq-test`, `deploy-dsp-handshake` taken and released; guest left running under the conduit). Evidence: `docs/evidence/classic-johnj-content-20261212/` 72-104 and `sm1-trace-play.txt`.
+  - **Deployed:** `/data/podium/guest/runner-y2` `785b770c26396cd2f8e42f050d10ba1a` at 09:40 (previous `f305fad4` kept as `runner-y2.prev-f305`), then `560025add3552a6a53f75338d389962f` at 10:44 (previous kept as `runner-y2.prev-785b`). `test-s5l8702` PASS with new battery and DSP cases; `tools/hwmap check` 178 rows.
+  - **False "Low Battery / Connect to Power" fixed (785b770c).** The model answered the battery voltage on every PCF50635 ADC channel. Channel 7 is the dock accessory ID (`0x082dc208` kind 1, read 8-bit by `0x08363c94`): below ~80 % charge it read as an attached accessory, and the OS refused playback. Channel 7 now reads 1023 (nothing attached), channel 2 (charger ID) reads 0, and the battery follows a Li-ion curve that crosses the OS's 3600 mV gate (`0x082b2ee0`) at 3 %. So Low Battery only appears at 0-2 % off a cable. Live at 79 %: Songs -> track opens Now Playing.
+  - **What 0x38500000 is: the audio DSP, not a clock divider.** Per format, the OS uploads a program (tables at `0x089460f4`, `0x089418c4`, `0x089602bc`, ...; entries {type 0/1/2 = program/X/Y memory, core 0/1, segment list}) through a window in IRAM at `0x22020000` (the word at `0x08927968`; per-channel offset/size at +0xA48/+0xA44, stride 20). Format 0 is AAC (the open maps the sample rate to the AAC index table at `0x0809b0b8`). The open (`0x0809a898`, called from the IRAM decode loop through the veneer at `0x07ff88e8`) uploads core 0, writes +0x984 and polls +0xA98 bit 2 (`0x0809ADAC`), then uploads core 1, enables +0xA8C bit 2 and posts a job address to the mailbox +0x100 (`0x0808ECEC`). The DSP halts with bit 2 when a job is done, which is **VIC0 line 18**. The IRAM setup creates the interrupt object on 18 with handler `0x0802EB20`; that handler halts the core (+0x400 = 1, +0x1008) and posts semaphore `0x22008DA8`. The decode loop waits on that semaphore for 500 ticks (`0x080A4814`), retries twice, then reopens. The result is read by `0x080BDDA8` from the block at [`0x08a172b4`+4]: flag halfword, error at +2, samples per frame at +4; a ring at +12 with ready flag +10 and count +12; PCM at +16.
+  - **560025ad models only the contract around the program:** +0x984 and +0x100 set +0xA98 bit 2, +0xC48 clears it, and line 18 follows +0xA98 & +0xA8C. Measured with the same binary: Play reaches Now Playing, the guest stays responsive (Menu returns to the list) instead of freezing in a hot poll, and the OS closes the codec and moves to the next track (the result block holds no frame). The owner saw the same skip with the boot-ack-only build. Runner 99 % of one core, cpu-thermal 55.8 C.
+  - **Next (the decode bridge):** fill the result block with decoded PCM. The player has `libavcodec.so.63` and `libfdk-aac.so.2`; video already runs in a forked helper (`video.c` -> `podium-video`). Read the job block the OS posts (built by `0x080d463c`/`0x080d9c80`) and the input ring the IRAM loop fills; decode those frames in a helper; write the frames and flags `0x080BDDA8` reads. Then check with `tools/audio-mic-check` at a low volume.
+  - **Not working, measured:** Cover Flow moves several covers per detent and draws noise for most art. Wheel detents closer than ~1 s move extra rows; at 2.5 s, 7 detents moved exactly 7 rows. With the USB keep-awake nudge on, a test key can land on the wrong row.
+
+- 2026-12-12 05:40-06:20Z (Classic library + wheel live on the production path; **music does not play yet: the OS waits on the audio decoder block**) Claude on the Mac (Wi-Fi SSH; lock `claude-mac classic-library-default` taken over from this session's own `wheel-contract-test` and released at the end; mode `reprise`; guest left running under the conduit). Evidence: `docs/evidence/classic-johnj-content-20261212/` (53-66 are the production path).
+  - **Deployed:** `/data/podium/guest/runner-y2` `f305fad45ce883e149c46fd8a4df8d7e` (previous `a3b93012…`, deployed 2026-12-12 03:09 by an agent that did not journal it, kept as `runner-y2.prev-a3b9`) and `/usr/bin/podium-emulator` `fe5fd853e1068d891f8fe8c672af94c4` (previous `eb5e0421…`, deployed 01:39 unjournaled, kept as `podium-emulator.prev-eb5e`); `iridium-repair snapshot` taken after each.
+  - **Runner:** (1) the SHA-1 engine now honours a context the OS writes back to `+0x20..+0x30` before a chained start (save `0x08087528`, restore `0x08091c60`, chained start `0x0808171c`); without it the iTunesDB hash never verified and the guest said "No Music". (2) An EDGEIC acknowledge (`0x38E02000` +0x08/+0x0C) no longer drops a line its source still holds (`vic_level`); the wheel ISR (`0x0805F688`) was reading every packet one interrupt late. (3) Wheel contract from the OS's own decoder (`0x08093718`): 24 counts per row, one packet per detent, a resting touch (`WHEEL_QUIET_US`, 250 ms) so a touchdown does not re-base away counts, and a button press ends the rest. `test-s5l8702` PASS with new SHA-restore and EDGEIC cases.
+  - **Front end:** a Classic guest boots `/data/podium/classic-view/real/` (the owner's library view) whenever its image, size file and extent map are readable, with writes in the runner's RAM overlay (the data volume is the partition Linux lends to a computer; two writers corrupt FAT), falling back to `classic-disk.img`. The keep-awake nudge now skips any 20 s period with a person's key or wheel input (`keep_awake_io.last_input_s`; `test-keep-awake` PASS with a new case): it had moved the selection mid-scroll.
+  - **Measured on production:** main menu with JOHNJ's album art; Select opens Music on the first press; 3 and 4 detents move exactly 3 and 4 rows; Extras lists Games and Apps; Games lists 9 of JOHNJ's games with play counts.
+  - **Not working, measured:** (a) *Playback stays at 0:00.* The OS registers the decoder block `0x38500000` (`0x0809ac38`), checks its ID `+0xC80 = 0x004E7309` (`0x0808ecd0`), writes `+0x984` (`0x080d76f0`) and spins on `+0xA98` bit 2 (`0x080c1818`, ack `+0xC48` at `0x080c1860`), with buffers in IRAM `0x22030000..0x2203FFFF` and ALAC setup next to the loop. The model stores those registers as plain words, so the bit never sets; live, the guest is 100 % busy at `0x0809adac`/`0x080c1818` and reads nothing more from the file. This is the "audio must be handed to Linux" item of `docs/SYSTEM-MODEL.md` §5.3, and the next job for the Classic. (b) Klondike shows the guest's own "This version of the game is no longer supported" (no crash). (c) Menu transitions run at 11-16 frames/s with the guest busy ~1.4 of every 1.8 s and no disk reads, so the lag the owner feels is guest CPU, not storage. (d) The clock reads Nov 8 2053.
+  - **Left as found:** `/data/podium/usb-present` back to `computer`, `/run/podium/usb-cable-sim` removed, lock released.
+
+- 2026-12-11 20:05-20:25Z (Classic guest input/performance + real view; **the guest takes input and runs at real time; USB disk hand-over still open**) Buffy on the Mac (lock `buffy classic-real-view 1797019079` taken and released; mode `reprise`; guest left running on the 103.6 GB real view, `podium-usbd` and the conduit stopped; physical wheel not turned). Evidence: `docs/evidence/classic-input-perf-20261211/`.
+  - **Input works in a clean cold boot.** `iridium-testkeys` (started before the front end) drove Language -> Videos -> main menu -> Music; the wheel trace shows every packet emitted and read. The earlier frozen guest was a separate bad state: counters frozen at `0x22003500` (a veneer), `wfi=0`, `usb=0/0`; a clean `PODIUM_COLD_BOOT=1` boot is healthy (`pc=0x22003b70`, `wfi=1`, `gt` tracks wall). The exact cause of the conduit-started guest's freeze is not proven; the conduit/usbd hand-over is the suspect.
+  - **The "extremely slow" cause was host-side.** `disp_compose()` ran every 5 ms on a still panel; `s5l8702_frame_poll` now composes at most once per 16 ms. Housekeeping went 5 -> 10 ms. TICK_PROF: `house 1029487 us` per 2 s before; `226212`-`381847 us` after (static vs animating menu), `guest 1980`-`1994 ms of 2000 ms wall`; `gt=414232ms` after ~7 min.
+  - **Real view boot.** Runner `/data/podium/guest/runner-y2` `3ed69806d2f1abd04f69ef51d18265eb` (previous `a6abcf20...` kept as `runner-y2.prev-house`) on `/data/podium/classic-view/real/` (103,673,057,280 B; MBR block 0 from the image, sectors 8..186991 from `fw-38.9.0.5`, sectors 187048..202486439 from `/dev/mmcblk1p2+32768`, all read-only, writes in the in-RAM overlay). It reads the data BPB at LBA 187048 and shows the real Classic main menu and Music categories. **Not confirmed:** the song list/playback (the Songs row preview showed "曲が..."); the USB disk hand-over.
+  - **Library safety:** `sha256sum -c` over the read-only mount: 1719 OK, 0 bad, rc 0. Manifest `/data/podium/classic-view/library-before.sha256`.
+  - **Open:** make the real view the conduit default (it is a manual launch now); the USB media-arbiter release (`0x08168bf0`/`0x08168c84`) on the running guest; the physical wheel's detents; the 320x240 UI is not scaled to the 480x360 panel (deferred).
+
+- 2026-12-11 19:37-20:00Z (Classic USB disk; **cause narrowed, not fixed**) Claude on the Mac (lock `claude-mac classic-usb-scsi` taken from a free lock and released; mode `reprise`; guest left running on `/media/sd/.vpod/classic-disk.img`). Full write-up: `docs/HANDOVER-20261211-classic-real-disk-usb.md` section 9.
+  - **A `/usr/bin` deploy does not survive a reboot unless `/usr/bin/iridium-repair snapshot` runs after it.** `S90conduit` restores `/usr/bin` from `/data/iridium/overlay` at every boot (that snapshot dated from 09:35) and clears `/data/podium/LOCK`. The 18:35 and 19:34 boots brought back podium-emulator `2bf64f52`, which booted RepriseOS on the Video drive (OS PANIC `0x0817B444`, then an abort spin on a full core), and podium-usbd `a98e0220`, which never offers a `reprise` guest the computer. **Deployed and snapshotted:** podium-emulator `699ec2c0…`, podium-usbd `ec5f189b…`, `/data/podium/guest/runner-y2` `20d8c5e1221cdcb2b2556f4366d0463b` (the bridge logs REQUEST SENSE key/ASC/ASCQ; previous kept as `runner-y2.prev-d12b`). `iridium-repair check --quiet` is clean.
+  - *Why Finder sees nothing (measured on the wire):* the guest enumerates (`05ac:1261`) and answers INQUIRY, then every TEST UNIT READY gets CSW 1, and REQUEST SENSE gives **key 2 ASC 04 ASCQ 01** (not ready, becoming ready) until macOS drops the device. In retail 2.0.5, `0x080fcc10` returns that sense while the media arbiter's owner (`[arb+32]`) is not the USB client (`0x08168fdc`) and the client's state byte `[+13]` is 1 (`0x0813b548`). Ownership moves only when the holder calls `0x08168bf0`. So the OS's own disk user never releases the disk to USB. **Next:** on the player (the host harness never reaches TUR), find the holder and what it waits on. **Do not answer SCSI for the guest.**
+  - *Heat:* the runner takes one full core (25% of 4) while the guest idles at `0x22008948` with `wfi=0` and 0 ms asleep; cpu-thermal went 53→62 °C. The retail idle loop is not turned into host sleep.
+  - *Charge icon:* `/run/y2/power.json` says 80%, `Charging`, `full_latched:false`, so the bolt is correct. Whether retail draws the plug from the `'f'` state (GPIO 11.4 released) is unverified.
+
+- 2026-12-11 (Classic on the real vPod partition + guest USB disk; **enumerates, no disk yet**) Claude on the Mac, taking over the evening Freebuff session (lock now `claude-mac classic-real-disk`). **Read `docs/HANDOVER-20261211-classic-real-disk-usb.md` first.**
+  - *Live:* `/data/podium/guest/runner-y2` `d12b81bb…` (wheel W1C/TX-busy fix), `/usr/bin/podium-usbd` `ec5f189b…` (`reprise`→`ipod`, 60 s pull-up wait), `/data/podium/fw-38.9.0.5` `6ee732ab…` (from the on-card IPSW), the 4 KiB view files in `/data/podium/classic-view/`. The view-capable runner `02987335…` sits at `/data/podium/runner-y2`, which **nothing runs**.
+  - *Measured:* the guest shows its own "Connected" screen; the Mac enumerates `05ac:1261` serial `000A2709203608FA` and gets a good INQUIRY, then every later command returns `CSW status 1` (330 in 90 s) and no disk appears. The guest has written nothing (`ata=…/0`).
+  - *Corrected:* "the guest never arms OUT" came from a binary without that log line; the 19:18 guest saw an 8-sector disk (no `PODIUM_DISK_BYTES` in `d12b81bb`); the view's BPB copy cuts 79 MB off the volume and is to be replaced by a full-size view; the `PODIUM_REAL_DISK` path in `usb_classic.c` is the model answering for the guest and is to be reverted.
+  - *Built, not deployed:* runner `bed8f34b187f322b790081b7db2ac2fd` (`firmware/.cache/poc/runner-y2`): the bridge logs every command block's opcode and tag on any bulk OUT endpoint (`HEAD` only looked at the Video's endpoint 1), names the opcode of a refused CSW, and decodes REQUEST SENSE and READ CAPACITY answers; view writes no writable extent takes now fall back to the in-RAM overlay. New `tools/classic-real-view` builds the full-size view (output in the Mac's `/tmp/classic-view-full`, not on the player).
+  - *Lock:* at 19:37:55 a Claude Desktop session wrote `claude-mac classic-usb-scsi` over this session's lock and started RepriseOS on the shim; this session stopped device work there.
+  - **Next:** deploy `bed8f34b` to `/data/podium/guest/runner-y2`, run on the full-size view with `DISK_RO_OVERLAY=1` (no card writes), read which command fails and the guest's sense data.
+
+- 2026-12-11 (Classic USB bridge; **bridge proven on the host, guests blocked by the wheel model on the player**) Claude on the Mac (lock `claude-mac classic-usb-bridge` taken and released; mode back to `reprise`; guest stopped). **Deployed:** `/data/podium/guest/runner-y2` md5 `1f9e0bc6b0c8a9b2bfa59e6dd34e47c4` (previous kept as `runner-y2.prev-f8b2`) and `/usr/bin/podium-usbd` md5 `d84cdfa677f4d2173d20f2527a29e7d6` (previous kept as `podium-usbd.prev-a98e`; only the Classic mode mapping added to the player's copy).
+  - *New:* `usb_bridge_dwc2.c` connects the Classic DWC2 core to the raw-gadget bridge through a controller table in `usb_bridge.c` (the Video's ARC path is unchanged). `dev_dwc2.c` drives VIC0 line 19 only while a computer is on the port. `podium-usbd` `guest_kind()` maps `reprise`/`classic`/`ipod:*` to an `ipod` session. Before this, a RepriseOS guest was never offered the computer.
+  - *Host:* the new `test-usb-bridge-dwc2` passes, along with `test-dwc2`, `test-s5l8702`, `test-usb-remap`, `test-power`, `test-accessory`, `test-classic-usb`, `test-pc-watch` and `test-usbd-guest/adopt/audio`; `build-poc` rc 0. `test-classic-usb` and three Classic tools now pin `VPOD_USB_VBUS=1`, because the live cable follows the build machine's own charger. `test-classic-ui` was **not** completed: its build was killed twice under load.
+  - *Device:* the bridge took the port each time ("cable in, waiting for the guest's driver"), and neither guest raised its pull-up. RepriseOS: `usb=2/0` for 300 s on the Language screen; a Select press parked it at `0x08364530`. Rockbox 6G: wheel interrupt storm, VIC0 line 23 raw high, `ata=0/0`.
+  - **Next, read from the retail disassembly (`0x08364318` query, `0x083644dc` send):** `+0x14` is write-one-to-clear status (the query writes 1 before and after); `+0x0C` bit 3 is BUSY (the send loops while it is set, and with IRQs masked its timeout never fires). The model's "a write of 1 to +0x14 starts a scan" makes Rockbox's acknowledgement re-raise the interrupt, and "bit 3 set after a command" parks retail. Fix both in `s5l8702.c` (`+0x14`=1 acknowledges only; bit 3 clears when the transmit completes; the answer arrives as an RX packet), correct map row `mmio-0x3C200000-click-wheel-controller`, then re-run both guests with the Mac attached. Charging status on screen is still open.
+
+- 2026-12-11 (Classic live cable; **trace proven both ways, screen not**) Claude on the Mac (Wi-Fi SSH 192.168.1.248; lock `claude-mac classic-cable-live` taken 15:19Z and released): **deployed** `/data/podium/guest/runner-y2` md5 `f8b288d8c6fcce9a6d9e7d2bad5ae1ea` (previous `fae360a0…` kept as `runner-y2.prev-fae3`) and `/usr/bin/podium-emulator` md5 `699ec2c0863629ccfb2b873e147fd929` (previous `2bf64f52…` kept as `podium-emulator.prev-2bf6`; the tree's front end plus a guard).
+  - *Cable cause:* `pmu_vbus()` took `VPOD_USB_VBUS`, default 1, so the Classic cable never changed; it now follows `usb_bridge_cable()` (the Video switch: sysfs or `/run/podium/usb-cable-sim`), cached 250 ms. Device, twice: out gives `pmu edge out: 4b=00 12=e1` and fresh guest reads `4b -> 00`, `12 -> e1`; in gives `pmu edge in: 4b=03 12=e5 03=10`, the guest services the interrupt (`03 -> 10`) and reads `12 -> e5`, `4b -> 03`.
+  - **Not working:** nothing on screen changes. Panel shots across in/out/in are pixel-identical (`docs/evidence/classic-cable-live-20261211/`), the battery icon has no charging mark even when booted charging, `presents` stayed 29 and a Select key did not leave the Language screen. GPIO 12.3/11.4 now follow the cable too (map rows added); what the UI reads for its charging mark is open.
+  - *The OS PANIC photo (14:34Z run):* the old front end required `classic-disk.img` read-write and, when it was not, booted the Classic guest on the Video drive (extents file written 14:33:59), which has no `]ih[`. The deployed front end boots a read-only disk on an in-RAM overlay and refuses to start a Classic guest when the disk cannot be read. Its first boot here reached the language menu with no panic line.
+  - *Left as found:* guest stopped, no conduit running (none was), mode `reprise`. The Mac's IPOD volume was ejected with `diskutil eject` before the run, so the player left disk mode.
+
+- 2026-12-11 (Classic built on the Video model; **measured, nothing deployed**)
+  Buffy (Wi-Fi SSH **192.168.1.248** answered again at `13:21:55Z`; lock
+  `buffy classic-power` taken and **released**, guest stopped, `/data/podium/mode`
+  put back to the `rockbox:ipod6g` it was found in): **the Classic guest is
+  already built the way the owner asks for - one machine, one spine, one branch
+  per service - and the power-chip path works at boot; what is missing is the
+  second read after boot.** New note: `docs/CLASSIC-FROM-VIDEO.md`.
+  - *The split, from the code:* `cpu.c` and `machine.c` hold the neutral spine
+    (`plat_*`, `mach_*`) and branch once on `s5l8702_enabled()`; `frameout.c`,
+    `dev_i2s.c` (`i2s_out()`), the key path, the disk overlay and the front end
+    are shared. So the work is finishing services on the Classic branch, not a
+    rewrite. `usb_classic_service()` **is** scheduled (`dev_dwc2.c:950`), so the
+    older "no caller" note in this log is stale.
+  - *Measured on the player (`PMU_TRACE=1`, mode `reprise`, 65 s):* the guest
+    reads `4b -> 03` (cable), `12 -> e5`, `57 -> 83`, `55 -> ff`, `67..6a`,
+    `1a`, `87` - **twelve reads, all around boot, none afterwards** - and the
+    model answers every one from the front end's `%NNN` frame. In the same run
+    the guest was healthy: `presents 89`, `usb=5326/83`, `ata=449`.
+  - *Instrument correction:* `VPOD_I2C_READS` went with the removed model and
+    prints nothing today, which reads as "the guest never touches the power
+    chip". **`PMU_TRACE=1`** is the live instrument. A claim in an earlier draft
+    of the new note was wrong for that reason and is corrected in it.
+  - *Next step, smallest first:* change the cable state once during a run (or
+    send a second `%NNNu` frame) with `PMU_TRACE=1` and look for a fresh
+    `pmu read 4b` and a redraw. That settles whether the PMU edge
+    (`pmu_cable_edge()`/`pmu_latch_next()`/EIC group 3 bit 3) reaches the guest
+    while it runs - the whole live USB/charging story rests on it.
+  - *State of the card:* live `/usr/bin/podium-emulator` md5
+    `2bf64f5236b01f23c70848975e28f746` and `/usr/bin/podium-conduit` md5
+    `b27f6bfeb9cdda358ff8c6812fd4700f` - **the pair this session had deployed
+    (81784f8a / c2c9ff26) was rolled back by something else while the player was
+    unreachable**, and the `.prev` files are still there for both. Runner
+    `/data/podium/guest/runner-y2` md5 `45829e64f2d5e34e9d376919ef850147`,
+    untouched. `keep_awake_usb` and `wifi_ssh_guest` flags present.
+  - *Repo:* only `docs/CLASSIC-FROM-VIDEO.md` and `tools/classic-idle-probe`
+    (an injection hook) changed; the last full build was rc 0 and the host tests
+    were green (`test-keep-awake`, `test-s5l8702`, `hwmap` 173 rows).
+
+- 2026-12-11 (keep screen on USB; **device panel check outstanding, player off
+  the network**) Buffy: **the player has not answered since the conduit restart,
+  and the restart is the prime suspect, not Wi-Fi.** The last command that
+  completed on the player was `/etc/init.d/S90conduit restart` with mode
+  `reprise` and the keep-awake flag on; every probe after it failed:
+  `13:15:57Z`, `13:16:18Z`, `13:16:32Z` - `ping -c2 -W2 192.168.1.248` gave
+  `2 packets transmitted, 0 received, 100% packet loss` each time, and a TCP/22
+  connect to `192.168.1.248:22` failed on each (`13:15:57Z`, `13:16:18Z`,
+  `13:16:32Z`). USB was checked once, `13:16:53Z`:
+  `10.42.0.1` answers neither ICMP nor TCP/22. The neighbour table still holds
+  `192.168.1.248 dev wlan0 lladdr be:ae:77:11:20:f8 STALE`, which is the old
+  lease, not a live host.
+  - **State of the card as last read (before the drop), so the next attempt
+    starts from a known position:** `/usr/bin/podium-emulator` md5
+    `81784f8ad3199f687857860eb91956fa` with the previous build kept as
+    `/usr/bin/podium-emulator.prev` (md5 `2bf64f5236b01f23c70848975e28f746`);
+    `/usr/bin/podium-conduit` md5 `c2c9ff262985f09dd33723d4436ee564` with
+    `/usr/bin/podium-conduit.prev` (md5 `b27f6bfeb9cdda358ff8c6812fd4700f`);
+    `/data/podium/guest/runner-y2` md5
+    `45829e64f2d5e34e9d376919ef850147` (untouched this turn); setting on:
+    `/data/podium/flags/manual/keep_awake_usb` exists (empty), beside
+    `wifi_ssh_guest`; `/data/podium/mode` = `reprise` and `/data/podium/autoboot`
+    present. **The rebuilt conduit (md5 `78c09f3814690e05c1c93c8adb3d3eec`, the
+    newer Settings wording) is in the build tree only**, not on the card.
+  - **Lock:** `/data/podium/LOCK` = `buffy keep-awake <epoch>`, written before
+    the restart and **never released** because the player stopped answering. It
+    is stale 30 minutes after its timestamp and the next session may take it
+    over; say so when you do.
+  - **Next device attempt, in this order:** (1) get the player back on the
+    network or USB and read `/data/podium/LOCK` plus `podium-flags status`
+    before touching anything; (2) deploy conduit `78c09f38…` (`.new`, md5,
+    `chmod 755`, `mv`) and keep the current one as `.prev`; (3) with the guest
+    already running and charging, leave it untouched 60 s and take two panel
+    shots 60 s apart - identical pixels prove both "stays lit" and "selection
+    did not move"; (4) if the conduit restart drops the link again, capture the
+    state at the drop (before/after timestamps, `podium-flags status`, serial or
+    console output if available) so the restart can be confirmed or excluded as
+    the cause. **Do not restart the conduit blind a third time without that
+    capture.**
+  - *Repo side is green this turn:* `test-keep-awake` PASS, `test-s5l8702` PASS
+    (including `nudge base=8 end=8 touch=0`), `tools/hwmap check` 173 rows, and
+    the last `tools/build-poc.sh` rc 0. Nothing from the earlier runner work was
+    touched: the runner was not redeployed and the `CHECK_INSNS` A/B was not
+    re-run.
+
+- 2026-12-11 (keep screen on USB; **deployed, panel check outstanding**) Buffy
+  (Wi-Fi SSH **192.168.1.248**, which answered long enough to install and then
+  went away: it took the deploy and the conduit restart, and after that the
+  address answers neither ICMP nor TCP/22 across ten minutes of polling; USB
+  `10.42.0.1` never answered. Lock `buffy keep-awake` is left on the card and is
+  stale/takeable 30 min after it was written): **Iridium has a "Keep screen on
+  (USB)" setting, and the input it sends is now backed by measurement rather
+  than assumption: a still wheel touch does not wake the Classic guest, a wheel
+detent does, so the nudge is a detent down and a detent up and the wheel
+returns to where it started.**
+  - *The measurement, on this machine, headless, on the production machine's own
+    source (`tools/classic-idle-probe`, new):* the runner logs
+    `backlight: level 0` when the **guest itself** clears PMU `0x29` bit 0
+    (`s5l8702.c:2597` → `mach_backlight(0)`, `machine.c:1102`). Six runs of
+    60-100 s with the same boot disk:
+
+    | input | backlight-off events | presents |
+    | --- | --- | --- |
+    | none | 2 (one at boot, one after idle) | 10 |
+    | still touch `T`, 20 s | 2 | 10 |
+    | still touch `T`, 5 s | 1 | 10 |
+    | detent `e`, 5 s | 6 (wake/dim cycles) | - |
+    | nudge `e`,`q`, 5 s | 6 | 162 |
+
+    So a still touch is indistinguishable from no input, and a detent is the
+    input the guest's backlight timer answers to. The nudge keeps the guest
+    painting (`presents` 162 against 10).
+  - *Selection unmoved, from the real wheel model:* `test-s5l8702` now sends the
+    nudge pair and asserts the reported position returns to its start:
+    `nudge base=8 end=8 touch=0`.
+  - *Repeatable host test for the decision:* `firmware/poc/keep_awake.c` is the
+    unit; `firmware/poc/tests/test-keep-awake.sh` drives it with a fake clock,
+    fake flag and fake key sink and asserts exactly one `e`,`q` pair per 20 s
+    period **only** on a cable (`c`/`f`) with a running guest, and zero bytes for
+    the battery-only, flag-off, no-guest and unknown-power cases — plus 10
+    nudges over 200 s, which is the cost profile (two bytes per period, no guest
+    polling, no drawing).
+  - *Deployed:* `/usr/bin/podium-emulator` md5
+    `81784f8ad3199f687857860eb91956fa` (previous `2bf64f52…`), and
+    `/usr/bin/podium-conduit` md5 `c2c9ff262985f09dd33723d4436ee564` (previous
+    `b27f6bfe…`); both installed `.new` + md5 + `chmod 755` + `mv`, and the flag
+    `/data/podium/flags/manual/keep_awake_usb` was created. The platform reported
+    `"status":"Charging","charging":true`, so the nudge path was live.
+  - **Outstanding on the device:** the conduit was restarted with the setting on
+    and the player then left the network, so the panel was never captured. Next
+    session: redeploy the conduit (**md5
+    `78c09f3814690e05c1c93c8adb3d3eec`**, the wording below is newer than what is
+    on the card), start `reprise`, leave it untouched 60 s, take two panel shots
+    and diff them: identical pixels prove both "stays lit" and "selection did
+    not move".
+  - *Checks run:* `test-keep-awake` PASS + wiring; `test-s5l8702` PASS with the
+    nudge case; `sh -n podium-flags` ok; `tools/build-poc.sh` rc 0.
+  - Also live and not yet in this log: the runner deployed earlier in the same
+    session, `/data/podium/guest/runner-y2` md5
+    `45829e64f2d5e34e9d376919ef850147` (previous `a16e2dc1…` kept as
+    `runner-y2.prev`), which carries the `CHECK_INSNS` measurement switch. Its
+    A/B was started and never read: the player dropped before the result file
+    could be copied.
+
+- 2026-12-11 (translation measured, **nothing deployed**) Buffy (Wi-Fi SSH
+  **192.168.1.248**; lock `buffy jit-ab` **still held on the player** - the
+  player stopped answering before it could be released, so it is stale 30 min
+  after 1796991716 and the next session may take it): **the guest already runs
+  natively; the translator is not what limits the frame rate on this guest.**
+  - *The split, from two status periods 2 s apart:* 10,656,135 guest
+    instructions executed, of which **32,645 were single-stepped (0.31 %)**,
+    274,786 translated-block entries averaging **38.8 instructions per entry**,
+    133,216 privileged instructions (1.25 %) and 23,037 non-direct loads
+    (0.22 %). The runner is 100 % of one 1.04 GHz core while it runs.
+  - *The A/B on the player, same key ladder through the front end:* translator
+    10.4 fps at 2 keys/s, then 0.3 and 2.3 fps with the front end presenting
+    **2 frames**, 4.0 M guest instructions/s; `PODIUM_INTERP=1` (interpreter
+    only) 2.6, 6.2 and **8.3 fps**, 319 presents, 2.1 M instructions/s. The
+    translator doubles instruction throughput and the frame rate does not
+    follow, and the interpreter-only run was the steadier one.
+  - *Why the round trip exists:* `TIMER_CHECK_INSNS` is **64** guest
+    instructions, and its comment records that 512 and 1024 rebooted the
+    platform. The fixed cost of that return to C is charged to every guest
+    instruction; it is the throughput ceiling, not the translation.
+  - *Key to present latency (`KEY_LOG`):* mostly 8-95 ms, outliers to 19 s, so
+    a frame follows a key quickly and the scroll rate is the guest's own
+    repaint cadence.
+  - **Not measured:** the per-check cost (`TICK_PROF` `chk:` line) - the player
+    dropped before that run; and this pass's wheel test captured the front
+    end's "Returning to Iridium" and "Starting RepriseOS" screens, not a menu
+    move, so the owner's half-turn-per-item report is still open.
+
+- 2026-12-11 (Classic wheel + abort path, live) Buffy (Wi-Fi SSH
+  **192.168.1.248**; lock `buffy classic-6g-fixes` taken and released;
+  **deployed:** `/data/podium/guest/runner-y2` md5
+  `a16e2dc103e8a40cc3b8d7e4c13e7359`): **the Classic guest no longer parks on a
+  wheel bit that could never change, and a refused device access enters the
+  guest's own data abort instead of ending the runner.**
+  - *The park.* The guest sat for 600 s of guest time on one Thumb instruction
+    reading wheel `0x3C20000C`, with 94 % of its instructions single-stepped by
+    the JIT's fallback and interrupts frozen. The driver waits on `+0x0C` bit 3
+    ("the answer is ready") before it reads `+0x18` - the project's own map row
+    `mmio-0x3C200000-click-wheel-controller` states the contract - and the model
+    cleared that bit when a command went out and never set it. A write of 1 to
+    `+0x14` now also starts a scan that completes with a result packet, which is
+    the other half of the same contract.
+  - *The death.* The kernel reported the runner killed by an unhandled page
+    fault at that address, and no `FATAL` line was ever printed, so the runner's
+    own handler did not see it. On the host the same class of failure is
+    reproducible and now fixed: an unmapped display write to `0x39300280` at
+    271 s of guest time reached `fatal("instruction cannot execute")`. A refused
+    access is a data abort on this core, so `cpu.c` now enters the guest's abort
+    vector with DFAR/DFSR already written (`s5l8702_pending_abort_pc`, vector
+    `0x10`), and the run continues.
+  - *Measured on the player, direct runner with a key every 500 ms:* 91.4 s of
+    guest time, shows 0 to 290 presents, irq 81,674 and climbing, traps 29,981,
+    `p0=0`, Thumb fallback 17,951 of 138.5 M instructions (0.01 %), **0 FATAL**,
+    and the last 40 status pcs spread over the idle loop and the pv page instead
+    of one address. `THUMB_NATIVE=0` on the same run gives 231 presents, so the
+    Thumb native-return switch is **not** proven to change the rate: this guest
+    runs in ARM state, and the switch is there for the Thumb park shape.
+  - *Host:* `test-s5l8702` PASS with new TXDONE and scan assertions,
+    `test-dwc2` PASS, ARM link rc 0, `test-classic-ui` PASS (first frame
+    835,000,162), `tools/hwmap check` 173 rows. A keyed host boot ran 275 s of
+    guest time, took one data abort at vector `0x10`, and ended with no FATAL.
+  - **Not verified:** the guest under the front end (the conduit is at its
+    selector and needs one Select press), the scroll rate, and audio. The player
+    was left with the new runner installed, the guest stopped at the selector and
+    the lock released.
 
 - 2026-12-11 (channel re-pinned, live) Buffy (Wi-Fi SSH **192.168.1.248**;
   lock `buffy device-access-recheck` taken 10:09Z and released 10:40Z;

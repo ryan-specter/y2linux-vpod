@@ -106,18 +106,16 @@ that and nothing else.
 
 ### The plumbing gap
 
-`hle_patch()` is called from **`machine.c:745`** only — the iPod Video machine.
-The Classic machine (`s5l8702.c`) never calls it, so no hook is installed for a
-Classic guest today, and `HLE=` has no effect there. `hle_run()` itself is
-dispatched from `pv.c:427` and `pv.c:515`, which are shared, so wiring the
-Classic path is a load-time call plus table entries, not new machinery.
+`hle_patch()` is called by both machines: `machine.c` for the Video machine and
+`s5l8702.c` for the Classic, before `priv_patch()`. `hle_run()` is dispatched
+from `pv.c`, which is shared. The Classic table entries are opt-in
+(`HLE=ata-write,ata-read`); with `HLE` unset neither machine installs a hook.
 
-**Not implemented.** The session that established the above had no compiler, no
-test runner and no device access, so nothing here was built, run or measured.
-The hooks are specified and their guard words verified against the shipped
-bytes; the code change is deliberately left for a session that can run the
-production UI gate (`tools/test-classic-ui`) and `HOOK_STATS=1` to show a hook
-is on the path before any timing claim is made.
+**Not measured on the player.** The guard words are verified against the shipped
+body and the host gate (`tools/test-classic-ui`) runs the production Classic
+machine, but no run has shown these hooks on the path or a timing win. Use
+`HLE=ata-write,ata-read HOOK_STATS=1` and compare trap counts and wall time
+before any claim.
 
 ## 2. S5L8702 MMIO Blocks Verified in RetailOS 2.0.5 & Rockbox 4.0 (`ipod6g`)
 

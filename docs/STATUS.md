@@ -576,18 +576,122 @@ VPOD_SAMPLE=0x08060bb8,0x08060bd4,0x08060be4,0x08060c00,0x08060bf0,0x08060c18@0
 manager never runs its post-wait path or its polling loop, and the OTG window
 stays at 0 accesses for a reason one wait away.
 
-The only signal of that id is not this waiter's:
+`VPOD_EVENT_TRACE` now records the task a call is for as well as its id - op 0x14
+takes the target in r0 and 0 means "the caller", so a non-zero value is a real
+task id, while a wait always carries the waiter's own id from its control block
+at +0x20. One 60 M run, with the targets measured:
 
 ```
-event W id 0x3c from 0x08060bb8 x1     (the role manager's wait, insn 4,913,462)
-event S id 0x3c from 0x0838a4a8 x1     (the only signal, insn 7,290,096)
+event W id 0x3c task 0x13 from 0x08060bb8 x1    (the role manager, insn 4,913,462)
+event S id 0x3c task 0x00 from 0x0838a4a8 x1    (the only signal, insn 7,290,096)
 ```
 
-`0x0838a49c` is `mov r1,#60; mov r0,#0; bl 0x0802cfb0`, inside task 8
-(`0x0838a47c`) - `signal(task 0, event 60)`, a task flagging itself. The equal ids
-are a numbering coincidence, not a producer meeting a consumer. The next probe is
-which task is meant to signal the role manager's event 60 and what device state
-it acts on.
+**The waiter is task 0x13** - the role manager's own kernel id - and the
+end-of-run dump has `slot 60 (0x3c) = 0x00000013` in the event table at
+`0x08a2c760`, so it is armed and still blocked. **The only signal of that id
+targets 0x00**, "the caller itself", so it sets bit 2 of its own control block
+and never touches 0x13. It is not a race (7,290,096 is 2.38 M instructions after
+the wait arms), it cannot be a different event slot (op 0x14 never writes the
+event table), and the slot is sticky rather than level (it still holds 0x13).
 
-The mount/read check is **not** added, no enumeration or mount is claimed, and no
-guest state is set from the harness.
+The cross-task release does exist in the handler: with a target other than 0 it
+unlinks that task, clears bit 2 and pushes it back on the ready list at
+`0x22000e48`-`0x22000e5c`. **Nothing calls it that way.** The signal thunk
+`0x0802cfb0` has 21 `bl` sites in DRAM and every one sets `r0 = 0` first; in the
+run every signal id - 0x01, 0x0a, 0x32, 0x3c, 0x64, 0x7d0 - carries `task 0x00`,
+and the count of signals targeting 0x13 is **0**.
+
+So the USB investigation closes as a measured negative: only
+`signal(task 0x13, event 0x3c)` would move the role manager, no such call exists
+in DRAM or either IRAM half, and typing it in from the harness would be hand-set
+guest state. The mount/read check is **not** added, no enumeration or mount is
+claimed, and no guest state is set from the harness. The next open item is the
+frame content pipeline.
+### The four remaining channels, each measured (2026-12-11)
+
+The signal-thunk sweep covered callers of `0x0802cfb0` only. A channel that does
+not go through it could still set slot 60, so all four were measured in one 60 M
+run plus static sweeps of DRAM and both IRAM halves.
+
+**Channel A - a direct write to the slot.** No word in any of the three images
+holds `0x08a2c850` (slot 60); the only literals are the table base `0x08a2c760`,
+at seven pool words. Nine code sites load that base: DRAM `0x082b5e60`,
+`0x082b6724`, `0x082b6dfc`, `0x082dd38c`, `0x082dd4d0`, `0x082dd548`,
+`0x0838cfe0`; IRAM `0x22000640`, `0x22003ec0`. **Four of them are id-indexed
+writers, which the previous pass did not cover**:
+
+| site | instruction | what it writes |
+|---|---|---|
+| `0x082dd398` | `str r2, [r3, r1, lsl #2]`, `r3` = base | post: `r2 = 0xffffffff` |
+| `0x082dd4f4` | `str r10, [r0]`, `r0` = base + id*4 | arm: a task id |
+| `0x082dd564` | `strne r10, [r1]`, `r1` = base + id*4 | arm, conditional |
+| `0x0838cff0` | `streq r1, [r2, r0, lsl #2]` | conditional indexed store |
+
+Two of those execute, sampled with their operands: `0x082dd398` with `r1` =
+0x3d, 0x07, 0x60 and `r2 = -1`; `0x082dd4f4` with `r0` = `0x08a2c77c` (slot 7),
+`0x08a2c878` (slot 70), `0x08a2c778` (slot 6).
+
+The exhaustive check is the bus watch. `VPOD_NO_DIRECT=1
+VPOD_WATCH=0x08a2c850,0x08a2c760,0x08a2c764` sees every access, prints every hit
+and a per-address count, and over 60 M instructions slot 60 has **four**:
+
+```
+wr pc 0x22000294 -> 0x00000000 at insn 2,009,466    zero fill
+wr pc 0x0835f848 -> 0xffffffff at insn 2,154,422    per-slot init
+rd pc 0x220007a8 -> 0xffffffff at insn 4,914,336
+wr pc 0x220007fc -> 0x00000013 at insn 4,914,336    the wait arming
+```
+
+Counts were 4 / 1 / 2 hits, so no cap was reached and that is the whole run.
+After the wait arms, nothing writes the slot: no post, no or-write, no
+increment. A post of 0x3c would have shown as `wr -> 0xffffffff`.
+
+**Channel B - the interrupt path.** `CP15 SCTLR 0x00001005 TTB 0x2200c000` (MMU
+on). First-level descriptor 0 is `0x22000c12` - a **section to `0x22000000`** -
+so vaddr `0x0` is IRAM0, and that is where the live vector table sits:
+
+| vaddr | physical | vector |
+|---|---|---|
+| `0x00` | `0x22000000` | `b 0x22000010` |
+| `0x04` | `0x22000004` | `b 0x22003428` |
+| `0x08` | `0x22000008` | `b 0x22003430` |
+| `0x0c` | `0x2200000c` | `b 0x22003438` |
+| `0x10` | `0x22000010` | `b 0x22003440` |
+| `0x14` | `0x22000014` | `b 0x22003448` |
+| **`0x18`** | **`0x22000018`** | **`b 0x22003080`** (IRQ) |
+| `0x1c` | `0x2200001c` | `b 0x22003450` |
+
+The page is live, not a copy: `VPOD_SAMPLE=0x00000018` hits, 407 samples, each
+one with `lr` inside the interrupted code. The IRQ handler `0x22003080` saves
+`lr`/`spsr`, switches to SVC, pushes, and calls the C dispatcher `0x22008150`,
+which calls `0x22004d9c` and `0x22004e1c` and tail-jumps `0x22001d10`. The other
+seven vectors are `ldr pc, [pc, #-4]` thunks to stored pointers. **The watch in
+channel A covers this whole path**: every handler that ran is inside its window,
+and none of them wrote slot 60; the post and arm services an ISR would call are
+the two sampled above, and they used ids 0x07, 0x3d, 0x60, 0x04, 0x21 - never
+0x3c.
+
+**Channel C - the emulated USB controller.** The OTG core drives **VIC0 source
+19** (`IRQ_USB_FUNC`), raised by `dwc2_irq_sync` while `GINTSTS & GINTMSK` is
+non-zero and re-evaluated only after a guest access to the DWC2 window. Both
+registers are guest-programmed. Measured: `usb window accesses 0` in 60 M, `usb
+host 0 requests, 0 descriptor bytes`, and the interrupts actually taken are
+VIC0 lines **3, 8, 16, 21, 23, 29** - line 19 never appears, in the line counts
+or in any window of the histogram. So the emulated hardware cannot assert a
+legitimate condition on its own: the line is a function of registers only the
+guest writes, and the guest writes none. The cable/OTG-ID and PHY state would
+have to be armed by the role manager, which is behind the wait.
+
+**Channel D - other waits, and code outside the image.** The wrapper trace shows
+the role manager (task 0x13) makes **one** wait, id 0x3c. Every other task has
+its own single id - 0x07, 0x08, 0x50, 0x55, 0x5a, 0x5b, 0x5d, 0x5e, 0x5f, 0x61,
+0x62, 0x63 and so on - and none of those ids is 0x3c or would release 0x13. Disk
+extensions never load (`find_image` returns 0), so no second-stage signaller
+exists from disk. The 86,596-byte CFW payload placed at `0x08b3c000` does run
+(1,802 pc samples) and is inside the same bus watch; it never wrote the slot.
+
+**Verdict: final.** No direct store, no reachable interrupt family and no
+emulated device condition sets slot 60 for task 0x13. **Only harness-typed guest
+state would move the role manager**, and none is written. The mount/read check
+was **not** added and no enumeration, mount or read is claimed. The next open
+item remains the frame content pipeline.
