@@ -256,6 +256,64 @@ set -e
 grep -q "parent-relative path" "$tmp/slip.out" || fail "zip-slip refusal has no reason"
 [ ! -e "$tmp/escaped" ] || fail "a zip member escaped the volume"
 
+# ---- fetch, patch and restore use a digest-checked catalog --------------
+# The catalog payload is a local file:// tree, so this checks the network-free
+# path and the same digest rule the player uses. The original is saved first so
+# restore can be compared byte for byte.
+cp "$classic/iPod_Control/Games_RO/com.popcap.zuma/Executables/game.bin" \
+    "$tmp/zuma.original"
+mkdir -p "$tmp/catalog-base/com.popcap.zuma/Executables" "$tmp/catalog" "$tmp/ledger"
+printf 'patched payload\n' > "$tmp/catalog-base/com.popcap.zuma/Executables/game.bin"
+if command -v sha256sum >/dev/null 2>&1; then
+    payload_sha=$(sha256sum "$tmp/catalog-base/com.popcap.zuma/Executables/game.bin" \
+        | awk '{ print $1 }')
+else
+    payload_sha=$(shasum -a 256 "$tmp/catalog-base/com.popcap.zuma/Executables/game.bin" \
+        | awk '{ print $1 }')
+fi
+printf 'com.popcap.zuma\tZuma\t1.0\tExecutables/game.bin\t%s\n' "$payload_sha" \
+    > "$tmp/catalog-base/catalog.tsv"
+
+PODIUM_GAME_BASE="file://$tmp/catalog-base" \
+    "$tool" --root "$classic" --layout classic --catalog "$tmp/catalog" fetch \
+    > "$tmp/fetch.out" || fail "catalog fetch failed"
+grep -q "fetched com.popcap.zuma" "$tmp/fetch.out" || fail "fetch did not report Zuma"
+cmp "$tmp/catalog-base/com.popcap.zuma/Executables/game.bin" \
+    "$tmp/catalog/com.popcap.zuma/Executables/game.bin" \
+    || fail "fetch wrote a different payload"
+
+"$tool" --root "$classic" --layout classic --catalog "$tmp/catalog" status \
+    > "$tmp/status" || fail "status failed"
+grep -q "Zuma.*encrypted.*ready" "$tmp/status" || fail "status does not mark Zuma ready"
+
+"$tool" --root "$classic" --layout classic --catalog "$tmp/catalog" \
+    --ledger "$tmp/ledger" patch > "$tmp/patch.out" || fail "patch failed"
+grep -q "patched com.popcap.zuma" "$tmp/patch.out" || fail "patch did not report Zuma"
+cmp "$tmp/catalog-base/com.popcap.zuma/Executables/game.bin" \
+    "$classic/iPod_Control/Games_RO/com.popcap.zuma/Executables/game.bin" \
+    || fail "patch did not install the catalog payload"
+[ ! -e "$classic/iPod_Control/Games_RO/com.popcap.zuma/Executables/game.sinf" ] \
+    || fail "patch left the signature in place"
+grep -q '<false/>' "$classic/iPod_Control/Games_RO/com.popcap.zuma/Manifest.plist" \
+    || fail "patch did not clear the DRM flag"
+[ -f "$tmp/ledger/com.popcap.zuma/Executables/game.bin" ] \
+    || fail "patch did not keep the original executable"
+
+"$tool" --root "$classic" --layout classic --catalog "$tmp/catalog" status \
+    > "$tmp/status" || fail "status after patch failed"
+grep -q "Zuma.*plain.*-" "$tmp/status" || fail "status still marks patched Zuma encrypted"
+
+"$tool" --root "$classic" --layout classic --ledger "$tmp/ledger" restore \
+    > "$tmp/restore.out" || fail "restore failed"
+grep -q "restored com.popcap.zuma" "$tmp/restore.out" || fail "restore did not report Zuma"
+cmp "$tmp/zuma.original" \
+    "$classic/iPod_Control/Games_RO/com.popcap.zuma/Executables/game.bin" \
+    || fail "restore did not put the original executable back"
+[ -f "$classic/iPod_Control/Games_RO/com.popcap.zuma/Executables/game.sinf" ] \
+    || fail "restore did not put the signature back"
+grep -q '<true/>' "$classic/iPod_Control/Games_RO/com.popcap.zuma/Manifest.plist" \
+    || fail "restore did not put the DRM flag back"
+
 # ---- verification notices a missing executable ---------------------------
 rm "$classic/iPod_Control/Games_RO/com.popcap.zuma/Executables/game.bin"
 set +e

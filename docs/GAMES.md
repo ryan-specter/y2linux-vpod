@@ -48,10 +48,14 @@ carries the signature that the player's FairPlay path validates before it
 decrypts and runs the game. An unencrypted bundle has a plain executable, no
 `.sinf`, and `DRM` false.
 
-`podium-games` copies either kind byte for byte and records which one it is. It
-does not decrypt, re-sign or patch a game. That boundary is deliberate: the
-decryption key belongs to the player's secure identity, and a tool that
-invented one would produce a bundle no real player would accept.
+`podium-games` copies either kind byte for byte during `install` and records
+which one it is. `patch` is the one command that changes a bundle: it replaces
+an encrypted executable with a payload from the catalog only when the catalog's
+SHA-256 matches, moves the encrypted executable, signature and manifest to a
+ledger, and sets `DRM` false. `restore` copies that ledger entry back. Neither
+command invents a key or re-signs a file: the payload comes from the catalog,
+and the ledger puts the purchased bundle back. A bundle with no catalog row is
+left alone.
 
 An encrypted game can therefore be stored and synced now. Whether it runs is a
 property of the guest OS and its crypto path, not of the copy.
@@ -93,6 +97,10 @@ podium-games --root /Volumes/IPOD --layout video install Bejeweled.ipg
 podium-games --root /Volumes/IPOD list
 podium-games --root /Volumes/IPOD verify
 podium-games --root /Volumes/IPOD remove com.popcap.zuma
+podium-games --root /Volumes/IPOD --layout classic status
+podium-games --root /Volumes/IPOD --layout classic fetch
+podium-games --root /Volumes/IPOD --layout classic patch
+podium-games --root /Volumes/IPOD --layout classic restore
 ```
 
 - `--root` defaults to `PODIUM_GAMES_ROOT`, then `/media/iPod`, then the
@@ -119,7 +127,22 @@ podium-games --root /media/iPod --layout classic install ./downloads/
 
 `podium-games` does not write `IC-Info.sidb`; that file belongs to
 `iPod_Control/iTunes`, not to a game bundle, and it is copied by the disk
-builder below.
+builder below. `patch` removes only that game's `.sinf` and changes its own
+`DRM` value; the authorisation file is untouched.
+
+### Catalog fetch, patch and restore
+
+`fetch` downloads `catalog.tsv` and only the payloads for encrypted games that
+are already installed. Its base defaults to
+`https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main/games/clickwheel`;
+set `PODIUM_GAME_BASE` to use a mirror or a local tree. `--catalog` selects the
+cache directory. A payload whose SHA-256 does not match the catalog is refused.
+
+`patch` reads the catalog and replaces a game's executable only when its GUID
+and `ExecutablePath` have a row. A game without a row is skipped, so one pass
+can cover a mixed library. The original executable, `.sinf` and manifest are
+kept below `.podium-games/ledger/<GUID>` on the volume, and `restore` puts them
+back. Use `--ledger DIR` to keep the originals somewhere else.
 
 The tool needs `unzip`, `awk`, `sed` and a POSIX shell. The player ships all of
 them; `firmware/poc/tests/test-games.sh` runs the same checks on a workstation,
@@ -156,10 +179,11 @@ The auth file is copied byte for byte and never read.
 | Part | State |
 |---|---|
 | Bundle format, both layouts, install/list/verify/remove | implemented and tested |
+| Catalog fetch, digest-checked patch, ledger restore, status | implemented; `firmware/poc/tests/test-games.sh` checks fetch, patch, ledger and restore |
 | Sync through disk mode (`podium-usb`) | the volume is a normal iPod disk; games are ordinary files on it |
 | Game discovery by a firmware that scans the directory | both layouts and the bundle shape match what the firmware scans; the Video 5G/5.5G retailOS scan is proven in this tree, the Classic scan is not yet observed; Rockbox uses its own plugins and does not read these bundles |
 | Unencrypted game execution | needs a firmware that accepts an unsigned executable; the retail Video image does not |
-| Encrypted game execution | the guest's own FairPlay path reads `IC-Info.sidb` and decrypts the executable; the guest needs the donor's serial for the file to be accepted. Not yet observed in vPod because the Classic UI is not reached |
+| Encrypted game execution | the guest's own FairPlay path reads `IC-Info.sidb` and decrypts the executable; the guest needs the donor's serial for the file to be accepted. The OS's only AES driver (guest `0x0802e87c`) runs the SoC's AES engine at `0x38C00000` with a key supplied by software (key select 0, never a silicon key), and the Classic machine models that engine since 2026-12-12 (CBC, both directions, checked against the standard AES-128 CBC vectors). A request for a silicon key is refused and logged. A game launch on the Classic guest has not been observed yet |
 | Classic 7G execution | The production S5L8702 machine boots the tracked 2.0.5 body and paints its Language / Welcome screen (`tools/test-classic-ui`). The main menu and a game launch are not reached, so game playback is unverified |
 
 The working runtime is the iPod Video 5G/5.5G. The Classic 7G runtime boots
