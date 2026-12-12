@@ -4280,26 +4280,33 @@ static uint32_t guest_str(uint32_t addr, char *buf, size_t n)
  * answer, and blocking its UI forever is worse than a failed query. Returns the
  * length copied, or -1 when the tool could not be run. */
 #define RADIO_CTL_DEFAULT "/usr/bin/podium-radio-ctl"
-static int run_radio_ctl(char *const argv[], char *out, size_t cap, int timeout_ms)
+#define YOUTUBE_CTL_DEFAULT "/usr/bin/iridium-youtube-ctl"
+static int run_radio_ctl(const char *env, const char *fallback, char *const argv[],
+                         char *out, size_t cap, int timeout_ms, const char *input)
 {
-    const char *tool = getenv("VPOD_RADIO_CTL");
-    int fds[2], status = 0, n = 0, timed_out = 1, code;
+    const char *tool = env ? getenv(env) : NULL;
+    int fds[2], in[2] = { -1, -1 }, status = 0, n = 0, timed_out = 1, code;
     size_t used = 0;
     pid_t pid;
     struct pollfd pfd;
     struct timespec t0, tn;
     long remain;
 
-    if (!tool) {
-        tool = RADIO_CTL_DEFAULT;
+    if (!tool || !*tool) {
+        tool = fallback;
     }
     if (pipe(fds) != 0) {
+        return -1;
+    }
+    if (input && pipe(in) != 0) {
+        close(fds[0]); close(fds[1]);
         return -1;
     }
     pid = fork();
     if (pid < 0) {
         close(fds[0]);
         close(fds[1]);
+        if (input) { close(in[0]); close(in[1]); }
         return -1;
     }
     if (pid == 0) {
@@ -4307,10 +4314,27 @@ static int run_radio_ctl(char *const argv[], char *out, size_t cap, int timeout_
         close(fds[0]);
         dup2(fds[1], 1);
         close(fds[1]);
+        if (input) {
+            close(in[1]);
+            dup2(in[0], 0);
+            close(in[0]);
+        }
         execv(tool, argv);
         _exit(127);
     }
     close(fds[1]);
+    if (input) {
+        size_t n = strlen(input);
+        char *line = malloc(n + 2);
+        close(in[0]);
+        if (line) {
+            memcpy(line, input, n);
+            line[n] = '\n';
+            (void)!write(in[1], line, n + 1);
+            free(line);
+        }
+        close(in[1]);
+    }
     pfd.fd = fds[0];
     pfd.events = POLLIN;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -4375,10 +4399,81 @@ static void reply_write(uint32_t ptr, const char *buf, int len)
  * are deliberately absent: joining needs a passphrase, and that always goes
  * through the Linux entry screen so a password never sits in guest memory. */
 #define PV_CALL_RADIO_DATA 0x101u
+/* Validate a YouTube video id before it reaches an argv entry. */
+static int yt_id_ok(const char *id)
+{
+    size_t n = 0;
+    if (!id)
+        return 0;
+    for (; id[n]; n++) {
+        char c = id[n];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_'))
+            return 0;
+    }
+    return n > 0 && n <= 64;
+}
+
+/* Queue one YouTube Music download; the guest does not wait for it. */
+static int yt_download_async(const char *req, uint32_t ptr, uint32_t room)
+{
+    const char *tool = getenv("VPOD_YOUTUBE_CTL");
+    const char *msg;
+    char buf[280], *id = buf, *title = (char *)"", *artist = (char *)"", *tab;
+    int fd, len;
+    pid_t pid;
+
+    if (!tool || !*tool)
+        tool = YOUTUBE_CTL_DEFAULT;
+    snprintf(buf, sizeof buf, "%s", req);
+    if ((tab = strchr(buf, '\t')) != NULL) {
+        *tab++ = 0;
+        title = tab;
+        if ((tab = strchr(title, '\t')) != NULL) {
+            *tab++ = 0;
+            artist = tab;
+        }
+    }
+    if (!yt_id_ok(id))
+        msg = "error\tInvalid video id\n";
+    else if (access(tool, X_OK) != 0)
+        msg = "error\tno radio control\n";
+    else {
+        pid = fork();
+        if (pid < 0)
+            msg = "error\tCould not start download\n";
+        else if (pid == 0) {
+            char *const args[] = { "iridium-youtube-ctl", "download", id,
+                                   title[0] ? title : NULL,
+                                   artist[0] ? artist : NULL, NULL };
+            pid_t worker = fork();
+            if (worker != 0) _exit(0);       /* the runner reaps this first child */
+            setsid();
+            fd = open("/dev/null", O_RDWR);
+            if (fd >= 0) {
+                dup2(fd, 0); dup2(fd, 1); dup2(fd, 2);
+                if (fd > 2) close(fd);
+            }
+            execv(tool, args);
+            _exit(127);
+        } else {
+            int st;
+            while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+            msg = "ok\tqueued\n";
+        }
+    }
+    len = (int)strlen(msg);
+    if ((uint32_t)len >= room)
+        len = (int)room - 1;
+    reply_write(ptr, msg, len);
+    return len;
+}
+
 static int32_t radio_data(uint32_t block)
 {
     uint32_t w[6] = { 0, 0, 0, 0, 0, 0 };
-    char req[128], out[4096], secs[12];
+    char req[1024], out[4096], secs[12];
+    const char *tool_env = "VPOD_RADIO_CTL", *fallback = RADIO_CTL_DEFAULT, *input = NULL;
     size_t cap;
     int i, len, timeout = 3000;
     char *args[4];
@@ -4442,19 +4537,45 @@ static int32_t radio_data(uint32_t block)
     case 16: args[1] = (char *)"wifi-power"; break;
     case 17: args[1] = (char *)"wifi-saved"; break;
     case 18: args[1] = (char *)"wifi-forget"; break;
+    case 19: args[1] = (char *)"auth-state"; goto youtube;
+    case 20: args[1] = (char *)"auth-begin"; timeout = 20000; goto youtube;
+    case 21: args[1] = (char *)"auth-poll"; timeout = 20000; goto youtube;
+    case 22: args[1] = (char *)"auth-logout"; goto youtube;
+    case 23:
+        tool_env = "VPOD_YOUTUBE_CTL";
+        fallback = YOUTUBE_CTL_DEFAULT;
+        args[0] = (char *)"iridium-youtube-ctl";
+        args[1] = (char *)"playlist";
+        args[2] = (char *)"LM";
+        goto youtube_run;
+    case 24: args[1] = (char *)"playlists"; timeout = 20000; goto youtube;
+    case 25: args[1] = (char *)"playlist"; timeout = 20000; goto youtube;
+    case 26: return yt_download_async(req, w[3], w[4]);
+    case 27: args[1] = (char *)"search"; timeout = 20000; goto youtube;
     default: return -1;
     }
+
+youtube:
+    tool_env = "VPOD_YOUTUBE_CTL";
+    fallback = YOUTUBE_CTL_DEFAULT;
+    args[0] = (char *)"iridium-youtube-ctl";
+youtube_run:
     /* A request that carries two fields (an address and a mode, or an SSID
-     * and a key) reaches the control tool as argv[2] and argv[3]. */
+     * and a key) reaches the control tool as argv[2] and argv[3]. The Wi-Fi
+     * key is different: podium-radio-ctl reads it from stdin, so it never
+     * appears in the process list. */
     if (args[1] && req[0] && !strchr(req, '\n')) {
         char *tab = strchr(req, '\t');
         if (tab) {
             *tab++ = 0;
-            args[3] = tab;
+            if (w[0] == 9)
+                input = tab;
+            else
+                args[3] = tab;
         }
         args[2] = req;
     }
-    len = run_radio_ctl(args, out, cap, timeout);
+    len = run_radio_ctl(tool_env, fallback, args, out, cap, timeout, input);
     if (len < 0) {
         const char *err = len == -1 ? "error\tno radio control\n"
                         : len == -2 ? "error\tradio control failed\n"

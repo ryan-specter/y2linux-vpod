@@ -155,6 +155,59 @@ def main() -> int:
         if before != after:
             fail("a refused install changed the live set")
 
+        # A player on the real library view keeps /Reprise/Extensions on the
+        # vPod volume, which only iridium-vpod opens; classic-disk.img is not
+        # used even when it exists. The stub records its calls, gives the
+        # "mounted" folder an existing extension, and keeps what was written.
+        calls, kept = tmp / "vpod-calls", tmp / "vpod-volume"
+        stub = tmp / "iridium-vpod"
+        stub.write_text(
+            "#!/bin/sh\n"
+            f'echo "$*" >> "{calls}"\n'
+            'case "$1" in\n'
+            'mount) [ -n "${VPOD_REFUSE:-}" ] && { echo "a guest is running" >&2; exit 2; }\n'
+            '       mkdir -p "$2/Reprise/Extensions" && printf OLD > "$2/Reprise/Extensions/previous.rvx";;\n'
+            f'umount) rm -rf "{kept}" && cp -R "$2" "{kept}";;\n'
+            'esac\n')
+        stub.chmod(0o755)
+        view = tmp / "classic.extents"
+        view.write_text("0 1 classic-view.img 0\n")
+        decoy = tmp / "classic-disk.img"
+        decoy.write_bytes(b"not a disk")
+        tool.VIEW, tool.VPOD, tool.DISK = view, str(stub), decoy
+        with tool.guest_volume() as opened:
+            tool.install(opened, out, None)
+        lines = calls.read_text().splitlines()
+        if len(lines) != 2 or not (lines[0].startswith("mount ") and lines[0].endswith(" rw")) \
+                or lines[1] != "umount " + lines[0].split()[1]:
+            fail(f"the vPod volume was not mounted read-write and released: {lines}")
+        live = sorted(p.name for p in (kept / "Reprise" / "Extensions").glob("*.rvx"))
+        if live != ["eu-volume-limit.rvx", "homebrew.rvx", "previous.rvx"]:
+            fail(f"the vPod volume holds {live} after the install")
+        if decoy.read_bytes() != b"not a disk":
+            fail("classic-disk.img was touched on a player that boots the view")
+
+        # iridium-vpod's refusal (a guest running, the drive on USB) is the
+        # tool's answer, and nothing is installed.
+        os.environ["VPOD_REFUSE"] = "1"
+        try:
+            with tool.guest_volume() as opened:
+                fail("a refused mount was used")
+        except SystemExit as exit_code:
+            if exit_code.code != 1:
+                fail(f"a refused vPod mount exited {exit_code.code}, expected 1")
+        finally:
+            del os.environ["VPOD_REFUSE"]
+
+        tool.VIEW, tool.DISK = tmp / "no-view", tmp / "no-disk.img"
+        try:
+            tool.guest_volume()
+        except SystemExit as exit_code:
+            if exit_code.code != 1:
+                fail("a player with neither disk did not stop")
+        else:
+            fail("a player with neither disk got a volume")
+
         # The same install, verify and rollback on a disk image, through mtools:
         # no root, no loop mount, and the rollback point lives on the disk.
         image = tmp / "disk.img"
@@ -202,7 +255,8 @@ def main() -> int:
         fail("--status without a network printed:\n" + text)
     print("ok: verified install, corrupt bundle refused, previous set kept, "
           "unshipped extension carried forward, rollback restores it, empty source "
-          "refused, offline status reported, image install/rollback verified")
+          "refused, vPod volume opened through iridium-vpod, offline status reported, "
+          "image install/rollback verified")
     return 0
 
 

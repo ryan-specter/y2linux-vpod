@@ -23,6 +23,7 @@
 #include "hle.h"
 #include "rb_root.h"
 #include "usb_bridge.h"
+#include "video.h"
 #include "privtrap.h"
 #include "image_patch.h"
 #include "fwguard.h"
@@ -1127,7 +1128,13 @@ void mach_click_host(void) {
  * audio buffer (0.5 s or more). */
 void mach_volume(uint32_t left_cb, uint32_t right_cb) {
     fprintf(stderr, "codec: volume %u/%u cB\n", left_cb, right_cb);
+    i2s_set_volume(left_cb, right_cb);
     if (!g_dev_replay) frameout_state(FRAMEOUT_EVENT_VOLUME, (left_cb & 0xffffu) | (right_cb & 0xffffu) << 16);
+}
+
+/* The firmware's clicker preference, from the route hook when it is present. */
+void mach_clicker_route(uint32_t route) {
+    i2s_set_clicker_route(route);
 }
 
 /* The backlight (dev_backlight.c): the app sets the screen brightness. A
@@ -1311,6 +1318,8 @@ void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
     usb_bridge_poll();          /* the guest's USB controller, when the port is ours */
     overlay_checkpoint();       /* the disk edits, saved while the guest runs */
     if (s5l8702_enabled()) {
+        struct s5l_video_plane vp;
+        video_classic_tick(s5l8702_video_plane(&vp)); /* host movie -> guest plane */
         s5l8702_frame_poll(cpu_guest_time_us());
         s5l8702_wheel_poll(host_ns() / 1000u);
         s5l8702_volume_poll(host_ns() / 1000u);

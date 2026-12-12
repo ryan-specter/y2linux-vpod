@@ -39,6 +39,17 @@ enum radio_op {
     RADIO_OP_WIFI_POWER = 16,
     RADIO_OP_WIFI_SAVED = 17,
     RADIO_OP_WIFI_FORGET = 18,
+    /* YouTube Music, answered by iridium-youtube-ctl. Download queues the
+     * track on the host and returns; ingest shows it after the next start. */
+    RADIO_OP_YTM_STATE = 19,
+    RADIO_OP_YTM_AUTH_BEGIN = 20,
+    RADIO_OP_YTM_AUTH_POLL = 21,
+    RADIO_OP_YTM_LOGOUT = 22,
+    RADIO_OP_YTM_LIKED = 23,
+    RADIO_OP_YTM_PLAYLISTS = 24,
+    RADIO_OP_YTM_PLAYLIST = 25,
+    RADIO_OP_YTM_DOWNLOAD = 26,
+    RADIO_OP_YTM_SEARCH = 27,
 };
 
 /* What a call returned: RADIO_ANSWERED and `reply` holds the lines, or one of

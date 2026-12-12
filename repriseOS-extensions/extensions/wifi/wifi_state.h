@@ -42,10 +42,21 @@ void wifi_model_scan(struct wifi_model *m);
 /* Toggle Wi-Fi adapter power via host radio control and refresh `m`. */
 void wifi_model_toggle_power(struct wifi_model *m);
 
-/* Join or forget network `idx` in `m->nets`. When `ask_password` is nonzero for
- * a secured unknown network, requests a passphrase via RADIO_OP_ASK_TEXT first. */
-void wifi_model_connect(struct wifi_model *m, uint32_t idx);
+/* Whether joining network `idx` needs a password first: it is secured and has
+ * no saved entry the host can join it with. */
+int wifi_model_needs_password(const struct wifi_model *m, uint32_t idx);
+
+/* Join network `idx` in `m->nets`, with `password` (NULL or "" for an open or
+ * saved network), or forget its saved entry. A secured unknown network without
+ * a password, or with one outside WPA's 8-63 characters, is refused here with
+ * a notice and no host call. The password goes to the host as the second
+ * field of the join request; nothing here keeps a copy. */
+void wifi_model_connect(struct wifi_model *m, uint32_t idx, const char *password);
 void wifi_model_forget(struct wifi_model *m, uint32_t idx);
+
+/* Show `text` as the status line until the next refresh, for a step the
+ * screen announces before it blocks on the host (such as joining). */
+void wifi_model_note(struct wifi_model *m, const char *text);
 
 /* Short caption for the Settings preview pane. */
 const char *wifi_model_pane_caption(const struct wifi_model *m);

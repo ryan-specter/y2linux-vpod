@@ -504,7 +504,7 @@ into Linux; "modelled" means a register-level model still runs per access.
 | Interrupt masking (irq_disable/restore) | paravirtualised (pv.c), no trap | — |
 | Display (BCM2722 / VideoCore surfaces) | modelled protocol; frames in one copy per present (DMA burst) | front end scales to fbdev |
 | Audio (I2S + DMA, PP502x) | modelled DMA; PCM to a pipe | ALSA (speaker/headphones) or BlueALSA (Bluetooth), switched by route file |
-| Clicker (piezo GPO) | one trap per click; tick mixed into PCM | same audio route |
+| Clicker (piezo GPO) | the guest volume is applied to the music first, then the tick is mixed at a fixed level: 30% on the speaker, 3% on headphones, silent on Bluetooth; the guest's Clicker mode (Off/Speaker/Headphones/Both) gates it | speaker or headphones, never Bluetooth |
 | Disk (IDE/ATA, DMA) | modelled ATA; sectors from a real block device (microSD partition) | /dev/mmcblk1p2, also the USB disk |
 | USB (ARC device controller) | stubbed; disk mode is Linux's own gadget | configfs mass storage with iPod identity |
 | Click wheel | modelled serial packets from Y2 key events | evdev (wheel driver, keypad) |

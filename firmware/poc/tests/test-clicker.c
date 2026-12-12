@@ -61,6 +61,8 @@ int main(void)
     assert(setenv("AUDIO_OUT", path, 1) == 0);
     unsetenv("CLICKER");
     unsetenv("CLICKER_LEVEL");
+    i2s_set_route('s');                  /* speaker, full guest volume */
+    i2s_set_volume(0, 0);
 
     /* Idle: the host's click alone, and the guest's duplicate is dropped. */
     i2s_click_host();
@@ -83,6 +85,64 @@ int main(void)
     assert(peak_between(502, 566) == 1000);          /* music unchanged */
     assert(peak_between(566, 1068) == 10830);        /* 1000 + 9830 */
     assert(peak_between(1068, 1078) == 1000);        /* no duck after the tick */
+
+    /* Guest volume moves the music, never the click: at -20 dB the music is
+     * about a tenth, while the tick keeps its 30% peak. */
+    unsigned at = file_n;
+    i2s_set_volume(2000, 2000);
+    i2s_out(music, 64 * 4);
+    i2s_click_host();
+    i2s_out(music, 502 * 4);
+    read_frames(path);
+    assert(peak_between(at, at + 64) >= 96 && peak_between(at, at + 64) <= 104);
+    assert(peak_between(at + 64, at + 566) >= 9890 && peak_between(at + 64, at + 566) <= 9940);
+
+    /* Headphones get a quiet tick when the listener chose it; Bluetooth
+     * gets none. */
+    i2s_set_volume(0, 0);
+    i2s_set_clicker_route(CLICKER_BOTH);
+    i2s_set_route('h');
+    usleep(60000);                      /* let the music path go idle */
+    i2s_click_host();
+    read_frames(path);
+    at = file_n - 502;
+    assert(peak_between(at, at + 502) >= 970 && peak_between(at, at + 502) <= 990);
+
+    at = file_n;
+    i2s_set_route('b');
+    usleep(60000);
+    i2s_click_host();
+    read_frames(path);
+    assert(file_n == at);                /* Bluetooth carries no host click */
+
+    /* The firmware's own clicker preference gates the output. */
+    i2s_set_route('s');
+    i2s_set_clicker_route(CLICKER_OFF);
+    usleep(60000);
+    i2s_click_host();
+    read_frames(path);
+    assert(file_n == at);
+
+    i2s_set_clicker_route(CLICKER_HEADPHONES);
+    usleep(60000);
+    i2s_click_host();
+    read_frames(path);
+    assert(file_n == at);                /* a headphone-only click stays off the speaker */
+
+    i2s_set_clicker_route(CLICKER_BOTH);
+    usleep(60000);
+    i2s_click_host();
+    read_frames(path);
+    assert(file_n == at + 502);
+    assert(peak_between(at, at + 502) >= 9700 && peak_between(at, at + 502) <= 9900);
+
+    at = file_n;
+    i2s_set_route('h');
+    usleep(60000);
+    i2s_click_host();
+    read_frames(path);
+    assert(file_n == at + 502);
+    assert(peak_between(at, at + 502) >= 970 && peak_between(at, at + 502) <= 990);
 
     unlink(path);
     puts("test-clicker: ok");

@@ -1316,6 +1316,11 @@ static struct {
  * A BlueALSA route plays through a separate PCM, so the guest's volume has to
  * go to that device's mixer; card 0's Master is not in the path. */
 static char hal_sink[160];
+/* The route last sent to the runner ('~s', '~h' or '~b'). The runner puts
+ * the guest volume on its own samples, so Master stays at 0 dB on the local
+ * outputs and the clicker can keep its own fixed level. */
+static char hal_route_sent;
+static void runner_key(struct runtime *runtime, char key);
 /* The guest's I2S rate, updated by FRAMEOUT_EVENT_AUDIO_RATE. 44.1 kHz is
  * the power-on value every machine starts with. */
 static uint32_t guest_audio_rate = 44100u;
@@ -1519,9 +1524,34 @@ static int bt_mac(char *out, size_t size)
  * ceiling. */
 static int guest_screen_off(void);
 
-static void hal_poll(void)
+static char hal_route_now(void)
+{
+    if (hal_bt_route()) return 'b';
+    return hal_on_headphones() ? 'h' : 's';
+}
+
+/* Tell the runner where the PCM is going. It needs this to leave the clicker
+ * off a headset and to know whether it owns the volume (local outputs) or
+ * BlueALSA does (Bluetooth). */
+static void hal_send_route(struct runtime *runtime)
+{
+    char route = hal_route_now();
+    /* A stopped runner has no route state. Forget what was sent, so the next
+     * start (or restart) gets the route before it plays anything. */
+    if (!runtime->started) {
+        hal_route_sent = 0;
+        return;
+    }
+    if (route == hal_route_sent) return;
+    hal_route_sent = route;
+    runner_key(runtime, '~');
+    runner_key(runtime, route);
+}
+
+static void hal_poll(struct runtime *runtime)
 {
     amixer_pump();
+    hal_send_route(runtime);
     if (radio.pid > 0)                   /* the radio menu keeps the panel lit */
         goto audio;
     if (hal.bl_pending && now_ms() - hal.bl_since_ms >= BL_ON_SETTLE_MS) {
@@ -1566,7 +1596,6 @@ audio:
         hal.volume_at_ms = 0;
     }
     if (hal.volume_dirty && now_ms() - hal.volume_at_ms >= HAL_VOLUME_PERIOD_MS) {
-        char db[32];
         hal.volume_dirty = 0;
         hal.volume_at_ms = now_ms();
         if (hal_bt_route()) {
@@ -1599,20 +1628,11 @@ audio:
             logline("audio: guest volume %u cB -> Bluetooth %u%%", hal.attenuation, pct);
             return;
         }
-        if (hal.attenuation == HAL_MUTE || hal.attenuation >= HAL_VOLUME_FLOOR_CDB) {
-            amixer3("Master", "0", NULL);
-            logline("audio: guest volume at the bottom step; Master muted");
-            return;
-        }
-        int cdb = -(int)hal.attenuation;
-        /* Centibels to "[-]D.DdB": 100 cB is 1 dB, so the value is first
-         * reduced to tenths of a decibel. The sign is written separately so
-         * values between -1 and 0 dB keep it. */
-        int db10 = abs(cdb) / 10;
-        snprintf(db, sizeof(db), "%s%d.%ddB", cdb < 0 ? "-" : "", db10 / 10, db10 % 10);
-        /* "--" keeps amixer from reading a negative level as an option. */
-        amixer3("Master", "--", db);
-        logline("audio: guest volume %u cB -> Master %s", hal.attenuation, db);
+        /* The runner applies the guest volume to its PCM, after the clicker
+         * has been kept separate. Master stays at unity so the clicker does
+         * not rise and fall with the music, and still sounds at volume 0. */
+        amixer3("Master", "0dB", NULL);
+        logline("audio: guest volume %u cB -> runtime gain", hal.attenuation);
     }
     amixer_pump();
 }
@@ -3281,10 +3301,16 @@ static int runner_start(struct runtime *runtime)
                 close(devnull);
             }
         }
-        /* One log per start: the runtime caps its own output, but appending
-         * across boots would still grow without bound on a 770 MB /data. */
+        /* Append across starts so a guest crash survives the restart that
+         * follows it. Keep one previous run: Spore Origins took the guest
+         * down before play, and truncating this file erased the reason. */
+        {
+            struct stat st;
+            if (stat("/data/podium/run/runner.log", &st) == 0 && st.st_size > 2 * 1024 * 1024)
+                (void)rename("/data/podium/run/runner.log", "/data/podium/run/runner.log.prev");
+        }
         logfd = open("/data/podium/run/runner.log",
-                     O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                     O_WRONLY | O_CREAT | O_APPEND, 0600);
         if (logfd >= 0) {
             dup2(logfd, STDERR_FILENO);
             close(logfd);
@@ -3856,11 +3882,16 @@ int main(int argc, char **argv)
     if (g_mode == MODE_ROCKBOX && g_classic) {
         if (!getenv("WHEEL_PACKET")) setenv("WHEEL_PACKET", "4", 1);
         if (!getenv("WHEEL_SCALE")) setenv("WHEEL_SCALE", "1", 1);
+        /* Rockbox has no dead zone to fill: a settle movement would be a row. */
+        if (!getenv("WHEEL_SETTLE")) setenv("WHEEL_SETTLE", "0", 1);
     }
-    /* The stock Classic now uses the machine default: one 8-count packet per
-     * key. That is one stock click, so a list, the volume and Coverflow each
-     * advance once. The wire step stays 4 ms: 8 ms made the parser flip
-     * direction and 15 ms made it drop the packet entirely. */
+    /* The stock Classic uses the machine default: one key is eight counts in
+     * 2-count packets after a 4-count settle movement the OS discards
+     * (s5l8702_wheel_config()). A list still moves one row per key through the
+     * wheel-detent hook, and the volume moves 4 levels per packet instead of
+     * 16 at once. WHEEL_PACKET=8 WHEEL_SETTLE=0 restores the old one-packet
+     * shape for an A/B. The wire step stays 4 ms: 8 ms made the parser flip
+     * direction and 15 ms made it drop the packet entirely (one-packet shape). */
     /* Each key is a gesture of its own (dev_soc.c). The default lift waits
      * 80 ms after the last step, because the stock firmware read rapid
      * gestures as a fast finger and accelerated the list. Rockbox's own
@@ -4199,7 +4230,7 @@ int main(int argc, char **argv)
         if (runtime.started)
             audio_route_apply(&runtime, 0);
         leave_poll(&inputs, &panel);
-        hal_poll();
+        hal_poll(&runtime);
         battery_poll(&runtime, &last_percent, &last_state, &battery_next);
         keep_awake_poll(&runtime, last_state, &keep_awake_next);
 

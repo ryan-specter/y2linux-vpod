@@ -1019,6 +1019,14 @@ static void arg_probe(const struct arm_cpu *c, uint32_t pc)
 static uint32_t pc_hit_want;
 static int pc_hit_on = -1, pc_hit_state;
 static uint64_t pc_hit_count;
+/* VPOD_PC_HIT=0xA,0xB,...: addresses after the first are watched too, each
+ * reporting its first eight entries with r0-r3 and lr, so one run of a slow
+ * guest answers "which of these ran, from where, with what". The first
+ * address keeps the full report above. */
+#define PC_HIT_MORE 8
+static uint32_t pc_hit_more[PC_HIT_MORE];
+static uint64_t pc_hit_more_n[PC_HIT_MORE];
+static unsigned pc_hit_nmore;
 
 /* Entries counted at the watched pc (VPOD_PC_HIT). The loop calls pc_hit only
  * while the watch is on: pc_hit_on is resolved on the first instruction and is
@@ -1031,11 +1039,21 @@ static void pc_hit(const struct arm_cpu *c, uint32_t pc, uint32_t insn)
     if (pc_hit_on < 0) {
         const char *e = getenv("VPOD_PC_HIT");
 
-        pc_hit_want = e ? (uint32_t)strtoul(e, NULL, 0) : 0;
+        char *end = NULL;
+
+        pc_hit_want = e ? (uint32_t)strtoul(e, &end, 0) : 0;
+        while (end && *end == ',' && pc_hit_nmore < PC_HIT_MORE)
+            pc_hit_more[pc_hit_nmore++] = (uint32_t)strtoul(end + 1, &end, 0);
         pc_hit_on = pc_hit_want != 0;
         sw_watch_load();
     }
     if (!pc_hit_on) return;
+    for (unsigned i = 0; i < pc_hit_nmore; i++) {
+        if (pc != pc_hit_more[i] || ++pc_hit_more_n[i] > 8) continue;
+        fprintf(stderr, "pc hit: %08x entry %llu r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x\n",
+                pc, (unsigned long long)pc_hit_more_n[i], c->r[0], c->r[1], c->r[2],
+                c->r[3], c->r[14]);
+    }
     if (pc == pc_hit_want) {
         /* A shared helper is entered from many callers: an entry whose return
          * address is new is reported too (up to 32 callers), so one run names

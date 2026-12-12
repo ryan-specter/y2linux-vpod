@@ -225,6 +225,20 @@ static void hle_classic_output(struct arm_cpu *c) {
     g_calls++;
 }
 
+/* Preferences_GetClickerRoute: ldr r0,[r0,#0xf00]; ldr r0,[r0,#0xb00];
+ * bx lr (0x080465fc). The value is the listener's clicker preference, one of
+ * Clicker_Off/Speaker/Headphones/Both (0x608e/0x6090/0x608f/0x608d). The
+ * firmware's click engine reads it for every click; publishing it here lets
+ * the host put the tick on the same output and stay silent when it is Off. */
+static void hle_clicker_route(struct arm_cpu *c) {
+    uint32_t prefs = 0, route = 0;
+    mach_mem_read(c->r[0] + 0xf00u, 4, &prefs);
+    if (prefs) mach_mem_read(prefs + 0xb00u, 4, &route);
+    mach_clicker_route(route);
+    c->r[0] = route;
+    c->r[15] = c->r[14];
+}
+
 static void hle_wheel_detent(struct arm_cpu *c) {
     static int trace = -1, shown;
     static uint64_t last_move_ms;
@@ -319,6 +333,9 @@ static const struct hook HOOKS[] = {
     /* Audio_SetOutputLevel: mov r5,r0; mov r4,r1; bl ... at 0x081A66C4. */
     { "classic-output", 0x1b165cu, { 0xe1a05000u, 0xe1a04001u, 0xebfa1aadu },
       hle_classic_output, 1, 0x81a66ccu },
+    /* Preferences_GetClickerRoute at 0x080465fc; file offset 0x51594. */
+    { "clicker-route", 0x51594u, { 0xe5900f00u, 0xe5900b00u, 0xe12fff1eu },
+      hle_clicker_route, 0, 0 },
 };
 
 uint32_t hle_trap_word(unsigned i) {
@@ -338,6 +355,7 @@ int hle_patch(uint32_t *image, size_t words) {
         size_t w = h->addr / 4;
         int wanted = strstr(e, h->name) != NULL ||
                      (classic && (!strncmp(h->name, "classic-", 8) ||
+                                  !strncmp(h->name, "clicker-", 8) ||
                                   !strcmp(h->name, "wheel-detent")));
         if (!wanted) continue;
         if (w + 3 > words) continue;

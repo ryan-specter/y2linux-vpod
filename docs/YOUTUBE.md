@@ -31,6 +31,17 @@ stage it into a package when it is present in `firmware/.cache/media-tools/`.
 ffmpeg is not fetched automatically: there is no upstream static ARMv7 build
 we can verify, so install one from the distribution or leave it out.
 
+## Inside RepriseOS
+
+The `youtube-music.rvx` extension adds **Music → YouTube Music**. Its Account
+row starts the same Google device sign-in and shows the code and address on
+the player; **Check sign-in** polls once. The screen also lists **Liked
+Music**, the account's **Playlists** and a click-wheel **Search**. Choosing a
+track queues `iridium-youtube-ctl download` on the host and returns at once, so
+the UI stays responsive; the track appears in the library after the next
+start, when the host ingests the drop folder. No password or token enters the
+guest.
+
 ## Signing in
 
 There are two ways to sign in for private playlists and Liked Music:
@@ -127,9 +138,12 @@ next start still picks the file up.
 
 ## Limits
 
-- Playlist *discovery* is by URL. The full list of an account's playlists is
-  not fetched automatically; save the ones to follow with `saved add`. Liked
-  Music and Watch Later have shortcuts because their ids are fixed.
+- Playlist *discovery* in the SSH tool is by URL. The RepriseOS screen lists
+  the account's playlists and Liked Music; the SSH tool still saves URLs with
+  `saved add`, and Watch Later has a shortcut because its id is fixed.
+- The RepriseOS screen queues one track at a time. It does not show download
+  progress or a failure that happens after the queue reply; the host log
+  `/data/podium/logs/youtube.log` has the reason.
 - Audio only. Video for the iPod's Videos menu is not handled.
 - The on-device screen and the SSH tool share the same token file; either can
   sign in or out.
