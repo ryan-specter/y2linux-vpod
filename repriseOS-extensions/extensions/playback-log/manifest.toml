@@ -1,0 +1,21 @@
+id = "playback-log"
+name = "Playback Log"
+description = "Write a scrobbler log and optional detailed listening reports."
+version = "0.1.6"
+author = "RepriseOS contributors"
+license = "GPL-3.0-only"
+api = "2.4"
+stability = "beta"
+category = "media"
+
+[libraries]
+optional = ["reprise"]
+
+[[module]]
+name = "main"
+trigger = "always"
+
+[[asset]]
+name = "settings-playback-log"
+file = "assets/settings-playback-log.png"
+kind = "icon"

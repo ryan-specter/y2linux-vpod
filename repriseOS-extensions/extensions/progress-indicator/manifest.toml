@@ -1,0 +1,13 @@
+id = "progress-indicator"
+name = "Progress Indicator"
+description = "Show half-filled status circles for partially played podcasts and iTunes U items."
+version = "0.1.5"
+author = "RepriseOS contributors"
+license = "GPL-3.0-only"
+api = "2.4"
+stability = "beta"
+category = "media"
+
+[[module]]
+name = "main"
+trigger = "always"

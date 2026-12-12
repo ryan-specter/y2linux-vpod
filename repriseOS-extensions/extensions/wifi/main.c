@@ -1,0 +1,159 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+/* Settings > Wi-Fi: displays link status and IP, scans access points, joins
+ * networks (open, saved, or via host password entry), and forgets saved ones. */
+
+#include "radio.h"
+#include "rv_api.h"
+#include "rv_menus.h"
+#include "rv_ui.h"
+#include "wifi_state.h"
+#include <stddef.h>
+
+static rv_extension_handle self;
+static struct wifi_model model;
+static uint32_t selected_idx;
+static char dlg_message[72];
+static char dlg_detail[64];
+
+static const char *pane_caption(const struct rv_context *ctx)
+{
+    (void)ctx;
+    return wifi_model_pane_caption(&model);
+}
+
+static void screen_opened(const struct rv_context *ctx)
+{
+    (void)ctx;
+    model.notice[0] = 0;
+    wifi_model_scan(&model);
+    rv_ui_refresh(self, "wifi");
+}
+
+static uint32_t list_count(const struct rv_context *ctx)
+{
+    (void)ctx;
+    return 2u + model.net_count;
+}
+
+static const char *list_row(const struct rv_context *ctx, uint32_t index,
+                            const char **detail)
+{
+    (void)ctx;
+    if (index == 0) {
+        *detail = model.status_detail;
+        return "Wi-Fi";
+    }
+    if (index == 1) {
+        *detail = model.powered ? "Refresh" : "Adapter Off";
+        return "Scan Networks";
+    }
+    index -= 2;
+    if (index < model.net_count) {
+        *detail = model.nets[index].detail;
+        return model.nets[index].ssid;
+    }
+    *detail = NULL;
+    return "";
+}
+
+static int list_select(const struct rv_context *ctx, uint32_t index)
+{
+    (void)ctx;
+    if (index == 0) {
+        wifi_model_toggle_power(&model);
+        rv_ui_refresh(self, NULL);
+        return 1;
+    }
+    if (index == 1) {
+        wifi_model_scan(&model);
+        rv_ui_refresh(self, NULL);
+        return 1;
+    }
+    index -= 2;
+    if (index >= model.net_count)
+        return 1;
+    selected_idx = index;
+    radio_copy(dlg_message, sizeof dlg_message, model.nets[index].ssid);
+    radio_copy(dlg_detail, sizeof dlg_detail,
+               model.nets[index].connected && model.ip_addr[0]
+                   ? model.ip_addr
+                   : model.nets[index].detail);
+    rv_ui_push(self, model.nets[index].saved ? "wifi-saved" : "wifi-join", NULL);
+    return 1;
+}
+
+static void ctx_scan(const struct rv_context *ctx)
+{
+    (void)ctx;
+    wifi_model_scan(&model);
+    rv_ui_refresh(self, NULL);
+}
+
+static void ctx_toggle(const struct rv_context *ctx)
+{
+    (void)ctx;
+    wifi_model_toggle_power(&model);
+    rv_ui_refresh(self, NULL);
+}
+
+static int saved_chosen(const struct rv_context *ctx, uint32_t button)
+{
+    (void)ctx;
+    if (button == 0)
+        wifi_model_connect(&model, selected_idx);
+    else if (button == 1)
+        wifi_model_forget(&model, selected_idx);
+    rv_ui_refresh(self, NULL);
+    return 1;
+}
+
+static int join_chosen(const struct rv_context *ctx, uint32_t button)
+{
+    (void)ctx;
+    if (button == 0)
+        wifi_model_connect(&model, selected_idx);
+    rv_ui_refresh(self, NULL);
+    return 1;
+}
+
+static const char *const saved_buttons[] = {"Connect", "Forget", "Cancel"};
+static const char *const join_buttons[] = {"Join", "Cancel"};
+
+static const struct rv_context_row list_menu[] = {
+    RV_CONTEXT_ROW(RV_ROW_ACTION("Scan Networks", ctx_scan)),
+    RV_CONTEXT_ROW(RV_ROW_ACTION("Toggle Wi-Fi", ctx_toggle)),
+};
+
+static const struct rv_screen screens[] = {
+    RV_SCREEN_DYNAMIC_LIST("wifi", "Wi-Fi", list_count, list_row,
+                           .dynamic.select = list_select,
+                           .dynamic.detail = RV_DETAIL_BESIDE,
+                           .layout = RV_LAYOUT_FULL,
+                           RV_SCREEN_CONTEXT(list_menu),
+                           .opened = screen_opened),
+    RV_SCREEN_DIALOG("wifi-saved", "Wi-Fi", dlg_message, dlg_detail,
+                     saved_buttons, saved_chosen, .dialog.initial = 0),
+    RV_SCREEN_DIALOG("wifi-join", "Wi-Fi", dlg_message, dlg_detail,
+                     join_buttons, join_chosen, .dialog.initial = 0),
+};
+
+static const struct rv_menu_entry entries[] = {
+    RV_MENU_ENTRY(RV_MENU_SETTINGS, RV_SETTINGS_BRIGHTNESS,
+                  RV_ROW_PUSH("Wi-Fi", "wifi"),
+                  .pane = RV_PANE(.caption_text = pane_caption,
+                                  .bitmap = RV_BITMAP("settings-wifi"))),
+};
+
+static const struct rv_descriptor extension = {
+    .size = sizeof extension,
+    RV_SCREENS(screens),
+    RV_ENTRIES(entries),
+};
+
+const struct rv_descriptor *rv_module_entry(rv_extension_handle handle)
+{
+    self = handle;
+    wifi_model_init(&model);
+    return &extension;
+}

@@ -1,0 +1,30 @@
+id = "dsp"
+name = "DSP"
+description = "Signal processing the audio effects share: the look-ahead limiter, filter designs, the biquad cascade and the maths behind them."
+version = "0.1.7"
+author = "RepriseOS contributors"
+note = "Partly adapted from RepriseOS"
+license = "GPL-3.0-only"
+api = "2.4"
+stability = "beta"
+category = "library"
+exports = [
+    "dsp_limiter_run",
+    "dsp_fade_run_limited",
+    "dsp_exp",
+    "dsp_log",
+    "dsp_sin_cos",
+    "dsp_sqrt",
+    "dsp_decibels",
+    "dsp_biquad",
+    "dsp_attenuate",
+    "dsp_response",
+    "dsp_peak",
+    "dsp_bishelf",
+    "dsp_cascade_run",
+    "dsp_cascade_rest",
+]
+
+[[module]]
+name = "main"
+trigger = "always"
