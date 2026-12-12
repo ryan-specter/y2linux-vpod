@@ -3336,7 +3336,12 @@ static int runner_start(struct runtime *runtime)
         if (!image && g_classic && g_mode == MODE_IPOD && !getenv("PODIUM_DISK") &&
             (image = classic_library_view()) != NULL)
             image_ro = 1;
-        if (!image && access(VPOD_DRIVE_IN_USE, F_OK) == 0 && drive_path(drive, sizeof(drive)) &&
+        /* An explicit folder disk is the caller's choice (desktop and test
+         * runs). Do not replace it with the shared drive or the card image. */
+        if (getenv("PODIUM_DISK"))
+            image = NULL;
+        if (!image && !getenv("PODIUM_DISK") && access(VPOD_DRIVE_IN_USE, F_OK) == 0 &&
+            drive_path(drive, sizeof(drive)) &&
             access(drive, R_OK | W_OK) == 0) {
             if (g_mode == MODE_ROCKBOX && access(VPOD_DRIVE_MAC, F_OK) == 0) {
                 /* Rockbox cannot read HFS+, but the runtime can build a FAT
@@ -3391,6 +3396,13 @@ static int runner_start(struct runtime *runtime)
                 image = CLASSIC_DISK_IMAGE;
                 if (access(CLASSIC_DISK_IMAGE, W_OK) != 0)
                     image_ro = 1;
+            } else if (g_classic && g_mode == MODE_IPOD && !getenv("PODIUM_DISK")) {
+                /* No Classic image and no library view: the shared vPod
+                 * drive has no ]ih[ firmware header. Refuse it here too, not
+                 * only in runner_start(), so a bad view file cannot fall
+                 * through to the 0x0817B444 panic. */
+                logline("runner: no readable Classic disk; not starting on the shared vPod drive");
+                _exit(1);
             } else {
                 image = drive;
                 /* Sector 63..N of the drive answer from the internal MMC; every
@@ -3399,7 +3411,7 @@ static int runner_start(struct runtime *runtime)
                     setenv("DISK_EXTENTS", "/run/podium/disk-extents", 1);
             }
         }
-        if (!image && g_classic && g_mode == MODE_IPOD &&
+        if (!image && g_classic && g_mode == MODE_IPOD && !getenv("PODIUM_DISK") &&
             access(CLASSIC_DISK_IMAGE, R_OK) == 0) {
             image = CLASSIC_DISK_IMAGE;
             if (access(CLASSIC_DISK_IMAGE, W_OK) != 0)
@@ -3425,6 +3437,14 @@ static int runner_start(struct runtime *runtime)
         const char *runner = getenv("PODIUM_RUNNER") ? getenv("PODIUM_RUNNER") : DEFAULT_RUNNER;
         const char *folder_disk = getenv("PODIUM_DISK") ? getenv("PODIUM_DISK") : DEFAULT_DISK;
         char folder_db[4096] = "";
+        /* The folder fallback builds a Video-style FAT volume. A Classic
+         * firmware cannot read it and reaches the OS PANIC site, so no
+         * Classic guest is ever started that way unless the caller named a
+         * folder disk explicitly (tests and desktop runs). */
+        if (!image && g_classic && g_mode == MODE_IPOD && !getenv("PODIUM_DISK")) {
+            logline("runner: no Classic disk image is readable; the guest is not started");
+            _exit(1);
+        }
         setenv("RUNNER_TMP", runtime->tmp, 1);
         if (!image) {
             setenv("VDISK", folder_disk, 1);

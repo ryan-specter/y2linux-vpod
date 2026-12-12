@@ -106,8 +106,13 @@ start)
     # replaced rootfs components while keeping /data.
     REPAIR=/data/iridium/repair.sh
     [ -x /usr/bin/iridium-repair ] && [ ! -x "$REPAIR" ] && REPAIR=/usr/bin/iridium-repair
+    # A missing overlay .stamp is a legacy snapshot, not proof that a new
+    # image arrived. Snapshotting then would copy a stale /usr/bin over the
+    # fixed overlay at every boot; repair the existing overlay instead. Only a
+    # real stamp change (a new seed image) starts a new snapshot.
     if [ -x /usr/bin/iridium-repair ] && { [ ! -f /data/iridium/overlay/MANIFEST ] || \
-        { [ -f /usr/share/podium/seed/STAMP ] && [ "$(cat /usr/share/podium/seed/STAMP 2>/dev/null)" != "$(cat /data/iridium/overlay/.stamp 2>/dev/null)" ]; }; }; then
+        { [ -f /usr/share/podium/seed/STAMP ] && [ -f /data/iridium/overlay/.stamp ] && \
+          [ "$(cat /usr/share/podium/seed/STAMP 2>/dev/null)" != "$(cat /data/iridium/overlay/.stamp 2>/dev/null)" ]; }; }; then
         /usr/bin/iridium-repair snapshot >/dev/null 2>&1 || :
     elif [ -x "$REPAIR" ] && [ -f /data/iridium/overlay/MANIFEST ]; then
         "$REPAIR" check --quiet || "$REPAIR" repair >/dev/null 2>&1 || :

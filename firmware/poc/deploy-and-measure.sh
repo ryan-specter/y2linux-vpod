@@ -270,6 +270,10 @@ mv /data/podium/guest/runner-y2.new /data/podium/guest/runner-y2
 mv /usr/bin/podium-emulator.new /usr/bin/podium-emulator'
     say "$want_r" > "$OUT/runner.md5"
     say "$want_e" > "$OUT/front-end.md5"
+    # The overlay snapshot must name these builds, or the next S90 start puts
+    # the old /usr/bin copy back before the guest starts.
+    "${SSH[@]}" 'if [ -x /usr/bin/iridium-repair ]; then /usr/bin/iridium-repair snapshot; fi' \
+        || die "could not refresh the Iridium overlay snapshot"
 }
 
 # The measurement helper, installed next to the existing test scripts.
