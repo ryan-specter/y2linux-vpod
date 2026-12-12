@@ -296,6 +296,15 @@ grep -q "patched com.popcap.zuma" "$tmp/patch.out" || fail "refresh did not repo
 cmp "$tmp/catalog-base/com.popcap.zuma/Executables/game.bin" \
     "$classic/iPod_Control/Games_RO/com.popcap.zuma/Executables/game.bin" \
     || fail "patch did not install the catalog payload"
+
+# A cable-only sync has no network: the cached catalog and payload still patch.
+"$tool" --root "$classic" --layout classic --ledger "$tmp/ledger" restore \
+    > "$tmp/restore.out" || fail "restore failed"
+PODIUM_GAME_BASE="file://$tmp/no-network" \
+    "$tool" --root "$classic" --layout classic --catalog "$tmp/catalog" \
+    --ledger "$tmp/ledger" refresh > "$tmp/offline.out" 2>&1 || fail "offline refresh failed"
+grep -q "using the cached catalog" "$tmp/offline.out" || fail "offline refresh did not report the cache"
+grep -q "patched com.popcap.zuma" "$tmp/offline.out" || fail "offline refresh did not use the cache"
 [ ! -e "$classic/iPod_Control/Games_RO/com.popcap.zuma/Executables/game.sinf" ] \
     || fail "patch left the signature in place"
 grep -q '<false/>' "$classic/iPod_Control/Games_RO/com.popcap.zuma/Manifest.plist" \

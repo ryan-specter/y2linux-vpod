@@ -213,15 +213,16 @@ fm_available() {
 }
 
 # The ALSA capture the kernel exposes for the tuner, as acc.c's arecord needs
-# it. "card 0: ..., device 2: FM Capture" becomes alsa:hw:0,2. No arecord or
-# no such line means no file; the state file's fm.pcm fallback still works.
+# it. "card 0: ..., device 2: FM Capture" becomes alsa:plughw:0,2 (plughw
+# resamples the tuner's 48 kHz to acc.c's 44.1 kHz). No arecord or no such
+# line means no file; the state file's fm.pcm fallback still works.
 fm_capture_device() {
     line=$(arecord -l 2>/dev/null | grep 'FM Capture' | head -n 1) || :
     [ -n "$line" ] || return 1
     card=$(printf '%s\n' "$line" | sed -n 's/^card \([0-9][0-9]*\).*/\1/p')
     dev=$(printf '%s\n' "$line" | sed -n 's/.*device \([0-9][0-9]*\):.*/\1/p')
     [ -n "$card" ] && [ -n "$dev" ] || return 1
-    printf 'alsa:hw:%s,%s\n' "$card" "$dev"
+    printf 'alsa:plughw:%s,%s\n' "$card" "$dev"
 }
 
 # fm_tune KHZ: power the tuner and select the station. No sysfs means an
