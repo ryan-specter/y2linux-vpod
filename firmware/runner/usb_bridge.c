@@ -1218,6 +1218,13 @@ static void *ctrl_main(void *arg) {
             usleep(20000);
             continue;
         }
+        /* A thread bridge_stop() could not join in time returns from this
+         * fetch later, still holding the old device: an event it fetched then
+         * belongs to a session that has ended, and forwarding it handed a
+         * replugged computer's GET_DESCRIPTOR to a guest whose controller was
+         * off (USBCMD.RUN 0; 2026-12-12 19:24, 'guest: stall/timeout'). Leave,
+         * so the device closes and the next session can take the controller. */
+        if (!g_running) break;
         switch (ev.e.type) {
         case USB_RAW_EVENT_CONNECT:
             usb_bridge_log("computer connected");

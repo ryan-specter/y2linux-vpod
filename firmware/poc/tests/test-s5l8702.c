@@ -17,6 +17,8 @@
 
 /* Stubbed runner globals/hooks needed by s5l8702.c without linking cpu.c/machine.c */
 int g_frame_presented = 0;
+void frameout_state(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
+void i2s_status(char *buf, int len) { if (len > 0) buf[0] = 0; }
 static uint64_t g_test_us = 1000000ull;
 
 /* The click wheel measures its 60 ms press guard and its step spacing on
@@ -307,6 +309,47 @@ int main(void) {
     assert(s5l8702_cp15_op(NULL, &cpu, 0xee17ff7au) == 1 && (cpu.cpsr & ARM_CPSR_Z));
     int fl_before = g_jit_flushes;
     assert(s5l8702_cp15_op(NULL, &cpu, 0xee070f15u) == 1 && g_jit_flushes == fl_before + 1);
+
+    /* 2b. The game window. The 2.0.5 OS maps virtual 0x18000000 as one section
+     * onto the top megabyte of DRAM (descriptor 0x0BF00C1E at TTB+0x600) and
+     * checks a loaded game's 'eapp' header there. With the MMU off the address
+     * is unmapped; with it on, the guest's own descriptor decides; an access
+     * may not cross the section; and after the descriptor is cleared, a TLB
+     * invalidate drops the window and discards translated code. */
+    {
+        const uint32_t TTB = 0x2200c000u, GAME = 0x18000000u;
+        uint8_t *slot = s5l8702_ram_ptr(TTB + (GAME >> 20) * 4u, 4u);
+        uint8_t *top = s5l8702_ram_ptr(0x0bf00010u, 4u);
+        uint32_t desc = 0x0bf00c1eu, eapp = 0x70706165u, old_slot, sctlr0, ttb0;
+        assert(slot && top);
+        memcpy(&old_slot, slot, 4);
+        memcpy(slot, &desc, 4);
+        memcpy(top, &eapp, 4);
+        assert(s5l8702_cp15_op(NULL, &cpu, 0xee110f10u) == 1); sctlr0 = cpu.r[0];
+        assert(s5l8702_cp15_op(NULL, &cpu, 0xee120f10u) == 1); ttb0 = cpu.r[0];
+        cpu.r[0] = sctlr0 & ~1u;
+        assert(s5l8702_cp15_op(NULL, &cpu, 0xee010f10u) == 1);  /* MMU off */
+        assert(s5l8702_ram_ptr(GAME + 0x10u, 4u) == NULL);
+        cpu.r[0] = TTB;
+        assert(s5l8702_cp15_op(NULL, &cpu, 0xee020f10u) == 1);  /* TTB */
+        cpu.r[0] = sctlr0 | 1u;
+        assert(s5l8702_cp15_op(NULL, &cpu, 0xee010f10u) == 1);  /* MMU on */
+        assert(s5l8702_ram_ptr(GAME + 0x10u, 4u) == top);
+        assert(s5l8702_ram_ptr(GAME + 0x10u, 4u) == top);         /* the alias is reused */
+        assert(s5l8702_ram_ptr(GAME + 0xffffeu, 4u) == NULL);     /* crosses the section */
+        desc = 0;
+        memcpy(slot, &desc, 4);
+        fl_before = g_jit_flushes;
+        assert(s5l8702_cp15_op(NULL, &cpu, 0xee080f17u) == 1);  /* invalidate TLB */
+        assert(g_jit_flushes == fl_before + 1);
+        assert(s5l8702_ram_ptr(GAME + 0x10u, 4u) == NULL);
+        cpu.r[0] = sctlr0;
+        assert(s5l8702_cp15_op(NULL, &cpu, 0xee010f10u) == 1);
+        cpu.r[0] = ttb0;
+        assert(s5l8702_cp15_op(NULL, &cpu, 0xee020f10u) == 1);
+        memcpy(slot, &old_slot, 4);
+        memset(top, 0, 4);
+    }
 
     /* 3. Timer TECNT 1 MHz monotonicity + Timer F match IRQ 7 */
     uint32_t t_a = 0, t_b = 0;

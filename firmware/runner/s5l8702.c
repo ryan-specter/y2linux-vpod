@@ -205,6 +205,14 @@ static struct {
     uint8_t *iram;
     uint8_t *nor;
 
+    /* The guest's own 1 MB section mappings onto DRAM outside the fixed
+     * windows (see mmu_section_ptr): virtual section base, physical section
+     * base, and whether the host has the alias mapped at the virtual address
+     * (then the section is in the direct table and its code is compiled). */
+    struct { uint32_t va, pa; int native; } alias[16];
+    int n_alias;
+    uint8_t *direct;            /* the machine's direct table (s5l8702_update_direct) */
+
     /* ARM926EJ-S system control coprocessor state (CP15) */
     uint32_t cp15_sctlr;
     uint32_t cp15_ttb;
@@ -683,6 +691,107 @@ void s5l8702_update_direct(uint8_t *direct, int page0_mapped) {
     mark_direct(direct, S5L_IRAM_BASE, S5L_IRAM_SIZE);
     mark_direct(direct, S5L_IRAM_UNCACHED40, S5L_IRAM_SIZE);
     mark_direct(direct, S5L_IRAM_UNCACHED62, S5L_IRAM_SIZE);
+    s5l.direct = direct;
+    for (int i = 0; i < s5l.n_alias; i++)
+        if (s5l.alias[i].native) mark_direct(direct, s5l.alias[i].va, 0x100000u);
+}
+
+/* Whether a 1 MB virtual section overlaps a window this machine always maps
+ * (IRAM, DRAM and their aliases) or the peripheral space. Those never need a
+ * section alias, and a guest descriptor for them must not move them. */
+static int fixed_section(uint32_t va) {
+    const uint32_t *st, *en;
+    size_t n;
+    if (va >= 0x38000000u && va < 0x40000000u) return 1;    /* peripherals */
+    if ((PV_BASE & 0xfff00000u) == va) return 1;            /* the runner's paravirtual page */
+    s5l8702_guest_ranges(&st, &en, &n);
+    for (size_t i = 0; i < n; i++)
+        if (va < en[i] && va + 0x100000u > st[i]) return 1;
+    return 0;
+}
+
+/* Host memory behind guest virtual address va, through the guest's own
+ * first-level page table, or NULL.
+ *
+ * The fixed windows cover the identity map the OS builds at boot. A loaded
+ * game is the one thing that lives elsewhere: the 2.0.5 OS maps virtual
+ * 0x18000000 as a section onto the top of DRAM (descriptor 0x0BF00C1E at
+ * TTB+0x600, read live 2026-12-12), decrypts the game's `eapp` image into it
+ * and checks the header there (0x080E91F8 compares [0x18000000] with 'eapp'
+ * and [+4] with 0x10001000). Reading zeroes there is what made a purchased
+ * game say "This version of the game is no longer supported."
+ *
+ * Only section descriptors (type 0b10) whose physical megabyte lies in DRAM
+ * are honoured; anything else stays unmapped, so the access still faults the
+ * way the device would for a page this model does not carry. On the first
+ * touch the megabyte is also mapped at va on the host (MAP_FIXED_NOREPLACE,
+ * never over the runner's own memory) and marked direct, so the translator
+ * compiles code that runs there instead of stepping it. Side effects: may add
+ * an alias and change the direct table. Not handled: coarse/fine page tables
+ * (the OS uses sections here), and more than 16 live sections. */
+static uint8_t *mmu_section_ptr(uint32_t va, uint32_t len) {
+    static int depth;
+    uint32_t sec = va & 0xfff00000u, off = va & 0x000fffffu, desc = 0, pa;
+    uint8_t *d;
+    int i;
+
+    if (!(s5l.cp15_sctlr & 1u) || depth || off + len > 0x100000u) return NULL;
+    for (i = 0; i < s5l.n_alias; i++)
+        if (s5l.alias[i].va == sec)
+            return s5l.dram + (s5l.alias[i].pa - S5L_DRAM_BASE) + off;
+    if (fixed_section(sec) || s5l.n_alias >= (int)(sizeof s5l.alias / sizeof s5l.alias[0]))
+        return NULL;
+    depth = 1;                                   /* the table itself is in a fixed window */
+    d = s5l8702_ram_ptr((s5l.cp15_ttb & 0xffffc000u) + (sec >> 20) * 4u, 4u);
+    depth = 0;
+    if (!d) return NULL;
+    memcpy(&desc, d, 4);
+    pa = desc & 0xfff00000u;
+    if ((desc & 3u) != 2u || pa < S5L_DRAM_BASE || pa - S5L_DRAM_BASE >= s5l.dram_size)
+        return NULL;
+    i = s5l.n_alias++;
+    s5l.alias[i].va = sec;
+    s5l.alias[i].pa = pa;
+    s5l.alias[i].native = 0;
+#ifdef MAP_FIXED_NOREPLACE
+    if (mmap((void *)(uintptr_t)sec, 0x100000u, PROT_READ | PROT_WRITE | PROT_EXEC,
+             MAP_SHARED | MAP_FIXED_NOREPLACE, s5l.dram_fd, (off_t)(pa - S5L_DRAM_BASE))
+        == (void *)(uintptr_t)sec) {
+        s5l.alias[i].native = 1;
+        if (s5l.direct) mark_direct(s5l.direct, sec, 0x100000u);
+    }
+#endif
+    fprintf(stderr, "s5l8702: guest section 0x%08x -> DRAM 0x%08x (%s)\n",
+            sec, pa, s5l.alias[i].native ? "native" : "through the bus");
+    return s5l.dram + (pa - S5L_DRAM_BASE) + off;
+}
+
+/* A TLB invalidate (CP15 c8): the guest may have changed a descriptor. Each
+ * alias is checked against its descriptor again; one that now points at
+ * another DRAM megabyte is moved there, one that no longer maps DRAM is
+ * dropped from the direct table and the alias list (its host mapping stays
+ * but nothing reaches it any more). Translated code is discarded whenever an
+ * alias changes, because code at that address is now different memory. */
+static void mmu_section_revalidate(void) {
+    int changed = 0;
+    for (int i = 0; i < s5l.n_alias; i++) {
+        uint32_t desc = 0, sec = s5l.alias[i].va;
+        uint8_t *d = s5l8702_ram_ptr((s5l.cp15_ttb & 0xffffc000u) + (sec >> 20) * 4u, 4u);
+        if (d) memcpy(&desc, d, 4);
+        uint32_t pa = desc & 0xfff00000u;
+        int dram = (desc & 3u) == 2u && pa >= S5L_DRAM_BASE && pa - S5L_DRAM_BASE < s5l.dram_size;
+        if ((s5l.cp15_sctlr & 1u) && dram && pa == s5l.alias[i].pa) continue;
+        changed = 1;
+        if ((s5l.cp15_sctlr & 1u) && dram && s5l.alias[i].native &&
+            map_fixed(sec, 0x100000u, s5l.dram_fd, (off_t)(pa - S5L_DRAM_BASE), "section") == 0) {
+            s5l.alias[i].pa = pa;
+            continue;
+        }
+        if (s5l.direct && s5l.alias[i].native)
+            memset(s5l.direct + (sec >> 16), 0, 0x100000u >> 16);
+        s5l.alias[i--] = s5l.alias[--s5l.n_alias];
+    }
+    if (changed) jit_flush();
 }
 
 uint8_t *s5l8702_ram_ptr(uint32_t addr, uint32_t len) {
@@ -701,7 +810,7 @@ uint8_t *s5l8702_ram_ptr(uint32_t addr, uint32_t len) {
         return s5l.dram + (addr - S5L_DRAM_UNCACHED48);
     if (addr >= S5L_DRAM_UNCACHED88 && addr - S5L_DRAM_UNCACHED88 + len <= s5l.dram_size)
         return s5l.dram + (addr - S5L_DRAM_UNCACHED88);
-    return NULL;
+    return mmu_section_ptr(addr, len);
 }
 
 /* The core's DMA master: the transfer moves between the device and guest memory
@@ -1465,6 +1574,8 @@ int s5l8702_cp15_op(void *ctx, struct arm_cpu *c, uint32_t insn) {
         handled = 1;
         break;
     case 8:
+        /* TLB maintenance: a changed descriptor takes effect now. */
+        if (!read && s5l.n_alias) mmu_section_revalidate();
         val = 0;
         handled = 1;
         break;
