@@ -1,0 +1,2 @@
+camera: 3302 frames over 110.000000s = 30.02 fps; first frame /Users/ryan/Documents/GitHub/vpod-linux/firmware/.cache/poc/wheel-direction/20261213-085957/camera/cam-000000.jpg at 1797152399
+camera: 3302 frames (JPEG mtimes span 30.01 fps); frame N is at first_frame_epoch + (N-000000)/30.02
