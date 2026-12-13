@@ -182,6 +182,12 @@ sleep 0.8; echo 0 > "$MASK"
 v2=$(grep -o 'audio: guest volume [0-9]* cB' "$RUN/emu-wd.log" 2>/dev/null | tail -1 || true)
 snap volume
 grep 'wheel: touch wire' "$RUN/runner.log" > "$HOSTDIR/wd-trace.txt" || true
+# Why the session ended, as the guest and the front end printed it: the reset
+# request the guest makes through the watchdog register, the reboot the runner
+# honours, and the front end's exit line. The runner prints the store's pc, the
+# caller's lr and sp on the reset line, so the line names the branch.
+grep -hE 'software reset|guest requested reboot|runner: exited|guest powered off' \
+    /data/podium/logs/emulator.log 2>/dev/null | tail -3 > "$HOSTDIR/wd-session.txt" || true
 {
     echo "VOL0=${v0:-}"
     echo "VOL1=${v1:-}"
@@ -195,6 +201,7 @@ for n in music0 before after songs nowplaying volume; do
     $SCP "$HOST:/data/podium/test/wd-$n.raw" "$OUT/$n.raw" 2>/dev/null || true
 done
 $SCP "$HOST:/data/podium/test/wd-times.txt" "$OUT/times.txt" 2>/dev/null || true
+$SCP "$HOST:/data/podium/test/wd-session.txt" "$OUT/session.txt" 2>/dev/null || true
 $SCP "$HOST:/data/podium/test/wd-trace.txt" "$OUT/trace.txt" 2>/dev/null || true
 $SCP "$HOST:/data/podium/test/wd-result.txt" "$OUT/result.txt" 2>/dev/null || true
 
@@ -323,10 +330,14 @@ if a[1] <= b[1]:
     sys.exit(1)
 PY
 
+session_end=$(sed -n '1p' "$OUT/session.txt" 2>/dev/null)
 v0=$(sed -n 's/^VOL0=//p' "$OUT/result.txt" 2>/dev/null | tail -1)
 v1=$(sed -n 's/^VOL1=//p' "$OUT/result.txt" 2>/dev/null | tail -1)
 v2=$(sed -n 's/^VOL2=//p' "$OUT/result.txt" 2>/dev/null | tail -1)
-blocker="the guest has no Now Playing track, so a wheel turn cannot move the volume. The guest's own SHA1 trace (SHA1TRACE) shows its final computed digest 31eafa7c4761a6933a68b455fbfd4f1b4dc73e9a equals the database's stored hash58, and its Music menu right pane reports 29 Songs, so the database at /dev/mmcblk1p2 byte 43089920 is read, accepted and parsed. The blocker is the app session, not the library: a Select click on a Music-menu row (Songs) makes the Classic 2.0.5 app return to the Iridium launcher, with no abort, trap or semihost exit line in the runner log, so no list, no track and no Now Playing ever exists. Nothing in the guest trace names the exit predicate: the app leaves without printing one, and the Iridium launcher has no source in this tree. Extras.itdb is required for the app to start at all (without it the launcher never switches to the app). The next subproblem is that app-exit branch."
+blocker="the guest has no Now Playing track, so a wheel turn cannot move the volume. The guest reads and accepts its library (its SHA1 digest equals the stored hash58 and its Music pane reports 29 Songs), but a Select click on the Songs row does not open the list. The guest ends the session itself through its watchdog reset path: it stores 0xAA5 to 0x3C500050 and the runner prints 's5l8702: software reset requested (watchdog cleared, 0x3c500050 <= 0xAA5) pc=... lr=... sp=...', then 'runner: guest requested reboot', and the front end prints 'runner: exited (status 0x200); returning to selector'. That is a guest-requested software reset (watchdog class), not a launcher timeout, a display arbitration loss or an input sentinel. The open subproblem is why the Songs list build takes the reset path; the other lists (YouTube Music) open normally."
+if [ -n "${session_end:-}" ]; then
+    blocker="$blocker Session end, as the guest printed it: $session_end"
+fi
 if [ -z "$v0" ] || [ -z "$v1" ] || [ -z "$v2" ]; then
     fail "volume: the guest did not report three volume readings (VOL0=${v0:-none} VOL1=${v1:-none} VOL2=${v2:-none}). Blocker: $blocker"
 fi
