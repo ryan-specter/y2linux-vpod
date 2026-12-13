@@ -253,6 +253,12 @@ static void hle_wheel_detent(struct arm_cpu *c) {
     int32_t sign = delta > 0 ? 1 : delta < 0 ? -1 : 0;
     int32_t moves = 0;
     int mult = 1;
+    /* The OS's scroll step takes a positive move count as a downward move.
+     * The raw ring position rises on a clockwise turn. The sign that reaches
+     * this hook is the converted delta; returning sign made a clockwise turn
+     * move the selection down on the player (runner 8b46), while -sign moved
+     * it up. This is separate from the pad's absolute orientation: the pad map
+     * is already clockwise, and a game reads its touch position unchanged. */
 
     if (sign && last_sign && sign != last_sign) {
         pending = 0;                               /* a reversal drops the tail */
@@ -284,13 +290,13 @@ static void hle_wheel_detent(struct arm_cpu *c) {
          * calls each packet already makes, so no detent is lost and a spin
          * still drains at the accelerated rate. */
         int32_t want = base * mult;
-        moves = sign;
-        pending += want - moves;
+        moves = sign;                              /* clockwise turns move down */
+        pending += want - sign;                    /* the tail stays in input counts */
         if (pending > 6) pending = 6;
         if (pending < -6) pending = -6;
     } else if (!delta && pending) {
         moves = pending > 0 ? 1 : -1;              /* drain one per guest call */
-        pending -= moves;
+        pending -= pending > 0 ? 1 : -1;
     }
     mach_mem_write(obj + 12, 4, 1);                /* factor 1: this hook did the curve */
     mach_mem_write(obj + 16, 4, (uint32_t)delta);  /* last delta: the OS's reversal test */
