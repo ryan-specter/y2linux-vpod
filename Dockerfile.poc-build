@@ -1,0 +1,10 @@
+FROM debian:bookworm
+ENV PODIUM_IN_CONTAINER=1
+RUN dpkg --add-architecture armhf && \
+    apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+COPY firmware/runner /src/firmware/runner
+COPY tools /src/tools
+COPY firmware/poc /src/firmware/poc
+WORKDIR /src
+RUN sh tools/build-poc.sh
