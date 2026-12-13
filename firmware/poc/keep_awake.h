@@ -23,7 +23,7 @@
  * capture session never finds a sleeping guest. It is a file, not an env
  * var, so it applies to an already-running front end at the next period. */
 #define KEEP_AWAKE_FORCE "/data/podium/keep-awake"
-#define KEEP_AWAKE_S 8
+#define KEEP_AWAKE_S 20
 
 /* How the unit reaches the world. The front end passes the real functions; the
  * test passes counters. `flag_present` is asked once per due period, so the
