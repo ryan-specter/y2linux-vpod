@@ -19,13 +19,20 @@
 #define PODIUM_KEEP_AWAKE_H
 
 #define KEEP_AWAKE_FLAG "/data/podium/flags/manual/keep_awake_usb"
-#define KEEP_AWAKE_S 20
+/* Debug/testing override: this file forces the nudges on battery too, so a
+ * capture session never finds a sleeping guest. It is a file, not an env
+ * var, so it applies to an already-running front end at the next period. */
+#define KEEP_AWAKE_FORCE "/data/podium/keep-awake"
+#define KEEP_AWAKE_S 8
 
 /* How the unit reaches the world. The front end passes the real functions; the
  * test passes counters. `flag_present` is asked once per due period, so the
  * setting applies without a restart. */
 struct keep_awake_io {
     int (*flag_present)(void);      /* 1 when KEEP_AWAKE_FLAG exists */
+    /* Optional: 1 when KEEP_AWAKE_FORCE exists. Then the power condition is
+     * skipped for test sessions; NULL means never forced. */
+    int (*force_present)(void);
     void (*key)(char ch);           /* one wheel byte to the guest, as a hand does */
     /* When a person last pressed a key or turned the wheel, in the same clock
      * as now_s (0: never). Optional: NULL means "no input to account for". */

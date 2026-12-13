@@ -16,6 +16,8 @@ static char g_sent[256];
 static int g_n;
 
 static int flag_present(void) { return g_flag; }
+static int g_force;                     /* the testing override file is present */
+static int force_present(void) { return g_force; }
 static long g_last_input;               /* fake time of the last key a person pressed */
 static long last_input_s(void) { return g_last_input; }
 static void key(char ch)
@@ -35,7 +37,7 @@ static void expect_nudge(const char *where)
 
 int main(void)
 {
-    const struct keep_awake_io io = { flag_present, key, NULL };   /* no input recorded */
+    const struct keep_awake_io io = { flag_present, NULL, key, NULL };   /* no input recorded */
     long next = 0;
 
     /* 1. Cable power, setting on, guest running: exactly one nudge, and the
@@ -103,7 +105,7 @@ int main(void)
     /* 10. A person's input inside the period suppresses the nudge; once they
      * have been idle for a whole period it resumes. */
     {
-        const struct keep_awake_io io2 = { flag_present, key, last_input_s };
+        const struct keep_awake_io io2 = { flag_present, NULL, key, last_input_s };
         g_n = 0;
         next = 0;
         g_last_input = 995;
@@ -115,7 +117,31 @@ int main(void)
         g_last_input = 0;
     }
 
-    printf("keep-awake: PASS (one 'e','q' nudge per %d s, only on a cable with a running guest and no recent input)\n",
+    /* 11. The testing override sends on battery too, but still respects a
+     * person's recent input and still needs a running guest. */
+    {
+        const struct keep_awake_io io3 = { flag_present, force_present, key, last_input_s };
+        g_flag = 1;
+        g_force = 1;
+        g_n = 0;
+        next = 0;
+        g_last_input = 0;
+        assert(keep_awake_tick(&io3, 'u', 1, 100, &next) == 1);
+        expect_nudge("forced on battery");
+        g_n = 0;
+        assert(keep_awake_tick(&io3, 'u', 0, 100 + KEEP_AWAKE_S, &next) == 0);
+        assert(g_n == 0);
+        g_last_input = 100 + 2 * KEEP_AWAKE_S - 1;
+        assert(keep_awake_tick(&io3, 'u', 1, 100 + 2 * KEEP_AWAKE_S, &next) == 0);
+        assert(g_n == 0);
+        g_last_input = 0;
+        g_force = 0;
+        g_n = 0;
+        assert(keep_awake_tick(&io3, 'u', 1, 100 + 3 * KEEP_AWAKE_S, &next) == 0);
+        assert(g_n == 0);
+    }
+
+    printf("keep-awake: PASS (one 'e','q' nudge per %d s, only on a cable with a running guest and no recent input; forced override works on battery)\n",
            KEEP_AWAKE_S);
     return 0;
 }
