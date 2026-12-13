@@ -525,6 +525,7 @@ struct runtime {
     int visible_seen;
     int visible_frames;      /* consecutive frames with content */
     time_t first_frame_at;   /* when the guest first presented anything */
+    long long last_frame_ms; /* monotonic time of the last frame read */
     int blank_logged;        /* the suppression line is written once */
     pid_t audio_pid;        /* the ALSA sink process, or 0 when there is none */
     int audio_read_fd;      /* the read end of the guest's PCM pipe, kept for re-routing */
@@ -1525,6 +1526,7 @@ static int bt_mac(char *out, size_t size)
  * passed. Routing is applied before volume so the new pin gets its own
  * ceiling. */
 static int guest_screen_off(void);
+static int keep_awake_forced(void);
 
 static char hal_route_now(void)
 {
@@ -1578,7 +1580,15 @@ static void hal_poll(struct runtime *runtime)
     }
     /* Some guests time the display out without a backlight write the front
      * end can see. The runner's exported state is then the only evidence. */
-    if (!hal.dark && !hal.wake_until_ms && guest_screen_off()) {
+    /* The testing override keeps the panel lit: the guest's own idle timer
+     * otherwise mirrors "off" here and a capture finds a frozen frame. */
+    if (keep_awake_forced() && hal.dark) {
+        hal.dark = 0;
+        hal.wake_until_ms = 0;
+        backlight_write(hal.guest_level ? hal.guest_level : 32);
+        logline("screen: keep-awake forced the panel on");
+    }
+    if (!hal.dark && !hal.wake_until_ms && !keep_awake_forced() && guest_screen_off()) {
         hal.dark = 1;
         backlight_write(0);
         logline("screen: guest display off");
@@ -2536,6 +2546,26 @@ static int keep_awake_flag_present(void)
 {
     return access(KEEP_AWAKE_FLAG, F_OK) == 0;
 }
+/* The testing override, re-checked once a second so a capture session can
+ * turn it on and off without a restart. While it is on, the nudges run on
+ * battery too and the guest's display-off request is not mirrored to the
+ * panel, so a capture never finds a dark or sleeping screen. */
+static int keep_awake_forced(void)
+{
+    static long long next_ms;
+    static int on;
+    long long now = now_ms();
+
+    if (now >= next_ms) {
+        next_ms = now + 1000;
+        on = access(KEEP_AWAKE_FORCE, F_OK) == 0 || getenv("PODIUM_KEEP_AWAKE") != NULL;
+    }
+    return on;
+}
+static int keep_awake_force_present(void)
+{
+    return keep_awake_forced();
+}
 static void keep_awake_key(char ch)
 {
     if (g_keep_awake_rt)
@@ -2543,8 +2573,8 @@ static void keep_awake_key(char ch)
 }
 static void keep_awake_poll(struct runtime *runtime, char power_state, long *next)
 {
-    static const struct keep_awake_io io = { keep_awake_flag_present, keep_awake_key,
-                                             keep_awake_last_input };
+    static const struct keep_awake_io io = { keep_awake_flag_present, keep_awake_force_present,
+                                             keep_awake_key, keep_awake_last_input };
 
     g_keep_awake_rt = runtime;
     keep_awake_tick(&io, power_state, runtime->started, (long)time(NULL), next);
@@ -2766,6 +2796,7 @@ static int fifo_message(struct panel *panel, struct surface *surface,
         }
     }
     runtime->frame_seen = 1;
+    runtime->last_frame_ms = now_ms();
     if (!runtime->first_frame_at)
         runtime->first_frame_at = time(NULL);
     /* A guest in its boot path can present entirely black frames before it
@@ -3758,6 +3789,12 @@ static int runner_exit_early(struct runtime *runtime)
 #define RUNNER_STATUS_LOG "/data/podium/run/runner.log"
 #define SPIN_IRQ_PER_S 20000u   /* about twenty times a healthy guest's rate */
 #define SPIN_SAMPLES 3          /* consecutive samples above the ceiling */
+/* Wedge watchdog: a busy core with no frame for this long is a stuck guest.
+ * A 100 Hz clock gives 200 ticks per 2 s period at a full core. */
+#define WEDGE_PERIOD_S 2
+#define WEDGE_CPU_TICKS 150u
+#define WEDGE_IDLE_S 10
+#define WEDGE_SAMPLES 3
 #define SPIN_PERIOD_S 2         /* the runner writes a status line this often
                                  * (STATUS_PERIOD_US in cpu.c); sampling it
                                  * faster would divide one period's change by
@@ -3767,6 +3804,36 @@ static int runner_exit_early(struct runtime *runtime)
 /* The guest's cumulative interrupt count from the last status line, or 0 when
  * the log is missing or has no status line yet. Inputs: none. Side effects:
  * opens and reads the tail of the runtime log. */
+/* CPU ticks (utime + stime) of a process, from /proc/<pid>/stat. 0 when the
+ * process or the file is gone. Fields after the comm in parentheses: state is
+ * 3, utime 14 and stime 15. */
+static unsigned long long proc_cpu_ticks(pid_t pid)
+{
+    char path[64], buf[1024];
+    snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0)
+        return 0;
+    buf[n] = 0;
+    char *p = strrchr(buf, ')');
+    if (!p)
+        return 0;
+    int field = 2;
+    unsigned long long utime = 0, stime = 0;
+    for (char *tok = strtok(p + 1, " "); tok; tok = strtok(NULL, " "))
+        if (++field == 14)
+            utime = strtoull(tok, NULL, 10);
+        else if (field == 15) {
+            stime = strtoull(tok, NULL, 10);
+            break;
+        }
+    return utime + stime;
+}
+
 static unsigned long long runner_irq_total(void)
 {
     char buf[SPIN_TAIL_BYTES + 1];
@@ -4349,6 +4416,79 @@ int main(int argc, char **argv)
                     splash_render(&panel, spin_heading,
                                   "Its CPU was spinning; the guest was stopped",
                                   "Restart the guest to continue", -1);
+                }
+            }
+        }
+
+        /* A guest that holds a full core busy and has not presented a frame
+         * for WEDGE_IDLE_S seconds is not drawing: it is stuck (the wheel
+         * direction run met one: pc on the paravirtual stub page with the IRQ
+         * mask on, so the spin detector below cannot see it because the
+         * interrupt rate is flat). A frozen panel reads as a slow animation,
+         * so restart the guest instead of leaving it there. */
+        if (guest_running && runtime.frame_seen) {
+            static pid_t wedge_pid;
+            static time_t wedge_at, wedge_window;
+            static unsigned long long wedge_cpu;
+            static int wedge_hits, wedge_restarts;
+            time_t wedge_now = time(NULL);
+            if (wedge_pid != runtime.pid) {   /* a new guest starts clean */
+                wedge_pid = runtime.pid;
+                wedge_at = wedge_now;
+                wedge_cpu = proc_cpu_ticks(runtime.pid);
+                wedge_hits = 0;
+            } else if (wedge_now - wedge_at >= WEDGE_PERIOD_S) {
+                unsigned long long cpu = proc_cpu_ticks(runtime.pid);
+                unsigned long long delta = cpu >= wedge_cpu ? cpu - wedge_cpu : 0;
+                int idle_ms = runtime.last_frame_ms
+                    ? (int)(now_ms() - runtime.last_frame_ms) : 0;
+                wedge_at = wedge_now;
+                wedge_cpu = cpu;
+                if (delta >= WEDGE_CPU_TICKS && idle_ms >= WEDGE_IDLE_S * 1000)
+                    wedge_hits++;
+                else
+                    wedge_hits = 0;
+                if (wedge_hits >= WEDGE_SAMPLES) {
+                    if (wedge_window == 0 || wedge_now - wedge_window > 600) {
+                        wedge_window = wedge_now;
+                        wedge_restarts = 0;
+                    }
+                    wedge_hits = 0;
+                    wedge_restarts++;
+                    logline("runner: no frame for %d ms while its CPU was busy (%llu ticks); "
+                            "restarting the guest (restart %d in 10 min)",
+                            idle_ms, delta, wedge_restarts);
+                    if (rename("/data/podium/run/runner.log",
+                               "/data/podium/run/runner-wedge.log") == 0)
+                        logline("runner: its log is kept as /data/podium/run/runner-wedge.log");
+                    if (wedge_restarts > 3) {
+                        runner_stop(&runtime);
+                        guest_running = 0;
+                        char wedge_heading[64];
+                        snprintf(wedge_heading, sizeof(wedge_heading), "%s kept stalling", g_os_name);
+                        splash_render(&panel, wedge_heading,
+                                      "See runner-wedge.log; the guest was stopped",
+                                      "Hold Menu or Power to return", -1);
+                    } else {
+                        clear_runner_snapshots(runtime.tmp);
+                        runner_stop(&runtime);
+                        runtime.frame_seen = 0;
+                        runtime.visible_seen = 0;
+                        runtime.visible_frames = 0;
+                        runtime.first_frame_at = 0;
+                        runtime.last_frame_ms = 0;
+                        runtime.blank_logged = 0;
+                        snprintf(boot_heading, sizeof(boot_heading), "Restarting %s", g_os_name);
+                        splash_render(&panel, boot_heading, "Its screen stopped answering",
+                                      "Hold Menu to return to Iridium", 0);
+                        if (runner_start(&runtime) == 0) {
+                            guest_running = 1;
+                            guest_started = time(NULL);
+                        } else {
+                            stop_requested = 1;
+                        }
+                    }
+                    continue;
                 }
             }
         }

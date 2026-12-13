@@ -9,8 +9,10 @@ int keep_awake_tick(const struct keep_awake_io *io, char power_state,
         return 0;
     *next_s = now_s + KEEP_AWAKE_S;
     /* 'c' is charging and 'f' is powered with the battery full: both mean a
-     * cable. Anything else is the battery, and the setting does not apply. */
-    if (power_state != 'c' && power_state != 'f')
+     * cable. Anything else is the battery, and the setting does not apply
+     * unless the testing override asked for it. */
+    int forced = io->force_present && io->force_present();
+    if (!forced && power_state != 'c' && power_state != 'f')
         return 0;
     if (!guest_running)
         return 0;
