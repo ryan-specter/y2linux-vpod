@@ -60,20 +60,63 @@ no settle) because its driver reads one count per detent.
 `SetVolume` is `0x08155d00` (level in r1, capped at 168 when the limit applies,
 stored at `[this+0x58]`, sent to the output setter `0x081a66c0`).
 
-**Open:** the player still has to confirm 1 detent = 1 row in Music, Settings and
-Cover Flow and a smooth volume bar. The player was offline when the model test
-passed.
+**Open:** the player still has to confirm the volume direction on a view with a
+track and the Spore character on a build with the game. The wheel-direction
+test now proves the four zones and the menu row on the player; it prints SKIP
+for the volume when the view has no track.
 
 ## The clicker (dev_i2s.c, machine.c)
 
 The click is a tick mixed into the guest's PCM (`dev_i2s.c`, `click_mix`).
-Master stays at 0 dB on the host; the guest volume is applied in software before
-the tick, so changing volume does not change the click. The tick is fixed at 30%
-of full scale on the speaker and about 3% on headphones, and it is silent on
-Bluetooth. The Classic front end sends its route (`~s`, `~h`, `~b`) and the
-runner gates the tick by that route and by the guest's Clicker mode
-(Off/Speaker/Headphones/Both), so a headphone-only or off setting does not
-click the speaker.
+The guest volume is applied in software before the tick, so changing volume
+does not change the click; on every route, Bluetooth included, the front end
+leaves the mixer at unity and the runtime does the gain. The tick is a 2.5 ms
+decaying 3 kHz click fixed at 8 of 32767 (0.024% of full scale, 6.5% of the
+earlier 123 tick) on the speaker, a Bluetooth sink and headphones alike, and
+the guest's Clicker mode (Off/Speaker/Headphones/
+Both) is the only gate. A speaker-only setting is silent in headphones, a
+headphone-only setting is silent on the speaker, and Off is silent everywhere;
+Bluetooth, being the only output in use on that route, carries the quiet tick
+for Speaker, Headphones and Both, so the output itself never changes the level.
+CLICKER=0 and CLICKER_LEVEL remain the development overrides.
+
+## The wheel as a touch surface (2026-12-12)
+
+The stock wheel driver is a spinner: a step key per detent and nothing for a
+thumb that lands and lifts in place. The Classic's games read the wheel as a
+surface, and the OS's own decoder counts a touch-down (`0x08093718`, state
++0x14) even when the ring does not move. The Y2 controller publishes its
+15-pad mask over I2C in its test mode (register 5 = 2), registers 7/8 of the
+frame it already answers at register 0; `firmware/poc/iridium-wheel-pad.h`
+reads that mask and decodes a position (30 half-pads a turn), rows (eight a
+turn, the same rate as the step keys) and a touch, and the front end sends the
+touch as `@` and a 0..119 ring position, with `&` for the lift. It does not
+also send the pad rows as `e`/`q`: the touch already carries the angle, and a
+duplicate key would double the move. The runner ("@" in `wheel_input_msg`)
+turns that into the stock touch
+packet: bit 30 plus the position, held until the lift or five seconds, so a
+game's tap is one touch-down and one lift.
+
+On the player the kernel's `apt32f-wheel` driver owns I2C address `0x51`, so a
+plain `I2C_SLAVE` is refused with EBUSY; the source uses `I2C_SLAVE_FORCE` and
+reads `0xaa 0x55 ...` from register 0 (`i2cget -y -f 0 0x51 0` returns `0xaa`).
+The chip also sleeps when the ring is idle and the kernel wakes it on the touch
+interrupt, so opening the bus is not proof that frames will arrive: the front
+end logs `pad source open` at start and `pad source live` on the first frame,
+and keeps the step keys in charge until then (and again after 3 s without a
+frame). Pad events wait for the guest's first frame plus two seconds, the same
+boot guard the step keys use.
+
+Unconfirmed on the player: whether the stock firmware keeps its step keys in
+test mode (the front end drops them only while the pad source is live, so the
+answer cannot cause double input once frames arrive), and the absolute origin
+of the 0..119 ring position. The measured pad zones put the top at 0, the Next (right) side at 28, the Play
+(bottom) at 60 and the Previous (left) at 92. The runner sends the position
+unchanged and scales it to the guest's 96-count ring (raw 22, 73, 0 and 48).
+`test-wheel-direction.sh` drives each zone through the real front end and
+asserts those guest values, the menu row, and the volume when a track is
+present. If a game reads the wrong side, this offset is the thing to check
+first.
 
 The `clicker-route` HLE hook at file offset `0x51594` reports the guest's own
 routing when a firmware calls it; bare firmware still gets the host route. The
@@ -82,5 +125,7 @@ the click source.
 
 ## Not verified
 
-None of this was run on the player: the owner turned its Wi-Fi off on
-2026-12-12 at about 20:41 to stop remote control.
+The wheel-direction test ran on the player on 2026-12-13: Next 28/22, Previous
+92/73, Menu 0/0, Play 60/48, and the Music row moved down. The volume from the
+wheel and the Spore character are still unproven: the test image has no music
+track and no Spore Origins.

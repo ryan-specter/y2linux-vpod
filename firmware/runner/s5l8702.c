@@ -34,6 +34,12 @@
 #include "pv.h"
 #include "rb_root.h"
 
+#ifdef S5L8702_TEST_AAC
+/* The host unit test links this file without the device state or front end. */
+int g_dev_replay;
+void frameout_event(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
+#endif
+
 #include <ctype.h>
 #include <math.h>
 #include <errno.h>
@@ -310,6 +316,8 @@ static struct {
     uint64_t last_compose_us;
     uint64_t presents;
     uint32_t lcd_frgo_count;
+    uint32_t composed_frgo;      /* lcd_frgo_count at the last real compose */
+    int      disp_dirty;         /* a DISP register changed since the last compose */
 
     /* PL080 DMAC0/1 (8 channels each) + I2S0 (0x3CA00000) */
     struct pl080_ch dmac[2][8];
@@ -1776,8 +1784,30 @@ static inline uint16_t disp_blend_rgb565(uint16_t dp, uint32_t sr5, uint32_t sg6
 }
 
 /* Fill composed[] (PANEL_W * PANEL_H RGB565 pixels, even count) with the
- * 24-bit RGB background colour programmed in DISP+0x024. */
+ * 24-bit RGB background colour programmed in DISP+0x024.
+ *
+ * The retail OS programs white (0x00FFFFFF) and relies on its background
+ * bitmap to cover it. While that bitmap loads, the white shows through as a
+ * flash. The stock backdrop is the Classic dark blue-grey gradient, so use it
+ * in place of white; any other programmed colour is honoured as written. */
 static void disp_fill_bg(uint16_t *composed, uint32_t bg24) {
+    if (bg24 == 0x00ffffffu) {
+        static const int top[3] = { 0x28, 0x2c, 0x30 };  /* #282c30 */
+        static const int bottom[3] = { 0x0a, 0x0b, 0x0c }; /* #0a0b0c */
+        for (int y = 0; y < (int)PANEL_H; y++) {
+            uint32_t t = (uint32_t)y * 255u / (PANEL_H - 1u);
+            uint32_t c[3];
+            for (int i = 0; i < 3; i++)
+                c[i] = (uint32_t)((top[i] * (255u - t) + bottom[i] * t + 127u) / 255u);
+            uint16_t px = (uint16_t)(((c[0] & 0xf8u) << 8) |
+                                     ((c[1] & 0xfcu) << 3) |
+                                     (c[2] >> 3));
+            uint16_t *row = composed + (uint32_t)y * PANEL_W;
+            for (uint32_t x = 0; x < PANEL_W; x++)
+                row[x] = px;
+        }
+        return;
+    }
     uint16_t bg565 = (uint16_t)((((bg24 >> 16) & 0xf8u) << 8) |
                                 (((bg24 >> 8) & 0xfcu) << 3) |
                                 ((bg24 & 0xf8u) >> 3));
@@ -2109,6 +2139,7 @@ static void disp_compose(uint64_t now_us) {
      * on the player (TICK_PROF). */
     if (now_us - s5l.last_compose_us < 16000ull) return;
     s5l.last_compose_us = now_us;
+    s5l.disp_dirty = 0;
 
     /* Hardware Z-order permutation table selected by DISP+0x0D4[2:0] (6 valid entries).
      * Each entry orders groups back-to-front: 0 = UI0 (0x058), 1 = UI1..4 (0x070..0x0B8),
@@ -2135,10 +2166,13 @@ static void disp_compose(uint64_t now_us) {
             break;
         }
     }
-    if (!any_valid) return;
+    if (!any_valid) {
+        s5l.composed_frgo = s5l.lcd_frgo_count;   /* nothing to draw */
+        return;
+    }
 
-    /* Initialise canvas with the hardware RGB24 background (e.g. 0x00FFFFFF white)
-     * rather than black, preventing dark backdrop flicker behind animating icons. */
+    /* Initialise canvas with the hardware RGB24 background, or the Classic
+     * backdrop when the OS asks for white. See disp_fill_bg(). */
     disp_fill_bg(composed, s5l.disp_reg[0x024 / 4]);
 
     uint32_t order_idx = s5l.disp_reg[0x0D4 / 4] & 7u;
@@ -2199,6 +2233,7 @@ static void disp_compose(uint64_t now_us) {
         memcpy(s5l.fb, composed, sizeof composed);
         s5l.fb_dirty = 1;
     }
+    s5l.composed_frgo = s5l.lcd_frgo_count;
 }
 
 static void lcd_push_pixel16(uint16_t px) {
@@ -2599,17 +2634,24 @@ void s5l8702_frame_poll(uint64_t now_us) {
     static int polls;
     /* The present gate below only moves last_present_us when the composed
      * frame differs, so on a still screen it stays open. disp_compose() itself
-     * now refuses a second compose within one 16 ms panel frame, whichever
-     * caller asks. Measured with TICK_PROF on the player: a still Classic screen
-     * fell from about 1.03 s of every 2 s of host CPU to 0.23-0.39 s (0.39 s
-     * while the menu animates). */
+     * refuses a second compose within one 16 ms panel frame, whichever caller
+     * asks. Measured with TICK_PROF on the player: a still Classic screen fell
+     * from about 1.03 s of every 2 s of host CPU to 0.23-0.39 s (0.39 s while
+     * the menu animates).
+     *
+     * The poll now composes only when the guest flipped a layer since the last
+     * real compose, or every 100 ms for an animation that changes a layer in
+     * place. A still screen owns neither, so it does no fill, blend or compare
+     * at all. */
     if (s5l.trace && polls < 12) {
         polls++;
         fprintf(stderr, "frame_poll: now=%llu last=%llu dirty=%d presents=%llu\n",
                 (unsigned long long)now_us, (unsigned long long)s5l.last_present_us,
                 s5l.fb_dirty, (unsigned long long)s5l.presents);
     }
-    if (now_us - s5l.last_present_us >= 16000ull) {
+    int redraw = s5l.disp_dirty || s5l.lcd_frgo_count != s5l.composed_frgo;
+    if ((redraw || now_us - s5l.last_compose_us >= 100000ull) &&
+        now_us - s5l.last_present_us >= 16000ull) {
         disp_compose(now_us);
         if (s5l.fb_dirty) {
             s5l.fb_dirty = 0;
@@ -3040,13 +3082,22 @@ static void wheel_try_release(uint64_t now) {
     wheel_sync_buttons();
 }
 
+static void wheel_touch_at(unsigned pos);
+static void wheel_wake_standby(void);
+
 /* Parse the front end's control frames: a 5-byte battery frame
- * ("%NNNu"/"%NNNc"/"%NNNf") or "~" and one output route letter ('s'
- * speaker, 'h' headphones, 'b' Bluetooth). */
+ * ("%NNNu"/"%NNNc"/"%NNNf"), "~" and one output route letter ('s'
+ * speaker, 'h' headphones, 'b' Bluetooth), or "@" and one ring position
+ * (0..119 a turn) for a finger resting on the wheel. */
 static int wheel_input_msg(char c) {
     if (!s5l.msg_n) {
-        if (c != '%' && c != '~') return 0;
+        if (c != '%' && c != '~' && c != '@') return 0;
         s5l.msg[s5l.msg_n++] = c;
+        return 1;
+    }
+    if (s5l.msg[0] == '@') {
+        s5l.msg_n = 0;
+        wheel_touch_at((unsigned)(unsigned char)c);
         return 1;
     }
     if (s5l.msg[0] == '~') {
@@ -3067,6 +3118,57 @@ static int wheel_input_msg(char c) {
         pmu_update_battery();
     }
     return 1;
+}
+
+/* A finger resting on the wheel, from the front end's pad source: one packet
+ * with the touch bit and the ring position it reports. The stock wheel sends
+ * this on every packet while a thumb is down, even when it does not move, and
+ * a game that asks for a tap reads the touch bit and the position from its
+ * poll. The position is 0..119 a turn, the same scale as the wire scan.
+ *
+ * The touch is held until the front end's lift ('&'), or five seconds if the
+ * front end stops: a touch that never lifts would keep the guest thinking a
+ * finger is down. Nothing is sent while the packet ring is full; a tap is not
+ * worth losing a queued press over. */
+static void wheel_touch_at(unsigned pos) {
+    if (wheel_unread() >= 15) return;
+    /* The front end's message is 0..119 clockwise from 12 o'clock; the
+     * guest's raw ring count is 0..95 clockwise from the same point
+     * (InputWheel_ConvertPosition, 0x080a7bec). Scale once here and put the
+     * scaled count in the packet: wheel_pkt_val() sends wheel_scan, so
+     * leaving it at 0..119 made a finger at the top read as another zone and
+     * reversed the scroll. */
+    unsigned raw = (pos % 120u) * 96u / 120u;
+    if (wheel_trace_on()) {
+        fprintf(stderr, "wheel: touch wire %u raw %u\n", pos % 120u, raw);
+        fflush(stderr);   /* the check reads the trace while the runner runs */
+    }
+    s5l.wheel_touching = 1;
+    s5l.wheel_move = 0;
+    s5l.wheel_queue = 0;
+    s5l.wheel_scan = raw;
+    s5l.wheel_pos = (int)raw;
+    s5l.wheel_quiet_until_us = wheel_host_us() + 5000000ull;
+    s5l.wheel_next_us = wheel_host_us() + 5000000ull;
+    wheel_emit(wheel_pkt_val());
+    wheel_wake_standby();
+}
+
+/* The front end's finger left the ring: send the lift packet now, so a tap is
+ * one touch-down and one lift, as on the stock wheel. */
+static void wheel_touch_lift(void) {
+    if (!s5l.wheel_touching) return;
+    if (wheel_trace_on()) {
+        fprintf(stderr, "wheel: touch lift\n");
+        fflush(stderr);
+    }
+    s5l.wheel_touching = 0;
+    s5l.wheel_move = 0;
+    s5l.wheel_queue = 0;
+    s5l.wheel_quiet_until_us = 0;
+    s5l.wheel_next_us = wheel_host_us() + s5l.wheel_cfg_lift_us;
+    s5l.wheel_host_gate_us = wheel_host_us() + s5l.wheel_cfg_lift_us;
+    wheel_emit(wheel_pkt_val());
 }
 
 /* Begin one discrete wheel gesture: emit stationary touch anchor first and
@@ -3123,6 +3225,10 @@ void s5l8702_wheel_key(char ch) {
     uint32_t hbit = wheel_hold_bit(ch, &rel);
 
     if (wheel_input_msg(ch)) return;
+    if (ch == '&') {
+        wheel_touch_lift();
+        return;
+    }
     /* A deliberate button press takes priority over a wheel gesture. If the
      * touch sensor is still latched (or a detent is queued), wheel_sync_buttons
      * waits for a lift that may never come, which made Select do nothing until
@@ -4930,6 +5036,7 @@ static struct {
     mp3dec_t mp3;
     unsigned wr;                  /* next output slot since the program started */
     int warned;                   /* the "no decoder" line was printed */
+    int primed;                   /* the "AAC priming" line was printed */
     uint8_t in[8192 + 4];         /* one frame plus a copy of its header */
     mp3d_sample_t pcm[MINIMP3_MAX_SAMPLES_PER_FRAME];
 } dsp;
@@ -4956,6 +5063,7 @@ static void dsp_start(void) {
     aac_reset();
     dsp.wr = 0;
     dsp.warned = 0;               /* one "no decoder" line per program, not per process */
+    dsp.primed = 0;
     dsp_put16(DSP_RING + 2u, DSP_SLOTS);
     dsp_put16(DSP_RING + 4u, DSP_STRIDE);
     for (unsigned i = 0; i < DSP_SLOTS; i++) {
@@ -4992,7 +5100,6 @@ typedef struct {
 } aac_info;
 extern aac_handle NeAACDecOpen(void);
 extern char NeAACDecInit2(aac_handle, unsigned char *, unsigned long, unsigned long *, unsigned char *);
-extern void NeAACDecPostSeekReset(aac_handle, long);
 extern void *NeAACDecDecode(aac_handle, aac_info *, unsigned char *, unsigned long);
 static aac_handle g_aac;
 static unsigned g_aac_rate;
@@ -5022,15 +5129,17 @@ static unsigned aac_asc(unsigned rate, unsigned char *asc) {
 }
 
 static void aac_reset(void) {
-    if (g_aac && g_aac_ready) NeAACDecPostSeekReset(g_aac, 0);
     g_aac_ready = 0;
     g_aac_logged = 0;
     g_aac_rate = 0;
 }
 
-static unsigned aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
-                           unsigned max, int *channels) {
+/* Returns frames written, 0 for a job that is not AAC, or -1 for a valid AAC
+ * frame with no output yet (the first frame of a stream). */
+static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
+                      unsigned max, int *channels) {
     unsigned rate = s5l.i2s_bytes_per_sec / 4u;
+    if (!n) return 0;
     if (rate < 8000u || rate > 96000u) rate = 44100u;
     if (!g_aac) g_aac = NeAACDecOpen();
     if (!g_aac) return 0;
@@ -5039,7 +5148,11 @@ static unsigned aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
         unsigned long sr = 0;
         unsigned char ch = 0;
         aac_asc(rate, asc);
-        if (NeAACDecInit2(g_aac, asc, 2u, &sr, &ch) != 0) return 0;
+        if (NeAACDecInit2(g_aac, asc, 2u, &sr, &ch) != 0) {
+            if (!dsp.primed++) fprintf(stderr, "dsp: AAC init2 failed at %u Hz, %u bytes (%02x %02x)\n",
+                                       rate, n, n ? in[0] : 0u, n > 1u ? in[1] : 0u);
+            return 0;
+        }
         g_aac_rate = rate;
         g_aac_ready = 1;
     }
@@ -5049,11 +5162,11 @@ static unsigned aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
     /* FAAD reports a frame warning in error while still returning full PCM
      * (error 2 on this AAC-LC stream); only a missing output or zero samples
      * means there is nothing to play. */
-    if (!out || !info.i.samples) return 0;
+    if (!out || !info.i.samples) return -1;
     int ch = info.i.channels ? info.i.channels : 2;
     unsigned frames = (unsigned)(info.i.samples / (unsigned)ch);
     if (frames > max) frames = max;
-    if (!frames) return 0;
+    if (!frames) return -1;
     memcpy(pcm, out, (size_t)frames * (size_t)ch * sizeof *pcm);
     if (!g_aac_logged) {
         g_aac_logged = 1;
@@ -5061,12 +5174,30 @@ static unsigned aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
                 frames, ch, info.i.samplerate);
     }
     *channels = ch;
-    return frames;
+    return (int)frames;
+}
+#elif defined(S5L8702_TEST_AAC)
+/* Host test seam: dispatch and slot accounting only; the real FAAD decoder is
+ * the ARM object build above. */
+static int aac_first = 1;
+static void aac_reset(void) { aac_first = 1; }
+static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
+                      unsigned max, int *channels) {
+    (void)in;
+    if (!n) return 0;
+    if (aac_first) { aac_first = 0; return -1; }
+    unsigned frames = max < 64u ? max : 64u;
+    for (unsigned i = 0; i < frames; i++) {
+        pcm[2u * i] = 0x1234;
+        pcm[2u * i + 1u] = 0x1234;
+    }
+    *channels = 2;
+    return (int)frames;
 }
 #else
 static void aac_reset(void) { }
-static unsigned aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
-                           unsigned max, int *channels) {
+static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
+                      unsigned max, int *channels) {
     (void)in; (void)n; (void)pcm; (void)max; (void)channels;
     return 0;
 }
@@ -5090,11 +5221,21 @@ static unsigned dsp_job(uint32_t posted) {
     unsigned got;
     int ch = 2;
     if (!want) {
-        got = aac_decode(dsp.in, n, (int16_t *)dsp.pcm, DSP_STRIDE / 2u, &ch);
-        if (!got) {
+        int aac = aac_decode(dsp.in, n, (int16_t *)dsp.pcm, DSP_STRIDE / 2u, &ch);
+        if (aac < 0) {
+            /* The first frame of an AAC stream primes FAAD and decodes to no
+             * samples. Give the OS its slot so the track does not end, and
+             * keep time with one frame of silence. */
+            got = 1024;
+            ch = 2;
+            memset(dsp.pcm, 0, sizeof dsp.pcm);
+            if (!dsp.primed++) fprintf(stderr, "dsp: AAC priming -> silent slot\n");
+        } else if (!aac) {
             if (!dsp.warned++) fprintf(stderr, "dsp: a %u-byte job is not an MPEG or AAC frame (%02x %02x); no output\n",
                                        n, n ? dsp.in[0] : 0u, n > 1u ? dsp.in[1] : 0u);
             return 0;
+        } else {
+            got = (unsigned)aac;
         }
     } else {
         /* The decoder accepts a frame only when the next frame's header follows it,
@@ -5182,7 +5323,10 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
     if (a - LCD_BASE < LCD_SIZE)     { lcd_write(a - LCD_BASE, val, orig_size); return 0; }
     if (a - DISP_BASE < DISP_SIZE) {
         uint32_t o = (a - DISP_BASE) / 4u;
-        if (o < sizeof s5l.disp_reg / 4u) s5l.disp_reg[o] = val;
+        if (o < sizeof s5l.disp_reg / 4u) {
+            s5l.disp_reg[o] = val;
+            s5l.disp_dirty = 1;   /* compose on the next panel frame */
+        }
         return 0;
     }
     if (a - LCD_WIN_BASE < LCD_WIN_SIZE) return 0;
@@ -5258,6 +5402,18 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
              * path runs the codec at 48 kHz with an 8 MHz MCLK, so CLKCTL2
              * names the real rate and stays authoritative once written. */
             uint32_t fs = val >= 200u ? 12000000u / val : 44100u;
+            /* Integer division gives 44117 for the 44.1 kHz divider (12 MHz /
+             * 272), but the codec runs at the table rate. A nonstandard rate
+             * makes ALSA's plug layer resample every period, so snap to the
+             * nearest standard rate within 1%. */
+            static const uint32_t std_rates[] = { 8000u, 11025u, 12000u, 16000u,
+                                                  22050u, 24000u, 32000u, 44100u,
+                                                  48000u, 96000u };
+            for (unsigned i = 0; i < sizeof std_rates / sizeof std_rates[0]; i++)
+                if (fs * 100u >= std_rates[i] * 99u && fs * 100u <= std_rates[i] * 101u) {
+                    fs = std_rates[i];
+                    break;
+                }
             if (fs >= 8000u && fs <= 96000u) {
                 s5l.i2s_bytes_per_sec = fs * 4u;
                 frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, fs);
@@ -5678,8 +5834,18 @@ int32_t s5l8702_radio_data(uint32_t block_addr) {
     case 26:
         return yt_download_async(req, reply_ptr, reply_cap);
     case 27: cmd = "search"; timeout_ms = 20000; goto youtube;
+    case 28:
+        /* The guest has no wheel keyboard for a WPA key: open Iridium's own
+         * Wi-Fi page, which types the key and joins the network. */
+        if (!g_dev_replay) frameout_event(FRAMEOUT_EVENT_RADIO, 2);
+        s5l8702_mem_write(reply_ptr, 1, 0);
+        return 0;
     default: return -2;
     }
+    /* Every radio operation above runs podium-radio-ctl; only the YouTube
+     * cases jump to the other tool. Without this the switch fell through and
+     * sent bt-state to iridium-youtube-ctl, which has no such verb. */
+    goto run;
 
 youtube:
     tool_env = "VPOD_YOUTUBE_CTL";
@@ -5705,15 +5871,13 @@ youtube:
     }
 run:
     rc = run_radio_ctl(tool_env, tool, argv, out, sizeof out, timeout_ms, input);
-    if (rc != 0) {
-        s5l8702_mem_write(reply_ptr, 1, 0);
-        return rc;
-    }
+    /* Copy the tool's own lines even on a failure: its "error\t..." line is
+     * the only explanation the guest can show. */
     size_t n = strlen(out);
     if (n >= reply_cap) n = reply_cap - 1u;
     for (size_t i = 0; i < n; i++) s5l8702_mem_write(reply_ptr + (uint32_t)i, 1, (uint8_t)out[i]);
     s5l8702_mem_write(reply_ptr + (uint32_t)n, 1, 0);
-    return 0;
+    return rc == 0 ? 0 : rc;
 }
 
 /* The panic site's contract, checked instead of remembered. The photographed

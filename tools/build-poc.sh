@@ -174,4 +174,12 @@ else
     echo "build-poc: warning: no sysroot at $SYSROOT; existing podium-emulator and podium-wireless left untouched" >&2
 fi
 
+# The wheel-direction check drives the real pad path from a file and checks
+# the boot splash. They are test helpers, not shipped programs, but the same
+# cross compiler builds them.
+build "$root/firmware/poc/tests/fbready.c" "$root/firmware/.cache/poc/fbready"
+echo "build-poc: firmware/.cache/poc/wheel-shim.so"
+"$CC" $ARCH -shared -fPIC -O2 -o "$root/firmware/.cache/poc/wheel-shim.so" \
+    "$root/firmware/poc/tests/wheel-shim.c" -ldl || die "the wheel shim failed to build"
+
 echo "build-poc: done"

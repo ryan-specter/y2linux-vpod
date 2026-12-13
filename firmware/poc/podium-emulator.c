@@ -62,6 +62,7 @@
 #include "iridium-brightness.h"
 #include "iridium-click.h"
 #include "iridium-inputs.h"
+#include "iridium-wheel-pad.h"
 #include "keep_awake.h"
 #include "iridium-gpu.h"
 #include "iridium-overlay.h"
@@ -1310,15 +1311,16 @@ static struct {
     long long volume_at_ms;  /* when Master was last written */
     unsigned bl_pending;     /* a rising level waiting to settle, 0 if none */
     long long bl_since_ms;   /* when that level arrived */
-} hal = { 0, 0, 0, 32, 0, 0, 1, 0, 1, 0, 0, 0 };
+    int guest_lit;           /* the guest has asked for a lit panel once */
+} hal = { 0, 0, 0, 32, 0, 0, 1, 0, 1, 0, 0, 0, 0 };
 
 /* The ALSA PCM the sink plays to now (audio_route_apply keeps it current).
  * A BlueALSA route plays through a separate PCM, so the guest's volume has to
  * go to that device's mixer; card 0's Master is not in the path. */
 static char hal_sink[160];
 /* The route last sent to the runner ('~s', '~h' or '~b'). The runner puts
- * the guest volume on its own samples, so Master stays at 0 dB on the local
- * outputs and the clicker can keep its own fixed level. */
+ * the guest volume on its own samples on every route, so Master and the
+ * BlueALSA PCM stay at unity and the clicker can keep its own fixed level. */
 static char hal_route_sent;
 static void runner_key(struct runtime *runtime, char key);
 /* The guest's I2S rate, updated by FRAMEOUT_EVENT_AUDIO_RATE. 44.1 kHz is
@@ -1579,6 +1581,7 @@ static void hal_poll(struct runtime *runtime)
     if (!hal.dark && !hal.wake_until_ms && guest_screen_off()) {
         hal.dark = 1;
         backlight_write(0);
+        logline("screen: guest display off");
     }
 audio:
     if (hal.route_dirty) {
@@ -1599,22 +1602,23 @@ audio:
         hal.volume_dirty = 0;
         hal.volume_at_ms = now_ms();
         if (hal_bt_route()) {
-            /* The headset's own volume is the player's volume on this route:
-             * the codec's 0..-57 dB range is the whole AVRCP 0-127 range, and
-             * the value is absolute, so it is written only when it differs
-             * from what the headset was last given. */
-            char mac[24], value[8];
-            unsigned pct = 0;
+            /* The PCM stays at unity and the runtime applies the guest volume,
+             * exactly as it does for the speaker and the jack. The player's
+             * piezo click is mixed into that PCM after the gain, so it keeps
+             * one quiet level on a headset while the music moves; a PCM whose
+             * own volume followed the guest would scale the click too. The
+             * BlueALSA value is written once per sink (and after a failed
+             * attempt), because 100 is a constant and not the guest's level. */
+            char mac[24];
+            unsigned pct = 100;
             if (!volume_known)    /* never override a headset with a guess */
                 return;
-            if (hal.attenuation != HAL_MUTE && hal.attenuation < HAL_VOLUME_FLOOR_CDB)
-                pct = (HAL_VOLUME_FLOOR_CDB - hal.attenuation) * 100u / HAL_VOLUME_FLOOR_CDB;
             if (!bt_mac(mac, sizeof(mac))) {
                 logline("audio: %s names no Bluetooth address", hal_sink);
                 return;
             }
             if (bt_pct_valid && bt_pct == (int)pct)
-                return;           /* the headset is already at this level */
+                return;           /* the PCM is already at unity */
             if (now_ms() < bt_retry_at)
                 return;           /* the last attempt failed; wait it out */
             /* Queued before the level and run before it by the single child:
@@ -1623,9 +1627,13 @@ audio:
                 bt_opened = 1;
                 amixer_dev(1, "--open", mac, NULL);
             }
-            snprintf(value, sizeof(value), "%u", pct);
-            amixer_dev(1, mac, value, NULL);
-            logline("audio: guest volume %u cB -> Bluetooth %u%%", hal.attenuation, pct);
+            {
+                char value[8];
+                snprintf(value, sizeof(value), "%u", pct);
+                amixer_dev(1, mac, value, NULL);
+            }
+            logline("audio: guest volume %u cB -> Bluetooth PCM unity (runtime gain)",
+                    hal.attenuation);
             return;
         }
         /* The runner applies the guest volume to its PCM, after the clicker
@@ -1688,8 +1696,16 @@ static void hal_event(uint16_t kind, uint32_t value)
          * never come back after its first sleep - and the guest owns the
          * light again, so any wake window still open ends here. */
         if (level > 0) {
+            hal.guest_lit = 1;
             hal.dark = 0;
             hal.wake_until_ms = 0;
+        } else if (!hal.guest_lit) {
+            /* A firmware can write 0 before its UI lights the panel. The
+             * panel is showing the boot screen; a zero here is not a request
+             * to go dark yet. */
+            hal.bl_pending = 0;
+            hal.guest_level = 0;
+            return;
         }
         /* A wake from the power button lights the panel while the guest still
          * believes its screen is off, so the guest's next backlight message is
@@ -1811,6 +1827,11 @@ static char hal_hold_reset(void)
     hal.held = 0;
     iridium_overlay_chord_reset(&radio.chord);
     hal.dark = 0;
+    hal.guest_lit = 0;
+    hal.bl_pending = 0;
+    hal.wake_until_ms = 0;
+    backlight_write(32);             /* the guest's boot screen must be visible */
+    logline("screen: guest start");
     return 'U';
 }
 
@@ -1857,11 +1878,16 @@ static long long menu_down_ms;   /* when Menu went down, 0 when it is up */
  * boot 1.5 s in. The first sample with Menu up arms the gesture, so a deliberate
  * hold after release still works. */
 static int leave_armed;
+static int menu_is_down;         /* the last Menu event was a press */
 static int key_trace = -1;       /* PODIUM_KEY_TRACE: log every key event */
 static int vol_invert = -1;      /* /data/podium/vol-invert or PODIUM_VOL_INVERT=1 */
 /* A locked wake press was not sent to the guest; drop its release as well so
  * the guest does not see a key-up without a key-down. */
 static int swallow_wake_release;
+/* A finger is on the ring (set by wheel_pad_poll). The nav zones are under
+ * the same touch surface, so a Menu report made while the wheel is touched
+ * is not a deliberate hold. */
+static int wheel_touch;
 
 /* Return 1 when key code acts as Menu/Back for navigation and leave hold. */
 static int is_menu_key(unsigned code)
@@ -1869,14 +1895,16 @@ static int is_menu_key(unsigned code)
     return code == KEY_BACK || code == KEY_MENU || code == KEY_ESC;
 }
 
-/* Return 1 for capacitive wheel and volume/touch events that frequently fire
- * underneath a thumb holding Menu and must not reset the hold timer. */
-static int is_wheel_or_aux_key(unsigned code)
+/* Movement cancels a Menu hold. The navigation zone under a scrolling thumb
+ * reports Menu, so a scroll otherwise leaves the guest 1.5 s into the list.
+ * A Menu that is actually down is disarmed until it is released, so the same
+ * stuck bit cannot restart the timer; a Menu press made after the scroll is
+ * still allowed to start the gesture. */
+static void leave_cancel(void)
 {
-    return code == KEY_UP || code == KEY_DOWN ||
-           code == KEY_PAGEUP || code == KEY_PAGEDOWN ||
-           code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN ||
-           code == BTN_TOUCH;
+    if (menu_is_down)
+        leave_armed = 0;
+    menu_down_ms = 0;
 }
 
 /*
@@ -1928,7 +1956,8 @@ static void leave_poll(const struct inputs *inputs, struct panel *panel)
             leave_armed = !hw_down;
             prev_hw = hw_down;
         } else {
-            if (hw_down && !prev_hw && menu_down_ms == 0 && leave_armed)
+            if (hw_down && !prev_hw && menu_down_ms == 0 && leave_armed &&
+                !wheel_touch)
                 menu_down_ms = now_ms();
             else if (!hw_down && menu_down_ms)
                 menu_down_ms = 0;   /* the hardware state is the authority */
@@ -1938,6 +1967,12 @@ static void leave_poll(const struct inputs *inputs, struct panel *panel)
         }
     }
 
+    /* A finger on the wheel owns the surface: the nav zone under it can
+     * report Menu, and a touch must never leave the guest. */
+    if (wheel_touch && menu_down_ms) {
+        menu_down_ms = 0;
+        leave_armed = 0;
+    }
     if (menu_down_ms && !hal.held &&
         now_ms() - menu_down_ms >= LEAVE_HOLD_MS) {
         menu_down_ms = 0;
@@ -2030,6 +2065,135 @@ static void runner_key(struct runtime *runtime, char key)
  * not interleave its own detents with a person's. */
 static long g_last_input_s;
 
+/* ---- The wheel as a touch surface ----
+ *
+ * The stock wheel driver is a spinner: one step key per detent and nothing at
+ * all for a thumb that lands and lifts without turning. The Classic games read
+ * the wheel as a surface (touch bit and ring position), so a game that asks
+ * for a tap is unplayable on the keys alone. This reads the controller's 15
+ * pad bits over I2C and iridium-wheel-pad.h turns them into ring positions and
+ * whole rows. Rows go to the guest as the same 'e'/'q' keys the driver sends;
+ * a touch goes as '@' + position and '&' for the lift, which the runner turns
+ * into the guest's own touch packet. If the bus does not answer, nothing is
+ * sent and the step keys remain the only source: the fallback is the stock
+ * path, not a broken one. */
+static struct iwp_src wheel_pad;
+static struct iwp_follow wheel_follow;
+static int wheel_pad_on;
+/* Frames have arrived within the last few seconds. The controller sleeps when
+ * the ring is idle, so "open" alone does not mean "working": the step keys
+ * must keep the wheel until a frame proves the pad source is live. */
+static int wheel_pad_live;
+static long long wheel_pad_live_ms;
+#define WHEEL_PAD_LIVE_MS 3000
+
+/* Open the pad source. IRIDIUM_WHEEL_PADS=0 disables it (a test or a board
+ * whose controller answers differently); IRIDIUM_WHEEL_I2C names another bus. */
+static void wheel_pad_start(void)
+{
+    const char *off = getenv("IRIDIUM_WHEEL_PADS");
+    const char *path = getenv("IRIDIUM_WHEEL_I2C");
+
+    if (off && (!*off || !atoi(off)))
+        return;
+    wheel_pad_on = iwp_open(&wheel_pad, path && *path ? path : "/dev/i2c-0");
+    iwp_prepare(&wheel_follow);
+    logline("wheel: pad source %s%s", wheel_pad_on ? "open" : "unavailable",
+            wheel_pad_on ? " (the step keys carry it until frames arrive)" :
+                           " (the step keys carry the wheel)");
+}
+
+/* Read the pad mask and send what changed. Polled at the controller's own
+ * frame rate; a row is one 'e'/'q', exactly as a stock step key would be. */
+static void wheel_pad_poll(struct runtime *runtime)
+{
+    static long long next_ms;
+    static int mode_seen;
+    static int touch_pos = IWP_NONE;   /* the last absolute angle sent */
+    static long long touch_sent_ms;
+    struct iwp_events ev;
+    long long now;
+
+    if (!wheel_pad_on)
+        return;
+    now = now_ms();
+    if (now < next_ms)
+        return;
+    next_ms = now + 4;
+    int mask = iwp_mask(&wheel_pad);
+    wheel_touch = mask > 0;
+    if (mask < 0) {
+        /* The chip is asleep, not broken: it wakes when a thumb lands. Keep
+         * the bus open and keep the step keys in charge until frames return. */
+        if (wheel_pad_live && now - wheel_pad_live_ms > WHEEL_PAD_LIVE_MS) {
+            wheel_pad_live = 0;
+            logline("wheel: pad source idle; the step keys carry the wheel");
+        }
+        if (!wheel_pad_live)
+            mode_seen = 0;
+        return;
+    }
+    if (!wheel_pad_live)
+        logline("wheel: pad source live");
+    wheel_pad_live = 1;
+    wheel_pad_live_ms = now;
+    /* The kernel puts the controller back to normal mode when it resumes it.
+     * With no finger down, re-assert test mode at once after a sleep and then
+     * once a second, so a session that spans one keeps its mask source. */
+    static long long mode_ms;
+    if (mask) {
+        mode_seen = 1;
+    } else if (!mode_seen || now - mode_ms >= 1000) {
+        mode_ms = now;
+        iwp_test_mode(&wheel_pad);
+    }
+    iwp_read(&wheel_follow, iwp_position(mask), now, &ev);
+    /* The guest's own wheel node emits a pulse before the guest has painted,
+     * and the boot code is not ready for a touch packet: hold the pad path
+     * back for the same two seconds the step keys wait. */
+    if (!runtime->first_frame_at || time(NULL) - runtime->first_frame_at < 2)
+        return;
+    if (ev.pos != IWP_NONE || ev.rows) {
+        g_last_input_s = (long)time(NULL);
+    }
+    /* A new touch always starts from a released ring. Without the lift first,
+     * a touch that lands while a step gesture still owns the wheel is read as
+     * a moved finger, not a touch-down, and a game never sees the finger. */
+    if (ev.down)
+        runner_key(runtime, '&');
+    if (ev.pos != IWP_NONE) {
+        /* The pad map is already in the guest's ring convention: it increases
+         * clockwise from 12 o'clock, so a touch on the physical Next side is
+         * the guest's Right scan. The same positions are the menu and volume
+         * delta; a left-right mirror here reversed both the game axis and the
+         * scroll direction (measured with masks 384 and 3 on 2026-12-13). */
+        touch_pos = ev.pos;
+        touch_sent_ms = now;
+        runner_key(runtime, '@');
+        runner_key(runtime, (char)touch_pos);
+    }
+    if (ev.rows) {
+        /* The touch packets above already carry the finger's movement: the
+         * guest's own scroll decoder turns the position delta into rows and
+         * accelerates it. Sending 'e'/'q' as well moved two rows per touch
+         * and made the volume bar jump two pixels a detent. Keep the piezo
+         * click and the keep-awake stamp, not the duplicate key. */
+        click();
+    }
+    if (ev.lift) {
+        touch_pos = IWP_NONE;
+        runner_key(runtime, '&');
+    }
+    /* A game reads the wheel as a surface: keep the absolute angle fresh while
+     * the finger rests, the way the stock sensor repeats it every scan. */
+    if (wheel_touch && !ev.lift && touch_pos != IWP_NONE &&
+        now - touch_sent_ms >= 100) {
+        touch_sent_ms = now;
+        runner_key(runtime, '@');
+        runner_key(runtime, (char)touch_pos);
+    }
+}
+
 /* Translate one evdev event into the guest's key protocol.
  *
  * Wheel: up/anticlockwise is 'q', down/clockwise is 'e'.
@@ -2087,10 +2251,11 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     }
 
     /* Menu doubling as "leave this system": remember when it went down so
-     * the main loop can time the hold. Deliberate chord buttons cancel the
-     * gesture, while capacitive wheel events under the thumb do not. The
+     * the main loop can time the hold. A wheel step or any other button
+     * cancels it: a scroll can report Menu from its own touch surface. The
      * Menu press itself is still forwarded below. */
     if (is_menu_key(event->code)) {
+        menu_is_down = event->value != 0;
         /* A held guest owns Menu for its own hold screen. Do not start the
          * host leave gesture, and do not let a press that began under the
          * lock survive the unlock. */
@@ -2101,7 +2266,7 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
             else if (event->value == 1)
                 leave_armed = 0;
         } else if ((event->value == 1 || event->value == 2) &&
-                   menu_down_ms == 0 && leave_armed) {
+                   menu_down_ms == 0 && leave_armed && !wheel_touch) {
             /* Press and autorepeat may only start a hold while one is
              * allowed: a repeat arriving after a leave has fired must not
              * draw the leave splash again (see leave_armed). */
@@ -2110,8 +2275,8 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
             menu_down_ms = 0;
             leave_armed = 1;
         }
-    } else if (event->value == 1 && !is_wheel_or_aux_key(event->code)) {
-        menu_down_ms = 0;
+    } else if (event->value == 1 && event->code != BTN_TOUCH) {
+        leave_cancel();
     }
 
     /* Power: a short press toggles the iPod's hold switch (a long press is
@@ -2149,6 +2314,16 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     if ((event->code == KEY_UP || event->code == KEY_DOWN ||
          event->code == KEY_PAGEUP || event->code == KEY_PAGEDOWN) &&
         (!runtime->first_frame_at || time(NULL) - runtime->first_frame_at < 2))
+        return;
+    /* The pad source owns the wheel while a finger is on it. The controller
+     * may also repeat its step keys as the mask changes; feeding both would
+     * move two rows per touch. With no finger down the step keys are the only
+     * source, so they must pass even while the pad source is live: gating on
+     * wheel_pad_live made the physical wheel dead whenever the controller had
+     * sent any frame in the last three seconds. */
+    if (wheel_touch &&
+        (event->code == KEY_UP || event->code == KEY_DOWN ||
+         event->code == KEY_PAGEUP || event->code == KEY_PAGEDOWN))
         return;
 
     /* The iPod's piezo click, as a pulse of the Y2's vibration motor
@@ -3827,6 +4002,30 @@ static void guest_schedule(void)
         logline("schedule: could not keep the guest off CPU 0: %s", strerror(errno));
 }
 
+/* One guest owns the panel, the input devices and the runner. A second launch
+ * must not start a runner or write frames: it exits before touching either.
+ * flock is released by the kernel when the owner exits, so a crash leaves no
+ * stale lock. */
+static int guest_single_instance(void)
+{
+    int fd = open("/run/podium/emulator.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0)
+        fd = open("/tmp/podium-emulator.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        logline("guest: cannot open the lock file; exiting");
+        return -2;
+    }
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        if (errno == EWOULDBLOCK)
+            logline("guest: another instance already owns the panel; exiting");
+        else
+            logline("guest: cannot lock the panel: %s; exiting", strerror(errno));
+        close(fd);
+        return -2;
+    }
+    return fd;
+}
+
 int main(int argc, char **argv)
 {
     const char *framebuffer = DEFAULT_PANEL;
@@ -3870,6 +4069,10 @@ int main(int argc, char **argv)
     mkdir("/data/podium/logs", 0700);
     mkdir("/data/podium/run", 0700);
     mkdir("/run/podium", 0755);
+    int lock_fd = guest_single_instance();
+    if (lock_fd == -2)
+        return 0;
+    (void)lock_fd;                 /* held until this process exits */
     guest_schedule();
     /* Purge leftover uncompressed DRAM backing files on /data so /data stays writable. */
     unlink("/data/podium/run/guest-dram.bin");
@@ -3983,6 +4186,7 @@ int main(int argc, char **argv)
     presenter_start(&panel, surface);
 
     inputs_open(&inputs);
+    wheel_pad_start();
     /* A radio menu left by an earlier front end would still read the keys. */
     if (system("pkill -x podium-radio >/dev/null 2>&1") < 0)
         logline("radio: could not clear old menus");
@@ -4246,6 +4450,7 @@ int main(int argc, char **argv)
         }
 
         test_keys_poll(&runtime);
+        wheel_pad_poll(&runtime);
         radio_poll(&runtime, &panel, surface);
         if (runtime.started)
             audio_route_apply(&runtime, 0);
@@ -4346,6 +4551,7 @@ int main(int argc, char **argv)
     presenter_stop();
     capture_frame(&panel, capture);
     runner_stop(&runtime);
+    iwp_close(&wheel_pad);
     inputs_close(&inputs);
     backlight_write(32);
     if (panel.fd >= 0)

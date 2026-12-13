@@ -7,5 +7,5 @@ runner=$(cd "$here/../../runner" && pwd)
 out=$(mktemp)
 trap 'rm -f "$out"' EXIT
 cc -std=gnu99 -O2 -Wall -Wextra -Werror \
-    -I"$runner" "$here/test-hle-default.c" "$runner/hle.c" -o "$out"
+    -I"$runner" "$here/test-hle-default.c" "$runner/hle.c" -lm -o "$out"
 "$out"
