@@ -3789,21 +3789,21 @@ static int runner_exit_early(struct runtime *runtime)
 #define RUNNER_STATUS_LOG "/data/podium/run/runner.log"
 #define SPIN_IRQ_PER_S 20000u   /* about twenty times a healthy guest's rate */
 #define SPIN_SAMPLES 3          /* consecutive samples above the ceiling */
-/* Wedge watchdog: a busy core with no frame for this long is a stuck guest.
- * A 100 Hz clock gives 200 ticks per 2 s period at a full core. */
+/* Wedge watchdog: a busy core with no frame and no status line for this long
+ * is a stuck guest. A healthy runner writes a status line every 2 s even when
+ * the guest is busy, so a stale status log separates a wedge from long, real
+ * work (the tag database build is full CPU for minutes but keeps logging). */
 #define WEDGE_PERIOD_S 2
-#define WEDGE_CPU_TICKS 150u
+#define WEDGE_TREND_CPU 80          /* per cent of one core over the period */
 #define WEDGE_IDLE_S 10
 #define WEDGE_SAMPLES 3
+#define WEDGE_STATUS_STALE_S 6      /* three status periods without a write */
 #define SPIN_PERIOD_S 2         /* the runner writes a status line this often
                                  * (STATUS_PERIOD_US in cpu.c); sampling it
                                  * faster would divide one period's change by
                                  * a shorter interval and double the rate */
 #define SPIN_TAIL_BYTES 4096
 
-/* The guest's cumulative interrupt count from the last status line, or 0 when
- * the log is missing or has no status line yet. Inputs: none. Side effects:
- * opens and reads the tail of the runtime log. */
 /* CPU ticks (utime + stime) of a process, from /proc/<pid>/stat. 0 when the
  * process or the file is gone. Fields after the comm in parentheses: state is
  * 3, utime 14 and stime 15. */
@@ -3832,6 +3832,17 @@ static unsigned long long proc_cpu_ticks(pid_t pid)
             break;
         }
     return utime + stime;
+}
+
+/* The guest's cumulative interrupt count from the last status line, or 0 when
+ * the log is missing or has no status line yet. Inputs: none. Side effects:
+ * opens and reads the tail of the runtime log. */
+/* Size of the runtime log: a healthy runner appends a status line every 2 s,
+ * a wedged one stops writing. -1 when the log cannot be read. */
+static long long runner_log_size(void)
+{
+    struct stat st;
+    return stat(RUNNER_STATUS_LOG, &st) == 0 ? (long long)st.st_size : -1;
 }
 
 static unsigned long long runner_irq_total(void)
@@ -4430,21 +4441,33 @@ int main(int argc, char **argv)
             static pid_t wedge_pid;
             static time_t wedge_at, wedge_window;
             static unsigned long long wedge_cpu;
+            static long long wedge_log, wedge_log_moved;
             static int wedge_hits, wedge_restarts;
             time_t wedge_now = time(NULL);
             if (wedge_pid != runtime.pid) {   /* a new guest starts clean */
                 wedge_pid = runtime.pid;
                 wedge_at = wedge_now;
                 wedge_cpu = proc_cpu_ticks(runtime.pid);
+                wedge_log = runner_log_size();
+                wedge_log_moved = wedge_now;
                 wedge_hits = 0;
             } else if (wedge_now - wedge_at >= WEDGE_PERIOD_S) {
+                long hz = sysconf(_SC_CLK_TCK);
                 unsigned long long cpu = proc_cpu_ticks(runtime.pid);
                 unsigned long long delta = cpu >= wedge_cpu ? cpu - wedge_cpu : 0;
+                unsigned long long busy = hz > 0
+                    ? (unsigned long long)(hz * WEDGE_PERIOD_S * WEDGE_TREND_CPU / 100) : 1u;
+                long long log = runner_log_size();
                 int idle_ms = runtime.last_frame_ms
                     ? (int)(now_ms() - runtime.last_frame_ms) : 0;
                 wedge_at = wedge_now;
                 wedge_cpu = cpu;
-                if (delta >= WEDGE_CPU_TICKS && idle_ms >= WEDGE_IDLE_S * 1000)
+                if (log >= 0 && log != wedge_log) {   /* the runner is still talking */
+                    wedge_log = log;
+                    wedge_log_moved = wedge_now;
+                }
+                int log_stale = wedge_now - wedge_log_moved >= WEDGE_STATUS_STALE_S;
+                if (delta >= busy && idle_ms >= WEDGE_IDLE_S * 1000 && log_stale)
                     wedge_hits++;
                 else
                     wedge_hits = 0;
@@ -4470,7 +4493,8 @@ int main(int argc, char **argv)
                                       "See runner-wedge.log; the guest was stopped",
                                       "Hold Menu or Power to return", -1);
                     } else {
-                        clear_runner_snapshots(runtime.tmp);
+                        /* Warm restart: the snapshots hold the guest's RAM,
+                         * so its unsaved settings survive the recovery. */
                         runner_stop(&runtime);
                         runtime.frame_seen = 0;
                         runtime.visible_seen = 0;
