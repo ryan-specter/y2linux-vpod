@@ -887,8 +887,14 @@ static void vic_update_levels(void);
 /* The guest wrote the reset magic: report it and reboot the machine. Returns
  * only where mach_request_reboot() is a test stub. */
 static void note_software_reset(void) {
-    fprintf(stderr, "s5l8702: software reset requested (watchdog cleared, 0x%08x <= 0xAA5)\n",
-            RESET_MAGIC_REG);
+    /* The store that asks for the reboot: its own pc, the link register of the
+     * code that made it, and the stack pointer say which of the reset paths
+     * ran. The seven branch sites are listed above, so the lr names the caller
+     * and the pc names the store. Kept on stderr with the rest of the runner's
+     * boot and exit lines. */
+    fprintf(stderr, "s5l8702: software reset requested (watchdog cleared, "
+                    "0x%08x <= 0xAA5) pc=%08x lr=%08x sp=%08x\n",
+            RESET_MAGIC_REG, dev_access_pc(), dev_access_lr(), dev_access_sp());
     fflush(stderr);
     mach_request_reboot();
 }
@@ -4738,6 +4744,17 @@ static void sha1_write(uint32_t off, uint32_t val) {
             fprintf(stderr, "sha1: start chain=%u memdma=%u addr=0x%08x size=%u first=%02x%02x%02x%02x\n",
                     (val & 8u) != 0, (s5l.sha[0x80 / 4] & 1u) != 0, addr, sz,
                     p ? p[0] : 0, p ? p[1] : 0, p ? p[2] : 0, p ? p[3] : 0);
+            /* The HMAC key block (fixed 18 bytes + GUID-derived 16) is the one
+             * 64-byte chained start; dump it so the GUID the guest used is
+             * visible, not inferred. */
+            if ((val & 8u) && sz == 64 && addr) {
+                const uint8_t *k = s5l8702_ram_ptr(addr, 64);
+                if (k) {
+                    fprintf(stderr, "sha1: key ");
+                    for (int i = 0; i < 64; i++) fprintf(stderr, "%02x", k[i]);
+                    fprintf(stderr, "\n");
+                }
+            }
         }
         if (!(val & 8u)) {
             s5l.sha_h[0] = 0x67452301u;
@@ -4769,6 +4786,16 @@ static void sha1_write(uint32_t off, uint32_t val) {
             uint32_t h = s5l.sha_h[i];
             s5l.sha[0x20 / 4 + i] = ((h & 0xffu) << 24) | ((h & 0xff00u) << 8) |
                                     ((h >> 8) & 0xff00u) | ((h >> 24) & 0xffu);
+        }
+        if (getenv("SHA1TRACE")) {
+            /* The guest's own digest after this chain, over the bytes at addr
+             * for size bytes. The last line of an HMAC run is the hash58 the
+             * guest compares with the database's stored field. */
+            uint32_t addr = (s5l.sha[0x80 / 4] & 1u) ? s5l.sha[0x84 / 4] : 0;
+            uint32_t sz = (s5l.sha[0x80 / 4] & 1u) ? s5l.sha[0x8c / 4] : 64;
+            fprintf(stderr, "sha1: digest chain=%u addr=0x%08x size=%u d=%08x%08x%08x%08x%08x\n",
+                    (val & 8u) != 0, addr, sz,
+                    s5l.sha_h[0], s5l.sha_h[1], s5l.sha_h[2], s5l.sha_h[3], s5l.sha_h[4]);
         }
         s5l.sha[0] &= ~3u; /* busy=0, start=0; bit 3 (chain) preserved for next chunk */
     }
