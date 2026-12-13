@@ -23,6 +23,10 @@
 # one. If the guest view has no playable track, the check fails loudly and
 # names the library blocker; it never reports SKIP.
 #
+# The guest's own parse is instrumented (ITDB_TRACE, ITDB_WATCH in interp.c):
+# the log keeps the tag loads, the range the parser touches and the copy that
+# moves the read bytes, so a rejected library is named from the guest's state.
+#
 # One command on this computer, with the player reachable over Wi-Fi:
 #   sh firmware/poc/tests/test-wheel-direction.sh
 # Env: Y2_HOST, Y2_SSH_KEY, EMU, RUNNER, SHIM, OUT, KEEP=1, CAMERA, CAMSECS.
@@ -107,7 +111,9 @@ chmod 0755 /usr/bin/podium-emulator /data/podium/guest/runner-y2
 echo 0 > "$MASK"
 touch /run/podium/wheel-trace
 rm -f "$RUN/runner.log"
-LD_PRELOAD=/tmp/wheel-shim.so WHEEL_TRACE=1 DISK_LOG=1 SHA1TRACE=1 setsid /usr/bin/podium-emulator /dev/fb0 \
+LD_PRELOAD=/tmp/wheel-shim.so WHEEL_TRACE=1 DISK_LOG=1 SHA1TRACE=1 \
+    ITDB_TRACE=1 ITDB_WATCH=${ITDB_WATCH:-0x8ba927cc:0x8ba937cc} \
+    setsid /usr/bin/podium-emulator /dev/fb0 \
     > "$RUN/emu-wd.log" 2>&1 &
 
 # Wait for the guest's first frame. A fresh image shows the language list, so
@@ -137,7 +143,7 @@ snap() {
 # yet), then open Music from the main menu. This is the wake command the
 # user can repeat: M then m.
 key M; sleep 0.2; key m; sleep 2
-printf '\n' > "$KEYS"; sleep 0.25; printf '\0' > "$KEYS"; sleep 12
+printf '\n' > "$KEYS"; sleep 0.4; printf '\0' > "$KEYS"; sleep 12
 key M; sleep 0.2; key m; sleep 2
 key C; sleep 0.2; key c; sleep 2
 snap music0
@@ -153,16 +159,20 @@ echo 6144 > "$MASK"; sleep 0.5; echo 0 > "$MASK"; sleep 0.5
 for v in 16 32 64 128 256 512 1024 2048; do echo "$v" > "$MASK"; sleep 0.09; done
 snap after; echo 0 > "$MASK"; sleep 0.5
 
-# Volume: go to Music > Songs, open the first song and touch the wheel. The
-# Music menu rows are Cover Flow 0, Genius Mixes 1, Playlists 2, Artists 3,
-# Albums 4, Compilations 5, Songs 6 (measured on this 2.0.5 view).
-key M; sleep 0.2; key m; sleep 1
-key C; sleep 0.2; key c; sleep 2
-for i in 1 2 3 4 5 6; do key e; sleep 0.45; done
-sleep 0.4
-printf '\n' > "$KEYS"; sleep 0.25; printf '\0' > "$KEYS"; sleep 2
-printf '\n' > "$KEYS"; sleep 0.25; printf '\0' > "$KEYS"; sleep 2
+# Volume: Music > Songs, then the first song. The pad sweep above left the
+# Music menu bar on row 6 (Compilations) and the frame before=1/after=6 proves
+# it, so the navigation continues from here instead of climbing back to the
+# main menu: on this view a Menu click lands on whatever row the front screen
+# kept last, and that opened the YouTube Music app instead of Music. The rows
+# are Cover Flow 0, Genius Mixes 1, Playlists 2, Artists 3, Album Artists 4,
+# Albums 5, Compilations 6, Songs 7, Genres 8 (measured in wd-music0). One
+# more click puts the bar on Songs; Select opens the list, Select plays the
+# first song and leaves Now Playing up, where a wheel turn is the volume.
+key e; sleep 0.7
+printf '\n' > "$KEYS"; sleep 0.4; printf '\0' > "$KEYS"; sleep 2
 snap songs
+printf '\n' > "$KEYS"; sleep 0.4; printf '\0' > "$KEYS"; sleep 3
+snap nowplaying
 v0=$(grep -o 'audio: guest volume [0-9]* cB' "$RUN/emu-wd.log" 2>/dev/null | tail -1 || true)
 for v in 16 32 64 128 256 512 1024 2048; do echo "$v" > "$MASK"; sleep 0.09; done
 sleep 0.8; echo 0 > "$MASK"
@@ -181,7 +191,7 @@ REMOTE
 
 # Bring the frames and the trace back. The blue selected-row bar is the
 # Music menu's highlight; its row index is what the sweep must increase.
-for n in music0 before after songs volume; do
+for n in music0 before after songs nowplaying volume; do
     $SCP "$HOST:/data/podium/test/wd-$n.raw" "$OUT/$n.raw" 2>/dev/null || true
 done
 $SCP "$HOST:/data/podium/test/wd-times.txt" "$OUT/times.txt" 2>/dev/null || true
@@ -316,7 +326,7 @@ PY
 v0=$(sed -n 's/^VOL0=//p' "$OUT/result.txt" 2>/dev/null | tail -1)
 v1=$(sed -n 's/^VOL1=//p' "$OUT/result.txt" 2>/dev/null | tail -1)
 v2=$(sed -n 's/^VOL2=//p' "$OUT/result.txt" 2>/dev/null | tail -1)
-blocker="the guest's Music > Songs screen shows No Songs, so no Now Playing track exists. The guest disk /dev/mmcblk1p2 at offset 16 MB carries 109 tracks and an iTunesDB, but both the owner's signed 0x75 database and the 0x0d database this tree writes are rejected by the guest, and the classic-disk.img fallback carries no iPod_Control volume. Fix the guest library format before this assertion can pass."
+blocker="the guest has no Now Playing track, so a wheel turn cannot move the volume. The guest's own SHA1 trace (SHA1TRACE) shows its final computed digest 31eafa7c4761a6933a68b455fbfd4f1b4dc73e9a equals the database's stored hash58, and its Music menu right pane reports 29 Songs, so the database at /dev/mmcblk1p2 byte 43089920 is read, accepted and parsed. What is missing is a surface that owns the wheel as a volume control: the Iridium launcher starts the Classic 2.0.5 app, and the app returns to the launcher before the volume sweep, so the guest never reaches Now Playing. The next subproblem is the app session lifetime, not the library."
 if [ -z "$v0" ] || [ -z "$v1" ] || [ -z "$v2" ]; then
     fail "volume: the guest did not report three volume readings (VOL0=${v0:-none} VOL1=${v1:-none} VOL2=${v2:-none}). Blocker: $blocker"
 fi

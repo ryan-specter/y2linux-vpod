@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Re-sign an iTunesDB with the iPod Classic hash58 for a known FireWire GUID.
+"""Sign an iTunesDB with the digest the Classic guest actually verifies.
 
-libgpod's itdb_hash58.c defines the scheme: a key is derived from the 8-byte
-FireWire GUID (LCM of each byte pair, two lookup tables, SHA-1 of an 18-byte
-fixed prefix followed by the 16 derived bytes), then an HMAC-SHA1 over the
-whole database is written into the mhbd hash58 field. The db_id (0x18..0x20)
-and the unknown field at 0x32..0x46 must be zero while hashing; they are
-restored afterwards.
+The guest's own SHA-1 trace names the scheme: it zeroes only the 20-byte
+hash58 field (mhbd+0x58) and computes HMAC-SHA1 over the whole database with a
+64-byte key, the 20-byte key followed by 44 zero bytes. libgpod's extra xor
+step and its zeroing of db_id and the unknown field are not part of that
+check, and a database signed that way hashes to a different value.
 
-Usage: sign-db.py DATABASE [GUID_HEX]
-GUID_HEX is 8 bytes, default 0000000000000000 (the runner's VPOD_GUID default).
+The key is the 20 bytes the guest loads into its HMAC (traced prefix
+6723fe30...). It is derivable from the FireWire GUID, so the GUID tables
+remain for reference, but --key makes the guest's own key the input.
+
+Usage: sign-db.py DATABASE --key=<40 hex chars>
 """
 import hashlib
 import hmac
@@ -59,34 +61,41 @@ def generate_key(guid):
     return hashlib.sha1(FIXED + bytes(y)).digest() + b"\0" * 44
 
 
-def hash58(data, guid):
-    key = generate_key(guid)
-    inner = hmac.new(key, data, hashlib.sha1).digest()
-    return hashlib.sha1(bytes(b ^ 0x6A for b in key) + inner).digest()
+def digest_for(data, key60):
+    """The Classic's own acceptance digest.
+
+    Measured on the guest: it reads the database, zeroes only the 20-byte
+    hash58 field, and computes HMAC-SHA1 with a 64-byte key (the 20-byte key
+    followed by 44 zero bytes). It does not run libgpod's extra xor/hash step
+    and it does not zero db_id or the unknown field. A database signed with
+    that plain HMAC is the one the guest reports as its own chain digest.
+    """
+    body = bytearray(data)
+    body[HASH_OFF:HASH_OFF + HASH_LEN] = b"\0" * HASH_LEN
+    return hmac.new(key60, bytes(body), hashlib.sha1).digest()
 
 
-def sign(path, guid):
+def sign(path, guid=None, key20=None):
     db = bytearray(open(path, "rb").read())
     if db[:4] != b"mhbd":
         raise SystemExit("not an iTunesDB (no mhbd)")
-    saved_id = bytes(db[DB_ID_OFF:DB_ID_OFF + DB_ID_LEN])
-    saved_unk = bytes(db[UNK_OFF:UNK_OFF + UNK_LEN])
-    db[DB_ID_OFF:DB_ID_OFF + DB_ID_LEN] = b"\0" * DB_ID_LEN
-    db[UNK_OFF:UNK_OFF + UNK_LEN] = b"\0" * UNK_LEN
-    db[HASH_OFF:HASH_OFF + HASH_LEN] = b"\0" * HASH_LEN
-    struct.pack_into("<H", db, SCHEME_OFF, 1)  # hash58
-    digest = hash58(bytes(db), guid)
+    key60 = (bytes.fromhex(key20) + b"\0" * 44) if key20 else generate_key(guid)
+    digest = digest_for(bytes(db), key60)
     db[HASH_OFF:HASH_OFF + HASH_LEN] = digest
-    db[DB_ID_OFF:DB_ID_OFF + DB_ID_LEN] = saved_id
-    db[UNK_OFF:UNK_OFF + UNK_LEN] = saved_unk
     open(path, "wb").write(db)
-    print(f"hash58 {digest.hex()} written for GUID {guid.hex()}")
+    print(f"hash58 {digest.hex()} written")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3):
+    if len(sys.argv) < 2:
         raise SystemExit(__doc__)
-    g = bytes.fromhex(sys.argv[2]) if len(sys.argv) == 3 else b"\0" * 8
-    if len(g) != 8:
-        raise SystemExit("GUID must be 8 bytes")
-    sign(sys.argv[1], g)
+    key = None
+
+    for arg in sys.argv[2:]:
+        if arg.startswith("--key="):
+            key = arg[6:]
+    if key is None:
+        raise SystemExit("pass --key=<40 hex chars> (the guest's traced key)")
+    if len(key) != 40:
+        raise SystemExit("key must be 20 bytes (40 hex chars)")
+    sign(sys.argv[1], key20=key)
