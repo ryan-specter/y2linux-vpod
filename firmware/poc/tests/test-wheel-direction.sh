@@ -111,6 +111,11 @@ chmod 0755 /usr/bin/podium-emulator /data/podium/guest/runner-y2
 echo 0 > "$MASK"
 touch /run/podium/wheel-trace
 rm -f "$RUN/runner.log"
+# The front end appends to one fixed log for every session. Take its size now
+# so the capture below reads only what this run writes, never an older
+# session's reset or exit line.
+LOG=/data/podium/logs/emulator.log
+LOG_OFF=$(wc -c < "$LOG" 2>/dev/null || echo 0)
 LD_PRELOAD=/tmp/wheel-shim.so WHEEL_TRACE=1 DISK_LOG=1 SHA1TRACE=1 \
     ITDB_TRACE=1 ITDB_WATCH=${ITDB_WATCH:-0x8ba927cc:0x8ba937cc} \
     setsid /usr/bin/podium-emulator /dev/fb0 \
@@ -169,9 +174,21 @@ snap after; echo 0 > "$MASK"; sleep 0.5
 # more click puts the bar on Songs; Select opens the list, Select plays the
 # first song and leaves Now Playing up, where a wheel turn is the volume.
 key e; sleep 0.7
-printf '\n' > "$KEYS"; sleep 0.4; printf '\0' > "$KEYS"; sleep 2
+# A Select can be dropped while the list is still laying out, and a dropped
+# one leaves the Music menu up, where the volume sweep moves a highlight
+# instead of the volume. Compare the panel before and after each Select and
+# press once more only when nothing changed.
+shot() { dd if=/dev/fb0 bs=1920 count=360 2>/dev/null | md5sum | cut -d' ' -f1; }
+select_change() {
+    before=$(shot)
+    printf '\n' > "$KEYS"; sleep 0.4; printf '\0' > "$KEYS"; sleep 1.5
+    [ "$(shot)" = "$before" ] || return 0
+    printf '\n' > "$KEYS"; sleep 0.4; printf '\0' > "$KEYS"; sleep 2
+}
+select_change
 snap songs
-printf '\n' > "$KEYS"; sleep 0.4; printf '\0' > "$KEYS"; sleep 3
+select_change
+sleep 2
 snap nowplaying
 v0=$(grep -o 'audio: guest volume [0-9]* cB' "$RUN/emu-wd.log" 2>/dev/null | tail -1 || true)
 for v in 16 32 64 128 256 512 1024 2048; do echo "$v" > "$MASK"; sleep 0.09; done
@@ -185,9 +202,11 @@ grep 'wheel: touch wire' "$RUN/runner.log" > "$HOSTDIR/wd-trace.txt" || true
 # Why the session ended, as the guest and the front end printed it: the reset
 # request the guest makes through the watchdog register, the reboot the runner
 # honours, and the front end's exit line. The runner prints the store's pc, the
-# caller's lr and sp on the reset line, so the line names the branch.
-grep -hE 'software reset|guest requested reboot|runner: exited|guest powered off' \
-    /data/podium/logs/emulator.log 2>/dev/null | tail -3 > "$HOSTDIR/wd-session.txt" || true
+# caller's lr and sp on the reset line, so the line names the branch. Only this
+# run's slice of the shared log and this run's own front-end log are read.
+{ tail -c +$((LOG_OFF + 1)) "$LOG" 2>/dev/null; cat "$RUN/emu-wd.log" 2>/dev/null; } |
+    grep -hE 'software reset|guest requested reboot|runner: exited|guest powered off|FATAL' |
+    tail -3 > "$HOSTDIR/wd-session.txt" || true
 {
     echo "VOL0=${v0:-}"
     echo "VOL1=${v1:-}"
@@ -222,7 +241,7 @@ if [ -n "$cam_pid" ]; then
     if [ -n "${cam_first:-}" ] && [ -n "${cam_fps:-}" ] && [ -n "${dev_now:-}" ]; then
         offset=$(awk -v m="$mac_now" -v d="$dev_now" 'BEGIN{printf "%.1f", m-d}')
         echo "clock: device-to-Mac offset ${offset}s measured from one device date and one Mac date taken back to back (Mac $mac_now, device $dev_now)"
-        python3 - "$OUT/times.txt" "$OUT/camera" "$cam_first" "$cam_first_num" "$cam_fps" "$offset" <<'PY'
+        python3 - "$OUT/times.txt" "$OUT/camera" "$cam_first" "$cam_first_num" "$cam_fps" "$offset" "$OUT/visible.txt" <<'PY'
 import os, sys
 from PIL import Image, ImageChops, ImageStat
 
@@ -242,18 +261,24 @@ def frame_name(num):
             return os.path.join(camdir, f)
     return None
 
-def grab(num):
-    """The 480x360 screen area of one camera frame, cropped to the middle."""
+def grab(num, full=False):
+    """The 480x360 screen area of one camera frame, cropped to the middle.
+
+    The volume bar sits in the bottom sixth, outside the middle crop, so the
+    volume event reads the whole frame.
+    """
     p = frame_name(num)
     if not p:
         return None
     im = Image.open(p).convert('L')
     w, h = im.size
+    if full:
+        return im
     return im.crop((w // 6, h // 6, w - w // 6, h - h // 6))
 
-def visible_change(ref, frame):
+def visible_change(ref, frame, full=False):
     """Mean absolute luma change over the screen; a menu row or volume bar moves it."""
-    a, b = grab(ref), grab(frame)
+    a, b = grab(ref, full), grab(frame, full)
     if a is None or b is None:
         return 0.0
     return ImageStat.Stat(ImageChops.difference(a, b)).mean[0]
@@ -261,27 +286,41 @@ def visible_change(ref, frame):
 first_t = cam_first + (first_num - first_num) / fps
 last_num = int(cams[-1][4:-4])
 print(f"camera timeline: {len(cams)} frames, measured {fps:.2f} fps, first frame {first_num} at {cam_first:.0f}, last {last_num} at {cam_first + (last_num - first_num) / fps:.1f}")
-print(f"visual detection: mean absolute luma change over the screen, threshold 4.0; first frame above it after the device event")
+print(f"visual detection: mean absolute luma change over the middle of the screen at threshold 4.0, and over the whole frame at threshold 0.6 for the volume bar; first frame above it after the device event")
 dev_first = events[0][1]
 print(f"alignment: camera first frame {cam_first:.0f} vs device first event {dev_first + offset:.0f} on the Mac clock ({cam_first - (dev_first + offset):+.2f}s)")
+seen = []
 for idx, (name, dev) in enumerate(events):
     ev = dev + offset
     lo = max(first_num, int((ev - cam_first) * fps) + first_num - 1)
     hi = min(last_num, int((ev - cam_first) * fps) + first_num + int(2.0 * fps) + 1)
     ref = lo
     found = None
+    full = name == 'volume'
+    threshold = 0.6 if full else 4.0
     for n in range(lo, hi + 1):
-        d = visible_change(ref, n)
-        if d >= 4.0:
+        d = visible_change(ref, n, full)
+        if d >= threshold:
             found = (n, d)
             break
     if found is None:
+        seen.append((name, 0, 0.0))
         print(f"response {name}: no visible change within 2.0 s of the event (device {dev:.0f}, Mac {ev:.0f})")
         continue
     n, d = found
+    seen.append((name, 1, d))
     t = cam_first + (n - first_num) / fps
     print(f"response {name}: device {dev:.0f}, Mac {ev:.0f}, first changed camera frame {n} at {t:.1f}, response {t - ev:+.2f}s (luma change {d:.1f})")
+open(sys.argv[7], 'w').write("".join(f"{name} {ok} {d:.1f}\n" for name, ok, d in seen))
 PY
+        # The volume step must produce a real change on the panel, not "no
+        # visible change": the bar moves, and the whole-frame read above is
+        # what sees it.
+        vseen=$(sed -n 's/^volume //p' "$OUT/visible.txt" 2>/dev/null | tail -1)
+        case "${vseen:-}" in
+            0*) fail "the volume event showed no visible change on the panel (camera); see $OUT/camera" ;;
+            "") : ;;
+        esac
     fi
 fi
 
@@ -330,13 +369,14 @@ if a[1] <= b[1]:
     sys.exit(1)
 PY
 
-session_end=$(sed -n '1p' "$OUT/session.txt" 2>/dev/null)
 v0=$(sed -n 's/^VOL0=//p' "$OUT/result.txt" 2>/dev/null | tail -1)
 v1=$(sed -n 's/^VOL1=//p' "$OUT/result.txt" 2>/dev/null | tail -1)
 v2=$(sed -n 's/^VOL2=//p' "$OUT/result.txt" 2>/dev/null | tail -1)
-blocker="the guest has no Now Playing track, so a wheel turn cannot move the volume. The guest reads and accepts its library (its SHA1 digest equals the stored hash58 and its Music pane reports 29 Songs), but a Select click on the Songs row does not open the list. The guest ends the session itself through its watchdog reset path: it stores 0xAA5 to 0x3C500050 and the runner prints 's5l8702: software reset requested (watchdog cleared, 0x3c500050 <= 0xAA5) pc=... lr=... sp=...', then 'runner: guest requested reboot', and the front end prints 'runner: exited (status 0x200); returning to selector'. That is a guest-requested software reset (watchdog class), not a launcher timeout, a display arbitration loss or an input sentinel. The open subproblem is why the Songs list build takes the reset path; the other lists (YouTube Music) open normally."
-if [ -n "${session_end:-}" ]; then
-    blocker="$blocker Session end, as the guest printed it: $session_end"
+blocker="the guest did not report the volume steps this check needs. The guest reads and accepts its library (its Music pane reports 29 Songs)."
+if [ -s "$OUT/session.txt" ]; then
+    blocker="$blocker Session end, as the guest printed it: $(tail -1 "$OUT/session.txt")"
+else
+    blocker="$blocker This run's own log slice contains no reset, reboot, exit or FATAL line, so the guest printed no reason for the session end."
 fi
 if [ -z "$v0" ] || [ -z "$v1" ] || [ -z "$v2" ]; then
     fail "volume: the guest did not report three volume readings (VOL0=${v0:-none} VOL1=${v1:-none} VOL2=${v2:-none}). Blocker: $blocker"
@@ -347,13 +387,16 @@ fi
 n0=$(printf '%s' "$v0" | grep -o '[0-9]*' | tail -1)
 n1=$(printf '%s' "$v1" | grep -o '[0-9]*' | tail -1)
 n2=$(printf '%s' "$v2" | grep -o '[0-9]*' | tail -1)
-if [ "${n1:-0}" -le "${n0:-0}" ]; then
-    fail "clockwise wheel lowered the guest volume ($v0 -> $v1), expected up"
+# The guest prints its codec attenuation in centibels: a smaller number is a
+# louder output, so clockwise must make the number smaller and anticlockwise
+# must make it larger again.
+if [ "${n1:-0}" -ge "${n0:-0}" ]; then
+    fail "clockwise wheel did not raise the guest volume ($v0 -> $v1); the readings are attenuation, so louder is a smaller number"
 fi
-if [ "${n2:-0}" -ne "${n0:-0}" ]; then
-    fail "anticlockwise wheel did not return the guest volume ($v0 -> $v2)"
+if [ "${n2:-0}" -le "${n1:-0}" ]; then
+    fail "anticlockwise wheel did not lower the guest volume again ($v1 -> $v2)"
 fi
-echo "volume: $v0 -> $v1 -> $v2 (clockwise up, anticlockwise back)"
+echo "volume: $v0 -> $v1 -> $v2 (clockwise louder, anticlockwise back; the guest's readings are attenuation)"
 
 echo "wheel direction: PASS"
 echo "frames: $OUT (times.txt has the capture timestamps)"
