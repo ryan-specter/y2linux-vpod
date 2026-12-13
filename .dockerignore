@@ -1,0 +1,9 @@
+.cache
+**/.cache
+.tmp
+**/.tmp
+.git
+rom*
+**/*.img
+**/*.bin
+**/*.iso

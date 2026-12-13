@@ -107,7 +107,7 @@ chmod 0755 /usr/bin/podium-emulator /data/podium/guest/runner-y2
 echo 0 > "$MASK"
 touch /run/podium/wheel-trace
 rm -f "$RUN/runner.log"
-LD_PRELOAD=/tmp/wheel-shim.so WHEEL_TRACE=1 setsid /usr/bin/podium-emulator /dev/fb0 \
+LD_PRELOAD=/tmp/wheel-shim.so WHEEL_TRACE=1 DISK_LOG=1 SHA1TRACE=1 setsid /usr/bin/podium-emulator /dev/fb0 \
     > "$RUN/emu-wd.log" 2>&1 &
 
 # Wait for the guest's first frame. A fresh image shows the language list, so
@@ -196,32 +196,74 @@ if [ -n "$cam_pid" ]; then
     cam_n=$(sed -n 's/^frames //p' "$OUT/camera/frames.txt" 2>/dev/null | head -1)
     cam_fps=$(sed -n 's/^fps //p' "$OUT/camera/frames.txt" 2>/dev/null | head -1)
     cam_first=$(cat "$OUT/camera/first-frame.epoch" 2>/dev/null || true)
+    cam_first_num=$(sed -n 's/^first_frame_number //p' "$OUT/camera/frames.txt" 2>/dev/null | head -1)
     dev_now=$($SSH 'date +%s' 2>/dev/null || true)
     mac_now=$(date +%s)
-    dev_frames=$(grep -o 'presents [0-9]*' "$OUT"/*.log /dev/null 2>/dev/null | tail -1 | awk '{print $2}')
+    dev_frames=$($SSH 'grep -o "present: frames=[0-9]*" /data/podium/run/emu-wd.log 2>/dev/null | tail -1 | grep -o "[0-9]*"' 2>/dev/null || true)
     dev_frames=${dev_frames:-$($SSH 'grep -o "presents [0-9]*" /data/podium/run/runner.log 2>/dev/null | tail -1 | awk "{print \$2}"' 2>/dev/null || true)}
     echo "camera frames: ${cam_n:-unknown}; device presented frames: ${dev_frames:-unknown}"
     if [ -n "${cam_first:-}" ] && [ -n "${cam_fps:-}" ] && [ -n "${dev_now:-}" ]; then
         offset=$(awk -v m="$mac_now" -v d="$dev_now" 'BEGIN{printf "%.1f", m-d}')
-        echo "clock: device-to-Mac offset ${offset}s (Mac $mac_now, device $dev_now)"
-        python3 - "$OUT/times.txt" "$cam_first" "$cam_fps" "$offset" <<'PY'
-import math, sys
+        echo "clock: device-to-Mac offset ${offset}s measured from one device date and one Mac date taken back to back (Mac $mac_now, device $dev_now)"
+        python3 - "$OUT/times.txt" "$OUT/camera" "$cam_first" "$cam_first_num" "$cam_fps" "$offset" <<'PY'
+import os, sys
+from PIL import Image, ImageChops, ImageStat
+
 lines = [l.split() for l in open(sys.argv[1]) if len(l.split()) >= 2]
 events = [(a, float(b)) for a, b in lines]
-cam_first, fps, offset = float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
+camdir, cam_first, first_num, fps, offset = sys.argv[2], float(sys.argv[3]), int(sys.argv[4]), float(sys.argv[5]), float(sys.argv[6])
 if not events:
     sys.exit("no device frame times")
+
+cams = sorted(f for f in os.listdir(camdir) if f.startswith('cam-') and f.endswith('.jpg'))
+if not cams:
+    sys.exit("camera recorded no frames")
+
+def frame_name(num):
+    for f in cams:
+        if int(f[4:-4]) == num:
+            return os.path.join(camdir, f)
+    return None
+
+def grab(num):
+    """The 480x360 screen area of one camera frame, cropped to the middle."""
+    p = frame_name(num)
+    if not p:
+        return None
+    im = Image.open(p).convert('L')
+    w, h = im.size
+    return im.crop((w // 6, h // 6, w - w // 6, h - h // 6))
+
+def visible_change(ref, frame):
+    """Mean absolute luma change over the screen; a menu row or volume bar moves it."""
+    a, b = grab(ref), grab(frame)
+    if a is None or b is None:
+        return 0.0
+    return ImageStat.Stat(ImageChops.difference(a, b)).mean[0]
+
+first_t = cam_first + (first_num - first_num) / fps
+last_num = int(cams[-1][4:-4])
+print(f"camera timeline: {len(cams)} frames, measured {fps:.2f} fps, first frame {first_num} at {cam_first:.0f}, last {last_num} at {cam_first + (last_num - first_num) / fps:.1f}")
+print(f"visual detection: mean absolute luma change over the screen, threshold 4.0; first frame above it after the device event")
 dev_first = events[0][1]
-align = cam_first - (dev_first + offset)
-print(f"alignment offset {align:+.2f}s (camera first frame {cam_first:.0f} vs device first frame on the Mac clock {dev_first + offset:.0f})")
-for name, dev in events:
+print(f"alignment: camera first frame {cam_first:.0f} vs device first event {dev_first + offset:.0f} on the Mac clock ({cam_first - (dev_first + offset):+.2f}s)")
+for idx, (name, dev) in enumerate(events):
     ev = dev + offset
-    if ev < cam_first:
-        print(f"response {name}: device {dev:.0f} precedes the first camera frame")
+    lo = max(first_num, int((ev - cam_first) * fps) + first_num - 1)
+    hi = min(last_num, int((ev - cam_first) * fps) + first_num + int(2.0 * fps) + 1)
+    ref = lo
+    found = None
+    for n in range(lo, hi + 1):
+        d = visible_change(ref, n)
+        if d >= 4.0:
+            found = (n, d)
+            break
+    if found is None:
+        print(f"response {name}: no visible change within 2.0 s of the event (device {dev:.0f}, Mac {ev:.0f})")
         continue
-    frame = math.ceil((ev - cam_first) * fps) + 1
-    frame_t = cam_first + (frame - 1) / fps
-    print(f"response {name}: device {dev:.0f}, Mac {ev:.0f}, camera frame {frame} at {frame_t:.1f}, response {frame_t - ev:.2f}s")
+    n, d = found
+    t = cam_first + (n - first_num) / fps
+    print(f"response {name}: device {dev:.0f}, Mac {ev:.0f}, first changed camera frame {n} at {t:.1f}, response {t - ev:+.2f}s (luma change {d:.1f})")
 PY
     fi
 fi

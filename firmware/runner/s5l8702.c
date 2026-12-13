@@ -4731,6 +4731,14 @@ static void sha1_write(uint32_t off, uint32_t val) {
         return;
     }
     if (off == 0x00u && (val & 2u)) {
+        if (getenv("SHA1TRACE")) {
+            uint32_t addr = (s5l.sha[0x80 / 4] & 1u) ? s5l.sha[0x84 / 4] : 0;
+            uint32_t sz = (s5l.sha[0x80 / 4] & 1u) ? s5l.sha[0x8c / 4] : 64;
+            const uint8_t *p = s5l8702_ram_ptr(addr, 4);
+            fprintf(stderr, "sha1: start chain=%u memdma=%u addr=0x%08x size=%u first=%02x%02x%02x%02x\n",
+                    (val & 8u) != 0, (s5l.sha[0x80 / 4] & 1u) != 0, addr, sz,
+                    p ? p[0] : 0, p ? p[1] : 0, p ? p[2] : 0, p ? p[3] : 0);
+        }
         if (!(val & 8u)) {
             s5l.sha_h[0] = 0x67452301u;
             s5l.sha_h[1] = 0xefcdab89u;

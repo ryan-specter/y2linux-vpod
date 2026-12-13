@@ -1211,7 +1211,7 @@ static void key_dispatch(char c) {
 }
 
 static void poll_input(void) {
-    static int nonblock, pressed, on_eof = -1;
+    static int nonblock, pressed, on_eof = -1, keys_fd = -1;
     if (on_eof < 0) on_eof = getenv("HIBERNATE_ON_EOF") && atoi(getenv("HIBERNATE_ON_EOF"));
     if (g_key_log < 0) g_key_log = getenv("KEY_LOG") != NULL;
     char buf[64];
@@ -1226,10 +1226,16 @@ static void poll_input(void) {
     n = read(0, buf, sizeof buf);
     if (n == 0 && on_eof) g_hibernate = 1;
     if (n <= 0) {
-        int kf = open(rpath("keys"), O_RDONLY | O_NONBLOCK);
-        if (kf < 0) return;
-        n = read(kf, buf, sizeof buf);
-        close(kf);
+        /* Keep the key FIFO open: this runs every housekeeping tick (100/s),
+         * and reopening it each time was 100 open/close pairs a second for the
+         * whole session. A stale descriptor is closed once and retried. */
+        if (keys_fd < 0) keys_fd = open(rpath("keys"), O_RDONLY | O_NONBLOCK);
+        if (keys_fd < 0) return;
+        n = read(keys_fd, buf, sizeof buf);
+        if (n < 0 && errno != EAGAIN && errno != EINTR) {
+            close(keys_fd);
+            keys_fd = -1;
+        }
     }
     for (ssize_t i = 0; i < n; i++) {
         if (buf[i] == 'Z') { g_hibernate = 1; continue; }
@@ -1240,22 +1246,29 @@ static void poll_input(void) {
     if (n > 0 && g_key_log && !g_key_ns) g_key_ns = host_ns();
 }
 
-/* Export /run/podium/guest-power ("active", "screen-off-playing", or "idle") at
- * most once per second and only when the state changes so radio powerlink reacts
- * without polling overhead. */
+/* Export /run/podium/guest-power ("booting", "active", "screen-off-playing",
+ * or "idle") at most once per second and only when the state changes so radio
+ * powerlink reacts without polling overhead. A guest that has not lit its
+ * panel yet is starting, not asleep: both show a zero backlight, and calling
+ * boot a sleep made the front end blank the boot screen. */
 static void guest_power_poll(void) {
-    static uint64_t next_check_ms, silent_since_ms;
+    static uint64_t next_check_ms, silent_since_ms, boot_ms;
     static char last_state[32];
+    static int lit_once;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now_ms = (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
     if (now_ms < next_check_ms) return;
     next_check_ms = now_ms + 1000ULL;
+    if (boot_ms == 0) boot_ms = now_ms;
 
     int bl = s5l8702_enabled() ? s5l8702_backlight_level() : backlight_level();
     int playing = s5l8702_enabled() ? s5l8702_audio_active() : (dma_next_deadline_us() != 0);
     const char *state;
-    if (bl > 0) {
+    if (bl > 0) lit_once = 1;
+    if (!lit_once && now_ms - boot_ms < 60000ULL) {
+        state = "booting";
+    } else if (bl > 0) {
         state = "active";
         silent_since_ms = now_ms;
     } else if (playing) {

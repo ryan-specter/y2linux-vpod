@@ -179,7 +179,7 @@ fi
 # cross compiler builds them.
 build "$root/firmware/poc/tests/fbready.c" "$root/firmware/.cache/poc/fbready"
 echo "build-poc: firmware/.cache/poc/wheel-shim.so"
-"$CC" $ARCH -shared -fPIC -O2 -o "$root/firmware/.cache/poc/wheel-shim.so" \
+"$CC" $ARCH -U_FILE_OFFSET_BITS -shared -fPIC -O2 -o "$root/firmware/.cache/poc/wheel-shim.so" \
     "$root/firmware/poc/tests/wheel-shim.c" -ldl || die "the wheel shim failed to build"
 
 echo "build-poc: done"
