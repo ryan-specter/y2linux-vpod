@@ -100,9 +100,172 @@ static int slow_write(struct ictx *x, uint32_t a, int size, uint32_t val) {
     return rc;
 }
 
+/*
+ * ITDB_TRACE=1: name the guest's own iTunesDB tag loads.
+ *
+ * The Classic firmware reads the database into a heap buffer and walks it
+ * with ordinary 4-byte loads, so a load whose value is one of the record tags
+ * is the parser itself, not the disk read (that one is DMA). Print the first
+ * hits with the address and the raw word, then the 16 instructions that led
+ * there and the 24 that follow with r0-r3, lr and CPSR: the compare, the
+ * constant and the branch outcome are then read off the guest, not guessed
+ * from the file. Empty by default and bounded, like the store watch.
+ */
+static int itdb_on = -1;
+static int itdb_lines, itdb_dumps;
+static uint32_t itdb_last_lr;
+static uint32_t itdb_base, itdb_have_base;
+static struct { uint32_t pc, insn; } itdb_ring[16];
+static int itdb_ring_n, itdb_ring_i, itdb_dump;
+
+static uint32_t itdb_tag(uint32_t v)
+{
+    switch (v) {
+    case 0x6462686du: case 0x6d686264u: return 1; /* mhbd */
+    case 0x6473686du: case 0x6d687364u: return 2; /* mhsd */
+    case 0x746c686du: case 0x6d686c74u: return 3; /* mhlt */
+    case 0x7469686du: case 0x6d686974u: return 4; /* mhit */
+    case 0x616c686du: case 0x6d686c61u: return 5; /* mhla */
+    case 0x706c686du: case 0x6d686c70u: return 6; /* mhlp */
+    case 0x646f686du: case 0x6d686f64u: return 7; /* mhod */
+    case 0x7079686du: case 0x6d687970u: return 8; /* mhyp */
+    case 0x7069686du: case 0x6d686970u: return 9; /* mhip */
+    default: return 0;
+    }
+}
+
+static const char *itdb_name(uint32_t t)
+{
+    static const char *const n[] = { "?", "mhbd", "mhsd", "mhlt", "mhit",
+                                     "mhla", "mhlp", "mhod", "mhyp", "mhip" };
+    return n[t];
+}
+
+static struct { uint32_t pc; uint8_t tag; } itdb_seen[256];
+static int itdb_seen_n;
+
+static void itdb_load(uint32_t pc, uint32_t a, uint32_t val)
+{
+    if (itdb_on < 0) itdb_on = getenv("ITDB_TRACE") != NULL;
+    if (!itdb_on) return;
+    uint32_t tag = itdb_tag(val);
+    if (!tag) return;
+    /* One line per (tag, pc): the parser walks 108 records and 57 mhod loads
+     * are one loop, not 57 findings. mhbd/mhlt/mhit are the three tags that
+     * decide whether a list is even looked at, so they print past the cap. */
+    int seen = 0;
+
+    for (int i = 0; i < itdb_seen_n; i++)
+        if (itdb_seen[i].pc == pc && itdb_seen[i].tag == tag) seen = 1;
+    if (seen) return;
+    if (itdb_seen_n < 256) { itdb_seen[itdb_seen_n].pc = pc; itdb_seen[itdb_seen_n].tag = (uint8_t)tag; itdb_seen_n++; }
+    if (itdb_lines >= 400 && tag != 1 && tag != 3 && tag != 4) return;
+    if (tag == 1 && !itdb_have_base) { itdb_base = a; itdb_have_base = 1; }
+    itdb_lines++;
+    fprintf(stderr, "itdb: tag=%s pc=%08x addr=%08x off=%08x val=%08x lr=%08x\n",
+            itdb_name(tag), pc, a, a - itdb_base, val, itdb_last_lr);
+    if (itdb_dumps < 6) {
+        itdb_dumps++;
+        fprintf(stderr, "itdb: context (%d before, %d after)\n", itdb_ring_n, 24);
+        for (int i = 0; i < itdb_ring_n; i++) {
+            int k = (itdb_ring_i - itdb_ring_n + i + 16) % 16;
+            fprintf(stderr, "itdb: pre pc=%08x insn=%08x\n", itdb_ring[k].pc, itdb_ring[k].insn);
+        }
+        itdb_dump = 24;
+    }
+}
+
+/*
+ * ITDB_WATCH=lo:hi: prove whether the guest's own parser touches the bytes
+ * the disk read put in [lo,hi), and find where a copy of them lands.
+ *
+ * The parser of the last run took no 4-byte tag load at all: the guest hashed
+ * 4 KiB at a time out of the staging buffer and then moved on, so either it
+ * parses that buffer in place, compares tags a byte at a time, or copies the
+ * database somewhere first. Loads in the range print once per pc, stores once
+ * per destination page, and a store whose value is the last word loaded from
+ * the range prints its destination: the copy is the one instruction whose
+ * target is the buffer the parse actually reads. Bounded and empty by default.
+ */
+static struct {
+    uint32_t lo, hi, last;
+    int on, loads, stores, copies, last_ok;
+    uint32_t lpc[24]; int n_lpc;
+    uint32_t spage[12]; int n_sp;
+} iw;
+
+static int iw_init;
+
+static void itdb_watch_load_env(void)
+{
+    const char *e = getenv("ITDB_WATCH");
+    char *q = NULL;
+
+    iw_init = 1;
+    if (!e || *e == 0) return;
+    iw.lo = (uint32_t)strtoul(e, &q, 0);
+    if (!q || *q != ':') return;
+    iw.hi = (uint32_t)strtoul(q + 1, NULL, 0);
+    if (iw.hi <= iw.lo) return;
+    iw.on = 1;
+    fprintf(stderr, "itdb: watch %08x..%08x\n", iw.lo, iw.hi);
+}
+
+static int itdb_watch(uint32_t pc, uint32_t a, int size, uint32_t val, int store)
+{
+    if (!iw_init) itdb_watch_load_env();
+    if (!iw.on) return 0;
+    if (a < iw.lo || a >= iw.hi) {
+        if (store && iw.last_ok && val == iw.last && iw.copies < 8) {
+            uint32_t page = a >> 12;
+            int seen = 0;
+
+            for (int i = 0; i < iw.n_sp; i++) if (iw.spage[i] == page) seen = 1;
+            if (!seen && iw.n_sp < 12) {
+                iw.spage[iw.n_sp++] = page;
+                iw.copies++;
+                fprintf(stderr, "itdb: copy dst=%08x pc=%08x val=%08x\n", a, pc, val);
+            }
+        }
+        return 0;
+    }
+    iw.last_ok = 0;
+    if (!store) {
+        int seen = 0;
+
+        for (int i = 0; i < iw.n_lpc; i++) if (iw.lpc[i] == pc) seen = 1;
+        if (!seen && iw.n_lpc < 24 && iw.loads < 40) {
+            iw.lpc[iw.n_lpc++] = pc;
+            iw.loads++;
+            fprintf(stderr, "itdb: load pc=%08x addr=%08x size=%d val=%08x\n",
+                    pc, a, size, val);
+        }
+        if (size == 4) { iw.last = val; iw.last_ok = 1; }
+    } else {
+        uint32_t page = a >> 12;
+        int seen = 0;
+
+        for (int i = 0; i < iw.n_sp; i++) if (iw.spage[i] == page) seen = 1;
+        if (!seen && iw.n_sp < 12 && iw.stores < 12) {
+            iw.spage[iw.n_sp++] = page;
+            iw.stores++;
+            fprintf(stderr, "itdb: store pc=%08x addr=%08x size=%d val=%08x\n",
+                    pc, a, size, val);
+        }
+    }
+    return 0;
+}
+
 static inline int mem_read(struct ictx *x, uint32_t a, int size, uint32_t *val) {
-    if (is_direct(x->direct, a, (uint32_t)size)) { *val = host_read(a, size); return 0; }
-    return slow_read(x, a, size, val);
+    int rc;
+    if (is_direct(x->direct, a, (uint32_t)size)) { *val = host_read(a, size); rc = 0; }
+    else rc = slow_read(x, a, size, val);
+    if (!rc && x->pc) {
+        if (size == 4) itdb_load(x->pc, a, *val);
+        else if (itdb_on && is_direct(x->direct, a, 4)) itdb_load(x->pc, a, host_read(a, 4));
+        itdb_watch(x->pc, a, size, *val, 0);
+    }
+    return rc;
 }
 
 /*
@@ -134,6 +297,7 @@ static inline void sw_watch_check(uint32_t pc, uint32_t a, int size, uint32_t va
 
 static inline int mem_write(struct ictx *x, uint32_t a, int size, uint32_t val) {
     sw_watch_check(x->pc, a, size, val);
+    itdb_watch(x->pc, a, size, val, 1);
     if (is_direct(x->direct, a, (uint32_t)size)) { host_write(a, size, val); return 0; }
     return slow_write(x, a, size, val);
 }
@@ -389,6 +553,14 @@ static int exec_multi(struct ictx *x, uint32_t insn) {
             if ((list >> i) & 1) memcpy(&c->r[i], p++, 4);
         if (list & 0x8000) memcpy(&newpc, p, 4);
         c->r[15] = pc + 4;
+        if (itdb_on || iw.on) {
+            for (unsigned i = 0, k = 0; i < 15; i++) {
+                if (!((list >> i) & 1)) continue;
+                uint32_t a = start + 4 * k++, w = host_read(a, 4);
+                itdb_load(pc, a, w);
+                itdb_watch(pc, a, 4, w, 0);
+            }
+        }
         if (list & 0x8000) load_pc(c, newpc);
         return INTERP_OK;
     }
@@ -1140,6 +1312,11 @@ int interp_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, 
             rc = INTERP_STOP; break;
         }
         x.pc = pc;
+        itdb_last_lr = c->r[14];
+        itdb_ring[itdb_ring_i].pc = pc;
+        itdb_ring[itdb_ring_i].insn = insn;
+        itdb_ring_i = (itdb_ring_i + 1) % 16;
+        if (itdb_ring_n < 16) itdb_ring_n++;
         if (arg_n != 0) arg_probe(c, pc);
         if (pc_hit_on != 0) pc_hit(c, pc, insn);
         x.slow = 0;
@@ -1151,6 +1328,12 @@ int interp_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, 
         }
         rc = thumb ? exec_thumb16(&x, v, (uint16_t)insn) : exec(&x, v, insn);
         if (rc != INTERP_OK) { c->r[15] = pc; break; }
+        if (itdb_dump > 0) {
+            itdb_dump--;
+            fprintf(stderr, "itdb: step pc=%08x insn=%08x r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x cpsr=%08x next=%08x\n",
+                    pc, insn, c->r[0], c->r[1], c->r[2], c->r[3], c->r[14],
+                    c->cpsr, c->r[15]);
+        }
         n++;
         if (x.slow) {
             idle = 0;
