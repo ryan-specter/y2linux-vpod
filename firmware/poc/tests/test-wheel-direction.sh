@@ -1,7 +1,9 @@
 #!/bin/sh
 # test-wheel-direction - one command that proves the click-wheel directions at
-# the guest, with no finger. Run tests/capture-camera.sh beside it when the
-# Mac camera series is wanted; the assertion itself needs only the player.
+# the guest, with no finger, while the Mac camera and microphone record the
+# same pass. It prints the camera's measured fps, both frame counts, the
+# device-to-camera response for each captured device frame and the measured
+# clock alignment. CAMERA=0 runs the device pass without the camera.
 #
 # The front end's real pad path is driven by tests/wheel-shim.c: the shim
 # answers /dev/i2c-0 from /tmp/wheel-mask, so iwp_mask, iwp_position, the
@@ -16,13 +18,14 @@
 #   Menu  mask 16   -> wire 0,  raw 0   (guest Up)
 #   Play  mask 6144 -> wire 60, raw 48  (guest Down)
 #   a clockwise pad sweep moves the Music menu selection down
-# If the guest library has a song, it also logs the guest volume before and
-# after a clockwise sweep and requires the value to rise; with no song it
-# reports SKIP rather than fail.
+# The volume assertion drives Music > Songs and the first song. It requires
+# the guest volume to rise on a clockwise sweep and return on an anticlockwise
+# one. If the guest view has no playable track, the check fails loudly and
+# names the library blocker; it never reports SKIP.
 #
 # One command on this computer, with the player reachable over Wi-Fi:
 #   sh firmware/poc/tests/test-wheel-direction.sh
-# Env: Y2_HOST, Y2_SSH_KEY, EMU, RUNNER, SHIM, OUT, KEEP=1.
+# Env: Y2_HOST, Y2_SSH_KEY, EMU, RUNNER, SHIM, OUT, KEEP=1, CAMERA, CAMSECS.
 # Build the three inputs first with tools/build-poc.sh.
 set -eu
 
@@ -45,6 +48,17 @@ SSH="ssh -i $KEY -o BatchMode=yes -o ConnectTimeout=10 $HOST"
 SCP="scp -q -i $KEY -o BatchMode=yes"
 
 $SSH true || fail "$HOST does not answer"
+
+# The camera records the same pass; its first captured frame anchors the
+# device-to-camera timeline. A dead capture is a failure, not a note.
+CAMERA=${CAMERA:-1}
+CAMSECS=${CAMSECS:-120}
+cam_pid=""
+if [ "$CAMERA" = 1 ]; then
+    FFMPEG=${FFMPEG:-/opt/homebrew/bin/ffmpeg} FFPROBE=${FFPROBE:-/opt/homebrew/bin/ffprobe} \
+        sh "$here/capture-camera.sh" "$OUT/camera" "$CAMSECS" > "$OUT/camera.out" 2>&1 &
+    cam_pid=$!
+fi
 
 # The binaries are small; copy them once. The remote script leaves the fixed
 # front end and runner in place, snapshots the overlay and starts the conduit.
@@ -140,11 +154,11 @@ for v in 16 32 64 128 256 512 1024 2048; do echo "$v" > "$MASK"; sleep 0.09; don
 snap after; echo 0 > "$MASK"; sleep 0.5
 
 # Volume: go to Music > Songs, open the first song and touch the wheel. The
-# song list is empty on a view with no library; then the log values do not
-# change and the check prints SKIP.
+# Music menu rows are Cover Flow 0, Genius Mixes 1, Playlists 2, Artists 3,
+# Albums 4, Compilations 5, Songs 6 (measured on this 2.0.5 view).
 key M; sleep 0.2; key m; sleep 1
 key C; sleep 0.2; key c; sleep 2
-for i in 1 2 3 4 5 6 7; do key e; sleep 0.45; done
+for i in 1 2 3 4 5 6; do key e; sleep 0.45; done
 sleep 0.4
 printf '\n' > "$KEYS"; sleep 0.25; printf '\0' > "$KEYS"; sleep 2
 printf '\n' > "$KEYS"; sleep 0.25; printf '\0' > "$KEYS"; sleep 2
@@ -153,11 +167,15 @@ v0=$(grep -o 'audio: guest volume [0-9]* cB' "$RUN/emu-wd.log" 2>/dev/null | tai
 for v in 16 32 64 128 256 512 1024 2048; do echo "$v" > "$MASK"; sleep 0.09; done
 sleep 0.8; echo 0 > "$MASK"
 v1=$(grep -o 'audio: guest volume [0-9]* cB' "$RUN/emu-wd.log" 2>/dev/null | tail -1 || true)
+for v in 2048 1024 512 256 128 64 32 16; do echo "$v" > "$MASK"; sleep 0.09; done
+sleep 0.8; echo 0 > "$MASK"
+v2=$(grep -o 'audio: guest volume [0-9]* cB' "$RUN/emu-wd.log" 2>/dev/null | tail -1 || true)
 snap volume
 grep 'wheel: touch wire' "$RUN/runner.log" > "$HOSTDIR/wd-trace.txt" || true
 {
     echo "VOL0=${v0:-}"
     echo "VOL1=${v1:-}"
+    echo "VOL2=${v2:-}"
 } > "$HOSTDIR/wd-result.txt"
 REMOTE
 
@@ -169,6 +187,44 @@ done
 $SCP "$HOST:/data/podium/test/wd-times.txt" "$OUT/times.txt" 2>/dev/null || true
 $SCP "$HOST:/data/podium/test/wd-trace.txt" "$OUT/trace.txt" 2>/dev/null || true
 $SCP "$HOST:/data/podium/test/wd-result.txt" "$OUT/result.txt" 2>/dev/null || true
+
+# The camera ran beside the device pass. Wait for it and print its own measured
+# numbers before either assertion; a failed capture fails the whole check.
+if [ -n "$cam_pid" ]; then
+    wait "$cam_pid" || { cat "$OUT/camera.out" >&2 2>/dev/null || true; fail "the Mac camera capture failed; see $OUT/camera/ffmpeg.log"; }
+    cat "$OUT/camera/fps.txt" 2>/dev/null || true
+    cam_n=$(sed -n 's/^frames //p' "$OUT/camera/frames.txt" 2>/dev/null | head -1)
+    cam_fps=$(sed -n 's/^fps //p' "$OUT/camera/frames.txt" 2>/dev/null | head -1)
+    cam_first=$(cat "$OUT/camera/first-frame.epoch" 2>/dev/null || true)
+    dev_now=$($SSH 'date +%s' 2>/dev/null || true)
+    mac_now=$(date +%s)
+    dev_frames=$(grep -o 'presents [0-9]*' "$OUT"/*.log /dev/null 2>/dev/null | tail -1 | awk '{print $2}')
+    dev_frames=${dev_frames:-$($SSH 'grep -o "presents [0-9]*" /data/podium/run/runner.log 2>/dev/null | tail -1 | awk "{print \$2}"' 2>/dev/null || true)}
+    echo "camera frames: ${cam_n:-unknown}; device presented frames: ${dev_frames:-unknown}"
+    if [ -n "${cam_first:-}" ] && [ -n "${cam_fps:-}" ] && [ -n "${dev_now:-}" ]; then
+        offset=$(awk -v m="$mac_now" -v d="$dev_now" 'BEGIN{printf "%.1f", m-d}')
+        echo "clock: device-to-Mac offset ${offset}s (Mac $mac_now, device $dev_now)"
+        python3 - "$OUT/times.txt" "$cam_first" "$cam_fps" "$offset" <<'PY'
+import math, sys
+lines = [l.split() for l in open(sys.argv[1]) if len(l.split()) >= 2]
+events = [(a, float(b)) for a, b in lines]
+cam_first, fps, offset = float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
+if not events:
+    sys.exit("no device frame times")
+dev_first = events[0][1]
+align = cam_first - (dev_first + offset)
+print(f"alignment offset {align:+.2f}s (camera first frame {cam_first:.0f} vs device first frame on the Mac clock {dev_first + offset:.0f})")
+for name, dev in events:
+    ev = dev + offset
+    if ev < cam_first:
+        print(f"response {name}: device {dev:.0f} precedes the first camera frame")
+        continue
+    frame = math.ceil((ev - cam_first) * fps) + 1
+    frame_t = cam_first + (frame - 1) / fps
+    print(f"response {name}: device {dev:.0f}, Mac {ev:.0f}, camera frame {frame} at {frame_t:.1f}, response {frame_t - ev:.2f}s")
+PY
+    fi
+fi
 
 cat "$OUT/trace.txt" 2>/dev/null || true
 # The four zones must arrive in the order Next, Previous, Menu, Play. Checking
@@ -217,16 +273,24 @@ PY
 
 v0=$(sed -n 's/^VOL0=//p' "$OUT/result.txt" 2>/dev/null | tail -1)
 v1=$(sed -n 's/^VOL1=//p' "$OUT/result.txt" 2>/dev/null | tail -1)
-if [ -n "$v0" ] && [ -n "$v1" ] && [ "$v0" != "$v1" ]; then
-    n0=$(printf '%s' "$v0" | grep -o '[0-9]*' | tail -1)
-    n1=$(printf '%s' "$v1" | grep -o '[0-9]*' | tail -1)
-    if [ "${n1:-0}" -le "${n0:-0}" ]; then
-        fail "clockwise wheel lowered the guest volume ($v0 -> $v1), expected up"
-    fi
-    echo "volume: $v0 -> $v1"
-else
-    echo "volume: SKIP (this guest view has no Now Playing track)"
+v2=$(sed -n 's/^VOL2=//p' "$OUT/result.txt" 2>/dev/null | tail -1)
+blocker="the guest's Music > Songs screen shows No Songs, so no Now Playing track exists. The guest disk /dev/mmcblk1p2 at offset 16 MB carries 109 tracks and an iTunesDB, but both the owner's signed 0x75 database and the 0x0d database this tree writes are rejected by the guest, and the classic-disk.img fallback carries no iPod_Control volume. Fix the guest library format before this assertion can pass."
+if [ -z "$v0" ] || [ -z "$v1" ] || [ -z "$v2" ]; then
+    fail "volume: the guest did not report three volume readings (VOL0=${v0:-none} VOL1=${v1:-none} VOL2=${v2:-none}). Blocker: $blocker"
 fi
+if [ "$v0" = "$v1" ]; then
+    fail "volume: clockwise wheel did not move the guest volume ($v0 -> $v1). Blocker: $blocker"
+fi
+n0=$(printf '%s' "$v0" | grep -o '[0-9]*' | tail -1)
+n1=$(printf '%s' "$v1" | grep -o '[0-9]*' | tail -1)
+n2=$(printf '%s' "$v2" | grep -o '[0-9]*' | tail -1)
+if [ "${n1:-0}" -le "${n0:-0}" ]; then
+    fail "clockwise wheel lowered the guest volume ($v0 -> $v1), expected up"
+fi
+if [ "${n2:-0}" -ne "${n0:-0}" ]; then
+    fail "anticlockwise wheel did not return the guest volume ($v0 -> $v2)"
+fi
+echo "volume: $v0 -> $v1 -> $v2 (clockwise up, anticlockwise back)"
 
 echo "wheel direction: PASS"
 echo "frames: $OUT (times.txt has the capture timestamps)"
