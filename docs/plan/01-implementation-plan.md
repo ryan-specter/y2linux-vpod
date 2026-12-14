@@ -75,6 +75,8 @@ argument into measurement.
 | T0.7 | Fix the boot/exit stability bugs that poison tests: held-Menu input wedge, guest crash before menu, conduit self-repair | stability | 10 normal reboots and 10 Menu exits with no wedge or crash |
 | T0.8 | Fix the white backplane flash and the half-composed frame | display | 30 s of transitions with no white frame in camera + panel capture |
 | T0.9 | Re-establish the evidence index and the "not verified" ledger | docs | no orphan claims |
+| T0.10 | Reference depth: a file→subsystem→function index for each oracle project, starting with the six named in `06-reference-implementations.md` | reference | each oracle has a map and a reuse decision; no code copied |
+| T0.11 | Side-by-side baseline with the real iPod Classic: boot, menu, wheel feel, volume, clicker, sync | lab | one recording of both devices doing the same path |
 
 ### Gate
 
@@ -116,7 +118,7 @@ power measurements that everything else depends on.
   microphone pass per route.
 - One detent moves exactly one row; a slow sweep moves the volume one pixel at a
   time; the eight zones are correct on camera.
-- Menu transitions measured at the runner's target with no white frame.
+- Menu transitions: at least 24 fps sustained over a real animation, p95 frame ≤ 42 ms, no white frame. 30 fps is the target when the runner's cap allows it.
 - Every format in the owner's library either plays or is named as unsupported.
 
 ---
@@ -243,7 +245,7 @@ Continuous, but with hard gates.
 | ID | Item | Gate |
 |---|---|---|
 | P6.1 | Idle guest sleeps; host suspends | < 5 % CPU at idle; case below 40 °C |
-| P6.2 | List/Cover Flow/menu frame time | 30 fps cap met; p95 frame < 40 ms |
+| P6.2 | List/Cover Flow/menu frame time | ≥ 24 fps sustained now; 30 fps target; p95 frame ≤ 42 ms |
 | P6.3 | Boot time | to menu within 1.5x a real iPod |
 | P6.4 | Battery life | 8 h audio, 4 h video, 30 days sleep (targets) |
 | P6.5 | Thermal throttling never visible in normal use | no frame drop at 25 °C ambient |

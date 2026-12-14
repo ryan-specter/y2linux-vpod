@@ -36,8 +36,9 @@ it is expected to be corrected downward when evidence disagrees.
   presents/gt counters over a real carousel animation.
 - Extras > Clock shows the full world map for 30 s with the display lit and no
   white pane.
-- The real 103.5 GB library view boots, lists the owner's music, and shows album
-  art on the main menu.
+- The real 103.5 GB library view boots and shows the owner's music and album art
+  on the main menu (148 tracks in the original database). Separately, a re-signed
+  v13 database with 29 songs is accepted by the guest; that is a different run.
 - Encrypted, signed games run (Asphalt 4, Tetris). Decrypted payloads are refused
   by the OS's own signature check.
 - Linux disk mode presents the real iPod identity; a Mac mounted the volume
