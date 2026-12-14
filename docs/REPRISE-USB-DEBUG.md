@@ -319,3 +319,49 @@ and deployed with the runner fix; a forced boot-timeout run is still to do.
 | `0x081D8258` | OS disk user yield (posts system event 8) |
 | `0x081DC004` | event-8 release slot (table `0x08996CFC`) |
 | UDC EP `0x83` IN, `0x02` OUT | the guest's bulk pipes over `musb-hdrc.4.auto` |
+
+## 10. 2026-12-14 23:0x — the arbiter hands over; READ(10) dies in the read-ahead cache
+
+Measured on the live Y2 with the 0.5.1 body (`cf03a063…`) and the deployed
+runner in interpreter mode. Evidence: `docs/evidence/2026-12-14-usb-read10/`.
+
+**The media arbiter is no longer the blocker.** In one probe the first twelve
+TEST UNIT READYs are refused `02/04/01`, then the hand-over completes about
+four seconds in, the next TUR is answered, and INQUIRY, READ CAPACITY (last
+block 25287423, 4096-byte blocks) and MODE SENSE all answer. The old
+"TUR/media arbiter" line in §9 is closed.
+
+**The new blocker is the guest's own read-ahead cache.** READ(10) lba 0,
+1 block (4096 B) takes the cache path and fails there:
+
+| Address | What it does |
+| --- | --- |
+| `0x080EDF08` | READ(10): readiness `0x080F1C78`, CDB parse, range check `0x080EEFC0` |
+| `0x080EDFE0` | chooses the cache path when `[lun+0x73C] != 0`, `[lun+0x73D] == 0`, `[lun+0x73E] == 0` |
+| `0x080EEAD8` | cache read: slot `0x080F0024`, fill `0x080F0C90`, then serve or fall through |
+| `0x080EECCC` | serve from the cache: copy `vtable+0x10` at `0x080EED54`, compare at `0x080EED58` |
+| `0x080EED70` | `0x8279B2C(sense, 0x22, 0, 0)` when the copy is short |
+| `0x08279B2C` | sense setter `(sense, key, status, asc<<8|ascq)`; `02/04/01` is `(2, 2, 0x401)` from `0x080F1D20` |
+
+The measured sequence (`pc-hits.txt`): slot `0x080F0024` for lba 0/1 block,
+cache fill `0x080F0C90`, cache-serve `0x080EECCC`, copy `0x080EED54` with
+`r1 = 0x1000`, **`0x080EED58` with `r0 = 0`** (the copy returned nothing), then
+sense `0x22` at `0x080EED70`. The direct read `0x080EE084` and the chunked read
+`0x080EDDC8` are never entered. The ATA counters move `720/19 → 723/19`: the
+fill issued three ATA reads, not the 128-block window it then serves from.
+
+So the guest asks its cache for a block the cache never filled, and turns the
+empty copy into a SCSI failure that the transport reports as an IN stall on
+`0x83`. Next measurements: the fill's completion path and slot buffer
+(`[slot+0x48C]`), and `VPOD_STORE_DUMP=1` on the runner so "the window was
+read" is bytes rather than inference.
+
+**0.5.5 cannot boot on the vPod yet.** The release ships no body: the body is
+an `osos` recipe (`tools/apply-reprise-recipe` builds it offline, 10,733,560 B)
+and the boot chain also needs the matching `loader.bin` from the `companion`
+recipe (178,176 B, built from Apple's `apple_loader` plus six PE32 modules that
+this tree cannot decrypt). With the 0.5.1 loader the 0.5.5 body stops at
+"Loading system… 5 %"; with the full old-API extension set it traps at
+`pc=0x08B3E984`. The volume's `/Reprise/Firmware/loader.bin` is the file the
+guest's own boot chain reads, so a 0.5.5 loader from the vendor installer is the
+only route to a 0.5.5 guest.
