@@ -2152,7 +2152,14 @@ void usb_bridge_ep_stall(int ep, int in, int stalled) {
     }
     usb_bridge_log("guest stalled %s %02x: halt %s", in ? "IN" : "OUT", ep | (in ? 0x80 : 0),
                    rc < 0 ? strerror(errno) : "set");
-    if (rc < 0) return;
+    /* The controller answers EINVAL when the endpoint is already halted or
+     * its state forbids a new halt.  The computer then never saw a stall,
+     * but the guest is still waiting for a CLEAR_FEATURE before it will
+     * queue the command status.  Returning here left that clear pending
+     * forever: every READ(10) ended at "guest stalled IN 83: halt Invalid
+     * argument", and macOS could read no sector.  Deliver the clear the
+     * guest is waiting for; the host pipe is already unhalted, so nothing
+     * is hidden from the computer. */
     g_host_lifts_halt[ep][in] = 1;
     struct event s = { .type = EV_SETUP, .local = 1 };
     const uint8_t clear[8] = { USB_DIR_OUT | USB_TYPE_STANDARD | USB_RECIP_ENDPOINT,

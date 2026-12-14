@@ -232,7 +232,41 @@ Two other faults were measured in the same window and are not the lock-up:
   session that wrote it. A stale claim is reported as free, so it is not a lock
   error, but a reader must not treat that file as live state.
 
-## 7. Rules this document exists to support
+## 7. Measured 2026-12-14 21:52Z — the SCSI data stage
+
+After the guest moved to RepriseOS 0.5.5 and a clean boot, the panel and camera
+both showed the guest's **Connected** screen and macOS sent the mass-storage
+sequence. `req info` and `ioreg` listed both units with distinct serials
+(`000A2700137F2820` real, `000A27DEADBEEF01` vPod). The wire record:
+
+```
+0x00 TUR                  -> CSW 1, sense 02/04/01   (media arbiter)
+0x1b START STOP UNIT
+0x1e PREVENT ALLOW
+0x25 READ CAPACITY        -> answered
+0x5a MODE SENSE(10)
+0x28 READ(10) lba 0       -> guest stalled IN 83
+bulk-only reset
+0x28 READ(10) lba 0       (retry)
+```
+
+That IN stall was a bridge defect: `usb_bridge_ep_stall` mirrors the guest's
+EPCTRL halt onto the UDC, and when the controller answered `EINVAL` it
+returned before injecting the `CLEAR_FEATURE(ENDPOINT_HALT)` the guest waits
+for. The guest therefore never queued the command status, and every later READ
+stalled. The fix sends the clear even when the controller refuses the halt
+(the host never saw a stall, so nothing is hidden from it). The rebuilt runner
+logs `halt set` then `to guest: setup 02 01 (own, for the computer's halt
+clear)`. The disk still did not mount in that pass; the TUR refusal at
+`0x080F1C78` is separate and remains the blocking link.
+
+A second defect measured in the same window: a runner killed before its first
+frame (a boot timeout) made the front end set `stop_requested`, and the
+conduit exits when its emulator does. The player then sat on a stale frame —
+the 20:07Z lockup. `podium-emulator.c` now keeps the error screen up when no
+frame arrived; a held Menu is the only exit from a failed boot.
+
+## 8. Rules this document exists to support
 
 1. **Three observations, one claim.** Panel for rendering, camera for the
    physical device, microphone for audio. Never substitute one for another.

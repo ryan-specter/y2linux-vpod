@@ -233,3 +233,88 @@ matter what the guest does.
   stopped, which is the state the owner saw as "completely locked up".
 
 Evidence and commands: `docs/evidence/2026-12-14-usb-debug-y2/`.
+
+## 9. 2026-12-14 21:5x — RepriseOS 0.5.5, both iPods on the bus, and the SCSI data stage
+
+This pass moved the guest to the release the extension set was built for and
+looked at the disk again from the wire. The menu question is now a panel check,
+not a version mismatch: the guest body is **RepriseOS 0.5.5**
+(`strings /data/podium/guest/classic/reprise.bin`) and the installed set is the
+0.5.5 one, including `usb-debug.rvx` 0.2.0 (manifest 5, SDK 2.6). That is the
+pairing the 0.5.5 core accepts; the earlier 0.1.7 file was refused by a 0.5.1
+core at the manifest-version gate (§4).
+
+### Both units, distinct serials (measured)
+
+With the real Classic and the Y2 on the same Mac, `ioreg -p IOUSB` listed:
+
+```
++-o iPod@01120000   "USB Serial Number" = "000A2700137F2820"   (real Classic)
++-o iPod@01110000   "USB Serial Number" = "000A27DEADBEEF01"   (Y2 vPod)
+```
+
+The Y2's serial is the host-visible debug identity from
+`/data/podium/flags/manual/debug_serial` (§6), and the runner logged
+`usb: debug identity 000A27DEADBEEF01`. In normal use the flag is removed and
+the guest presents the modelled identity, so the vPod blends in.
+
+### The disk: sequence measured at 21:52Z
+
+The guest booted to its own **Connected / Eject before disconnecting** screen
+(panel frame, and a camera frame of the same panel), so the product is no
+longer stuck on the charge-only screen in this configuration. macOS then sent
+the Bulk-Only sequence; the bridge log is the primary record:
+
+```
+CBW op 0x00 (TEST UNIT READY)          -> SCSI CSW status 1
+CBW op 0x03 (REQUEST SENSE)            -> key 0x2, ASC 0x04, ASCQ 0x01
+CBW op 0x1b (START STOP UNIT)
+CBW op 0x1e (PREVENT ALLOW)
+CBW op 0x25 (READ CAPACITY)            -> answered (last block 25287423)
+CBW op 0x5a (MODE SENSE 10)
+CBW op 0x28 lba 0 blocks 1 (4096 B)    -> guest stalled IN 83
+  bridge: bulk-only reset acknowledged
+CBW op 0x28 lba 0 blocks 1 (4096 B)    (retry)
+```
+
+The first READ(10) is macOS asking for the partition table; the guest had the
+data ready and halted the IN pipe. The bridge then tried to mirror that halt,
+the controller answered **EINVAL**, and the old code returned without sending
+the CLEAR_FEATURE the guest was waiting for. Every later command stalled the
+same way. The fix in `firmware/runner/usb_bridge.c` (`usb_bridge_ep_stall`)
+delivers the clear even when the controller refuses the halt: the computer
+never saw a stall, so the host pipe is already usable, and the guest must be
+released to finish its command status. Logged as `guest stalled IN 83: halt
+set` followed by `to guest: setup 02 01 (own, for the computer's halt clear)`.
+
+### What is still open
+
+- **The mount did not complete in this pass.** `diskutil list` showed no
+external disk after the retry. The remaining refusal is the **TUR/media
+arbiter** (`02/04/01`, about four times a second): the USB client asks, the OS
+disk user yields, and ownership does not reach the USB client. The live PC
+hits at `0x081D8258` (yield) and `0x081DC004` + `0x0815DC58` (release path)
+show the guest does run a release; the media-ready check still answers not
+ready. That is the next link, and it is guest firmware, not the bridge.
+- **The guest powered off after the host gave up.** The runner logged `runner:
+stopped cleanly after guest power-off`; the front end then stopped and the
+conduit stayed up with the last Connected frame. A real Classic returns to its
+menu and sleeps instead. The sleep-versus-power-off split is still open.
+- **A failed boot must not take the panel down.** A guest killed before its
+first frame (a boot-timeout SIGKILL) used to set the front end's
+`stop_requested`, and because the conduit exits when its emulator does, the
+player went dark — the 20:07Z lockup. `podium-emulator.c` now keeps the error
+screen up whenever no frame arrived and leaves the exit to a held Menu. Built
+and deployed with the runner fix; a forced boot-timeout run is still to do.
+
+### Addresses used in this pass
+
+| Address | Role |
+| --- | --- |
+| `0x080EDA30` | SCSI dispatch on CDB byte 0 |
+| `0x080F12F0` | TEST UNIT READY |
+| `0x080F1C78` | media readiness (`02/04/01` at `0x080F1D60`) |
+| `0x0815DBC8` / `0x0815DC00` / `0x0815DC3C` / `0x0815DC58` / `0x0815DCEC` | arbiter owner check / grant / pending / release / request |
+| `0x081D8258` | OS disk user yield (posts system event 8) |
+| `0x081DC004` | event-8 release slot (table `0x08996CFC`) |
+| UDC EP `0x83` IN, `0x02` OUT | the guest's bulk pipes over `musb-hdrc.4.auto` |
