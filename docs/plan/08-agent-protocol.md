@@ -87,6 +87,19 @@ Rules:
   counter is a bug.
 - Downgrade, never upgrade, when evidence is missing.
 
+### The proof email gate
+
+Evidence kept in the folder is not the owner's proof until it reaches him.
+Every milestone he can see or hear ends with an email to
+`itsryanspecter@gmail.com`, subject `[vPod] <area>: <claim> (<date>)`, and the
+proof **attached**: a panel frame, a camera video, a microphone recording or
+the host's own output. Send it with `tools/proof-mail`; the tool refuses a
+message with no attachment, no evidence folder, no `Next:` line or more than
+15 MiB, writes `proof.eml` and `proof.txt` into the evidence folder, and prints
+`sent:` or `not sent:`. Never claim an email the tool did not print `sent:`
+for. The per-area commands and the current gate list are in
+`docs/PROOF-EMAILS.md`.
+
 ---
 
 ## 5. The dogfood rule

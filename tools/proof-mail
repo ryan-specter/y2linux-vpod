@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""proof-mail: send the owner a milestone email with its evidence attached.
+
+Why this exists: the owner asked to receive proof of every development he can
+see or hear - a panel frame, a camera video, a microphone recording, a host
+transfer - and a path in a README is not proof he can open. The connected mail
+tool can send text but cannot attach a local file, and this Mac has no Mail
+account, so this tool builds the MIME message itself and sends it over Gmail
+SMTP with an app password.
+
+The proof is the attachment. The tool refuses a message with no attachment, an
+empty or missing file, a missing evidence directory, a missing ``Next:`` line,
+or more than 15 MiB in total (Gmail rejects about 20 MiB before encoding).
+
+It always writes the exact message to ``<evidence>/proof.eml`` and the body to
+``<evidence>/proof.txt`` before it tries to send, so an email that could not go
+out is still a file the owner can open, and the evidence folder records what
+was claimed.
+
+Credential, in this order:
+  * ``$VPOD_PROOF_MAIL_PASS`` - the 16-character Gmail app password;
+  * ``$VPOD_PROOF_MAIL_PASSFILE`` - a file whose first line is that password;
+  * macOS login keychain item, service ``vpod-proof-mail``, account
+    ``itsryanspecter@gmail.com``.
+
+The password is never printed and never written to the evidence folder.
+
+Usage:
+  tools/proof-mail --area fm --claim "the Radio menu plays 98.5 MHz" \
+      --evidence docs/evidence/2026-12-15-fm-radio \
+      --attach radio.png --attach station.m4a \
+      --build runner-y2=06ac841d --command "tools/y2-lab shot /tmp/p.png" \
+      --observed "Radio row present" --not-observed "RDS text" \
+      --next "email the FM gate to the owner"
+
+Exit status: 0 sent (or dry run), 2 refused, 3 not sent.
+"""
+
+import argparse
+import datetime
+import getpass
+import hashlib
+import mimetypes
+import os
+import socket
+import ssl
+import subprocess
+import sys
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
+import smtplib
+
+OWNER = "itsryanspecter@gmail.com"
+SMTP_HOST = "smtp.gmail.com"
+SMTP_PORT = 587
+SIZE_CAP = 15 * 1024 * 1024          # Gmail rejects ~20 MiB after base64; stay well below.
+KEYCHAIN_SERVICE = "vpod-proof-mail"
+
+
+def refuse(message):
+    """Stop before writing anything: a message without proof is not an email."""
+    print("proof-mail: " + message, file=sys.stderr)
+    sys.exit(2)
+
+
+def parse(argv):
+    """Read the command line and return the arguments, checking what must exist."""
+    ap = argparse.ArgumentParser(
+        description="Send a proof email with the evidence attached.",
+        epilog="Exit 0 sent, 2 refused, 3 not sent. The proof is the attachment.")
+    ap.add_argument("--area", required=True, help="short area name, e.g. fm, time, games, music")
+    ap.add_argument("--claim", required=True, help="one sentence: what is now true")
+    ap.add_argument("--evidence", required=True, help="evidence folder the message belongs to")
+    ap.add_argument("--attach", action="append", default=[], metavar="FILE",
+                    help="a proof file to attach; repeat for each")
+    ap.add_argument("--build", action="append", default=[], metavar="NAME=HASH",
+                    help="a build hash that the proof belongs to; repeat")
+    ap.add_argument("--command", action="append", default=[], metavar="TEXT",
+                    help="a command that produced the proof; repeat")
+    ap.add_argument("--observed", action="append", default=[], metavar="TEXT",
+                    help="what the proof shows; repeat")
+    ap.add_argument("--not-observed", action="append", default=[], metavar="TEXT",
+                    help="what was not checked; repeat")
+    ap.add_argument("--next", required=True, metavar="TEXT",
+                    help="one concrete task for the next agent")
+    ap.add_argument("--agent", default=os.environ.get("VPOD_AGENT", ""),
+                    help="who sends this (default: user@host)")
+    ap.add_argument("--to", default=OWNER, help="recipient (default: the owner)")
+    ap.add_argument("--body-file", help="extra text to put after the structured body")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="write the message and stop; needs no credential")
+    args = ap.parse_args(argv)
+
+    for value, name in ((args.area, "--area"), (args.claim, "--claim"), (args.next, "--next")):
+        if not value.strip():
+            refuse(name + " is empty")
+    if not os.path.isdir(args.evidence):
+        refuse("no evidence directory: " + args.evidence + " (make it and put the captures in it)")
+    if not args.attach:
+        refuse("no attachment: the proof must travel with the email, not as a path")
+
+    total = 0
+    checked = []
+    for path in args.attach:
+        if not os.path.isfile(path):
+            refuse("no such attachment: " + path)
+        size = os.path.getsize(path)
+        if size == 0:
+            refuse("empty attachment: " + path)
+        total += size
+        checked.append((path, size))
+    if total > SIZE_CAP:
+        refuse("attachments total %d bytes, over the 15 MiB cap; shorten the video or send two emails"
+               % total)
+    args.attachments = checked
+    if not args.agent:
+        args.agent = "%s@%s" % (getpass.getuser(), socket.gethostname())
+    return args
+
+
+def sha256(path):
+    """Return the SHA-256 of a file, so the message and the folder agree on it."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def body(args, date, extra):
+    """Build the plain-text body: a claim, what proves it, and what does not."""
+    lines = [
+        "Proof email for " + args.area,
+        "",
+        "claim      " + args.claim.strip(),
+        "date       " + date + " (UTC)",
+        "agent      " + args.agent,
+        "evidence   " + os.path.abspath(args.evidence),
+        "",
+    ]
+    if args.build:
+        lines.append("build")
+        lines.extend("  " + b.strip() for b in args.build)
+        lines.append("")
+    if args.command:
+        lines.append("commands")
+        lines.extend("  " + c.strip() for c in args.command)
+        lines.append("")
+    lines.append("observed")
+    lines.extend("  - " + o.strip() for o in (args.observed or ["(not stated)"]))
+    lines.append("")
+    lines.append("not observed")
+    lines.extend("  - " + n.strip() for n in (args.not_observed or ["(nothing named: that is a gap)"]))
+    lines.append("")
+    lines.append("attachments (the proof; open these)")
+    for path, size in args.attachments:
+        lines.append("  %-40s %10d B  sha256 %s" % (os.path.basename(path), size, sha256(path)))
+    if extra:
+        lines.append("")
+        lines.append(extra.rstrip())
+    lines.append("")
+    lines.append("Next: " + args.next.strip())
+    lines.append("")
+    return "\n".join(lines)
+
+
+def message(args, subject, text):
+    """Build the MIME message with one text part and every proof as its own part."""
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = OWNER
+    msg["To"] = args.to
+    msg["Date"] = formatdate(localtime=False)
+    msg["Message-ID"] = make_msgid(domain="vpod.local")
+    msg.set_content(text)
+    for path, _size in args.attachments:
+        ctype, _enc = mimetypes.guess_type(path)
+        if ctype and "/" in ctype:
+            maintype, subtype = ctype.split("/", 1)
+        else:
+            maintype, subtype = "application", "octet-stream"
+        # An attached .eml is evidence a reader may open; send it as a plain
+        # file so no client tries to render it as a nested message.
+        if subtype == "rfc822":
+            maintype, subtype = "application", "octet-stream"
+        with open(path, "rb") as f:
+            msg.add_attachment(f.read(), maintype=maintype, subtype=subtype,
+                               filename=os.path.basename(path), disposition="attachment")
+    return msg
+
+
+def credential():
+    """Find the Gmail app password without printing it, and name where it came from."""
+    value = os.environ.get("VPOD_PROOF_MAIL_PASS", "").strip()
+    if value:
+        return value, "$VPOD_PROOF_MAIL_PASS"
+    path = os.environ.get("VPOD_PROOF_MAIL_PASSFILE", "").strip()
+    if path:
+        try:
+            with open(path) as f:
+                value = f.readline().strip()
+        except OSError as exc:
+            return None, "cannot read " + path + ": " + str(exc)
+        if value:
+            return value, path
+        return None, "empty file " + path
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.run(
+                ["security", "find-generic-password", "-a", OWNER,
+                 "-s", KEYCHAIN_SERVICE, "-w"],
+                capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return None, "no keychain item"
+        value = out.stdout.strip()
+        if out.returncode == 0 and value:
+            return value, "keychain " + KEYCHAIN_SERVICE
+    return None, ("no credential: set $VPOD_PROOF_MAIL_PASS, or store the Gmail app password "
+                  "with `security add-generic-password -a %s -s %s -w`" % (OWNER, KEYCHAIN_SERVICE))
+
+
+def send(args, msg, secret):
+    """Send over Gmail SMTP with STARTTLS; raise on any failure so the caller reports it."""
+    context = ssl.create_default_context()
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30) as smtp:
+        smtp.ehlo()
+        smtp.starttls(context=context)
+        smtp.ehlo()
+        smtp.login(OWNER, secret)
+        smtp.send_message(msg)
+
+
+def main(argv):
+    """Do the whole job in one pass: check, write, then send or say why not."""
+    args = parse(argv)
+    date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    # ASCII only in the subject: a readable header in every client and a
+    # subject the test can assert without decoding an RFC 2047 word.
+    subject = "[vPod] %s: %s - %s" % (args.area.strip(), args.claim.strip(), date)
+    extra = ""
+    if args.body_file:
+        with open(args.body_file, errors="replace") as f:
+            extra = f.read()
+    text = body(args, date, extra)
+    msg = message(args, subject, text)
+
+    eml = os.path.join(args.evidence, "proof.eml")
+    txt = os.path.join(args.evidence, "proof.txt")
+    with open(eml, "wb") as f:
+        f.write(bytes(msg))
+    with open(txt, "w") as f:
+        f.write(text)
+
+    if args.dry_run:
+        print("dry-run: wrote %s (%d attachment(s), %d bytes)"
+              % (eml, len(args.attachments), os.path.getsize(eml)))
+        return 0
+
+    secret, source = credential()
+    if not secret:
+        print("not sent: " + source)
+        print("the message is at " + eml)
+        return 3
+    try:
+        send(args, msg, secret)
+    except Exception as exc:                     # network, auth, quota: all "not sent"
+        print("not sent: %s (%s)" % (exc, source))
+        print("the message is at " + eml)
+        return 3
+    print("sent: " + msg["Message-ID"] + " via " + source)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

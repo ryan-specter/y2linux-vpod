@@ -25,6 +25,28 @@ never "fixed". Name what you did not check in the same message as what you did.
 The full protocol, including when `reverse-engineer-anything` is mandatory and
 the evidence format, is `docs/plan/08-agent-protocol.md`.
 
+## 0a. Proof emails (every agent, every milestone)
+
+Every milestone the owner can see or hear ends with an email to
+`itsryanspecter@gmail.com`, subject `[vPod] <area>: <claim> (<date>)`, and the
+proof is **attached**: a panel frame, a camera video, a microphone recording,
+or the host's own output. A path in a README is not an attachment.
+
+- **Time:** Iridium's `date -u` next to this Mac's `date -u`, then the guest's
+own clock in one frame.
+- **Clickwheel games:** a video of play through the wheel, not a menu frame.
+- **Music:** the Now Playing frame plus a mic recording at low volume.
+- **FM radio:** the guest's Radio screen plus a mic recording of the station,
+  and the frequency change.
+
+Every email states the build hashes, the commands, what was observed, what was
+**not** observed, and one `Next:` line. Send with `tools/proof-mail`
+(`docs/PROOF-EMAILS.md` has the exact commands); never say "emailed" unless it
+printed `sent:`. While work continues, send at least one email an hour, even
+when the news is "still broken", with the newest capture. Look at the frame and
+listen to the recording before sending; a capture nobody looked at is not
+proof.
+
 **Exception to rule 1:** `docs/plan/` may name reference projects, source trees
 and their paths, because it is an internal survey of prior art. The exception
 stops there: no such name goes into product docs outside `docs/plan/`, code,
@@ -279,6 +301,8 @@ the end of a session: a later agent must be able to see what ran, when, and
 what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
+
+- 2026-12-14 16:45Z (proof-email rule; **repo only, nothing deployed**) Buffy on the Mac. `tools/proof-mail` sends a milestone email to itsryanspecter@gmail.com with the evidence attached: it refuses no attachment, a missing/empty file, no evidence folder, no `Next:` line or more than 15 MiB, writes `proof.eml` + `proof.txt` into the evidence folder, and prints `sent:` or `not sent:`. The rule is in `AGENTS.md`, `.agents/skills/vpod-mission/SKILL.md` and `docs/plan/08-agent-protocol.md`; `docs/PROOF-EMAILS.md` has the exact commands. `tools/audio-mic-check` now records with ffmpeg avfoundation and judges with astats/aspectralstats (no `arecord`, no `numpy`). Checks: `test-proof-mail` 8 PASS and `test-audio-mic-check` 3 PASS in both trees. **Not sent:** no Gmail app password on the Mac, so E0 is `docs/evidence/2026-12-14-proof-mail-rule/proof.eml` (`not sent: no credential`). **Measured:** Linux `date -u` 16:37:31Z against the Mac's 16:37:30Z, with no NTP daemon; the guest's Clocks face reads about 10:38 at that moment, so the guest time is still not carried over.
 
 - 2026-12-12 20:45Z (Classic game window mapped; **encrypted games run, Spore not re-shot**) Claude on the Mac. `s5l8702_ram_ptr()` now follows the guest's own first-level table for DRAM-backed sections: the 2.0.5 OS maps virtual `0x18000000` onto `0x0BF00000` (descriptor `0x0BF00C1E` at TTB+0x600) and checks a decrypted game's `eapp` header there (`0x080E91F8`); reading zeroes was "This version of the game is no longer supported." A TLB invalidate re-reads each alias. Also in the commit: `usb_bridge.c` control thread stops after a fetch when the bridge is stopping. Map row `cpu-classic-game-section-0x18000000`; `test-s5l8702` PASS in Linux with a new section case. **Live:** this code is in every runner since `24330403` (mine, 19:57), `283de7a4` and `5c391ca2` (another session, 20:24:19, kept `runner-y2.prev-video`). Asphalt 4 and Tetris, both encrypted and signed, run on it (evidence 14-17, 21). Games_RO holds the six original bundles (Spore restored from the ledger at 20:22:45). Decrypted payloads are refused by the OS's own signature check (evidence 08, 09); no loader bypass is built. **Not done:** Spore screenshot (the conduit was restarted six times in 15 min by another session under lock `claude-mac spore-signature-restore 1797106957`, which is left on the player because the owner turned Wi-Fi off at ~20:41; stale 30 min after its epoch).
 
