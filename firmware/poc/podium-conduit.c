@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fb.h>
+#include <linux/i2c-dev.h>
 #include <linux/input.h>
 #include <poll.h>
 #include <signal.h>
@@ -815,6 +816,28 @@ static void inputs_drain(struct inputs *in)
             ;
 }
 
+static void inputs_close(struct inputs *in)
+{
+    for (int i = 0; i < in->count; i++) {
+        if (in->fd[i] >= 0) {
+            close(in->fd[i]);
+            in->fd[i] = -1;
+        }
+    }
+    in->count = 0;
+}
+
+static unsigned char key_released_state[KEY_MAX / 8 + 1];
+static int key_queue[64];
+static int key_q_head, key_q_count;
+
+static void key_press_reset(void)
+{
+    memset(key_released_state, 0, sizeof(key_released_state));
+    key_q_head = 0;
+    key_q_count = 0;
+}
+
 /* 1 if Menu (KEY_BACK) is held on any input device right now. */
 static int menu_held(struct inputs *in)
 {
@@ -1052,6 +1075,7 @@ enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_PACKAGES, SCREEN_TWEAKS, SCRE
 enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_QUICK, TOOL_USB, TOOL_YOUTUBE,
                TOOL_SSH_SHOW, TOOL_SSH_NEW,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_UPDATE, TOOL_REPRISE_UPDATE,
+               TOOL_REPRISE_EXTENSIONS, TOOL_REPRISE_GAMES,
                TOOL_BRIGHTNESS, TOOL_THEME, TOOL_TIMEZONE, TOOL_CLICK, TOOL_SSH_TOGGLE,
                TOOL_WIFI_GUEST, TOOL_KEEP_AWAKE,
                TOOL_VNC, TOOL_VNC_MODE, TOOL_VNC_SHOW, TOOL_DESKTOP_PASSWORD,
@@ -1369,6 +1393,13 @@ static void menu_build(struct menu *m, int id, int mac)
         if (access("/usr/bin/iridium-reprise-update", X_OK) == 0 &&
             access("/data/podium/guest/classic/reprise.bin", R_OK) == 0)
             menu_add(m, "Update RepriseOS", "Wi-Fi", ROW_TOOL, TOOL_REPRISE_UPDATE);
+        /* The on-device manager: the guest's Extras > Extensions writes a
+         * request, and this row runs the volume work on the shared drive. */
+        if (access("/usr/bin/iridium-reprise-extensions", X_OK) == 0 &&
+            access("/data/podium/guest/classic/reprise.bin", R_OK) == 0) {
+            menu_add(m, "RepriseOS extensions", "Install/remove", ROW_TOOL, TOOL_REPRISE_EXTENSIONS);
+            menu_add(m, "RepriseOS games", "Homebrew", ROW_TOOL, TOOL_REPRISE_GAMES);
+        }
         if (access(DESKTOP_TOOL, X_OK) == 0)
             menu_add(m, "Install Firefox", access(IRIDIUM_STATE "/firefox-installed", F_OK) == 0
                      ? "Installed" : "Wi-Fi", ROW_TOOL, TOOL_FIREFOX);
@@ -1699,18 +1730,12 @@ static int headphones_plugged(const struct inputs *in)
  * selector()). Returns the key code, 0 on timeout, -1 on stop. */
 static int key_press(struct inputs *in, int timeout_ms)
 {
-    static unsigned char released[KEY_MAX / 8 + 1];
-    /* Keys read but not yet returned: one read can carry several presses
-     * (a fast wheel turn, or presses that arrived while a screen was being
-     * drawn), and each must count once, in order. */
-    static int queue[64];
-    static int q_head, q_count;
     struct pollfd fds[MAX_INPUTS];
 
-    if (q_count) {
-        int key = queue[q_head];
-        q_head = (q_head + 1) % 64;
-        q_count--;
+    if (key_q_count) {
+        int key = key_queue[key_q_head];
+        key_q_head = (key_q_head + 1) % 64;
+        key_q_count--;
         return key;
     }
     for (int i = 0; i < in->count; i++) {
@@ -1735,7 +1760,7 @@ static int key_press(struct inputs *in, int timeout_ms)
             if (e->type != EV_KEY || e->code >= KEY_MAX)
                 continue;
             if (e->value == 0) {
-                released[e->code / 8] |= (unsigned char)(1u << (e->code % 8));
+                key_released_state[e->code / 8] |= (unsigned char)(1u << (e->code % 8));
                 continue;
             }
             /* The click-wheel controller reports a press when its device is
@@ -1743,7 +1768,7 @@ static int key_press(struct inputs *in, int timeout_ms)
              * Wheel detents repeat (value 2) as well as press. */
             if (e->code == KEY_UP || e->code == KEY_DOWN || e->code == KEY_PAGEUP || e->code == KEY_PAGEDOWN)
                 take = 1;
-            else if (e->value == 1 && (released[e->code / 8] & (1u << (e->code % 8))))
+            else if (e->value == 1 && (key_released_state[e->code / 8] & (1u << (e->code % 8))))
                 take = 1;
             else if (e->value == 1 && !strcmp(in->name[i], "y2-testkeys"))
                 take = 1;                       /* a test keypad has no stuck keys */
@@ -1762,16 +1787,16 @@ static int key_press(struct inputs *in, int timeout_ms)
             }
             if (e->code != KEY_POWER)
                 click();                        /* the wheel's click (iridium-click.h) */
-            if (q_count < 64) {
-                queue[(q_head + q_count) % 64] = e->code;
-                q_count++;
+            if (key_q_count < 64) {
+                key_queue[(key_q_head + key_q_count) % 64] = e->code;
+                key_q_count++;
             }
         }
     }
-    if (q_count) {
-        int key = queue[q_head];
-        q_head = (q_head + 1) % 64;
-        q_count--;
+    if (key_q_count) {
+        int key = key_queue[key_q_head];
+        key_q_head = (key_q_head + 1) % 64;
+        key_q_count--;
         return key;
     }
     return 0;
@@ -3117,6 +3142,30 @@ static void reprise_update_page(struct panel *p, struct inputs *in)
     page_wait(in);
 }
 
+/* Apps & Software > RepriseOS extensions/games: the host side of the guest's
+ * Extras > Extensions app. The app can only write its own data folder, so it
+ * leaves a request there; this page runs the tool, which mounts the shared
+ * volume, does the copy or the removal and writes the list back for the app. */
+static void reprise_extensions_page(struct panel *p, struct inputs *in, int games)
+{
+    char out[1024] = "";
+    const char *cmd = games ? "/usr/bin/iridium-reprise-extensions --games 2>&1"
+                            : "/usr/bin/iridium-reprise-extensions --process 2>&1";
+    const char *title = games ? "RepriseOS games" : "RepriseOS extensions";
+
+    message_render(p, title, games
+        ? "Install the homebrew games into the Classic guest? Stop the guest first. Center: install. Menu: cancel."
+        : "Install or update the Classic guest's extensions? Stop the guest first. Center: install. Menu: cancel.");
+    if (page_wait(in) != KEY_ENTER)
+        return;
+    message_render(p, title, "Working on the shared volume...");
+    int rc = run_capture(cmd, out, sizeof(out));
+    message_render(p, title, out[0] ? last_line(out)
+                                    : (rc == 0 ? "Finished. Start the Classic guest."
+                                               : "The tool did not finish."));
+    page_wait(in);
+}
+
 /* Tools > System self-repair: verifies modular overlay and repairs OTA drift. */
 static void repair_page(struct panel *p, struct inputs *in)
 {
@@ -3695,6 +3744,26 @@ static void timezone_page(struct panel *p, struct inputs *in)
  * SYSTEMS, or -1 when a stop was requested. allow_timeout: continue into
  * the remembered system by itself (only at power-on, never after returning
  * from a guest). */
+#ifdef I2C_SLAVE_FORCE
+static void wheel_pad_restore_normal(void)
+{
+    int fd = open("/dev/i2c-0", O_RDWR | O_CLOEXEC);
+    if (fd < 0)
+        return;
+    if (ioctl(fd, I2C_SLAVE_FORCE, 0x53) == 0) {
+        unsigned char mode[2] = { 5, 0 };
+        for (int tries = 0; tries < 3; tries++) {
+            if (write(fd, mode, sizeof mode) == (ssize_t)sizeof mode)
+                break;
+            usleep(10000);
+        }
+    }
+    close(fd);
+}
+#else
+static void wheel_pad_restore_normal(void) {}
+#endif
+
 static int selector(struct panel *p, struct inputs *in, int allow_timeout, int open_packages)
 {
     struct menu m;
@@ -3703,6 +3772,9 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
     int remembered = mode_remembered();
     long long started_ms = now_ms();
     int touched = 0;
+
+    wheel_pad_restore_normal();
+    key_press_reset();
 
     if (ui_open(p) < 0)
         return remembered >= 0 ? remembered : 0;
@@ -3872,6 +3944,10 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
                     rb_update_page(p, in);
                 else if (r->arg == TOOL_REPRISE_UPDATE)
                     reprise_update_page(p, in);
+                else if (r->arg == TOOL_REPRISE_EXTENSIONS)
+                    reprise_extensions_page(p, in, 0);
+                else if (r->arg == TOOL_REPRISE_GAMES)
+                    reprise_extensions_page(p, in, 1);
                 else if (r->arg == TOOL_REPAIR)
                     repair_page(p, in);
                 else if (r->arg == TOOL_ABOUT)
@@ -3976,33 +4052,35 @@ static int run_emulator(struct panel *p, const char *label)
         ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
         ui_title_bar(label);
         const char *msg = "Starting...";
-        ui_text(&UI_ROW, (ui.w - ui_text_width(&UI_ROW, msg)) / 2, ui.h / 2, msg,
+        const int msg_y = ui.h / 2;
+        ui_text(&UI_ROW, (ui.w - ui_text_width(&UI_ROW, msg)) / 2, msg_y, msg,
                 UI_INK, ui.w - 2 * UI_PAD);
+        /* The first screen an owner sees while a guest starts must name the way
+         * out. A guest that hands the front end a few frames and then stops
+         * drawing leaves this splash up, and the only escape is holding Menu
+         * for 1.5 s in the front end that this splash precedes; without the
+         * line the player reads as locked up. The front end repeats the same
+         * advice on its own boot screen. */
+        const char *hint = "Hold Menu to return";
+        ui_text(&UI_ROW, (ui.w - ui_text_width(&UI_ROW, hint)) / 2, msg_y + UI_ROW_H,
+                hint, UI_INK_SOFT, ui.w - 2 * UI_PAD);
         ui_present(p);
     }
 
     /* The guest's disk must have no other writer: MTP's view of it goes. */
     if (system("/usr/bin/iridium-vpod unshare >/dev/null 2>&1") != 0)
         logline("conduit: the vPod drive's MTP folder did not unmount");
-    /* The disk's SysInfo is what a sync host reads. Make it name the model
-     * the USB port presents before the guest opens the volume; a full library
-     * sync is too slow to run here. */
-    int refresh = system("/usr/bin/iridium-vpod refresh-identity >/dev/null 2>&1");
-    if (refresh != 0) {
-        int code = WIFEXITED(refresh) ? WEXITSTATUS(refresh) : -1;
-        logline("conduit: the disk's SysInfo did not refresh (status %d)", code);
-        /* Exit 2 is a volume another writer still has, and the usual cause is
-         * a computer on the cable with the volume mounted - exactly when the
-         * owner wants the guest to start. Refusing the launch there kept the
-         * panel on the menu for as long as a sync host was attached, which is
-         * not what the hardware does: the record on the disk was written by
-         * an earlier launch, and once the guest owns the port the computer
-         * writes *through the guest*, so there is one writer, not two. Say
-         * what happened and start anyway; a launch that cannot even read the
-         * record is still a launch the owner asked for. */
-        if (code == 2)
-            logline("conduit: another writer holds the volume; starting on the SysInfo already on the disk");
-    }
+    /* Do not rewrite the disk's SysInfo here. The guest owns the disk's
+     * identity; a write changes what the guest sees, touches
+     * /data/podium/vpod-sync.stamp and drops the guest snapshot, so the next
+     * start cold-boots into its "Device Preparation" library import over the
+     * menus. The USB attach and `iridium-vpod sync` write the identity while
+     * the guest is stopped; the direct front end has always skipped this. */
+    /* A Mac pull without an eject leaves the volume's clean flag clear. Clean
+     * the raw volume before the guest opens it; this is not an identity write
+     * and does not touch the snapshot. */
+    if (system("/usr/bin/podium-drive check >>/data/podium/logs/drive-check.log 2>&1") != 0)
+        logline("conduit: the drive clean check reported problems");
     panel_close(p);
     logline("conduit: starting %s", EMULATOR_PATH);
     pid = fork();
@@ -4193,9 +4271,13 @@ int main(void)
         if (strcmp(SYSTEMS[choice].mode, "linux") == 0) {
             /* The stock player, not a status screen. It returns when Menu is
              * held; the next pass then shows the selector (first = 0). */
-            if (!run_reborn(&panel))
-                break;
+            inputs_close(&in);
+            int ok = run_reborn(&panel);
+            inputs_open(&in);
+            key_press_reset();
             inputs_drain(&in);
+            if (!ok)
+                break;
             continue;
         }
         if (strcmp(SYSTEMS[choice].mode, "desktop") == 0) {
@@ -4214,10 +4296,14 @@ int main(void)
                     break;
                 continue;
             }
-            if (!run_desktop(&panel, desktop_user))
-                break;
+            inputs_close(&in);
+            int ok = run_desktop(&panel, desktop_user);
+            inputs_open(&in);
+            key_press_reset();
             desktop_user[0] = 0;
             inputs_drain(&in);
+            if (!ok)
+                break;
             continue;
         }
         if (!vpod_card_present()) {
@@ -4231,7 +4317,11 @@ int main(void)
             inputs_drain(&in);
             continue;
         }
-        if (run_emulator(&panel, SYSTEMS[choice].label) < 0) {
+        inputs_close(&in);
+        int emu_rc = run_emulator(&panel, SYSTEMS[choice].label);
+        inputs_open(&in);
+        key_press_reset();
+        if (emu_rc < 0) {
             /* The refresh refused the launch because another writer still has
              * the volume. Keep the menu usable instead of dropping to the
              * self-test screen; the user can retry after the writer leaves. */
