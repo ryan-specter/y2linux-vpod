@@ -239,10 +239,11 @@ Evidence and commands: `docs/evidence/2026-12-14-usb-debug-y2/`.
 This pass moved the guest to the release the extension set was built for and
 looked at the disk again from the wire. The menu question is now a panel check,
 not a version mismatch: the guest body is **RepriseOS 0.5.5**
-(`strings /data/podium/guest/classic/reprise.bin`) and the installed set is the
-0.5.5 one, including `usb-debug.rvx` 0.2.0 (manifest 5, SDK 2.6). That is the
-pairing the 0.5.5 core accepts; the earlier 0.1.7 file was refused by a 0.5.1
-core at the manifest-version gate (§4).
+(`strings /data/podium/guest/classic/reprise.bin`) and the reported file on
+disk is `usb-debug.rvx` 0.2.0 (manifest 5, SDK 2.6). That is the pairing the
+0.5.5 core accepts; the earlier 0.1.7 file was refused by a 0.5.1 core at the
+manifest-version gate (§4). This pass did not re-read the file or the loader's
+RVUD state, and did not open the Settings row, so the menu remains unverified.
 
 ### Both units, distinct serials (measured)
 
@@ -282,9 +283,9 @@ data ready and halted the IN pipe. The bridge then tried to mirror that halt,
 the controller answered **EINVAL**, and the old code returned without sending
 the CLEAR_FEATURE the guest was waiting for. Every later command stalled the
 same way. The fix in `firmware/runner/usb_bridge.c` (`usb_bridge_ep_stall`)
-delivers the clear even when the controller refuses the halt: the computer
-never saw a stall, so the host pipe is already usable, and the guest must be
-released to finish its command status. Logged as `guest stalled IN 83: halt
+delivers the clear even when the controller refuses the halt on an endpoint
+that has a live worker: the computer never saw a stall, so the host pipe is
+already usable, and the guest must be released to finish its command status. Logged as `guest stalled IN 83: halt
 set` followed by `to guest: setup 02 01 (own, for the computer's halt clear)`.
 
 ### What is still open
