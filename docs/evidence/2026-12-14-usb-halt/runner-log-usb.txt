@@ -1,0 +1,33 @@
+# USB probe transcript, 2026-12-14 21:52Z
+
+The runner log rotates on every guest restart, so the live file no longer
+holds this window. These are the lines read from /data/podium/run/runner.log
+over Wi-Fi SSH during the probe, copied verbatim from the tool output.
+
+usb: debug identity 000A27DEADBEEF01
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 21000000
+usb bridge:   bridge: bulk-only reset acknowledged
+usb bridge: guest stalled IN 83: halt set
+usb bridge: to guest: setup 02 01 (own, for the computer's halt clear)
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 22000000
+
+Reading:
+- Every 0x00 (TEST UNIT READY) is refused with CSW status 1. The sense data
+  read by REQUEST SENSE was 02/04/01 (not ready, becoming ready), i.e. the
+  media arbiter has not handed the disk to the USB client.
+- The 0x28 is macOS reading the partition table. The guest halted IN 83; the
+  bridge now mirrors that halt and injects CLEAR_FEATURE (setup 02 01).
+- No CSW follows the retry in this transcript: the guest powered off cleanly
+  after the host stopped probing, so the data stage is wired but not proven
+  to complete by this run.
+
+Not in this transcript: INQUIRY, READ CAPACITY (answered, last block
+25287423) and MODE SENSE (0x5a), which macOS sent before the READ(10). They
+were in the same live log and are recorded in docs/REPRISE-USB-DEBUG.md §9.
