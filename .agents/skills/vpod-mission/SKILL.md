@@ -96,6 +96,26 @@ A note that could not be delivered stays in `comms/` with the reason printed;
 an unreachable machine is reported in `comms/`, not silently skipped. Never put a
 credential in a note.
 
+## Proof emails (every agent, every milestone)
+
+A milestone the owner can see or hear is not delivered until the proof reaches
+him. Send it with `tools/proof-mail` to `itsryanspecter@gmail.com`, subject
+`[vPod] <area>: <claim> (<date>)`, with the proof **attached**: a panel frame,
+a camera video, a microphone recording, or the host's own output. A path in a
+README is not an attachment.
+
+- **Time:** Iridium's `date -u` next to this Mac's `date -u`, then the guest's
+  own clock in one frame.
+- **Clickwheel games:** a video of play through the wheel, not a menu frame.
+- **Music:** the Now Playing frame plus a mic recording at low volume.
+- **FM radio:** the guest's Radio screen plus a mic recording of the station,
+  and the frequency change.
+
+The body states the build hashes, the commands, what was observed, what was
+**not** observed, and one `Next:` line. Never claim an email the tool did not
+print `sent:` for; when it prints `not sent:`, name the `.eml` it wrote and the
+missing credential. `docs/PROOF-EMAILS.md` carries the commands.
+
 ## Done
 
 A task is done when all of these hold, and the reply says which ones were not
