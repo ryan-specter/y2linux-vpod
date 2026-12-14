@@ -2,6 +2,35 @@
 
 These rules apply to every change in this workspace, by any agent or human.
 
+## 0. The plan of record, and dogfooding
+
+`docs/plan/` is the plan of record: the mental model, the gated implementation
+plan, the firmware and sync surveys, the validation lab and the agent protocol.
+Read `docs/plan/README.md` first on every task; it carries the current truth
+snapshot, and an older claim in another document does not override it. Work is
+picked from `docs/plan/01-implementation-plan.md` and proven against
+`docs/plan/10-regression-matrix.md`.
+
+**Dogfood every fix.** A change is not done because it builds, because a unit
+test passes, or because a log looks right. Drive the affected feature on the
+player, through the same input path an owner uses, and confirm the result the
+way an owner perceives it: a camera frame for what is on the screen, a
+microphone recording for what is in the air, a real host for a sync, a real
+cable for USB. Keep the raw numbers and the frames under
+`docs/evidence/<date>-<topic>/` with the build hashes and the commands. Then run
+the regression row for every firmware that shares the path. If the player,
+camera, microphone or host is unavailable, the claim is "built, not verified" —
+never "fixed". Name what you did not check in the same message as what you did.
+
+The full protocol, including when `reverse-engineer-anything` is mandatory and
+the evidence format, is `docs/plan/08-agent-protocol.md`.
+
+**Exception to rule 1:** `docs/plan/` may name reference projects, source trees
+and their paths, because it is an internal survey of prior art. The exception
+stops there: no such name goes into product docs outside `docs/plan/`, code,
+comments, commit messages, UI strings or release notes. Reuse must stay within
+`docs/plan/06-reference-implementations.md`'s licence table.
+
 ## 1. Reference material is invisible
 
 This workspace contains engineering reference material — other projects' source

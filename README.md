@@ -124,6 +124,7 @@ separate install (`ffmpeg` remains optional for conversion and cover art).
 | | |
 | --- | --- |
 | [AGENTS.md](AGENTS.md) | Binding rules for everyone working here, the device lock, the handoff log |
+| [docs/plan/](docs/plan/README.md) | The plan of record: mental model, gated plan, firmware and sync surveys, validation lab, agent protocol |
 | [PRODUCT.md](PRODUCT.md), [DESIGN.md](DESIGN.md) | Who Iridium is for, and how its screens look |
 | [docs/USB-ACCESS.md](docs/USB-ACCESS.md) | One owner of the USB port, a guest's exclusive access, and what each presentation needs on the wire |
 | [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) | The novel mechanisms in plain language: the compatibility layer, USB modes, one library, graphics |
