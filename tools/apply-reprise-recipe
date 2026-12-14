@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Apply a RepriseOS assembly recipe to the Apple OSOS image it names.
+
+A release does not ship an OS body. It ships an `osos` component: a JSON recipe
+(`reprise-osos-recipe-v2`) and the literal data it inserts. The recipe copies
+ranges of Apple's 2.0.5 image, replaces the patched words, appends the CFW
+payload and size header, and lists the bytes it expects to find before it
+writes. This tool runs that recipe offline, so a vPod guest body can follow a
+release without the vendor's compiler or an IPSW.
+
+    tools/apply-reprise-recipe --recipe osos-recipe.json --data osos-recipe.data \\
+        --osos firmware/guest/classic-2.0.5/osos.bin --out reprise.bin
+
+Every input digest, preimage check and the output size are verified before the
+body is written. Exit codes: 0 written, 1 the recipe does not match the inputs,
+2 the recipe is not one this tool can apply.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+INTERFACE = "classic7g-file-v2"
+SCHEMA = 2
+
+
+def digest(data: bytes) -> str:
+    """Hex SHA-256 of a byte string."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def load(path: Path) -> bytes:
+    """Read a whole file."""
+    return path.read_bytes()
+
+
+def check_fingerprint(what: str, data: bytes, expected: dict) -> None:
+    """Stop unless `data` is the byte string the recipe was built against."""
+    if expected.get("bytes") != len(data) or expected.get("sha256") != digest(data):
+        raise SystemExit(
+            f"{what}: {len(data)} bytes sha256 {digest(data)[:16]} does not match "
+            f"the recipe's {expected.get('bytes')} bytes sha256 "
+            f"{str(expected.get('sha256'))[:16]}"
+        )
+
+
+def apply(recipe: dict, inputs: dict, data: bytes) -> bytes:
+    """Assemble the output the recipe describes."""
+    for name in recipe.get("relocations", {}):
+        raise SystemExit(f"recipe relocates {name}: not supported here")
+    if recipe.get("ffs_checksums"):
+        raise SystemExit("recipe patches flash checksums: not supported here")
+    out = bytearray()
+    for segment in recipe["segments"]:
+        kind, size = segment["kind"], segment["bytes"]
+        if size <= 0:
+            raise SystemExit("recipe holds an empty segment")
+        if kind == "zero":
+            out += bytes(size)
+        elif kind == "data":
+            start = segment["offset"]
+            if start + size > len(data):
+                raise SystemExit("recipe data segment runs past its data file")
+            out += data[start:start + size]
+        elif kind == "input":
+            source = inputs.get(segment["name"])
+            if source is None:
+                raise SystemExit(f"recipe names an input it does not declare: "
+                                 f"{segment['name']}")
+            start = segment["offset"]
+            if start + size > len(source):
+                raise SystemExit("recipe input segment runs past its input")
+            out += source[start:start + size]
+        else:
+            raise SystemExit(f"recipe segment kind {kind!r} is not one this tool knows")
+    if len(out) != recipe["output"]["bytes"]:
+        raise SystemExit(f"assembled {len(out)} bytes, recipe says "
+                         f"{recipe['output']['bytes']}")
+    return bytes(out)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--recipe", type=Path, required=True, help="the osos recipe JSON")
+    parser.add_argument("--data", type=Path, required=True, help="the recipe's data asset")
+    parser.add_argument("--osos", type=Path, required=True, help="Apple's 2.0.5 OS image")
+    parser.add_argument("--out", type=Path, required=True, help="where to write the body")
+    args = parser.parse_args()
+
+    recipe = json.loads(args.recipe.read_text())
+    if recipe.get("schema") != SCHEMA or recipe.get("interface") != INTERFACE:
+        print(f"apply-reprise-recipe: {args.recipe} is not {INTERFACE} schema {SCHEMA}")
+        return 2
+    declared = recipe["inputs"]
+    if set(declared) != {"osos"}:
+        print("apply-reprise-recipe: the recipe wants inputs this tool lacks: "
+              + ", ".join(sorted(set(declared) - {"osos"})))
+        return 2
+
+    osos = load(args.osos)
+    blob = load(args.data)
+    check_fingerprint("osos", osos, declared["osos"])
+    check_fingerprint("data", blob, recipe["data"])
+
+    body = apply(recipe, {"osos": osos}, blob)
+    for check in recipe.get("checks", []):
+        name, offset = check["name"], check["offset"]
+        expected = bytes.fromhex(check["hex"])
+        source = {"osos": osos}[name]
+        if source[offset:offset + len(expected)] != expected:
+            raise SystemExit(f"preimage check failed: {name} at {offset:#x}")
+    args.out.write_bytes(body)
+    print(f"apply-reprise-recipe: {args.out} {len(body):,} bytes sha256 {digest(body)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
