@@ -2115,7 +2115,9 @@ void usb_bridge_ep_read(int ep, uint32_t max) {
  * guest then queues its CSW, which the controller keeps back while halted
  * and sends as soon as the computer clears the halt.  The guest's own
  * un-stall that follows is not forwarded: lifting the halt early would let
- * the CSW out as if it were data, before the computer had seen the stall. */
+ * the CSW out as if it were data, before the computer had seen the stall.
+ * An endpoint with no live worker is returned from below: there is no host
+ * pipe to clear, so the guest is not waiting on this path either. */
 void usb_bridge_ep_stall(int ep, int in, int stalled) {
     if (g_fd < 0 || ep <= 0 || ep >= 16) return;
     in = in ? 1 : 0;

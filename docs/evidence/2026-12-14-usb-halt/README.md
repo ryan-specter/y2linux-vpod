@@ -22,15 +22,17 @@ volume did **not** mount, so these frames are not proof of a working mount.
 ## Wire record
 
 `runner-log-usb.txt` is the transcript of the live bridge log for the probe
-(the log rotates on restart). It shows TEST UNIT READY refused (02/04/01),
-READ CAPACITY and MODE SENSE before it, and READ(10) lba 0 stalling IN 83 with
-the CLEAR_FEATURE now injected (`halt set`, `setup 02 01`).
+(the log rotates on restart). It shows TEST UNIT READY refused (CSW status 1;
+the separate sense read was 02/04/01) and READ(10) lba 0 stalling IN 83 with
+the CLEAR_FEATURE now injected (`halt set`, `setup 02 01`). INQUIRY, READ
+CAPACITY and MODE SENSE were in the same live log but are not in this excerpt.
 
 ## What this pass proves, and what it does not
 
 Proven: the guest reaches its Connected screen on 0.5.5; the bridge answers
-INQUIRY and READ CAPACITY; a guest IN halt no longer leaves the host without
-the clear it waits for; both iPods enumerate with distinct serials.
+INQUIRY and READ CAPACITY; after a guest IN halt the bridge posted the
+CLEAR_FEATURE the guest waits for; both iPods enumerate with distinct serials.
+Guest consumption of that clear, the following CSW and the mount are unproven.
 
 Not proven: a mounted disk, a Finder/iTunes sync, the TUR/media-arbiter
 hand-off, the USB Debug row on the 0.5.5 panel, and the no-frame front-end
