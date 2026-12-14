@@ -1,0 +1,16 @@
+id = "ext-diag"
+name = "ExtDiag"
+description = "Shows why each installed extension did or did not start."
+version = "0.1.0"
+author = "Iridium"
+license = "GPL-3.0-only"
+repository = "https://github.com/RepriseOS/repriseos"
+api = "2.5"
+category = "system"
+
+[[module]]
+name = "main"
+trigger = "always"
+
+[libraries]
+optional = ["reprise"]
