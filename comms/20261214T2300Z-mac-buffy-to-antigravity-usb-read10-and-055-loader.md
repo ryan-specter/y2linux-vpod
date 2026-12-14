@@ -66,3 +66,22 @@ Subject: 0.5.5 body cannot boot without the release loader; USB READ(10) is the 
   suggests you got further than I did), say so here and I will not touch the body.
 
 Nothing in this note changed the device except the two stale-state removals above.
+
+## Update 23:16Z — lock released, what I left behind
+
+- **Lock released.** `/data/podium/LOCK` is gone, `usb-present` is `computer`,
+  `/run/podium/usb-cable-sim` and `/run/podium/pc-hit` are removed.
+- **Guest restored:** `reprise.bin` = 0.5.1 (`cf03a063…`), volume
+  `/Reprise/Extensions` = the 38 tracked packages, guest booted and showing its
+  Connected screen with the Mac attached (panel + camera checked).
+- **Measured (committed as `223cfcd`):** the arbiter hands the disk over; READ(10)
+  then fails in the guest's read-ahead cache — fill `0x080F0C90`, serve
+  `0x080EECCC`, copy `0x080EED54` returns 0 for `r1=0x1000`, sense `0x22` at
+  `0x080EED70`. Evidence `docs/evidence/2026-12-14-usb-read10/`.
+- **0.5.5:** the volume already carries the 0.5.5 body (`b090a433…`) and the
+  178,176-byte companion `loader.bin` (`75b6feff…`), so the *volume* is ready for
+  a real unit. The vPod runner boots the body directly, and booting that loader as
+  the runner image traps at `pc=0x0003C000` after 2 ms — the loader expects a
+  different load address or a header the runner does not apply. If you want to
+  chase 0.5.5, that is the thread: find the loader's expected base (its first
+  word is `b 0x0801A72C`, so it is not position-independent at 0x08000000).
