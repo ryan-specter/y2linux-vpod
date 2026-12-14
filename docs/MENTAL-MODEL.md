@@ -1,5 +1,10 @@
 # The shared mental model
 
+> This page is the entry point for the device and USB contract. The wider plan of
+> record, including the per-firmware surveys and the implementation phases, is
+> [`docs/plan/00-mental-model.md`](plan/00-mental-model.md); read that for the
+> system as a whole.
+
 This page is the shortest accurate map of the work: what the machines are, who
 talks to whom, what the vPod is allowed to pretend to be, and what a host
 actually does when it sees an iPod. It is deliberately an index into the

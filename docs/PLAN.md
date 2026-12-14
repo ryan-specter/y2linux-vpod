@@ -1,4 +1,10 @@
-# Plan
+# Plan (historical)
+
+> **Superseded.** This is the first phase plan, kept for history. The plan of
+> record is [`docs/plan/`](plan/README.md): the mental model, the gated
+> implementation plan, the firmware and sync surveys, the validation lab and the
+> agent protocol. Read that before this page; where they disagree, `docs/plan/`
+> wins.
 
 Sequenced work from "a Linux player with SSH" to "a Y2 that is an iPod Classic
 that can do more than an iPod Classic".
