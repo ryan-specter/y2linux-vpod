@@ -22,6 +22,15 @@ the regression row for every firmware that shares the path. If the player,
 camera, microphone or host is unavailable, the claim is "built, not verified" —
 never "fixed". Name what you did not check in the same message as what you did.
 
+**Pair terminal and sensor evidence 1:1.** Every terminal observation of the
+player — an SSH result, a log line, a counter, a framebuffer capture — needs one
+camera frame of the same moment that shows the device as the owner sees it, and
+every audio claim needs one microphone recording. A panel or framebuffer capture
+is not a camera frame. If the camera or microphone cannot capture, write
+`terminal only: <reason>` with the result; never use terminal output alone as
+proof of what the user sees. Capture with `tools/cam-shot out.png`
+(`ffmpeg -f avfoundation -framerate 30 -video_size 1280x720 -i 0 -frames:v 1`).
+
 The full protocol, including when `reverse-engineer-anything` is mandatory and
 the evidence format, is `docs/plan/08-agent-protocol.md`.
 
@@ -226,6 +235,9 @@ done-criterion, written before any edit) -> ponytail (the smallest complete
 the handoff log. A long-running effort leaves the next agent a runnable next
   step, not a summary.
 
+- `tools/hwmap check` validates `hardware/ipod-map.tsv`; new hardware facts land in `09-device-map.md`, `hardware/ipod-map.tsv`, and the model together (`docs/plan/08-agent-protocol.md`).
+- **Canonical working repo:** `/Users/ryan/Documents/GitHub/vpod-linux` is the single deployable tree. Do **not** deploy to the Y2 from the older sibling checkout `y2linux-vpod`, and **never** push `vpod-linux` `master` directly to public `origin` while `origin/main..HEAD` contains commercial game binaries under `games/clickwheel/` or `games/reprise/doom.zip` (`AGENTS.md` Rule 5).
+
 **The device lock.** Before anything that stops the guest, restarts the
 conduit, changes the USB gadget, takes the USB port (disk mode, the USB
 bridge), repartitions, or flashes:
@@ -301,6 +313,12 @@ the end of a session: a later agent must be able to see what ran, when, and
 what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
+
+- 2026-12-14 21:10Z (crash loop and lost database found; **wedge guard fixed, built and proved by a forced wedge**) Buffy on the Mac (lock `agent task usb-debug` taken and released; mode `reprise`; guest left running at its menu). **RepriseOS stopped publishing its own screens:** the Extensions screen first read `37 installed` (`Effects 8`, `Media 14`, `System 10`, `Libraries 1`) and a working package page opened (`Compressor`); then Apple's crash screen named `SURROUND` (`y2-after-surround.png`), Center restarted without it, and the guest came back with `2 Installed`, then with **no** `CFW Info`, `Extensions` or `Update RepriseOS` rows and a plain Apple Settings list. `/Reprise/Crashes` is empty because the crash report is written to the in-RAM overlay and discarded by the restart. So the `USB Debug` row is still absent and its per-package failure byte is still unread: the core must publish Extensions again first. **The volume is innocent:** mounted read-only it holds 37 extensions (including `usb-debug.rvx` 10,524 B), `iPod_Control/Music` 1.1 GB, and a clean FAT (`fsck.fat -n`: `6307 files, 183862/3160154 clusters`, no errors, offset `iridium-vpod offset` 16,777,216). **`iTunesDB` was missing** (38 root `FSCK00xx.REC` orphans); `iridium-vpod sync` rebuilt it (`114 tracks`, 71,366 B) and the newest signed backup (`/data/podium/backup/iTunesDB.b-signed`, 187,530 B, 12-13) was restored over it (current kept as `iTunesDB.sync-20261214`) — the guest still shows `No Music` after a cold boot, so the OS-side state above, not the DB bytes, is the suspect. **Guard fixed (fault, not incident):** past three warm restarts `wedge_needs_cold_boot()` in `firmware/poc/wedge_guard.h` boots once from reset (`PODIUM_COLD_BOOT=1`) instead of stopping the guest; only a stall after that stops it. Test covers it (`test-wedge-guard: PASS`), `build-poc.sh` rc=0, deployed `/usr/bin/podium-emulator` `9bf39fd400b3d8aa0c47f01dc787bd40` (previous `868d1639…` kept as `.prev-wedge-cold`). **Proved on the player:** `kill -STOP runner-y2` + one key gave `no frame for 63172 ms … a key 25521 ms ago drew nothing; restarting the guest (restart 1 in 10 min)`, the runner pid changed (23256 → 27909) and the panel drew `Restarting RepriseOS` on its own (`wedge-before/after/live.png`). While a guest's USB sees the runtime's host, the panel holds `Connected` and takes no keys; writing `0` to `/run/podium/usb-cable-sim` plus Menu/Enter walks it out (`Ejecting` → `OK to Disconnect` → menu). **Still open:** the conduit has no supervisor, so the 20:07 dead panel (both processes gone, backlight 2/32) can happen again; `No Music` after a rebuilt and a restored signed database; crash reports lost with the overlay; and the Y2's USB-C data port on the Mac (`musb-hdrc.4.auto` `not attached`, no second Apple device in `ioreg`). Evidence: `docs/evidence/2026-12-14-usb-debug-y2-round2/`.
+
+- 2026-12-14 20:25Z (USB Debug row proved missing; **player recovered, no binary deployed**) Buffy on the Mac. The Y2 answered Wi-Fi SSH (`ssh y2pod`) while the owner saw it locked: the wedge guard had given up after four guest restarts in ten minutes, the backlight was 1 of 32 and the log held `hold: on`. A conduit restart under `/data/podium/LOCK` brought the guest back (`present: frames=120`); the lock was released and `iridium-testkeys` stopped. **Measured:** `tools/panel-shot` shows the bottom of Settings as Clicker, Date & Time, Sort By, Language, Legal, CFW Info, Extensions, Update RepriseOS, Reset Settings — **no USB Debug row**, though `usb-debug.rvx` 0.1.7 is in the set; our own SDK 2.4 `reprise-update.rvx` row is there, so the anchor works and the package is refused after the header check. The tracked body is v0.5.3 (core API 2.6, layout 2.5); current USB Debug needs API 2.12/core 2.21. **Repo:** `tools/fetch-reprise` now refuses a release that names no core extensions (its `--assemble` run installed zero extensions and a v0.5.4 marker over the v0.5.3 set; the set was restored, and `MANIFEST.sha256` was regenerated so `tools/classic-inputs` prints `21 files ok`). `tools/test-fetch-reprise` covers the refusal. New `docs/REPRISE-USB-DEBUG.md` and `docs/evidence/2026-12-14-usb-debug-y2/`. **Not verified:** the extension's failure byte (the guest held the "Connected" screen), USB Debug over passthrough (no cable on the Y2's USB-C port: `musb-hdrc.4.auto` read `not attached`), and any camera frame (the Mac camera returned black).
+
+- 2026-12-14 20:33Z (dead panel restored; **the port still does not enumerate**) Buffy on the Mac (lock `buffy restore-ui` taken and released; mode `reprise`, guest left running at the main menu). Found the 20:07Z "complete lock-up" state: `podium-conduit` and `podium-emulator` both gone, backlight 2/32, panel holding a stale frame, both UDCs `not attached`, `/run/podium-usb.owner` still `owner=guest`. Restarted the conduit detached and raised the backlight; the Classic guest booted to its main menu (`presents 147-148`, `gt=34018` then `46039 ms`, `wfi=1`, `hold=0`, `ata=940/1`), captured a panel frame and a Mac camera frame of the same moment (`docs/evidence/2026-12-14-restore/`, README has the commands). **USB measured again, not fixed:** `usbd.log` says `computer connected: the guest's own USB (ipod)` and `the guest's USB bridge holds the controller`, the guest logged `pmu edge in: 4b=03 12=e1 03=10`, but its own counters stayed `usb=0/0` and the Mac's `ioreg` lists only the desk iPod (`000A2700137F2820`). Nothing from the Y2 enumerated, so no volume, no sync, no RVUD over the port. **Next measurement:** boot the guest with the computer already detected and read whether `usb=` moves; the PMU edge arrives, the guest's OTG/USB start does not. The guest `debug_serial` flag was already set by another session (`VPOD-DEBUG-0001`, 20:27Z) and the runner logs `usb: debug identity VPOD-DEBUG-0001`, so a vPod can hold a serial of its own. **Not verified:** any sync, Rockbox 6G USB storage/HID, USB Debug over the port, and Settings > Extensions on the guest (one `down` byte moved 2-3 rows, so the page was not reached).
 
 - 2026-12-14 16:45Z (proof-email rule; **repo only, nothing deployed**) Buffy on the Mac. `tools/proof-mail` sends a milestone email to itsryanspecter@gmail.com with the evidence attached: it refuses no attachment, a missing/empty file, no evidence folder, no `Next:` line or more than 15 MiB, writes `proof.eml` + `proof.txt` into the evidence folder, and prints `sent:` or `not sent:`. The rule is in `AGENTS.md`, `.agents/skills/vpod-mission/SKILL.md` and `docs/plan/08-agent-protocol.md`; `docs/PROOF-EMAILS.md` has the exact commands. `tools/audio-mic-check` now records with ffmpeg avfoundation and judges with astats/aspectralstats (no `arecord`, no `numpy`). Checks: `test-proof-mail` 8 PASS and `test-audio-mic-check` 3 PASS in both trees. **Not sent:** no Gmail app password on the Mac, so E0 is `docs/evidence/2026-12-14-proof-mail-rule/proof.eml` (`not sent: no credential`). **Measured:** Linux `date -u` 16:37:31Z against the Mac's 16:37:30Z, with no NTP daemon; the guest's Clocks face reads about 10:38 at that moment, so the guest time is still not carried over.
 
@@ -7571,3 +7589,31 @@ inside the main menu was entered; the list head was read as a number, not walked
   sectors). The repaired image's menus were not navigated and its library was
   not listed; the volume is byte-identical but no run walked its files. No
   hardware map row is owed: no register, address, IRQ or bit is new.
+
+## USB Debug on Y2, round 3 (2026-12-14, buffy)
+
+The guest had no drive and that, not the loader, was the blocker. Restoring it
+takes four steps and they are order-sensitive:
+
+1. `killall -9 umtprd` (it holds `/media/sd`), `umount -l /media/sd`.
+2. `fsck.fat -a /dev/mmcblk0p1` — the card was remounting read-only by itself
+   after an unclean stop; the log line is `FAT-fs (mmcblk0p1): Volume was not
+   properly unmounted`.
+3. `mount /dev/mmcblk0p1 /media/sd`, then `podium-drive create 400`. Never copy
+   an existing image in afterwards: `classic-disk.img` and its backups all have
+   a zeroed block 0 and noise at 16 MiB, so they reproduce `no drive`.
+4. `iridium-vpod mount /tmp/vp rw`, copy the tracked set into
+   `/Reprise/Extensions`, `umount`, `iridium-vpod sync`, then start the conduit.
+
+Measured afterwards: `rvud devices` shows `1:4 000A27DEADBEEF01 no RVUD` (the
+vPod, i.e. **usb-debug still does not load**) and `1:5 000A2700137F2820 RVUD v2`
+(the real iPod). The v0.5.3 core's repository adds ~20 packages of its own on
+boot, so a shrinking `Extensions` list means the volume moved, not the loader.
+`firmware/rvx/ext-diag/` draws every non-running package's state and is built
+with `docs/RVX-BUILD-MACOS.md`; it cannot scroll the UI for you, and its file
+dump does not survive because the library view is `image_ro = 1` (RAM overlay).
+Driving the guest from a script uses `/data/podium/run/keys.fifo`: `e`/`q`
+wheel, `C`/`c` Center (the only byte that selects on the first-boot Language
+screen), `\n`/`\0` the front end's Select click. `/run/podium/usb-cable-sim` = 0
+hides the runtime's USB host so the guest leaves `Connected`, but the switch has
+to be written after the guest has booted or it reconnects.
