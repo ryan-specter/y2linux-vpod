@@ -249,7 +249,7 @@ the handoff log. A long-running effort leaves the next agent a runnable next
   step, not a summary.
 
 - `tools/hwmap check` validates `hardware/ipod-map.tsv`; new hardware facts land in `09-device-map.md`, `hardware/ipod-map.tsv`, and the model together (`docs/plan/08-agent-protocol.md`).
-- **Canonical working repo:** `/Users/ryan/Documents/GitHub/vpod-linux` is the single deployable tree. Do **not** deploy to the Y2 from the older sibling checkout `y2linux-vpod`, and **never** push `vpod-linux` `master` directly to public `origin` while `origin/main..HEAD` contains commercial game binaries under `games/clickwheel/` or `games/reprise/doom.zip` (`AGENTS.md` Rule 5).
+- **Canonical working repo:** `/Users/ryan/Documents/GitHub/vpod-linux` is the single deployable tree. Do **not** deploy to the Y2 from the older sibling checkout `y2linux-vpod`, and **never** push `vpod-linux` `master` directly to public `origin` while `origin/main..HEAD` contains commercial game binaries under `games/clickwheel/` or `games/reprise/doom.zip` (`AGENTS.md` Rule 5). `y2linux-vpod` `main` may only point at the filtered public tip `public-main` (master minus the `games/clickwheel/*/Executables` binaries and `games/reprise/doom.zip`), never at `master`.
 
 **The device lock.** Before anything that stops the guest, restarts the
 conduit, changes the USB gadget, takes the USB port (disk mode, the USB

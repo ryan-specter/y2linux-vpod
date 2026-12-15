@@ -1179,6 +1179,7 @@ static int s5l_host_battery(int *percent, char *state) {
                 if (!strncmp(buf, "Charging", 8)) *state = 'c';
                 else if (!strncmp(buf, "Full", 4)) *state = 'f';
             }
+            if (*state == 'c' && pct >= 99) *state = 'f';
             return 0;
         }
     }
