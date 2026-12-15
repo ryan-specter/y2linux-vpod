@@ -83,6 +83,16 @@ with zipfile.ZipFile(os.path.join(root, "unsafe.ipg"), "w") as z:
 
 # A bundle path with spaces must survive the shell quoting.
 bundle(os.path.join(root, "with space.ipg"), "Spaced", "com.example.spaced", False)
+
+# A multi-executable encrypted bundle (Spore's shape): three executables, three
+# signatures and a signed manifest sidecar.
+with zipfile.ZipFile(os.path.join(root, "spore.ipg"), "w") as z:
+    z.writestr("Manifest.plist", plist("Spore Origins", "15010",
+               "Executables/Spore_9955890.bin", True))
+    z.writestr("Manifest.plist.p7b", b"manifest-signature")
+    for n in ("Spore_9955889", "Spore_9955890", "Spore_9955892"):
+        z.writestr(f"Executables/{n}.bin", f"original-{n}".encode())
+        z.writestr(f"Executables/{n}.sinf", f"sinf-{n}".encode())
 PY
 
 sh -n "$tool" || fail "podium-games has a syntax error"
@@ -326,6 +336,94 @@ cmp "$tmp/zuma.original" \
     || fail "restore did not put the signature back"
 grep -q '<true/>' "$classic/iPod_Control/Games_RO/com.popcap.zuma/Manifest.plist" \
     || fail "restore did not put the DRM flag back"
+
+# ---- multi-executable bundle: every payload, signature and legacy ledger --
+# restore brings all three originals and the signed manifest back, even when
+# an older ledger entry has no original.tsv.
+spore="$tmp/spore"
+mkdir -p "$spore/iPod_Control"
+"$tool" --root "$spore" --layout classic install "$tmp/spore.ipg" > /dev/null \
+    || fail "Spore-shaped bundle install failed"
+mkdir -p "$tmp/spore-base/15010/Executables" "$tmp/spore-catalog" "$tmp/spore-ledger"
+: > "$tmp/spore-base/catalog.tsv"
+for n in Spore_9955889 Spore_9955890 Spore_9955892; do
+    printf 'patched-%s\n' "$n" > "$tmp/spore-base/15010/Executables/$n.bin"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha=$(sha256sum "$tmp/spore-base/15010/Executables/$n.bin" | awk '{ print $1 }')
+    else
+        sha=$(shasum -a 256 "$tmp/spore-base/15010/Executables/$n.bin" | awk '{ print $1 }')
+    fi
+    printf '15010\tSpore Origins\t1.2\tExecutables/%s.bin\t%s\n' "$n" "$sha" \
+        >> "$tmp/spore-base/catalog.tsv"
+done
+PODIUM_GAME_BASE="file://$tmp/spore-base" \
+    "$tool" --root "$spore" --layout classic --catalog "$tmp/spore-catalog" \
+    --ledger "$tmp/spore-ledger" refresh > "$tmp/spore.out" \
+    || fail "multi-executable refresh failed"
+grep -q "patched 15010" "$tmp/spore.out" || fail "multi-executable refresh did not patch"
+[ "$(grep -c "patched 15010" "$tmp/spore.out")" = 3 ] \
+    || fail "multi-executable refresh did not patch all three executables"
+for n in Spore_9955889 Spore_9955890 Spore_9955892; do
+    cmp "$tmp/spore-base/15010/Executables/$n.bin" \
+        "$spore/iPod_Control/Games_RO/15010/Executables/$n.bin" \
+        || fail "$n was not replaced"
+    [ ! -e "$spore/iPod_Control/Games_RO/15010/Executables/$n.sinf" ] \
+        || fail "$n.sinf was left after the patch"
+done
+[ -f "$tmp/spore-ledger/15010/Manifest.plist.p7b" ] \
+    || fail "the ledger did not keep the signed manifest"
+for n in Spore_9955889 Spore_9955890 Spore_9955892; do
+    [ -f "$tmp/spore-ledger/15010/Executables/$n.sinf" ] \
+        || fail "the ledger did not keep $n.sinf"
+done
+# An older ledger entry on the card has the originals but no original.tsv.
+rm "$tmp/spore-ledger/15010/original.tsv"
+"$tool" --root "$spore" --layout classic --ledger "$tmp/spore-ledger" restore \
+    > "$tmp/spore-restore.out" || fail "legacy ledger restore failed"
+grep -q "restored 15010" "$tmp/spore-restore.out" \
+    || fail "legacy ledger restore did not report the game"
+for n in Spore_9955889 Spore_9955890 Spore_9955892; do
+    printf 'original-%s' "$n" > "$tmp/spore-orig"
+    cmp "$tmp/spore-orig" "$spore/iPod_Control/Games_RO/15010/Executables/$n.bin" \
+        || fail "legacy restore did not put $n back"
+    printf 'sinf-%s' "$n" > "$tmp/spore-orig"
+    cmp "$tmp/spore-orig" "$spore/iPod_Control/Games_RO/15010/Executables/$n.sinf" \
+        || fail "legacy restore did not put $n.sinf back"
+done
+[ "$(cat "$spore/iPod_Control/Games_RO/15010/Manifest.plist.p7b")" = manifest-signature ] \
+    || fail "legacy restore did not put Manifest.plist.p7b back"
+grep -q '<true/>' "$spore/iPod_Control/Games_RO/15010/Manifest.plist" \
+    || fail "legacy restore did not restore the DRM flag"
+
+# The ledger shape an older build left on the card: no original.tsv, no
+# Manifest.plist.p7b, and the Executables tree nested one level too deep.
+PODIUM_GAME_BASE="file://$tmp/spore-base" \
+    "$tool" --root "$spore" --layout classic --catalog "$tmp/spore-catalog" \
+    --ledger "$tmp/spore-ledger" refresh > /dev/null \
+    || fail "second multi-executable refresh failed"
+sled="$tmp/spore-ledger/15010"
+mkdir -p "$sled/Executables/Executables"
+for f in "$sled"/Executables/Spore_*; do
+    [ -f "$f" ] || continue
+    mv "$f" "$sled/Executables/Executables/" || fail "cannot reshape the ledger"
+done
+rm "$sled/original.tsv" "$sled/Manifest.plist.p7b"
+"$tool" --root "$spore" --layout classic --ledger "$tmp/spore-ledger" restore \
+    > "$tmp/spore-nested.out" || fail "nested legacy ledger restore failed"
+grep -q "restored 15010" "$tmp/spore-nested.out" \
+    || fail "nested legacy restore did not report the game"
+for n in Spore_9955889 Spore_9955890 Spore_9955892; do
+    printf 'original-%s' "$n" > "$tmp/spore-orig"
+    cmp "$tmp/spore-orig" "$spore/iPod_Control/Games_RO/15010/Executables/$n.bin" \
+        || fail "nested legacy restore did not put $n back"
+    printf 'sinf-%s' "$n" > "$tmp/spore-orig"
+    cmp "$tmp/spore-orig" "$spore/iPod_Control/Games_RO/15010/Executables/$n.sinf" \
+        || fail "nested legacy restore did not put $n.sinf back"
+done
+[ ! -e "$spore/iPod_Control/Games_RO/15010/Executables/Executables" ] \
+    || fail "nested legacy restore left an Executables/Executables directory"
+grep -q '<true/>' "$spore/iPod_Control/Games_RO/15010/Manifest.plist" \
+    || fail "nested legacy restore did not restore the DRM flag"
 
 # ---- verification notices a missing executable ---------------------------
 rm "$classic/iPod_Control/Games_RO/com.popcap.zuma/Executables/game.bin"

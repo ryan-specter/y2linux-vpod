@@ -57,12 +57,15 @@ static inline int wedge_key_expects_frame(unsigned char key)
  * milliseconds on the same monotonic clock; 0 means "never". */
 static inline int wedge_input_ignored(long long last_input_ms,
                                       long long last_frame_ms,
-                                      long long now_ms, int silent_ms)
+                                      long long now_ms, int silent_ms,
+                                      int usb_disk_ready)
 {
     if (last_input_ms <= 0)
         return 0;                       /* no key to answer */
     if (last_frame_ms >= last_input_ms)
         return 0;                       /* the guest drew after the key */
+    if (usb_disk_ready)
+        return 0;                       /* Connected screen ignores keys */
     return now_ms - last_input_ms >= silent_ms;
 }
 

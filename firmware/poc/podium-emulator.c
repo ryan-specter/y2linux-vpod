@@ -2620,8 +2620,10 @@ static int platform_battery(int *percent, char *state)
         *state = 'c';
         /* The platform gauge can report Charging at 100 % before it latches
          * full. A real iPod shows "Charged" once the cell is full, so the
-         * guest must see full power too, or it charges forever. */
-        if (*percent >= 100)
+         * guest must see full power too, or it charges forever. The gauge
+         * reports whole percent, so 99 is the first reading at or above the
+         * owner's 99.1 % threshold. */
+        if (*percent >= 99)
             *state = 'f';
     }
     return 0;
@@ -4842,9 +4844,10 @@ int main(int argc, char **argv)
                  * It does not hold a whole core, so the busy rule above cannot
                  * see it. Three samples after WEDGE_INPUT_SILENT_S is about
                  * 26 s of silence; a live screen redraws on the next press. */
+                int usb_disk_ready = access("/run/podium/guest-usb-disk", F_OK) == 0;
                 int deaf = awake && idle_ms >= WEDGE_IDLE_S * 1000 &&
                     wedge_input_ignored(runtime.last_input_ms, runtime.last_frame_ms,
-                                        now_ms(), wedge_silent_s() * 1000);
+                                        now_ms(), wedge_silent_s() * 1000, usb_disk_ready);
                 if (deaf)
                     wedge_deaf_hits++;
                 else

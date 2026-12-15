@@ -1058,6 +1058,14 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
             deliver_irq(c);
         }
         if (run.idle >= g_idle_limit && (c->r[15] >= PAGE0_END || mach_page0())) break;
+        /* A slow access resets the idle count, so a guest that polls a device
+         * never reaches the idle limit and used to interpret the whole
+         * RUNAHEAD_MAX budget on every trap. The live ARM guest did this while
+         * a menu redrew: about 2 s of every 2 s was spent in handlers. Once a
+         * block has touched a device, native code is faster than another
+         * interpreted block, so return to it after this block. Fast blocks
+         * still accumulate idle and keep the trap amortized. */
+        if (run.last_slow && n > 0 && (c->r[15] >= PAGE0_END || mach_page0())) break;
         /* At least one instruction must have run, or the trap that brought us
          * here would fire again unchanged and the handler would loop. */
         if (to_native && n > 0) break;

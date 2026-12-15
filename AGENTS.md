@@ -25,8 +25,9 @@ never "fixed". Name what you did not check in the same message as what you did.
 **Every GUI test is a paired test on the real iPod Classic (hard rule).**
 This rule applies to every prompt, by every agent, without exception. Any UI
 behaviour, transition, animation, input response or visual check run on the Y2
-vPod must be run on the real iPod Classic at the same time, through RVUD when
-it is attached, and captured with both units in one Mac camera frame or video
+vPod must be tested, automated and observed on the real iPod Classic at the
+same time, through RVUD when it is attached, and captured with both units in
+one Mac camera frame or video
 (`tools/cam-shot`, `tools/capture-camera.sh`, `tools/dual-ui-bench`). Compare
 the Classic's frames or recording with the vPod's. A vPod-only check is not
 evidence of parity. If the Classic is not on USB debug or cannot be automated,

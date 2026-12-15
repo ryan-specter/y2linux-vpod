@@ -1090,9 +1090,119 @@ static uint32_t pmu_adc_sample(unsigned ch) {
  * the guest can show Charged like a real iPod. */
 static void pmu_refresh_mbcs23(void) {
     int external = pmu_charge_power();
-    int full = s5l.batt_pct >= 100 || s5l.batt_state == 'f';
+    int full = s5l.batt_pct >= 99 || s5l.batt_state == 'f';
     s5l.pmu[0x4c] = (uint8_t)((external && full) ? 0x2au : 0x00u);
     s5l.pmu[0x4d] = (uint8_t)((external && full) ? 0x60u : 0x40u);
+}
+
+/* ---------- live host battery ----------
+ * The Y2 platform publishes its calibrated gauge in /run/y2/power.json.
+ * RepriseOS and RetailOS run on this S5L8702 machine, so the guest's battery
+ * and charger state must follow that file (and the live cable switch) here,
+ * not only when the front end sends a battery frame. A saved "Charging"
+ * cannot outlive an unplug, and a wall adapter has no USB data session.
+ * Returns 0 when a host source gave a reading, -1 when none is available
+ * (the front end's %NNNc/f/u frames remain the fallback). */
+
+static void pmu_update_battery(void);
+
+static int s5l_small_read(const char *path, char *buf, size_t len) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    ssize_t n;
+
+    if (fd < 0) return -1;
+    n = read(fd, buf, len - 1);
+    close(fd);
+    if (n <= 0) return -1;
+    buf[n] = 0;
+    return (int)n;
+}
+
+static const char *s5l_json_battery_field(const char *json, const char *key) {
+    const char *b = strstr(json, "\"battery\"");
+    char pattern[48];
+
+    if (!b) return NULL;
+    snprintf(pattern, sizeof pattern, "\"%s\":", key);
+    b = strstr(b, pattern);
+    return b ? b + strlen(pattern) : NULL;
+}
+
+static int s5l_host_battery(int *percent, char *state) {
+    static char json[4096];
+    char buf[64];
+    const char *v, *path = getenv("PODIUM_POWER_JSON");
+    int test_path = path && *path;
+    int cable = usb_bridge_cable();
+
+    if (!test_path) path = "/run/y2/power.json";
+    if (s5l_small_read(path, json, sizeof json) > 0) {
+        v = s5l_json_battery_field(json, "percent");
+        if (v && *v >= '0' && *v <= '9') {
+            int pct = atoi(v);
+            char st = 'u';
+            if (!cable) {
+                st = 'u';
+            } else if ((v = s5l_json_battery_field(json, "full_latched")) &&
+                       !strncmp(v, "true", 4)) {
+                st = 'f';
+            } else if ((v = s5l_json_battery_field(json, "status"))) {
+                if (!strncmp(v, "\"Charging\"", 10)) st = 'c';
+                else if (!strncmp(v, "\"Full\"", 6)) st = 'f';
+            }
+            if (cable && st == 'u' &&
+                (v = s5l_json_battery_field(json, "charging")) &&
+                !strncmp(v, "true", 4))
+                st = 'c';
+            /* A full cell on external power is Charged even before the
+             * platform latches full_latched. The gauge reports whole percent,
+             * so 99 is the first reading at or above the owner's 99.1 %
+             * threshold; waiting for 100 left a 99 % pack on the cable
+             * showing Charging while the real Classic showed Charged. */
+            if (cable && pct >= 99) st = 'f';
+            if (pct < 0) pct = 0;
+            if (pct > 100) pct = 100;
+            *percent = pct;
+            *state = st;
+            return 0;
+        }
+    }
+    if (test_path)
+        return -1;                  /* hermetic unit test: no host sysfs fallback */
+    if (s5l_small_read("/sys/class/power_supply/BAT0/capacity", buf, sizeof buf) > 0) {
+        int pct = atoi(buf);
+        if (pct >= 0 && pct <= 100) {
+            *percent = pct;
+            *state = !cable || pct < 100 ? 'u' : 'f';
+            if (cable && s5l_small_read("/sys/class/power_supply/BAT0/status",
+                                        buf, sizeof buf) > 0) {
+                if (!strncmp(buf, "Charging", 8)) *state = 'c';
+                else if (!strncmp(buf, "Full", 4)) *state = 'f';
+            }
+            return 0;
+        }
+    }
+    if (!cable) {                   /* the cable switch alone proves no external power */
+        *percent = s5l.batt_pct;
+        *state = 'u';
+        return 0;
+    }
+    return -1;
+}
+
+static void s5l_host_power_poll(void) {
+    int pct;
+    char st;
+
+    if (s5l_host_battery(&pct, &st) != 0)
+        return;
+    if (pct == s5l.batt_pct && st == s5l.batt_state)
+        return;
+    s5l.batt_pct = pct;
+    s5l.batt_state = st;
+    pmu_update_battery();
+    fprintf(stderr, "power: host battery %d %%, %s\n", pct,
+            st == 'c' ? "charging" : st == 'f' ? "full" : "on battery");
 }
 
 /* Refresh PCF50635 battery ADC (0x55..0x57) and charger status (0x4b) from batt_pct/state. */
@@ -2469,6 +2579,167 @@ static int disp_is_blank_frame(const uint8_t *fb_bytes) {
     return 1;
 }
 
+/* ---------- complete-frame deferral for staged backgrounds ----------
+ * RepriseOS starts a push transition before the destination screen's backdrop
+ * is drawn (the Clocks world map is the measured case: the incoming layer
+ * holds the header and clock over a black body, and the map arrives 160-200 ms
+ * after the slide ends). The panel must not show that half-drawn screen. Hold
+ * the last finished frame until the guest has painted the destination, then
+ * either let its own push carry the finished texture or replay a left push
+ * with it. Only a push whose incoming buffer is a black body under a drawn
+ * header is deferred, and only for a short bounded window, so a real dark
+ * screen is never frozen. */
+#define DISP_DEFER_MAX_US   1200000ull
+#define DISP_DEFER_SLIDE_US 180000ull
+
+static struct {
+    int holding;
+    uint64_t hold_start_us;
+    int replaying;
+    uint64_t replay_start_us;
+    uint16_t old[PANEL_W * PANEL_H] __attribute__((aligned(16)));
+    uint16_t dest[PANEL_W * PANEL_H] __attribute__((aligned(16)));
+} disp_defer;
+
+static uint64_t disp_host_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+}
+
+static int disp_layer_win(int k, uint32_t ctl, int *x, int *y, int *w, int *h) {
+    if (!(ctl & (1u << (unsigned)(6 - k)))) return 0;
+    uint32_t b = (0x058u + (uint32_t)k * 0x18u) / 4u;
+    uint32_t sizew = s5l.disp_reg[b + 3];
+    uint32_t posw = s5l.disp_reg[b + 5];
+    *w = (int16_t)(sizew >> 16);
+    *h = (int16_t)(sizew & 0xffffu);
+    *x = (int16_t)(posw >> 16);
+    *y = (int16_t)(posw & 0xffffu);
+    return 1;
+}
+
+/* The guest's right-to-left push: l0 enters from the right, l1 leaves left. */
+static int disp_l0_push(uint32_t ctl) {
+    int x0, y0, w0, h0, x1, y1, w1, h1;
+    if (!disp_layer_win(0, ctl, &x0, &y0, &w0, &h0)) return 0;
+    if (!disp_layer_win(1, ctl, &x1, &y1, &w1, &h1)) return 0;
+    if (h0 != PANEL_H || y0 != 0 || h1 != PANEL_H || y1 != 0) return 0;
+    if (x1 != 0 || w0 < 0 || w0 > (int)PANEL_W || x0 != (int)PANEL_W - w0) return 0;
+    return w1 == (int)PANEL_W - w0;
+}
+
+static int disp_l0_full(uint32_t ctl) {
+    int x0, y0, w0, h0, x1, y1, w1, h1;
+    if (!disp_layer_win(0, ctl, &x0, &y0, &w0, &h0)) return 0;
+    if (w0 != PANEL_W || h0 != PANEL_H || x0 != 0 || y0 != 0) return 0;
+    if (disp_layer_win(1, ctl, &x1, &y1, &w1, &h1) && w1 > 0 && h1 > 0) return 0;
+    return 1;
+}
+
+/* 1 when the layer's own window is a black body under a drawn header: the
+ * placeholder RepriseOS shows before its background is painted. The window,
+ * not the whole panel, is what makes this correct during a push: layer 0 then
+ * covers only the incoming part of the screen, so sampling from x=0 read stale
+ * memory and the black test was unreliable exactly when it mattered. */
+static int disp_layer_black_stage(int k, unsigned *top_mean) {
+    int x, y, w, h;
+    if (!disp_layer_win(k, s5l.disp_reg[0x008 / 4], &x, &y, &w, &h)) return 0;
+    if (w <= 0 || h <= 0) return 0;
+    uint32_t b = (0x058u + (uint32_t)k * 0x18u) / 4u;
+    uint32_t fmt = (s5l.disp_reg[b + 1] >> 8) & 0xffu;
+    uint32_t stride = s5l.disp_reg[b];
+    uint32_t src = s5l.disp_reg[b + 2];
+    if ((fmt != 6u && fmt != 7u) || !src) return 0;
+    if (!stride) stride = PANEL_W * 4u;
+    int header = h < 96 ? h : 96;
+    unsigned tsum = 0, tcnt = 0, btot = 0, black = 0;
+    for (int yy = 0; yy < h; yy += 8) {
+        const uint8_t *row = s5l8702_ram_ptr(src + (uint32_t)yy * stride, (uint32_t)w * 4u);
+        if (!row) return 0;
+        for (int xx = 0; xx < w; xx += 8) {
+            uint32_t px;
+            memcpy(&px, row + (uint32_t)xx * 4u, 4u);
+            unsigned r = (px >> 16) & 0xffu, g = (px >> 8) & 0xffu, bl = px & 0xffu;
+            unsigned lum = (r * 77u + g * 150u + bl * 29u) >> 8;
+            if (yy < header) {
+                tsum += lum;
+                tcnt++;
+            } else {
+                btot++;
+                if (r < 20 && g < 20 && bl < 20) black++;
+            }
+        }
+    }
+    *top_mean = tcnt ? tsum / tcnt : 0;
+    return btot && black * 100u >= btot * 95u && *top_mean >= 50u;
+}
+
+static void disp_defer_replay(uint64_t now_us) {
+    uint64_t elapsed = now_us - disp_defer.replay_start_us;
+    if (elapsed >= DISP_DEFER_SLIDE_US) {
+        memcpy(s5l.fb, disp_defer.dest, sizeof disp_defer.dest);
+        disp_defer.replaying = 0;
+        s5l.fb_dirty = 1;
+        return;
+    }
+    int cols = (int)((elapsed * PANEL_W) / DISP_DEFER_SLIDE_US);
+    if (cols > (int)PANEL_W) cols = (int)PANEL_W;
+    int left = (int)PANEL_W - cols;
+    for (int y = 0; y < (int)PANEL_H; y++) {
+        uint16_t *dst = s5l.fb + (size_t)y * PANEL_W;
+        const uint16_t *old = disp_defer.old + (size_t)y * PANEL_W;
+        const uint16_t *newp = disp_defer.dest + (size_t)y * PANEL_W;
+        if (left > 0) memcpy(dst, old + cols, (size_t)left * 2u);
+        if (cols > 0) memcpy(dst + left, newp, (size_t)cols * 2u);
+    }
+    s5l.fb_dirty = 1;
+}
+
+/* Returns 1 when the candidate frame must not replace s5l.fb yet. */
+static int disp_defer_handle(uint64_t now_us, const uint8_t *cand_bytes, uint32_t ctl) {
+    (void)now_us;
+    uint64_t hnow = disp_host_us();
+    if (disp_defer.replaying) {
+        if (memcmp(cand_bytes, disp_defer.dest, sizeof disp_defer.dest) == 0) return 1;
+        disp_defer.replaying = 0;
+    }
+    int push = disp_l0_push(ctl);
+    int full = disp_l0_full(ctl);
+    unsigned top = 0;
+    int black = disp_layer_black_stage(0, &top);
+    if (disp_defer.holding) {
+        if (hnow - disp_defer.hold_start_us <= DISP_DEFER_MAX_US) {
+            /* The destination is painted while the guest's own push still
+             * runs: let that slide carry it. This is the real player's order
+             * (texture ready, then the animation) and it removes both the
+             * black flash and the late pop-in after the transition. */
+            if (push && !black) {
+                disp_defer.holding = 0;
+                return 0;
+            }
+            if (full && !black) {
+                memcpy(disp_defer.old, s5l.fb, sizeof disp_defer.old);
+                memcpy(disp_defer.dest, cand_bytes, sizeof disp_defer.dest);
+                disp_defer.holding = 0;
+                disp_defer.replaying = 1;
+                disp_defer.replay_start_us = hnow;
+                disp_defer_replay(hnow);
+                return 1;
+            }
+            if (push || full) return 1;
+        }
+        disp_defer.holding = 0;
+        return 0;
+    }
+    if ((push || full) && black && s5l.presents > 0) {
+        disp_defer.holding = 1;
+        disp_defer.hold_start_us = hnow;
+        return 1;
+    }
+    return 0;
+}
+
 /* Composite active S5L8702 DISP layers back-to-front over DISP+0x024 background
  * using DISP+0x0D4 3-stage Z-order and DISP+0x0D8..0x0E8 stage blend settings.
  * Leaves s5l.fb untouched when no DISP UI layer is active (direct LCD/DMAC0 path).
@@ -2672,6 +2943,10 @@ static void disp_compose(uint64_t now_us, int from_frgo) {
             }
         }
         s5l.blank_hold_start_us = 0ull;
+        if (disp_defer_handle(now_us, cand_bytes, ctl)) {
+            s5l.composed_frgo = s5l.lcd_frgo_count;
+            return;
+        }
         memcpy(s5l.fb, cand_bytes, sizeof composed);
         s5l.fb_dirty = 1;
     } else {
@@ -3118,6 +3393,8 @@ void s5l8702_frame_poll(uint64_t now_us) {
         now_us - s5l.last_compose_us >= 15500ull) {
         disp_compose(now_us, 0);
     }
+    if (disp_defer.replaying)
+        disp_defer_replay(disp_host_us());
     if (s5l.fb_dirty && now_us - s5l.last_present_us >= 15500ull) {
         s5l.fb_dirty = 0;
         s5l.last_present_us = now_us;
@@ -3605,9 +3882,16 @@ static int wheel_input_msg(char c) {
         s5l.msg[2] >= '0' && s5l.msg[2] <= '9' &&
         s5l.msg[3] >= '0' && s5l.msg[3] <= '9' &&
         (s5l.msg[4] == 'u' || s5l.msg[4] == 'c' || s5l.msg[4] == 'f')) {
-        s5l.batt_pct = (s5l.msg[1] - '0') * 100 + (s5l.msg[2] - '0') * 10 + (s5l.msg[3] - '0');
-        s5l.batt_state = s5l.msg[4];
-        pmu_update_battery();
+        /* The runner's live host-battery poll is authoritative when a host
+         * gauge is readable; a frame from the front end is only the fallback
+         * so a stale Charging letter cannot overwrite an unplug. */
+        int host_pct;
+        char host_state;
+        if (s5l_host_battery(&host_pct, &host_state) != 0) {
+            s5l.batt_pct = (s5l.msg[1] - '0') * 100 + (s5l.msg[2] - '0') * 10 + (s5l.msg[3] - '0');
+            s5l.batt_state = s5l.msg[4];
+            pmu_update_battery();
+        }
     }
     return 1;
 }
@@ -4112,6 +4396,12 @@ static void word_watch_tick(void) {
 /* Called from housekeeping: the cable and 30-pin dock can change while idle,
  * and pending dock bytes must reach UART0 with its IRQ line updated. */
 void s5l8702_pmu_tick(void) {
+    static unsigned power_poll_ticks = 49;   /* ~1 s at 100 housekeeping ticks/s */
+
+    if (++power_poll_ticks >= 50u) {
+        power_poll_ticks = 0;
+        s5l_host_power_poll();
+    }
     pmu_cable_edge();
     uart0_pump();
     word_watch_tick();

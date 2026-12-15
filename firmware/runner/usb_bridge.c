@@ -74,6 +74,12 @@ static time_t g_start_retry_at, g_start_delay;
 static time_t g_run_retry_at, g_run_delay;
 
 #define BRIDGE_LOG "/data/podium/logs/usb-bridge.log"
+/* Present while the guest's own USB stack has its disk medium ready (the
+ * Connected / Do not disconnect screen). The front end's wedge guard reads
+ * it: that screen ignores keys on purpose, so a key with no redraw there
+ * must not restart the guest and drop the host's mount. Removed on eject,
+ * medium-not-present, and whenever the bridge stops. */
+#define BRIDGE_DISK_STATE "/run/podium/guest-usb-disk"
 
 /* The selected iPod profile's USB product id. The retail guest's device
  * descriptor is a template: it carries idProduct 0x1200 and 255 configurations
@@ -173,6 +179,19 @@ void usb_bridge_log(const char *fmt, ...) {
     if (f) {
         fprintf(f, "%ld %s\n", (long)time(NULL), line);
         fclose(f);
+    }
+}
+
+static void bridge_disk_state(int on)
+{
+    static int last = -1;
+    if (last == on) return;
+    last = on;
+    if (on) {
+        FILE *f = fopen(BRIDGE_DISK_STATE, "w");
+        if (f) fclose(f);
+    } else {
+        unlink(BRIDGE_DISK_STATE);
     }
 }
 
@@ -1759,6 +1778,7 @@ static void bridge_stop(void) {
     g_run_delay = 0;
     cable(0);
     unlink(BRIDGE_REQUEST);
+    bridge_disk_state(0);
     usb_bridge_log("stopped");
 }
 
@@ -1894,6 +1914,9 @@ void usb_bridge_poll(void) {
                     usb_bridge_log("CBW op 0x%02x (%u bytes); tag %02x%02x%02x%02x",
                                    op, xfer, e->data[4], e->data[5], e->data[6], e->data[7]);
                 }
+                /* START STOP UNIT with LoEj=1, Start=0 ejects the medium. */
+                if (op == 0x1b && (e->data[19] & 3u) == 2u)
+                    bridge_disk_state(0);
             }
             g_ctl->ep_done(e->ep, e->in, e->data, e->len);
             break;
@@ -2040,6 +2063,10 @@ void usb_bridge_ep_write(int ep, uint8_t *data, uint32_t len,
      * working sync does not fill the log with one line per sector. */
     int is_csw = len == 13 && data && !memcmp(data, "USBS", 4);
     lat_event(is_csw ? 2 : 1);
+    if (is_csw && !data[12] &&
+        (g_cbw_op == 0x00 || g_cbw_op == 0x12 || g_cbw_op == 0x25 ||
+         g_cbw_op == 0x28 || g_cbw_op == 0x2a))
+        bridge_disk_state(1);
     if (is_csw && data[12]) {
         uint32_t residue = (uint32_t)data[8] | ((uint32_t)data[9] << 8) |
                            ((uint32_t)data[10] << 16) | ((uint32_t)data[11] << 24);
@@ -2060,9 +2087,12 @@ void usb_bridge_ep_write(int ep, uint8_t *data, uint32_t len,
      * (0x25) gives the last block and the block length, both big-endian.
      * A sense of "no sense" is not logged, so a working disk stays quiet. */
     if (!is_csw && data && g_cbw_op == 0x03 && len >= 14 &&
-        ((data[2] & 0x0f) || data[12] || data[13]))
+        ((data[2] & 0x0f) || data[12] || data[13])) {
         usb_bridge_log("REQUEST SENSE: key 0x%x, ASC 0x%02x, ASCQ 0x%02x",
                        data[2] & 0x0fu, data[12], data[13]);
+        if ((data[2] & 0x0f) == 2 && data[12] == 0x3a)
+            bridge_disk_state(0);   /* medium not present: not in disk mode */
+    }
     if (!is_csw && data && g_cbw_op == 0x25 && len >= 8) {
         uint32_t last = (uint32_t)data[0] << 24 | (uint32_t)data[1] << 16 |
                         (uint32_t)data[2] << 8 | data[3];

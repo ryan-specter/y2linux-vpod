@@ -288,6 +288,13 @@ void power_set(unsigned percent, char state) {
  * cell's curve. The front end's '%' messages carry the same gauge value. */
 #define HOST_POWER_JSON      "/run/y2/power.json"
 #define HOST_BATTERY_DIR     "/sys/class/power_supply/BAT0"
+
+/* The platform gauge path; a test can point PODIUM_POWER_JSON at a scratch
+ * file to exercise full_latched and 100 % charging without the real gauge. */
+static const char *host_power_json_path(void) {
+    const char *p = getenv("PODIUM_POWER_JSON");
+    return p && *p ? p : HOST_POWER_JSON;
+}
 #define HOST_BATTERY_POLL_US 1500000u
 
 static uint64_t power_poll_us;          /* next poll, guest microseconds */
@@ -362,7 +369,7 @@ static int host_battery(int *percent, char *state) {
         }
         return 0;
     }
-    if (read_small(HOST_POWER_JSON, json, sizeof json) > 0 &&
+    if (read_small(host_power_json_path(), json, sizeof json) > 0 &&
         (v = json_battery_field(json, "percent")) && *v >= '0' && *v <= '9') {
         *percent = atoi(v);
         *state = 'u';
@@ -377,8 +384,10 @@ static int host_battery(int *percent, char *state) {
         if (*state == 'u' && (v = json_battery_field(json, "charging")) && !strncmp(v, "true", 4))
             *state = 'c';
         /* The platform can report Charging at 100 % before it latches full;
-         * the guest must still see the full state and draw Charged. */
-        if (*state == 'c' && *percent >= 100) *state = 'f';
+         * the guest must still see the full state and draw Charged. The gauge
+         * reports whole percent, so 99 is the first reading at or above the
+         * owner's 99.1 % threshold. */
+        if (*state == 'c' && *percent >= 99) *state = 'f';
         return 0;
     }
     if (read_small(HOST_BATTERY_DIR "/voltage_now", buf, sizeof buf) <= 0 || atoi(buf) <= 0)
@@ -389,7 +398,7 @@ static int host_battery(int *percent, char *state) {
         if (!strncmp(buf, "Charging", 8)) *state = 'c';
         else if (!strncmp(buf, "Full", 4)) *state = 'f';
     }
-    if (*state == 'c' && *percent >= 100) *state = 'f';
+    if (*state == 'c' && *percent >= 99) *state = 'f';
     return 0;
 }
 
