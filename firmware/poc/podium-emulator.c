@@ -3213,7 +3213,11 @@ static int audio_route_ready(const char *device)
     if (!dev || strspn(dev + 4, "0123456789ABCDEFabcdef:") < 17)
         return 1;                        /* no address: let ALSA answer */
     snprintf(addr, sizeof addr, "%.17s", dev + 4);
-    snprintf(cmd, sizeof cmd, "bluetoothctl info %s 2>/dev/null", addr);
+    /* The check runs on the main loop every retry. A D-Bus query that stalls
+     * must not freeze the panel and the guest's backlight; other daemons wrap
+     * bluetoothctl the same way. A timeout is "not ready": a missing tool
+     * (127) still lets ALSA answer, as before. */
+    snprintf(cmd, sizeof cmd, "timeout 0.5 bluetoothctl info %s 2>/dev/null", addr);
     if ((f = popen(cmd, "r")) == NULL)
         return 1;
     while (fgets(line, sizeof line, f)) {
@@ -3223,8 +3227,10 @@ static int audio_route_ready(const char *device)
         else if (strstr(line, "Connected: no"))
             ready = 0;
     }
-    pclose(f);
-    return saw ? ready : 1;              /* nothing printed: let ALSA answer */
+    int status = pclose(f);
+    if (saw)
+        return ready;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 127; /* no tool: let ALSA answer */
 }
 
 static void audio_route_apply(struct runtime *runtime, int force)

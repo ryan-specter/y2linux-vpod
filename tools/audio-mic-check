@@ -24,7 +24,10 @@
 #
 #   --host     the player over SSH (default root@192.168.1.248)
 #   --seconds  capture length in seconds (default 8)
-#   --plain    output level as a percentage, 1..100 (default 15; capped at 40)
+#   --plain    output level as a percentage, 1..100 (default 15; capped at 40).
+#              On a codec whose Master is linear in dB (the Y2: 0-255 is
+#              -127.5..0 dB), Master is set to the same amplitude in dB
+#              (15% = -16.5 dB) instead of 15% of the register (-108.5 dB).
 #   --play     a real music file *on the player* to play during the capture,
 #              e.g. "/media/sd/Music/Bicep - Glue.mp3". Omit to record whatever
 #              the device is already playing, so a guest's own playback can be
@@ -128,10 +131,15 @@ else
     # Every output the player may use is set, so a route change during the check
     # cannot open a full-volume one. A Bluetooth sink keeps its own level in
     # bluealsa and is not touched here: keep the headset's own volume low instead.
+    # The Y2 codec's Master is linear in dB (0-255 maps to -127.5..0 dB), so
+    # 15% of the register is -108.5 dB and silent. Set Master by the amplitude
+    # in dB that --plain means; a card without dB support keeps the percentage.
+    db=$(awk -v p="$PLAIN" 'BEGIN { printf "%.1f", 20 * log(p / 100) / log(10) }')
     level() {
-        $ssh "$HOST" "for c in Master PCM Speaker Headphone; do
-            amixer -q sset \"\$c\" '$PLAIN'% 2>/dev/null
-        done"
+        $ssh "$HOST" "amixer -q sset Master -- '${db}dB' 2>/dev/null || amixer -q sset Master '$PLAIN'% 2>/dev/null
+            for c in PCM Speaker Headphone; do
+                amixer -q sset \"\$c\" '$PLAIN'% 2>/dev/null
+            done"
         return 0
     }
 
