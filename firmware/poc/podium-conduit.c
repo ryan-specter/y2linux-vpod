@@ -3186,13 +3186,19 @@ static void setup_reset_page(struct panel *p, struct inputs *in)
     }
     message_render(p, "Reset vPod", "Downloading and installing RepriseOS...");
     if (run_capture("/usr/bin/iridium-reprise-update --update 2>&1", out, sizeof(out)) != 0) {
-        message_render(p, "Reset vPod", out[0] ? last_line(out) : "RepriseOS install failed (check Wi-Fi).");
+        char msg[320];
+        snprintf(msg, sizeof msg, "The drive was erased, but RepriseOS did not install: %s",
+                 out[0] ? last_line(out) : "check Wi-Fi, then use Update RepriseOS only.");
+        message_render(p, "Reset vPod", msg);
         page_wait(in);
         return;
     }
     message_render(p, "Reset vPod", "Downloading and installing Rockbox...");
     if (run_capture("/usr/bin/iridium-rbupdate default 2>&1", out, sizeof(out)) != 0) {
-        message_render(p, "Reset vPod", out[0] ? last_line(out) : "Rockbox install failed (check Wi-Fi).");
+        char msg[320];
+        snprintf(msg, sizeof msg, "The drive was erased and RepriseOS is installed, but Rockbox failed: %s",
+                 out[0] ? last_line(out) : "check Wi-Fi, then use Update Rockbox only.");
+        message_render(p, "Reset vPod", msg);
         page_wait(in);
         return;
     }
