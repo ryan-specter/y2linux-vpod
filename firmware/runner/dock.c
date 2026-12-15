@@ -87,6 +87,12 @@
 /* General lingo commands. */
 #define GC_ACK 0x02u
 #define GC_IDENTIFY_DEVICE_LINGOES 0x13u
+#define GC_GET_DEV_AUTH_INFO 0x14u
+#define GC_RET_DEV_AUTH_INFO 0x15u
+#define GC_ACK_DEV_AUTH_INFO 0x16u
+#define GC_GET_DEV_AUTH_SIG  0x17u
+#define GC_RET_DEV_AUTH_SIG  0x18u
+#define GC_ACK_DEV_AUTH_STAT 0x19u
 #define GC_GET_ACCESSORY_INFO 0x27u
 #define GC_RET_ACCESSORY_INFO 0x28u
 #define GC_REQUEST_LINGO_VERSION 0x0Fu
@@ -224,18 +230,6 @@ static int dock_trace(void) {
         on = (getenv("PODIUM_DOCK_TRACE") && *getenv("PODIUM_DOCK_TRACE")) ||
              access("/data/podium/dock-trace", F_OK) == 0;
     return on;
-}
-
-/* Print one framed packet, or the first bytes of it, when tracing. */
-static void dock_trace_packet(const char *side, const uint8_t *p, unsigned n) {
-    if (!dock_trace())
-        return;
-    fprintf(stderr, "dock: %s", side);
-    for (unsigned i = 0; i < n && i < 18; i++)
-        fprintf(stderr, " %02x", p[i]);
-    if (n > 18)
-        fprintf(stderr, " ... (%u bytes)", n);
-    fputc('\n', stderr);
 }
 
 static void dock_ack_ok_then_seek_done(void);
@@ -476,6 +470,12 @@ static void dock_car_queries(void);
  * drops a corrupted command; the search for the next sync pair starts at
  * the byte after the bad sync, so a stray 0xFF cannot swallow a frame. */
 void dock_guest_byte(uint8_t c) {
+    /* If the jack or FM state became presented between 250 ms poll intervals,
+     * sync immediately so the guest's first iAP byte is never dropped. */
+    if (!dock.presented && dock_presented()) {
+        dock.read_once = 0;
+        dock_poll();
+    }
     if (!dock.presented) return;             /* a detached accessory is not listening */
     if (pkt_n == 0) {
         if (c == 0xFF) pkt[pkt_n++] = c;
@@ -654,6 +654,7 @@ static void dock_identify(void) {
 /* The identification's timed steps: the accessory does not wait forever for
  * an iPod that ignores a step (older firmware knows no IDPS at all). */
 static void dock_idps_steps(unsigned long long now) {
+    if (now < dock.step_ms) return;
     if (dock.phase == 1 && now - dock.step_ms >= DOCK_STEP_MS) {
         dock_send_lingoes();
     } else if (dock.phase == 2 && now - dock.step_ms >= DOCK_STEP_MS) {
@@ -966,6 +967,29 @@ static void dock_general(uint8_t cmd, const uint8_t *d, unsigned n) {
         dock_send(LINGO_GENERAL, GC_RETURN_LINGO_VERSION, out, 3);
         break;
     }
+    case GC_GET_DEV_AUTH_INFO:
+        dock_send(LINGO_GENERAL, GC_RET_DEV_AUTH_INFO,
+                  (uint8_t[]){ 0x01, 0x00 }, 2);
+        break;
+    case GC_ACK_DEV_AUTH_INFO:
+        if (dock_trace())
+            fprintf(stderr, "dock: auth info ack status=%02x\n",
+                    n >= 1 ? d[0] : 0xffu);
+        break;
+    case GC_GET_DEV_AUTH_SIG: {
+        uint8_t sig[20];
+        unsigned take = n < sizeof sig ? n : (unsigned)sizeof sig;
+        memset(sig, 0, sizeof sig);
+        if (take)
+            memcpy(sig, d, take);
+        dock_send(LINGO_GENERAL, GC_RET_DEV_AUTH_SIG, sig, (unsigned)sizeof sig);
+        break;
+    }
+    case GC_ACK_DEV_AUTH_STAT:
+        if (dock_trace())
+            fprintf(stderr, "dock: auth status=%02x\n",
+                    n >= 1 ? d[0] : 0xffu);
+        break;
     case GC_GET_ACCESSORY_INFO: {
         uint8_t type = n >= 1 ? d[0] : 0;
         if (type == 0x03) {                  /* a lingo's version */

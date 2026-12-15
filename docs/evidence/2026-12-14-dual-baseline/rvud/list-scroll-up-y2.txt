@@ -1,0 +1,32 @@
+# y2 (000A27DEADBEEF01) bus=1 addr=4
+(180, 20)..(300, 38) col=0xffffff vt=0x08993504 iPod
+(165,199)..(315,217) col=0xffffff vt=0x089af07c 90.8 GB Free
+(  5, 23)..(154, 45) col=0x000000 vt=0x089af07c Music
+(  5, 48)..(154, 70) col=0x000000 vt=0x089af07c Videos
+(  5, 73)..(154, 95) col=0x000000 vt=0x089af07c Photos
+(  5, 98)..(154,120) col=0x000000 vt=0x089af07c Podcasts
+(  5,122)..(154,144) col=0x000000 vt=0x089af07c Extras
+(  5,146)..(133,168) col=0xffffff vt=0x08993504 Settings
+(  6,  2)..(113, 20) col=0x000000 vt=0x089af07c iPod
+(  5,  3)..(154, 25) col=0x000000 vt=0x089af07c Music
+(  5, 28)..(154, 50) col=0x000000 vt=0x089af07c Videos
+(  5, 53)..(154, 75) col=0x000000 vt=0x089af07c Photos
+(  5, 78)..(154,100) col=0x000000 vt=0x089af07c Podcasts
+(  5,102)..(154,124) col=0x000000 vt=0x089af07c Extras
+(  5,126)..(133,148) col=0xffffff vt=0x08993504 Settings
+(  5,  3)..(133, 25) col=0xffffff vt=0x08993504 About
+(133, 29)..(154, 50) col=0x3185d0 vt=0x089af07c Off
+(  5, 28)..(128, 50) col=0x000000 vt=0x089af07c Shuffle
+(133, 54)..(154, 75) col=0x3185d0 vt=0x089af07c Off
+(  5, 53)..(128, 75) col=0x000000 vt=0x089af07c Repeat
+(  5, 78)..(154,100) col=0x000000 vt=0x089af07c Main Menu
+(  5,102)..(154,124) col=0x000000 vt=0x089af07c Music Menu
+(  5,126)..(154,148) col=0x000000 vt=0x089af07c Sorting
+(  5,150)..(154,172) col=0x000000 vt=0x089af07c Volume Limit
+(  5,174)..(154,196) col=0x000000 vt=0x089af07c Backlight
+(  5,198)..(154,220) col=0x000000 vt=0x089af07c Brightness
+(180, 20)..(300, 38) col=0xffffff vt=0x08993504 iPod
+(165,199)..(315,217) col=0xffffff vt=0x089af07c 90.8 GB Free
+(  6,  2)..(113, 20) col=0x000000 vt=0x089af07c Settings
+
+DISP[0..63]: 00000001 00000001 411181c1 000f0f0f 00000000 00000000 00000000 00000000 00000001 ffffffff 00000100 00a00140 00000000 014000f0 09bace58 09bf0780

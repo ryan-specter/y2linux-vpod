@@ -1,0 +1,1500 @@
+#!/usr/bin/env python3
+"""Drive and benchmark a real iPod Classic and a Y2 vPod concurrently over RVUD v2.
+
+Discovers both 05ac:1261 targets by USB serial (defaulting to the desk real
+Classic `000A2700137F2820` and the Y2 debug identity `000A27DEADBEEF01`),
+wakes both off any `Charged` screen, drives lockstep UI/media scenarios via
+`0xD4` input and `0xD7`/`0xD8` screen-text feedback, records exclusive
+1280x720@30fps Mac camera video (`side-by-side.mp4`), captures Y2 `panel-shot`
+PNGs and `runner.log` diagnostics, runs `tools/audio-mic-check --plain 15`
+during audio playback, and extracts quantitative transition latency, sustained
+FPS, white-backplane flash, and tearing metrics.
+
+Safety invariants:
+- Never sends `0xD2` (SET_ADDRESS), `0xD3` (WRITE32), or `0xDF` (RESET) to
+  the real Classic.
+- Never invokes `tools/cam-shot` concurrently while `ffmpeg` holds `-i "0"`.
+- Refuses to leave Classic idle on `Charged` in default dual-device mode.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import signal
+import struct
+import subprocess
+import sys
+import time
+import zlib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CLASSIC_PROBE_PATH = REPO_ROOT / "tools" / "classic-probe"
+PANEL_SHOT_PATH = REPO_ROOT / "tools" / "panel-shot"
+AUDIO_MIC_CHECK_PATH = REPO_ROOT / "tools" / "audio-mic-check"
+
+DEFAULT_CLASSIC_SERIAL = "000A2700137F2820"
+DEFAULT_Y2_SERIAL = "000A27DEADBEEF01"
+DEFAULT_SSH_HOST = "root@y2pod"
+
+# Verified WheelButton bitmask values from OSOS 2.0.5 and live 0xD4 probing.
+BTN_CENTER = 0x01
+BTN_NEXT = 0x02
+BTN_PREV = 0x04
+BTN_PLAY = 0x08
+BTN_MENU = 0x10
+
+# RVUD v2 vendor control request numbers (EP0, little-endian).
+REQ_INFO = 0xD0
+REQ_READ = 0xD1
+REQ_SET_ADDRESS = 0xD2
+REQ_WRITE32 = 0xD3
+REQ_INPUT = 0xD4
+REQ_SCREEN = 0xD7
+REQ_SCREEN_DATA = 0xD8
+REQ_CLOCK = 0xD9
+REQ_RESET = 0xDF
+
+INPUT_BUTTONS = 1
+INPUT_TOUCH = 2
+INPUT_LIFT = 3
+
+RVUD_MAGIC = 0x44555652  # "RVUD"
+DISP_PIPE_BASE = 0x38900000
+
+ALL_SCENARIOS = [
+    "wake-and-about",
+    "menu-transitions",
+    "list-scroll",
+    "cover-flow",
+    "music-eq-sfx",
+    "video-playback",
+    "photos-slideshow",
+    "gameplay",
+    "status-transitions",
+]
+
+
+def _load_classic_probe():
+    """Load `tools/classic-probe` module to reuse its ctypes libusb client."""
+    loader = importlib.machinery.SourceFileLoader("classic_probe_mod", str(CLASSIC_PROBE_PATH))
+    spec = importlib.util.spec_from_loader("classic_probe_mod", loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+@dataclass
+class ScreenRecord:
+    """One text draw record returned by RVUD `0xD8` SCREEN_DATA."""
+
+    top: int
+    left: int
+    bottom: int
+    right: int
+    colour: int
+    vtable: int
+    text: str
+
+
+@dataclass
+class ScreenState:
+    """Decoded RVUD `0xD8` screen snapshot with helper accessors."""
+
+    records: List[ScreenRecord] = field(default_factory=list)
+
+    def _latest_pass(self) -> List[ScreenRecord]:
+        """Return only the latest render pass if `0xD8` captured a multi-frame slide."""
+        hdr_indices = [
+            i for i, r in enumerate(self.records)
+            if r.top <= 12 and r.left <= 16 and r.text.strip()
+        ]
+        if len(hdr_indices) >= 2:
+            return self.records[hdr_indices[-2] + 1 : hdr_indices[-1] + 1]
+        return self.records
+
+    @property
+    def texts(self) -> List[str]:
+        return [r.text for r in self._latest_pass()]
+
+    @property
+    def title(self) -> str:
+        """Top bar header text (top <= 14, left < 160) from the latest render pass."""
+        hdrs = [r for r in self._latest_pass() if r.top <= 14 and r.left < 160 and r.text.strip()]
+        if hdrs:
+            hdrs.sort(key=lambda r: (r.top, r.left))
+            return hdrs[-1].text
+        return ""
+
+    @property
+    def menu_rows(self) -> List[ScreenRecord]:
+        """Left-column menu label rows sorted top-to-bottom (excluding right-side values)."""
+        lp = self._latest_pass()
+        # Standard menus have labels at left < 20; icon menus (e.g. Extras > Games) at left ~65.
+        has_std = any(r.left < 20 and r.top >= 22 and r.text.strip() for r in lp)
+        if has_std:
+            rows = [r for r in lp if r.left < 20 and r.top >= 22 and r.text.strip()]
+        else:
+            rows = [r for r in lp if r.left < 90 and r.top >= 20 and r.text.strip()]
+        rows.sort(key=lambda r: (r.top, r.left))
+        dedup: Dict[Tuple[int, str], ScreenRecord] = {}
+        for r in rows:
+            k = (r.top, r.text)
+            if k not in dedup or r.colour == 0xFFFFFF:
+                dedup[k] = r
+        out = list(dedup.values())
+        out.sort(key=lambda r: r.top)
+        return out
+
+    @property
+    def selected_row(self) -> Optional[ScreenRecord]:
+        """Currently highlighted left-column row (white text on blue bar)."""
+        for r in self.menu_rows:
+            if r.colour == 0xFFFFFF:
+                return r
+        return None
+
+    @property
+    def is_charged(self) -> bool:
+        """True when device is sitting on the idle Charged / Charging screen."""
+        t = [x.strip().lower() for x in self.texts]
+        return any(x in ("charged", "charging") for x in t) and len(self.menu_rows) == 0
+
+
+class RvudDevice:
+    """Safe RVUD v2 client bound to one USB serial number.
+
+    Enforces read-only/input-safe policy when `allow_write=False` (used for the
+    real iPod Classic so `0xD2`, `0xD3`, and `0xDF` can never be sent).
+    """
+
+    def __init__(self, cp_mod, serial: str, label: str, allow_write: bool = False) -> None:
+        self._cp = cp_mod
+        self.serial = serial
+        self.label = label
+        self.allow_write = allow_write
+        self.bus: Optional[int] = None
+        self.address: Optional[int] = None
+        self.usb = None
+        self.wheel_pos = 0
+        self._last_screen: Optional[ScreenState] = None
+        self.open()
+
+    def open(self) -> None:
+        """Discover device by USB serial and verify RVUD v2 INFO magic."""
+        if self.usb is not None:
+            try:
+                self.usb.close()
+            except Exception:
+                pass
+        usb = self._cp.LibUsbClient()
+        matches = [r for r in usb.list() if r.get("serial") == self.serial]
+        if not matches:
+            usb.close()
+            raise RuntimeError(f"{self.label} ({self.serial}) not found on USB")
+        self.bus = matches[0]["bus"]
+        self.address = matches[0]["address"]
+        usb.open(bus=self.bus, address=self.address)
+        self.usb = usb
+        info = self.info()
+        if info["version"] < 2:
+            raise RuntimeError(f"{self.label} ({self.serial}) reported RVUD v{info['version']}, need v2")
+
+    def close(self) -> None:
+        if self.usb is not None:
+            try:
+                self.usb.close()
+            finally:
+                self.usb = None
+
+    def _ctrl_in(self, breq: int, wval: int, widx: int, length: int, timeout_ms: int = 1500) -> bytes:
+        assert self.usb is not None
+        return self.usb.ctrl_in(0xC0, breq, wval, widx, length, timeout_ms=timeout_ms)
+
+    def _ctrl_out(self, breq: int, wval: int, widx: int, timeout_ms: int = 1500) -> None:
+        if not self.allow_write and breq in (REQ_SET_ADDRESS, REQ_WRITE32, REQ_RESET):
+            raise RuntimeError(f"SAFETY VIOLATION: forbidden request 0x{breq:02x} blocked on {self.label}")
+        assert self.usb is not None
+        self.usb.ctrl_out(0x40, breq, wval, widx, timeout_ms=timeout_ms)
+
+    def info(self) -> dict:
+        """Query `0xD0` INFO and decode key fields."""
+        raw = self._ctrl_in(REQ_INFO, 0, 0, 64)
+        if len(raw) < 60:
+            raise RuntimeError(f"{self.label}: short INFO reply ({len(raw)} B)")
+        (magic, version, _pad, firmware, build, xfer, pipe, heap_total, heap_free, list_head) = (
+            struct.unpack_from("<IHHIIIIIII", raw, 0)
+        )
+        if magic != RVUD_MAGIC:
+            raise RuntimeError(f"{self.label}: bad RVUD magic 0x{magic:08x}")
+        offsets = struct.unpack_from("<HHHHHH", raw, 36)
+        clock_hz, name_buf, flags = struct.unpack_from("<III", raw, 48)
+        return {
+            "serial": self.serial,
+            "bus": self.bus,
+            "address": self.address,
+            "version": version,
+            "firmware": f"0x{firmware:08x}",
+            "core_build": f"0x{build:08x}",
+            "transfer_max": xfer,
+            "display_pipe": f"0x{pipe:08x}",
+            "heap_free": heap_free,
+            "heap_total": heap_total,
+            "list_head": f"0x{list_head:08x}",
+            "offsets": offsets,
+            "clock_hz": clock_hz,
+            "flags": flags,
+        }
+
+    def read_mem(self, addr: int, length: int) -> bytes:
+        """Read `length` bytes (<= 4096) at `addr` via `0xD1` READ."""
+        return self._ctrl_in(REQ_READ, addr & 0xFFFF, (addr >> 16) & 0xFFFF, length)
+
+    def read_words(self, addr: int, count: int) -> List[int]:
+        """Read `count` 32-bit little-endian words at `addr`."""
+        raw = self.read_mem(addr, count * 4)
+        n = min(count, len(raw) // 4)
+        return list(struct.unpack_from(f"<{n}I", raw, 0))
+
+    def clock_us(self) -> int:
+        """Read `0xD9` guest microsecond clock."""
+        raw = self._ctrl_in(REQ_CLOCK, 0, 0, 4)
+        return int.from_bytes(raw[:4], "little") if len(raw) >= 4 else 0
+
+    def press(self, mask: int, hold_ms: int = 90, settle_ms: int = 450, arm_screen: bool = False) -> None:
+        """Press a `WheelButton` mask for `hold_ms`, release, and wait `settle_ms`."""
+        if mask in (BTN_CENTER, BTN_MENU):
+            self._last_screen = None
+        if arm_screen:
+            self._ctrl_out(REQ_SCREEN, 0, 0)
+        self._ctrl_out(REQ_INPUT, INPUT_BUTTONS, mask)
+        time.sleep(hold_ms / 1000.0)
+        self._ctrl_out(REQ_INPUT, INPUT_BUTTONS, 0)
+        if settle_ms > 0:
+            time.sleep(settle_ms / 1000.0)
+
+    def wheel_step(
+        self,
+        steps: int,
+        step_ms: int = 65,
+        settle_ms: int = 320,
+        counts_per_step: int = 3,
+        arm_screen: bool = False,
+    ) -> None:
+        """Send wheel touch + threshold-clearing step + `abs(steps) * counts_per_step` steps + lift."""
+        if steps == 0:
+            return
+        sign = 1 if steps > 0 else -1
+        # Touch down, then send one 8-count step and pause so WheelTask clears LIFT_THRESHOLD=6
+        # before motion counts accumulate.
+        self._ctrl_out(REQ_INPUT, INPUT_TOUCH, self.wheel_pos % 96)
+        time.sleep(0.05)
+        self.wheel_pos = (self.wheel_pos + 8 * sign) % 96
+        self._ctrl_out(REQ_INPUT, INPUT_TOUCH, self.wheel_pos)
+        time.sleep(0.12)
+        total_steps = abs(steps) * max(1, counts_per_step)
+        for idx in range(total_steps):
+            if arm_screen and idx == total_steps - 1:
+                self._ctrl_out(REQ_SCREEN, 0, 0)
+            self.wheel_pos = (self.wheel_pos + 8 * sign) % 96
+            self._ctrl_out(REQ_INPUT, INPUT_TOUCH, self.wheel_pos)
+            time.sleep(step_ms / 1000.0)
+        time.sleep(0.07)
+        self._ctrl_out(REQ_INPUT, INPUT_LIFT, 0)
+        if settle_ms > 0:
+            time.sleep(settle_ms / 1000.0)
+
+    def touch_wake(self) -> None:
+        """Send a stationary touch + lift to wake/keep backlight alive without scrolling."""
+        self._ctrl_out(REQ_INPUT, INPUT_TOUCH, self.wheel_pos % 96)
+        time.sleep(0.04)
+        self._ctrl_out(REQ_INPUT, INPUT_LIFT, 0)
+
+    def poll_screen(self, timeout_s: float = 1.5, fallback_stale: bool = False) -> ScreenState:
+        """Poll `0xD8` SCREEN_DATA after `0xD7` was already armed."""
+        deadline = time.monotonic() + timeout_s
+        raw = b""
+        while time.monotonic() < deadline:
+            raw = self._ctrl_in(REQ_SCREEN_DATA, 0, 0, 4096)
+            if len(raw) >= 12 and raw[:4] == b"RVSC" and raw[4] == 1:
+                break
+            time.sleep(0.05)
+        if len(raw) < 12 or raw[:4] != b"RVSC" or raw[4] != 1:
+            if fallback_stale and self._last_screen is not None:
+                return self._last_screen
+            return ScreenState()
+        count = int.from_bytes(raw[6:8], "little")
+        off = 12
+        recs: List[ScreenRecord] = []
+        for _ in range(count):
+            if off + 17 > len(raw):
+                break
+            top, left, bottom, right, colour, vtable, ln = struct.unpack_from("<hhhhIIB", raw, off)
+            text = raw[off + 17 : off + 17 + ln].decode(errors="replace")
+            recs.append(ScreenRecord(top, left, bottom, right, colour, vtable, text))
+            off += (17 + ln + 3) & ~3
+        st = ScreenState(recs)
+        if recs:
+            self._last_screen = st
+        return st
+
+    def screen(self, timeout_s: float = 1.8, fallback_stale: bool = False) -> ScreenState:
+        """Arm `0xD7` SCREEN capture and poll `0xD8` SCREEN_DATA until ready."""
+        self._ctrl_out(REQ_SCREEN, 0, 0)
+        return self.poll_screen(timeout_s=timeout_s, fallback_stale=fallback_stale)
+
+
+def wake_and_dismiss_charged(dev: RvudDevice) -> ScreenState:
+    """Wake device and dismiss any `Charged` screen so root/menu UI is active."""
+    dev.touch_wake()
+    time.sleep(0.15)
+    st = dev.screen(timeout_s=1.2, fallback_stale=True)
+    if not st.is_charged and st.records:
+        return st
+    for mask in (BTN_MENU, BTN_CENTER, BTN_MENU, BTN_CENTER):
+        dev.press(mask, hold_ms=90, settle_ms=500, arm_screen=True)
+        st = dev.poll_screen(timeout_s=1.5)
+        if not st.is_charged and st.records:
+            return st
+    if st.is_charged:
+        raise RuntimeError(f"{dev.label} ({dev.serial}) remained stuck on Charged screen")
+    if not st.records:
+        raise RuntimeError(f"{dev.label} ({dev.serial}) returned empty screen after wake attempts")
+    return st
+
+
+def go_home(dev: RvudDevice, max_presses: int = 8) -> ScreenState:
+    """Navigate back to the root `iPod` menu via Menu (`0x10`) presses."""
+    st = wake_and_dismiss_charged(dev)
+    for _ in range(max_presses):
+        if st.is_charged:
+            st = wake_and_dismiss_charged(dev)
+        titles = [r.text for r in st.records]
+        if (st.title == "iPod" and "Music" in titles and "Settings" in titles) or (
+            "Music" in titles and "Settings" in titles and "Extras" in titles
+        ):
+            return st
+        dev.press(BTN_MENU, hold_ms=90, settle_ms=550, arm_screen=True)
+        st = dev.poll_screen(timeout_s=1.4)
+        time.sleep(0.25)
+        if not st.records:
+            st = dev.screen(timeout_s=0.9, fallback_stale=True)
+    return st
+
+
+def find_and_select_row(
+    dev: RvudDevice,
+    label: str,
+    enter: bool = True,
+    max_steps: int = 45,
+    expected_title: Optional[str] = None,
+) -> Tuple[bool, ScreenState]:
+    """Scroll the current list until `label` (case-insensitive substring) is selected.
+
+    Returns `(found, screen_state)`. Never guesses blind fixed click counts so
+    differing Classic vs. Y2 extension lists stay synchronized.
+    """
+    target = label.lower()
+    st = dev._last_screen if (dev._last_screen and dev._last_screen.menu_rows) else dev.screen(timeout_s=1.2)
+    rows = st.menu_rows
+    sel = st.selected_row
+
+    def _enter_and_verify(cur_st: ScreenState, cur_sel: Optional[ScreenRecord]) -> Tuple[bool, bool, ScreenState]:
+        """Return `(matched_and_done, wrong_submenu_entered, new_state)`."""
+        if cur_sel and "reset" in cur_sel.text.lower() and "reset" not in target:
+            return False, False, cur_st
+        if not enter:
+            return True, False, cur_st
+        # Press and release Center, arming 0xD7 right on release so we catch the new submenu draw.
+        dev._last_screen = None
+        dev._ctrl_out(REQ_INPUT, INPUT_BUTTONS, BTN_CENTER)
+        time.sleep(0.09)
+        dev._ctrl_out(REQ_SCREEN, 0, 0)
+        dev._ctrl_out(REQ_INPUT, INPUT_BUTTONS, 0)
+        time.sleep(0.75 if (expected_title and expected_title.lower() == "games") else 0.55)
+        st_in = dev.poll_screen(timeout_s=1.5)
+        if expected_title and expected_title.lower() not in st_in.title.lower():
+            # Slow submenus (like Extras > Games) may emit an intermediate draw before finishing.
+            time.sleep(0.55)
+            st_retry = dev.screen(timeout_s=1.0, fallback_stale=True)
+            if st_retry.records:
+                st_in = st_retry
+        if expected_title and expected_title.lower() not in st_in.title.lower():
+            # Back out if we accidentally entered a neighbouring submenu.
+            dev.press(BTN_MENU, hold_ms=90, settle_ms=500, arm_screen=True)
+            st_back = dev.poll_screen(timeout_s=1.2)
+            return False, True, (st_back if st_back.records else cur_st)
+        return True, False, st_in
+
+    if sel and target in sel.text.lower():
+        ok, wrong_sub, st_out = _enter_and_verify(st, sel)
+        if ok:
+            return True, st_out
+        if not wrong_sub:
+            return False, st_out
+        st = st_out
+        rows = st.menu_rows
+        sel = st.selected_row
+
+    # Check if visible in current window and decide direction by vertical position.
+    vis_idx = next((i for i, r in enumerate(rows) if target in r.text.lower()), None)
+    sel_idx = next((i for i, r in enumerate(rows) if r.colour == 0xFFFFFF), None)
+    direction = -1 if (vis_idx is not None and sel_idx is not None and vis_idx < sel_idx) else 1
+
+    prev_sel = sel.text if sel else None
+    stuck = 0
+    reversals = 0
+    c_per_step = 1
+    wrong_enters = 0
+    for step in range(max_steps):
+        if not rows:
+            time.sleep(0.35)
+            st = dev.screen(timeout_s=1.2, fallback_stale=True)
+            rows = st.menu_rows
+            if not rows:
+                break
+        # Steer directly if target is visible in the current window; reverse cleanly if overshot.
+        vis_idx = next((i for i, r in enumerate(rows) if target in r.text.lower()), None)
+        sel_idx = next((i for i, r in enumerate(rows) if r.colour == 0xFFFFFF), None)
+        if vis_idx is not None and sel_idx is not None:
+            if vis_idx == sel_idx:
+                sel = rows[sel_idx]
+                ok, wrong_sub, st_out = _enter_and_verify(st, sel)
+                if ok:
+                    return True, st_out
+                if wrong_sub and wrong_enters < 4:
+                    wrong_enters += 1
+                    st = st_out
+                    rows = st.menu_rows
+                    sel = st.selected_row
+                    c_per_step = 1
+                    continue
+                return False, st_out
+            new_dir = -1 if vis_idx < sel_idx else 1
+            if new_dir != direction:
+                direction = new_dir
+                c_per_step = 1
+                stuck = 0
+            elif abs(vis_idx - sel_idx) <= 2:
+                c_per_step = 1
+        dev.wheel_step(direction, step_ms=70, settle_ms=300, counts_per_step=c_per_step, arm_screen=True)
+        st = dev.poll_screen(timeout_s=1.2)
+        sel = st.selected_row
+        if sel and target in sel.text.lower():
+            ok, wrong_sub, st_out = _enter_and_verify(st, sel)
+            if ok:
+                return True, st_out
+            if wrong_sub and wrong_enters < 4:
+                wrong_enters += 1
+                st = st_out
+                rows = st.menu_rows
+                sel = st.selected_row
+                c_per_step = 1
+                continue
+            return False, st_out
+        rows = st.menu_rows
+        if not rows:
+            time.sleep(0.35)
+            st = dev.screen(timeout_s=1.2, fallback_stale=True)
+            rows = st.menu_rows
+            sel = st.selected_row
+            if sel and target in sel.text.lower():
+                ok, wrong_sub, st_out = _enter_and_verify(st, sel)
+                if ok:
+                    return True, st_out
+                if wrong_sub and wrong_enters < 4:
+                    wrong_enters += 1
+                    st = st_out
+                    rows = st.menu_rows
+                    sel = st.selected_row
+                    c_per_step = 1
+                    continue
+                return False, st_out
+            if not rows:
+                break
+        cur_sel = sel.text if sel else None
+        if cur_sel is not None and cur_sel == prev_sel:
+            stuck += 1
+            # Bump to 2 steps only after 2 consecutive no-move steps.
+            if stuck >= 2:
+                c_per_step = 2
+        else:
+            stuck = 0
+            c_per_step = 1
+        prev_sel = cur_sel
+        at_end = (
+            (direction > 0 and sel and sel.text == rows[-1].text)
+            or (direction < 0 and sel and sel.text == rows[0].text)
+        )
+        if stuck >= 4 or (step > 2 and at_end and stuck >= 1):
+            if reversals >= 3:
+                break
+            direction = -direction
+            reversals += 1
+            stuck = 0
+            c_per_step = 1
+    return False, st
+
+
+def ensure_backlight_on(dev: RvudDevice) -> None:
+    """Ensure `Settings > Backlight = Always On` and `Brightness = 100%` so screen stays lit."""
+    go_home(dev)
+    if find_and_select_row(dev, "Settings", enter=True, expected_title="Settings")[0]:
+        if find_and_select_row(dev, "Backlight", enter=True, expected_title="Backlight")[0]:
+            find_and_select_row(dev, "Always On", enter=True)
+            dev.press(BTN_MENU, settle_ms=400)
+        go_home(dev)
+        if find_and_select_row(dev, "Settings", enter=True, expected_title="Settings")[0]:
+            if find_and_select_row(dev, "Brightness", enter=True, expected_title="Brightness")[0]:
+                dev.wheel_step(8, step_ms=50, settle_ms=250, counts_per_step=2)
+                dev.press(BTN_MENU, settle_ms=400)
+    go_home(dev)
+
+
+def run_panel_shot(ssh_host: str, out_png: Path) -> Optional[str]:
+    """Capture Y2 `/dev/fb0` via `tools/panel-shot` (returns error string or None)."""
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    res = subprocess.run(
+        ["sh", str(PANEL_SHOT_PATH), str(out_png), "--host", ssh_host],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if res.returncode != 0:
+        return res.stderr.strip() or f"rc={res.returncode}"
+    return None
+
+
+def analyze_png_for_white_backplane(png_path: Path) -> dict:
+    """Decode an 8-bit RGB/RGBA PNG without Pillow and measure white-backplane & tear artifacts."""
+    data = png_path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return {"error": "not a PNG"}
+    pos = 8
+    w = h = bit_depth = color_type = interlace = 0
+    idat = bytearray()
+    while pos + 8 <= len(data):
+        ln = struct.unpack_from(">I", data, pos)[0]
+        tag = data[pos + 4 : pos + 8]
+        chunk = data[pos + 8 : pos + 8 + ln]
+        pos += 12 + ln
+        if tag == b"IHDR":
+            w, h, bit_depth, color_type, _, _, interlace = struct.unpack_from(">IIBBBBB", chunk, 0)
+        elif tag == b"IDAT":
+            idat.extend(chunk)
+        elif tag == b"IEND":
+            break
+    if bit_depth != 8 or color_type not in (2, 6) or interlace != 0:
+        return {"width": w, "height": h, "error": f"unsupported PNG format depth={bit_depth} type={color_type} interlace={interlace}"}
+    bpp = 3 if color_type == 2 else 4
+    raw = zlib.decompress(bytes(idat))
+    row_bytes = w * bpp
+    stride = 1 + row_bytes
+    if len(raw) < h * stride or w < 320 or h < 240:
+        return {"width": w, "height": h, "error": "unexpected geometry"}
+
+    # Unfilter PNG scanlines (0=None, 1=Sub, 2=Up, 3=Average, 4=Paeth).
+    rows: List[bytes] = []
+    prev_row = bytearray(row_bytes)
+    for y in range(h):
+        base = y * stride
+        ftype = raw[base]
+        filt = raw[base + 1 : base + 1 + row_bytes]
+        cur = bytearray(row_bytes)
+        if ftype == 0:
+            cur[:] = filt
+        elif ftype == 1:
+            for i in range(row_bytes):
+                a = cur[i - bpp] if i >= bpp else 0
+                cur[i] = (filt[i] + a) & 0xFF
+        elif ftype == 2:
+            for i in range(row_bytes):
+                cur[i] = (filt[i] + prev_row[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(row_bytes):
+                a = cur[i - bpp] if i >= bpp else 0
+                cur[i] = (filt[i] + ((a + prev_row[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(row_bytes):
+                a = cur[i - bpp] if i >= bpp else 0
+                b = prev_row[i]
+                c = prev_row[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                cur[i] = (filt[i] + pr) & 0xFF
+        else:
+            return {"width": w, "height": h, "error": f"unsupported PNG filter {ftype}"}
+        rows.append(bytes(cur))
+        prev_row = cur
+
+    # Measure both left pane (x in [8, w//2 - 12]) and right pane (x in [w//2 + 12, w - 8])
+    # over y in [36, h - 12] to distinguish legitimate full-width white screens (About, CFW Info, Notes)
+    # from split-screen right-pane white-backplane pop-in / horizontal tear.
+    lx0, lx1 = 8, w // 2 - 12
+    rx0, rx1 = w // 2 + 12, w - 8
+    y0, y1 = 36, h - 12
+    left_white_px = 0
+    right_white_px = 0
+    left_total_px = (lx1 - lx0) * (y1 - y0)
+    right_total_px = (rx1 - rx0) * (y1 - y0)
+    row_whites: List[float] = []
+    for y in range(y0, y1):
+        row = rows[y]
+        lw = 0
+        for x in range(lx0, lx1):
+            off = bpp * x
+            if row[off] >= 250 and row[off + 1] >= 250 and row[off + 2] >= 250:
+                lw += 1
+        left_white_px += lw
+        rw = 0
+        for x in range(rx0, rx1):
+            off = bpp * x
+            if row[off] >= 250 and row[off + 1] >= 250 and row[off + 2] >= 250:
+                rw += 1
+        right_white_px += rw
+        row_whites.append(rw / float(rx1 - rx0))
+
+    max_row_jump = 0.0
+    for a, b in zip(row_whites, row_whites[1:]):
+        d = abs(b - a)
+        if d > max_row_jump:
+            max_row_jump = d
+
+    left_white_frac = left_white_px / float(left_total_px)
+    right_white_frac = right_white_px / float(right_total_px)
+    full_width_white = left_white_frac >= 0.35 and right_white_frac >= 0.35
+    split_tear = max_row_jump > 0.65 and right_white_frac > 0.15 and left_white_frac < 0.25
+    split_white_flash = (right_white_frac > 0.35 and left_white_frac < 0.25) or split_tear
+    return {
+        "width": w,
+        "height": h,
+        "left_pane_white_frac": round(left_white_frac, 4),
+        "right_pane_white_frac": round(right_white_frac, 4),
+        "full_width_white_screen": full_width_white,
+        "max_row_white_jump": round(max_row_jump, 4),
+        "white_backplane_flash": split_white_flash,
+        "horizontal_tear_suspect": split_tear,
+    }
+
+
+def ssh_collect_y2_diag(ssh_host: str) -> dict:
+    """Read `runner.log` tail (`st `, `time:`, `jit:`, `presents`) and `emulator.log` stats."""
+    cmd = (
+        "grep -E '^(st |time:)' /data/podium/run/runner.log 2>/dev/null | tail -n 10 || true; "
+        "echo '===EMU==='; "
+        "grep -E 'present:|gpu:|panel:' /data/podium/logs/emulator.log 2>/dev/null | tail -n 10 || true"
+    )
+    res = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", ssh_host, cmd],
+        capture_output=True,
+        text=True,
+        timeout=12,
+    )
+    txt = res.stdout
+    st_lines = [l for l in txt.splitlines() if l.startswith("st ")]
+    time_lines = [l for l in txt.splitlines() if l.startswith("time:")]
+    emu_lines = txt.split("===EMU===")[-1].strip().splitlines() if "===EMU===" in txt else []
+    presents = None
+    m = re.search(r"presents (\d+)", txt)
+    if m:
+        for mm in re.finditer(r"presents (\d+)", txt):
+            presents = int(mm.group(1))
+    return {
+        "last_st": st_lines[-1] if st_lines else "",
+        "last_time": time_lines[-1] if time_lines else "",
+        "presents": presents,
+        "emulator": emu_lines,
+    }
+
+
+def save_rvud_dump(path: Path, dev: RvudDevice, st: ScreenState, extra: Optional[str] = None) -> None:
+    """Persist structured `rvud screen` records and optional diagnostics to a text file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [f"# {dev.label} ({dev.serial}) bus={dev.bus} addr={dev.address}"]
+    for r in st.records:
+        lines.append(
+            f"({r.left:3d},{r.top:3d})..({r.right:3d},{r.bottom:3d}) "
+            f"col=0x{r.colour:06x} vt=0x{r.vtable:08x} {r.text}"
+        )
+    if extra:
+        lines.append("")
+        lines.append(extra)
+    path.write_text("\n".join(lines) + "\n")
+
+
+def parse_roi(spec: str) -> Tuple[int, int, int, int]:
+    """Parse `W:H:X:Y` ROI string into `(w, h, x, y)`."""
+    parts = [int(p) for p in spec.split(":")]
+    if len(parts) != 4 or any(v < 0 for v in parts) or parts[0] <= 0 or parts[1] <= 0:
+        raise ValueError(f"invalid ROI {spec!r}, expected W:H:X:Y")
+    return parts[0], parts[1], parts[2], parts[3]
+
+
+def analyze_video_window(
+    video_path: Path,
+    t_start: float,
+    duration: float,
+    t_input_offset: float,
+    classic_roi: Tuple[int, int, int, int],
+    y2_roi: Tuple[int, int, int, int],
+    strip_out: Optional[Path] = None,
+) -> dict:
+    """Analyze a recorded video window via ffmpeg raw RGB24 crops on both ROIs.
+
+    Computes per-ROI:
+    - input-to-first-visual-change latency (ms and 30fps frames)
+    - transition completion duration (ms and frames until settled)
+    - active unique changing FPS
+    - sudden white-luminance spike flash count
+    """
+    fps = 30.0
+    if strip_out is not None:
+        strip_out.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-loglevel", "error", "-nostdin",
+                "-ss", f"{max(0.0, t_start):.3f}",
+                "-t", f"{max(0.5, duration):.3f}",
+                "-i", str(video_path),
+                "-vf", "fps=10,scale=480:-1,tile=5x3",
+                "-frames:v", "1",
+                str(strip_out),
+            ],
+            check=False,
+        )
+
+    def _extract_roi_stats(roi: Tuple[int, int, int, int]) -> dict:
+        w, h, x, y = roi
+        # Scale down 2x inside ffmpeg to make pure-Python per-pixel diff fast.
+        sw, sh = max(16, w // 2), max(12, h // 2)
+        cmd = [
+            "ffmpeg", "-loglevel", "error", "-nostdin",
+            "-ss", f"{max(0.0, t_start):.3f}",
+            "-t", f"{max(0.2, duration):.3f}",
+            "-i", str(video_path),
+            "-vf", f"crop={w}:{h}:{x}:{y},scale={sw}:{sh}",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        ]
+        res = subprocess.run(cmd, capture_output=True)
+        raw = res.stdout
+        fsize = sw * sh * 3
+        nframes = len(raw) // fsize
+        if nframes < 2:
+            return {"frames": nframes, "error": "insufficient frames"}
+
+        # Sample pixels at stride 4 to keep CPU overhead negligible.
+        step = 12  # 4 pixels * 3 bytes
+        prev = raw[:fsize]
+        mads: List[float] = []
+        right_lumas: List[float] = []
+
+        def right_luma(buf: bytes) -> float:
+            total = 0
+            cnt = 0
+            for yy in range(sh // 6, sh - sh // 10, 2):
+                row_off = yy * sw * 3
+                for xx in range(sw // 2, sw - 2, 2):
+                    idx = row_off + xx * 3
+                    total += buf[idx] + buf[idx + 1] + buf[idx + 2]
+                    cnt += 3
+            return total / float(cnt) if cnt else 0.0
+
+        right_lumas.append(right_luma(prev))
+        for fi in range(1, nframes):
+            cur = raw[fi * fsize : (fi + 1) * fsize]
+            diff = 0
+            cnt = 0
+            for off in range(0, fsize, step):
+                diff += abs(cur[off] - prev[off]) + abs(cur[off + 1] - prev[off + 1]) + abs(cur[off + 2] - prev[off + 2])
+                cnt += 3
+            mads.append(diff / float(cnt))
+            right_lumas.append(right_luma(cur))
+            prev = cur
+
+        input_frame = min(max(0, int(round(t_input_offset * fps))), len(mads))
+        # Noise floor from pre-input frames (or 10th percentile + margin).
+        baseline_mads = sorted(mads[: max(1, input_frame)])
+        noise_floor = (baseline_mads[len(baseline_mads) // 2] if baseline_mads else 0.5)
+        change_thresh = max(1.6, noise_floor * 2.2)
+
+        post_indices = [i for i in range(max(0, min(input_frame - 1, len(mads) - 1)), len(mads))]
+        changed = [i for i in post_indices if mads[i] > change_thresh]
+        first_change_idx = changed[0] if changed else None
+        last_change_idx = changed[-1] if changed else None
+
+        latency_frames = (first_change_idx + 1 - input_frame) if first_change_idx is not None else None
+        latency_ms = round(latency_frames * (1000.0 / fps), 1) if latency_frames is not None else None
+        if first_change_idx is not None and last_change_idx is not None:
+            trans_frames = last_change_idx - first_change_idx + 1
+            trans_ms = round(trans_frames * (1000.0 / fps), 1)
+            active_fps = round(len(changed) / max(1e-3, trans_frames / fps), 1)
+        else:
+            trans_frames = 0
+            trans_ms = None
+            active_fps = 0.0
+
+        # Detect sudden transient white flash on the right half: jump > +28 followed by drop > 20 within 11 frames (~400 ms).
+        flashes = 0
+        for i in range(1, len(right_lumas) - 1):
+            if right_lumas[i] - right_lumas[i - 1] > 28.0:
+                end = min(len(right_lumas), i + 12)
+                if min(right_lumas[i + 1 : end]) < right_lumas[i] - 20.0:
+                    flashes += 1
+
+        return {
+            "frames": nframes,
+            "noise_floor_mad": round(noise_floor, 2),
+            "peak_mad": round(max(mads) if mads else 0.0, 2),
+            "active_changing_frames": len(changed),
+            "input_to_change_frames": latency_frames,
+            "input_to_change_ms": latency_ms,
+            "transition_frames": trans_frames,
+            "transition_ms": trans_ms,
+            "active_fps": active_fps,
+            "white_flash_events": flashes,
+            "mean_right_luma": round(sum(right_lumas) / len(right_lumas), 1),
+        }
+
+    return {
+        "classic": _extract_roi_stats(classic_roi),
+        "y2": _extract_roi_stats(y2_roi),
+    }
+
+
+def start_camera_recorder(mp4_path: Path) -> subprocess.Popen:
+    """Start exclusive Mac `avfoundation` 1280x720@30fps recording to `mp4_path`."""
+    mp4_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "ffmpeg", "-y", "-loglevel", "error",
+        "-f", "avfoundation", "-framerate", "30", "-video_size", "1280x720",
+        "-pixel_format", "uyvy422", "-i", "0",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p",
+        str(mp4_path),
+    ]
+    return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+
+def stop_camera_recorder(proc: subprocess.Popen) -> str:
+    """Gracefully stop ffmpeg so the MP4 moov atom is written cleanly."""
+    if proc.poll() is not None:
+        return (proc.stderr.read() or b"").decode(errors="replace") if proc.stderr else ""
+    try:
+        if proc.stdin:
+            proc.stdin.write(b"q\n")
+            proc.stdin.flush()
+        proc.wait(timeout=8)
+    except Exception:
+        proc.send_signal(signal.SIGINT)
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+            proc.wait()
+    return (proc.stderr.read() or b"").decode(errors="replace") if proc.stderr else ""
+
+
+def lockstep_press(devs: List[RvudDevice], mask: int, hold_ms: int = 80, settle_ms: int = 450) -> None:
+    """Send button press+release to all active devices as close together as USB allows."""
+    for d in devs:
+        d._ctrl_out(REQ_INPUT, INPUT_BUTTONS, mask)
+    time.sleep(hold_ms / 1000.0)
+    for d in devs:
+        d._ctrl_out(REQ_INPUT, INPUT_BUTTONS, 0)
+    if settle_ms > 0:
+        time.sleep(settle_ms / 1000.0)
+
+
+def lockstep_wheel(devs: List[RvudDevice], steps: int, step_ms: int = 55, settle_ms: int = 350) -> None:
+    """Send synchronized wheel detents across all active devices."""
+    if steps == 0:
+        return
+    sign = 1 if steps > 0 else -1
+    for d in devs:
+        d._ctrl_out(REQ_INPUT, INPUT_TOUCH, d.wheel_pos % 96)
+    time.sleep(0.045)
+    for d in devs:
+        d.wheel_pos = (d.wheel_pos + 8 * sign) % 96
+        d._ctrl_out(REQ_INPUT, INPUT_TOUCH, d.wheel_pos)
+    time.sleep(0.075)
+    for _ in range(abs(steps) * 2):
+        for d in devs:
+            d.wheel_pos = (d.wheel_pos + 8 * sign) % 96
+            d._ctrl_out(REQ_INPUT, INPUT_TOUCH, d.wheel_pos)
+        time.sleep(step_ms / 1000.0)
+    time.sleep(0.06)
+    for d in devs:
+        d._ctrl_out(REQ_INPUT, INPUT_LIFT, 0)
+    if settle_ms > 0:
+        time.sleep(settle_ms / 1000.0)
+
+
+def run_benchmark(args: argparse.Namespace) -> int:
+    """Execute live dual-device scenarios, capture sensors, and generate reports."""
+    out_dir = Path(args.out).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    panels_dir = out_dir / "panels"
+    rvud_dir = out_dir / "rvud"
+    strips_dir = out_dir / "strips"
+    stills_dir = out_dir / "stills"
+    for d in (panels_dir, rvud_dir, strips_dir, stills_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    classic_roi = parse_roi(args.classic_roi)
+    y2_roi = parse_roi(args.y2_roi)
+    scenarios = ALL_SCENARIOS if args.scenarios == "all" else [s.strip() for s in args.scenarios.split(",") if s.strip()]
+    for s in scenarios:
+        if s not in ALL_SCENARIOS:
+            raise SystemExit(f"unknown scenario {s!r}; choose from {', '.join(ALL_SCENARIOS)}")
+
+    cp_mod = _load_classic_probe()
+    y2 = RvudDevice(cp_mod, args.y2_serial, "y2", allow_write=True)
+    classic: Optional[RvudDevice] = None
+    if not args.y2_only:
+        classic = RvudDevice(cp_mod, args.classic_serial, "classic", allow_write=False)
+
+    devs: List[RvudDevice] = ([classic] if classic else []) + [y2]
+    mp4_path = out_dir / "side-by-side.mp4"
+    rec_proc: Optional[subprocess.Popen] = None
+    windows: List[dict] = []
+    results: Dict[str, dict] = {}
+    t_video0 = 0.0
+
+    def checkpoint(scen: str, tag: str) -> dict:
+        info = {"rvud": {}, "panel_png": None, "panel_analysis": None}
+        for d in devs:
+            st = d.screen(timeout_s=1.2, fallback_stale=True)
+            dump_p = rvud_dir / f"{scen}-{tag}-{d.label}.txt"
+            disp_words = d.read_words(DISP_PIPE_BASE, 64)
+            extra = "DISP[0..63]: " + " ".join(f"{w:08x}" for w in disp_words[:16])
+            save_rvud_dump(dump_p, d, st, extra=extra)
+            info["rvud"][d.label] = {
+                "title": st.title,
+                "selected": st.selected_row.text if st.selected_row else "",
+                "texts": st.texts[:12],
+                "is_charged": st.is_charged,
+                "dump": str(dump_p.relative_to(out_dir)),
+            }
+        if args.ssh_host:
+            png_p = panels_dir / f"{scen}-{tag}.png"
+            err = run_panel_shot(args.ssh_host, png_p)
+            if err is None and png_p.is_file():
+                info["panel_png"] = str(png_p.relative_to(out_dir))
+                info["panel_analysis"] = analyze_png_for_white_backplane(png_p)
+            else:
+                info["panel_error"] = err
+        return info
+
+    try:
+        # Step 0: Wake both devices, enforce Backlight=Always On + Brightness=100%, and refuse Charged.
+        for d in devs:
+            ensure_backlight_on(d)
+
+        if not args.no_camera:
+            rec_proc = start_camera_recorder(mp4_path)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if mp4_path.is_file() and mp4_path.stat().st_size > 0:
+                    break
+                time.sleep(0.05)
+            t_video0 = time.monotonic()
+            time.sleep(0.6)
+        else:
+            t_video0 = time.monotonic()
+
+        diag_before = ssh_collect_y2_diag(args.ssh_host) if args.ssh_host else {}
+
+        # Scenario 1: wake-and-about
+        if "wake-and-about" in scenarios:
+            scen = "wake-and-about"
+            entry: dict = {"status": "observed", "checkpoints": {}}
+            for d in devs:
+                go_home(d)
+            t_w0 = time.monotonic() - t_video0
+            time.sleep(0.3)
+            t_in = time.monotonic() - t_video0
+            ok_map = {d.label: find_and_select_row(d, "Settings", enter=True, expected_title="Settings")[0] for d in devs}
+            time.sleep(0.4)
+            for d in devs:
+                d.screen(timeout_s=0.9, fallback_stale=True)
+            entry["checkpoints"]["settings"] = checkpoint(scen, "settings")
+            # Enter About on both, then return and check CFW Info & USB Debug
+            ok_about = {d.label: find_and_select_row(d, "About", enter=True)[0] for d in devs}
+            entry["checkpoints"]["about"] = checkpoint(scen, "about")
+            for d in devs:
+                d.press(BTN_MENU, settle_ms=500, arm_screen=True)
+                d.poll_screen(timeout_s=1.2)
+            ok_cfw = {d.label: find_and_select_row(d, "CFW Info", enter=True, expected_title="CFW Info")[0] for d in devs}
+            time.sleep(0.4)
+            entry["checkpoints"]["cfw_info"] = checkpoint(scen, "cfw-info")
+            for d in devs:
+                d.press(BTN_MENU, settle_ms=500, arm_screen=True)
+                d.poll_screen(timeout_s=1.2)
+            ok_dbg = {d.label: find_and_select_row(d, "USB Debug", enter=True, expected_title="USB Debug")[0] for d in devs}
+            time.sleep(0.4)
+            entry["checkpoints"]["usb_debug"] = checkpoint(scen, "usb-debug")
+            t_w1 = time.monotonic() - t_video0
+            entry["found"] = {"settings": ok_map, "about": ok_about, "cfw_info": ok_cfw, "usb_debug": ok_dbg}
+            windows.append({"scenario": scen, "t_start": t_w0, "duration": min(4.0, t_w1 - t_w0), "t_input": t_in - t_w0})
+            results[scen] = entry
+
+        # Scenario 2: menu-transitions (Home -> Music -> Artists -> back -> Extras -> Clock)
+        if "menu-transitions" in scenarios:
+            scen = "menu-transitions"
+            entry = {"status": "observed", "checkpoints": {}}
+            for d in devs:
+                go_home(d)
+                find_and_select_row(d, "Music", enter=False)
+            t_w0 = time.monotonic() - t_video0
+            time.sleep(0.35)
+            t_in = time.monotonic() - t_video0
+            lockstep_press(devs, BTN_CENTER, settle_ms=900)
+            entry["checkpoints"]["music"] = checkpoint(scen, "music")
+            ok_art = {d.label: find_and_select_row(d, "Artists", enter=True)[0] for d in devs}
+            entry["checkpoints"]["artists"] = checkpoint(scen, "artists")
+            for d in devs:
+                go_home(d)
+                find_and_select_row(d, "Extras", enter=False)
+            t_ex0 = time.monotonic() - t_video0
+            time.sleep(0.3)
+            t_ex_in = time.monotonic() - t_video0
+            lockstep_press(devs, BTN_CENTER, settle_ms=900)
+            entry["checkpoints"]["extras"] = checkpoint(scen, "extras")
+            ok_clk = {d.label: find_and_select_row(d, "Clock", enter=True)[0] for d in devs}
+            time.sleep(0.5)
+            entry["checkpoints"]["clock"] = checkpoint(scen, "clock")
+            t_w1 = time.monotonic() - t_video0
+            entry["found"] = {"artists": ok_art, "clock": ok_clk}
+            windows.append({"scenario": scen, "t_start": t_w0, "duration": min(3.5, t_ex0 - t_w0), "t_input": t_in - t_w0})
+            windows.append({"scenario": f"{scen}-extras", "t_start": t_ex0, "duration": min(3.5, t_w1 - t_ex0), "t_input": t_ex_in - t_ex0})
+            results[scen] = entry
+
+        # Scenario 3: list-scroll (rapid wheel scroll bursts down/up Settings)
+        if "list-scroll" in scenarios:
+            scen = "list-scroll"
+            entry = {"status": "observed", "checkpoints": {}}
+            for d in devs:
+                go_home(d)
+                find_and_select_row(d, "Settings", enter=True, expected_title="Settings")
+            t_w0 = time.monotonic() - t_video0
+            time.sleep(0.35)
+            t_in = time.monotonic() - t_video0
+            lockstep_wheel(devs, 12, step_ms=45, settle_ms=150)
+            lockstep_wheel(devs, -12, step_ms=45, settle_ms=250)
+            t_w1 = time.monotonic() - t_video0
+            windows.append({"scenario": scen, "t_start": t_w0, "duration": min(4.5, t_w1 - t_w0), "t_input": t_in - t_w0})
+            lockstep_wheel(devs, 12, step_ms=45, settle_ms=300)
+            entry["checkpoints"]["down"] = checkpoint(scen, "down")
+            lockstep_wheel(devs, -12, step_ms=45, settle_ms=300)
+            entry["checkpoints"]["up"] = checkpoint(scen, "up")
+            results[scen] = entry
+
+        # Scenario 4: cover-flow
+        if "cover-flow" in scenarios:
+            scen = "cover-flow"
+            entry = {"status": "observed", "checkpoints": {}}
+            for d in devs:
+                go_home(d)
+                find_and_select_row(d, "Music", enter=True, expected_title="Music")
+            found_cf = {d.label: find_and_select_row(d, "Cover Flow", enter=False)[0] for d in devs}
+            if all(found_cf.values()):
+                t_w0 = time.monotonic() - t_video0
+                time.sleep(0.3)
+                t_in = time.monotonic() - t_video0
+                lockstep_press(devs, BTN_CENTER, settle_ms=1000)
+                st_cf = {d.label: d.screen() for d in devs}
+                if any(("no music" in " ".join(s.texts).lower() or "no songs" in " ".join(s.texts).lower()) for s in st_cf.values()):
+                    entry["status"] = "not-observed"
+                    entry["reason"] = "No Music on at least one unit for Cover Flow carousel"
+                else:
+                    lockstep_wheel(devs, 8, step_ms=70, settle_ms=500)
+                    lockstep_wheel(devs, -6, step_ms=70, settle_ms=500)
+                    entry["checkpoints"]["cover_flow"] = checkpoint(scen, "spin")
+                t_w1 = time.monotonic() - t_video0
+                windows.append({"scenario": scen, "t_start": t_w0, "duration": min(5.0, t_w1 - t_w0), "t_input": t_in - t_w0})
+            else:
+                entry["status"] = "not-observed"
+                entry["reason"] = f"Cover Flow missing: {found_cf}"
+            results[scen] = entry
+
+        # Scenario 5: music-eq-sfx
+        if "music-eq-sfx" in scenarios:
+            scen = "music-eq-sfx"
+            entry = {"status": "observed", "checkpoints": {}}
+            for d in devs:
+                go_home(d)
+                find_and_select_row(d, "Music", enter=True, expected_title="Music")
+            has_songs = {}
+            for d in devs:
+                ok_s, st_s = find_and_select_row(d, "Songs", enter=True)
+                songs_txt = " ".join(st_s.texts).lower()
+                has_songs[d.label] = ok_s and "no music" not in songs_txt and "no songs" not in songs_txt
+            if any(has_songs.values()):
+                # Start playback on whichever device(s) have songs
+                for d in devs:
+                    if has_songs[d.label]:
+                        d.press(BTN_CENTER, settle_ms=600)
+                entry["checkpoints"]["now_playing"] = checkpoint(scen, "now-playing")
+                if not args.no_audio and args.ssh_host and has_songs.get("y2"):
+                    audio_out = out_dir / f"audio-{scen}"
+                    try:
+                        ares = subprocess.run(
+                            [
+                                "sh", str(AUDIO_MIC_CHECK_PATH),
+                                "--host", args.ssh_host,
+                                "--seconds", "15", "--plain", "15",
+                                "--out", str(audio_out),
+                            ],
+                            capture_output=True, text=True, timeout=65,
+                        )
+                        entry["audio_mic_check"] = {
+                            "rc": ares.returncode,
+                            "out_dir": str(audio_out.relative_to(out_dir)),
+                            "stdout": ares.stdout.strip(),
+                        }
+                    except subprocess.TimeoutExpired:
+                        entry["audio_mic_check"] = {
+                            "rc": -1,
+                            "out_dir": str(audio_out.relative_to(out_dir)),
+                            "stdout": "timeout after 65s",
+                        }
+            else:
+                entry["has_songs"] = has_songs
+                entry["audio_note"] = "not-observed: No Music in Songs on tested unit(s)"
+
+            # Cycle Settings > EQ (or Sound > EQ) and Clicker (or Sound > Clicker) on both devices
+            def _open_sound_child(d: RvudDevice, child: str, verify_title: Optional[str] = None) -> bool:
+                go_home(d)
+                if not find_and_select_row(d, "Settings", enter=True, expected_title="Settings")[0]:
+                    return False
+                ok_c, _ = find_and_select_row(d, child, enter=True, expected_title=verify_title)
+                if ok_c:
+                    return True
+                go_home(d)
+                if not find_and_select_row(d, "Settings", enter=True, expected_title="Settings")[0]:
+                    return False
+                ok_snd, _ = find_and_select_row(d, "Sound", enter=True, expected_title="Sound")
+                if not ok_snd:
+                    return False
+                return find_and_select_row(d, child, enter=True, expected_title=verify_title)[0]
+
+            t_w0 = time.monotonic() - t_video0
+            time.sleep(0.3)
+            t_in = time.monotonic() - t_video0
+            eq_ok = {d.label: _open_sound_child(d, "EQ", verify_title="EQ") for d in devs}
+            if any(eq_ok.values()):
+                lockstep_wheel(devs, 3, step_ms=80, settle_ms=300)
+                lockstep_press(devs, BTN_CENTER, settle_ms=350)
+                entry["checkpoints"]["eq"] = checkpoint(scen, "eq")
+            clk_ok = {d.label: _open_sound_child(d, "Clicker") for d in devs}
+            if any(clk_ok.values()):
+                lockstep_wheel(devs, 1, step_ms=80, settle_ms=300)
+                lockstep_press(devs, BTN_CENTER, settle_ms=350)
+                entry["checkpoints"]["clicker"] = checkpoint(scen, "clicker")
+                # Exercise audio-mic-check during Settings > Clicker / wheel SFX when Songs was empty.
+                if not args.no_audio and args.ssh_host and "audio_mic_check" not in entry:
+                    audio_out = out_dir / f"audio-{scen}-sfx"
+                    aproc = subprocess.Popen(
+                        [
+                            "sh", str(AUDIO_MIC_CHECK_PATH),
+                            "--host", args.ssh_host,
+                            "--seconds", "15", "--plain", "15",
+                            "--out", str(audio_out),
+                        ],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    )
+                    try:
+                        for _ in range(5):
+                            time.sleep(1.5)
+                            lockstep_wheel(devs, 2, step_ms=80, settle_ms=200)
+                            lockstep_wheel(devs, -2, step_ms=80, settle_ms=200)
+                        out_s, _ = aproc.communicate(timeout=45)
+                        entry["audio_mic_check"] = {
+                            "rc": aproc.returncode,
+                            "mode": "clicker-sfx (No Music in Songs)",
+                            "out_dir": str(audio_out.relative_to(out_dir)),
+                            "stdout": out_s.strip(),
+                        }
+                    except subprocess.TimeoutExpired:
+                        aproc.kill()
+                        aproc.wait()
+                        entry["audio_mic_check"] = {
+                            "rc": -1,
+                            "mode": "clicker-sfx (No Music in Songs)",
+                            "out_dir": str(audio_out.relative_to(out_dir)),
+                            "stdout": "timeout after 65s",
+                        }
+            t_w1 = time.monotonic() - t_video0
+            entry["found"] = {"has_songs": has_songs, "eq": eq_ok, "clicker": clk_ok}
+            windows.append({"scenario": scen, "t_start": t_w0, "duration": min(5.0, t_w1 - t_w0), "t_input": t_in - t_w0})
+            if not any(has_songs.values()):
+                entry["status"] = "partial-eq-clicker-only"
+            results[scen] = entry
+
+        # Scenario 6: video-playback
+        if "video-playback" in scenarios:
+            scen = "video-playback"
+            entry = {"status": "observed", "checkpoints": {}}
+            has_vid = {}
+            for d in devs:
+                go_home(d)
+                ok_v, st_v = find_and_select_row(d, "Videos", enter=True, expected_title="Videos")
+                has_vid[d.label] = (
+                    ok_v
+                    and "videos" in st_v.title.lower()
+                    and "no videos" not in " ".join(st_v.texts).lower()
+                    and len(st_v.menu_rows) > 0
+                )
+            if all(has_vid.values()):
+                t_w0 = time.monotonic() - t_video0
+                time.sleep(0.3)
+                t_in = time.monotonic() - t_video0
+                lockstep_press(devs, BTN_CENTER, settle_ms=2000)
+                entry["checkpoints"]["playing"] = checkpoint(scen, "playing")
+                t_w1 = time.monotonic() - t_video0
+                windows.append({"scenario": scen, "t_start": t_w0, "duration": min(4.0, t_w1 - t_w0), "t_input": t_in - t_w0})
+            else:
+                entry["status"] = "not-observed"
+                entry["reason"] = f"Videos empty on at least one device: {has_vid}"
+                entry["checkpoints"]["videos"] = checkpoint(scen, "empty")
+            results[scen] = entry
+
+        # Scenario 7: photos-slideshow
+        if "photos-slideshow" in scenarios:
+            scen = "photos-slideshow"
+            entry = {"status": "observed", "checkpoints": {}}
+            has_ph = {}
+            for d in devs:
+                go_home(d)
+                ok_p, st_p = find_and_select_row(d, "Photos", enter=True, expected_title="Photos")
+                if ok_p:
+                    time.sleep(0.6)
+                    if not st_p.records:
+                        st_p = d.screen(timeout_s=1.0, fallback_stale=True)
+                has_ph[d.label] = (
+                    ok_p
+                    and "no photos" not in " ".join(st_p.texts).lower()
+                    and ("photos" in st_p.title.lower() or len(st_p.records) > 0)
+                )
+            if all(has_ph.values()):
+                t_w0 = time.monotonic() - t_video0
+                time.sleep(0.3)
+                t_in = time.monotonic() - t_video0
+                lockstep_press(devs, BTN_CENTER, settle_ms=1000)
+                lockstep_press(devs, BTN_NEXT, settle_ms=800)
+                entry["checkpoints"]["slideshow"] = checkpoint(scen, "slideshow")
+                t_w1 = time.monotonic() - t_video0
+                windows.append({"scenario": scen, "t_start": t_w0, "duration": min(4.0, t_w1 - t_w0), "t_input": t_in - t_w0})
+            else:
+                entry["status"] = "not-observed"
+                entry["reason"] = f"Photos empty on at least one device: {has_ph}"
+                entry["checkpoints"]["photos"] = checkpoint(scen, "empty")
+            results[scen] = entry
+
+        # Scenario 8: gameplay
+        if "gameplay" in scenarios:
+            scen = "gameplay"
+            entry = {"status": "observed", "checkpoints": {}}
+            has_gm = {}
+            for d in devs:
+                go_home(d)
+                ok_e, _ = find_and_select_row(d, "Extras", enter=True, expected_title="Extras")
+                if ok_e:
+                    time.sleep(0.4)
+                ok_g, st_g = (
+                    find_and_select_row(d, "Games", enter=True, expected_title="Games")
+                    if ok_e else (False, ScreenState())
+                )
+                if ok_g:
+                    time.sleep(0.4)
+                    if not st_g.records:
+                        st_g = d.screen(timeout_s=1.0, fallback_stale=True)
+                has_gm[d.label] = (
+                    ok_g
+                    and "games" in st_g.title.lower()
+                    and "no games" not in " ".join(st_g.texts).lower()
+                    and len(st_g.menu_rows) > 0
+                )
+            if all(has_gm.values()):
+                t_w0 = time.monotonic() - t_video0
+                time.sleep(0.3)
+                t_in = time.monotonic() - t_video0
+                lockstep_press(devs, BTN_CENTER, settle_ms=1500)
+                lockstep_press(devs, BTN_NEXT, settle_ms=400)
+                lockstep_press(devs, BTN_PREV, settle_ms=400)
+                entry["checkpoints"]["game"] = checkpoint(scen, "game")
+                lockstep_press(devs, BTN_MENU, settle_ms=600)
+                t_w1 = time.monotonic() - t_video0
+                windows.append({"scenario": scen, "t_start": t_w0, "duration": min(5.0, t_w1 - t_w0), "t_input": t_in - t_w0})
+            else:
+                entry["status"] = "not-observed"
+                entry["reason"] = f"Extras > Games missing/empty on at least one device: {has_gm}"
+                entry["checkpoints"]["games"] = checkpoint(scen, "empty")
+            results[scen] = entry
+
+        # Scenario 9: status-transitions (keep Classic awake, inspect clocks + DISP)
+        if "status-transitions" in scenarios:
+            scen = "status-transitions"
+            entry = {"status": "observed", "checkpoints": {}, "clocks": {}}
+            for d in devs:
+                go_home(d)
+                d.touch_wake()
+                entry["clocks"][d.label] = d.clock_us()
+            entry["checkpoints"]["awake_home"] = checkpoint(scen, "awake-home")
+            results[scen] = entry
+
+        diag_after = ssh_collect_y2_diag(args.ssh_host) if args.ssh_host else {}
+
+    except Exception as exc:
+        print(f"dual-ui-bench: run interrupted: {exc}", file=sys.stderr)
+        results["_error"] = {"status": "interrupted", "reason": str(exc)}
+        diag_after = ssh_collect_y2_diag(args.ssh_host) if args.ssh_host else {}
+
+    finally:
+        if rec_proc is not None:
+            stop_err = stop_camera_recorder(rec_proc)
+            if stop_err.strip():
+                print(f"dual-ui-bench: ffmpeg note: {stop_err.strip()}", file=sys.stderr)
+        for d in devs:
+            d.close()
+
+    # Post-process video windows & extract checkpoint stills.
+    video_metrics: List[dict] = []
+    if not args.no_camera and mp4_path.is_file() and mp4_path.stat().st_size > 0:
+        for w in windows:
+            sname = w["scenario"]
+            strip_p = strips_dir / f"{sname}-strip.png"
+            metrics = analyze_video_window(
+                mp4_path, w["t_start"], w["duration"], w["t_input"],
+                classic_roi, y2_roi, strip_out=strip_p,
+            )
+            metrics["scenario"] = sname
+            metrics["strip"] = str(strip_p.relative_to(out_dir))
+            video_metrics.append(metrics)
+
+            still_p = stills_dir / f"{sname}-peak.png"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-loglevel", "error", "-nostdin",
+                    "-ss", f"{max(0.0, w['t_start'] + w['t_input'] + 0.4):.3f}",
+                    "-i", str(mp4_path), "-frames:v", "1", str(still_p),
+                ],
+                check=False,
+            )
+
+        # Also save a labelled ROI verification image from the first frame of side-by-side.mp4
+        roi_preview = stills_dir / "roi-overlay.png"
+        cx, cy, cw, ch = classic_roi[2], classic_roi[3], classic_roi[0], classic_roi[1]
+        yx, yy, yw, yh = y2_roi[2], y2_roi[3], y2_roi[0], y2_roi[1]
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-loglevel", "error", "-nostdin",
+                "-ss", "1.0", "-i", str(mp4_path),
+                "-vf", f"drawbox=x={cx}:y={cy}:w={cw}:h={ch}:color=lime@0.8:t=3,"
+                       f"drawbox=x={yx}:y={yy}:w={yw}:h={yh}:color=cyan@0.8:t=3",
+                "-frames:v", "1", str(roi_preview),
+            ],
+            check=False,
+        )
+
+    summary = {
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "classic_serial": args.classic_serial if not args.y2_only else None,
+        "y2_serial": args.y2_serial,
+        "classic_roi": classic_roi,
+        "y2_roi": y2_roi,
+        "scenarios": results,
+        "video_metrics": video_metrics,
+        "y2_diag_before": diag_before,
+        "y2_diag_after": diag_after,
+    }
+    (out_dir / "report.json").write_text(json.dumps(summary, indent=2) + "\n")
+
+    md = [
+        "# Dual-Device UI Benchmark Report",
+        "",
+        f"- **Timestamp (UTC):** `{summary['timestamp_utc']}`",
+        f"- **Classic Serial:** `{summary['classic_serial']}`",
+        f"- **Y2 Serial:** `{summary['y2_serial']}`",
+        f"- **Classic ROI (`W:H:X:Y`):** `{args.classic_roi}`",
+        f"- **Y2 ROI (`W:H:X:Y`):** `{args.y2_roi}`",
+        "",
+        "## Video Transition & Cadence Metrics (30 fps Mac Camera)",
+        "",
+        "| Scenario | Classic Latency (ms) | Y2 Latency (ms) | Classic Trans (ms) | Y2 Trans (ms) | Classic Active FPS | Y2 Active FPS | Classic Flashes | Y2 Flashes |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    def _fmt_metric(d: dict, key: str) -> str:
+        if "error" in d and key not in d:
+            return f"err ({d['error']})"
+        v = d.get(key)
+        return "n/a" if v is None else str(v)
+
+    for vm in video_metrics:
+        c, y = vm.get("classic", {}), vm.get("y2", {})
+        md.append(
+            f"| {vm['scenario']} | {_fmt_metric(c, 'input_to_change_ms')} | {_fmt_metric(y, 'input_to_change_ms')} | "
+            f"{_fmt_metric(c, 'transition_ms')} | {_fmt_metric(y, 'transition_ms')} | "
+            f"{_fmt_metric(c, 'active_fps')} | {_fmt_metric(y, 'active_fps')} | "
+            f"{_fmt_metric(c, 'white_flash_events')} | {_fmt_metric(y, 'white_flash_events')} |"
+        )
+    md.extend(["", "## Scenario Outcomes & Panel-Shot White-Backplane Checks", ""])
+    for sname, sdata in results.items():
+        md.append(f"### `{sname}` (`{sdata.get('status')}`)")
+        if sdata.get("reason"):
+            md.append(f"- Note: {sdata['reason']}")
+        for ck_name, ck in sdata.get("checkpoints", {}).items():
+            pa = ck.get("panel_analysis") or {}
+            md.append(
+                f"- Checkpoint `{ck_name}`: panel=`{ck.get('panel_png')}` "
+                f"left_white_frac=`{pa.get('left_pane_white_frac')}` "
+                f"right_white_frac=`{pa.get('right_pane_white_frac')}` "
+                f"flash=`{pa.get('white_backplane_flash')}` "
+                f"tear=`{pa.get('horizontal_tear_suspect')}`"
+            )
+        if "audio_mic_check" in sdata:
+            md.append(f"- Audio mic check rc={sdata['audio_mic_check']['rc']} (`{sdata['audio_mic_check']['out_dir']}`)")
+        md.append("")
+
+    if diag_after:
+        md.extend([
+            "## Y2 `runner.log` & `emulator.log` Counters (End of Run)",
+            "",
+            f"- `presents`: `{diag_after.get('presents')}` (before: `{diag_before.get('presents')}`)",
+            f"- `last_st`: `{diag_after.get('last_st')}`",
+            f"- `last_time`: `{diag_after.get('last_time')}`",
+        ])
+        for el in diag_after.get("emulator", []):
+            md.append(f"- `emulator`: `{el}`")
+
+    (out_dir / "report.md").write_text("\n".join(md) + "\n")
+    print(f"dual-ui-bench: wrote {out_dir / 'report.json'} and {out_dir / 'report.md'}")
+    return 1 if "_error" in results else 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--out", required=True, help="evidence output directory")
+    ap.add_argument("--scenarios", default="all", help="comma-separated scenario list or 'all'")
+    ap.add_argument("--classic-serial", default=DEFAULT_CLASSIC_SERIAL)
+    ap.add_argument("--y2-serial", default=DEFAULT_Y2_SERIAL)
+    ap.add_argument("--y2-only", action="store_true", help="profile Y2 alone (isolated micro-profiling)")
+    ap.add_argument("--ssh-host", default=DEFAULT_SSH_HOST, help="Y2 SSH target (empty to skip SSH/panel-shot)")
+    ap.add_argument("--classic-roi", default="480:296:42:244", help="W:H:X:Y crop for Classic in 1280x720 camera")
+    ap.add_argument("--y2-roi", default="390:266:600:240", help="W:H:X:Y crop for Y2 in 1280x720 camera")
+    ap.add_argument("--no-audio", action="store_true", help="skip audio-mic-check")
+    ap.add_argument("--no-camera", action="store_true", help="skip ffmpeg avfoundation recording")
+    args = ap.parse_args()
+    return run_benchmark(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

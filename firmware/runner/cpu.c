@@ -43,21 +43,19 @@
 
 #define TICK_US             1000u   /* period of the asynchronous timer check */
 #define STATUS_PERIOD_US    2000000u
-#define HOUSEKEEP_PERIOD_US 10000u  /* Key input and frame output: a key waits at most this
-                                     * long. 10 ms still feels immediate. The compose gate in
-                                     * the display path is the main CPU saving; this period
-                                     * also halves the key-file opens and power-supply reads
-                                     * that every housekeeping call does. */
+#define HOUSEKEEP_PERIOD_US 8000u   /* Key input and frame output: 8 ms aligns cleanly as 2x of the
+                                     * 16 ms (60 Hz) frame compose gate, eliminating 10 ms vs 16 ms
+                                     * beat jitter while bounding key latency under 8 ms. */
 #define SLEEP_MAX_US        2000u   /* longest wait step of a sleeping core */
 #define SLEEP_MIN_US        50u
 #define RING_SIZE           64
 #define RUNAHEAD_IDLE       1024    /* stop after this many instructions that would run natively */
 #define RUNAHEAD_MAX        200000  /* most instructions in one handler */
-#define TIMER_CHECK_INSNS   64      /* guest instructions between two checks inside a handler.
+#define TIMER_CHECK_INSNS   128     /* guest instructions between two checks inside a handler.
                                      * Interrupt delivery cannot wait longer: it is what
                                      * lets a guest's DMA complete. Measured: at 512 and
                                      * 1024 the guest stopped answering and the platform
-                                     * rebooted, so this stride stays. */
+                                     * rebooted, so this stride stays <= 256. */
 /* The stride above is the default; CHECK_INSNS changes it for one run so the
  * cost of a check can be measured against the frame rate without a rebuild.
  * It is a measurement switch, not a tuning knob: a stride the guest's DMA or
@@ -263,6 +261,12 @@ static void thaw(void) {
     g_ns_handler += d;
     g_n_handler++;
     g_frozen_at = 0;
+}
+
+static int sleep_trace_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("SLEEP_TRACE") != NULL;
+    return on;
 }
 
 /* Inside a handler: the host time spent running guest code is guest time.
@@ -820,7 +824,7 @@ static int sleep_until_irq(const struct arm_cpu *c) {
          * submenu that sleeps with the timer IRQ off never sees the next key. */
         int key_wake = mach_key_wake();
         int timer_wake = plat_timers_wake();
-        if (getenv("SLEEP_TRACE")) {
+        if (sleep_trace_on()) {
             static uint64_t traced;
             if (!traced || now - traced >= 1000000u) {
                 traced = now;
@@ -1294,11 +1298,13 @@ static void on_tick(int sig, siginfo_t *si, void *vctx) {
     if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_ENTER] += n - t; t = n; }
     plat_timers_tick(cpu_guest_time_us());
     if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_TIMERS] += n - t; t = n; }
+    uint64_t tick_now = g_frozen_at;
     if (g_native_cop) {                                 /* a CPU line, the COP's sleep or its interrupt */
         schedule(&c);
         if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_SCHED] += n - t; t = n; }
         fix_native_pc(&c);
         cpu_to_uc(&c, uc);
+        tick_now = 0;
     } else {
         cop_slice(COP_SLICE_TICK);
         if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_COP] += n - t; t = n; }
@@ -1312,9 +1318,10 @@ static void on_tick(int sig, siginfo_t *si, void *vctx) {
             fix_native_pc(&c);
             cpu_to_uc(&c, uc);
             if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_SCHED] += n - t; t = n; }
+            tick_now = 0;
         }
     }
-    periodic(&c, 0);
+    periodic(&c, tick_now);
     if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_EXIT] += n - t; t = n; }
     pv_out();
     thaw();
@@ -1489,7 +1496,9 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
         periodic(&c, 0);
         /* The headless gate stops at the first present: the frame is already
          * in the pipe, and the guest would otherwise idle at its WFI forever. */
-        if (getenv("VPOD_EXIT_AFTER_FRAME") && g_frame_presented) {
+        static int exit_after_frame = -1;
+        if (exit_after_frame < 0) exit_after_frame = getenv("VPOD_EXIT_AFTER_FRAME") != NULL;
+        if (exit_after_frame && g_frame_presented) {
             fprintf(stderr, "stop: first frame presented, VPOD_EXIT_AFTER_FRAME at %llu instructions\n",
                     (unsigned long long)insns);
             break;

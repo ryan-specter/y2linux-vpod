@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Host controller and decoder for S5L8702 hardware telemetry (`hwprobe.rvx`).
 
-Uses `ctypes` + `/usr/lib/libusb-1.0.so.0` directly so no extra Python packages
-are required. Supports live EP0 inspection in USB Configuration 2 (Audio+HID),
+Uses `ctypes` + the host's libusb-1.0 directly so no extra Python packages
+are required. The loader looks in the usual Linux and Homebrew paths, because
+macOS stores its copy outside the dyld cache. Supports live EP0 inspection in USB Configuration 2 (Audio+HID),
 on-the-fly Config 1 <-> Config 2 switching without powering off the USB port,
 Charge-Only toggling via USB control or `mode.txt`, and decoding on-disk
 `snapshot.bin` / `trace.N.bin` captures pulled from Disk Mode.
@@ -128,8 +129,15 @@ class LibUsbClient:
     """Minimal libusb-1.0 ctypes wrapper for control transfers & config switching."""
 
     def __init__(self) -> None:
-        path = ctypes.util.find_library("usb-1.0") or "/usr/lib/libusb-1.0.so.0"
-        self.lib = ctypes.CDLL(path)
+        path = ctypes.util.find_library("usb-1.0")
+        if not path:
+            for candidate in ("/opt/homebrew/lib/libusb-1.0.dylib",
+                              "/usr/local/lib/libusb-1.0.dylib",
+                              "/usr/lib/libusb-1.0.so.0"):
+                if os.path.exists(candidate):
+                    path = candidate
+                    break
+        self.lib = ctypes.CDLL(path or "libusb-1.0.dylib")
         self.ctx = ctypes.c_void_p()
         self.dev_handle = ctypes.c_void_p()
 
@@ -175,6 +183,17 @@ class LibUsbClient:
         lib.libusb_control_transfer.restype = ctypes.c_int
         lib.libusb_strerror.argtypes = [ctypes.c_int]
         lib.libusb_strerror.restype = ctypes.c_char_p
+        lib.libusb_get_bus_number.argtypes = [ctypes.c_void_p]
+        lib.libusb_get_bus_number.restype = ctypes.c_uint8
+        lib.libusb_get_device_address.argtypes = [ctypes.c_void_p]
+        lib.libusb_get_device_address.restype = ctypes.c_uint8
+        lib.libusb_get_string_descriptor_ascii.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint8,
+            ctypes.c_char_p,
+            ctypes.c_int,
+        ]
+        lib.libusb_get_string_descriptor_ascii.restype = ctypes.c_int
 
         rc = lib.libusb_init(ctypes.byref(self.ctx))
         if rc != 0:
@@ -184,7 +203,59 @@ class LibUsbClient:
         s = self.lib.libusb_strerror(code)
         return f"libusb error {code}: {s.decode(errors='replace') if s else '?'}"
 
-    def open(self, vid: int = VID_APPLE, pid: int = PID_CLASSIC) -> None:
+    def list(self, vid: int = VID_APPLE, pid: int = PID_CLASSIC) -> List[dict]:
+        """Every matching device as {bus, address, serial, product}.
+
+        A vPod and a desk iPod both report 05ac:1261 and can share a serial,
+        so bus:address is what tells them apart for a one-off command.
+        """
+        found: List[dict] = []
+        devs = ctypes.POINTER(ctypes.c_void_p)()
+        n = self.lib.libusb_get_device_list(self.ctx, ctypes.byref(devs))
+        if n < 0:
+            raise LibUsbError(self._err(int(n)))
+        try:
+            desc = _DevDesc()
+            for i in range(n):
+                d = devs[i]
+                if not d:
+                    break
+                if self.lib.libusb_get_device_descriptor(d, ctypes.byref(desc)) != 0:
+                    continue
+                if desc.idVendor != vid or desc.idProduct != pid:
+                    continue
+                handle = ctypes.c_void_p()
+                serial = product = ""
+                if self.lib.libusb_open(d, ctypes.byref(handle)) == 0:
+                    serial = self._string(handle, desc.iSerialNumber)
+                    product = self._string(handle, desc.iProduct)
+                    self.lib.libusb_close(handle)
+                found.append({
+                    "bus": self.lib.libusb_get_bus_number(d),
+                    "address": self.lib.libusb_get_device_address(d),
+                    "serial": serial,
+                    "product": product,
+                })
+        finally:
+            self.lib.libusb_free_device_list(devs, 1)
+        return found
+
+    def _string(self, handle, index: int) -> str:
+        """An ASCII string descriptor, or "" when the device has none."""
+        if not index:
+            return ""
+        buf = ctypes.create_string_buffer(256)
+        n = self.lib.libusb_get_string_descriptor_ascii(handle, index, buf, len(buf))
+        return buf.value.decode(errors="replace") if n > 0 else ""
+
+    def open(self, vid: int = VID_APPLE, pid: int = PID_CLASSIC,
+             bus: Optional[int] = None, address: Optional[int] = None) -> None:
+        """Open the first device with this vendor/product, or the one at bus:address.
+
+        `bus` and `address` select one of several identical iPods; without them
+        the first match is used, which is what every command did before two
+        players sat on the same desk.
+        """
         devs = ctypes.POINTER(ctypes.c_void_p)()
         n = self.lib.libusb_get_device_list(self.ctx, ctypes.byref(devs))
         if n < 0:
@@ -192,16 +263,27 @@ class LibUsbClient:
         try:
             target = None
             desc = _DevDesc()
+            seen = []
             for i in range(n):
                 d = devs[i]
                 if not d:
                     break
                 if self.lib.libusb_get_device_descriptor(d, ctypes.byref(desc)) == 0:
                     if desc.idVendor == vid and desc.idProduct == pid:
-                        target = d
-                        break
+                        b = self.lib.libusb_get_bus_number(d)
+                        a = self.lib.libusb_get_device_address(d)
+                        seen.append(f"{b}:{a}")
+                        if bus is None and address is None:
+                            target = d
+                            break
+                        if b == bus and a == address:
+                            target = d
+                            break
             if target is None:
-                raise LibUsbError(f"device {vid:04x}:{pid:04x} not found on USB")
+                where = f" at bus:address {bus}:{address}" if bus is not None else ""
+                raise LibUsbError(
+                    f"device {vid:04x}:{pid:04x}{where} not found on USB"
+                    f" (present: {', '.join(seen) or 'none'})")
             rc = self.lib.libusb_open(target, ctypes.byref(self.dev_handle))
             if rc != 0:
                 raise LibUsbError(self._err(rc))
@@ -339,7 +421,8 @@ def parse_info(raw: bytes) -> dict:
         _res,
     ) = INFO_STRUCT.unpack_from(raw, 0)
     if magic != MAGIC_INFO:
-        raise RuntimeError(f"unexpected magic 0x{magic:08x} (hwprobe.rvx not loaded)")
+        raise RuntimeError(f"unexpected magic 0x{magic:08x} (hwprobe.rvx not loaded); "
+                           f"raw {raw[:INFO_STRUCT.size].hex()}")
     active_flags = [name for bit, name in FLAG_NAMES.items() if flags & (1 << bit)]
     return {
         "proto_ver": ver,
@@ -772,6 +855,152 @@ def cmd_pull(args: argparse.Namespace) -> int:
     return 0
 
 
+RVUD_MAGIC = 0x44555652  # "RVUD": RepriseOS USB Debug, protocol v2
+
+
+def cmd_rvud(args) -> int:
+    """RepriseOS USB Debug extension (repriseos.com/extensions/usb-debug).
+
+    The extension answers vendor control requests while Debugging is on in
+    Settings > USB Debug. INFO is the same 0xD0 request hwprobe uses, with its
+    own magic, so the two can be told apart on one device.
+    """
+    usb = LibUsbClient()
+    try:
+        if args.action == "devices":
+            rows = usb.list()
+            if not rows:
+                print("no 05ac:1261 device on USB")
+                return 1
+            for row in rows:
+                raw = b""
+                try:
+                    usb.open(bus=row["bus"], address=row["address"])
+                    raw = usb.ctrl_in(0xC0, 0xD0, 0, 0, 64, timeout_ms=1200)
+                except Exception:
+                    raw = b""
+                finally:
+                    usb.close()
+                    usb = LibUsbClient()
+                rvud = ""
+                if len(raw) >= 8 and int.from_bytes(raw[:4], "little") == RVUD_MAGIC:
+                    rvud = f"  RVUD v{int.from_bytes(raw[4:6], 'little')}"
+                print(f"{row['bus']}:{row['address']}  {row['product'] or '?'}  "
+                      f"serial {row['serial'] or '?'}  {rvud or 'no RVUD'}")
+            return 0
+        bus = address = None
+        if args.bus_address:
+            try:
+                bus_s, addr_s = args.bus_address.split(":", 1)
+                bus, address = int(bus_s, 0), int(addr_s, 0)
+            except ValueError:
+                raise RuntimeError("--bus-address takes BUS:ADDR, e.g. 1:5")
+        elif getattr(args, "serial", None):
+            matches = [r for r in usb.list() if r["serial"] == args.serial]
+            if not matches:
+                raise RuntimeError(f"device serial {args.serial!r} not found on USB")
+            bus, address = matches[0]["bus"], matches[0]["address"]
+        usb.open(bus=bus, address=address)
+        if args.action == "info":
+            raw = usb.ctrl_in(0xC0, 0xD0, 0, 0, 64)
+            print(f"raw: {raw.hex()}")
+            if len(raw) < 60:
+                raise RuntimeError(f"short INFO ({len(raw)} B)")
+            (magic, version, _pad, firmware, build, xfer, pipe, heap_total, heap_free,
+             list_head) = struct.unpack_from("<IHHIIIIIII", raw, 0)
+            (next_off, owner_off, file_off, live_off, peak_off,
+             failure_off) = struct.unpack_from("<HHHHHH", raw, 36)
+            clock, name_buf, flags = struct.unpack_from("<III", raw, 48)
+            if magic != RVUD_MAGIC:
+                raise RuntimeError(f"no RVUD magic (0x{magic:08x})")
+            print(f"version {version}  firmware 0x{firmware:08x}  core 0x{build:08x}")
+            print(f"transfer max {xfer}  display pipe 0x{pipe:08x}  clock {clock} Hz")
+            print(f"heap {heap_free}/{heap_total} free  extension list 0x{list_head:08x}")
+            print(f"record offsets next/owner/file/live/peak/failure = {next_off}/{owner_off}/"
+                  f"{file_off}/{live_off}/{peak_off}/{failure_off}")
+            print(f"extension name buffer 0x{name_buf:08x}  flags 0x{flags:08x}"
+                  f"{'  disk-mode' if flags & 1 else ''}")
+        elif args.action == "read":
+            addr = int(args.arg, 0)
+            length = int(args.value or "16", 0)
+            raw = usb.ctrl_in(0xC0, 0xD1, addr & 0xFFFF, (addr >> 16) & 0xFFFF, length)
+            print(raw.hex())
+        elif args.action == "write":
+            if args.value is None:
+                raise RuntimeError("write needs an address and a value")
+            addr = int(args.arg, 0)
+            value = int(args.value, 0)
+            usb.ctrl_out(0x40, 0xD2, addr & 0xFFFF, (addr >> 16) & 0xFFFF)
+            usb.ctrl_out(0x40, 0xD3, value & 0xFFFF, (value >> 16) & 0xFFFF)
+            print(f"wrote 0x{value:08x} at 0x{addr:08x}")
+        elif args.action == "disk-mode":
+            if args.arg not in ("on", "off"):
+                raise RuntimeError("disk-mode takes on or off")
+            usb.ctrl_out(0x40, 0xE8, 1 if args.arg == "on" else 0, 0)
+            print(f"disk mode {args.arg}")
+        elif args.action == "input":
+            kind = int(args.arg, 0)
+            argument = int(args.value or "0", 0)
+            usb.ctrl_out(0x40, 0xD4, kind, argument)
+            print(f"input kind {kind} argument {argument}")
+        elif args.action == "extensions":
+            raw = usb.ctrl_in(0xC0, 0xD0, 0, 0, 64)
+            if len(raw) < 60 or int.from_bytes(raw[:4], "little") != RVUD_MAGIC:
+                raise RuntimeError("no RVUD info")
+            head = int.from_bytes(raw[32:36], "little")
+            next_off, _owner_off, file_off, live_off, peak_off, failure_off = struct.unpack_from(
+                "<HHHHHH", raw, 36
+            )
+            record = max(160, file_off + 32)
+            pointer = head
+            for _ in range(64):
+                if not pointer:
+                    break
+                block = usb.ctrl_in(0xC0, 0xD1, pointer & 0xFFFF, (pointer >> 16) & 0xFFFF,
+                                    record)
+                if len(block) < record:
+                    raise RuntimeError(f"short record at 0x{pointer:08x}")
+                next_pointer = int.from_bytes(block[next_off:next_off + 4], "little")
+                live = int.from_bytes(block[live_off:live_off + 2], "little")
+                peak = int.from_bytes(block[peak_off:peak_off + 2], "little")
+                failure = int.from_bytes(block[failure_off:failure_off + 2], "little")
+                name = block[file_off:].split(b"\0", 1)[0].decode(errors="replace")
+                print(f"0x{pointer:08x}  {name:24}  live {live:6}  peak {peak:6}  failure {failure}")
+                pointer = next_pointer
+        elif args.action == "screen":
+            usb.ctrl_out(0x40, 0xD7, 0, 0)
+            raw = b""
+            for _ in range(40):
+                raw = usb.ctrl_in(0xC0, 0xD8, 0, 0, 4096)
+                if len(raw) >= 12 and raw[4] == 1:
+                    break
+                time.sleep(0.1)
+            if len(raw) < 12 or raw[:4] != b"RVSC":
+                raise RuntimeError(f"no screen capture (header {raw[:12].hex()})")
+            if raw[4] != 1:
+                raise RuntimeError("the screen capture is still pending")
+            count = int.from_bytes(raw[6:8], "little")
+            total = int.from_bytes(raw[8:12], "little")
+            print(f"capture: {count} records, {total} bytes")
+            offset = 12
+            for _ in range(count):
+                if offset + 17 > len(raw):
+                    break
+                length = raw[offset + 16]
+                text = raw[offset + 17:offset + 17 + length].decode(errors="replace")
+                print(f"  {text}")
+                offset += (17 + length + 3) & ~3
+        elif args.action == "clock":
+            raw = usb.ctrl_in(0xC0, 0xD9, 0, 0, 4)
+            print(int.from_bytes(raw[:4], "little"))
+        elif args.action == "reset":
+            usb.ctrl_out(0x40, 0xDF, 0, 0)
+            print("warm reset requested")
+        return 0
+    finally:
+        usb.close()
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="Control & read S5L8702 hwprobe.rvx over USB/disk")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -816,6 +1045,19 @@ def main() -> int:
     sp.add_argument("--mount", default=None)
     sp.add_argument("--out", default=str(REPO_ROOT / "firmware/.cache/classic/captures/disk"))
     sp.set_defaults(fn=cmd_pull)
+
+    sp = sub.add_parser("rvud", help="Control the RepriseOS USB Debug extension (RVUD)")
+    sp.add_argument("action", choices=["info", "read", "write", "disk-mode", "input",
+                                       "clock", "reset", "extensions", "screen",
+                                       "devices"])
+    sp.add_argument("arg", nargs="?", default=None)
+    sp.add_argument("value", nargs="?", default=None)
+    sp.add_argument("--bus-address", default=None, metavar="BUS:ADDR",
+                     help="which 05ac:1261 to use, as libusb bus:address; needed when "
+                          "the desk iPod and a vPod are both attached (see `rvud devices`)")
+    sp.add_argument("--serial", default=None, metavar="SERIAL",
+                     help="which 05ac:1261 to use by USB serial number (see `rvud devices`)")
+    sp.set_defaults(fn=cmd_rvud)
 
     args = p.parse_args()
     try:

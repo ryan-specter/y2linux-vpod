@@ -1,3 +1,11 @@
+> **Superseded.** This file is a point-in-time snapshot from 2026-12-05 and is superseded by [`docs/plan/README.md`](plan/README.md) and [`docs/plan/01-implementation-plan.md`](plan/01-implementation-plan.md). See also [`docs/USB-DEBUG-AND-DUAL-IPOD.md`](USB-DEBUG-AND-DUAL-IPOD.md) §7 and [`docs/REPRISE-USB-DEBUG.md`](REPRISE-USB-DEBUG.md) §11 for the 2026-12-15 RepriseOS 0.5.5 + Track 1 dual-iPod verification snapshot.
+
+## 2026-12-15 Track 1 Update (RepriseOS 0.5.5 + Dual-iPod `RVUD v2` + Track 1 Rendering/JIT)
+
+- **Guest & Extensions:** `y2pod` runs **RepriseOS 0.5.5** (`reprise.bin` `10,733,560 B`, md5 `b090a433efc88dca390c9d3e2d5aff10`) with 28 SDK 2.21 `.rvx` extensions active (`failure 0`, 10 quarantined in `ext21-quarantine/` + `appearance.rvx.055-quarantine`) and `Settings > USB Debug > Debugging Without Disk Mode` enabled. Both `000A2700137F2820` (Classic) and `000A27DEADBEEF01` (Y2) answer `RVUD v2` concurrently.
+- **Track 1 Runner (`72986463f004efe4643c702bb5ba1f04`):** `s5l8702.c` (`FRGO` atomicity, 1 ms `DISP` burst settling, `(bg24 & 0x00ffffffu) == 0x00ffffffu`, LUT+NEON `disp_compose()`, `pmu_refresh_mbcs23()` 3.5mm FM Remote priority), `frameout.c` (contiguous copy), `jit.c`/`jit.h`/`privtrap.c`/`cpu.c` (Thumb-1 JIT, `r0..r6` cache + `cache_clobber_host`, Thumb-1 UB fix, `HOUSEKEEP_PERIOD_US=8000`, `TIMER_CHECK_INSNS=128`).
+- **Dual-iPod Verification:** `tools/dual-ui-bench` captures in `docs/evidence/2026-12-14-dual-baseline/` (pre-M3/M4 baseline with white-backplane flashes), `docs/evidence/2026-12-15-dual-bench-check/` (`photos-slideshow` and `gameplay` `Doom`/`Bounce`), and `docs/evidence/2026-12-15-dual-final/` (0 camera flashes across all 6 windows, 0 panel flashes/tears across all 15 `panels/*.png`, `menu-transitions` 3.4x faster on Y2 `300.0 ms`/`26.7 FPS` vs Classic `1033.3 ms`/`7.7 FPS`; empty-media scenarios honestly `not-observed`, `audio-music-eq-sfx-sfx` `silence` `rc=2`). All 8 host tests + `hwmap check` pass. Remaining work (MSC `READ(10)`/`WRITE(10)` + iTunes sync, `podium-emulator.c` `scale_frame()` NEON/Lima, live `100%` `Charged` + hotplug parity) is handed off to the Freebuff track.
+
 # Lab status and device handoff
 
 Updated: 2026-12-05 11:39Z

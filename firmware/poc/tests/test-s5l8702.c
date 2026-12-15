@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "dev.h"
+#include "dock.h"
 #include "frameout.h"
 #include "machine.h"
 #include "privtrap.h"
@@ -190,11 +191,13 @@ int hle_patch(uint32_t *image, size_t words) { (void)image; (void)words; return 
  * power is on the port. The Classic power chip reports the cable from it. */
 static int g_test_cable = 1;
 int usb_bridge_cable(void) { return g_test_cable; }
+int usb_bridge_vbus(void) { return g_test_cable; }
 
 uint64_t cpu_guest_time_us(void) { return g_test_us; }
 void cpu_clock_poll(void) {}
 void mach_backlight(int level) { g_last_bl = level; }
 void mach_volume(uint32_t l, uint32_t r) { g_last_vol_l = l; g_last_vol_r = r; }
+void mach_click(void) {}
 void mach_request_poweroff(void) { g_poweroff_called++; }
 void mach_request_reboot(void) { g_reboot_called++; }
 void mach_key_log_present(void) {}
@@ -1124,6 +1127,73 @@ int main(void) {
         s5l8702_mem_write(W + 0x10u, 4, 0u);
     }
 
+    /* 8d. A finger resting on the wheel from the front end's pad source:
+     * '@' and a ring position make one packet with the touch bit and that
+     * position; '&' makes the lift. The position is the 0..119 wire scan,
+     * which the runner scales to the guest's 0..95: wire 30 is guest 24, the
+     * top of the ring (a quarter turn from the right). */
+    {
+        const uint32_t W = 0x3C200000u;
+        uint32_t v = 0;
+        for (int i = 0; i < 20; i++) {                      /* drain the earlier case */
+            s5l8702_mem_read(W + 0x0cu, 4, &v);
+            if (!(v & 1u)) break;
+            s5l8702_mem_read(W + 0x18u, 4, &v);
+        }
+        s5l8702_wheel_key('@');
+        s5l8702_wheel_key('1');
+        s5l8702_wheel_key('e');
+        s5l8702_mem_read(W + 0x18u, 4, &v);
+        assert((v & 0x40000000u) != 0u);                    /* the finger is down */
+        assert(((v >> 16) & 0x3ffu) == 24u);                /* at the top of the ring */
+        s5l8702_wheel_key('&');
+        s5l8702_mem_read(W + 0x18u, 4, &v);
+        assert((v & 0x40000000u) == 0u);                    /* the lift */
+        /* West / 9 o'clock is position 90 (0x5a, former raw 'Z' hibernate byte). */
+        s5l8702_wheel_key('@');
+        s5l8702_wheel_key('5');
+        s5l8702_wheel_key('a');
+        s5l8702_mem_read(W + 0x18u, 4, &v);
+        assert((v & 0x40000000u) != 0u && ((v >> 16) & 0x3ffu) == 72u);
+        s5l8702_wheel_key('&');
+        s5l8702_mem_read(W + 0x18u, 4, &v);
+        assert((v & 0x40000000u) == 0u);
+        s5l8702_wheel_key('@');
+        s5l8702_wheel_key('0');
+        s5l8702_wheel_key('0');
+        s5l8702_mem_read(W + 0x18u, 4, &v);
+        assert((v & 0x40000000u) != 0u && ((v >> 16) & 0x3ffu) == 0u);
+        s5l8702_wheel_key('&');
+        s5l8702_mem_read(W + 0x18u, 4, &v);
+        assert((v & 0x40000000u) == 0u);
+    }
+
+    /* 8e. LCD FRGO (+0x70) presents on the immediate next frame_poll (16 ms), not 33 ms later. */
+    {
+        uint8_t *l0 = s5l8702_ram_ptr(0x08550000u, 320u * 240u * 2u);
+        assert(l0 != NULL);
+        memset(l0, 0, 320u * 240u * 2u);
+        ((uint16_t *)l0)[0] = 0x07e0u;
+        s5l8702_mem_write(0x38900058u, 4, 640u);            /* L0 stride */
+        s5l8702_mem_write(0x3890005cu, 4, 2u << 8);         /* RGB565 */
+        s5l8702_mem_write(0x38900060u, 4, 0x08550000u);     /* L0 src */
+        s5l8702_mem_write(0x38900064u, 4, (320u << 16) | 240u);
+        s5l8702_mem_write(0x3890006cu, 4, 0u);
+        s5l8702_mem_write(0x38900008u, 4, 1u << 6);         /* enable UI0 */
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        uint64_t p0 = s5l8702_presents();
+        ((uint16_t *)l0)[0] = 0xf81fu;
+        g_test_us += 17000ull;
+        /* Trigger FRGO (LCD +0x70) immediately, then call frame_poll at +1 ms (<33 ms). */
+        s5l8702_mem_write(0x38300070u, 4, 1u);
+        g_test_us += 1000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(s5l8702_presents() == p0 + 1);
+        assert(g_last_px[0] == 0xf81fu);
+        s5l8702_mem_write(0x38900008u, 4, 0u);
+    }
+
     /* 8b. AES engine, driven the way the OS's driver at 0x0802e87c drives it:
      * user key (+0x6C = 0), key and IV as big-endian words, +0x14 = 0xE | dir,
      * input +0x28/+0x24, output +0x20, status cleared with 7, go = +0x04.
@@ -1190,7 +1260,7 @@ int main(void) {
     ((uint32_t *)fb_l1)[0] = 0x00ff0000u;              /* red -> 0xF800 */
     ((uint32_t *)fb_l1)[1] = 0x0000ff00u;              /* green -> 0x07E0 */
 
-    s5l8702_mem_write(0x38900024u, 4, 0x00ffffffu);    /* hardware white background */
+    s5l8702_mem_write(0x38900024u, 4, 0x00ff8000u);    /* hardware background (orange) */
     s5l8702_mem_write(0x389000d4u, 4, 0u);             /* stage_map[0] = {1, 2, 0}: group 0 on top */
     s5l8702_mem_write(0x389000d8u, 4, (1u << 28) | 0xffu); /* stage 0: opaque (src=1,dst=0) */
     s5l8702_mem_write(0x389000e8u, 4, (5u << 28) | (4u << 12) | 0xffu); /* stage 2: per-pixel alpha */
@@ -1210,7 +1280,7 @@ int main(void) {
     s5l8702_mem_write(0x38900008u, 4, (1u << 6) | (1u << 5)); /* enable L0 + L1 */
     g_test_us += 20000ull;
     s5l8702_frame_poll(g_test_us);
-    assert(g_last_fb[0] == 0xffffu);                   /* outside layers = white BG */
+    assert(g_last_fb[0] == 0xfc00u);                   /* outside layers = orange BG */
     assert(g_last_fb[10 * 320 + 10] == 0xf800u);       /* L0 transparent -> reveals XRGB8888 L1 red */
     assert(g_last_fb[10 * 320 + 11] == 0x001fu);       /* L0 opaque blue wins over L1 green */
 
@@ -1222,8 +1292,8 @@ int main(void) {
     s5l8702_frame_poll(g_test_us);
     assert(g_last_fb[10 * 320 + 11] == 0x07e0u);       /* L1 green now on top of L0 blue */
 
-    /* Stage blend (src=9, dst=8) constant global alpha over white BG using RGB565 */
-    ((uint16_t *)fb_l1)[0] = 0x0000u;                  /* black RGB565 at 50% alpha over white */
+    /* Stage blend (src=9, dst=8) constant global alpha over the BG using RGB565 */
+    ((uint16_t *)fb_l1)[0] = 0x0000u;                  /* black RGB565 at 50% alpha over orange */
     s5l8702_mem_write(0x38900070u, 4, 4u);
     s5l8702_mem_write(0x38900074u, 4, 2u << 8);        /* fmt=2 RGB565 */
     s5l8702_mem_write(0x38900008u, 4, (1u << 5));      /* L1 only */
@@ -1235,26 +1305,46 @@ int main(void) {
     assert(((mid_px >> 11) & 0x1fu) >= 14u && ((mid_px >> 11) & 0x1fu) <= 17u);
 
     /* Formats 4 (ARGB1555) & 5 (ARGB4444) */
-    ((uint16_t *)fb_l1)[0] = 0x0000u;                  /* ARGB1555 alpha=0 -> reveal white BG */
+    ((uint16_t *)fb_l1)[0] = 0x0000u;                  /* ARGB1555 alpha=0 -> reveal BG */
     ((uint16_t *)fb_l1)[1] = 0xfc00u;                  /* ARGB1555 alpha=1 pure red -> 0xF800 */
     s5l8702_mem_write(0x38900074u, 4, 4u << 8);
     s5l8702_mem_write(0x389000d8u, 4, (5u << 28) | (4u << 12) | 0xffu);
     g_test_us += 20000ull;
     s5l8702_frame_poll(g_test_us);
-    assert(g_last_fb[10 * 320 + 10] == 0xffffu && g_last_fb[10 * 320 + 11] == 0xf800u);
+    assert(g_last_fb[10 * 320 + 10] == 0xfc00u && g_last_fb[10 * 320 + 11] == 0xf800u);
     ((uint16_t *)fb_l1)[0] = 0xf0f0u;                  /* ARGB4444 alpha=15 pure green -> 0x07E0 */
-    ((uint16_t *)fb_l1)[1] = 0x0f0fu;                  /* ARGB4444 alpha=0 -> white BG */
+    ((uint16_t *)fb_l1)[1] = 0x0f0fu;                  /* ARGB4444 alpha=0 -> BG */
     s5l8702_mem_write(0x38900074u, 4, 5u << 8);
     g_test_us += 20000ull;
     s5l8702_frame_poll(g_test_us);
-    assert(g_last_fb[10 * 320 + 10] == 0x07e0u && g_last_fb[10 * 320 + 11] == 0xffffu);
+    assert(g_last_fb[10 * 320 + 10] == 0x07e0u && g_last_fb[10 * 320 + 11] == 0xfc00u);
 
     /* Stage blend (src=0, dst=1) hides stage and shows BG cleanly */
     s5l8702_mem_write(0x389000d8u, 4, (0u << 28) | (1u << 12));
     g_test_us += 20000ull;
     s5l8702_frame_poll(g_test_us);
-    assert(g_last_fb[10 * 320 + 10] == 0xffffu);
+    assert(g_last_fb[10 * 320 + 10] == 0xfc00u);
+
+    /* A white hardware background (0x00ffffff or 0xffffffff with unused top
+     * byte set) becomes the Classic backdrop, not white: the retail OS
+     * programs white and covers it with a bitmap that is not ready yet when a
+     * pane first appears. Top #282c30, bottom #0a0b0c. */
+    s5l8702_mem_write(0x38900024u, 4, 0xffffffffu);
+    s5l8702_mem_write(0x38900058u, 4, 2u);
+    s5l8702_mem_write(0x3890005cu, 4, 4u << 8);        /* ARGB1555 */
+    s5l8702_mem_write(0x38900060u, 4, 0x08500000u);
+    s5l8702_mem_write(0x38900064u, 4, (1u << 16) | 1u);
+    s5l8702_mem_write(0x3890006cu, 4, 0u);
+    ((uint16_t *)fb_l0)[0] = 0x0000u;                  /* alpha 0 -> backdrop */
+    s5l8702_mem_write(0x38900008u, 4, 1u << 6);        /* L0 only */
+    /* stage_map[0] puts group 0 on stage 2, whose blend is +0xE8. */
+    s5l8702_mem_write(0x389000e8u, 4, (5u << 28) | (4u << 12) | 0xffu);
+    g_test_us += 20000ull;
+    s5l8702_frame_poll(g_test_us);
+    assert(g_last_fb[0] == 0x2966u);                   /* #282c30 */
+    assert(g_last_fb[239 * 320] == 0x0841u);           /* #0a0b0c */
     s5l8702_mem_write(0x38900008u, 4, 0u);             /* restore DISP off */
+    s5l8702_mem_write(0x38900024u, 4, 0x00ff8000u);    /* orange BG for the video section */
 
     /* 9b. Classic planar-YUV video plane beneath the guest UI. The guest
      * programs a format-8 layer (2), 16x16 planar source at 0x08700000 and the
@@ -1342,9 +1432,9 @@ int main(void) {
         s5l8702_frame_poll(g_test_us);
         video_px("video plane clip crops at x=79: source is not rescaled",
                  g_last_fb[79], 0x0000u);
-        video_px("video plane clip hides x=80", g_last_fb[80], 0xffffu);
+        video_px("video plane clip hides x=80", g_last_fb[80], 0xfc00u);
         video_px("video plane clip crops at y=59", g_last_fb[59 * 320], 0x0000u);
-        video_px("video plane clip hides y=60", g_last_fb[60 * 320], 0xffffu);
+        video_px("video plane clip hides y=60", g_last_fb[60 * 320], 0xfc00u);
         s5l8702_mem_write(0x38900054u, 4, 0u);
 
         /* Guest UI above the plane: a blue HUD bar (group 1, layer 1) and a
@@ -1390,7 +1480,7 @@ int main(void) {
         write_video_ppm(getenv("TEST_PPM") && *getenv("TEST_PPM")
                         ? getenv("TEST_PPM") : "/tmp/classic-video-plane.ppm");
 
-        /* Stage global alpha is the plane's alpha; 50% black over white. */
+        /* Stage global alpha is the plane's alpha; 50% black over orange. */
         s5l8702_mem_write(0x389000d8u, 4, (9u << 28) | (8u << 12) | 128u);
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
@@ -1398,9 +1488,9 @@ int main(void) {
         video_range("video plane alpha is ignored: red at (10,50)",
                     (mid >> 11) & 0x1fu, 14u, 16u);
         video_range("video plane alpha is ignored: green at (10,50)",
-                    (mid >> 5) & 0x3fu, 29u, 33u);
+                    (mid >> 5) & 0x3fu, 15u, 17u);
         video_range("video plane alpha is ignored: blue at (10,50)",
-                    mid & 0x1fu, 14u, 16u);
+                    mid & 0x1fu, 0u, 1u);
         s5l8702_mem_write(0x389000d8u, 4, 0u);
         s5l8702_mem_write(0x389000d4u, 4, 0u);
 
@@ -1409,7 +1499,7 @@ int main(void) {
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
         video_px("video plane did not disappear when V was cleared",
-                 g_last_fb[50 * 320 + 10], 0xffffu);
+                 g_last_fb[50 * 320 + 10], 0xfc00u);
 
         /* No format-8 descriptor: three planes plus +0x04C still activate. */
         uint8_t *tight_y = s5l8702_ram_ptr(0x08701000u, 256u);
@@ -1438,7 +1528,7 @@ int main(void) {
         video_px("video plane fallback without a format descriptor: (15,0)",
                  g_last_fb[15], 0x8410u);
         video_px("video plane fallback without a format descriptor: (16,0)",
-                 g_last_fb[16], 0xffffu);
+                 g_last_fb[16], 0xfc00u);
 
         /* No +0x04C: the +0x030/+0x034 rectangle positions the plane. */
         s5l8702_mem_write(0x3890004cu, 4, 0u);
@@ -1451,9 +1541,9 @@ int main(void) {
         video_px("video plane fallback at the +0x030 rectangle: (25,20)",
                  g_last_fb[20 * 320 + 25], 0x8410u);
         video_px("video plane is outside the +0x030 rectangle: (9,20)",
-                 g_last_fb[20 * 320 + 9], 0xffffu);
+                 g_last_fb[20 * 320 + 9], 0xfc00u);
         video_px("video plane is outside the +0x030 rectangle: (0,0)",
-                 g_last_fb[0], 0xffffu);
+                 g_last_fb[0], 0xfc00u);
 
         s5l8702_mem_write(0x38900038u, 4, 0u);
         s5l8702_mem_write(0x3890003cu, 4, 0u);
@@ -1464,7 +1554,7 @@ int main(void) {
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
         video_px("video plane survived after the fallback planes were cleared",
-                 g_last_fb[20 * 320 + 10], 0xffffu);
+                 g_last_fb[20 * 320 + 10], 0xfc00u);
 
         s5l8702_mem_write(0x38900008u, 4, 0u);
         s5l8702_mem_write(0x38900038u, 4, 0u);
@@ -1689,15 +1779,195 @@ int main(void) {
         }
         assert(nonzero > 0);
 
-        static const uint8_t aac[6] = { 0x21, 0x00, 0x03, 0x40, 0x68, 0x1c };
+        /* The guest's first AAC job is only 6 bytes. It primes the decoder and
+         * must still produce a silent slot, not end the track. */
+        static const uint8_t tiny[6] = { 0x21, 0x00, 0x03, 0x40, 0x68, 0x1c };
+        memcpy(src, tiny, sizeof tiny);
+        dw[1] = ((uint32_t)sizeof tiny << 16) | 0x0f80u;
+        memcpy(desc, dw, sizeof dw);
+        s5l8702_mem_write(D + 0x100u, 4, DESC | 1u);
+        memcpy(&h, s5l8702_ram_ptr(0x2203800eu, 2u), 2u); assert(h == 1u);
+        memcpy(&h, s5l8702_ram_ptr(0x22038010u, 2u), 2u); assert(h == 2048u);
+        const uint8_t *prim = s5l8702_ram_ptr(0x22038100u + 2304u * 2u, 4096u);
+        for (unsigned i = 0; i < 2048u; i++) assert(prim[i] == 0u);
+
+        /* The next AAC frame must decode into the following slot. */
+        uint8_t aac[335];
+        memset(aac, 0x21, sizeof aac);
         memcpy(src, aac, sizeof aac);
         dw[1] = ((uint32_t)sizeof aac << 16) | 0x0f80u;
         memcpy(desc, dw, sizeof dw);
         s5l8702_mem_write(D + 0x100u, 4, DESC | 1u);
-        memcpy(&h, s5l8702_ram_ptr(0x2203800eu, 2u), 2u); assert(h == 0u);   /* slot 1 stays empty */
+        memcpy(&h, s5l8702_ram_ptr(0x22038012u, 2u), 2u); assert(h == 1u);
+        memcpy(&h, s5l8702_ram_ptr(0x22038014u, 2u), 2u); assert(h == 128u);
+        const uint8_t *pcm2 = s5l8702_ram_ptr(0x22038100u + 2u * 2304u * 2u, 4096u);
+        unsigned aac_nonzero = 0;
+        for (unsigned i = 0; i < 128u; i++) aac_nonzero += pcm2[i] != 0u;
+        assert(aac_nonzero > 0u);
+
+        /* MP3 then AAC then MP3 keeps one slot sequence. */
+        memcpy(src, frame, sizeof frame);
+        dw[1] = ((uint32_t)sizeof frame << 16) | 0x0f80u;
+        memcpy(desc, dw, sizeof dw);
+        s5l8702_mem_write(D + 0x100u, 4, DESC | 1u);
+        memcpy(&h, s5l8702_ram_ptr(0x22038016u, 2u), 2u); assert(h == 1u);
+        memcpy(&h, s5l8702_ram_ptr(0x22038018u, 2u), 2u); assert(h == 2304u);
         s5l8702_mem_write(D + 0xc48u, 4, 4u);
         s5l8702_mem_write(0x38e00014u, 4, 0xffffffffu);
-        printf("dsp: one MPEG frame -> slot 0, 2304 samples, %u non-zero; AAC job -> no slot\n", nonzero);
+        printf("dsp: one MPEG frame -> slot 0, 2304 samples, %u non-zero; AAC priming -> silent slot 1; AAC -> slot 2, %u non-zero; MP3 -> slot 3\n",
+               nonzero, aac_nonzero);
+    }
+
+    /* 11. M3 Display Compositor: atomic FRGO, DISP burst stabilization, white-backplane
+     * hold, gradient LUT + opaque-skip equivalence, and 3.5mm FM remote priority. */
+    {
+        uint16_t *l0 = (uint16_t *)s5l8702_ram_ptr(0x08550000u, 320u * 240u * 2u);
+        uint16_t *l1 = (uint16_t *)s5l8702_ram_ptr(0x08650000u, 320u * 240u * 2u);
+        assert(l0 && l1);
+
+        /* 11a. Atomic FRGO within 16 ms of previous compose: must snapshot immediately
+         * and update composed_frgo so frame_poll never re-samples overwritten DRAM. */
+        for (uint32_t i = 0; i < 320u * 240u; i++) l0[i] = 0x07e0u; /* green */
+        s5l8702_mem_write(0x38900058u, 4, 640u);
+        s5l8702_mem_write(0x3890005cu, 4, 2u << 8);
+        s5l8702_mem_write(0x38900060u, 4, 0x08550000u);
+        s5l8702_mem_write(0x38900064u, 4, (320u << 16) | 240u);
+        s5l8702_mem_write(0x3890006cu, 4, 0u);
+        s5l8702_mem_write(0x389000d4u, 4, 0u);
+        s5l8702_mem_write(0x389000e8u, 4, (1u << 28) | 0xffu);
+        s5l8702_mem_write(0x38900008u, 4, 1u << 6);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(g_last_fb[0] == 0x07e0u);
+        uint64_t p_frgo = s5l8702_presents();
+
+        /* Only 8 ms (< 16 ms) later: guest writes pixel 0x1234 and triggers FRGO,
+         * then immediately starts clearing DRAM to 0xaaaa for the next frame. */
+        g_test_us += 8000ull;
+        l0[0] = 0x1234u;
+        s5l8702_mem_write(0x38300070u, 4, 1u);
+        l0[0] = 0xaaaau;
+        g_test_us += 10000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(s5l8702_presents() == p_frgo + 1);
+        assert(g_last_fb[0] == 0x1234u);
+
+        /* 11b. Mid-burst DISP register stabilization: a poll < 1000 us after a DISP
+         * write holds the previous clean frame until the register burst settles. */
+        g_test_us += 20000ull;
+        l0[0] = 0x001fu;
+        s5l8702_frame_poll(g_test_us);
+        assert(g_last_fb[0] == 0x001fu);
+
+        /* Simulate half-programmed DISP burst (L0 disabled while L1 is tiny transparent). */
+        g_test_us += 20000ull;
+        l1[0] = 0x0000u;
+        s5l8702_mem_write(0x38900024u, 4, 0x00ff0000u); /* red BG */
+        s5l8702_mem_write(0x38900070u, 4, 4u);
+        s5l8702_mem_write(0x38900074u, 4, 4u << 8); /* ARGB1555 */
+        s5l8702_mem_write(0x38900078u, 4, 0x08650000u);
+        s5l8702_mem_write(0x3890007cu, 4, (1u << 16) | 1u);
+        s5l8702_mem_write(0x38900084u, 4, 0u);
+        s5l8702_mem_write(0x38900008u, 4, 1u << 5); /* L0 temporarily off mid-burst */
+        g_test_us += 200ull; /* < 1000 us burst window */
+        s5l8702_frame_poll(g_test_us);
+        assert(g_last_fb[0] == 0x001fu); /* held blue, did not flash red BG mid-burst */
+
+        /* Finish burst: re-enable L0 with green and let > 1000 us settle. */
+        l0[0] = 0x07e0u;
+        s5l8702_mem_write(0x38900008u, 4, 1u << 6);
+        g_test_us += 1500ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(g_last_fb[0] == 0x07e0u);
+
+        /* 11c. White-backplane pop-in prevention: clearing L0 to all-white 0xFFFF
+         * holds the previous clean frame up to 120 ms, then shows drawn UI immediately,
+         * and releases genuine persistent all-white after > 120 ms. */
+        for (uint32_t i = 0; i < 320u * 240u; i++) l0[i] = 0xffffu;
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(g_last_fb[0] == 0x07e0u); /* white clear suppressed */
+
+        /* Paint a 20-row dark title bar over the white buffer -> presents immediately. */
+        for (uint32_t i = 0; i < 320u * 20u; i++) l0[i] = 0x2966u;
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(g_last_fb[0] == 0x2966u && g_last_fb[30u * 320u] == 0xffffu);
+
+        /* Persistent all-white exceeding 120 ms hold eventually presents. */
+        for (uint32_t i = 0; i < 320u * 240u; i++) l0[i] = 0xffffu;
+        for (int step = 0; step < 8; step++) {
+            g_test_us += 20000ull;
+            s5l8702_frame_poll(g_test_us);
+        }
+        assert(g_last_fb[0] == 0xffffu);
+
+        /* 11d. Gradient LUT equivalence + opaque-skip with overlay layer. */
+        s5l8702_mem_write(0x38900024u, 4, 0x00ffffffu);
+        s5l8702_mem_write(0x38900058u, 4, 2u);
+        s5l8702_mem_write(0x3890005cu, 4, 4u << 8);
+        s5l8702_mem_write(0x38900060u, 4, 0x08550000u);
+        s5l8702_mem_write(0x38900064u, 4, (1u << 16) | 1u);
+        s5l8702_mem_write(0x3890006cu, 4, 0u);
+        l0[0] = 0x0000u; /* transparent -> reveal gradient LUT */
+        s5l8702_mem_write(0x389000e8u, 4, (5u << 28) | (4u << 12) | 0xffu);
+        s5l8702_mem_write(0x38900008u, 4, 1u << 6);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(g_last_fb[0] == 0x2966u);
+        assert(g_last_fb[120u * 320u] == 0x18c3u); /* midpoint #191b1e */
+        assert(g_last_fb[239u * 320u] == 0x0841u);
+
+        /* Full-screen opaque L1 (blue) + ARGB1555 L0 overlay (red at (5,5)). */
+        for (uint32_t i = 0; i < 320u * 240u; i++) l1[i] = 0x001fu;
+        l0[0] = 0xfc00u; /* ARGB1555 opaque red */
+        s5l8702_mem_write(0x38900070u, 4, 640u);
+        s5l8702_mem_write(0x38900074u, 4, 2u << 8);
+        s5l8702_mem_write(0x38900078u, 4, 0x08650000u);
+        s5l8702_mem_write(0x3890007cu, 4, (320u << 16) | 240u);
+        s5l8702_mem_write(0x38900084u, 4, 0u);
+        s5l8702_mem_write(0x3890006cu, 4, (5u << 16) | 5u);
+        s5l8702_mem_write(0x389000d4u, 4, 0u);
+        s5l8702_mem_write(0x389000d8u, 4, (1u << 28) | 0xffu);
+        s5l8702_mem_write(0x389000e8u, 4, (5u << 28) | (4u << 12) | 0xffu);
+        s5l8702_mem_write(0x38900008u, 4, (1u << 6) | (1u << 5));
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(g_last_fb[0] == 0x001fu && g_last_fb[5u * 320u + 5u] == 0xf800u);
+
+        s5l8702_mem_write(0x38900008u, 4, 0u);
+        s5l8702_mem_write(0x38900024u, 4, 0u);
+
+        /* 11e. 3.5mm FM Radio Remote vs Charged priority: when dock_jack()==1 and
+         * !usb_bridge_vbus(), ch 7 reads 860u, MBCS1 preserves status-bar power (0x03),
+         * and MBCS2 suppresses BAT_FULL (0x2a -> 0x00) so Charged never blocks remote. */
+        g_test_cable = 0;
+        wheel_wait_us(260000u); s5l8702_pmu_tick();
+        pmu_i2c_write(0x52u, 1u);
+        setenv("PODIUM_DOCK_JACK", "1", 1);
+        send_battery_frame("%100f");
+        assert(dock_presented() == 1);
+        assert(pmu_adc(7u, 0) == 860u);
+        assert((pmu_adc(7u, 1) >> 4) == 13u);
+        assert(pmu_i2c_read(0x4bu) == 0x03u);
+        assert(pmu_i2c_read(0x4cu) == 0x00u);
+        assert(pmu_i2c_read(0x4du) == 0x40u);
+
+        /* Unplugging 3.5mm jack restores BAT_FULL (0x2a/0x60) and open ch 7 (1023u). */
+        unsetenv("PODIUM_DOCK_JACK");
+        assert(dock_presented() == 0);
+        assert(pmu_adc(7u, 0) == 1023u);
+        assert(pmu_i2c_read(0x4cu) == 0x2au);
+        assert(pmu_i2c_read(0x4du) == 0x60u);
+
+        /* Active USB host session overrides jack presentation. */
+        setenv("PODIUM_DOCK_JACK", "1", 1);
+        g_test_cable = 1;
+        wheel_wait_us(260000u); s5l8702_pmu_tick();
+        assert(dock_presented() == 0);
+        assert(pmu_adc(7u, 0) == 1023u);
+        unsetenv("PODIUM_DOCK_JACK");
+        send_battery_frame("%100u");
     }
 
     puts("s5l8702 unit tests: PASS");

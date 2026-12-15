@@ -1,0 +1,6 @@
+# classic (000A2700137F2820) bus=1 addr=5
+( 22, 42)..(298, 60) col=0x000000 vt=0x089af07c Do you want to reset your iPod?
+( 22, 68)..(298, 98) col=0x000000 vt=0x089af07c This will reset all your settings. Your synced content will not be modified.
+(  6,  2)..(273, 20) col=0x000000 vt=0x089af07c Reset Settings
+
+DISP[0..63]: 00000000 00000000 41118141 000f0f0f 003beffe 00007f01 00000000 00000000 00000000 00ffffff 00000100 00a00140 00000000 014000f0 09c826b8 09c7dbb0

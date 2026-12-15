@@ -365,3 +365,13 @@ this tree cannot decrypt). With the 0.5.1 loader the 0.5.5 body stops at
 `pc=0x08B3E984`. The volume's `/Reprise/Firmware/loader.bin` is the file the
 guest's own boot chain reads, so a 0.5.5 loader from the vendor installer is the
 only route to a 0.5.5 guest.
+
+## 11. 2026-12-15 — RepriseOS 0.5.5 Active, 28 SDK 2.21 Extensions, and `tools/dual-ui-bench` Parity
+
+- §10's 0.5.1 rollback was superseded after `/data/podium/guest/classic/reprise.bin` (`10,733,560 B`, md5 `b090a433efc88dca390c9d3e2d5aff10`, **RepriseOS 0.5.5**) booted cleanly with the **28** compatible SDK 2.21 (`ext21.tar`) extensions in `/mnt/sd-ipod/Reprise/Extensions/` (`failure 0` in `rvud extensions`). The 10 incompatible/crash `.rvx` packages (`appearance.rvx` and missing-`codec`/API-incompatible items) are quarantined in `ext21-quarantine/` + `appearance.rvx.055-quarantine` on `/mnt/sd-ipod/Reprise/`.
+- `Settings > USB Debug` is confirmed in **Debugging Without Disk Mode** (`Debugging On`, `Disk Mode Off`, `docs/evidence/2026-12-14-reprise-055-dual/usb-debug.png` and `docs/evidence/2026-12-15-dual-final/panels/wake-and-about-usb-debug.png`), allowing concurrent `RVUD v2` alongside the real Classic:
+  - `1:4  iPod  serial 000A27DEADBEEF01    RVUD v2` (Y2)
+  - `1:5  iPod  serial 000A2700137F2820    RVUD v2` (real Classic)
+- Added `tools/dual-ui-bench` (camera ROIs `480:296:42:244` & `390:266:600:240`, `0xD4` button mask `0x01/0x02/0x04/0x08/0x10`, `LIFT_THRESHOLD=6` wheel sync, 5-filter PNG white-backplane/tear detector, 30fps transition latency/FPS/flash analyzer) and verified zero white-backplane flashes and zero horizontal tears across `docs/evidence/2026-12-15-dual-final/` (paired with Track 1 `runner-y2` `72986463f004efe4643c702bb5ba1f04`).
+- Still open (for the USB/MSC/scaler track): `READ(10)` cache handoff / iTunes Finder sync on Y2 (`usb_bridge_dwc2.c`), `podium-emulator.c` `scale_frame()` NEON/Lima optimization, and `dev_i2c.c` live `100%` `Charged` + hotplug parity.
+

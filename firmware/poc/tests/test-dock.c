@@ -684,6 +684,61 @@ static void test_snapshot(void) {
     digest("snapshot", packets);
 }
 
+static void test_auth_v1(void) {
+    uint8_t data[256];
+    unsigned n;
+    uint8_t req_sig[21];
+
+    guest_send(0x00, 0x14, NULL, 0);
+    if (expect(0x00, 0x15, "RetDevAuthenticationInfo", data, &n)) {
+        if (n != 2 || data[0] != 0x01 || data[1] != 0x00)
+            fail("Auth v1.0 info payload");
+    }
+    guest_send(0x00, 0x16, (uint8_t[]){ 0x00 }, 1);
+    if (dock_guest_available()) fail("AckDevAuthenticationInfo received unexpected reply");
+
+    memset(req_sig, 0xAB, 20);
+    req_sig[20] = 0x00;
+    guest_send(0x00, 0x17, req_sig, sizeof req_sig);
+    if (expect(0x00, 0x18, "RetDevAuthenticationSignature", data, &n)) {
+        if (n != 20) fail("Auth v1.0 signature length");
+    }
+    guest_send(0x00, 0x19, (uint8_t[]){ 0x00 }, 1);
+    if (dock_guest_available()) fail("AckDevAuthenticationStatus received unexpected reply");
+    digest("auth v1.0", packets);
+}
+
+static void test_jack_priority_and_immediate_sync(void) {
+    uint8_t data[256];
+    unsigned n;
+
+    /* Start detached within the 250 ms poll cache window, then plug the 3.5mm
+     * jack while no USB host owns the bus: dock_guest_byte() must sync
+     * immediately rather than dropping early guest iAP packets. */
+    write_state("fm", "off\n0\n");
+    unsetenv("PODIUM_DOCK_JACK");
+    test_host_on_usb = 0;
+    dock_reset();
+    dock_poll();
+    if (dock_presented()) fail("detached baseline still presented");
+
+    setenv("PODIUM_DOCK_JACK", "1", 1);
+    if (!dock_presented()) fail("jack did not present FM remote when !usb_bridge_vbus");
+    guest_send(0x07, 0x01, NULL, 0);
+    if (!dock_guest_available()) fail("jack did not sync before 250 ms poll");
+    /* First packets in queue are StartIDPS followed by RetTunerCaps. */
+    if (!expect(0x00, 0x38, "StartIDPS on immediate jack sync", data, &n)) return;
+    if (!expect(0x07, 0x02, "RetTunerCaps on immediate jack sync", data, &n)) return;
+
+    /* An active USB host withdraws presentation even when the 3.5mm jack is in. */
+    test_host_on_usb = 1;
+    if (dock_presented()) fail("USB host did not override jack presentation");
+    test_host_on_usb = 0;
+    unsetenv("PODIUM_DOCK_JACK");
+    dock_reset();
+    digest("jack priority and immediate sync", packets);
+}
+
 int main(void) {
     snprintf(dir, sizeof dir, "/tmp/test-dock-%ld", (long)getpid());
     mkdir(dir, 0700);
@@ -702,6 +757,7 @@ int main(void) {
     test_detached();
     test_usb_host_withdraws();
     test_identification();
+    test_auth_v1();
     test_tuner();
     test_rds();
     test_seek();
@@ -712,6 +768,7 @@ int main(void) {
      * mask), so it runs last: the remote tests expect the identification's
      * presentation to continue. */
     test_car();
+    test_jack_priority_and_immediate_sync();
 
     /* Anything left over is the accessory talking when it should be silent. */
     {

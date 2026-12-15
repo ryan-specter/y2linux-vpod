@@ -1,0 +1,12 @@
+# y2 (000A27DEADBEEF01) bus=1 addr=4
+( 65, 20)..(293, 47) col=0xffffff vt=0x08993504 2048
+( 65, 49)..(293, 75) col=0xffffff vt=0x089af07c Never Played
+( 65, 75)..(314,102) col=0x000000 vt=0x089af07c Asphalt4
+( 65,104)..(314,130) col=0x6d6d6d vt=0x089af07c Played Once
+( 65,130)..(314,157) col=0x000000 vt=0x089af07c Bejeweled
+( 65,159)..(314,185) col=0x6d6d6d vt=0x089af07c Never Played
+( 65,185)..(314,212) col=0x000000 vt=0x089af07c Bounce
+( 65,214)..(314,240) col=0x6d6d6d vt=0x089af07c Never Played
+(  6,  2)..(273, 20) col=0x000000 vt=0x089af07c Games
+
+DISP[0..63]: 00000001 00000001 41118159 000f0f0f 00000000 00000000 00000000 00000000 00000001 ffffffff 00000100 00a00140 00000000 014000f0 09bab110 09bf1190
