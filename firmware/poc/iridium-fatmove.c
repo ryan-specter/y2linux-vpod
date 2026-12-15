@@ -30,8 +30,10 @@
  * (the old metadata and every directory sector it edits), so --undo can put
  * the volume back exactly. --dry-run reports the plan and changes nothing.
  *
- * Refuses: not FAT32, not 512-byte sectors, too little free space for the
- * clusters that must move, or a new volume too small for FAT32.
+ * Refuses: not FAT32, not 512- or 4096-byte sectors, too little free space for
+ * the clusters that must move, or a new volume too small for FAT32. The
+ * 4096-byte sector size is the one the guest's USB mass-storage LUN presents
+ * to macOS and Windows; y2Linux's own volume stays on 512-byte sectors.
  *
  * Output: one line per step, then "ok". Exit status 0 on success.
  */
@@ -104,11 +106,17 @@ struct layout {
     uint32_t clusters;          /* clusters in the heap */
 };
 
-static unsigned cs;             /* sectors per cluster */
+static unsigned bps = SEC;      /* bytes per FAT logical sector */
+static unsigned bs = 1;         /* 512-byte blocks per FAT logical sector */
+static unsigned cs;             /* FAT logical sectors per cluster */
 static unsigned nfats;
 
-/* Sector of cluster k under layout l. */
-static uint64_t csec(const struct layout *l, uint32_t k) { return l->heap + (uint64_t)(k - 2) * cs; }
+/* Absolute 512-byte sector of cluster k under layout l; layout numbers are
+ * in the volume's own logical sectors (the BPB's sector size). */
+static uint64_t csec(const struct layout *l, uint32_t k)
+{
+    return (l->heap + (uint64_t)(k - 2) * cs) * bs;
+}
 
 /* The new layout for a volume at start with the given size, whose heap
  * stays on old_heap's sectors modulo the cluster size; 0 when too small. */
@@ -124,14 +132,15 @@ static int plan(struct layout *n, uint64_t start, uint64_t sectors, uint64_t old
         if (heap >= start + sectors)
             return 0;
         uint64_t clusters = (start + sectors - heap) / cs;
-        uint32_t need = (uint32_t)(((clusters + 2) * 4 + SEC - 1) / SEC);
+        uint32_t need = (uint32_t)(((clusters + 2) * 4 + bps - 1) / bps);
         if (need == fat || (need < fat && i > 32)) {
             n->fat = fat;
             n->heap = heap;
             n->clusters = (uint32_t)clusters;
             /* the spare sectors before the heap go to the reserved area */
             n->reserved = (uint32_t)(heap - start - (uint64_t)nfats * fat);
-            return clusters >= 65525 && clusters < 0x0FFFFFF5;
+            return clusters >= 65525 && clusters < 0x0FFFFFF5 &&
+                   n->reserved <= 0xFFFFu;
         }
         fat = need;
     }
@@ -230,39 +239,49 @@ int main(int argc, char **argv)
     uint64_t new_sectors = strtoull(pos[3], NULL, 0);
 
     /* the volume as it is */
-    uint8_t boot[SEC], info[SEC];
-    rd(old_start, boot, SEC);
-    if (le16(boot + 11) != SEC || boot[510] != 0x55 || boot[511] != 0xAA || le16(boot + 22) != 0 ||
+    uint8_t head[SEC], boot[4096], info[4096];
+    rd(old_start, head, SEC);
+    bps = le16(head + 11);
+    if (bps != 512 && bps != 4096)
+        die("no FAT32 volume with 512- or 4096-byte sectors at sector %" PRIu64, old_start);
+    bs = bps / SEC;
+    if (old_start % bs || new_start % bs || new_sectors % bs)
+        die("the volume start or size is not aligned to %u-byte sectors", bps);
+    rd(old_start, boot, bps);
+    if (boot[510] != 0x55 || boot[511] != 0xAA || le16(boot + 22) != 0 ||
         le32(boot + 36) == 0 || memcmp(boot + 82, "FAT32", 5))
-        die("no FAT32 volume with 512-byte sectors at sector %" PRIu64, old_start);
+        die("no FAT32 volume at sector %" PRIu64, old_start);
     cs = boot[13];
     nfats = boot[16];
     if (!cs || (cs & (cs - 1)) || nfats < 1 || nfats > 2)
         die("unexpected cluster size or FAT count");
-    struct layout o = { .start = old_start, .sectors = le32(boot + 32), .reserved = le16(boot + 14),
-                        .fat = le32(boot + 36) };
-    o.heap = old_start + o.reserved + (uint64_t)nfats * o.fat;
+    struct layout o = { .start = old_start / bs, .sectors = le32(boot + 32),
+                        .reserved = le16(boot + 14), .fat = le32(boot + 36) };
+    o.heap = o.start + o.reserved + (uint64_t)nfats * o.fat;
+    if (o.start + o.sectors <= o.heap)
+        die("invalid volume geometry");
     o.clusters = (uint32_t)((o.start + o.sectors - o.heap) / cs);
     uint32_t info_sec = le16(boot + 48), bk_sec = le16(boot + 50);
     if (info_sec == 0 || info_sec >= 32 || bk_sec >= 32)
         die("unexpected FSInfo or backup boot sector position");
-    rd(old_start + info_sec, info, SEC);
+    rd(old_start + (uint64_t)info_sec * bs, info, bps);
 
     struct layout n;
-    if (!plan(&n, new_start, new_sectors, o.heap))
+    if (!plan(&n, new_start / bs, new_sectors / bs, o.heap))
         die("the new volume (%" PRIu64 " sectors) is too small for FAT32", new_sectors);
     /* old cluster k sits on the same sectors as new cluster k + d */
     int64_t d = ((int64_t)o.heap - (int64_t)n.heap) / (int64_t)cs;
     printf("volume: %" PRIu64 "+%" PRIu64 " -> %" PRIu64 "+%" PRIu64 ", %u -> %u clusters of %u KB, shift %+" PRId64 "\n",
-           o.start, o.sectors, n.start, n.sectors, o.clusters, n.clusters, cs / 2, d);
+           o.start, o.sectors, n.start, n.sectors, o.clusters, n.clusters,
+           (unsigned)((uint64_t)cs * bps / 1024u), d);
 
     /* the old FAT */
     uint32_t entries = o.clusters + 2;
-    uint32_t *fat = malloc((size_t)o.fat * SEC);
+    uint32_t *fat = malloc((size_t)o.fat * bps);
     uint32_t *map = malloc((size_t)entries * 4);
     if (!fat || !map)
         die("out of memory");
-    rd(o.start + o.reserved, fat, (size_t)o.fat * SEC);
+    rd((o.start + o.reserved) * bs, fat, (size_t)o.fat * bps);
     /* which old clusters keep their sectors: those inside the new heap */
     #define KEEPS(k) ((int64_t)(k) + d >= 2 && (int64_t)(k) + d < (int64_t)n.clusters + 2)
     uint32_t used = 0, moving = 0;
@@ -317,7 +336,7 @@ int main(int argc, char **argv)
         dirs = realloc(dirs, cap * 4); parent = realloc(parent, cap * 4); if (!dirs || !parent) die("out of memory"); } \
         dirs[ndirs] = (c); parent[ndirs++] = (p); } while (0)
     PUSH(root, 0);
-    uint8_t *cbuf = malloc((size_t)cs * SEC);
+    uint8_t *cbuf = malloc((size_t)cs * bps);
     if (!cbuf)
         die("out of memory");
     /* save everything the move overwrites: the new metadata area, and the
@@ -327,15 +346,15 @@ int main(int argc, char **argv)
         undo = fopen(backup, "wb");
         if (!undo || fwrite(UNDO_MAGIC, sizeof UNDO_MAGIC, 1, undo) != 1)
             die("%s: %s", backup, strerror(errno));
-        save(o.start, o.reserved + nfats * o.fat);           /* old metadata */
-        save(n.start, (uint32_t)(n.heap - n.start));        /* new metadata area */
+        save(o.start * bs, (uint32_t)((o.reserved + (uint64_t)nfats * o.fat) * bs)); /* old metadata */
+        save(n.start * bs, (uint32_t)((n.heap - n.start) * bs)); /* new metadata area */
     }
     /* walk the tree: directory chains, child directories */
     for (di = 0; di < ndirs; di++) {
         uint32_t first = dirs[di];
         for (uint32_t c = first, hops = 0; c >= 2 && c < entries && hops < entries; hops++) {
-            rd(csec(&o, c), cbuf, (size_t)cs * SEC);
-            for (size_t e = 0; e < (size_t)cs * SEC; e += 32) {
+            rd(csec(&o, c), cbuf, (size_t)cs * bps);
+            for (size_t e = 0; e < (size_t)cs * bps; e += 32) {
                 uint8_t *ent = cbuf + e;
                 if (ent[0] == 0)
                     break;
@@ -358,10 +377,10 @@ int main(int argc, char **argv)
         uint32_t v = fat[k] & MASK;
         if (v == 0 || v == BAD || v == 0x0FFFFFF0u || KEEPS(k))
             continue;
-        rd(csec(&o, k), cbuf, (size_t)cs * SEC);
+        rd(csec(&o, k), cbuf, (size_t)cs * bps);
         uint64_t to = csec(&n, map[k]);
-        save(to, cs);
-        wr(to, cbuf, (size_t)cs * SEC);
+        save(to, cs * bs);
+        wr(to, cbuf, (size_t)cs * bps);
     }
     if (fsync(fd))
         die("fsync: %s", strerror(errno));
@@ -371,9 +390,9 @@ int main(int argc, char **argv)
         uint32_t first = dirs[di];
         for (uint32_t c = first, hops = 0; c >= 2 && c < entries && hops < entries; hops++) {
             uint64_t at = csec(&n, map[c]);
-            rd(at, cbuf, (size_t)cs * SEC);
+            rd(at, cbuf, (size_t)cs * bps);
             int changed = 0;
-            for (size_t e = 0; e < (size_t)cs * SEC; e += 32) {
+            for (size_t e = 0; e < (size_t)cs * bps; e += 32) {
                 uint8_t *ent = cbuf + e;
                 if (ent[0] == 0)
                     break;
@@ -395,8 +414,8 @@ int main(int argc, char **argv)
                 }
             }
             if (changed) {
-                save(at, cs);
-                wr(at, cbuf, (size_t)cs * SEC);
+                save(at, cs * bs);
+                wr(at, cbuf, (size_t)cs * bps);
             }
             uint32_t v = fat[c] & MASK;
             if (v >= EOC || v < 2)
@@ -407,7 +426,7 @@ int main(int argc, char **argv)
 
     /* 3. the new FATs */
     uint32_t nentries = n.clusters + 2;
-    uint32_t *nfat = calloc((size_t)n.fat * SEC / 4, 4);
+    uint32_t *nfat = calloc((size_t)n.fat * bps / 4, 4);
     if (!nfat)
         die("out of memory");
     nfat[0] = (fat[0] & MASK) | 0x0FFFFF00u;
@@ -425,7 +444,7 @@ int main(int argc, char **argv)
     for (uint32_t k = 2; k < nentries; k++)
         free_count += nfat[k] == 0;
     for (unsigned i = 0; i < nfats; i++)
-        wr(n.start + n.reserved + (uint64_t)i * n.fat, nfat, (size_t)n.fat * SEC);
+        wr((n.start + n.reserved + (uint64_t)i * n.fat) * bs, nfat, (size_t)n.fat * bps);
 
     /* 4. boot sector, FSInfo, backup boot sector */
     put16(boot + 14, n.reserved);
@@ -436,21 +455,21 @@ int main(int argc, char **argv)
     put32(boot + 44, map[root]);
     put32(info + 488, free_count);
     put32(info + 492, 2);
-    uint8_t zero[SEC] = {0};
+    uint8_t zero[4096] = {0};
     for (uint32_t s = 0; s < n.reserved; s++)       /* clear the reserved area first */
         if (s != 0 && s != info_sec && s != bk_sec && s != bk_sec + 1 && s != 2 && s != bk_sec + 2)
-            wr(n.start + s, zero, SEC);
+            wr((n.start + s) * bs, zero, bps);
     /* sector 2 of the boot area (and of its backup) is copied as it was */
-    uint8_t extra[SEC];
-    rd(o.start + 2, extra, SEC);
-    wr(n.start + 2, extra, SEC);
+    uint8_t extra[4096];
+    rd((o.start + 2) * bs, extra, bps);
+    wr((n.start + 2) * bs, extra, bps);
     if (bk_sec) {
-        wr(n.start + bk_sec, boot, SEC);
-        wr(n.start + bk_sec + 1, info, SEC);
-        wr(n.start + bk_sec + 2, extra, SEC);
+        wr((n.start + bk_sec) * bs, boot, bps);
+        wr((n.start + bk_sec + 1) * bs, info, bps);
+        wr((n.start + bk_sec + 2) * bs, extra, bps);
     }
-    wr(n.start + info_sec, info, SEC);
-    wr(n.start, boot, SEC);
+    wr((n.start + info_sec) * bs, info, bps);
+    wr(n.start * bs, boot, bps);
     if (fsync(fd))
         die("fsync: %s", strerror(errno));
     if (undo && fclose(undo))

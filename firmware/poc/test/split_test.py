@@ -83,7 +83,7 @@ with open(ipod, "r+b") as f:
     f.seek(63 * 512)
     f.write(rng.randbytes(4096))           # a stand-in firmware partition
 run("dd", f"if={ipod}", f"of={CARD}", "bs=512", f"seek={B}", "count=32768", "conv=notrunc", "status=none")
-run("mkfs.fat", "-F", "32", "-s", "8", "-h", "32768", "--offset", str(B + 32768), "-n", "IPOD", CARD,
+run("mkfs.fat", "-F", "32", "-S", "4096", "-s", "1", "-h", "4096", "--offset", str((B + 32768) // 8), "-n", "IPOD", CARD,
     (SECTORS - B - 32768) // 2)
 lin, vp = fill(2048, "linux"), fill(B + 32768, "ipod")
 fw0 = inner(B)[1]
@@ -96,6 +96,15 @@ def check_all(tag):
     assert ls == 2048 and ls + lsz == vs and vs + vsz == SECTORS
     (p2s, p2z), fw = inner(vs)
     assert p2s == 32768 and p2z == vsz - 32768 and fw == fw0, (p2s, p2z, vsz)
+    with open(CARD, "rb") as f:
+        f.seek(ls * 512 + 11)
+        assert struct.unpack("<H", f.read(2))[0] == 512, "Y2Linux BPB sector size"
+        f.seek(ls * 512 + 28)
+        assert struct.unpack("<I", f.read(4))[0] == 2048, "Y2Linux hidden sectors"
+        f.seek((vs + 32768) * 512 + 11)
+        assert struct.unpack("<H", f.read(2))[0] == 4096, "vPod BPB sector size"
+        f.seek((vs + 32768) * 512 + 28)
+        assert struct.unpack("<I", f.read(4))[0] == 4096, "vPod hidden sectors"
     verify(2048, lsz, lin)
     verify(vs + 32768, vsz - 32768, vp)
     print(f"{tag}: Y2Linux {lsz // 2048} MB, vPod {vsz // 2048} MB: files, firmware, tables ok")

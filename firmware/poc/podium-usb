@@ -1080,7 +1080,7 @@ image_volume_format() {
         esac
         bps=$(dd if="$img" bs=512 skip="$off" count=1 2>/dev/null |
             od -An -tu1 -j11 -N2 | awk '{print $1 + $2 * 256}')
-        [ "$bps" = 512 ] || continue
+        case "$bps" in 512|4096) ;; *) continue ;; esac
         fat=$(dd if="$img" bs=512 skip="$off" count=1 2>/dev/null | od -An -c -j82 -N8 | tr -d ' \n')
         case "$fat" in *FAT32*) echo "FAT32"; return 0 ;; esac
         fat=$(dd if="$img" bs=512 skip="$off" count=1 2>/dev/null | od -An -c -j54 -N8 | tr -d ' \n')

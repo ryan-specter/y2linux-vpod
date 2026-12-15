@@ -269,11 +269,17 @@ void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf) {
             continue;
         }
         if (m.mbr && !m.bpb && a == m.vol_start) {
-            if (le16(s + 11) == 512 && s[13] && s[16] && le32(s + 36)) {
-                m.spc = s[13];
-                m.reserved = le16(s + 14);
+            uint32_t bps = le16(s + 11);
+            if ((bps == 512 || bps == 4096) && s[13] && s[16] && le32(s + 36)) {
+                /* Work in 512-byte disk sectors: the guest's ATA reads and this
+                 * cache are 512 bytes, while a 4096-byte FAT sector is 8 of
+                 * them. FAT entry packing and 32-byte directory entries keep
+                 * the same byte offsets in either sector size. */
+                uint32_t unit = bps / 512;
+                m.spc = (uint32_t)s[13] * unit;
+                m.reserved = (uint32_t)le16(s + 14) * unit;
                 m.fats = s[16];
-                m.fat_size = le32(s + 36);
+                m.fat_size = le32(s + 36) * unit;
                 m.root_cluster = le32(s + 44);
                 m.data_start = m.reserved + m.fats * m.fat_size;
                 m.bpb = 1;

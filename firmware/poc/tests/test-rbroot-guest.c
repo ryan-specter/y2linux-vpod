@@ -96,10 +96,14 @@ static int volume(struct volume *v) {
     p = s + 446 + 16;
     if (p[4] != 0x0b && p[4] != 0x0c) return -1;
     uint64_t base = le16(p + 8) | (uint64_t)(le16(p + 10) << 16);
-    if (mach_disk_read_raw(base, 1, s) || le16(s + 11) != SECTOR) return -1;
-    v->spc = s[13];
-    v->fat = base + le16(s + 14);
-    v->data = v->fat + (uint64_t)s[16] * (le16(s + 36) | (uint32_t)le16(s + 38) << 16);
+    if (mach_disk_read_raw(base, 1, s)) return -1;
+    uint32_t bps = le16(s + 11);
+    if (bps != 512 && bps != 4096) return -1;
+    uint32_t unit = bps / SECTOR;
+    v->spc = (uint32_t)s[13] * unit;
+    v->fat = base + (uint64_t)le16(s + 14) * unit;
+    v->data = v->fat + (uint64_t)s[16] *
+        (le16(s + 36) | (uint32_t)le16(s + 38) << 16) * unit;
     v->root = le16(s + 44) | (uint32_t)le16(s + 46) << 16;
     return 0;
 }

@@ -22,6 +22,13 @@ The setup writes the empty `iTunesDB` as well as `iPod_Control`, `Music` and
 `SysInfo`. That database is what libgpod/Rhythmbox and Apple's hosts read to
 decide the volume is an iPod; folders and `SysInfo` without it are an empty
 disk to them, so they offer to initialize a card the menu has just finished.
+
+The FAT32 volume is staged with **4096-byte FAT sectors**, matching the 4096-
+byte logical blocks the guest's USB mass-storage LUN presents to a computer.
+macOS rejects a 512-byte FAT volume on that LUN with a storage alignment error;
+Windows, Linux, macOS and the iPod Classic OS read the 4096-byte layout. The
+same sector size is used by **Erase for Windows**, the split setup, and the host
+drive formatter, and `iridium-fatmove` preserves it when the split moves.
 The setup uses the same writer as the library service; the library scan fills
 the database with the files on the volume, and a host's first sync replaces
 the empty one with its own. A card made by an older setup (folders and

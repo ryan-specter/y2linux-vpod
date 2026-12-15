@@ -20,11 +20,15 @@ def run(*cmd, **kw):
     return r.stdout
 
 
-def mkvol(img, start, sectors, cs):
-    """A FAT32 volume at sector start of img."""
+def mkvol(img, start, sectors, cs, bps=512):
+    """A FAT32 volume at 512-byte sector start of img, sector size bps."""
     with open(img, "wb") as f:
         f.truncate((start + sectors + 600000) * SEC)
-    run("mkfs.fat", "-F", "32", "-S", "512", "-s", str(cs), "-h", str(start), "--offset", str(start),
+    # mkfs.fat's --offset and -h count in the filesystem's logical sectors.
+    ratio = bps // SEC
+    assert start % ratio == 0 and sectors % ratio == 0
+    run("mkfs.fat", "-F", "32", "-S", str(bps), "-s", str(cs),
+        "-h", str(start * SEC // bps), "--offset", str(start // ratio),
         "-n", "TEST", str(img), str(sectors // 2))
 
 
@@ -59,11 +63,14 @@ def fill(img, start, rng, n=120):
     return files
 
 
-def check(img, start, sectors, files):
+def check(img, start, sectors, files, bps=512):
     """fsck.fat clean and every file's bytes as they were."""
     part = W / "part.img"
     run("dd", f"if={img}", f"of={part}", f"bs={SEC}", f"skip={start}", f"count={sectors}",
         "conv=sparse", "status=none")
+    with open(part, "rb") as f:
+        f.seek(11)
+        assert int.from_bytes(f.read(2), "little") == bps, "BPB sector size changed"
     r = subprocess.run(["fsck.fat", "-n", str(part)], capture_output=True, text=True)
     if r.returncode:
         raise SystemExit("fsck.fat: " + r.stdout[-1500:])
@@ -103,10 +110,14 @@ def region_sha(img, start, sectors):
 
 
 rng = random.Random(7)
-for cs in (8, 64):
-    V = 1_200_000 if cs == 8 else 4_400_000     # >65525 clusters
-    S = 400_000
-    D = 200_000                                  # about 100 MB
+# All offsets below are 512-byte sectors (the tool's absolute sector unit);
+# bps is the FAT volume's own logical sector size. The 4096-byte case uses
+# 1 logical sector per cluster (4 KB) so ~491 MB gives >65525 clusters.
+for cs, bps, V, S, D in (
+    (8, 512, 1_200_000, 400_000, 200_000),
+    (64, 512, 4_400_000, 400_000, 200_000),
+    (1, 4096, 960_000, 160_000, 80_000),
+):
     cases = [
         ("front out (grows)", S, S - D, V + D),
         ("front in (shrinks, clusters move)", S, S + D, V - D),
@@ -116,16 +127,16 @@ for cs in (8, 64):
     ]
     for name, old, new, size in cases:
         img = W / "disk.img"
-        mkvol(img, S, V, cs)
+        mkvol(img, S, V, cs, bps)
         files = fill(img, S, rng)
         before = region_sha(img, min(old, new), max(old + V, new + size) - min(old, new))
         out = move(img, old, new, size, W / "undo.bin")
-        check(img, new, size, files)
+        check(img, new, size, files, bps)
         moved = [l for l in out.splitlines() if l.endswith(" move")]
-        print(f"cs={cs:2d} {name:34s} ok   {moved[0] if moved else ''}")
+        print(f"bps={bps:4d} cs={cs:2d} {name:34s} ok   {moved[0] if moved else ''}")
         run(TOOL, "--undo", str(W / "undo.bin"), str(img))
         after = region_sha(img, min(old, new), max(old + V, new + size) - min(old, new))
-        check(img, S, V, files)
-        print(f"cs={cs:2d} {'  undo':34s} {'exact' if before == after else 'DIFFERS'}")
+        check(img, S, V, files, bps)
+        print(f"bps={bps:4d} cs={cs:2d} {'  undo':34s} {'exact' if before == after else 'DIFFERS'}")
         img.unlink()
 print("all passed")

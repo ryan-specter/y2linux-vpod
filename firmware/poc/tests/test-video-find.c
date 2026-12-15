@@ -411,6 +411,30 @@ int main(void)
     assert(media_file(out, sizeof out) == 0);
     assert(strcmp(out, mv2->host) == 0);
 
+    /* A BPB with 4096-byte FAT sectors scales to the 512-byte disk sectors
+     * the guest's ATA reads and the media cache use. */
+    {
+        uint8_t mbr[512] = {0}, bpb[512] = {0};
+        media_init();
+        mbr[446 + 16 + 4] = 0x0b;
+        mbr[446 + 16 + 8] = 0x00;
+        mbr[446 + 16 + 9] = 0x80;       /* partition start = 32768 */
+        media_disk_read(0, 1, mbr);
+        bpb[11] = 0x00; bpb[12] = 0x10; /* BytsPerSec = 4096 */
+        bpb[13] = 1;                    /* spc = 1 logical sector */
+        bpb[14] = 32;                   /* reserved = 32 logical sectors */
+        bpb[16] = 2;                    /* two FATs */
+        bpb[36] = 75;                   /* FATSz32 = 75 logical sectors */
+        bpb[44] = 2;                    /* root cluster */
+        bpb[510] = 0x55; bpb[511] = 0xaa;
+        media_disk_read(PART_LBA, 1, bpb);
+        assert(m.bpb);
+        assert(m.spc == 8);
+        assert(m.reserved == 256);
+        assert(m.fat_size == 600);
+        assert(m.data_start == 1456);
+    }
+
     vdisk_close();
     char cmd[1200];
     snprintf(cmd, sizeof cmd, "rm -rf %s", base);
