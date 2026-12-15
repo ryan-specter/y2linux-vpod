@@ -173,6 +173,17 @@ int main(void)
     read_frames(path);
     assert(file_n == before + CLICK);
 
+    /* The front end's own clicks are not throttled: a fast wheel spin still
+     * produces one tick per detent instead of being eaten by the piezo gate. */
+    before = file_n;
+    usleep(130000);
+    for (int i = 0; i < 5; i++) {
+        i2s_click_host();
+        usleep(20000);
+    }
+    read_frames(path);
+    assert(file_n == before + 5 * CLICK);
+
     unlink(path);
     puts("test-clicker: ok");
     return 0;

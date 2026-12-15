@@ -137,7 +137,7 @@ static void tee_out(const void *pcm, uint32_t len) {
 #define CLICK_FRAMES 110u               /* 2.5 ms at 44.1 kHz */
 #define CLICK_IDLE_NS 50000000u         /* no PCM for this long: the output is idle */
 #define CLICK_DEDUPE_NS 120000000u      /* one press can reach both the guest and the front end */
-#define CLICK_MIN_INTERVAL_NS 25000000u /* a retrigger storm is one tick, not a tone */
+#define CLICK_MIN_INTERVAL_NS 100000000u /* a retrigger storm is one tick, not a tone */
 #define CLICK_SPEAKER_PEAK 8.0          /* -72 dBFS 2.5 ms piezo impulse */
 #define CLICK_HEADPHONE_GAIN 1.0        /* 8 at a tenth would round to silence */
 static int16_t g_click[CLICK_FRAMES];
@@ -248,8 +248,10 @@ static void click_start(int host) {
     if (g_last_click_host >= 0 && g_last_click_host != host &&
         now - g_last_click_ns < CLICK_DEDUPE_NS) return;
     /* A game can pulse the piezo faster than the tick can decay; restarting it
-     * on every pulse was heard as a tazer buzz. Keep one tick per 25 ms. */
-    if (g_last_click_ns && now - g_last_click_ns < CLICK_MIN_INTERVAL_NS) return;
+     * on every pulse was heard as a tazer buzz. Throttle only the guest's
+     * piezo, not the front end's own wheel/button clicks: a fast menu spin
+     * still sounds like one click per detent. */
+    if (!host && g_last_click_ns && now - g_last_click_ns < CLICK_MIN_INTERVAL_NS) return;
     g_last_click_host = host;
     g_last_click_ns = now;
     g_click_gain = gain;

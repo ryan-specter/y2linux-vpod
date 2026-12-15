@@ -1499,7 +1499,8 @@ int main(void) {
 
         for (uint32_t y = 0; y < 240u; y++)
             for (uint32_t x = 0; x < 320u; x++)
-                px[y * 320u + x] = (y < 96u) ? 0x00e0e0e0u : 0x00336699u;
+                px[y * 320u + x] = (y < 96u) ? 0x00102040u : 0x00336699u;
+        px[0] = 0x00ffffffu;                              /* white title text */
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
         uint64_t p0 = s5l8702_presents();

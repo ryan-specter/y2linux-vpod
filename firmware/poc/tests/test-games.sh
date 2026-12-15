@@ -395,6 +395,25 @@ done
 grep -q '<true/>' "$spore/iPod_Control/Games_RO/15010/Manifest.plist" \
     || fail "legacy restore did not restore the DRM flag"
 
+# A missing payload in a multi-executable bundle must not leave the manifest
+# marked unencrypted while one executable is still encrypted.
+missing_src="$tmp/spore-base/15010/Executables/Spore_9955892.bin"
+missing_cache="$tmp/spore-catalog/15010/Executables/Spore_9955892.bin"
+mv "$missing_src" "$missing_src.hold"
+[ ! -e "$missing_cache" ] || mv "$missing_cache" "$missing_cache.hold"
+PODIUM_GAME_BASE="file://$tmp/spore-base" \
+    "$tool" --root "$spore" --layout classic --catalog "$tmp/spore-catalog" \
+    --ledger "$tmp/spore-ledger" refresh > "$tmp/spore-missing.out" 2>&1 \
+    || fail "partial multi-executable refresh failed"
+grep -q "incomplete catalog payload; manifest stays DRM true" "$tmp/spore-missing.out" \
+    || fail "partial refresh did not refuse to mark the bundle unencrypted"
+grep -q '<true/>' "$spore/iPod_Control/Games_RO/15010/Manifest.plist" \
+    || fail "partial refresh changed DRM to false"
+mv "$missing_src.hold" "$missing_src"
+[ ! -e "$missing_cache.hold" ] || mv "$missing_cache.hold" "$missing_cache"
+"$tool" --root "$spore" --layout classic --ledger "$tmp/spore-ledger" restore \
+    > /dev/null || fail "restore after partial refresh failed"
+
 # The ledger shape an older build left on the card: no original.tsv, no
 # Manifest.plist.p7b, and the Executables tree nested one level too deep.
 PODIUM_GAME_BASE="file://$tmp/spore-base" \

@@ -271,13 +271,17 @@ patch_game() {
     # not only the manifest's primary one. Spore's alternate executables had
     # kept their .sinf and stayed encrypted after a one-file patch.
     patched=0
+    missing=0
     for path in $( { printf '%s\n' "$exe"; for f in "$game"/Executables/*.bin; do [ -f "$f" ] && printf 'Executables/%s\n' "$(basename "$f")"; done; } | sort -u ); do
         [ -n "$path" ] || continue
         check_exec_path "$path"
         want=$(catalog_sha "$guid" "$path")
         [ -n "$want" ] || continue
         payload=$CATALOG/$guid/$path
-        [ -f "$payload" ] || die "$guid is in the catalog but $payload is missing; run fetch"
+        # Offline-first: a cached catalog can name a payload that is not on
+        # this player yet. Skip it and let `fetch` fill the cache; a missing
+        # payload must not stop the other games in the same refresh.
+        [ -f "$payload" ] || { printf 'skip %s: payload %s is missing; run fetch\n' "$guid" "$path"; missing=1; continue; }
         got=$(sha256 "$payload")
         [ "$got" = "$want" ] || die "$payload digest $got does not match the catalog"
         backup_game "$game" "$guid" "$exe"
@@ -290,6 +294,13 @@ patch_game() {
         printf 'patched %s (%s)\n' "$guid" "$path"
     done
     [ "$patched" -gt 0 ] || { printf 'skip %s: no catalog payload\n' "$guid"; return 0; }
+    # Never mark a multi-executable bundle unencrypted when one of its
+    # catalog rows had no payload: the remaining encrypted executable would
+    # then run without FairPlay and fail instead of being retried later.
+    if [ "$missing" != 0 ]; then
+        printf 'skip %s: incomplete catalog payload; manifest stays DRM true\n' "$guid"
+        return 0
+    fi
     drm_false "$m"
 }
 
