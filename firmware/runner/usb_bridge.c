@@ -106,6 +106,7 @@ static unsigned selected_product_id(void) {
     read_trim("/data/podium/usb-identity", id, sizeof id);
     if (!id[0] || !strcmp(id, "auto"))
         read_trim("/data/podium/guest/identity", id, sizeof id);
+    if (strstr(id, "real")) return 0x1261;   /* the captured Classic identity */
     if (strstr(id, "classic")) return 0x1261;
     if (strstr(id, "photo")) return 0x1204;
     if (strstr(id, "nano3")) return 0x1262;
@@ -363,6 +364,14 @@ static int battery_discharging(void) {
 /* The run-time cable switch read by usb_bridge_cable(); see there. */
 #define USB_CABLE_SIM_FILE "/run/podium/usb-cable-sim"
 
+/* The platform's charger can re-detect its own gadget pull-up as BC1.1 and
+ * leave the USB supplies online right after an unplug, so a single cable-out
+ * sample can flip back to "in" before the guest's 1.5 s power tick reads it.
+ * Keep the unplug visible long enough for that tick to drive L5 high; the
+ * guest then leaves its "OK to Disconnect" screen even if the supplies lie. */
+static long long bridge_now_ms(void);
+static long long g_cable_out_until;
+
 int usb_bridge_cable(void) {
     const char *sim = getenv("PODIUM_USB_CABLE");
     DIR *d;
@@ -386,6 +395,8 @@ int usb_bridge_cable(void) {
                 return c == '1';
         }
     }
+    if (g_cable_out_until && bridge_now_ms() < g_cable_out_until)
+        return 0;
     d = opendir(power_supply_dir());
     if (d) {
         while ((e = readdir(d))) {
@@ -1813,6 +1824,7 @@ void usb_bridge_poll(void) {
          * left both on screen for as long as the guest kept RUN. */
         if (g_fd >= 0 && !usb_bridge_cable()) {
             usb_bridge_log("the cable is out; disconnecting the guest's USB");
+            g_cable_out_until = now + 5000;
             g_ctl->disconnect();
             bridge_stop();
             return;

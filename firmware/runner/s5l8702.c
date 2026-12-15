@@ -2670,7 +2670,7 @@ static int disp_layer_black_stage(int k, unsigned *top_mean) {
     if ((fmt != 6u && fmt != 7u) || !src) return 0;
     if (!stride) stride = PANEL_W * 4u;
     int header = h < 96 ? h : 96;
-    unsigned tsum = 0, tcnt = 0, btot = 0, black = 0;
+    unsigned tsum = 0, tcnt = 0, tmax = 0, btot = 0, black = 0;
     for (int yy = 0; yy < h; yy += 8) {
         const uint8_t *row = s5l8702_ram_ptr(src + (uint32_t)yy * stride, (uint32_t)w * 4u);
         if (!row) return 0;
@@ -2682,6 +2682,7 @@ static int disp_layer_black_stage(int k, unsigned *top_mean) {
             if (yy < header) {
                 tsum += lum;
                 tcnt++;
+                if (lum > tmax) tmax = lum;
             } else {
                 btot++;
                 if (r < 20 && g < 20 && bl < 20) black++;
@@ -2689,7 +2690,11 @@ static int disp_layer_black_stage(int k, unsigned *top_mean) {
         }
     }
     *top_mean = tcnt ? tsum / tcnt : 0;
-    return btot && black * 100u >= btot * 95u && *top_mean >= 50u;
+    /* A dark header with white text is still a drawn header. The mean alone
+     * missed the Clocks header (dark blue, sparse white text), so the black
+     * body under it was shown instead of held. */
+    return btot && black * 100u >= btot * 95u &&
+           (*top_mean >= 50u || tmax >= 120u);
 }
 
 static void disp_defer_replay(uint64_t now_us) {
