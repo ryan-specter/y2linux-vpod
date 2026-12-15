@@ -188,8 +188,29 @@ class RvudDevice:
         self._last_screen: Optional[ScreenState] = None
         self.open()
 
+    def _probe(self, bus: int, address: int) -> dict:
+        """Read only RVUD INFO from one candidate without touching its UI."""
+        probe = self._cp.LibUsbClient()
+        try:
+            probe.open(bus=bus, address=address)
+            raw = probe.ctrl_in(0xC0, REQ_INFO, 0, 0, 64, timeout_ms=800)
+        finally:
+            probe.close()
+        if len(raw) < 60 or raw[:4] != b"RVUD":
+            return {}
+        version = int.from_bytes(raw[4:6], "little")
+        heap_free = int.from_bytes(raw[28:32], "little")
+        flags = int.from_bytes(raw[56:60], "little")
+        return {"version": version, "heap_free": heap_free, "flags": flags}
+
     def open(self) -> None:
-        """Discover device by USB serial and verify RVUD v2 INFO magic."""
+        """Discover device by USB serial and verify RVUD v2 INFO magic.
+
+        A Y2 matching the Classic's real USB identity has the same serial, so
+        two devices can share one serial string. Separate them by the INFO
+        record: the Y2 runs the disk-mode extension and has the larger heap;
+        the real Classic does not.
+        """
         if self.usb is not None:
             try:
                 self.usb.close()
@@ -197,11 +218,28 @@ class RvudDevice:
                 pass
         usb = self._cp.LibUsbClient()
         matches = [r for r in usb.list() if r.get("serial") == self.serial]
+        if not matches and self.label == "y2" and self.serial != DEFAULT_CLASSIC_SERIAL:
+            # A Y2 presenting the real Classic identity has the Classic's
+            # serial; fall back to it so the INFO split above can pick it.
+            self.serial = DEFAULT_CLASSIC_SERIAL
+            matches = [r for r in usb.list() if r.get("serial") == self.serial]
+        usb.close()
         if not matches:
-            usb.close()
             raise RuntimeError(f"{self.label} ({self.serial}) not found on USB")
-        self.bus = matches[0]["bus"]
-        self.address = matches[0]["address"]
+        chosen = matches[0]
+        if len(matches) > 1:
+            probed = []
+            for row in matches:
+                info = self._probe(row["bus"], row["address"])
+                if info.get("version", 0) >= 2:
+                    probed.append((row, info))
+            if not probed:
+                raise RuntimeError(f"{self.label} ({self.serial}) has no RVUD v2 device")
+            key = (lambda item: (item[1]["flags"] & 1, item[1]["heap_free"]))
+            chosen = (min if self.label == "classic" else max)(probed, key=key)[0]
+        self.bus = chosen["bus"]
+        self.address = chosen["address"]
+        usb = self._cp.LibUsbClient()
         usb.open(bus=self.bus, address=self.address)
         self.usb = usb
         info = self.info()
