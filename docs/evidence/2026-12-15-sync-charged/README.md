@@ -28,18 +28,25 @@ setup> failed to read database for device id 000A27DEAFBEEF01 (-42022),
        device GUID is 000A27DEADBEEF01
 ```
 
-At that time the Y2 was still presenting the development serial/GUID
-`000A27DEADBEEF01` (device id `000A27DEAFBEEF01`), while the volume carries the
-real unit's identity (`pszSerialNumber: 8M8371TA2C7`,
+At that time the Y2 still presented its development identity: the earlier log
+(`ampdevicesagent-y2.log`) shows `USB Serial Number a27deafbeef01` and
+`device GUID is 000A27DEADBEEF01` (device id `000A27DEAFBEEF01`), while the
+volume carries the real unit's identity (`pszSerialNumber: 8M8371TA2C7`,
 `FirewireGuid: 0x000A2700137F2820`, serial `000A2700137F2820` on USB since the
 13:56Z identity refresh). The volume's `iTunesDB` (187,530 B, md5
-`49c5debe922bade8f9324bd00270edf5`, hash58 `eac2cb8f...`) and `SysInfo` were
-captured from the real unit. So the host computed the hash58 key from the
-serial it read (`DEADBEEF01`) while the database had been signed for
-`000A2700137F2820`, and `AMPDevicesAgent` refused the database.
+`49c5debe922bade8f9324bd00270edf5`, stored hash58 `eac2cb8f...`) and `SysInfo`
+were captured from the real unit.
 
-With the USB serial matching the volume (`000A2700137F2820`), the same
-database reads cleanly and the agent writes its preferences back:
+The `-42022` went away once the USB serial and the volume identity matched
+(`000A2700137F2820`). That is a correlation, not a proven checksum diagnosis:
+the stored hash58 `eac2cb8fee39801038caf27959a1895371ace393` is **not** equal
+to the guest-scheme HMAC-SHA1 recomputed with the `000A2700137F2820` key
+(`b074122932f901875a2b15612cf653e0f7ab08f7`), and
+`docs/plan/05-sync-and-library.md` §2.2 records that the signer scheme is
+unresolved. Which identity-dependent check AMPDevicesAgent failed at 11:28 was
+not isolated (reverting to the dev serial to see whether `-42022` returns was
+not done). What is measured now: with the matching identity, the same
+`iTunesDB` reads cleanly and the agent writes its preferences back:
 
 ```
 18:22:43.167 creating device with GUID 0 and USB Serial Number a2700137f2820
@@ -65,9 +72,12 @@ Measured on the host and the player:
 - Music.app shows **Ryan's iPod** as `iPod classic · 103.55 GB (97.41 GB
   Available)` with the 107-track library (e.g. `AIN'T NO SUNSHINE`), see
   `music-ryans-ipod-107-tracks.jpg`.
-- While the host reads/writes, the Y2 panel shows `Synchronizing / Do not
-  disconnect.` (`y2-synchronizing.png`) and then `Connected / Eject before
-  disconnecting.` (`y2-connected.png`).
+- Panel states around the restart: `y2-synchronizing.png` (18:21:53Z) is the
+  guest's own startup screen after the cold restart and **before** the host
+  agent attached (18:22:43Z); by 18:22:35Z it showed `Connected / Eject before
+  disconnecting.` (`y2-connected.png`). No panel capture was taken while the
+  host was reading/writing at 18:22:44-45Z, so this pass does not show a
+  "Synchronizing" screen caused by host I/O.
 - No `-42022` or `failed to read database` line appears in either log.
 
 What is still host-side: `sync> not syncing because no sync settings are
@@ -110,14 +120,20 @@ PODIUM_POWER_JSON=/tmp/power-full.json /etc/init.d/S90conduit restart
 
 The runner's logic is already there (`s5l_host_battery` treats `pct >= 99` or
 `full_latched` as `'f'` when the cable is in; `pmu_refresh_mbcs23` reports
-`0x4c = 0x2a`, `0x4d = 0x60` for a full cell on external power). The missing
-piece is the guest's own lock/charging screen: RepriseOS draws the full-screen
-`Charged`/`Charging` screen from its `lock-screen` extension and theme data.
-The guest volume does not have the real unit's `/Reprise` theme data and
-`appearance.rvx` traps at `0x08b3def0` (documented in
-`docs/evidence/2026-12-14-view-restore/README.md` and
-`docs/evidence/2026-12-14-guest-owns-panel/README.md`). That is a guest-data
-gap, not the PMU power path.
+`0x4c = 0x2a`, `0x4d = 0x60` for a full cell on external power), and the
+menu-bar icon does change to full + plug.
+
+The documented remaining gap points at the guest's own lock/charging screen:
+the real unit runs the RepriseOS `lock-screen` extension, while on this guest
+volume `appearance.rvx` traps at `0x08b3def0` and the real unit's `/Reprise`
+theme data is absent, so the lock-screen clock was not drawn before
+(`docs/evidence/2026-12-14-view-restore/README.md`,
+`docs/evidence/2026-12-14-guest-owns-panel/README.md`). That the same missing
+theme blocks the full-screen `Charged` screen is a strong inference, not
+proved here: this test never exercised hold/screen-off/lock, only eject and
+idle on the lit menu. Captured shell output of the override run is in
+`power-full-test.txt` (the runner log itself was overwritten by the later
+restart).
 
 Also measured: the real Y2 gauge at 18:22Z was `percent 98`, `status
 Charging`, `full_latched false`, about 4.06 V on the Mac's 500 mA port, so the
@@ -127,7 +143,18 @@ comes from the override, not from a real full charge.
 The conduit was restarted without the override afterwards (`power: host
 battery 98 %, charging`); the volume is mounted and the panel shows
 `Connected` (`y2-connected-restored.png`). `/run/podium/usb-cable-sim` is
-absent and `/data/podium/usb-present` is `computer`.
+absent and `/data/podium/usb-present` is `computer`. This was all done with
+no camera capture.
+
+## Lock ownership during the pass
+
+This session took `/data/podium/LOCK` as `agent buffy ui-sync-charged
+1797357993` at 18:06:33Z. At 18:21:35Z the lock became `agent buffy usb-sync
+1797358895` (noticed at 18:28Z). The 18:21:25Z conduit restart was before that;
+the full-battery override restart (~18:24Z) and the restore restart (~18:27Z)
+ran while `usb-sync` held the lock. The lock was left in place for `usb-sync`;
+no further player action followed. Disclosed in
+`comms/20261215T1830Z-buffy-sync-charged-result.md`.
 
 ## Not done in this pass
 

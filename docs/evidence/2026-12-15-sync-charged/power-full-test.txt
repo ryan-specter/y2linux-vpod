@@ -1,0 +1,32 @@
+Captured shell output of the simulated full-battery run (2026-12-15 ~18:24-18:28Z).
+The live runner log was overwritten by the later conduit restart, so these are
+the lines printed by the commands in this session at the time of the run.
+
+$ ssh y2pod 'printf "%s" "{\"battery\":{\"percent\":100,\"status\":\"Full\",\"charging\":true,\"full_latched\":true}}" > /tmp/power-full.json; cat /tmp/power-full.json; PODIUM_POWER_JSON=/tmp/power-full.json /etc/init.d/S90conduit restart >/dev/null 2>&1; echo restarted'
+{"battery":{"percent":100,"status":"Full","charging":true,"full_latched":true}}
+restarted
+
+$ ssh y2pod 'tr "\0" "\n" < /proc/$(pidof runner-y2)/environ | grep PODIUM_POWER; grep -a "power:\|USBCMD" /data/podium/run/runner.log | tail -5'
+PODIUM_POWER_JSON=/tmp/power-full.json
+power: host battery 100 %, full
+usb bridge: guest: USBCMD.RUN 1 (8580 ms after the cable)
+
+$ tools/panel-shot /tmp/y2-full2.png --host root@192.168.1.248
+panel-shot: /tmp/y2-full2.png (480x360)
+# image: Connected / Eject before disconnecting, full battery icon (top right)
+# saved as y2-connected-full-sim.png
+
+$ diskutil eject disk3
+Disk disk3 ejected
+# 18:26:28 panel: OK to Disconnect (y2-ok-to-disconnect.png)
+# 18:26:36 panel: iPod main menu, full green battery + plug icon
+#                 (y2-menu-after-eject-full-sim.png)
+# 18:27:23 panel: same main menu after idle, backlight brightness 3/32
+#                 (y2-idle-42s-full-sim.png)
+
+$ ssh y2pod '/etc/init.d/S90conduit restart >/dev/null 2>&1; rm -f /tmp/power-full.json'
+$ ssh y2pod 'tr "\0" "\n" < /proc/$(pidof runner-y2)/environ | grep PODIUM_POWER; grep -a "power:\|USBCMD" /data/podium/run/runner.log | tail -4'
+(no PODIUM_POWER line)
+power: host battery 98 %, charging
+usb bridge: guest: USBCMD.RUN 1 (8555 ms after the cable)
+# 18:28:53 panel: Connected / Eject before disconnecting (y2-connected-restored.png)
