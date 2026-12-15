@@ -50,6 +50,11 @@ void usb_bridge_ep_write(int ep, uint8_t *data, uint32_t len,
 void usb_bridge_ep_read(int ep, uint32_t max);      /* bulk/int OUT: up to max bytes */
 void usb_bridge_ep_stall(int ep, int in, int stalled);          /* EPCTRL halt/clear */
 void usb_bridge_flush(uint32_t pipes);              /* the guest cancelled transfers */
+/* The computer's current Bulk-Only data-in phase: its dCBWDataTransferLength
+ * (0 when the computer reads no data) and a sequence number that changes with
+ * every command block. Used by the Classic's DWC2 adapter to packetize a
+ * multi-transfer data stage at the computer's own lengths. */
+void usb_bridge_cbw_in_phase(uint32_t *len, uint32_t *seq);
 
 /* Hardware UDC endpoint capability descriptor used for endpoint remapping. */
 struct usb_bridge_ep_cap {

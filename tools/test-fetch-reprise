@@ -61,4 +61,24 @@ if "$root/tools/fetch-reprise" --zip "$tmp/bad.zip" --sums "$tmp/SHA256SUMS" --r
     exit 1
 fi
 
+# A bundle whose manifest names no extensions (another manifest layout) must be
+# refused, not installed as an empty set over what is already there.
+cp "$out/eu-volume-limit.rvx" "$tmp/keep.rvx"
+python3 - "$tmp" <<'PY'
+import json, sys, zipfile
+from pathlib import Path
+tmp = Path(sys.argv[1])
+manifest = {"components": {"extensions": {"files": {"shipped": []}}}}
+with zipfile.ZipFile(tmp / "empty.zip", "w") as z:
+    z.writestr("manifest.json", json.dumps(manifest))
+PY
+if "$root/tools/fetch-reprise" --zip "$tmp/empty.zip" --sums "$tmp/SHA256SUMS" --rvx "$out" 2>/dev/null; then
+    echo "fail: an empty extension set was accepted"
+    exit 1
+fi
+cmp -s "$tmp/keep.rvx" "$out/eu-volume-limit.rvx" ||
+    { echo "fail: a refused empty set changed the installed files"; exit 1; }
+grep -q '"version": "9.9.9"' "$(dirname "$out")/REPRISE-VERSION" ||
+    { echo "fail: a refused empty set rewrote the version file"; exit 1; }
+
 echo "test-fetch-reprise: ok"

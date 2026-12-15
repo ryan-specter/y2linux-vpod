@@ -23,9 +23,9 @@ Address convention: guest virtual addresses. For
 
 | Block | Address | What the OS does | vPod model |
 | --- | --- | --- | --- |
-| ARM926EJ-S | `0x08000000` | ARMv5TEJ, MMU off, 32-bit physical | `cpu.c`, `vcpu.c` |
+| ARM926EJ-S | `0x08000000` | ARMv5TEJ, MMU enabled (`TTB 0x2200C000`, maps `0x18000000 -> 0x0BF00000`) | `cpu.c`, `vcpu.c`, `s5l8702.c` |
 | DRAM | `0x08000000` | 64 MiB stock; model caps at 96 MiB | `s5l8702.c` |
-| IRAM/SRAM | `0x22000000` | RTXC kernel, stacks, DSP mailboxes, 64 KiB | `s5l.sram` |
+| IRAM/SRAM | `0x22000000` | RTXC kernel, stacks, TTB, DSP mailboxes (`0x22000000..0x2203FFFF`, 256 KiB) | `s5l.sram` |
 | NOR | `0x20000000` | SysCfg identity, boot images | read-only window |
 | VIC0/VIC1 | `0x38E00000`/`0x38E01000` | PL192, `+0xF00` active source | `vic_raise`, `vic_level` |
 | EDGEIC | `0x38E02000` | edge sources, `+0x08`/`+0x0C` W1C | modelled |

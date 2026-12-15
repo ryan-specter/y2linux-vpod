@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-/* Music > YouTube Music. Sign in with Google's device code, then browse the
- * account's Liked Music or playlists. Choosing a track queues it on the host;
- * the library shows it after the next start, because the iPod database owns
- * its file while the firmware runs. */
+/* Extras > YouTube Music, beside the Apps row. Sign in with Google's device
+ * code, then browse the account's Liked Music or playlists. Choosing a track
+ * queues it on the host; the library shows it after the next start, because
+ * the iPod database owns its file while the firmware runs. */
 
 #include "keyboard.h"
 #include "radio.h"
@@ -289,9 +289,13 @@ static const struct rv_screen screens[] = {
 };
 
 static const struct rv_menu_entry entries[] = {
-    RV_MENU_ENTRY(RV_MENU_MUSIC, RV_MUSIC_SEARCH,
+    /* Apps is Apple's Games screen listing /Reprise/Apps packages; an
+     * extension cannot add a row inside it, so the app sits directly under
+     * Apps in Extras and never under Music. */
+    RV_MENU_ENTRY(RV_MENU_EXTRAS, RV_EXTRAS_GAMES,
                   RV_ROW_PUSH("YouTube Music", "youtube-music"),
-                  .pane = RV_PANE(.caption_text = account_label)),
+                  .pane = RV_PANE(.caption_text = account_label,
+                                  .bitmap = RV_BITMAP("apps"))),
 };
 
 static const char *account_label(const struct rv_context *ctx)

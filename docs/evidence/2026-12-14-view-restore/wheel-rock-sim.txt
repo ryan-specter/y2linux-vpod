@@ -1,0 +1,6 @@
+mask=0010 pos= 0 changed=1 down=1 rows=+0 lift=0 touchpos=0
+mask=0020 pos= 2 changed=1 down=0 rows=+1 lift=0 touchpos=8
+mask=0010 pos= 0 changed=1 down=0 rows=-1 lift=0 touchpos=0
+mask=0020 pos= 2 changed=1 down=0 rows=+1 lift=0 touchpos=8
+mask=0040 pos= 4 changed=1 down=0 rows=+0 lift=0 touchpos=16
+mask=0020 pos= 2 changed=1 down=0 rows=-1 lift=0 touchpos=8

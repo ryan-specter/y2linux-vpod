@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 /* Settings > Wi-Fi: displays link status and IP, scans access points, joins
- * networks (open, saved, or with a password typed on the click-wheel keyboard),
- * and forgets saved ones. */
+ * networks, and forgets saved ones. A secured network hands the wheel to
+ * Iridium's own Wi-Fi page, whose password screen types the key and joins;
+ * this menu never draws a second keyboard. */
 
-#include "keyboard.h"
 #include "radio.h"
 #include "rv_api.h"
 #include "rv_menus.h"
@@ -17,11 +17,6 @@ static struct wifi_model model;
 static uint32_t selected_idx;
 static char dlg_message[72];
 static char dlg_detail[64];
-/* The password keyboard, the line above its field (the network's name, or
- * what is wrong with the entry), and whether a join is waiting to use it. */
-static struct kb kb;
-static char kb_prompt[96];
-static int joining;
 
 static const char *pane_caption(const struct rv_context *ctx)
 {
@@ -82,9 +77,11 @@ static int list_select(const struct rv_context *ctx, uint32_t index)
         return 1;
     selected_idx = index;
     if (wifi_model_needs_password(&model, index)) {
-        kb_reset(&kb, 1);
-        radio_copy(kb_prompt, sizeof kb_prompt, model.nets[index].ssid);
-        rv_ui_push(self, "wifi-password", NULL);
+        /* Iridium's Wi-Fi page asks for the key with the wheel and joins the
+         * network there. The guest keeps running while the menu is up. */
+        radio_menu(2);
+        wifi_model_note(&model, "Enter the password in the Iridium Wi-Fi menu");
+        rv_ui_refresh(self, NULL);
         return 1;
     }
     radio_copy(dlg_message, sizeof dlg_message, model.nets[index].ssid);
@@ -130,56 +127,6 @@ static int join_chosen(const struct rv_context *ctx, uint32_t button)
     return 1;
 }
 
-static void password_draw(const struct rv_context *ctx, int width, int height)
-{
-    (void)ctx;
-    kb_draw(&kb, kb_prompt, width, height);
-}
-
-/* The join itself, run from a timer after the keyboard closed, so the list
- * has drawn "Joining..." before the host call holds the UI. */
-static void join_later(void *arg)
-{
-    (void)arg;
-    wifi_model_connect(&model, selected_idx, kb.text);
-    kb_wipe(&kb);
-    joining = 0;
-    rv_ui_refresh(self, NULL);
-}
-
-static int password_input(const struct rv_context *ctx, const struct rv_input *input)
-{
-    int r = kb_input(&kb, input);
-
-    (void)ctx;
-    if (r == KB_DONE) {
-        if (kb.len < 8) {
-            /* WPA's minimum: say so here rather than after a host round trip. */
-            radio_copy(kb_prompt, sizeof kb_prompt, "Passwords have at least 8 characters");
-            rv_ui_invalidate(self, NULL);
-            return 1;
-        }
-        joining = 1;
-        wifi_model_note(&model, "Joining...");
-        rv_ui_pop(self);
-        if (!rv_timer_start(self, 30, 0, join_later, NULL))
-            join_later(NULL);
-        return 1;
-    }
-    if (r == KB_CHANGED)
-        rv_ui_invalidate(self, NULL);
-    return r != KB_IGNORED;
-}
-
-/* Menu left the keyboard without Done: nothing is joined, and what was typed
- * is overwritten rather than left in memory. */
-static void password_closed(const struct rv_context *ctx)
-{
-    (void)ctx;
-    if (!joining)
-        kb_wipe(&kb);
-}
-
 static const char *const saved_buttons[] = {"Connect", "Forget", "Cancel"};
 static const char *const join_buttons[] = {"Join", "Cancel"};
 
@@ -199,8 +146,6 @@ static const struct rv_screen screens[] = {
                      saved_buttons, saved_chosen, .dialog.initial = 0),
     RV_SCREEN_DIALOG("wifi-join", "Wi-Fi", dlg_message, dlg_detail,
                      join_buttons, join_chosen, .dialog.initial = 0),
-    RV_SCREEN_CANVAS("wifi-password", "Password", password_draw, password_input,
-                     .closed = password_closed),
 };
 
 static const struct rv_menu_entry entries[] = {

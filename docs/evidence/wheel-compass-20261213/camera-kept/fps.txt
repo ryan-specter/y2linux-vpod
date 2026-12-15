@@ -1,0 +1,1 @@
+camera: 3600 frames over 119.178667s = 30.21 fps; first frame /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/wheel-compass-20261213/camera/cam-000000.jpg at 1797175149

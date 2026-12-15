@@ -141,8 +141,25 @@ static uint16_t subtractive_raw(unsigned percent) {
     return (uint16_t)(r0 + (percent - p0) * (r1 - r0) / (p1 - p0));
 }
 
+/* The host's gauge can sit at 0-1 % while it is discharging. A real iPod then
+ * shows its low-battery blocker, so the guest must read a cell below that
+ * threshold. The normal 0 % point is 3600 mV, which the retail gauge still
+ * treats as usable; this forced reading is below the lowest point of both ADC
+ * tables. The threshold excludes 1.99 % itself, as on the hardware. */
+#define LOW_BATTERY_FORCE_PERCENT 2
+#define LOW_BATTERY_FORCE_MV    3200u
+#define LOW_BATTERY_FORCE_SUBTR 260u   /* below the 0 % subtractive point (285) */
+
+static int force_low_battery;
+
 /* What the ADC converts on a mux channel for the current battery state. */
 static uint16_t pmu_adc_sample(unsigned mux) {
+    if (force_low_battery) {
+        if (mux == PMU_MUX_ADCIN1_RES)
+            return (uint16_t)(LOW_BATTERY_FORCE_MV * 1024u / PMU_DIVIDER_FULL_MV);
+        if (mux == PMU_MUX_ADCIN1_SUBTR)
+            return LOW_BATTERY_FORCE_SUBTR;
+    }
     switch (mux) {
     case PMU_MUX_ADCIN1_RES:
         return (uint16_t)(cell_mv(pmu.percent) * 1024u / PMU_DIVIDER_FULL_MV);
@@ -233,11 +250,11 @@ void power_set(unsigned percent, char state) {
      * guest charging. Read the live switch once, so the state and the pins
      * cannot disagree if the cable changes between two reads. */
     cable = usb_bridge_cable();
-    /* Keep the charge letter on a wall adapter: it has no USB host, but the
-     * charger pin and the battery icon still follow it. The live cable only
-     * decides the USB-presence pins. */
-    if (!cable && state != 'c' && state != 'f')
+    /* A wall adapter still powers the port (cable=1) even with no USB host
+     * session; only a cable that is really out clears the charge state. */
+    if (!cable)
         state = 'u';
+    force_low_battery = pmu.percent < LOW_BATTERY_FORCE_PERCENT && state == 'u' && !cable;
     /* Keep PCF50605 OOCS (0x08) synchronized with the cable alongside GPIO
      * L4/L5 so PMU-polling firmwares reflect live power state. Bit 2 is USB
      * power present: set while the cable is in ('c' or 'f') and clear when
@@ -353,6 +370,9 @@ static int host_battery(int *percent, char *state) {
             if (!strncmp(v, "\"Charging\"", 10)) *state = 'c';
             else if (!strncmp(v, "\"Full\"", 6)) *state = 'f';
         }
+        /* The platform can report Charging at 100 % before it latches full;
+         * the guest must still see the full state and draw Charged. */
+        if (*state == 'c' && *percent >= 100) *state = 'f';
         return 0;
     }
     if (read_small(HOST_BATTERY_DIR "/voltage_now", buf, sizeof buf) <= 0 || atoi(buf) <= 0)
@@ -363,6 +383,7 @@ static int host_battery(int *percent, char *state) {
         if (!strncmp(buf, "Charging", 8)) *state = 'c';
         else if (!strncmp(buf, "Full", 4)) *state = 'f';
     }
+    if (*state == 'c' && *percent >= 100) *state = 'f';
     return 0;
 }
 

@@ -106,6 +106,18 @@ start)
     # replaced rootfs components while keeping /data.
     REPAIR=/data/iridium/repair.sh
     [ -x /usr/bin/iridium-repair ] && [ ! -x "$REPAIR" ] && REPAIR=/usr/bin/iridium-repair
+    # A deployed front end, conduit or boot script newer than the overlay
+    # manifest is a deliberate update, not an upstream overwrite. Accept it
+    # before the check; otherwise the repair restores the older snapshot on
+    # this boot. The log line makes the accepted boot observable.
+    if [ -x /usr/bin/iridium-repair ] && [ -f /data/iridium/overlay/MANIFEST ] && \
+       { [ /usr/bin/podium-emulator -nt /data/iridium/overlay/MANIFEST ] || \
+         [ /usr/bin/podium-conduit -nt /data/iridium/overlay/MANIFEST ] || \
+         [ /etc/init.d/S90conduit -nt /data/iridium/overlay/MANIFEST ]; }; then
+        echo "podium: accepting the deployed podium binaries and boot script" > /dev/kmsg
+        { echo "== $(date -u +%FT%TZ) accepting deployed binaries"; /usr/bin/iridium-repair snapshot; } \
+            >> /data/podium/logs/repair.log 2>&1 || :
+    fi
     # A missing overlay .stamp is a legacy snapshot, not proof that a new
     # image arrived. Snapshotting then would copy a stale /usr/bin over the
     # fixed overlay at every boot; repair the existing overlay instead. Only a
@@ -217,11 +229,17 @@ start)
     # An update package on the microSD card (podium-update) is installed
     # before the selector starts. It may replace this script, so the
     # selector is then started by the new copy.
-    # The platform mounts the microSD card in the background, so at this
-    # point it may not be there yet: with a card inserted (mmcblk1), wait up
-    # to 15 s for the mount before looking for a package.
+    # Wait up to 15 s when an SD card is present so /media/sd finishes mounting
+    # before checking for /media/sd/vpod-update.tar.
+    sd_dev=/dev/mmcblk1
+    for _sd_d in /sys/block/mmcblk*; do
+        [ -r "$_sd_d/device/type" ] || continue
+        [ "$(cat "$_sd_d/device/type" 2>/dev/null)" = "SD" ] || continue
+        sd_dev="/dev/${_sd_d##*/}"
+        break
+    done
     n=0
-    while [ -b /dev/mmcblk1 ] && ! mountpoint -q /media/sd && [ "$n" -lt 15 ]; do
+    while [ -b "$sd_dev" ] && ! mountpoint -q /media/sd && [ "$n" -lt 15 ]; do
         n=$((n+1))
         sleep 1
     done
@@ -330,6 +348,7 @@ start)
     # reading the volume header, and a missing table rejects every mount.
     [ -f /data/podium/kmod/nls_utf8.ko ] && insmod /data/podium/kmod/nls_utf8.ko 2>/dev/null || :
     [ -f /data/podium/kmod/hfsplus.ko ] && insmod /data/podium/kmod/hfsplus.ko 2>/dev/null || :
+    [ -f /data/podium/kmod/raw_gadget.ko ] && insmod /data/podium/kmod/raw_gadget.ko 2>/dev/null || :
 
     # The selector has no writer on the vPod drive, so expose its data
     # volume at the MTP responder's data path now. If the responder was

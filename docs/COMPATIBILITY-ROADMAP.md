@@ -1,3 +1,5 @@
+> **Superseded.** This log/roadmap from 2026-12-11 is superseded by [`docs/plan/01-implementation-plan.md`](plan/01-implementation-plan.md).
+
 ## 2026-12-11 (this pass) - the boot panic is the guest disk's partition table, and the repair is proved
 
 **The cause, in the disk's own bytes.** The image the player boots

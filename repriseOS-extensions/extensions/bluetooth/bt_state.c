@@ -155,8 +155,8 @@ void bt_model_init(struct bt_model *m)
 
 void bt_model_refresh(struct bt_model *m)
 {
-    char reply[2048];
-    char list_reply[4096];
+    static char reply[2048];
+    static char list_reply[4096];
     int res;
     uint32_t i, n;
 
@@ -206,7 +206,7 @@ void bt_model_refresh(struct bt_model *m)
 
 static void run_action(struct bt_model *m, enum radio_op op, const char *req)
 {
-    char reply[1024];
+    static char reply[1024];
     int res;
 
     m->notice[0] = 0;
@@ -220,7 +220,7 @@ static void run_action(struct bt_model *m, enum radio_op op, const char *req)
 
 void bt_model_scan(struct bt_model *m)
 {
-    char reply[2048];
+    static char reply[2048];
     int res;
 
     m->notice[0] = 0;

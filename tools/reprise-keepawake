@@ -1,0 +1,12 @@
+#!/bin/sh
+# Keep a USB-debug iPod's screen awake: a wheel touch at the same position
+# wakes the backlight without moving the selection. Stop with Ctrl-C.
+# Usage: reprise-keepawake [seconds between touches, default 45]
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+delay=${1:-45}
+while :; do
+    python3 "$here/classic-probe" rvud input 2 48 >/dev/null 2>&1
+    python3 "$here/classic-probe" rvud input 3 0 >/dev/null 2>&1
+    sleep "$delay"
+done

@@ -44,6 +44,20 @@ int main(void)
     assert(iwp_guest_position(0.625) == 75);
     assert(iwp_guest_position(0.875) == 105);
 
+    /* The eight compass sectors, one owner for the zone names. The cardinals
+     * are the button zones; each diagonal is the two pads that straddle it
+     * (Menu+Next = NE, Menu+Previous = NW, and so on). */
+    assert(iwp_compass(PAD(4)) == IWP_COMPASS_N);
+    assert(iwp_compass(PAD(5) | PAD(6)) == IWP_COMPASS_NE);
+    assert(iwp_compass(PAD(7) | PAD(8)) == IWP_COMPASS_E);
+    assert(iwp_compass(PAD(9) | PAD(10)) == IWP_COMPASS_SE);
+    assert(iwp_compass(PAD(11) | PAD(12)) == IWP_COMPASS_S);
+    assert(iwp_compass(PAD(13) | PAD(14)) == IWP_COMPASS_SW);
+    assert(iwp_compass(PAD(0) | PAD(1)) == IWP_COMPASS_W);
+    assert(iwp_compass(PAD(2) | PAD(3)) == IWP_COMPASS_NW);
+    assert(iwp_compass(0) == IWP_COMPASS_NONE);
+    assert(!strcmp(iwp_compass_name(IWP_COMPASS_NE), "NE"));
+
     /* The 15 pads are numbered clockwise with pad 4 at 12 o'clock. The Next
      * (right) zone is pads 7+8, the Play (bottom) zone pads 11+12 and the
      * Previous (left) zone pads 0+1. The touch message must keep those sides
@@ -87,6 +101,7 @@ int main(void)
      * thumb over it. */
     assert(iwp_read(&f, 20, 1100, &ev) == 1);
     assert(ev.rows == 0);
+    assert(ev.down);                    /* a jump is a fresh touch, not movement */
     assert(ev.pos == iwp_guest_position(20.0 / IWP_POSITIONS));
 
     /* A tap: no thumb for less than the lift delay is not a lift; after it,
@@ -107,6 +122,16 @@ int main(void)
         rows += ev.rows;
     }
     assert(rows == -1);
+
+    /* A one-position reverse while scrolling is sensor jitter: it must not
+     * emit a row in the opposite direction. */
+    iwp_prepare(&f);
+    assert(iwp_read(&f, 5, 3000, &ev) == 1 && ev.down);
+    assert(iwp_read(&f, 9, 3040, &ev) >= 0);
+    assert(iwp_read(&f, 13, 3080, &ev) >= 0);
+    assert(ev.rows == 1);
+    assert(iwp_read(&f, 12, 3120, &ev) >= 0);
+    assert(ev.rows == 0);
 
     puts("test-wheel-pad: ok");
     return 0;

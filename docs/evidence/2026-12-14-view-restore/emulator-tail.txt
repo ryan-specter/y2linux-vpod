@@ -1,0 +1,25 @@
+gpu: CPU scaler default; PODIUM_GPU=1 selects the Lima presenter
+presenter: multicore worker started
+input /dev/input/event0: Y2 navigation buttons
+input /dev/input/event1: mtk-pmic-keys
+input /dev/input/event2: regulator-haptic
+input /dev/input/event3: APT32F click-wheel
+input /dev/input/event4: mt6582-keypad
+input /dev/input/event5: Y2Audio Headphone
+input /dev/input/event6: y2-testkeys
+input: 7 node(s)
+wheel: pad source open (the step keys carry it until frames arrive)
+audio: bluealsa:DEV=4C:FE:2E:5D:0A:40,PROFILE=a2dp is not connected; keeping default
+audio: sink pid 1162 on default at 44100 Hz
+screen: guest start
+runner: started pid 1163
+classic: /data/podium/classic-view/real/classic-view.img is read-only; booting with in-RAM write overlay
+guest: RepriseOS (Classic S5L8702 machine) image /data/podium/guest/classic/reprise.bin
+wheel: pad source live
+audio: output headphones
+audio: guest volume 0 cB -> runtime gain
+audio: guest volume 325 cB -> runtime gain
+present: frames=120 gpu=0 avg_latency_us=13846 avg_cpu_us=6898
+screen: power wake
+present: frames=240 gpu=0 avg_latency_us=13680 avg_cpu_us=6876
+screen: power wake

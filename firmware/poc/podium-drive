@@ -71,11 +71,25 @@ set -u
 CARD=${PODIUM_CARD:-/media/sd}
 DRIVE=${PODIUM_DRIVE_IMG:-$CARD/.vpod/iPod.img}
 SCRATCH=${PODIUM_DRIVE_SCRATCH:-/data/podium/drive-scratch}   # optional test drive
-PARTITION=${PODIUM_PARTITION:-/dev/mmcblk1p2}   # the card's vPod partition
+PARTITION=${PODIUM_PARTITION:-auto}            # the card's vPod partition
 FIRMWARE=${PODIUM_FIRMWARE:-/data/podium/guest/firmware.bin}
 ROCKBOX_SRC=/data/podium/disk/.rockbox
 FW_LBA=63
 PART_LBA=32768           # 16 MB: room for the firmware partition, aligned
+
+detect_sd_disk() {
+    for _sd_d in /sys/block/mmcblk*; do
+        [ -r "$_sd_d/device/type" ] || continue
+        [ "$(cat "$_sd_d/device/type" 2>/dev/null)" = "SD" ] || continue
+        echo "/dev/${_sd_d##*/}"
+        return 0
+    done
+    return 1
+}
+if [ "$PARTITION" = auto ]; then
+    _sd_disk=$(detect_sd_disk 2>/dev/null || echo /dev/mmcblk1)
+    PARTITION="${_sd_disk}p2"
+fi
 
 # The iPod Classic OS probes its data volume's first sector like a disk: it
 # needs 0xAA55 and either a partition table at 0x1BE (the OS's own format
@@ -98,7 +112,8 @@ die() { echo "podium-drive: $*" >&2; exit 1; }
 # type 0xda (the layout make-vpod-drive.py writes).
 card_partition() {
     [ -b "$PARTITION" ] || return 1
-    sfdisk -d /dev/mmcblk1 2>/dev/null | grep -q "^$PARTITION .*type=da"
+    _cp_disk=${PARTITION%p[0-9]*}
+    sfdisk -d "$_cp_disk" 2>/dev/null | grep -q "^$PARTITION .*type=da"
 }
 
 # Non-zero when a FAT boot sector begins at byte offset $2 of $1. The type

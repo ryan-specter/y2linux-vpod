@@ -1,0 +1,2 @@
+Filesystem 1024-blocks    Used Available Capacity iused ifree %iused  Mounted on
+/dev/disk7   101124992 5885376  95239616     6%       0     0     -   /Volumes/IPOD

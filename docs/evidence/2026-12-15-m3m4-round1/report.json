@@ -1,0 +1,1130 @@
+{
+  "timestamp_utc": "2026-12-15T03:31:39Z",
+  "classic_serial": "000A2700137F2820",
+  "y2_serial": "000A27DEADBEEF01",
+  "classic_roi": [
+    480,
+    296,
+    42,
+    244
+  ],
+  "y2_roi": [
+    390,
+    266,
+    600,
+    240
+  ],
+  "scenarios": {
+    "wake-and-about": {
+      "status": "observed",
+      "checkpoints": {
+        "settings": {
+          "rvud": {
+            "classic": {
+              "title": "Settings",
+              "selected": "USB Debug",
+              "texts": [
+                "USB Debug",
+                "Debugging Without Disk Mode",
+                "Playback Log",
+                "Speaker",
+                "Clicker",
+                "Date & Time",
+                "Last",
+                "Sort By",
+                "Language",
+                "Legal",
+                "CFW Info",
+                "Extensions"
+              ],
+              "is_charged": false,
+              "dump": "rvud/wake-and-about-settings-classic.txt"
+            },
+            "y2": {
+              "title": "Settings",
+              "selected": "About",
+              "texts": [
+                "iPod",
+                "90.8 GB Free",
+                "About",
+                "Off",
+                "Shuffle",
+                "Off",
+                "Repeat",
+                "Main Menu",
+                "Music Menu",
+                "Sorting",
+                "Sound",
+                "Backlight"
+              ],
+              "is_charged": false,
+              "dump": "rvud/wake-and-about-settings-y2.txt"
+            }
+          },
+          "panel_png": "panels/wake-and-about-settings.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "right_pane_white_frac": 0.0407,
+            "max_row_white_jump": 0.1273,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        },
+        "about": {
+          "rvud": {
+            "classic": {
+              "title": "Real iPod",
+              "selected": "912 MB Used",
+              "texts": [
+                "Real iPod",
+                "912 MB Used",
+                "110 GB Free",
+                "Audio",
+                "Video",
+                "Photos",
+                "Other"
+              ],
+              "is_charged": false,
+              "dump": "rvud/wake-and-about-about-classic.txt"
+            },
+            "y2": {
+              "title": "iPod",
+              "selected": "5.6 GB Used",
+              "texts": [
+                "iPod",
+                "5.6 GB Used",
+                "90.8 GB Free",
+                "Audio",
+                "Video",
+                "Photos",
+                "Other"
+              ],
+              "is_charged": false,
+              "dump": "rvud/wake-and-about-about-y2.txt"
+            }
+          },
+          "panel_png": "panels/wake-and-about-about.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "right_pane_white_frac": 0.0045,
+            "max_row_white_jump": 0.05,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        },
+        "cfw_info": {
+          "rvud": {
+            "classic": {
+              "title": "Settings",
+              "selected": "About",
+              "texts": [
+                "Real iPod",
+                "110 GB Free",
+                "About",
+                "Off",
+                "Shuffle",
+                "Off",
+                "Repeat",
+                "Main Menu",
+                "Music Menu",
+                "Sorting",
+                "Sound",
+                "Backlight"
+              ],
+              "is_charged": false,
+              "dump": "rvud/wake-and-about-cfw-info-classic.txt"
+            },
+            "y2": {
+              "title": "Extensions",
+              "selected": "163.3 KB Used",
+              "texts": [
+                "Usage",
+                "163.3 KB Used",
+                "Effects",
+                "7 Active",
+                "Media",
+                "13 Active",
+                "System",
+                "7 Active",
+                "Libraries",
+                "1 Active",
+                "Extensions",
+                "Extensions"
+              ],
+              "is_charged": false,
+              "dump": "rvud/wake-and-about-cfw-info-y2.txt"
+            }
+          },
+          "panel_png": "panels/wake-and-about-cfw-info.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "right_pane_white_frac": 0.0038,
+            "max_row_white_jump": 0.1227,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        },
+        "usb_debug": {
+          "rvud": {
+            "classic": {
+              "title": "iPod",
+              "selected": "Music",
+              "texts": [
+                "No Music",
+                "Music",
+                "Videos",
+                "Photos",
+                "Podcasts",
+                "Extras",
+                "Settings",
+                "iPod"
+              ],
+              "is_charged": false,
+              "dump": "rvud/wake-and-about-usb-debug-classic.txt"
+            },
+            "y2": {
+              "title": "Reset Settings",
+              "selected": "",
+              "texts": [
+                "Do you want to reset your iPod?",
+                "This will reset all your settings. Your synced content will not be modified.",
+                "Reset Settings"
+              ],
+              "is_charged": false,
+              "dump": "rvud/wake-and-about-usb-debug-y2.txt"
+            }
+          },
+          "panel_png": "panels/wake-and-about-usb-debug.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "right_pane_white_frac": 0.7154,
+            "max_row_white_jump": 0.8818,
+            "white_backplane_flash": true,
+            "horizontal_tear_suspect": true
+          }
+        }
+      },
+      "found": {
+        "settings": {
+          "classic": true,
+          "y2": true
+        },
+        "about": {
+          "classic": true,
+          "y2": true
+        },
+        "cfw_info": {
+          "classic": false,
+          "y2": true
+        },
+        "usb_debug": {
+          "classic": false,
+          "y2": true
+        }
+      }
+    },
+    "menu-transitions": {
+      "status": "observed",
+      "checkpoints": {
+        "music": {
+          "rvud": {
+            "classic": {
+              "title": "Music",
+              "selected": "Genres",
+              "texts": [
+                "No Genres",
+                "Cover Grid",
+                "Genius Mixes",
+                "Playlists",
+                "Artists",
+                "Album Artists",
+                "Albums",
+                "Compilations",
+                "Songs",
+                "Genres",
+                "Music"
+              ],
+              "is_charged": false,
+              "dump": "rvud/menu-transitions-music-classic.txt"
+            },
+            "y2": {
+              "title": "Music",
+              "selected": "Cover Flow",
+              "texts": [
+                "No Music",
+                "Cover Flow",
+                "Cover Grid",
+                "Genius Mixes",
+                "Playlists",
+                "Artists",
+                "Album Artists",
+                "Albums",
+                "Compilations",
+                "Songs",
+                "Music"
+              ],
+              "is_charged": false,
+              "dump": "rvud/menu-transitions-music-y2.txt"
+            }
+          },
+          "panel_png": "panels/menu-transitions-music.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "right_pane_white_frac": 0.0182,
+            "max_row_white_jump": 0.0727,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        },
+        "artists": {
+          "rvud": {
+            "classic": {
+              "title": "Music",
+              "selected": "Artists",
+              "texts": [
+                "No Artists",
+                "Cover Grid",
+                "Genius Mixes",
+                "Playlists",
+                "Artists",
+                "Album Artists",
+                "Albums",
+                "Compilations",
+                "Songs",
+                "Genres",
+                "Music"
+              ],
+              "is_charged": false,
+              "dump": "rvud/menu-transitions-artists-classic.txt"
+            },
+            "y2": {
+              "title": "Music",
+              "selected": "Albums",
+              "texts": [
+                "No Albums",
+                "Cover Flow",
+                "Cover Grid",
+                "Genius Mixes",
+                "Playlists",
+                "Artists",
+                "Album Artists",
+                "Albums",
+                "Compilations",
+                "Songs",
+                "Music"
+              ],
+              "is_charged": false,
+              "dump": "rvud/menu-transitions-artists-y2.txt"
+            }
+          },
+          "panel_png": "panels/menu-transitions-artists.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "right_pane_white_frac": 0.0188,
+            "max_row_white_jump": 0.0682,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        },
+        "extras": {
+          "rvud": {
+            "classic": {
+              "title": "Settings",
+              "selected": "About",
+              "texts": [
+                "Real iPod",
+                "110 GB Free",
+                "About",
+                "Off",
+                "Shuffle",
+                "Off",
+                "Repeat",
+                "Main Menu",
+                "Music Menu",
+                "Sorting",
+                "Sound",
+                "Backlight"
+              ],
+              "is_charged": false,
+              "dump": "rvud/menu-transitions-extras-classic.txt"
+            },
+            "y2": {
+              "title": "iPod",
+              "selected": "Podcasts",
+              "texts": [
+                "No Podcasts",
+                "Music",
+                "Videos",
+                "Photos",
+                "Podcasts",
+                "Extras",
+                "Settings",
+                "iPod"
+              ],
+              "is_charged": false,
+              "dump": "rvud/menu-transitions-extras-y2.txt"
+            }
+          },
+          "panel_png": "panels/menu-transitions-extras.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "right_pane_white_frac": 0.0153,
+            "max_row_white_jump": 0.1045,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        },
+        "clock": {
+          "rvud": {
+            "classic": {
+              "title": "Settings",
+              "selected": "About",
+              "texts": [
+                "Real iPod",
+                "110 GB Free",
+                "About",
+                "Off",
+                "Shuffle",
+                "Off",
+                "Repeat",
+                "Main Menu",
+                "Music Menu",
+                "Sorting",
+                "Sound",
+                "Backlight"
+              ],
+              "is_charged": false,
+              "dump": "rvud/menu-transitions-clock-classic.txt"
+            },
+            "y2": {
+              "title": "iPod",
+              "selected": "Music",
+              "texts": [
+                "No Music",
+                "Music",
+                "Videos",
+                "Photos",
+                "Podcasts",
+                "Extras",
+                "Settings",
+                "iPod"
+              ],
+              "is_charged": false,
+              "dump": "rvud/menu-transitions-clock-y2.txt"
+            }
+          },
+          "panel_png": "panels/menu-transitions-clock.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "right_pane_white_frac": 0.0182,
+            "max_row_white_jump": 0.0727,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        }
+      },
+      "found": {
+        "artists": {
+          "classic": true,
+          "y2": true
+        },
+        "clock": {
+          "classic": false,
+          "y2": false
+        }
+      }
+    },
+    "list-scroll": {
+      "status": "observed",
+      "checkpoints": {
+        "down": {
+          "rvud": {
+            "classic": {
+              "title": "Settings",
+              "selected": "Reset Settings",
+              "texts": [
+                "Real iPod",
+                "110 GB Free",
+                "Speaker",
+                "Clicker",
+                "Date & Time",
+                "Last",
+                "Sort By",
+                "Language",
+                "Legal",
+                "CFW Info",
+                "Extensions",
+                "USB Debug"
+              ],
+              "is_charged": false,
+              "dump": "rvud/list-scroll-down-classic.txt"
+            },
+            "y2": {
+              "title": "Settings",
+              "selected": "Reset Settings",
+              "texts": [
+                "Reset Settings",
+                "Reset All Settings",
+                "Speaker",
+                "Clicker",
+                "Date & Time",
+                "First",
+                "Sort By",
+                "Language",
+                "Legal",
+                "CFW Info",
+                "Extensions",
+                "USB Debug"
+              ],
+              "is_charged": false,
+              "dump": "rvud/list-scroll-down-y2.txt"
+            }
+          },
+          "panel_png": "panels/list-scroll-down.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "right_pane_white_frac": 0.0056,
+            "max_row_white_jump": 0.1409,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        },
+        "up": {
+          "rvud": {
+            "classic": {
+              "title": "Settings",
+              "selected": "About",
+              "texts": [
+                "Reset Settings",
+                "Reset All Settings",
+                "About",
+                "Off",
+                "Shuffle",
+                "Off",
+                "Repeat",
+                "Main Menu",
+                "Music Menu",
+                "Sorting",
+                "Sound",
+                "Backlight"
+              ],
+              "is_charged": false,
+              "dump": "rvud/list-scroll-up-classic.txt"
+            },
+            "y2": {
+              "title": "Settings",
+              "selected": "Main Menu",
+              "texts": [
+                "Main Menu",
+                "Customize Main Menu",
+                "Main Menu",
+                "Music Menu",
+                "Sorting",
+                "Sound",
+                "Backlight",
+                "Brightness",
+                "Off",
+                "Night Shift",
+                "Audiobooks",
+                "Playback Log"
+              ],
+              "is_charged": false,
+              "dump": "rvud/list-scroll-up-y2.txt"
+            }
+          },
+          "panel_png": "panels/list-scroll-up.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "right_pane_white_frac": 0.0041,
+            "max_row_white_jump": 0.0955,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        }
+      }
+    },
+    "cover-flow": {
+      "status": "not-observed",
+      "checkpoints": {},
+      "reason": "No Music on at least one unit for Cover Flow carousel"
+    },
+    "music-eq-sfx": {
+      "status": "observed",
+      "checkpoints": {
+        "now_playing": {
+          "rvud": {
+            "classic": {
+              "title": "Music",
+              "selected": "Genres",
+              "texts": [
+                "No Genres",
+                "Cover Grid",
+                "Genius Mixes",
+                "Playlists",
+                "Artists",
+                "Album Artists",
+                "Albums",
+                "Compilations",
+                "Songs",
+                "Genres",
+                "Music"
+              ],
+              "is_charged": false,
+              "dump": "rvud/music-eq-sfx-now-playing-classic.txt"
+            },
+            "y2": {
+              "title": "Music",
+              "selected": "Composers",
+              "texts": [
+                "No Composers",
+                "Genius Mixes",
+                "Playlists",
+                "Artists",
+                "Album Artists",
+                "Albums",
+                "Compilations",
+                "Songs",
+                "Genres",
+                "Composers",
+                "Music"
+              ],
+              "is_charged": false,
+              "dump": "rvud/music-eq-sfx-now-playing-y2.txt"
+            }
+          },
+          "panel_png": "panels/music-eq-sfx-now-playing.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "right_pane_white_frac": 0.0197,
+            "max_row_white_jump": 0.1227,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        },
+        "clicker": {
+          "rvud": {
+            "classic": {
+              "title": "Settings",
+              "selected": "",
+              "texts": [
+                "Backlight",
+                "30 Seconds",
+                "Settings"
+              ],
+              "is_charged": false,
+              "dump": "rvud/music-eq-sfx-clicker-classic.txt"
+            },
+            "y2": {
+              "title": "CFW Info",
+              "selected": "",
+              "texts": [
+                "CFW Info",
+                "RepriseOS 0.5.5",
+                "Custom firmware for iPod.",
+                "Build: e214ffbc",
+                "Project:\nhttps://github.com/lgreitis/osos-lab",
+                "Report issues:\nhttps://github.com/lgreitis/osos-lab/issues",
+                "Back up your data before installing or updating.",
+                "Provided \"as is\", without warranty of any kind."
+              ],
+              "is_charged": false,
+              "dump": "rvud/music-eq-sfx-clicker-y2.txt"
+            }
+          },
+          "panel_png": "panels/music-eq-sfx-clicker.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "right_pane_white_frac": 0.9372,
+            "max_row_white_jump": 0.4864,
+            "white_backplane_flash": true,
+            "horizontal_tear_suspect": false
+          }
+        }
+      },
+      "audio_mic_check": {
+        "rc": 2,
+        "out_dir": "audio-music-eq-sfx",
+        "stdout": "audio-mic-check  -\ncapture      /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/2026-12-15-m3m4-round1/audio-music-eq-sfx/capture.wav (15.0 s)\noutput level 15% (re-applied every second while recording)\nlevel        RMS -69.4 dBFS, peak -54.3 dBFS\nflatness     0.542 (1.0 is white noise, music is far below)\ncrest        31.5 (music peaks in a few bands, hiss does not)\nbands        low 100-400 Hz -75.3 dBFS, high 4-10 kHz -87.8 dBFS\nclipping     0.000% of samples at full scale\ndropouts     0 over 15.0 s, longest 0 ms\nroom floor   quiet enough\nverdict      silence"
+      },
+      "found": {
+        "has_songs": {
+          "classic": true,
+          "y2": true
+        },
+        "eq": {
+          "classic": false,
+          "y2": false
+        },
+        "clicker": {
+          "classic": false,
+          "y2": true
+        }
+      }
+    },
+    "video-playback": {
+      "status": "observed",
+      "checkpoints": {
+        "playing": {
+          "rvud": {
+            "classic": {
+              "title": "All Photos",
+              "selected": "",
+              "texts": [
+                "153 Photos",
+                "November 6, 2026",
+                "All Photos"
+              ],
+              "is_charged": false,
+              "dump": "rvud/video-playback-playing-classic.txt"
+            },
+            "y2": {
+              "title": "Music",
+              "selected": "Composers",
+              "texts": [
+                "No Composers",
+                "Genius Mixes",
+                "Playlists",
+                "Artists",
+                "Album Artists",
+                "Albums",
+                "Compilations",
+                "Songs",
+                "Genres",
+                "Composers",
+                "Music"
+              ],
+              "is_charged": false,
+              "dump": "rvud/video-playback-playing-y2.txt"
+            }
+          },
+          "panel_png": "panels/video-playback-playing.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "right_pane_white_frac": 0.0197,
+            "max_row_white_jump": 0.1227,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        }
+      }
+    },
+    "photos-slideshow": {
+      "status": "not-observed",
+      "checkpoints": {
+        "photos": {
+          "rvud": {
+            "classic": {
+              "title": "Photos",
+              "selected": "All Photos",
+              "texts": [
+                "All Photos",
+                "Settings",
+                "Photos"
+              ],
+              "is_charged": false,
+              "dump": "rvud/photos-slideshow-empty-classic.txt"
+            },
+            "y2": {
+              "title": "Extras",
+              "selected": "Clocks",
+              "texts": [
+                "Nov 11 2053",
+                "Clocks",
+                "Calendars",
+                "Contacts",
+                "Alarms",
+                "Games",
+                "Apps",
+                "Notes",
+                "Screen Lock",
+                "Stopwatch",
+                "Extras"
+              ],
+              "is_charged": false,
+              "dump": "rvud/photos-slideshow-empty-y2.txt"
+            }
+          },
+          "panel_png": "panels/photos-slideshow-empty.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "right_pane_white_frac": 0.0107,
+            "max_row_white_jump": 0.1091,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        }
+      },
+      "reason": "Photos empty on at least one device: {'classic': False, 'y2': True}"
+    },
+    "gameplay": {
+      "status": "not-observed",
+      "checkpoints": {
+        "games": {
+          "rvud": {
+            "classic": {
+              "title": "iPod",
+              "selected": "Music",
+              "texts": [
+                "No Music",
+                "Music",
+                "Videos",
+                "Photos",
+                "Podcasts",
+                "Extras",
+                "Settings",
+                "iPod"
+              ],
+              "is_charged": false,
+              "dump": "rvud/gameplay-empty-classic.txt"
+            },
+            "y2": {
+              "title": "Settings",
+              "selected": "Audiobooks",
+              "texts": [
+                "Audiobooks",
+                "Normal Playback",
+                "Audiobooks",
+                "Playback Log",
+                "Speaker",
+                "Clicker",
+                "Date & Time",
+                "Last",
+                "Sort By",
+                "Language",
+                "Legal",
+                "CFW Info"
+              ],
+              "is_charged": false,
+              "dump": "rvud/gameplay-empty-y2.txt"
+            }
+          },
+          "panel_png": "panels/gameplay-empty.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "right_pane_white_frac": 0.5509,
+            "max_row_white_jump": 0.9182,
+            "white_backplane_flash": true,
+            "horizontal_tear_suspect": true
+          }
+        }
+      },
+      "reason": "Extras > Games missing/empty on at least one device: {'classic': False, 'y2': False}"
+    },
+    "status-transitions": {
+      "status": "observed",
+      "checkpoints": {
+        "awake_home": {
+          "rvud": {
+            "classic": {
+              "title": "iPod",
+              "selected": "Music",
+              "texts": [
+                "No Music",
+                "Music",
+                "Videos",
+                "Photos",
+                "Podcasts",
+                "Extras",
+                "Settings",
+                "iPod"
+              ],
+              "is_charged": false,
+              "dump": "rvud/status-transitions-awake-home-classic.txt"
+            },
+            "y2": {
+              "title": "iPod",
+              "selected": "Settings",
+              "texts": [
+                "iPod",
+                "90.8 GB Free",
+                "Music",
+                "Videos",
+                "Photos",
+                "Podcasts",
+                "Extras",
+                "Settings",
+                "iPod"
+              ],
+              "is_charged": false,
+              "dump": "rvud/status-transitions-awake-home-y2.txt"
+            }
+          },
+          "panel_png": "panels/status-transitions-awake-home.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "right_pane_white_frac": 0.0407,
+            "max_row_white_jump": 0.1273,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        }
+      },
+      "clocks": {
+        "classic": 3900619935,
+        "y2": 334128228
+      }
+    }
+  },
+  "video_metrics": [
+    {
+      "classic": {
+        "frames": 80,
+        "noise_floor_mad": 1.67,
+        "peak_mad": 5.32,
+        "active_changing_frames": 6,
+        "input_to_change_frames": 18,
+        "input_to_change_ms": 600.0,
+        "transition_frames": 47,
+        "transition_ms": 1566.7,
+        "active_fps": 3.8,
+        "white_flash_events": 0,
+        "mean_right_luma": 143.7
+      },
+      "y2": {
+        "frames": 80,
+        "noise_floor_mad": 0.32,
+        "peak_mad": 2.28,
+        "active_changing_frames": 1,
+        "input_to_change_frames": 54,
+        "input_to_change_ms": 1800.0,
+        "transition_frames": 1,
+        "transition_ms": 33.3,
+        "active_fps": 30.0,
+        "white_flash_events": 0,
+        "mean_right_luma": 223.4
+      },
+      "scenario": "wake-and-about",
+      "strip": "strips/wake-and-about-strip.png"
+    },
+    {
+      "classic": {
+        "frames": 70,
+        "noise_floor_mad": 1.68,
+        "peak_mad": 5.01,
+        "active_changing_frames": 4,
+        "input_to_change_frames": 10,
+        "input_to_change_ms": 333.3,
+        "transition_frames": 49,
+        "transition_ms": 1633.3,
+        "active_fps": 2.4,
+        "white_flash_events": 0,
+        "mean_right_luma": 143.1
+      },
+      "y2": {
+        "frames": 70,
+        "noise_floor_mad": 0.35,
+        "peak_mad": 16.35,
+        "active_changing_frames": 2,
+        "input_to_change_frames": 2,
+        "input_to_change_ms": 66.7,
+        "transition_frames": 17,
+        "transition_ms": 566.7,
+        "active_fps": 3.5,
+        "white_flash_events": 0,
+        "mean_right_luma": 230.5
+      },
+      "scenario": "menu-transitions",
+      "strip": "strips/menu-transitions-strip.png"
+    },
+    {
+      "classic": {
+        "frames": 70,
+        "noise_floor_mad": 1.66,
+        "peak_mad": 5.08,
+        "active_changing_frames": 2,
+        "input_to_change_frames": 12,
+        "input_to_change_ms": 400.0,
+        "transition_frames": 3,
+        "transition_ms": 100.0,
+        "active_fps": 20.0,
+        "white_flash_events": 0,
+        "mean_right_luma": 144.6
+      },
+      "y2": {
+        "frames": 70,
+        "noise_floor_mad": 0.33,
+        "peak_mad": 14.91,
+        "active_changing_frames": 4,
+        "input_to_change_frames": 2,
+        "input_to_change_ms": 66.7,
+        "transition_frames": 11,
+        "transition_ms": 366.7,
+        "active_fps": 10.9,
+        "white_flash_events": 0,
+        "mean_right_luma": 229.3
+      },
+      "scenario": "menu-transitions-extras",
+      "strip": "strips/menu-transitions-extras-strip.png"
+    },
+    {
+      "classic": {
+        "frames": 90,
+        "noise_floor_mad": 1.53,
+        "peak_mad": 6.11,
+        "active_changing_frames": 8,
+        "input_to_change_frames": 9,
+        "input_to_change_ms": 300.0,
+        "transition_frames": 67,
+        "transition_ms": 2233.3,
+        "active_fps": 3.6,
+        "white_flash_events": 0,
+        "mean_right_luma": 140.8
+      },
+      "y2": {
+        "frames": 90,
+        "noise_floor_mad": 0.82,
+        "peak_mad": 15.88,
+        "active_changing_frames": 7,
+        "input_to_change_frames": 4,
+        "input_to_change_ms": 133.3,
+        "transition_frames": 74,
+        "transition_ms": 2466.7,
+        "active_fps": 2.8,
+        "white_flash_events": 0,
+        "mean_right_luma": 213.2
+      },
+      "scenario": "list-scroll",
+      "strip": "strips/list-scroll-strip.png"
+    },
+    {
+      "classic": {
+        "frames": 39,
+        "noise_floor_mad": 1.34,
+        "peak_mad": 3.04,
+        "active_changing_frames": 1,
+        "input_to_change_frames": 15,
+        "input_to_change_ms": 500.0,
+        "transition_frames": 1,
+        "transition_ms": 33.3,
+        "active_fps": 30.0,
+        "white_flash_events": 0,
+        "mean_right_luma": 143.6
+      },
+      "y2": {
+        "frames": 39,
+        "noise_floor_mad": 0.37,
+        "peak_mad": 17.68,
+        "active_changing_frames": 4,
+        "input_to_change_frames": 5,
+        "input_to_change_ms": 166.7,
+        "transition_frames": 11,
+        "transition_ms": 366.7,
+        "active_fps": 10.9,
+        "white_flash_events": 0,
+        "mean_right_luma": 229.6
+      },
+      "scenario": "cover-flow",
+      "strip": "strips/cover-flow-strip.png"
+    },
+    {
+      "classic": {
+        "frames": 100,
+        "noise_floor_mad": 1.33,
+        "peak_mad": 4.57,
+        "active_changing_frames": 6,
+        "input_to_change_frames": 22,
+        "input_to_change_ms": 733.3,
+        "transition_frames": 69,
+        "transition_ms": 2300.0,
+        "active_fps": 2.6,
+        "white_flash_events": 0,
+        "mean_right_luma": 143.3
+      },
+      "y2": {
+        "frames": 100,
+        "noise_floor_mad": 0.29,
+        "peak_mad": 0.43,
+        "active_changing_frames": 0,
+        "input_to_change_frames": null,
+        "input_to_change_ms": null,
+        "transition_frames": 0,
+        "transition_ms": null,
+        "active_fps": 0.0,
+        "white_flash_events": 0,
+        "mean_right_luma": 221.3
+      },
+      "scenario": "music-eq-sfx",
+      "strip": "strips/music-eq-sfx-strip.png"
+    },
+    {
+      "classic": {
+        "frames": 69,
+        "noise_floor_mad": 2.14,
+        "peak_mad": 3.46,
+        "active_changing_frames": 0,
+        "input_to_change_frames": null,
+        "input_to_change_ms": null,
+        "transition_frames": 0,
+        "transition_ms": null,
+        "active_fps": 0.0,
+        "white_flash_events": 0,
+        "mean_right_luma": 62.0
+      },
+      "y2": {
+        "frames": 69,
+        "noise_floor_mad": 0.72,
+        "peak_mad": 15.24,
+        "active_changing_frames": 4,
+        "input_to_change_frames": 0,
+        "input_to_change_ms": 0.0,
+        "transition_frames": 12,
+        "transition_ms": 400.0,
+        "active_fps": 10.0,
+        "white_flash_events": 0,
+        "mean_right_luma": 224.9
+      },
+      "scenario": "video-playback",
+      "strip": "strips/video-playback-strip.png"
+    }
+  ],
+  "y2_diag_before": {
+    "last_st": "st pc=22003b70 cpsr=60000013 traps=22817 guest=77448827 interp=104 jit=77448723 blocks=1408941/123221/237/0/6 p0=0 thumb=0 exec=0 stop=0 irq=40126 sleep=20350 gt=34020ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=0 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0a071698 frgo=1 ata=1293/466 blr=06/00 usb=7520/2954 audio 5124 KB (0 KB lost, gap 26 ms)",
+    "last_time": "time: handlers 592 (1941 ms, of it asleep 1118 ms, COP 0 ms, caught up 110 ms) jit: step 104 read 644090 write 199868 link 100282 validate 0 priv 351974 stepcls 86/0/0/18 cop 0 at 00000000 (asleep) native 0 presents 2",
+    "presents": 2,
+    "emulator": [
+      "present: frames=600 gpu=0 avg_latency_us=13393 avg_cpu_us=5680",
+      "present: frames=720 gpu=0 avg_latency_us=13424 avg_cpu_us=5696",
+      "present: totals frames=790 gpu=0 avg_latency_us=13361 avg_cpu_us=5716",
+      "panel: 480x360 stride 1920 bpp 32",
+      "gpu: CPU scaler default; PODIUM_GPU=1 selects the Lima presenter",
+      "present: totals frames=4 gpu=0 avg_latency_us=19780 avg_cpu_us=5966",
+      "panel: 480x360 stride 1920 bpp 32",
+      "gpu: CPU scaler default; PODIUM_GPU=1 selects the Lima presenter",
+      "panel: 480x360 stride 1920 bpp 32",
+      "gpu: CPU scaler default; PODIUM_GPU=1 selects the Lima presenter"
+    ]
+  },
+  "y2_diag_after": {
+    "last_st": "",
+    "last_time": "",
+    "presents": null,
+    "emulator": [
+      "gpu: CPU scaler default; PODIUM_GPU=1 selects the Lima presenter",
+      "present: frames=120 gpu=0 avg_latency_us=13883 avg_cpu_us=5854",
+      "present: frames=240 gpu=0 avg_latency_us=13613 avg_cpu_us=5888",
+      "present: frames=360 gpu=0 avg_latency_us=13630 avg_cpu_us=5880",
+      "present: frames=480 gpu=0 avg_latency_us=13541 avg_cpu_us=5921",
+      "present: frames=600 gpu=0 avg_latency_us=13485 avg_cpu_us=5936",
+      "present: frames=720 gpu=0 avg_latency_us=13563 avg_cpu_us=5917",
+      "present: frames=840 gpu=0 avg_latency_us=13597 avg_cpu_us=5908",
+      "present: frames=960 gpu=0 avg_latency_us=13515 avg_cpu_us=5895",
+      "present: frames=1080 gpu=0 avg_latency_us=13508 avg_cpu_us=5884"
+    ]
+  }
+}

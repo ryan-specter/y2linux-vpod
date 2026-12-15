@@ -8,6 +8,10 @@
 #include "radio.h"
 #include <stddef.h>
 
+/* The host's answer, as one buffer instead of one per call: a reply is 8 KiB
+ * for a track list, and the guest's extension stack is small. */
+static char reply[8192];
+
 static int str_eq(const char *a, const char *b)
 {
     uint32_t i = 0;
@@ -55,7 +59,7 @@ void ytm_init(struct ytm_model *m)
 
 void ytm_refresh_account(struct ytm_model *m)
 {
-    char reply[256], f0[24], f1[8], f2[64];
+    char f0[24], f1[8], f2[64];
 
     int res = radio_call(RADIO_OP_YTM_STATE, NULL, reply, sizeof reply);
 
@@ -80,7 +84,7 @@ void ytm_refresh_account(struct ytm_model *m)
 
 void ytm_auth_begin(struct ytm_model *m)
 {
-    char reply[512], f0[24], f1[24], f2[96];
+    char f0[24], f1[24], f2[96];
 
     m->code[0] = 0;
     radio_copy(m->verify_url, sizeof m->verify_url, "google.com/device");
@@ -107,7 +111,7 @@ void ytm_auth_begin(struct ytm_model *m)
 
 void ytm_auth_poll(struct ytm_model *m)
 {
-    char reply[256], f0[24], f1[64], f2[32];
+    char f0[24], f1[64], f2[32];
 
     int res = radio_call(RADIO_OP_YTM_AUTH_POLL, NULL, reply, sizeof reply);
 
@@ -135,8 +139,6 @@ void ytm_auth_poll(struct ytm_model *m)
 
 void ytm_logout(struct ytm_model *m)
 {
-    char reply[128];
-
     int res = radio_call(RADIO_OP_YTM_LOGOUT, NULL, reply, sizeof reply);
 
     if (res < 0) {
@@ -176,8 +178,6 @@ static void read_tracks(struct ytm_model *m, const char *reply)
 
 void ytm_search(struct ytm_model *m, const char *query)
 {
-    char reply[8192];
-
     int res = radio_call(RADIO_OP_YTM_SEARCH, query, reply, sizeof reply);
 
     if (res < 0) {
@@ -198,8 +198,6 @@ void ytm_search(struct ytm_model *m, const char *query)
 
 void ytm_load_liked(struct ytm_model *m)
 {
-    char reply[8192];
-
     int res = radio_call(RADIO_OP_YTM_LIKED, NULL, reply, sizeof reply);
 
     if (res < 0) {
@@ -220,7 +218,6 @@ void ytm_load_liked(struct ytm_model *m)
 
 void ytm_load_playlists(struct ytm_model *m)
 {
-    char reply[4096];
     uint32_t i, n;
 
     int res = radio_call(RADIO_OP_YTM_PLAYLISTS, NULL, reply, sizeof reply);
@@ -259,8 +256,6 @@ void ytm_load_playlists(struct ytm_model *m)
 
 void ytm_load_playlist(struct ytm_model *m, const char *id)
 {
-    char reply[8192];
-
     int res = radio_call(RADIO_OP_YTM_PLAYLIST, id, reply, sizeof reply);
 
     if (res < 0) {
@@ -281,7 +276,7 @@ void ytm_load_playlist(struct ytm_model *m, const char *id)
 
 int ytm_download(struct ytm_model *m, const struct ytm_item *item)
 {
-    char reply[128], req[280];
+    char req[280];
 
     /* The host needs the title and artist for the file name and tags; an id
      * alone would name every download after the video id. */

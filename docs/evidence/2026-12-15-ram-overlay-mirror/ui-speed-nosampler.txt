@@ -1,0 +1,56 @@
+==LATENCY
+key: present 105 ms after the key
+key: present 92 ms after the key
+key: present 147 ms after the key
+key: present 196 ms after the key
+key: present 103 ms after the key
+key: present 102 ms after the key
+key: present 143 ms after the key
+key: present 105 ms after the key
+key: present 112 ms after the key
+key: present 180 ms after the key
+key: present 19 ms after the key
+key: present 112 ms after the key
+key: present 137 ms after the key
+key: present 114 ms after the key
+key: present 131 ms after the key
+key: present 154 ms after the key
+==BUTTONS
+key: present 239 ms after the key
+key: present 315 ms after the key
+key: present 221 ms after the key
+key: present 300 ms after the key
+key: present 246 ms after the key
+key: present 307 ms after the key
+==SCROLL u0=52478.08 u1=52479.78 p0=659 p1=687 g0=808378 g1=812379
+==SCROLL_KEYS
+key: present 192 ms after the key
+key: present 35 ms after the key
+key: present 28 ms after the key
+key: present 44 ms after the key
+key: present 19 ms after the key
+key: present 37 ms after the key
+key: present 20 ms after the key
+key: present 28 ms after the key
+key: present 35 ms after the key
+key: present 19 ms after the key
+key: present 21 ms after the key
+key: present 44 ms after the key
+key: present 26 ms after the key
+key: present 2 ms after the key
+key: present 20 ms after the key
+key: present 44 ms after the key
+key: present 11 ms after the key
+key: present 28 ms after the key
+key: present 3 ms after the key
+key: present 71 ms after the key
+key: present 35 ms after the key
+key: present 11 ms after the key
+key: present 53 ms after the key
+key: present 44 ms after the key
+key: present 27 ms after the key
+key: present 44 ms after the key
+==EMU
+present: totals frames=174 gpu=0 avg_latency_us=13943 avg_cpu_us=6451
+==HANDLERS
+time: handlers 1642 (1883 ms, of it asleep 866 ms, COP 0 ms, caught up 187 ms) jit: step 10542 read 12289921 write 2696657 link 745840 validate 0 priv 5462172 stepcls 230/0/0/10312 cop 0 at 00000000 (asleep) native 0 presents 687

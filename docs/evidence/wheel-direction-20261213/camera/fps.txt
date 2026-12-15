@@ -1,0 +1,1 @@
+camera: 3602 frames over 120.000000s = 30.02 fps; first frame /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/wheel-direction-20261213/camera/cam-000000.jpg at 1797174733

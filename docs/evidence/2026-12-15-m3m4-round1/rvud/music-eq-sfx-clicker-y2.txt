@@ -1,0 +1,13 @@
+# y2 (000A27DEADBEEF01) bus=1 addr=4
+(  6,  2)..(273, 20) col=0x000000 vt=0x089af07c CFW Info
+(  8, 35)..(312, 50) col=0x474747 vt=0x089af07c RepriseOS 0.5.5
+(  8, 62)..(312, 77) col=0x474747 vt=0x089af07c Custom firmware for iPod.
+(  8, 89)..(312,104) col=0x474747 vt=0x089af07c Build: e214ffbc
+(  8,116)..(312,146) col=0x474747 vt=0x089af07c Project:
+https://github.com/lgreitis/osos-lab
+(  8,158)..(312,188) col=0x474747 vt=0x089af07c Report issues:
+https://github.com/lgreitis/osos-lab/issues
+(  8,200)..(312,215) col=0x474747 vt=0x089af07c Back up your data before installing or updating.
+(  8,227)..(312,240) col=0x474747 vt=0x089af07c Provided "as is", without warranty of any kind.
+
+DISP[0..63]: 00000001 00000001 41118149 000f0f0f 00000000 00000000 00000000 00000000 00000001 ffffffff 00000100 00a00140 00000000 014000f0 09bb9548 09bae5b8

@@ -1,0 +1,40 @@
+   Device Identifier:         disk7
+   Device Node:               /dev/disk7
+   Whole:                     Yes
+   Part of Whole:             disk7
+   Device / Media Name:       iPod
+
+   Volume Name:               IPOD
+   Mounted:                   Yes
+   Mount Point:               /Volumes/IPOD
+
+   Content (IOContent):       None
+   File System Personality:   MS-DOS FAT32
+   Type (Bundle):             msdos
+   Name (User Visible):       MS-DOS (FAT32)
+
+   OS Can Be Installed:       No
+   Media Type:                iPod
+   Protocol:                  USB
+   SMART Status:              Not Supported
+   Volume UUID:               FEA7E7E3-1A4F-364B-9B1F-61B702341265
+
+   Disk Size:                 103.6 GB (103577288704 Bytes) (exactly 202299392 512-Byte-Units)
+   Device Block Size:         4096 Bytes
+
+   Volume Total Space:        103.6 GB (103551991808 Bytes) (exactly 202249984 512-Byte-Units)
+   Volume Used Space:         6.0 GB (6026625024 Bytes) (exactly 11770752 512-Byte-Units) (5.8%)
+   Volume Free Space:         97.5 GB (97525366784 Bytes) (exactly 190479232 512-Byte-Units) (94.2%)
+   Allocation Block Size:     32768 Bytes
+
+   Media OS Use Only:         No
+   Media Read-Only:           No
+   Volume Read-Only:          No
+
+   Device Location:           External
+   Removable Media:           Removable
+   Media Removal:             Software-Activated
+
+   Solid State:               Info not available
+   Virtual:                   No
+

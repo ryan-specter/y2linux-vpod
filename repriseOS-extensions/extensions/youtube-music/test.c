@@ -21,6 +21,12 @@ struct test_block {
     uint32_t ticket;
 };
 
+int radio_menu_trap(uint32_t page)
+{
+    (void)page;
+    return 0;
+}
+
 int radio_trap(uintptr_t addr)
 {
     struct test_block *b = (struct test_block *)addr;

@@ -6355,7 +6355,9 @@ void s5l8702_disk_write(uint64_t lba, uint32_t n, const void *buf)
  * the default only keeps the string descriptor well formed. */
 const char *s5l8702_serial(void)
 {
-    const char *s = getenv("VPOD_SERIAL");
+    const char *s = getenv("PODIUM_SERIAL");
+    if (s && *s) return s;
+    s = getenv("VPOD_SERIAL");
 
     return (s && *s) ? s : "000000000000";
 }
@@ -6364,7 +6366,9 @@ const char *s5l8702_serial(void)
  * there. Like the serial it is stored identity, supplied through VPOD_GUID. */
 const char *s5l8702_guid(void)
 {
-    const char *s = getenv("VPOD_GUID");
+    const char *s = getenv("PODIUM_GUID");
+    if (s && *s) return s;
+    s = getenv("VPOD_GUID");
 
     return (s && *s) ? s : "0000000000000000";
 }

@@ -70,6 +70,8 @@ Rules:
 - A static read is not an execution; say which you did.
 - If REA is unavailable, continue with source/traces and mark the binary claim
   **UNKNOWN**. Never guess an offset.
+- **Always-On REA ("measure twice, cut once"):** Do not skip binary/source inspection on follow-up prompts — every hardware/firmware fix cites its verified disassembly range, register bit, or runtime trace before editing.
+- **Single-Repo & Clean-Push Rule:** Only deploy to the Y2 from `/Users/ryan/Documents/GitHub/vpod-linux` (never from `y2linux-vpod`). Never push `master` directly to public `origin` while commercial binaries exist in `origin/main..HEAD`.
 
 ---
 
@@ -114,6 +116,13 @@ for. The per-area commands and the current gate list are in
 > run the regression row for every firmware that shares the path. If the player,
 > camera, microphone or host is unavailable, the claim is "built, not verified" —
 > never "fixed". Name what you did not check in the same message as what you did.
+>
+> **Every GUI test is a paired test on the real iPod Classic.** Run every vPod
+> UI check on the real Classic at the same time (RVUD lockstep when attached)
+> and capture both units in one Mac camera frame or video. Compare the Classic
+> frames with the vPod frames. If the Classic is not on USB debug, film both
+> together, record what it showed, and label that side `not tested on real
+> hardware`. A vPod-only check is not parity evidence.
 
 ### Definition of done (device-facing)
 
@@ -121,7 +130,10 @@ for. The per-area commands and the current gate list are in
 2. The feature was reached on the player by scripted input from a known screen,
    and each screen was checked from its frame before the next key.
 3. The user-visible result is in a camera frame or a recording, and the counter
-   agrees with it.
+   agrees with it. Pair every terminal observation of the player with one camera
+   frame of the same moment; a panel or framebuffer capture is not a camera
+   frame. Every audio claim carries a microphone recording. If a sensor cannot
+   capture, the claim says `terminal only: <reason>`.
 4. The numbers that decided it (fps, latency, level, response time) are in the
    evidence README with raw samples.
 5. Every firmware on the path still passes its regression row.

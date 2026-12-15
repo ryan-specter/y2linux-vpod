@@ -1,0 +1,57 @@
+==LATENCY
+key: present 122 ms after the key
+key: present 104 ms after the key
+key: present 94 ms after the key
+key: present 146 ms after the key
+key: present 104 ms after the key
+key: present 137 ms after the key
+key: present 188 ms after the key
+key: present 35 ms after the key
+key: present 130 ms after the key
+key: present 153 ms after the key
+key: present 95 ms after the key
+key: present 96 ms after the key
+key: present 150 ms after the key
+key: present 2 ms after the key
+key: present 97 ms after the key
+key: present 148 ms after the key
+==BUTTONS
+key: present 267 ms after the key
+key: present 315 ms after the key
+key: present 252 ms after the key
+key: present 313 ms after the key
+key: present 296 ms after the key
+key: present 298 ms after the key
+==SCROLL u0=52569.06 u1=52570.71 p0=90 p1=108 g0=54026 g1=56027
+==SCROLL_KEYS
+key: present 196 ms after the key
+key: present 44 ms after the key
+key: present 19 ms after the key
+key: present 2 ms after the key
+key: present 36 ms after the key
+key: present 27 ms after the key
+key: present 10 ms after the key
+key: present 18 ms after the key
+key: present 43 ms after the key
+key: present 28 ms after the key
+key: present 44 ms after the key
+key: present 19 ms after the key
+key: present 27 ms after the key
+key: present 11 ms after the key
+key: present 27 ms after the key
+key: present 2 ms after the key
+key: present 35 ms after the key
+key: present 44 ms after the key
+key: present 27 ms after the key
+key: present 28 ms after the key
+key: present 35 ms after the key
+key: present 36 ms after the key
+key: present 44 ms after the key
+key: present 27 ms after the key
+key: present 37 ms after the key
+key: present 10 ms after the key
+key: present 28 ms after the key
+==EMU
+present: totals frames=685 gpu=0 avg_latency_us=13721 avg_cpu_us=5929
+==HANDLERS
+time: handlers 1442 (1927 ms, of it asleep 936 ms, COP 0 ms, caught up 177 ms) jit: step 127 read 928845 write 239669 link 101905 validate 0 priv 507792 stepcls 112/0/0/15 cop 0 at 00000000 (asleep) native 0 presents 108

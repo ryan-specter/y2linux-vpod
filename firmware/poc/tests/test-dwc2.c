@@ -32,6 +32,7 @@
 
 /* --- runner hooks s5l8702.c needs, stubbed for the host --- */
 int g_frame_presented = 0;
+int g_dev_replay = 0;
 static uint64_t g_test_us = 1000000ull;
 static int g_jit_flushes = 0;
 
@@ -49,12 +50,19 @@ uint64_t cpu_guest_time_us(void) { return g_test_us; }
 void cpu_clock_poll(void) {}
 void mach_backlight(int level) { (void)level; }
 void mach_volume(uint32_t l, uint32_t r) { (void)l; (void)r; }
+void mach_click(void) {}
 void mach_request_poweroff(void) {}
 void mach_request_reboot(void) {}
 void mach_key_log_present(void) {}
 /* The front-end report and the audio status line have no consumer here. */
 void frameout_state(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
+void frameout_event(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 void i2s_status(char *buf, int len) { if (len > 0) buf[0] = 0; }
+void i2s_set_route(char route) { (void)route; }
+void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf) {
+    (void)lba; (void)n; (void)buf;
+}
+int usb_bridge_vbus(void) { return 1; }
 uint64_t mach_disk_sectors(void) { return VOL_BYTES / 512ull; }
 void mach_disk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
     memset(buf, 0, n * 512u);
@@ -148,9 +156,10 @@ static void send_cbw(uint32_t tag, int in, uint32_t len, const uint8_t cdb[10]) 
     assert(dwc2_host_bulk_out(0x02, cbw, sizeof cbw));
 }
 
-static void expect_csw(uint32_t tag) {
+static void expect_csw_ex(uint32_t tag, uint8_t want_status, uint32_t want_residue) {
     uint8_t csw[13];
     uint32_t got = 0, n = 0;
+    uint32_t residue;
     while (got < sizeof csw) {
         dwc2_host_bulk_in(0x83, csw + got, (uint32_t)sizeof csw - got, &n);
         assert(n);
@@ -158,16 +167,24 @@ static void expect_csw(uint32_t tag) {
     }
     assert(memcmp(csw, "USBS", 4) == 0);
     assert(memcmp(csw + 4, &tag, 4) == 0);
-    assert(csw[12] == 0);
+    residue = (uint32_t)csw[8] | ((uint32_t)csw[9] << 8) |
+              ((uint32_t)csw[10] << 16) | ((uint32_t)csw[11] << 24);
+    assert(residue == want_residue);
+    assert(csw[12] == want_status);
+}
+
+static void expect_csw(uint32_t tag) {
+    expect_csw_ex(tag, 0, 0);
 }
 
 static uint32_t read_data(uint8_t *buf, uint32_t want) {
     uint32_t got = 0, n;
     while (got < want) {
         dwc2_host_bulk_in(0x83, buf + got, want - got, &n);
-        if (!n)
-            break;
         got += n;
+        /* A short or zero-length bulk-IN packet ends the USB data stage. */
+        if (n < DWC2_PKT_MAX)
+            break;
     }
     return got;
 }
@@ -265,7 +282,7 @@ int main(int argc, char **argv) {
     assert(dwc2_host_configured());
 
     n = dwc2_host_control(0xa1, 0xfe, 0, 0, 1, NULL, 0, buf, 1);
-    assert(n == 1 && buf[0] == 1);              /* one LUN, numbered 0 */
+    assert(n == 1 && buf[0] == 0);              /* max LUN index 0 (one LUN) */
 
     /* --- SCSI over the bulk pair --- */
     {
@@ -325,15 +342,104 @@ int main(int argc, char **argv) {
         {
             const uint8_t bad[10] = { 0x7f };
             send_cbw(0x1006, 1, 0, bad);
+            expect_csw_ex(0x1006, 1, 0);
+        }
+
+        /* CBW/CSW residue edge cases: over-allocated INQUIRY, clamped INQUIRY,
+         * MODE SENSE(6)/(10), out-of-range READ(10), and excess-length WRITE(10). */
+        {
+            uint8_t big_inq[10] = { 0x12, 0, 0, 0, 56, 0 };
+            uint8_t small_inq[10] = { 0x12, 0, 0, 0, 16, 0 };
+            uint8_t ms6[10] = { 0x1a, 0, 0x3f, 0, 192, 0 };
+            uint8_t ms10[10] = { 0x5a, 0, 0x3f, 0, 0, 0, 0, 0, 8, 0 };
+            uint8_t req_sense[10] = { 0x03, 0, 0, 0, 18, 0 };
+            uint8_t oob_read[10] = { 0x28, 0, 0x01, 0x00, 0x00, 0x00, 0, 0, 1, 0 };
+            uint8_t multi_buf[8192];
+
+            send_cbw(0x1007, 1, 56, big_inq);
+            assert(read_data(data, 56) == 36);
+            expect_csw_ex(0x1007, 0, 20);
+
+            send_cbw(0x1008, 1, 16, small_inq);
+            assert(read_data(data, 16) == 16);
+            expect_csw_ex(0x1008, 0, 0);
+
+            send_cbw(0x1009, 1, 192, ms6);
+            assert(read_data(data, 192) == 4);
+            expect_csw_ex(0x1009, 0, 188);
+
+            send_cbw(0x100a, 1, 8, ms10);
+            assert(read_data(data, 8) == 8);
+            expect_csw_ex(0x100a, 0, 0);
+
+            send_cbw(0x100b, 1, 4096, oob_read);
+            assert(read_data(data, 4096) == 0);
+            expect_csw_ex(0x100b, 1, 4096);
+            send_cbw(0x100c, 1, 18, req_sense);
+            assert(read_data(data, 18) == 18);
+            expect_csw_ex(0x100c, 0, 0);
+            assert((data[2] & 0x0fu) == 0x05u && data[12] == 0x21u && data[13] == 0x00u);
+
+            /* WRITE(10) with 1 block in CDB but 8192 in CBW: drains all 8192 B,
+             * writes 4096 B, and reports 4096 B residue. */
+            memset(multi_buf, 0xa5, 4096);
+            memset(multi_buf + 4096, 0x33, 4096);
+            write10[2] = write10[3] = write10[4] = 0;
+            write10[5] = 0x12;
+            write10[8] = 1;
+            send_cbw(0x100d, 0, 8192, write10);
+            assert(dwc2_host_bulk_out(0x02, multi_buf, 8192));
+            expect_csw_ex(0x100d, 0, 4096);
+            assert(g_vol[0x12u * 4096u] == 0xa5);
+
+            /* Multi-block WRITE(10) / READ(10) (2 blocks = 8192 B). */
+            memset(multi_buf, 0x42, sizeof multi_buf);
+            write10[5] = 0x14;
+            write10[8] = 2;
+            send_cbw(0x100e, 0, 8192, write10);
+            assert(dwc2_host_bulk_out(0x02, multi_buf, 8192));
+            expect_csw_ex(0x100e, 0, 0);
+
+            memset(multi_buf, 0, sizeof multi_buf);
+            read10[5] = 0x14;
+            read10[8] = 2;
+            send_cbw(0x100f, 1, 8192, read10);
+            assert(read_data(multi_buf, 8192) == 8192);
+            expect_csw_ex(0x100f, 0, 0);
+            assert(multi_buf[0] == 0x42 && multi_buf[8191] == 0x42);
+
+            /* START STOP UNIT (0x1b LoEj=1, Start=0) host eject and reload. */
             {
-                uint8_t csw[13];
-                uint32_t got = 0, k = 0;
-                while (got < sizeof csw) {
-                    dwc2_host_bulk_in(0x83, csw + got, (uint32_t)sizeof csw - got, &k);
-                    assert(k);
-                    got += k;
-                }
-                assert(csw[12] == 1);
+                const uint8_t ssu_eject[10] = { 0x1b, 0, 0, 0, 0x02, 0 };
+                const uint8_t ssu_load[10]  = { 0x1b, 0, 0, 0, 0x03, 0 };
+
+                assert(usb_classic_ejected() == 0);
+                send_cbw(0x1010, 0, 0, ssu_eject);
+                expect_csw_ex(0x1010, 0, 0);
+                assert(usb_classic_ejected() == 1);
+
+                send_cbw(0x1011, 0, 0, tur);
+                expect_csw_ex(0x1011, 1, 0);
+                send_cbw(0x1012, 1, 18, req_sense);
+                assert(read_data(data, 18) == 18);
+                expect_csw_ex(0x1012, 0, 0);
+                assert((data[2] & 0x0fu) == 0x02u && data[12] == 0x3au && data[13] == 0x00u);
+
+                read10[5] = 0x14;
+                read10[8] = 1;
+                send_cbw(0x1013, 1, 4096, read10);
+                assert(read_data(data, 4096) == 0);
+                expect_csw_ex(0x1013, 1, 4096);
+                send_cbw(0x1014, 1, 18, req_sense);
+                assert(read_data(data, 18) == 18);
+                expect_csw_ex(0x1014, 0, 0);
+                assert((data[2] & 0x0fu) == 0x02u && data[12] == 0x3au && data[13] == 0x00u);
+
+                send_cbw(0x1015, 0, 0, ssu_load);
+                expect_csw_ex(0x1015, 0, 0);
+                assert(usb_classic_ejected() == 0);
+                send_cbw(0x1016, 0, 0, tur);
+                expect_csw_ex(0x1016, 0, 0);
             }
         }
     }
@@ -357,6 +463,8 @@ int main(int argc, char **argv) {
 
         assert(buf != NULL);
         dwc2_reset();
+        assert(dwc2_device_off_bus() == 1);              /* reset leaves SftDiscon set */
+        s5l8702_mem_write(0x38400804u, 4, 0u);           /* DCTL: connect */
         s5l8702_mem_write(0x38400008u, 4, 0x2bu);        /* GAHBCFG: DMAEN */
         s5l8702_mem_write(0x38400b14u, 4, 0x08100000u);  /* DOEPDMA0 */
         s5l8702_mem_write(0x38400b10u, 4, 0x60080040u);  /* DOEPTSIZ0 */
@@ -472,6 +580,52 @@ int main(int argc, char **argv) {
             dwc2_host_bus_reset();
             assert(s5l8702_mem_read(0x38400808u, 4, &v) == 0);
             assert((v & 0x6u) == 0x2u);
+
+            /* GHWCFG3: 10-bit PktCnt (1023) and 19-bit XferSize (524287). */
+            assert(s5l8702_mem_read(0x3840004cu, 4, &v) == 0);
+            assert(v == 0x08200068u);
+
+            /* Soft disconnect clears pull-up without raising spurious USBRST. */
+            assert(s5l8702_mem_write(0x38400014u, 4, 0xffffffffu) == 0);
+            assert(s5l8702_mem_write(0x38400804u, 4, 2u) == 0);
+            assert(s5l8702_mem_read(0x38400014u, 4, &v) == 0);
+            assert((v & (1u << 12)) == 0);
+
+            /* Global OUT NAK handshake (SGONAK -> GONSTS + GOUTNAKEFF; CGONAK clears). */
+            assert(s5l8702_mem_write(0x38400804u, 4, 1u << 9) == 0);
+            assert(s5l8702_mem_read(0x38400804u, 4, &v) == 0);
+            assert((v & (1u << 3)) && !(v & (1u << 9)));
+            assert(s5l8702_mem_read(0x38400014u, 4, &v) == 0);
+            assert(v & (1u << 7));
+            assert(s5l8702_mem_write(0x38400804u, 4, 1u << 10) == 0);
+            assert(s5l8702_mem_read(0x38400804u, 4, &v) == 0);
+            assert(!(v & (1u << 3)));
+            assert(s5l8702_mem_read(0x38400014u, 4, &v) == 0);
+            assert(!(v & (1u << 7)));
+
+            /* Endpoint SNAK -> INEPNE + NAKSTS; EPDIS clears EPENA/EPDIS and sets EPDISBLD. */
+            assert(s5l8702_mem_write(0x38400930u, 4, (1u << 19) | 64u) == 0); /* DIEPTSIZ1 */
+            assert(s5l8702_mem_write(0x38400934u, 4, 0x08100100u) == 0);        /* DIEPDMA1 */
+            assert(s5l8702_mem_write(0x38400920u, 4, 0x80000000u) == 0);        /* DIEPCTL1: EPENA */
+            assert(s5l8702_mem_write(0x38400920u, 4, 0x88000000u) == 0);        /* DIEPCTL1: SNAK */
+            assert(s5l8702_mem_read(0x38400920u, 4, &v) == 0);
+            assert((v & (1u << 17)) && !(v & (1u << 27)));
+            assert(s5l8702_mem_read(0x38400928u, 4, &v) == 0);
+            assert(v & (1u << 6));                                              /* INEPNE */
+            assert(s5l8702_mem_write(0x38400920u, 4, 0xc0000000u) == 0);        /* DIEPCTL1: EPENA|EPDIS */
+            assert(s5l8702_mem_read(0x38400920u, 4, &v) == 0);
+            assert(!(v & 0xc0000000u));
+            assert(s5l8702_mem_read(0x38400928u, 4, &v) == 0);
+            assert(v & (1u << 1));                                              /* EPDISBLD */
+
+            /* Zero-length OUT status transfer succeeds with DOEPDMA0 == 0. */
+            assert(s5l8702_mem_write(0x38400b08u, 4, 0xffffffffu) == 0);
+            assert(s5l8702_mem_write(0x38400b14u, 4, 0u) == 0);                 /* DOEPDMA0 = NULL */
+            assert(s5l8702_mem_write(0x38400b10u, 4, 1u << 19) == 0);           /* PKTCNT=1, XFERSIZE=0 */
+            assert(s5l8702_mem_write(0x38400b00u, 4, 0x84000000u) == 0);        /* EPENA | CNAK */
+            dwc2_host_send_status();
+            assert(s5l8702_mem_read(0x38400b08u, 4, &v) == 0);
+            assert(v & 1u);                                                     /* XFERCOMP */
         }
         printf("dwc2 DMA-mode guest: setup delivered to 0x08100000, %u bytes returned\n",
                (unsigned)k);

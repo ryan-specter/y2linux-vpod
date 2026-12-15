@@ -1,0 +1,27 @@
+=== old runner boot ===
+1b5a05bcac2b7ae442be6a5959961efb  /data/podium/guest/runner-y2
+1b5a05bcac2b7ae442be6a5959961efb  /data/podium/guest/runner-y2.buffy-current
+72986463f004efe4643c702bb5ba1f04  /data/podium/guest/runner-y2.bak-72986463
+21879 ?        00:00:00 podium-conduit
+22555 ?        00:00:00 podium-emulator
+22859 ?        00:00:12 runner-y2
+presents=presents 2
+disk extent: sectors 0..7 from /data/podium/classic-view/real/classic-view.img+0 (read-write)
+disk extent: sectors 8..186991 from /data/podium/fw-38.9.0.5+0 (read-write)
+disk extent: sectors 186992..202486383 from /dev/mmcblk1p2+32768 (read-write)
+usb bridge: CBW op 0x00 (0 bytes); tag 15000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (18 bytes); tag 16000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+
+=== current runner restored ===
+1b5a05bcac2b7ae442be6a5959961efb  /data/podium/guest/runner-y2
+27489 ?        00:00:00 podium-conduit
+28156 ?        00:00:00 podium-emulator
+28479 ?        00:00:12 runner-y2
+presents=presents 2
+disk extent: sectors 0..7 from /data/podium/classic-view/real/classic-view.img+0 (read-write, in RAM)
+disk extent: sectors 8..186991 from /data/podium/fw-38.9.0.5+0 (read-write, in RAM)
+disk extent: sectors 186992..202486383 from /dev/mmcblk1p2+32768 (read-write)
+VmRSS:	  173152 kB

@@ -152,8 +152,9 @@ static struct {
     uint32_t wheel_held;                    /* buttons pressed until their release byte */
     uint32_t wheel_release_wait;            /* releases that wait: see button_try_release() */
     uint64_t wheel_release_at;              /* guest time: the end of the shortest press */
-    char msg[5];                            /* the power message "%NNNs" so far (input_msg()) */
+    char msg[5];                            /* control frame payload ("%NNNs", "@xx", "~x") */
     uint8_t msg_n;
+    uint8_t msg_len;
     int32_t wheel_move;                     /* units of the gesture still to go, < 0 anticlockwise */
     int32_t wheel_queue;                    /* keys that wait for their gesture, < 0 anticlockwise */
     uint64_t wheel_next_us;                 /* guest time of the next touch, step or lift */
@@ -675,19 +676,47 @@ static int wheel_hold_key(char c) {
     return 0;
 }
 
-/* The power message of the app: '%', the battery level as three digits,
- * and the state (u/c/f, see power_set()). Returns 1 if c belongs to it. */
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* Control frames from the front end: "%NNNs" power, "@xx" capacitive touch
+ * angle (0..119 hex), and "~x" audio route. Returns 1 if c belongs to one. */
 static int input_msg(char c) {
     if (!soc.msg_n) {
-        if (c != '%') return 0;
+        if (c == '%') soc.msg_len = 5;
+        else if (c == '@') soc.msg_len = 3;
+        else if (c == '~') soc.msg_len = 2;
+        else return 0;
         soc.msg[soc.msg_n++] = c;
         return 1;
     }
     if (!c) return 1;                                   /* the release poll between two reads */
+    if (soc.msg[0] == '@' && hex_nibble(c) < 0) {
+        soc.msg_n = 0;
+        soc.msg_len = 0;
+        return 0;
+    }
     soc.msg[soc.msg_n++] = c;
-    if (soc.msg_n < sizeof soc.msg) return 1;
+    if (soc.msg_n < soc.msg_len) return 1;
     soc.msg_n = 0;
     const char *m = soc.msg;
+    if (m[0] == '~') return 1;
+    if (m[0] == '@') {
+        int hi = hex_nibble(m[1]), lo = hex_nibble(m[2]);
+        if (hi >= 0 && lo >= 0) {
+            unsigned pos = (unsigned)((hi << 4) | lo);
+            soc.wheel_touched = 1;
+            soc.wheel_move = 0;
+            soc.wheel_queue = 0;
+            soc.wheel_position = ((pos % 120u) * WHEEL_CLICKS / 120u) % WHEEL_CLICKS;
+            wheel_event();
+        }
+        return 1;
+    }
     if (m[1] < '0' || m[1] > '9' || m[2] < '0' || m[2] > '9' || m[3] < '0' || m[3] > '9') return 1;
     if (m[4] != 'u' && m[4] != 'c' && m[4] != 'f') return 1;
     power_set((unsigned)((m[1] - '0') * 100 + (m[2] - '0') * 10 + (m[3] - '0')), m[4]);
@@ -695,14 +724,22 @@ static int input_msg(char c) {
 }
 
 /* One input character: w/a/s/d = menu/left/play/right, enter or space =
- * select (pressed until the next call with 0), e/q = turn the wheel, and
- * the press and release bytes of wheel_hold_key(). c == 0: release the
- * clicks (not the held buttons). */
+ * select (pressed until the next call with 0), e/q = turn the wheel, '&' =
+ * lift a ring touch, and the press and release bytes of wheel_hold_key(). */
 void wheel_key(char c) {
     uint32_t bit = 0;
     if (input_msg(c)) return;
     if (c && !g_trace_key_seen) g_trace_key_seen = 1;
     if (wheel_hold_key(c)) return;
+    if (c == '&') {
+        if (soc.wheel_touched) {
+            soc.wheel_touched = 0;
+            soc.wheel_move = 0;
+            soc.wheel_queue = 0;
+            wheel_event();
+        }
+        return;
+    }
     if (c == 'H') { gpio_toggle_hold(); return; }       /* the hold switch */
     if (c == 'T') {                                     /* a finger rests on the wheel and lifts: no movement */
         if (!soc.wheel_touched && !soc.wheel_queue) wheel_touch(0, cpu_guest_time_us());

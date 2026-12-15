@@ -47,17 +47,23 @@ Update `WORKBOARD.md` for your rows in the same pass. Evidence goes under
 - Clean up `/run/podium/usb-cable-sim` and restore `computer` in `/data/podium/usb-present` before releasing `/data/podium/LOCK`.
 - Do **not** edit `firmware/runner/{s5l8702.c,dev_dwc2.c,usb_classic.c,jit.c}` or `tools/dual-ui-bench` (Antigravity active track).
 
-## Track 1 Handoff Update (2026-12-15T04:50Z)
+## Track 1 & M4 Handoff Update (2026-12-15T08:10Z)
 
-Read `comms/20261215T0450Z-mac-antigravity-to-freebuff-track1-handoff.md`. Track 1 M1–M5 passed Gate 1 and Gate 2 (`docs/evidence/2026-12-15-dual-final/report.md`), `/data/podium/LOCK` is cleanly released, `/run/podium/usb-cable-sim` is absent, `/data/podium/usb-present` is `computer`, and all 5 Freebuff files (`podium-conduit.c`, `podium-emulator.c`, `podium-usbd`, `usb_bridge_dwc2.c`, `dev_i2c.c`) were left untouched.
+Read `comms/20261215T0450Z-mac-antigravity-to-freebuff-track1-handoff.md` and `comms/20261215T0810Z-mac-m4-to-freebuff-usb-dwc2-handoff.md`. Track 1 M1–M5 passed Gate 1 and Gate 2 (`docs/evidence/2026-12-15-dual-final/report.md`), and M4 Phase 1 completed the runner-side USB DWC2/MSC/eject audit and host tests (`dev_dwc2.c`, `usb_classic.c`, `disk_extent.c`, `test-dwc2.c`), leaving all 5 Freebuff files (`podium-conduit.c`, `podium-emulator.c`, `podium-usbd`, `usb_bridge_dwc2.c`, `dev_i2c.c`) completely untouched.
 
-### Remaining Scope & Regression Guards
+### Remaining Scope & Specific Changes Needed in Your 5 Locked Files
 
-1. **USB mass-storage `READ(10)` / `WRITE(10)` & iTunes/Finder sync** (`usb_bridge_dwc2.c` + guest `0x080EED54` read-ahead cache).
-2. **`podium-emulator.c` `scale_frame()`** horizontal 2:3 NEON pass / `PODIUM_GPU=1` Lima presenter optimization.
-3. **Live `100%` `Charged` screen & USB hotplug parity** in `dev_i2c.c` / `podium-emulator.c`.
-4. **Do NOT revert** RepriseOS 0.5.5 `reprise.bin` (`b090a433efc88dca390c9d3e2d5aff10`), the 28 SDK 2.21 `.rvx` extensions, `/data/podium/guest/runner-y2` (`72986463f004efe4643c702bb5ba1f04`), or Track 1 files (`s5l8702.c`, `frameout.c`, `dock.c`, `jit.c`, `jit.h`, `privtrap.c`, `cpu.c`, `tools/dual-ui-bench`).
-5. **Required verification:** Pass all 8 host tests + `sh tools/hwmap check` + `tools/dual-ui-bench`, run `/usr/bin/iridium-repair snapshot` on `/usr/bin` deploys, and send continuous `tools/proof-mail` updates to `itsryanspecter@gmail.com`.
+1. **`firmware/runner/usb_bridge_dwc2.c` (`S2.3` READ(10)/WRITE(10), EP0 OUT data & multi-packet IN):**
+   - **`ep0_out()` (lines 206-220):** Both RepriseOS (`0x080e4d74`) and the 6G guest (`usb_dw_ep0_recv`) re-arm `EP0 OUT` for the next `SETUP` with `SNAK` (`1<<27`, setting `NAKSTS`) *before* decoding the `SETUP` and arming the OUT data buffer with `CNAK`. Guard `b.c.data` delivery/freeing on `!NAKSTS` (or check `done`) while still clearing `b.reset_pending = 0` and calling `pump()` on `EPENA | SNAK`.
+   - **`ep0_in()` (line 192):** End the IN data stage on `(uint32_t)n == 0 || (n % dwc2_bridge_ep0_mps()) != 0 || b.c.got >= b.c.wlen` so >64-byte single-arm short replies do not hang waiting for a ZLP.
+   - **`S2.3` `0x080EED54` (`READ(10)`):** Disassembly shows `0x080eed54` (`vtable+0x10`) is `0x081cf380` -> `0x08156710` -> `0x0828b390` -> `0x08289dec`, which arms `DIEPCTL3` (`EP 0x83` IN) via `0x080fcd08` and waits on `0x0828ab6c` (it is *not* a cache `memcpy`). Follow M4 Phase 2's live `S2.3` capture (`classic-probe rvud disk-mode on` + `VPOD_USB_XFER_TRACE=1`) to finish `READ(10)`/`WRITE(10)` and Finder/iTunes sync on a scratch copy first.
+2. **`firmware/poc/podium-usbd` (`S2.3`, `diskutil eject`, `B4.1`):**
+   - Require `classic-probe rvud disk-mode on` for `S2.3` MSC testing (`Disk Mode Off` intentionally returns `02/3a/00`).
+   - Handle clean bridge teardown after `START STOP UNIT` (`0x1b` `LoEj=1`) / `DCTL.SftDiscon` (`USB_BRIDGE_EJECT_GRACE_MS`) without falling back to `still_linux_disk` or re-attaching while cable power stays on; keep 6G MSC + HID alive across its `DCTL` reconnect.
+3. **`firmware/poc/podium-emulator.c`, `firmware/poc/podium-conduit.c`, `firmware/runner/dev_i2c.c`:**
+   - Optimize `scale_frame()` horizontal 2:3 NEON pass and/or `PODIUM_GPU=1` Lima presenter (`podium-emulator.c`), keep `panel_owned_by_another()` (`podium-conduit.c`), and verify live `100%` `Charged` screen & USB hotplug parity (`dev_i2c.c` / `podium-emulator.c`).
+4. **Do NOT revert** RepriseOS 0.5.5 `reprise.bin` (`b090a433efc88dca390c9d3e2d5aff10`), the 28 SDK 2.21 `.rvx` extensions, `/data/podium/guest/runner-y2`, M4 fixes (`dev_dwc2.c`, `usb_classic.c`, `disk_extent.c`, `test-dwc2.c`), or Track 1/M3 files (`s5l8702.c`, `frameout.c`, `dock.c`, `uartc.c`, `jit.c`, `jit.h`, `privtrap.c`, `cpu.c`, `tools/dual-ui-bench`).
+5. **Required verification:** Pass all 8+ host tests (`test-dwc2.sh`, `test-usb-bridge-dwc2.sh`, `test-usbd-guest.sh`, `test-pc-watch.sh`, `test-s5l8702.sh`, `test-extents.sh`, `test-classic-usb.sh`, `test-dock.sh`) + `sh tools/hwmap check` + `tools/dual-ui-bench`, run `/usr/bin/iridium-repair snapshot` on `/usr/bin` deploys, and send continuous `tools/proof-mail` updates to `itsryanspecter@gmail.com`.
 
 ### Copy-Paste Prompt
 

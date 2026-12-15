@@ -205,6 +205,15 @@ static int g_evpd_page = -1;
  * the guest refused, nor why. */
 static int g_cbw_op = -1;
 static uint32_t g_cbw_tag;
+/* The data-in length the last command block asked for (dCBWDataTransferLength
+ * when the computer reads data, 0 otherwise) and a count of command blocks so
+ * the guest side can tell a new data stage from the one before it. Set and
+ * read on the guest thread only. The Classic's USB stack splits a 4096-byte
+ * read into transfers of its own size (960 bytes on a 64-byte full-speed
+ * endpoint); the bridge needs the length the computer will actually read so
+ * a guest transfer boundary never ends the computer's data stage early. */
+static uint32_t g_cbw_in_len;
+static uint32_t g_cbw_seq;
 
 
 static int g_wake_fd = -1;              /* eventfd: an event is queued for the guest */
@@ -264,6 +273,13 @@ static long long g_opened_ms;       /* monotonic ms the bridge opened */
 static int g_run_warned;            /* the 20 s no-RUN message was logged */
 static void bridge_connect(void);
 
+/* The kernel's power supplies. Overridable so the cable decision can be
+ * tested without a player. */
+static const char *power_supply_dir(void) {
+    const char *dir = getenv("PODIUM_POWER_SUPPLY_DIR");
+    return dir && dir[0] ? dir : "/sys/class/power_supply";
+}
+
 /* One power supply's online state: 1 powered, 0 not, -1 when the supply has
  * no online attribute (a battery, for example). */
 static int supply_online(const char *name) {
@@ -271,7 +287,7 @@ static int supply_online(const char *name) {
     int fd;
     ssize_t n;
 
-    snprintf(path, sizeof path, "/sys/class/power_supply/%s/online", name);
+    snprintf(path, sizeof path, "%s/%s/online", power_supply_dir(), name);
     fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return -1;
@@ -295,7 +311,10 @@ static int battery_discharging(void) {
     int fd;
     ssize_t n;
 
-    fd = open("/sys/class/power_supply/BAT0/status", O_RDONLY | O_CLOEXEC);
+    char path[320];
+
+    snprintf(path, sizeof path, "%s/BAT0/status", power_supply_dir());
+    fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return -1;
     n = read(fd, b, sizeof b - 1);
@@ -348,7 +367,7 @@ int usb_bridge_cable(void) {
                 return c == '1';
         }
     }
-    d = opendir("/sys/class/power_supply");
+    d = opendir(power_supply_dir());
     if (d) {
         while ((e = readdir(d))) {
             if (e->d_name[0] == '.' || !strcmp(e->d_name, "y2-usb-presence"))
@@ -364,8 +383,17 @@ int usb_bridge_cable(void) {
         }
         closedir(d);
     }
-    if (seen)
-        return 0;                   /* every live supply says no power */
+    if (seen) {
+        /* A zero on another supply does not prove the cable is out. On the
+         * Y2, y2-usb-input/online reads 0 while y2-usb-presence/online reads
+         * 1, and the old early return here kept the bridge from starting.
+         * The presence value is the USB witness; a discharging battery still
+         * overrides a presence bit that a paused daemon left at 1. */
+        v = supply_online("y2-usb-presence");
+        if (v == 1 && battery_discharging() != 1)
+            return 1;
+        return 0;
+    }
     v = supply_online("y2-usb-presence");
     /* Without another live supply the platform's value is the only witness,
      * and it is the one a paused daemon can freeze at 1. The battery's own
@@ -1839,6 +1867,8 @@ void usb_bridge_poll(void) {
                 g_evpd_page = -1;   /* a new command ends the last one's page */
                 g_cbw_op = (int)op;
                 memcpy(&g_cbw_tag, e->data + 4, 4);
+                g_cbw_in_len = (e->data[12] & 0x80) ? xfer : 0;
+                g_cbw_seq++;
                 if (op == 0x28 || op == 0x2a || op == 0xa8) {
                     uint32_t lba = ((uint32_t)e->data[17] << 24) |
                                    ((uint32_t)e->data[18] << 16) |
@@ -1928,6 +1958,10 @@ void usb_bridge_guest_run(int run) {
 
 int usb_bridge_vbus(void) { return g_fd >= 0; }
 int usb_bridge_take_touch(void) { int t = g_touch; g_touch = 0; return t; }
+void usb_bridge_cbw_in_phase(uint32_t *len, uint32_t *seq) {
+    if (len) *len = g_cbw_in_len;
+    if (seq) *seq = g_cbw_seq;
+}
 void usb_bridge_ctrl_in(const uint8_t *data, uint32_t len) { answer(ANS_IN, data, len); }
 void usb_bridge_ctrl_ack(void) { answer(ANS_ACK, NULL, 0); }
 void usb_bridge_ctrl_stall(void) { answer(ANS_STALL, NULL, 0); }

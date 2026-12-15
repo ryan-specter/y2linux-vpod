@@ -46,16 +46,41 @@ DEV=${IRIDIUM_FORMAT_IMG:-}
 
 die() { echo "iridium-format-vpod: $*" >&2; exit 1; }
 
+is_internal_mmc() {
+    _dev=$1
+    _base=${_dev#/dev/}
+    _base=${_base%%p[0-9]*}
+    case "$_base" in
+    mmcblk*)
+        if [ -r "/sys/block/$_base/device/type" ]; then
+            [ "$(cat "/sys/block/$_base/device/type" 2>/dev/null)" = "MMC" ]
+            return $?
+        fi
+        case "$_dev" in /dev/mmcblk0*) return 0 ;; esac
+        ;;
+    esac
+    return 1
+}
+
 [ -x "$MKFS" ] || die "mkfs.fat is not installed at $MKFS"
 if [ -z "$DEV" ]; then
-    DEV=$(/usr/bin/podium-drive path 2>/dev/null) || DEV=/dev/mmcblk1p2
+    DEV=$(/usr/bin/podium-drive path 2>/dev/null || :)
 fi
+if [ -z "$DEV" ]; then
+    for _sd_d in /sys/block/mmcblk*; do
+        [ -r "$_sd_d/device/type" ] || continue
+        [ "$(cat "$_sd_d/device/type" 2>/dev/null)" = "SD" ] || continue
+        DEV="/dev/${_sd_d##*/}p2"
+        break
+    done
+fi
+DEV=${DEV:-/dev/mmcblk1p2}
 [ -b "$DEV" ] || [ -f "$DEV" ] || die "no vPod drive at $DEV"
 
 # Never touch internal eMMC partitions under any circumstances.
-case "$DEV" in
-/dev/mmcblk0*) die "refusing to format internal storage $DEV" ;;
-esac
+if is_internal_mmc "$DEV"; then
+    die "refusing to format internal storage $DEV"
+fi
 
 # Read partition 2 LBA start (offset 470) and sector count (offset 474) from MBR.
 le32_at() {

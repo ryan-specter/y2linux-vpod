@@ -1,0 +1,22 @@
+lock_after=absent
+usb-present=computer
+cable_sim=absent
+27489 ?        00:00:00 podium-conduit
+28156 ?        00:00:12 podium-emulator
+28479 ?        00:02:54 runner-y2
+1b5a05bcac2b7ae442be6a5959961efb  /data/podium/guest/runner-y2
+disk extent: sectors 0..7 from /data/podium/classic-view/real/classic-view.img+0 (read-write, in RAM)
+disk extent: sectors 8..186991 from /data/podium/fw-38.9.0.5+0 (read-write, in RAM)
+disk extent: sectors 186992..202486383 from /dev/mmcblk1p2+32768 (read-write)
+VmRSS:	  173684 kB
+date_utc=2026-12-15T12:33:58Z
+host_mount=/dev/disk7 on /Volumes/IPOD (msdos, local, nodev, nosuid, noowners, noatime, fskit)
+finder_disks=Data, Hardware, Innioasis Updater for macOS, Macintosh HD, Preboot, REAL IPOD, Recovery, RepriseOS Installer, Update, VM, home, iSCPreboot, xarts, IPOD
+host_proof_hashes:
+5f4602ab12e35f890390f8bc61aa7327b0c75ae734599ada19f2a83ec11ecc93  /Volumes/IPOD/.freebuff-clean-test.txt
+e39ea97abb20cf5ae5e5f570f041deb6167d1adb32f809cc7e8c3f6398987797  /Volumes/IPOD/.freebuff-eject-proof.txt
+card_proof_hashes:
+5f4602ab12e35f890390f8bc61aa7327b0c75ae734599ada19f2a83ec11ecc93  /tmp/cardcheck/.freebuff-clean-test.txt
+e39ea97abb20cf5ae5e5f570f041deb6167d1adb32f809cc7e8c3f6398987797  /tmp/cardcheck/.freebuff-eject-proof.txt
+music_sidebar=music/music-devices-final-crop.png
+ampdevicesagent_error=ampdevicesagent-42022.log

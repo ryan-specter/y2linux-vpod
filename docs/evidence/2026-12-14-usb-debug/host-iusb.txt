@@ -1,0 +1,10 @@
+  | | |   "bNumConfigurations" = 1
+  | | |   "USB Product Name" = "5-Port USB 2.1 Hub"
+  | | |     "bNumConfigurations" = 1
+  | | |     "USB Product Name" = "USB Receiver"
+  | | +-o iPod@01120000  <class IOUSBHostDevice, id 0x10000b94c, registered, matched, active, busy 0 (189 ms), retain 136>
+  | |       "USB Serial Number" = "000A2700137F2820"
+  | |       "bNumConfigurations" = 2
+  | |       "USB Product Name" = "iPod"
+  |       "bNumConfigurations" = 1
+  |       "USB Product Name" = "4-Port USB 3.1 Hub"

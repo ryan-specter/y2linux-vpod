@@ -70,6 +70,7 @@
 #include "podium-config.h"
 #include "podium-ui-font.h"
 #include "snapshot_guard.h"
+#include "wedge_guard.h"
 
 #define SOURCE_WIDTH 320
 #define SOURCE_HEIGHT 240
@@ -101,6 +102,13 @@
 #define CLASSIC_VIEW_IMAGE   "/data/podium/classic-view/real/classic-view.img"
 #define CLASSIC_VIEW_SIZE    "/data/podium/classic-view/real/classic-view.size"
 #define CLASSIC_VIEW_EXTENTS "/data/podium/classic-view/real/classic.extents"
+/* Settings > Advanced > USB over network: present the guest's USB on the
+ * usbip-vudc virtual controller instead of the cabled one, so a computer can
+ * attach it with `usbip` while the cable stays Linux's. */
+#define USB_NETWORK_FLAG     "/data/podium/flags/manual/usb_network"
+/* A debug identity for the guest's USB device: a serial distinct from the real
+ * iPod's, so a host can see and drive both at the same time. */
+#define DEBUG_SERIAL_FLAG    "/data/podium/flags/manual/debug_serial"
 
 /* Boot-screen handover policy. The guest's first frames can be black while
  * its boot path runs; the status screen owns the panel until the guest has
@@ -526,7 +534,13 @@ struct runtime {
     int visible_frames;      /* consecutive frames with content */
     time_t first_frame_at;   /* when the guest first presented anything */
     long long last_frame_ms; /* monotonic time of the last frame read */
+    long long last_input_ms; /* monotonic time of the last key sent to the guest;
+                              * the wedge guard compares it with last_frame_ms to
+                              * find a guest whose UI stopped answering (0 = none) */
     int blank_logged;        /* the suppression line is written once */
+    int keep_last_frame;     /* a guest start or in-place restart keeps the
+                              * panel free of the Iridium boot splash until
+                              * the guest paints; set at every guest start */
     pid_t audio_pid;        /* the ALSA sink process, or 0 when there is none */
     int audio_read_fd;      /* the read end of the guest's PCM pipe, kept for re-routing */
     char audio_device[160]; /* the ALSA PCM the sink plays to now */
@@ -1357,9 +1371,9 @@ static void backlight_write(unsigned level)
     int fd = open(BACKLIGHT_PATH, O_WRONLY | O_CLOEXEC);
     if (fd >= 0) {
         char text[8];
-        /* The owner's Brightness setting scales every level the guest asks
-         * for (iridium-brightness.h); 0 stays dark. */
-        level = brightness_scale(level > 32 ? 32u : level);
+        /* The guest owns the panel while it runs: write its level as-is.
+         * The host Brightness setting only scales the host UI menus. */
+        if (level > 32) level = 32;
         int n = snprintf(text, sizeof(text), "%u\n", level);
         if (write(fd, text, (size_t)n) != n)
             logline("backlight: write failed: %s", strerror(errno));
@@ -1534,6 +1548,15 @@ static char hal_route_now(void)
     return hal_on_headphones() ? 'h' : 's';
 }
 
+/* Send a multi-byte frame to the guest runtime in one atomic write(). */
+static void runner_write(struct runtime *runtime, const char *buf, size_t len)
+{
+    if (runtime->in_fd < 0 || !buf || !len)
+        return;
+    if (write(runtime->in_fd, buf, len) != (ssize_t)len)
+        logline("input: guest pipe write failed: %s", strerror(errno));
+}
+
 /* Tell the runner where the PCM is going. It needs this to leave the clicker
  * off a headset and to know whether it owns the volume (local outputs) or
  * BlueALSA does (Bluetooth). */
@@ -1548,8 +1571,8 @@ static void hal_send_route(struct runtime *runtime)
     }
     if (route == hal_route_sent) return;
     hal_route_sent = route;
-    runner_key(runtime, '~');
-    runner_key(runtime, route);
+    char msg[2] = { '~', route };
+    runner_write(runtime, msg, sizeof(msg));
 }
 
 static void hal_poll(struct runtime *runtime)
@@ -1582,11 +1605,15 @@ static void hal_poll(struct runtime *runtime)
      * end can see. The runner's exported state is then the only evidence. */
     /* The testing override keeps the panel lit: the guest's own idle timer
      * otherwise mirrors "off" here and a capture finds a frozen frame. */
-    if (keep_awake_forced() && hal.dark) {
+    /* The override keeps the panel lit even when the guest's own idle timer
+     * has asked for the backlight off. It deliberately does not inject a
+     * power or Menu key: the keep-awake nudge already gives the guest wheel
+     * input, and a forced power press during boot or a screen-off transition
+     * left the guest on a black display. */
+    if (keep_awake_forced() && (hal.dark || guest_screen_off())) {
         hal.dark = 0;
         hal.wake_until_ms = 0;
-        backlight_write(hal.guest_level ? hal.guest_level : 32);
-        logline("screen: keep-awake forced the panel on");
+        backlight_write(32);
     }
     if (!hal.dark && !hal.wake_until_ms && !keep_awake_forced() && guest_screen_off()) {
         hal.dark = 1;
@@ -1603,6 +1630,7 @@ audio:
          * Master at 0 dB. The guest's volume is the only level control; this
          * fixed gain just gives the amp the headroom the Y2 was built with. */
         amixer3("HP Output Level", "High", NULL);
+        amixer3("Master", "0dB", NULL);
         logline("audio: output %s%s", hal_on_headphones() ? "headphones" : "speaker",
                 hal.force_route ? " (chosen in Music plays on)" : "");
         hal.volume_dirty = 1;
@@ -1647,9 +1675,7 @@ audio:
             return;
         }
         /* The runner applies the guest volume to its PCM, after the clicker
-         * has been kept separate. Master stays at unity so the clicker does
-         * not rise and fall with the music, and still sounds at volume 0. */
-        amixer3("Master", "0dB", NULL);
+         * has been kept separate; Master is pinned at 0dB on route changes. */
         logline("audio: guest volume %u cB -> runtime gain", hal.attenuation);
     }
     amixer_pump();
@@ -1749,6 +1775,14 @@ static void hal_event(uint16_t kind, uint32_t value)
         }
         if (level == hal.guest_level && !hal.bl_pending)
             return;
+        /* A brightness step on a lit screen must show at once. Only the first
+         * light from a dark screen waits for the settle window. */
+        if (hal.guest_level > 0) {
+            hal.bl_pending = 0;
+            hal.guest_level = level;
+            backlight_write(level);
+            return;
+        }
         hal.bl_pending = level;
         hal.bl_since_ms = now_ms();
     }
@@ -1802,12 +1836,14 @@ static char hal_power_pressed(void)
          * the release too, or the guest sees Menu held down. */
         return 'M';
     }
-    if (hal.held && hal.dark) {          /* locked: light the last frame only */
+    if (hal.held) {                      /* held: one press wakes and unlocks */
+        iridium_overlay_chord_reset(&radio.chord);
+        hal.held = 0;
         hal.dark = 0;
         hal.wake_until_ms = now + HOLD_WAKE_MS;
         backlight_write(hal.guest_level ? hal.guest_level : 32);
-        logline("hold: wake");
-        return 0;
+        logline("hold: off (power)");
+        return 'U';
     }
     /* Not locked, but the guest turned its own display off while playing.
      * Power is a wake key here, not a lock: locking would leave the owner on
@@ -1877,6 +1913,7 @@ static int hal_screen_wake_key(void)
 #define LEAVE_HOLD_MS 1500
 
 static long long menu_down_ms;   /* when Menu went down, 0 when it is up */
+static int wheel_pad_compass = IWP_COMPASS_NONE;
 /* One leave per press. A key that autorepeats, or a device that reports a
  * press and never its release, otherwise re-arms the hold every time it
  * repeats: the leave splash was painted over the running guest again and
@@ -1898,6 +1935,9 @@ static int swallow_wake_release;
  * the same touch surface, so a Menu report made while the wheel is touched
  * is not a deliberate hold. */
 static int wheel_touch;
+/* Last time the pad reported a real touch change. A mask that stays set after
+ * a lift is stale after 250 ms and must not suppress the physical wheel. */
+static long long wheel_pad_last_ms;
 
 /* Return 1 when key code acts as Menu/Back for navigation and leave hold. */
 static int is_menu_key(unsigned code)
@@ -1977,9 +2017,9 @@ static void leave_poll(const struct inputs *inputs, struct panel *panel)
         }
     }
 
-    /* A finger on the wheel owns the surface: the nav zone under it can
-     * report Menu, and a touch must never leave the guest. */
-    if (wheel_touch && menu_down_ms) {
+    /* A static North touch can happen when pressing Menu cleanly without
+     * turning the wheel; only cancel leave_poll on non-North ring touch. */
+    if (wheel_touch && menu_down_ms && wheel_pad_compass != IWP_COMPASS_N) {
         menu_down_ms = 0;
         leave_armed = 0;
     }
@@ -2061,13 +2101,17 @@ static void inputs_open(struct inputs *inputs)
 }
 
 /* Send one byte to the guest runtime. A closed pipe is not fatal: the panels
- * and the status screen keep working. */
+ * and the status screen keep working. Only keys that ask the UI to redraw
+ * are stamped, so the wedge guard can tell a guest that answered a press
+ * from one that ignored it; key releases and lock-state bytes draw nothing. */
 static void runner_key(struct runtime *runtime, char key)
 {
     if (runtime->in_fd < 0)
         return;
     if (write(runtime->in_fd, &key, 1) != 1)
         logline("input: guest pipe write failed: %s", strerror(errno));
+    else if (wedge_key_expects_frame((unsigned char)key))
+        runtime->last_input_ms = now_ms();
 }
 
 /* When a person last pressed a key or turned the wheel (time(NULL) seconds,
@@ -2120,11 +2164,12 @@ static void wheel_pad_poll(struct runtime *runtime)
     static long long next_ms;
     static int mode_seen;
     static int touch_pos = IWP_NONE;   /* the last absolute angle sent */
+    static int touch_target = IWP_NONE;/* the place the follower last reported */
     static long long touch_sent_ms;
     struct iwp_events ev;
     long long now;
 
-    if (!wheel_pad_on)
+    if (!wheel_pad_on || radio.pid > 0)
         return;
     now = now_ms();
     if (now < next_ms)
@@ -2132,6 +2177,8 @@ static void wheel_pad_poll(struct runtime *runtime)
     next_ms = now + 4;
     int mask = iwp_mask(&wheel_pad);
     wheel_touch = mask > 0;
+    wheel_pad_compass = mask > 0 ? iwp_compass(mask) : IWP_COMPASS_NONE;
+    wheel_pad_compass = mask > 0 ? iwp_compass(mask) : IWP_COMPASS_NONE;
     if (mask < 0) {
         /* The chip is asleep, not broken: it wakes when a thumb lands. Keep
          * the bus open and keep the step keys in charge until frames return. */
@@ -2158,6 +2205,19 @@ static void wheel_pad_poll(struct runtime *runtime)
         iwp_test_mode(&wheel_pad);
     }
     iwp_read(&wheel_follow, iwp_position(mask), now, &ev);
+    if (ev.down || ev.rows || ev.lift || ev.pos != IWP_NONE)
+        wheel_pad_last_ms = now;
+    /* The key path swallows every button while the switch is on; the pad path
+     * sends its own touch packets and must do the same, or a finger on the
+     * ring still reaches a locked guest. Release a finger that was down when
+     * the switch moved so the guest does not keep it held. */
+    if (hal.held) {
+        if (touch_pos != IWP_NONE) {
+            runner_key(runtime, '&');
+            touch_pos = touch_target = IWP_NONE;
+        }
+        return;
+    }
     /* The guest's own wheel node emits a pulse before the guest has painted,
      * and the boot code is not ready for a touch packet: hold the pad path
      * back for the same two seconds the step keys wait. */
@@ -2169,19 +2229,47 @@ static void wheel_pad_poll(struct runtime *runtime)
     /* A new touch always starts from a released ring. Without the lift first,
      * a touch that lands while a step gesture still owns the wheel is read as
      * a moved finger, not a touch-down, and a game never sees the finger. */
-    if (ev.down)
+    if (ev.down) {
+        /* Name the sector on every touch-down. This is the owner's answer used
+         * at runtime: the log says N/NE/E... for the same mask the touch packet
+         * carries, so a reported zone and the guest's position can be compared. */
+        logline("wheel: touch %s (mask %03x)",
+                iwp_compass_name(iwp_compass(mask)), mask);
         runner_key(runtime, '&');
-    if (ev.pos != IWP_NONE) {
-        /* The pad map is already in the guest's ring convention: it increases
-         * clockwise from 12 o'clock, so a touch on the physical Next side is
-         * the guest's Right scan. The same positions are the menu and volume
-         * delta; a left-right mirror here reversed both the game axis and the
-         * scroll direction (measured with masks 384 and 3 on 2026-12-13). */
-        touch_pos = ev.pos;
-        touch_sent_ms = now;
-        runner_key(runtime, '@');
-        runner_key(runtime, (char)touch_pos);
     }
+            if (ev.pos != IWP_NONE)
+            touch_target = ev.pos;
+        if (touch_target != IWP_NONE) {
+            /* The pad map is already in the guest's ring convention: it increases
+             * clockwise from 12 o'clock, so a touch on the physical Next side is
+             * the guest's Right scan. The same positions are the menu and volume
+             * delta; a left-right mirror here reversed both the game axis and the
+             * scroll direction (measured with masks 384 and 3 on 2026-12-13).
+             *
+             * A fast thumb moves several positions between polls. Send at most
+             * one position per 4 ms poll and keep the rest of the travel as a
+             * target: the guest's own wheel decoder times its acceleration from
+             * the packet interval, and a burst of steps 0 ms apart made the
+             * volume bar move six counts at once. At the controller's own rate a
+             * slow and a fast turn reach the bar in the same small steps. */
+            if (ev.down || touch_pos == IWP_NONE) {
+                char msg[4];
+                touch_pos = touch_target;
+                touch_sent_ms = now;
+                snprintf(msg, sizeof(msg), "@%02x", (unsigned)touch_pos % 120u);
+                runner_write(runtime, msg, 3);
+            } else if (touch_pos != touch_target) {
+                char msg[4];
+                int d = iwp_shortest(touch_pos, touch_target, 120);
+                int dist = d > 0 ? d : -d;
+                int step = dist > 8 ? 3 : dist > 3 ? 2 : 1;
+                if (step > dist) step = dist;
+                touch_pos = (touch_pos + (d > 0 ? step : -step) + 120) % 120;
+                touch_sent_ms = now;
+                snprintf(msg, sizeof(msg), "@%02x", (unsigned)touch_pos % 120u);
+                runner_write(runtime, msg, 3);
+            }
+        }
     if (ev.rows) {
         /* The touch packets above already carry the finger's movement: the
          * guest's own scroll decoder turns the position delta into rows and
@@ -2191,16 +2279,17 @@ static void wheel_pad_poll(struct runtime *runtime)
         click();
     }
     if (ev.lift) {
-        touch_pos = IWP_NONE;
+        touch_pos = touch_target = IWP_NONE;
         runner_key(runtime, '&');
     }
     /* A game reads the wheel as a surface: keep the absolute angle fresh while
      * the finger rests, the way the stock sensor repeats it every scan. */
     if (wheel_touch && !ev.lift && touch_pos != IWP_NONE &&
         now - touch_sent_ms >= 100) {
+        char msg[4];
         touch_sent_ms = now;
-        runner_key(runtime, '@');
-        runner_key(runtime, (char)touch_pos);
+        snprintf(msg, sizeof(msg), "@%02x", (unsigned)touch_pos % 120u);
+        runner_write(runtime, msg, 3);
     }
 }
 
@@ -2276,7 +2365,8 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
             else if (event->value == 1)
                 leave_armed = 0;
         } else if ((event->value == 1 || event->value == 2) &&
-                   menu_down_ms == 0 && leave_armed && !wheel_touch) {
+                   menu_down_ms == 0 && leave_armed &&
+                   (!wheel_touch || wheel_pad_compass == IWP_COMPASS_N)) {
             /* Press and autorepeat may only start a hold while one is
              * allowed: a repeat arriving after a leave has fired must not
              * draw the leave splash again (see leave_armed). */
@@ -2321,20 +2411,20 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
      * has painted anything. On the stock guest that moved the language
      * selection one row. Ignore wheel keys until the guest's first frame is
      * two seconds old; the UI is not usable before that anyway. */
-    if ((event->code == KEY_UP || event->code == KEY_DOWN ||
-         event->code == KEY_PAGEUP || event->code == KEY_PAGEDOWN) &&
+    int wheel_key = event->code == KEY_UP || event->code == KEY_DOWN ||
+                    event->code == KEY_PAGEUP || event->code == KEY_PAGEDOWN;
+    if (wheel_key &&
         (!runtime->first_frame_at || time(NULL) - runtime->first_frame_at < 2))
         return;
-    /* The pad source owns the wheel while a finger is on it. The controller
-     * may also repeat its step keys as the mask changes; feeding both would
-     * move two rows per touch. With no finger down the step keys are the only
-     * source, so they must pass even while the pad source is live: gating on
-     * wheel_pad_live made the physical wheel dead whenever the controller had
-     * sent any frame in the last three seconds. */
-    if (wheel_touch &&
-        (event->code == KEY_UP || event->code == KEY_DOWN ||
-         event->code == KEY_PAGEUP || event->code == KEY_PAGEDOWN))
+    /* While the pad source answers, it owns the ring: the old step-key
+     * driver reads the same chip and can emit a row between pad frames,
+     * which double-moved the list or hopped it one row backwards. Step keys
+     * take over only when the pad source stops answering. */
+    if (wheel_key && wheel_pad_on && wheel_pad_live &&
+        now_ms() - wheel_pad_live_ms < 500)
         return;
+    if (wheel_key)
+        g_last_input_s = (long)time(NULL);
 
     /* The iPod's piezo click, as a pulse of the Y2's vibration motor
      * (iridium-click.h): one per row and per button press, never while the
@@ -2371,9 +2461,10 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
         if (page_last_ms && now - page_last_ms < 25)
             return;
         page_last_ms = now;
-        runner_key(runtime, event->code == KEY_PAGEUP ? 'q' : 'e');
+        int up = event->code == KEY_PAGEUP;
+        runner_key(runtime, up ? 'q' : 'e');
         click();
-        logline("haptic: page %s", event->code == KEY_PAGEUP ? "up" : "down");
+        logline("haptic: page %s code %u", up ? "up" : "down", event->code);
         return;
     }
 
@@ -2382,9 +2473,10 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
             return;
         /* The Iridium menu moves one step per unit event. Send one key; the
          * runner's gesture queue is the only pacer. */
-        runner_key(runtime, event->code == KEY_DOWN ? 'e' : 'q');
+        int up = event->code == KEY_UP;
+        runner_key(runtime, up ? 'q' : 'e');
         click();
-        logline("haptic: row");
+        logline("haptic: row code %u", event->code);
         return;
     }
 
@@ -2493,7 +2585,7 @@ static void inputs_close(struct inputs *inputs)
 /* Where Y2Linux's power service publishes battery state, and how often the
  * front end forwards it to the guest. */
 #define POWER_STATE_PATH "/run/y2/power.json"
-#define BATTERY_POLL_S 2
+#define BATTERY_POLL_S 1
 
 /* Read the platform's battery state from POWER_STATE_PATH.
  * Outputs: *percent (0-100) and *state ('c' charging, 'f' full, 'u' on
@@ -2524,8 +2616,14 @@ static int platform_battery(int *percent, char *state)
     *state = 'u';
     if (strstr(battery, "\"full_latched\":true") || strstr(battery, "\"status\":\"Full\""))
         *state = 'f';
-    else if (strstr(battery, "\"charging\":true"))
+    else if (strstr(battery, "\"charging\":true")) {
         *state = 'c';
+        /* The platform gauge can report Charging at 100 % before it latches
+         * full. A real iPod shows "Charged" once the cell is full, so the
+         * guest must see full power too, or it charges forever. */
+        if (*percent >= 100)
+            *state = 'f';
+    }
     return 0;
 }
 
@@ -2652,8 +2750,7 @@ send:
 
     char message[8];
     snprintf(message, sizeof(message), "%%%03d%c", percent, state);
-    for (char *p = message; *p; p++)
-        runner_key(runtime, *p);
+    runner_write(runtime, message, strlen(message));
 }
 
 /* Read exactly len bytes, waiting in short intervals so a stop request or a
@@ -2796,6 +2893,7 @@ static int fifo_message(struct panel *panel, struct surface *surface,
         }
     }
     runtime->frame_seen = 1;
+    runtime->keep_last_frame = 0;
     runtime->last_frame_ms = now_ms();
     if (!runtime->first_frame_at)
         runtime->first_frame_at = time(NULL);
@@ -3339,12 +3437,149 @@ static void restore_usb_export_swap(void)
                 "the exported build's folder", drive);
 }
 
+/* Resolve the removable SD card block device name (e.g. "mmcblk0") from sysfs,
+ * because mmcblk0/mmcblk1 numbering can swap between boots on MediaTek Linux. */
+static const char *find_sd_block_name(char *out, size_t size)
+{
+    DIR *d = opendir("/sys/block");
+    struct dirent *de;
+
+    if (!d)
+        return NULL;
+    while ((de = readdir(d)) != NULL) {
+        char p[280], typ[16] = "";
+        FILE *f;
+        if (strncmp(de->d_name, "mmcblk", 6) != 0)
+            continue;
+        snprintf(p, sizeof p, "/sys/block/%s/device/type", de->d_name);
+        f = fopen(p, "re");
+        if (!f)
+            continue;
+        if (fgets(typ, sizeof typ, f))
+            typ[strcspn(typ, " \t\r\n")] = 0;
+        fclose(f);
+        if (strcmp(typ, "SD") == 0) {
+            snprintf(out, size, "%s", de->d_name);
+            closedir(d);
+            return out;
+        }
+    }
+    closedir(d);
+    return NULL;
+}
+
+static unsigned long long sysfs_block_sectors(const char *part_name)
+{
+    char p[256], buf[64] = "";
+    FILE *f;
+
+    snprintf(p, sizeof p, "/sys/class/block/%s/size", part_name);
+    f = fopen(p, "re");
+    if (!f)
+        return 0;
+    if (!fgets(buf, sizeof buf, f))
+        buf[0] = 0;
+    fclose(f);
+    return strtoull(buf, NULL, 10);
+}
+
+/* Keep an extent map's /dev/mmcblkNpM store aligned with the live SD card
+ * when mmcblk numbering swaps across boots, verifying the target partition is
+ * large enough so an internal eMMC partition is never targeted. */
+static void sync_classic_extents_sd(const char *path)
+{
+    char sd[32], line[512], tmp[512], out[4096];
+    FILE *in, *tf;
+    size_t used = 0;
+    int changed = 0;
+
+    if (!find_sd_block_name(sd, sizeof sd))
+        return;
+    in = fopen(path, "re");
+    if (!in)
+        return;
+    while (fgets(line, sizeof line, in)) {
+        char *p = line;
+        unsigned long long start = 0, sectors = 0, store_lba = 0;
+        char store[256] = "", attrs[16] = "";
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p != '#' && *p != '\n' && *p != 0 &&
+            sscanf(p, "%llu %llu %255s %llu %15s", &start, &sectors, store, &store_lba, attrs) >= 4 &&
+            strncmp(store, "/dev/mmcblk", 11) == 0) {
+            const char *part = strchr(store + 11, 'p');
+            char target_part[64];
+            if (part && strncmp(store + 5, sd, (size_t)(part - (store + 5))) != 0) {
+                snprintf(target_part, sizeof target_part, "%s%s", sd, part);
+                unsigned long long cap = sysfs_block_sectors(target_part);
+                if (cap > store_lba && sectors <= cap - store_lba) {
+                    snprintf(line, sizeof line, "%llu %llu /dev/%s %llu%s%s\n",
+                             start, sectors, target_part, store_lba,
+                             attrs[0] ? " " : "", attrs);
+                    changed = 1;
+                }
+            }
+        }
+        size_t len = strlen(line);
+        if (used + len >= sizeof out) {
+            fclose(in);
+            return;
+        }
+        memcpy(out + used, line, len);
+        used += len;
+    }
+    fclose(in);
+    if (!changed)
+        return;
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    tf = fopen(tmp, "we");
+    if (!tf)
+        return;
+    if (fwrite(out, 1, used, tf) == used && fflush(tf) == 0) {
+        fclose(tf);
+        if (rename(tmp, path) == 0)
+            logline("classic: updated %s SD extent to /dev/%sp2", path, sd);
+        else
+            unlink(tmp);
+    } else {
+        fclose(tf);
+        unlink(tmp);
+    }
+}
+
 /* Whether the Classic library view is complete: its view file, size file and
  * extent map are all readable. Reads nothing else and changes nothing. */
 static int classic_view_ready(void)
 {
     return access(CLASSIC_VIEW_IMAGE, R_OK) == 0 && access(CLASSIC_VIEW_SIZE, R_OK) == 0 &&
            access(CLASSIC_VIEW_EXTENTS, R_OK) == 0;
+}
+
+/* 1 when the extent map has at least one writable store (the 'w' flag). */
+static int classic_view_map_writable(const char *path)
+{
+    FILE *f = fopen(path, "re");
+    char line[512];
+    int writable = 0;
+
+    if (!f)
+        return 0;
+    while (fgets(line, sizeof line, f)) {
+        char *p = line;
+        unsigned long long start = 0, sectors = 0, store_lba = 0;
+        char store[256] = "", attrs[16] = "";
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p == '#' || *p == '\n' || *p == 0)
+            continue;
+        if (sscanf(p, "%llu %llu %255s %llu %15s", &start, &sectors, store, &store_lba,
+                   attrs) >= 4 && strchr(attrs, 'w')) {
+            writable = 1;
+            break;
+        }
+    }
+    fclose(f);
+    return writable;
 }
 
 /* Point the runner at the Classic library view, in the guest child before it
@@ -3355,16 +3590,20 @@ static int classic_view_ready(void)
  * NULL with nothing changed when the view is incomplete or its size file does
  * not hold a byte count, so the caller falls back to CLASSIC_DISK_IMAGE.
  *
- * The caller must boot it with the in-RAM write overlay: the data volume is
- * the partition Linux mounts and lends to a computer, and a second writer on
- * one FAT volume corrupts it. Guest writes (play counts, settings) therefore
- * last until the guest stops. */
-static const char *classic_library_view(void)
+ * classic.extents.w (the writable map) is preferred when present: the runner
+ * keeps guest writes in its RAM write-back cache and mirrors them to the MBR
+ * image, the firmware file on internal storage and the SD data partition. A
+ * map with no writable store sets *writable to 0 so the caller keeps the
+ * read-only RAM overlay. */
+static const char *classic_library_view(int *writable)
 {
     char size[32] = "";
     FILE *f;
     size_t n;
+    const char *ext = CLASSIC_VIEW_EXTENTS;
 
+    if (writable)
+        *writable = 0;
     if (!classic_view_ready() || !(f = fopen(CLASSIC_VIEW_SIZE, "r")))
         return NULL;
     n = fread(size, 1, sizeof(size) - 1, f);
@@ -3373,9 +3612,14 @@ static const char *classic_library_view(void)
     size[strcspn(size, " \t\r\n")] = 0;
     if (!size[0] || strspn(size, "0123456789") != strlen(size))
         return NULL;
+    if (access(CLASSIC_VIEW_EXTENTS ".w", R_OK) == 0)
+        ext = CLASSIC_VIEW_EXTENTS ".w";
+    sync_classic_extents_sd(ext);
+    if (writable)
+        *writable = classic_view_map_writable(ext);
     setenv("PODIUM_DISK_VIEW", "1", 1);
     setenv("PODIUM_DISK_BYTES", size, 1);
-    setenv("DISK_EXTENTS", CLASSIC_VIEW_EXTENTS, 1);
+    setenv("DISK_EXTENTS", ext, 1);
     return CLASSIC_VIEW_IMAGE;
 }
 
@@ -3471,6 +3715,22 @@ static int runner_start(struct runtime *runtime)
         logline("runner: pipe failed: %s", strerror(errno));
         return -1;
     }
+    /* The start-stop-daemon path can drop the caller's environment, so a
+     * live PC watch is also accepted from a file. The runner reads
+     * VPOD_PC_HIT at its first instruction; this only makes the documented
+     * instrument reachable without a full environment restart. */
+    {
+        FILE *pcf = fopen("/run/podium/pc-hit", "r");
+        if (pcf) {
+            char pc[128];
+            if (fgets(pc, sizeof pc, pcf)) {
+                pc[strcspn(pc, "\r\n")] = 0;
+                if (pc[0])
+                    setenv("VPOD_PC_HIT", pc, 1);
+            }
+            fclose(pcf);
+        }
+    }
     audio_fd = audio_sink_start(runtime);
     pid = fork();
     if (pid < 0) {
@@ -3507,13 +3767,13 @@ static int runner_start(struct runtime *runtime)
                 close(devnull);
             }
         }
-        /* Append across starts so a guest crash survives the restart that
-         * follows it. Keep one previous run: Spore Origins took the guest
-         * down before play, and truncating this file erased the reason. */
+        /* Rotate the previous run's log on every launch so each boot starts clean
+         * while preserving the prior run (e.g. crash/panic diagnostics) in
+         * runner.log.1. */
         {
             struct stat st;
-            if (stat("/data/podium/run/runner.log", &st) == 0 && st.st_size > 2 * 1024 * 1024)
-                (void)rename("/data/podium/run/runner.log", "/data/podium/run/runner.log.prev");
+            if (stat("/data/podium/run/runner.log", &st) == 0 && st.st_size > 0)
+                (void)rename("/data/podium/run/runner.log", "/data/podium/run/runner.log.1");
         }
         logfd = open("/data/podium/run/runner.log",
                      O_WRONLY | O_CREAT | O_APPEND, 0600);
@@ -3537,11 +3797,12 @@ static int runner_start(struct runtime *runtime)
          * (with its own resource partition); never fall back to the 5G partition
          * if /media/sd is mounted read-only. */
         int image_ro = 0;
+        int classic_view_rw = 0;
         /* The owner's library first: a Classic guest given the library view
          * shows the synced music; the standalone image has none. */
         if (!image && g_classic && g_mode == MODE_IPOD && !getenv("PODIUM_DISK") &&
-            (image = classic_library_view()) != NULL)
-            image_ro = 1;
+            (image = classic_library_view(&classic_view_rw)) != NULL)
+            image_ro = !classic_view_rw;
         /* An explicit folder disk is the caller's choice (desktop and test
          * runs). Do not replace it with the shared drive or the card image. */
         if (getenv("PODIUM_DISK"))
@@ -3622,6 +3883,27 @@ static int runner_start(struct runtime *runtime)
             image = CLASSIC_DISK_IMAGE;
             if (access(CLASSIC_DISK_IMAGE, W_OK) != 0)
                 image_ro = 1;
+        }
+        if (access(DEBUG_SERIAL_FLAG, F_OK) == 0) {
+            FILE *sf = fopen(DEBUG_SERIAL_FLAG, "r");
+            char serial[32] = "";
+            if (sf) {
+                if (fgets(serial, sizeof serial, sf))
+                    serial[strcspn(serial, " \t\r\n")] = 0;
+                fclose(sf);
+            }
+            if (serial[0]) {
+                setenv("PODIUM_SERIAL", serial, 1);
+                setenv("PODIUM_GUID", serial, 1);
+                setenv("VPOD_SERIAL", serial, 1);
+                setenv("VPOD_GUID", serial, 1);
+                logline("usb: debug identity %s", serial);
+            }
+        }
+        if (access(USB_NETWORK_FLAG, F_OK) == 0) {
+            setenv("PODIUM_UDC_DRIVER", "usbip-vudc", 1);
+            setenv("PODIUM_UDC_DEVICE", "usbip-vudc.0", 1);
+            logline("usb: network mode, the guest's USB binds usbip-vudc.0");
         }
         if (image_ro) {
             logline("classic: %s is read-only; booting with in-RAM write overlay", image);
@@ -3798,6 +4080,22 @@ static int runner_exit_early(struct runtime *runtime)
 #define WEDGE_IDLE_S 10
 #define WEDGE_SAMPLES 3
 #define WEDGE_STATUS_STALE_S 6      /* three status periods without a write */
+#define WEDGE_INPUT_SILENT_S 20     /* a press this long unanswered is a stall */
+
+/* The silence threshold above, overridable for a test run:
+ * PODIUM_WEDGE_INPUT_SILENT_S=<seconds>. A run sets it low to prove the
+ * restart-and-recover path without waiting for a real wedge; production
+ * leaves it unset and gets WEDGE_INPUT_SILENT_S. */
+static int wedge_silent_s(void)
+{
+    static int cached;
+    if (!cached) {
+        const char *e = getenv("PODIUM_WEDGE_INPUT_SILENT_S");
+        int v = e ? atoi(e) : 0;
+        cached = v > 0 ? v : WEDGE_INPUT_SILENT_S;
+    }
+    return cached;
+}
 #define SPIN_PERIOD_S 2         /* the runner writes a status line this often
                                  * (STATUS_PERIOD_US in cpu.c); sampling it
                                  * faster would divide one period's change by
@@ -3845,32 +4143,47 @@ static long long runner_log_size(void)
     return stat(RUNNER_STATUS_LOG, &st) == 0 ? (long long)st.st_size : -1;
 }
 
+/* Copy the tail of the runtime log into buf (NUL-terminated) and return its
+ * length, or -1 when the log cannot be read. */
+static ssize_t runner_log_tail(char *buf, size_t cap)
+{
+    int fd = open(RUNNER_STATUS_LOG, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    off_t end = lseek(fd, 0, SEEK_END);
+    if (end <= 0 ||
+        lseek(fd, end > (off_t)cap ? end - (off_t)cap : 0, SEEK_SET) < 0) {
+        close(fd);
+        return -1;
+    }
+    ssize_t n = read(fd, buf, cap);
+    close(fd);
+    if (n <= 0)
+        return -1;
+    buf[n] = 0;
+    return n;
+}
+
 static unsigned long long runner_irq_total(void)
 {
     char buf[SPIN_TAIL_BYTES + 1];
-    ssize_t n;
-    int fd = open(RUNNER_STATUS_LOG, O_RDONLY);
-    if (fd < 0)
+    if (runner_log_tail(buf, SPIN_TAIL_BYTES) < 0)
         return 0;
-    off_t end = lseek(fd, 0, SEEK_END);
-    if (end <= 0) {
-        close(fd);
-        return 0;
-    }
-    if (lseek(fd, end > SPIN_TAIL_BYTES ? end - SPIN_TAIL_BYTES : 0, SEEK_SET) < 0) {
-        close(fd);
-        return 0;
-    }
-    n = read(fd, buf, SPIN_TAIL_BYTES);
-    close(fd);
-    if (n <= 0)
-        return 0;
-    buf[n] = 0;
     /* The last `irq=` in the tail is the newest status line. */
     unsigned long long total = 0;
     for (char *p = buf; (p = strstr(p, "irq=")) != NULL; p += 4)
         total = strtoull(p + 4, NULL, 10);
     return total;
+}
+
+/* The guest's own clock from the newest status line, or -1. A wedged guest
+ * keeps writing this line, so it is the signal a stale log cannot give. */
+static long long runner_guest_ms(void)
+{
+    char buf[SPIN_TAIL_BYTES + 1];
+    if (runner_log_tail(buf, SPIN_TAIL_BYTES) < 0)
+        return -1;
+    return wedge_guest_ms(buf);
 }
 
 /* Stop the guest runtime cleanly so settings and databases flush to disk.
@@ -3977,6 +4290,7 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
         if (runtime->frame_seen && !hal_panel_dark())
             panel_present_surface(panel, surface);
         audio_route_apply(runtime, 1);
+        wheel_pad_start();
         return;
     }
     if (!radio.requested)
@@ -3993,6 +4307,10 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
     if (access(RADIO_TOOL, X_OK) != 0) {
         logline("radio: %s is not installed", RADIO_TOOL);
         return;
+    }
+    if (wheel_pad_on) {
+        iwp_close(&wheel_pad);
+        wheel_pad_on = 0;
     }
     pid_t pid = fork();
     if (pid == 0) {
@@ -4104,6 +4422,14 @@ static int guest_single_instance(void)
     return fd;
 }
 
+/* A guest that exits must not leave the USB bridge request behind. The
+ * runner normally removes it, but a stop that reaches it as SIGKILL cannot;
+ * the request then keeps podium-usbd from giving the port back to Linux. */
+static void usb_bridge_request_cleanup(void)
+{
+    unlink("/run/podium-usb-bridge");
+}
+
 int main(int argc, char **argv)
 {
     const char *framebuffer = DEFAULT_PANEL;
@@ -4151,6 +4477,9 @@ int main(int argc, char **argv)
     if (lock_fd == -2)
         return 0;
     (void)lock_fd;                 /* held until this process exits */
+    /* Only the instance that owns the lock may remove the bridge request; a
+     * second start exits above without touching the live guest's request. */
+    atexit(usb_bridge_request_cleanup);
     guest_schedule();
     /* Purge leftover uncompressed DRAM backing files on /data so /data stays writable. */
     unlink("/data/podium/run/guest-dram.bin");
@@ -4279,13 +4608,21 @@ int main(int argc, char **argv)
     const char *storage_heading = NULL;
     if (!no_runner && !getenv("PODIUM_DISK_IMAGE") && !getenv("PODIUM_DISK")) {
         char drive[128];
-        if (!drive_path(drive, sizeof drive) || !drive_alive(drive)) {
+        /* A complete Classic view is a drive of its own: it carries the
+         * partition table, the firmware extents and the data volume, even when
+         * podium-drive cannot name a card partition (a changed internal card
+         * layout, or a view made from a real unit). runner_start() selects the
+         * view before it falls back to CLASSIC_DISK_IMAGE, so do not stop the
+         * guest here. */
+        int have_view = g_classic && g_mode == MODE_IPOD && classic_view_ready();
+        if ((!drive_path(drive, sizeof drive) || !drive_alive(drive)) && !have_view) {
             logline("storage: no usable vPod drive; the guest is not started");
             snprintf(storage_line, sizeof storage_line,
                      "The %s keeps its library on it", model_name());
             storage_heading = "Insert the microSD card";
             no_runner = 1;
-        } else if (g_classic && g_mode == MODE_IPOD && access(CLASSIC_DISK_IMAGE, R_OK) != 0) {
+        } else if (g_classic && g_mode == MODE_IPOD && access(CLASSIC_DISK_IMAGE, R_OK) != 0 &&
+                   !classic_view_ready()) {
             /* The drive is there but the card's FAT volume, which holds the
              * Classic disk, is not (a computer holds it, or it is not mounted
              * yet). runner_start() refuses this too; here it gets a screen. */
@@ -4316,15 +4653,19 @@ int main(int argc, char **argv)
         }
     }
 
-    /* The first frame can take a while. This screen is drawn at once and
-     * redrawn once a second so the panel is never blank while the guest
-     * starts. */
+    /* The guest owns the panel from the moment it starts. Do not paint the
+     * Iridium boot screen over it: a guest that paints black, or whose boot
+     * screen takes a while, is still the guest. Clear once so a menu frame
+     * from the previous front end is not left behind; the guest's first frame
+     * replaces the black. keep_last_frame also stops the progress painter in
+     * the loop below from covering a guest that has not drawn yet. */
     char boot_heading[64];
     snprintf(boot_heading, sizeof(boot_heading), "Starting %s", g_os_name);
-    if (guest_running)
-        splash_render(&panel, boot_heading, g_os_detail,
-                      "Hold Menu to return to Iridium", 0);
-    else if (storage_heading)
+    if (guest_running) {
+        runtime.keep_last_frame = 1;
+        ui_fill(0, 0, UI_W, UI_H, 0x000000);
+        panel_present_ui(&panel);
+    } else if (storage_heading)
         splash_render(&panel, storage_heading, storage_line,
                       "Put the card in, then restart", -1);
     else
@@ -4442,15 +4783,19 @@ int main(int argc, char **argv)
             static time_t wedge_at, wedge_window;
             static unsigned long long wedge_cpu;
             static long long wedge_log, wedge_log_moved;
-            static int wedge_hits, wedge_restarts;
+            static long long wedge_gt;
+            static int wedge_hits, wedge_deaf_hits, wedge_restarts;
+            static int wedge_cold_tried;   /* one reset boot per front end */
             time_t wedge_now = time(NULL);
             if (wedge_pid != runtime.pid) {   /* a new guest starts clean */
                 wedge_pid = runtime.pid;
                 wedge_at = wedge_now;
                 wedge_cpu = proc_cpu_ticks(runtime.pid);
                 wedge_log = runner_log_size();
+                wedge_gt = runner_guest_ms();
                 wedge_log_moved = wedge_now;
                 wedge_hits = 0;
+                wedge_deaf_hits = 0;
             } else if (wedge_now - wedge_at >= WEDGE_PERIOD_S) {
                 long hz = sysconf(_SC_CLK_TCK);
                 unsigned long long cpu = proc_cpu_ticks(runtime.pid);
@@ -4460,6 +4805,14 @@ int main(int argc, char **argv)
                 long long log = runner_log_size();
                 int idle_ms = runtime.last_frame_ms
                     ? (int)(now_ms() - runtime.last_frame_ms) : 0;
+                long long wall_ms = (long long)(wedge_now - wedge_at) * 1000;
+                long long gt = runner_guest_ms();
+                long long gt_delta = -1;
+                if (gt >= 0 && wedge_gt >= 0) {
+                    gt_delta = gt - wedge_gt;
+                    if (gt_delta < 0) gt_delta = 0;   /* a reset is not progress */
+                }
+                wedge_gt = gt;
                 wedge_at = wedge_now;
                 wedge_cpu = cpu;
                 if (log >= 0 && log != wedge_log) {   /* the runner is still talking */
@@ -4467,23 +4820,62 @@ int main(int argc, char **argv)
                     wedge_log_moved = wedge_now;
                 }
                 int log_stale = wedge_now - wedge_log_moved >= WEDGE_STATUS_STALE_S;
-                if (delta >= busy && idle_ms >= WEDGE_IDLE_S * 1000 && log_stale)
+                int clock_stalled = gt_delta >= 0 &&
+                    wedge_clock_stalled(gt_delta, wall_ms);
+                /* A held or dark player expects no redraw: its lock screen or
+                 * screensaver must not be mistaken for a wedged UI. */
+                int awake = !hal.held && !hal.dark && !guest_screen_off();
+                if (awake && delta >= busy && idle_ms >= WEDGE_IDLE_S * 1000 &&
+                    (log_stale || clock_stalled))
                     wedge_hits++;
                 else
                     wedge_hits = 0;
-                if (wedge_hits >= WEDGE_SAMPLES) {
+                /* A guest that took a key and then drew nothing is deaf even
+                 * when its clock and its log look healthy (2026-12-14 20:07).
+                 * It does not hold a whole core, so the busy rule above cannot
+                 * see it. Three samples after WEDGE_INPUT_SILENT_S is about
+                 * 26 s of silence; a live screen redraws on the next press. */
+                int deaf = awake && idle_ms >= WEDGE_IDLE_S * 1000 &&
+                    wedge_input_ignored(runtime.last_input_ms, runtime.last_frame_ms,
+                                        now_ms(), wedge_silent_s() * 1000);
+                if (deaf)
+                    wedge_deaf_hits++;
+                else
+                    wedge_deaf_hits = 0;
+                if (wedge_hits >= WEDGE_SAMPLES || wedge_deaf_hits >= WEDGE_SAMPLES) {
                     if (wedge_window == 0 || wedge_now - wedge_window > 600) {
                         wedge_window = wedge_now;
                         wedge_restarts = 0;
                     }
                     wedge_hits = 0;
+                    wedge_deaf_hits = 0;
                     wedge_restarts++;
-                    logline("runner: no frame for %d ms while its CPU was busy (%llu ticks); "
-                            "restarting the guest (restart %d in 10 min)",
-                            idle_ms, delta, wedge_restarts);
+                    logline("runner: no frame for %d ms while its CPU was busy "
+                            "(%llu ticks, guest time +%lld ms in %lld ms, "
+                            "a key %lld ms ago drew nothing); restarting "
+                            "the guest (restart %d in 10 min)",
+                            idle_ms, delta, gt_delta, wall_ms,
+                            deaf ? (long long)(now_ms() - runtime.last_input_ms) : -1LL,
+                            wedge_restarts);
                     if (rename("/data/podium/run/runner.log",
                                "/data/podium/run/runner-wedge.log") == 0)
                         logline("runner: its log is kept as /data/podium/run/runner-wedge.log");
+                    /* Four warm restarts share the snapshot the guest
+                     * froze in, so the same stall comes straight back (the
+                     * 20:07 case: the panel stayed dark until a person
+                     * rebooted the player). Discard the snapshot once and
+                     * let it boot from reset; only a stall after that cold
+                     * boot is worth stopping the guest for. */
+                    int cold = 0;
+                    if (wedge_needs_cold_boot(wedge_restarts, wedge_cold_tried)) {
+                        wedge_cold_tried = 1;
+                        cold = 1;
+                        wedge_restarts = 0;
+                        wedge_window = 0;
+                        setenv("PODIUM_COLD_BOOT", "1", 1);
+                        logline("runner: warm restarts did not clear the stall; "
+                                "booting from reset without the snapshot");
+                    }
                     if (wedge_restarts > 3) {
                         runner_stop(&runtime);
                         guest_running = 0;
@@ -4501,6 +4893,7 @@ int main(int argc, char **argv)
                         runtime.visible_frames = 0;
                         runtime.first_frame_at = 0;
                         runtime.last_frame_ms = 0;
+                        runtime.last_input_ms = 0;
                         runtime.blank_logged = 0;
                         snprintf(boot_heading, sizeof(boot_heading), "Restarting %s", g_os_name);
                         splash_render(&panel, boot_heading, "Its screen stopped answering",
@@ -4511,6 +4904,10 @@ int main(int argc, char **argv)
                         } else {
                             stop_requested = 1;
                         }
+                        /* The child read the flag at exec; every later start
+                         * keeps its snapshot. */
+                        if (cold)
+                            unsetenv("PODIUM_COLD_BOOT");
                     }
                     continue;
                 }
@@ -4587,7 +4984,7 @@ int main(int argc, char **argv)
         }
         /* Single unified poll ensures hardware wheel/button events wake us at
          * zero latency instead of waiting up to 50 ms behind frame intervals. */
-        ready = poll(pfds, nfds, 20);
+        ready = poll(pfds, nfds, 5);
 
         if (ready > 0) {
             for (int i = 0; i < inputs.count; i++) {
@@ -4626,7 +5023,7 @@ int main(int argc, char **argv)
         /* Without a guest frame, keep the status screen alive. A progress bar
          * that creeps forward tells the user the process is running during a
          * long interpreter boot; it is not a measured percentage. */
-        if (guest_running && !runtime.visible_seen) {
+        if (guest_running && !runtime.visible_seen && !runtime.keep_last_frame) {
             time_t now = time(NULL);
             if (now != last_splash) {
                 last_splash = now;
@@ -4705,8 +5102,35 @@ int main(int argc, char **argv)
                     }
                 }
             }
-            if (!no_runner)
+            /* A guest that died before its first frame is a failed start, not
+             * a reason to take the panel down. Stopping here left the player
+             * dark at 20:07Z: the conduit exits when its emulator does, so a
+             * boot-timeout kill ended the whole stack. Keep the error screen
+             * up; a held Menu still returns to the selector, and a real wedge
+             * is handled by the clock and input guards above. */
+            if (!no_runner && runtime.frame_seen) {
+                /* The guest owns the panel, including its own lock and idle
+                 * screens. An unexpected exit must not replace that with the
+                 * Iridium selector: keep the last frame and restart the guest
+                 * in place. Reset the previous guest's frame and wedge state so
+                 * the new one is judged on its own frames. A clean power-off
+                 * and a held Menu still return as before. */
+                logline("runner: guest exited; keeping the panel and restarting in place");
+                runtime.keep_last_frame = 1;
+                runtime.frame_seen = 0;
+                runtime.visible_seen = 0;
+                runtime.visible_frames = 0;
+                runtime.first_frame_at = 0;
+                runtime.last_frame_ms = 0;
+                runtime.last_input_ms = 0;
+                runtime.blank_logged = 0;
+                if (runner_start(&runtime) == 0) {
+                    guest_running = 1;
+                    guest_started = time(NULL);
+                    continue;
+                }
                 stop_requested = 1;
+            }
         }
         if (!runtime.started && no_runner)
             continue;
@@ -4714,8 +5138,10 @@ int main(int argc, char **argv)
 
     presenter_stop();
     capture_frame(&panel, capture);
-    runner_stop(&runtime);
     iwp_close(&wheel_pad);
+    wheel_pad_on = 0;
+    runner_write(&runtime, "mcbpf&", 6);
+    runner_stop(&runtime);
     inputs_close(&inputs);
     backlight_write(32);
     if (panel.fd >= 0)

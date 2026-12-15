@@ -1,0 +1,6 @@
+st pc=22003b70 cpsr=60000013 traps=132771 guest=718813708 interp=28749837 jit=690063871 blocks=16794054/148996/239/0/482 p0=0 thumb=6608654 exec=0 stop=0 irq=343386 sleep=204424 gt=328176ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0a0aa350 frgo=1 ata=2219/81 blr=06/01 usb=29688/323 audio 56112 KB (0 KB lost, gap 26 ms)
+time: handlers 352 (1986 ms, of it asleep 1317 ms, COP 0 ms, caught up 57 ms) jit: step 22141183 read 5905179 write 1223030 link 121476 validate 0 priv 7928156 stepcls 354/12225/0/22128604 cop 0 at 00000000 (asleep) native 0 presents 1492
+irqs: L8=1835 L16=86 L21=40  vic0 en 21af010f raw 00000000 vic1 en 00000002 raw 00000000
+==
+not attached
+not attached

@@ -14,7 +14,7 @@ rgrep 'pmu edge %s: 4b=%02x 12=%02x 03=%02x'
 rgrep 'pmu reset: 4b=%02x 12=%02x 03=%02x'
 rgrep 'pmu trace %s (PMU_TRACE)'
 rgrep 'pmu_read_value(reg, pmu_vbus(), s5l.pmu)'
-rgrep 'void s5l8702_pmu_tick(void) { pmu_cable_edge(); }'
+grep -A3 'void s5l8702_pmu_tick(void)' "$root/firmware/runner/s5l8702.c" | grep -qF 'pmu_cable_edge();'
 rgrep 'pmu_latch_next(s5l.pmu[0x03], pmu_cable_state, live)'
 rgrep 'build %s'
 grep -q 's5l8702_pmu_tick();' "$root/firmware/runner/cpu.c"

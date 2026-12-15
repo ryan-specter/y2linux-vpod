@@ -46,9 +46,9 @@ other. The view is virtual and simply ends where the volume ends.
 Inputs, read over SSH (or locally with --host ''): sector 0 of the partition,
 the volume's boot sector, and the firmware image's first block and size.
 Refusals, not guesses: no 0xAA55, not exactly one FAT32 entry, a boot sector
-that is not FAT32 with 512-byte sectors or that lacks the "FAT" mark at 0x34,
-a volume larger than its entry, a partition whose size is not whole 4 KiB
-blocks, or a firmware image without `]ih[`.
+that is not FAT32 with 512- or 4096-byte sectors or that lacks the "FAT" mark
+at 0x34, a volume larger than its entry, a partition whose size is not whole
+4 KiB blocks, or a firmware image without `]ih[`.
 
 Outputs (in --out): classic-view.img (the 4096-byte MBR block),
 classic.extents, classic-view.size (the view's byte size, for
@@ -59,9 +59,11 @@ Usage:
         [--firmware /data/podium/fw-38.9.0.5] [--dir /data/podium/classic-view]
         [--writable]
 
-    --writable  let the guest write the data partition (the `w` flag on its
-                extent). Without it every guest write stays in the runner's
-                in-RAM overlay and the card is never written.
+    --writable  let the guest write every store: the MBR image, the firmware
+                file on internal NAND and the data partition on the card (the
+                `w` flag on each extent). The runner keeps writes in RAM and
+                mirrors them to these stores. Without it every guest write
+                stays in RAM and storage is never written.
 """
 
 import argparse
@@ -125,19 +127,20 @@ def data_entry(mbr):
 
 
 def check_volume(boot, count):
-    """Refuse a boot sector that is not a FAT32 volume of 512-byte sectors
-    fitting inside its entry. Returns the volume's total sectors."""
+    """Refuse a boot sector that is not a FAT32 volume (512- or 4096-byte
+    sectors) fitting inside its entry. Returns the volume's total sectors."""
     if boot[510:512] != b"\x55\xaa" or boot[82:90] != b"FAT32   ":
         raise SystemExit("FAIL: the data entry does not start with a FAT32 boot sector")
     bps, = struct.unpack_from("<H", boot, 11)
     total, = struct.unpack_from("<I", boot, 32)
-    if bps != SEC:
-        raise SystemExit("FAIL: the volume has %d-byte sectors; this view serves 512-byte ones" % bps)
+    if bps not in (SEC, BLOCK):
+        raise SystemExit("FAIL: the volume has %d-byte sectors; expected 512 or 4096" % bps)
     if boot[FAT_MARK_AT:FAT_MARK_AT + 3] != b"FAT":
         raise SystemExit("FAIL: the volume's boot sector has no \"FAT\" at 0x%02x, so the Classic OS "
                          "refuses it; run `podium-drive mark` on the player first" % FAT_MARK_AT)
-    if not 0 < total <= count:
-        raise SystemExit("FAIL: the volume's %d sectors do not fit its %d-sector entry" % (total, count))
+    if not 0 < total * bps <= count * SEC:
+        raise SystemExit("FAIL: the volume's %d sectors of %d bytes do not fit its %d-sector entry"
+                         % (total, bps, count))
     return total
 
 
@@ -177,18 +180,18 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     with open(os.path.join(a.out, "classic-view.img"), "wb") as f:
         f.write(mbr)
+    w = " w" if a.writable else ""
     with open(os.path.join(a.out, "classic.extents"), "w") as f:
         f.write("# Classic 6G 4 KiB-block view of %s (made by tools/classic-real-view).\n" % a.disk)
         f.write("# guest_sector count store store_sector [w]; the data partition is served whole.\n")
-        f.write("0 %d %s/classic-view.img 0\n" % (PER_BLOCK, a.dir))
-        f.write("%d %d %s 0\n" % (FW_BLOCK * PER_BLOCK, fw_bytes // SEC, a.firmware))
-        f.write("%d %d %s %d%s\n" % (data_block * PER_BLOCK, count, a.disk, start,
-                                     " w" if a.writable else ""))
+        f.write("0 %d %s/classic-view.img 0%s\n" % (PER_BLOCK, a.dir, w))
+        f.write("%d %d %s 0%s\n" % (FW_BLOCK * PER_BLOCK, fw_bytes // SEC, a.firmware, w))
+        f.write("%d %d %s %d%s\n" % (data_block * PER_BLOCK, count, a.disk, start, w))
     with open(os.path.join(a.out, "classic-view.size"), "w") as f:
         f.write("%d\n" % view_bytes)
     print("view: firmware %d blocks at block %d; data %d sectors (FAT32 %d) from %s sector %d at block %d; "
-          "%d bytes; data %s" % (fw_blocks, FW_BLOCK, count, total, a.disk, start, data_block,
-                                 view_bytes, "read-write" if a.writable else "read-only"))
+          "%d bytes; stores %s" % (fw_blocks, FW_BLOCK, count, total, a.disk, start, data_block,
+                                   view_bytes, "read-write" if a.writable else "read-only"))
 
 
 if __name__ == "__main__":

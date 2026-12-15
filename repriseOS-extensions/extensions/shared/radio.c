@@ -30,7 +30,24 @@ struct radio_block {
  * r0. A test supplies its own `radio_trap` instead of executing the word. */
 #ifdef RADIO_HOST_TEST
 int radio_trap(uintptr_t block);
+int radio_menu_trap(uint32_t page);
 #else
+static int radio_menu_trap(uint32_t page)
+{
+    register uint32_t r0 __asm__("r0") = 0x100u;
+    register uint32_t r1 __asm__("r1") = page;
+
+    __asm__ volatile(".word 0xe7f600f5" : "+r"(r0) : "r"(r1) : "memory");
+    return (int)r0;
+}
+#endif
+
+int radio_menu(uint32_t page)
+{
+    return radio_menu_trap(page);
+}
+
+#ifndef RADIO_HOST_TEST
 static int radio_trap(uint32_t block)
 {
     register uint32_t r0 __asm__("r0") = 0x101u;

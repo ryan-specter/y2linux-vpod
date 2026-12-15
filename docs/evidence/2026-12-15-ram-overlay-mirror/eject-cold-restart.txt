@@ -1,0 +1,68 @@
+before=/dev/disk7 on /Volumes/IPOD (msdos, local, nodev, nosuid, noowners, noatime, fskit)
+Unmount of disk7 failed: at least one volume could not be unmounted
+Unmount was dissented by PID 42388 (/Applications/RepriseOS Installer.app/Contents/MacOS/repriseos-installer)
+Dissenter parent PPID 1 (/sbin/launchd)
+eject_rc=1
+after=/dev/disk7 on /Volumes/IPOD (msdos, local, nodev, nosuid, noowners, noatime, fskit)
+5f4602ab12e35f890390f8bc61aa7327b0c75ae734599ada19f2a83ec11ecc93  /tmp/cardcheck/.freebuff-clean-test.txt
+e39ea97abb20cf5ae5e5f570f041deb6167d1adb32f809cc7e8c3f6398987797  /tmp/cardcheck/.freebuff-eject-proof.txt
+== try 1
+Disk disk7 ejected
+rc=0
+==card
+-rwxr-xr-x    1 root     root          1616 Dec 15 11:31 /tmp/cardcheck/.freebuff-clean-test.txt
+-rwxr-xr-x    1 root     root          2127 Dec 15 11:42 /tmp/cardcheck/.freebuff-eject-proof.txt
+5f4602ab12e35f890390f8bc61aa7327b0c75ae734599ada19f2a83ec11ecc93  /tmp/cardcheck/.freebuff-clean-test.txt
+e39ea97abb20cf5ae5e5f570f041deb6167d1adb32f809cc7e8c3f6398987797  /tmp/cardcheck/.freebuff-eject-proof.txt
+==runlog
+store wr lba 6633904 nsec 8 buf 0be4f4a0 before 3f 00 00 00 00 00 00 00
+store wr lba 6633904 nsec 8 after  3f 00 00 00 00 00 00 00 pt 00 00 00 00 sig 00 00
+store wr lba 6633904 nsec 8 buf 0be4f4a0 before 3f 00 00 00 00 00 00 00
+store wr lba 6633904 nsec 8 after  3f 00 00 00 00 00 00 00 pt 00 00 00 00 sig 00 00
+== cold restart 2026-12-15T12:05:32Z
+before=
+12242 ?        00:00:00 podium-conduit
+12865 ?        00:00:47 podium-emulator
+16126 ?        00:08:49 runner-y2
+after=
+ 9995 ?        00:00:00 podium-conduit
+10693 ?        00:00:00 podium-emulator
+11004 ?        00:00:04 runner-y2
+presents=presents 0
+extents=
+disk extent: sectors 0..7 from /data/podium/classic-view/real/classic-view.img+0 (read-write, in RAM)
+disk extent: sectors 8..186991 from /data/podium/fw-38.9.0.5+0 (read-write, in RAM)
+disk extent: sectors 186992..202486383 from /dev/mmcblk1p2+32768 (read-write)
+rss=
+VmRSS:	  172636 kB
+ 9995 ?        00:00:00 podium-conduit
+10693 ?        00:00:00 podium-emulator
+11004 ?        00:00:17 runner-y2
+presents=presents 26
+time: handlers 459 (1981 ms, of it asleep 1082 ms, COP 0 ms, caught up 88 ms) jit: step 152 read 501514 write 180536 link 93278 validate 0 priv 268564 stepcls 90/0/0/62 cop 0 at 00000000 (asleep) native 0 presents 11
+irqs: L8=1677 L19=119 L21=21 L29=46  vic0 en 21af010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=0f000900 cpsr=20000013 traps=20949 guest=71053898 interp=152 jit=71053746 blocks=1236402/115067/222/0/20 p0=0 thumb=0 exec=0 stop=0 irq=30226 sleep=10380 gt=22007ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118141 l0=08a828cc frgo=1 ata=1021/14 blr=06/01 usb=85722/45821 audio 1484 KB (0 KB lost, gap 0 ms)
+time: handlers 448 (1948 ms, of it asleep 1278 ms, COP 0 ms, caught up 98 ms) jit: step 152 read 530381 write 186319 link 93540 validate 0 priv 279566 stepcls 90/0/0/62 cop 0 at 00000000 (asleep) native 0 presents 19
+irqs: L8=1811 L21=40  vic0 en 21af010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22003b70 cpsr=60000013 traps=21209 guest=73040552 interp=152 jit=73040400 blocks=1267607/115122/222/0/20 p0=0 thumb=0 exec=0 stop=0 irq=32032 sleep=11889 gt=24008ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0a0716c8 frgo=1 ata=1021/14 blr=06/01 usb=85902/45823 audio 1484 KB (0 KB lost, gap 0 ms)
+time: handlers 425 (1981 ms, of it asleep 1283 ms, COP 0 ms, caught up 77 ms) jit: step 152 read 558496 write 191958 link 93582 validate 0 priv 290262 stepcls 90/0/0/62 cop 0 at 00000000 (asleep) native 0 presents 26
+irqs: L8=1766 L21=40  vic0 en 21af010f raw 00000000 vic1 en 00000002 raw 00000000
+==conduit
+input /dev/input/event4: mt6582-keypad
+input /dev/input/event5: Y2Audio Headphone
+input: 6 node(s)
+wheel: pad source open (the step keys carry it until frames arrive)
+audio: bluealsa:DEV=4C:FE:2E:5D:0A:40,PROFILE=a2dp is not connected; keeping default
+audio: sink pid 11003 on default at 44100 Hz
+screen: guest start
+runner: started pid 11004
+wheel: pad source live
+audio: output headphones
+audio: guest volume 0 cB -> runtime gain
+audio: guest volume 325 cB -> runtime gain
+oldenv=KEY_LOG=1 VPOD_USB_XFER_TRACE=1 VPOD_STORE_DUMP=1
+20621 ?        00:00:00 podium-conduit
+21299 ?        00:00:00 podium-emulator
+21610 ?        00:00:12 runner-y2
+presents=presents 2
+env=KEY_LOG=1 PODIUM_DISK_VIEW=1 DISK_EXTENTS=/data/podium/classic-view/real/classic.extents.w DISK_WRITE=1

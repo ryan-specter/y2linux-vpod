@@ -1,0 +1,10 @@
+frames 3602
+mic_seconds 120.000000
+fps 30.02
+fps_from_jpeg_mtimes 30.01
+first_frame /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/wheel-direction-20261213/camera/cam-000000.jpg
+first_frame_number 000000
+first_frame_epoch 1797174733
+last_frame /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/wheel-direction-20261213/camera/cam-003601.jpg
+last_frame_number 003601
+last_frame_epoch 1797174853

@@ -1,0 +1,624 @@
+{
+  "serial": "000A27DEADBEEF01",
+  "host": "root@y2pod",
+  "method": "panel /dev/fb0 top-180-row cadence + runner KEY_LOG/presents; no camera",
+  "transitions": [
+    {
+      "transition": "home->music",
+      "keys": "Cc",
+      "runner_pid_before": "28479",
+      "runner_pid_after": "28479",
+      "key_to_present_ms": [
+        354.0
+      ],
+      "panel_frames_changed": 10,
+      "panel_first_change_ms": 390.0,
+      "panel_visible_complete_ms": 830.0,
+      "panel_frame_interval": {
+        "n": 9,
+        "min_ms": 20.0,
+        "median_ms": 40.0,
+        "mean_ms": 48.9,
+        "p95_ms": 50.0,
+        "max_ms": 170.0
+      },
+      "panel_sample_count": 100,
+      "after_title": "Music",
+      "after_selected": "Cover Flow",
+      "after_texts": [
+        "No Music",
+        "Cover Flow",
+        "Cover Grid",
+        "Genius Mixes",
+        "Playlists",
+        "Artists",
+        "Album Artists",
+        "Albums",
+        "Compilations",
+        "Songs",
+        "Music"
+      ]
+    },
+    {
+      "transition": "music->home",
+      "keys": "Mm",
+      "runner_pid_before": "28479",
+      "runner_pid_after": "28479",
+      "key_to_present_ms": [
+        394.0
+      ],
+      "panel_frames_changed": 10,
+      "panel_first_change_ms": 420.0,
+      "panel_visible_complete_ms": 830.0,
+      "panel_frame_interval": {
+        "n": 9,
+        "min_ms": 20.0,
+        "median_ms": 30.0,
+        "mean_ms": 45.6,
+        "p95_ms": 40.0,
+        "max_ms": 180.0
+      },
+      "panel_sample_count": 100,
+      "after_title": "iPod",
+      "after_selected": "Music",
+      "after_texts": [
+        "No Music",
+        "Music",
+        "Videos",
+        "Photos",
+        "Podcasts",
+        "Extras",
+        "Settings",
+        "iPod"
+      ]
+    },
+    {
+      "transition": "home->extras",
+      "keys": "Cc",
+      "runner_pid_before": "28479",
+      "runner_pid_after": "28479",
+      "key_to_present_ms": [
+        321.0
+      ],
+      "panel_frames_changed": 10,
+      "panel_first_change_ms": 360.0,
+      "panel_visible_complete_ms": 810.0,
+      "panel_frame_interval": {
+        "n": 9,
+        "min_ms": 20.0,
+        "median_ms": 30.0,
+        "mean_ms": 50.0,
+        "p95_ms": 40.0,
+        "max_ms": 210.0
+      },
+      "panel_sample_count": 100,
+      "after_title": "Extras",
+      "after_selected": "Clocks",
+      "after_texts": [
+        "Dec 15 2026",
+        "Clocks",
+        "Calendars",
+        "Contacts",
+        "Alarms",
+        "Games",
+        "Apps",
+        "Notes",
+        "Screen Lock",
+        "Stopwatch",
+        "Extras"
+      ]
+    },
+    {
+      "transition": "extras->home",
+      "keys": "Mm",
+      "runner_pid_before": "28479",
+      "runner_pid_after": "28479",
+      "key_to_present_ms": [
+        388.0
+      ],
+      "panel_frames_changed": 12,
+      "panel_first_change_ms": 430.0,
+      "panel_visible_complete_ms": 710.0,
+      "panel_frame_interval": {
+        "n": 11,
+        "min_ms": 20.0,
+        "median_ms": 20.0,
+        "mean_ms": 25.5,
+        "p95_ms": 30.0,
+        "max_ms": 40.0
+      },
+      "panel_sample_count": 100,
+      "after_title": "iPod",
+      "after_selected": "Extras",
+      "after_texts": [
+        "Dec 15 2026",
+        "Music",
+        "Videos",
+        "Photos",
+        "Podcasts",
+        "Extras",
+        "Settings",
+        "iPod"
+      ]
+    },
+    {
+      "transition": "home->music",
+      "keys": "Cc",
+      "runner_pid_before": "28479",
+      "runner_pid_after": "28479",
+      "key_to_present_ms": [
+        336.0
+      ],
+      "panel_frames_changed": 9,
+      "panel_first_change_ms": 380.0,
+      "panel_visible_complete_ms": 820.0,
+      "panel_frame_interval": {
+        "n": 8,
+        "min_ms": 20.0,
+        "median_ms": 35.0,
+        "mean_ms": 55.0,
+        "p95_ms": 50.0,
+        "max_ms": 210.0
+      },
+      "panel_sample_count": 100,
+      "after_title": "Music",
+      "after_selected": "Cover Flow",
+      "after_texts": [
+        "No Music",
+        "Cover Flow",
+        "Cover Grid",
+        "Genius Mixes",
+        "Playlists",
+        "Artists",
+        "Album Artists",
+        "Albums",
+        "Compilations",
+        "Songs",
+        "Music"
+      ]
+    },
+    {
+      "transition": "music->home",
+      "keys": "Mm",
+      "runner_pid_before": "28479",
+      "runner_pid_after": "28479",
+      "key_to_present_ms": [
+        395.0
+      ],
+      "panel_frames_changed": 9,
+      "panel_first_change_ms": 430.0,
+      "panel_visible_complete_ms": 810.0,
+      "panel_frame_interval": {
+        "n": 8,
+        "min_ms": 20.0,
+        "median_ms": 40.0,
+        "mean_ms": 47.5,
+        "p95_ms": 60.0,
+        "max_ms": 110.0
+      },
+      "panel_sample_count": 100,
+      "after_title": "iPod",
+      "after_selected": "Music",
+      "after_texts": [
+        "No Music",
+        "Music",
+        "Videos",
+        "Photos",
+        "Podcasts",
+        "Extras",
+        "Settings",
+        "iPod"
+      ]
+    },
+    {
+      "transition": "home->extras",
+      "keys": "Cc",
+      "runner_pid_before": "28479",
+      "runner_pid_after": "28479",
+      "key_to_present_ms": [
+        308.0
+      ],
+      "panel_frames_changed": 11,
+      "panel_first_change_ms": 360.0,
+      "panel_visible_complete_ms": 810.0,
+      "panel_frame_interval": {
+        "n": 10,
+        "min_ms": 10.0,
+        "median_ms": 25.0,
+        "mean_ms": 45.0,
+        "p95_ms": 50.0,
+        "max_ms": 200.0
+      },
+      "panel_sample_count": 100,
+      "after_title": "Extras",
+      "after_selected": "Clocks",
+      "after_texts": [
+        "Dec 15 2026",
+        "Clocks",
+        "Calendars",
+        "Contacts",
+        "Alarms",
+        "Games",
+        "Apps",
+        "Notes",
+        "Screen Lock",
+        "Stopwatch",
+        "Extras"
+      ]
+    },
+    {
+      "transition": "extras->home",
+      "keys": "Mm",
+      "runner_pid_before": "28479",
+      "runner_pid_after": "28479",
+      "key_to_present_ms": [
+        390.0
+      ],
+      "panel_frames_changed": 9,
+      "panel_first_change_ms": 440.0,
+      "panel_visible_complete_ms": 680.0,
+      "panel_frame_interval": {
+        "n": 8,
+        "min_ms": 10.0,
+        "median_ms": 25.0,
+        "mean_ms": 30.0,
+        "p95_ms": 50.0,
+        "max_ms": 60.0
+      },
+      "panel_sample_count": 100,
+      "after_title": "iPod",
+      "after_selected": "Extras",
+      "after_texts": [
+        "Dec 15 2026",
+        "Music",
+        "Videos",
+        "Photos",
+        "Podcasts",
+        "Extras",
+        "Settings",
+        "iPod"
+      ]
+    },
+    {
+      "transition": "home->music",
+      "keys": "Cc",
+      "runner_pid_before": "28479",
+      "runner_pid_after": "28479",
+      "key_to_present_ms": [
+        335.0
+      ],
+      "panel_frames_changed": 9,
+      "panel_first_change_ms": 360.0,
+      "panel_visible_complete_ms": 830.0,
+      "panel_frame_interval": {
+        "n": 8,
+        "min_ms": 20.0,
+        "median_ms": 30.0,
+        "mean_ms": 58.8,
+        "p95_ms": 80.0,
+        "max_ms": 220.0
+      },
+      "panel_sample_count": 100,
+      "after_title": "Music",
+      "after_selected": "Cover Flow",
+      "after_texts": [
+        "No Music",
+        "Cover Flow",
+        "Cover Grid",
+        "Genius Mixes",
+        "Playlists",
+        "Artists",
+        "Album Artists",
+        "Albums",
+        "Compilations",
+        "Songs",
+        "Music"
+      ]
+    },
+    {
+      "transition": "music->home",
+      "keys": "Mm",
+      "runner_pid_before": "28479",
+      "runner_pid_after": "28479",
+      "key_to_present_ms": [
+        423.0
+      ],
+      "panel_frames_changed": 10,
+      "panel_first_change_ms": 470.0,
+      "panel_visible_complete_ms": 830.0,
+      "panel_frame_interval": {
+        "n": 9,
+        "min_ms": 20.0,
+        "median_ms": 30.0,
+        "mean_ms": 40.0,
+        "p95_ms": 50.0,
+        "max_ms": 130.0
+      },
+      "panel_sample_count": 100,
+      "after_title": "iPod",
+      "after_selected": "Music",
+      "after_texts": [
+        "No Music",
+        "Music",
+        "Videos",
+        "Photos",
+        "Podcasts",
+        "Extras",
+        "Settings",
+        "iPod"
+      ]
+    },
+    {
+      "transition": "home->extras",
+      "keys": "Cc",
+      "runner_pid_before": "28479",
+      "runner_pid_after": "28479",
+      "key_to_present_ms": [
+        320.0
+      ],
+      "panel_frames_changed": 11,
+      "panel_first_change_ms": 370.0,
+      "panel_visible_complete_ms": 830.0,
+      "panel_frame_interval": {
+        "n": 10,
+        "min_ms": 20.0,
+        "median_ms": 30.0,
+        "mean_ms": 46.0,
+        "p95_ms": 80.0,
+        "max_ms": 150.0
+      },
+      "panel_sample_count": 100,
+      "after_title": "Extras",
+      "after_selected": "Clocks",
+      "after_texts": [
+        "Dec 15 2026",
+        "Clocks",
+        "Calendars",
+        "Contacts",
+        "Alarms",
+        "Games",
+        "Apps",
+        "Notes",
+        "Screen Lock",
+        "Stopwatch",
+        "Extras"
+      ]
+    },
+    {
+      "transition": "extras->home",
+      "keys": "Mm",
+      "runner_pid_before": "28479",
+      "runner_pid_after": "28479",
+      "key_to_present_ms": [
+        352.0
+      ],
+      "panel_frames_changed": 8,
+      "panel_first_change_ms": 420.0,
+      "panel_visible_complete_ms": 640.0,
+      "panel_frame_interval": {
+        "n": 7,
+        "min_ms": 20.0,
+        "median_ms": 30.0,
+        "mean_ms": 31.4,
+        "p95_ms": 40.0,
+        "max_ms": 50.0
+      },
+      "panel_sample_count": 100,
+      "after_title": "iPod",
+      "after_selected": "Extras",
+      "after_texts": [
+        "Dec 15 2026",
+        "Music",
+        "Videos",
+        "Photos",
+        "Podcasts",
+        "Extras",
+        "Settings",
+        "iPod"
+      ]
+    }
+  ],
+  "key_latency": {
+    "samples_ms": [
+      97.0,
+      181.0,
+      36.0,
+      117.0,
+      163.0,
+      2.0,
+      128.0,
+      163.0,
+      119.0,
+      122.0,
+      144.0,
+      96.0,
+      119.0,
+      114.0,
+      134.0,
+      195.0
+    ],
+    "stats": {
+      "n": 16,
+      "min_ms": 2.0,
+      "median_ms": 120.5,
+      "mean_ms": 120.6,
+      "p95_ms": 181.0,
+      "max_ms": 195.0
+    },
+    "runner_pid_before": "28479",
+    "runner_pid_after": "28479"
+  },
+  "scroll": {
+    "10hz": {
+      "keys": 15,
+      "key_interval_ms": 100,
+      "burst_wall_s": 1.61,
+      "guest_frames_before": 229,
+      "guest_frames_after": 246,
+      "guest_frames_delta": 17,
+      "guest_presents_per_s_during_burst": 10.56,
+      "guest_ms_delta": 4004,
+      "key_to_present_ms": [
+        105.0,
+        113.0,
+        2.0,
+        113.0,
+        11.0,
+        95.0,
+        87.0,
+        79.0,
+        97.0,
+        96.0,
+        104.0,
+        127.0
+      ],
+      "panel": {
+        "panel_frames_changed": 20,
+        "panel_first_change_ms": 140.0,
+        "panel_visible_complete_ms": 1690.0,
+        "panel_frame_interval": {
+          "n": 19,
+          "min_ms": 20.0,
+          "median_ms": 90.0,
+          "mean_ms": 81.6,
+          "p95_ms": 140.0,
+          "max_ms": 150.0
+        },
+        "panel_sample_count": 120,
+        "panel_updates_per_s_burst": 12.42
+      },
+      "emulator_present_totals": "frames=118 gpu=0 avg_latency_us=13309 avg_cpu_us=6034",
+      "runner_pid_before": "28479",
+      "runner_pid_after": "28479"
+    },
+    "20hz": {
+      "keys": 30,
+      "key_interval_ms": 50,
+      "burst_wall_s": 1.71,
+      "guest_frames_before": 250,
+      "guest_frames_after": 278,
+      "guest_frames_delta": 28,
+      "guest_presents_per_s_during_burst": 16.37,
+      "guest_ms_delta": 4003,
+      "key_to_present_ms": [
+        209.0,
+        11.0,
+        30.0,
+        11.0,
+        43.0,
+        19.0,
+        29.0,
+        45.0,
+        28.0,
+        37.0,
+        19.0,
+        56.0,
+        11.0,
+        19.0,
+        45.0,
+        11.0,
+        36.0,
+        55.0,
+        19.0,
+        38.0,
+        11.0,
+        27.0,
+        56.0,
+        45.0,
+        20.0
+      ],
+      "panel": {
+        "panel_frames_changed": 36,
+        "panel_first_change_ms": 250.0,
+        "panel_visible_complete_ms": 1780.0,
+        "panel_frame_interval": {
+          "n": 35,
+          "min_ms": 10.0,
+          "median_ms": 40.0,
+          "mean_ms": 43.7,
+          "p95_ms": 80.0,
+          "max_ms": 100.0
+        },
+        "panel_sample_count": 120,
+        "panel_updates_per_s_burst": 21.05
+      },
+      "emulator_present_totals": "frames=118 gpu=0 avg_latency_us=13309 avg_cpu_us=6034",
+      "runner_pid_before": "28479",
+      "runner_pid_after": "28479"
+    }
+  },
+  "_states": [
+    {
+      "prep": "Music",
+      "title": "iPod",
+      "selected": "Music"
+    },
+    {
+      "prep": "Extras",
+      "title": "iPod",
+      "selected": "Extras"
+    },
+    {
+      "prep": "Music",
+      "title": "iPod",
+      "selected": "Music"
+    },
+    {
+      "prep": "Extras",
+      "title": "iPod",
+      "selected": "Extras"
+    },
+    {
+      "prep": "Music",
+      "title": "iPod",
+      "selected": "Music"
+    },
+    {
+      "prep": "Extras",
+      "title": "iPod",
+      "selected": "Extras"
+    },
+    {
+      "prep": "Music",
+      "title": "iPod",
+      "selected": "Music"
+    },
+    {
+      "prep": "Music",
+      "title": "iPod",
+      "selected": "Music"
+    },
+    {
+      "prep": "Music",
+      "title": "iPod",
+      "selected": "Music"
+    }
+  ],
+  "transition_stats": {
+    "panel_first_change_ms": {
+      "n": 12,
+      "min_ms": 360.0,
+      "median_ms": 405.0,
+      "mean_ms": 402.5,
+      "p95_ms": 440.0,
+      "max_ms": 470.0
+    },
+    "panel_visible_complete_ms": {
+      "n": 12,
+      "min_ms": 640.0,
+      "median_ms": 815.0,
+      "mean_ms": 785.8,
+      "p95_ms": 830.0,
+      "max_ms": 830.0
+    },
+    "frames_per_transition": {
+      "n": 12,
+      "min_ms": 8.0,
+      "median_ms": 10.0,
+      "mean_ms": 9.8,
+      "p95_ms": 11.0,
+      "max_ms": 12.0
+    },
+    "missing": 0
+  }
+}

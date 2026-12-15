@@ -46,6 +46,10 @@ static uint32_t ctrl_in_len;
 static int ep_write_n, ep_write_ep;
 static uint8_t ep_write_data[512];
 static uint32_t ep_write_len;
+static uint32_t ep_write_lens[64];
+static uint8_t ep_write_stream[16384];
+static uint32_t ep_write_stream_len;
+static uint32_t cbw_in_len, cbw_in_seq;
 static int ep_read_n, ep_read_ep;
 static uint32_t ep_read_max;
 static int ep_stall_n, ep_stall_ep, ep_stall_in, ep_stall_on;
@@ -63,13 +67,24 @@ void usb_bridge_ctrl_ack(void) { ctrl_ack_n++; }
 void usb_bridge_ctrl_stall(void) { ctrl_stall_n++; }
 void usb_bridge_ep_write(int ep, uint8_t *data, uint32_t len, const uint32_t *chunks, int n)
 {
-    assert(n == 1 && chunks[0] == len);   /* one guest transfer, one computer transfer */
+    assert(n == 1 && chunks[0] == len);
+    if (ep_write_n < 64)
+        ep_write_lens[ep_write_n] = len;
     ep_write_n++;
     ep_write_ep = ep;
     ep_write_len = len;
-    if (len)
+    if (len && len <= sizeof ep_write_data)
         memcpy(ep_write_data, data, len);
+    if (ep_write_stream_len + len <= sizeof ep_write_stream) {
+        memcpy(ep_write_stream + ep_write_stream_len, data, len);
+        ep_write_stream_len += len;
+    }
     free(data);
+}
+void usb_bridge_cbw_in_phase(uint32_t *len, uint32_t *seq)
+{
+    *len = cbw_in_len;
+    *seq = cbw_in_seq;
 }
 void usb_bridge_ep_read(int ep, uint32_t max) { ep_read_n++; ep_read_ep = ep; ep_read_max = max; }
 void usb_bridge_ep_stall(int ep, int in, int stalled)
@@ -286,22 +301,81 @@ int main(void)
     }
     printf("bulk OUT: queued command block landed at the armed buffer\n");
 
-    /* Bulk IN completes only when the computer has taken it. */
+    /* Bulk IN: the core takes the bytes into its FIFO at the arm, so the
+     * guest's transfer completes then; the computer's side still finishes
+     * the job without a second completion. */
     {
         static const uint8_t csw[13] = { 'U', 'S', 'B', 'S', 1, 0, 0, 0, 0, 0, 0, 0, 0 };
 
         send_in(1, 0x4000, csw, sizeof csw);
         assert(ep_write_n == 1 && ep_write_ep == 1 && ep_write_len == 13);
         assert(!memcmp(ep_write_data, csw, 13));
-        assert(!(rd(DIEPINT(1)) & XFERCOMP) && (rd(DIEPCTL(1)) & EPENA));
-        ops->ep_done(1, 1, NULL, 13);
         assert((rd(DIEPINT(1)) & XFERCOMP) && !(rd(DIEPCTL(1)) & EPENA));
         assert(irq_level == 1);
+        ops->ep_done(1, 1, NULL, 13);
         wr(DIEPINT(1), 0xffu);
         wr(DOEPINT(1), 0xffu);
         assert(irq_level == 0);
     }
-    printf("bulk IN: completed on the computer's side, line followed the ack\n");
+    printf("bulk IN: completed at the arm, line followed the ack\n");
+
+    /* A read larger than one full-speed transfer: the guest splits 4096 bytes
+     * into 960-byte transfers (15 packets of its 64-byte endpoint). The bridge
+     * must send them at the computer's 512-byte packet size and never end the
+     * computer's data stage short in the middle (macOS reset the bus there). */
+    {
+        static uint8_t data[4096];
+        static const uint8_t csw[13] = { 'U', 'S', 'B', 'S', 2, 0, 0, 0, 0, 0, 0, 0, 0 };
+        int base = ep_write_n;
+        uint32_t s0 = ep_write_stream_len;
+
+        for (i = 0; i < (int)sizeof data; i++) data[i] = (uint8_t)(i * 7 + 3);
+        cbw_in_seq++;
+        cbw_in_len = 4096;
+        for (uint32_t off = 0, n; off < 4096; off += n) {
+            n = 4096 - off < 960 ? 4096 - off : 960;
+            send_in(1, 0x4000, data + off, n);
+            assert((rd(DIEPINT(1)) & XFERCOMP) && !(rd(DIEPCTL(1)) & EPENA));
+            wr(DIEPINT(1), 0xffu);
+            ops->ep_done(1, 1, NULL, n);   /* the computer read what was flushed */
+        }
+        assert(ep_write_stream_len - s0 == 4096);
+        assert(!memcmp(ep_write_stream + s0, data, 4096));
+        for (int k = base; k < ep_write_n; k++)
+            assert(ep_write_lens[k] % 512u == 0);
+        /* the status block follows as its own short transfer */
+        send_in(1, 0x4000, csw, sizeof csw);
+        assert(ep_write_len == 13 && ep_write_lens[ep_write_n - 1] == 13);
+        assert(!memcmp(ep_write_data, csw, 13));
+        wr(DIEPINT(1), 0xffu);
+        ops->ep_done(1, 1, NULL, 13);
+    }
+    printf("bulk IN: 4096 bytes in 960-byte guest transfers, no short packet early\n");
+
+    /* An answer shorter than the computer's allocation (INQUIRY page: 252 of
+     * 255): the guest's short transfer ends the data stage; the 13-byte
+     * status block must then go out as its own transfer, not as its tail. */
+    {
+        static uint8_t page[252];
+        static const uint8_t csw[13] = { 'U', 'S', 'B', 'S', 3, 0, 0, 0, 0, 0, 0, 0, 0 };
+        int base = ep_write_n;
+
+        for (i = 0; i < (int)sizeof page; i++) page[i] = (uint8_t)(i ^ 0x5a);
+        cbw_in_seq++;
+        cbw_in_len = 255;
+        send_in(1, 0x4000, page, sizeof page);
+        assert(ep_write_n == base + 1 && ep_write_lens[base] == 252);
+        assert(!memcmp(ep_write_data, page, 252));
+        assert((rd(DIEPINT(1)) & XFERCOMP) && !(rd(DIEPCTL(1)) & EPENA));
+        wr(DIEPINT(1), 0xffu);
+        ops->ep_done(1, 1, NULL, 252);
+        send_in(1, 0x4000, csw, sizeof csw);
+        assert(ep_write_n == base + 2 && ep_write_len == 13);
+        assert(!memcmp(ep_write_data, csw, 13));
+        wr(DIEPINT(1), 0xffu);
+        ops->ep_done(1, 1, NULL, 13);
+    }
+    printf("bulk IN: a short answer and its status block stay separate\n");
 
     /* A bulk stall reaches the bridge with its direction. */
     wr(DIEPCTL(1), STALL | 64u);

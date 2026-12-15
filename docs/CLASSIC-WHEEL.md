@@ -60,6 +60,16 @@ no settle) because its driver reads one count per detent.
 `SetVolume` is `0x08155d00` (level in r1, capped at 168 when the limit applies,
 stored at `[this+0x58]`, sent to the output setter `0x081a66c0`).
 
+**The fine-angle target (plan A1.8, A1.10):** four 2-count packets still move the
+bar 4 levels, not 1. The original wheel reports a finer angle, so the fix is at
+the model, not at a divisor: 600 positions per turn in 3-step quanta, polled every
+8 ms idle and 4 ms while touched, with a 120 ms hold before acceleration, 2
+positions of slop, a 60 ms lift confirm and a 40 ms lift guard, an 80 ms ring
+ignore after a button, and buttons admitted up to 100 ms early. A finger on the
+ring must set the touch flag without a click. The acceptance is not "feels
+right": it is the same unit count as a recorded sweep on a real Classic
+(`docs/plan/09-device-map.md` §5, `docs/plan/13-delivery.md` §7).
+
 **Open:** the player still has to confirm the volume direction on a view with a
 track and the Spore character on a build with the game. The wheel-direction
 test now proves the four zones and the menu row on the player; it prints SKIP

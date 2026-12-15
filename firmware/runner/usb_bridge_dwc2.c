@@ -40,6 +40,7 @@ struct out_unit { uint8_t *data; uint32_t len, off; };
 static struct {
     int attached;          /* the bridge holds the port: connect(1) until disconnect() */
     int run;               /* the pull-up state last told to the bridge */
+    int reattach;          /* a bridge reconnect: give the guest a bus reset */
     int reset_pending;     /* a bus reset the guest has not re-armed endpoint 0 after */
     /* SETUPs the computer (or the bridge) sent that the guest has not had yet. */
     struct { uint8_t s[8]; uint8_t *data; uint32_t len; int local; } q[SETUP_Q];
@@ -58,6 +59,18 @@ static struct {
         uint32_t got;
     } c;
     int in_busy[DWC2_EP_MAX];      /* an IN transfer is with the bridge */
+    /* Guest IN data waiting to go out at the computer's own lengths. The
+     * Classic's stack runs its endpoint at the full-speed 64-byte packet size
+     * and splits a read into transfers of at most 960 bytes; a computer at
+     * high speed reads in 512-byte packets and ends its data stage on the
+     * first short packet. So a guest transfer boundary is not a computer
+     * transfer boundary: bytes wait here until a whole 512-byte packet (or
+     * the end of the computer's data stage) has arrived. */
+    uint8_t *inbuf[DWC2_EP_MAX];
+    uint32_t inlen[DWC2_EP_MAX], incap[DWC2_EP_MAX];
+    uint32_t in_sent[DWC2_EP_MAX]; /* bytes of the current data stage handed to the bridge */
+    uint32_t in_seq[DWC2_EP_MAX];  /* command block those bytes belong to */
+    int in_short[DWC2_EP_MAX];     /* the guest's transfer ended the stream short */
     int out_armed[DWC2_EP_MAX];    /* the guest offered a receive buffer */
     struct out_unit oq[DWC2_EP_MAX][OUT_Q];
     int oqh[DWC2_EP_MAX], oqn[DWC2_EP_MAX];
@@ -90,6 +103,12 @@ static void forget_all(void)
         }
         b.oqh[ep] = 0;
         b.in_busy[ep] = 0;
+        b.inlen[ep] = b.incap[ep] = 0;
+        free(b.inbuf[ep]);
+        b.inbuf[ep] = NULL;
+        b.in_sent[ep] = 0;
+        b.in_seq[ep] = 0;
+        b.in_short[ep] = 0;
         b.out_armed[ep] = 0;
     }
 }
@@ -218,6 +237,89 @@ static void ep0_out(void)
     pump();
 }
 
+/* The computer's high-speed bulk packet size (usb_bridge.c rewrites the
+ * full-speed template's 64-byte bulk endpoints to 512 on this port). */
+#define IN_HOST_MPS 512u
+/* The guest endpoint's packet size: its descriptors are the full-speed
+ * template, so a transfer whose length is not a multiple of 64 bytes ends
+ * the stream with a short packet, exactly as the core would put it on a
+ * full-speed wire. */
+#define IN_GUEST_MPS 64u
+
+/* Hold one guest IN transfer's bytes in order. */
+static void in_append(unsigned ep, const uint8_t *p, uint32_t n)
+{
+    if (b.inlen[ep] + n > b.incap[ep]) {
+        uint32_t cap = b.incap[ep] ? b.incap[ep] : 8192;
+        uint8_t *nb;
+
+        while (cap < b.inlen[ep] + n) cap += cap;
+        nb = realloc(b.inbuf[ep], cap);
+        if (!nb) {
+            static int said;
+            if (!said++)
+                usb_bridge_log("classic: no memory for %u bytes of IN data; dropped", n);
+            return;
+        }
+        b.inbuf[ep] = nb;
+        b.incap[ep] = cap;
+    }
+    memcpy(b.inbuf[ep] + b.inlen[ep], p, n);
+    b.inlen[ep] += n;
+}
+
+/* Hand the bridge as much held IN data as the computer can take without a
+ * short packet in the middle of its data stage: whole 512-byte packets while
+ * the stage has more to come, and the exact remainder (or a short answer from
+ * the guest) when the stage ends. */
+static void in_flush(unsigned ep)
+{
+    uint32_t len, seq, want;
+    int closes = 0;
+
+    if (!b.attached || ep == 0 || ep >= DWC2_EP_MAX || b.in_busy[ep] || !b.inlen[ep])
+        return;
+    usb_bridge_cbw_in_phase(&len, &seq);
+    if (seq != b.in_seq[ep]) {
+        b.in_seq[ep] = seq;
+        b.in_sent[ep] = 0;
+    }
+    if (b.in_sent[ep] >= len) {
+        /* The data stage is done: a status block (or an answer to a command
+         * that reads nothing) is its own short transfer. */
+        want = b.inlen[ep];
+    } else {
+        uint32_t rem = len - b.in_sent[ep];
+
+        if (b.inlen[ep] >= rem)
+            want = rem;                      /* finish the data stage exactly */
+        else if (b.in_short[ep]) {
+            want = b.inlen[ep];              /* the guest ended its answer short */
+            closes = 1;                      /* and ended the computer's stage with it */
+        } else {
+            want = b.inlen[ep] & ~(IN_HOST_MPS - 1);
+            if (!want)
+                return;                      /* hold the tail for the next transfer */
+        }
+    }
+    {
+        uint8_t *p = malloc(want);
+        uint32_t chunk = want;
+
+        if (!p)
+            return;
+        memcpy(p, b.inbuf[ep], want);
+        b.inlen[ep] -= want;
+        memmove(b.inbuf[ep], b.inbuf[ep] + want, b.inlen[ep]);
+        b.in_sent[ep] += want;
+        if (closes)
+            b.in_sent[ep] = len;             /* later bytes are the status block */
+        b.in_short[ep] = 0;
+        b.in_busy[ep] = 1;
+        usb_bridge_ep_write((int)ep, p, want, &chunk, 1);
+    }
+}
+
 /* dwc2_set_bridge() handler: what the guest just did, inside its own write. */
 static int guest_event(int ev, unsigned ep, uint32_t arg)
 {
@@ -237,9 +339,8 @@ static int guest_event(int ev, unsigned ep, uint32_t arg)
         if (ep == 0)
             return ep0_in();
         {
-            uint8_t *p;
+            uint8_t *p = NULL;
             int n = dwc2_bridge_in_take(ep, &p);
-            uint32_t chunk;
 
             if (n < 0) {
                 static int said;
@@ -248,11 +349,17 @@ static int guest_event(int ev, unsigned ep, uint32_t arg)
                                    "its IN data cannot reach the computer");
                 return 0;
             }
-            /* One guest transfer is one computer transfer: the bridge ends it
-             * at this boundary instead of running it into the next one. */
-            chunk = (uint32_t)n;
-            b.in_busy[ep] = 1;
-            usb_bridge_ep_write((int)ep, p, (uint32_t)n, &chunk, 1);
+            if (n > 0) {
+                in_append(ep, p, (uint32_t)n);
+                if ((uint32_t)n % IN_GUEST_MPS)
+                    b.in_short[ep] = 1;
+            }
+            free(p);
+            /* The core has taken the transfer into its FIFO at the arm: the
+             * guest's transfer completes now so its next one can arm while
+             * the bridge sends these bytes at the computer's own packet size. */
+            dwc2_bridge_in_done((unsigned)ep);
+            in_flush(ep);
         }
         return 1;
     case DWC2_EV_OUT_ARM:
@@ -282,6 +389,12 @@ static int guest_event(int ev, unsigned ep, uint32_t arg)
             }
             return 0;
         }
+        if ((arg & 1) && !b.in_busy[ep]) {
+            /* Stalled with bytes still held: those were never sent, and must
+             * not go out ahead of the status block after the clear. */
+            b.inlen[ep] = 0;
+            b.in_short[ep] = 0;
+        }
         usb_bridge_ep_stall((int)ep, (arg >> 1) & 1, arg & 1);
         return 0;
     case DWC2_EV_ACK:
@@ -296,6 +409,18 @@ static void op_connect(int on)
 {
     b.attached = on;
     dwc2_bridge_vbus(on);
+    /* A fresh bridge connect is not a first boot: the guest's USB task has
+     * already run and may be waiting for the bus reset it expects from a
+     * host. Without one it never raises its pull-up again, so the computer
+     * sees a device that never sets USBCMD.RUN. Give it the reset once. */
+    if (on && b.reattach) {
+        b.reattach = 0;
+        /* Only a guest that has dropped its pull-up needs the reset. One
+         * still on the bus (a bridge restart during a mounted session) must
+         * not be reset, or the volume drops under the host. */
+        if (!b.run)
+            dwc2_host_bus_reset();
+    }
 }
 
 static void op_disconnect(void)
@@ -303,6 +428,7 @@ static void op_disconnect(void)
     forget_all();
     b.attached = 0;
     b.reset_pending = 0;
+    b.reattach = 1;        /* the next connect owes the guest a bus reset */
     dwc2_bridge_vbus(0);
 }
 
@@ -349,7 +475,7 @@ static void op_ep_done(int ep, int in, const uint8_t *data, uint32_t len)
     if (in) {
         if (b.in_busy[ep]) {
             b.in_busy[ep] = 0;
-            dwc2_bridge_in_done((unsigned)ep);
+            in_flush((unsigned)ep);
         }
         return;
     }

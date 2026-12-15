@@ -3405,13 +3405,43 @@ static void storage_page(struct panel *p, struct inputs *in)
         logline("conduit: reboot failed");
 }
 
+/* Name (e.g. "mmcblk0") of the removable microSD card, or NULL when absent. */
+static const char *sd_block_name(char *buf, size_t size)
+{
+    DIR *d = opendir("/sys/block");
+    struct dirent *de;
+
+    if (!d)
+        return NULL;
+    while ((de = readdir(d)) != NULL) {
+        char p[280], typ[16] = "";
+        FILE *f;
+        if (strncmp(de->d_name, "mmcblk", 6) != 0)
+            continue;
+        snprintf(p, sizeof p, "/sys/block/%s/device/type", de->d_name);
+        f = fopen(p, "re");
+        if (!f)
+            continue;
+        if (fgets(typ, sizeof typ, f))
+            typ[strcspn(typ, " \t\r\n")] = 0;
+        fclose(f);
+        if (strcmp(typ, "SD") == 0) {
+            snprintf(buf, size, "%s", de->d_name);
+            closedir(d);
+            return buf;
+        }
+    }
+    closedir(d);
+    return NULL;
+}
+
 /* 1 when a microSD card is in the slot. The vPod's drive lives on the card,
  * as an iPod's disk does, so a guest never starts without one. */
 static int vpod_card_present(void)
 {
-    char info[64] = "";
+    char info[64] = "", sd[32];
     if (access(SPLIT_TOOL, X_OK) != 0)
-        return access("/dev/mmcblk1", F_OK) == 0;
+        return sd_block_name(sd, sizeof sd) != NULL || access("/dev/mmcblk1", F_OK) == 0;
     run_capture(SPLIT_TOOL " card-info 2>/dev/null", info, sizeof(info));
     return info[0] && strncmp(info, "missing", 7) != 0;
 }
@@ -3422,13 +3452,15 @@ static int vpod_card_present(void)
 #define CARDS_SEEN "/data/podium/cards-seen"
 static void card_onboarding(struct panel *p, struct inputs *in)
 {
-    char info[64] = "", cid[64] = "", line[80];
+    char info[64] = "", cid[64] = "", line[80], sd[32], cid_path[128];
     if (access(SPLIT_TOOL, X_OK) != 0)
         return;
     run_capture(SPLIT_TOOL " card-info 2>/dev/null", info, sizeof(info));
     if (strncmp(info, "single ", 7) != 0 && strncmp(info, "unpartitioned ", 14) != 0)
         return;
-    FILE *f = fopen("/sys/block/mmcblk1/device/cid", "re");
+    snprintf(cid_path, sizeof cid_path, "/sys/block/%s/device/cid",
+             sd_block_name(sd, sizeof sd) ? sd : "mmcblk1");
+    FILE *f = fopen(cid_path, "re");
     if (f) {
         if (!fgets(cid, sizeof(cid), f))
             cid[0] = 0;
@@ -4034,6 +4066,8 @@ static int run_reborn(struct panel *p)
     return !stop_requested;
 }
 
+static int panel_owned_by_another(void);
+
 /* Start the emulator if it is installed; the conduit stays as supervisor.
  * Releases the conduit's framebuffer mapping beforehand and reopens it on exit
  * so KMS/fbdev scanout and backlight state are always restored cleanly. */
@@ -4044,6 +4078,16 @@ static int run_emulator(struct panel *p, const char *label)
 
     if (access(EMULATOR_PATH, X_OK) != 0)
         return 0;
+
+    /* A restarted selector can find the previous guest still on the panel
+     * (its emulator outlived the conduit that started it). Drawing the
+     * hand-off splash here and then forking a second emulator paints the
+     * selector over the live firmware. Leave the guest alone and let the
+     * caller return to its menu without touching the panel. */
+    if (panel_owned_by_another()) {
+        logline("conduit: another player owns the panel; not starting a guest");
+        return -2;
+    }
 
     /* Answer the click at once: the drive hand-off and the SysInfo check
      * below can take seconds on a large card, and a menu that stays put
@@ -4321,6 +4365,14 @@ int main(void)
         int emu_rc = run_emulator(&panel, SYSTEMS[choice].label);
         inputs_open(&in);
         key_press_reset();
+        if (emu_rc == -2) {
+            /* A live guest owns the panel. Do not fall through to the
+             * selector and paint the Iridium menu over it: leave the panel
+             * to that guest and stop this conduit. */
+            logline("conduit: leaving the panel to the running guest");
+            stop_requested = 1;
+            break;
+        }
         if (emu_rc < 0) {
             /* The refresh refused the launch because another writer still has
              * the volume. Keep the menu usable instead of dropping to the
