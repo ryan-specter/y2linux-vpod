@@ -1,0 +1,9 @@
+# y2 (000A27DEADBEEF01) bus=1 addr=4
+(  8, 61)..(128,100) col=0xffffff vt=0x089af07c 5.6 GB Used
+(192, 61)..(312,100) col=0xffffff vt=0x089af07c 90.8 GB Free
+( 30,176)..( 90,191) col=0xffffff vt=0x089af07c Audio
+(110,176)..(160,191) col=0xffffff vt=0x089af07c Video
+(191,176)..(241,191) col=0xffffff vt=0x089af07c Photos
+(270,176)..(320,191) col=0xffffff vt=0x089af07c Other
+
+DISP[0..63]: 00000001 00000001 411181e1 000f0f0f 00000000 00000000 00000000 00000000 00000001 ffffffff 00000100 00a00140 00000000 014000f0 09bace58 09ba8350

@@ -1,0 +1,12 @@
+# classic (000A2700137F2820) bus=1 addr=5
+( 65, 20)..(314, 47) col=0x000000 vt=0x089af07c Asphalt4
+( 65, 49)..(314, 75) col=0x6d6d6d vt=0x089af07c Played Once
+( 65, 75)..(314,102) col=0x000000 vt=0x089af07c Bejeweled
+( 65,104)..(314,130) col=0x6d6d6d vt=0x089af07c Never Played
+( 65,130)..(293,157) col=0xffffff vt=0x08993504 Bounce
+( 65,159)..(293,185) col=0xffffff vt=0x089af07c Played 2 Times
+( 65,185)..(314,212) col=0x000000 vt=0x089af07c Doom
+( 65,214)..(314,240) col=0x6d6d6d vt=0x089af07c Never Played
+(  6,  2)..(273, 20) col=0x000000 vt=0x089af07c Games
+
+DISP[0..63]: 00000000 00000000 41118141 000f0f0f 003beffe 00007f01 00000000 00000000 00000000 00ffffff 00000100 00a00140 00000000 014000f0 09c61550 09c9c8f8

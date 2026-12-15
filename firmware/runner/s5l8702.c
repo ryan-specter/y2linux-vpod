@@ -25,6 +25,8 @@
 #include "dev_dwc2.h"
 #include "usb_bridge.h"
 #include "usb_classic.h"
+#include "uartc.h"
+#include "dock.h"
 #include "frameout.h"
 #include "hle.h"
 #include "media.h"
@@ -60,6 +62,9 @@ void frameout_event(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 #ifndef MFD_CLOEXEC
 #define MFD_CLOEXEC 0x0001u
@@ -139,6 +144,7 @@ void frameout_event(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 #define IRQ_USB_OTG     19u
 #define IRQ_I2C0        21u
 #define IRQ_WHEEL       23u
+#define IRQ_UART0       24u
 #define IRQ_ATA         29u
 #define IRQ_VIC1_DAISY  31u
 
@@ -318,6 +324,8 @@ static struct {
     uint32_t lcd_frgo_count;
     uint32_t composed_frgo;      /* lcd_frgo_count at the last real compose */
     int      disp_dirty;         /* a DISP register changed since the last compose */
+    uint64_t disp_write_us;      /* guest timestamp of the most recent DISP write */
+    uint64_t white_hold_start_us; /* start time of transient all-white backplane hold */
 
     /* PL080 DMAC0/1 (8 channels each) + I2S0 (0x3CA00000) */
     struct pl080_ch dmac[2][8];
@@ -535,6 +543,9 @@ static int pmu_charge_power(void);   /* external power, USB session or not */
 static uint8_t pmu_mbcs1_power(void); /* MBCS1 for both external sources */
 static void pmu_cable_edge(void);     /* latch and announce an external-power edge */
 static void pmu_int_pin_update(void); /* the shared PMU interrupt pin, EIC g3 b3 */
+static uint64_t wheel_host_us(void);
+static void uart0_tx_sink(void *ctx, uint8_t b);
+static void uart0_pump(void);
 static void peripheral_reset(void);
 
 void s5l8702_select(int on) {
@@ -902,11 +913,17 @@ static void note_software_reset(void) {
 /* The unit's serial number as the guest's SysInfo carries it; the USB function
  * reports the same string the host and the guest both see. */
 static char g_serial[32] = "8M8371TA2C7";
-const char *s5l8702_serial(void) { return g_serial; }
+const char *s5l8702_serial(void) {
+    const char *o = getenv("PODIUM_SERIAL");
+    return (o && *o) ? o : g_serial;
+}
 /* The host-visible USB serial is the FireWire GUID, as on the real unit
  * (ioreg 2026-12-11: iPod 05ac:1261, USB Serial Number 000A2700137F2820). */
 static char g_guid[32] = "000A2700137F2820";
-const char *s5l8702_guid(void) { return g_guid; }
+const char *s5l8702_guid(void) {
+    const char *o = getenv("PODIUM_GUID");
+    return (o && *o) ? o : g_guid;
+}
 
 static void populate_identity(void) {
     char model[32] = "MB565", serial[32] = "8M8371TA2C7", guid[32] = "000A2700137F2820";
@@ -919,6 +936,17 @@ static void populate_identity(void) {
         read_kv_field("/data/podium/apple-serial", NULL, serial, sizeof serial);
     if (!read_kv_field("/data/podium/real-identity", "GUID", guid, sizeof guid))
         read_kv_field("/data/podium/firewire-guid", NULL, guid, sizeof guid);
+    /* A debug identity wins over the stored copy. The front end sets
+     * PODIUM_GUID from /data/podium/flags/manual/debug_serial, and that is
+     * what lets the vPod sit on the same bus as the real unit with a serial
+     * a host can tell apart: SysInfo+0x38 is where the guest reads it. Only a
+     * value the guest can format (16 hex digits) is accepted, the same rule
+     * the write below applies. */
+    {
+        const char *o = getenv("PODIUM_GUID");
+        if (o && strlen(o) == 16 && strspn(o, "0123456789abcdefABCDEF") == 16)
+            snprintf(guid, sizeof guid, "%s", o);
+    }
     if (read_kv_field("/data/podium/real-identity", "HWV", hwv_str, sizeof hwv_str)) {
         scfg_hwvr = (uint32_t)strtoul(hwv_str, NULL, 0);
         /* BootROM SysInfo +0x84 requires HwVr >= 0x00130300 on OS 2.0.5 while SCfg
@@ -1019,9 +1047,11 @@ static uint32_t pmu_cell_mv(int pct) {
  * The guest asks the chip about three different inputs, and each has its own
  * physical answer (Classic OS ADC read 0x08363c94, its only caller 0x082dc208):
  *  - channel 1, the battery through the subtractor: 2250 mV + adc * 2000 / 1023
- *    (the OS's conversion at 0x082dbf80). Off a cable it follows the cell
- *    curve above; on a cable it reads full scale, as before, so a charging
- *    player never looks empty.
+ *    (the OS's conversion at 0x082dbf80). It follows the cell curve above on
+ *    and off a cable. The old full-scale answer on a cable made a 25 % player
+ *    show a full battery icon while charging; the OS already suppresses the
+ *    low-battery screen when external power is present, so the real voltage
+ *    is safe and is the only way the icon can show the charge level.
  *  - channel 7, the dock's accessory-ID line with the chip's current source
  *    on (8-bit). Nothing is plugged into a Y2's dock, and an open line sits at
  *    full scale: the OS keeps bits 7:4 of the 8-bit result and reads 15 as
@@ -1035,12 +1065,35 @@ static uint32_t pmu_cell_mv(int pct) {
  * Any other channel keeps the battery reading the model has always returned,
  * so a firmware that reads the battery on another channel is unchanged. */
 static uint32_t pmu_adc_sample(unsigned ch) {
-    if (ch == 7u) return 1023u;
+    if (ch == 7u) return (dock_presented() && (s5l.pmu[0x52] & 1u)) ? 860u : 1023u;
     if (ch == 2u) return 0u;
-    if (pmu_vbus()) return 1023u;
+    /* Channel 1 is the cell, also while charging. The charger-ID and dock
+     * channels above keep their fixed answers; a generic channel keeps the
+     * old full-scale-on-cable answer so a firmware that reads another input
+     * is unchanged. */
+    if (ch != 1u && pmu_vbus()) return 1023u;
     uint32_t mv = pmu_cell_mv(s5l.batt_pct);
+    /* On external power the OS requires at least 3.60 V from this channel:
+     * below that it shows "Low Battery / Connect to Power" and refuses
+     * playback even while charging. The 0 % cell curve is 3.50 V, so clamp
+     * only the on-power reading; the icon still follows batt_pct. Measured
+     * regression 2026-12-14: 0 % on a cable returned 3500 mV and the host
+     * test's mv0c >= 3600 assertion failed. */
+    if ((pmu_vbus() || s5l.batt_state == 'c' || s5l.batt_state == 'f') && mv < 3600u)
+        mv = 3600u;
     uint32_t adc = mv > 2250u ? ((mv - 2250u) * 1023u + 1999u) / 2000u : 0u;
     return adc > 1023u ? 1023u : adc;
+}
+
+/* Refresh MBCS2/MBCS3 (0x4c/0x4d) from battery state, prioritizing FM Radio
+ * Remote 30-pin accessory presentation over the exclusive Charged lock when a
+ * 3.5mm jack is connected without an active USB host session. */
+static void pmu_refresh_mbcs23(void) {
+    int external = pmu_charge_power();
+    int full = s5l.batt_pct >= 100 || s5l.batt_state == 'f';
+    int suppress_charged = dock_jack() && !usb_bridge_vbus();
+    s5l.pmu[0x4c] = (uint8_t)((external && full && !suppress_charged) ? 0x2au : 0x00u);
+    s5l.pmu[0x4d] = (uint8_t)((external && full && !suppress_charged) ? 0x60u : 0x40u);
 }
 
 /* Refresh PCF50635 battery ADC (0x55..0x57) and charger status (0x4b) from batt_pct/state. */
@@ -1059,12 +1112,7 @@ static void pmu_update_battery(void) {
      * under the cutoff (ILIM clear). The retail power task draws its "charged"
      * icon from this; Play Only (0) reads as still charging. External power is
      * the charge letter, not pmu_vbus: a wall adapter has no USB data session. */
-    {
-        int external = s5l.batt_state == 'c' || s5l.batt_state == 'f';
-        int full = s5l.batt_pct >= 100 || s5l.batt_state == 'f';
-        s5l.pmu[0x4c] = (uint8_t)((external && full) ? 0x2au : 0x00u);
-        s5l.pmu[0x4d] = (uint8_t)((external && full) ? 0x60u : 0x40u);
-    }
+    pmu_refresh_mbcs23();
     /* The guest power task re-reads MBCS1 only on the PMU edge. A wall adapter
      * changes external power with no USB cable, so announce that transition
      * here; OOCSTAT still gets the live USB cable alone. */
@@ -1157,6 +1205,9 @@ static void peripheral_reset(void) {
     /* BootROM leaves IICCON at 0x184 (CK_REG=4, ACK_GEN, byte IRQ enabled);
      * drivers read-modify-write bits rather than re-programming IRQ masks. */
     s5l.iiccon = 0x184u;
+    uartc_reset();
+    uartc_set_sink(0, uart0_tx_sink, NULL);
+    dock_reset();
     s5l.codec[0x01] = 0x5au;             /* CS42L55 chip ID rev A */
     s5l.clkcon[0x54 / 4] = 1u;           /* RSTSR: hardware reset status */
     s5l.sm1[0xc80 / 4] = 0x004e7309u;    /* SM1 engine ID */
@@ -1755,6 +1806,15 @@ static void timer_write(uint32_t off, uint32_t val) {
         t->cmd = val;
         t->last_us = now_us;
         if (val & 2u) { t->cnt = 0; t->frac = 0; }
+        if (ch == 0 && (val & 1u) && (t->con & (1u << 4)) &&
+            ((s5l.gpio[0] >> 24) == 0x53u)) {
+            static uint64_t last_piezo_us;
+            uint64_t hnow = wheel_host_us();
+            if (hnow - last_piezo_us >= 25000ull) {
+                last_piezo_us = hnow;
+                mach_click();
+            }
+        }
         break;
     case 0x08: t->data0 = val; break;
     case 0x0c: t->data1 = val; break;
@@ -1797,31 +1857,53 @@ static inline uint16_t disp_blend_rgb565(uint16_t dp, uint32_t sr5, uint32_t sg6
  * flash. The stock backdrop is the Classic dark blue-grey gradient, so use it
  * in place of white; any other programmed colour is honoured as written. */
 static void disp_fill_bg(uint16_t *composed, uint32_t bg24) {
-    if (bg24 == 0x00ffffffu) {
-        static const int top[3] = { 0x28, 0x2c, 0x30 };  /* #282c30 */
-        static const int bottom[3] = { 0x0a, 0x0b, 0x0c }; /* #0a0b0c */
-        for (int y = 0; y < (int)PANEL_H; y++) {
-            uint32_t t = (uint32_t)y * 255u / (PANEL_H - 1u);
-            uint32_t c[3];
-            for (int i = 0; i < 3; i++)
-                c[i] = (uint32_t)((top[i] * (255u - t) + bottom[i] * t + 127u) / 255u);
-            uint16_t px = (uint16_t)(((c[0] & 0xf8u) << 8) |
-                                     ((c[1] & 0xfcu) << 3) |
-                                     (c[2] >> 3));
-            uint16_t *row = composed + (uint32_t)y * PANEL_W;
-            for (uint32_t x = 0; x < PANEL_W; x++)
-                row[x] = px;
+    if ((bg24 & 0x00ffffffu) == 0x00ffffffu) {
+        static uint16_t grad_lut[PANEL_H];
+        static int grad_init = 0;
+        if (!grad_init) {
+            static const int top[3] = { 0x28, 0x2c, 0x30 };  /* #282c30 */
+            static const int bottom[3] = { 0x0a, 0x0b, 0x0c }; /* #0a0b0c */
+            for (uint32_t y = 0; y < PANEL_H; y++) {
+                uint32_t t = y * 255u / (PANEL_H - 1u);
+                uint32_t c[3];
+                for (int i = 0; i < 3; i++)
+                    c[i] = (uint32_t)((top[i] * (255u - t) + bottom[i] * t + 127u) / 255u);
+                grad_lut[y] = (uint16_t)(((c[0] & 0xf8u) << 8) |
+                                         ((c[1] & 0xfcu) << 3) |
+                                         (c[2] >> 3));
+            }
+            grad_init = 1;
+        }
+        for (uint32_t y = 0; y < PANEL_H; y++) {
+            uint16_t px = grad_lut[y];
+            uint16_t *row = composed + y * PANEL_W;
+#ifdef __ARM_NEON
+            uint16x8_t vpx = vdupq_n_u16(px);
+            for (uint32_t x = 0; x < PANEL_W; x += 8)
+                vst1q_u16(row + x, vpx);
+#else
+            uint32_t px32 = (uint32_t)px | ((uint32_t)px << 16);
+            uint32_t *w = (uint32_t *)row;
+            for (uint32_t x = 0; x < PANEL_W / 2u; x++)
+                w[x] = px32;
+#endif
         }
         return;
     }
     uint16_t bg565 = (uint16_t)((((bg24 >> 16) & 0xf8u) << 8) |
                                 (((bg24 >> 8) & 0xfcu) << 3) |
                                 ((bg24 & 0xf8u) >> 3));
+#ifdef __ARM_NEON
+    uint16x8_t vbg = vdupq_n_u16(bg565);
+    for (uint32_t i = 0; i < PANEL_W * PANEL_H; i += 8)
+        vst1q_u16(composed + i, vbg);
+#else
     uint32_t bg32 = (uint32_t)bg565 | ((uint32_t)bg565 << 16);
     uint32_t *w = (uint32_t *)composed;
     size_t nwords = (size_t)PANEL_W * PANEL_H / 2u;
     for (size_t i = 0; i < nwords; i++)
         w[i] = bg32;
+#endif
 }
 
 /* Composite one UI layer k (0..4, registers at 0x058 + k*0x18) into composed[]
@@ -1843,6 +1925,7 @@ static void disp_composite_ui_layer(uint16_t *composed, int k,
 
     if (fmt >= 8u) return;      /* planar YUV: disp_video_blit owns it */
     if (!src_a || w <= 0 || h <= 0) return;
+    if ((bmode == DISP_BLEND_GLOBAL || bmode == DISP_BLEND_BOTH) && galpha == 0u) return;
     if (!stride) stride = (uint32_t)w * bpp;
 
     int32_t rx0 = x0 < 0 ? 0 : x0;
@@ -1859,6 +1942,7 @@ static void disp_composite_ui_layer(uint16_t *composed, int k,
         const uint8_t *row = s5l8702_ram_ptr(src_a + row_off, (uint32_t)span * bpp);
         if (!row) continue;
         uint16_t *dst = composed + (uint32_t)y * PANEL_W + (uint32_t)rx0;
+        int32_t i = 0;
 
         /* Fast opaque copy for RGB565 (formats 2/3 and default 16bpp). */
         if ((fmt != 4u && fmt != 5u && bpp == 2u) &&
@@ -1866,7 +1950,70 @@ static void disp_composite_ui_layer(uint16_t *composed, int k,
             memcpy(dst, row, (size_t)span * 2u);
             continue;
         }
-        for (int32_t i = 0; i < span; i++) {
+#ifdef __ARM_NEON
+        if (bpp == 2u && fmt != 4u && fmt != 5u && bmode == DISP_BLEND_GLOBAL) {
+            uint32_t a_eff_s = galpha + (galpha >> 7);
+            uint16x8_t va = vdupq_n_u16((uint16_t)a_eff_s);
+            uint16x8_t via = vdupq_n_u16((uint16_t)(256u - a_eff_s));
+            uint16x8_t vhalf = vdupq_n_u16(128u);
+            uint16x8_t m5 = vdupq_n_u16(0x1fu);
+            uint16x8_t m6 = vdupq_n_u16(0x3fu);
+            for (; i + 8 <= span; i += 8) {
+                uint16x8_t sp = vreinterpretq_u16_u8(vld1q_u8(row + (uint32_t)i * 2u));
+                uint16x8_t dp = vreinterpretq_u16_u8(vld1q_u8((const uint8_t *)(dst + i)));
+                uint16x8_t sr5 = vshrq_n_u16(sp, 11);
+                uint16x8_t sg6 = vandq_u16(vshrq_n_u16(sp, 5), m6);
+                uint16x8_t sb5 = vandq_u16(sp, m5);
+                uint16x8_t dr5 = vshrq_n_u16(dp, 11);
+                uint16x8_t dg6 = vandq_u16(vshrq_n_u16(dp, 5), m6);
+                uint16x8_t db5 = vandq_u16(dp, m5);
+                uint16x8_t r5 = vshrq_n_u16(vaddq_u16(vaddq_u16(vmulq_u16(sr5, va), vmulq_u16(dr5, via)), vhalf), 8);
+                uint16x8_t g6 = vshrq_n_u16(vaddq_u16(vaddq_u16(vmulq_u16(sg6, va), vmulq_u16(dg6, via)), vhalf), 8);
+                uint16x8_t b5 = vshrq_n_u16(vaddq_u16(vaddq_u16(vmulq_u16(sb5, va), vmulq_u16(db5, via)), vhalf), 8);
+                vst1q_u8((uint8_t *)(dst + i),
+                         vreinterpretq_u8_u16(vorrq_u16(vorrq_u16(vshlq_n_u16(r5, 11), vshlq_n_u16(g6, 5)), b5)));
+            }
+        } else if (bpp == 4u && (bmode == DISP_BLEND_OPAQUE || (fmt == 6u && bmode == DISP_BLEND_PIXEL))) {
+            for (; i + 8 <= span; i += 8) {
+                uint8x8x4_t v = vld4_u8(row + (uint32_t)i * 4u);
+                uint16x8_t r = vshlq_n_u16(vmovl_u8(vshr_n_u8(v.val[2], 3)), 11);
+                uint16x8_t g = vshlq_n_u16(vmovl_u8(vshr_n_u8(v.val[1], 2)), 5);
+                uint16x8_t b5 = vmovl_u8(vshr_n_u8(v.val[0], 3));
+                vst1q_u8((uint8_t *)(dst + i), vreinterpretq_u8_u16(vorrq_u16(vorrq_u16(r, g), b5)));
+            }
+        } else if (bpp == 4u) {
+            uint16x8_t vga = vdupq_n_u16((uint16_t)(galpha + (galpha >> 7)));
+            uint16x8_t v256 = vdupq_n_u16(256u);
+            uint16x8_t vhalf = vdupq_n_u16(128u);
+            uint16x8_t m5 = vdupq_n_u16(0x1fu);
+            uint16x8_t m6 = vdupq_n_u16(0x3fu);
+            for (; i + 8 <= span; i += 8) {
+                uint8x8x4_t v = vld4_u8(row + (uint32_t)i * 4u);
+                uint16x8_t eff;
+                if (bmode == DISP_BLEND_GLOBAL) {
+                    eff = vdupq_n_u16((uint16_t)galpha);
+                } else {
+                    uint16x8_t pa16 = (fmt == 7u) ? vmovl_u8(v.val[3]) : vdupq_n_u16(255u);
+                    eff = (bmode == DISP_BLEND_BOTH) ? vshrq_n_u16(vmulq_u16(pa16, vga), 8) : pa16;
+                }
+                uint16x8_t a_eff = vaddq_u16(eff, vshrq_n_u16(eff, 7));
+                uint16x8_t ia = vsubq_u16(v256, a_eff);
+                uint16x8_t dp = vreinterpretq_u16_u8(vld1q_u8((const uint8_t *)(dst + i)));
+                uint16x8_t sr5 = vmovl_u8(vshr_n_u8(v.val[2], 3));
+                uint16x8_t sg6 = vmovl_u8(vshr_n_u8(v.val[1], 2));
+                uint16x8_t sb5 = vmovl_u8(vshr_n_u8(v.val[0], 3));
+                uint16x8_t dr5 = vshrq_n_u16(dp, 11);
+                uint16x8_t dg6 = vandq_u16(vshrq_n_u16(dp, 5), m6);
+                uint16x8_t db5 = vandq_u16(dp, m5);
+                uint16x8_t r5 = vshrq_n_u16(vaddq_u16(vaddq_u16(vmulq_u16(sr5, a_eff), vmulq_u16(dr5, ia)), vhalf), 8);
+                uint16x8_t g6 = vshrq_n_u16(vaddq_u16(vaddq_u16(vmulq_u16(sg6, a_eff), vmulq_u16(dg6, ia)), vhalf), 8);
+                uint16x8_t b5 = vshrq_n_u16(vaddq_u16(vaddq_u16(vmulq_u16(sb5, a_eff), vmulq_u16(db5, ia)), vhalf), 8);
+                vst1q_u8((uint8_t *)(dst + i),
+                         vreinterpretq_u8_u16(vorrq_u16(vorrq_u16(vshlq_n_u16(r5, 11), vshlq_n_u16(g6, 5)), b5)));
+            }
+        }
+#endif
+        for (; i < span; i++) {
             uint32_t sr5, sg6, sb5, pa = 255u;
             if (bpp == 2u) {
                 uint16_t sp;
@@ -2084,19 +2231,65 @@ static void disp_video_blit(uint16_t *composed, const struct disp_video *v,
     if (ry1 > (int)PANEL_H) ry1 = (int)PANEL_H;
     if (rx0 >= rx1 || ry0 >= ry1) return;
 
+    int sx_tab[PANEL_W];
+    int ux_tab[PANEL_W];
+    int span = rx1 - rx0;
+    int div_u = (v->sub == 444) ? 1 : 2;
+    for (int i = 0; i < span; i++) {
+        int sx = (int)(((long long)(rx0 + i - v->dx) * v->sw) / v->dw);
+        sx_tab[i] = sx;
+        ux_tab[i] = sx / div_u;
+    }
+
+    int can_neon_1to1 = (v->sw == v->dw && v->sub == 420 && eff_a >= 255 && ((rx0 - v->dx) & 1) == 0);
+    (void)can_neon_1to1;
+
     for (int dy = ry0; dy < ry1; dy++) {
         int sy = (int)(((long long)(dy - v->dy) * v->sh) / v->dh);
         int uy = sy / (v->sub == 420 ? 2 : 1);
         const uint8_t *yrow = yp + sy * v->y_stride;
         const uint8_t *urow = up + uy * v->uv_stride;
         const uint8_t *vrow = vp + uy * v->uv_stride;
-        uint16_t *dst = composed + (uint32_t)dy * PANEL_W;
-        for (int dx = rx0; dx < rx1; dx++) {
-            int sx = (int)(((long long)(dx - v->dx) * v->sw) / v->dw);
-            int ux = sx / (v->sub == 444 ? 1 : 2);
-            int c = (int)yrow[sx] - 16;
-            int d = (int)urow[ux] - 128;
-            int e = (int)vrow[ux] - 128;
+        uint16_t *dst = composed + (uint32_t)dy * PANEL_W + (uint32_t)rx0;
+        int i = 0;
+#ifdef __ARM_NEON
+        if (can_neon_1to1) {
+            int sx0 = rx0 - v->dx;
+            int ux0 = sx0 >> 1;
+            int32x4_t v16 = vdupq_n_s32(16);
+            int32x4_t v128 = vdupq_n_s32(128);
+            int32x4_t v0 = vdupq_n_s32(0);
+            int32x4_t v255 = vdupq_n_s32(255);
+            for (; i + 4 <= span; i += 4) {
+                const uint8_t *ys = yrow + sx0 + i;
+                int ux = ux0 + (i >> 1);
+                int32_t u0 = (int32_t)urow[ux] - 128, u1 = (int32_t)urow[ux + 1] - 128;
+                int32_t v0s = (int32_t)vrow[ux] - 128, v1s = (int32_t)vrow[ux + 1] - 128;
+                int32_t c_arr[4] = { (int32_t)ys[0], (int32_t)ys[1], (int32_t)ys[2], (int32_t)ys[3] };
+                int32_t d_arr[4] = { u0, u0, u1, u1 };
+                int32_t e_arr[4] = { v0s, v0s, v1s, v1s };
+                int32x4_t c = vsubq_s32(vld1q_s32(c_arr), v16);
+                int32x4_t d = vld1q_s32(d_arr);
+                int32x4_t e = vld1q_s32(e_arr);
+                int32x4_t y298 = vaddq_s32(vmulq_n_s32(c, 298), v128);
+                int32x4_t r = vshrq_n_s32(vaddq_s32(y298, vmulq_n_s32(e, 409)), 8);
+                int32x4_t g = vshrq_n_s32(vsubq_s32(vsubq_s32(y298, vmulq_n_s32(d, 100)), vmulq_n_s32(e, 208)), 8);
+                int32x4_t b = vshrq_n_s32(vaddq_s32(y298, vmulq_n_s32(d, 516)), 8);
+                r = vminq_s32(vmaxq_s32(r, v0), v255);
+                g = vminq_s32(vmaxq_s32(g, v0), v255);
+                b = vminq_s32(vmaxq_s32(b, v0), v255);
+                int32x4_t px = vorrq_s32(vorrq_s32(vshlq_n_s32(vshrq_n_s32(r, 3), 11),
+                                                   vshlq_n_s32(vshrq_n_s32(g, 2), 5)),
+                                         vshrq_n_s32(b, 3));
+                uint16x4_t px16 = vmovn_u32(vreinterpretq_u32_s32(px));
+                vst1_u8((uint8_t *)(dst + i), vreinterpret_u8_u16(px16));
+            }
+        }
+#endif
+        for (; i < span; i++) {
+            int c = (int)yrow[sx_tab[i]] - 16;
+            int d = (int)urow[ux_tab[i]] - 128;
+            int e = (int)vrow[ux_tab[i]] - 128;
             int r = (298 * c + 409 * e + 128) >> 8;
             int g = (298 * c - 100 * d - 208 * e + 128) >> 8;
             int b = (298 * c + 516 * d + 128) >> 8;
@@ -2105,7 +2298,7 @@ static void disp_video_blit(uint16_t *composed, const struct disp_video *v,
             if (b < 0) b = 0; else if (b > 255) b = 255;
             uint32_t r5 = (uint32_t)r >> 3, g6 = (uint32_t)g >> 2, b5 = (uint32_t)b >> 3;
             uint16_t px = (uint16_t)((r5 << 11) | (g6 << 5) | b5);
-            dst[dx] = (eff_a >= 255) ? px : disp_blend_rgb565(dst[dx], r5, g6, b5, (uint32_t)eff_a);
+            dst[i] = (eff_a >= 255) ? px : disp_blend_rgb565(dst[i], r5, g6, b5, (uint32_t)eff_a);
         }
     }
 }
@@ -2133,17 +2326,31 @@ int s5l8702_video_write_rgb565(const uint8_t *rgb, int width, int height) {
     return 1;
 }
 
+/* Return 1 if fb_bytes[] (PANEL_W * PANEL_H little-endian RGB565 pixels) is
+ * >= 99% pure white (0xFFFF), indicating a freshly-cleared placeholder
+ * backplane before UI widgets or artwork are painted. Breaks out immediately
+ * on normal UI screens. */
+static int disp_is_blank_white(const uint8_t *fb_bytes) {
+    uint32_t non_white = 0;
+    const uint32_t limit = (PANEL_W * PANEL_H) / 100u; /* 768 px = 1% */
+    for (uint32_t i = 0; i < PANEL_W * PANEL_H; i++) {
+        uint16_t px;
+        memcpy(&px, fb_bytes + (size_t)i * 2u, 2u);
+        if (px != 0xffffu) {
+            if (++non_white > limit) return 0;
+        }
+    }
+    return 1;
+}
+
 /* Composite active S5L8702 DISP layers back-to-front over DISP+0x024 background
  * using DISP+0x0D4 3-stage Z-order and DISP+0x0D8..0x0E8 stage blend settings.
- * Leaves s5l.fb untouched when no DISP UI layer is active (direct LCD/DMAC0 path). */
-static void disp_compose(uint64_t now_us) {
-    /* The compose is a full PANEL_W x PANEL_H fill, layer blit and compare. Both
-     * the frame poll and the guest's FRGO write ask for it; composing more than
-     * once per 16 ms panel frame is wasted work, so refuse a second compose in
-     * the same frame here rather than in one caller. A still screen previously
-     * composed on every housekeeping call: about 1.03 s of every 2 s of host CPU
-     * on the player (TICK_PROF). */
-    if (now_us - s5l.last_compose_us < 16000ull) return;
+ * Leaves s5l.fb untouched when no DISP UI layer is active (direct LCD/DMAC0 path).
+ *
+ * from_frgo=1 indicates an explicit LCD FRGO (+0x70) frame commit, which always
+ * snapshots DRAM immediately and clears composed_frgo so periodic frame_poll
+ * never re-samples a half-overwritten next frame. */
+static void disp_compose(uint64_t now_us, int from_frgo) {
     s5l.last_compose_us = now_us;
     s5l.disp_dirty = 0;
 
@@ -2155,9 +2362,8 @@ static void disp_compose(uint64_t now_us) {
         { 2, 0, 1 }, { 0, 1, 2 }, { 1, 0, 2 },
     };
     uint32_t ctl = s5l.disp_reg[0x008 / 4];
-    /* static: 150 KB does not fit the guest thread's stack; the frame poll and the
-     * guest's FRGO write both call this function */
-    static uint16_t composed[PANEL_W * PANEL_H];
+    /* static: 150 KB does not fit the guest thread's stack; aligned for NEON/word fills */
+    static uint16_t composed[PANEL_W * PANEL_H] __attribute__((aligned(16)));
     struct disp_video vid;
     int any_valid = disp_video_find(&vid);
 
@@ -2173,71 +2379,174 @@ static void disp_compose(uint64_t now_us) {
         }
     }
     if (!any_valid) {
+        s5l.white_hold_start_us = 0;
         s5l.composed_frgo = s5l.lcd_frgo_count;   /* nothing to draw */
         return;
     }
 
-    /* Initialise canvas with the hardware RGB24 background, or the Classic
-     * backdrop when the OS asks for white. See disp_fill_bg(). */
-    disp_fill_bg(composed, s5l.disp_reg[0x024 / 4]);
-
     uint32_t order_idx = s5l.disp_reg[0x0D4 / 4] & 7u;
     if (order_idx >= 6u) order_idx = 0u;
 
+    /* Inspect active stages to detect full-screen opaque coverage (allowing
+     * disp_fill_bg() to be skipped) and single-layer contiguous RGB565 fast path. */
+    enum disp_blend_mode stage_bmode[3];
+    uint32_t stage_galpha[3];
+    int stage_skip[3];
+    int active_layers = 0;
+    int full_opaque_covered = 0;
+    const uint8_t *single_src = NULL;
+
     for (int stage = 0; stage < 3; stage++) {
         uint8_t grp = stage_map[order_idx][stage];
-
         uint32_t blend = s5l.disp_reg[(0x0D8u + (uint32_t)stage * 8u) / 4u];
         uint32_t src_f = (blend >> 28) & 0xfu;
         uint32_t dst_f = (blend >> 12) & 0xfu;
         uint32_t galpha = blend & 0xffu;
 
-        /* (src=0, dst=1) hides the stage completely. */
-        if (blend != 0u && src_f == 0u && dst_f == 1u) continue;
+        stage_skip[stage] = 0;
+        stage_galpha[stage] = galpha;
 
+        if (blend != 0u && src_f == 0u && dst_f == 1u) {
+            stage_skip[stage] = 1;
+            continue;
+        }
         enum disp_blend_mode bmode = DISP_BLEND_PIXEL;
-        if (blend == 0u) bmode = DISP_BLEND_OPAQUE; /* unprogrammed reset default unless fmt has alpha */
+        if (blend == 0u) bmode = DISP_BLEND_OPAQUE;
         else if (src_f == 1u && dst_f == 0u) bmode = DISP_BLEND_OPAQUE;
         else if (src_f == 5u && dst_f == 4u) bmode = DISP_BLEND_PIXEL;
         else if (src_f == 9u && dst_f == 8u) {
-            if (galpha == 0u) continue;
+            if (galpha == 0u) { stage_skip[stage] = 1; continue; }
             bmode = (galpha >= 255u) ? DISP_BLEND_OPAQUE : DISP_BLEND_GLOBAL;
         } else if (src_f == 11u && dst_f == 10u) {
-            if (galpha == 0u) continue;
+            if (galpha == 0u) { stage_skip[stage] = 1; continue; }
             bmode = (galpha >= 255u) ? DISP_BLEND_PIXEL : DISP_BLEND_BOTH;
         }
+        stage_bmode[stage] = bmode;
 
         if (grp == 2u) {
-            disp_video_blit(composed, &vid, bmode, galpha);
+            if (vid.valid) {
+                active_layers++;
+                single_src = NULL;
+                if ((bmode == DISP_BLEND_OPAQUE || bmode == DISP_BLEND_PIXEL) &&
+                    vid.dx <= 0 && vid.dy <= 0 &&
+                    vid.dx + vid.cw >= (int)PANEL_W && vid.dy + vid.ch >= (int)PANEL_H) {
+                    int uh = (vid.sub == 420) ? (vid.sh + 1) / 2 : vid.sh;
+                    if (s5l8702_ram_ptr(vid.y, (uint32_t)(vid.y_stride * vid.sh)) &&
+                        s5l8702_ram_ptr(vid.u, (uint32_t)(vid.uv_stride * uh)) &&
+                        s5l8702_ram_ptr(vid.v, (uint32_t)(vid.uv_stride * uh)))
+                        full_opaque_covered = 1;
+                }
+            }
             continue;
         }
 
-        if (grp == 0u) {
-            if (ctl & (1u << 6)) {
-                enum disp_blend_mode lb = bmode;
-                if (blend == 0u) {
-                    uint32_t fmt = (s5l.disp_reg[0x058u / 4u + 1u] >> 8) & 0xffu;
-                    lb = (fmt == 4u || fmt == 5u || fmt == 7u) ? DISP_BLEND_PIXEL : DISP_BLEND_OPAQUE;
+        int k_start = (grp == 0u) ? 0 : 4;
+        int k_end = (grp == 0u) ? 0 : 1;
+        for (int k = k_start; k >= k_end; k--) {
+            if (!(ctl & (1u << (unsigned)(6 - k)))) continue;
+            uint32_t b = (0x058u + (uint32_t)k * 0x18u) / 4u;
+            uint32_t stride = s5l.disp_reg[b + 0];
+            uint32_t fmt = (s5l.disp_reg[b + 1] >> 8) & 0xffu;
+            uint32_t src_a = s5l.disp_reg[b + 2];
+            uint32_t sizew = s5l.disp_reg[b + 3];
+            uint32_t posw = s5l.disp_reg[b + 5];
+            int32_t w = (int16_t)(sizew >> 16);
+            int32_t h = (int16_t)(sizew & 0xffffu);
+            int32_t x0 = (int16_t)(posw >> 16);
+            int32_t y0 = (int16_t)(posw & 0xffffu);
+            if (fmt >= 8u || !src_a || w <= 0 || h <= 0) continue;
+
+            enum disp_blend_mode lb = bmode;
+            if (blend == 0u)
+                lb = (fmt == 4u || fmt == 5u || fmt == 7u) ? DISP_BLEND_PIXEL : DISP_BLEND_OPAQUE;
+
+            active_layers++;
+            uint32_t bpp = (fmt == 6u || fmt == 7u) ? 4u : 2u;
+            uint32_t eff_stride = stride ? stride : (uint32_t)w * bpp;
+            int is_opaque_fmt = (lb == DISP_BLEND_OPAQUE) ||
+                                (lb == DISP_BLEND_PIXEL && fmt != 4u && fmt != 5u && fmt != 7u);
+            if (is_opaque_fmt && x0 == 0 && y0 == 0 &&
+                w >= (int32_t)PANEL_W && h >= (int32_t)PANEL_H) {
+                uint32_t req = (PANEL_H - 1u) * eff_stride + PANEL_W * bpp;
+                const uint8_t *p = s5l8702_ram_ptr(src_a, req);
+                if (p) {
+                    full_opaque_covered = 1;
+                    if (active_layers == 1 && fmt != 4u && fmt != 5u && bpp == 2u &&
+                        eff_stride == PANEL_W * 2u) {
+                        single_src = p;
+                    } else {
+                        single_src = NULL;
+                    }
+                } else {
+                    single_src = NULL;
                 }
-                disp_composite_ui_layer(composed, 0, lb, galpha);
-            }
-        } else {
-            /* Group 1 layers k=4..1 back-to-front so lower layer indices draw on top. */
-            for (int k = 4; k >= 1; k--) {
-                if (!(ctl & (1u << (unsigned)(6 - k)))) continue;
-                enum disp_blend_mode lb = bmode;
-                if (blend == 0u) {
-                    uint32_t fmt = (s5l.disp_reg[(0x058u + (uint32_t)k * 0x18u) / 4u + 1u] >> 8) & 0xffu;
-                    lb = (fmt == 4u || fmt == 5u || fmt == 7u) ? DISP_BLEND_PIXEL : DISP_BLEND_OPAQUE;
-                }
-                disp_composite_ui_layer(composed, k, lb, galpha);
+            } else {
+                single_src = NULL;
             }
         }
     }
 
-    if (memcmp(s5l.fb, composed, sizeof composed) != 0) {
-        memcpy(s5l.fb, composed, sizeof composed);
+    const uint8_t *cand_bytes = single_src;
+    if (!cand_bytes) {
+        if (!full_opaque_covered) {
+            /* Initialise canvas with the hardware RGB24 background, or the Classic
+             * backdrop when the OS asks for white. See disp_fill_bg(). */
+            disp_fill_bg(composed, s5l.disp_reg[0x024 / 4]);
+        }
+
+        for (int stage = 0; stage < 3; stage++) {
+            if (stage_skip[stage]) continue;
+            uint8_t grp = stage_map[order_idx][stage];
+            enum disp_blend_mode bmode = stage_bmode[stage];
+            uint32_t galpha = stage_galpha[stage];
+            uint32_t blend = s5l.disp_reg[(0x0D8u + (uint32_t)stage * 8u) / 4u];
+
+            if (grp == 2u) {
+                disp_video_blit(composed, &vid, bmode, galpha);
+                continue;
+            }
+            if (grp == 0u) {
+                if (ctl & (1u << 6)) {
+                    enum disp_blend_mode lb = bmode;
+                    if (blend == 0u) {
+                        uint32_t fmt = (s5l.disp_reg[0x058u / 4u + 1u] >> 8) & 0xffu;
+                        lb = (fmt == 4u || fmt == 5u || fmt == 7u) ? DISP_BLEND_PIXEL : DISP_BLEND_OPAQUE;
+                    }
+                    disp_composite_ui_layer(composed, 0, lb, galpha);
+                }
+            } else {
+                /* Group 1 layers k=4..1 back-to-front so lower layer indices draw on top. */
+                for (int k = 4; k >= 1; k--) {
+                    if (!(ctl & (1u << (unsigned)(6 - k)))) continue;
+                    enum disp_blend_mode lb = bmode;
+                    if (blend == 0u) {
+                        uint32_t fmt = (s5l.disp_reg[(0x058u + (uint32_t)k * 0x18u) / 4u + 1u] >> 8) & 0xffu;
+                        lb = (fmt == 4u || fmt == 5u || fmt == 7u) ? DISP_BLEND_PIXEL : DISP_BLEND_OPAQUE;
+                    }
+                    disp_composite_ui_layer(composed, k, lb, galpha);
+                }
+            }
+        }
+        cand_bytes = (const uint8_t *)composed;
+    }
+
+    if (memcmp(s5l.fb, cand_bytes, sizeof composed) != 0) {
+        /* Prevent transient mid-clear all-white placeholder backplane pop-in
+         * during non-FRGO screen transitions: hold the previous clean frame for
+         * up to 120 ms while the guest finishes painting into its buffer. */
+        if (!from_frgo && s5l.presents > 0 && disp_is_blank_white(cand_bytes)) {
+            if (s5l.white_hold_start_us == 0ull)
+                s5l.white_hold_start_us = now_us;
+            if (now_us - s5l.white_hold_start_us < 120000ull) {
+                s5l.composed_frgo = s5l.lcd_frgo_count;
+                return;
+            }
+        }
+        s5l.white_hold_start_us = 0ull;
+        memcpy(s5l.fb, cand_bytes, sizeof composed);
         s5l.fb_dirty = 1;
+    } else {
+        s5l.white_hold_start_us = 0ull;
     }
     s5l.composed_frgo = s5l.lcd_frgo_count;
 }
@@ -2333,9 +2642,18 @@ static void lcd_write(uint32_t off, uint32_t val, int size) {
     } else if (off >= 0x40u && off <= 0x5cu) {
         lcd_wdata_word(val, size);
     } else if (off == 0x70u && (val & 1u)) {
+        uint64_t now_us = cpu_guest_time_us();
         s5l.lcd_frgo_count++;
-        disp_compose(cpu_guest_time_us());
+        disp_compose(now_us, 1);
         s5l.lcd_reg[0x8cu / 4u] = 0u;
+        if (s5l.fb_dirty && now_us - s5l.last_present_us >= 15500ull) {
+            s5l.fb_dirty = 0;
+            s5l.last_present_us = now_us;
+            frameout_send((const uint8_t *)s5l.fb, PANEL_W, PANEL_H, PANEL_W * 2u, 2u);
+            s5l.presents++;
+            g_frame_presented = 1;
+            mach_key_log_present();
+        }
     }
 }
 
@@ -2646,27 +2964,38 @@ void s5l8702_frame_poll(uint64_t now_us) {
      * the menu animates).
      *
      * The poll now composes only when the guest flipped a layer since the last
-     * real compose, or every 100 ms for an animation that changes a layer in
-     * place. A still screen owns neither, so it does no fill, blend or compare
-     * at all. */
+     * real compose, or every 33 ms for an animation that changes a layer in
+     * place. The 33 ms (30 fps) fallback replaces a 100 ms cap that made menu
+     * slides run at 10 fps; the 16 ms guard in disp_compose still prevents a
+     * second compose in one panel frame. A 16 ms experiment on 2026-12-13
+     * measured the main menu at 13.4-15.5 fps with the guest itself at
+     * ~1.95 s of handlers per 2 s, so the cap was not the limit and was
+     * reverted. */
     if (s5l.trace && polls < 12) {
         polls++;
         fprintf(stderr, "frame_poll: now=%llu last=%llu dirty=%d presents=%llu\n",
                 (unsigned long long)now_us, (unsigned long long)s5l.last_present_us,
                 s5l.fb_dirty, (unsigned long long)s5l.presents);
     }
-    int redraw = s5l.disp_dirty || s5l.lcd_frgo_count != s5l.composed_frgo;
-    if ((redraw || now_us - s5l.last_compose_us >= 100000ull) &&
-        now_us - s5l.last_present_us >= 16000ull) {
-        disp_compose(now_us);
-        if (s5l.fb_dirty) {
-            s5l.fb_dirty = 0;
-            s5l.last_present_us = now_us;
-            frameout_send((const uint8_t *)s5l.fb, PANEL_W, PANEL_H, PANEL_W * 2u, 2u);
-            s5l.presents++;
-            g_frame_presented = 1;
-            mach_key_log_present();
-        }
+    /* Burst-stabilization: defer DISP register-dirty compositing for 1 ms after
+     * the last DISP write so a multi-word register sequence settles atomically.
+     * Periodic refresh runs every 16 ms (~60 Hz) when not settling. */
+    int disp_settling = s5l.disp_dirty && (now_us >= s5l.disp_write_us) &&
+                        (now_us - s5l.disp_write_us < 1000ull);
+    int redraw = s5l.disp_dirty || s5l.lcd_frgo_count != s5l.composed_frgo ||
+                 s5l.white_hold_start_us != 0ull;
+    if (!disp_settling && (redraw || now_us - s5l.last_compose_us >= 16000ull) &&
+        now_us - s5l.last_present_us >= 15500ull &&
+        now_us - s5l.last_compose_us >= 15500ull) {
+        disp_compose(now_us, 0);
+    }
+    if (s5l.fb_dirty && now_us - s5l.last_present_us >= 15500ull) {
+        s5l.fb_dirty = 0;
+        s5l.last_present_us = now_us;
+        frameout_send((const uint8_t *)s5l.fb, PANEL_W, PANEL_H, PANEL_W * 2u, 2u);
+        s5l.presents++;
+        g_frame_presented = 1;
+        mach_key_log_present();
     }
     frameout_poll();
     usb_host_poll();
@@ -3091,10 +3420,17 @@ static void wheel_try_release(uint64_t now) {
 static void wheel_touch_at(unsigned pos);
 static void wheel_wake_standby(void);
 
+static int wheel_hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
 /* Parse the front end's control frames: a 5-byte battery frame
  * ("%NNNu"/"%NNNc"/"%NNNf"), "~" and one output route letter ('s'
- * speaker, 'h' headphones, 'b' Bluetooth), or "@" and one ring position
- * (0..119 a turn) for a finger resting on the wheel. */
+ * speaker, 'h' headphones, 'b' Bluetooth), or "@xx" (two printable hex digits)
+ * for a finger resting on the wheel at 0..119. */
 static int wheel_input_msg(char c) {
     if (!s5l.msg_n) {
         if (c != '%' && c != '~' && c != '@') return 0;
@@ -3102,11 +3438,21 @@ static int wheel_input_msg(char c) {
         return 1;
     }
     if (s5l.msg[0] == '@') {
+        if (!c) return 1;
+        if (wheel_hex_nibble(c) < 0) {
+            s5l.msg_n = 0;
+            return 0;
+        }
+        s5l.msg[s5l.msg_n++] = c;
+        if (s5l.msg_n < 3u) return 1;
+        int hi = wheel_hex_nibble(s5l.msg[1]), lo = wheel_hex_nibble(s5l.msg[2]);
         s5l.msg_n = 0;
-        wheel_touch_at((unsigned)(unsigned char)c);
+        if (hi >= 0 && lo >= 0)
+            wheel_touch_at((unsigned)((hi << 4) | lo));
         return 1;
     }
     if (s5l.msg[0] == '~') {
+        if (!c) return 1;
         if (c == 's' || c == 'h' || c == 'b') i2s_set_route(c);
         s5l.msg_n = 0;
         return 1;
@@ -3175,6 +3521,7 @@ static void wheel_touch_lift(void) {
     s5l.wheel_next_us = wheel_host_us() + s5l.wheel_cfg_lift_us;
     s5l.wheel_host_gate_us = wheel_host_us() + s5l.wheel_cfg_lift_us;
     wheel_emit(wheel_pkt_val());
+    wheel_sync_buttons();
 }
 
 /* Begin one discrete wheel gesture: emit stationary touch anchor first and
@@ -3317,11 +3664,12 @@ void s5l8702_wheel_key(char ch) {
 
 /* Advance time-driven ClickWheel release, scroll detents, and lift packets. */
 void s5l8702_wheel_poll(uint64_t now_us) {
+    (void)now_us;
     uint64_t host_now = wheel_host_us();
-    wheel_try_release(now_us);
+    wheel_try_release(host_now);
     /* End a Select click only after the guest has had time to sample it. */
     if (s5l.wheel_click_pending && s5l.wheel_click_until &&
-        now_us >= s5l.wheel_click_until) {
+        host_now >= s5l.wheel_click_until) {
         s5l.wheel_click_pending = 0;
         s5l.wheel_clicks = 0;
         wheel_sync_buttons();
@@ -3344,7 +3692,7 @@ void s5l8702_wheel_poll(uint64_t now_us) {
         if (!s5l.wheel_touching) {
             int dir = s5l.wheel_queue > 0 ? 1 : -1;
             s5l.wheel_queue -= dir;
-            wheel_start_gesture(dir, now_us);
+            wheel_start_gesture(dir, host_now);
         } else if (s5l.wheel_move && s5l.wheel_settle) {
             /* The touch's first movement, in one packet below the OS's 6-count
              * threshold: it fills the dead zone and is discarded there
@@ -3353,9 +3701,10 @@ void s5l8702_wheel_poll(uint64_t now_us) {
             uint32_t k = s5l.wheel_settle % 96u;
             s5l.wheel_settle = 0;
             s5l.wheel_pos = (s5l.wheel_pos + (dir > 0 ? (int)k : 96 - (int)k)) % 96;
-            s5l.wheel_scan += dir > 0 ? k * s5l.wheel_cfg_scale
-                                      : (uint32_t)(0u - k * s5l.wheel_cfg_scale);
-            s5l.wheel_next_us = now_us + s5l.wheel_cfg_step_us;
+            uint32_t step = (k * s5l.wheel_cfg_scale) % 96u;
+            s5l.wheel_scan = dir > 0 ? (s5l.wheel_scan + step) % 96u
+                                     : (s5l.wheel_scan + 96u - step) % 96u;
+            s5l.wheel_next_us = host_now + s5l.wheel_cfg_step_us;
             wheel_emit(wheel_pkt_val());
             s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_step_us;
         } else if (s5l.wheel_move) {
@@ -3369,11 +3718,10 @@ void s5l8702_wheel_poll(uint64_t now_us) {
             uint32_t k = rem < cap ? rem : cap;
             s5l.wheel_pos = (s5l.wheel_pos + (dir > 0 ? (int)k : 96 - (int)k)) % 96;
             /* One wire unit is one position count unless the guest asks for the
-             * stock's doubled shape (WHEEL_SCALE). Rockbox's driver reads the
-             * 7-bit position as one detent per count and divides by four, so a
-             * doubled count there moved two rows per key. */
-            uint32_t step = k * s5l.wheel_cfg_scale;
-            s5l.wheel_scan += dir > 0 ? step : (uint32_t)(0u - step);
+             * stock's doubled shape (WHEEL_SCALE). */
+            uint32_t step = (k * s5l.wheel_cfg_scale) % 96u;
+            s5l.wheel_scan = dir > 0 ? (s5l.wheel_scan + step) % 96u
+                                     : (s5l.wheel_scan + 96u - step) % 96u;
 
             s5l.wheel_move -= dir * (int)k;
             if (s5l.wheel_move == 0 && s5l.wheel_queue) {
@@ -3385,22 +3733,20 @@ void s5l8702_wheel_poll(uint64_t now_us) {
                 s5l.wheel_queue -= nd;
                 s5l.wheel_move = nd * (int)s5l.wheel_cfg_units;
                 /* The next detent continues the same touch but gets the same
-                 * settle anchor before its step. With one 8-count packet this
-                 * is 20 ms; five keys 50 ms apart still moved exactly five
-                 * rows, while 4 ms read as one fast flick with the old
-                 * four-subpacket gesture. */
-                s5l.wheel_next_us = now_us + s5l.wheel_cfg_anchor_us;
+                 * settle anchor before its step. */
+                s5l.wheel_next_us = host_now + s5l.wheel_cfg_anchor_us;
                 s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_anchor_us;
+                wheel_emit(wheel_pkt_val());
             } else {
                 /* Lift only after a quiet period, so a slow turn keeps one
                  * touch across its detents. The quiet is measured on the
                  * host clock the poll is gated on. */
-                s5l.wheel_next_us = now_us + (s5l.wheel_move ? s5l.wheel_cfg_step_us : 250000ull);
+                s5l.wheel_next_us = host_now + (s5l.wheel_move ? s5l.wheel_cfg_step_us : 250000ull);
                 if (!s5l.wheel_move)
                     s5l.wheel_quiet_until_us = host_now + s5l.wheel_cfg_quiet_us;
+                wheel_emit(wheel_pkt_val());
+                s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_step_us;
             }
-            wheel_emit(wheel_pkt_val());
-            s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_step_us;
         } else if (s5l.wheel_queue) {
             /* A key arrived while the finger rested: the next detent moves on
              * in the same touch, so the guest keeps its baseline. */
@@ -3413,21 +3759,21 @@ void s5l8702_wheel_poll(uint64_t now_us) {
         } else {
             s5l.wheel_touching = 0;
             s5l.wheel_quiet_until_us = 0;
-            s5l.wheel_next_us = now_us + s5l.wheel_cfg_step_us;
+            s5l.wheel_next_us = host_now + s5l.wheel_cfg_step_us;
             wheel_emit(wheel_pkt_val());
             s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_step_us;
             /* A queued detent starts after a real gap, not 4 ms after the
              * lift: the guest needs the lift-to-touch gap to end the gesture
-             * and start a new one. Without it, five detents moved one row. */
+             * and start a new one. */
             if (s5l.wheel_queue) s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_lift_us;
             /* A button pressed during the gesture rides after its lift, never
              * between the anchor and the steps. */
             wheel_sync_buttons();
         }
     }
-    if (s5l.wheel_btn_repeats > 0 && now_us >= s5l.wheel_btn_next_us) {
+    if (s5l.wheel_btn_repeats > 0 && host_now >= s5l.wheel_btn_next_us) {
         s5l.wheel_btn_repeats--;
-        s5l.wheel_btn_next_us = s5l.wheel_btn_repeats > 0 ? (now_us + 40000ull) : 0ull;
+        s5l.wheel_btn_next_us = s5l.wheel_btn_repeats > 0 ? (host_now + 40000ull) : 0ull;
         wheel_emit(wheel_pkt_val());
     }
 }
@@ -3538,25 +3884,119 @@ static void pmu_cable_edge(void) {
     pmu_cable_state = live;
 }
 
-/* Called from housekeeping: the cable can change while the guest is idle,
- * and a later read must find the value the chip would have latched. */
-void s5l8702_pmu_tick(void) { pmu_cable_edge(); }
+static void uart0_tx_sink(void *ctx, uint8_t b) {
+    (void)ctx;
+    dock_guest_byte(b);
+}
+
+static void uart0_pump(void) {
+    dock_poll();
+    while (dock_guest_available()) {
+        uint8_t c;
+        if (!dock_guest_read(&c)) break;
+        if (!uartc_push(0, c)) break;
+    }
+    vic_raise(0, (int)IRQ_UART0, uartc_irq(0));
+}
+
+/* The word watch: up to eight guest words printed whenever one of them
+ * changes, with the guest's own clock, so the guest's state (a media
+ * arbiter's owner and pending client, a readiness flag, a unit's fields) is
+ * read off the run instead of guessed from the panel or implied by a picture.
+ *
+ * The list comes from /run/podium/word-watch (hex addresses separated by
+ * commas or newlines; the environment variable VPOD_WORD_WATCH is used when
+ * the file is absent). Reading the list from a tmpfs file, not only from the
+ * start's environment, is what lets an operator watch a *different* set for
+ * the attach and the detach of one session: a supervisor can start this
+ * process with its own environment, and then an environment variable set on
+ * the start command never arrives. Change-triggered, so a run leaves a short
+ * trail, and the first print states the values it started from. Diagnostic
+ * only: nothing reads this back, and no file means no prints. */
+#define WORD_WATCH_MAX 8
+#define WORD_WATCH_FILE "/run/podium/word-watch"
+static void word_watch_tick(void) {
+    static uint32_t addr[WORD_WATCH_MAX], last[WORD_WATCH_MAX];
+    static int n;
+    static uint64_t last_us, last_load_us;
+    static char text[256];
+
+    if (last_us && cpu_guest_time_us() - last_us < 1000)
+        return;                    /* one sample per guest millisecond */
+    last_us = cpu_guest_time_us();
+    if (last_us - last_load_us > 250000) {
+        char buf[256] = "";
+        int fd = open(WORD_WATCH_FILE, O_RDONLY);
+        if (fd >= 0) {
+            ssize_t got = read(fd, buf, sizeof buf - 1);
+            close(fd);
+            if (got > 0) buf[got] = 0;
+        } else {
+            const char *e = getenv("VPOD_WORD_WATCH");
+            if (e) snprintf(buf, sizeof buf, "%s", e);
+        }
+        last_load_us = last_us;
+        if (strcmp(buf, text) != 0) {
+            snprintf(text, sizeof text, "%s", buf);
+            n = 0;
+            for (char *p = buf; *p && n < WORD_WATCH_MAX; ) {
+                char *end = NULL;
+                uint32_t a = (uint32_t)strtoul(p, &end, 0);
+                if (!end || end == p) { p++; continue; }
+                if (a) addr[n++] = a;
+                p = end;
+            }
+            for (int i = 0; i < n; i++) last[i] = ~addr[i];   /* prints at once */
+        }
+    }
+    if (n <= 0) return;
+    uint64_t now = last_us;
+    uint32_t w[WORD_WATCH_MAX];
+    int changed = 0;
+    for (int i = 0; i < n; i++) {
+        const uint8_t *p = s5l8702_ram_ptr(addr[i], 4u);
+        w[i] = p ? (uint32_t)p[0] | (uint32_t)p[1] << 8 |
+                   (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24 : 0u;
+        if (w[i] != last[i]) changed = 1;
+    }
+    if (!changed) return;
+    fprintf(stderr, "word watch: gt=%llums", (unsigned long long)(now / 1000));
+    for (int i = 0; i < n; i++) {
+        fprintf(stderr, " %08x=%08x%s", addr[i], w[i],
+                w[i] != last[i] ? "*" : "");
+        last[i] = w[i];
+    }
+    fprintf(stderr, "\n");
+}
+
+/* Called from housekeeping: the cable and 30-pin dock can change while idle,
+ * and pending dock bytes must reach UART0 with its IRQ line updated. */
+void s5l8702_pmu_tick(void) {
+    pmu_cable_edge();
+    uart0_pump();
+    word_watch_tick();
+}
 
 static uint8_t pmu_read(uint8_t reg) {
     uint8_t rv;
+    /* The PCF50635 clock lives at 0x0a..0x10; the Apple power driver reads the
+     * same seven values at 0x59..0x5f. The retail clock reads neither (PMU
+     * trace 2026-12-14), and a counter at 0x67..0x6a did not change the date,
+     * so this window is not the time source. It stays for firmware that reads
+     * it; T0.13 tracks the real source. */
     if (reg >= 0x59u && reg <= 0x5fu) {
         time_t now = time(NULL);
         struct tm tm;
         if (localtime_r(&now, &tm)) {
             int bcd = 0;
-            switch (reg) {
-            case 0x59: bcd = tm.tm_sec; break;
-            case 0x5a: bcd = tm.tm_min; break;
-            case 0x5b: bcd = tm.tm_hour; break;
-            case 0x5c: bcd = tm.tm_wday; break;
-            case 0x5d: bcd = tm.tm_mday; break;
-            case 0x5e: bcd = tm.tm_mon + 1; break;
-            case 0x5f: bcd = tm.tm_year % 100; break;
+            switch (reg - 0x59u) {
+            case 0: bcd = tm.tm_sec; break;
+            case 1: bcd = tm.tm_min; break;
+            case 2: bcd = tm.tm_hour; break;
+            case 3: bcd = tm.tm_wday; break;
+            case 4: bcd = tm.tm_mday; break;
+            case 5: bcd = tm.tm_mon + 1; break;
+            default: bcd = tm.tm_year % 100; break;
             }
             return (uint8_t)(((bcd / 10) << 4) | (bcd % 10));
         }
@@ -3569,6 +4009,7 @@ static uint8_t pmu_read(uint8_t reg) {
      * unrelated register returns data and never rewrites MBCS1. The guest
      * reads 0x4b before 0x12, and both then come from the same level. */
     if (reg == 0x03u || reg == 0x12u || reg == 0x4bu) pmu_cable_edge();
+    if (reg == 0x4cu || reg == 0x4du) pmu_refresh_mbcs23();
     /* Reading the cable report consumes the edge event: the guest has seen it
      * and the chip drops INT3.EXT2ON2R, so the pin is released here. Without
      * this the level pin would stay asserted after one cable change. */
@@ -3690,7 +4131,7 @@ static uint32_t codec_play_cb(uint8_t hp, uint8_t master, uint8_t pcm) {
     /* PLAYCTL bits 0/1 mute both DAC channels before the headphone stage. */
     if (s5l.codec[CS42L55_PLAYCTL] & 0x03u) return VOLUME_MUTE;
     uint32_t h = codec_hp_cb(hp), m = codec_master_cb(master), p = codec_pcm_cb(pcm);
-    if (h == VOLUME_MUTE || m == VOLUME_MUTE) return VOLUME_MUTE;
+    if (h == VOLUME_MUTE || m == VOLUME_MUTE || p == VOLUME_MUTE) return VOLUME_MUTE;
     return h + m + p;
 }
 
@@ -3731,8 +4172,8 @@ static void codec_write(uint8_t reg, uint8_t val) {
             frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, rate);
         }
     }
-    if (r == CS42L55_PLAYCTL || r == 0x12u || r == 0x13u || r == 0x18u || r == 0x19u ||
-        r == 0x1au || r == 0x1bu) {
+    if (!volume_from_hook && (r == CS42L55_PLAYCTL || r == 0x12u || r == 0x13u ||
+                              r == 0x18u || r == 0x19u || r == 0x1au || r == 0x1bu)) {
         uint32_t lc = codec_play_cb(s5l.codec[0x1au], s5l.codec[0x18], s5l.codec[0x12]);
         uint32_t rc = codec_play_cb(s5l.codec[0x1bu], s5l.codec[0x19], s5l.codec[0x13]);
         mach_volume(lc, rc);
@@ -4331,7 +4772,10 @@ static void spi_write(int port, uint32_t off, uint32_t val) {
 void s5l8702_tick(uint64_t now_us) {
     s5l.last_tick_us = now_us;
     i2c_deliver(now_us);
-    for (int ch = 0; ch < 8; ch++) timer_sync_ch(ch, now_us);
+    for (int ch = 0; ch < 8; ch++) {
+        if (s5l.tim[ch].cmd & 1u)
+            timer_sync_ch(ch, now_us);
+    }
     timer_recompute_irq();
 
     for (int w = 0; w < 2; w++) {
@@ -4363,12 +4807,14 @@ void s5l8702_tick(uint64_t now_us) {
              * already clear; the next LLI write rearms the tick above. */
         }
     }
-    s5l8702_wheel_poll(now_us);
 }
 
 uint64_t s5l8702_next_deadline_us(void) {
     uint64_t earliest = 0;
     uint64_t now = s5l.last_tick_us;
+    int need_host_now = (s5l.wheel_touching || s5l.wheel_queue ||
+                         s5l.wheel_release_wait || s5l.wheel_btn_repeats > 0);
+    uint64_t host_now = need_host_now ? wheel_host_us() : 0;
 
     for (int ch = 0; ch < 8; ch++) {
         struct s5l_timer_ch *t = &s5l.tim[ch];
@@ -4387,12 +4833,21 @@ uint64_t s5l8702_next_deadline_us(void) {
         for (int ch = 0; ch < 8; ch++)
             if (s5l.audio_dma_armed[w][ch] && (!earliest || s5l.audio_dma_due_us[w][ch] < earliest))
                 earliest = s5l.audio_dma_due_us[w][ch];
-    if ((s5l.wheel_touching || s5l.wheel_queue) && (!earliest || s5l.wheel_next_us < earliest))
-        earliest = s5l.wheel_next_us;
-    if (s5l.wheel_release_wait && (!earliest || s5l.wheel_release_at < earliest))
-        earliest = s5l.wheel_release_at;
-    if (s5l.wheel_btn_repeats > 0 && (!earliest || s5l.wheel_btn_next_us < earliest))
-        earliest = s5l.wheel_btn_next_us;
+    if (s5l.wheel_touching || s5l.wheel_queue) {
+        uint64_t delta = (s5l.wheel_next_us > host_now) ? (s5l.wheel_next_us - host_now) : 50ull;
+        uint64_t d = now + delta;
+        if (!earliest || d < earliest) earliest = d;
+    }
+    if (s5l.wheel_release_wait) {
+        uint64_t delta = (s5l.wheel_release_at > host_now) ? (s5l.wheel_release_at - host_now) : 50ull;
+        uint64_t d = now + delta;
+        if (!earliest || d < earliest) earliest = d;
+    }
+    if (s5l.wheel_btn_repeats > 0) {
+        uint64_t delta = (s5l.wheel_btn_next_us > host_now) ? (s5l.wheel_btn_next_us - host_now) : 50ull;
+        uint64_t d = now + delta;
+        if (!earliest || d < earliest) earliest = d;
+    }
     return earliest;
 }
 
@@ -4623,9 +5078,11 @@ static int dev_read32_hw(uint32_t a, uint32_t *out) {
         return 0;
     }
     if (a - UART0_BASE < UART0_SIZE) {
+        int port = (int)((a - UART0_BASE) / 0x4000u);
         uint32_t o = (a - UART0_BASE) & 0xffu;
-        if (o == 0x10u || o == 0x18u) *out = 0x16u; /* TX ready / FIFO empty */
-        else *out = (o / 4u < sizeof s5l.uart0 / 4u) ? s5l.uart0[o / 4u] : 0;
+        *out = uartc_read(port, o);
+        if (port >= 0 && port < 4)
+            vic_raise(0, (int)(IRQ_UART0 + (unsigned)port), uartc_irq(port));
         return 0;
     }
     if (a - GPIO_BASE < GPIO_SIZE) {
@@ -5360,7 +5817,8 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
         uint32_t o = (a - DISP_BASE) / 4u;
         if (o < sizeof s5l.disp_reg / 4u) {
             s5l.disp_reg[o] = val;
-            s5l.disp_dirty = 1;   /* compose on the next panel frame */
+            s5l.disp_dirty = 1;   /* compose on the next settled panel frame */
+            s5l.disp_write_us = cpu_guest_time_us();
         }
         return 0;
     }
@@ -5541,14 +5999,21 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
         return 0;
     }
     if (a - UART0_BASE < UART0_SIZE) {
+        int port = (int)((a - UART0_BASE) / 0x4000u);
         uint32_t o = (a - UART0_BASE) & 0xffu;
         if (s5l.trace && (o == 0x20u || o == 0x24u)) {
             uint8_t ch = (uint8_t)(val & 0xffu);
             if (ch == '\n' || (ch >= 0x20u && ch < 0x7fu)) {
-                fprintf(stderr, "uart0: %c (0x%02x @ +0x%x)\n", ch, ch, o);
+                fprintf(stderr, "uart%d: %c (0x%02x @ +0x%x)\n", port, ch, ch, o);
             }
         }
-        if (o / 4u < sizeof s5l.uart0 / 4u) s5l.uart0[o / 4u] = val;
+        uartc_write(port, o, val);
+        if (port == 0 && o == UARTC_UCON && (val & UARTC_UCON_RX_INT))
+            dock_guest_configured();
+        if (port == 0)
+            uart0_pump();
+        else if (port > 0 && port < 4)
+            vic_raise(0, (int)(IRQ_UART0 + (unsigned)port), uartc_irq(port));
         return 0;
     }
     if (a - GPIO_BASE < GPIO_SIZE) {
@@ -5727,8 +6192,12 @@ static int run_radio_ctl(const char *env, const char *fallback, char *const argv
         clock_gettime(CLOCK_MONOTONIC, &tn);
         long remain = (long)timeout_ms - (long)((tn.tv_sec - t0.tv_sec) * 1000) -
                       (long)((tn.tv_nsec - t0.tv_nsec) / 1000000);
-        if (remain <= 0 || poll(&pfd, 1, (int)remain) <= 0) break;
+        if (remain <= 0) break;
+        int pr = poll(&pfd, 1, (int)remain);
+        if (pr < 0 && errno == EINTR) continue;
+        if (pr <= 0) break;
         ssize_t n = read(fds[0], out + used, cap - 1u - used);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) { timed_out = 0; break; }
         used += (size_t)n;
     }
@@ -5736,10 +6205,10 @@ static int run_radio_ctl(const char *env, const char *fallback, char *const argv
     if (timed_out) {
         kill(-pid, SIGKILL);
         kill(pid, SIGKILL);
-        waitpid(pid, &status, 0);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
         return -3;
     }
-    waitpid(pid, &status, 0);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     out[used] = 0;
     if (!WIFEXITED(status) || WEXITSTATUS(status) == 127) return -1;
     return WEXITSTATUS(status) == 0 ? 0 : -2;
@@ -5842,11 +6311,11 @@ int32_t s5l8702_radio_data(uint32_t block_addr) {
     case 2:  cmd = "bt-state"; break;
     case 3:  cmd = "bt-scan"; timeout_ms = 10000; break;
     case 4:  cmd = "bt-pair"; timeout_ms = 15000; break;
-    case 5:  cmd = "bt-connect"; timeout_ms = 12000; break;
+    case 5:  cmd = "bt-connect"; timeout_ms = 35000; break;
     case 6:  cmd = "bt-forget"; break;
     case 7:  cmd = "wifi-state"; break;
     case 8:  cmd = "wifi-scan"; timeout_ms = 10000; break;
-    case 9:  cmd = "wifi-join"; timeout_ms = 20000; break;
+    case 9:  cmd = "wifi-join"; timeout_ms = 25000; break;
     case 10: cmd = "audio-routes"; break;
     case 11: cmd = "audio-route"; break;
     case 12:
@@ -5880,7 +6349,7 @@ int32_t s5l8702_radio_data(uint32_t block_addr) {
     /* Every radio operation above runs podium-radio-ctl; only the YouTube
      * cases jump to the other tool. Without this the switch fell through and
      * sent bt-state to iridium-youtube-ctl, which has no such verb. */
-    goto run;
+    goto args;
 
 youtube:
     tool_env = "VPOD_YOUTUBE_CTL";
@@ -5890,6 +6359,7 @@ youtube:
     if (op == 23)
         goto run;
 
+args:
     argv[1] = (char *)cmd;
     if (req[0]) {
         char *tab = strchr(req, '\t');

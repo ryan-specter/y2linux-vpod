@@ -1,0 +1,11 @@
+audio-mic-check  -
+capture      /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/2026-12-15-dual-bench-check/audio-music-eq-sfx/capture.wav (15.0 s)
+output level 15% (re-applied every second while recording)
+level        RMS -69.5 dBFS, peak -55.0 dBFS
+flatness     0.543 (1.0 is white noise, music is far below)
+crest        31.3 (music peaks in a few bands, hiss does not)
+bands        low 100-400 Hz -75.5 dBFS, high 4-10 kHz -87.9 dBFS
+clipping     0.000% of samples at full scale
+dropouts     0 over 15.0 s, longest 0 ms
+room floor   quiet enough
+verdict      silence

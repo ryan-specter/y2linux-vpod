@@ -54,9 +54,8 @@ extern uint64_t jit_n_translated, jit_n_blocks, jit_n_flushes;
 /* guest instructions that no block could be built for and that the
  * interpreter ran one at a time (page 0 without an alias, unmapped code) */
 extern uint64_t jit_n_page0;
-/* guest instructions the interpreter ran because they were Thumb: the JIT
- * translates ARM only, so this is the cost of that gap, counted apart from
- * page 0 because the two call for opposite fixes */
+/* guest instructions the interpreter ran because they were Thumb without a
+ * translated block (unmapped or page 0 without an alias) */
 extern uint64_t jit_n_thumb;
 /* lookups that found a block with changed guest words, or another pc in the slot */
 extern uint64_t jit_n_stale, jit_n_collide;

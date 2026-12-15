@@ -1,0 +1,16 @@
+# y2 (000A27DEADBEEF01) bus=1 addr=4
+(170, 20)..(310, 38) col=0xffffff vt=0x089af07c Main Menu
+(165,160)..(315,220) col=0xffffff vt=0x089af07c Customize Main Menu
+(  5, 23)..(133, 45) col=0xffffff vt=0x08993504 Main Menu
+(  5, 48)..(154, 70) col=0x000000 vt=0x089af07c Music Menu
+(  5, 73)..(154, 95) col=0x000000 vt=0x089af07c Sorting
+(  5, 98)..(154,120) col=0x000000 vt=0x089af07c Sound
+(  5,122)..(154,144) col=0x000000 vt=0x089af07c Backlight
+(  5,146)..(154,168) col=0x000000 vt=0x089af07c Brightness
+(133,171)..(154,192) col=0x3185d0 vt=0x089af07c Off
+(  5,170)..(128,192) col=0x000000 vt=0x089af07c Night Shift
+(  5,194)..(154,216) col=0x000000 vt=0x089af07c Audiobooks
+(  5,218)..(154,240) col=0x000000 vt=0x089af07c Playback Log
+(  6,  2)..(113, 20) col=0x000000 vt=0x089af07c Settings
+
+DISP[0..63]: 00000001 00000001 411181c1 000f0f0f 00000000 00000000 00000000 00000000 00000001 ffffffff 00000100 00a00140 00000000 014000f0 09baf898 09baad90

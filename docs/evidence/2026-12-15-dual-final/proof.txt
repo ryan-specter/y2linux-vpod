@@ -1,0 +1,32 @@
+Proof email for dual-ui-jit-parity
+
+claim      RepriseOS 0.5.5 + 28 SDK 2.21 extensions run on y2pod alongside the real Classic over concurrent RVUD v2 with zero white-backplane flashes/tears and 3.4x faster menu transitions under Thumb-1 JIT
+date       2026-12-15 (UTC)
+agent      antigravity-track1
+evidence   /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/2026-12-15-dual-final
+
+build
+  runner-y2=72986463f004efe4643c702bb5ba1f04
+  runner-y2-docker-text-identical=abfb746d28ac5c6370d9541d3d905f59
+  reprise.bin=b090a433efc88dca390c9d3e2d5aff10
+
+commands
+  tools/dual-ui-bench --out docs/evidence/2026-12-15-dual-final
+  tools/dual-ui-bench --out docs/evidence/2026-12-15-dual-bench-check
+  sh tools/hwmap check && 8 host test-*.sh suites in vpod-build:latest
+
+observed
+  - Both 000A27DEADBEEF01 (Y2) and 000A2700137F2820 (Classic) enumerated RVUD v2 concurrently; CFW Info shows RepriseOS 0.5.5 e214ffbc and USB Debug shows Debugging Without Disk Mode; 0 camera white flashes across all 6 windows and 0 panel flashes/tears across all 15 panels in dual-final; menu-transitions 300.0ms (26.7 FPS) vs Classic 1033.3ms (7.7 FPS), list-scroll 1000.0ms vs 1466.7ms, wake-and-about 700.0ms vs 1066.7ms; photos-slideshow and gameplay (Doom/Bounce) verified in dual-bench-check; runner.log presents 445->2147 with 0 KB audio lost and avg_latency_us=13566.
+
+not observed
+  - In dual-final, cover-flow, video-playback, photos-slideshow (Y2 empty), and gameplay (Y2 empty) were not-observed due to empty media/No Songs on test unit(s), and audio-music-eq-sfx-sfx recorded rc=2 silence (RMS -68.6 dBFS) on empty Music > Songs.
+
+attachments (the proof; open these)
+  report.md                                      5496 B  sha256 a58d53184f834349c05540e7fd37f2cb7f7ea1d048cc85a228cf34c1de8f9018
+  roi-overlay.png                             1149634 B  sha256 00bf4e2d5e0a0b59389ccd75871471da4554cdf1783535a63dbb809e8f8e520c
+  menu-transitions-strip.png                  2340867 B  sha256 a4fb0384e0e42a3f590d4a1207db5cf5110f6c416e6ec1c27f33bab521562108
+  wake-and-about-cfw-info.png                   53604 B  sha256 eea8d2b5abf01f9c729635ac741ef46446c50c5b91763d35a7d7392fa35911c0
+  list-scroll-up.png                           106503 B  sha256 377f35c9f329feee1f4f978672451f02d993b46545a2a251fa2afd3679b3c086
+  gameplay-strip.png                          2469418 B  sha256 1310ef7178a41541ec7a2f08ec5a1a76f9005d0cd08cb8dda0256eb5ba0f09a7
+
+Next: Freebuff track: take /data/podium/LOCK per comms/20261215T0450Z-mac-antigravity-to-freebuff-track1-handoff.md to complete USB MSC READ(10)/WRITE(10) iTunes sync, podium-emulator.c NEON/Lima scaler, and live 100% Charged/hotplug parity.
