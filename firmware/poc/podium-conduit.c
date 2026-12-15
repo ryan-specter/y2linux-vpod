@@ -3800,6 +3800,12 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
 {
     struct menu m;
     int screen = open_packages ? SCREEN_PACKAGES : SCREEN_HOME, home_sel = 0;
+    /* Menu + Select held for 12 s stopped the guest and asked for setup:
+     * open on vPod Drive (microSD allocation, erase, software) instead. */
+    if (access("/run/podium/setup-request", F_OK) == 0) {
+        unlink("/run/podium/setup-request");
+        screen = SCREEN_DRIVE;
+    }
     int mac = drive_is_mac();
     int remembered = mode_remembered();
     long long started_ms = now_ms();

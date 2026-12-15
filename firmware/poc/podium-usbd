@@ -225,8 +225,12 @@ GUEST_LOG=${PODIUM_GUEST_LOG:-/data/podium/run/runner.log}
 # ("... presents N"). 0 when the log is missing or has no such line yet.
 guest_presents() {
     [ -r "$GUEST_LOG" ] || { echo 0; return 0; }
-    n=$(awk '{ for (i = 1; i < NF; i++) if ($i == "presents") v = $(i + 1) + 0 }
-              END { print (v ? v : 0) }' "$GUEST_LOG" 2>/dev/null)
+    # Only the tail: the runtime writes a long status line every 2 s, so the
+    # newest counter is always within the last few KB. awk over the whole log
+    # on every 1 s poll burned a quarter core once the log reached 100k lines.
+    n=$(tail -c 16384 "$GUEST_LOG" 2>/dev/null |
+        awk '{ for (i = 1; i < NF; i++) if ($i == "presents") v = $(i + 1) + 0 }
+             END { print (v ? v : 0) }')
     echo "${n:-0}"
 }
 

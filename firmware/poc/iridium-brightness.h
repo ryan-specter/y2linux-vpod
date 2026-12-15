@@ -59,6 +59,19 @@ static __attribute__((unused)) unsigned brightness_scale(unsigned level)
     return out ? out : 1;
 }
 
+/* The panel level for a guest's requested level: the guest's own level,
+ * capped at the owner's setting. A fresh guest asks full (32) and therefore
+ * shows the owner's setting; a guest slider below it shows as asked. This is
+ * monotone in level, and a saved guest level is a fixed point (setting ==
+ * level shows level), so the next boot keeps the brightness the owner chose. */
+static __attribute__((unused)) unsigned brightness_guest(unsigned level)
+{
+    int setting = brightness_setting();
+    if (level > (unsigned)setting)
+        return (unsigned)setting;
+    return level;
+}
+
 /* Store a new setting (1-32). Returns 0 on success. */
 static __attribute__((unused)) int brightness_set(int value)
 {

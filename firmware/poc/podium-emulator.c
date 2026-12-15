@@ -559,6 +559,16 @@ static void on_stop(int signo)
     stop_requested = 1;
 }
 
+/* Set by SIGUSR1 from the Quick Menu ("Restart iPod"); the main loop does
+ * the restart at a safe point. */
+static volatile sig_atomic_t restart_requested;
+
+static void on_restart(int signo)
+{
+    (void)signo;
+    restart_requested = 1;
+}
+
 /* Append one line to the runtime log and to stderr. The panel is the primary
  * output, so a failed log is not fatal. */
 static void logline(const char *fmt, ...)
@@ -1312,6 +1322,12 @@ static struct {
 /* A rising backlight change must stay unchanged this long before it is
  * applied, so a firmware control loop cannot strobe the panel. */
 #define BL_ON_SETTLE_MS 250
+/* A guest brightness change must stay this long before it is saved as the
+ * owner's brightness setting. Covers a wake's fade-in steps and a slider drag. */
+#define BL_SETTLE_MS 700
+/* A fresh guest can fade its own boot screen in steps. Nothing counts as the
+ * boot baseline or a user change until the guest has been lit this long. */
+#define BL_SESSION_BOOT_MS 5000
 
 static struct {
     int held;                /* the guest's hold switch is on (toggled by Power) */
@@ -1327,7 +1343,13 @@ static struct {
     unsigned bl_pending;     /* a rising level waiting to settle, 0 if none */
     long long bl_since_ms;   /* when that level arrived */
     int guest_lit;           /* the guest has asked for a lit panel once */
-} hal = { 0, 0, 0, 32, 0, 0, 1, 0, 1, 0, 0, 0, 0 };
+    long long bl_lit_ms;     /* when the guest first lit this session */
+    unsigned bl_base;        /* first settled guest level of the session (boot default) */
+    unsigned bl_cand;        /* a changed guest level waiting to settle, 0 if none */
+    long long bl_cand_ms;    /* when the candidate arrived */
+    int bl_session;          /* the boot level of this session has been recorded */
+    int bl_user_set;         /* the guest's slider was changed this session */
+} hal = { 0, 0, 0, 32, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
 /* The ALSA PCM the sink plays to now (audio_route_apply keeps it current).
  * A BlueALSA route plays through a separate PCM, so the guest's volume has to
@@ -1368,12 +1390,19 @@ static int hal_on_headphones(void)
 /* Write a backlight level (0 = off, 1-32) to the panel. */
 static void backlight_write(unsigned level)
 {
+    static unsigned shown = ~0u;
     int fd = open(BACKLIGHT_PATH, O_WRONLY | O_CLOEXEC);
     if (fd >= 0) {
         char text[8];
-        /* The guest owns the panel while it runs: write its level as-is.
-         * The host Brightness setting only scales the host UI menus. */
+        /* The owner's Brightness setting scales the guest's level too, so
+         * every screen - Iridium menus and the guest's own - follows it. */
+        unsigned asked = level;
+        level = brightness_guest(level);
         if (level > 32) level = 32;
+        if (level != shown) {
+            shown = level;
+            logline("backlight: guest asked %u, panel %u", asked, level);
+        }
         int n = snprintf(text, sizeof(text), "%u\n", level);
         if (write(fd, text, (size_t)n) != n)
             logline("backlight: write failed: %s", strerror(errno));
@@ -1589,6 +1618,33 @@ static void hal_poll(struct runtime *runtime)
             backlight_write(level);
         }
     }
+    /* A guest starts each session at its own default brightness. Remember
+     * that settled level as the baseline, and save only a later settled
+     * change: that is the owner moving the guest's Brightness slider. It is
+     * kept in /data/iridium/brightness, so it survives the guest not running
+     * and every guest or host reboot. */
+    if (!hal.bl_session && hal.guest_lit && hal.guest_level > hal.bl_base)
+        hal.bl_base = hal.guest_level;   /* boot asks full, then may dim */
+    if (!hal.bl_session && hal.guest_lit && !hal.dark &&
+        hal.bl_base > 0 && now_ms() - hal.bl_lit_ms >= BL_SESSION_BOOT_MS)
+        hal.bl_session = 1;
+    if (hal.bl_cand && now_ms() - hal.bl_cand_ms >= BL_SETTLE_MS) {
+        unsigned lvl = hal.bl_cand;
+        hal.bl_cand = 0;
+        /* Only a change soon after the owner's own key or wheel input is a
+         * slider move; the guest's idle dim and screen-off also send levels
+         * (3, 0) with no input, and must never be saved as the setting. */
+        int owner_input = runtime->last_input_ms &&
+                          now_ms() - runtime->last_input_ms <= 4000;
+        if (hal.bl_session && lvl && owner_input &&
+            (lvl != hal.bl_base || hal.bl_user_set)) {
+            if (brightness_set((int)lvl) == 0) {
+                hal.bl_user_set = 1;
+                logline("backlight: saved brightness %u from the guest", lvl);
+                backlight_write(lvl);
+            }
+        }
+    }
     /* The wake window a press opened has ended. If the guest has meanwhile
      * asked for the light to be off, honour it now; if the guest is still
      * lit, leave the panel to the guest - its own screen timeout is what
@@ -1731,7 +1787,10 @@ static void hal_event(uint16_t kind, uint32_t value)
          * settle step below refuses every rising level and a screen could
          * never come back after its first sleep - and the guest owns the
          * light again, so any wake window still open ends here. */
+        int was_lit = hal.guest_lit;
         if (level > 0) {
+            if (!was_lit)
+                hal.bl_lit_ms = now_ms();
             hal.guest_lit = 1;
             hal.dark = 0;
             hal.wake_until_ms = 0;
@@ -1761,6 +1820,7 @@ static void hal_event(uint16_t kind, uint32_t value)
          * applied if no newer change replaced it. */
         if (level == 0 || hal.dark) {
             hal.bl_pending = 0;
+            hal.bl_cand = 0;
             hal.guest_level = level;
             if (!hal.dark) {
                 backlight_write(0);
@@ -1772,6 +1832,12 @@ static void hal_event(uint16_t kind, uint32_t value)
                 hal.dark = 1;
             }
             return;
+        }
+        /* A changed level on a lit screen after boot is the guest's
+         * Brightness slider moving; hal_poll() saves it once it settles. */
+        if (hal.bl_session && was_lit && level > 0 && level != hal.guest_level) {
+            hal.bl_cand = level;
+            hal.bl_cand_ms = now_ms();
         }
         if (level == hal.guest_level && !hal.bl_pending)
             return;
@@ -1911,8 +1977,13 @@ static int hal_screen_wake_key(void)
  * changes. A hold is used because a tap must stay instant for navigation.
  */
 #define LEAVE_HOLD_MS 1500
+/* Menu + Select together for this long stops the guest and asks the conduit
+ * for the vPod setup page (storage and software), instead of the selector. */
+#define SETUP_HOLD_MS 12000
+#define SETUP_REQUEST "/run/podium/setup-request"
 
 static long long menu_down_ms;   /* when Menu went down, 0 when it is up */
+static long long setup_down_ms;  /* when Menu and Select were both down, 0 if not */
 static int wheel_pad_compass = IWP_COMPASS_NONE;
 /* One leave per press. A key that autorepeats, or a device that reports a
  * press and never its release, otherwise re-arms the hold every time it
@@ -1978,6 +2049,7 @@ static void leave_poll(const struct inputs *inputs, struct panel *panel)
     static int prev_hw;
     int hw_valid = 0;
     int hw_down = 0;
+    int hw_sel = 0;
 
     for (int i = 0; i < inputs->count; i++) {
         unsigned long keys[KEY_MAX / (8 * sizeof(long)) + 1];
@@ -1992,6 +2064,9 @@ static void leave_poll(const struct inputs *inputs, struct panel *panel)
                 if ((keys[k / (8 * sizeof(long))] >> (k % (8 * sizeof(long)))) & 1UL)
                     hw_down = 1;
             }
+            unsigned sk = KEY_ENTER;
+            if ((keys[sk / (8 * sizeof(long))] >> (sk % (8 * sizeof(long)))) & 1UL)
+                hw_sel = 1;
         }
     }
     if (hw_valid) {
@@ -2003,6 +2078,7 @@ static void leave_poll(const struct inputs *inputs, struct panel *panel)
              * leave timer that was running before the lock, and only arm a
              * fresh gesture after Menu is released. */
             menu_down_ms = 0;
+            setup_down_ms = 0;
             leave_armed = !hw_down;
             prev_hw = hw_down;
         } else {
@@ -2014,6 +2090,12 @@ static void leave_poll(const struct inputs *inputs, struct panel *panel)
             if (!hw_down)
                 leave_armed = 1;
             prev_hw = hw_down;
+            if (hw_down && hw_sel) {
+                if (setup_down_ms == 0)
+                    setup_down_ms = now_ms();
+            } else {
+                setup_down_ms = 0;
+            }
         }
     }
 
@@ -2023,7 +2105,28 @@ static void leave_poll(const struct inputs *inputs, struct panel *panel)
         menu_down_ms = 0;
         leave_armed = 0;
     }
-    if (menu_down_ms && !hal.held &&
+    /* Menu + Select held together: the setup gesture. Checked first, and it
+     * suppresses the 1.5 s Menu-only leave while Select is down. */
+    if (setup_down_ms && !hal.held &&
+        now_ms() - setup_down_ms >= SETUP_HOLD_MS) {
+        setup_down_ms = 0;
+        menu_down_ms = 0;
+        leave_armed = 0;
+        logline("leave: Menu + Select held %d ms; opening the vPod setup", SETUP_HOLD_MS);
+        int rq = open(SETUP_REQUEST, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        if (rq >= 0)
+            close(rq);
+        click();
+        hal.dark = 0;
+        hal.bl_pending = 0;
+        backlight_write(32);
+        if (panel)
+            splash_render(panel, "vPod setup",
+                          "Opening the RepriseOS and microSD setup...", g_os_name, -1);
+        stop_requested = 1;
+        return;
+    }
+    if (menu_down_ms && !hal.held && !setup_down_ms &&
         now_ms() - menu_down_ms >= LEAVE_HOLD_MS) {
         menu_down_ms = 0;
         leave_armed = 0;
@@ -3668,6 +3771,18 @@ static int release_drive_share(void)
 /* Start the guest runtime with a pipe on stdin and its stdout feeding the
  * audio sink (or discarded when there is none). The runtime's stderr goes to
  * its own log so its status lines stay inspectable. */
+/* Reset the brightness-session state when a guest starts or restarts. */
+static void hal_guest_session_start(void)
+{
+    hal.bl_session = 0;
+    hal.bl_user_set = 0;
+    hal.bl_base = 0;
+    hal.bl_cand = 0;
+    hal.bl_pending = 0;
+    hal.guest_lit = 0;
+    hal.guest_level = 0;
+}
+
 static int runner_start(struct runtime *runtime)
 {
     int pipefd[2];
@@ -4023,6 +4138,7 @@ static int runner_start(struct runtime *runtime)
     runtime->pid = pid;
     runtime->in_fd = pipefd[1];
     runtime->started = 1;
+    hal_guest_session_start();
     activity_lease_take();
     runner_key(runtime, hal_hold_reset());  /* a resumed guest may have saved hold on */
     logline("runner: started pid %d", (int)pid);
@@ -4478,6 +4594,7 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, on_stop);
     signal(SIGINT, on_stop);
+    signal(SIGUSR1, on_restart);
     mkdir("/data/podium", 0700);
     mkdir("/data/podium/logs", 0700);
     mkdir("/data/podium/run", 0700);
@@ -5026,6 +5143,40 @@ int main(int argc, char **argv)
         if (runtime.started)
             audio_route_apply(&runtime, 0);
         leave_poll(&inputs, &panel);
+        if (restart_requested) {
+            restart_requested = 0;
+            if (radio.pid > 0) {             /* the Quick Menu asked for this */
+                kill(radio.pid, SIGTERM);
+                waitpid(radio.pid, NULL, 0);
+                radio.pid = 0;
+                wheel_pad_start();
+            }
+            if (runtime.started) {
+                logline("runner: restart requested from the Quick Menu");
+                backlight_write(32);
+                snprintf(boot_heading, sizeof(boot_heading), "Restarting %s", g_os_name);
+                splash_render(&panel, boot_heading, g_os_detail,
+                              "Hold Menu to return to Iridium", 0);
+                runner_stop(&runtime);
+                runtime.frame_seen = 0;
+                runtime.visible_seen = 0;
+                runtime.visible_frames = 0;
+                runtime.first_frame_at = 0;
+                runtime.last_frame_ms = 0;
+                runtime.last_input_ms = 0;
+                runtime.blank_logged = 0;
+                progress = 0;
+                progress_dir = 1;
+                last_percent = -1;
+                last_state = 0;
+                if (runner_start(&runtime) == 0) {
+                    guest_running = 1;
+                    guest_started = time(NULL);
+                } else {
+                    stop_requested = 1;
+                }
+            }
+        }
         hal_poll(&runtime);
         battery_poll(&runtime, &last_percent, &last_state, &battery_next);
         keep_awake_poll(&runtime, last_state, &keep_awake_next);

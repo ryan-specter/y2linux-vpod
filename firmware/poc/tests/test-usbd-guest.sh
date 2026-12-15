@@ -38,6 +38,19 @@ guest_presenting && fail "an unchanged counter must not count as presenting"
 frames 13
 guest_presenting || fail "a new frame must count as presenting"
 
+# guest_presents runs on every 1 s poll: it reads the log tail, not the whole
+# file. A counter more than 16 KB before the end is out of scope by design.
+: > "$PODIUM_GUEST_LOG"
+frames 42
+i=0
+while [ "$i" -lt 400 ]; do
+    echo "runner: pad .............................................................." >> "$PODIUM_GUEST_LOG"
+    i=$((i + 1))
+done
+[ "$(guest_presents)" = 0 ] || fail "guest_presents scanned past the bounded log tail"
+frames 12
+[ "$(guest_presents)" = 12 ] || fail "guest_presents did not read the newest tail line"
+
 # ---- the cable-switch hint ----
 # A killed suite can leave the run-time cable switch off; the daemon must name
 # it at a bridge timeout, and must stay silent for any other value.

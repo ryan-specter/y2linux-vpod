@@ -447,6 +447,24 @@ connect-computer)
     rm -f /data/podium/usb-linux-disk
     state_write "$PRESENT_FILE" computer || fail "could not save the USB connection"
     ok;;
+guest-restart)
+    # The Quick Menu's "Restart iPod": SIGUSR1 makes the emulator stop the
+    # guest and start it again in place, without dropping to the selector.
+    pid=$(pidof podium-emulator 2>/dev/null | awk '{print $1}')
+    [ -n "$pid" ] || fail "the player is not running"
+    kill -USR1 "$pid" 2>/dev/null || fail "could not signal the player"
+    ok;;
+guest-stop)
+    # Stop the guest and return to Iridium. The emulator exits cleanly, the
+    # conduit then opens the selector.
+    pid=$(pidof podium-emulator 2>/dev/null | awk '{print $1}')
+    [ -n "$pid" ] || fail "the player is not running"
+    kill -TERM "$pid" 2>/dev/null || fail "could not stop the player"
+    ok;;
+system-poweroff)
+    sync
+    /sbin/poweroff >/dev/null 2>&1 &
+    ok;;
 present-set)
     m=${2:-}; [ -n "$m" ] || fail usage
     case "$m" in computer|charge|dock|serial|audio) ;; *) fail "unknown USB connection: $m";; esac
