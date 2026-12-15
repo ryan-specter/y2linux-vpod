@@ -46,12 +46,13 @@ int main(void)
     assert(!wedge_key_expects_frame('&'));
 
     /* A key with no frame after it. Times are monotonic milliseconds. */
-    assert(!wedge_input_ignored(0, 0, 30000, 20000));        /* no key yet */
-    assert(!wedge_input_ignored(5000, 6000, 30000, 20000));  /* drew after it */
-    assert(wedge_input_ignored(5000, 4000, 26000, 20000));   /* 21 s of silence */
-    assert(!wedge_input_ignored(5000, 4000, 24000, 20000));  /* 19 s, not yet */
-    assert(wedge_input_ignored(5000, 4000, 25000, 20000));   /* exactly the bound */
-    assert(!wedge_input_ignored(9000, 4000, 26000, 20000));  /* 17 s since the key */
+    assert(!wedge_input_ignored(0, 0, 30000, 20000, 0));        /* no key yet */
+    assert(!wedge_input_ignored(5000, 6000, 30000, 20000, 0));  /* drew after it */
+    assert(wedge_input_ignored(5000, 4000, 26000, 20000, 0));   /* 21 s of silence */
+    assert(!wedge_input_ignored(5000, 4000, 24000, 20000, 0));  /* 19 s, not yet */
+    assert(wedge_input_ignored(5000, 4000, 25000, 20000, 0));   /* exactly the bound */
+    assert(!wedge_input_ignored(9000, 4000, 26000, 20000, 0));  /* 17 s since the key */
+    assert(!wedge_input_ignored(5000, 4000, 30000, 20000, 1));  /* USB Connected ignores keys */
 
     /* Four warm restarts in the window earn one boot from reset; a stalled
      * guest after that is stopped, not restarted again. */

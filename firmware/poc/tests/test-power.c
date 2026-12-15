@@ -15,6 +15,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #include "dev.h"
 #include "usb_bridge.h"
@@ -61,6 +63,23 @@ void backlight_pins(int enable, int led) { (void)enable; (void)led; }
 /* Plug or unplug the simulated cable through the bridge's own override,
  * which the real usb_bridge_cable() reads. */
 static void cable(int in) { assert(setenv("PODIUM_USB_CABLE", in ? "1" : "0", 1) == 0); }
+
+/* Point the runtime's host-battery reader at a scratch platform gauge. */
+static void write_power_json(const char *body) {
+    static char path[] = "/tmp/test-power-json-XXXXXX";
+    static int ready;
+    if (!ready) {
+        int fd = mkstemp(path);
+        assert(fd >= 0);
+        close(fd);
+        assert(setenv("PODIUM_POWER_JSON", path, 1) == 0);
+        ready = 1;
+    }
+    FILE *f = fopen(path, "w");
+    assert(f != NULL);
+    assert(fputs(body, f) >= 0);
+    assert(fclose(f) == 0);
+}
 
 /* One guest-style PMU read through the I2C controller: write the register
  * number, then read one byte (SEND starts the transfer, READ selects the
@@ -138,6 +157,54 @@ int main(void) {
     /* Full: powered, not charging. */
     power_set(100, 'f');
     expect_powered(0);
+
+    /* The runtime's host-battery detector must follow the platform gauge:
+     * charging, full_latched, 100 % while still saying Charging, Full, and
+     * a stale Charging JSON ignored once the cable is out. */
+    write_power_json("{\"battery\":{\"percent\":80,\"status\":\"Charging\","
+                     "\"charging\":true,\"full_latched\":false}}");
+    cable(1);
+    power_resume();
+    power_tick(0);
+    expect_powered(1);
+
+    write_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
+                     "\"charging\":true,\"full_latched\":true}}");
+    power_resume();
+    power_tick(0);
+    expect_powered(0);
+
+    /* 99 % while still Charging is full: whole-percent gauge, 99.1 % owner
+     * threshold. */
+    write_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
+                     "\"charging\":true,\"full_latched\":false}}");
+    power_resume();
+    power_tick(0);
+    expect_powered(0);
+
+    write_power_json("{\"battery\":{\"percent\":100,\"status\":\"Charging\","
+                     "\"charging\":true,\"full_latched\":false}}");
+    power_resume();
+    power_tick(0);
+    expect_powered(0);
+
+    write_power_json("{\"battery\":{\"percent\":80,\"status\":\"Full\","
+                     "\"charging\":false,\"full_latched\":false}}");
+    power_resume();
+    power_tick(0);
+    expect_powered(0);
+
+    write_power_json("{\"battery\":{\"percent\":80,\"status\":\"Charging\","
+                     "\"charging\":true,\"full_latched\":false}}");
+    cable(0);
+    power_resume();
+    power_tick(0);
+    expect_unplugged();
+    unlink(getenv("PODIUM_POWER_JSON"));
+    cable(1);
+    power_set(70, 'c');
+    power_resume();
+    expect_powered(1);
 
     /* A guest that writes OOCC1 bit 0 powers off without disturbing the
      * OOCS status (the write goes to the write-only register). */

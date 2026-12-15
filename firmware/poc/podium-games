@@ -200,6 +200,25 @@ drm_false() {
     ' "$1" > "$1.tmp.$$" && mv "$1.tmp.$$" "$1" || die "cannot update $1"
 }
 
+# legacy_ledger_meta DIR: give an older ledger entry its original.tsv when it
+# predates that file. Its backed-up Manifest.plist still carries the GUID and
+# ExecutablePath, so the two fields can be recovered without guessing. Never
+# overwrite an existing original.tsv.
+legacy_ledger_meta() {
+    b=$1
+    [ -f "$b/original.tsv" ] && return 0
+    [ -f "$b/Manifest.plist" ] || return 0
+    guid=$(xml_value "$b/Manifest.plist" GUID)
+    exe=$(xml_value "$b/Manifest.plist" ExecutablePath)
+    [ -n "$guid" ] && [ -n "$exe" ] || return 0
+    check_guid "$guid"
+    check_exec_path "$exe"
+    tmp=$b/.original.tsv.tmp.$$
+    printf '%s\t%s\t%s\n' "$guid" "$(manifest_name "$b/Manifest.plist")" "$exe" \
+        > "$tmp" || die "cannot finish the ledger entry $b"
+    mv "$tmp" "$b/original.tsv" || die "cannot finish the ledger entry $b"
+}
+
 # backup_game DIR GUID EXE: keep the encrypted executable, signature and
 # manifest exactly once. A second patch of the same game must not overwrite the
 # original with an already patched file.
@@ -209,15 +228,25 @@ backup_game() {
     exe=$3
     b=$LEDGER/$id
     # An older ledger entry (the one left on the card by the previous patch)
-    # may hold the originals without original.tsv. Never overwrite it.
-    [ -d "$b" ] && return 0
+    # may hold the originals without original.tsv. Never overwrite it; give it
+    # the metadata file its manifest already proves.
+    if [ -d "$b" ]; then
+        legacy_ledger_meta "$b"
+        return 0
+    fi
     tmp=$LEDGER/.$id.tmp.$$
     rm -rf "$tmp"
-    mkdir -p "$tmp/$(dirname "$exe")" "$LEDGER"
+    mkdir -p "$tmp/$(dirname "$exe")" "$tmp/Executables" "$LEDGER"
     cp -p "$game/Manifest.plist" "$tmp/Manifest.plist" || die "cannot back up the manifest"
+    if [ -f "$game/Manifest.plist.p7b" ]; then
+        cp -p "$game/Manifest.plist.p7b" "$tmp/Manifest.plist.p7b" || die "cannot back up Manifest.plist.p7b"
+    fi
     # A bundle can ship more than one executable (Spore has three). Keep the
-    # whole Executables tree so restore puts every original and signature back.
-    cp -Rp "$game/Executables" "$tmp/Executables" || die "cannot back up Executables"
+    # whole Executables tree (contents, not a directory inside itself) so
+    # restore puts every original and signature back.
+    if [ -d "$game/Executables" ]; then
+        cp -Rp "$game/Executables/." "$tmp/Executables/" || die "cannot back up Executables"
+    fi
     cp -p "$game/$exe" "$tmp/$exe" || die "cannot back up $exe"
     for s in "$game/$exe.sinf" "$game/${exe%.bin}.sinf"; do
         [ -f "$s" ] && cp -p "$s" "$tmp/$(basename "$s")"
@@ -281,6 +310,7 @@ find_game() {
 # back. The catalog payload is removed from the game by this overwrite.
 restore_one() {
     b=$1
+    legacy_ledger_meta "$b"
     [ -f "$b/original.tsv" ] || return 0
     guid=$(cut -f1 "$b/original.tsv")
     exe=$(cut -f3 "$b/original.tsv")
@@ -290,13 +320,32 @@ restore_one() {
     [ -n "$game" ] || { printf 'skip %s: game is not installed\n' "$guid"; return 0; }
     mkdir -p "$game/$(dirname "$exe")"
     cp -p "$b/Manifest.plist" "$game/Manifest.plist" || die "cannot restore the manifest"
-    cp -p "$b/$exe" "$game/$exe" || die "cannot restore $exe"
-    if [ -d "$b/Executables" ]; then
+    if [ -f "$b/Manifest.plist.p7b" ]; then
+        cp -p "$b/Manifest.plist.p7b" "$game/Manifest.plist.p7b" \
+            || die "cannot restore Manifest.plist.p7b"
+    fi
+    if [ -d "$b/Executables/Executables" ]; then
+        # An older ledger copied the tree into an already-created Executables
+        # directory, leaving Executables/Executables/*. Restore those files
+        # directly into the game's Executables directory.
         mkdir -p "$game/Executables"
-        for f in "$b"/Executables/*; do
-            [ -f "$f" ] || continue
-            cp -p "$f" "$game/Executables/$(basename "$f")" || die "cannot restore $(basename "$f")"
-        done
+        cp -Rp "$b/Executables/Executables/." "$game/Executables/" \
+            || die "cannot restore Executables"
+    elif [ -d "$b/Executables" ]; then
+        mkdir -p "$game/Executables"
+        cp -Rp "$b/Executables/." "$game/Executables/" || die "cannot restore Executables"
+    fi
+    # Restore a primary executable stored outside Executables/. When the
+    # whole tree was backed up, prefer its copy: an old ledger entry can also
+    # carry a truncated duplicate at Executables/<name> from the previous copy.
+    case "$exe" in
+        Executables/*) ;;
+        *) [ -f "$b/$exe" ] && cp -p "$b/$exe" "$game/$exe" \
+               || die "cannot restore $exe" ;;
+    esac
+    if [ ! -f "$game/$exe" ]; then
+        [ -f "$b/$exe" ] || die "the ledger entry $b has no $exe"
+        cp -p "$b/$exe" "$game/$exe" || die "cannot restore $exe"
     fi
     for s in "$b"/*.sinf; do
         [ -f "$s" ] || continue
@@ -340,16 +389,22 @@ fetch_catalog() {
         [ -n "$guid" ] && [ -n "$exe" ] || continue
         check_guid "$guid"
         check_exec_path "$exe"
-        want=$(catalog_sha "$guid" "$exe")
-        [ -n "$want" ] || continue
-        dest=$CATALOG/$guid/$exe
-        fetch_row "$CATALOG_BASE/$guid/$exe" "$dest"
-        got=$(sha256 "$dest")
-        if [ "$got" != "$want" ]; then
-            rm -f "$dest"
-            die "$guid payload digest $got does not match the catalog"
-        fi
-        printf 'fetched %s\n' "$guid"
+        # A multi-executable bundle (Spore has three) needs every catalog
+        # payload patch_game will look for, not only the manifest primary.
+        for path in $( { printf '%s\n' "$exe"; for f in "$game"/Executables/*.bin; do [ -f "$f" ] && printf 'Executables/%s\n' "$(basename "$f")"; done; } | sort -u ); do
+            [ -n "$path" ] || continue
+            check_exec_path "$path"
+            want=$(catalog_sha "$guid" "$path")
+            [ -n "$want" ] || continue
+            dest=$CATALOG/$guid/$path
+            fetch_row "$CATALOG_BASE/$guid/$path" "$dest"
+            got=$(sha256 "$dest")
+            if [ "$got" != "$want" ]; then
+                rm -f "$dest"
+                die "$guid payload digest $got does not match the catalog"
+            fi
+            printf 'fetched %s\n' "$guid"
+        done
     done
 }
 

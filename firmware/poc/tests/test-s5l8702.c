@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "dev.h"
 #include "dock.h"
@@ -154,6 +155,29 @@ static void send_battery_frame(const char *frame) {
     for (int i = 0; frame[i]; i++) s5l8702_wheel_key(frame[i]);
 }
 
+/* Point the live host-battery poll at a scratch gauge; the poll is disabled
+ * by main() until this is called so the %NNNc/f/u frame tests stay hermetic. */
+static void write_live_power_json(const char *body) {
+    static char path[] = "/tmp/test-s5l-power-XXXXXX";
+    static int ready;
+
+    if (!ready) {
+        int fd = mkstemp(path);
+        assert(fd >= 0);
+        close(fd);
+        assert(setenv("PODIUM_POWER_JSON", path, 1) == 0);
+        ready = 1;
+    }
+    FILE *f = fopen(path, "w");
+    assert(f != NULL);
+    assert(fputs(body, f) >= 0);
+    assert(fclose(f) == 0);
+}
+
+static void poll_live_power(void) {
+    for (int i = 0; i < 50; i++) s5l8702_pmu_tick();
+}
+
 /* One CS42L55 register write over I2C0, in the START/index/data/STOP shape the
  * guest uses. Used to check the volume registers the Classic changes while a
  * track plays. */
@@ -270,6 +294,8 @@ static void video_range(const char *what, unsigned got, unsigned lo, unsigned hi
 }
 
 int main(void) {
+    /* Only the live-power test below gives the runner a readable host gauge. */
+    setenv("PODIUM_POWER_JSON", "/nonexistent-s5l8702-test-power", 1);
     /* 1. privtrap MSR immediate + APSR pass-through */
     uint32_t msr_c_d3 = 0xe321f0d3u; /* msr cpsr_c, #0xd3 */
     uint32_t t1 = priv_encode(msr_c_d3);
@@ -2038,6 +2064,71 @@ int main(void) {
         assert(dock_presented() == 0);
         assert(pmu_adc(7u, 0) == 1023u);
         unsetenv("PODIUM_DOCK_JACK");
+        send_battery_frame("%100u");
+    }
+
+    /* 11f. The live host gauge drives a RepriseOS/RetailOS guest even without
+     * the front end: charging, Charged (full_latched and 100 %), and an
+     * unplug that beats a stale Charging JSON; a stale front-end frame cannot
+     * overwrite the live host reading. */
+    {
+        uint32_t chg = 0;
+
+        g_test_cable = 1;
+        wheel_wait_us(260000u);
+        write_live_power_json("{\"battery\":{\"percent\":80,\"status\":\"Charging\","
+                              "\"charging\":true,\"full_latched\":false}}");
+        poll_live_power();
+        assert(pmu_i2c_read(0x4bu) == 0x03u);
+        assert(pmu_i2c_read(0x4cu) == 0x00u && pmu_i2c_read(0x4du) == 0x40u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) == 0u);                     /* charging pin low */
+        uint32_t mv80 = pmu_batt_mv();
+        send_battery_frame("%050u");                    /* stale frame is ignored */
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) == 0u);
+        assert(pmu_batt_mv() == mv80);
+
+        /* full_latched at 99 %: Charged, not Charging. */
+        write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
+                              "\"charging\":true,\"full_latched\":true}}");
+        poll_live_power();
+        assert(pmu_i2c_read(0x4bu) == 0x03u);
+        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0x60u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) != 0u);                     /* Charged: pin high */
+
+        /* 99 % while the platform still says Charging is full too: the gauge
+         * reports whole percent, and the owner's threshold is 99.1 %. */
+        write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
+                              "\"charging\":true,\"full_latched\":false}}");
+        poll_live_power();
+        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0x60u);
+
+        /* 100 % while the platform still says Charging is also full. */
+        write_live_power_json("{\"battery\":{\"percent\":100,\"status\":\"Charging\","
+                              "\"charging\":true,\"full_latched\":false}}");
+        poll_live_power();
+        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0x60u);
+
+        /* The cable leaves while the saved JSON still says Charging: the
+         * guest unplugs, and the battery level keeps following the host. */
+        write_live_power_json("{\"battery\":{\"percent\":77,\"status\":\"Charging\","
+                              "\"charging\":true,\"full_latched\":false}}");
+        g_test_cable = 0;
+        wheel_wait_us(260000u);
+        poll_live_power();
+        assert(pmu_i2c_read(0x4bu) == 0x00u);
+        assert(pmu_i2c_read(0x4cu) == 0x00u && pmu_i2c_read(0x4du) == 0x40u);
+        s5l8702_mem_read(0x3cf00184u, 4, &chg);
+        assert((chg & 0x08u) == 0u);                     /* USB-inserted low */
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) != 0u);                     /* not charging */
+        assert(pmu_batt_mv() < mv80);                    /* 77 % still reaches ADC */
+
+        setenv("PODIUM_POWER_JSON", "/nonexistent-s5l8702-test-power", 1);
+        g_test_cable = 1;
+        wheel_wait_us(260000u);
         send_battery_frame("%100u");
     }
 
