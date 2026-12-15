@@ -95,6 +95,10 @@ case "$PLAIN" in ''|*[!0-9]*) die "--plain must be a whole number" ;; esac
 [ "$PLAIN" -ge 1 ] || die "--plain must be at least 1%"
 # The cap is the point of the tool: a check must never surprise the room.
 [ "$PLAIN" -gt 40 ] && PLAIN=40
+# The same level as amplitude in dB, for a codec whose Master is linear in dB
+# (the Y2: 0-255 = -127.5..0 dB, where 15% of the register is -108.5 dB and
+# silent). LC_ALL=C keeps the decimal point so amixer accepts the value.
+PLAIN_DB=$(LC_ALL=C awk -v p="$PLAIN" 'BEGIN { printf "%.1f", 20 * log(p / 100) / log(10) }')
 
 command -v ffmpeg >/dev/null 2>&1 || die "no ffmpeg on this computer"
 
@@ -131,12 +135,10 @@ else
     # Every output the player may use is set, so a route change during the check
     # cannot open a full-volume one. A Bluetooth sink keeps its own level in
     # bluealsa and is not touched here: keep the headset's own volume low instead.
-    # The Y2 codec's Master is linear in dB (0-255 maps to -127.5..0 dB), so
-    # 15% of the register is -108.5 dB and silent. Set Master by the amplitude
-    # in dB that --plain means; a card without dB support keeps the percentage.
-    db=$(awk -v p="$PLAIN" 'BEGIN { printf "%.1f", 20 * log(p / 100) / log(10) }')
+    # Set Master by the amplitude in dB that --plain means; a card without dB
+    # support keeps the percentage (see PLAIN_DB above).
     level() {
-        $ssh "$HOST" "amixer -q sset Master -- '${db}dB' 2>/dev/null || amixer -q sset Master '$PLAIN'% 2>/dev/null
+        $ssh "$HOST" "amixer -q sset Master -- '${PLAIN_DB}dB' 2>/dev/null || amixer -q sset Master '$PLAIN'% 2>/dev/null
             for c in PCM Speaker Headphone; do
                 amixer -q sset \"\$c\" '$PLAIN'% 2>/dev/null
             done"
@@ -240,14 +242,14 @@ else
     [ -s "$wav" ] || die "the microphone recorded nothing"
 fi
 
-python3 - "$wav" "$report" "$SECONDS_CAP" "$PLAIN" <<'PY'
+python3 - "$wav" "$report" "$SECONDS_CAP" "$PLAIN" "$PLAIN_DB" <<'PY'
 """Judge a recording with ffmpeg's own filters; no numpy, no hand-written FFT."""
 import re
 import subprocess
 import sys
 import wave
 
-wav, report, secs, plain = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+wav, report, secs, plain, plain_db = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 
 # The real length of this recording, not the requested one: --analyse can be
 # given a file of any length, and an edge silence is judged against it.
@@ -333,7 +335,7 @@ room_loud = rms_db > -45.0 and verdict != "silence"
 lines = [
     "audio-mic-check  " + sys.argv[0].rsplit("/", 1)[-1],
     "capture      %s (%.1f s)" % (wav, duration),
-    "output level %s%% (re-applied every second while recording)" % plain,
+    "output level %s%% (%s dB amplitude; re-applied every second while recording)" % (plain, plain_db),
     "level        RMS %.1f dBFS, peak %.1f dBFS" % (rms_db, peak_db),
     "flatness     %.3f (1.0 is white noise, music is far below)" % flatness,
     "crest        %.1f (music peaks in a few bands, hiss does not)" % crest,

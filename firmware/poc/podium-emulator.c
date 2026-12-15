@@ -3215,9 +3215,10 @@ static int audio_route_ready(const char *device)
     snprintf(addr, sizeof addr, "%.17s", dev + 4);
     /* The check runs on the main loop every retry. A D-Bus query that stalls
      * must not freeze the panel and the guest's backlight; other daemons wrap
-     * bluetoothctl the same way. A timeout is "not ready": a missing tool
-     * (127) still lets ALSA answer, as before. */
-    snprintf(cmd, sizeof cmd, "timeout 0.5 bluetoothctl info %s 2>/dev/null", addr);
+     * bluetoothctl the same way. The kill-after also catches a child that
+     * ignores SIGTERM, so the probe is bounded at 0.7 s. A timeout is "not
+     * ready": a missing tool (127) still lets ALSA answer, as before. */
+    snprintf(cmd, sizeof cmd, "timeout -k 0.2 0.5 bluetoothctl info %s 2>/dev/null", addr);
     if ((f = popen(cmd, "r")) == NULL)
         return 1;
     while (fgets(line, sizeof line, f)) {
