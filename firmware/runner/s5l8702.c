@@ -654,16 +654,30 @@ int s5l8702_init_memory(int *page0_mapped) {
     s5l.nor = calloc(1, S5L_NOR_SIZE);
     if (s5l.dram_fd < 0 || s5l.iram_fd < 0 || !s5l.nor) return -1;
 
-    if (map_fixed(S5L_DRAM_BASE, s5l.dram_size, s5l.dram_fd, 0, "DRAM") < 0 ||
-        map_fixed(S5L_DRAM_UNCACHED48, s5l.dram_size, s5l.dram_fd, 0, "DRAM48") < 0 ||
-        map_fixed(S5L_DRAM_UNCACHED88, s5l.dram_size, s5l.dram_fd, 0, "DRAM88") < 0 ||
-        map_fixed(S5L_IRAM_BASE, S5L_IRAM_SIZE, s5l.iram_fd, 0, "IRAM") < 0 ||
-        map_fixed(S5L_IRAM_UNCACHED40, S5L_IRAM_SIZE, s5l.iram_fd, 0, "IRAM40") < 0 ||
-        map_fixed(S5L_IRAM_UNCACHED62, S5L_IRAM_SIZE, s5l.iram_fd, 0, "IRAM62") < 0)
+    int fixed = map_fixed(S5L_DRAM_BASE, s5l.dram_size, s5l.dram_fd, 0, "DRAM") == 0 &&
+                map_fixed(S5L_DRAM_UNCACHED48, s5l.dram_size, s5l.dram_fd, 0, "DRAM48") == 0 &&
+                map_fixed(S5L_DRAM_UNCACHED88, s5l.dram_size, s5l.dram_fd, 0, "DRAM88") == 0 &&
+                map_fixed(S5L_IRAM_BASE, S5L_IRAM_SIZE, s5l.iram_fd, 0, "IRAM") == 0 &&
+                map_fixed(S5L_IRAM_UNCACHED40, S5L_IRAM_SIZE, s5l.iram_fd, 0, "IRAM40") == 0 &&
+                map_fixed(S5L_IRAM_UNCACHED62, S5L_IRAM_SIZE, s5l.iram_fd, 0, "IRAM62") == 0;
+    if (fixed) {
+        s5l.dram = (uint8_t *)(uintptr_t)S5L_DRAM_BASE;
+        s5l.iram = (uint8_t *)(uintptr_t)S5L_IRAM_BASE;
+    } else {
+#if defined(__arm__)
         return -1;
-
-    s5l.dram = (uint8_t *)(uintptr_t)S5L_DRAM_BASE;
-    s5l.iram = (uint8_t *)(uintptr_t)S5L_IRAM_BASE;
+#else
+        /* macOS 27 denies fixed mappings below 4 GiB. The host interpreter
+         * reaches memory through s5l8702_ram_ptr(), so a heap mapping is
+         * enough for the host tests; the device keeps the fixed layout. */
+        s5l.dram = mmap(NULL, s5l.dram_size, PROT_READ | PROT_WRITE,
+                        MAP_SHARED, s5l.dram_fd, 0);
+        s5l.iram = mmap(NULL, S5L_IRAM_SIZE, PROT_READ | PROT_WRITE,
+                        MAP_SHARED, s5l.iram_fd, 0);
+        if (s5l.dram == MAP_FAILED || s5l.iram == MAP_FAILED) return -1;
+        fprintf(stderr, "s5l8702: host fixed mappings unavailable; using backing store\n");
+#endif
+    }
 
     /* Try mapping IRAM at VA 0; fall back to 0x2000..0x40000 if mmap_min_addr denies page 0. */
     void *p0 = mmap((void *)(uintptr_t)0x0u, S5L_IRAM_SIZE,
@@ -2634,7 +2648,9 @@ static int disp_l0_full(uint32_t ctl) {
     int x0, y0, w0, h0, x1, y1, w1, h1;
     if (!disp_layer_win(0, ctl, &x0, &y0, &w0, &h0)) return 0;
     if (w0 != PANEL_W || h0 != PANEL_H || x0 != 0 || y0 != 0) return 0;
-    if (disp_layer_win(1, ctl, &x1, &y1, &w1, &h1) && w1 > 0 && h1 > 0) return 0;
+    /* An outgoing layer parked past the right edge is not visible. */
+    if (disp_layer_win(1, ctl, &x1, &y1, &w1, &h1) && w1 > 0 && h1 > 0 &&
+        x1 < (int)PANEL_W && x1 + w1 > 0 && y1 < (int)PANEL_H && y1 + h1 > 0) return 0;
     return 1;
 }
 

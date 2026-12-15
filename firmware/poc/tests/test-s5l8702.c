@@ -1413,6 +1413,120 @@ int main(void) {
     s5l8702_mem_write(0x38900008u, 4, 0u);             /* restore DISP off */
     s5l8702_mem_write(0x38900024u, 4, 0x00ff8000u);    /* orange BG for the video section */
 
+    /* 9a2. Pane deferral: a full-screen frame whose body is still the black
+     * placeholder under a drawn header must not replace the last clean frame
+     * (the Clocks world map is the measured case). Once the body is painted,
+     * the held frame is released through the slide. */
+    {
+        const uint32_t STRIDE = 320u * 4u;
+        uint8_t *l0 = s5l8702_ram_ptr(0x08550000u, STRIDE * 240u);
+        assert(l0 != NULL);
+        uint32_t *px = (uint32_t *)l0;
+        s5l8702_mem_write(0x38900024u, 4, 0u);
+        s5l8702_mem_write(0x389000d4u, 4, 0u);
+        s5l8702_mem_write(0x389000d8u, 4, 0u);
+        s5l8702_mem_write(0x389000e0u, 4, 0u);
+        s5l8702_mem_write(0x389000e8u, 4, 0u);
+        s5l8702_mem_write(0x38900058u, 4, STRIDE);
+        s5l8702_mem_write(0x3890005cu, 4, 6u << 8);        /* XRGB8888 */
+        s5l8702_mem_write(0x38900060u, 4, 0x08550000u);
+        s5l8702_mem_write(0x38900064u, 4, (320u << 16) | 240u);
+        s5l8702_mem_write(0x3890006cu, 4, 0u);
+        s5l8702_mem_write(0x38900008u, 4, 1u << 6);        /* L0 full-screen */
+
+        /* Frame A: the menu with a finished body. */
+        for (uint32_t y = 0; y < 240u; y++)
+            for (uint32_t x = 0; x < 320u; x++)
+                px[y * 320u + x] = (y < 96u) ? 0x00e0e0e0u : 0x00336699u;
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        uint64_t p0 = s5l8702_presents();
+        assert(p0 > 0);
+
+        /* Frame B: pushed with a drawn header over a black body. Held. */
+        for (uint32_t y = 96u; y < 240u; y++)
+            for (uint32_t x = 0; x < 320u; x++)
+                px[y * 320u + x] = 0x00000000u;
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(s5l8702_presents() == p0);                  /* black body not shown */
+
+        /* Frame C: the map painted under a new red header. The hold releases
+         * into a slide, so the first present is still the old frame. */
+        for (uint32_t y = 0; y < 240u; y++)
+            for (uint32_t x = 0; x < 320u; x++)
+                px[y * 320u + x] = (y < 96u) ? 0x00ff0000u : 0x00123456u;
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(s5l8702_presents() == p0 + 1);
+        assert(g_last_px[0] == 0xe71cu);                   /* still the old grey header */
+
+        /* The slide ends after DISP_DEFER_SLIDE_US and shows the new frame. */
+        wheel_wait_us(200000u);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(s5l8702_presents() == p0 + 2);
+        assert(g_last_px[0] == 0xf800u);                   /* the painted red header */
+        s5l8702_mem_write(0x38900008u, 4, 0u);
+        s5l8702_mem_write(0x38900024u, 4, 0x00ff8000u);
+    }
+
+    /* 9a3. A layer 1 left enabled off-screen after a push must not stop the
+     * full-screen layer 0 black-body hold. The Clocks transition leaves the
+     * outgoing layer at x=320, and treating that as visible skipped the hold. */
+    {
+        const uint32_t STRIDE = 320u * 4u;
+        uint8_t *l0 = s5l8702_ram_ptr(0x08550000u, STRIDE * 240u);
+        assert(l0 != NULL);
+        uint32_t *px = (uint32_t *)l0;
+        s5l8702_mem_write(0x38900024u, 4, 0u);
+        s5l8702_mem_write(0x389000d4u, 4, 0u);
+        s5l8702_mem_write(0x389000d8u, 4, 0u);
+        s5l8702_mem_write(0x389000e0u, 4, 0u);
+        s5l8702_mem_write(0x389000e8u, 4, 0u);
+        s5l8702_mem_write(0x38900058u, 4, STRIDE);
+        s5l8702_mem_write(0x3890005cu, 4, 6u << 8);
+        s5l8702_mem_write(0x38900060u, 4, 0x08550000u);
+        s5l8702_mem_write(0x38900064u, 4, (320u << 16) | 240u);
+        s5l8702_mem_write(0x3890006cu, 4, 0u);
+        /* Layer 1: same source, parked one screen to the right. */
+        s5l8702_mem_write(0x38900070u, 4, STRIDE);
+        s5l8702_mem_write(0x38900074u, 4, 6u << 8);
+        s5l8702_mem_write(0x38900078u, 4, 0x08550000u);
+        s5l8702_mem_write(0x3890007cu, 4, (320u << 16) | 240u);
+        s5l8702_mem_write(0x38900084u, 4, (320u << 16) | 0u);
+        s5l8702_mem_write(0x38900008u, 4, (1u << 6) | (1u << 5));
+
+        for (uint32_t y = 0; y < 240u; y++)
+            for (uint32_t x = 0; x < 320u; x++)
+                px[y * 320u + x] = (y < 96u) ? 0x00e0e0e0u : 0x00336699u;
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        uint64_t p0 = s5l8702_presents();
+        assert(p0 > 0);
+
+        for (uint32_t y = 96u; y < 240u; y++)
+            for (uint32_t x = 0; x < 320u; x++)
+                px[y * 320u + x] = 0x00000000u;
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(s5l8702_presents() == p0);                  /* black body not shown */
+
+        s5l8702_mem_write(0x38900008u, 4, 1u << 6);        /* layer 1 gone */
+        for (uint32_t y = 0; y < 240u; y++)
+            for (uint32_t x = 0; x < 320u; x++)
+                px[y * 320u + x] = (y < 96u) ? 0x00ff0000u : 0x00123456u;
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(s5l8702_presents() == p0 + 1);
+        wheel_wait_us(200000u);
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(s5l8702_presents() == p0 + 2);
+        s5l8702_mem_write(0x38900008u, 4, 0u);
+        s5l8702_mem_write(0x38900024u, 4, 0x00ff8000u);
+    }
+
     /* 9b. Classic planar-YUV video plane beneath the guest UI. The guest
      * programs a format-8 layer (2), 16x16 planar source at 0x08700000 and the
      * scaler to 160x120. No firmware constant is used: format, stride, size,
