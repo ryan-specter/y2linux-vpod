@@ -366,10 +366,16 @@ static int host_battery(int *percent, char *state) {
         (v = json_battery_field(json, "percent")) && *v >= '0' && *v <= '9') {
         *percent = atoi(v);
         *state = 'u';
-        if ((v = json_battery_field(json, "status"))) {
+        /* full_latched is the platform's own "Charged" truth; it can arrive
+         * before the status text flips from Charging to Full. */
+        if ((v = json_battery_field(json, "full_latched")) && !strncmp(v, "true", 4))
+            *state = 'f';
+        else if ((v = json_battery_field(json, "status"))) {
             if (!strncmp(v, "\"Charging\"", 10)) *state = 'c';
             else if (!strncmp(v, "\"Full\"", 6)) *state = 'f';
         }
+        if (*state == 'u' && (v = json_battery_field(json, "charging")) && !strncmp(v, "true", 4))
+            *state = 'c';
         /* The platform can report Charging at 100 % before it latches full;
          * the guest must still see the full state and draw Charged. */
         if (*state == 'c' && *percent >= 100) *state = 'f';
