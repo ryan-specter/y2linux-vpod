@@ -88,6 +88,23 @@ struct iwp_events {
     int lift;               /* the finger left the ring */
 };
 
+/* The eight compass sectors of the ring, clockwise from 12 o'clock. The four
+ * cardinals are the button zones; each diagonal is the blended position of a
+ * thumb between two neighbours (NE between the Menu and Next zones, and so
+ * on). This is the one owner of the zone names: the touch position, the rows
+ * and the guest packet all derive from the same pad mask. */
+enum iwp_compass_dir {
+    IWP_COMPASS_NONE = -1,
+    IWP_COMPASS_N = 0,
+    IWP_COMPASS_NE,
+    IWP_COMPASS_E,
+    IWP_COMPASS_SE,
+    IWP_COMPASS_S,
+    IWP_COMPASS_SW,
+    IWP_COMPASS_W,
+    IWP_COMPASS_NW,
+};
+
 /* Milliseconds on the monotonic clock. */
 static __attribute__((unused)) long long iwp_now_ms(void)
 {
@@ -165,8 +182,10 @@ static __attribute__((unused)) void iwp_close(struct iwp_src *src)
 {
     if (src->fd >= 0) {
         unsigned char mode[2] = { 5, 0 };
-        if (write(src->fd, mode, sizeof mode) != (ssize_t)sizeof mode) {
-            /* the controller sleeps at the next suspend and wakes normal */
+        for (int tries = 0; tries < 3; tries++) {
+            if (write(src->fd, mode, sizeof mode) == (ssize_t)sizeof mode)
+                break;
+            usleep(10000);
         }
         close(src->fd);
     }
@@ -238,6 +257,28 @@ static int iwp_position(int mask)
     if (turns < 0.0)
         return IWP_NONE;
     return (int)floor(turns * IWP_POSITIONS + 0.5 + 1e-9) % IWP_POSITIONS;
+}
+
+/* The compass sector of [mask]: one of the eight enum values, with the two
+ * pads that straddle a diagonal averaging to that diagonal (the circular mean
+ * in iwp_turns). Returns IWP_COMPASS_NONE with no thumb. */
+static int iwp_compass(int mask)
+{
+    double turns = iwp_turns(mask);
+
+    if (turns < 0.0)
+        return IWP_COMPASS_NONE;
+    return (int)floor(iwp_wrap(turns) * 8.0 + 0.5 + 1e-9) % 8;
+}
+
+/* A short name for a compass sector, for the trace and the tests. */
+static __attribute__((unused)) const char *iwp_compass_name(int dir)
+{
+    static const char *names[8] = {
+        "N", "NE", "E", "SE", "S", "SW", "W", "NW",
+    };
+
+    return dir >= 0 && dir < 8 ? names[dir] : "none";
 }
 
 /* The position the front end's touch message carries for [turns]: 0..119 a
@@ -322,25 +363,35 @@ static int iwp_read(struct iwp_follow *f, int pos, long long now_ms,
     if (limit < IWP_JUMP)
         limit = IWP_JUMP;
     if (d > limit || d < -limit) {
+        /* Another finger, or a mask that jumped a long way: restart the
+         * follow, and give the guest a fresh touch-down at the new place. A
+         * bare position packet made the guest read the jump as movement and
+         * move the volume by the whole distance (measured against the
+         * shim: a 14-position jump moved six volume counts). The lift and the
+         * new anchor re-base the guest's own taken mark, so the jump is a new
+         * touch and moves nothing. */
         f->raw = pos;
         f->raw_u = f->followed = 0;
         f->acc = 0;
         f->dir = 0;
         ev->pos = iwp_guest_position((double)pos / IWP_POSITIONS);
+        ev->down = 1;
         return 1;
     }
 
     f->raw = pos;
     f->raw_u += d;
     int diff = f->raw_u - f->followed;
+    /* Apply the dead band in both directions: one pad of reverse is sensor
+     * jitter, and a deliberate reverse needs the same travel as a forward
+     * row before it moves the focus. */
     if (diff > IWP_DEAD || diff < -IWP_DEAD) {
         int sign = diff > 0 ? 1 : -1;
         f->step = diff - sign * IWP_DEAD;
         f->followed += f->step;
         /* Whole rows: 15 quarter-positions (3.75 positions) make one row, the
          * same eight rows a turn the stock step keys give. A reversal starts
-         * the count again, so the first row of a reverse needs the same travel
-         * as the first row of a touch. */
+         * its own count from zero. */
         int sign_step = f->step > 0 ? 1 : -1;
         if (sign_step != f->dir) {
             f->acc = 0;
@@ -349,6 +400,7 @@ static int iwp_read(struct iwp_follow *f, int pos, long long now_ms,
         f->acc += f->step * IWP_ROW_SCALE;
         ev->rows = f->acc / IWP_ROW_POS;
         f->acc -= ev->rows * IWP_ROW_POS;
+        moved = 1;
         /* The resting finger's position moves with it: the guest keeps its
          * touch bit and reads the new place, as the stock wheel reports it. */
         ev->pos = iwp_guest_position((double)pos / IWP_POSITIONS);

@@ -61,9 +61,9 @@ static const char *minutes_left(const struct rv_context *ctx)
     (void)ctx;
     shown = remaining();
     if (shown < 60)
-        rv_format(left, sizeof left, "%lu", shown);
+        rv_format(left, sizeof left, "%u", shown);
     else
-        rv_format(left, sizeof left, "%lu:%02lu", shown / 60, shown % 60);
+        rv_format(left, sizeof left, "%u:%02u", shown / 60, shown % 60);
     return left;
 }
 
@@ -84,7 +84,7 @@ static const char *row(const struct rv_context *ctx, uint32_t index,
                                 SleepTimerChoice_minutes, uint32_t);
     if (!minutes)
         return "Off";
-    rv_format(label, sizeof label, "%lu Minutes", minutes);
+    rv_format(label, sizeof label, "%u Minutes", minutes);
     return label;
 }
 

@@ -81,16 +81,24 @@ MASK=/tmp/wheel-mask
 mkdir -p "$HOSTDIR"
 rm -f "$HOSTDIR"/wd-*.raw "$HOSTDIR"/wd-times.txt "$HOSTDIR"/wd-result.txt
 cleanup() {
-    # Leave the fixed (unmirrored) front end and the sign-fixed runner in
-    # place. The overlay snapshot is what a conduit start restores.
+    # Put back the binaries this run replaced. The test's front end and
+    # WHEEL_TRACE runner are diagnostics; leaving them deployed made a later
+    # boot run an old runner, which is what put the guest in the reset-crash
+    # loop (2026-12-13). The .prev-wd copies were made at the start of this
+    # run.
     for p in /proc/[0-9]*; do n=$(cat "$p/comm" 2>/dev/null) || continue; case "$n" in
         podium-emulator|runner-y2) kill -9 "${p#/proc/}" 2>/dev/null || true;;
     esac; done
-    # The conduit seeds its guest from /data/podium/runner-y2 and the factory
-    # seed; copy the fixed runner there too, or the next start puts the old
-    # sign back.
-    cp -f /data/podium/guest/runner-y2 /data/podium/runner-y2 2>/dev/null || true
-    cp -f /data/podium/guest/runner-y2 /usr/share/podium/seed/podium/guest/runner-y2 2>/dev/null || true
+    [ -f /usr/bin/podium-emulator.prev-wd ] &&
+        mv -f /usr/bin/podium-emulator.prev-wd /usr/bin/podium-emulator
+    [ -f /data/podium/guest/runner-y2.prev-wd ] &&
+        mv -f /data/podium/guest/runner-y2.prev-wd /data/podium/guest/runner-y2
+    if [ -f /data/podium/runner-y2.prev-wd ]; then
+        mv -f /data/podium/runner-y2.prev-wd /data/podium/runner-y2
+    else
+        cp -f /data/podium/guest/runner-y2 /data/podium/runner-y2 2>/dev/null || true
+    fi
+    cp -f /data/podium/runner-y2 /usr/share/podium/seed/podium/guest/runner-y2 2>/dev/null || true
     if [ -x /usr/bin/iridium-repair ]; then /usr/bin/iridium-repair snapshot >/dev/null 2>&1 || true; fi
     rm -f /run/podium/wheel-trace
     /etc/init.d/S90conduit start >/dev/null 2>&1 &
@@ -189,16 +197,29 @@ select_change
 snap songs
 select_change
 sleep 2
+# A quarter turn first raises the level into the middle of the codec's range:
+# a full 12-to-6 sweep runs the loud end into the floor in one pass and then
+# climbs past the start on the way back (325 -> 148 -> 602 cB), so the reverse
+# cannot return. Quarter turns of four touch positions move about 200 cB each
+# way and leave room on both sides. Each position holds 0.2 s: at 0.09 s the
+# guest's wheel follower skips the sequence and the level does not move.
+for v in 2048 1024 512 256; do echo "$v" > "$MASK"; sleep 0.2; done
+echo 0 > "$MASK"; sleep 0.9
 snap nowplaying
 v0=$(grep -o 'audio: guest volume [0-9]* cB' "$RUN/emu-wd.log" 2>/dev/null | tail -1 || true)
-for v in 16 32 64 128 256 512 1024 2048; do echo "$v" > "$MASK"; sleep 0.09; done
-sleep 0.8; echo 0 > "$MASK"
-v1=$(grep -o 'audio: guest volume [0-9]* cB' "$RUN/emu-wd.log" 2>/dev/null | tail -1 || true)
-for v in 2048 1024 512 256 128 64 32 16; do echo "$v" > "$MASK"; sleep 0.09; done
-sleep 0.8; echo 0 > "$MASK"
-v2=$(grep -o 'audio: guest volume [0-9]* cB' "$RUN/emu-wd.log" 2>/dev/null | tail -1 || true)
+for v in 16 48 128 320; do echo "$v" > "$MASK"; sleep 0.2; done
+echo 0 > "$MASK"; sleep 0.9
 snap volume
+v1=$(grep -o 'audio: guest volume [0-9]* cB' "$RUN/emu-wd.log" 2>/dev/null | tail -1 || true)
+for v in 320 128 48 16; do echo "$v" > "$MASK"; sleep 0.2; done
+echo 0 > "$MASK"; sleep 0.9
+snap back
+v2=$(grep -o 'audio: guest volume [0-9]* cB' "$RUN/emu-wd.log" 2>/dev/null | tail -1 || true)
 grep 'wheel: touch wire' "$RUN/runner.log" > "$HOSTDIR/wd-trace.txt" || true
+# The guest's own playback line: the runner prints one when the guest sends
+# its first non-silent music samples after silence, and one when it stops.
+grep -hE 'audio: guest now playing|audio: guest playback stopped' "$RUN/emu-wd.log" \
+    2>/dev/null | tail -3 > "$HOSTDIR/wd-playback.txt" || true
 # Why the session ended, as the guest and the front end printed it: the reset
 # request the guest makes through the watchdog register, the reboot the runner
 # honours, and the front end's exit line. The runner prints the store's pc, the
@@ -216,11 +237,12 @@ REMOTE
 
 # Bring the frames and the trace back. The blue selected-row bar is the
 # Music menu's highlight; its row index is what the sweep must increase.
-for n in music0 before after songs nowplaying volume; do
+for n in music0 before after songs nowplaying volume back; do
     $SCP "$HOST:/data/podium/test/wd-$n.raw" "$OUT/$n.raw" 2>/dev/null || true
 done
 $SCP "$HOST:/data/podium/test/wd-times.txt" "$OUT/times.txt" 2>/dev/null || true
 $SCP "$HOST:/data/podium/test/wd-session.txt" "$OUT/session.txt" 2>/dev/null || true
+$SCP "$HOST:/data/podium/test/wd-playback.txt" "$OUT/playback.txt" 2>/dev/null || true
 $SCP "$HOST:/data/podium/test/wd-trace.txt" "$OUT/trace.txt" 2>/dev/null || true
 $SCP "$HOST:/data/podium/test/wd-result.txt" "$OUT/result.txt" 2>/dev/null || true
 
@@ -378,6 +400,9 @@ if [ -s "$OUT/session.txt" ]; then
 else
     blocker="$blocker This run's own log slice contains no reset, reboot, exit or FATAL line, so the guest printed no reason for the session end."
 fi
+if ! grep -q 'guest now playing' "$OUT/playback.txt" 2>/dev/null; then
+    fail "the guest never reported playback: no 'audio: guest now playing' line in this run (playback.txt: $(tr '\n' ' ' < "$OUT/playback.txt" 2>/dev/null))"
+fi
 if [ -z "$v0" ] || [ -z "$v1" ] || [ -z "$v2" ]; then
     fail "volume: the guest did not report three volume readings (VOL0=${v0:-none} VOL1=${v1:-none} VOL2=${v2:-none}). Blocker: $blocker"
 fi
@@ -387,14 +412,53 @@ fi
 n0=$(printf '%s' "$v0" | grep -o '[0-9]*' | tail -1)
 n1=$(printf '%s' "$v1" | grep -o '[0-9]*' | tail -1)
 n2=$(printf '%s' "$v2" | grep -o '[0-9]*' | tail -1)
-# The guest prints its codec attenuation in centibels: a smaller number is a
-# louder output, so clockwise must make the number smaller and anticlockwise
-# must make it larger again.
-if [ "${n1:-0}" -ge "${n0:-0}" ]; then
-    fail "clockwise wheel did not raise the guest volume ($v0 -> $v1); the readings are attenuation, so louder is a smaller number"
+# The panel is the ground truth: on Now Playing the volume bar fills from the
+# left as the output gets louder. The guest's own line reports the codec level
+# as centibels of attenuation, so a louder step is a smaller number. The check
+# reads both for the same three states and fails if either moves the wrong way
+# or if they disagree, instead of assuming a sign.
+python3 - "$OUT/nowplaying.raw" "$OUT/volume.raw" "$OUT/back.raw" "$OUT/bar.txt" <<'PY'
+import sys
+from PIL import Image
+
+def fill(path):
+    im = Image.frombytes('RGB', (480, 360), open(path, 'rb').read(), 'raw', 'BGRX')
+    dark = lit = 0
+    for x in range(62, 428):
+        r, g, b = im.getpixel((x, 322))
+        l = (r + g + b) // 3
+        if l < 190:
+            dark += 1
+        if l >= 235:
+            lit += 1
+    return dark, lit
+
+f0, l0 = fill(sys.argv[1])
+f1, l1 = fill(sys.argv[2])
+f2, l2 = fill(sys.argv[3])
+open(sys.argv[4], 'w').write(f"{f0} {f1} {f2}\n")
+print(f"volume bar fill: start={f0}px (track {l0}px), clockwise={f1}px, anticlockwise={f2}px")
+if min(f0, f1, f2) < 150:
+    print("FAIL: the Now Playing volume bar is not visible in one of the three frames", file=sys.stderr)
+    sys.exit(1)
+if f1 <= f0 + 20:
+    print(f"FAIL: clockwise did not grow the volume bar ({f0} -> {f1} px)", file=sys.stderr)
+    sys.exit(1)
+if f2 >= f1 - 20:
+    print(f"FAIL: anticlockwise did not shrink the volume bar ({f1} -> {f2} px)", file=sys.stderr)
+    sys.exit(1)
+if abs(f2 - f0) > 30:
+    print(f"FAIL: the reverse sweep did not return the bar near the start ({f0} -> {f2} px)", file=sys.stderr)
+    sys.exit(1)
+PY
+if [ "${n1:-0}" -gt "$((n0 - 80))" ]; then
+    fail "clockwise wheel did not raise the guest volume by 80 cB or more ($v0 -> $v1)"
 fi
-if [ "${n2:-0}" -le "${n1:-0}" ]; then
+if [ "${n2:-0}" -lt "$((n1 + 60))" ]; then
     fail "anticlockwise wheel did not lower the guest volume again ($v1 -> $v2)"
+fi
+if [ "$((n2 - n0))" -gt 120 ] || [ "$((n0 - n2))" -gt 120 ]; then
+    fail "the reverse sweep did not return the guest reading near the start ($v0 -> $v2)"
 fi
 echo "volume: $v0 -> $v1 -> $v2 (clockwise louder, anticlockwise back; the guest's readings are attenuation)"
 

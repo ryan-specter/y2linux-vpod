@@ -37,11 +37,8 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x20000000` | NOR flash window | 1 MiB NOR, mirrored; SysCfg, IMG1/IMG2 and disk mode | doc | `0x20000000` in `docs/SYSTEM-MODEL.md` |
 | `0x22000000` | internal SRAM | kernel state, thunks and audio mailboxes | doc | `0x22000000` in `docs/SYSTEM-MODEL.md` |
 | `0x38000000` | peripheral window | 128 MiB SoC register window | doc | `0x38000000` in `docs/CLASSIC-6G.md` |
-| `0x38200000` | LCD controller | panel controller registers | doc | `0x38200000` in `docs/SYSTEM-MODEL.md` |
-| `0x38400000` | I2S | DMA-fed audio FIFO to the codec | doc | `0x38400000` in `docs/SYSTEM-MODEL.md` |
 | `0x38900000` | video compositor | layer descriptors in DRAM, panel push (Classic SoC; the 5.5G guest draws through the BCM2722 instead, docs/RENDERING-PATHS.md) | doc | `0x38900000` in `docs/SYSTEM-MODEL.md` |
 | `0x38C00000` | AES engine | AES-128-CBC for IMG1 firmware containers, family GID key | doc | `0x38C00000` in `docs/CLASSIC-6G.md` |
-| `0x3C000000` | interrupt controller | SoC IRQ controller | doc | `0x3C000000` in `docs/SYSTEM-MODEL.md` |
 | `0x3C100000` | RNG | random number generator | code | `RNG_BASE` in `firmware/runner/classic.c` |
 | `0x3C200000` | click wheel | position, touch, mask and mode registers | doc | `0x3C200000` in `docs/SYSTEM-MODEL.md` |
 | `0xC5000000` | USB OTG block | ChipIdea/ARC device controller of the PP502x, modelled register by register | code | `ARC/ChipIdea, at 0xC5000000, IRQ 20` in `firmware/runner/dev_arc.c` |
@@ -114,6 +111,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x3C400028` | USB PHY status, bit 0 | bit 0 reads 1 while VBUS is on the port (cable present) and 0 without it; the firmware's USB stack reads this word and GOTGCTL's B-session-valid bit together as "the session is valid" and stops its controller when either is clear | code | `o == 0x28u / 4u` in `firmware/runner/s5l8702.c` |
 | `0x38400000` | USB OTG control, bit 19 | GOTGCTL bit 19 is B-session valid: the core reports VBUS on the port from the B (peripheral) side; the firmware reads it as the other half of the session test and the core latches it when the device connects | code | `d.core[R_GOTGCTL / 4] |= 0x00080000u` in `firmware/runner/dev_dwc2.c` |
 | `0x38500000` | audio DSP | program window in IRAM 0x22020000, start +0x984, status +0xA98 bit 2 (running or job done), clear +0xC48, mailbox +0x100 takes a job address, halt +0x400 | code | `if (o == 0x984u / 4u || o == 0x100u / 4u) s5l.sm1[0xa98u / 4u] |= 4u;` in `firmware/runner/s5l8702.c` |
+| `0x0a..0x10` | PMU BCD clock | seconds, minutes, hours, weekday, day, month, year as BCD; the retail OS is not observed reading it and Rockbox reads it as local time | code | `weekday, day, month, year: BCD` in `firmware/runner/dev_i2c.c` |
 
 ## Register bits that change behaviour
 
@@ -142,6 +140,10 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `0x40` | GINTSTS bit 6 endpoint event | a level summary of the pending endpoint interrupts under DIEPMSK/DOEPMSK and DAINTMSK; the firmware's dispatch mask 0x5320e45f carries bit 6 and its handler tests and clears 0x40 before it reads the endpoint blocks | code | `GINT_EPEVT` in `firmware/runner/dev_dwc2.c` |
 | `0x2` | DCTL soft disconnect | when the driver sets it the core drops off the bus and a host on the cable sees a disconnect and re-enumerates; the harness reads this bit instead of guessing from timers | code | `int dwc2_device_off_bus(void)` in `firmware/runner/dev_dwc2.c` |
 | `GPIO group 11 PDAT bit 4` | charger status input | the charger's open-drain status at 0x3CF00164: low while the cable is in and the front end reports charging ('c'), high otherwise | code | `if (o == 0x164u / 4u)` in `firmware/runner/s5l8702.c` |
+| `WHEEL_UNITS env, 8 units` | units per list row | the front end sets counts per UI item; retail defaults to 8 and Rockbox to 4 because its driver reads one count per detent; a value of 0 must not divide by zero | code | `read_env_u32("WHEEL_UNITS", 8u)` in `firmware/runner/s5l8702.c` |
+| `WHEEL_STEP_US env, 4000 us` | packet spacing | the model inter-packet gap defaults to 4000 us with an 80000 us lift guard, matching the original few-millisecond finger feed rather than the UI frame rate | code | `g_wheel_step_us = 4000` in `firmware/runner/dev_soc.c` |
+| `rtc_offset, 0x0a` | RTC offset applied to host UTC | the model stores host UTC plus the guest own offset, so a guest that treats the value as local time gets a shifted date; this is the clock defect the plan T0.13 fixes | code | `pmu.rtc_offset = utc_seconds(&tm)` in `firmware/runner/dev_i2c.c` |
+| `0x3CC00010 bits 0x178` | UARTC UTRSTAT IRQ flags | RX_TOUT (bit 3), RX_INT (bit 4), TX_INT (bit 5), ERR_INT (bit 6), ABR_INT (bit 8); write-1-to-clear in UTRSTAT before URXH drain | code | `UARTC_UTRSTAT_IRQ_MASK` in `firmware/runner/uartc.h` |
 
 ## Interrupts
 
@@ -155,6 +157,7 @@ ships is a lie in waiting and should be upgraded or deleted.
 | `23` | click-wheel controller interrupt | the controller asserts it when a scan it started completes or a command it was sent has a packet to hand back; guest enable write 0x00800000 to 0x38E00010 from IRAM 0x22004E14, no VECTCNTL priority programmed | code | `#define IRQ_WHEEL` in `firmware/runner/s5l8702.c` |
 | `3` | PMU interrupt output | PCF50635 INT output wired to EIC group 3 bit 3 (GPIO 123, level, active low), group g on line 6-g to VIC0 line 3 | code | `uint32_t r = 6u - g;` in `firmware/runner/s5l8702.c` |
 | `18` | audio DSP interrupt (VIC0) | level: +0xA98 status and +0xA8C enable of the DSP at 0x38500000; the OS installs 0x0802EB20 on it, which halts the DSP and posts the job semaphore | code | `vic_raise(0, (int)IRQ_DSP,` in `firmware/runner/s5l8702.c` |
+| `24` | UART0 interrupt (VIC0) | level-triggered serial port interrupt for the 30-pin accessory UART (ports 0..3 map to VIC0 lines 24..27) | code | `IRQ_UART0` in `firmware/runner/s5l8702.c` |
 
 ## NOR flash and identity offsets
 

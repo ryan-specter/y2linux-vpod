@@ -1,0 +1,12 @@
+id = "extension-manager"
+name = "Extensions"
+description = "Lists installed extensions and asks Iridium to add or remove them."
+version = "0.1.0"
+author = "Iridium"
+license = "GPL-3.0-only"
+api = "2.4"
+category = "system"
+
+[[module]]
+name = "main"
+trigger = "always"

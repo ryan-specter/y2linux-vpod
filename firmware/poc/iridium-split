@@ -27,7 +27,16 @@
 # IRIDIUM_FATMOVE, IRIDIUM_SPLIT_STATE, IRIDIUM_MKFS_FAT, IRIDIUM_VOLUME_MANIFEST.
 set -u
 
-CARD=${IRIDIUM_SPLIT_CARD:-/dev/mmcblk1}
+CARD=${IRIDIUM_SPLIT_CARD:-auto}
+if [ "$CARD" = auto ]; then
+    for _sd_d in /sys/block/mmcblk*; do
+        [ -r "$_sd_d/device/type" ] || continue
+        [ "$(cat "$_sd_d/device/type" 2>/dev/null)" = "SD" ] || continue
+        CARD="/dev/${_sd_d##*/}"
+        break
+    done
+    [ "$CARD" = auto ] && CARD=/dev/mmcblk1
+fi
 FATMOVE=${IRIDIUM_FATMOVE:-/usr/bin/iridium-fatmove}
 STATE=${IRIDIUM_SPLIT_STATE:-/data/podium/split}
 MKFS=${IRIDIUM_MKFS_FAT:-/usr/bin/mkfs.fat}
@@ -200,7 +209,14 @@ card-info)
     ;;
 stage)
     [ -e "$CARD" ] || die "no microSD card inserted"
-    case "$CARD" in /dev/mmcblk0*) die "refusing to partition internal storage $CARD";; esac
+    _c_base=${CARD#/dev/}
+    _c_base=${_c_base%%p[0-9]*}
+    if [ -r "/sys/block/$_c_base/device/type" ]; then
+        [ "$(cat "/sys/block/$_c_base/device/type" 2>/dev/null)" = "MMC" ] &&
+            die "refusing to partition internal storage $CARD"
+    else
+        case "$CARD" in /dev/mmcblk0*) die "refusing to partition internal storage $CARD";; esac
+    fi
     [ -x "$MKFS" ] || die "mkfs.fat is missing ($MKFS)"
     pct=${2:-80}
     not_mounted

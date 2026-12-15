@@ -1076,6 +1076,8 @@ static void drop_snapshots(void) {
 }
 
 void mach_disk_sync(void) {
+    if (s5l8702_enabled()) s5l8702_disk_flush();
+    disk_extent_sync();
     if (g_r && g_r->disk_fd >= 0)
         fdatasync(g_r->disk_fd);
 }
@@ -1210,8 +1212,14 @@ static void key_dispatch(char c) {
     if (click_key(c)) mach_click_host();
 }
 
+static int is_hex_byte(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
 static void poll_input(void) {
     static int nonblock, pressed, on_eof = -1, keys_fd = -1;
+    static char frame_kind;
+    static int frame_need;
     if (on_eof < 0) on_eof = getenv("HIBERNATE_ON_EOF") && atoi(getenv("HIBERNATE_ON_EOF"));
     if (g_key_log < 0) g_key_log = getenv("KEY_LOG") != NULL;
     char buf[64];
@@ -1221,7 +1229,7 @@ static void poll_input(void) {
         if (fl >= 0) fcntl(0, F_SETFL, fl | O_NONBLOCK);
         nonblock = 1;
     }
-    if (pressed) { key_dispatch(0); pressed = 0; }         /* release the button of the last call */
+    if (pressed && !frame_kind) { key_dispatch(0); pressed = 0; } /* release the button of the last call */
     if (usb_bridge_take_touch()) { key_dispatch('T'); g_key_wake = 1; }
     n = read(0, buf, sizeof buf);
     if (n == 0 && on_eof) g_hibernate = 1;
@@ -1238,8 +1246,28 @@ static void poll_input(void) {
         }
     }
     for (ssize_t i = 0; i < n; i++) {
-        if (buf[i] == 'Z') { g_hibernate = 1; continue; }
-        key_dispatch(buf[i]);
+        char ch = buf[i];
+        if (frame_kind) {
+            if (!ch) continue;
+            if (frame_kind == '@' && !is_hex_byte(ch)) {
+                frame_kind = 0;
+                frame_need = 0;
+            } else {
+                if (s5l8702_enabled()) s5l8702_wheel_key(ch);
+                else wheel_key(ch);
+                if (--frame_need <= 0) frame_kind = 0;
+                continue;
+            }
+        }
+        if (ch == 'Z') { g_hibernate = 1; continue; }
+        if (ch == '@' || ch == '~' || ch == '%') {
+            if (s5l8702_enabled()) s5l8702_wheel_key(ch);
+            else wheel_key(ch);
+            frame_kind = ch;
+            frame_need = (ch == '@') ? 2 : (ch == '%') ? 4 : 1;
+            continue;
+        }
+        key_dispatch(ch);
         pressed = 1;
     }
     if (n > 0) g_key_wake = 1;

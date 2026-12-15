@@ -1,0 +1,295 @@
+{
+  "timestamp_utc": "2026-12-15T11:52:16Z",
+  "classic_serial": null,
+  "y2_serial": "000A27DEADBEEF01",
+  "classic_roi": [
+    480,
+    296,
+    42,
+    244
+  ],
+  "y2_roi": [
+    390,
+    266,
+    600,
+    240
+  ],
+  "scenarios": {
+    "menu-transitions": {
+      "status": "observed",
+      "checkpoints": {
+        "music": {
+          "rvud": {
+            "y2": {
+              "title": "Music",
+              "selected": "Cover Flow",
+              "texts": [
+                "No Music",
+                "Cover Flow",
+                "Cover Grid",
+                "Genius Mixes",
+                "Playlists",
+                "Artists",
+                "Album Artists",
+                "Albums",
+                "Compilations",
+                "Songs",
+                "Music"
+              ],
+              "is_charged": false,
+              "dump": "rvud/menu-transitions-music-y2.txt"
+            }
+          },
+          "panel_png": "panels/menu-transitions-music.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "left_pane_white_frac": 0.7071,
+            "right_pane_white_frac": 0.0182,
+            "full_width_white_screen": false,
+            "max_row_white_jump": 0.0727,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        },
+        "artists": {
+          "rvud": {
+            "y2": {
+              "title": "Music",
+              "selected": "Artists",
+              "texts": [
+                "No Artists",
+                "Cover Flow",
+                "Cover Grid",
+                "Genius Mixes",
+                "Playlists",
+                "Artists",
+                "Album Artists",
+                "Albums",
+                "Compilations",
+                "Songs",
+                "Music"
+              ],
+              "is_charged": false,
+              "dump": "rvud/menu-transitions-artists-y2.txt"
+            }
+          },
+          "panel_png": "panels/menu-transitions-artists.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "left_pane_white_frac": 0.6787,
+            "right_pane_white_frac": 0.0182,
+            "full_width_white_screen": false,
+            "max_row_white_jump": 0.0591,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        },
+        "extras": {
+          "rvud": {
+            "y2": {
+              "title": "Extras",
+              "selected": "Clocks",
+              "texts": [
+                "Dec 15 2026",
+                "Clocks",
+                "Calendars",
+                "Contacts",
+                "Alarms",
+                "Games",
+                "Apps",
+                "Notes",
+                "Screen Lock",
+                "Stopwatch",
+                "Extras"
+              ],
+              "is_charged": false,
+              "dump": "rvud/menu-transitions-extras-y2.txt"
+            }
+          },
+          "panel_png": "panels/menu-transitions-extras.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "left_pane_white_frac": 0.7397,
+            "right_pane_white_frac": 0.0115,
+            "full_width_white_screen": false,
+            "max_row_white_jump": 0.1727,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        },
+        "clock": {
+          "rvud": {
+            "y2": {
+              "title": "California",
+              "selected": "",
+              "texts": [
+                "3:52 AM",
+                "Today",
+                "California"
+              ],
+              "is_charged": false,
+              "dump": "rvud/menu-transitions-clock-y2.txt"
+            }
+          },
+          "panel_png": "panels/menu-transitions-clock.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "left_pane_white_frac": 0.0014,
+            "right_pane_white_frac": 0.0025,
+            "full_width_white_screen": false,
+            "max_row_white_jump": 0.0773,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        }
+      },
+      "found": {
+        "artists": {
+          "y2": true
+        },
+        "clock": {
+          "y2": true
+        }
+      }
+    },
+    "status-transitions": {
+      "status": "observed",
+      "checkpoints": {
+        "awake_home": {
+          "rvud": {
+            "y2": {
+              "title": "iPod",
+              "selected": "Extras",
+              "texts": [
+                "Dec 15 2026",
+                "Music",
+                "Videos",
+                "Photos",
+                "Podcasts",
+                "Extras",
+                "Settings",
+                "iPod"
+              ],
+              "is_charged": false,
+              "dump": "rvud/status-transitions-awake-home-y2.txt"
+            }
+          },
+          "panel_png": "panels/status-transitions-awake-home.png",
+          "panel_analysis": {
+            "width": 480,
+            "height": 360,
+            "left_pane_white_frac": 0.7852,
+            "right_pane_white_frac": 0.0115,
+            "full_width_white_screen": false,
+            "max_row_white_jump": 0.1727,
+            "white_backplane_flash": false,
+            "horizontal_tear_suspect": false
+          }
+        }
+      },
+      "clocks": {
+        "y2": 478540099
+      }
+    }
+  },
+  "video_metrics": [
+    {
+      "classic": {
+        "frames": 53,
+        "noise_floor_mad": 1.9,
+        "peak_mad": 4.8,
+        "active_changing_frames": 1,
+        "input_to_change_frames": 13,
+        "input_to_change_ms": 433.3,
+        "transition_frames": 1,
+        "transition_ms": 33.3,
+        "active_fps": 30.0,
+        "white_flash_events": 0,
+        "mean_right_luma": 138.8
+      },
+      "y2": {
+        "frames": 53,
+        "noise_floor_mad": 0.43,
+        "peak_mad": 36.64,
+        "active_changing_frames": 6,
+        "input_to_change_frames": 6,
+        "input_to_change_ms": 200.0,
+        "transition_frames": 36,
+        "transition_ms": 1200.0,
+        "active_fps": 5.0,
+        "white_flash_events": 0,
+        "mean_right_luma": 209.6
+      },
+      "scenario": "menu-transitions",
+      "strip": "strips/menu-transitions-strip.png"
+    },
+    {
+      "classic": {
+        "frames": 53,
+        "noise_floor_mad": 1.9,
+        "peak_mad": 2.32,
+        "active_changing_frames": 0,
+        "input_to_change_frames": null,
+        "input_to_change_ms": null,
+        "transition_frames": 0,
+        "transition_ms": null,
+        "active_fps": 0.0,
+        "white_flash_events": 0,
+        "mean_right_luma": 138.3
+      },
+      "y2": {
+        "frames": 53,
+        "noise_floor_mad": 0.54,
+        "peak_mad": 26.95,
+        "active_changing_frames": 8,
+        "input_to_change_frames": 1,
+        "input_to_change_ms": 33.3,
+        "transition_frames": 12,
+        "transition_ms": 400.0,
+        "active_fps": 20.0,
+        "white_flash_events": 0,
+        "mean_right_luma": 224.0
+      },
+      "scenario": "menu-transitions-extras",
+      "strip": "strips/menu-transitions-extras-strip.png"
+    }
+  ],
+  "y2_diag_before": {
+    "last_st": "st pc=22003b70 cpsr=60000013 traps=149994 guest=799372918 interp=217 jit=799372701 blocks=13961359/814681/702/0/8 p0=0 thumb=0 exec=0 stop=0 irq=459631 sleep=312077 gt=456274ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0a0716c0 frgo=1 ata=2937/38 blr=06/01 usb=436445/213462 audio 22064 KB (0 KB lost, gap 27 ms)",
+    "last_time": "time: handlers 981 (1896 ms, of it asleep 1089 ms, COP 0 ms, caught up 145 ms) jit: step 217 read 7377159 write 1753447 link 675521 validate 0 priv 3727976 stepcls 186/0/0/31 cop 0 at 00000000 (asleep) native 0 presents 1192",
+    "presents": 1192,
+    "emulator": [
+      "present: frames=120 gpu=0 avg_latency_us=14827 avg_cpu_us=6991",
+      "present: frames=240 gpu=0 avg_latency_us=15027 avg_cpu_us=7174",
+      "present: frames=360 gpu=0 avg_latency_us=14948 avg_cpu_us=7064",
+      "present: frames=480 gpu=0 avg_latency_us=15025 avg_cpu_us=7033",
+      "present: frames=600 gpu=0 avg_latency_us=14858 avg_cpu_us=6926",
+      "present: frames=720 gpu=0 avg_latency_us=14648 avg_cpu_us=6735",
+      "present: frames=840 gpu=0 avg_latency_us=14408 avg_cpu_us=6589",
+      "present: frames=960 gpu=0 avg_latency_us=14174 avg_cpu_us=6478",
+      "present: frames=1080 gpu=0 avg_latency_us=14052 avg_cpu_us=6393",
+      "present: frames=1200 gpu=0 avg_latency_us=13988 avg_cpu_us=6323"
+    ]
+  },
+  "y2_diag_after": {
+    "last_st": "st pc=22003b70 cpsr=60000013 traps=160618 guest=866175296 interp=241 jit=866175055 blocks=15101759/948864/807/0/8 p0=0 thumb=0 exec=0 stop=0 irq=486159 sleep=328579 gt=480288ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118141 l0=0a0716c0 frgo=1 ata=2937/38 blr=06/01 usb=449138/218867 audio 26200 KB (0 KB lost, gap 29 ms)",
+    "last_time": "time: handlers 711 (1920 ms, of it asleep 1198 ms, COP 0 ms, caught up 82 ms) jit: step 241 read 7783385 write 1851921 link 786606 validate 0 priv 3970896 stepcls 210/0/0/31 cop 0 at 00000000 (asleep) native 0 presents 1318",
+    "presents": 1318,
+    "emulator": [
+      "present: frames=240 gpu=0 avg_latency_us=15027 avg_cpu_us=7174",
+      "present: frames=360 gpu=0 avg_latency_us=14948 avg_cpu_us=7064",
+      "present: frames=480 gpu=0 avg_latency_us=15025 avg_cpu_us=7033",
+      "present: frames=600 gpu=0 avg_latency_us=14858 avg_cpu_us=6926",
+      "present: frames=720 gpu=0 avg_latency_us=14648 avg_cpu_us=6735",
+      "present: frames=840 gpu=0 avg_latency_us=14408 avg_cpu_us=6589",
+      "present: frames=960 gpu=0 avg_latency_us=14174 avg_cpu_us=6478",
+      "present: frames=1080 gpu=0 avg_latency_us=14052 avg_cpu_us=6393",
+      "present: frames=1200 gpu=0 avg_latency_us=13988 avg_cpu_us=6323",
+      "present: frames=1320 gpu=0 avg_latency_us=13884 avg_cpu_us=6268"
+    ]
+  }
+}

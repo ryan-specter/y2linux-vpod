@@ -43,6 +43,16 @@
 #define R_DAINTMSK  0x81c
 #define R_PCGCCTL   0xe00
 
+/* DCTL bits: soft disconnect (bit 1), global IN/OUT NAK status and strobes. */
+#define DCTL_SFTDISCON (1u << 1)
+#define DCTL_GINSTS    (1u << 2)
+#define DCTL_GONSTS    (1u << 3)
+#define DCTL_SGINAK    (1u << 7)
+#define DCTL_CGINAK    (1u << 8)
+#define DCTL_SGONAK    (1u << 9)
+#define DCTL_CGONAK    (1u << 10)
+#define DCTL_STROBES   (DCTL_SGINAK | DCTL_CGINAK | DCTL_SGONAK | DCTL_CGONAK)
+
 #define EP_IN_BASE  0x900
 #define EP_OUT_BASE 0xb00
 #define EP_STRIDE   0x020
@@ -63,27 +73,37 @@
 #define FIFO_STRIDE 0x1000
 
 /* GINTSTS bits. */
-#define GINT_SOF      (1u << 3)
-#define GINT_RXFLVL   (1u << 4)
-#define GINT_USBRST   (1u << 12)
-#define GINT_ENUMDNE  (1u << 13)
+#define GINT_SOF        (1u << 3)
+#define GINT_RXFLVL     (1u << 4)
+#define GINT_GOUTNAKEFF (1u << 7)
+#define GINT_USBRST     (1u << 12)
+#define GINT_ENUMDNE    (1u << 13)
 /* The endpoint event this core's device driver services: its interrupt routine
  * tests 0x40 of the presented status and then walks the OUT and IN endpoint
  * blocks (0xb00 and 0x900), so a core that only ever reports the per-direction
  * bits leaves that driver with nothing to do. */
-#define GINT_IEPINT   (1u << 18)
-#define GINT_EPEVT    (1u << 6)   /* endpoint event: the bit this core's driver tests */
-#define GINT_OEPINT   (1u << 19)
+#define GINT_IEPINT     (1u << 18)
+#define GINT_EPEVT      (1u << 6)   /* endpoint event: the bit this core's driver tests */
+#define GINT_OEPINT     (1u << 19)
 
 /* DIEPCTL / DOEPCTL bits. */
-#define EPCTL_STALL   (1u << 21)
-#define EPCTL_EPDIS   (1u << 30)
-#define EPCTL_EPENA   (1u << 31)
+#define EPCTL_DPID      (1u << 16)
+#define EPCTL_NAKSTS    (1u << 17)
+#define EPCTL_STALL     (1u << 21)
+#define EPCTL_CNAK      (1u << 26)
+#define EPCTL_SNAK      (1u << 27)
+#define EPCTL_SETD0PID  (1u << 28)
+#define EPCTL_SETD1PID  (1u << 29)
+#define EPCTL_EPDIS     (1u << 30)
+#define EPCTL_EPENA     (1u << 31)
+#define EPCTL_STROBES   (EPCTL_CNAK | EPCTL_SNAK | EPCTL_SETD0PID | EPCTL_SETD1PID)
 
 /* DIEPINT / DOEPINT bits. */
-#define EPINT_XFERCOMP (1u << 0)
-#define EPINT_SETUP    (1u << 3)
-#define EPINT_TXFEMP   (1u << 7)
+#define EPINT_XFERCOMP  (1u << 0)
+#define EPINT_EPDISBLD  (1u << 1)
+#define EPINT_SETUP     (1u << 3)
+#define EPINT_INEPNE    (1u << 6)
+#define EPINT_TXFEMP    (1u << 7)
 
 /* GRXSTSP packet status values. */
 #define PKTSTS_OUT_DATA   2
@@ -167,6 +187,14 @@ static int reg_trace(void)
     return on;
 }
 
+static int xfer_trace(void)
+{
+    static int on = -1;
+    if (on < 0)
+        on = getenv("VPOD_USB_XFER_TRACE") != NULL;
+    return on;
+}
+
 /* The status word the core reports for a received packet: GRXSTSP layout. */
 static uint32_t rx_status_word(const struct pkt *p)
 {
@@ -193,6 +221,7 @@ static int  dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
 static int  dma_enabled(void);
 static void dma_fill_in(unsigned ep);
 static uint32_t gintsts_value(void);
+static uint32_t xfer_mask(unsigned ep);
 
 /* Queue a packet for the device, as the host's bus traffic would arrive. */
 static void pkt_push(uint8_t ep, uint8_t pid, uint8_t psts, const uint8_t *data,
@@ -225,7 +254,7 @@ static void pkt_push(uint8_t ep, uint8_t pid, uint8_t psts, const uint8_t *data,
     if (psts == PKTSTS_OUT_DATA || psts == PKTSTS_OUT_DONE) {
         /* The packet reached the endpoint's FIFO: that is its transfer-complete,
          * which is what a driver that enabled the endpoint is waiting for. */
-        d.oep[ep & 0x7fu][1] |= EPINT_XFERCOMP;
+        d.oep[ep & 0x7fu][EPI_INT] |= EPINT_XFERCOMP;
         d.oep[ep & 0x7fu][0] &= ~EPCTL_EPENA;
     }
 }
@@ -275,7 +304,7 @@ static int mem_read(uint32_t off, uint32_t *out)
         } else {
             *out = rx_status_word(p);
             if (d.rx_cur.psts == PKTSTS_SETUP)
-                d.iep[0][EPI_INT] = EPINT_SETUP;
+                d.oep[0][EPI_INT] |= EPINT_SETUP;
         }
         return 1;
     }
@@ -303,7 +332,7 @@ static int mem_read(uint32_t off, uint32_t *out)
     if (off >= EP_IN_BASE && off < EP_OUT_BASE) {
         ep = (off - EP_IN_BASE) / EP_STRIDE;
         which = (off - EP_IN_BASE) % EP_STRIDE;
-        if (ep < DWC2_EP_MAX && which <= EP_DMA) {
+        if (ep < DWC2_EP_MAX && which <= EP_DTXFSTS) {
             if (which == EP_DTXFSTS)
                 *out = (DWC2_PKT_MAX * 8 - d.tx_len[ep]) / 4;
             else
@@ -315,7 +344,7 @@ static int mem_read(uint32_t off, uint32_t *out)
     if (off >= EP_OUT_BASE && off < FIFO_BASE) {
         ep = (off - EP_OUT_BASE) / EP_STRIDE;
         which = (off - EP_OUT_BASE) % EP_STRIDE;
-        if (ep < DWC2_EP_MAX && which <= EP_DMA) {
+        if (ep < DWC2_EP_MAX && which <= EP_DTXFSTS) {
             *out = d.oep[ep][which / 4];
             return 1;
         }
@@ -389,15 +418,27 @@ static int mem_write(uint32_t off, uint32_t val, int size)
     case R_GRXSTSP:
         return 1;                        /* read-only */
     case R_DCTL: {
-        int was_off = (d.core[R_DCTL / 4] & 0x2) != 0;
+        uint32_t prev = d.core[R_DCTL / 4];
+        int was_off = (prev & DCTL_SFTDISCON) != 0;
+        /* Preserve read-only NAK status bits across writes; strobes act and
+         * self-clear so a driver polling GONSTS/GINSTS sees the new state. */
+        uint32_t next = (val & ~(DCTL_STROBES | DCTL_GINSTS | DCTL_GONSTS)) |
+                        (prev & (DCTL_GINSTS | DCTL_GONSTS));
+        if (val & DCTL_SGINAK)
+            next |= DCTL_GINSTS;
+        if (val & DCTL_CGINAK)
+            next &= ~DCTL_GINSTS;
+        if (val & DCTL_SGONAK)
+            next |= DCTL_GONSTS;
+        if (val & DCTL_CGONAK)
+            next &= ~DCTL_GONSTS;
 
         if (reg_trace())
             fprintf(stderr, "usb reg: DCTL <- 0x%08x from pc 0x%08x (was_off %d, setups %u acked %u)\n",
                     val, dev_access_pc(), was_off, d.setups_delivered, d.setups_acked);
-        d.core[R_DCTL / 4] = val;
-        if (val & 0x2) {                 /* SFTDISCONNECT */
+        d.core[R_DCTL / 4] = next;
+        if (val & DCTL_SFTDISCON) {      /* SFTDISCONNECT: pull-up off, no bus reset */
             d.connected = 0;
-            set_int(GINT_USBRST);
         } else if (was_off) {
             /* The device just put its pull-up on the bus, so the core now sees
              * VBUS on the B side. The reset itself is the host's: a host resets
@@ -411,7 +452,7 @@ static int mem_write(uint32_t off, uint32_t val, int size)
         }
         /* The pull-up is what a computer sees: soft disconnect (bit 1) clear
          * means the device is on the bus. */
-        bridge_ev(DWC2_EV_RUN, 0, !(val & 0x2));
+        bridge_ev(DWC2_EV_RUN, 0, !(val & DCTL_SFTDISCON));
         return 1;
     }
     case R_DCFG:
@@ -429,88 +470,135 @@ static int mem_write(uint32_t off, uint32_t val, int size)
     if (off >= EP_IN_BASE && off < EP_OUT_BASE) {
         ep = (off - EP_IN_BASE) / EP_STRIDE;
         which = (off - EP_IN_BASE) % EP_STRIDE;
-        if (ep >= DWC2_EP_MAX || which > EP_DMA)
+        if (ep >= DWC2_EP_MAX || which > EP_DTXFSTS)
             return 0;
-        if (which == EP_CTL) {
-            /* Any endpoint the driver enables means the guest's own stack is
-             * driving the core -- control endpoint included, which is the
-             * first one it arms (and the only one it arms before a transfer
-             * is even on the bus). */
-            if (val & EPCTL_EPENA) {
-                d.claimed = 1;
-                d.stalled = 0;
-            } else if (ep == 0 && (val & 0x00200000u) && reg_trace()) {
-                /* Control endpoint 0 stalled with no transfer armed: the
-                 * stack has looked at the request and refused it, which is a
-                 * different state from one that never saw the request. */
-                fprintf(stderr, "usb reg: ep0 %s stalled from pc 0x%08x "
-                        "lr 0x%08x (setups %u acked %u)\n",
-                        off < EP_OUT_BASE ? "in" : "out", dev_access_pc(),
-                        dev_access_lr(), d.setups_delivered, d.setups_acked);
-            }
-        }
+        if (which == EP_DTXFSTS)
+            return 1;                          /* read-only FIFO space register */
         if (which == EP_INT) {
             d.iep[ep][EPI_INT] &= ~val;        /* write one to clear */
-        } else {
-            uint32_t was = d.iep[ep][which / 4];
+        } else if (which == EP_CTL) {
+            uint32_t was = d.iep[ep][EPI_CTL];
+            /* Preserve hardware-owned DPID/NAKSTS unless strobed; write-only
+             * strobes self-clear so polling EPDIS/CNAK/SNAK never hangs. */
+            uint32_t next = (val & ~(EPCTL_STROBES | EPCTL_DPID | EPCTL_NAKSTS)) |
+                            (was & (EPCTL_DPID | EPCTL_NAKSTS));
+            if (val & EPCTL_SETD0PID)
+                next &= ~EPCTL_DPID;
+            if (val & EPCTL_SETD1PID)
+                next |= EPCTL_DPID;
+            if (val & EPCTL_SNAK) {
+                next |= EPCTL_NAKSTS;
+                if ((was | val) & EPCTL_EPENA)
+                    d.iep[ep][EPI_INT] |= EPINT_INEPNE;
+            }
+            if (val & EPCTL_CNAK)
+                next &= ~EPCTL_NAKSTS;
 
-            d.iep[ep][which / 4] = val;
-            if (which == EP_CTL && ((was ^ val) & EPCTL_STALL))
-                bridge_ev(DWC2_EV_STALL, ep, 2u | ((val & EPCTL_STALL) != 0));
-            /* The endpoint is enabled only once this write has landed, and it
-             * is the enabled state the core acts on: the DMA read of the
-             * buffer the driver named happens here, after the store, or the
-             * core sees the previous (disabled) control word and never fetches
-             * the packet at all. */
+            if (val & EPCTL_EPDIS) {
+                /* Disabling an endpoint retires EPENA/EPDIS immediately and
+                 * raises EPDISBLD without starting a new transfer, even when
+                 * the driver read-modify-wrote EPCTL with EPENA still set. */
+                next &= ~(EPCTL_EPENA | EPCTL_EPDIS);
+                d.iep[ep][EPI_CTL] = next;
+                d.iep[ep][EPI_INT] |= EPINT_EPDISBLD;
+                d.tx_off[ep] = 0;
+                d.tx_len[ep] = 0;
+                if ((was ^ next) & EPCTL_STALL)
+                    bridge_ev(DWC2_EV_STALL, ep, 2u | ((next & EPCTL_STALL) != 0));
+                return 1;
+            }
+
+            d.iep[ep][EPI_CTL] = next;
+            if ((was ^ next) & EPCTL_STALL)
+                bridge_ev(DWC2_EV_STALL, ep, 2u | ((next & EPCTL_STALL) != 0));
+
             if (which == EP_CTL && (val & EPCTL_EPENA)) {
+                /* Any endpoint the driver enables means the guest's own stack is
+                 * driving the core -- control endpoint included, which is the
+                 * first one it arms (and the only one it arms before a transfer
+                 * is even on the bus). */
+                d.claimed = 1;
+                d.stalled = 0;
                 d.tx_off[ep] = 0;      /* a fresh arm starts the transfer again */
-                if (getenv("VPOD_USB_XFER_TRACE"))
+                if (xfer_trace())
                     fprintf(stderr, "xfer: ep%d IN armed, %u bytes, dma 0x%08x\n",
-                            (int)ep, d.iep[ep][EPI_TSIZ] & 0x7ffffu,
+                            (int)ep, d.iep[ep][EPI_TSIZ] & xfer_mask(ep),
                             d.iep[ep][EPI_DMA]);
                 /* With a computer on the cable the bridge sends the whole
                  * transfer itself and completes it when the computer took it. */
                 if (!bridge_ev(DWC2_EV_IN_ARM, ep, 0))
                     dma_fill_in(ep);
+            } else if (ep == 0 && (next & EPCTL_STALL) && reg_trace()) {
+                /* Control endpoint 0 stalled with no transfer armed: the
+                 * stack has looked at the request and refused it, which is a
+                 * different state from one that never saw the request. */
+                fprintf(stderr, "usb reg: ep0 in stalled from pc 0x%08x "
+                        "lr 0x%08x (setups %u acked %u)\n",
+                        dev_access_pc(), dev_access_lr(),
+                        d.setups_delivered, d.setups_acked);
             }
+        } else {
+            d.iep[ep][which / 4] = val;
         }
         return 1;
     }
     if (off >= EP_OUT_BASE && off < FIFO_BASE) {
         ep = (off - EP_OUT_BASE) / EP_STRIDE;
         which = (off - EP_OUT_BASE) % EP_STRIDE;
-        if (ep >= DWC2_EP_MAX || which > EP_DMA)
+        if (ep >= DWC2_EP_MAX || which > EP_DTXFSTS)
             return 0;
-        if (which == EP_CTL && (val & EPCTL_EPENA)) {
-            d.claimed = 1;
-            d.stalled = 0;
-            /* Each arming of the endpoint is a new receive buffer the device is
-             * offering. A host that has just read a status block cannot tell
-             * from the enable bit alone whether the buffer it is writing into
-             * was armed for the next command or was the one still armed when
-             * the previous transfer completed; counting the armings is that
-             * distinction, and it is the device's own act, not a delay. */
-            if (ep < DWC2_EP_MAX)
-                d.oep_arms[ep]++;
-        }
+        if (which == EP_DTXFSTS)
+            return 1;
         if (which == EP_INT) {
             if (val & EPINT_SETUP)
                 d.setups_acked++;
             d.oep[ep][EPI_INT] &= ~val;
-        } else {
-            uint32_t was = d.oep[ep][which / 4];
+        } else if (which == EP_CTL) {
+            uint32_t was = d.oep[ep][EPI_CTL];
+            uint32_t next = (val & ~(EPCTL_STROBES | EPCTL_DPID | EPCTL_NAKSTS)) |
+                            (was & (EPCTL_DPID | EPCTL_NAKSTS));
+            if (val & EPCTL_SETD0PID)
+                next &= ~EPCTL_DPID;
+            if (val & EPCTL_SETD1PID)
+                next |= EPCTL_DPID;
+            if (val & EPCTL_SNAK)
+                next |= EPCTL_NAKSTS;
+            if (val & EPCTL_CNAK)
+                next &= ~EPCTL_NAKSTS;
 
+            if (val & EPCTL_EPDIS) {
+                next &= ~(EPCTL_EPENA | EPCTL_EPDIS);
+                d.oep[ep][EPI_CTL] = next;
+                d.oep[ep][EPI_INT] |= EPINT_EPDISBLD;
+                d.out_off[ep] = 0;
+                if ((was ^ next) & EPCTL_STALL)
+                    bridge_ev(DWC2_EV_STALL, ep, (next & EPCTL_STALL) != 0);
+                return 1;
+            }
+
+            d.oep[ep][EPI_CTL] = next;
+            if ((was ^ next) & EPCTL_STALL)
+                bridge_ev(DWC2_EV_STALL, ep, (next & EPCTL_STALL) != 0);
+
+            if (next & EPCTL_EPENA) {
+                d.claimed = 1;
+                d.stalled = 0;
+                /* Each arming of the endpoint is a new receive buffer the device is
+                 * offering. A host that has just read a status block cannot tell
+                 * from the enable bit alone whether the buffer it is writing into
+                 * was armed for the next command or was the one still armed when
+                 * the previous transfer completed; counting the armings is that
+                 * distinction, and it is the device's own act, not a delay. */
+                d.oep_arms[ep]++;
+                /* A new receive buffer: the bridge's bytes land from its start. */
+                d.out_off[ep] = 0;
+                bridge_ev(DWC2_EV_OUT_ARM, ep, 0);
+            }
+        } else {
             d.oep[ep][which / 4] = val;
             /* A new DMA address is where the core's next packet lands. */
             if (which == EP_DMA)
                 d.out_off[ep] = 0;
-            if (which == EP_CTL && ((was ^ val) & EPCTL_STALL))
-                bridge_ev(DWC2_EV_STALL, ep, (val & EPCTL_STALL) != 0);
-            /* A new receive buffer: the bridge's bytes land from its start. */
-            if (which == EP_CTL && (val & EPCTL_EPENA)) {
-                d.out_off[ep] = 0;
-                bridge_ev(DWC2_EV_OUT_ARM, ep, 0);
-            }
         }
         return 1;
     }
@@ -569,9 +657,16 @@ void dwc2_reset(void)
     /* The core's four description words, at the offsets this guest's driver
      * probes: endpoint map, 9 device endpoints with internal DMA, 0x820 FIFO
      * words, dedicated transmit FIFOs. */
+    /* GHWCFG1..GHWCFG4:
+     *   0x44 GHWCFG1: 2-bit direction per endpoint
+     *   0x48 GHWCFG2: 9 device endpoints, internal DMA
+     *   0x4c GHWCFG3: 0x0820 FIFO words, 10-bit PktCnt (bits 6:4 = 6 -> 1023),
+     *                 19-bit XferSize (bits 3:0 = 8 -> 524287 B). Leaving bits
+     *                 6:0 zero capped DMA transfers at 2016 B (not a 512 B
+     *                 multiple), terminating multi-block transfers early. */
     d.core[0x44 / 4] = 0x01f501ebu;
     d.core[0x48 / 4] = 0x00002010u;
-    d.core[0x4c / 4] = 0x08200000u;
+    d.core[0x4c / 4] = 0x08200068u;
     /* GHWCFG4 bit 25 says this core has dedicated transmit FIFOs, and bits
      * 29:26 say how many. The five endpoint/interface results above are words;
      * this one is a count, and a count of zero is a core that cannot exist: the
@@ -591,7 +686,7 @@ void dwc2_reset(void)
     d.core[R_GRXFSIZ / 4] = 0x00000200;      /* 512 words of receive FIFO */
     d.core[R_GNPTXFSIZ / 4] = 0x02000200;
     d.core[R_DCFG / 4] = 0x00000004;         /* 64-byte control packets */
-    d.core[R_DCTL / 4] = 0x00000001;         /* soft-disconnected */
+    d.core[R_DCTL / 4] = 0x00000002u;        /* soft-disconnected */
     d.core[R_GRSTCTL / 4] = 0x80000000u;     /* AHB idle */
 }
 
@@ -644,11 +739,13 @@ static int dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
     uint32_t tsiz, pkts, sups, at;
 
     ep &= 0x7fu;
-    if (!dma_enabled() || ep >= DWC2_EP_MAX || !d.oep[ep][EPI_DMA]) {
+    /* Zero-length OUT transfers (such as a control IN status stage) move no
+     * bytes to guest memory, so DOEPDMA may legally be 0 when len == 0. */
+    if (!dma_enabled() || ep >= DWC2_EP_MAX || (len && !d.oep[ep][EPI_DMA])) {
         /* Which of the three the core was missing, when a packet that should
          * have landed in guest memory did not: the master callback, the
          * guest's DMA enable bit, or the buffer address it never programmed. */
-        if (getenv("VPOD_USB_XFER_TRACE"))
+        if (xfer_trace())
             fprintf(stderr, "xfer: ep%u refused: master %d, GAHBCFG 0x%08x, DOEPDMA 0x%08x\n",
                     (unsigned)ep, dma_op != NULL, d.core[R_GAHBCFG / 4],
                     ep < DWC2_EP_MAX ? d.oep[ep][EPI_DMA] : 0u);
@@ -731,7 +828,7 @@ static int dma_take_out(uint8_t ep, uint8_t psts, const uint8_t *data,
      * shut, so after the command block it neither asked for the next packet nor
      * answered on the IN endpoint (measured: no write to DIEPTSIZ1/DIEPDMA1 at
      * all in a 900 M run, and `rd 0xb50 = 0x20000000` with EPENA already 0). */
-    if (getenv("VPOD_USB_XFER_TRACE"))
+    if (xfer_trace())
         fprintf(stderr, "xfer: ep%u %s %u bytes -> 0x%08x\n", (unsigned)ep,
                 psts == PKTSTS_SETUP ? "setup" : "out", len, at);
     set_int(GINT_OEPINT);
@@ -813,6 +910,10 @@ static uint32_t gintsts_value(void)
         v |= GINT_RXFLVL;
     else
         v &= ~GINT_RXFLVL;
+    if (d.core[R_DCTL / 4] & DCTL_GONSTS)
+        v |= GINT_GOUTNAKEFF;
+    else
+        v &= ~GINT_GOUTNAKEFF;
     return v;
 }
 
@@ -927,7 +1028,8 @@ void dwc2_device_in(uint8_t ep, const uint8_t *buf, uint32_t len)
         return;
     if (len > sizeof d.tx[ep])
         len = sizeof d.tx[ep];
-    memcpy(d.tx[ep], buf, len);
+    if (len)
+        memcpy(d.tx[ep], buf, len);
     d.tx_len[ep] = len;
     d.stalled = 0;
     d.iep[ep][EPI_TSIZ] = len;                  /* DIEPTSIZ, as a driver would set it */
@@ -946,7 +1048,8 @@ int dwc2_device_take_out(uint8_t ep, uint8_t *buf, uint32_t cap, uint32_t *len)
     if (!pkt_pop(&p))
         return 0;
     *len = p->len < cap ? p->len : cap;
-    memcpy(buf, p->data, *len);
+    if (*len)
+        memcpy(buf, p->data, *len);
     d.rx_popped = 0;
     return 1;
 }
@@ -997,7 +1100,7 @@ void dwc2_host_connect(int on)
     else
         d.core[R_GOTGCTL / 4] &= ~0x00080000u;
     if (on) {
-        d.core[R_DCTL / 4] &= ~1u;
+        d.core[R_DCTL / 4] &= ~2u;
         set_int(GINT_ENUMDNE);
     }
 }
@@ -1260,12 +1363,14 @@ uint32_t dwc2_bridge_out_put(unsigned ep, const uint8_t *data, uint32_t len,
     uint32_t tsiz, room, n, pkts, mps, used;
 
     *done = 0;
-    if (ep >= DWC2_EP_MAX || !dma_enabled() || !d.oep[ep][EPI_DMA] ||
+    if (ep >= DWC2_EP_MAX || !dma_enabled() ||
         !(d.oep[ep][EPI_CTL] & EPCTL_EPENA))
         return 0;
     tsiz = d.oep[ep][EPI_TSIZ];
     room = tsiz & xfer_mask(ep);
     n = len < room ? len : room;
+    if (n && !d.oep[ep][EPI_DMA])
+        return 0;
     /* After what earlier parts of the same transfer already wrote: the core's
      * DMA moves on through the buffer as packets land. */
     if (n)

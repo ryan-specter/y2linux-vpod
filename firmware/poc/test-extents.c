@@ -118,6 +118,10 @@ int main(void)
           "the store received the write at its own offset 0");
     check(read_file_sector(fw, 2, got) == 0 && got[0] == 0x5A,
           "the store received the last covered sector");
+    fill_from_disk(disk, 62, 4, buf);
+    disk_extent_apply_read(62, 4, buf);
+    check(buf[1 * SECTOR] == 0x5A && buf[3 * SECTOR] == 0x5A,
+          "the RAM copy of the store answers the mirrored write");
 
     /* Reload replaces the table: the previous map's sectors revert to the
      * drive and the missing store is skipped instead of aborting the load. */

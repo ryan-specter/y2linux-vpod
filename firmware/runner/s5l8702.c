@@ -325,7 +325,7 @@ static struct {
     uint32_t composed_frgo;      /* lcd_frgo_count at the last real compose */
     int      disp_dirty;         /* a DISP register changed since the last compose */
     uint64_t disp_write_us;      /* guest timestamp of the most recent DISP write */
-    uint64_t white_hold_start_us; /* start time of transient all-white backplane hold */
+    uint64_t blank_hold_start_us; /* start time of transient blank backplane hold */
 
     /* PL080 DMAC0/1 (8 channels each) + I2S0 (0x3CA00000) */
     struct pl080_ch dmac[2][8];
@@ -1085,15 +1085,14 @@ static uint32_t pmu_adc_sample(unsigned ch) {
     return adc > 1023u ? 1023u : adc;
 }
 
-/* Refresh MBCS2/MBCS3 (0x4c/0x4d) from battery state, prioritizing FM Radio
- * Remote 30-pin accessory presentation over the exclusive Charged lock when a
- * 3.5mm jack is connected without an active USB host session. */
+/* Refresh MBCS2/MBCS3 (0x4c/0x4d) from battery state. A full cell on
+ * external power must always report BAT_FULL, with a 3.5mm plug or not, so
+ * the guest can show Charged like a real iPod. */
 static void pmu_refresh_mbcs23(void) {
     int external = pmu_charge_power();
     int full = s5l.batt_pct >= 100 || s5l.batt_state == 'f';
-    int suppress_charged = dock_jack() && !usb_bridge_vbus();
-    s5l.pmu[0x4c] = (uint8_t)((external && full && !suppress_charged) ? 0x2au : 0x00u);
-    s5l.pmu[0x4d] = (uint8_t)((external && full && !suppress_charged) ? 0x60u : 0x40u);
+    s5l.pmu[0x4c] = (uint8_t)((external && full) ? 0x2au : 0x00u);
+    s5l.pmu[0x4d] = (uint8_t)((external && full) ? 0x60u : 0x40u);
 }
 
 /* Refresh PCF50635 battery ADC (0x55..0x57) and charger status (0x4b) from batt_pct/state. */
@@ -1119,55 +1118,172 @@ static void pmu_update_battery(void) {
     pmu_cable_edge();
 }
 
-/* In-RAM write overlay used when the Classic disk image is on a read-only
- * filesystem or DISK_WRITE is unset, so ATA writes read back consistently
- * during the session instead of falling back to another disk partition. */
-#define RO_OV_SLOTS 2048u
-static struct {
-    int warned;
-    uint32_t count;
-    uint64_t lba[RO_OV_SLOTS];
-    uint8_t  sec[RO_OV_SLOTS][512];
-} ro_ov;
+/* In-RAM write-back overlay for the Classic disk. Guest writes land in a
+ * sector hash table in RAM, reads are answered from it, and dirty sectors are
+ * mirrored to their backing store (the view's extents or the disk image)
+ * while the guest runs and in full before reset, sleep or power off. A sector
+ * whose backing store is read-only stays in RAM and is logged once. The
+ * 128 MiB cap holds the whole ~96 MB firmware image in the Y2's 1 GB RAM.
+ * DISK_RO_OVERLAY keeps the read-only test overlay: cached, never mirrored. */
+#define RO_OV_BUCKETS 8192u
+#define RO_OV_MAX_SECTORS 262144u
+
+struct ro_ov_ent {
+    uint64_t lba;
+    struct ro_ov_ent *hnext;
+    struct ro_ov_ent *dprev, *dnext;
+    uint8_t sec[512];
+    uint8_t dirty;
+    uint8_t tries;
+};
+
+static struct ro_ov_ent *ro_ov_bucket[RO_OV_BUCKETS];
+static struct ro_ov_ent *ro_ov_dirty_head, *ro_ov_dirty_tail;
+static uint32_t ro_ov_count;
+static uint32_t ro_ov_unbacked;
+
+static uint32_t ro_ov_hash(uint64_t lba) {
+    lba ^= lba >> 33;
+    lba *= 0xff51afd7ed558ccdULL;
+    lba ^= lba >> 33;
+    return (uint32_t)lba & (RO_OV_BUCKETS - 1u);
+}
+
+static struct ro_ov_ent *ro_ov_find(uint64_t lba) {
+    for (struct ro_ov_ent *e = ro_ov_bucket[ro_ov_hash(lba)]; e; e = e->hnext)
+        if (e->lba == lba) return e;
+    return NULL;
+}
+
+static void ro_ov_dirty_unlink(struct ro_ov_ent *e) {
+    if (e->dprev) e->dprev->dnext = e->dnext; else ro_ov_dirty_head = e->dnext;
+    if (e->dnext) e->dnext->dprev = e->dprev; else ro_ov_dirty_tail = e->dprev;
+    e->dprev = e->dnext = NULL;
+}
+
+static void ro_ov_dirty_link(struct ro_ov_ent *e) {
+    e->dprev = ro_ov_dirty_tail;
+    e->dnext = NULL;
+    if (ro_ov_dirty_tail) ro_ov_dirty_tail->dnext = e; else ro_ov_dirty_head = e;
+    ro_ov_dirty_tail = e;
+}
+
+/* Mirror one dirty sector. A store that refuses a write is retried twice,
+ * then kept in RAM with one log line so a read-only map cannot spin. */
+static int ro_ov_flush_one(struct ro_ov_ent *e) {
+    if (!e->dirty) return 0;
+    if (mach_disk_write(e->lba, 1, e->sec) == 0) {
+        e->dirty = 0;
+        e->tries = 0;
+        return 0;
+    }
+    if (++e->tries < 3) return -1;
+    e->dirty = 0;
+    e->tries = 0;
+    if (ro_ov_unbacked++ < 8)
+        fprintf(stderr, "s5l8702: sector %llu has no writable backing store; kept in RAM\n",
+                (unsigned long long)e->lba);
+    else if (ro_ov_unbacked == 9)
+        fprintf(stderr, "s5l8702: more sectors have no writable backing store; further lines suppressed\n");
+    return 0;
+}
+
+static void ro_ov_flush_all(void) {
+    while (ro_ov_dirty_head) {
+        struct ro_ov_ent *e = ro_ov_dirty_head;
+        ro_ov_dirty_unlink(e);
+        if (ro_ov_flush_one(e) != 0)
+            ro_ov_dirty_link(e);
+    }
+}
+
+/* Mirror a bounded batch while the guest runs, so USB syncs and settings do
+ * not block the guest on flash writes and still reach storage promptly. */
+static void ro_ov_flush_step(void) {
+    if (!ro_ov_dirty_head) return;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t start = (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+    for (unsigned done = 0; ro_ov_dirty_head && done < 256; done++) {
+        struct ro_ov_ent *e = ro_ov_dirty_head;
+        ro_ov_dirty_unlink(e);
+        if (ro_ov_flush_one(e) != 0)
+            ro_ov_dirty_link(e);
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        uint64_t now = (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+        if (now - start >= 2000ULL) break;
+    }
+}
+
+static void ro_ov_clear(void) {
+    for (uint32_t b = 0; b < RO_OV_BUCKETS; b++) {
+        struct ro_ov_ent *e = ro_ov_bucket[b];
+        while (e) {
+            struct ro_ov_ent *next = e->hnext;
+            free(e);
+            e = next;
+        }
+        ro_ov_bucket[b] = NULL;
+    }
+    ro_ov_dirty_head = ro_ov_dirty_tail = NULL;
+    ro_ov_count = 0;
+}
 
 static void ro_ov_reset(void) {
-    ro_ov.warned = 0;
-    ro_ov.count = 0;
+    ro_ov_flush_all();
+    ro_ov_clear();
+    ro_ov_unbacked = 0;
 }
 
-static int ro_ov_find(uint64_t lba) {
-    for (uint32_t i = 0; i < ro_ov.count; i++) {
-        if (ro_ov.lba[i] == lba)
-            return (int)i;
+/* Flush every dirty sector now (guest sleep, reboot, power off, shutdown). */
+void s5l8702_disk_flush(void) {
+    ro_ov_flush_all();
+}
+
+static void ro_ov_put(uint64_t lba, uint32_t n, const uint8_t *buf, int dirty) {
+    if (ro_ov_count + n > RO_OV_MAX_SECTORS) {
+        ro_ov_flush_all();
+        ro_ov_clear();
+        fprintf(stderr, "s5l8702: in-RAM ATA cache reached %u sectors; flushed and cleared\n",
+                RO_OV_MAX_SECTORS);
     }
-    return -1;
-}
-
-static void ro_ov_store_sectors(uint64_t lba, uint32_t n, const uint8_t *buf) {
     for (uint32_t i = 0; i < n; i++) {
-        int slot = ro_ov_find(lba + i);
-        if (slot < 0) {
-            if (ro_ov.count >= RO_OV_SLOTS) {
-                if (!ro_ov.warned) {
-                    ro_ov.warned = 1;
-                    fprintf(stderr, "s5l8702: in-RAM ATA write overlay full (%u sectors)\n",
-                            RO_OV_SLOTS);
-                }
+        struct ro_ov_ent *e = ro_ov_find(lba + i);
+        if (!e) {
+            e = malloc(sizeof *e);
+            if (!e) {
+                fprintf(stderr, "s5l8702: in-RAM ATA cache out of memory\n");
                 return;
             }
-            slot = (int)ro_ov.count++;
-            ro_ov.lba[slot] = lba + i;
+            e->lba = lba + i;
+            e->dirty = 0;
+            e->tries = 0;
+            e->dprev = e->dnext = NULL;
+            uint32_t h = ro_ov_hash(e->lba);
+            e->hnext = ro_ov_bucket[h];
+            ro_ov_bucket[h] = e;
+            ro_ov_count++;
         }
-        memcpy(ro_ov.sec[slot], buf + (size_t)i * 512u, 512u);
+        memcpy(e->sec, buf + (size_t)i * 512u, 512u);
+        if (dirty) {
+            e->tries = 0;
+            if (!e->dirty) {
+                e->dirty = 1;
+                ro_ov_dirty_link(e);
+            }
+        } else if (e->dirty) {
+            ro_ov_dirty_unlink(e);
+            e->dirty = 0;
+        }
     }
 }
 
 static void ro_ov_apply(uint64_t lba, uint32_t n, uint8_t *buf) {
-    if (ro_ov.count == 0u) return;
+    if (ro_ov_count == 0u) return;
     for (uint32_t i = 0; i < n; i++) {
-        int slot = ro_ov_find(lba + i);
-        if (slot >= 0)
-            memcpy(buf + (size_t)i * 512u, ro_ov.sec[slot], 512u);
+        struct ro_ov_ent *e = ro_ov_find(lba + i);
+        if (e)
+            memcpy(buf + (size_t)i * 512u, e->sec, 512u);
     }
 }
 
@@ -2326,18 +2442,28 @@ int s5l8702_video_write_rgb565(const uint8_t *rgb, int width, int height) {
     return 1;
 }
 
-/* Return 1 if fb_bytes[] (PANEL_W * PANEL_H little-endian RGB565 pixels) is
- * >= 99% pure white (0xFFFF), indicating a freshly-cleared placeholder
- * backplane before UI widgets or artwork are painted. Breaks out immediately
- * on normal UI screens. */
-static int disp_is_blank_white(const uint8_t *fb_bytes) {
-    uint32_t non_white = 0;
+/* Return 1 when nearly every pixel matches the first pixel's colour. A freshly
+ * cleared placeholder backplane is one uniform colour: white, grey or black.
+ * Comparing against the first pixel keeps this cheap and catches the grey
+ * right-hand pane as well as the pure white one. Breaks out immediately on a
+ * normal UI screen, which has text, icons or artwork. */
+static int disp_is_blank_frame(const uint8_t *fb_bytes) {
+    uint16_t first;
+    uint32_t different = 0;
     const uint32_t limit = (PANEL_W * PANEL_H) / 100u; /* 768 px = 1% */
-    for (uint32_t i = 0; i < PANEL_W * PANEL_H; i++) {
+    memcpy(&first, fb_bytes, 2u);
+    uint32_t r0 = (first >> 11) & 0x1fu, g0 = (first >> 5) & 0x3fu, b0 = first & 0x1fu;
+    /* Only white, grey and black are placeholder clears. In RGB565 grey has
+     * r == b and g about twice r; a coloured background is a real screen. */
+    if (r0 != b0 || (g0 > 2u * r0 ? g0 - 2u * r0 : 2u * r0 - g0) > 4u) return 0;
+    for (uint32_t i = 1; i < PANEL_W * PANEL_H; i++) {
         uint16_t px;
         memcpy(&px, fb_bytes + (size_t)i * 2u, 2u);
-        if (px != 0xffffu) {
-            if (++non_white > limit) return 0;
+        uint32_t r = (px >> 11) & 0x1fu, g = (px >> 5) & 0x3fu, b = px & 0x1fu;
+        if ((r > r0 ? r - r0 : r0 - r) > 2u ||
+            (g > g0 ? g - g0 : g0 - g) > 4u ||
+            (b > b0 ? b - b0 : b0 - b) > 2u) {
+            if (++different > limit) return 0;
         }
     }
     return 1;
@@ -2351,6 +2477,7 @@ static int disp_is_blank_white(const uint8_t *fb_bytes) {
  * snapshots DRAM immediately and clears composed_frgo so periodic frame_poll
  * never re-samples a half-overwritten next frame. */
 static void disp_compose(uint64_t now_us, int from_frgo) {
+    (void)from_frgo;             /* blank frames are held on both paths */
     s5l.last_compose_us = now_us;
     s5l.disp_dirty = 0;
 
@@ -2379,7 +2506,7 @@ static void disp_compose(uint64_t now_us, int from_frgo) {
         }
     }
     if (!any_valid) {
-        s5l.white_hold_start_us = 0;
+        s5l.blank_hold_start_us = 0;
         s5l.composed_frgo = s5l.lcd_frgo_count;   /* nothing to draw */
         return;
     }
@@ -2531,22 +2658,24 @@ static void disp_compose(uint64_t now_us, int from_frgo) {
     }
 
     if (memcmp(s5l.fb, cand_bytes, sizeof composed) != 0) {
-        /* Prevent transient mid-clear all-white placeholder backplane pop-in
-         * during non-FRGO screen transitions: hold the previous clean frame for
-         * up to 120 ms while the guest finishes painting into its buffer. */
-        if (!from_frgo && s5l.presents > 0 && disp_is_blank_white(cand_bytes)) {
-            if (s5l.white_hold_start_us == 0ull)
-                s5l.white_hold_start_us = now_us;
-            if (now_us - s5l.white_hold_start_us < 120000ull) {
+        /* A cleared white, grey or black backplane is the guest's placeholder,
+         * not a finished screen. Hold the previous clean frame for a short
+         * transition window so it never reaches the panel; FRGO transitions
+         * clear the buffer the same way and must be held too. A persistent
+         * blank screen (video, display off) is shown after the window. */
+        if (s5l.presents > 0 && disp_is_blank_frame(cand_bytes)) {
+            if (s5l.blank_hold_start_us == 0ull)
+                s5l.blank_hold_start_us = now_us;
+            if (now_us - s5l.blank_hold_start_us < 500000ull) {
                 s5l.composed_frgo = s5l.lcd_frgo_count;
                 return;
             }
         }
-        s5l.white_hold_start_us = 0ull;
+        s5l.blank_hold_start_us = 0ull;
         memcpy(s5l.fb, cand_bytes, sizeof composed);
         s5l.fb_dirty = 1;
     } else {
-        s5l.white_hold_start_us = 0ull;
+        s5l.blank_hold_start_us = 0ull;
     }
     s5l.composed_frgo = s5l.lcd_frgo_count;
 }
@@ -2983,7 +3112,7 @@ void s5l8702_frame_poll(uint64_t now_us) {
     int disp_settling = s5l.disp_dirty && (now_us >= s5l.disp_write_us) &&
                         (now_us - s5l.disp_write_us < 1000ull);
     int redraw = s5l.disp_dirty || s5l.lcd_frgo_count != s5l.composed_frgo ||
-                 s5l.white_hold_start_us != 0ull;
+                 s5l.blank_hold_start_us != 0ull;
     if (!disp_settling && (redraw || now_us - s5l.last_compose_us >= 16000ull) &&
         now_us - s5l.last_present_us >= 15500ull &&
         now_us - s5l.last_compose_us >= 15500ull) {
@@ -2997,6 +3126,7 @@ void s5l8702_frame_poll(uint64_t now_us) {
         g_frame_presented = 1;
         mach_key_log_present();
     }
+    ro_ov_flush_step();
     frameout_poll();
     usb_host_poll();
 }
@@ -3400,20 +3530,30 @@ static void wheel_sync_buttons(void) {
     if (s5l.wheel_touching) return;   /* deferred to the lift; keeps the detent clean */
     if (wheel_unread() >= 15) return; /* the poll retries when there is room */
     uint32_t prev = s5l.wheel_btns;
+    uint64_t host_now = wheel_host_us();
     s5l.wheel_btns = merged;
     wheel_drop_stale_lifts();
     wheel_emit(wheel_btn_pkt_val());
+    /* A hold button must stay down MIN_WHEEL_PRESS_US from the moment the
+     * guest actually gets the press, not from when the key arrived while the
+     * FIFO was full. */
+    if ((merged & ~prev) & ~0x100u)
+        s5l.wheel_release_at = host_now + MIN_WHEEL_PRESS_US;
     /* Start the 250 ms hold when the press reaches the queue, not when the
      * key arrived: with a full FIFO the old deadline expired before the
      * press was ever sent and the click was lost. */
     if (s5l.wheel_click_pending && (merged & 0x100u) && !(prev & 0x100u))
-        s5l.wheel_click_until = wheel_host_us() + 250000ull;
+        s5l.wheel_click_until = host_now + 250000ull;
 }
 
 static void wheel_try_release(uint64_t now) {
-    if (!s5l.wheel_release_wait || now < s5l.wheel_release_at) return;
-    s5l.wheel_held &= ~s5l.wheel_release_wait;
-    s5l.wheel_release_wait = 0;
+    /* Release only bits the guest has actually received. A press that waited
+     * in a full FIFO keeps its held bit until it is sent, so a quick press
+     * and release never disappears. */
+    uint32_t sent = s5l.wheel_release_wait & s5l.wheel_btns;
+    if (!sent || now < s5l.wheel_release_at) return;
+    s5l.wheel_held &= ~sent;
+    s5l.wheel_release_wait &= ~sent;
     wheel_sync_buttons();
 }
 
@@ -4397,8 +4537,14 @@ static void s5l_ata_write(uint64_t lba, uint32_t n, const uint8_t *buf) {
 
     ata_trace("write", lba, n);
     const uint8_t *out = rb_root_write(lba, n, buf, &copy);
-    if (getenv("DISK_RO_OVERLAY") || mach_disk_write(lba, n, out) < 0)
-        ro_ov_store_sectors(lba, n, out);
+    if (getenv("DISK_RO_OVERLAY"))
+        ro_ov_put(lba, n, out, 0);
+    else if (getenv("PODIUM_DISK_VIEW"))
+        ro_ov_put(lba, n, out, 1);     /* write-back: mirrored by the flush */
+    else {
+        mach_disk_write(lba, n, out);
+        ro_ov_put(lba, n, out, 0);
+    }
     free(copy);
 }
 

@@ -235,8 +235,8 @@ void wifi_model_init(struct wifi_model *m)
 
 static void query_state_and_saved(struct wifi_model *m)
 {
-    char state_reply[512];
-    char saved_reply[2048];
+    static char state_reply[512];
+    static char saved_reply[2048];
     int res;
 
     m->loaded = 1;
@@ -266,7 +266,7 @@ void wifi_model_refresh(struct wifi_model *m)
 
 void wifi_model_scan(struct wifi_model *m)
 {
-    char scan_reply[4096];
+    static char scan_reply[4096];
     int res;
 
     m->notice[0] = 0;

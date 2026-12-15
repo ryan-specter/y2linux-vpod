@@ -76,7 +76,17 @@ MSC_BIN=${PODIUM_MSC_BIN:-/usr/bin/podium-msc}
 MSC_STATE=${PODIUM_MSC_STATE:-/run/podium-msc}
 CHECKPOINT_FILE=${PODIUM_CHECKPOINT_FILE:-/data/podium/checkpoint.xml}
 GUEST_IDENTITY_FILE=${PODIUM_GUEST_IDENTITY_FILE:-/data/podium/guest/identity}
-SD_DEV=${PODIUM_SD_DEV:-/dev/mmcblk1p1}
+if [ -n "${PODIUM_SD_DEV:-}" ]; then
+    SD_DEV=$PODIUM_SD_DEV
+else
+    SD_DEV=/dev/mmcblk1p1
+    for _sd_d in /sys/block/mmcblk*; do
+        [ -r "$_sd_d/device/type" ] || continue
+        [ "$(cat "$_sd_d/device/type" 2>/dev/null)" = "SD" ] || continue
+        SD_DEV="/dev/${_sd_d##*/}p1"
+        break
+    done
+fi
 SD_MNT=${PODIUM_SD_MNT:-/media/sd}
 SD_STATE=/run/podium-usb.sdmount
 SINGLE_LUN_FLAG=${PODIUM_SINGLE_LUN_FILE:-/data/podium/usb-single-lun}
@@ -275,6 +285,11 @@ start_msc() {
     vendor=${MSC_VENDOR:-Linux   }
     product=${MSC_PRODUCT:-vPod Disk       }
     serial=${MSC_SERIAL:-}
+    # The debug identity changes only what the host reads. The disk's SysInfo,
+    # the checkpoint and the model stay the real unit's, so a sync host's
+    # library metadata is not rewritten.
+    dbg=$(cat /data/podium/flags/manual/debug_serial 2>/dev/null | tr -d ' \t\r\n')
+    [ -n "$dbg" ] && { guid=$dbg; serial=$dbg; }
     # Only the retail software has an Apple checkpoint/SysInfo record; a
     # Rockbox disk must not carry one.
     if [ -n "${MSC_CHECKPOINT:-}" ]; then
@@ -567,7 +582,14 @@ firewire_guid() {
     fi
     f=$GUID_FILE
     if [ ! -s "$f" ]; then
-        id=$(cat /sys/block/mmcblk0/device/cid 2>/dev/null || cat /proc/sys/kernel/random/boot_id 2>/dev/null || uname -n)
+        id=""
+        for _mm_d in /sys/block/mmcblk*; do
+            [ -r "$_mm_d/device/type" ] || continue
+            [ "$(cat "$_mm_d/device/type" 2>/dev/null)" = "MMC" ] || continue
+            id=$(cat "$_mm_d/device/cid" 2>/dev/null || :)
+            break
+        done
+        [ -n "$id" ] || id=$(cat /sys/block/mmcblk0/device/cid 2>/dev/null || cat /proc/sys/kernel/random/boot_id 2>/dev/null || uname -n)
         g=$(printf '000A27%s\n' "$(printf '%s' "$id" | hash256_hex | cut -c1-10 | tr a-f A-F)")
         if mkdir -p "${f%/*}" 2>/dev/null && printf '%s\n' "$g" > "$f" 2>/dev/null; then
             cat "$f"
@@ -923,6 +945,8 @@ ipod_identity() {
     echo "Apple Inc." > "$STRINGS/manufacturer"
     echo "iPod" > "$STRINGS/product"
     guid=$(firewire_guid | tr -d '\r\n')
+    dbg=$(cat /data/podium/flags/manual/debug_serial 2>/dev/null | tr -d ' \t\r\n')
+    [ -n "$dbg" ] && guid=$dbg
     printf '%s\n' "$guid" > "$STRINGS/serialnumber"
     got=$(cat "$STRINGS/serialnumber" 2>/dev/null | tr -d '\r\n')
     if [ "$got" != "$guid" ]; then

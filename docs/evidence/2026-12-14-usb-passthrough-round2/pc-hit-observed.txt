@@ -1,0 +1,27 @@
+# Live PC-watch excerpt, captured from /data/podium/run/runner.log
+# on the Y2 during the Mac's TEST UNIT READY burst. The runner truncates this
+# log on the next start, so this is the saved excerpt from that live run.
+# Watch: 0x0815dcec request, 0x081d8258 yield, 0x0815dc3c pending,
+# 0x080f1c78 readiness, 0x0815dbc8 ownership; release/grant addresses
+# 0x081dc004, 0x0815dc58 and 0x0815dc00 are absent from the burst.
+
+pc hit: 0815dcec entry 1 r0=08a7e8f8 r1=0bef4198 r2=08a2d1e0 r3=00000000 lr=08156614 r4=0bef59c8 r5=00000000 r8=8888881e r11=00000000 rec=8888881e
+pc hit: 0815dcec fetched insn=e92d4070, r0=08a7e8f8 r1=0bef4198 r2=08a2d1e0 r3=00000000 lr=08156614 sp=0beea918
+pc hit: 081d8258 entry 1 r0=08a7e920 r1=081d8258 r2=0bef40e8 r3=0bef4198 lr=0815dda0
+pc hit: 0815dc3c entry 1 r0=08a7e8f8 r1=0bef4198 r2=00000000 r3=0bef4109 lr=0815dde0
+pc hit: 080f1c78 entry 1 r0=0beea8a8 r1=0bef4190 r2=00000000 r3=00000000 lr=080f131c
+pc hit: 0815dbc8 entry 1 r0=08a7e8f8 r1=0bef4198 r2=00000000 r3=00000000 lr=080f1ca0
+pc hit: 0815dbc8 entry 2 r0=08a7e8f8 r1=0bef4198 r2=00000002 r3=00000401 lr=080f1d28
+pc hit: 080f1c78 entry 2 r0=0beea8a8 r1=0bef4190 r2=00000000 r3=00000000 lr=080f131c
+pc hit: 0815dbc8 entry 3 r0=08a7e8f8 r1=0bef4198 r2=00000000 r3=00000000 lr=080f1ca0
+pc hit: 0815dbc8 entry 4 r0=08a7e8f8 r1=0bef4198 r2=00000002 r3=00000401 lr=080f1d28
+pc hit: 080f1c78 entry 3 r0=0beea8a8 r1=0bef4190 r2=00000000 r3=00000000 lr=080f131c
+pc hit: 0815dbc8 entry 5 r0=08a7e8f8 r1=0bef4198 r2=00000000 r3=00000000 lr=080f1ca0
+pc hit: 0815dbc8 entry 6 r0=08a7e8f8 r1=0bef4198 r2=00000002 r3=00000401 lr=080f1d28
+pc hit: 080f1c78 entry 4 r0=0beea8a8 r1=0bef4190 r2=00000000 r3=00000000 lr=080f131c
+pc hit: 0815dbc8 entry 7 r0=08a7e8f8 r1=0bef4198 r2=00000000 r3=00000000 lr=080f1ca0
+pc hit: 0815dbc8 entry 8 r0=08a7e8f8 r1=0bef4198 r2=00000002 r3=00000401 lr=080f1d28
+pc hit: 080f1c78 entry 5 r0=0beea8a8 r1=0bef4190 r2=00000000 r3=00000000 lr=080f131c
+pc hit: 080f1c78 entry 6 r0=0beea8a8 r1=0bef4190 r2=00000000 r3=00000000 lr=080f131c
+pc hit: 080f1c78 entry 7 r0=0beea8a8 r1=0bef4190 r2=00000000 r3=00000000 lr=080f131c
+pc hit: 080f1c78 entry 8 r0=0beea8a8 r1=0bef4190 r2=00000000 r3=00000000 lr=080f131c

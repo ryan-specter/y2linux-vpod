@@ -211,7 +211,10 @@ LINUX_DISK=/data/podium/usb-linux-disk
 USB_NETWORK=/data/podium/flags/manual/usb_network
 
 BRIDGE_LOG=/data/podium/logs/usb-bridge.log
-VBUS=/sys/class/power_supply/y2-usb-presence/online
+# The kernel's power supplies. The directory and the presence file are
+# overridable so the cable decision can be tested without a player.
+POWER_SUPPLY=${PODIUM_POWER_SUPPLY_DIR:-/sys/class/power_supply}
+VBUS=${PODIUM_VBUS_FILE:-$POWER_SUPPLY/y2-usb-presence/online}
 # >>> guest-frames
 # The runtime's status log carries a "presents N" counter: the frames the
 # guest has drawn. It is how this daemon tells "the guest is running and its
@@ -324,17 +327,28 @@ bridge_up() { since_enter | grep -q "the guest's driver runs: on the bus"; }
 # for a kernel without the other supplies.
 vbus() {
     vbus_seen=0
-    for f in /sys/class/power_supply/*/online; do
-        case "$f" in */y2-usb-presence/online) continue ;; esac
+    for f in "$POWER_SUPPLY"/*/online; do
+        case "$f" in "$VBUS"|*/y2-usb-presence/online) continue ;; esac
         [ -r "$f" ] || continue
         vbus_seen=1
         [ "$(cat "$f" 2>/dev/null)" = 1 ] && return 0
     done
+    # A zero on another supply does not prove the cable is out. On the Y2,
+    # y2-usb-input/online reads 0 while y2-usb-presence/online reads 1, and
+    # the old early return here kept the guest off the port. The presence
+    # value is the USB witness; a discharging battery still overrides a
+    # presence bit that a paused daemon left at 1 after an unplug.
+    if [ "$(cat "$VBUS" 2>/dev/null)" = 1 ]; then
+        case "$(cat "$POWER_SUPPLY/BAT0/status" 2>/dev/null)" in
+        Discharging) return 1 ;;
+        *) return 0 ;;
+        esac
+    fi
     [ "$vbus_seen" = 1 ] && return 1
     # The platform's value is the only witness left, and it is the one a
     # paused daemon can leave at 1 after an unplug. The battery's own status
     # still updates: a discharging battery means the cable is out.
-    case "$(cat /sys/class/power_supply/BAT0/status 2>/dev/null)" in
+    case "$(cat "$POWER_SUPPLY/BAT0/status" 2>/dev/null)" in
     Discharging)
         [ "$(cat "$VBUS" 2>/dev/null)" = 1 ] && return 1
         ;;
@@ -756,6 +770,7 @@ guest_session() {
     session_seen_frames=0
     waited=0; answered=0; kept=0
     left=0
+    replugged=0
     # The guest owns the port until it exits or the owner hands it to Linux
     # on purpose (`want_guest_bridge` goes false then). The bridge's own
     # request disappearing is NOT the end of the session: on a real dock that
@@ -846,9 +861,24 @@ guest_session() {
         # flicker the guest experience must not have. The owner can hand the
         # drive to Linux deliberately from the Quick Menu; nothing does it
         # behind their back.
-        if [ "${resets:-0}" -ge 4 ] && since_enter | grep -q "SCSI CSW status"; then
+        if [ "${resets:-0}" -ge 4 ] && since_enter | grep -q "sense key 2 asc 04 ascq 01"; then
             [ "$kept" = 1 ] || log "the guest's USB refused the computer's disk commands; the guest keeps the port until it exits"
             kept=1
+            # One re-announcement, not a loop: the guest has now had time to
+            # finish the disk hand-over that its first TEST UNIT READY burst
+            # started. Recreating the bridge request disconnects and reconnects
+            # the guest's USB; the next probe sees the media already granted.
+            # Gate on the exact 2/04/01 sense, not any failed command, so a
+            # mounted volume that answers one unsupported command is untouched.
+            # The guest keeps running and the panel keeps its own screen.
+            if [ "$replugged" = 0 ]; then
+                replugged=1
+                log "re-announcing the guest's USB after its disk hand-over"
+                rm -f "$BRIDGE"
+                sleep 2
+                [ -e "$BRIDGE" ] || : > "$BRIDGE"
+                left=0
+            fi
         fi
         if since_enter | grep -q "mass-storage interface cannot be served" ||
            since_enter | grep -qE "attr 0?2 .*failed"; then
@@ -987,6 +1017,15 @@ storage_policy() {
 last_mode=
 bridge_kept=0
 net_said=0         # "the guest's USB is on the network" was logged for this stretch
+# A guest killed before leave_guest() can leave its bridge request and a dead
+# claim behind. This copy has not started a guest yet, so such a claim is from
+# the previous session: drop the request and let Linux take the port again.
+if [ -e "$BRIDGE" ] && ! guest_running; then
+    st=$("$PORT" status 2>/dev/null || :)
+    case "$st" in
+    *stale-guest*) rm -f "$BRIDGE"; log "cleared a stale guest bridge ($st)";;
+    esac
+fi
 while :; do
     sleep "$POLL"
     # A deployment or a second S90conduit start retires this copy.

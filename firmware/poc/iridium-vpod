@@ -52,6 +52,14 @@ DEV=${IRIDIUM_VPOD_DEV:-}
 if [ -z "$DEV" ] && [ -x /usr/bin/podium-drive ]; then
     DEV=$(/usr/bin/podium-drive path 2>/dev/null || :)
 fi
+if [ -z "$DEV" ]; then
+    for _sd_d in /sys/block/mmcblk*; do
+        [ -r "$_sd_d/device/type" ] || continue
+        [ "$(cat "$_sd_d/device/type" 2>/dev/null)" = "SD" ] || continue
+        DEV="/dev/${_sd_d##*/}p2"
+        break
+    done
+fi
 DEV=${DEV:-/dev/mmcblk1p2}
 # The persistent copy is the one that survives a reboot; /usr/bin is a
 # convenience copy that an image update can replace with an older build.

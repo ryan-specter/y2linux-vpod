@@ -1,0 +1,38 @@
+  | | +-o iPod@01120000  <class IOUSBHostDevice, id 0x10000b94c, registered, matched, active, busy 0 (171 ms), retain 64>
+  | |     {
+  | |       "kUSBSerialNumberString" = "000A2700137F2820"
+  | |       "bDeviceClass" = 0
+  | |       "UsbLinkSpeed" = 480000000
+  | |       "bDeviceSubClass" = 0
+  | |       "iSerialNumber" = 3
+  | |       "UsbPowerSinkCapability" = 1000
+  | |       "kUSBResumeRecoveryTime" = 400
+  | |       "IOServiceDEXTEntitlements" = (("com.apple.developer.driverkit.transport.usb"))
+  | |       "iProduct" = 2
+  | |       "USB Serial Number" = "000A2700137F2820"
+  | |       "USB Vendor Name" = "Apple Inc."
+  | |       "USBSpeed" = 3
+  | |       "IOPowerManagement" = {"PowerOverrideOn"=Yes,"CapabilityFlags"=32768,"MaxPowerState"=2,"DevicePowerState"=2,"DriverPowerState"=0,"ChildrenPowerState"=2,"CurrentPowerState"=2}
+  | |       "bNumConfigurations" = 2
+  | |       "kUSBProductString" = "iPod"
+  | |       "kUSBConfigurationCurrentOverride" = 500
+  | |       "kUSBVendorString" = "Apple Inc."
+  | |       "USB Product Name" = "iPod"
+  | |       "iManufacturer" = 1
+  | |       "idVendor" = 1452
+  | |       "Device Speed" = 2
+  | |       "kUSBCurrentConfiguration" = 1
+  | |       "idProduct" = 4705
+  | |       "bcdDevice" = 1
+  | |       "UsbDeviceSignature" = <ac05611230303041323730303133374632383230000000080650010100010200030000>
+  | |       "sessionID" = 762093682968
+  | |       "USB Address" = 4
+  | |       "IOCFPlugInTypes" = {"9dc7b780-9ec0-11d4-a54f-000a27052861"="IOUSBHostFamily.kext/Contents/PlugIns/IOUSBLib.bundle"}
+  | |       "USBPortType" = 0
+  | |       "UsbPowerSinkAllocation" = 500
+  | |       "bDeviceProtocol" = 0
+  | |       "locationID" = 17956864
+  | |       "kUSBAddress" = 4
+  | |       "bcdUSB" = 512
+  | |       "bMaxPacketSize0" = 64
+  | |     }

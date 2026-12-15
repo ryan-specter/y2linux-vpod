@@ -38,4 +38,7 @@ void disk_extent_apply_read(uint64_t lba, uint32_t n, uint8_t *buf);
  * skipped once with a log line (the disk still has the bytes). */
 uint32_t disk_extent_write(uint64_t lba, uint32_t n, const uint8_t *buf);
 
+/* Flush the stores to their media (guest sleep, reboot, power off). */
+void disk_extent_sync(void);
+
 #endif

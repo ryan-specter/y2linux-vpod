@@ -50,6 +50,9 @@ enum radio_op {
     RADIO_OP_YTM_PLAYLIST = 25,
     RADIO_OP_YTM_DOWNLOAD = 26,
     RADIO_OP_YTM_SEARCH = 27,
+    /* Hands the wheel to Iridium's own Wi-Fi page (its password screen joins
+     * the network); the host answers as soon as the menu has started. */
+    RADIO_OP_WIFI_MENU = 28,
 };
 
 /* What a call returned: RADIO_ANSWERED and `reply` holds the lines, or one of
@@ -68,6 +71,11 @@ enum radio_status {
  * what tells the host how much room it has; a capacity under two bytes is
  * refused as RADIO_FAILED without a call. */
 int radio_call(enum radio_op op, const char *request, char *reply, uint32_t capacity);
+
+/* Asks the host to open its radio menu at `page` (0 top, 1 Bluetooth,
+ * 2 Wi-Fi) and returns once the menu is started. The menu draws and reads the
+ * wheel itself, so the guest keeps running underneath. */
+int radio_menu(uint32_t page);
 
 /* The words a menu shows for a failed call ("No radio control", "Radio
  * control failed", "Radio control timed out"), or NULL when it answered. */

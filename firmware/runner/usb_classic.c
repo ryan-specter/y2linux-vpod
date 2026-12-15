@@ -39,13 +39,36 @@ static struct {
     unsigned cbw_len;
     uint32_t tag;
     uint32_t data_len;
+    uint32_t sent;                  /* bytes transferred in the data stage */
+    uint32_t out_rem;               /* OUT data bytes still expected from host */
     int      dir_in;
     uint32_t lba, nleft;            /* blocks still to move */
     uint8_t  blk[4096];
     unsigned blk_len;
     uint8_t  status;                /* CSW status: 0 good, 1 failed */
+    int      need_zlp;              /* end short/failed exact-multiple IN stage */
     int      finished;
 } m;
+
+static int ejected;
+static uint8_t sense_key, sense_asc, sense_ascq;
+
+static void set_sense(uint8_t key, uint8_t asc, uint8_t ascq)
+{
+    sense_key = key;
+    sense_asc = asc;
+    sense_ascq = ascq;
+}
+
+/* Queue up to m.data_len bytes of an IN data reply so the device never babbles
+ * past dCBWDataTransferLength and CSW residue stays exact. */
+static void send_in_clamped(const uint8_t *buf, uint32_t actual)
+{
+    uint32_t n = actual < m.data_len ? actual : m.data_len;
+    if (n)
+        dwc2_device_in(EP_BULK_IN, buf, n);
+    m.sent = n;
+}
 
 /* Widen ASCII to a USB string descriptor: length, type, UTF-16LE text. */
 static void set_string(unsigned i, const char *s)
@@ -103,6 +126,7 @@ const char *usb_classic_manufacturer(void) { return "Apple Inc."; }
 const char *usb_classic_product(void) { return "iPod"; }
 uint32_t usb_classic_block_bytes(void) { return s5l8702_disk_block_bytes(); }
 uint32_t usb_classic_blocks(void) { return (uint32_t)s5l8702_disk_blocks(); }
+int usb_classic_ejected(void) { return ejected; }
 
 /* Answer a device request; anything the function does not implement stalls. */
 static void handle_setup(const uint8_t s[8])
@@ -141,6 +165,10 @@ static void handle_setup(const uint8_t s[8])
     case 9:                                          /* SET_CONFIGURATION */
         if (s[0] == 0x00) {
             configured = wValue != 0;
+            if (configured) {
+                ejected = 0;
+                set_sense(0, 0, 0);
+            }
             dwc2_host_set_configured(configured);
             memset(&m, 0, sizeof m);
             dwc2_device_status();
@@ -189,7 +217,7 @@ static void handle_setup(const uint8_t s[8])
         }
         break;
     case 0xfe: {                                     /* Get Max LUN */
-        uint8_t v = 1;                               /* one LUN, numbered 0 */
+        uint8_t v = 0;                               /* max LUN index 0 (one LUN) */
         if (s[0] == 0xa1) {
             dwc2_device_in(0, &v, 1);
             return;
@@ -218,23 +246,37 @@ static void command_step(void)
 
     if (m.cbw_len != 31)
         return;
-    if (!m.dir_in && m.nleft)
+    if (!m.dir_in && (m.nleft || m.out_rem))
         return;                                      /* write data still arriving */
     if (m.dir_in && m.nleft) {
         if (dwc2_device_in_pending(EP_BULK_IN))
             return;                                  /* host has not taken it */
         s5l8702_disk_read(m.lba++, 1, m.blk);
         dwc2_device_in(EP_BULK_IN, m.blk, bytes);
+        m.sent += bytes;
         m.nleft--;
+        if (!m.nleft && m.sent < m.data_len && (m.sent % DWC2_PKT_MAX) == 0)
+            m.need_zlp = 1;
         return;
     }
     if (dwc2_device_in_pending(EP_BULK_IN) || m.finished)
         return;
+    if (m.need_zlp) {
+        /* Let the host's next IN poll observe the zero-length short packet
+         * ending the data phase before queueing the CSW. */
+        m.need_zlp = 0;
+        return;
+    }
     {
+        uint32_t residue = m.data_len > m.sent ? m.data_len - m.sent : 0;
         uint8_t csw[13];
         memset(csw, 0, sizeof csw);
         csw[0] = 'U'; csw[1] = 'S'; csw[2] = 'B'; csw[3] = 'S';
         memcpy(csw + 4, &m.tag, 4);
+        csw[8]  = (uint8_t)residue;
+        csw[9]  = (uint8_t)(residue >> 8);
+        csw[10] = (uint8_t)(residue >> 16);
+        csw[11] = (uint8_t)(residue >> 24);
         csw[12] = m.status;
         m.finished = 1;
         m.cbw_len = 0;                               /* ready for the next CBW */
@@ -246,8 +288,7 @@ static void command_step(void)
 static void exec_cbw(void)
 {
     const uint8_t *cdb = m.cbw + 15;
-    uint32_t blocks = ((uint32_t)cdb[2] << 24) | ((uint32_t)cdb[3] << 16) |
-                      ((uint32_t)cdb[4] << 8) | cdb[5];
+    uint32_t blocks = ((uint32_t)cdb[7] << 8) | cdb[8];
     uint32_t block_bytes = s5l8702_disk_block_bytes();
     uint32_t nblocks = (uint32_t)s5l8702_disk_blocks();
     uint32_t cap = m.data_len / block_bytes;
@@ -255,22 +296,54 @@ static void exec_cbw(void)
     m.finished = 0;
     m.blk_len = 0;
     m.status = 0;
+    m.sent = 0;
+    m.out_rem = 0;
+    m.need_zlp = 0;
     switch (cdb[0]) {
     case 0x00:                                       /* TEST UNIT READY */
+        m.nleft = 0;
+        m.dir_in = 1;
+        if (ejected) {
+            m.status = 1;
+            set_sense(0x02, 0x3a, 0x00);             /* NOT READY: MEDIUM NOT PRESENT */
+        } else {
+            set_sense(0x00, 0x00, 0x00);
+        }
+        break;
     case 0x1b:                                       /* START STOP UNIT */
+        /* CDB[4]: bit 1 = LoEj, bit 0 = Start. LoEj=1, Start=0 ejects the medium. */
+        if ((cdb[4] & 0x03u) == 0x02u)
+            ejected = 1;
+        else if ((cdb[4] & 0x03u) == 0x03u)
+            ejected = 0;
+        m.nleft = 0;
+        m.dir_in = 1;
+        set_sense(0x00, 0x00, 0x00);
+        break;
     case 0x1e:                                       /* PREVENT ALLOW */
+        m.nleft = 0;
+        m.dir_in = 1;
+        break;
     case 0x35:                                       /* SYNCHRONIZE CACHE */
         m.nleft = 0;
         m.dir_in = 1;
+        if (ejected) {
+            m.status = 1;
+            set_sense(0x02, 0x3a, 0x00);
+        }
         break;
     case 0x03: {                                     /* REQUEST SENSE */
         uint8_t sense[18];
         memset(sense, 0, sizeof sense);
         sense[0] = 0x70;
+        sense[2] = sense_key;
         sense[7] = 0x0a;
-        dwc2_device_in(EP_BULK_IN, sense, sizeof sense);
+        sense[12] = sense_asc;
+        sense[13] = sense_ascq;
+        send_in_clamped(sense, sizeof sense);
+        set_sense(0x00, 0x00, 0x00);
         m.nleft = 0;
-        m.dir_in = 1;                                /* read_step() sends the CSW */
+        m.dir_in = 1;                                /* command_step() sends the CSW */
         break;
     }
     case 0x12: {                                     /* INQUIRY */
@@ -285,7 +358,7 @@ static void exec_cbw(void)
                 inq[3] = 2;
                 inq[4] = 0x00;
                 inq[5] = 0x80;
-                dwc2_device_in(EP_BULK_IN, inq, 6);
+                send_in_clamped(inq, 6);
             } else if (cdb[2] == 0x80) {
                 const char *serial = s5l8702_serial();
                 unsigned n = (unsigned)strlen(serial);
@@ -295,10 +368,10 @@ static void exec_cbw(void)
                 inq[3] = (uint8_t)n;
                 for (i = 0; i < n; i++)
                     inq[4 + i] = (uint8_t)serial[i];
-                dwc2_device_in(EP_BULK_IN, inq, 4 + n);
+                send_in_clamped(inq, 4 + n);
             } else {
-                dwc2_device_stall();
-                return;
+                m.status = 1;
+                set_sense(0x05, 0x24, 0x00);         /* INVALID FIELD IN CDB */
             }
         } else {
             inq[0] = 0x00;                           /* direct access, removable */
@@ -309,7 +382,7 @@ static void exec_cbw(void)
             memcpy(inq + 8, "Apple   ", 8);          /* guest 0xfd314 */
             memcpy(inq + 16, "iPod            ", 16); /* guest 0xfd320 */
             memcpy(inq + 32, "1.00", 4);
-            dwc2_device_in(EP_BULK_IN, inq, sizeof inq);
+            send_in_clamped(inq, sizeof inq);
         }
         m.nleft = 0;
         m.dir_in = 1;
@@ -318,37 +391,54 @@ static void exec_cbw(void)
     }
     case 0x1a: {                                     /* MODE SENSE(6) */
         uint8_t mode[4] = { 3, 0, 0, 0 };
-        dwc2_device_in(EP_BULK_IN, mode, sizeof mode);
+        send_in_clamped(mode, sizeof mode);
+        m.nleft = 0;
+        m.dir_in = 1;
+        break;
+    }
+    case 0x5a: {                                     /* MODE SENSE(10) */
+        uint8_t mode[8] = { 0, 6, 0, 0, 0, 0, 0, 0 };
+        send_in_clamped(mode, sizeof mode);
         m.nleft = 0;
         m.dir_in = 1;
         break;
     }
     case 0x25: {                                     /* READ CAPACITY(10) */
-        uint8_t rc[8];
-        uint32_t last = nblocks ? nblocks - 1 : 0;
-        rc[0] = (uint8_t)(last >> 24);
-        rc[1] = (uint8_t)(last >> 16);
-        rc[2] = (uint8_t)(last >> 8);
-        rc[3] = (uint8_t)last;
-        rc[4] = (uint8_t)(block_bytes >> 24);
-        rc[5] = (uint8_t)(block_bytes >> 16);
-        rc[6] = (uint8_t)(block_bytes >> 8);
-        rc[7] = (uint8_t)block_bytes;
-        dwc2_device_in(EP_BULK_IN, rc, sizeof rc);
+        if (ejected) {
+            m.status = 1;
+            set_sense(0x02, 0x3a, 0x00);
+        } else {
+            uint8_t rc[8];
+            uint32_t last = nblocks ? nblocks - 1 : 0;
+            rc[0] = (uint8_t)(last >> 24);
+            rc[1] = (uint8_t)(last >> 16);
+            rc[2] = (uint8_t)(last >> 8);
+            rc[3] = (uint8_t)last;
+            rc[4] = (uint8_t)(block_bytes >> 24);
+            rc[5] = (uint8_t)(block_bytes >> 16);
+            rc[6] = (uint8_t)(block_bytes >> 8);
+            rc[7] = (uint8_t)block_bytes;
+            send_in_clamped(rc, sizeof rc);
+        }
         m.nleft = 0;
         m.dir_in = 1;
         break;
     }
     case 0x9e: {                                     /* READ CAPACITY(16) */
-        uint8_t rc[32];
-        uint64_t last = nblocks ? nblocks - 1 : 0;
-        int i;
-        memset(rc, 0, sizeof rc);
-        for (i = 0; i < 8; i++)
-            rc[i] = (uint8_t)(last >> (8 * (7 - i)));
-        for (i = 0; i < 4; i++)
-            rc[8 + i] = (uint8_t)(block_bytes >> (8 * (3 - i)));
-        dwc2_device_in(EP_BULK_IN, rc, sizeof rc);
+        if (ejected) {
+            m.status = 1;
+            set_sense(0x02, 0x3a, 0x00);
+        } else {
+            uint8_t rc[32];
+            uint64_t last = nblocks ? nblocks - 1 : 0;
+            int i;
+            memset(rc, 0, sizeof rc);
+            for (i = 0; i < 8; i++)
+                rc[i] = (uint8_t)(last >> (8 * (7 - i)));
+            for (i = 0; i < 4; i++)
+                rc[8 + i] = (uint8_t)(block_bytes >> (8 * (3 - i)));
+            send_in_clamped(rc, sizeof rc);
+        }
         m.nleft = 0;
         m.dir_in = 1;
         break;
@@ -356,21 +446,47 @@ static void exec_cbw(void)
     case 0x28:                                       /* READ(10) */
         m.lba = ((uint32_t)cdb[2] << 24) | ((uint32_t)cdb[3] << 16) |
                 ((uint32_t)cdb[4] << 8) | cdb[5];
-        m.nleft = blocks < cap ? blocks : cap;
         m.dir_in = 1;
+        if (ejected) {
+            m.nleft = 0;
+            m.status = 1;
+            set_sense(0x02, 0x3a, 0x00);
+        } else if (m.lba > nblocks || blocks > nblocks - m.lba) {
+            m.nleft = 0;
+            m.status = 1;
+            set_sense(0x05, 0x21, 0x00);             /* LBA OUT OF RANGE */
+        } else {
+            m.nleft = blocks < cap ? blocks : cap;
+        }
         break;
     case 0x2a:                                       /* WRITE(10) */
         m.lba = ((uint32_t)cdb[2] << 24) | ((uint32_t)cdb[3] << 16) |
                 ((uint32_t)cdb[4] << 8) | cdb[5];
-        m.nleft = blocks < cap ? blocks : cap;
         m.dir_in = 0;
+        m.out_rem = m.data_len;
+        if (ejected) {
+            m.nleft = 0;
+            m.status = 1;
+            set_sense(0x02, 0x3a, 0x00);
+        } else if (m.lba > nblocks || blocks > nblocks - m.lba) {
+            m.nleft = 0;
+            m.status = 1;
+            set_sense(0x05, 0x21, 0x00);
+        } else {
+            m.nleft = blocks < cap ? blocks : cap;
+        }
         break;
     default:
         m.nleft = 0;                             /* not implemented: fail it */
-        m.dir_in = 1;
+        if (!m.dir_in)
+            m.out_rem = m.data_len;
         m.status = 1;
+        set_sense(0x05, 0x20, 0x00);             /* INVALID COMMAND OPERATION CODE */
         break;
     }
+    if (m.dir_in && !m.nleft && m.sent < m.data_len &&
+        (m.sent % DWC2_PKT_MAX) == 0)
+        m.need_zlp = 1;
 }
 
 /* Take one OUT packet of the command block or of a write, and step the command. */
@@ -401,18 +517,26 @@ static void service_bulk(void)
             exec_cbw();
             continue;
         }
-        if (m.nleft && !m.dir_in) {                  /* write data */
-            unsigned n = len;
-            if (m.blk_len + n > block_bytes)
-                n = block_bytes - m.blk_len;
-            memcpy(m.blk + m.blk_len, pkt, n);
-            m.blk_len += n;
-            if (m.blk_len == block_bytes) {
-                s5l8702_disk_write(m.lba++, 1, m.blk);
-                m.blk_len = 0;
-                m.nleft--;
+        if (!m.dir_in && m.out_rem) {                /* write or drain OUT data */
+            uint32_t take = len < m.out_rem ? len : m.out_rem;
+            uint32_t pos = 0;
+            m.out_rem -= take;
+            while (take > 0 && m.nleft) {
+                unsigned copy = take;
+                if (m.blk_len + copy > block_bytes)
+                    copy = block_bytes - m.blk_len;
+                memcpy(m.blk + m.blk_len, pkt + pos, copy);
+                m.blk_len += copy;
+                pos += copy;
+                take -= copy;
+                if (m.blk_len == block_bytes) {
+                    s5l8702_disk_write(m.lba++, 1, m.blk);
+                    m.sent += block_bytes;
+                    m.blk_len = 0;
+                    m.nleft--;
+                }
             }
-            if (!m.nleft && !m.blk_len)
+            if (!m.out_rem && !m.nleft && !m.blk_len)
                 m.finished = 0;                      /* CSW still to go */
         }
     }

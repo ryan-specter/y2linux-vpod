@@ -8,6 +8,12 @@ Antigravity, Codex, Gemini, Cursor) that works on this repo.
 Read this page first. Then read `00-mental-model.md`. Then find your workstream in
 `01-implementation-plan.md` and follow `08-agent-protocol.md`.
 
+`01-implementation-plan.md` is the **single consolidated plan**. It absorbed the
+older per-area plans; those files now hold detail only, not sequence. The four
+pages that make its promises checkable are `09-device-map.md`, `11-hal-contract.md`,
+`12-coverage.md` and `13-delivery.md`, and `../RE-MAP.md` is the reverse-engineering
+index behind every address.
+
 ## The goal, in one paragraph
 
 Run **any iPod Classic-family firmware** — retail OS 2.0.5, RepriseOS, Rockbox
@@ -47,7 +53,33 @@ it is expected to be corrected downward when evidence disagrees.
 - DSP audio jobs are decoded (MP3, AAC) and reach ALSA; the guest advances.
 - Wi-Fi SSH and the USB gadget are independent; the lab can reach the player.
 
+**Settled in revision 6 (read the page before citing it):**
+
+- The Classic 2.0.5 **storage stack is ATA/CE-ATA only**. It has no NAND
+  FMI/VFL driver. The resource-image directory understands a `NAND` tag, but
+  that is container code, not a driver. The Nano 3G NAND swap does not lift a
+  Classic limit; the library cap is DRAM, and vPod's ATA already has no
+  spin-up. Details: `14-storage-model.md` §5. Owner decision at 17:25Z:
+  **Classic-only, one ATA bridge over simulated volumes**; the Nano and NAND
+  track is parked.
+- The storage model is one disk image, one writer, and fixed partition offsets
+  (`14-storage-model.md`). The guest owns its filesystem and database; the HAL
+  answers sectors.
+
 **Partial or unproven — do not claim these:**
+
+- The guard now watches **guest time**, so it sees the `PV_CL_RESTORE` wedge
+  the log cannot show. On 2026-12-14 it restarted twice at 15.7 s (+12 and
+  +11 ms of guest time per 2000 ms) and the next boot reached Settings. The
+  10-cycle gate is still open, and the boot itself wedges on 2 of 3 starts
+  (T0.17, T0.23). Evidence: `docs/evidence/2026-12-14-wedge-guard/`.
+- The battery model forces 3600 mV on any cable (`s5l8702.c`). That is exactly
+  the guest's low-battery gate, so a 0-2 % pack on cable cannot show the
+  guest's own `Please Charge` screen. This is T0.21.
+- The RepriseOS **USB Debug** extension (`0xD0`-`0xD6`) gives wheel touch,
+  buttons, memory and display-pipe reads on the desk Classic. The protocol is
+  documented, but it is not installed or exercised yet, so the oracle is a
+  plan, not a proven capability (T0.20).
 
 - Audible music on the player, end to end, at a real volume. Bytes reach ALSA,
   but there is no microphone pass and no sustained playback run. ALAC, AIFF, WAV
@@ -55,7 +87,27 @@ it is expected to be corrected downward when evidence disagrees.
 - Now Playing was not reached in the last full pass. The library opens; the
   track-open path needs re-proof.
 - Volume bar in 1 px steps, hold-to-accelerate, and the eight-zone blend are
-  proven in host tests and some camera frames, not across every firmware.
+  proven in host tests and some camera frames, not across every firmware. The
+  pad path now paces one guest position per poll; the physical path is separate
+  and has its own measured codes (below).
+- The battery icon follows the real charge while the charger is connected: a
+  27 % pack showed a 27 % cell instead of full green (panel capture,
+  2026-12-14). Before this the ADC answered full scale on any cable.
+- The physical wheel's evdev node reports `KEY_UP`, `KEY_DOWN`, `KEY_PAGEUP` and
+  `KEY_PAGEDOWN` (evtest, 2026-12-14). The earlier no-input report matches a
+  stopped guest with a stale panel, not a missing mapping. A real turn after
+  the fix was not recorded in this pass. The selector redraws after the
+  emulator exits (panel capture, 2026-12-14).
+- The power-off/standby split is open: `mach_request_poweroff()` is shared by
+  sleep, so forcing an exit there could remove the AOD. The `EXIT_ON_POWEROFF`
+  experiment was removed; the selector return was verified by stopping the
+  emulator, not by a guest power-off.
+- The guest clock still shows **Nov 2053** after a cold boot. The boot trace
+  reads PMU `0x67..0x6a` (four bytes) and never the BCD clock at `0x0a..0x10`
+  or `0x59..0x5f`. A host Unix counter at `0x67..0x6a` was tried on 2026-12-14
+  and did not change the date; those reads are the accessory ADC burst, not the
+  time source. The next step is to locate the OS clock variable or the real
+  RTC read (T0.13), not to guess another PMU window.
 - No Finder/iTunes/Music **library sync** has ever completed. A file write is not
   a sync. The guest's disk arbiter still refuses TEST UNIT READY on its own USB
   stack, and the `hash58` writer is under suspicion (see `05-sync-and-library.md`).
@@ -89,7 +141,13 @@ ledger with a date and an evidence path (`00-mental-model.md` §10).
 | `06-reference-implementations.md` | What the other iPod projects prove and what may be reused |
 | `07-validation-lab.md` | The camera/mic/USB test ladder and evidence format |
 | `08-agent-protocol.md` | Binding rules for every agent and tool |
+| `09-device-map.md` | Every window, interrupt, DMA channel and contract the HAL owes |
 | `10-regression-matrix.md` | The per-firmware smoke rows that must not regress |
+| `11-hal-contract.md` | The four layers, the six invariants, adaptive models, failure policy |
+| `12-coverage.md` | The six ledgers that prove every access is accounted for |
+| `13-delivery.md` | What ships, install and recovery, media, sync, release gates |
+| `14-storage-model.md` | One ATA bridge, the volume and partition layout, no NAND |
+| `../RE-MAP.md` | The address and function index behind the RE work |
 
 ## How the plan is used
 
@@ -105,6 +163,9 @@ ledger with a date and an evidence path (`00-mental-model.md` §10).
 5. **Update the tables.** When a gate passes, change the status in this file,
    `01-implementation-plan.md`, the parity table in `04-...`, and `AGENTS.md`'s
    handoff log. A status without a date and an evidence link is deleted.
+6. **Close a hole, not a symptom.** A new hardware fact goes in this order:
+   `09-device-map.md`, then a row in `../../hardware/ipod-map.tsv` with a source
+   file and a literal, then the model, then a coverage run (`12-coverage.md`).
 
 ## Contributing from another tool
 

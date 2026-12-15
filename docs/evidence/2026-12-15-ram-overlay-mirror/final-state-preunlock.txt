@@ -1,0 +1,10 @@
+usb-present=
+lock=agent buffy mission-close 1797335957
+cable_sim=absent
+27489 ?        00:00:00 podium-conduit
+28156 ?        00:00:10 podium-emulator
+28479 ?        00:02:18 runner-y2
+1b5a05bcac2b7ae442be6a5959961efb  /data/podium/guest/runner-y2
+disk extent: sectors 0..7 from /data/podium/classic-view/real/classic-view.img+0 (read-write, in RAM)
+disk extent: sectors 8..186991 from /data/podium/fw-38.9.0.5+0 (read-write, in RAM)
+disk extent: sectors 186992..202486383 from /dev/mmcblk1p2+32768 (read-write)

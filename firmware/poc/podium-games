@@ -208,11 +208,16 @@ backup_game() {
     id=$(safe_id "$2")
     exe=$3
     b=$LEDGER/$id
-    [ -f "$b/original.tsv" ] && return 0
+    # An older ledger entry (the one left on the card by the previous patch)
+    # may hold the originals without original.tsv. Never overwrite it.
+    [ -d "$b" ] && return 0
     tmp=$LEDGER/.$id.tmp.$$
     rm -rf "$tmp"
     mkdir -p "$tmp/$(dirname "$exe")" "$LEDGER"
     cp -p "$game/Manifest.plist" "$tmp/Manifest.plist" || die "cannot back up the manifest"
+    # A bundle can ship more than one executable (Spore has three). Keep the
+    # whole Executables tree so restore puts every original and signature back.
+    cp -Rp "$game/Executables" "$tmp/Executables" || die "cannot back up Executables"
     cp -p "$game/$exe" "$tmp/$exe" || die "cannot back up $exe"
     for s in "$game/$exe.sinf" "$game/${exe%.bin}.sinf"; do
         [ -f "$s" ] && cp -p "$s" "$tmp/$(basename "$s")"
@@ -233,20 +238,30 @@ patch_game() {
     check_guid "$guid"
     check_exec_path "$exe"
     is_encrypted "$game" || return 0
-    want=$(catalog_sha "$guid" "$exe")
-    [ -n "$want" ] || { printf 'skip %s: no catalog payload\n' "$guid"; return 0; }
-    payload=$CATALOG/$guid/$exe
-    [ -f "$payload" ] || die "$guid is in the catalog but $payload is missing; run fetch"
-    got=$(sha256 "$payload")
-    [ "$got" = "$want" ] || die "$payload digest $got does not match the catalog"
-    backup_game "$game" "$guid" "$exe"
-    tmp=$game/$exe.tmp.$$
-    cp "$payload" "$tmp" || die "cannot stage $exe"
-    chmod 755 "$tmp"
-    mv "$tmp" "$game/$exe" || die "cannot replace $exe"
-    rm -f "$game/$exe.sinf" "$game/${exe%.bin}.sinf"
+    # Patch every executable the bundle ships that has a verified catalog row,
+    # not only the manifest's primary one. Spore's alternate executables had
+    # kept their .sinf and stayed encrypted after a one-file patch.
+    patched=0
+    for path in $( { printf '%s\n' "$exe"; for f in "$game"/Executables/*.bin; do [ -f "$f" ] && printf 'Executables/%s\n' "$(basename "$f")"; done; } | sort -u ); do
+        [ -n "$path" ] || continue
+        check_exec_path "$path"
+        want=$(catalog_sha "$guid" "$path")
+        [ -n "$want" ] || continue
+        payload=$CATALOG/$guid/$path
+        [ -f "$payload" ] || die "$guid is in the catalog but $payload is missing; run fetch"
+        got=$(sha256 "$payload")
+        [ "$got" = "$want" ] || die "$payload digest $got does not match the catalog"
+        backup_game "$game" "$guid" "$exe"
+        tmp=$game/$path.tmp.$$
+        cp "$payload" "$tmp" || die "cannot stage $path"
+        chmod 755 "$tmp"
+        mv "$tmp" "$game/$path" || die "cannot replace $path"
+        rm -f "$game/$path.sinf" "$game/${path%.bin}.sinf"
+        patched=$((patched + 1))
+        printf 'patched %s (%s)\n' "$guid" "$path"
+    done
+    [ "$patched" -gt 0 ] || { printf 'skip %s: no catalog payload\n' "$guid"; return 0; }
     drm_false "$m"
-    printf 'patched %s (%s)\n' "$guid" "$exe"
 }
 
 # find_game GUID: print the installed game directory with that manifest GUID.
@@ -276,6 +291,13 @@ restore_one() {
     mkdir -p "$game/$(dirname "$exe")"
     cp -p "$b/Manifest.plist" "$game/Manifest.plist" || die "cannot restore the manifest"
     cp -p "$b/$exe" "$game/$exe" || die "cannot restore $exe"
+    if [ -d "$b/Executables" ]; then
+        mkdir -p "$game/Executables"
+        for f in "$b"/Executables/*; do
+            [ -f "$f" ] || continue
+            cp -p "$f" "$game/Executables/$(basename "$f")" || die "cannot restore $(basename "$f")"
+        done
+    fi
     for s in "$b"/*.sinf; do
         [ -f "$s" ] || continue
         cp -p "$s" "$game/$(dirname "$exe")/$(basename "$s")" \

@@ -1,0 +1,11 @@
+audio-mic-check  -
+capture      docs/evidence/2026-12-14-vortex-audio/capture.wav (20.0 s)
+output level 40% (re-applied every second while recording)
+level        RMS -43.4 dBFS, peak -17.3 dBFS
+flatness     0.152 (1.0 is white noise, music is far below)
+crest        80.2 (music peaks in a few bands, hiss does not)
+bands        low 100-400 Hz -48.7 dBFS, high 4-10 kHz -68.6 dBFS
+clipping     0.000% of samples at full scale
+dropouts     28 over 20.0 s, longest 273 ms
+room floor   too loud for a quiet check (RMS above -45 dBFS): reduce the room noise or raise the device a little
+verdict      stutter

@@ -17,6 +17,7 @@ static struct {
     const char *scan_reply;
     const char *act_reply;
     uint32_t asked_text; /* RADIO_OP_ASK_TEXT calls: the host is never asked */
+    uint32_t menu_page;  /* the Iridium page a handoff asked for */
     uint32_t joins;
 } mock;
 
@@ -28,6 +29,12 @@ struct test_block {
     uint32_t reply_size;
     uint32_t ticket;
 };
+
+int radio_menu_trap(uint32_t page)
+{
+    mock.menu_page = page;
+    return 0;
+}
 
 int radio_trap(uintptr_t addr)
 {

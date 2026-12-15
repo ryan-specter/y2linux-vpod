@@ -98,6 +98,24 @@ credential in a note.
 
 ## Proof emails (every agent, every milestone)
 
+**Every GUI test is a paired test on the real iPod Classic (hard rule).**
+Every prompt and every agent must test, automate and observe any vPod GUI
+behaviour on the real iPod Classic at the same time. Capture both units in one
+Mac camera frame or video (`tools/cam-shot`, `tools/capture-camera.sh`,
+`tools/dual-ui-bench`), and compare the Classic frames with the vPod frames.
+A vPod-only GUI check is not evidence of parity. If the Classic is not on USB
+debug or cannot be automated, film both together, record what it showed, and
+label that side `not tested on real hardware`. Never report a vPod GUI fix as
+verified without the simultaneous Classic observation.
+
+**Pair terminal and sensor evidence 1:1.** Every terminal observation of the
+player (an SSH result, a log line, a counter, a framebuffer capture) is paired
+with one camera frame of the same moment, showing the device as the owner sees
+it; every audio claim is paired with one microphone recording. A panel or
+framebuffer capture is not a camera frame. If the sensor cannot capture, the
+claim says `terminal only: <reason>`. Use `tools/cam-shot out.png`. When both
+units are in the camera frame, the frame satisfies the paired-Classic rule.
+
 A milestone the owner can see or hear is not delivered until the proof reaches
 him. Send it with `tools/proof-mail` to `itsryanspecter@gmail.com`, subject
 `[vPod] <area>: <claim> (<date>)`, with the proof **attached**: a panel frame,

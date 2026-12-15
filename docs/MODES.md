@@ -197,8 +197,9 @@ modes add or remove functions instead of replacing the link:
   `ssh_on` overrides the gate); without it the watcher holds the listener
   down, so a regular player is not reachable while a firmware runs.
 - **Guest idle radio power link (`podium-powerlink`)**: the runner exports
-  `/run/podium/guest-power` (`active`, `screen-off-playing`, `idle` after 60 s
-  with backlight off and no audio DMA). `podium-powerlink` turns Wi-Fi and
+  `/run/podium/guest-power` (`booting` until the guest first lights its panel
+  or 60 s pass, `active`, `screen-off-playing`, `idle` after 60 s with
+  backlight off and no audio DMA). `podium-powerlink` turns Wi-Fi and
   Bluetooth off on `idle` via `y2-radio` and restores them when active or when
   the guest exits, while backing off automatically whenever `/data/podium/powerlink-off`
   exists, an established TCP session is open on port 22 or 7420, or a Bluetooth

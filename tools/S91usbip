@@ -17,4 +17,11 @@ for m in usbip_core usbip_host usbip_vudc vhci_hcd; do
 	esac
 	insmod "$K/$f" 2>/dev/null || modprobe "$m" 2>/dev/null
 done
-pidof usbipd >/dev/null || /usr/sbin/usbipd -D
+# USB over network: the guest's own USB is bound to the virtual controller and
+# served to a client, so the daemon must run in device mode. The cable keeps
+# Linux's own functions; without the flag, USB/IP serves bound host devices.
+if [ -e /data/podium/flags/manual/usb_network ]; then
+	pidof usbipd >/dev/null || /usr/sbin/usbipd --device --daemon --debug >/data/podium/logs/usbipd.log 2>&1
+else
+	pidof usbipd >/dev/null || /usr/sbin/usbipd -D
+fi

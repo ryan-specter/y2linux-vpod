@@ -1,0 +1,14 @@
+# y2 (000A27DEADBEEF01) bus=1 addr=4
+(160,165)..(316,183) col=0xffffff vt=0x08993504 No Composers
+(  5, 23)..(154, 45) col=0x000000 vt=0x089af07c Genius Mixes
+(  5, 48)..(154, 70) col=0x000000 vt=0x089af07c Playlists
+(  5, 73)..(154, 95) col=0x000000 vt=0x089af07c Artists
+(  5, 98)..(154,120) col=0x000000 vt=0x089af07c Album Artists
+(  5,122)..(154,144) col=0x000000 vt=0x089af07c Albums
+(  5,146)..(154,168) col=0x000000 vt=0x089af07c Compilations
+(  5,170)..(154,192) col=0x000000 vt=0x089af07c Songs
+(  5,194)..(154,216) col=0x000000 vt=0x089af07c Genres
+(  5,218)..(133,240) col=0xffffff vt=0x08993504 Composers
+(  6,  2)..(113, 20) col=0x000000 vt=0x089af07c Music
+
+DISP[0..63]: 00000001 00000001 41118141 000f0f0f 00000000 00000000 00000000 00000000 00000001 ffffffff 00000100 00a00140 00000000 014000f0 09bbf428 09bba920

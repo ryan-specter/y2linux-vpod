@@ -1,0 +1,10 @@
+# classic (000A2700137F2820) bus=1 addr=5
+( 55,  4)..(265, 19) col=0xd3d3d3 vt=0x08993504 Real iPod
+(  8, 61)..(128,100) col=0xffffff vt=0x089af07c 912 MB Used
+(192, 61)..(312,100) col=0xffffff vt=0x089af07c 110 GB Free
+( 30,176)..( 90,191) col=0xffffff vt=0x089af07c Audio
+(110,176)..(160,191) col=0xffffff vt=0x089af07c Video
+(191,176)..(241,191) col=0xffffff vt=0x089af07c Photos
+(270,176)..(320,191) col=0xffffff vt=0x089af07c Other
+
+DISP[0..63]: 00000000 00000000 41118141 000f0f0f 003beffe 00007f01 00000000 00000000 00000000 00ffffff 00000100 00a00140 00000000 014000f0 09c55240 09c50738

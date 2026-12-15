@@ -158,8 +158,14 @@ today is Linux disk mode, not the guest's stack.
 PCF50635 at I2C `0x73`: rails, charger, RTC, battery ADC, hold, backlight. The
 cable test answered the post-boot second read (`docs/CLASSIC-FROM-VIDEO.md`).
 The battery curve crosses the OS's 3600 mV gate at 3 %; channel 7 must read "no
-accessory" or the OS shows Low Battery. The clock reads Nov 9 2053
-(`journal/2026-12-13.md` 13:05Z).
+accessory" or the OS shows Low Battery. Channel 1 must answer the real cell
+voltage on and off the cable: the old full-scale-on-cable answer made a 27 %
+pack show a full icon while charging (fixed and captured 2026-12-14). The clock
+still reads **Nov 11 2053** after a cold boot (`journal/2026-12-13.md` 13:05Z).
+The boot trace reads PMU `0x67..0x6a` (four bytes) and never the BCD clock at
+`0x0a..0x10` or `0x59..0x5f`; the four-byte window is the active time-source
+hypothesis. The Apple driver also writes/reads the BCD window, so both windows
+are served.
 
 Mikey (headset remote) sits at I2C `0x72` and only the retail family runs a task
 for it (`MikeyTask 0x08389f50`); Rockbox reads buttons its own way
@@ -316,7 +322,8 @@ from the playing album, listening statistics, lyrics, per-audiobook position,
 eBooks and click-wheel games ("Arcade"), keeping Rockbox's playback, database
 and plugin core.
 
-Local state: **stale**. The cache holds only `rockbox-ipodvideo-5g.zip`, so a
+Local state: **stale (Video-only in cache)**. The cache holds only
+`podbox-ipodvideo-5g-2026-12-13.zip` (`Target: ipodvideo`, magic `ipvd`), so a
 Classic offer needs the `rockbox-ipod6g.zip` release installed in the Classic
 shape, then the same acceptance suite as Rockbox 6G. No PodBox build has run in
 vPod. It is a Rockbox derivative (GPL-2.0): shipping the zip is fine, bundling
@@ -332,10 +339,12 @@ Flow, colours from the playing album, SSD/iFlash power management, codec
 power-down, charger detection, held-button fixes, 48 kHz fixes, and USB audio on
 Classic 6G only.
 
-Local state: same staleness — only the Video zip in the cache; the Classic zip
-and its digital-audio path are untested in vPod. That path is strategically
-valuable: a second standards-based audio output, and it exercises the dock/iAP
-model the car-stereo work already needs. Grade: W/C.
+Local state: **stale (Video-only in cache)** — only `rockpod-ipodvideo-5g-v5.5.zip`
+(`Target: ipodvideo`, magic `ipvd`) is in the cache; the Classic zip and its
+digital-audio path are untested in vPod (while official Rockbox 4.0 zips *are*
+cached locally for both `ipod6g` and `ipodvideo`). That digital-audio path is
+strategically valuable: a second standards-based audio output, and it exercises
+the dock/iAP model the car-stereo work already needs. Grade: W/C.
 
 ---
 
@@ -348,9 +357,17 @@ model the car-stereo work already needs. Grade: W/C.
 | emCORE | Yes, but **deprecated for Classic** | freemyipod bootloader/UMSboot; DFU install | Historical; do not build a dependency on it. It is the reason a raw-memory/DFU toolchain exists | W |
 | RepriseOS loader | Yes | Chooses Reprise/Apple/Rockbox by buttons | The model's boot-selection contract | C |
 | iPodLinux (uClinux/podzilla) | **No** | Linux on 1G–5.5G, partial on 5G, never Classic | Do not port. Its value is historical device knowledge only | W |
-| iPod nano 3G Rockbox | Shares S5L8702 | NAND+FTL, WM codec, own panel | Cheapest next guest after Classic; the core drivers are shared | C (`docs/ROCKBOX-DRIVERS.md` §5) |
+| iPod nano 3G Rockbox & Retail (incl. Hackaday #173985 MLC NAND hack) | Shares S5L8702 | NAND+FTL, WM codec, own panel. Hackaday #173985 patches Nano 3G flash IDs/FTL geometry for TSOP-48 NAND swaps — not a Classic library-size unlock | Cheapest next guest after Classic; Classic 2.0.5 `osos.bin` REA shows ATA (`0x38700000`, 15+ refs) + MMC/CE-ATA (`0x38A00000`, `0x08360bc8`) with no NAND FMI driver (`"NAND FLASH DRIVE"` at `0x08130d20` is a 32 MiB stub; `"MaxTracks"` at `0x0814727c` is an XML plist key); library cap is 64 MiB DRAM (`VPOD_CLASSIC_RAM_MB` lifts to 96 MiB) and vPod ATA already has 0 ms spin-up | C (`docs/ROCKBOX-DRIVERS.md` §5) |
 
 ---
+
+**Storage note (revision 6).** The Nano row is the only NAND driver in the set.
+The Classic container parses a `NAND` tag (40-byte image entries, tag at
+`+0x00`), but the Classic build has no FMI/VFL driver, so a NAND mode cannot
+raise its library cap or speed its boot. The verdict, the addresses and the one
+experiment that could reopen it are in `14-storage-model.md` §5. Do not cite
+the Hackaday swap as a Classic unlock. Owner decision 17:25Z: Classic-only,
+one ATA bridge over simulated volumes; the Nano track is parked.
 
 ## 9. The matrix
 
@@ -380,7 +397,7 @@ Legend: **Yes** works; **Part** missing a required piece; **No** absent; **n/a**
 | Extensions / apps | No | RVX + eApp | plugins | plugins | plugins | plugins |
 | FM / dock / iAP | Part (Video dock model) | Part (+ auth bypass) | accessory path | accessory path | accessory path | MFi digital audio |
 | Sleep / resume | open | open | guest | guest | guest | guest |
-| Clock / RTC | wrong year on player | wrong year | guest RTC | guest RTC | guest RTC | guest RTC |
+| Clock / RTC | reads PMU `0x67..0x6a` at boot; BCD window never read | 2053 on the player; host counter trial | guest RTC | guest RTC | guest RTC | guest RTC |
 | Battery / charging | measured curve | same | guest | guest | guest | guest |
 
 The point of the table is not the checkmarks. It is that **no single firmware

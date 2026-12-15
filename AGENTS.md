@@ -22,6 +22,18 @@ the regression row for every firmware that shares the path. If the player,
 camera, microphone or host is unavailable, the claim is "built, not verified" —
 never "fixed". Name what you did not check in the same message as what you did.
 
+**Every GUI test is a paired test on the real iPod Classic (hard rule).**
+This rule applies to every prompt, by every agent, without exception. Any UI
+behaviour, transition, animation, input response or visual check run on the Y2
+vPod must be run on the real iPod Classic at the same time, through RVUD when
+it is attached, and captured with both units in one Mac camera frame or video
+(`tools/cam-shot`, `tools/capture-camera.sh`, `tools/dual-ui-bench`). Compare
+the Classic's frames or recording with the vPod's. A vPod-only check is not
+evidence of parity. If the Classic is not on USB debug or cannot be automated,
+still film both units together, record what the Classic showed, and label the
+Classic side `not tested on real hardware` in the evidence. Never report a
+vPod GUI fix as verified without the simultaneous Classic observation.
+
 **Pair terminal and sensor evidence 1:1.** Every terminal observation of the
 player — an SSH result, a log line, a counter, a framebuffer capture — needs one
 camera frame of the same moment that shows the device as the owner sees it, and

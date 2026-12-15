@@ -59,6 +59,8 @@ uint32_t    s5l8702_disk_block_bytes(void);
 uint64_t    s5l8702_disk_blocks(void);
 void        s5l8702_disk_read(uint64_t lba, uint32_t n, void *buf);
 void        s5l8702_disk_write(uint64_t lba, uint32_t n, const void *buf);
+/* Mirror every dirty sector of the in-RAM write-back overlay to its store. */
+void        s5l8702_disk_flush(void);
 const char *s5l8702_serial(void);
 /* The FireWire GUID as 16 hex digits; the USB iSerial string of a real unit. */
 const char *s5l8702_guid(void);

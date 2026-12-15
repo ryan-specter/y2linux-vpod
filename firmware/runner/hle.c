@@ -242,11 +242,19 @@ static void hle_clicker_route(struct arm_cpu *c) {
 static void hle_wheel_detent(struct arm_cpu *c) {
     static int trace = -1, shown;
     static uint64_t last_move_ms;
+    static uint32_t last_obj;
     static int32_t last_sign, streak, pending;
     uint32_t obj = c->r[0], rem = 0, step = 0;
     int32_t delta = (int32_t)c->r[1];
     int32_t per = (int32_t)s5l8702_wheel_detent_counts();
     if (per <= 0) per = 1;                         /* WHEEL_UNITS=0 must not divide by zero */
+    if (obj != last_obj) {
+        streak = 0;
+        pending = 0;
+        last_sign = 0;
+        last_move_ms = 0;
+        last_obj = obj;
+    }
     mach_mem_read(obj + 20, 4, &rem);
     int32_t total = (int32_t)rem + delta;
     int32_t base = total / per;                    /* truncates toward zero, as the OS's divide does */

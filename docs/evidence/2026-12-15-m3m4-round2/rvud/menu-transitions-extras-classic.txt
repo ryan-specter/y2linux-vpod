@@ -1,0 +1,17 @@
+# classic (000A2700137F2820) bus=1 addr=5
+(170, 20)..(310, 38) col=0xffffff vt=0x089af07c USB Debug
+(165,160)..(315,220) col=0xffffff vt=0x089af07c Debugging Without Disk Mode
+( 97, 24)..(154, 45) col=0x3185d0 vt=0x089af07c Speaker
+(  5, 23)..( 92, 45) col=0x000000 vt=0x089af07c Clicker
+(  5, 48)..(154, 70) col=0x000000 vt=0x089af07c Date & Time
+(124, 74)..(154, 95) col=0x3185d0 vt=0x089af07c Last
+(  5, 73)..(119, 95) col=0x000000 vt=0x089af07c Sort By
+(  5, 98)..(154,120) col=0x000000 vt=0x089af07c Language
+(  5,122)..(154,144) col=0x000000 vt=0x089af07c Legal
+(  5,146)..(154,168) col=0x000000 vt=0x089af07c CFW Info
+(  5,170)..(154,192) col=0x000000 vt=0x089af07c Extensions
+(  5,194)..(133,216) col=0xffffff vt=0x08993504 USB Debug
+(  5,218)..(154,240) col=0x000000 vt=0x089af07c Reset Settings
+(  6,  2)..(113, 20) col=0x000000 vt=0x089af07c Settings
+
+DISP[0..63]: 00000000 00000000 411181c1 000f0f0f 003beffc 00007f01 00000000 00000000 00000000 00ffffff 00000100 00a00140 00000000 014000f0 09c7b450 09c76948

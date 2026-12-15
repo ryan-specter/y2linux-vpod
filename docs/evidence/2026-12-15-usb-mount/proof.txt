@@ -1,0 +1,26 @@
+Proof email for usb-mount
+
+claim      The RepriseOS 0.5.5 guest volume on Y2 mounts in macOS Finder at /Volumes/IPOD and accepts read/write I/O through the guest's own USB mass-storage stack
+date       2026-12-15 (UTC)
+agent      ryan@MacBookAir.lan
+evidence   /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/2026-12-15-usb-mount
+
+build
+  runner-y2=423b107a4a5e7b50b4d8c3a8c9defb69
+
+commands
+  tools/classic-probe rvud disk-mode on --serial 000A27DEADBEEF01 && python3 /tmp/usbreset.py
+
+observed
+  - README.md, diskutil-info-disk7.txt, y2-finder-mounted.png, y2-panel-connected.png
+
+not observed
+  - Cold-boot automatic Disk Mode; persistent writes on card; iTunes app not installed on this Mac
+
+attachments (the proof; open these)
+  y2-finder-mounted.png                        574508 B  sha256 8767ecd284777dae96dd0d5d887251bb45ac486152646cdccf5e172b118625dc
+  y2-panel-connected.png                       106268 B  sha256 fc2ca3255e2b537a33ab1a44ff8f7e0e7c59d68c1d3f099d52d97d5a90131fd5
+  README.md                                      3180 B  sha256 48481673a958d1e1ddb16617ad4044a83e5d1d0307a7ceadb38451003ce8f47e
+  diskutil-info-disk7.txt                        1456 B  sha256 8696b324d92d4240a857e2552a9d4b78c4f969b3650a473b134a6129467df0b7
+
+Next: Enable Disk Mode automatically for a fresh boot and make writes persist; independently verify GUI speed and white-backplane pop-in

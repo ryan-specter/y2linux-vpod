@@ -11,6 +11,6 @@ distributed under GPL-2.0; see `licenses/GPL-2.0.txt`. Source:
 https://github.com/knik0/faad2. The runner is already distributed under
 GPL-2.0 as a whole.
 
-Only `NeAACDecOpen`, `NeAACDecInit2`, `NeAACDecPostSeekReset` and
-`NeAACDecDecode` are used. The decoder is configured for raw AAC-LC access
-units, not ADTS.
+Only `NeAACDecOpen`, `NeAACDecInit2` and `NeAACDecDecode` are used. Each DSP
+program re-initializes the decoder with `NeAACDecInit2`; that resets seek and
+stream state. The decoder is configured for raw AAC-LC access units, not ADTS.

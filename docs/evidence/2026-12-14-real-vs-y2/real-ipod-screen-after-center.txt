@@ -1,0 +1,15 @@
+capture: 14 records, 404 bytes
+  USB Debug
+  Debugging With Disk Mode
+  Speaker
+  Clicker
+  Date & Time
+  First
+  Sort By
+  Language
+  Legal
+  CFW Info
+  Extensions
+  USB Debug
+  Reset Settings
+  Settings

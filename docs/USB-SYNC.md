@@ -114,12 +114,13 @@ podium-usb identity set classic7  # pin a specific profile override
 ```
 
 `identity set` changes the presentation, not the disk. `iPod_Control/Device/SysInfo`
-is written by `podium-usb write-sysinfo`, which `iridium-vpod sync` and the
-guest-launch `iridium-vpod refresh-identity` call, so the model in the file,
-the SCSI answer and the Checkpoint pages agree. `refresh-identity` is a short
-mount/write and does not rebuild the library; it exits 2 when another writer
-still has the volume, and the launcher then stays on the menu instead of
-starting a guest that would share the disk.
+is written by `podium-usb write-sysinfo` on an iPod-mode USB attach and by
+`iridium-vpod sync`, so the model in the file, the SCSI answer and the
+Checkpoint pages agree. The guest owns the disk record at launch: the conduit
+no longer calls `refresh-identity` there, because a write drops the guest
+snapshot and the next start runs the guest's own Device Preparation import.
+`refresh-identity` remains a manual tool; it exits 2 when another writer still
+has the volume.
 
 When idle at the Iridium selector, `/data/podium/usb-when-idle` chooses whether
 plugging into a computer exports `ipod` (default), `disk` (dual-LUN mass storage),
@@ -417,8 +418,9 @@ What has been checked on the player: the identity view and the runner's
 handoff (video55/MA450, serial `8K729182V9R`, GUID `000A2709203608FA`). The
 volume's HFS+ `iPod_Control/Device/SysInfo` and `SysInfoExtended` carry the
 same model, serial, FamilyID 6 and UpdaterFamilyID 20 as the guest's
-Checkpoint; `refresh-identity` rewrites them on every guest start, so a record
-left by macOS alone would not name the guest's model. On 2026-12-03 20:51 the
+Checkpoint; the USB attach and `iridium-vpod sync` keep that record matching
+the guest's model (`refresh-identity` can rewrite it manually; the conduit no
+longer calls it at launch, because the write drops the guest snapshot). On 2026-12-03 20:51 the
 guest answered the host's device, config and string descriptors with both
 mass-storage endpoints enabled. On 2026-12-04 the retail guest reached its
 own Do not disconnect screen, a Mac listed the guest's APM with the new

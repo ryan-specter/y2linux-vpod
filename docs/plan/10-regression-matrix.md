@@ -29,6 +29,15 @@ however green the last session felt.
 | R0.12 | Panel transitions | no white/half-composed frame | FAIL (reported) |
 | R0.13 | Frame pacing (menu, list, Cover Flow) | measured fps + p95 frame time | PASS 24 fps Cover Flow |
 | R0.14 | Thermal at idle and playback | temperature and CPU recorded | FAIL idle (1 core) |
+| R0.15 | Wheel: slow finger on the volume | one pixel per step, monotonic, no bounce | TODO |
+| R0.16 | Wheel: lift, then rest | no extra step, no reverse step, no creep | TODO |
+| R0.17 | Wheel: fast spin, then slow | acceleration starts at the hold time, not before | TODO |
+| R0.18 | Wheel: press Center off the ring | no ring event from the thumb, no lost press | TODO |
+| R0.19 | Wheel: fidelity sweep against a real Classic | same unit count for the same motion | TODO |
+| R0.20 | Wheel: finger on the ring, no click | scrolls and wakes the panel; no click event | TODO |
+| R0.21 | Time after cold boot / resume / network loss | Clock and AOD show host local time | FAIL (Nov 2053) |
+| R0.22 | Charger screen vs battery gauge | bolt, percentage and AOD agree with the pack | PARTIAL (80 % pack, AOD full) |
+| R0.23 | Coverage gate on a reference run | six ledgers complete, verdict pass | TODO |
 
 ---
 
@@ -52,6 +61,11 @@ however green the last session felt.
 | R1.14 | Disk mode -> Mac mount | read/write, eject | PASS earlier |
 | R1.15 | Guest USB -> host mount | READY + mount, no impersonation | FAIL (arbiter) |
 | R1.16 | Finder/Music sync one track | guest plays it | NEVER |
+| R1.20 | USB passthrough ON (default): attach a host | guest USB screen, then sync | FAIL (arbiter) |
+| R1.21 | USB passthrough OFF: attach a charger | no Connected screen; guest stays usable | TODO |
+| R1.22 | Toggle flips without a reboot | next attach obeys the new state | TODO |
+| R1.23 | Safe eject | guest answers input within 2 s, no reset | TODO |
+| R1.24 | Toggle leaves disk, library and firmware bytes unchanged | hashes match in both states | TODO |
 | R1.17 | RepriseOS RVX -> every extension | opens, no crash | FAIL (BT/Wi-Fi/YTM) |
 | R1.18 | RepriseOS eApp -> Apps | opens, frame callback | TODO |
 | R1.19 | YouTube Music sign-in | OAuth completes, library shows | FAIL |
@@ -136,11 +150,26 @@ Same rows as R2, on the PP5022 model, plus:
 
 ---
 
+## R7 — The HAL and coverage gate
+
+| # | Path | Observable | Status |
+|---|---|---|---|
+| R7.1 | Reference boot, no hooks, no patches, no PV page | guest UI frame; a key moves it | PASS retail (host) |
+| R7.2 | Same on RepriseOS and Rockbox 6G | same | TODO |
+| R7.3 | Unseen-firmware drill | an untested image reaches its own UI | TODO |
+| R7.4 | Coverage: every touched window is in the map | `holes.txt` empty, verdict pass | TODO |
+| R7.5 | IRQ ledger rate sanity | no line above 10x its expected rate | TODO |
+| R7.6 | DMA ledger completion | every programmed transfer completes with its length | TODO |
+| R7.7 | Function attribution | top-200 hot pages attributed or explained | TODO |
+| R7.8 | Differential: retail vs Rockbox 6G | no window used by either is unmodelled | TODO |
+
 ## How to add a row
 
 1. Write the smallest path a person would take, from a named screen.
 2. Name the observable that cannot be faked: a frame, a sound, a host read.
-3. Add it to the firmware it belongs to, and to R0 if shared.
+3. Add it to the firmware it belongs to, and to R0 if shared. A wheel, time,
+   power, USB or coverage path also gets its row in `09-device-map.md` and
+   `12-coverage.md`.
 4. Run it, date it, link the evidence folder, and say what you did not check.
 
 A row that cannot run because the device is unreachable is **BLOCKED**, not

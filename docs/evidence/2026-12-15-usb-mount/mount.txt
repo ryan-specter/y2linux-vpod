@@ -1,0 +1,1 @@
+/dev/disk7 on /Volumes/IPOD (msdos, local, nodev, nosuid, noowners, noatime, fskit)

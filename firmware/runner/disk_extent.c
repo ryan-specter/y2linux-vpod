@@ -38,18 +38,23 @@
 #include "disk_extent.h"
 #include <errno.h>
 #include <fcntl.h>
+#ifdef __linux__
+#include <linux/fs.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #define SECTOR 512u
 #define MAX_EXTENTS 8
-/* The largest read-only store kept in RAM. The firmware image is ~5 MB; the
- * cap leaves room for a future two-image layout without risking the guest's
- * own 64 MB on a player that is also running the desktop. */
-#define RAM_STORE_MAX (32u * 1024u * 1024u)
+/* The largest store kept in RAM. The Classic firmware store is ~96 MB and
+ * the Y2 has 1 GB of RAM, so this caches the whole firmware image while
+ * leaving room for the guest and emulator. A store above the cap stays on
+ * its descriptor. Writes mirror to both the RAM copy and the file. */
+#define RAM_STORE_MAX (128u * 1024u * 1024u)
 
 struct extent {
     uint64_t start;          /* first disk sector */
@@ -81,12 +86,13 @@ void disk_extent_close(void)
     nextents = 0;
 }
 
-/* Try to hold a read-only store in RAM. Returns 1 when it is resident.
+/* Try to hold a store in RAM. Returns 1 when it is resident.
  *
  * Everything here is optional: a store that is not a regular file, is bigger
  * than RAM_STORE_MAX, or cannot be read stays on its descriptor and is served
  * by pread() exactly as before. The firmware partition is the case that
- * matters - it is small, fixed for a boot, and read in full by the boot ROM.
+ * matters - it is fixed for a boot and read in full by the boot ROM; caching
+ * it lets the guest load it from RAM while writes still mirror to its file.
  */
 static int mem_store(struct extent *e)
 {
@@ -160,6 +166,22 @@ int disk_extent_load(const char *path)
                     store, strerror(errno));
             continue;
         }
+#ifdef BLKGETSIZE64
+        {
+            struct stat st;
+            uint64_t dev_bytes = 0;
+            if (fstat(fd, &st) == 0 && S_ISBLK(st.st_mode) &&
+                (ioctl(fd, BLKGETSIZE64, &dev_bytes) != 0 ||
+                 store_lba > dev_bytes / SECTOR ||
+                 sectors > dev_bytes / SECTOR - store_lba)) {
+                fprintf(stderr, "disk extent: refusing %s (%llu sectors < needed %llu+%llu)\n",
+                        store, (unsigned long long)(dev_bytes / SECTOR),
+                        (unsigned long long)store_lba, (unsigned long long)sectors);
+                close(fd);
+                continue;
+            }
+        }
+#endif
         struct extent *e = &ext[nextents++];
         e->start = start;
         e->sectors = sectors;
@@ -171,7 +193,7 @@ int disk_extent_load(const char *path)
         snprintf(e->path, sizeof e->path, "%s", store);
         /* Only a read-only store is held in RAM: a writable one is the
          * authority for its sectors and must see its own writes. */
-        int resident = writable ? 0 : mem_store(e);
+        int resident = mem_store(e);
         fprintf(stderr, "disk extent: sectors %llu..%llu from %s+%llu (%s%s)\n",
                 (unsigned long long)start, (unsigned long long)(start + sectors - 1),
                 store, (unsigned long long)store_lba, writable ? "read-write" : "read-only",
@@ -247,7 +269,15 @@ uint32_t disk_extent_write(uint64_t lba, uint32_t n, const uint8_t *buf)
             }
             continue;
         }
+        if (e->mem && (uint64_t)off + bytes <= e->mem_len)
+            memcpy(e->mem + (size_t)off, buf + (size_t)(first - lba) * SECTOR, bytes);
         mirrored += (uint32_t)count;
     }
     return mirrored;
+}
+
+void disk_extent_sync(void)
+{
+    for (int i = 0; i < nextents; i++)
+        if (ext[i].fd >= 0) fdatasync(ext[i].fd);
 }

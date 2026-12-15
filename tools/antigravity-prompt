@@ -1,0 +1,160 @@
+#!/bin/sh
+# Schedule and deliver one prompt to the Antigravity desktop.
+#
+# Why this exists: a prompt sent to another agent is part of the evidence
+# chain, so the delivery must survive the process that scheduled it.  A
+# nohup child of the coding agent is killed with the agent; a user launchd job
+# is owned by the login session and runs even after the agent exits.
+#
+# Usage:
+#   tools/antigravity-prompt --install [--at HH:MM] [--brief PATH]
+#   tools/antigravity-prompt --status
+#   tools/antigravity-prompt --remove
+#   tools/antigravity-prompt --run [--brief PATH]     # the job's worker
+#
+# --install writes ~/Library/LaunchAgents/com.freebuff.antigravity-prompt.plist
+# and bootstraps it.  The agent's chat view must already be open; the worker
+# pastes the prompt, then presses Return.  It does not guess the Plan/Build
+# control: the prompt itself tells the receiving agent to switch to Build.
+# If System Events is not permitted, the worker leaves the brief open and the
+# prompt on the clipboard, and says so in the log instead of pretending to
+# have sent it.
+set -eu
+
+LABEL=com.freebuff.antigravity-prompt
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+LOG=/tmp/antigravity-prompt.log
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+DEFAULT_BRIEF="$ROOT/docs/plan/contrib/antigravity/PROMPT-2026-12-14-2140.md"
+BRIEF=$DEFAULT_BRIEF
+AT=21:40
+ACTION=${1:-}
+
+usage() {
+    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --install|--status|--remove|--run|--dry-run) ACTION=$1; shift ;;
+        --at) AT=${2:?--at needs HH:MM}; shift 2 ;;
+        --brief) BRIEF=${2:?--brief needs a path}; shift 2 ;;
+        --help|-h) usage ;;
+        *) echo "antigravity-prompt: unknown argument: $1" >&2; usage ;;
+    esac
+done
+
+[ -n "$ACTION" ] || usage
+[ -f "$BRIEF" ] || { echo "antigravity-prompt: no brief: $BRIEF" >&2; exit 2; }
+
+# The paste prompt is built from the brief, so the preamble has one source.
+make_prompt() {
+    awk 'NR >= 3 && NR <= 6' "$BRIEF"
+    printf '\n'
+    printf '21:40 owner directive: take the lead on the full vPod implementation, not only the survey. Work in %s. Read %s for the full brief, switch to Build mode, and start with the RepriseOS USB Debug failure byte (+88) on the Y2. The owner wants camera and microphone proof, not log-only claims. The Mac has the real iPod 000A2700137F2820 and the Y2 000A27DEADBEEF01; the Y2 USB Debug row is still missing. Report the measured result and the next command.\n' "$ROOT" "$BRIEF"
+}
+
+run_worker() {
+    mkdir -p "$(dirname "$LOG")"
+    {
+        echo "=== $(date -u '+%Y-%m-%dT%H:%M:%SZ') worker start ==="
+        echo "brief: $BRIEF"
+        make_prompt > /tmp/antigravity-prompt.txt
+        pbcopy < /tmp/antigravity-prompt.txt
+        echo "prompt copied; bytes=$(wc -c < /tmp/antigravity-prompt.txt)"
+        open -a /Applications/Antigravity.app || true
+        sleep 3
+        set +e
+        osascript <<'OSA'
+tell application "Antigravity" to activate
+delay 1
+tell application "System Events"
+  tell process "Antigravity"
+    set frontmost to true
+    delay 1
+    -- The chat view is already open.  The message box is at the bottom of
+    -- the right panel on the 1920x1080 point desktop.  A wrong point is not
+    -- silent: the worker opens the brief and says the paste failed below.
+    click at {1400, 834}
+    delay 0.5
+    keystroke "v" using command down
+    delay 1
+    key code 36
+  end tell
+end tell
+OSA
+        rc=$?
+        set -e
+        echo "osascript=$rc"
+        if [ "$rc" -ne 0 ]; then
+            echo "DELIVERY FAILED: System Events was not allowed or the chat box moved."
+            echo "The prompt is on the clipboard; the brief is open in Antigravity."
+        else
+            echo "DELIVERY SENT: check the Antigravity chat for the prompt and the reply."
+        fi
+        open -a /Applications/Antigravity.app "$BRIEF" || true
+        echo "=== $(date -u '+%Y-%m-%dT%H:%M:%SZ') worker done ==="
+    } >>"$LOG" 2>&1
+}
+
+case "$ACTION" in
+    --run)
+        run_worker
+        ;;
+    --dry-run)
+        make_prompt > /tmp/antigravity-prompt.txt
+        echo "prompt: /tmp/antigravity-prompt.txt ($(wc -c < /tmp/antigravity-prompt.txt) bytes)"
+        cat /tmp/antigravity-prompt.txt
+        ;;
+    --install)
+        hour=${AT%%:*}
+        minute=${AT#*:}
+        case "$hour:$minute" in
+            [0-9][0-9]:[0-9][0-9]) ;;
+            *) echo "antigravity-prompt: --at must be HH:MM" >&2; exit 2 ;;
+        esac
+        mkdir -p "$(dirname "$PLIST")"
+        cat > "$PLIST.tmp" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>$ROOT/tools/antigravity-prompt</string>
+    <string>--run</string>
+    <string>--brief</string>
+    <string>$BRIEF</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>$hour</integer>
+    <key>Minute</key><integer>$minute</integer>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>StandardOutPath</key><string>$LOG</string>
+  <key>StandardErrorPath</key><string>$LOG</string>
+</dict>
+</plist>
+EOF
+        mv "$PLIST.tmp" "$PLIST"
+        launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+        launchctl bootstrap "gui/$(id -u)" "$PLIST"
+        echo "installed $LABEL at $AT; log $LOG"
+        launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | sed -n '1,14p' || true
+        ;;
+    --status)
+        launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null || {
+            echo "not installed"
+            exit 1
+        }
+        ;;
+    --remove)
+        launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+        rm -f "$PLIST"
+        echo "removed $LABEL"
+        ;;
+esac

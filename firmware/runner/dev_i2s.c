@@ -114,21 +114,32 @@ static void tee_out(const void *pcm, uint32_t len) {
 /* ---- The clicker ----
  * The iPod's clicker is a piezo beside the wheel; the firmware pulses it
  * through a GPO (dev_soc.c, PIEZO_ON) and never sends it as audio. The Y2 has
- * no piezo, so the click is a sound: a short decaying tick, CLICK_FRAMES
- * long (the 11.4 ms the firmware's own audio click lasts), mixed into the
- * outgoing PCM.
+ * no piezo, so the click is a sound: a very short decaying tick, 2.5 ms, the
+ * way a piezo disc rings, mixed into the outgoing PCM. A longer 3 kHz burst is
+ * a tone in the ear even at a low level; the short one reads as a click.
  *
  * The click must not follow the listener volume. The guest PCM therefore gets
  * the guest volume here (i2s_set_volume), and the click is added after that:
- * at 30% of full scale when the firmware wants it from the speaker, at 3%
- * when it wants it from the headphones, and never on Bluetooth. The
- * firmware's own clicker preference is passed through mach_clicker_route().
- * CLICKER=0 turns it off; CLICKER_LEVEL sets the speaker peak. */
-#define CLICK_FRAMES 502u
+ * at 0.024% of full scale when the firmware wants it from the speaker, the
+ * same on a Bluetooth sink, and the same in headphones (a tenth of this level
+ * would round to silence in 16-bit samples). The firmware's own clicker preference is the gate: Off
+ * is silent everywhere, a Speaker-only preference is silent on headphones and
+ * a Headphones-only preference is silent on the speaker. Bluetooth is treated
+ * as whichever output is playing, so it carries the quiet tick for every
+ * preference except Off.
+ *
+ * The level is deliberately low. The Y2's speaker is much louder than the
+ * iPod's piezo, and the same tick reaches earbuds and a headset. The owner
+ * heard 1.5% over 11 ms as too loud, then asked for 5-7.5% of the resulting
+ * 0.375% tick: 8 of 32767 is 6.5% of 123. The firmware's own preference is
+ * passed through mach_clicker_route(). CLICKER=0 turns it off; CLICKER_LEVEL
+ * sets the peak. */
+#define CLICK_FRAMES 110u               /* 2.5 ms at 44.1 kHz */
 #define CLICK_IDLE_NS 50000000u         /* no PCM for this long: the output is idle */
 #define CLICK_DEDUPE_NS 120000000u      /* one press can reach both the guest and the front end */
-#define CLICK_SPEAKER_PEAK 9830.0       /* 30% of S16 full scale */
-#define CLICK_HEADPHONE_GAIN 0.1        /* 3%: audible, not a shout in the ear */
+#define CLICK_MIN_INTERVAL_NS 25000000u /* a retrigger storm is one tick, not a tone */
+#define CLICK_SPEAKER_PEAK 8.0          /* -72 dBFS 2.5 ms piezo impulse */
+#define CLICK_HEADPHONE_GAIN 1.0        /* 8 at a tenth would round to silence */
 static int16_t g_click[CLICK_FRAMES];
 static uint32_t g_click_pos = CLICK_FRAMES;     /* next frame to mix; CLICK_FRAMES: none */
 static uint32_t g_click_gain = 65536u;          /* Q16.16, chosen at click start */
@@ -153,10 +164,13 @@ static uint32_t volume_gain(uint32_t cb) {
 }
 
 static void apply_volume(void) {
+    /* Every route, Bluetooth included. The click is added after this gain, so
+     * a tick mixed here keeps one level while the music goes up and down; a
+     * transport that scaled the samples again would also scale the tick. The
+     * front end therefore leaves the Bluetooth PCM at unity (podium-btvol
+     * 100%) and the level lives here, as it does for the local outputs. */
     for (int ch = 0; ch < 2; ch++)
-        /* Bluetooth applies the level in its own transport; scaling there
-         * too would attenuate the guest volume twice. */
-        g_gain_q16[ch] = g_route == 'b' ? 65536u : volume_gain(g_vol_cb[ch]);
+        g_gain_q16[ch] = volume_gain(g_vol_cb[ch]);
 }
 
 void i2s_set_volume(uint32_t left_cb, uint32_t right_cb) {
@@ -177,34 +191,39 @@ void i2s_set_clicker_route(uint32_t route) {
         g_clicker_route = route;
 }
 
-/* Build the tick once: a 3 kHz square wave whose level halves every 1.5 ms.
- * A square wave sounds like a contact click rather than a beep. */
+/* Build the tick once: a 3 kHz square wave that dies away in its first
+ * millisecond, the way a piezo disc rings when it is pulsed. A square wave
+ * sounds like a contact click rather than a beep. */
 static void click_build(void) {
     const char *lv = getenv("CLICKER_LEVEL");
     double peak = lv ? atof(lv) : CLICK_SPEAKER_PEAK, level = peak;
     for (uint32_t i = 0; i < CLICK_FRAMES; i++) {
         g_click[i] = (int16_t)(((i / 7u) & 1u) ? -level : level);   /* 44100 / 14 = 3.15 kHz */
-        level *= 0.98962;                                           /* 0.5 per 66 frames (1.5 ms) */
+        level *= 0.96;                                              /* -39 dB over the 2.5 ms */
     }
 }
 
 /* The click level for the output now, or 0 for no click. A speaker-only
  * preference is silent on headphones, and a headphone preference is silent
- * on the speaker: the two are not the same transducer, as on the iPod. */
+ * on the speaker: the two are not the same transducer, as on the iPod.
+ * Bluetooth is standing in for "the output in use" (the Y2 has one sink at a
+ * time), so it clicks quietly for every preference except Off; muting it with
+ * the route would make a headset the one setting that changes the level, and
+ * the level must not depend on the output. */
 static uint32_t click_gain_now(void) {
-    int speaker = g_route == 's', headphones = g_route == 'h';
+    int speaker = g_route == 's', headphones = g_route == 'h', bt = g_route == 'b';
 
     switch (g_clicker_route) {
     case CLICKER_OFF:
         return 0u;
     case CLICKER_HEADPHONES:
-        return headphones ? (uint32_t)(65536.0 * CLICK_HEADPHONE_GAIN) : 0u;
+        return (headphones || bt) ? (uint32_t)(65536.0 * CLICK_HEADPHONE_GAIN) : 0u;
     case CLICKER_BOTH:
-        if (speaker) return 65536u;
+        if (speaker || bt) return 65536u;
         return headphones ? (uint32_t)(65536.0 * CLICK_HEADPHONE_GAIN) : 0u;
     case CLICKER_SPEAKER:
     default:
-        return speaker ? 65536u : 0u;
+        return (speaker || bt) ? 65536u : 0u;
     }
 }
 
@@ -228,6 +247,9 @@ static void click_start(int host) {
     uint64_t now = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
     if (g_last_click_host >= 0 && g_last_click_host != host &&
         now - g_last_click_ns < CLICK_DEDUPE_NS) return;
+    /* A game can pulse the piezo faster than the tick can decay; restarting it
+     * on every pulse was heard as a tazer buzz. Keep one tick per 25 ms. */
+    if (g_last_click_ns && now - g_last_click_ns < CLICK_MIN_INTERVAL_NS) return;
     g_last_click_host = host;
     g_last_click_ns = now;
     g_click_gain = gain;
@@ -268,6 +290,36 @@ static void volume_apply(int16_t *pcm, uint32_t frames) {
             pcm[2 * i + ch] = (int16_t)(((int32_t)pcm[2 * i + ch] * (int32_t)g_gain_q16[ch]) >> 16);
 }
 
+/* The guest's own playback state, from the samples it sends: it streams
+ * silence while it sits in a menu, so the first non-silent music buffer after
+ * silence is the moment a track starts, and a second of silence ends it. The
+ * click is mixed after this point, so a button press cannot look like a song.
+ * One line per start and per stop, on stderr with the rest of the runner's
+ * audio lines, so a check can prove playback from the guest's own output. */
+static int g_music_playing;
+static uint64_t g_silent_frames;
+
+static void note_playback(const void *pcm, uint32_t len) {
+    const int16_t *s = pcm;
+    uint32_t frames = len / 4;
+    int sound = 0;
+
+    for (uint32_t i = 0; i < frames * 2 && !sound; i++)
+        if (s[i]) sound = 1;
+    if (sound) {
+        g_silent_frames = 0;
+        if (!g_music_playing) {
+            g_music_playing = 1;
+            fprintf(stderr, "audio: guest now playing (first non-silent samples)\n");
+            fflush(stderr);
+        }
+    } else if (g_music_playing && (g_silent_frames += frames) > 44100u) {
+        g_music_playing = 0;
+        fprintf(stderr, "audio: guest playback stopped after silence\n");
+        fflush(stderr);
+    }
+}
+
 void i2s_out(const void *pcm, uint32_t len) {
     /* Whole S16_LE stereo frames only. A guest's DMA transfer or a byte-wide
      * CPU write to the FIFO can end in the middle of a frame, and the pipe
@@ -276,6 +328,7 @@ void i2s_out(const void *pcm, uint32_t len) {
      * static. Cutting here covers both the DMA path and the click mix. */
     len &= ~3u;
     if (g_dev_replay || !len) return;
+    note_playback(pcm, len);
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     g_last_music_ns = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;

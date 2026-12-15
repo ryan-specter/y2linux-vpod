@@ -144,9 +144,10 @@ and exposes boot/install/trace tools (`tools/ipod-machine`, `ipod-boot`,
   video, built-in games, settings persistence; Rockbox audio and plugins;
   iPodLinux usable; no active bypasses; real-time cold boot.
 
-**What it does not do.** No sound (the codec answers no I2C and is unmodelled),
-no USB (so no disk mode or restore), roughly a quarter of real time headless.
-iPodLinux stalls in userland. VideoCore is not executed.
+**What it does not do.** `ipod-emulator-dev` models WM8758 (`hw/wm8758.rs`),
+PP5022 I2S audio sink (`hw/audio.rs`), and the Piezo clicker (`hw/piezo.rs`),
+though it has no USB (no disk mode or restore), runs roughly a quarter of real
+time headless, iPodLinux stalls in userland, and VideoCore GL is unexecuted.
 
 **Licence.** GPL-3.0. Cannot be linked into the GPL-2.0 runner. A separate
 process is defensible aggregation, but do not rely on that without counsel.
@@ -468,6 +469,15 @@ guest must be measured against. It is not a source of guest behaviour.
 | Classy | custom NC | **knowledge only** | Y2 wheel pad mask, firmware patch points | no code, no firmware bytes; non-commercial |
 | Y2Reborn | MIT | **host reference** | 60 fps UI floor, FFmpeg/GL stack | not a guest |
 | RepriseOS/RevisionOS | GPL-3.0 (ext) | **contract** | RVX/eApp ABI, zero-cost disabled extensions | Apple firmware not redistributable |
+
+### Note on `ipod-classic-firmware-research-main`
+
+Verified 2026-12-14: `ipod-classic-firmware-research-main/architecture/MEMORY_MAP.md`
+lists wrong S5L8702 MMIO base addresses (e.g., placing Clock at `0x38000000`,
+LCD at `0x38200000`, I2S at `0x38400000`, GPIO at `0x39000000`, USB OTG at
+`0x3CC00000`). **Never copy MMIO addresses from that file**; verify against
+`rockbox-src/firmware/export/s5l87xx.h`, `qemu-ipod-classic`, and
+`hardware/ipod-map.tsv`.
 
 ## The rule this file exists to enforce
 

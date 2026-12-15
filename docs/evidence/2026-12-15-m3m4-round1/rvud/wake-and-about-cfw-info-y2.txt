@@ -1,0 +1,17 @@
+# y2 (000A27DEADBEEF01) bus=1 addr=4
+(  5, 20)..(113, 42) col=0xffffff vt=0x08993504 Usage
+(  5, 44)..(133, 64) col=0xffffff vt=0x089af07c 163.3 KB Used
+(  5, 64)..(154, 86) col=0x000000 vt=0x089af07c Effects
+(  5, 88)..(154,108) col=0x6d6d6d vt=0x089af07c 7 Active
+(  5,108)..(154,130) col=0x000000 vt=0x089af07c Media
+(  5,132)..(154,152) col=0x6d6d6d vt=0x089af07c 13 Active
+(  5,152)..(154,174) col=0x000000 vt=0x089af07c System
+(  5,176)..(154,196) col=0x6d6d6d vt=0x089af07c 7 Active
+(  5,196)..(154,218) col=0x000000 vt=0x089af07c Libraries
+(  5,220)..(154,240) col=0x6d6d6d vt=0x089af07c 1 Active
+(  6,  2)..(113, 20) col=0x000000 vt=0x089af07c Extensions
+(170, 20)..(310, 38) col=0xffffff vt=0x089af07c Extensions
+(165,160)..(315,220) col=0xffffff vt=0x089af07c 28 Installed
+(  0, 20)..(160,240) col=0x000000 vt=0x089af07c 
+
+DISP[0..63]: 00000001 00000001 41118141 000f0f0f 00000000 00000000 00000000 00000000 00000001 ffffffff 00000100 00a00140 00000000 014000f0 09b72730 09b6dc28

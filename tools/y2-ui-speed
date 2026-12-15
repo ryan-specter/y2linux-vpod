@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Measure the Y2 RepriseOS home/menu UI response without the camera.
+
+Evidence sources (all guest-side or panel-side, no camera):
+
+1. Panel framebuffer cadence: a remote sampler reads the top 180 rows of
+   /dev/fb0 (~47 Hz, md5 per sample), injects a real front-end key into
+   /data/podium/run/keys.fifo, and reports the first changed panel frame, the
+   last changed frame, the number of changed frames and the frame intervals
+   for Home -> Music, Music -> Home, Home -> Extras and Extras -> Home.
+2. Runner guest timing (`KEY_LOG=1`): the runner logs the host time from a key
+   read from the front-end key FIFO to the next presented frame. This gives
+   per-key latency and the `presents` counter gives guest frames per second
+   during a sustained alternating wheel scroll (10 Hz and 20 Hz input).
+3. Emulator present totals (`present: totals` in emulator.log) record the
+   presenter's own per-frame handoff cost.
+
+The guest must run with `KEY_LOG=1` and show the normal home UI (not the USB
+Connected screen). The caller must hold `/data/podium/LOCK`.
+
+Usage:
+    tools/y2-ui-speed [--host root@y2pod] [--serial 000A27DEADBEEF01]
+                      [--cycles 3] [--out report.json]
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import re
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import List
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+BENCH_PATH = REPO_ROOT / "tools" / "dual-ui-bench"
+
+
+def load_bench():
+    loader = importlib.machinery.SourceFileLoader("dual_ui_bench_mod", str(BENCH_PATH))
+    spec = importlib.util.spec_from_loader("dual_ui_bench_mod", loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[loader.name] = mod
+    loader.exec_module(mod)
+    return mod
+
+
+def stats(values: List[float]) -> dict:
+    if not values:
+        return {"n": 0}
+    ordered = sorted(values)
+    return {
+        "n": len(ordered),
+        "min_ms": round(ordered[0], 1),
+        "median_ms": round(statistics.median(ordered), 1),
+        "mean_ms": round(statistics.fmean(ordered), 1),
+        "p95_ms": round(ordered[int(0.95 * (len(ordered) - 1))], 1),
+        "max_ms": round(ordered[-1], 1),
+    }
+
+
+def parse_samples(out: str):
+    key_t = None
+    end_t = None
+    samples = []
+    key_lat = []
+    presents = None
+    emu = ""
+    for line in out.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0] == "KEY" and len(parts) >= 2:
+            key_t = float(parts[1])
+        elif parts[0] == "END" and len(parts) >= 2:
+            end_t = float(parts[1])
+        elif parts[0] == "S" and len(parts) >= 3:
+            samples.append((float(parts[1]), parts[2]))
+        elif line.startswith("key: present"):
+            m = re.search(r"key: present (\d+) ms", line)
+            if m:
+                key_lat.append(float(m.group(1)))
+        elif line.startswith("PRESENTS "):
+            presents = line.split()
+        elif line.startswith("present: totals"):
+            emu = line.split("present: totals", 1)[1].strip()
+    return key_t, end_t, samples, key_lat, presents, emu
+
+
+def panel_analysis(key_t, end_t, samples):
+    if key_t is None or not samples:
+        return {}
+    # Baseline is the last sample at or before the key (or the first sample).
+    before = [s for s in samples if s[0] <= key_t + 0.002]
+    baseline = before[-1][1] if before else samples[0][1]
+    prev = baseline
+    changes = []
+    for u, h in samples:
+        if u <= key_t:
+            prev = h
+            continue
+        if h != prev:
+            changes.append(u)
+            prev = h
+    if not changes:
+        return {
+            "panel_frames_changed": 0,
+            "panel_first_change_ms": None,
+            "panel_visible_complete_ms": None,
+        }
+    intervals = [(b - a) * 1000.0 for a, b in zip(changes, changes[1:])]
+    out = {
+        "panel_frames_changed": len(changes),
+        "panel_first_change_ms": round((changes[0] - key_t) * 1000.0, 1),
+        "panel_visible_complete_ms": round((changes[-1] - key_t) * 1000.0, 1),
+        "panel_frame_interval": stats(intervals),
+        "panel_sample_count": len(samples),
+    }
+    if end_t is not None and end_t > key_t:
+        out["panel_updates_per_s_burst"] = round(len(changes) / (end_t - key_t), 2)
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", default="root@y2pod")
+    ap.add_argument("--serial", default="000A27DEADBEEF01")
+    ap.add_argument("--cycles", type=int, default=3)
+    ap.add_argument("--out")
+    args = ap.parse_args()
+
+    bench = load_bench()
+    cp = bench._load_classic_probe()
+    dev = bench.RvudDevice(cp, args.serial, "y2", allow_write=True)
+    report = {
+        "serial": args.serial,
+        "host": args.host,
+        "method": "panel /dev/fb0 top-180-row cadence + runner KEY_LOG/presents; no camera",
+        "transitions": [],
+        "key_latency": {},
+        "scroll": {},
+    }
+
+    key_path = str(Path.home() / ".ssh" / "y2_ed25519")
+
+    def ssh(remote: str, timeout: float = 35.0) -> str:
+        proc = subprocess.run(
+            [
+                "ssh", "-i", key_path,
+                "-o", "IdentitiesOnly=yes",
+                "-o", "StrictHostKeyChecking=no",
+                "-o", "UserKnownHostsFile=/dev/null",
+                "-o", "LogLevel=ERROR",
+                args.host, remote,
+            ],
+            capture_output=True, text=True, timeout=timeout,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"ssh failed ({proc.returncode}): {proc.stderr.strip()}")
+        return proc.stdout
+
+    def position_home(label: str):
+        bench.go_home(dev)
+        ok, st = bench.find_and_select_row(dev, "Music", enter=False)
+        if not ok:
+            raise RuntimeError(f"could not position home selection on Music: {st.title}/{st.selected_row.text if st.selected_row else ''}")
+        if label != "Music":
+            steps = {"Videos": 1, "Photos": 2, "Podcasts": 3, "Extras": 4, "Settings": 5}.get(label)
+            if steps is None:
+                raise RuntimeError(f"unknown home row {label}")
+            ssh(f"for i in $(seq 1 {steps}); do printf 'e' > /data/podium/run/keys.fifo; sleep 0.25; done")
+        time.sleep(0.35)
+        st = dev.screen(timeout_s=1.2, fallback_stale=True)
+        selected = st.selected_row.text if st.selected_row else ""
+        if st.title != "iPod" or selected != label:
+            raise RuntimeError(f"home prep expected {label}, got {st.title}/{selected}")
+        time.sleep(0.3)
+        report.setdefault("_states", []).append({"prep": label, "title": st.title, "selected": selected})
+        return st
+
+    def run_panel_key(label: str, keys: str, samples: int = 100):
+        remote = f"""
+set -u
+FB=/dev/fb0
+LOG=/data/podium/run/runner.log
+pid0=$(pidof runner-y2)
+n0=$(wc -l < "$LOG")
+( sleep 0.35; u=$(cut -d" " -f1 /proc/uptime); echo "KEY $u"; printf '%s' '{keys}' > /data/podium/run/keys.fifo ) &
+for i in $(seq 1 {samples}); do
+  h=$(dd if=$FB bs=1920 count=180 2>/dev/null | md5sum | cut -d" " -f1)
+  u=$(cut -d" " -f1 /proc/uptime)
+  echo "S $u $h"
+done
+wait
+sleep 0.5
+echo "PIDS $pid0 $(pidof runner-y2)"
+tail -n +$((n0 + 1)) "$LOG" | grep -o 'key: present [0-9]* ms after the key' || true
+"""
+        out = ssh(remote, timeout=25)
+        m = re.search(r"PIDS (\S+) (\S+)", out)
+        key_t, end_t, samples_list, key_lat, _presents, _emu = parse_samples(out)
+        res = {
+            "transition": label,
+            "keys": keys,
+            "runner_pid_before": m.group(1) if m else None,
+            "runner_pid_after": m.group(2) if m else None,
+            "key_to_present_ms": key_lat,
+        }
+        res.update(panel_analysis(key_t, end_t, samples_list))
+        st = dev.screen(timeout_s=1.2, fallback_stale=True)
+        res["after_title"] = st.title
+        res["after_selected"] = st.selected_row.text if st.selected_row else ""
+        res["after_texts"] = st.texts[:12]
+        report["transitions"].append(res)
+        print(
+            f"transition {label:18s} panel_first={res.get('panel_first_change_ms')} ms "
+            f"visible={res.get('panel_visible_complete_ms')} ms frames={res.get('panel_frames_changed')} "
+            f"keylog={key_lat} after={st.title!r}/{res['after_selected']!r} "
+            f"pid={res['runner_pid_before']}->{res['runner_pid_after']}"
+        )
+        return res
+
+    try:
+        env = ssh(f"cat /proc/$(pidof runner-y2)/environ | tr '\\0' '\\n' | grep -E '^KEY_LOG=' || true").strip()
+        if env != "KEY_LOG=1":
+            raise RuntimeError("runner-y2 is not running with KEY_LOG=1; restart it before measuring")
+
+        # ---- panel transition timings
+        for cycle in range(args.cycles):
+            position_home("Music")
+            run_panel_key("home->music", "Cc")
+            run_panel_key("music->home", "Mm")
+            position_home("Extras")
+            run_panel_key("home->extras", "Cc")
+            run_panel_key("extras->home", "Mm")
+            print(f"cycle {cycle + 1}/{args.cycles} done")
+
+        # ---- individual wheel-key to next present latency (alternating e/q so every key changes row)
+        position_home("Music")
+        latency_remote = """
+set -u
+LOG=/data/podium/run/runner.log
+pid0=$(pidof runner-y2)
+n0=$(wc -l < "$LOG")
+for i in $(seq 1 8); do
+  printf 'e' > /data/podium/run/keys.fifo
+  sleep 0.55
+  printf 'q' > /data/podium/run/keys.fifo
+  sleep 0.55
+done
+sleep 1.2
+echo "PIDS $pid0 $(pidof runner-y2)"
+tail -n +$((n0 + 1)) "$LOG" | grep -o 'key: present [0-9]* ms after the key' || true
+"""
+        out = ssh(latency_remote, timeout=30)
+        pids = re.search(r"PIDS (\S+) (\S+)", out)
+        lats = [float(x) for x in re.findall(r"key: present (\d+) ms", out)]
+        # If the last key is followed by no frame, the runner keeps the timer for the next key;
+        # all keys here change selection, so every key should have a line.
+        report["key_latency"] = {
+            "samples_ms": lats,
+            "stats": stats(lats),
+            "runner_pid_before": pids.group(1) if pids else None,
+            "runner_pid_after": pids.group(2) if pids else None,
+        }
+        print(f"wheel key latency ms: {lats} stats={stats(lats)} pid={report['key_latency']['runner_pid_before']}->{report['key_latency']['runner_pid_after']}")
+
+        # ---- sustained alternating wheel scroll, panel cadence + guest presents
+        for hz, count, step in ((10, 15, 0.10), (20, 30, 0.05)):
+            position_home("Music")
+            remote = f"""
+set -u
+FB=/dev/fb0
+LOG=/data/podium/run/runner.log
+sleep 1.2
+u0=$(cut -d" " -f1 /proc/uptime)
+p0=$(grep -o 'presents [0-9]*' "$LOG" | tail -1 | cut -d" " -f2)
+g0=$(grep '^st ' "$LOG" | tail -1 | sed 's/.*gt=\\([0-9]*\\)ms.*/\\1/')
+pid0=$(pidof runner-y2)
+n0=$(wc -l < "$LOG")
+( sleep 0.3; u=$(cut -d" " -f1 /proc/uptime); echo "KEY $u"
+  for i in $(seq 1 {count}); do
+    if [ $((i % 2)) -eq 1 ]; then printf 'e'; else printf 'q'; fi > /data/podium/run/keys.fifo
+    sleep {step}
+  done
+  u=$(cut -d" " -f1 /proc/uptime); echo "END $u" ) &
+for i in $(seq 1 120); do
+  h=$(dd if=$FB bs=1920 count=180 2>/dev/null | md5sum | cut -d" " -f1)
+  u=$(cut -d" " -f1 /proc/uptime)
+  echo "S $u $h"
+done
+wait
+sleep 1.3
+p1=$(grep -o 'presents [0-9]*' "$LOG" | tail -1 | cut -d" " -f2)
+g1=$(grep '^st ' "$LOG" | tail -1 | sed 's/.*gt=\\([0-9]*\\)ms.*/\\1/')
+u2=$(cut -d" " -f1 /proc/uptime)
+echo "PRESENTS p0=$p0 p1=$p1 g0=$g0 g1=$g1 u0=$u0 u2=$u2 pid0=$pid0 pid1=$(pidof runner-y2)"
+tail -n +$((n0 + 1)) "$LOG" | grep -o 'key: present [0-9]* ms after the key' || true
+grep 'present: totals' /data/podium/logs/emulator.log | tail -n 1 || true
+"""
+            out = ssh(remote, timeout=30)
+            key_t, end_t, samples_list, key_lat, presents, emu = parse_samples(out)
+            pan = panel_analysis(key_t, end_t, samples_list)
+            p = {}
+            if presents:
+                for tok in presents[1:]:
+                    if "=" in tok:
+                        k, v = tok.split("=", 1)
+                        p[k] = float(v)
+            dur = (end_t - key_t) if (key_t is not None and end_t is not None) else 0.0
+            frames_delta = int(p.get("p1", 0) - p.get("p0", 0))
+            guest_fps = frames_delta / dur if dur > 0 else 0.0
+            report["scroll"][f"{hz}hz"] = {
+                "keys": count,
+                "key_interval_ms": int(round(step * 1000)),
+                "burst_wall_s": round(dur, 2),
+                "guest_frames_before": int(p.get("p0", 0)),
+                "guest_frames_after": int(p.get("p1", 0)),
+                "guest_frames_delta": frames_delta,
+                "guest_presents_per_s_during_burst": round(guest_fps, 2),
+                "guest_ms_delta": int(p.get("g1", 0) - p.get("g0", 0)),
+                "key_to_present_ms": key_lat,
+                "panel": pan,
+                "emulator_present_totals": emu,
+                "runner_pid_before": presents[-1].split("=")[1] if False else None,
+            }
+            # extract pids from PRESENTS line
+            if presents:
+                for i, tok in enumerate(presents):
+                    if tok == "pid0" or tok.startswith("pid0="):
+                        pass
+            m0 = re.search(r"pid0=(\S+)", out)
+            m1 = re.search(r"pid1=(\S+)", out)
+            report["scroll"][f"{hz}hz"]["runner_pid_before"] = m0.group(1) if m0 else None
+            report["scroll"][f"{hz}hz"]["runner_pid_after"] = m1.group(1) if m1 else None
+            print(
+                f"scroll {hz}Hz: guest_frames={frames_delta}/{dur:.2f}s={guest_fps:.1f} fps "
+                f"panel_changes={pan.get('panel_frames_changed')} "
+                f"panel_interval={pan.get('panel_frame_interval')} "
+                f"panel_rates={pan.get('panel_updates_per_s_burst')} "
+                f"emulator={emu}"
+            )
+    finally:
+        dev.close()
+
+    trans = report["transitions"]
+    for field in ("panel_first_change_ms", "panel_visible_complete_ms"):
+        vals = [t[field] for t in trans if t.get(field) is not None]
+        report.setdefault("transition_stats", {})[field] = stats(vals)
+    report["transition_stats"]["frames_per_transition"] = stats(
+        [float(t["panel_frames_changed"]) for t in trans if t.get("panel_frames_changed") is not None]
+    )
+    report["transition_stats"]["missing"] = sum(1 for t in trans if not t.get("panel_frames_changed"))
+    print("transition stats:", report["transition_stats"])
+    if args.out:
+        Path(args.out).write_text(json.dumps(report, indent=2) + "\n")
+        print(f"wrote {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

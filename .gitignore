@@ -110,6 +110,15 @@ tools/ipod-sync/ipod-sync
 # A capture killed mid-run leaves its scratch copy beside the output.
 .panel-shot.*
 
+# Large sensor captures stay on the workstation; the evidence README names them.
+docs/evidence/**/*.mp4
+
+# Local-only scratch and build mirrors.
+/.cache/
+/core
+.claude/settings.local.json
+firmware/poc/*.mirror
+
 # Guest firmware images: large inputs, never in git (see AGENTS.md 5), except
 # the Classic 2.0.5 OS images a build must have to run retail OS or RepriseOS.
 # Keeping those two out of the tree left a fresh clone unable to boot the

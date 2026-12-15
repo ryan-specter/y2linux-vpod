@@ -40,6 +40,12 @@ static void wheel_wait_us(uint32_t us) {
     while (nanosleep(&ts, &ts) != 0) { }
 }
 
+static uint64_t host_now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+}
+
 /* The 2.0.5 OS's own wheel path, copied from the shipped body for the scroll
  * checks: the interrupt handler (0x0805f688) re-arms a 6-count dead zone on
  * every packet without the finger and keeps (pos & 0x3ff) | touch otherwise;
@@ -532,6 +538,41 @@ int main(void) {
         while (s5l8702_irq_pending()) s5l8702_mem_read(0x3c200018u, 4, &wpkt);
     }
     assert(((wpkt >> 8) & 0x1fu) == 0u);
+
+    /* A press and release that arrive while the wheel packet ring is full
+     * must still reach the guest in order: the press waits for room, stays
+     * down for its minimum width from the moment it is queued, and only then
+     * releases. Before this, the release cleared the held bit while the press
+     * was still waiting, so the press disappeared. */
+    {
+        for (int i = 0; i < 15; i++) s5l8702_wheel_key('T');   /* fill the ring */
+        assert(s5l8702_irq_pending() == 1);
+        s5l8702_wheel_key('M');
+        s5l8702_wheel_key('m');
+        wheel_wait_us(70000u);
+        s5l8702_wheel_poll(host_now_us());
+        s5l8702_mem_read(0x3c200018u, 4, &wpkt);               /* one old touch frees room */
+        assert((wpkt & 0x40000000u) != 0u);
+        wheel_wait_us(10000u);
+        s5l8702_wheel_poll(host_now_us());                     /* press is queued now */
+        int saw_press = 0, saw_release = 0;
+        for (int i = 0; i < 40 && !(saw_press && saw_release); i++) {
+            while (s5l8702_irq_pending()) {
+                s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+                uint32_t btn = (wpkt >> 8) & 0x1fu;
+                if (btn == 0x10u) saw_press = 1;
+                else if (!btn && (wpkt & 0x40000000u) == 0u && saw_press) saw_release = 1;
+            }
+            if (saw_press && !saw_release) {
+                wheel_wait_us(70000u);
+                s5l8702_wheel_poll(host_now_us());
+            } else if (!saw_press) {
+                wheel_wait_us(10000u);
+                s5l8702_wheel_poll(host_now_us());
+            }
+        }
+        assert(saw_press == 1 && saw_release == 1);
+    }
 
     /* The Keep screen on (USB) nudge is 'e' then 'q': one packet of one click
      * each way. The guest sees two detents (the input its backlight timer
@@ -1576,6 +1617,21 @@ int main(void) {
     s5l8702_disk_read(0, 1, ro_r);
     assert(memcmp(ro_r, ro_w, sizeof ro_w) == 0);             /* session reads back overlay */
 
+    /* 10b. Write-back overlay: a view write stays in RAM until the flush, then
+     * reaches the backing disk; reads see the buffered bytes immediately. */
+    uint8_t wb_w[4096], wb_r[4096];
+    memset(wb_w, 0x3cu, sizeof wb_w);
+    setenv("PODIUM_DISK_VIEW", "1", 1);
+    s5l8702_disk_write(0, 1, wb_w);
+    assert(memcmp(g_disk, orig_zero, sizeof orig_zero) == 0);
+    memset(wb_r, 0, sizeof wb_r);
+    s5l8702_disk_read(0, 1, wb_r);
+    assert(memcmp(wb_r, wb_w, sizeof wb_w) == 0);
+    g_test_us += 20000ull;
+    s5l8702_frame_poll(g_test_us);
+    assert(memcmp(g_disk, wb_w, sizeof wb_w) == 0);
+    unsetenv("PODIUM_DISK_VIEW");
+
     /* The cable edge has to reach the guest: the PCF50635's INT output (EIC
      * group 3 bit 3) is asserted by the INT3.EXT2ON2R latch and released when
      * the guest consumes it by reading MBCS1 0x4b. With the latch set and the
@@ -1880,9 +1936,9 @@ int main(void) {
         s5l8702_frame_poll(g_test_us);
         assert(g_last_fb[0] == 0x07e0u);
 
-        /* 11c. White-backplane pop-in prevention: clearing L0 to all-white 0xFFFF
-         * holds the previous clean frame up to 120 ms, then shows drawn UI immediately,
-         * and releases genuine persistent all-white after > 120 ms. */
+        /* 11c. Blank-backplane pop-in prevention: clearing L0 to all-white 0xFFFF
+         * holds the previous clean frame up to 500 ms, then shows drawn UI immediately,
+         * and releases genuine persistent all-white after > 500 ms. */
         for (uint32_t i = 0; i < 320u * 240u; i++) l0[i] = 0xffffu;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
@@ -1894,13 +1950,27 @@ int main(void) {
         s5l8702_frame_poll(g_test_us);
         assert(g_last_fb[0] == 0x2966u && g_last_fb[30u * 320u] == 0xffffu);
 
-        /* Persistent all-white exceeding 120 ms hold eventually presents. */
+        /* Persistent all-white exceeding the 500 ms hold eventually presents. */
         for (uint32_t i = 0; i < 320u * 240u; i++) l0[i] = 0xffffu;
-        for (int step = 0; step < 8; step++) {
+        for (int step = 0; step < 30; step++) {
             g_test_us += 20000ull;
             s5l8702_frame_poll(g_test_us);
         }
         assert(g_last_fb[0] == 0xffffu);
+
+        /* A black or grey clear is the same placeholder and must be held too. */
+        for (uint32_t i = 0; i < 320u * 240u; i++) l0[i] = 0x0000u;
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(g_last_fb[0] == 0xffffu); /* black clear suppressed */
+        for (uint32_t i = 0; i < 320u * 240u; i++) l0[i] = 0x8410u; /* grey */
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(g_last_fb[0] == 0xffffu); /* grey clear suppressed */
+        l0[0] = 0x07e0u;
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(g_last_fb[0] == 0x07e0u); /* drawn frame shows immediately */
 
         /* 11d. Gradient LUT equivalence + opaque-skip with overlay layer. */
         s5l8702_mem_write(0x38900024u, 4, 0x00ffffffu);
@@ -1938,9 +2008,10 @@ int main(void) {
         s5l8702_mem_write(0x38900008u, 4, 0u);
         s5l8702_mem_write(0x38900024u, 4, 0u);
 
-        /* 11e. 3.5mm FM Radio Remote vs Charged priority: when dock_jack()==1 and
-         * !usb_bridge_vbus(), ch 7 reads 860u, MBCS1 preserves status-bar power (0x03),
-         * and MBCS2 suppresses BAT_FULL (0x2a -> 0x00) so Charged never blocks remote. */
+        /* 11e. A full cell on external power reports BAT_FULL (MBCS2 0x2a,
+         * MBCS3 0x60) even with a 3.5mm plug in and no USB host session: the
+         * guest must show Charged like a real iPod. The jack still presents
+         * the accessory-ID reading on channel 7. */
         g_test_cable = 0;
         wheel_wait_us(260000u); s5l8702_pmu_tick();
         pmu_i2c_write(0x52u, 1u);
@@ -1950,10 +2021,10 @@ int main(void) {
         assert(pmu_adc(7u, 0) == 860u);
         assert((pmu_adc(7u, 1) >> 4) == 13u);
         assert(pmu_i2c_read(0x4bu) == 0x03u);
-        assert(pmu_i2c_read(0x4cu) == 0x00u);
-        assert(pmu_i2c_read(0x4du) == 0x40u);
+        assert(pmu_i2c_read(0x4cu) == 0x2au);
+        assert(pmu_i2c_read(0x4du) == 0x60u);
 
-        /* Unplugging 3.5mm jack restores BAT_FULL (0x2a/0x60) and open ch 7 (1023u). */
+        /* Unplugging the jack leaves BAT_FULL and opens channel 7 (1023u). */
         unsetenv("PODIUM_DOCK_JACK");
         assert(dock_presented() == 0);
         assert(pmu_adc(7u, 0) == 1023u);

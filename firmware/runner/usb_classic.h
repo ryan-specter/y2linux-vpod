@@ -19,5 +19,8 @@ const char *usb_classic_product(void);
 /* The LUN's geometry, in the volume's own logical blocks. */
 uint32_t usb_classic_block_bytes(void);
 uint32_t usb_classic_blocks(void);
+/* 1 after the host ejected the medium via START STOP UNIT (LoEj=1, Start=0),
+ * 0 while loaded. */
+int usb_classic_ejected(void);
 
 #endif
