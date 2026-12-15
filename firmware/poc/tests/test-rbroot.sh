@@ -1,5 +1,7 @@
 #!/bin/sh
-# Test iridium-rbroot FAT32 root directory swap & restore against a real FAT32 image.
+# Test iridium-rbroot FAT32 root directory swap & restore against a real FAT32
+# image, with both 512-byte and 4096-byte FAT sectors (the guest's new cards
+# use 4096-byte sectors).
 # Uses Docker (dosfstools + mtools + gcc) if mkfs.vfat/mcopy are unavailable on host.
 set -eu
 
@@ -17,35 +19,42 @@ trap 'rm -rf "$tmp"' EXIT
 
 cc -O2 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o "$tmp/iridium-rbroot" "$poc/iridium-rbroot.c"
 
-img="$tmp/vpod.img"
-dd if=/dev/zero of="$img" bs=1M count=34 >/dev/null 2>&1
-mkfs.vfat -F 32 "$img" >/dev/null 2>&1
+for bps in 512 4096; do
+    img="$tmp/vpod-$bps.img"
+    # 4096-byte FAT32 needs 65525 clusters; 300 MiB with 4 KiB clusters fits.
+    truncate -s 300M "$img"
+    mkfs.vfat -F 32 -S "$bps" -s 1 "$img" >/dev/null 2>&1 || {
+        echo "FAIL: could not make $bps-byte FAT32 image" >&2
+        exit 1
+    }
 
-mkdir -p "$tmp/stock" "$tmp/podbox"
-echo "stock-build" > "$tmp/stock/id.txt"
-echo "podbox-build" > "$tmp/podbox/id.txt"
-mmd -i "$img" ::/.rockbox ::/.rockbox-podbox
-mcopy -i "$img" "$tmp/stock/id.txt" ::/.rockbox/id.txt
-mcopy -i "$img" "$tmp/podbox/id.txt" ::/.rockbox-podbox/id.txt
+    mkdir -p "$tmp/stock-$bps" "$tmp/podbox-$bps"
+    echo "stock-build" > "$tmp/stock-$bps/id.txt"
+    echo "podbox-build" > "$tmp/podbox-$bps/id.txt"
+    mmd -i "$img" ::/.rockbox ::/.rockbox-podbox
+    mcopy -i "$img" "$tmp/stock-$bps/id.txt" ::/.rockbox/id.txt
+    mcopy -i "$img" "$tmp/podbox-$bps/id.txt" ::/.rockbox-podbox/id.txt
 
-export IRIDIUM_RBROOT_STATE="$tmp/rbroot.state"
+    export IRIDIUM_RBROOT_STATE="$tmp/rbroot-$bps.state"
 
-# Apply swap for rockbox-podbox.
-"$tmp/iridium-rbroot" apply "$img" .rockbox-podbox
-got=$(mtype -i "$img" ::/.rockbox/id.txt | tr -d '\r\n')
-[ "$got" = "podbox-build" ] || { echo "FAIL: expected podbox-build at /.rockbox, got $got" >&2; exit 1; }
-other=$(mtype -i "$img" ::/.rockbox-podbox/id.txt | tr -d '\r\n')
-[ "$other" = "stock-build" ] || { echo "FAIL: expected stock-build at /.rockbox-podbox, got $other" >&2; exit 1; }
+    # Apply swap for rockbox-podbox.
+    "$tmp/iridium-rbroot" apply "$img" .rockbox-podbox
+    got=$(mtype -i "$img" ::/.rockbox/id.txt | tr -d '\r\n')
+    [ "$got" = "podbox-build" ] || { echo "FAIL[$bps]: expected podbox-build at /.rockbox, got $got" >&2; exit 1; }
+    other=$(mtype -i "$img" ::/.rockbox-podbox/id.txt | tr -d '\r\n')
+    [ "$other" = "stock-build" ] || { echo "FAIL[$bps]: expected stock-build at /.rockbox-podbox, got $other" >&2; exit 1; }
 
-# Idempotent repeat must keep podbox-build active.
-"$tmp/iridium-rbroot" apply "$img" .rockbox-podbox
-got2=$(mtype -i "$img" ::/.rockbox/id.txt | tr -d '\r\n')
-[ "$got2" = "podbox-build" ] || { echo "FAIL: repeat apply toggled unexpectedly ($got2)" >&2; exit 1; }
+    # Idempotent repeat must keep podbox-build active.
+    "$tmp/iridium-rbroot" apply "$img" .rockbox-podbox
+    got2=$(mtype -i "$img" ::/.rockbox/id.txt | tr -d '\r\n')
+    [ "$got2" = "podbox-build" ] || { echo "FAIL[$bps]: repeat apply toggled unexpectedly ($got2)" >&2; exit 1; }
 
-# Restore must put stock back at /.rockbox and remove state file.
-"$tmp/iridium-rbroot" restore "$img"
-rest=$(mtype -i "$img" ::/.rockbox/id.txt | tr -d '\r\n')
-[ "$rest" = "stock-build" ] || { echo "FAIL: expected stock-build after restore, got $rest" >&2; exit 1; }
-[ ! -e "$IRIDIUM_RBROOT_STATE" ] || { echo "FAIL: state file remained after restore" >&2; exit 1; }
+    # Restore must put stock back at /.rockbox and remove state file.
+    "$tmp/iridium-rbroot" restore "$img"
+    rest=$(mtype -i "$img" ::/.rockbox/id.txt | tr -d '\r\n')
+    [ "$rest" = "stock-build" ] || { echo "FAIL[$bps]: expected stock-build after restore, got $rest" >&2; exit 1; }
+    [ ! -e "$IRIDIUM_RBROOT_STATE" ] || { echo "FAIL[$bps]: state file remained after restore" >&2; exit 1; }
+    echo "test-rbroot: bps=$bps ok"
+done
 
 echo "test-rbroot: ok"

@@ -55,7 +55,8 @@ static char g_want[64];                 /* the build's folder name, for the logs
 static uint32_t le16(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
 static uint32_t le32(const uint8_t *p) { return le16(p) | le16(p + 2) << 16; }
 
-/* The FAT32 volume's layout (sectors). */
+/* The FAT32 volume's layout in 512-byte disk sectors (a 4096-byte FAT
+ * sector is 8 of them). */
 static struct { uint64_t fat, data; uint32_t spc, root; } v;
 
 /* The FAT entry of cluster c, 0 when it cannot be read. */
@@ -217,13 +218,19 @@ int rb_root_init(void) {
         return RB_ROOT_MISSING;
     }
     uint64_t base = le32(p + 8);
-    if (mach_disk_read_raw(base, 1, s) || le16(s + 11) != 512 || !s[13]) {
+    if (mach_disk_read_raw(base, 1, s)) {
         fprintf(stderr, "rockbox root: %s: the FAT32 boot sector is unreadable\n", g_want);
         return RB_ROOT_MISSING;
     }
-    v.spc = s[13];
-    v.fat = base + le16(s + 14);
-    v.data = v.fat + (uint64_t)s[16] * le32(s + 36);
+    uint32_t bps = le16(s + 11);
+    if ((bps != 512 && bps != 4096) || !s[13] || !le32(s + 36)) {
+        fprintf(stderr, "rockbox root: %s: the FAT32 boot sector is unreadable\n", g_want);
+        return RB_ROOT_MISSING;
+    }
+    uint32_t unit = bps / 512;
+    v.spc = (uint32_t)s[13] * unit;
+    v.fat = base + (uint64_t)le16(s + 14) * unit;
+    v.data = v.fat + (uint64_t)s[16] * le32(s + 36) * unit;
     v.root = le32(s + 44);
     find_entries();
     if (!g_stock.found || !g_build.found) {

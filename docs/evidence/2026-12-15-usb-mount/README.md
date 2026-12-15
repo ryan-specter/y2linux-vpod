@@ -55,6 +55,30 @@ Backup of the original 32 KiB reserved region on the Y2:
 - No iTunes app on this Mac; Finder and AMPDevicesAgent see and use the volume.
 - Only the reserved region was rewritten; the library data area was not touched.
 
+## Onboarding now stages 4096-byte FAT32 (16:58 UTC)
+
+The in-place conversion above showed the required layout, but the onboarding
+formatters still made 512-byte FAT sectors. Updated `iridium-format-vpod`,
+`iridium-split` stage, `podium-drive` format/mark, `firmware/make-vpod-drive.py`,
+`iridium-fatmove.c` and the FAT32 consumers (`iridium-rbroot.c`, runner
+`rb_root.c`/`media.c`, `podium-usb`'s format check) to stage or recognize
+4096-byte sectors. The backup boot sector and FSInfo are written at logical
+sectors 6/7 (6 × 4096 bytes), hidden sectors count in 4096-byte logical
+sectors, and `iridium-fatmove` preserves 4096-byte geometry while resizing.
+
+Container checks passed: `test-format-vpod.sh` (format-vpod blank/MBR,
+split stage, podium-drive format), `test-rbroot.sh` (512 and 4096),
+`test-rbroot-guest.sh` (512 and 4096), `test-video-find.sh` (including 4096
+BPB scaling), `fatmove_test.py` (all move cases with exact undo for 512 and
+4096), and `split_test.py` (apply/undo of a 4096 vPod beside a 512 Y2Linux
+volume). `make-vpod-drive.py` built a 5,000,000-sector image with 4096-byte
+sectors and the `FAT` mark, listed by mtools.
+
+Not verified live: the attached Y2 card was not erased or re-onboarded (it
+already carries the converted 4096-byte volume), no fresh card was staged on
+the hardware while another agent held `/data/podium/LOCK`, and no new
+macOS/Windows/Linux mount was made from a freshly staged card.
+
 ## Files
 
 - `y2-finder-mounted.png` — Mac Finder showing the mounted IPOD volume

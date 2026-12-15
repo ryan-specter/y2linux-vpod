@@ -54,6 +54,8 @@ struct rb_entry {
     uint8_t fields[12]; /* bytes 20..31: clusHI(2), mtime(2), mdate(2), clusLO(2), size(4) */
 };
 
+/* All LBAs and spc are in 512-byte disk sectors, so a 4096-byte FAT sector
+ * (8 disk sectors) works with the same directory scans and swaps. */
 struct fat32_vol {
     uint64_t fat_lba;
     uint64_t data_lba;
@@ -139,7 +141,8 @@ static int open_fat32(int fd, struct fat32_vol *v)
     }
     uint64_t base = 0;
     /* Check bare FAT32 first so standalone FAT32 images also work directly. */
-    if (le16(s + 11) == 512 && s[13] != 0 && le32(s + 36) != 0 &&
+    uint32_t bps = le16(s + 11);
+    if ((bps == 512 || bps == 4096) && s[13] != 0 && le32(s + 36) != 0 &&
         memcmp(s + 82, "FAT32   ", 8) == 0) {
         base = 0;
     } else {
@@ -149,14 +152,21 @@ static int open_fat32(int fd, struct fat32_vol *v)
             return -1;
         }
         base = le32(p + 8);
-        if (read_sector(fd, base, s) != 0 || le16(s + 11) != 512 || !s[13] || !le32(s + 36)) {
+        if (read_sector(fd, base, s) != 0 || !s[13] || !le32(s + 36) ||
+            memcmp(s + 82, "FAT32   ", 8) != 0) {
             fprintf(stderr, "iridium-rbroot: invalid FAT32 boot sector\n");
             return -1;
         }
+        bps = le16(s + 11);
+        if (bps != 512 && bps != 4096) {
+            fprintf(stderr, "iridium-rbroot: unsupported FAT32 sector size %u\n", bps);
+            return -1;
+        }
     }
-    v->spc = s[13];
-    v->fat_lba = base + le16(s + 14);
-    v->data_lba = v->fat_lba + (uint64_t)s[16] * le32(s + 36);
+    uint32_t unit = bps / 512;
+    v->spc = (uint32_t)s[13] * unit;
+    v->fat_lba = base + (uint64_t)le16(s + 14) * unit;
+    v->data_lba = v->fat_lba + (uint64_t)s[16] * le32(s + 36) * unit;
     v->root_clus = le32(s + 44);
     return 0;
 }

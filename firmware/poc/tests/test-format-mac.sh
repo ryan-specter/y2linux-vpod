@@ -177,7 +177,8 @@ EOF
     chmod 755 "$tmp/fake-vpod" "$tmp/fake-usb"
     fake_log="$tmp/vpod.log"
     round="$tmp/fat32.img"
-    truncate -s 64M "$round"
+    # Over 256 MiB so the 4096-byte-sector FAT32 erase has 65525 clusters.
+    truncate -s 320M "$round"
     mkfs.fat -F 32 -n IPOD "$round" >/dev/null 2>&1 || fail "could not make the FAT32 test drive"
     mkdir -p "$tmp/mnt-run"
     run_fat() {        # extra NAME=value assignments in "$@"

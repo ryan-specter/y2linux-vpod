@@ -25,8 +25,9 @@ from pathlib import Path
 
 FW_LBA = 63
 PART_LBA = 32768            # 16 MB: the firmware partition fits before it
-SECTOR = 512
-CLUSTER_SECTORS = 64        # 32 KB clusters: FATs of about 12 MB per 100 GB
+DISK_SECTOR = 512
+FAT_SECTOR = 4096           # matches the guest's 4096-byte USB LUN blocks
+CLUSTER_SECTORS = 8         # 32 KB clusters: FATs of about 12 MB per 100 GB
 
 
 def run(*cmd, **kw):
@@ -37,20 +38,29 @@ def run(*cmd, **kw):
 def build(image: Path, sectors: int, firmware: Path, rockbox: Path, notes, builds=()) -> None:
     """Make the iPod disk in a sparse file of the given size."""
     with open(image, "wb") as f:
-        f.truncate(sectors * SECTOR)
+        f.truncate(sectors * DISK_SECTOR)
     table = (f"label: dos\nstart={FW_LBA}, size={PART_LBA - FW_LBA}, type=0\n"
              f"start={PART_LBA}, size={sectors - PART_LBA}, type=b\n")
     run("sfdisk", "-q", str(image), input=table.encode())
     with open(image, "r+b") as f:
-        f.seek(FW_LBA * SECTOR)
+        f.seek(FW_LBA * DISK_SECTOR)
         data = firmware.read_bytes()
-        if FW_LBA * SECTOR + len(data) > PART_LBA * SECTOR:
+        if FW_LBA * DISK_SECTOR + len(data) > PART_LBA * DISK_SECTOR:
             raise SystemExit("the firmware partition does not fit before sector 32768")
         f.write(data)
-    run("mkfs.fat", "-F", "32", "-S", str(SECTOR), "-s", str(CLUSTER_SECTORS),
-        "-h", str(PART_LBA), "--offset", str(PART_LBA), "-n", "IPOD",
-        str(image), str((sectors - PART_LBA) // 2), stdout=subprocess.DEVNULL)
-    vol = f"{image}@@{PART_LBA * SECTOR}"
+    vol_offset = PART_LBA * DISK_SECTOR
+    run("mkfs.fat", "-F", "32", "-S", str(FAT_SECTOR), "-s", str(CLUSTER_SECTORS),
+        "-h", str(vol_offset // FAT_SECTOR), "--offset", str(vol_offset // FAT_SECTOR),
+        "-n", "IPOD", str(image), str((sectors - PART_LBA) // 2),
+        stdout=subprocess.DEVNULL)
+    # The iPod Classic OS needs the "FAT" mark at offset 0x34 (reserved in
+    # FAT32) in the boot sector and its backup six logical sectors later.
+    with open(image, "r+b") as f:
+        f.seek(vol_offset + 52)
+        f.write(b"FAT")
+        f.seek(vol_offset + 6 * FAT_SECTOR + 52)
+        f.write(b"FAT")
+    vol = f"{image}@@{vol_offset}"
     env = dict(os.environ, MTOOLS_SKIP_CHECK="1")
     for d in ("iPod_Control", "iPod_Control/iTunes", "iPod_Control/Music",
               "iPod_Control/Device", "Notes"):
