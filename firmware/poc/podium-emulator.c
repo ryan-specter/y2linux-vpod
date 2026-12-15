@@ -2672,9 +2672,14 @@ static void test_keys_poll(struct runtime *runtime)
     if (fd < 0)
         return;
     while ((n = read(fd, buf, sizeof(buf))) > 0)
-        for (ssize_t i = 0; i < n; i++)
-            if (buf[i] == '\n' || (strchr("MBPFCmbpfcqeLU", buf[i]) && buf[i]))
-                runner_key(runtime, buf[i]);
+        for (ssize_t i = 0; i < n; i++) {
+            /* The documented Center press/release pair is "C" then "c";
+             * '\n' and NUL are the same press and release. NUL must pass:
+             * a press without its release leaves Select held in the guest. */
+            char k = buf[i] == 'C' ? '\n' : buf[i] == 'c' ? 0 : buf[i];
+            if (k == '\n' || k == 0 || (strchr("MBPFCmbpfcqeLU", k) && k))
+                runner_key(runtime, k);
+        }
 }
 
 /* Close every input node. */

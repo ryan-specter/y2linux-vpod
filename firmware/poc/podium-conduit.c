@@ -1071,7 +1071,7 @@ enum row_kind {
     ROW_NOTE,           /* text only: never selectable */
 };
 enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_PACKAGES, SCREEN_TWEAKS, SCREEN_HELP, SCREEN_SETTINGS,
-                 SCREEN_DRIVE };
+                 SCREEN_DRIVE, SCREEN_SETUP };
 enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_QUICK, TOOL_USB, TOOL_YOUTUBE,
                TOOL_SSH_SHOW, TOOL_SSH_NEW,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_UPDATE, TOOL_REPRISE_UPDATE,
@@ -1081,7 +1081,8 @@ enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_QUICK, TOOL_USB, T
                TOOL_VNC, TOOL_VNC_MODE, TOOL_VNC_SHOW, TOOL_DESKTOP_PASSWORD,
                TOOL_RB_USB, TOOL_REPAIR, TOOL_ABOUT, TOOL_IPSW, TOOL_STORAGE, TOOL_LIBRARY,
                TOOL_FIREFOX, TOOL_PKG_BROWSE, TOOL_PKG_SEARCH, TOOL_PKG_INSTALLED,
-               TOOL_PKG_UPDATE, TOOL_PKG_UPGRADE, TOOL_TWEAKS_INSTALL, TOOL_TWEAKS_APPLY };
+               TOOL_PKG_UPDATE, TOOL_PKG_UPGRADE, TOOL_TWEAKS_INSTALL, TOOL_TWEAKS_APPLY,
+               TOOL_SETUP_RESET };
 
 struct row {
     char label[40];
@@ -1430,6 +1431,27 @@ static void menu_build(struct menu *m, int id, int mac)
             menu_add(m, "Rockbox folder on USB", rbpref[0] ? rbpref : "default", ROW_TOOL, TOOL_RB_USB);
         }
         menu_add(m, "A Mac erases it in Finder", NULL, ROW_NOTE, 0);
+    } else if (id == SCREEN_SETUP) {
+        /* Initial installation after Menu+Select held for 12 s: the guest is
+         * stopped, so the drive can be reset and the latest builds installed. */
+        m->title = "vPod Setup";
+        if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 &&
+            access("/usr/bin/mkfs.fat", X_OK) == 0 &&
+            access("/usr/bin/iridium-reprise-update", X_OK) == 0 &&
+            access("/usr/bin/iridium-rbupdate", X_OK) == 0 &&
+            access("/data/podium/guest/classic/reprise.bin", R_OK) == 0)
+            menu_add(m, "Reset + install latest", "Reprise/Rockbox", ROW_TOOL, TOOL_SETUP_RESET);
+        if (access(SPLIT_TOOL, X_OK) == 0)
+            menu_add(m, "Storage size", "microSD", ROW_TOOL, TOOL_STORAGE);
+        if (access("/usr/bin/iridium-reprise-update", X_OK) == 0 &&
+            access("/data/podium/guest/classic/reprise.bin", R_OK) == 0)
+            menu_add(m, "Update RepriseOS only", "Wi-Fi", ROW_TOOL, TOOL_REPRISE_UPDATE);
+        if (access("/usr/bin/iridium-rbupdate", X_OK) == 0)
+            menu_add(m, "Update Rockbox only", "Wi-Fi", ROW_TOOL, TOOL_UPDATE);
+        if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/bin/mkfs.fat", X_OK) == 0)
+            menu_add(m, "Erase vPod drive", "FAT32", ROW_TOOL, TOOL_FORMAT_WIN);
+        menu_add(m, "A reset erases music on the vPod drive", NULL, ROW_NOTE, 0);
+        menu_add(m, "Builds come from their sources", NULL, ROW_NOTE, 0);
     } else if (id == SCREEN_TWEAKS) {
         m->title = "Tweaks";
         tweaks_scan();
@@ -3142,6 +3164,42 @@ static void reprise_update_page(struct panel *p, struct inputs *in)
     page_wait(in);
 }
 
+/* vPod Setup > Reset with latest RepriseOS + Rockbox: the initial-install
+ * path behind the 12 s Menu+Select hold. The guest is already stopped. It
+ * formats the vPod drive, downloads and verifies the latest RepriseOS release
+ * extensions and the latest stock Rockbox build, and stops at the first step
+ * that fails so the user sees why. */
+static void setup_reset_page(struct panel *p, struct inputs *in)
+{
+    message_render(p, "Reset vPod",
+                   "Reset the vPod drive and install the latest RepriseOS and Rockbox builds? "
+                   "This erases all music and data on the vPod drive. Internal storage stays "
+                   "untouched. Wi-Fi is needed. Center: reset. Menu: cancel.");
+    if (page_wait(in) != KEY_ENTER)
+        return;
+    char out[512] = "";
+    message_render(p, "Reset vPod", "Formatting the vPod drive as FAT32...");
+    if (run_capture("/usr/bin/iridium-format-vpod --yes 2>&1", out, sizeof(out)) != 0) {
+        message_render(p, "Reset vPod", out[0] ? last_line(out) : "Format failed.");
+        page_wait(in);
+        return;
+    }
+    message_render(p, "Reset vPod", "Downloading and installing RepriseOS...");
+    if (run_capture("/usr/bin/iridium-reprise-update --update 2>&1", out, sizeof(out)) != 0) {
+        message_render(p, "Reset vPod", out[0] ? last_line(out) : "RepriseOS install failed (check Wi-Fi).");
+        page_wait(in);
+        return;
+    }
+    message_render(p, "Reset vPod", "Downloading and installing Rockbox...");
+    if (run_capture("/usr/bin/iridium-rbupdate default 2>&1", out, sizeof(out)) != 0) {
+        message_render(p, "Reset vPod", out[0] ? last_line(out) : "Rockbox install failed (check Wi-Fi).");
+        page_wait(in);
+        return;
+    }
+    message_render(p, "Reset vPod", "Ready: latest RepriseOS and Rockbox are installed. Start the Classic guest.");
+    page_wait(in);
+}
+
 /* Apps & Software > RepriseOS extensions/games: the host side of the guest's
  * Extras > Extensions app. The app can only write its own data folder, so it
  * leaves a request there; this page runs the tool, which mounts the shared
@@ -3804,7 +3862,7 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
      * open on vPod Drive (microSD allocation, erase, software) instead. */
     if (access("/run/podium/setup-request", F_OK) == 0) {
         unlink("/run/podium/setup-request");
-        screen = SCREEN_DRIVE;
+        screen = SCREEN_SETUP;
     }
     int mac = drive_is_mac();
     int remembered = mode_remembered();
@@ -3982,6 +4040,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
                     rb_update_page(p, in);
                 else if (r->arg == TOOL_REPRISE_UPDATE)
                     reprise_update_page(p, in);
+                else if (r->arg == TOOL_SETUP_RESET)
+                    setup_reset_page(p, in);
                 else if (r->arg == TOOL_REPRISE_EXTENSIONS)
                     reprise_extensions_page(p, in, 0);
                 else if (r->arg == TOOL_REPRISE_GAMES)
