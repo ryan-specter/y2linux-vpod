@@ -128,6 +128,16 @@ static int click_enabled(void);
 #define SPLIT_REQUEST "/data/podium/split-request"
 #define SPLIT_RESULT "/data/podium/split-result"
 
+/* RepriseOS extension install. The online updater is a python3 script and
+ * this image ships no python3 (measured 2026-12-15); iridium-reprise-sync is
+ * the shell tool that installs the extension set seeded with the body. */
+static int have_python3(void) { return access("/usr/bin/python3", X_OK) == 0; }
+static int reprise_online_update(void) {
+    return have_python3() && access("/usr/bin/iridium-reprise-update", X_OK) == 0;
+}
+static int reprise_sync_tool(void) { return access("/usr/bin/iridium-reprise-sync", X_OK) == 0; }
+static int reprise_update_available(void) { return reprise_online_update() || reprise_sync_tool(); }
+
 /* Present: the next start goes straight into the remembered system, once
  * (written by podium-usbd when USB disk mode ends). */
 #define RESUME_FILE "/run/podium-resume"
@@ -1391,9 +1401,10 @@ static void menu_build(struct menu *m, int id, int mac)
             menu_add(m, "Update Rockbox builds", "Wi-Fi", ROW_TOOL, TOOL_UPDATE);
         /* Only when a Classic guest is installed: the row updates that guest,
          * so it must not appear on a player that has none. */
-        if (access("/usr/bin/iridium-reprise-update", X_OK) == 0 &&
+        if (reprise_update_available() &&
             access("/data/podium/guest/classic/reprise.bin", R_OK) == 0)
-            menu_add(m, "Update RepriseOS", "Wi-Fi", ROW_TOOL, TOOL_REPRISE_UPDATE);
+            menu_add(m, "Update RepriseOS", reprise_online_update() ? "Wi-Fi" : "Matching set",
+                     ROW_TOOL, TOOL_REPRISE_UPDATE);
         /* The on-device manager: the guest's Extras > Extensions writes a
          * request, and this row runs the volume work on the shared drive. */
         if (access("/usr/bin/iridium-reprise-extensions", X_OK) == 0 &&
@@ -1437,15 +1448,16 @@ static void menu_build(struct menu *m, int id, int mac)
         m->title = "vPod Setup";
         if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 &&
             access("/usr/bin/mkfs.fat", X_OK) == 0 &&
-            access("/usr/bin/iridium-reprise-update", X_OK) == 0 &&
+            reprise_update_available() &&
             access("/usr/bin/iridium-rbupdate", X_OK) == 0 &&
             access("/data/podium/guest/classic/reprise.bin", R_OK) == 0)
             menu_add(m, "Reset + install latest", "Reprise/Rockbox", ROW_TOOL, TOOL_SETUP_RESET);
         if (access(SPLIT_TOOL, X_OK) == 0)
             menu_add(m, "Storage size", "microSD", ROW_TOOL, TOOL_STORAGE);
-        if (access("/usr/bin/iridium-reprise-update", X_OK) == 0 &&
+        if (reprise_update_available() &&
             access("/data/podium/guest/classic/reprise.bin", R_OK) == 0)
-            menu_add(m, "Update RepriseOS only", "Wi-Fi", ROW_TOOL, TOOL_REPRISE_UPDATE);
+            menu_add(m, "Update RepriseOS only", reprise_online_update() ? "Wi-Fi" : "Matching set",
+                     ROW_TOOL, TOOL_REPRISE_UPDATE);
         if (access("/usr/bin/iridium-rbupdate", X_OK) == 0)
             menu_add(m, "Update Rockbox only", "Wi-Fi", ROW_TOOL, TOOL_UPDATE);
         if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/bin/mkfs.fat", X_OK) == 0)
@@ -3149,18 +3161,24 @@ static void rb_update_page(struct panel *p, struct inputs *in)
  * OS body: a release carries patches, not a per-device assembly. */
 static void reprise_update_page(struct panel *p, struct inputs *in)
 {
-    message_render(p, "Update RepriseOS",
-                   "Download the latest RepriseOS release over Wi-Fi and install its "
-                   "extensions into the Classic guest? Music and settings are kept. "
-                   "Center: update. Menu: cancel.");
+    int online = reprise_online_update();
+    message_render(p, "Update RepriseOS", online
+                   ? "Download the latest RepriseOS release over Wi-Fi and install its "
+                     "extensions into the Classic guest? Music and settings are kept. "
+                     "Center: update. Menu: cancel."
+                   : "Install the RepriseOS extension set that matches the installed "
+                     "guest body? Music and settings are kept. "
+                     "Center: install. Menu: cancel.");
     if (page_wait(in) != KEY_ENTER)
         return;
-    message_render(p, "Update RepriseOS", "Downloading and checking the release...");
     char out[512] = "";
-    int rc = run_capture("/usr/bin/iridium-reprise-update --update 2>&1", out, sizeof(out));
+    message_render(p, "Update RepriseOS", online ? "Downloading and checking the release..."
+                                                  : "Installing the matching extension set...");
+    int rc = run_capture(online ? "/usr/bin/iridium-reprise-update --update 2>&1"
+                                 : "/usr/bin/iridium-reprise-sync apply 2>&1", out, sizeof(out));
     message_render(p, "Update RepriseOS",
-                   rc == 0 ? "RepriseOS is up to date. Start the Classic guest to load it."
-                           : (out[0] ? last_line(out) : "Update failed (check Wi-Fi)."));
+                   rc == 0 ? "RepriseOS extensions installed. Start the Classic guest to load them."
+                           : (out[0] ? last_line(out) : "Update failed."));
     page_wait(in);
 }
 
@@ -3184,11 +3202,13 @@ static void setup_reset_page(struct panel *p, struct inputs *in)
         page_wait(in);
         return;
     }
-    message_render(p, "Reset vPod", "Downloading and installing RepriseOS...");
-    if (run_capture("/usr/bin/iridium-reprise-update --update 2>&1", out, sizeof(out)) != 0) {
+    message_render(p, "Reset vPod", "Installing RepriseOS extensions...");
+    const char *rpx = reprise_online_update() ? "/usr/bin/iridium-reprise-update --update 2>&1"
+                                               : "/usr/bin/iridium-reprise-sync apply 2>&1";
+    if (run_capture(rpx, out, sizeof(out)) != 0) {
         char msg[320];
         snprintf(msg, sizeof msg, "The drive was erased, but RepriseOS did not install: %s",
-                 out[0] ? last_line(out) : "check Wi-Fi, then use Update RepriseOS only.");
+                 out[0] ? last_line(out) : "use Update RepriseOS only.");
         message_render(p, "Reset vPod", msg);
         page_wait(in);
         return;
@@ -3202,7 +3222,7 @@ static void setup_reset_page(struct panel *p, struct inputs *in)
         page_wait(in);
         return;
     }
-    message_render(p, "Reset vPod", "Ready: latest RepriseOS and Rockbox are installed. Start the Classic guest.");
+    message_render(p, "Reset vPod", "Ready: RepriseOS and Rockbox are installed. Start the Classic guest.");
     page_wait(in);
 }
 
@@ -4272,6 +4292,22 @@ static int panel_owned_by_another(void)
 }
 
 /* Entry point: prepare state, draw, then serve input until terminated. */
+/* Keep the guest volume's extension set equal to the body's seeded set.
+ * A body swapped without its extensions left older UI extensions on the
+ * volume and wedged the guest UI (Cover Flow, or a selection after playing
+ * to the end of the queue, 2026-12-15). At conduit start no guest runs. */
+static void reprise_seed_sync(void)
+{
+    if (!reprise_sync_tool() || access("/data/podium/guest/classic/extensions", F_OK) != 0)
+        return;
+    char out[256] = "";
+    int rc = run_capture("/usr/bin/iridium-reprise-sync ensure 2>&1", out, sizeof out);
+    if (rc != 0)
+        logline("conduit: RepriseOS extension sync failed: %s", out[0] ? last_line(out) : "no output");
+    else if (strstr(out, "updated"))
+        logline("conduit: RepriseOS extensions %s", last_line(out));
+}
+
 int main(void)
 {
     struct panel panel;
@@ -4313,6 +4349,7 @@ int main(void)
                 panel.bpp, panel.stride);
 
     inputs_open(&in);
+    reprise_seed_sync();
 
     /* Selector, then the chosen guest; a guest that exits returns here. */
     for (int first = 1; !stop_requested; first = 0) {

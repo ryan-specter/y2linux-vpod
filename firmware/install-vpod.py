@@ -138,6 +138,7 @@ BUILT = [
     (POC / "iridium-rbroot", "usr/bin/iridium-rbroot", 0o755),
     (POC / "iridium-rbupdate", "usr/bin/iridium-rbupdate", 0o755),
     (POC / "iridium-reprise-update", "usr/bin/iridium-reprise-update", 0o755),
+    (POC / "iridium-reprise-sync", "usr/bin/iridium-reprise-sync", 0o755),
     (POC / "iridium-format-vpod", "usr/bin/iridium-format-vpod", 0o755),
     (POC / "mkfs.fat", "usr/bin/mkfs.fat", 0o755),
     # Tools > Install iPod software: an IPSW copied to the SD card
