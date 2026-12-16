@@ -1,0 +1,23 @@
+29-1797363780 to guest: setup 80 06
+30:1797363780   retry stalled descriptor 0301 2
+31-1797363780 to guest: setup 80 06
+32-1797363780   guest: data 2
+33-1797363780 request 80 06 0301 0409 22
+--
+40-1797363780 to guest: setup 80 06
+41:1797363780   retry stalled descriptor 0303 34
+42-1797363780 to guest: setup 80 06
+43-1797363780   guest: data 34
+44-1797363780 request 80 06 0200 0000 9
+--
+48-1797363780 to guest: setup 80 06
+49:1797363780   retry stalled descriptor 0200 32
+50-1797363780 to guest: setup 80 06
+51-1797363780   guest: data 32
+52-1797363780 cfg 1: iface 0 alt 0 class 08/06/50, 2 endpoints
+--
+70-1797363780 request 00 09 0001 0000 0
+71:1797363780 configure: cfg 1 (32 bytes, 2 endpoints)
+72-1797363780 cfg 1 endpoint 0x83 (guest 0x83) enabled (3) maxp=512
+73-1797363780 cfg 1 endpoint 0x01 (guest 0x02) enabled (1) maxp=512
+74-1797363780 to guest: setup 00 09

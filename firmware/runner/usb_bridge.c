@@ -1446,7 +1446,23 @@ static void *ctrl_main(void *arg) {
                 break;
             }
             post(s);
+            int t0 = (int)bridge_now_ms();
             int a = wait_answer_ms(answer_ms);
+            /* A guest stall on a standard descriptor read is a timing race, not
+             * a refusal: a host reads a 2-byte header then the full descriptor,
+             * and the guest stack can refuse the immediate second SETUP. Try once
+             * more after it has processed the stall, so the host does not lose a
+             * string descriptor (and with it the USB serial). */
+            if (a == ANS_STALL && in &&
+                (r->bRequestType & USB_TYPE_MASK) == USB_TYPE_STANDARD &&
+                r->bRequest == USB_REQ_GET_DESCRIPTOR &&
+                bridge_now_ms() - t0 < 1000) {
+                usb_bridge_log("  retry stalled descriptor %04x %u", r->wValue, wlen);
+                usleep(25000);
+                begin_request();
+                post(s);
+                a = wait_answer_ms(answer_ms);
+            }
             /* A no-data class request the guest did not answer is acknowledged:
              * there is nothing to return, and a stall is what made the host
              * treat a keypad that ignores SET_PROTOCOL as a dead device. */
@@ -1869,7 +1885,22 @@ void usb_bridge_poll(void) {
         if (!e) break;
         switch (e->type) {
         case EV_CONNECT: usb_bridge_log("to guest: connect"); g_ctl->connect(1); break;
-        case EV_RESET: usb_bridge_log("to guest: bus reset"); memset(g_host_lifts_halt, 0, sizeof g_host_lifts_halt); if (!g_ctl->connected()) g_ctl->connect(1); g_ctl->reset(); break;
+        case EV_RESET:
+            /* A sync host resets the bus when it starts or retries a transfer.
+             * The retail guest treats that reset as the cable leaving: it
+             * ejects the medium, enters Folder Sync and stops answering SCSI,
+             * so the sync dies at the first reset.  While the guest's disk is
+             * mounted the reset is the host's own retry, not a cable event;
+             * keep the guest's session and let the next CBW continue. */
+            if (access(BRIDGE_DISK_STATE, F_OK) == 0) {
+                usb_bridge_log("bus reset ignored: the guest's disk is mounted");
+                break;
+            }
+            usb_bridge_log("to guest: bus reset");
+            memset(g_host_lifts_halt, 0, sizeof g_host_lifts_halt);
+            if (!g_ctl->connected()) g_ctl->connect(1);
+            g_ctl->reset();
+            break;
         /* The computer stopped driving the port (its probe gave up, a
          * charger's brief probe ended): that is not the cable coming out.
          * The cable still powers the port, so the B-session stays valid and

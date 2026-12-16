@@ -1,0 +1,23 @@
+utc=2026-12-15T19:44Z
+runner-y2 md5: a918041a7e37f89fe80f0e3be5bd0c8b
+debug_serial: absent
+--- ioreg
+  |   +-o iPod@01120000  <class IOUSBHostDevice, id 0x1000199f2, registered, matched, active, busy 0 (2575 ms), retain 101>
+  |   |     "USB Serial Number" = "000A2700137F2820"
+  |   +-o iPod@01110000  <class IOUSBHostDevice, id 0x100019eb0, registered, matched, active, busy 0 (2244 ms), retain 37>
+  |         "USB Serial Number" = "000A2700137F2820"
+--- mount
+/dev/disk4 on /Volumes/IPOD (msdos, local, nodev, nosuid, noowners, noatime, fskit)
+--- mac-ipod-check
+utc=2026-12-15T19:46:29Z
+volume=mounted path=/Volumes/IPOD
+disk=none
+ipod_driver=present
+usb=Generic 4-Port USB 3.1 Hub serial=000A2700137F2820
+itunesdb=6d686264 version=75000000
+itunesprefs=disk-use-on
+--- classic rvud disks
+extension name buffer 0x0bdde39c  flags 0x00000000
+--- classic screen
+capture: 1 records, 36 bytes
+  Charged

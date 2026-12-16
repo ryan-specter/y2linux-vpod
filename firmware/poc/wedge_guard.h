@@ -3,6 +3,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* Signals for the front end's wedge guard.
  *
@@ -55,6 +56,14 @@ static inline int wedge_key_expects_frame(unsigned char key)
  * silence means the UI task stopped. An idle screen never sends a key, which
  * is why this cannot fire while nobody is pressing anything. All times are
  * milliseconds on the same monotonic clock; 0 means "never". */
+/* 1 when the USB bridge wrote its log within fresh_s seconds: the host is
+ * issuing SCSI commands, so a busy guest is serving a real transfer rather
+ * than stalled on a dead UI. */
+static inline int wedge_usb_active(time_t mtime, time_t now, int fresh_s)
+{
+    return mtime > 0 && now >= mtime && now - mtime <= fresh_s;
+}
+
 static inline int wedge_input_ignored(long long last_input_ms,
                                       long long last_frame_ms,
                                       long long now_ms, int silent_ms,

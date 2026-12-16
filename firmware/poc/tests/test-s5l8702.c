@@ -216,6 +216,12 @@ int pv_patch_scan(uint32_t *image, size_t words) { (void)image; (void)words; ret
  * whole-function hooks to a Classic body. pv_active() is 0 here, so the call
  * is never reached; the stub exists so the link does not depend on that. */
 int hle_patch(uint32_t *image, size_t words) { (void)image; (void)words; return 0; }
+/* The loader applies body patches through machine.c; this host build has no
+ * patch directory (test-patches.sh covers the patch code). */
+void image_patches_apply_path(uint32_t *image, size_t bytes, const char *path)
+{
+    (void)image; (void)bytes; (void)path;
+}
 
 /* The player's live cable switch (usb_bridge.c, not linked here): 1 while USB
  * power is on the port. The Classic power chip reports the cable from it. */
@@ -564,6 +570,25 @@ int main(void) {
         while (s5l8702_irq_pending()) s5l8702_mem_read(0x3c200018u, 4, &wpkt);
     }
     assert(((wpkt >> 8) & 0x1fu) == 0u);
+
+    /* A second Select press before the pulse ends must not cancel the
+     * release deadline. Clearing it left the bit latched forever. */
+    s5l8702_wheel_key('\n');
+    s5l8702_wheel_key('\n');
+    s5l8702_wheel_key(0);
+    int saw_select = 0;
+    for (int i = 0; i < 40; i++) {
+        struct timespec mono;
+        wheel_wait_us(10000u); g_test_us += 10000ull;
+        clock_gettime(CLOCK_MONOTONIC, &mono);
+        uint64_t mono_us = (uint64_t)mono.tv_sec * 1000000ull + (uint64_t)mono.tv_nsec / 1000ull;
+        s5l8702_wheel_poll(mono_us);
+        while (s5l8702_irq_pending()) {
+            s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+            if (((wpkt >> 8) & 0x1fu) == 0x01u) saw_select = 1;
+        }
+    }
+    assert(saw_select == 1 && ((wpkt >> 8) & 0x1fu) == 0u);
 
     /* A press and release that arrive while the wheel packet ring is full
      * must still reach the guest in order: the press waits for room, stays
@@ -2165,10 +2190,11 @@ int main(void) {
         assert(pmu_i2c_read(0x4cu) == 0x2au);
         assert(pmu_i2c_read(0x4du) == 0x60u);
 
-        /* Unplugging the jack leaves BAT_FULL and opens channel 7 (1023u). */
+        /* Unplugging the jack leaves BAT_FULL; channel 7 agrees with the
+         * cell so the gauge cannot flip between two readings. */
         unsetenv("PODIUM_DOCK_JACK");
         assert(dock_presented() == 0);
-        assert(pmu_adc(7u, 0) == 1023u);
+        assert(pmu_adc(7u, 0) == pmu_adc(1u, 0));
         assert(pmu_i2c_read(0x4cu) == 0x2au);
         assert(pmu_i2c_read(0x4du) == 0x60u);
 
@@ -2177,7 +2203,7 @@ int main(void) {
         g_test_cable = 1;
         wheel_wait_us(260000u); s5l8702_pmu_tick();
         assert(dock_presented() == 0);
-        assert(pmu_adc(7u, 0) == 1023u);
+        assert(pmu_adc(7u, 0) == pmu_adc(1u, 0));
         unsetenv("PODIUM_DOCK_JACK");
         send_battery_frame("%100u");
     }
@@ -2214,17 +2240,20 @@ int main(void) {
         assert((chg & 0x10u) != 0u);                     /* Charged: pin high */
 
         /* 99 % while the platform still says Charging is full too: the gauge
-         * reports whole percent, and the owner's threshold is 99.1 %. */
+         * reports whole percent, and the owner's threshold is 99.1 %. It is
+         * also 100 % to the guest, so the cell voltage is the 100 % point. */
         write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
                               "\"charging\":true,\"full_latched\":false}}");
         poll_live_power();
         assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0x60u);
+        assert(pmu_batt_mv() == 4160u);
 
         /* 100 % while the platform still says Charging is also full. */
         write_live_power_json("{\"battery\":{\"percent\":100,\"status\":\"Charging\","
                               "\"charging\":true,\"full_latched\":false}}");
         poll_live_power();
         assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0x60u);
+        assert(pmu_batt_mv() == 4160u);
 
         /* The cable leaves while the saved JSON still says Charging: the
          * guest unplugs, and the battery level keeps following the host. */

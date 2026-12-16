@@ -365,7 +365,7 @@ static int host_battery(int *percent, char *state) {
          * before falling back to the level already applied. */
         if (read_small(HOST_BATTERY_DIR "/capacity", buf, sizeof buf) > 0) {
             int c = atoi(buf);
-            if (c >= 0 && c <= 100) *percent = c;
+            if (c >= 0 && c <= 100) *percent = c >= 99 ? 100 : c;
         }
         return 0;
     }
@@ -380,6 +380,9 @@ static int host_battery(int *percent, char *state) {
         else if ((v = json_battery_field(json, "status"))) {
             if (!strncmp(v, "\"Charging\"", 10)) *state = 'c';
             else if (!strncmp(v, "\"Full\"", 6)) *state = 'f';
+            /* Plugged in with the charger resting is still external power,
+             * not the on-battery gauge. */
+            else if (!strncmp(v, "\"Not charging\"", 14)) *state = 'c';
         }
         if (*state == 'u' && (v = json_battery_field(json, "charging")) && !strncmp(v, "true", 4))
             *state = 'c';
@@ -387,6 +390,7 @@ static int host_battery(int *percent, char *state) {
          * the guest must still see the full state and draw Charged. The gauge
          * reports whole percent, so 99 is the first reading at or above the
          * owner's 99.1 % threshold. */
+        if (*percent >= 99) *percent = 100;
         if (*state == 'c' && *percent >= 99) *state = 'f';
         return 0;
     }
@@ -398,6 +402,7 @@ static int host_battery(int *percent, char *state) {
         if (!strncmp(buf, "Charging", 8)) *state = 'c';
         else if (!strncmp(buf, "Full", 4)) *state = 'f';
     }
+    if (*percent >= 99) *percent = 100;
     if (*state == 'c' && *percent >= 99) *state = 'f';
     return 0;
 }

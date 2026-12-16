@@ -49,6 +49,10 @@ int image_patch_check(const uint32_t *image, size_t bytes,
 int image_patch_apply(uint32_t *image, size_t bytes, const char *path,
                       char *why, size_t why_size);
 
+/* Apply a patch file, or a directory of sets, to the guest image at load.
+ * A null or empty path does nothing. Defined in machine.c. */
+void image_patches_apply_path(uint32_t *image, size_t bytes, const char *path);
+
 /* A directory of patch sets, one file per firmware build; each file is named
  * after the build it targets (any name, by convention *.patch). The first set
  * whose ORIGINAL words all match is applied, and its name is put in applied,

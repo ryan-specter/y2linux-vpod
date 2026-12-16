@@ -29,6 +29,7 @@
 #include "dock.h"
 #include "frameout.h"
 #include "hle.h"
+#include "image_patch.h"
 #include "media.h"
 #include "jit.h"
 #include "machine.h"
@@ -324,6 +325,8 @@ static struct {
     uint32_t lcd_frgo_count;
     uint32_t composed_frgo;      /* lcd_frgo_count at the last real compose */
     int      disp_dirty;         /* a DISP register changed since the last compose */
+    uint64_t layer_hash;         /* visible UI layer pixels at the last compose */
+    int      layer_hash_valid;   /* 0 when the video layer or a deferred frame needs a compose */
     uint64_t disp_write_us;      /* guest timestamp of the most recent DISP write */
     uint64_t blank_hold_start_us; /* start time of transient blank backplane hold */
 
@@ -1039,7 +1042,7 @@ static uint32_t pmu_cell_mv(int pct) {
     static const struct { int pct; int mv; } curve[] = {
         {0, 3500}, {2, 3580}, {3, 3620}, {5, 3660}, {10, 3690}, {20, 3730},
         {30, 3760}, {40, 3790}, {50, 3820}, {60, 3860}, {70, 3910},
-        {80, 3970}, {90, 4050}, {100, 4150},
+        {80, 3970}, {90, 4050}, {100, 4160},
     };
     if (pct <= 0) return (uint32_t)curve[0].mv;
     for (size_t i = 1; i < sizeof curve / sizeof curve[0]; i++) {
@@ -1079,7 +1082,16 @@ static uint32_t pmu_cell_mv(int pct) {
  * Any other channel keeps the battery reading the model has always returned,
  * so a firmware that reads the battery on another channel is unchanged. */
 static uint32_t pmu_adc_sample(unsigned ch) {
-    if (ch == 7u) return (dock_presented() && (s5l.pmu[0x52] & 1u)) ? 860u : 1023u;
+    /* The guest's gauge reads the last conversion, so the dock channel's
+     * full-scale 1023 showed 95 % while the cell channel showed 75 %: the
+     * icon alternated between the two.  Keep the top four bits at 15 (the
+     * OS's "nothing attached" answer) but return the cell's own reading, so
+     * both channels agree and the icon holds one value. */
+    if (ch == 7u) {
+        if (dock_presented() && (s5l.pmu[0x52] & 1u)) return 860u;
+        uint32_t cell = pmu_adc_sample(1u);
+        return cell < 960u ? 960u : cell;
+    }
     if (ch == 2u) return 0u;
     /* Channel 1 is the cell, also while charging. The charger-ID and dock
      * channels above keep their fixed answers; a generic channel keeps the
@@ -1163,6 +1175,11 @@ static int s5l_host_battery(int *percent, char *state) {
             } else if ((v = s5l_json_battery_field(json, "status"))) {
                 if (!strncmp(v, "\"Charging\"", 10)) st = 'c';
                 else if (!strncmp(v, "\"Full\"", 6)) st = 'f';
+                /* A cable in with the charger resting ("Not charging") is
+                 * still external power. Mapping it to 'u' made the guest
+                 * draw the on-battery gauge (70 % at 97 % instead of the
+                 * Charging/Charged state). Only "Discharging" is on battery. */
+                else if (!strncmp(v, "\"Not charging\"", 14)) st = 'c';
             }
             if (cable && st == 'u' &&
                 (v = s5l_json_battery_field(json, "charging")) &&
@@ -1176,6 +1193,11 @@ static int s5l_host_battery(int *percent, char *state) {
             if (cable && pct >= 99) st = 'f';
             if (pct < 0) pct = 0;
             if (pct > 100) pct = 100;
+            /* Anything over 99 % is 100 % to the guest. The gauge reports
+             * whole percent, so 99 is its first reading above the owner's
+             * 99 % mark; leaving it at 99 made the Reprise screens read 95 %
+             * from the cell voltage while the home screen showed 100 %. */
+            if (pct >= 99) pct = 100;
             *percent = pct;
             *state = st;
             return 0;
@@ -1186,6 +1208,7 @@ static int s5l_host_battery(int *percent, char *state) {
     if (s5l_small_read("/sys/class/power_supply/BAT0/capacity", buf, sizeof buf) > 0) {
         int pct = atoi(buf);
         if (pct >= 0 && pct <= 100) {
+            if (pct >= 99) pct = 100;
             *percent = pct;
             *state = !cable || pct < 100 ? 'u' : 'f';
             if (cable && s5l_small_read("/sys/class/power_supply/BAT0/status",
@@ -1608,6 +1631,13 @@ int s5l8702_load_image(const char *path, struct arm_cpu *cpu) {
         size_t main_len = len > OSOS_STOCK_BODY_LEN ? OSOS_STOCK_BODY_LEN : len;
         if (main_len > s5l.dram_size) { free(buf); return -1; }
         memcpy(s5l.dram, body, main_len);
+        /* Per-build compatibility patches for the flat body, before the
+         * paravirtual and trap rewriting below. IMAGE_PATCHES overrides the
+         * player's default directory; a set only applies to its own build. */
+        const char *patches = getenv("IMAGE_PATCHES");
+        if (!patches || !*patches) patches = "/data/podium/guest/classic/image-patches";
+        if (access(patches, F_OK) == 0)
+            image_patches_apply_path((uint32_t *)s5l.dram, main_len, patches);
         size_t tail = len > OSOS_STOCK_BODY_LEN ? len - OSOS_STOCK_BODY_LEN : 0;
         uint32_t cfw_off = CFW_PAYLOAD_LOAD_ADDR - S5L_DRAM_BASE;
         if (tail > 0) {
@@ -2762,6 +2792,62 @@ static int disp_defer_handle(uint64_t now_us, const uint8_t *cand_bytes, uint32_
     return 0;
 }
 
+/* Hash the visible pixels and composition registers of the UI layers. The
+ * periodic 16 ms fallback poll recomposes even when the guest changed a layer
+ * in place without a DISP register write or FRGO; this lets it skip the full
+ * compose when nothing changed. */
+static uint64_t disp_ui_hash(void) {
+    uint64_t h = 1469598103934665603ull;
+    uint32_t ctl = s5l.disp_reg[0x008 / 4];
+    uint32_t cfg[7] = { ctl, s5l.disp_reg[0x0D4 / 4], s5l.disp_reg[0x024 / 4],
+                        s5l.disp_reg[0x0D8 / 4], s5l.disp_reg[0x0E0 / 4],
+                        s5l.disp_reg[0x0E8 / 4], 0 };
+    for (int i = 0; i < 7; i++) h = (h ^ cfg[i]) * 1099511628211ull;
+    for (int k = 0; k < 5; k++) {
+        if (!(ctl & (1u << (unsigned)(6 - k)))) continue;
+        uint32_t b = (0x058u + (uint32_t)k * 0x18u) / 4u;
+        uint32_t stride = s5l.disp_reg[b + 0];
+        uint32_t fmtw = s5l.disp_reg[b + 1];
+        uint32_t src_a = s5l.disp_reg[b + 2];
+        uint32_t sizew = s5l.disp_reg[b + 3];
+        uint32_t posw = s5l.disp_reg[b + 5];
+        int32_t w = (int16_t)(sizew >> 16), hh = (int16_t)(sizew & 0xffffu);
+        int32_t x0 = (int16_t)(posw >> 16), y0 = (int16_t)(posw & 0xffffu);
+        uint32_t fmt = (fmtw >> 8) & 0xffu;
+        uint32_t bpp = (fmt == 6u || fmt == 7u) ? 4u : 2u;
+        if (fmt >= 8u || !src_a || w <= 0 || hh <= 0) continue;
+        if (!stride) stride = (uint32_t)w * bpp;
+        int32_t rx0 = x0 < 0 ? 0 : x0, ry0 = y0 < 0 ? 0 : y0;
+        int32_t rx1 = x0 + w, ry1 = y0 + hh;
+        if (rx1 > (int32_t)PANEL_W) rx1 = (int32_t)PANEL_W;
+        if (ry1 > (int32_t)PANEL_H) ry1 = (int32_t)PANEL_H;
+        if (rx0 >= rx1 || ry0 >= ry1) continue;
+        uint32_t hdr[5] = { (uint32_t)k, src_a, stride, fmt, posw };
+        for (int i = 0; i < 5; i++) h = (h ^ hdr[i]) * 1099511628211ull;
+        int32_t span = rx1 - rx0;
+        for (int32_t y = ry0; y < ry1; y++) {
+            uint32_t off = (uint32_t)(y - y0) * stride + (uint32_t)(rx0 - x0) * bpp;
+            const uint8_t *row = s5l8702_ram_ptr(src_a + off, (uint32_t)span * bpp);
+            if (!row) continue;
+            size_t n = (size_t)span * (size_t)bpp;
+            while (n >= 4) {
+                uint32_t word;
+                memcpy(&word, row, 4);
+                h = (h ^ word) * 1099511628211ull;
+                row += 4; n -= 4;
+            }
+            while (n--) h = (h ^ *row++) * 1099511628211ull;
+        }
+    }
+    return h;
+}
+
+static void disp_store_layer_hash(void) {
+    struct disp_video vid;
+    s5l.layer_hash_valid = !disp_video_find(&vid);
+    if (s5l.layer_hash_valid) s5l.layer_hash = disp_ui_hash();
+}
+
 /* Composite active S5L8702 DISP layers back-to-front over DISP+0x024 background
  * using DISP+0x0D4 3-stage Z-order and DISP+0x0D8..0x0E8 stage blend settings.
  * Leaves s5l.fb untouched when no DISP UI layer is active (direct LCD/DMAC0 path).
@@ -2800,6 +2886,7 @@ static void disp_compose(uint64_t now_us, int from_frgo) {
     }
     if (!any_valid) {
         s5l.blank_hold_start_us = 0;
+        s5l.layer_hash_valid = 0;
         s5l.composed_frgo = s5l.lcd_frgo_count;   /* nothing to draw */
         return;
     }
@@ -2960,12 +3047,14 @@ static void disp_compose(uint64_t now_us, int from_frgo) {
             if (s5l.blank_hold_start_us == 0ull)
                 s5l.blank_hold_start_us = now_us;
             if (now_us - s5l.blank_hold_start_us < 500000ull) {
+                s5l.layer_hash_valid = 0;
                 s5l.composed_frgo = s5l.lcd_frgo_count;
                 return;
             }
         }
         s5l.blank_hold_start_us = 0ull;
         if (disp_defer_handle(now_us, cand_bytes, ctl)) {
+            s5l.layer_hash_valid = 0;
             s5l.composed_frgo = s5l.lcd_frgo_count;
             return;
         }
@@ -2975,6 +3064,7 @@ static void disp_compose(uint64_t now_us, int from_frgo) {
         s5l.blank_hold_start_us = 0ull;
     }
     s5l.composed_frgo = s5l.lcd_frgo_count;
+    disp_store_layer_hash();
 }
 
 static void lcd_push_pixel16(uint16_t px) {
@@ -3410,7 +3500,15 @@ void s5l8702_frame_poll(uint64_t now_us) {
                         (now_us - s5l.disp_write_us < 1000ull);
     int redraw = s5l.disp_dirty || s5l.lcd_frgo_count != s5l.composed_frgo ||
                  s5l.blank_hold_start_us != 0ull;
-    if (!disp_settling && (redraw || now_us - s5l.last_compose_us >= 16000ull) &&
+    int periodic = now_us - s5l.last_compose_us >= 16000ull;
+    if (!redraw && periodic && s5l.layer_hash_valid) {
+        struct disp_video vid;
+        if (!disp_video_find(&vid) && disp_ui_hash() == s5l.layer_hash) {
+            s5l.last_compose_us = now_us;   /* checked: no layer pixel changed */
+            periodic = 0;
+        }
+    }
+    if (!disp_settling && (redraw || periodic) &&
         now_us - s5l.last_present_us >= 15500ull &&
         now_us - s5l.last_compose_us >= 15500ull) {
         disp_compose(now_us, 0);
@@ -4097,11 +4195,16 @@ void s5l8702_wheel_key(char ch) {
     }
     uint32_t cbit = wheel_click_bit(ch);
     if (cbit) {
-        s5l.wheel_clicks |= cbit;
         /* 250 ms: a 150 ms pulse was read by the guest (trace) but ignored,
          * while a 200 ms hold selected. The stock debounces near 200 ms, so a
-         * 60 ms click needed two presses and a single press did nothing. */
-        s5l.wheel_click_until = 0;      /* set when the press is queued */
+         * 60 ms click needed two presses and a single press did nothing.
+         * A repeated press while the bit is already down must keep that
+         * deadline: clearing it made wheel_sync_buttons() see no edge and
+         * left Select latched down until the runner restarted. */
+        if (!(s5l.wheel_clicks & cbit)) {
+            s5l.wheel_clicks |= cbit;
+            s5l.wheel_click_until = 0;  /* set when the press is queued */
+        }
         s5l.wheel_click_pending = 1;
         wheel_sync_buttons();
         wheel_wake_standby();

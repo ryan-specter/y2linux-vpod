@@ -775,6 +775,23 @@ static void panel_present_surface(struct panel *panel, struct surface *surface)
     panel_present(panel);
 }
 
+/* Panel path diagnostics (written to PANEL_STATE_PATH by the main loop).
+ * frames_read counts FRAME_MAGIC messages drained from the runner; a frame
+ * that is neither queued to the presenter nor presented directly is dropped
+ * (drop names the first reason). queued_seq/done_seq and busy show whether
+ * the presenter worker is keeping up; dark/lit/level show the backlight
+ * handshake that can discard frames. */
+static long long now_ms(void);
+static unsigned long long g_frames_read;
+static unsigned long long g_frames_dropped;
+static const char *g_drop_why = "none";
+static unsigned long long g_frames_presented;
+static long long g_last_presented_ms;
+static long long g_last_frame_ms;
+static unsigned int g_last_seq;
+static unsigned int g_frame_hash;
+static unsigned int g_presented_frame_hash;
+
 static uint64_t panel_clock_ns(clockid_t id)
 {
     struct timespec ts;
@@ -809,6 +826,15 @@ static void panel_present_guest(struct panel *panel, struct surface *surface,
         panel_present(panel);
     }
 
+    g_frames_presented++;
+    g_last_presented_ms = now_ms();
+    {
+        unsigned int h = 2166136261u;
+        const unsigned char *pb = (const unsigned char *)rgb;
+        for (size_t i = 0; i < (size_t)SOURCE_WIDTH * SOURCE_HEIGHT * 2u; i++)
+            h = (h ^ pb[i]) * 16777619u;
+        g_presented_frame_hash = h;
+    }
     if (wall0 != 0) {
         uint64_t wall1 = panel_clock_ns(CLOCK_MONOTONIC);
         uint64_t cpu1 = panel_clock_ns(CLOCK_PROCESS_CPUTIME_ID);
@@ -1618,6 +1644,13 @@ static void hal_poll(struct runtime *runtime)
             backlight_write(level);
         }
     }
+    /* RepriseOS boots at its own dim default (3), not full. Until the session
+     * baseline is recorded, show the owner's saved brightness when it is
+     * higher, so a guest boot does not hide the setting the owner chose. A
+     * later guest change (idle dim or the slider) still wins. */
+    if (!hal.bl_session && hal.guest_lit && !hal.dark &&
+        hal.guest_level > 0 && brightness_setting() > (int)hal.guest_level)
+        backlight_write((unsigned)brightness_setting());
     /* A guest starts each session at its own default brightness. Remember
      * that settled level as the baseline, and save only a later settled
      * change: that is the owner moving the guest's Brightness slider. It is
@@ -1966,6 +1999,62 @@ static int hal_screen_wake_key(void)
     return hal.held;
 }
 
+/* Write the presenter path's live state for tests and logs. The handshake is:
+ * main loop drains a guest frame -> queues it to the presenter worker (or
+ * presents directly) -> worker presents; hal.dark gates the queue. A stale
+ * panel with alive guest shows either done_seq behind queued_seq/busy, or a
+ * growing drop count (drop=dark/radio/hidden), or no frames_read growth. */
+#define PANEL_STATE_PATH "/run/podium/panel-state"
+static void panel_state_write(struct panel *panel, struct runtime *rt)
+{
+    static int prev_dark = -1, prev_lit = -1, prev_held = -1, prev_off = -1, prev_active = -1;
+    static const char *prev_drop = "";
+    unsigned long long q = 0, d = 0;
+    int busy = 0, active = g_pres.active;
+    long long now = now_ms();
+    int off = guest_screen_off();
+    unsigned int fb_hash = 0;
+    if (panel->pixels) {
+        const unsigned int *pp = panel->pixels;
+        unsigned int h = 2166136261u;
+        for (size_t i = 0; i < (size_t)panel->width * (size_t)panel->height; i++)
+            h = (h ^ (pp[i] & 0xffffffu)) * 16777619u;
+        fb_hash = h;
+    }
+
+    if (active) {
+        pthread_mutex_lock(&g_pres.lock);
+        q = g_pres.queued_seq; d = g_pres.done_seq; busy = g_pres.busy;
+        pthread_mutex_unlock(&g_pres.lock);
+    }
+    char buf[720];
+    int n = snprintf(buf, sizeof buf,
+        "frames_read=%llu presented=%llu dropped=%llu drop=%s queued=%llu done=%llu busy=%d active=%d dark=%d lit=%d level=%u held=%d guest_off=%d radio=%d frame_age_ms=%lld present_age_ms=%lld input_age_ms=%lld frame_seen=%d seq=%u frame_hash=%08x presented_hash=%08x fb_hash=%08x\n",
+        g_frames_read, g_frames_presented, g_frames_dropped, g_drop_why, q, d, busy, active,
+        hal.dark, hal.guest_lit, hal.guest_level, hal.held, off, radio.pid > 0 ? 1 : 0,
+        rt->last_frame_ms ? now - rt->last_frame_ms : -1,
+        g_last_presented_ms ? now - g_last_presented_ms : -1,
+        rt->last_input_ms ? now - rt->last_input_ms : -1, rt->frame_seen,
+        g_last_seq, g_frame_hash, g_presented_frame_hash, fb_hash);
+    if (n > 0) {
+        int fd = open(PANEL_STATE_PATH ".tmp", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        if (fd >= 0) {
+            ssize_t w = write(fd, buf, (size_t)n);
+            (void)w;
+            close(fd);
+            rename(PANEL_STATE_PATH ".tmp", PANEL_STATE_PATH);
+        }
+    }
+    if (hal.dark != prev_dark || hal.guest_lit != prev_lit || hal.held != prev_held ||
+        off != prev_off || active != prev_active || strcmp(g_drop_why, prev_drop) != 0) {
+        prev_dark = hal.dark; prev_lit = hal.guest_lit; prev_held = hal.held;
+        prev_off = off; prev_active = active; prev_drop = g_drop_why;
+        logline("panel: dark=%d lit=%d level=%u held=%d guest_off=%d active=%d read=%llu presented=%llu dropped=%llu drop=%s q=%llu d=%llu busy=%d",
+                hal.dark, hal.guest_lit, hal.guest_level, hal.held, off, active,
+                g_frames_read, g_frames_presented, g_frames_dropped, g_drop_why, q, d, busy);
+    }
+}
+
 /* ---- Leaving a guest ----
  *
  * Holding Menu for LEAVE_HOLD_MS leaves the running system and returns to
@@ -2207,13 +2296,15 @@ static void inputs_open(struct inputs *inputs)
  * and the status screen keep working. Only keys that ask the UI to redraw
  * are stamped, so the wedge guard can tell a guest that answered a press
  * from one that ignored it; key releases and lock-state bytes draw nothing. */
+static int g_key_synthetic;   /* a keep-awake nudge, not a person's key */
+
 static void runner_key(struct runtime *runtime, char key)
 {
     if (runtime->in_fd < 0)
         return;
     if (write(runtime->in_fd, &key, 1) != 1)
         logline("input: guest pipe write failed: %s", strerror(errno));
-    else if (wedge_key_expects_frame((unsigned char)key))
+    else if (!g_key_synthetic && wedge_key_expects_frame((unsigned char)key))
         runtime->last_input_ms = now_ms();
 }
 
@@ -2704,9 +2795,13 @@ static void inputs_close(struct inputs *inputs)
 static int platform_battery(int *percent, char *state)
 {
     char text[4096];
-    int fd = open(POWER_STATE_PATH, O_RDONLY | O_CLOEXEC);
+    const char *path = getenv("PODIUM_POWER_JSON");
+    int fd;
     ssize_t n;
 
+    if (!path || !*path)
+        path = POWER_STATE_PATH;
+    fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return -1;
     n = read(fd, text, sizeof(text) - 1);
@@ -2724,7 +2819,8 @@ static int platform_battery(int *percent, char *state)
     *state = 'u';
     if (strstr(battery, "\"full_latched\":true") || strstr(battery, "\"status\":\"Full\""))
         *state = 'f';
-    else if (strstr(battery, "\"charging\":true")) {
+    else if (strstr(battery, "\"charging\":true") ||
+             strstr(battery, "\"status\":\"Not charging\"")) {
         *state = 'c';
         /* The platform gauge can report Charging at 100 % before it latches
          * full. A real iPod shows "Charged" once the cell is full, so the
@@ -2734,6 +2830,8 @@ static int platform_battery(int *percent, char *state)
         if (*percent >= 99)
             *state = 'f';
     }
+    if (*percent >= 99)
+        *percent = 100;
     return 0;
 }
 
@@ -2776,8 +2874,14 @@ static int keep_awake_force_present(void)
 }
 static void keep_awake_key(char ch)
 {
-    if (g_keep_awake_rt)
+    if (g_keep_awake_rt) {
+        /* The nudge must not look like a person's key to the wedge guard:
+         * otherwise it resets the "key drew nothing" timer every period and
+         * a frozen guest is never restarted. */
+        g_key_synthetic = 1;
         runner_key(g_keep_awake_rt, ch);
+        g_key_synthetic = 0;
+    }
 }
 static void keep_awake_poll(struct runtime *runtime, char power_state, long *next)
 {
@@ -2853,6 +2957,8 @@ static void battery_poll(struct runtime *runtime, int *last_percent,
 send:
     if (percent < 0 || percent > 100)
         return;
+    if (percent >= 99)
+        percent = 100;
     if (percent == *last_percent && state == *last_state)
         return;
     *last_percent = percent;
@@ -2960,6 +3066,9 @@ static int fifo_message(struct panel *panel, struct surface *surface,
         logline("frame: unknown message %08x", magic);
         return -1;
     }
+    g_frames_read++;
+    g_last_frame_ms = now_ms();
+    memcpy(&g_last_seq, header + 8, 4);
     /* Any 4:3 frame 240-360 lines tall is a guest frame, as on hardware
      * (packages take a 240p-360p splash and scale it): it is scaled to the
      * panel here. Requiring exactly 480x360 ignored a live guest's screen, so
@@ -2968,6 +3077,7 @@ static int fifo_message(struct panel *panel, struct surface *surface,
      * appearing over the firmware. */
     if (width < 240 || height < 240 || width > SOURCE_WIDTH || height > SOURCE_HEIGHT ||
         (unsigned)width * 3 != (unsigned)height * 4) {
+        g_frames_dropped++; g_drop_why = "geometry";
         if (!reported_geometry) {
             logline("frame: unsupported %ux%u (want 4:3, 240-360p, up to %dx%d)",
                     width, height, SOURCE_WIDTH, SOURCE_HEIGHT);
@@ -3002,6 +3112,13 @@ static int fifo_message(struct panel *panel, struct surface *surface,
                 rgb[(size_t)y * SOURCE_WIDTH + x] = row[x * width / SOURCE_WIDTH];
         }
     }
+    {
+        unsigned int h = 2166136261u;
+        const unsigned char *pb = (const unsigned char *)rgb;
+        for (size_t i = 0; i < (size_t)SOURCE_WIDTH * SOURCE_HEIGHT * 2u; i++)
+            h = (h ^ pb[i]) * 16777619u;
+        g_frame_hash = h;
+    }
     runtime->frame_seen = 1;
     runtime->keep_last_frame = 0;
     runtime->last_frame_ms = now_ms();
@@ -3024,6 +3141,7 @@ static int fifo_message(struct panel *panel, struct surface *surface,
                     time(NULL) - runtime->first_frame_at >= BOOT_DARK_GRACE_S;
         runtime->visible_frames = content ? runtime->visible_frames + 1 : 0;
         if (runtime->visible_frames < BOOT_VISIBLE_FRAMES && !grace) {
+            g_frames_dropped++; g_drop_why = "hidden";
             if (!runtime->blank_logged) {
                 logline("frame: guest frame has no content yet (%zu lit pixels); keeping the boot screen",
                         lit);
@@ -3032,12 +3150,15 @@ static int fifo_message(struct panel *panel, struct surface *surface,
             return 1;
         }
     }
-    if (hal_panel_dark())       /* the backlight is off: skip the scaling work */
+    if (hal_panel_dark()) {     /* the backlight is off: skip the scaling work */
+        g_frames_dropped++; g_drop_why = "dark";
         return 1;
+    }
     /* Accepted for the panel: the branches below either present it now or
      * hand it to the presenter/radio, so the boot screen is done. */
     runtime->visible_seen = 1;
     if (radio.pid > 0) {        /* the menu owns the panel; keep latest source for restore on close */
+        g_frames_dropped++; g_drop_why = "radio";
         expand_565_to_xrgb(surface->source, rgb, SOURCE_WIDTH * SOURCE_HEIGHT);
         return 1;
     }
@@ -4208,6 +4329,11 @@ static int runner_exit_early(struct runtime *runtime)
 #define WEDGE_PERIOD_S 2
 #define WEDGE_TREND_CPU 80          /* per cent of one core over the period */
 #define WEDGE_IDLE_S 10
+/* The USB bridge appends one line per host SCSI command to this log. A fresh
+ * mtime means the host is actively syncing, so a busy guest that has not drawn
+ * is serving the transfer, not wedged. */
+#define USB_BRIDGE_LOG "/data/podium/logs/usb-bridge.log"
+#define USB_BRIDGE_FRESH_S 20
 #define WEDGE_SAMPLES 3
 #define WEDGE_STATUS_STALE_S 6      /* three status periods without a write */
 #define WEDGE_INPUT_SILENT_S 20     /* a press this long unanswered is a stall */
@@ -4216,6 +4342,13 @@ static int runner_exit_early(struct runtime *runtime)
  * PODIUM_WEDGE_INPUT_SILENT_S=<seconds>. A run sets it low to prove the
  * restart-and-recover path without waiting for a real wedge; production
  * leaves it unset and gets WEDGE_INPUT_SILENT_S. */
+static int usb_bridge_active(time_t now)
+{
+    struct stat st;
+    return stat(USB_BRIDGE_LOG, &st) == 0 &&
+           wedge_usb_active(st.st_mtime, now, USB_BRIDGE_FRESH_S);
+}
+
 static int wedge_silent_s(void)
 {
     static int cached;
@@ -4917,6 +5050,7 @@ int main(int argc, char **argv)
             static long long wedge_gt;
             static int wedge_hits, wedge_deaf_hits, wedge_restarts;
             static int wedge_cold_tried;   /* one reset boot per front end */
+            static time_t usb_ready_since; /* first sample with the USB disk ready */
             time_t wedge_now = time(NULL);
             if (wedge_pid != runtime.pid) {   /* a new guest starts clean */
                 wedge_pid = runtime.pid;
@@ -4927,6 +5061,7 @@ int main(int argc, char **argv)
                 wedge_log_moved = wedge_now;
                 wedge_hits = 0;
                 wedge_deaf_hits = 0;
+                usb_ready_since = 0;
             } else if (wedge_now - wedge_at >= WEDGE_PERIOD_S) {
                 long hz = sysconf(_SC_CLK_TCK);
                 unsigned long long cpu = proc_cpu_ticks(runtime.pid);
@@ -4967,9 +5102,20 @@ int main(int argc, char **argv)
                  * see it. Three samples after WEDGE_INPUT_SILENT_S is about
                  * 26 s of silence; a live screen redraws on the next press. */
                 int usb_disk_ready = access("/run/podium/guest-usb-disk", F_OK) == 0;
+                /* The Connected screen ignores keys, so the deaf rule stands
+                 * down while the USB disk is ready. That must not last for
+                 * ever: a guest that parks on Folder Sync with the host
+                 * volume mounted never draws again. Give a real sync 30 s,
+                 * then treat a silent key as the stall it is. */
+                if (usb_disk_ready && !usb_ready_since)
+                    usb_ready_since = wedge_now;
+                else if (!usb_disk_ready)
+                    usb_ready_since = 0;
+                int usb_grace = usb_disk_ready &&
+                    (wedge_now - usb_ready_since < 30 || usb_bridge_active(wedge_now));
                 int deaf = awake && idle_ms >= WEDGE_IDLE_S * 1000 &&
                     wedge_input_ignored(runtime.last_input_ms, runtime.last_frame_ms,
-                                        now_ms(), wedge_silent_s() * 1000, usb_disk_ready);
+                                        now_ms(), wedge_silent_s() * 1000, usb_grace);
                 if (deaf)
                     wedge_deaf_hits++;
                 else
@@ -5183,6 +5329,13 @@ int main(int argc, char **argv)
             }
         }
         hal_poll(&runtime);
+        {
+            static long long state_next_ms;
+            if (now_ms() >= state_next_ms) {
+                state_next_ms = now_ms() + 500;
+                panel_state_write(&panel, &runtime);
+            }
+        }
         battery_poll(&runtime, &last_percent, &last_state, &battery_next);
         keep_awake_poll(&runtime, last_state, &keep_awake_next);
 

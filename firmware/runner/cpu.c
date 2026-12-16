@@ -100,6 +100,11 @@ static void task_check(void) {
 }
 static int g_jit_on;
 static uint32_t g_idle_limit = RUNAHEAD_IDLE;
+/* How many device-touching JIT batches one handler may run before returning
+ * to native code. 1 is the measured baseline; a larger value amortises the
+ * signal round trip while still checking timers and IRQs every 128 guest
+ * instructions inside the loop. */
+static uint32_t g_slow_batches = 1;
 
 static struct { uint32_t pc, addr; int sig; } g_ring[RING_SIZE];
 static unsigned g_ring_i;
@@ -813,8 +818,26 @@ void cpu_clock_poll(void) {
 /* The guest stopped its core until the next interrupt: wait for a line.
  * Guest time runs during the wait. Returns 1 when a line is active, 0 when
  * the COP has work and may run natively: the caller parks the CPU. */
+/* Arm or stop the 1 kHz SIGALRM tick. While the core is in WFI, on_tick
+ * ignores the signal (g_in_handler is set), and sleep_until_irq checks the
+ * timers on every wake; the timer only burned host CPU during sleep. */
+static void tick_alarm(int on) {
+#if defined(__arm__)
+    struct itimerval it;
+    memset(&it, 0, sizeof it);
+    if (on) {
+        it.it_interval.tv_usec = TICK_US;
+        it.it_value.tv_usec = TICK_US;
+    }
+    setitimer(ITIMER_REAL, &it, NULL);
+#else
+    (void)on;
+#endif
+}
+
 static int sleep_until_irq(const struct arm_cpu *c) {
     g_n_sleep++;
+    tick_alarm(0);
     for (;;) {
         uint64_t now = cpu_guest_time_us();
         plat_timers_tick_fast(now);
@@ -839,7 +862,7 @@ static int sleep_until_irq(const struct arm_cpu *c) {
         }
         if (plat_irq_pending() || plat_fiq_pending() || key_wake || timer_wake) break;
         if (cop_runnable()) {                           /* the COP has work: no sleep */
-            if (g_native_cop_on) return 0;
+            if (g_native_cop_on) { tick_alarm(1); return 0; }
             cop_slice(COP_SLICE_TICK);
             periodic(c, 0);
             continue;
@@ -872,6 +895,7 @@ static int sleep_until_irq(const struct arm_cpu *c) {
         periodic(c, t1);
     }
     plat_wake();
+    tick_alarm(1);
     return 1;
 }
 
@@ -952,7 +976,7 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
     struct vcpu *v = core ? &g_cop_v : &g_vcpu;
     const struct interp_env *env = core ? &g_cop_env : &g_env;
     uint64_t n = 0;
-    uint32_t since_check = 0;
+    uint32_t since_check = 0, slow_streak = 0;
     struct interp_run run;
     memset(&run, 0, sizeof run);
     run.idle_limit = g_idle_limit;
@@ -1065,7 +1089,13 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
          * block has touched a device, native code is faster than another
          * interpreted block, so return to it after this block. Fast blocks
          * still accumulate idle and keep the trap amortized. */
-        if (run.last_slow && n > 0 && (c->r[15] >= PAGE0_END || mach_page0())) break;
+        if (run.last_slow && n > 0 && (c->r[15] >= PAGE0_END || mach_page0())) {
+            /* A stop (WFI, unmask window, host stop) must leave the handler
+             * at once; only plain device-touching blocks are batched. */
+            if (run.stop || ++slow_streak >= g_slow_batches) break;
+        } else {
+            slow_streak = 0;
+        }
         /* At least one instruction must have run, or the trap that brought us
          * here would fire again unchanged and the handler would loop. */
         if (to_native && n > 0) break;
@@ -1401,6 +1431,10 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
     fprintf(stderr, "cpu: COP %s%s\n", g_cop_on ? "on" : "off", g_native_cop_on ? ", native while the CPU sleeps" : "");
     fprintf(stderr, "cpu: %s\n", g_jit_on ? "JIT on" : "JIT off");
     if (getenv("RUNAHEAD_IDLE")) g_idle_limit = (uint32_t)atoi(getenv("RUNAHEAD_IDLE"));
+    if (getenv("RUNAHEAD_SLOW")) {
+        int v = atoi(getenv("RUNAHEAD_SLOW"));
+        if (v > 0) g_slow_batches = (uint32_t)v;
+    }
     /* The measurement switch for the check stride (see g_check_insns). A value
      * below 8 would make the check itself the workload, so it is refused, and
      * the stride that ran is logged so a run can be attributed afterwards. */
