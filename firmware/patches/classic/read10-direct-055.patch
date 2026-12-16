@@ -7,3 +7,12 @@
 # `ldrb r0, [r4, #1852]` with `mov r0, #0`, so READ(10) takes the direct path
 # at 0x080F8FB4. Writes and the host-visible disk do not change.
 f8f78 e5d4073c e3a00000
+# Audio EOS NULL decoder guard: the empty decoder slot 0x22008d58 points to a
+# dummy object in the zero padding at live 0x0802d3c8. Its vtable is
+# 0x0802d314; both virtual slots the audio service calls (+0xbc at 0x0802d3d0
+# and +0xc4 at 0x0802d3d8) hold 0x22000610 (`bx lr`). A missing or unopenable
+# track can then post EOS events without a NULL vtable call.
+38360 00000000 0802d314
+38368 00000000 22000610
+38370 00000000 22000610
+8d58 00000000 0802d3c8
