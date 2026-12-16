@@ -904,11 +904,11 @@ int main(void) {
     s5l8702_mem_write(0x3c600004u, 4, 0xb0u);
     g_test_us += 300ull; s5l8702_tick(g_test_us);
     s5l8702_mem_write(0x3c600020u, 4, 0x1100u);
-    s5l8702_mem_write(0x3c600000u, 4, 0x194u);         /* read 0x55: 50 % cell -> 0xc9 */
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);         /* read 0x55: 50 % cell -> 0xc3 */
     g_test_us += 300ull; s5l8702_tick(g_test_us);
     uint32_t adc_hi = 0;
     s5l8702_mem_read(0x3c60000cu, 4, &adc_hi);
-    assert(adc_hi == 0xc9u);
+    assert(adc_hi == 0xc3u);
     s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
     s5l8702_mem_write(0x3c600004u, 4, 0x90u);
     s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
@@ -1799,7 +1799,7 @@ int main(void) {
     unsetenv("PODIUM_DISK_VIEW");
 
     /* The cable edge has to reach the guest: the PCF50635's INT output (EIC
-     * group 3 bit 3) is asserted by the INT3.EXT2ON2R latch and released when
+     * group 3 bit 3) is asserted by the INT2.EXT2ON2R latch and released when
      * the guest consumes it by reading MBCS1 0x4b. With the latch set and the
      * pin never driven, a running Classic guest re-read the cable registers
      * only at boot, so a cable or charge change never showed on its screen. */
@@ -2231,12 +2231,22 @@ int main(void) {
         assert((chg & 0x10u) == 0u);
         assert(pmu_batt_mv() == mv80);
 
-        /* full_latched at 99 %: Charged, not Charging. */
+        /* full_latched at 99 %: Charged, not Charging. Reaching full latches
+         * INT3.BATFULL, which the guest reads clear-on-read and sees on the
+         * shared PMU interrupt pin. */
+        (void)pmu_i2c_read(0x04u);                       /* clear any earlier event */
         write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
                               "\"charging\":true,\"full_latched\":true}}");
         poll_live_power();
         assert(pmu_i2c_read(0x4bu) == 0x03u);
         assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0xe0u);
+        {
+            uint32_t eic = 0;
+            s5l8702_mem_read(0x39a000acu, 4, &eic);
+            assert((eic & (1u << 3)) != 0u);             /* PMU INT pin asserted */
+        }
+        assert((pmu_i2c_read(0x04u) & 0x01u) != 0u);     /* INT3.BATFULL */
+        assert((pmu_i2c_read(0x04u) & 0x01u) == 0u);     /* clear-on-read */
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) != 0u);                     /* Charged: pin high */
 
@@ -2248,7 +2258,7 @@ int main(void) {
         assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) == 0u);                     /* still charging */
-        assert(pmu_batt_mv() >= 4050u && pmu_batt_mv() < 4160u);
+        assert(pmu_batt_mv() >= 3964u && pmu_batt_mv() < 4011u);
 
         /* 100 % while the platform still says Charging also stays Charging. */
         write_live_power_json("{\"battery\":{\"percent\":100,\"status\":\"Charging\","
@@ -2257,7 +2267,21 @@ int main(void) {
         assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) == 0u);
-        assert(pmu_batt_mv() == 4160u);
+        assert(pmu_batt_mv() == 4011u);
+
+        /* External power with the charger resting is not charging: the pin
+         * stays high and MBCS2 reports HALT with the USB source. Charging
+         * stopping latches INT3.CHGHALT for the guest's power task. */
+        (void)pmu_i2c_read(0x04u);
+        write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Not charging\","
+                              "\"charging\":false,\"full_latched\":false}}");
+        poll_live_power();
+        assert(pmu_i2c_read(0x4bu) == 0x03u);
+        assert(pmu_i2c_read(0x4cu) == 0x2bu && pmu_i2c_read(0x4du) == 0xc0u);
+        assert((pmu_i2c_read(0x04u) & 0x02u) != 0u);     /* INT3.CHGHALT */
+        assert((pmu_i2c_read(0x04u) & 0x02u) == 0u);     /* clear-on-read */
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) != 0u);                     /* resting: pin high */
 
         /* The cable leaves while the saved JSON still says Charging: the
          * guest unplugs, and the battery level keeps following the host. */
@@ -2283,7 +2307,13 @@ int main(void) {
         assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) == 0u);
-        assert(pmu_batt_mv() >= 4050u && pmu_batt_mv() < 4160u);
+        assert(pmu_batt_mv() >= 3964u && pmu_batt_mv() < 4011u);
+        /* A front-end frame can also report external resting ('r'). */
+        send_battery_frame("%080r");
+        assert(pmu_i2c_read(0x4bu) == 0x03u);
+        assert(pmu_i2c_read(0x4cu) == 0x2bu && pmu_i2c_read(0x4du) == 0xc0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) != 0u);
         send_battery_frame("%100u");
     }
 

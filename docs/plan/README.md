@@ -74,13 +74,19 @@ it is expected to be corrected downward when evidence disagrees.
   10-cycle gate is still open, and the boot itself wedges on 2 of 3 starts
   (T0.17, T0.23). Evidence: `docs/evidence/2026-12-14-wedge-guard/`.
 - The 3600 mV on-cable clamp and the 99 %→100 %/full forcing are removed
-  (`s5l8702.c`, `dev_i2c.c`, `podium-emulator.c`); MBCS2/MBCS3 and the
-  charger-status GPIO follow the pack model so the guest derives Charging and
-  Charged itself. Live 99 % Charging shows the charging bolt, full_latched
-  shows Charged, and 1 % charging drives the guest gauge to level 0. Camera
-  proof is still missing (Mac camera returned black), no paired Classic
-  observation, and a separate `Please Charge` title was not seen, so T0.21
-  stays open. Evidence: `docs/evidence/2026-12-16-battery-signals/`.
+  (`s5l8702.c`, `dev_i2c.c`, `podium-emulator.c`); MBCS2/MBCS3, the
+  charger-status GPIO, the 3500–4011 mV cell curve and INT3 BATFULL/CHGHALT
+  events follow the pack model so the guest derives Charging, Charged and
+  external resting (`r`, `Not charging`) itself. The upstream
+  `battery-percentage.rvx` display extension was quarantined and removed from
+  the guest volume; the guest shows its native Classic status-bar battery icon
+  (bolt while charging, plug while external resting). Live 99 % Charging shows
+  the charging bolt, external resting shows the plug mark after redraw,
+  full_latched shows Charged, and 1 % charging drove the guest gauge to level
+  0 in the earlier pass. Camera proof is still missing (Mac camera returned
+  black), no paired Classic observation, and a separate `Please Charge` title
+  was not seen, so T0.21 stays open. Evidence:
+  `docs/evidence/2026-12-16-battery-signals/`.
 - The RepriseOS **USB Debug** extension (`0xD0`-`0xD6`) gives wheel touch,
   buttons, memory and display-pipe reads on the desk Classic. The protocol is
   documented, but it is not installed or exercised yet, so the oracle is a

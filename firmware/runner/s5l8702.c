@@ -271,6 +271,7 @@ static struct {
     int      hold_on;
     int      batt_pct;
     char     batt_state;
+    char     charge_last;                /* previous state for INT3 events */
     char     msg[6];
     unsigned msg_n;
 
@@ -1027,22 +1028,22 @@ static void populate_identity(void) {
  * Input: pct, clamped to 0..100. Output: millivolts, linearly interpolated
  * between the points below. No side effects.
  *
- * The points follow the usual Li-ion discharge shape: a steep knee in the
- * last few percent, a long plateau around 3.7-3.9 V and 4.15 V when full.
- * The knee sits between 2 % and 3 %, so a cell at 0-2 % reads under 3600 mV
- * and one at 3 % reads over it. 3600 mV is where the Classic OS treats a
- * battery as empty: its check at 0x082b2ee0 compares the battery reading
- * against 0xE10 mV and, off external power, holds the "Low Battery / Connect
- * to Power" screen (0x082b3754) until the reading recovers or a cable
- * arrives. The owner's requirement is that screen at 0-2 % and never above.
- *
- * The previous mapping (750 + pct * 2.73 ADC counts) started at 3716 mV, so
- * an empty Y2 could never look empty and a full one read 4.25 V. */
+ * The points follow the Classic OS's own 15-entry gauge table (raw ADC
+ * thresholds 675..901 at 0x089d34da, converted with 2250 + raw*2000/1023),
+ * so the guest's battery gauge tracks the host percentage instead of
+ * saturating above 4.011 V. The knee sits between 2 % and 3 %, so a cell at
+ * 0-2 % reads under 3600 mV and one at 3 % reads over it. 3600 mV is where
+ * the Classic OS treats a battery as empty: its check at 0x082b2ee0 compares
+ * the battery reading against 0xE10 mV and, off external power, holds the
+ * "Low Battery / Connect to Power" screen (0x082b3754) until the reading
+ * recovers or a cable arrives. The owner's requirement is that screen at
+ * 0-2 % and never above. */
 static uint32_t pmu_cell_mv(int pct) {
     static const struct { int pct; int mv; } curve[] = {
-        {0, 3500}, {2, 3580}, {3, 3620}, {5, 3660}, {10, 3690}, {20, 3730},
-        {30, 3760}, {40, 3790}, {50, 3820}, {60, 3860}, {70, 3910},
-        {80, 3970}, {90, 4050}, {100, 4160},
+        {0, 3500}, {2, 3580}, {3, 3620}, {7, 3620}, {13, 3659},
+        {20, 3681}, {27, 3716}, {33, 3737}, {40, 3753}, {47, 3767},
+        {53, 3782}, {60, 3798}, {67, 3815}, {73, 3862}, {80, 3905},
+        {87, 3941}, {93, 3964}, {100, 4011},
     };
     if (pct <= 0) return (uint32_t)curve[0].mv;
     for (size_t i = 1; i < sizeof curve / sizeof curve[0]; i++) {
@@ -1090,7 +1091,8 @@ static uint32_t pmu_adc_sample(unsigned ch) {
 
 /* Refresh MBCS2/MBCS3 (0x4c/0x4d) from the modeled battery and charger.
  * Charging reports USB fast charge with ILIM, full reports BAT_FULL with
- * VLIM, and no external power reports playing with neither limit. */
+ * VLIM, external resting reports HALT, and no external power reports playing
+ * with neither limit. */
 static void pmu_refresh_mbcs23(void) {
     int external = pmu_charge_power();
     int full = s5l.batt_state == 'f';
@@ -1162,10 +1164,10 @@ static int s5l_host_battery(int *percent, char *state) {
                 if (!strncmp(v, "\"Charging\"", 10)) st = 'c';
                 else if (!strncmp(v, "\"Full\"", 6)) st = 'f';
                 /* A cable in with the charger resting ("Not charging") is
-                 * still external power. Mapping it to 'u' made the guest
-                 * draw the on-battery gauge (70 % at 97 % instead of the
-                 * Charging/Charged state). Only "Discharging" is on battery. */
-                else if (!strncmp(v, "\"Not charging\"", 14)) st = 'c';
+                 * external power without charge current: state 'r' keeps the
+                 * charger-status pin high and MBCS2 in HALT, so the guest
+                 * decides Charged/resting from the real signals. */
+                else if (!strncmp(v, "\"Not charging\"", 14)) st = 'r';
             }
             if (cable && st == 'u' &&
                 (v = s5l_json_battery_field(json, "charging")) &&
@@ -1184,11 +1186,12 @@ static int s5l_host_battery(int *percent, char *state) {
         int pct = atoi(buf);
         if (pct >= 0 && pct <= 100) {
             *percent = pct;
-            *state = !cable || pct < 100 ? 'u' : 'f';
+            *state = !cable ? 'u' : (pct >= 100 ? 'f' : 'r');
             if (cable && s5l_small_read("/sys/class/power_supply/BAT0/status",
                                         buf, sizeof buf) > 0) {
                 if (!strncmp(buf, "Charging", 8)) *state = 'c';
                 else if (!strncmp(buf, "Full", 4)) *state = 'f';
+                else if (!strncmp(buf, "Not charging", 12)) *state = 'r';
             }
             return 0;
         }
@@ -1213,10 +1216,11 @@ static void s5l_host_power_poll(void) {
     s5l.batt_state = st;
     pmu_update_battery();
     fprintf(stderr, "power: host battery %d %%, %s\n", pct,
-            st == 'c' ? "charging" : st == 'f' ? "full" : "on battery");
+            st == 'c' ? "charging" : st == 'f' ? "full" :
+            st == 'r' ? "external, not charging" : "on battery");
 }
 
-/* Refresh PCF50635 battery ADC (0x55..0x57) and charger status (0x4b) from batt_pct/state. */
+/* Refresh PCF50635 battery ADC (0x55..0x57), MBCS1 (0x4b), MBCS2/3 and INT3 charger latches from batt_pct/state. */
 static void pmu_update_battery(void) {
     uint32_t adc = pmu_adc_sample((unsigned)(s5l.pmu[0x54] >> 4));
     s5l.pmu[0x55] = (uint8_t)((adc >> 2) & 0xffu);
@@ -1232,6 +1236,20 @@ static void pmu_update_battery(void) {
      * power is the charge letter, not pmu_vbus: a wall adapter has no USB data
      * session. The guest derives the Charged/Charging state itself. */
     pmu_refresh_mbcs23();
+    /* PCF50635 INT3 (0x04) latches the charger events the guest reads on its
+     * PMU interrupt: BATFULL bit 0 when charging reaches full, CHGHALT bit 1
+     * when charging stops with external power present. The INT pin is shared
+     * with the cable and hold latches, so assert it for these too. */
+    if (s5l.charge_last != s5l.batt_state) {
+        char prev = s5l.charge_last;
+        if (s5l.batt_state == 'f')
+            s5l.pmu[0x04] |= 0x01u;    /* INT3.BATFULL */
+        else if (s5l.batt_state == 'r' && (prev == 'c' || prev == 'f'))
+            s5l.pmu[0x04] |= 0x02u;    /* INT3.CHGHALT */
+        s5l.charge_last = s5l.batt_state;
+        if (s5l.pmu[0x04] & 0x03u)
+            pmu_int_pin_update();
+    }
     /* The guest power task re-reads MBCS1 only on the PMU edge. A wall adapter
      * changes external power with no USB cable, so announce that transition
      * here; OOCSTAT still gets the live USB cable alone. */
@@ -1698,13 +1716,16 @@ static void eic_update_levels(void) {
 
 /* The PCF50635's INT output is one pin on this board: EIC group 3 bit 3
  * (GPIO 123, level, active low). It stays asserted while a latched status bit
- * the guest has not consumed is set, so the cable's edge latch (INT3.EXT2ON2R)
- * and the hold switch (INT6) share it. Without this the latch is set and the
- * guest is never told, so it never re-reads the cable registers. */
+ * the guest has not consumed is set, so the cable's edge latch
+ * (INT2.EXT2ON2R), the INT3 charger latches (BATFULL/CHGHALT) and the hold
+ * switch (INT6) share it. Mask registers are not modeled. Without this the
+ * latch is set and the guest is never told, so it never re-reads the cable or
+ * charger registers. */
 static void pmu_int_pin_update(void) {
     int hold  = (s5l.pmu[0x85] & 0x02u) && !(s5l.pmu[0x86] & 0x02u);
-    int cable = (s5l.pmu[0x03] & pmu_int3_edge()) != 0u;
-    if (hold || cable)
+    int cable = (s5l.pmu[0x03] & pmu_int2_edge()) != 0u;
+    int charge = (s5l.pmu[0x04] & 0x03u) != 0u;
+    if (hold || cable || charge)
         s5l.eic[0x0acu / 4u] |= (1u << 3);
     else
         s5l.eic[0x0acu / 4u] &= ~(1u << 3);
@@ -3973,7 +3994,8 @@ static int wheel_input_msg(char c) {
     if (s5l.msg[1] >= '0' && s5l.msg[1] <= '9' &&
         s5l.msg[2] >= '0' && s5l.msg[2] <= '9' &&
         s5l.msg[3] >= '0' && s5l.msg[3] <= '9' &&
-        (s5l.msg[4] == 'u' || s5l.msg[4] == 'c' || s5l.msg[4] == 'f')) {
+        (s5l.msg[4] == 'u' || s5l.msg[4] == 'c' || s5l.msg[4] == 'f' ||
+         s5l.msg[4] == 'r')) {
         /* The runner's live host-battery poll is authoritative when a host
          * gauge is readable; a frame from the front end is only the fallback
          * so a stale Charging letter cannot overwrite an unplug. */
@@ -4362,7 +4384,8 @@ static int pmu_vbus(void) {
     const char *pin = getenv("VPOD_USB_VBUS");
     return pmu_cable_level(wheel_host_us() - pmu_boot_us, pmu_plug_us,
                            pmu_unplug_us, pmu_replug_us,
-                           pin && (s5l.batt_state == 'c' || s5l.batt_state == 'f'),
+                           pin && (s5l.batt_state == 'c' || s5l.batt_state == 'f' ||
+                                  s5l.batt_state == 'r'),
                            pin ? atoi(pin) != 0 : pmu_live_cable());
 }
 
@@ -4370,7 +4393,8 @@ static int pmu_vbus(void) {
  * USBOK only, but OOCSTAT and the USB-inserted pin stay off, because the guest
  * power driver starts its USB stack from OOCSTAT.EXTON2, not from MBCS1. */
 static int pmu_charge_power(void) {
-    return pmu_vbus() || s5l.batt_state == 'c' || s5l.batt_state == 'f';
+    return pmu_vbus() || s5l.batt_state == 'c' || s5l.batt_state == 'f' ||
+           s5l.batt_state == 'r';
 }
 
 static uint8_t pmu_mbcs1_power(void) {
@@ -4379,7 +4403,7 @@ static uint8_t pmu_mbcs1_power(void) {
     return pmu_charge_power() ? 0x03u : 0x00u;
 }
 
-/* The cable's rising edge, latched into INT3.EXT2ON2R the way the PCF50635
+/* The cable's rising edge, latched into INT2.EXT2ON2R the way the PCF50635
  * latches it: the guest's power task turns that bit into usb_insert_int(). */
 static void pmu_cable_edge(void) {
     /* External power, not just a USB host: the guest power task takes MBCS1
@@ -4539,10 +4563,10 @@ static uint8_t pmu_read(uint8_t reg) {
     if (reg == 0x03u || reg == 0x12u || reg == 0x4bu) pmu_cable_edge();
     if (reg == 0x4cu || reg == 0x4du) pmu_refresh_mbcs23();
     /* Reading the cable report consumes the edge event: the guest has seen it
-     * and the chip drops INT3.EXT2ON2R, so the pin is released here. Without
+     * and the chip drops INT2.EXT2ON2R, so the pin is released here. Without
      * this the level pin would stay asserted after one cable change. */
-    if (reg == 0x4bu && (s5l.pmu[0x03] & pmu_int3_edge())) {
-        s5l.pmu[0x03] &= (uint8_t)~pmu_int3_edge();
+    if (reg == 0x4bu && (s5l.pmu[0x03] & pmu_int2_edge())) {
+        s5l.pmu[0x03] &= (uint8_t)~pmu_int2_edge();
         pmu_int_pin_update();
     }
     if (reg == 0x87u) rv = s5l.hold_on ? 0x00u : 0x02u;

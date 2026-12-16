@@ -339,7 +339,6 @@ static uint32_t classic_rng_state = 0x13572468u;
 #define PMU_ADCS1      0x55
 #define PMU_ADCS2      0x56
 #define PMU_ADCS3      0x57
-#define PMU_ADC_BATTERY 844
 
 /* I2C controller registers. */
 #define IICCON   0x00u
@@ -433,6 +432,8 @@ struct classic {
      * refused is a driver waiting for something else. */
     uint32_t i2c_steps, i2c_refused;
     uint8_t pmu[256];
+    int batt_pct;        /* modeled state of charge 0..100 */
+    char batt_state;     /* 'u' battery, 'c' charging, 'f' full, 'r' external resting */
 
     /* ATA */
     uint32_t ata_reg[0x100 / 4];
@@ -1467,6 +1468,41 @@ static void pmu_trace(const char *what, uint8_t reg, uint8_t val)
     }
 }
 
+/* The same cell curve as the live runner: it follows the Classic OS's own
+ * gauge table, with the low-battery knee between 2 % and 3 %. */
+static uint32_t classic_cell_mv(int pct)
+{
+    static const struct { int pct; int mv; } curve[] = {
+        {0, 3500}, {2, 3580}, {3, 3620}, {7, 3620}, {13, 3659},
+        {20, 3681}, {27, 3716}, {33, 3737}, {40, 3753}, {47, 3767},
+        {53, 3782}, {60, 3798}, {67, 3815}, {73, 3862}, {80, 3905},
+        {87, 3941}, {93, 3964}, {100, 4011},
+    };
+    if (pct <= 0) return (uint32_t)curve[0].mv;
+    for (size_t i = 1; i < sizeof curve / sizeof curve[0]; i++) {
+        if (pct <= curve[i].pct) {
+            int p0 = curve[i - 1].pct, v0 = curve[i - 1].mv;
+            int p1 = curve[i].pct, v1 = curve[i].mv;
+            return (uint32_t)(v0 + (v1 - v0) * (pct - p0) / (p1 - p0));
+        }
+    }
+    return (uint32_t)curve[sizeof curve / sizeof curve[0] - 1].mv;
+}
+
+static uint32_t classic_adc_sample(const struct classic *c, unsigned ch)
+{
+    if (ch == 7u) return 1023u;          /* open accessory line */
+    if (ch == 2u) return 0u;             /* no charger ID voltage */
+    uint32_t mv = classic_cell_mv(c->batt_pct);
+    uint32_t adc = mv > 2250u ? ((mv - 2250u) * 1023u + 1999u) / 2000u : 0u;
+    return adc > 1023u ? 1023u : adc;
+}
+
+static int classic_external(const struct classic *c)
+{
+    return c->usb_host && c->insn >= usb_insert_after;
+}
+
 static void pmu_write(struct classic *c, uint8_t reg, uint8_t val)
 {
     pmu_wc[reg]++;
@@ -1475,9 +1511,10 @@ static void pmu_write(struct classic *c, uint8_t reg, uint8_t val)
     /* A mask write is how a driver arms the pin: re-evaluate it here. */
     pmu_irq_sync(c);
     if (reg == PMU_ADCC1 && (val & 1)) {
-        c->pmu[PMU_ADCS1] = (PMU_ADC_BATTERY >> 2) & 0xff;
+        uint32_t adc = classic_adc_sample(c, (unsigned)((val >> 4) & 7u));
+        c->pmu[PMU_ADCS1] = (uint8_t)((adc >> 2) & 0xffu);
         c->pmu[PMU_ADCS2] = 0;
-        c->pmu[PMU_ADCS3] = 0x80 | (PMU_ADC_BATTERY & 3);
+        c->pmu[PMU_ADCS3] = (uint8_t)(0x80u | (adc & 3u));
     }
 }
 
@@ -1490,6 +1527,7 @@ static uint8_t pmu_read(struct classic *c, uint8_t reg)
 {
     pmu_rc[reg]++;
     uint8_t v = c->pmu[reg];
+    int external = classic_external(c);
 
     switch (reg) {
     case PMU_INT1:
@@ -1524,19 +1562,25 @@ static uint8_t pmu_read(struct classic *c, uint8_t reg)
          * the bit the guest reads as "the cable is on this port" and it has to
          * follow Vbus or the task can never report a cable. Bit 2's name on
          * the chip is not established; the consumer is what is measured. */
-        v = (c->usb_host && c->insn >= usb_insert_after) ? 0x07 : 0x00;
+        v = external ? 0x07 : 0x00;
         break;
     case PMU_MBCS2:
-        /* Main battery charger status 2. mbcmod 0x0a is "battery full" and
-         * chgstat 0x20 names the USB port as the source; Play Only (0) is
-         * what the connected screen drew as the charging bolt. */
-        v = (c->usb_host && c->insn >= usb_insert_after) ? 0x2au : 0x00;
+        /* Charger state machine: BAT_FULL (0x2a) when full, USB_FAST (0x23)
+         * while charging, HALT (0x2b) when external power rests, PLAY (0x00)
+         * on battery. The guest derives Charging and Charged from this and
+         * the charger-status pin. */
+        if (!external) v = 0x00;
+        else if (c->batt_state == 'f') v = 0x2au;
+        else if (c->batt_state == 'c') v = 0x23u;
+        else v = 0x2bu;
         break;
     case PMU_MBCS3:
-        /* VBATSTAT (the cell is above the charge condition) and VLIM (the
-         * cell is at Vmax); ILIM is clear because the current is below the
-         * cutoff. This is the chip's "charge finished" report. */
-        v = (c->usb_host && c->insn >= usb_insert_after) ? 0x60u : 0x40u;
+        /* VRES|VBATSTAT with VLIM at full, ILIM while charging, neither on
+         * battery or external resting. */
+        if (!external) v = 0xc0u;
+        else if (c->batt_state == 'f') v = 0xe0u;
+        else if (c->batt_state == 'c') v = 0xd0u;
+        else v = 0xc0u;
         break;
     }
     /* Which registers the guest polls is the measurement: a power task that
@@ -2925,10 +2969,12 @@ static int dev_read(uint32_t a, int size, uint32_t *out)
             if (m.usb_host) v |= 1u << GPIO_USB_INS_BIT;
         }
         if (a - GPIO_BASE == GPIO_CHG_ADDR) {
-            /* C4 is the charger's open-drain status, low while the cell
-             * charges. The model's cell is full, so the charge is terminated
-             * and the pin is released; USB presence is GPIO 12.3. */
-            v |= 1u << GPIO_CHG_BIT;
+            /* C4 is the charger's open-drain status, low only while the
+             * modeled cell is charging; USB presence is GPIO 12.3. */
+            if (classic_external(&m) && m.batt_state == 'c')
+                v &= ~(1u << GPIO_CHG_BIT);
+            else
+                v |= 1u << GPIO_CHG_BIT;
         }
         handled = 1;
     } else if (a >= RTC_BASE && a < RTC_BASE + 0x1000) {
@@ -5406,10 +5452,28 @@ static int selftest(void)
               bus_read(&m, WDT_BASE, 4, &out) == 0 && out == 0x00100000u);
         m.usb_host = 1;
         m.insn = usb_insert_after;
+        m.batt_state = 'f';
         check("pmu: the full cell reports BAT_FULL on USB",
               pmu_read(&m, PMU_MBCS2) == 0x2au &&
-              pmu_read(&m, PMU_MBCS3) == 0x60u);
+              pmu_read(&m, PMU_MBCS3) == 0xe0u);
+        m.batt_state = 'c';
+        check("pmu: the charging cell reports USB fast charge",
+              pmu_read(&m, PMU_MBCS2) == 0x23u &&
+              pmu_read(&m, PMU_MBCS3) == 0xd0u);
+        m.batt_state = 'r';
+        check("pmu: external resting reports HALT",
+              pmu_read(&m, PMU_MBCS2) == 0x2bu &&
+              pmu_read(&m, PMU_MBCS3) == 0xc0u);
         m.usb_host = 0;
+        check("pmu: battery power reports PLAY",
+              pmu_read(&m, PMU_MBCS2) == 0x00u &&
+              pmu_read(&m, PMU_MBCS3) == 0xc0u);
+        m.batt_pct = 80;
+        pmu_write(&m, PMU_ADCC1, 0x11u);
+        check("pmu: ADC channel 1 follows the cell curve",
+              m.pmu[PMU_ADCS1] == (uint8_t)((847u >> 2) & 0xffu) &&
+              m.pmu[PMU_ADCS3] == (uint8_t)(0x80u | (847u & 3u)));
+        m.batt_state = 'c';
     }
 
     /* The data abort: an unserved access with the MMU on must raise the fault
@@ -7247,6 +7311,8 @@ int main(int argc, char **argv)
                  getenv("VPOD_FRAMES"));
     }
     m.pmu[PMU_GPIOSTAT] = 0x02;         /* hold switch off: input allowed */
+    m.batt_pct = 80;
+    m.batt_state = 'c';
     /* The ADC result registers hold the last conversion from reset: the power
      * manager starts a conversion and then reads 0x55..0x57 out of the
      * 23-byte class-2 supply burst (pointer 0x50..0x66) to learn the battery
@@ -7255,9 +7321,12 @@ int main(int argc, char **argv)
      * 9:2, ADCS2 is reserved, ADCS3 carries bits 1:0 in the low bits with the
      * conversion-done flag in bit 7 - which is why the power manager's own
      * polls of 0x57 see 0x80 when the result is ready. */
-    m.pmu[PMU_ADCS1] = (PMU_ADC_BATTERY >> 2) & 0xff;
-    m.pmu[PMU_ADCS2] = 0;
-    m.pmu[PMU_ADCS3] = 0x80 | (PMU_ADC_BATTERY & 3);
+    {
+        uint32_t adc = classic_adc_sample(&m, 1u);
+        m.pmu[PMU_ADCS1] = (uint8_t)((adc >> 2) & 0xffu);
+        m.pmu[PMU_ADCS2] = 0;
+        m.pmu[PMU_ADCS3] = (uint8_t)(0x80u | (adc & 3u));
+    }
 
     if (disk && (m.disk = open(disk, O_RDWR)) >= 0) {
         struct stat st;

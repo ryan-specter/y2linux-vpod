@@ -22,12 +22,12 @@ int main(void) {
     assert(pmu_cable_level(0, 0, 0, 0, 0, 0) == 0);
     assert(pmu_cable_level(0, 0, 0, 0, 0, 1) == 1);
     /* The registers the guest reads, from the same level: the cable bit in
-     * OOCSTAT, USBPRES|USBOK in MBCS1, EXT2ON2R in INT3. */
+     * OOCSTAT, USBPRES|USBOK in MBCS1, EXT2ON2R in INT2. */
     assert(pmu_oocstat(0) == 0xe1);
     assert(pmu_oocstat(1) == 0xe5);
     assert(pmu_mbcs1(0) == 0x00);
     assert(pmu_mbcs1(1) == 0x03);
-    assert(pmu_int3_edge() == 0x10);
+    assert(pmu_int2_edge() == 0x10);
     /* The reader itself: a sample of 0x4b then 0x12 after an edge agrees, and
      * a read of an unrelated register returns stored data without rewriting
      * MBCS1 (the edge refresh is the only writer). */

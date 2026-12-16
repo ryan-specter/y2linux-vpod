@@ -24,6 +24,9 @@ set -u
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 BUNDLE=${IRIDIUM_RVX_BUNDLE:-/usr/share/iridium/rvx}
 GAMES=${IRIDIUM_GAMES:-/usr/share/iridium/games}
+# Battery and charge status come from the guest firmware on modeled hardware;
+# this display extension is never installed or carried forward.
+EXCLUDE=battery-percentage.rvx
 MNT=
 
 say() { printf '%s\n' "$*"; }
@@ -91,8 +94,10 @@ install_set() {
     n=0
     for f in "$BUNDLE"/*.rvx; do
         [ -e "$f" ] || continue
-        cp "$f" "$stage/" || fail "cannot copy $(basename "$f")"
-        cmp -s "$f" "$stage/$(basename "$f")" || fail "$(basename "$f") did not copy"
+        base=$(basename "$f")
+        [ "$base" = "$EXCLUDE" ] && continue
+        cp "$f" "$stage/" || fail "cannot copy $base"
+        cmp -s "$f" "$stage/$base" || fail "$base did not copy"
         n=$((n + 1))
     done
     [ "$n" -gt 0 ] || fail "the bundle holds no .rvx"
@@ -101,6 +106,7 @@ install_set() {
     for f in "$R"/Extensions/*.rvx; do
         [ -e "$f" ] || continue
         base=$(basename "$f")
+        [ "$base" = "$EXCLUDE" ] && continue
         [ -e "$stage/$base" ] || cp "$f" "$stage/$base" || fail "cannot keep $base"
     done
     rm -rf "$R/Extensions.old"

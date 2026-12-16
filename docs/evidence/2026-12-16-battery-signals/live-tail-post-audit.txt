@@ -1,0 +1,16 @@
+power: host battery 99 %, charging
+power: host battery 99 %, external, not charging
+power: host battery 99 %, charging
+power: host battery 99 %, external, not charging
+power: host battery 99 %, charging
+power: host battery 99 %, external, not charging
+power: host battery 99 %, external, not charging
+power: host battery 99 %, charging
+power: host battery 99 %, on battery
+power: host battery 99 %, charging
+power: host battery 99 %, external, not charging
+power: host battery 99 %, charging
+power: host battery 99 %, external, not charging
+power: host battery 99 %, charging
+power: host battery 99 %, external, not charging
+power: host battery 99 %, charging

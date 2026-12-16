@@ -188,11 +188,13 @@ int main(void) {
     power_tick(0);
     expect_powered(1);
 
+    /* External power with the charger resting is not charging: the charging
+     * pin stays high while USB power remains present. */
     write_power_json("{\"battery\":{\"percent\":99,\"status\":\"Not charging\","
                      "\"charging\":false,\"full_latched\":false}}");
     power_resume();
     power_tick(0);
-    expect_powered(1);
+    expect_powered(0);
 
     write_power_json("{\"battery\":{\"percent\":80,\"status\":\"Full\","
                      "\"charging\":false,\"full_latched\":false}}");

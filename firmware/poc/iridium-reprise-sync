@@ -12,11 +12,14 @@
 # Usage: iridium-reprise-sync ensure   sync only when the volume differs
 #        iridium-reprise-sync apply    always install the seeded set
 # The Classic runner must be stopped: one writer per FAT volume. Extensions
-# the seed does not ship stay installed, as in iridium-reprise-extensions.
+# the seed does not ship stay installed, as in iridium-reprise-extensions,
+# except battery-percentage: battery and charge status must come from the
+# guest firmware on modeled hardware, never from a RepriseOS extension.
 set -u
 MODE=${1:-ensure}
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 SEED=${IRIDIUM_REPRISE_SEED:-/data/podium/guest/classic/extensions}
+EXCLUDE=battery-percentage.rvx
 MNT=
 
 cleanup() {
@@ -41,13 +44,15 @@ n=0
 need=0
 for f in "$SEED"/*.rvx; do
     [ -e "$f" ] || continue
-    n=$((n + 1))
     b=$(basename "$f")
+    [ "$b" = "$EXCLUDE" ] && continue
+    n=$((n + 1))
     if [ "$MODE" = "apply" ] || [ ! -f "$R/$b" ] || ! cmp -s "$f" "$R/$b"; then
         need=1
     fi
 done
 [ "$n" -gt 0 ] || { echo "error: the seed has no .rvx files" >&2; exit 1; }
+[ -e "$R/$EXCLUDE" ] && need=1
 if [ "$need" -eq 0 ]; then
     echo "ok: $n seeded extensions match the volume"
     exit 0
@@ -59,14 +64,17 @@ mkdir -p "$STAGE" || { echo "error: cannot write to the guest volume" >&2; exit 
 for f in "$SEED"/*.rvx; do
     [ -e "$f" ] || continue
     b=$(basename "$f")
+    [ "$b" = "$EXCLUDE" ] && continue
     cp "$f" "$STAGE/" || { echo "error: cannot copy $b" >&2; exit 1; }
     cmp -s "$f" "$STAGE/$b" || { echo "error: $b did not copy" >&2; exit 1; }
 done
 # Extensions the seed does not ship stay installed: they may belong to the
-# device or to Iridium; the release set must not delete them.
+# device or to Iridium; the release set must not delete them. The excluded
+# battery display extension is removed instead of carried forward.
 for f in "$R"/*.rvx; do
     [ -e "$f" ] || continue
     b=$(basename "$f")
+    [ "$b" = "$EXCLUDE" ] && continue
     [ -e "$STAGE/$b" ] || cp "$f" "$STAGE/$b" || { echo "error: cannot keep $b" >&2; exit 1; }
 done
 rm -rf "$MNT/Reprise/Extensions.old"

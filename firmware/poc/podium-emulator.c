@@ -1174,7 +1174,7 @@ static void ui_battery(int x, int y, int pct, char state, uint32_t ink)
     if (pct < 0)
         return;
     int fill = (w - 4) * (pct > 100 ? 100 : pct) / 100;
-    uint32_t colour = (pct <= 15 && state != 'c') ? 0xD93A2Bu
+    uint32_t colour = (pct <= 15 && state != 'c' && state != 'r') ? 0xD93A2Bu
                       : (state == 'c') ? 0x2E9D4Bu : ink;
     ui_fill(x + 2, y + 2, fill, h - 4, colour);
 }
@@ -2812,9 +2812,10 @@ static int platform_battery(int *percent, char *state)
     *state = 'u';
     if (strstr(battery, "\"full_latched\":true") || strstr(battery, "\"status\":\"Full\""))
         *state = 'f';
-    else if (strstr(battery, "\"charging\":true") ||
-             strstr(battery, "\"status\":\"Not charging\""))
+    else if (strstr(battery, "\"charging\":true") || strstr(battery, "\"status\":\"Charging\""))
         *state = 'c';
+    else if (strstr(battery, "\"status\":\"Not charging\""))
+        *state = 'r';
     return 0;
 }
 
@@ -2876,8 +2877,8 @@ static void keep_awake_poll(struct runtime *runtime, char power_state, long *nex
 }
 
 /* Forward the Y2 battery state as the guest's power message: '%', three digits
- * of charge, and u (no external power), c (charging) or f (powered, not
- * charging). Missing sysfs entries are ignored. */
+ * of charge, and u (no external power), c (charging), f (full) or r (external
+ * power, not charging). Missing sysfs entries are ignored. */
 static void battery_poll(struct runtime *runtime, int *last_percent,
                          char *last_state, time_t *next)
 {
@@ -2931,6 +2932,8 @@ static void battery_poll(struct runtime *runtime, int *last_percent,
                     state = 'c';
                 else if (strncmp(buf, "Full", 4) == 0)
                     state = 'f';
+                else if (strncmp(buf, "Not charging", 12) == 0)
+                    state = 'r';
             }
         }
         break;

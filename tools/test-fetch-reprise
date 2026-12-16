@@ -19,7 +19,8 @@ from pathlib import Path
 
 tmp = Path(sys.argv[1])
 blobs = {}
-for name, body in (("eu_volume_limit", b"E" * 100), ("homebrew", b"H" * 200)):
+for name, body in (("eu_volume_limit", b"E" * 100), ("homebrew", b"H" * 200),
+                   ("battery_percentage", b"B" * 80)):
     digest = hashlib.sha256(body).hexdigest()
     blobs[name] = digest
     (tmp / f"{digest}.blob").write_bytes(body)
@@ -42,6 +43,11 @@ out=$tmp/out
 
 [ -s "$out/eu-volume-limit.rvx" ] || { echo "fail: eu-volume-limit.rvx missing"; exit 1; }
 [ -s "$out/homebrew.rvx" ] || { echo "fail: homebrew.rvx missing"; exit 1; }
+[ ! -e "$out/battery-percentage.rvx" ] ||
+    { echo "fail: excluded battery-percentage.rvx was installed"; exit 1; }
+if grep -q 'battery-percentage' "$(dirname "$out")/REPRISE-VERSION"; then
+    echo "fail: excluded battery-percentage was recorded in the version"; exit 1
+fi
 grep -q '"version": "9.9.9"' "$(dirname "$out")/REPRISE-VERSION" ||
     { echo "fail: version file does not name the release"; exit 1; }
 
