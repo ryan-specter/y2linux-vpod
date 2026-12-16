@@ -73,9 +73,14 @@ it is expected to be corrected downward when evidence disagrees.
   +11 ms of guest time per 2000 ms) and the next boot reached Settings. The
   10-cycle gate is still open, and the boot itself wedges on 2 of 3 starts
   (T0.17, T0.23). Evidence: `docs/evidence/2026-12-14-wedge-guard/`.
-- The battery model forces 3600 mV on any cable (`s5l8702.c`). That is exactly
-  the guest's low-battery gate, so a 0-2 % pack on cable cannot show the
-  guest's own `Please Charge` screen. This is T0.21.
+- The 3600 mV on-cable clamp and the 99 %→100 %/full forcing are removed
+  (`s5l8702.c`, `dev_i2c.c`, `podium-emulator.c`); MBCS2/MBCS3 and the
+  charger-status GPIO follow the pack model so the guest derives Charging and
+  Charged itself. Live 99 % Charging shows the charging bolt, full_latched
+  shows Charged, and 1 % charging drives the guest gauge to level 0. Camera
+  proof is still missing (Mac camera returned black), no paired Classic
+  observation, and a separate `Please Charge` title was not seen, so T0.21
+  stays open. Evidence: `docs/evidence/2026-12-16-battery-signals/`.
 - The RepriseOS **USB Debug** extension (`0xD0`-`0xD6`) gives wheel touch,
   buttons, memory and display-pipe reads on the desk Classic. The protocol is
   documented, but it is not installed or exercised yet, so the oracle is a

@@ -365,7 +365,7 @@ static int host_battery(int *percent, char *state) {
          * before falling back to the level already applied. */
         if (read_small(HOST_BATTERY_DIR "/capacity", buf, sizeof buf) > 0) {
             int c = atoi(buf);
-            if (c >= 0 && c <= 100) *percent = c >= 99 ? 100 : c;
+            if (c >= 0 && c <= 100) *percent = c;
         }
         return 0;
     }
@@ -386,12 +386,8 @@ static int host_battery(int *percent, char *state) {
         }
         if (*state == 'u' && (v = json_battery_field(json, "charging")) && !strncmp(v, "true", 4))
             *state = 'c';
-        /* The platform can report Charging at 100 % before it latches full;
-         * the guest must still see the full state and draw Charged. The gauge
-         * reports whole percent, so 99 is the first reading at or above the
-         * owner's 99.1 % threshold. */
-        if (*percent >= 99) *percent = 100;
-        if (*state == 'c' && *percent >= 99) *state = 'f';
+        /* full_latched and status are the platform's truth; the guest derives
+         * Charging, Charged or on battery from the PMU and pins. */
         return 0;
     }
     if (read_small(HOST_BATTERY_DIR "/voltage_now", buf, sizeof buf) <= 0 || atoi(buf) <= 0)
@@ -402,8 +398,6 @@ static int host_battery(int *percent, char *state) {
         if (!strncmp(buf, "Charging", 8)) *state = 'c';
         else if (!strncmp(buf, "Full", 4)) *state = 'f';
     }
-    if (*percent >= 99) *percent = 100;
-    if (*state == 'c' && *percent >= 99) *state = 'f';
     return 0;
 }
 

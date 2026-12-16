@@ -219,18 +219,24 @@ display) showing the host's date, not by a register dump.
 
 | Item | Address | Contract |
 |---|---|---|
-| Battery mux | PMU `0x10` -> channel 1 | `mv = raw*2000/1023 + 2250` |
-| Charger present | GPIO group 11 PDAT bit 4 | low while a cable is in and charging |
+| Battery mux | PMU `0x10` -> channel 1 | `mv = raw*2000/1023 + 2250`; the cell curve below 3600 mV at 0-2 %, on and off a cable |
+| Charger present | GPIO group 11 PDAT bit 4 | low while the modeled battery is charging (`c`), high when full (`f`) or on battery |
+| Charger state | PMU `0x4c` MBCS2 | `0x23` USB fast charge, `0x2a` battery full, `0x00` playing, `0x2b` powered but resting; bits 5:4 carry the USB source |
+| Charger limit | PMU `0x4d` MBCS3 | `0xd0` charging (VBATSTAT|ILIM), `0xe0` full (VBATSTAT|VLIM), `0xc0` on battery |
 | USB insert | GPIO group 12 PDAT bit 3 | follows the live cable, not a boot constant |
 | Charge current | PMU `0xB6`, `0xC0` | reported, not forced |
 | Charge disable | PMU `0xC1`, `0xC2` | honoured (suspend, full) |
 | Suspend | PMU `0xB7` | guest sleep path |
-| Accessory power | PMU channel 7 | 30-pin accessory supply |
+| Accessory power | PMU channel 7 | open line reads 1023 (`15` in bits 7:4, nothing attached); a dock contact pulls it to 860 |
 
 The pack model is the source of truth: percentage, voltage and the charge state
 must agree, so the AOD, the status bar and the charger screen cannot disagree.
-The 2026-12-14 capture of an 80 % pack next to a "Connect to Power" AOD is the
-regression this row exists to prevent.
+The guest firmware derives the battery icon, charging state and full state from
+the ADC, MBCS2/3 and the charger-status pin; the host passes the platform gauge
+through unchanged (`full_latched`/`Full` is the only source of full) and does not
+force 100 % or full at 99 %. No RepriseOS extension supplies battery or charge
+status. The 2026-12-14 capture of an 80 % pack next to a "Connect to Power" AOD
+is the regression this row exists to prevent.
 
 ## 10. Dock, accessory and FM radio
 

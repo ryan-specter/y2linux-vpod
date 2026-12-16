@@ -1,0 +1,27 @@
+Proof email for power
+
+claim      the guest derives battery and charge state from modeled PMU and GPIO signals, not a RepriseOS extension
+date       2026-12-16 (UTC)
+agent      ryan@MacBookAir.lan
+evidence   /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/2026-12-16-battery-signals
+
+build
+  runner-y2=4144fb3274cbee3c4f7f141b2caeb2ba
+  podium-emulator=0d4da7ebed8c57d93b1ade0d878cda2c
+
+commands
+  tools/panel-shot --host y2pod --width 480 --height 360 --bpp 32 --format bgra /tmp/y2-after.png
+
+observed
+  - 99 % Charging shows charging bolt; unplug/replug changes icon; 1 % charging drives guest gauge to level 0; full_latched shows Charged
+
+not observed
+  - camera frame (Mac camera black), paired real Classic observation, separate Please Charge title, real platform full-latch
+
+attachments (the proof; open these)
+  connected-charging.png                       104395 B  sha256 00156f119835995d44ce74ba26e179e950bb642844decc08bf0891c5bb5e5f5c
+  unplugged.png                                106514 B  sha256 d4c437751385bf38d5c39488334a8beb14c9dd21bba752eac89bf7ec4181235b
+  full-latched-charged.png                      79631 B  sha256 c3f4f2c59a9a2e5dd202c7f9b4c4b16342ce9ffc6c4107cc0d59dd76dbd4ad73
+  low1-charging-9s.png                          84433 B  sha256 d20f8b971a39ec0c745d88b96a5068586e28f20283adc623b576445dfd8e1a11
+
+Next: pair the real Classic and camera for T0.21, then continue Notes/Legal scrolling and menu latency

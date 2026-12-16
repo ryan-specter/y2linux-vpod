@@ -1,0 +1,17 @@
+power: host battery 1 %, charging
+power: host battery 99 %, charging
+power: host battery 1 %, charging
+power: host battery 99 %, charging
+power: host battery 1 %, charging
+power: host battery 99 %, charging
+power: host battery 1 %, charging
+power: host battery 99 %, charging
+power: host battery 100 %, full
+power: host battery 99 %, charging
+power: host battery 100 %, full
+power: host battery 99 %, charging
+===PANEL
+frames_read=430 presented=430 dropped=0 drop=none queued=430 done=430 busy=0 active=1 dark=0 lit=1 level=3 held=0 guest_off=0 radio=0 frame_age_ms=409 present_age_ms=402 input_age_ms=-1 frame_seen=1 seq=430 frame_hash=6a4830cf presented_hash=6a4830cf fb_hash=a9dd75a3
+
+===POWER
+{"schema":1,"boot_id":"40764121-067b-4b95-9676-9df7032cff7b","monotonic_ns":24710343796959,"state":"Normal","voltage_uv":4075927,"reason":null,"thresholds_enabled":true,"battery":{"percent":99,"source":"stock_oam","confidence":"calibrated_estimate","status":"Charging","charging":true,"voltage_uv":4075927,"current_ua":null,"temperature_millicelsius":null,"charge_counter_uah":null,"provisional":false,"resting":false,"design_capacity_uah":1300000,"remaining_uah_estimate":1163796,"estimate_percent":95,"anchor_percent":94.39,"full_latched":false,"filtered_voltage_uv":4070553,"start":"cold/ocv","calibration_source":"stock Y2 fuel-gauge profile: fgauge_get_profile(25 C) 0xc09d117c and r_profile 0xc09d1d5c from the Y2 FM kernel, Q_MAX 1300 mAh (fgauge_get_Q_max 0xc039b124); DOD converted to SOC"},"qualification_reference":null,"shutdown":null}

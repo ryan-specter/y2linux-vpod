@@ -1065,60 +1065,46 @@ static uint32_t pmu_cell_mv(int pct) {
  * physical answer (Classic OS ADC read 0x08363c94, its only caller 0x082dc208):
  *  - channel 1, the battery through the subtractor: 2250 mV + adc * 2000 / 1023
  *    (the OS's conversion at 0x082dbf80). It follows the cell curve above on
- *    and off a cable. The old full-scale answer on a cable made a 25 % player
- *    show a full battery icon while charging; the OS already suppresses the
- *    low-battery screen when external power is present, so the real voltage
- *    is safe and is the only way the icon can show the charge level.
+ *    and off a cable without a clamp: the guest's own low-battery check
+ *    decides when the cell is empty.
  *  - channel 7, the dock's accessory-ID line with the chip's current source
- *    on (8-bit). Nothing is plugged into a Y2's dock, and an open line sits at
- *    full scale: the OS keeps bits 7:4 of the 8-bit result and reads 15 as
- *    "nothing attached" (0x080d08f0 returns 100 for it, the poller at
- *    0x080bed40 starts from 100). Answering the battery voltage here made
- *    every charge under about 80 % look like an attached accessory, and the
- *    OS refused playback with "Low Battery / Connect to Power".
+ *    on (8-bit). An open line sits at full scale: the OS keeps bits 7:4 of
+ *    the 8-bit result and reads 15 as "nothing attached" (0x080d08f0 returns
+ *    100 for it, the poller at 0x080bed40 starts from 100). A dock accessory
+ *    contact pulls it down to 860 (13 in bits 7:4).
  *  - channel 2, the charger-identification input, measured only while the OS
  *    classifies a USB charger (0x080c8ef8, x6000/1023 mV). No charger is
  *    driving it here, so it reads 0 V.
- * Any other channel keeps the battery reading the model has always returned,
- * so a firmware that reads the battery on another channel is unchanged. */
+ * Any other channel keeps the battery reading so a firmware that reads the
+ * battery on another channel is unchanged. */
 static uint32_t pmu_adc_sample(unsigned ch) {
-    /* The guest's gauge reads the last conversion, so the dock channel's
-     * full-scale 1023 showed 95 % while the cell channel showed 75 %: the
-     * icon alternated between the two.  Keep the top four bits at 15 (the
-     * OS's "nothing attached" answer) but return the cell's own reading, so
-     * both channels agree and the icon holds one value. */
     if (ch == 7u) {
         if (dock_presented() && (s5l.pmu[0x52] & 1u)) return 860u;
-        uint32_t cell = pmu_adc_sample(1u);
-        return cell < 960u ? 960u : cell;
+        return 1023u;
     }
     if (ch == 2u) return 0u;
-    /* Channel 1 is the cell, also while charging. The charger-ID and dock
-     * channels above keep their fixed answers; a generic channel keeps the
-     * old full-scale-on-cable answer so a firmware that reads another input
-     * is unchanged. */
-    if (ch != 1u && pmu_vbus()) return 1023u;
     uint32_t mv = pmu_cell_mv(s5l.batt_pct);
-    /* On external power the OS requires at least 3.60 V from this channel:
-     * below that it shows "Low Battery / Connect to Power" and refuses
-     * playback even while charging. The 0 % cell curve is 3.50 V, so clamp
-     * only the on-power reading; the icon still follows batt_pct. Measured
-     * regression 2026-12-14: 0 % on a cable returned 3500 mV and the host
-     * test's mv0c >= 3600 assertion failed. */
-    if ((pmu_vbus() || s5l.batt_state == 'c' || s5l.batt_state == 'f') && mv < 3600u)
-        mv = 3600u;
     uint32_t adc = mv > 2250u ? ((mv - 2250u) * 1023u + 1999u) / 2000u : 0u;
     return adc > 1023u ? 1023u : adc;
 }
 
-/* Refresh MBCS2/MBCS3 (0x4c/0x4d) from battery state. A full cell on
- * external power must always report BAT_FULL, with a 3.5mm plug or not, so
- * the guest can show Charged like a real iPod. */
+/* Refresh MBCS2/MBCS3 (0x4c/0x4d) from the modeled battery and charger.
+ * Charging reports USB fast charge with ILIM, full reports BAT_FULL with
+ * VLIM, and no external power reports playing with neither limit. */
 static void pmu_refresh_mbcs23(void) {
     int external = pmu_charge_power();
-    int full = s5l.batt_pct >= 99 || s5l.batt_state == 'f';
-    s5l.pmu[0x4c] = (uint8_t)((external && full) ? 0x2au : 0x00u);
-    s5l.pmu[0x4d] = (uint8_t)((external && full) ? 0x60u : 0x40u);
+    int full = s5l.batt_state == 'f';
+    int charging = s5l.batt_state == 'c';
+    if (external && full) {
+        s5l.pmu[0x4c] = 0x2au;                 /* BAT_FULL | CHGS_USB */
+        s5l.pmu[0x4d] = 0xe0u;                 /* VRES | VBATSTAT | VLIM */
+    } else if (external && charging) {
+        s5l.pmu[0x4c] = 0x23u;                 /* USB_FAST | CHGS_USB */
+        s5l.pmu[0x4d] = 0xd0u;                 /* VRES | VBATSTAT | ILIM */
+    } else {
+        s5l.pmu[0x4c] = external ? 0x2bu : 0x00u; /* HALT when powered but resting */
+        s5l.pmu[0x4d] = 0xc0u;                 /* VRES | VBATSTAT */
+    }
 }
 
 /* ---------- live host battery ----------
@@ -1185,19 +1171,8 @@ static int s5l_host_battery(int *percent, char *state) {
                 (v = s5l_json_battery_field(json, "charging")) &&
                 !strncmp(v, "true", 4))
                 st = 'c';
-            /* A full cell on external power is Charged even before the
-             * platform latches full_latched. The gauge reports whole percent,
-             * so 99 is the first reading at or above the owner's 99.1 %
-             * threshold; waiting for 100 left a 99 % pack on the cable
-             * showing Charging while the real Classic showed Charged. */
-            if (cable && pct >= 99) st = 'f';
             if (pct < 0) pct = 0;
             if (pct > 100) pct = 100;
-            /* Anything over 99 % is 100 % to the guest. The gauge reports
-             * whole percent, so 99 is its first reading above the owner's
-             * 99 % mark; leaving it at 99 made the Reprise screens read 95 %
-             * from the cell voltage while the home screen showed 100 %. */
-            if (pct >= 99) pct = 100;
             *percent = pct;
             *state = st;
             return 0;
@@ -1208,7 +1183,6 @@ static int s5l_host_battery(int *percent, char *state) {
     if (s5l_small_read("/sys/class/power_supply/BAT0/capacity", buf, sizeof buf) > 0) {
         int pct = atoi(buf);
         if (pct >= 0 && pct <= 100) {
-            if (pct >= 99) pct = 100;
             *percent = pct;
             *state = !cable || pct < 100 ? 'u' : 'f';
             if (cable && s5l_small_read("/sys/class/power_supply/BAT0/status",
@@ -1216,7 +1190,6 @@ static int s5l_host_battery(int *percent, char *state) {
                 if (!strncmp(buf, "Charging", 8)) *state = 'c';
                 else if (!strncmp(buf, "Full", 4)) *state = 'f';
             }
-            if (*state == 'c' && pct >= 99) *state = 'f';
             return 0;
         }
     }
@@ -1254,11 +1227,10 @@ static void pmu_update_battery(void) {
      * MBCS1 is the stored copy; a wall adapter gets USBOK without USBPRES so
      * the battery icon can charge while OOCSTAT keeps the USB stack off. */
     s5l.pmu[0x4b] = pmu_mbcs1_power();
-    /* MBCS2/MBCS3: a full cell on external power reports BAT_FULL (0x0a) with
-     * the USB source (0x20), and VBATSTAT|VLIM (0x60) with the charge current
-     * under the cutoff (ILIM clear). The retail power task draws its "charged"
-     * icon from this; Play Only (0) reads as still charging. External power is
-     * the charge letter, not pmu_vbus: a wall adapter has no USB data session. */
+    /* MBCS2/MBCS3 carry the charger state machine: charging is USB_FAST with
+     * ILIM, full is BAT_FULL with VLIM, and battery power is PLAY. External
+     * power is the charge letter, not pmu_vbus: a wall adapter has no USB data
+     * session. The guest derives the Charged/Charging state itself. */
     pmu_refresh_mbcs23();
     /* The guest power task re-reads MBCS1 only on the PMU edge. A wall adapter
      * changes external power with no USB cable, so announce that transition
@@ -4333,6 +4305,7 @@ static void pmu_write(uint8_t reg, uint8_t val) {
     /* Read-only PCF50635 status, interrupt-pending, ADC result, and hold GPIO
      * registers must never be clobbered by guest writes or stale bus bytes. */
     if ((reg >= 0x02u && reg <= 0x06u) || reg == 0x12u || reg == 0x4bu ||
+        reg == 0x4cu || reg == 0x4du ||
         (reg >= 0x55u && reg <= 0x57u) || reg == 0x85u || reg == 0x87u)
         return;
     s5l.pmu[reg] = val;
@@ -5659,8 +5632,7 @@ static int dev_read32_hw(uint32_t a, uint32_t *out) {
             s5l.gpio[o] = (s5l.gpio[o] & ~(1u << 3)) | (pmu_vbus() ? (1u << 3) : 0u);
         if (o == 0x164u / 4u)
             s5l.gpio[o] = (s5l.gpio[o] & ~(1u << 4)) |
-                          (s5l.batt_state == 'c' && s5l.batt_pct < 100
-                               ? 0u : (1u << 4));
+                          (s5l.batt_state == 'c' ? 0u : (1u << 4));
         *out = (o < sizeof s5l.gpio / 4u) ? s5l.gpio[o] : 0;
         return 0;
     }

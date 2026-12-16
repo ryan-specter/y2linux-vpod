@@ -904,11 +904,11 @@ int main(void) {
     s5l8702_mem_write(0x3c600004u, 4, 0xb0u);
     g_test_us += 300ull; s5l8702_tick(g_test_us);
     s5l8702_mem_write(0x3c600020u, 4, 0x1100u);
-    s5l8702_mem_write(0x3c600000u, 4, 0x194u);         /* read 0x55 -> 0xff */
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);         /* read 0x55: 50 % cell -> 0xc9 */
     g_test_us += 300ull; s5l8702_tick(g_test_us);
     uint32_t adc_hi = 0;
     s5l8702_mem_read(0x3c60000cu, 4, &adc_hi);
-    assert(adc_hi == 0xffu);
+    assert(adc_hi == 0xc9u);
     s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
     s5l8702_mem_write(0x3c600004u, 4, 0x90u);
     s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
@@ -1914,10 +1914,10 @@ int main(void) {
         uint32_t mv0c = pmu_batt_mv();
         printf("battery mV: 0%%=%u 2%%=%u 3%%=%u 81%%=%u 0%%+cable=%u; id 40%%=%u 81%%=%u; charger-id %u\n",
                mv0, mv2, mv3, mv81, mv0c, id40 >> 4, id81 >> 4, chg);
-        assert(mv0 < 3600u && mv2 < 3600u);             /* 0-2 % off a cable: empty */
+        assert(mv0 < 3600u && mv2 < 3600u);             /* 0-2 %: empty cell */
         assert(mv3 >= 3600u && mv81 >= 3600u);          /* 3 % and above: not empty */
         assert(mv0 < mv2 && mv2 < mv3 && mv3 < mv81);   /* a real discharge curve */
-        assert(mv0c >= 3600u);                          /* on a cable: never empty */
+        assert(mv0c == mv0);                            /* no on-cable voltage clamp */
         assert((id40 >> 4) == 15u && (id81 >> 4) == 15u); /* nothing on the dock */
         assert(chg == 0u);                              /* no charger-ID voltage */
     }
@@ -2174,10 +2174,10 @@ int main(void) {
         s5l8702_mem_write(0x38900008u, 4, 0u);
         s5l8702_mem_write(0x38900024u, 4, 0u);
 
-        /* 11e. A full cell on external power reports BAT_FULL (MBCS2 0x2a,
-         * MBCS3 0x60) even with a 3.5mm plug in and no USB host session: the
-         * guest must show Charged like a real iPod. The jack still presents
-         * the accessory-ID reading on channel 7. */
+        /* 11e. A full cell on external power reports BAT_FULL (MBCS2 0x2a)
+         * with VBATSTAT|VLIM (MBCS3 0xE0), even with a 3.5mm plug in and no
+         * USB host session: the guest must show Charged like a real iPod. The
+         * jack still presents the accessory-ID reading on channel 7. */
         g_test_cable = 0;
         wheel_wait_us(260000u); s5l8702_pmu_tick();
         pmu_i2c_write(0x52u, 1u);
@@ -2188,30 +2188,31 @@ int main(void) {
         assert((pmu_adc(7u, 1) >> 4) == 13u);
         assert(pmu_i2c_read(0x4bu) == 0x03u);
         assert(pmu_i2c_read(0x4cu) == 0x2au);
-        assert(pmu_i2c_read(0x4du) == 0x60u);
+        assert(pmu_i2c_read(0x4du) == 0xe0u);
 
-        /* Unplugging the jack leaves BAT_FULL; channel 7 agrees with the
-         * cell so the gauge cannot flip between two readings. */
+        /* Unplugging the jack leaves BAT_FULL; an open channel 7 reads full
+         * scale, the OS's "nothing attached" value. */
         unsetenv("PODIUM_DOCK_JACK");
         assert(dock_presented() == 0);
-        assert(pmu_adc(7u, 0) == pmu_adc(1u, 0));
+        assert(pmu_adc(7u, 0) == 1023u);
         assert(pmu_i2c_read(0x4cu) == 0x2au);
-        assert(pmu_i2c_read(0x4du) == 0x60u);
+        assert(pmu_i2c_read(0x4du) == 0xe0u);
 
         /* Active USB host session overrides jack presentation. */
         setenv("PODIUM_DOCK_JACK", "1", 1);
         g_test_cable = 1;
         wheel_wait_us(260000u); s5l8702_pmu_tick();
         assert(dock_presented() == 0);
-        assert(pmu_adc(7u, 0) == pmu_adc(1u, 0));
+        assert(pmu_adc(7u, 0) == 1023u);
         unsetenv("PODIUM_DOCK_JACK");
         send_battery_frame("%100u");
     }
 
     /* 11f. The live host gauge drives a RepriseOS/RetailOS guest even without
-     * the front end: charging, Charged (full_latched and 100 %), and an
-     * unplug that beats a stale Charging JSON; a stale front-end frame cannot
-     * overwrite the live host reading. */
+     * the front end: charging, Charged (full_latched), and an unplug that beats
+     * a stale Charging JSON; a stale front-end frame cannot overwrite the live
+     * host reading. A charging pack at 99 % or 100 % stays charging until the
+     * platform latches full. */
     {
         uint32_t chg = 0;
 
@@ -2221,7 +2222,7 @@ int main(void) {
                               "\"charging\":true,\"full_latched\":false}}");
         poll_live_power();
         assert(pmu_i2c_read(0x4bu) == 0x03u);
-        assert(pmu_i2c_read(0x4cu) == 0x00u && pmu_i2c_read(0x4du) == 0x40u);
+        assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) == 0u);                     /* charging pin low */
         uint32_t mv80 = pmu_batt_mv();
@@ -2235,24 +2236,27 @@ int main(void) {
                               "\"charging\":true,\"full_latched\":true}}");
         poll_live_power();
         assert(pmu_i2c_read(0x4bu) == 0x03u);
-        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0x60u);
+        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0xe0u);
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) != 0u);                     /* Charged: pin high */
 
-        /* 99 % while the platform still says Charging is full too: the gauge
-         * reports whole percent, and the owner's threshold is 99.1 %. It is
-         * also 100 % to the guest, so the cell voltage is the 100 % point. */
+        /* 99 % while the platform still says Charging stays Charging: no
+         * whole-percent promotion to full and no 100 % cell voltage. */
         write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
                               "\"charging\":true,\"full_latched\":false}}");
         poll_live_power();
-        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0x60u);
-        assert(pmu_batt_mv() == 4160u);
+        assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) == 0u);                     /* still charging */
+        assert(pmu_batt_mv() >= 4050u && pmu_batt_mv() < 4160u);
 
-        /* 100 % while the platform still says Charging is also full. */
+        /* 100 % while the platform still says Charging also stays Charging. */
         write_live_power_json("{\"battery\":{\"percent\":100,\"status\":\"Charging\","
                               "\"charging\":true,\"full_latched\":false}}");
         poll_live_power();
-        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0x60u);
+        assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) == 0u);
         assert(pmu_batt_mv() == 4160u);
 
         /* The cable leaves while the saved JSON still says Charging: the
@@ -2263,16 +2267,23 @@ int main(void) {
         wheel_wait_us(260000u);
         poll_live_power();
         assert(pmu_i2c_read(0x4bu) == 0x00u);
-        assert(pmu_i2c_read(0x4cu) == 0x00u && pmu_i2c_read(0x4du) == 0x40u);
+        assert(pmu_i2c_read(0x4cu) == 0x00u && pmu_i2c_read(0x4du) == 0xc0u);
         s5l8702_mem_read(0x3cf00184u, 4, &chg);
         assert((chg & 0x08u) == 0u);                     /* USB-inserted low */
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) != 0u);                     /* not charging */
         assert(pmu_batt_mv() < mv80);                    /* 77 % still reaches ADC */
 
+        /* A front-end frame at 99 % charging is also passed through, not
+         * promoted to full or 100 %. */
         setenv("PODIUM_POWER_JSON", "/nonexistent-s5l8702-test-power", 1);
         g_test_cable = 1;
         wheel_wait_us(260000u);
+        send_battery_frame("%099c");
+        assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) == 0u);
+        assert(pmu_batt_mv() >= 4050u && pmu_batt_mv() < 4160u);
         send_battery_frame("%100u");
     }
 

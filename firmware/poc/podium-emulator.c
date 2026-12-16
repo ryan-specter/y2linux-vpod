@@ -2813,18 +2813,8 @@ static int platform_battery(int *percent, char *state)
     if (strstr(battery, "\"full_latched\":true") || strstr(battery, "\"status\":\"Full\""))
         *state = 'f';
     else if (strstr(battery, "\"charging\":true") ||
-             strstr(battery, "\"status\":\"Not charging\"")) {
+             strstr(battery, "\"status\":\"Not charging\""))
         *state = 'c';
-        /* The platform gauge can report Charging at 100 % before it latches
-         * full. A real iPod shows "Charged" once the cell is full, so the
-         * guest must see full power too, or it charges forever. The gauge
-         * reports whole percent, so 99 is the first reading at or above the
-         * owner's 99.1 % threshold. */
-        if (*percent >= 99)
-            *state = 'f';
-    }
-    if (*percent >= 99)
-        *percent = 100;
     return 0;
 }
 
@@ -2950,8 +2940,6 @@ static void battery_poll(struct runtime *runtime, int *last_percent,
 send:
     if (percent < 0 || percent > 100)
         return;
-    if (percent >= 99)
-        percent = 100;
     if (percent == *last_percent && state == *last_state)
         return;
     *last_percent = percent;
