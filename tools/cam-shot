@@ -5,7 +5,9 @@ set -eu
 out=${1:?usage: cam-shot OUT.png}
 # 30 fps and 1280x720 are the modes this Mac's camera advertises; the default
 # 29.97 fails with "Input/output error" before a frame is written.
+# A cold camera's first frames come before auto-exposure settles and read
+# near-black in a lit room, so keep frame 30 (one second in), not frame 0.
 ffmpeg -y -loglevel error -f avfoundation -framerate 30 -video_size 1280x720 \
-    -i "0" -frames:v 1 "$out"
+    -pixel_format nv12 -i "0" -vf "select=gte(n\,30)" -frames:v 1 "$out"
 [ -s "$out" ] || { echo "cam-shot: no frame (camera busy or permission denied)" >&2; exit 1; }
 printf 'cam-shot: %s\n' "$out"
