@@ -1446,7 +1446,23 @@ static void *ctrl_main(void *arg) {
                 break;
             }
             post(s);
+            int t0 = (int)bridge_now_ms();
             int a = wait_answer_ms(answer_ms);
+            /* A guest stall on a standard descriptor read is a timing race, not
+             * a refusal: a host reads a 2-byte header then the full descriptor,
+             * and the guest stack can refuse the immediate second SETUP. Try once
+             * more after it has processed the stall, so the host does not lose a
+             * string descriptor (and with it the USB serial). */
+            if (a == ANS_STALL && in &&
+                (r->bRequestType & USB_TYPE_MASK) == USB_TYPE_STANDARD &&
+                r->bRequest == USB_REQ_GET_DESCRIPTOR &&
+                bridge_now_ms() - t0 < 1000) {
+                usb_bridge_log("  retry stalled descriptor %04x %u", r->wValue, wlen);
+                usleep(25000);
+                begin_request();
+                post(s);
+                a = wait_answer_ms(answer_ms);
+            }
             /* A no-data class request the guest did not answer is acknowledged:
              * there is nothing to return, and a stall is what made the host
              * treat a keypad that ignores SET_PROTOCOL as a dead device. */
