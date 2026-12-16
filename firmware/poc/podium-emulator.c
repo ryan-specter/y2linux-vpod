@@ -1644,13 +1644,6 @@ static void hal_poll(struct runtime *runtime)
             backlight_write(level);
         }
     }
-    /* RepriseOS boots at its own dim default (3), not full. Until the session
-     * baseline is recorded, show the owner's saved brightness when it is
-     * higher, so a guest boot does not hide the setting the owner chose. A
-     * later guest change (idle dim or the slider) still wins. */
-    if (!hal.bl_session && hal.guest_lit && !hal.dark &&
-        hal.guest_level > 0 && brightness_setting() > (int)hal.guest_level)
-        backlight_write((unsigned)brightness_setting());
     /* A guest starts each session at its own default brightness. Remember
      * that settled level as the baseline, and save only a later settled
      * change: that is the owner moving the guest's Brightness slider. It is
