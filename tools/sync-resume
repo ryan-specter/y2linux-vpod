@@ -52,7 +52,20 @@ write_state() {
 	printf 'DB=%s FILES=%s BYTES=%s\n' "$1" "$2" "$3" >"$STATE"
 }
 
+host_screen_locked() {
+	[ "$(uname -s)" = Darwin ] || return 1
+	ioreg -n Root -d1 2>/dev/null | grep -q 'CGSSessionScreenIsLocked"=Yes'
+}
+
 check() {
+	# macOS ejects removable disks when the screen locks. A sync started
+	# before the lock then stops at an arbitrary file, and the guest shows
+	# Folder Sync after the eject. Report that instead of a false READY.
+	if host_screen_locked; then
+		echo "SYNC_BLOCKED screen-locked (unlock the Mac first, then run caffeinate -dimsu)"
+		echo "STATE=blocked"
+		exit 0
+	fi
 	if ! "$PRESENCE" --local >/dev/null 2>&1; then
 		echo "SYNC_QUEUED device-absent"
 		echo "STATE=queued"

@@ -445,7 +445,8 @@ static void cable(int in) {
     gpio_set_input(0, 4, !in);
 }
 static pthread_t g_ctrl;
-static int g_ctrl_alive;            /* g_ctrl was started and not yet joined */
+static volatile int g_ctrl_alive;   /* g_ctrl was started and not yet joined */
+static volatile int g_ctrl_active;  /* a control thread is still running (maybe detached) */
 
 /* EP0 guest response synchronization. */
 enum { ANS_NONE, ANS_IN, ANS_ACK, ANS_STALL };
@@ -1270,6 +1271,12 @@ static void *ctrl_main(void *arg) {
     /* Like the endpoint workers, this thread must be reachable by
      * EP_WAKE_SIG: bridge_stop() uses it to pull the thread out of a blocked
      * EVENT_FETCH so it can be joined before the device is closed. */
+    /* A stop that times out detaches this thread; it can return from a
+     * blocked fetch after a new session opened the device. Keep this
+     * session's descriptor and leave on the session's end, so a stale thread
+     * never fetches events for the new device or forwards them to a guest
+     * whose controller is off. */
+    int fd = g_fd;
     sigset_t wake;
     sigemptyset(&wake);
     sigaddset(&wake, EP_WAKE_SIG);
@@ -1277,7 +1284,7 @@ static void *ctrl_main(void *arg) {
     while (g_running) {
         ev.e.type = 0;
         ev.e.length = sizeof ev.data;
-        if (ioctl(g_fd, USB_RAW_IOCTL_EVENT_FETCH, &ev) < 0) {
+        if (ioctl(fd, USB_RAW_IOCTL_EVENT_FETCH, &ev) < 0) {
             if (errno == EINTR) continue;
             if (!g_running) break;
             static time_t said;
@@ -1490,6 +1497,8 @@ static void *ctrl_main(void *arg) {
             break;
         }
     }
+    g_ctrl_active = 0;
+    g_ctrl_alive = 0;
     return NULL;
 }
 
@@ -1563,6 +1572,19 @@ static void bridge_start(void) {
         if (time(NULL) != said) {
             said = time(NULL);
             usb_bridge_log("the cable is out; not starting the guest's USB");
+        }
+        return;
+    }
+    /* A previous stop that timed out left its control thread detached. Do
+     * not open the controller again while that thread may still be in its
+     * last ioctl: it could share the new descriptor and forward a stale
+     * event (the GET_DESCRIPTOR that reached a guest with USBCMD.RUN 0).
+     * Retry on the 250 ms poll once the thread has left. */
+    if (g_ctrl_active) {
+        static time_t said;
+        if (time(NULL) - said >= 5) {
+            said = time(NULL);
+            usb_bridge_log("the previous control thread is still leaving; waiting before a new session");
         }
         return;
     }
@@ -1698,8 +1720,9 @@ static void bridge_connect(void) {
     query_udc_eps();
     g_bus = 1;
     g_running = 1;
-    spawn(&g_ctrl, ctrl_main, NULL);
+    g_ctrl_active = 1;
     g_ctrl_alive = 1;
+    spawn(&g_ctrl, ctrl_main, NULL);
     usb_bridge_log("the guest's driver runs: on the bus");
 }
 
@@ -1764,13 +1787,20 @@ static void bridge_stop(void) {
         pthread_mutex_unlock(&t->lock);
         pthread_kill(t->thread, EP_WAKE_SIG);
     }
-    if (g_ctrl_alive) pthread_kill(g_ctrl, EP_WAKE_SIG);
+    /* Join the control thread first: it holds the raw device and is the one
+     * that can outlive the stop and deliver the next session's first request
+     * to a guest with USBCMD.RUN 0. Give it the first share of the budget,
+     * then let the endpoint workers use what remains. */
+    if (g_ctrl_alive) {
+        pthread_kill(g_ctrl, EP_WAKE_SIG);
+        if (bridge_join(g_ctrl, "the control thread", &deadline))
+            g_ctrl_alive = 0;
+        /* A failed join leaves the thread detached; ctrl_main clears
+         * g_ctrl_active and g_ctrl_alive when it leaves, and bridge_start()
+         * waits for that before opening the controller again. */
+    }
     for (int i = 0; i < MAX_EPS; i++)
         if (g_eps[i].used) bridge_join(g_eps[i].thread, "an endpoint worker", &deadline);
-    if (g_ctrl_alive) {
-        bridge_join(g_ctrl, "the control thread", &deadline);
-        g_ctrl_alive = 0;
-    }
     for (int i = 0; i < MAX_EPS; i++) {
         struct ep_thread *t = &g_eps[i];
         if (!t->used) continue;
@@ -1885,7 +1915,22 @@ void usb_bridge_poll(void) {
         if (!e) break;
         switch (e->type) {
         case EV_CONNECT: usb_bridge_log("to guest: connect"); g_ctl->connect(1); break;
-        case EV_RESET: usb_bridge_log("to guest: bus reset"); memset(g_host_lifts_halt, 0, sizeof g_host_lifts_halt); if (!g_ctl->connected()) g_ctl->connect(1); g_ctl->reset(); break;
+        case EV_RESET:
+            /* A sync host resets the bus when it starts or retries a transfer.
+             * The retail guest treats that reset as the cable leaving: it
+             * ejects the medium, enters Folder Sync and stops answering SCSI,
+             * so the sync dies at the first reset.  While the guest's disk is
+             * mounted the reset is the host's own retry, not a cable event;
+             * keep the guest's session and let the next CBW continue. */
+            if (access(BRIDGE_DISK_STATE, F_OK) == 0) {
+                usb_bridge_log("bus reset ignored: the guest's disk is mounted");
+                break;
+            }
+            usb_bridge_log("to guest: bus reset");
+            memset(g_host_lifts_halt, 0, sizeof g_host_lifts_halt);
+            if (!g_ctl->connected()) g_ctl->connect(1);
+            g_ctl->reset();
+            break;
         /* The computer stopped driving the port (its probe gave up, a
          * charger's brief probe ended): that is not the cable coming out.
          * The cable still powers the port, so the B-session stays valid and
@@ -2082,6 +2127,12 @@ static void evpd_keep(int page, const uint8_t *data, uint32_t len) {
     fclose(f);
 }
 
+static int in_trace_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("USB_IN_TRACE") != NULL;
+    return on;
+}
+
 void usb_bridge_ep_write(int ep, uint8_t *data, uint32_t len,
                          const uint32_t *chunks, int nchunks) {
     /* A Bulk-Only CSW starts with "USBS"; its last byte is the status and
@@ -2090,6 +2141,27 @@ void usb_bridge_ep_write(int ep, uint8_t *data, uint32_t len,
      * the computer, but it is not a working disk.  Log only failures, so a
      * working sync does not fill the log with one line per sector. */
     int is_csw = len == 13 && data && !memcmp(data, "USBS", 4);
+    if (in_trace_on()) {
+        if (is_csw) {
+            uint32_t residue = (uint32_t)data[8] | ((uint32_t)data[9] << 8) |
+                               ((uint32_t)data[10] << 16) | ((uint32_t)data[11] << 24);
+            uint32_t tag;
+            memcpy(&tag, data + 4, 4);
+            usb_bridge_log("CSW op=0x%02x tag=%08x status=%u residue=%u",
+                           g_cbw_op < 0 ? 0u : (unsigned)g_cbw_op, tag, data[12], residue);
+        } else {
+            uint32_t sum = 0;
+            unsigned b510a = 0, b510b = 0;
+            if (data) {
+                for (uint32_t i = 0; i < len; i++) sum = sum * 33u + data[i];
+                if (len >= 512) { b510a = data[510]; b510b = data[511]; }
+            }
+            usb_bridge_log("ep_write ep=%d len=%u nchunks=%d first=%02x %02x %02x %02x b510=%02x %02x sum=%08x",
+                           ep, len, nchunks, len > 0 && data ? data[0] : 0, len > 1 && data ? data[1] : 0,
+                           len > 2 && data ? data[2] : 0, len > 3 && data ? data[3] : 0,
+                           b510a, b510b, sum);
+        }
+    }
     lat_event(is_csw ? 2 : 1);
     if (is_csw && !data[12] &&
         (g_cbw_op == 0x00 || g_cbw_op == 0x12 || g_cbw_op == 0x25 ||

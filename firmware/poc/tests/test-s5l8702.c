@@ -216,6 +216,12 @@ int pv_patch_scan(uint32_t *image, size_t words) { (void)image; (void)words; ret
  * whole-function hooks to a Classic body. pv_active() is 0 here, so the call
  * is never reached; the stub exists so the link does not depend on that. */
 int hle_patch(uint32_t *image, size_t words) { (void)image; (void)words; return 0; }
+/* The loader applies body patches through machine.c; this host build has no
+ * patch directory (test-patches.sh covers the patch code). */
+void image_patches_apply_path(uint32_t *image, size_t bytes, const char *path)
+{
+    (void)image; (void)bytes; (void)path;
+}
 
 /* The player's live cable switch (usb_bridge.c, not linked here): 1 while USB
  * power is on the port. The Classic power chip reports the cable from it. */
@@ -483,6 +489,15 @@ int main(void) {
     assert(g_last_px[0] == 0x1111u && g_last_px[1] == 0x2222u &&
            g_last_px[2] == 0x3333u && g_last_px[3] == 0x4444u);
 
+    /* 4b. The display sleep path writes the second LCD window at 0x39300280.
+     * It must be served, not refused: a data abort there ends in the RepriseOS
+     * crash screen. */
+    {
+        uint32_t win = 0xffffffffu;
+        assert(s5l8702_mem_write(0x39300280u, 4, 1u) == 0);
+        assert(s5l8702_mem_read(0x39300280u, 4, &win) == 0 && win == 0);
+    }
+
     /* 5. ClickWheel IRQ 23, hold/click separation, scroll spacing, and TX decoding */
     s5l8702_mem_write(0x38e00010u, 4, 1u << 23);
     s5l8702_wheel_key('M');
@@ -564,6 +579,25 @@ int main(void) {
         while (s5l8702_irq_pending()) s5l8702_mem_read(0x3c200018u, 4, &wpkt);
     }
     assert(((wpkt >> 8) & 0x1fu) == 0u);
+
+    /* A second Select press before the pulse ends must not cancel the
+     * release deadline. Clearing it left the bit latched forever. */
+    s5l8702_wheel_key('\n');
+    s5l8702_wheel_key('\n');
+    s5l8702_wheel_key(0);
+    int saw_select = 0;
+    for (int i = 0; i < 40; i++) {
+        struct timespec mono;
+        wheel_wait_us(10000u); g_test_us += 10000ull;
+        clock_gettime(CLOCK_MONOTONIC, &mono);
+        uint64_t mono_us = (uint64_t)mono.tv_sec * 1000000ull + (uint64_t)mono.tv_nsec / 1000ull;
+        s5l8702_wheel_poll(mono_us);
+        while (s5l8702_irq_pending()) {
+            s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+            if (((wpkt >> 8) & 0x1fu) == 0x01u) saw_select = 1;
+        }
+    }
+    assert(saw_select == 1 && ((wpkt >> 8) & 0x1fu) == 0u);
 
     /* A press and release that arrive while the wheel packet ring is full
      * must still reach the guest in order: the press waits for room, stays
@@ -879,11 +913,11 @@ int main(void) {
     s5l8702_mem_write(0x3c600004u, 4, 0xb0u);
     g_test_us += 300ull; s5l8702_tick(g_test_us);
     s5l8702_mem_write(0x3c600020u, 4, 0x1100u);
-    s5l8702_mem_write(0x3c600000u, 4, 0x194u);         /* read 0x55 -> 0xff */
+    s5l8702_mem_write(0x3c600000u, 4, 0x194u);         /* read 0x55: 50 % cell -> 0xc3 */
     g_test_us += 300ull; s5l8702_tick(g_test_us);
     uint32_t adc_hi = 0;
     s5l8702_mem_read(0x3c60000cu, 4, &adc_hi);
-    assert(adc_hi == 0xffu);
+    assert(adc_hi == 0xc3u);
     s5l8702_mem_write(0x3c600020u, 4, 0x2100u);
     s5l8702_mem_write(0x3c600004u, 4, 0x90u);
     s5l8702_mem_write(0x3c600020u, 4, 0x2000u);
@@ -1413,10 +1447,10 @@ int main(void) {
     s5l8702_mem_write(0x38900008u, 4, 0u);             /* restore DISP off */
     s5l8702_mem_write(0x38900024u, 4, 0x00ff8000u);    /* orange BG for the video section */
 
-    /* 9a2. Pane deferral: a full-screen frame whose body is still the black
-     * placeholder under a drawn header must not replace the last clean frame
-     * (the Clocks world map is the measured case). Once the body is painted,
-     * the held frame is released through the slide. */
+    /* 9a2. A full-screen black-body frame is the guest's own staged draw,
+     * not a multi-second freeze: it must reach the panel immediately. Holding
+     * it for 500 ms (or deferring it for 1.2 s and replaying a slide) made
+     * every menu and the About backplane appear late. */
     {
         const uint32_t STRIDE = 320u * 4u;
         uint8_t *l0 = s5l8702_ram_ptr(0x08550000u, STRIDE * 240u);
@@ -1443,26 +1477,18 @@ int main(void) {
         uint64_t p0 = s5l8702_presents();
         assert(p0 > 0);
 
-        /* Frame B: pushed with a drawn header over a black body. Held. */
+        /* Frame B: full-screen header over a black body: shown at once. */
         for (uint32_t y = 96u; y < 240u; y++)
             for (uint32_t x = 0; x < 320u; x++)
                 px[y * 320u + x] = 0x00000000u;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
-        assert(s5l8702_presents() == p0);                  /* black body not shown */
+        assert(s5l8702_presents() == p0 + 1);
 
-        /* Frame C: the map painted under a new red header. The hold releases
-         * into a slide, so the first present is still the old frame. */
+        /* Frame C: the painted body arrives at once, with no replay slide. */
         for (uint32_t y = 0; y < 240u; y++)
             for (uint32_t x = 0; x < 320u; x++)
                 px[y * 320u + x] = (y < 96u) ? 0x00ff0000u : 0x00123456u;
-        g_test_us += 20000ull;
-        s5l8702_frame_poll(g_test_us);
-        assert(s5l8702_presents() == p0 + 1);
-        assert(g_last_px[0] == 0xe71cu);                   /* still the old grey header */
-
-        /* The slide ends after DISP_DEFER_SLIDE_US and shows the new frame. */
-        wheel_wait_us(200000u);
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
         assert(s5l8702_presents() == p0 + 2);
@@ -1471,9 +1497,9 @@ int main(void) {
         s5l8702_mem_write(0x38900024u, 4, 0x00ff8000u);
     }
 
-    /* 9a3. A layer 1 left enabled off-screen after a push must not stop the
-     * full-screen layer 0 black-body hold. The Clocks transition leaves the
-     * outgoing layer at x=320, and treating that as visible skipped the hold. */
+    /* 9a3. A real push whose incoming layer is still a black body under a
+     * drawn header is held while the push runs; once the body is painted the
+     * guest's frame is shown at once, with no extra replay slide. */
     {
         const uint32_t STRIDE = 320u * 4u;
         uint8_t *l0 = s5l8702_ram_ptr(0x08550000u, STRIDE * 240u);
@@ -1489,41 +1515,94 @@ int main(void) {
         s5l8702_mem_write(0x38900060u, 4, 0x08550000u);
         s5l8702_mem_write(0x38900064u, 4, (320u << 16) | 240u);
         s5l8702_mem_write(0x3890006cu, 4, 0u);
-        /* Layer 1: same source, parked one screen to the right. */
-        s5l8702_mem_write(0x38900070u, 4, STRIDE);
-        s5l8702_mem_write(0x38900074u, 4, 6u << 8);
-        s5l8702_mem_write(0x38900078u, 4, 0x08550000u);
-        s5l8702_mem_write(0x3890007cu, 4, (320u << 16) | 240u);
-        s5l8702_mem_write(0x38900084u, 4, (320u << 16) | 0u);
-        s5l8702_mem_write(0x38900008u, 4, (1u << 6) | (1u << 5));
-
         for (uint32_t y = 0; y < 240u; y++)
             for (uint32_t x = 0; x < 320u; x++)
-                px[y * 320u + x] = (y < 96u) ? 0x00102040u : 0x00336699u;
-        px[0] = 0x00ffffffu;                              /* white title text */
+                px[y * 320u + x] = (y < 96u) ? 0x00e0e0e0u : 0x00336699u;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
         uint64_t p0 = s5l8702_presents();
         assert(p0 > 0);
 
+        /* Push geometry: L0 enters from the right (x=160, w=160), L1 leaves
+         * left (x=0, w=160); both read the same source buffer. */
+        s5l8702_mem_write(0x38900064u, 4, (160u << 16) | 240u);
+        s5l8702_mem_write(0x3890006cu, 4, (160u << 16) | 0u);
+        s5l8702_mem_write(0x38900070u, 4, STRIDE);
+        s5l8702_mem_write(0x38900074u, 4, 6u << 8);
+        s5l8702_mem_write(0x38900078u, 4, 0x08550000u);
+        s5l8702_mem_write(0x3890007cu, 4, (160u << 16) | 240u);
+        s5l8702_mem_write(0x38900084u, 4, 0u);
+        s5l8702_mem_write(0x38900008u, 4, (1u << 6) | (1u << 5));
         for (uint32_t y = 96u; y < 240u; y++)
             for (uint32_t x = 0; x < 320u; x++)
                 px[y * 320u + x] = 0x00000000u;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
-        assert(s5l8702_presents() == p0);                  /* black body not shown */
+        assert(s5l8702_presents() == p0);                  /* black push held */
 
-        s5l8702_mem_write(0x38900008u, 4, 1u << 6);        /* layer 1 gone */
+        /* Painted body: show at once, no 180 ms replay. */
         for (uint32_t y = 0; y < 240u; y++)
             for (uint32_t x = 0; x < 320u; x++)
-                px[y * 320u + x] = (y < 96u) ? 0x00ff0000u : 0x00123456u;
+                px[y * 320u + x] = (y < 96u) ? 0x00e0e0e0u : 0x00123456u;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
         assert(s5l8702_presents() == p0 + 1);
-        wheel_wait_us(200000u);
+        assert(g_last_fb[100 * 320 + 200] == 0x11aau);
+        s5l8702_mem_write(0x38900008u, 4, 0u);
+        s5l8702_mem_write(0x38900024u, 4, 0x00ff8000u);
+    }
+
+    /* 9a4. ARGB8888 placeholder: the About/Legal backdrop has not arrived,
+     * so the body is mostly transparent (alpha 0) with a drawn header and a
+     * few opaque glyphs. The old RGB-black test saw those glyphs plus the
+     * transparent black pixels as a finished dark body and let the dark
+     * background show through. Hold the last frame until the alpha paints. */
+    {
+        const uint32_t STRIDE = 320u * 4u;
+        uint8_t *l0 = s5l8702_ram_ptr(0x08550000u, STRIDE * 240u);
+        assert(l0 != NULL);
+        uint32_t *px = (uint32_t *)l0;
+        s5l8702_mem_write(0x38900024u, 4, 0u);
+        s5l8702_mem_write(0x389000d4u, 4, 0u);
+        s5l8702_mem_write(0x389000d8u, 4, 0u);
+        s5l8702_mem_write(0x389000e0u, 4, 0u);
+        s5l8702_mem_write(0x389000e8u, 4, 0u);
+        s5l8702_mem_write(0x38900058u, 4, STRIDE);
+        s5l8702_mem_write(0x3890005cu, 4, 7u << 8);        /* ARGB8888 */
+        s5l8702_mem_write(0x38900060u, 4, 0x08550000u);
+        s5l8702_mem_write(0x38900064u, 4, (320u << 16) | 240u);
+        s5l8702_mem_write(0x3890006cu, 4, 0u);
+        s5l8702_mem_write(0x38900008u, 4, 1u << 6);
+        for (uint32_t y = 0; y < 240u; y++)
+            for (uint32_t x = 0; x < 320u; x++)
+                px[y * 320u + x] = (y < 96u) ? 0xffe0e0e0u :
+                                   (x % 40u < 4u ? 0xff202020u : 0x00000000u);
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
-        assert(s5l8702_presents() == p0 + 2);
+        uint64_t p0 = s5l8702_presents();
+        assert(p0 > 0);
+
+        /* Push: L0 enters from the right, L1 leaves left. */
+        s5l8702_mem_write(0x38900064u, 4, (160u << 16) | 240u);
+        s5l8702_mem_write(0x3890006cu, 4, (160u << 16) | 0u);
+        s5l8702_mem_write(0x38900070u, 4, STRIDE);
+        s5l8702_mem_write(0x38900074u, 4, 6u << 8);
+        s5l8702_mem_write(0x38900078u, 4, 0x08550000u);
+        s5l8702_mem_write(0x3890007cu, 4, (160u << 16) | 240u);
+        s5l8702_mem_write(0x38900084u, 4, 0u);
+        s5l8702_mem_write(0x38900008u, 4, (1u << 6) | (1u << 5));
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(s5l8702_presents() == p0);                  /* transparent push held */
+
+        /* Opaque dark backdrop painted: show at once, even though it is dark. */
+        for (uint32_t y = 0; y < 240u; y++)
+            for (uint32_t x = 0; x < 320u; x++)
+                px[y * 320u + x] = (y < 96u) ? 0xffe0e0e0u : 0xff282c30u;
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(s5l8702_presents() == p0 + 1);
+        assert(g_last_fb[150 * 320 + 200] == 0x2966u);     /* #282c30 in RGB565 */
         s5l8702_mem_write(0x38900008u, 4, 0u);
         s5l8702_mem_write(0x38900024u, 4, 0x00ff8000u);
     }
@@ -1774,7 +1853,7 @@ int main(void) {
     unsetenv("PODIUM_DISK_VIEW");
 
     /* The cable edge has to reach the guest: the PCF50635's INT output (EIC
-     * group 3 bit 3) is asserted by the INT3.EXT2ON2R latch and released when
+     * group 3 bit 3) is asserted by the INT2.EXT2ON2R latch and released when
      * the guest consumes it by reading MBCS1 0x4b. With the latch set and the
      * pin never driven, a running Classic guest re-read the cable registers
      * only at boot, so a cable or charge change never showed on its screen. */
@@ -1889,10 +1968,10 @@ int main(void) {
         uint32_t mv0c = pmu_batt_mv();
         printf("battery mV: 0%%=%u 2%%=%u 3%%=%u 81%%=%u 0%%+cable=%u; id 40%%=%u 81%%=%u; charger-id %u\n",
                mv0, mv2, mv3, mv81, mv0c, id40 >> 4, id81 >> 4, chg);
-        assert(mv0 < 3600u && mv2 < 3600u);             /* 0-2 % off a cable: empty */
+        assert(mv0 < 3600u && mv2 < 3600u);             /* 0-2 %: empty cell */
         assert(mv3 >= 3600u && mv81 >= 3600u);          /* 3 % and above: not empty */
         assert(mv0 < mv2 && mv2 < mv3 && mv3 < mv81);   /* a real discharge curve */
-        assert(mv0c >= 3600u);                          /* on a cable: never empty */
+        assert(mv0c == mv0);                            /* no on-cable voltage clamp */
         assert((id40 >> 4) == 15u && (id81 >> 4) == 15u); /* nothing on the dock */
         assert(chg == 0u);                              /* no charger-ID voltage */
     }
@@ -2077,37 +2156,29 @@ int main(void) {
         s5l8702_frame_poll(g_test_us);
         assert(g_last_fb[0] == 0x07e0u);
 
-        /* 11c. Blank-backplane pop-in prevention: clearing L0 to all-white 0xFFFF
-         * holds the previous clean frame up to 500 ms, then shows drawn UI immediately,
-         * and releases genuine persistent all-white after > 500 ms. */
+        /* 11c. Blank-backplane clears are shown at once. The old 500 ms hold
+         * froze every menu transition; the guest's own clear must reach the
+         * panel in the next present. */
         for (uint32_t i = 0; i < 320u * 240u; i++) l0[i] = 0xffffu;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
-        assert(g_last_fb[0] == 0x07e0u); /* white clear suppressed */
+        assert(g_last_fb[0] == 0xffffu); /* white clear shown at once */
 
-        /* Paint a 20-row dark title bar over the white buffer -> presents immediately. */
+        /* Paint a 20-row dark title bar over the white buffer -> also immediate. */
         for (uint32_t i = 0; i < 320u * 20u; i++) l0[i] = 0x2966u;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
         assert(g_last_fb[0] == 0x2966u && g_last_fb[30u * 320u] == 0xffffu);
 
-        /* Persistent all-white exceeding the 500 ms hold eventually presents. */
-        for (uint32_t i = 0; i < 320u * 240u; i++) l0[i] = 0xffffu;
-        for (int step = 0; step < 30; step++) {
-            g_test_us += 20000ull;
-            s5l8702_frame_poll(g_test_us);
-        }
-        assert(g_last_fb[0] == 0xffffu);
-
-        /* A black or grey clear is the same placeholder and must be held too. */
+        /* A black or grey clear passes straight through as well. */
         for (uint32_t i = 0; i < 320u * 240u; i++) l0[i] = 0x0000u;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
-        assert(g_last_fb[0] == 0xffffu); /* black clear suppressed */
+        assert(g_last_fb[0] == 0x0000u);
         for (uint32_t i = 0; i < 320u * 240u; i++) l0[i] = 0x8410u; /* grey */
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
-        assert(g_last_fb[0] == 0xffffu); /* grey clear suppressed */
+        assert(g_last_fb[0] == 0x8410u);
         l0[0] = 0x07e0u;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
@@ -2149,10 +2220,10 @@ int main(void) {
         s5l8702_mem_write(0x38900008u, 4, 0u);
         s5l8702_mem_write(0x38900024u, 4, 0u);
 
-        /* 11e. A full cell on external power reports BAT_FULL (MBCS2 0x2a,
-         * MBCS3 0x60) even with a 3.5mm plug in and no USB host session: the
-         * guest must show Charged like a real iPod. The jack still presents
-         * the accessory-ID reading on channel 7. */
+        /* 11e. A full cell on external power reports BAT_FULL (MBCS2 0x2a)
+         * with VBATSTAT|VLIM (MBCS3 0xE0), even with a 3.5mm plug in and no
+         * USB host session: the guest must show Charged like a real iPod. The
+         * jack still presents the accessory-ID reading on channel 7. */
         g_test_cable = 0;
         wheel_wait_us(260000u); s5l8702_pmu_tick();
         pmu_i2c_write(0x52u, 1u);
@@ -2163,14 +2234,15 @@ int main(void) {
         assert((pmu_adc(7u, 1) >> 4) == 13u);
         assert(pmu_i2c_read(0x4bu) == 0x03u);
         assert(pmu_i2c_read(0x4cu) == 0x2au);
-        assert(pmu_i2c_read(0x4du) == 0x60u);
+        assert(pmu_i2c_read(0x4du) == 0xe0u);
 
-        /* Unplugging the jack leaves BAT_FULL and opens channel 7 (1023u). */
+        /* Unplugging the jack leaves BAT_FULL; an open channel 7 reads full
+         * scale, the OS's "nothing attached" value. */
         unsetenv("PODIUM_DOCK_JACK");
         assert(dock_presented() == 0);
         assert(pmu_adc(7u, 0) == 1023u);
         assert(pmu_i2c_read(0x4cu) == 0x2au);
-        assert(pmu_i2c_read(0x4du) == 0x60u);
+        assert(pmu_i2c_read(0x4du) == 0xe0u);
 
         /* Active USB host session overrides jack presentation. */
         setenv("PODIUM_DOCK_JACK", "1", 1);
@@ -2183,9 +2255,10 @@ int main(void) {
     }
 
     /* 11f. The live host gauge drives a RepriseOS/RetailOS guest even without
-     * the front end: charging, Charged (full_latched and 100 %), and an
-     * unplug that beats a stale Charging JSON; a stale front-end frame cannot
-     * overwrite the live host reading. */
+     * the front end: charging, Charged (full_latched), and an unplug that beats
+     * a stale Charging JSON; a stale front-end frame cannot overwrite the live
+     * host reading. A charging pack at 99 % or 100 % stays charging until the
+     * platform latches full. */
     {
         uint32_t chg = 0;
 
@@ -2195,7 +2268,7 @@ int main(void) {
                               "\"charging\":true,\"full_latched\":false}}");
         poll_live_power();
         assert(pmu_i2c_read(0x4bu) == 0x03u);
-        assert(pmu_i2c_read(0x4cu) == 0x00u && pmu_i2c_read(0x4du) == 0x40u);
+        assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) == 0u);                     /* charging pin low */
         uint32_t mv80 = pmu_batt_mv();
@@ -2204,27 +2277,57 @@ int main(void) {
         assert((chg & 0x10u) == 0u);
         assert(pmu_batt_mv() == mv80);
 
-        /* full_latched at 99 %: Charged, not Charging. */
+        /* full_latched at 99 %: Charged, not Charging. Reaching full latches
+         * INT3.BATFULL, which the guest reads clear-on-read and sees on the
+         * shared PMU interrupt pin. */
+        (void)pmu_i2c_read(0x04u);                       /* clear any earlier event */
         write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
                               "\"charging\":true,\"full_latched\":true}}");
         poll_live_power();
         assert(pmu_i2c_read(0x4bu) == 0x03u);
-        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0x60u);
+        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0xe0u);
+        {
+            uint32_t eic = 0;
+            s5l8702_mem_read(0x39a000acu, 4, &eic);
+            assert((eic & (1u << 3)) != 0u);             /* PMU INT pin asserted */
+        }
+        assert((pmu_i2c_read(0x04u) & 0x01u) != 0u);     /* INT3.BATFULL */
+        assert((pmu_i2c_read(0x04u) & 0x01u) == 0u);     /* clear-on-read */
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) != 0u);                     /* Charged: pin high */
 
-        /* 99 % while the platform still says Charging is full too: the gauge
-         * reports whole percent, and the owner's threshold is 99.1 %. */
+        /* 99 % while the platform still says Charging stays Charging: no
+         * whole-percent promotion to full and no 100 % cell voltage. */
         write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
                               "\"charging\":true,\"full_latched\":false}}");
         poll_live_power();
-        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0x60u);
+        assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) == 0u);                     /* still charging */
+        assert(pmu_batt_mv() >= 3964u && pmu_batt_mv() < 4011u);
 
-        /* 100 % while the platform still says Charging is also full. */
+        /* 100 % while the platform still says Charging also stays Charging. */
         write_live_power_json("{\"battery\":{\"percent\":100,\"status\":\"Charging\","
                               "\"charging\":true,\"full_latched\":false}}");
         poll_live_power();
-        assert(pmu_i2c_read(0x4cu) == 0x2au && pmu_i2c_read(0x4du) == 0x60u);
+        assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) == 0u);
+        assert(pmu_batt_mv() == 4011u);
+
+        /* External power with the charger resting is not charging: the pin
+         * stays high and MBCS2 reports HALT with the USB source. Charging
+         * stopping latches INT3.CHGHALT for the guest's power task. */
+        (void)pmu_i2c_read(0x04u);
+        write_live_power_json("{\"battery\":{\"percent\":99,\"status\":\"Not charging\","
+                              "\"charging\":false,\"full_latched\":false}}");
+        poll_live_power();
+        assert(pmu_i2c_read(0x4bu) == 0x03u);
+        assert(pmu_i2c_read(0x4cu) == 0x2bu && pmu_i2c_read(0x4du) == 0xc0u);
+        assert((pmu_i2c_read(0x04u) & 0x02u) != 0u);     /* INT3.CHGHALT */
+        assert((pmu_i2c_read(0x04u) & 0x02u) == 0u);     /* clear-on-read */
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) != 0u);                     /* resting: pin high */
 
         /* The cable leaves while the saved JSON still says Charging: the
          * guest unplugs, and the battery level keeps following the host. */
@@ -2234,16 +2337,29 @@ int main(void) {
         wheel_wait_us(260000u);
         poll_live_power();
         assert(pmu_i2c_read(0x4bu) == 0x00u);
-        assert(pmu_i2c_read(0x4cu) == 0x00u && pmu_i2c_read(0x4du) == 0x40u);
+        assert(pmu_i2c_read(0x4cu) == 0x00u && pmu_i2c_read(0x4du) == 0xc0u);
         s5l8702_mem_read(0x3cf00184u, 4, &chg);
         assert((chg & 0x08u) == 0u);                     /* USB-inserted low */
         s5l8702_mem_read(0x3cf00164u, 4, &chg);
         assert((chg & 0x10u) != 0u);                     /* not charging */
         assert(pmu_batt_mv() < mv80);                    /* 77 % still reaches ADC */
 
+        /* A front-end frame at 99 % charging is also passed through, not
+         * promoted to full or 100 %. */
         setenv("PODIUM_POWER_JSON", "/nonexistent-s5l8702-test-power", 1);
         g_test_cable = 1;
         wheel_wait_us(260000u);
+        send_battery_frame("%099c");
+        assert(pmu_i2c_read(0x4cu) == 0x23u && pmu_i2c_read(0x4du) == 0xd0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) == 0u);
+        assert(pmu_batt_mv() >= 3964u && pmu_batt_mv() < 4011u);
+        /* A front-end frame can also report external resting ('r'). */
+        send_battery_frame("%080r");
+        assert(pmu_i2c_read(0x4bu) == 0x03u);
+        assert(pmu_i2c_read(0x4cu) == 0x2bu && pmu_i2c_read(0x4du) == 0xc0u);
+        s5l8702_mem_read(0x3cf00164u, 4, &chg);
+        assert((chg & 0x10u) != 0u);
         send_battery_frame("%100u");
     }
 

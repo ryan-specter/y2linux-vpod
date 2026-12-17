@@ -57,6 +57,11 @@ int main(void)
     assert(keep_awake_tick(&io, 'f', 1, next, &next) == 1);
     expect_nudge("powered, full");
 
+    /* 3b. External power resting (Not charging) is still a cable. */
+    g_n = 0;
+    assert(keep_awake_tick(&io, 'r', 1, next, &next) == 1);
+    expect_nudge("external resting");
+
     /* 4. Battery only: nothing, ever. The loop bound is fixed before it runs,
      * because each due tick moves the period clock forward. */
     g_n = 0;

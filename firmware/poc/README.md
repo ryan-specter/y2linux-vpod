@@ -166,6 +166,15 @@ fallback for a test. Wheel
 detents become `q`/`e`, the five buttons become the runtime's press/release
 bytes, and the Y2 battery state is forwarded as the runtime's power message.
 
+Guest upscaling is on by default (the 1.5x 480x360 bilinear path above).
+Press Prev, Next and Play/Pause together to toggle it off and see the native
+320x240 frame drawn 1:1 in the centre of the panel with black borders; the
+same chord brings it back. The CPU and GPU presenters both honour the setting.
+The choice persists in `/data/iridium/upscale` (`1` on, `0` off; a missing or
+unreadable file means on). The Y2 Control Center's Dev/Debug tab toggles it
+through `iridium-ctl upscale on|off`, and `/run/podium/panel-state` reports
+`upscale=0/1`.
+
 The guest runtime is a separate program supplied locally at
 `/data/podium/guest/runner-y2`; its OS image, firmware partition and virtual
 disk live beside it. The front end does not contain Apple code and does not

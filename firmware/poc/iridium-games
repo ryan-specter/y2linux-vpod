@@ -1,0 +1,278 @@
+#!/bin/sh
+# iridium-games: list, download and install click-wheel and RepriseOS games
+# into the Classic guest's volume.
+#
+# The guest cannot open a socket, so the RepriseOS Game Installer extension
+# writes the chosen game to its data folder's `request` file. This tool is the
+# other half: it mounts the vPod volume, downloads the zip from the public
+# y2linux-vpod games folders, verifies its SHA-256, unpacks it where the guest
+# looks for it and writes the catalog back for the extension to list.
+#
+# Usage:
+#   iridium-games --list [clickwheel|reprise]   list catalog entries
+#   iridium-games --status                      list installed games
+#   iridium-games --process                     honour the extension's request
+#   iridium-games --install KIND ID             download and install one game
+#   iridium-games --sync-catalog                write the catalog for the extension
+#   iridium-games --update-catalog              fetch catalogs from GitHub
+#
+# KIND is `clickwheel` or `reprise`; ID is the catalog id (a game GUID for
+# click-wheel titles, the folder name for RepriseOS homebrew).
+#
+# The Classic guest must be stopped: two writers on one FAT volume corrupt it.
+set -u
+
+VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
+GAMES=${IRIDIUM_GAMES:-/usr/share/iridium/games}
+REPO_RAW=${IRIDIUM_GAMES_REPO:-https://raw.githubusercontent.com/ryan-specter/y2linux-vpod/main}
+CAT_CLICK="$GAMES/catalog-clickwheel.tsv"
+CAT_REPRISE="$GAMES/catalog-reprise.tsv"
+MNT=
+TMP=
+DATA=
+
+PROGRESS=${IRIDIUM_GAMES_PROGRESS:-0}
+say() { printf '%s\n' "$*"; }
+fail() { say "error: $*" >&2; exit 1; }
+progress() {
+    [ "$PROGRESS" = 1 ] || return 0
+    printf '@progress %s %s\n' "$1" "$2"
+}
+
+cleanup() {
+    [ -n "$TMP" ] && rm -rf "$TMP"
+    if [ -n "$MNT" ]; then
+        "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1
+        rmdir "$MNT" 2>/dev/null
+    fi
+}
+trap cleanup EXIT INT TERM
+
+need_volume() {
+    [ -x "$VPOD" ] || fail "iridium-vpod is missing"
+    if pidof runner-y2 >/dev/null 2>&1; then
+        fail "stop the Classic guest first"
+    fi
+    # The emulator sets this after it stopped the runner itself, so the
+    # installer can mount the volume while the front end stays running.
+    if [ "${IRIDIUM_GAMES_GUEST_STOPPED:-0}" != 1 ] && pidof podium-emulator >/dev/null 2>&1; then
+        fail "stop the Classic guest first"
+    fi
+    MNT=$(mktemp -d /tmp/iridium-games.XXXXXX) || fail "no temp folder"
+    "$VPOD" mount "$MNT" rw >/dev/null 2>&1 || fail "the vPod volume is busy"
+    # Invalidate any guest snapshot older than this volume change.
+    : > "${IRIDIUM_VPOD_SYNC_STAMP:-/data/podium/vpod-sync.stamp}" 2>/dev/null || :
+    TMP=$(mktemp -d /run/iridium-games.XXXXXX 2>/dev/null || mktemp -d /tmp/iridium-games.XXXXXX) ||
+        fail "no download folder"
+    DATA="$MNT/Reprise/Data/Extensions/game-installer"
+    mkdir -p "$DATA" || fail "the guest volume has no Reprise folder"
+}
+
+urlencode() {
+    printf '%s' "$1" | sed 's/ /%20/g; s/\[/%5B/g; s/\]/%5D/g; s/#/%23/g; s/&/%26/g; s/+/%2B/g'
+}
+
+catalog_rows() {
+    kind=${1:-}
+    for f in "$CAT_CLICK" "$CAT_REPRISE"; do
+        [ -f "$f" ] || continue
+        while IFS= read -r line; do
+            case "$line" in ''|'#'*) continue ;; esac
+            case "$kind" in
+                ''|clickwheel|reprise)
+                    [ -z "$kind" ] || [ "${line%%	*}" = "$kind" ] || continue
+                    printf '%s\n' "$line"
+                    ;;
+            esac
+        done < "$f"
+    done
+}
+
+sync_catalog() {
+    : > "$DATA/catalog.tsv"
+    printf '# kind\tid\tname\tversion\tfile\tsha256\tsize\n' >> "$DATA/catalog.tsv"
+    catalog_rows >> "$DATA/catalog.tsv"
+    say "ok: catalog $(grep -vc '^#' "$DATA/catalog.tsv") games"
+}
+
+find_row() {
+    kind=$1
+    id=$2
+    catalog_rows "$kind" | while IFS= read -r line; do
+        oldifs=$IFS
+        IFS='	'
+        set -- $line
+        IFS=$oldifs
+        if [ "${2:-}" = "$id" ]; then
+            printf '%s\n' "$line"
+            break
+        fi
+    done
+}
+
+install_one() {
+    kind=$1
+    id=$2
+    row=$(find_row "$kind" "$id")
+    [ -n "$row" ] || fail "not in the catalog: $kind $id"
+    oldifs=$IFS
+    IFS='	'
+    set -- $row
+    IFS=$oldifs
+    # fields: kind id name version file sha256 size
+    rkind=$1; rid=$2; rname=$3; rver=$4; rfile=$5; rsha=$6; rsize=$7
+    case "$rkind" in
+        clickwheel) dir=clickwheel-games ;;
+        reprise)    dir=reprise ;;
+        *) fail "bad game kind: $rkind" ;;
+    esac
+    url="$REPO_RAW/games/$dir/$(urlencode "$rfile")"
+    zip="$TMP/$rfile"
+    say "downloading $rname $rver ($rsize bytes)..."
+    progress 2 "Downloading $rname"
+    rm -f "$zip"
+    curl -fsSL --retry 2 --connect-timeout 15 -o "$zip" "$url" >/dev/null 2>&1 &
+    cpid=$!
+    total=$rsize
+    case "$total" in ''|*[!0-9]*) total=0 ;; esac
+    last_pct=-1
+    while kill -0 "$cpid" 2>/dev/null; do
+        sleep 0.25 2>/dev/null || sleep 1
+        if [ "$total" -gt 0 ]; then
+            sz=0
+            [ -f "$zip" ] && sz=$(wc -c < "$zip" 2>/dev/null | tr -dc '0-9')
+            sz=${sz:-0}
+            pct=$((sz * 60 / total + 4))
+            [ "$pct" -gt 64 ] && pct=64
+            if [ "$pct" -ne "$last_pct" ]; then
+                last_pct=$pct
+                progress "$pct" "Downloading $rname"
+            fi
+        fi
+    done
+    wait "$cpid"
+    rc=$?
+    [ "$rc" -eq 0 ] || fail "download failed: $rname"
+    progress 66 "Checking $rname"
+    got=$(sha256sum "$zip" | awk '{print $1}')
+    [ "$got" = "$rsha" ] || fail "checksum mismatch for $rname (got $got)"
+    progress 70 "Installing $rname"
+    if [ "$rkind" = clickwheel ]; then
+        guid=${rid%%-copy*}
+        stage="$TMP/stage"
+        rm -rf "$stage"
+        mkdir -p "$stage" || fail "no staging folder"
+        unzip -oq "$zip" -d "$stage" || fail "cannot unpack $rname"
+        target="$MNT/iPod_Control/Games_RO/$guid"
+        mkdir -p "$target" || fail "cannot create $target"
+        cp -a "$stage"/. "$target/" || fail "cannot install $rname"
+        rm -f "$target/.DS_Store"
+        say "ok: installed $rname into Games_RO/$guid"
+    else
+        unzip -oq "$zip" -d "$MNT" || fail "cannot unpack $rname"
+        say "ok: installed $rname into Reprise/Games"
+    fi
+    rm -f "$zip"
+    progress 94 "Installed $rname"
+}
+
+write_result() {
+    printf '%s\n%s\n' "$1" "$2" > "$DATA/result.txt"
+}
+
+process_request() {
+    progress 0 "Preparing"
+    sync_catalog >/dev/null
+    req="$DATA/request"
+    if [ ! -f "$req" ]; then
+        say "ok: no request"
+        progress 100 "Nothing to install"
+        return 0
+    fi
+    n=0
+    failed=0
+    while IFS= read -r line; do
+        case "$line" in
+            ''|'#'*) continue ;;
+            clickwheel\ *|reprise\ *)
+                kind=${line%% *}
+                id=${line#* }
+                if install_one "$kind" "$id"; then
+                    n=$((n + 1))
+                else
+                    failed=$((failed + 1))
+                fi
+                ;;
+            *) say "skip: $line" ;;
+        esac
+    done < "$req"
+    rm -f "$req"
+    if [ "$failed" -gt 0 ]; then
+        write_result "$n installed, $failed failed" "Check Wi-Fi and try again"
+        fail "$failed game(s) failed"
+    fi
+    write_result "$n game(s) installed" "Start the Classic guest"
+    progress 100 "Installed"
+    say "ok: $n game(s) installed"
+}
+
+status() {
+    n=0
+    for d in "$MNT/iPod_Control/Games_RO"/*; do
+        [ -d "$d" ] && n=$((n + 1))
+    done
+    m=0
+    for d in "$MNT/Reprise/Games"/*; do
+        [ -d "$d" ] && m=$((m + 1))
+    done
+    say "ok: $n click-wheel games, $m RepriseOS games"
+}
+
+update_catalog() {
+    for pair in "clickwheel-games/catalog.tsv:$CAT_CLICK" "reprise/catalog.tsv:$CAT_REPRISE"; do
+        src=${pair%%:*}
+        dst=${pair#*:}
+        tmp="$TMP/$(basename "$dst")"
+        if curl -fsSL --connect-timeout 15 -o "$tmp" "$REPO_RAW/games/$src"; then
+            cp "$tmp" "$dst" || fail "cannot write $dst"
+            say "ok: updated $(basename "$dst")"
+        else
+            say "skip: could not fetch $src"
+        fi
+    done
+}
+
+case "${1:---status}" in
+    --list)
+        catalog_rows "${2:-}"
+        ;;
+    --status)
+        need_volume
+        status
+        ;;
+    --sync-catalog)
+        need_volume
+        sync_catalog
+        ;;
+    --process)
+        need_volume
+        process_request
+        ;;
+    --install)
+        [ $# -ge 3 ] || fail "give KIND and ID"
+        need_volume
+        install_one "$2" "$3"
+        sync_catalog >/dev/null
+        ;;
+    --update-catalog)
+        TMP=$(mktemp -d /run/iridium-games.XXXXXX 2>/dev/null || mktemp -d /tmp/iridium-games.XXXXXX) ||
+            fail "no temp folder"
+        update_catalog
+        ;;
+    -h|--help)
+        sed -n '2,25p' "$0" | sed 's/^# \?//'
+        ;;
+    *)
+        fail "unknown option: $1"
+        ;;
+esac

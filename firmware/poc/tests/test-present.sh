@@ -126,13 +126,12 @@ menu() {             # menu KEYS LOGFILE UIDIR GUEST [FM]
         fail "podium-radio exited non-zero for keys $1"
 }
 
-# Top page: Connect FM is row 0, Connect to computer row 1, USB settings row 2.
-# USB settings > Connection type is the page that owns the roles; Down twice
-# there reaches the iAP dock row. The guest is Rockbox, so the page must
-# explain and store nothing, and the connect row must not have been the one
-# the keys hit.
+# Top page: Connect FM is row 0, Advanced row 1 (Connect to computer and USB
+# settings live inside it). Advanced > USB settings > Connection type is the
+# page that owns the roles; Down twice there reaches the iAP dock row. The
+# guest is Rockbox, so the page must explain and store nothing.
 : > "$tmp/log1"
-menu "ddssddsbb" "$tmp/log1" "$tmp/ui1" rockbox
+menu "dsdssddsbb" "$tmp/log1" "$tmp/ui1" rockbox
 grep -qx "present" "$tmp/log1" || fail "the page never asked for the connection"
 grep -qx "acc-state" "$tmp/log1" || fail "the page never asked for the accessory state"
 grep -q "^present-set" "$tmp/log1" && fail "the menu stored a choice for Rockbox"
@@ -141,7 +140,7 @@ pass "menu refuses an unsupported accessory"
 
 # One Down reaches Charger, which Rockbox can use: the ctl must be called.
 : > "$tmp/log2"
-menu "ddssdsbb" "$tmp/log2" "$tmp/ui2" rockbox
+menu "dsdssdsbb" "$tmp/log2" "$tmp/ui2" rockbox
 grep -qx "present-set charge" "$tmp/log2" || fail "the charger choice never reached the ctl"
 pass "menu sends a supported connection to the ctl"
 
@@ -149,7 +148,7 @@ pass "menu sends a supported connection to the ctl"
 # the refusal above is the guest check and not a row the keys never reached.
 mkdir -p "$tmp/ui3"
 : > "$tmp/log3"
-menu "ddssddsbb" "$tmp/log3" "$tmp/ui3" ipod
+menu "dsdssddsbb" "$tmp/log3" "$tmp/ui3" ipod
 grep -qx "present-set dock" "$tmp/log3" || fail "the dock row is unreachable for the iPod software"
 pass "menu offers the dock to the iPod software"
 
@@ -158,33 +157,47 @@ pass "menu offers the dock to the iPod software"
 # choose it.
 mkdir -p "$tmp/ui4" "$tmp/ui5"
 : > "$tmp/log4"
-menu "ddssdddsbb" "$tmp/log4" "$tmp/ui4" rockbox
+menu "dsdssdddsbb" "$tmp/log4" "$tmp/ui4" rockbox
 grep -q "^present-set" "$tmp/log4" && fail "the menu stored the iAP cable for Rockbox"
 : > "$tmp/log5"
-menu "ddssdddsbb" "$tmp/log5" "$tmp/ui5" ipod
+menu "dsdssdddsbb" "$tmp/log5" "$tmp/ui5" ipod
 grep -qx "present-set serial" "$tmp/log5" || fail "the cable row is unreachable for the iPod software"
 pass "menu offers the iAP cable to the iPod software only"
 
-# The one-press connection: one Down reaches "Connect to computer" (the radio
-# row is first) and select runs the ctl verb that makes the port a computer's
-# iPod. There is exactly one such row, so a second path cannot drift.
+# The connection: Quick Menu > Advanced > Connect to computer runs the ctl
+# verb that makes the port a computer's iPod. There is exactly one such row,
+# so a second path cannot drift.
 : > "$tmp/log8"
 mkdir -p "$tmp/ui8"
-menu "dsb" "$tmp/log8" "$tmp/ui8" ipod
+menu "dssb" "$tmp/log8" "$tmp/ui8" ipod
 grep -qx "connect-computer" "$tmp/log8" || fail "the connect-to-computer row never reached the ctl"
 pass "menu connects the player to a computer in one press"
 
 # With the radio remote attached the top page must not offer a radio of its
 # own: the firmware's Radio menu is the radio then. Row 0 says so and does
 # nothing (no acc-fm verb), and the rest of the page keeps its place, so the
-# connection page is still one Down away.
+# connection page is still reachable.
 mkdir -p "$tmp/ui6" "$tmp/ui7"
 : > "$tmp/log6"
 menu "sb" "$tmp/log6" "$tmp/ui6" ipod on
 grep -q "^acc-fm" "$tmp/log6" && fail "the page still offers a radio while the remote is attached"
 : > "$tmp/log7"
-menu "ddssddsb" "$tmp/log7" "$tmp/ui7" ipod on
+menu "dsdssddsb" "$tmp/log7" "$tmp/ui7" ipod on
 grep -qx "present" "$tmp/log7" || fail "the connection page moved when the radio row changed"
 pass "menu hands the radio to the firmware once the remote is attached"
+
+# Advanced holds the actions that change the whole player: Restart iPod and
+# Stop guest both ask first (Cancel is the default), then send their verb.
+# Stop guest also closes the menu so the selector can own the panel.
+mkdir -p "$tmp/ui9" "$tmp/ui10"
+: > "$tmp/log9"
+menu "dsddsus" "$tmp/log9" "$tmp/ui9" ipod
+grep -qx "guest-restart" "$tmp/log9" || fail "Restart iPod never reached the ctl"
+grep -q "^present-set" "$tmp/log9" && fail "Restart iPod changed the USB role"
+pass "menu restarts the guest from Advanced"
+: > "$tmp/log10"
+menu "dsdddsus" "$tmp/log10" "$tmp/ui10" ipod
+grep -qx "guest-stop" "$tmp/log10" || fail "Stop guest never reached the ctl"
+pass "menu stops the guest from Advanced"
 
 echo "test-present: ok"

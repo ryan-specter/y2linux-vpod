@@ -100,14 +100,38 @@ static void task_check(void) {
 }
 static int g_jit_on;
 static uint32_t g_idle_limit = RUNAHEAD_IDLE;
+/* How many device-touching JIT batches one handler may run before returning
+ * to native code. 1 is the measured baseline; a larger value amortises the
+ * signal round trip while still checking timers and IRQs every 128 guest
+ * instructions inside the loop. */
+static uint32_t g_slow_batches = 1;
 
 static struct { uint32_t pc, addr; int sig; } g_ring[RING_SIZE];
 static unsigned g_ring_i;
 
-/* PROFILE=1: guest pcs at each trap and timer signal, in 64-byte blocks */
-#define PROF_BINS 65536
-static uint32_t g_prof[PROF_BINS];
+/* PROFILE=1: exact guest pcs at timer signals, traps and JIT checks, each in
+ * its own histogram. Trap samples are kept apart from tick samples: during a
+ * trap storm the trap samples would hide where the running code spends its
+ * time. JIT samples are taken every 16 timer checks (2048 guest instructions)
+ * in run_ahead(), because a tick signal does not arrive while the handler runs
+ * the JIT (g_in_handler). */
+#define PROF_BINS 8192
+static uint32_t g_prof_k[PROF_BINS], g_prof_n[PROF_BINS];
+static uint32_t g_prof_fault_k[PROF_BINS], g_prof_fault_n[PROF_BINS];
+static uint32_t g_prof_jit_k[PROF_BINS], g_prof_jit_n[PROF_BINS];
+static uint32_t g_prof_jit_s;
 static int g_prof_on;
+
+/* TRAP_PROF=1: exact fault pcs, signals and fault addresses (diagnostic). */
+#define TPROF_BINS 8192
+static uint32_t g_tprof_pc[TPROF_BINS], g_tprof_pc_n[TPROF_BINS];
+static uint32_t g_tprof_addr[TPROF_BINS], g_tprof_addr_n[TPROF_BINS];
+static uint32_t g_tprof_lr[TPROF_BINS], g_tprof_lr_n[TPROF_BINS];
+static uint32_t g_tprof_oslr[TPROF_BINS], g_tprof_oslr_n[TPROF_BINS];
+static uint32_t g_tprof_op[TPROF_BINS], g_tprof_op_n[TPROF_BINS];
+static uint32_t g_tprof_arg[TPROF_BINS], g_tprof_arg_n[TPROF_BINS];
+static uint64_t g_tprof_sig[3], g_tprof_total;
+static int g_trapprof_on;
 
 /* The guest clock and the profiler read this once or more per check, so it
  * must not be a system call: clock_gettime() costs about 580 ns on this
@@ -315,24 +339,115 @@ static void guest_time_advance(uint64_t ns) {
     if (g_credit_ns > now) g_credit_ns = now;
 }
 
-static void prof_sample(uint32_t pc) {
-    g_prof[((pc & 0x03ffffffu) >> 6) % PROF_BINS]++;
+static void prof_add(uint32_t *keys, uint32_t *counts, uint32_t pc) {
+    uint32_t key = pc ? pc : 1u;
+    uint32_t h = (key * 2654435761u) & (PROF_BINS - 1u);
+    for (uint32_t i = 0; i < 16; i++) {
+        uint32_t j = (h + i) & (PROF_BINS - 1u);
+        if (!keys[j]) keys[j] = key;
+        if (keys[j] == key) { counts[j]++; return; }
+    }
+}
+
+static void prof_print_one(const char *name, uint32_t *keys, uint32_t *counts) {
+    uint32_t total = 0;
+    for (int i = 0; i < PROF_BINS; i++) total += counts[i];
+    if (!total) return;
+    fprintf(stderr, "%s (%u samples):", name, total);
+    for (int k = 0; k < 16; k++) {
+        uint32_t best = 0;
+        for (int i = 1; i < PROF_BINS; i++) if (counts[i] > counts[best]) best = i;
+        if (!counts[best]) break;
+        fprintf(stderr, " %08x:%u%%", keys[best], counts[best] * 100 / total);
+        counts[best] = 0; keys[best] = 0;
+    }
+    fprintf(stderr, "\n");
+    memset(keys, 0, (size_t)PROF_BINS * sizeof *keys);
+    memset(counts, 0, (size_t)PROF_BINS * sizeof *counts);
 }
 
 static void prof_print(void) {
-    uint32_t total = 0;
-    for (int i = 0; i < PROF_BINS; i++) total += g_prof[i];
-    if (!total) return;
-    fprintf(stderr, "prof (%u samples):", total);
-    for (int k = 0; k < 16; k++) {
-        int best = 0;
-        for (int i = 1; i < PROF_BINS; i++) if (g_prof[i] > g_prof[best]) best = i;
-        if (!g_prof[best]) break;
-        fprintf(stderr, " %06x:%u%%", best << 6, g_prof[best] * 100 / total);
-        g_prof[best] = 0;
+    prof_print_one("tickprof", g_prof_k, g_prof_n);
+    prof_print_one("faultprof", g_prof_fault_k, g_prof_fault_n);
+    prof_print_one("jitprof", g_prof_jit_k, g_prof_jit_n);
+}
+
+static void tprof_add(uint32_t *keys, uint32_t *counts, uint32_t key) {
+    uint32_t h = (key * 2654435761u) & (TPROF_BINS - 1u);
+    for (uint32_t i = 0; i < 16; i++) {
+        uint32_t j = (h + i) & (TPROF_BINS - 1u);
+        if (!keys[j]) keys[j] = key ? key : 1u;
+        if (keys[j] == (key ? key : 1u)) { counts[j]++; return; }
     }
-    fprintf(stderr, "\n");
-    memset(g_prof, 0, sizeof g_prof);
+}
+
+static void tprof_print(void) {
+    if (!g_tprof_total) return;
+    fprintf(stderr, "trapprof (%llu): sigill %llu sigsegv %llu sigbus %llu | pc:",
+            (unsigned long long)g_tprof_total, (unsigned long long)g_tprof_sig[0],
+            (unsigned long long)g_tprof_sig[1], (unsigned long long)g_tprof_sig[2]);
+    for (int k = 0; k < 12; k++) {
+        uint32_t best = 0;
+        for (uint32_t i = 1; i < TPROF_BINS; i++) if (g_tprof_pc_n[i] > g_tprof_pc_n[best]) best = i;
+        if (!g_tprof_pc_n[best]) break;
+        fprintf(stderr, " %08x:%u", g_tprof_pc[best], g_tprof_pc_n[best]);
+        g_tprof_pc_n[best] = 0; g_tprof_pc[best] = 0;
+    }
+    fprintf(stderr, " | addr:");
+    for (int k = 0; k < 8; k++) {
+        uint32_t best = 0;
+        for (uint32_t i = 1; i < TPROF_BINS; i++) if (g_tprof_addr_n[i] > g_tprof_addr_n[best]) best = i;
+        if (!g_tprof_addr_n[best]) break;
+        fprintf(stderr, " %08x:%u", g_tprof_addr[best], g_tprof_addr_n[best]);
+        g_tprof_addr_n[best] = 0; g_tprof_addr[best] = 0;
+    }
+    fprintf(stderr, " | slr:");
+    for (int k = 0; k < 8; k++) {
+        uint32_t best = 0;
+        for (uint32_t i = 1; i < TPROF_BINS; i++) if (g_tprof_lr_n[i] > g_tprof_lr_n[best]) best = i;
+        if (!g_tprof_lr_n[best]) break;
+        fprintf(stderr, " %08x:%u", g_tprof_lr[best], g_tprof_lr_n[best]);
+        g_tprof_lr_n[best] = 0; g_tprof_lr[best] = 0;
+    }
+    fprintf(stderr, " | sysop:");
+    for (int k = 0; k < 8; k++) {
+        uint32_t best = 0;
+        for (uint32_t i = 1; i < TPROF_BINS; i++) if (g_tprof_op_n[i] > g_tprof_op_n[best]) best = i;
+        if (!g_tprof_op_n[best]) break;
+        fprintf(stderr, " %08x:%u", g_tprof_op[best], g_tprof_op_n[best]);
+        g_tprof_op_n[best] = 0; g_tprof_op[best] = 0;
+    }
+    fprintf(stderr, " | syslr:");
+    for (int k = 0; k < 8; k++) {
+        uint32_t best = 0;
+        for (uint32_t i = 1; i < TPROF_BINS; i++) if (g_tprof_oslr_n[i] > g_tprof_oslr_n[best]) best = i;
+        if (!g_tprof_oslr_n[best]) break;
+        fprintf(stderr, " %08x:%u", g_tprof_oslr[best], g_tprof_oslr_n[best]);
+        g_tprof_oslr_n[best] = 0; g_tprof_oslr[best] = 0;
+    }
+    fprintf(stderr, " | sysarg:");
+    for (int k = 0; k < 8; k++) {
+        uint32_t best = 0;
+        for (uint32_t i = 1; i < TPROF_BINS; i++) if (g_tprof_arg_n[i] > g_tprof_arg_n[best]) best = i;
+        if (!g_tprof_arg_n[best]) break;
+        fprintf(stderr, " %08x:%u", g_tprof_arg[best], g_tprof_arg_n[best]);
+        g_tprof_arg_n[best] = 0; g_tprof_arg[best] = 0;
+    }
+    fputc('\n', stderr);
+    memset(g_tprof_oslr, 0, sizeof g_tprof_oslr);
+    memset(g_tprof_arg, 0, sizeof g_tprof_arg);
+    memset(g_tprof_arg_n, 0, sizeof g_tprof_arg_n);
+    memset(g_tprof_oslr_n, 0, sizeof g_tprof_oslr_n);
+    memset(g_tprof_op, 0, sizeof g_tprof_op);
+    memset(g_tprof_op_n, 0, sizeof g_tprof_op_n);
+    memset(g_tprof_pc, 0, sizeof g_tprof_pc);
+    memset(g_tprof_pc_n, 0, sizeof g_tprof_pc_n);
+    memset(g_tprof_addr, 0, sizeof g_tprof_addr);
+    memset(g_tprof_addr_n, 0, sizeof g_tprof_addr_n);
+    memset(g_tprof_lr, 0, sizeof g_tprof_lr);
+    memset(g_tprof_lr_n, 0, sizeof g_tprof_lr_n);
+    g_tprof_sig[0] = g_tprof_sig[1] = g_tprof_sig[2] = 0;
+    g_tprof_total = 0;
 }
 
 #if defined(__arm__)
@@ -468,9 +583,13 @@ static int env_fetch(void *ctx, uint32_t pc, uint32_t *word) {
  * use the svc (that would be a Linux system call), so it uses the trap word
  * the loader would put there, UDF 0xe7f600f5 (privtrap.c: fixed word 5).
  *   0x100  open the radio menu; r1 = the page (0 top, 1 Bluetooth, 2 Wi-Fi).
- *          Returns 0. The menu is a Linux program the front end starts. */
+ *          Returns 0. The menu is a Linux program the front end starts.
+ *   0x102  install the games the Game Installer extension requested; r1 is
+ *          unused. Returns 0. The front end stops the guest, runs
+ *          iridium-games --process, then starts the guest again. */
 #define PV_CALL_RADIO_MENU 0x100u
 #define PV_CALL_RADIO_DATA 0x101u
+#define PV_CALL_GAME_INSTALL 0x102u
 static void env_semihost(void *ctx, struct arm_cpu *c) {
     static char line[200];
     static unsigned n;
@@ -495,6 +614,10 @@ static void env_semihost(void *ctx, struct arm_cpu *c) {
         break;
     case PV_CALL_RADIO_DATA:
         result = (!g_dev_replay && s5l8702_enabled()) ? (uint32_t)s5l8702_radio_data(arg) : (uint32_t)-1;
+        break;
+    case PV_CALL_GAME_INSTALL:
+        if (!g_dev_replay) frameout_event(FRAMEOUT_EVENT_GAME, arg);
+        result = 0;
         break;
     default: break;
     }
@@ -747,6 +870,7 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
                     w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11]);
         }
         if (g_prof_on) prof_print();
+        if (g_trapprof_on) tprof_print();
         hostprof_print();
         /* One extra line per status period names an interrupt storm by line;
          * it is silent when nothing was delivered. */
@@ -813,8 +937,26 @@ void cpu_clock_poll(void) {
 /* The guest stopped its core until the next interrupt: wait for a line.
  * Guest time runs during the wait. Returns 1 when a line is active, 0 when
  * the COP has work and may run natively: the caller parks the CPU. */
+/* Arm or stop the 1 kHz SIGALRM tick. While the core is in WFI, on_tick
+ * ignores the signal (g_in_handler is set), and sleep_until_irq checks the
+ * timers on every wake; the timer only burned host CPU during sleep. */
+static void tick_alarm(int on) {
+#if defined(__arm__)
+    struct itimerval it;
+    memset(&it, 0, sizeof it);
+    if (on) {
+        it.it_interval.tv_usec = TICK_US;
+        it.it_value.tv_usec = TICK_US;
+    }
+    setitimer(ITIMER_REAL, &it, NULL);
+#else
+    (void)on;
+#endif
+}
+
 static int sleep_until_irq(const struct arm_cpu *c) {
     g_n_sleep++;
+    tick_alarm(0);
     for (;;) {
         uint64_t now = cpu_guest_time_us();
         plat_timers_tick_fast(now);
@@ -839,7 +981,7 @@ static int sleep_until_irq(const struct arm_cpu *c) {
         }
         if (plat_irq_pending() || plat_fiq_pending() || key_wake || timer_wake) break;
         if (cop_runnable()) {                           /* the COP has work: no sleep */
-            if (g_native_cop_on) return 0;
+            if (g_native_cop_on) { tick_alarm(1); return 0; }
             cop_slice(COP_SLICE_TICK);
             periodic(c, 0);
             continue;
@@ -872,6 +1014,7 @@ static int sleep_until_irq(const struct arm_cpu *c) {
         periodic(c, t1);
     }
     plat_wake();
+    tick_alarm(1);
     return 1;
 }
 
@@ -952,29 +1095,29 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
     struct vcpu *v = core ? &g_cop_v : &g_vcpu;
     const struct interp_env *env = core ? &g_cop_env : &g_env;
     uint64_t n = 0;
-    uint32_t since_check = 0;
+    uint32_t since_check = 0, slow_streak = 0;
     struct interp_run run;
     memset(&run, 0, sizeof run);
     run.idle_limit = g_idle_limit;
-    /* Thumb has no JIT block, so a Thumb guest run from this handler is a pure
-     * interpreter: measured on the player 2026-12-11, 1.23 G of 1.31 G guest
-     * instructions (94 %) were single-stepped at about 3.4 M/s, while the same
-     * instructions execute natively on this host at hardware speed and cost one
-     * trap only where they touch a device or a privileged register (one in
-     * about 90). The stretch exists to reach RUNAHEAD_IDLE fast instructions,
-     * but a Thumb guest whose loop polls a device register marks every iteration
-     * slow, so idle never reaches 1024 and each trap paid the whole RUNAHEAD_MAX
-     * budget of interpreted work - tens of milliseconds per trap, which is the
-     * multi-second frame the owner reports. For Thumb the handler therefore
-     * hands control back to native code as soon as the trap that brought it here
-     * is serviced. THUMB_NATIVE=0 restores the old stretch without a rebuild. */
+    /* Thumb code is slower in the JIT than on the host: measured on the player
+     * 2026-12-11, Thumb was single-stepped far slower than native, while the
+     * same instructions execute natively at hardware speed and cost one trap
+     * only where they touch a device or a privileged register (one in about
+     * 90). The stretch exists to reach RUNAHEAD_IDLE fast instructions, but a
+     * Thumb guest whose loop polls a device register marks every iteration
+     * slow, so idle never reaches the limit and each trap paid the whole
+     * RUNAHEAD_MAX budget of interpreted work - tens of milliseconds per trap,
+     * which is the multi-second frame the owner reports. For Thumb the handler
+     * therefore hands control back to native code as soon as the trap that
+     * brought it here is serviced, and also when an ARM stretch crosses into
+     * Thumb code (OSOS runs its UI in Thumb). THUMB_NATIVE=0 restores the old
+     * stretch without a rebuild. */
     static int thumb_native = -1;
     if (thumb_native < 0) {
         const char *e = getenv("THUMB_NATIVE");
         thumb_native = (e && *e && atoi(e) == 0) ? 0 : 1;
     }
-    const int to_native = core == 0 && thumb_native && (c->cpsr & ARM_CPSR_T) != 0 &&
-                          (c->r[15] >= PAGE0_END || mach_page0());
+    run.native_thumb = core == 0 && thumb_native;
     g_cur = c;
     dev_set_core(core);
     /* Do not bump the JIT validation epoch here. Bumping it after every native
@@ -987,6 +1130,8 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
      * compiles like any other and no interpreted stretch is needed. */
     while (n < RUNAHEAD_MAX || (c->r[15] < PAGE0_END && !mach_page0())) {
         run.budget = g_check_insns - since_check;
+        if (core == 0 && g_prof_on && ((g_prof_jit_s++ & 15u) == 0u))
+            prof_add(g_prof_jit_k, g_prof_jit_n, c->r[15]);
         int rc = g_jit_on ? jit_run(v, c, env, &run) : interp_run(v, c, env, &run);
         n += run.n;
         since_check += run.n;
@@ -1065,10 +1210,20 @@ static uint64_t run_ahead(struct arm_cpu *c, int core, int sig, uint32_t addr) {
          * block has touched a device, native code is faster than another
          * interpreted block, so return to it after this block. Fast blocks
          * still accumulate idle and keep the trap amortized. */
-        if (run.last_slow && n > 0 && (c->r[15] >= PAGE0_END || mach_page0())) break;
+        if (run.last_slow && n > 0 && (c->r[15] >= PAGE0_END || mach_page0())) {
+            /* A stop (WFI, unmask window, host stop) must leave the handler
+             * at once; only plain device-touching blocks are batched. */
+            if (run.stop || ++slow_streak >= g_slow_batches) break;
+        } else {
+            slow_streak = 0;
+        }
         /* At least one instruction must have run, or the trap that brought us
-         * here would fire again unchanged and the handler would loop. */
-        if (to_native && n > 0) break;
+         * here would fire again unchanged and the handler would loop. Leave
+         * for native code whenever the guest is in Thumb state, also when the
+         * stretch started in ARM and crossed into Thumb (OSOS UI code), not
+         * only when the trap itself came from Thumb. */
+        if (n > 0 && core == 0 && thumb_native && (c->cpsr & ARM_CPSR_T) != 0 &&
+            (c->r[15] >= PAGE0_END || mach_page0())) break;
     }
     g_cur = NULL;
     dev_set_core(0);
@@ -1222,6 +1377,97 @@ static void ww_rearm(void) {
 }
 
 #if defined(__arm__)
+/* Privileged instructions that trap in native code but need no handler round
+ * trip once they are rewritten in guest memory.
+ *
+ *  - RepriseOS plants one-instruction CP15 DCache-clean helpers
+ *    (mcr c7,c10/c14/c6,1 followed by bx lr) and the CFW runs its own
+ *    DCache-clean loops. This memory model has no guest cache, so each of
+ *    those MCRs is a no-op. Rewriting it to a conditional mov r0,r0 removes
+ *    the trap for every later call too.
+ *  - The CFW has leaf `msr cpsr_c, r0; bx lr` restore helpers. Their trap
+ *    word becomes the PV_CL_RESTORE stub, which applies the control byte on
+ *    the shadow word and returns; the current call starts in the stub.
+ *
+ * Replacing a guest word keeps the instruction semantics (the old JIT block,
+ * if any, still does the same thing), so no JIT flush is needed. */
+/* NATIVE_TRAP=1: after a trap word (SIGILL) for a privileged instruction,
+ * emulate that one instruction and return to native code at once instead of
+ * entering the JIT for a stretch. Native ARM is far faster than the JIT; the
+ * cost is one signal (~5 us) per trap word. Leave the option off unless the
+ * measurement on the player says the native path is faster. */
+static int native_trap_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("NATIVE_TRAP");
+        on = e && *e && atoi(e) != 0;
+    }
+    return on;
+}
+
+/* Run the one instruction a trap word stands for. 1 when it ran and the
+ * native core can continue at the pc in c; 0 when the caller must use the
+ * JIT stretch (not a trap word, Thumb, or an instruction the emulator
+ * refused). */
+static int emu_trap_word(struct arm_cpu *c) {
+    uint32_t pc = c->r[15], insn = 0;
+    if (c->cpsr & ARM_CPSR_T) return 0;
+    if (!mach_fetch(pc, &insn)) return 0;
+    uint32_t orig = priv_decode(insn);
+    if (!orig) return 0;
+    if (orig == PRIV_SEMIHOST) {
+        env_semihost(NULL, c);
+        return 1;
+    }
+    g_cur = c;
+    dev_set_core(g_native_cop ? 1 : 0);
+    int rc = vcpu_emu_priv(native_vcpu(), c, orig, &g_bus);
+    dev_set_core(0);
+    g_cur = NULL;
+    if (rc != ARM_EMU_OK) {
+        c->r[15] = pc;
+        return 0;
+    }
+    return 1;
+}
+
+static int fast_guest_fix(struct arm_cpu *c) {
+    uint32_t pc = c->r[15], insn = 0, next = 0;
+    if (c->cpsr & ARM_CPSR_T) return 0;
+    if (!mach_fetch(pc, &insn)) return 0;
+
+    /* Harmless CP15 c7 MCR (DCache clean/invalidate, drain write buffer).
+     * Not WFI (crm 0, op2 4) and not ICache invalidation (crm 5 or 7), which
+     * must stay with the handler so WFI sleeps and code changes flush JIT. */
+    if ((insn & 0x0f100010u) == 0x0e000010u && ((insn >> 8) & 15u) == 15u &&
+        ((insn >> 20) & 1u) == 0 && ((insn >> 16) & 15u) == 7u) {
+        unsigned op2 = (insn >> 5) & 7u, crm = insn & 15u;
+        if (!(crm == 0u && op2 == 4u) && crm != 5u && crm != 7u) {
+            uint32_t nop = (insn & 0xf0000000u) | 0x01a00000u;   /* mov r0, r0 */
+            mach_mem_write(pc, 4, nop);
+            __builtin___clear_cache((char *)(uintptr_t)pc, (char *)(uintptr_t)(pc + 4));
+            c->r[15] = pc + 4;
+            return 1;
+        }
+    }
+
+    /* Leaf msr cpsr_c, r0; bx lr (trap word or raw instruction) -> native
+     * Classic restore stub. Only the exact two-instruction leaf. */
+    if (pv_active() && mach_fetch(pc + 4, &next) &&
+        (next == 0xe12fff1eu || next == 0xe1a0f00eu)) {
+        uint32_t orig = priv_decode(insn);
+        if (!orig && (insn & 0xfffffff0u) == 0xe121f000u) orig = insn;
+        if (orig == 0xe121f000u) {                    /* msr cpsr_c, r0 */
+            mach_mem_write(pc, 4, 0xe51ff004u);       /* ldr pc, [pc, #-4] */
+            mach_mem_write(pc + 4, 4, PV_CL_RESTORE);
+            __builtin___clear_cache((char *)(uintptr_t)pc, (char *)(uintptr_t)(pc + 8));
+            c->r[15] = PV_CL_RESTORE;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void on_fault(int sig, siginfo_t *si, void *vctx) {
     ucontext_t *uc = vctx;
     struct arm_cpu c;
@@ -1243,11 +1489,27 @@ static void on_fault(int sig, siginfo_t *si, void *vctx) {
     g_ring[g_ring_i].addr = addr;
     g_ring[g_ring_i].sig = sig;
     g_ring_i = (g_ring_i + 1) % RING_SIZE;
-    if (g_prof_on) prof_sample(c.r[15]);
+    if (g_prof_on) prof_add(g_prof_fault_k, g_prof_fault_n, c.r[15]);
+    if (g_trapprof_on) {
+        int si = sig == SIGILL ? 0 : sig == SIGSEGV ? 1 : sig == SIGBUS ? 2 : 0;
+        g_tprof_sig[si]++; g_tprof_total++;
+        tprof_add(g_tprof_pc, g_tprof_pc_n, c.r[15]);
+        if (sig == SIGSEGV || sig == SIGBUS) tprof_add(g_tprof_addr, g_tprof_addr_n, addr);
+        if (sig == SIGILL && c.r[15] == 0x0802dca8u) {
+            tprof_add(g_tprof_lr, g_tprof_lr_n, c.r[14]);
+            uint32_t op = 0, arg0 = 0, slr = 0;
+            if (!mach_mem_read(c.r[0], 4, &op)) tprof_add(g_tprof_op, g_tprof_op_n, op);
+            if (!mach_mem_read(c.r[0] + 8u, 4, &arg0)) tprof_add(g_tprof_arg, g_tprof_arg_n, arg0);
+            /* the IRAM trampoline's push {lr} sits at sp + 36 */
+            if (!mach_mem_read(c.r[13] + 36u, 4, &slr)) tprof_add(g_tprof_oslr, g_tprof_oslr_n, slr);
+        }
+    }
     if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_ENTER] += n - ft; ft = n; }
 
-    if (sig == SIGILL && pv_trap(native_vcpu(), &c, &g_bus)) {
-        /* a stub of pv.c: another mode, or an interrupt that it enabled */
+    if (sig == SIGILL && (pv_trap(native_vcpu(), &c, &g_bus) || fast_guest_fix(&c) ||
+                          (native_trap_on() && emu_trap_word(&c)))) {
+        /* a stub of pv.c, or a trap word emulated in place: another mode, or
+         * an interrupt that it enabled; native code continues */
         if (fprof) { uint64_t n = host_now_ns(); g_pv_fns[PV_IRQ] += n - ft; ft = n; }
         plat_timers_tick_fast(cpu_guest_time_us());
         schedule(&c);
@@ -1302,7 +1564,7 @@ static void on_tick(int sig, siginfo_t *si, void *vctx) {
     cpu_refresh_guest_time();       /* a read here sees this tick's clock, not a stale one */
     pv_sync_in(native_vcpu());
     uc_to_cpu(uc, &c);
-    if (g_prof_on) prof_sample(c.r[15]);
+    if (g_prof_on) prof_add(g_prof_k, g_prof_n, c.r[15]);
     if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_ENTER] += n - t; t = n; }
     plat_timers_tick(cpu_guest_time_us());
     if (prof) { uint64_t n = host_now_ns(); g_pv_ns[PV_TIMERS] += n - t; t = n; }
@@ -1390,6 +1652,7 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
         g_env.page0_alias = S5L_IRAM_BASE;
     }
     g_prof_on = getenv("PROFILE") != NULL;
+    g_trapprof_on = getenv("TRAP_PROF") != NULL;
     if (getenv("HOSTPROF")) hostprof_start();
     /* A watched pc needs every instruction to pass through the interpreter,
      * or the count is only what the JIT happened to hand it. */
@@ -1401,6 +1664,10 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
     fprintf(stderr, "cpu: COP %s%s\n", g_cop_on ? "on" : "off", g_native_cop_on ? ", native while the CPU sleeps" : "");
     fprintf(stderr, "cpu: %s\n", g_jit_on ? "JIT on" : "JIT off");
     if (getenv("RUNAHEAD_IDLE")) g_idle_limit = (uint32_t)atoi(getenv("RUNAHEAD_IDLE"));
+    if (getenv("RUNAHEAD_SLOW")) {
+        int v = atoi(getenv("RUNAHEAD_SLOW"));
+        if (v > 0) g_slow_batches = (uint32_t)v;
+    }
     /* The measurement switch for the check stride (see g_check_insns). A value
      * below 8 would make the check itself the workload, so it is refused, and
      * the stride that ran is logged so a run can be attributed afterwards. */

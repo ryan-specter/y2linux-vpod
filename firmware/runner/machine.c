@@ -662,8 +662,7 @@ struct runner *runner_create(void) {
  * re-signed distribution or another model boots exactly as its maker shipped
  * it instead of half-patched. A snapshot resume does not re-apply patches;
  * the saved memory already contains them. */
-static void image_patches_apply(uint32_t *image, size_t bytes) {
-    const char *path = getenv("IMAGE_PATCHES");
+void image_patches_apply_path(uint32_t *image, size_t bytes, const char *path) {
     char why[IMAGE_PATCH_WHY], applied[256] = {0};
     struct stat st;
     int count;
@@ -760,7 +759,7 @@ int runner_load_osos(struct runner *r, const char *path) {
     if (!(f = fopen(path, "rb"))) return -1;
     size_t n = fread(p, 1, GUEST_DRAM_SIZE, f);
     fclose(f);
-    image_patches_apply((uint32_t *)p, n);
+    image_patches_apply_path((uint32_t *)p, n, getenv("IMAGE_PATCHES"));
     /* The firmware's interrupt mask functions run natively (pv.c) */
     if (pv_active() && !(getenv("PV") && !atoi(getenv("PV"))))
         fprintf(stderr, "loader: %d interrupt mask functions paravirtual\n", pv_patch((uint32_t *)p, n / 4));

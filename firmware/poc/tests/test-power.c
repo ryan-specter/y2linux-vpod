@@ -174,16 +174,24 @@ int main(void) {
     power_tick(0);
     expect_powered(0);
 
-    /* 99 % while still Charging is full: whole-percent gauge, 99.1 % owner
-     * threshold. */
+    /* 99 % and 100 % while the platform still says Charging stay charging
+     * until full_latched or Full says otherwise. */
     write_power_json("{\"battery\":{\"percent\":99,\"status\":\"Charging\","
                      "\"charging\":true,\"full_latched\":false}}");
     power_resume();
     power_tick(0);
-    expect_powered(0);
+    expect_powered(1);
 
     write_power_json("{\"battery\":{\"percent\":100,\"status\":\"Charging\","
                      "\"charging\":true,\"full_latched\":false}}");
+    power_resume();
+    power_tick(0);
+    expect_powered(1);
+
+    /* External power with the charger resting is not charging: the charging
+     * pin stays high while USB power remains present. */
+    write_power_json("{\"battery\":{\"percent\":99,\"status\":\"Not charging\","
+                     "\"charging\":false,\"full_latched\":false}}");
     power_resume();
     power_tick(0);
     expect_powered(0);

@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* Global registers. */
 #define R_GOTGCTL   0x000
@@ -160,14 +161,64 @@ static struct {
 } d;
 
 static void set_int(uint32_t bit) { d.core[R_GINTSTS / 4] |= bit; }
+static uint32_t gintsts_value(void);
+static unsigned long long tr_daint_all, tr_daint_nz, tr_clr[8], tr_set[8],
+    tr_arm[8], tr_arm0[8], tr_set0[8];
+
+/* VPOD_USB_IRQ_TRACE=1 prints the live interrupt state twice a second while
+ * the core's line is asserting. The guest's handler only looks at bits 6 and
+ * 13 of GINTSTS, so an endpoint interrupt it cannot clear keeps the line high
+ * and the CPU spins in the handler: this names the endpoint and the bit. */
+static void irq_trace(uint32_t pending)
+{
+    static int on = -1;
+    static unsigned long long last_ms;
+    static unsigned calls, last_calls;
+    struct timespec ts;
+    unsigned e;
+
+    if (on < 0) {
+        const char *v = getenv("VPOD_USB_IRQ_TRACE");
+        on = v && *v && *v != '0';
+    }
+    if (!on)
+        return;
+    calls++;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    {
+        unsigned long long ms = (unsigned long long)ts.tv_sec * 1000u +
+                                (unsigned long long)ts.tv_nsec / 1000000u;
+        if (last_ms && ms - last_ms < 500u)
+            return;
+        fprintf(stderr, "otg irq: calls=%u pend=%08x gint=%08x gmask=%08x "
+                "daint=%08x dmask=%08x imsk=%08x omsk=%08x pc=%08x",
+                calls - last_calls, pending, gintsts_value(),
+                d.core[R_GINTMSK / 4], d.core[R_DAINT / 4],
+                d.core[R_DAINTMSK / 4], d.core[R_DIEPMSK / 4],
+                d.core[R_DOEPMSK / 4], dev_access_pc());
+        for (e = 0; e < 4; e++)
+            fprintf(stderr, " | %u: i%d/%08x/%x o%d/%08x/%x", e,
+                    d.iep[e][EPI_INT], d.iep[e][EPI_CTL], d.iep[e][EPI_TSIZ],
+                    d.oep[e][EPI_INT], d.oep[e][EPI_CTL], d.oep[e][EPI_TSIZ]);
+        fprintf(stderr, "\n        daint_rd=%llu nz=%llu | ep2 arm=%llu arm0=%llu set=%llu clr=%llu set0=%llu | ep3 i-set=%llu clr=%llu | ep0 clr=%llu\n",
+                tr_daint_all, tr_daint_nz, tr_arm[2], tr_arm0[2], tr_set[2],
+                tr_clr[2], tr_set0[2], tr_set[3], tr_clr[3], tr_clr[0]);
+        last_ms = ms;
+        last_calls = calls;
+    }
+}
 
 /* Drive the interrupt output from the presented status (dwc2_irq_pending). */
 static void irq_sync(void)
 {
     /* Only while a computer is on the port: with no cable this core raises
      * nothing a real one would, and the guest's boot must stay as measured. */
+    uint32_t pending = dwc2_irq_pending();
+
+    if (d.host_present && pending)
+        irq_trace(pending);
     if (irq_fn && d.host_present)
-        irq_fn(dwc2_irq_pending() != 0);
+        irq_fn(pending != 0);
 }
 
 /* VPOD_USB_REG_TRACE=1 prints the device-side writes that decide whether the
@@ -323,6 +374,8 @@ static int mem_read(uint32_t off, uint32_t *out)
             if (d.oep[ep][EPI_INT] & d.core[R_DOEPMSK / 4])
                 v |= 1u << (16 + ep);
         }
+        tr_daint_all++;
+        if (v) tr_daint_nz++;
         *out = v;
         return 1;
     }
@@ -552,6 +605,8 @@ static int mem_write(uint32_t off, uint32_t val, int size)
         if (which == EP_INT) {
             if (val & EPINT_SETUP)
                 d.setups_acked++;
+            if (val & EPINT_XFERCOMP)
+                tr_clr[ep]++;
             d.oep[ep][EPI_INT] &= ~val;
         } else if (which == EP_CTL) {
             uint32_t was = d.oep[ep][EPI_CTL];
@@ -590,6 +645,9 @@ static int mem_write(uint32_t off, uint32_t val, int size)
                  * the previous transfer completed; counting the armings is that
                  * distinction, and it is the device's own act, not a delay. */
                 d.oep_arms[ep]++;
+                tr_arm[ep]++;
+                if (!(d.oep[ep][EPI_TSIZ] & xfer_mask(ep)))
+                    tr_arm0[ep]++;
                 /* A new receive buffer: the bridge's bytes land from its start. */
                 d.out_off[ep] = 0;
                 bridge_ev(DWC2_EV_OUT_ARM, ep, 0);
@@ -1368,6 +1426,8 @@ uint32_t dwc2_bridge_out_put(unsigned ep, const uint8_t *data, uint32_t len,
         return 0;
     tsiz = d.oep[ep][EPI_TSIZ];
     room = tsiz & xfer_mask(ep);
+    if (!room)
+        tr_set0[ep]++;
     n = len < room ? len : room;
     if (n && !d.oep[ep][EPI_DMA])
         return 0;
@@ -1389,6 +1449,7 @@ uint32_t dwc2_bridge_out_put(unsigned ep, const uint8_t *data, uint32_t len,
         *done = 1;
         if (!room)
             pkts = 0;
+        tr_set[ep]++;
         d.oep[ep][EPI_INT] |= EPINT_XFERCOMP;
         set_int(GINT_OEPINT);
     }

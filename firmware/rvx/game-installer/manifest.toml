@@ -1,0 +1,13 @@
+id = "game-installer"
+name = "Game Installer"
+description = "Download and install click-wheel and RepriseOS games."
+version = "0.1.0"
+author = "Iridium"
+license = "GPL-3.0-only"
+repository = "https://github.com/ryan-specter/y2linux-vpod"
+api = "2.12"
+category = "other"
+
+[[module]]
+name = "main"
+trigger = "always"

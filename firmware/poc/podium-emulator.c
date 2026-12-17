@@ -36,6 +36,7 @@
 #include <fcntl.h>
 #include <linux/fb.h>
 #include <linux/input.h>
+#include <math.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
@@ -479,12 +480,12 @@ static void select_runtime_tmp(char *out, size_t size, const char *guest_tag)
  * PODIUM_BOOT_TIMEOUT overrides this; 0 disables the limit. */
 #define DEFAULT_BOOT_TIMEOUT 600
 
-/* One horizontal or vertical source sample: two neighbours and the weight of
- * the second neighbour in 16.16 fixed point. */
-struct tap {
-    int first;
-    int second;
-    uint32_t weight;
+/* One horizontal or vertical Catmull-Rom sample: four source neighbours and
+ * their Q15 weights. */
+struct ctap {
+    int idx[4];
+    int32_t w[4];
+    int valid;
 };
 
 /* The mapped panel. Pixels are XRGB8888; only the low 24 bits are meaningful. */
@@ -509,8 +510,9 @@ struct panel {
 struct surface {
     uint32_t source[SOURCE_WIDTH * SOURCE_HEIGHT];
     uint32_t intermediate[SOURCE_HEIGHT * 480];
-    struct tap x_taps[480];
-    struct tap y_taps[360];
+    uint32_t scaled[480 * 360];
+    struct ctap x_ctaps[480];
+    struct ctap y_ctaps[360];
 };
 
 /* Evdev nodes and the byte pipe into the guest runtime. */
@@ -559,6 +561,16 @@ static void on_stop(int signo)
     stop_requested = 1;
 }
 
+/* Set by SIGUSR1 from the Quick Menu ("Restart iPod"); the main loop does
+ * the restart at a safe point. */
+static volatile sig_atomic_t restart_requested;
+
+static void on_restart(int signo)
+{
+    (void)signo;
+    restart_requested = 1;
+}
+
 /* Append one line to the runtime log and to stderr. The panel is the primary
  * output, so a failed log is not fatal. */
 static void logline(const char *fmt, ...)
@@ -582,88 +594,719 @@ static void logline(const char *fmt, ...)
 
 
 
-/* Build the horizontal or vertical sample table for a 1.5x scale. The source
- * coordinate is (4*i - 1) / 6 for destination pixel i, clamped at the edges. */
-static void build_taps(struct tap *taps, int destination, int source)
+/* ---- Guest upscaling ----
+ * On means the existing 480x360 bilinear presentation. Off presents the
+ * guest's 320x240 frame 1:1 in the centre of the panel with black borders,
+ * so the native dot grid is visible and the scaler/GPU work is skipped. The
+ * setting is shared with iridium-ctld through /data/iridium/upscale; a
+ * missing file means on (the existing behaviour). */
+#define UPSCALE_SETTING "/data/iridium/upscale"
+static volatile int g_guest_upscale = 1;
+
+static int upscale_read_setting(void)
+{
+    FILE *f = fopen(UPSCALE_SETTING, "r");
+    if (!f)
+        return 1;
+    char b[16] = { 0 };
+    size_t n = fread(b, 1, sizeof(b) - 1, f);
+    fclose(f);
+    if (n == 0)
+        return 1;
+    if (b[0] == '0' || (b[0] == 'o' && b[1] == 'f'))
+        return 0;
+    return 1;
+}
+
+static int upscale_save_setting(int on)
+{
+    mkdir("/data/iridium", 0755);
+    FILE *f = fopen(UPSCALE_SETTING ".tmp", "w");
+    if (!f) {
+        logline("panel: cannot save upscale setting: %s", strerror(errno));
+        return -1;
+    }
+    fputs(on ? "1\n" : "0\n", f);
+    if (fclose(f) != 0 || rename(UPSCALE_SETTING ".tmp", UPSCALE_SETTING) != 0) {
+        logline("panel: cannot save upscale setting: %s", strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+static void upscale_apply(int on, int persist)
+{
+    /* Save first: if the setting cannot persist, leave the live mode alone so
+     * the 500 ms file sync does not flip it back. */
+    if (persist && upscale_save_setting(on != 0) != 0)
+        return;
+    g_guest_upscale = on != 0;
+    logline("panel: upscale %s (%s)", g_guest_upscale ? "on" : "off",
+            g_guest_upscale ? "480x360 bilinear" : "320x240 native centred");
+}
+
+static void upscale_toggle(void)
+{
+    upscale_apply(!g_guest_upscale, 1);
+}
+
+/* ---- Catmull-Rom bicubic presentation ----
+ * A 1.5x upscale of the guest's 320x240 frame to the 480x360 panel. The
+ * source coordinate is the pixel-centre mapping (4i - 1) / 6. The content is
+ * inset by 1.2% diagonally (0.988 linear) so the panel shows a thin black
+ * border, matching the reference Classic's visible LCD area. Each axis uses
+ * the four-tap Catmull-Rom kernel (a = 0.5), precomputed once in Q15. A mild
+ * unsharp mask (0.3), 5% contrast and a two-level black-point stretch follow
+ * the interpolation.
+ *
+ * The horizontal pass writes 480x240 XRGB rows; the vertical pass writes
+ * 480x360 into surface->scaled; the post-process writes the mapped panel.
+ * The NEON paths gather the four taps per output pixel and do the multiply-
+ * accumulate four pixels at a time, which is the Cortex-A7's natural width
+ * and keeps the working set inside its cache. */
+#define SCALE_INSET 0.988
+#define SCALE_SHARPEN_NUM 3
+#define SCALE_SHARPEN_DEN 10
+#define SCALE_CONTRAST_NUM 105
+#define SCALE_CONTRAST_DEN 100
+#define SCALE_BLACK_LEVEL 2
+
+static inline int clamp255(int v)
+{
+    return v < 0 ? 0 : v > 255 ? 255 : v;
+}
+
+/* Build the four-tap table for one axis. `destination` is 480 or 360 and
+ * `source` is 320 or 240. A destination pixel whose inset coordinate falls
+ * outside the source is marked invalid: the caller writes black there. */
+static void build_cubic_taps(struct ctap *taps, int destination, int source)
 {
     for (int i = 0; i < destination; i++) {
-        long fixed = ((long)(4 * i - 1) * 65536) / 6;
-        long maximum = (long)(source - 1) << 16;
-
-        if (fixed < 0)
-            fixed = 0;
-        if (fixed > maximum)
-            fixed = maximum;
-        taps[i].first = (int)(fixed >> 16);
-        taps[i].weight = (uint32_t)(fixed & 0xffff);
-        taps[i].second = taps[i].first + 1 < source ? taps[i].first + 1
-                                                    : taps[i].first;
-    }
-}
-
-/* Blend two XRGB8888 colours; weight is the fraction of b in 16.16. */
-static uint32_t lerp(uint32_t a, uint32_t b, uint32_t weight)
-{
-    uint32_t inverse = 65536 - weight;
-    uint32_t r = ((((a >> 16) & 0xff) * inverse) +
-                  (((b >> 16) & 0xff) * weight)) >> 16;
-    uint32_t g = ((((a >> 8) & 0xff) * inverse) +
-                  (((b >> 8) & 0xff) * weight)) >> 16;
-    uint32_t bl = (((a & 0xff) * inverse) + ((b & 0xff) * weight)) >> 16;
-
-    return (r << 16) | (g << 8) | bl;
-}
-
-/* Bilinearly scale one guest frame into the mapped panel in two passes. The
- * horizontal pass writes 480x240 rows; the vertical pass blends those rows into
- * 480x360. */
-static void scale_frame(struct panel *panel, struct surface *surface)
-{
-    for (int y = 0; y < SOURCE_HEIGHT; y++) {
-        const uint32_t *source_row = surface->source + y * SOURCE_WIDTH;
-        uint32_t *scaled_row = surface->intermediate + y * panel->width;
-
-        for (int x = 0; x < panel->width; x++) {
-            const struct tap *tx = &surface->x_taps[x];
-            scaled_row[x] = lerp(source_row[tx->first], source_row[tx->second],
-                                 tx->weight);
+        double u = ((double)i + 0.5) / (double)destination;
+        double ui = (u - 0.5) / SCALE_INSET + 0.5;
+        if (ui < 0.0 || ui > 1.0) {
+            taps[i].valid = 0;
+            for (int k = 0; k < 4; k++) {
+                taps[i].idx[k] = 0;
+                taps[i].w[k] = 0;
+            }
+            continue;
+        }
+        taps[i].valid = 1;
+        double src = ui * (double)source - 0.5;
+        int base = (int)floor(src);
+        double t = src - (double)base;
+        double t2 = t * t, t3 = t2 * t;
+        double wf[4] = {
+            -0.5 * t3 + t2 - 0.5 * t,
+             1.5 * t3 - 2.5 * t2 + 1.0,
+            -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+             0.5 * t3 - 0.5 * t2
+        };
+        int32_t wi[4], sum = 0;
+        for (int k = 0; k < 4; k++) {
+            wi[k] = (int32_t)lrint(wf[k] * 32768.0);
+            sum += wi[k];
+        }
+        wi[1] += 32768 - sum;   /* keep the DC gain at one */
+        for (int k = 0; k < 4; k++) {
+            int idx = base - 1 + k;
+            if (idx < 0)
+                idx = 0;
+            if (idx >= source)
+                idx = source - 1;
+            taps[i].idx[k] = idx;
+            taps[i].w[k] = wi[k];
         }
     }
+}
 
-    for (int y = 0; y < panel->height; y++) {
-        const struct tap *ty = &surface->y_taps[y];
-        const uint32_t *row0 = surface->intermediate + ty->first * panel->width;
-        const uint32_t *row1 = surface->intermediate + ty->second * panel->width;
+#ifdef __ARM_NEON
+/* Horizontal 4-pixel block: each output pixel has its own four source taps. */
+static void scale_horizontal_neon(const uint32_t *srow, uint32_t *drow,
+                                  const struct ctap *taps, int count)
+{
+    int x = 0;
+    for (; x + 4 <= count; x += 4) {
+        const struct ctap *p = taps + x;
+        int32_t rt[4][4], gt[4][4], bt[4][4], wt[4][4];
+        for (int k = 0; k < 4; k++) {
+            for (int j = 0; j < 4; j++) {
+                if (!p[j].valid) {
+                    rt[k][j] = gt[k][j] = bt[k][j] = wt[k][j] = 0;
+                } else {
+                    uint32_t c = srow[p[j].idx[k]];
+                    rt[k][j] = (int32_t)((c >> 16) & 255u);
+                    gt[k][j] = (int32_t)((c >> 8) & 255u);
+                    bt[k][j] = (int32_t)(c & 255u);
+                    wt[k][j] = p[j].w[k];
+                }
+            }
+        }
+        int32x4_t ar = vdupq_n_s32(0), ag = vdupq_n_s32(0), ab = vdupq_n_s32(0);
+        for (int k = 0; k < 4; k++) {
+            int32x4_t w = vld1q_s32(wt[k]);
+            ar = vmlaq_s32(ar, vld1q_s32(rt[k]), w);
+            ag = vmlaq_s32(ag, vld1q_s32(gt[k]), w);
+            ab = vmlaq_s32(ab, vld1q_s32(bt[k]), w);
+        }
+        int32x4_t bias = vdupq_n_s32(16384);
+        int32x4_t zero = vdupq_n_s32(0), lim = vdupq_n_s32(255);
+        ar = vshrq_n_s32(vaddq_s32(ar, bias), 15);
+        ag = vshrq_n_s32(vaddq_s32(ag, bias), 15);
+        ab = vshrq_n_s32(vaddq_s32(ab, bias), 15);
+        ar = vminq_s32(vmaxq_s32(ar, zero), lim);
+        ag = vminq_s32(vmaxq_s32(ag, zero), lim);
+        ab = vminq_s32(vmaxq_s32(ab, zero), lim);
+        uint16x4_t r16 = vqmovun_s32(ar);
+        uint16x4_t g16 = vqmovun_s32(ag);
+        uint16x4_t b16 = vqmovun_s32(ab);
+        uint32x4_t out = vorrq_u32(vshlq_n_u32(vmovl_u16(r16), 16),
+                                   vorrq_u32(vshlq_n_u32(vmovl_u16(g16), 8),
+                                             vmovl_u16(b16)));
+        vst1q_u32(drow + x, out);
+    }
+    for (; x < count; x++) {
+        const struct ctap *p = taps + x;
+        if (!p->valid) {
+            drow[x] = 0;
+            continue;
+        }
+        int32_t r = 0, g = 0, b = 0;
+        for (int k = 0; k < 4; k++) {
+            uint32_t c = srow[p->idx[k]];
+            int32_t w = p->w[k];
+            r += (int32_t)((c >> 16) & 255u) * w;
+            g += (int32_t)((c >> 8) & 255u) * w;
+            b += (int32_t)(c & 255u) * w;
+        }
+        drow[x] = ((uint32_t)clamp255((r + 16384) >> 15) << 16) |
+                  ((uint32_t)clamp255((g + 16384) >> 15) << 8) |
+                  (uint32_t)clamp255((b + 16384) >> 15);
+    }
+}
+
+/* Vertical 4-pixel block: four contiguous intermediate rows and one tap. */
+static void scale_vertical_neon(const uint32_t *r0, const uint32_t *r1,
+                                const uint32_t *r2, const uint32_t *r3,
+                                uint32_t *out, int count, const int32_t w[4])
+{
+    int x = 0;
+    uint32x4_t mask = vdupq_n_u32(255u);
+    for (; x + 4 <= count; x += 4) {
+        uint32x4_t p0 = vld1q_u32(r0 + x);
+        uint32x4_t p1 = vld1q_u32(r1 + x);
+        uint32x4_t p2 = vld1q_u32(r2 + x);
+        uint32x4_t p3 = vld1q_u32(r3 + x);
+        uint32x4_t r0v = vandq_u32(vshrq_n_u32(p0, 16), mask);
+        uint32x4_t g0v = vandq_u32(vshrq_n_u32(p0, 8), mask);
+        uint32x4_t b0v = vandq_u32(p0, mask);
+        uint32x4_t r1v = vandq_u32(vshrq_n_u32(p1, 16), mask);
+        uint32x4_t g1v = vandq_u32(vshrq_n_u32(p1, 8), mask);
+        uint32x4_t b1v = vandq_u32(p1, mask);
+        uint32x4_t r2v = vandq_u32(vshrq_n_u32(p2, 16), mask);
+        uint32x4_t g2v = vandq_u32(vshrq_n_u32(p2, 8), mask);
+        uint32x4_t b2v = vandq_u32(p2, mask);
+        uint32x4_t r3v = vandq_u32(vshrq_n_u32(p3, 16), mask);
+        uint32x4_t g3v = vandq_u32(vshrq_n_u32(p3, 8), mask);
+        uint32x4_t b3v = vandq_u32(p3, mask);
+        int32x4_t ar = vmulq_n_s32(vreinterpretq_s32_u32(r0v), w[0]);
+        int32x4_t ag = vmulq_n_s32(vreinterpretq_s32_u32(g0v), w[0]);
+        int32x4_t ab = vmulq_n_s32(vreinterpretq_s32_u32(b0v), w[0]);
+        ar = vmlaq_n_s32(ar, vreinterpretq_s32_u32(r1v), w[1]);
+        ag = vmlaq_n_s32(ag, vreinterpretq_s32_u32(g1v), w[1]);
+        ab = vmlaq_n_s32(ab, vreinterpretq_s32_u32(b1v), w[1]);
+        ar = vmlaq_n_s32(ar, vreinterpretq_s32_u32(r2v), w[2]);
+        ag = vmlaq_n_s32(ag, vreinterpretq_s32_u32(g2v), w[2]);
+        ab = vmlaq_n_s32(ab, vreinterpretq_s32_u32(b2v), w[2]);
+        ar = vmlaq_n_s32(ar, vreinterpretq_s32_u32(r3v), w[3]);
+        ag = vmlaq_n_s32(ag, vreinterpretq_s32_u32(g3v), w[3]);
+        ab = vmlaq_n_s32(ab, vreinterpretq_s32_u32(b3v), w[3]);
+        int32x4_t bias = vdupq_n_s32(16384);
+        int32x4_t zero = vdupq_n_s32(0), lim = vdupq_n_s32(255);
+        ar = vshrq_n_s32(vaddq_s32(ar, bias), 15);
+        ag = vshrq_n_s32(vaddq_s32(ag, bias), 15);
+        ab = vshrq_n_s32(vaddq_s32(ab, bias), 15);
+        ar = vminq_s32(vmaxq_s32(ar, zero), lim);
+        ag = vminq_s32(vmaxq_s32(ag, zero), lim);
+        ab = vminq_s32(vmaxq_s32(ab, zero), lim);
+        uint16x4_t r16 = vqmovun_s32(ar);
+        uint16x4_t g16 = vqmovun_s32(ag);
+        uint16x4_t b16 = vqmovun_s32(ab);
+        uint32x4_t pack = vorrq_u32(vshlq_n_u32(vmovl_u16(r16), 16),
+                                    vorrq_u32(vshlq_n_u32(vmovl_u16(g16), 8),
+                                              vmovl_u16(b16)));
+        vst1q_u32(out + x, pack);
+    }
+    for (; x < count; x++) {
+        uint32_t p[4] = { r0[x], r1[x], r2[x], r3[x] };
+        int32_t cr = 0, cg = 0, cb = 0;
+        for (int k = 0; k < 4; k++) {
+            cr += (int32_t)((p[k] >> 16) & 255u) * w[k];
+            cg += (int32_t)((p[k] >> 8) & 255u) * w[k];
+            cb += (int32_t)(p[k] & 255u) * w[k];
+        }
+        out[x] = ((uint32_t)clamp255((cr + 16384) >> 15) << 16) |
+                 ((uint32_t)clamp255((cg + 16384) >> 15) << 8) |
+                 (uint32_t)clamp255((cb + 16384) >> 15);
+    }
+}
+#endif
+
+/* One scalar post-processed pixel (used for the row edges and non-NEON). */
+static inline uint32_t postprocess_pixel(uint32_t c, uint32_t l, uint32_t r,
+                                         uint32_t u, uint32_t d)
+{
+    int cr = (int)((c >> 16) & 255u), cg = (int)((c >> 8) & 255u), cb = (int)(c & 255u);
+    int br = (cr + (int)((l >> 16) & 255u) + (int)((r >> 16) & 255u) +
+              (int)((u >> 16) & 255u) + (int)((d >> 16) & 255u) + 2) / 5;
+    int bg = (cg + (int)((l >> 8) & 255u) + (int)((r >> 8) & 255u) +
+              (int)((u >> 8) & 255u) + (int)((d >> 8) & 255u) + 2) / 5;
+    int bb = (cb + (int)(l & 255u) + (int)(r & 255u) +
+              (int)(u & 255u) + (int)(d & 255u) + 2) / 5;
+    cr += (SCALE_SHARPEN_NUM * (cr - br)) / SCALE_SHARPEN_DEN;
+    cg += (SCALE_SHARPEN_NUM * (cg - bg)) / SCALE_SHARPEN_DEN;
+    cb += (SCALE_SHARPEN_NUM * (cb - bb)) / SCALE_SHARPEN_DEN;
+    cr = ((cr - 128) * SCALE_CONTRAST_NUM) / SCALE_CONTRAST_DEN + 128;
+    cg = ((cg - 128) * SCALE_CONTRAST_NUM) / SCALE_CONTRAST_DEN + 128;
+    cb = ((cb - 128) * SCALE_CONTRAST_NUM) / SCALE_CONTRAST_DEN + 128;
+    cr = (cr - SCALE_BLACK_LEVEL) * 255 / (255 - SCALE_BLACK_LEVEL);
+    cg = (cg - SCALE_BLACK_LEVEL) * 255 / (255 - SCALE_BLACK_LEVEL);
+    cb = (cb - SCALE_BLACK_LEVEL) * 255 / (255 - SCALE_BLACK_LEVEL);
+    return ((uint32_t)clamp255(cr) << 16) |
+           ((uint32_t)clamp255(cg) << 8) |
+           (uint32_t)clamp255(cb);
+}
+
+#ifdef __ARM_NEON
+/* Eight XRGB8888 pixels to three uint16x8 channel vectors. */
+static inline void load8_rgb(const uint32_t *p, uint16x8_t *r, uint16x8_t *g,
+                             uint16x8_t *b)
+{
+    uint32x4_t a = vld1q_u32(p);
+    uint32x4_t c = vld1q_u32(p + 4);
+    uint32x4_t m = vdupq_n_u32(255u);
+    *r = vcombine_u16(vmovn_u32(vandq_u32(vshrq_n_u32(a, 16), m)),
+                      vmovn_u32(vandq_u32(vshrq_n_u32(c, 16), m)));
+    *g = vcombine_u16(vmovn_u32(vandq_u32(vshrq_n_u32(a, 8), m)),
+                      vmovn_u32(vandq_u32(vshrq_n_u32(c, 8), m)));
+    *b = vcombine_u16(vmovn_u32(vandq_u32(a, m)),
+                      vmovn_u32(vandq_u32(c, m)));
+}
+#endif
+
+/* Sharpen, contrast, black-point stretch and pack, eight pixels at a time on
+ * NEON (the scalar per-pixel path would dominate the frame time on the A7). */
+static void scale_postprocess(struct panel *panel, struct surface *surface)
+{
+    const uint32_t *scaled = surface->scaled;
+    int w = panel->width, h = panel->height;
+
+    for (int y = 0; y < h; y++) {
         uint32_t *out = (uint32_t *)((uint8_t *)panel->pixels +
-                                     (size_t)y * panel->stride);
-        uint32_t w8 = (ty->weight + 128u) >> 8;
+                                     (size_t)y * (size_t)panel->stride);
+        const uint32_t *row = scaled + (size_t)y * (size_t)w;
+        const uint32_t *up = scaled + (size_t)(y > 0 ? y - 1 : 0) * (size_t)w;
+        const uint32_t *dn = scaled + (size_t)(y + 1 < h ? y + 1 : h - 1) * (size_t)w;
         int x = 0;
 
-        if (w8 == 0) {
-            memcpy(out, row0, (size_t)panel->width * 4u);
-            continue;
-        }
-        if (w8 >= 256) {
-            memcpy(out, row1, (size_t)panel->width * 4u);
-            continue;
-        }
 #ifdef __ARM_NEON
-        uint16x8_t v_w = vdupq_n_u16((uint16_t)w8);
-        uint16x8_t v_inv = vdupq_n_u16((uint16_t)(256u - w8));
-        for (; x + 4 <= panel->width; x += 4) {
-            uint8x16_t a = vld1q_u8((const uint8_t *)(row0 + x));
-            uint8x16_t b = vld1q_u8((const uint8_t *)(row1 + x));
-            uint16x8_t lo = vaddq_u16(vmulq_u16(vmovl_u8(vget_low_u8(a)), v_inv),
-                                      vmulq_u16(vmovl_u8(vget_low_u8(b)), v_w));
-            uint16x8_t hi = vaddq_u16(vmulq_u16(vmovl_u8(vget_high_u8(a)), v_inv),
-                                      vmulq_u16(vmovl_u8(vget_high_u8(b)), v_w));
-            vst1q_u8((uint8_t *)(out + x),
-                     vcombine_u8(vshrn_n_u16(lo, 8), vshrn_n_u16(hi, 8)));
+        const uint16x8_t two_u = vdupq_n_u16(2);
+        const int16x8_t blur_k = vdupq_n_s16(6554);       /* 0.200012 * 32768 */
+        const int16x8_t sharpen_k = vdupq_n_s16(9830);    /* 0.3 * 32768 */
+        const int16x8_t contrast_k = vdupq_n_s16(1638);   /* 0.05 * 32768 */
+        const int16x8_t black_k = vdupq_n_s16(259);       /* (255/253 - 1) * 32768 */
+        const int16x8_t c128 = vdupq_n_s16(128);
+        const int16x8_t two_s = vdupq_n_s16(SCALE_BLACK_LEVEL);
+        const int16x8_t zero_s = vdupq_n_s16(0);
+        const int16x8_t limit_s = vdupq_n_s16(255);
+
+        for (int i = 0; i < 8 && i < w; i++)
+            out[i] = postprocess_pixel(row[i], row[i > 0 ? i - 1 : 0],
+                                       row[i + 1 < w ? i + 1 : w - 1],
+                                       up[i], dn[i]);
+        x = 8;
+        for (; x + 8 < w; x += 8) {
+            uint16x8_t cr, cg, cb, lr, lg, lb, rr, rg, rb, ur, ug, ub, dr, dg, db;
+            load8_rgb(row + x, &cr, &cg, &cb);
+            load8_rgb(row + x - 1, &lr, &lg, &lb);
+            load8_rgb(row + x + 1, &rr, &rg, &rb);
+            load8_rgb(up + x, &ur, &ug, &ub);
+            load8_rgb(dn + x, &dr, &dg, &db);
+
+            int16x8_t sr = vreinterpretq_s16_u16(vaddq_u16(
+                vaddq_u16(vaddq_u16(cr, lr), vaddq_u16(vaddq_u16(rr, ur), dr)), two_u));
+            int16x8_t sg = vreinterpretq_s16_u16(vaddq_u16(
+                vaddq_u16(vaddq_u16(cg, lg), vaddq_u16(vaddq_u16(rg, ug), dg)), two_u));
+            int16x8_t sb = vreinterpretq_s16_u16(vaddq_u16(
+                vaddq_u16(vaddq_u16(cb, lb), vaddq_u16(vaddq_u16(rb, ub), db)), two_u));
+            int16x8_t br = vqdmulhq_s16(sr, blur_k);
+            int16x8_t bg = vqdmulhq_s16(sg, blur_k);
+            int16x8_t bb = vqdmulhq_s16(sb, blur_k);
+
+            int16x8_t ar = vreinterpretq_s16_u16(cr);
+            int16x8_t ag = vreinterpretq_s16_u16(cg);
+            int16x8_t ab = vreinterpretq_s16_u16(cb);
+            ar = vaddq_s16(ar, vqrdmulhq_s16(vsubq_s16(ar, br), sharpen_k));
+            ag = vaddq_s16(ag, vqrdmulhq_s16(vsubq_s16(ag, bg), sharpen_k));
+            ab = vaddq_s16(ab, vqrdmulhq_s16(vsubq_s16(ab, bb), sharpen_k));
+            ar = vsubq_s16(ar, c128);
+            ag = vsubq_s16(ag, c128);
+            ab = vsubq_s16(ab, c128);
+            ar = vaddq_s16(vaddq_s16(ar, vqrdmulhq_s16(ar, contrast_k)), c128);
+            ag = vaddq_s16(vaddq_s16(ag, vqrdmulhq_s16(ag, contrast_k)), c128);
+            ab = vaddq_s16(vaddq_s16(ab, vqrdmulhq_s16(ab, contrast_k)), c128);
+            ar = vsubq_s16(ar, two_s);
+            ag = vsubq_s16(ag, two_s);
+            ab = vsubq_s16(ab, two_s);
+            ar = vaddq_s16(ar, vqrdmulhq_s16(ar, black_k));
+            ag = vaddq_s16(ag, vqrdmulhq_s16(ag, black_k));
+            ab = vaddq_s16(ab, vqrdmulhq_s16(ab, black_k));
+            ar = vminq_s16(vmaxq_s16(ar, zero_s), limit_s);
+            ag = vminq_s16(vmaxq_s16(ag, zero_s), limit_s);
+            ab = vminq_s16(vmaxq_s16(ab, zero_s), limit_s);
+
+            uint16x8_t ru = vreinterpretq_u16_s16(ar);
+            uint16x8_t gu = vreinterpretq_u16_s16(ag);
+            uint16x8_t bu = vreinterpretq_u16_s16(ab);
+            uint32x4_t out0 = vorrq_u32(
+                vshlq_n_u32(vmovl_u16(vget_low_u16(ru)), 16),
+                vorrq_u32(vshlq_n_u32(vmovl_u16(vget_low_u16(gu)), 8),
+                          vmovl_u16(vget_low_u16(bu))));
+            uint32x4_t out1 = vorrq_u32(
+                vshlq_n_u32(vmovl_u16(vget_high_u16(ru)), 16),
+                vorrq_u32(vshlq_n_u32(vmovl_u16(vget_high_u16(gu)), 8),
+                          vmovl_u16(vget_high_u16(bu))));
+            vst1q_u32(out + x, out0);
+            vst1q_u32(out + x + 4, out1);
         }
 #endif
-        for (; x < panel->width; x++)
-            out[x] = lerp(row0[x], row1[x], ty->weight);
+        for (; x < w; x++)
+            out[x] = postprocess_pixel(row[x], row[x > 0 ? x - 1 : 0],
+                                       row[x + 1 < w ? x + 1 : w - 1],
+                                       up[x], dn[x]);
     }
+}
+
+#ifdef __ARM_NEON
+/* Fast equivalent of the three passes above for the Cortex-A7. The
+ * horizontal pass multiplies each four-tap vector in place; the vertical
+ * pass loads four rows with vld4_u8 (bytes per channel), accumulates in
+ * 16-bit lanes and keeps three planar rows in a ring; the post-process is
+ * fused per row and writes the panel with one vst4_u8. The arithmetic is the
+ * same Q15 Catmull-Rom, 0.3 unsharp mask, 1.05 contrast and black level 2
+ * as the reference passes, so the picture is unchanged. */
+static inline uint32_t scalar_cubic_pixel(const uint32_t *srow, const struct ctap *t)
+{
+    if (!t->valid)
+        return 0;
+    int32_t r = 0, g = 0, b = 0;
+    for (int k = 0; k < 4; k++) {
+        uint32_t c = srow[t->idx[k]];
+        int32_t w = t->w[k];
+        r += (int32_t)((c >> 16) & 255u) * w;
+        g += (int32_t)((c >> 8) & 255u) * w;
+        b += (int32_t)(c & 255u) * w;
+    }
+    return ((uint32_t)clamp255((r + 16384) >> 15) << 16) |
+           ((uint32_t)clamp255((g + 16384) >> 15) << 8) |
+           (uint32_t)clamp255((b + 16384) >> 15);
+}
+
+static inline uint32_t cubic_pixel_neon(const uint32_t *srow, const struct ctap *t,
+                                        uint32x4_t m)
+{
+    uint32x4_t p = vld1q_u32(srow + t->idx[0]);
+    int32x4_t w = vld1q_s32(t->w);
+    int32x4_t pr = vmulq_s32(vreinterpretq_s32_u32(vandq_u32(vshrq_n_u32(p, 16), m)), w);
+    int32x4_t pg = vmulq_s32(vreinterpretq_s32_u32(vandq_u32(vshrq_n_u32(p, 8), m)), w);
+    int32x4_t pb = vmulq_s32(vreinterpretq_s32_u32(vandq_u32(p, m)), w);
+    int32x2_t sr = vpadd_s32(vadd_s32(vget_low_s32(pr), vget_high_s32(pr)),
+                             vadd_s32(vget_low_s32(pr), vget_high_s32(pr)));
+    int32x2_t sg = vpadd_s32(vadd_s32(vget_low_s32(pg), vget_high_s32(pg)),
+                             vadd_s32(vget_low_s32(pg), vget_high_s32(pg)));
+    int32x2_t sb = vpadd_s32(vadd_s32(vget_low_s32(pb), vget_high_s32(pb)),
+                             vadd_s32(vget_low_s32(pb), vget_high_s32(pb)));
+    int32_t cr = vget_lane_s32(sr, 0);
+    int32_t cg = vget_lane_s32(sg, 0);
+    int32_t cb = vget_lane_s32(sb, 0);
+    return ((uint32_t)clamp255((cr + 16384) >> 15) << 16) |
+           ((uint32_t)clamp255((cg + 16384) >> 15) << 8) |
+           (uint32_t)clamp255((cb + 16384) >> 15);
+}
+
+static __attribute__((noinline)) void fast_horizontal(const uint32_t *srow, uint32_t *drow,
+                                                      const struct ctap *taps, int count,
+                                                      int first, int last)
+{
+    for (int x = 0; x < first; x++)
+        drow[x] = scalar_cubic_pixel(srow, &taps[x]);
+    for (int x = last + 1; x < count; x++)
+        drow[x] = scalar_cubic_pixel(srow, &taps[x]);
+    const uint32x4_t m = vdupq_n_u32(255u);
+    for (int x = first; x <= last; x++)
+        drow[x] = cubic_pixel_neon(srow, &taps[x], m);
+}
+
+static inline uint16x8_t fast_accum8(uint8x8_t c0, uint8x8_t c1, uint8x8_t c2, uint8x8_t c3,
+                                     int16x4_t w0, int16x4_t w1, int16x4_t w2, int16x4_t w3)
+{
+    int16x8_t s0 = vreinterpretq_s16_u16(vmovl_u8(c0));
+    int16x8_t s1 = vreinterpretq_s16_u16(vmovl_u8(c1));
+    int16x8_t s2 = vreinterpretq_s16_u16(vmovl_u8(c2));
+    int16x8_t s3 = vreinterpretq_s16_u16(vmovl_u8(c3));
+    int32x4_t lo = vmull_s16(vget_low_s16(s0), w0);
+    lo = vmlal_s16(lo, vget_low_s16(s1), w1);
+    lo = vmlal_s16(lo, vget_low_s16(s2), w2);
+    lo = vmlal_s16(lo, vget_low_s16(s3), w3);
+    int32x4_t hi = vmull_s16(vget_high_s16(s0), w0);
+    hi = vmlal_s16(hi, vget_high_s16(s1), w1);
+    hi = vmlal_s16(hi, vget_high_s16(s2), w2);
+    hi = vmlal_s16(hi, vget_high_s16(s3), w3);
+    int16x8_t r = vcombine_s16(vqrshrn_n_s32(lo, 15), vqrshrn_n_s32(hi, 15));
+    r = vminq_s16(vmaxq_s16(r, vdupq_n_s16(0)), vdupq_n_s16(255));
+    return vreinterpretq_u16_s16(r);
+}
+
+static __attribute__((noinline)) void fast_vertical_row(const uint32_t *r0, const uint32_t *r1,
+                                                        const uint32_t *r2, const uint32_t *r3,
+                                                        uint16_t *out_r, uint16_t *out_g,
+                                                        uint16_t *out_b, int count,
+                                                        const int32_t w[4])
+{
+    int16x4_t w0 = vdup_n_s16((int16_t)(w[0] > 32767 ? 32767 : w[0]));
+    int16x4_t w1 = vdup_n_s16((int16_t)(w[1] > 32767 ? 32767 : w[1]));
+    int16x4_t w2 = vdup_n_s16((int16_t)(w[2] > 32767 ? 32767 : w[2]));
+    int16x4_t w3 = vdup_n_s16((int16_t)(w[3] > 32767 ? 32767 : w[3]));
+    int x = 0;
+    for (; x + 8 <= count; x += 8) {
+        uint8x8x4_t p0 = vld4_u8((const uint8_t *)(r0 + x));
+        uint8x8x4_t p1 = vld4_u8((const uint8_t *)(r1 + x));
+        uint8x8x4_t p2 = vld4_u8((const uint8_t *)(r2 + x));
+        uint8x8x4_t p3 = vld4_u8((const uint8_t *)(r3 + x));
+        vst1q_u16(out_b + x, fast_accum8(p0.val[0], p1.val[0], p2.val[0], p3.val[0], w0, w1, w2, w3));
+        vst1q_u16(out_g + x, fast_accum8(p0.val[1], p1.val[1], p2.val[1], p3.val[1], w0, w1, w2, w3));
+        vst1q_u16(out_r + x, fast_accum8(p0.val[2], p1.val[2], p2.val[2], p3.val[2], w0, w1, w2, w3));
+    }
+    for (; x < count; x++) {
+        uint32_t p[4] = { r0[x], r1[x], r2[x], r3[x] };
+        int32_t cr = 0, cg = 0, cb = 0;
+        for (int k = 0; k < 4; k++) {
+            cr += (int32_t)((p[k] >> 16) & 255u) * w[k];
+            cg += (int32_t)((p[k] >> 8) & 255u) * w[k];
+            cb += (int32_t)(p[k] & 255u) * w[k];
+        }
+        out_r[x] = (uint16_t)clamp255((cr + 16384) >> 15);
+        out_g[x] = (uint16_t)clamp255((cg + 16384) >> 15);
+        out_b[x] = (uint16_t)clamp255((cb + 16384) >> 15);
+    }
+}
+
+static inline int postchannel_pixel(const uint16_t *cur, const uint16_t *up,
+                                    const uint16_t *dn, int x, int w)
+{
+    int xl = x > 0 ? x - 1 : 0, xr = x + 1 < w ? x + 1 : w - 1;
+    int c = cur[x], l = cur[xl], r = cur[xr], u = up[x], d = dn[x];
+    int blur = ((c + l + r + u + d + 2) * 6554 + 16384) >> 15;
+    int a = c + (((c - blur) * 9830 + 16384) >> 15);
+    a = a + (((a - 128) * 1638 + 16384) >> 15);
+    a = a - SCALE_BLACK_LEVEL;
+    a = a + ((a * 259 + 16384) >> 15);
+    return clamp255(a);
+}
+
+static inline uint32_t planar_pixel_v3(const uint16_t *cur_r, const uint16_t *cur_g,
+                                       const uint16_t *cur_b, const uint16_t *up_r,
+                                       const uint16_t *up_g, const uint16_t *up_b,
+                                       const uint16_t *dn_r, const uint16_t *dn_g,
+                                       const uint16_t *dn_b, int x, int w)
+{
+    int r = postchannel_pixel(cur_r, up_r, dn_r, x, w);
+    int g = postchannel_pixel(cur_g, up_g, dn_g, x, w);
+    int b = postchannel_pixel(cur_b, up_b, dn_b, x, w);
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
+static inline uint8x8_t postchan8(const uint16_t *cur, const uint16_t *up, const uint16_t *dn,
+                                  int x, int16x8_t blur_k, int16x8_t sharpen_k,
+                                  int16x8_t contrast_k, int16x8_t black_k,
+                                  int16x8_t two, int16x8_t c128)
+{
+    uint16x8_t c = vld1q_u16(cur + x);
+    uint16x8_t sum = vaddq_u16(vld1q_u16(cur + x - 1), vld1q_u16(cur + x + 1));
+    sum = vaddq_u16(sum, vld1q_u16(up + x));
+    sum = vaddq_u16(sum, vld1q_u16(dn + x));
+    sum = vaddq_u16(sum, c);
+    sum = vaddq_u16(sum, vreinterpretq_u16_s16(two));
+    int16x8_t blur = vqdmulhq_s16(vreinterpretq_s16_u16(sum), blur_k);
+    int16x8_t a = vreinterpretq_s16_u16(c);
+    a = vaddq_s16(a, vqrdmulhq_s16(vsubq_s16(a, blur), sharpen_k));
+    a = vaddq_s16(a, vqrdmulhq_s16(vsubq_s16(a, c128), contrast_k));
+    a = vsubq_s16(a, two);
+    a = vaddq_s16(a, vqrdmulhq_s16(a, black_k));
+    return vqmovun_s16(a);
+}
+
+static __attribute__((noinline)) void fast_postprocess_row(uint32_t *out,
+                                 const uint16_t *cur_r, const uint16_t *cur_g, const uint16_t *cur_b,
+                                 const uint16_t *up_r, const uint16_t *up_g, const uint16_t *up_b,
+                                 const uint16_t *dn_r, const uint16_t *dn_g, const uint16_t *dn_b,
+                                 int w)
+{
+    const int16x8_t blur_k = vdupq_n_s16(6554);
+    const int16x8_t sharpen_k = vdupq_n_s16(9830);
+    const int16x8_t contrast_k = vdupq_n_s16(1638);
+    const int16x8_t black_k = vdupq_n_s16(259);
+    const int16x8_t two = vdupq_n_s16(SCALE_BLACK_LEVEL);
+    const int16x8_t c128 = vdupq_n_s16(128);
+    const uint8x8_t z8 = vdup_n_u8(0);
+    int x = 0;
+    for (; x < 8 && x < w; x++)
+        out[x] = planar_pixel_v3(cur_r, cur_g, cur_b, up_r, up_g, up_b,
+                                 dn_r, dn_g, dn_b, x, w);
+    for (; x + 8 < w; x += 8) {
+        uint8x8_t r8 = postchan8(cur_r, up_r, dn_r, x, blur_k, sharpen_k, contrast_k, black_k, two, c128);
+        uint8x8_t g8 = postchan8(cur_g, up_g, dn_g, x, blur_k, sharpen_k, contrast_k, black_k, two, c128);
+        uint8x8_t b8 = postchan8(cur_b, up_b, dn_b, x, blur_k, sharpen_k, contrast_k, black_k, two, c128);
+        uint8x8x4_t pix;
+        pix.val[0] = b8;
+        pix.val[1] = g8;
+        pix.val[2] = r8;
+        pix.val[3] = z8;
+        vst4_u8((uint8_t *)(out + x), pix);
+    }
+    for (; x < w; x++)
+        out[x] = planar_pixel_v3(cur_r, cur_g, cur_b, up_r, up_g, up_b,
+                                 dn_r, dn_g, dn_b, x, w);
+}
+
+static __attribute__((noinline)) void fast_scale_frame(struct panel *panel, struct surface *surface)
+{
+    uint32_t *inter = surface->intermediate;
+    int w = panel->width, h = panel->height;
+    int first = -1, last = -1;
+    for (int i = 0; i < w; i++) {
+        const struct ctap *t = &surface->x_ctaps[i];
+        if (t->valid && t->idx[0] > 0 && t->idx[3] == t->idx[0] + 3 &&
+            t->idx[0] + 3 < SOURCE_WIDTH) {
+            if (first < 0)
+                first = i;
+            last = i;
+        }
+    }
+    if (first < 0)
+        first = 0, last = -1;
+    for (int y = 0; y < SOURCE_HEIGHT; y++)
+        fast_horizontal(surface->source + (size_t)y * SOURCE_WIDTH,
+                        inter + (size_t)y * (size_t)w, surface->x_ctaps,
+                        w, first, last);
+    static uint16_t ring_r[3][480] __attribute__((aligned(16)));
+    static uint16_t ring_g[3][480] __attribute__((aligned(16)));
+    static uint16_t ring_b[3][480] __attribute__((aligned(16)));
+    for (int y = 0; y < h; y++) {
+        int slot = y % 3;
+        const struct ctap *t = &surface->y_ctaps[y];
+        if (!t->valid) {
+            memset(ring_r[slot], 0, (size_t)w * 2);
+            memset(ring_g[slot], 0, (size_t)w * 2);
+            memset(ring_b[slot], 0, (size_t)w * 2);
+        } else {
+            fast_vertical_row(inter + (size_t)t->idx[0] * (size_t)w,
+                              inter + (size_t)t->idx[1] * (size_t)w,
+                              inter + (size_t)t->idx[2] * (size_t)w,
+                              inter + (size_t)t->idx[3] * (size_t)w,
+                              ring_r[slot], ring_g[slot], ring_b[slot], w, t->w);
+        }
+        if (y >= 1) {
+            int cur = (y - 1) % 3;
+            int up = (y >= 2) ? (y - 2) % 3 : cur;
+            uint32_t *out = (uint32_t *)((uint8_t *)panel->pixels +
+                                         (size_t)(y - 1) * (size_t)panel->stride);
+            fast_postprocess_row(out, ring_r[cur], ring_g[cur], ring_b[cur],
+                                 ring_r[up], ring_g[up], ring_b[up],
+                                 ring_r[slot], ring_g[slot], ring_b[slot], w);
+        }
+    }
+    int ly = h - 1;
+    int cur = ly % 3;
+    int up = ly >= 1 ? (ly - 1) % 3 : cur;
+    uint32_t *out = (uint32_t *)((uint8_t *)panel->pixels +
+                                 (size_t)ly * (size_t)panel->stride);
+    fast_postprocess_row(out, ring_r[cur], ring_g[cur], ring_b[cur],
+                         ring_r[up], ring_g[up], ring_b[up],
+                         ring_r[cur], ring_g[cur], ring_b[cur], w);
+}
+#endif
+
+/* Scale one guest frame into the mapped panel: Catmull-Rom horizontal,
+ * Catmull-Rom vertical, then the mild sharpen/contrast/black-point pass. */
+static void scale_frame(struct panel *panel, struct surface *surface)
+{
+#ifdef __ARM_NEON
+    fast_scale_frame(panel, surface);
+    return;
+#endif
+    uint32_t *inter = surface->intermediate;
+    uint32_t *scaled = surface->scaled;
+    int w = panel->width, h = panel->height;
+
+    for (int y = 0; y < SOURCE_HEIGHT; y++) {
+        const uint32_t *srow = surface->source + (size_t)y * SOURCE_WIDTH;
+        uint32_t *drow = inter + (size_t)y * (size_t)w;
+#ifdef __ARM_NEON
+        scale_horizontal_neon(srow, drow, surface->x_ctaps, w);
+#else
+        for (int x = 0; x < w; x++) {
+            const struct ctap *t = &surface->x_ctaps[x];
+            if (!t->valid) {
+                drow[x] = 0;
+                continue;
+            }
+            int32_t r = 0, g = 0, b = 0;
+            for (int k = 0; k < 4; k++) {
+                uint32_t c = srow[t->idx[k]];
+                int32_t wt = t->w[k];
+                r += (int32_t)((c >> 16) & 255u) * wt;
+                g += (int32_t)((c >> 8) & 255u) * wt;
+                b += (int32_t)(c & 255u) * wt;
+            }
+            drow[x] = ((uint32_t)clamp255((r + 16384) >> 15) << 16) |
+                      ((uint32_t)clamp255((g + 16384) >> 15) << 8) |
+                      (uint32_t)clamp255((b + 16384) >> 15);
+        }
+#endif
+    }
+
+    for (int y = 0; y < h; y++) {
+        const struct ctap *t = &surface->y_ctaps[y];
+        uint32_t *out = scaled + (size_t)y * (size_t)w;
+        if (!t->valid) {
+            memset(out, 0, (size_t)w * 4u);
+            continue;
+        }
+        const uint32_t *r0 = inter + (size_t)t->idx[0] * (size_t)w;
+        const uint32_t *r1 = inter + (size_t)t->idx[1] * (size_t)w;
+        const uint32_t *r2 = inter + (size_t)t->idx[2] * (size_t)w;
+        const uint32_t *r3 = inter + (size_t)t->idx[3] * (size_t)w;
+#ifdef __ARM_NEON
+        scale_vertical_neon(r0, r1, r2, r3, out, w, t->w);
+#else
+        for (int x = 0; x < w; x++) {
+            uint32_t p[4] = { r0[x], r1[x], r2[x], r3[x] };
+            int32_t cr = 0, cg = 0, cb = 0;
+            for (int k = 0; k < 4; k++) {
+                cr += (int32_t)((p[k] >> 16) & 255u) * t->w[k];
+                cg += (int32_t)((p[k] >> 8) & 255u) * t->w[k];
+                cb += (int32_t)(p[k] & 255u) * t->w[k];
+            }
+            out[x] = ((uint32_t)clamp255((cr + 16384) >> 15) << 16) |
+                     ((uint32_t)clamp255((cg + 16384) >> 15) << 8) |
+                     (uint32_t)clamp255((cb + 16384) >> 15);
+        }
+#endif
+    }
+
+    scale_postprocess(panel, surface);
 }
 
 /* Open and map the panel. Only 32-bit XRGB8888 is accepted because that is
@@ -748,10 +1391,25 @@ static void panel_present(struct panel *panel)
         logline("panel: pan failed: %s", strerror(errno));
 }
 
-/* Present a fully composed XRGB surface.  The GPU path is used when it is
- * available; otherwise this is exactly the old CPU scaler plus fbdev pan. */
+static void present_native_240p(struct panel *panel, struct surface *surface);
+
+/* Present a fully composed XRGB surface (the last guest frame restored when
+ * the Quick Menu closes). It follows the same upscaling mode as live frames. */
 static void panel_present_surface(struct panel *panel, struct surface *surface)
 {
+    if (!g_guest_upscale) {
+        if (panel->gpu &&
+            iridium_gpu_present_xrgb_native(panel->gpu, surface->source,
+                                            SOURCE_WIDTH, SOURCE_HEIGHT) == 0)
+            return;
+        if (panel->gpu) {
+            logline("gpu: native present failed; reverting to CPU native presenter");
+            iridium_gpu_close(panel->gpu);
+            panel->gpu = NULL;
+        }
+        present_native_240p(panel, surface);
+        return;
+    }
     if (panel->gpu &&
         iridium_gpu_present_xrgb(panel->gpu, surface->source,
                                  SOURCE_WIDTH, SOURCE_HEIGHT) == 0)
@@ -764,6 +1422,42 @@ static void panel_present_surface(struct panel *panel, struct surface *surface)
     scale_frame(panel, surface);
     panel_present(panel);
 }
+
+/* Present the guest's 320x240 XRGB frame at its native size, centred on the
+ * panel, with black borders. No interpolation and no scaler work. */
+static void present_native_240p(struct panel *panel, struct surface *surface)
+{
+    int x0 = (panel->width - SOURCE_WIDTH) / 2;
+    int y0 = (panel->height - SOURCE_HEIGHT) / 2;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    int copy_w = panel->width < SOURCE_WIDTH ? panel->width : SOURCE_WIDTH;
+    int copy_h = panel->height < SOURCE_HEIGHT ? panel->height : SOURCE_HEIGHT;
+    memset(panel->pixels, 0, (size_t)panel->stride * (size_t)panel->height);
+    for (int y = 0; y < copy_h; y++) {
+        uint32_t *dst = (uint32_t *)((uint8_t *)panel->pixels +
+                                     (size_t)(y0 + y) * (size_t)panel->stride) + x0;
+        memcpy(dst, surface->source + y * SOURCE_WIDTH, (size_t)copy_w * 4u);
+    }
+    panel_present(panel);
+}
+
+/* Panel path diagnostics (written to PANEL_STATE_PATH by the main loop).
+ * frames_read counts FRAME_MAGIC messages drained from the runner; a frame
+ * that is neither queued to the presenter nor presented directly is dropped
+ * (drop names the first reason). queued_seq/done_seq and busy show whether
+ * the presenter worker is keeping up; dark/lit/level show the backlight
+ * handshake that can discard frames. */
+static long long now_ms(void);
+static unsigned long long g_frames_read;
+static unsigned long long g_frames_dropped;
+static const char *g_drop_why = "none";
+static unsigned long long g_frames_presented;
+static long long g_last_presented_ms;
+static long long g_last_frame_ms;
+static unsigned int g_last_seq;
+static unsigned int g_frame_hash;
+static unsigned int g_presented_frame_hash;
 
 static uint64_t panel_clock_ns(clockid_t id)
 {
@@ -785,20 +1479,40 @@ static void panel_present_guest(struct panel *panel, struct surface *surface,
     uint64_t cpu0 = panel_clock_ns(CLOCK_PROCESS_CPUTIME_ID);
     int gpu_used = 0;
 
-    if (panel->gpu &&
-        iridium_gpu_present_565(panel->gpu, rgb,
-                                SOURCE_WIDTH, SOURCE_HEIGHT) == 0) {
+    int gpu_ok = 0;
+    if (panel->gpu) {
+        gpu_ok = g_guest_upscale
+            ? iridium_gpu_present_565(panel->gpu, rgb, SOURCE_WIDTH,
+                                      SOURCE_HEIGHT) == 0
+            : iridium_gpu_present_565_native(panel->gpu, rgb, SOURCE_WIDTH,
+                                             SOURCE_HEIGHT) == 0;
+    }
+    if (gpu_ok) {
         gpu_used = 1;
     } else {
         if (panel->gpu) {
-            logline("gpu: guest present failed; reverting to CPU scaler");
+            logline("gpu: guest present failed; reverting to CPU %s",
+                    g_guest_upscale ? "scaler" : "native presenter");
             iridium_gpu_close(panel->gpu);
             panel->gpu = NULL;
         }
-        scale_frame(panel, surface);
-        panel_present(panel);
+        if (g_guest_upscale) {
+            scale_frame(panel, surface);
+            panel_present(panel);
+        } else {
+            present_native_240p(panel, surface);
+        }
     }
 
+    g_frames_presented++;
+    g_last_presented_ms = now_ms();
+    {
+        unsigned int h = 2166136261u;
+        const unsigned char *pb = (const unsigned char *)rgb;
+        for (size_t i = 0; i < (size_t)SOURCE_WIDTH * SOURCE_HEIGHT * 2u; i++)
+            h = (h ^ pb[i]) * 16777619u;
+        g_presented_frame_hash = h;
+    }
     if (wall0 != 0) {
         uint64_t wall1 = panel_clock_ns(CLOCK_MONOTONIC);
         uint64_t cpu1 = panel_clock_ns(CLOCK_PROCESS_CPUTIME_ID);
@@ -1138,7 +1852,7 @@ static void ui_battery(int x, int y, int pct, char state, uint32_t ink)
     if (pct < 0)
         return;
     int fill = (w - 4) * (pct > 100 ? 100 : pct) / 100;
-    uint32_t colour = (pct <= 15 && state != 'c') ? 0xD93A2Bu
+    uint32_t colour = (pct <= 15 && state != 'c' && state != 'r') ? 0xD93A2Bu
                       : (state == 'c') ? 0x2E9D4Bu : ink;
     ui_fill(x + 2, y + 2, fill, h - 4, colour);
 }
@@ -1167,9 +1881,9 @@ static void panel_present_ui(struct panel *panel)
 
 /* Render a native 480x360 status screen matching Iridium's Light / Dark
  * menu palette, Source Sans 3 typography, title bar, and footer strip. */
-static void splash_render(struct panel *panel, const char *heading,
-                          const char *subtitle, const char *footer,
-                          int progress)
+static void splash_render_ex(struct panel *panel, const char *heading,
+                             const char *subtitle, const char *footer,
+                             int progress, const char *hint)
 {
     presenter_quiesce();
     const struct iridium_palette *pal = iridium_theme_current();
@@ -1222,7 +1936,8 @@ static void splash_render(struct panel *panel, const char *heading,
         ui_fill(bx + bw - 1, by + bh - 1, 1, 1, pal->ground);
         ui_vgrad(bx + 2, by + 2, fill_w, bh - 4, pal->sel_top, pal->sel_bottom);
 
-        const char *hint = "Loading system...";
+        if (!hint || !hint[0])
+            hint = "Loading system...";
         int lw = ui_text_width(&UI_SMALL, hint);
         ui_text(&UI_SMALL, (UI_W - lw) / 2, 244, hint, pal->ink_soft, UI_W - 2 * UI_PAD);
     }
@@ -1239,6 +1954,14 @@ static void splash_render(struct panel *panel, const char *heading,
     }
 
     panel_present_ui(panel);
+}
+
+static void splash_render(struct panel *panel, const char *heading,
+                          const char *subtitle, const char *footer,
+                          int progress)
+{
+    splash_render_ex(panel, heading, subtitle, footer, progress,
+                     "Loading system...");
 }
 
 /* ---- Output HAL: routing, volume and backlight for the guest ----
@@ -1292,6 +2015,7 @@ static void splash_render(struct panel *panel, const char *heading,
 #define FRAMEOUT_EVENT_BACKLIGHT 3   /* value: 0 = dark, 1-32 = brightness */
 #define FRAMEOUT_EVENT_RADIO 4       /* value: the radio menu page (0 top, 1 Bluetooth, 2 Wi-Fi) */
 #define FRAMEOUT_EVENT_AUDIO_RATE 5  /* value: I2S sample rate in Hz */
+#define FRAMEOUT_EVENT_GAME 6        /* value: 0; the guest asked Iridium to install the requested games */
 
 /* ---- Radio menu ----
  *
@@ -1309,9 +2033,21 @@ static struct {
     struct iridium_overlay_chord chord;
 } radio;
 
+/* The Game Installer extension asks the front end to stop the guest, run
+ * iridium-games --process, then start the guest again. */
+static struct {
+    int requested;
+} game;
+
 /* A rising backlight change must stay unchanged this long before it is
  * applied, so a firmware control loop cannot strobe the panel. */
 #define BL_ON_SETTLE_MS 250
+/* A guest brightness change must stay this long before it is saved as the
+ * owner's brightness setting. Covers a wake's fade-in steps and a slider drag. */
+#define BL_SETTLE_MS 700
+/* A fresh guest can fade its own boot screen in steps. Nothing counts as the
+ * boot baseline or a user change until the guest has been lit this long. */
+#define BL_SESSION_BOOT_MS 5000
 
 static struct {
     int held;                /* the guest's hold switch is on (toggled by Power) */
@@ -1327,7 +2063,13 @@ static struct {
     unsigned bl_pending;     /* a rising level waiting to settle, 0 if none */
     long long bl_since_ms;   /* when that level arrived */
     int guest_lit;           /* the guest has asked for a lit panel once */
-} hal = { 0, 0, 0, 32, 0, 0, 1, 0, 1, 0, 0, 0, 0 };
+    long long bl_lit_ms;     /* when the guest first lit this session */
+    unsigned bl_base;        /* first settled guest level of the session (boot default) */
+    unsigned bl_cand;        /* a changed guest level waiting to settle, 0 if none */
+    long long bl_cand_ms;    /* when the candidate arrived */
+    int bl_session;          /* the boot level of this session has been recorded */
+    int bl_user_set;         /* the guest's slider was changed this session */
+} hal = { 0, 0, 0, 32, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
 /* The ALSA PCM the sink plays to now (audio_route_apply keeps it current).
  * A BlueALSA route plays through a separate PCM, so the guest's volume has to
@@ -1368,12 +2110,19 @@ static int hal_on_headphones(void)
 /* Write a backlight level (0 = off, 1-32) to the panel. */
 static void backlight_write(unsigned level)
 {
+    static unsigned shown = ~0u;
     int fd = open(BACKLIGHT_PATH, O_WRONLY | O_CLOEXEC);
     if (fd >= 0) {
         char text[8];
-        /* The guest owns the panel while it runs: write its level as-is.
-         * The host Brightness setting only scales the host UI menus. */
+        /* The owner's Brightness setting scales the guest's level too, so
+         * every screen - Iridium menus and the guest's own - follows it. */
+        unsigned asked = level;
+        level = brightness_guest(level);
         if (level > 32) level = 32;
+        if (level != shown) {
+            shown = level;
+            logline("backlight: guest asked %u, panel %u", asked, level);
+        }
         int n = snprintf(text, sizeof(text), "%u\n", level);
         if (write(fd, text, (size_t)n) != n)
             logline("backlight: write failed: %s", strerror(errno));
@@ -1589,6 +2338,33 @@ static void hal_poll(struct runtime *runtime)
             backlight_write(level);
         }
     }
+    /* A guest starts each session at its own default brightness. Remember
+     * that settled level as the baseline, and save only a later settled
+     * change: that is the owner moving the guest's Brightness slider. It is
+     * kept in /data/iridium/brightness, so it survives the guest not running
+     * and every guest or host reboot. */
+    if (!hal.bl_session && hal.guest_lit && hal.guest_level > hal.bl_base)
+        hal.bl_base = hal.guest_level;   /* boot asks full, then may dim */
+    if (!hal.bl_session && hal.guest_lit && !hal.dark &&
+        hal.bl_base > 0 && now_ms() - hal.bl_lit_ms >= BL_SESSION_BOOT_MS)
+        hal.bl_session = 1;
+    if (hal.bl_cand && now_ms() - hal.bl_cand_ms >= BL_SETTLE_MS) {
+        unsigned lvl = hal.bl_cand;
+        hal.bl_cand = 0;
+        /* Only a change soon after the owner's own key or wheel input is a
+         * slider move; the guest's idle dim and screen-off also send levels
+         * (3, 0) with no input, and must never be saved as the setting. */
+        int owner_input = runtime->last_input_ms &&
+                          now_ms() - runtime->last_input_ms <= 4000;
+        if (hal.bl_session && lvl && owner_input &&
+            (lvl != hal.bl_base || hal.bl_user_set)) {
+            if (brightness_set((int)lvl) == 0) {
+                hal.bl_user_set = 1;
+                logline("backlight: saved brightness %u from the guest", lvl);
+                backlight_write(lvl);
+            }
+        }
+    }
     /* The wake window a press opened has ended. If the guest has meanwhile
      * asked for the light to be off, honour it now; if the guest is still
      * lit, leave the panel to the guest - its own screen timeout is what
@@ -1698,6 +2474,17 @@ static void hal_event(uint16_t kind, uint32_t value)
     } else if (kind == FRAMEOUT_EVENT_AUDIO_RATE) {
         if (value >= 8000u && value <= 96000u)
             guest_audio_rate = value;
+    } else if (kind == FRAMEOUT_EVENT_GAME) {
+        static int warned;
+        if (!iridium_overlay_allowed(hal.held)) {
+            if (!warned) {
+                logline("games: ignored a request while hold is on");
+                warned = 1;
+            }
+        } else {
+            warned = 0;
+            game.requested = 1;
+        }
     } else if (kind == FRAMEOUT_EVENT_RADIO) {
         static int warned;
         if (!radio.pid) {
@@ -1731,7 +2518,10 @@ static void hal_event(uint16_t kind, uint32_t value)
          * settle step below refuses every rising level and a screen could
          * never come back after its first sleep - and the guest owns the
          * light again, so any wake window still open ends here. */
+        int was_lit = hal.guest_lit;
         if (level > 0) {
+            if (!was_lit)
+                hal.bl_lit_ms = now_ms();
             hal.guest_lit = 1;
             hal.dark = 0;
             hal.wake_until_ms = 0;
@@ -1761,6 +2551,7 @@ static void hal_event(uint16_t kind, uint32_t value)
          * applied if no newer change replaced it. */
         if (level == 0 || hal.dark) {
             hal.bl_pending = 0;
+            hal.bl_cand = 0;
             hal.guest_level = level;
             if (!hal.dark) {
                 backlight_write(0);
@@ -1772,6 +2563,12 @@ static void hal_event(uint16_t kind, uint32_t value)
                 hal.dark = 1;
             }
             return;
+        }
+        /* A changed level on a lit screen after boot is the guest's
+         * Brightness slider moving; hal_poll() saves it once it settles. */
+        if (hal.bl_session && was_lit && level > 0 && level != hal.guest_level) {
+            hal.bl_cand = level;
+            hal.bl_cand_ms = now_ms();
         }
         if (level == hal.guest_level && !hal.bl_pending)
             return;
@@ -1900,6 +2697,63 @@ static int hal_screen_wake_key(void)
     return hal.held;
 }
 
+/* Write the presenter path's live state for tests and logs. The handshake is:
+ * main loop drains a guest frame -> queues it to the presenter worker (or
+ * presents directly) -> worker presents; hal.dark gates the queue. A stale
+ * panel with alive guest shows either done_seq behind queued_seq/busy, or a
+ * growing drop count (drop=dark/radio/hidden), or no frames_read growth. */
+#define PANEL_STATE_PATH "/run/podium/panel-state"
+static void panel_state_write(struct panel *panel, struct runtime *rt)
+{
+    static int prev_dark = -1, prev_lit = -1, prev_held = -1, prev_off = -1, prev_active = -1;
+    static const char *prev_drop = "";
+    unsigned long long q = 0, d = 0;
+    int busy = 0, active = g_pres.active;
+    long long now = now_ms();
+    int off = guest_screen_off();
+    unsigned int fb_hash = 0;
+    if (panel->pixels) {
+        const unsigned int *pp = panel->pixels;
+        unsigned int h = 2166136261u;
+        for (size_t i = 0; i < (size_t)panel->width * (size_t)panel->height; i++)
+            h = (h ^ (pp[i] & 0xffffffu)) * 16777619u;
+        fb_hash = h;
+    }
+
+    if (active) {
+        pthread_mutex_lock(&g_pres.lock);
+        q = g_pres.queued_seq; d = g_pres.done_seq; busy = g_pres.busy;
+        pthread_mutex_unlock(&g_pres.lock);
+    }
+    char buf[720];
+    int n = snprintf(buf, sizeof buf,
+        "frames_read=%llu presented=%llu dropped=%llu drop=%s queued=%llu done=%llu busy=%d active=%d dark=%d lit=%d level=%u held=%d guest_off=%d radio=%d frame_age_ms=%lld present_age_ms=%lld input_age_ms=%lld frame_seen=%d seq=%u frame_hash=%08x presented_hash=%08x fb_hash=%08x upscale=%d\n",
+        g_frames_read, g_frames_presented, g_frames_dropped, g_drop_why, q, d, busy, active,
+        hal.dark, hal.guest_lit, hal.guest_level, hal.held, off, radio.pid > 0 ? 1 : 0,
+        rt->last_frame_ms ? now - rt->last_frame_ms : -1,
+        g_last_presented_ms ? now - g_last_presented_ms : -1,
+        rt->last_input_ms ? now - rt->last_input_ms : -1, rt->frame_seen,
+        g_last_seq, g_frame_hash, g_presented_frame_hash, fb_hash,
+        g_guest_upscale);
+    if (n > 0) {
+        int fd = open(PANEL_STATE_PATH ".tmp", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        if (fd >= 0) {
+            ssize_t w = write(fd, buf, (size_t)n);
+            (void)w;
+            close(fd);
+            rename(PANEL_STATE_PATH ".tmp", PANEL_STATE_PATH);
+        }
+    }
+    if (hal.dark != prev_dark || hal.guest_lit != prev_lit || hal.held != prev_held ||
+        off != prev_off || active != prev_active || strcmp(g_drop_why, prev_drop) != 0) {
+        prev_dark = hal.dark; prev_lit = hal.guest_lit; prev_held = hal.held;
+        prev_off = off; prev_active = active; prev_drop = g_drop_why;
+        logline("panel: dark=%d lit=%d level=%u held=%d guest_off=%d active=%d read=%llu presented=%llu dropped=%llu drop=%s q=%llu d=%llu busy=%d",
+                hal.dark, hal.guest_lit, hal.guest_level, hal.held, off, active,
+                g_frames_read, g_frames_presented, g_frames_dropped, g_drop_why, q, d, busy);
+    }
+}
+
 /* ---- Leaving a guest ----
  *
  * Holding Menu for LEAVE_HOLD_MS leaves the running system and returns to
@@ -1911,8 +2765,13 @@ static int hal_screen_wake_key(void)
  * changes. A hold is used because a tap must stay instant for navigation.
  */
 #define LEAVE_HOLD_MS 1500
+/* Menu + Select together for this long stops the guest and asks the conduit
+ * for the vPod setup page (storage and software), instead of the selector. */
+#define SETUP_HOLD_MS 12000
+#define SETUP_REQUEST "/run/podium/setup-request"
 
 static long long menu_down_ms;   /* when Menu went down, 0 when it is up */
+static long long setup_down_ms;  /* when Menu and Select were both down, 0 if not */
 static int wheel_pad_compass = IWP_COMPASS_NONE;
 /* One leave per press. A key that autorepeats, or a device that reports a
  * press and never its release, otherwise re-arms the hold every time it
@@ -1974,69 +2833,11 @@ static int vol_wheel_inverted(void)
  * confirmation before runner shutdown/hibernation begins, and triggers exit. */
 static void leave_poll(const struct inputs *inputs, struct panel *panel)
 {
-    static int hw_init;
-    static int prev_hw;
-    int hw_valid = 0;
-    int hw_down = 0;
-
-    for (int i = 0; i < inputs->count; i++) {
-        unsigned long keys[KEY_MAX / (8 * sizeof(long)) + 1];
-        if (inputs->fd[i] < 0)
-            continue;
-        memset(keys, 0, sizeof(keys));
-        if (ioctl(inputs->fd[i], EVIOCGKEY(sizeof(keys)), keys) >= 0) {
-            hw_valid = 1;
-            const unsigned codes[3] = { KEY_BACK, KEY_MENU, KEY_ESC };
-            for (int c = 0; c < 3; c++) {
-                unsigned k = codes[c];
-                if ((keys[k / (8 * sizeof(long))] >> (k % (8 * sizeof(long)))) & 1UL)
-                    hw_down = 1;
-            }
-        }
-    }
-    if (hw_valid) {
-        if (!hw_init) {
-            hw_init = 1;
-            prev_hw = hw_down;
-        } else if (hal.held) {
-            /* Menu is the guest's key while its padlock is up. Cancel any
-             * leave timer that was running before the lock, and only arm a
-             * fresh gesture after Menu is released. */
-            menu_down_ms = 0;
-            leave_armed = !hw_down;
-            prev_hw = hw_down;
-        } else {
-            if (hw_down && !prev_hw && menu_down_ms == 0 && leave_armed &&
-                !wheel_touch)
-                menu_down_ms = now_ms();
-            else if (!hw_down && menu_down_ms)
-                menu_down_ms = 0;   /* the hardware state is the authority */
-            if (!hw_down)
-                leave_armed = 1;
-            prev_hw = hw_down;
-        }
-    }
-
-    /* A static North touch can happen when pressing Menu cleanly without
-     * turning the wheel; only cancel leave_poll on non-North ring touch. */
-    if (wheel_touch && menu_down_ms && wheel_pad_compass != IWP_COMPASS_N) {
-        menu_down_ms = 0;
-        leave_armed = 0;
-    }
-    if (menu_down_ms && !hal.held &&
-        now_ms() - menu_down_ms >= LEAVE_HOLD_MS) {
-        menu_down_ms = 0;
-        leave_armed = 0;
-        logline("leave: Menu held %d ms; returning to the selector", LEAVE_HOLD_MS);
-        click();
-        hal.dark = 0;
-        hal.bl_pending = 0;
-        backlight_write(32);
-        if (panel)
-            splash_render(panel, "Returning to Iridium",
-                          "Saving settings and state...", g_os_name, -1);
-        stop_requested = 1;
-    }
+    /* Menu/Back holds belong to the guest. The host no longer intercepts a
+     * Menu hold to leave the guest or a Menu+Select hold to open setup: the
+     * guest sees every press and release, including its own hold gestures. */
+    (void)inputs;
+    (void)panel;
 }
 
 /* 1 while the panel is dark: frames are drained but not drawn. */
@@ -2104,13 +2905,15 @@ static void inputs_open(struct inputs *inputs)
  * and the status screen keep working. Only keys that ask the UI to redraw
  * are stamped, so the wedge guard can tell a guest that answered a press
  * from one that ignored it; key releases and lock-state bytes draw nothing. */
+static int g_key_synthetic;   /* a keep-awake nudge, not a person's key */
+
 static void runner_key(struct runtime *runtime, char key)
 {
     if (runtime->in_fd < 0)
         return;
     if (write(runtime->in_fd, &key, 1) != 1)
         logline("input: guest pipe write failed: %s", strerror(errno));
-    else if (wedge_key_expects_frame((unsigned char)key))
+    else if (!g_key_synthetic && wedge_key_expects_frame((unsigned char)key))
         runtime->last_input_ms = now_ms();
 }
 
@@ -2143,16 +2946,57 @@ static long long wheel_pad_live_ms;
 
 /* Open the pad source. IRIDIUM_WHEEL_PADS=0 disables it (a test or a board
  * whose controller answers differently); IRIDIUM_WHEEL_I2C names another bus. */
+/* The wheel controller sits at I2C address 0x51, but the Linux bus number is
+ * not fixed across the Y2 kernels: the current image binds apt32f-wheel at
+ * 1-0051 (i2c-1), while older images had it on i2c-0. Find the bus that owns
+ * the apt32f-wheel device instead of assuming one; the environment override
+ * still wins and the old bus stays as the fallback. */
+static void wheel_pad_bus_path(char *path, size_t len)
+{
+    const char *env = getenv("IRIDIUM_WHEEL_I2C");
+
+    if (env && *env) {
+        snprintf(path, len, "%s", env);
+        return;
+    }
+    DIR *d = opendir("/sys/bus/i2c/devices");
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (de->d_name[0] < '0' || de->d_name[0] > '9' || !strchr(de->d_name, '-'))
+                continue;
+            char f[256], name[64];
+            snprintf(f, sizeof f, "/sys/bus/i2c/devices/%s/name", de->d_name);
+            FILE *fp = fopen(f, "r");
+            if (!fp) continue;
+            if (fgets(name, sizeof name, fp) && !strncmp(name, "apt32f-wheel", 12)) {
+                fclose(fp);
+                snprintf(path, len, "/dev/i2c-%ld", strtol(de->d_name, NULL, 10));
+                closedir(d);
+                return;
+            }
+            fclose(fp);
+        }
+        closedir(d);
+    }
+    snprintf(path, len, "/dev/i2c-1");
+}
+
 static void wheel_pad_start(void)
 {
     const char *off = getenv("IRIDIUM_WHEEL_PADS");
-    const char *path = getenv("IRIDIUM_WHEEL_I2C");
+    char path[64];
 
     if (off && (!*off || !atoi(off)))
         return;
-    wheel_pad_on = iwp_open(&wheel_pad, path && *path ? path : "/dev/i2c-0");
+    wheel_pad_bus_path(path, sizeof path);
+    wheel_pad_on = iwp_open(&wheel_pad, path);
+    if (!wheel_pad_on && !getenv("IRIDIUM_WHEEL_I2C")) {
+        wheel_pad_on = iwp_open(&wheel_pad, "/dev/i2c-0");
+        if (wheel_pad_on) snprintf(path, sizeof path, "/dev/i2c-0");
+    }
     iwp_prepare(&wheel_follow);
-    logline("wheel: pad source %s%s", wheel_pad_on ? "open" : "unavailable",
+    logline("wheel: pad source %s (%s)%s", wheel_pad_on ? "open" : "unavailable", path,
             wheel_pad_on ? " (the step keys carry it until frames arrive)" :
                            " (the step keys carry the wheel)");
 }
@@ -2298,6 +3142,22 @@ static void wheel_pad_poll(struct runtime *runtime)
  * Wheel: up/anticlockwise is 'q', down/clockwise is 'e'.
  * Buttons: select 'C', menu 'M', left 'B', right 'F', play 'P'; the lower-case
  * byte is the release the runtime expects before the next press. */
+/* Act on a completed overlay gesture: release keys already sent to the guest,
+ * then open the Quick Menu or toggle upscaling. */
+static void overlay_chord_action(struct runtime *runtime, int action)
+{
+    if (action == IRIDIUM_OVERLAY_UPSCALE) {
+        runner_key(runtime, 'b');
+        runner_key(runtime, 'f');
+        runner_key(runtime, 'p');
+        upscale_toggle();
+    } else if (action == IRIDIUM_OVERLAY_MENU) {
+        runner_key(runtime, 'b');
+        runner_key(runtime, 'f');
+        radio.requested = 1;
+    }
+}
+
 static void handle_event(struct runtime *runtime, const struct input_event *event)
 {
     if (event->type == EV_SW && event->code == SW_HEADPHONE_INSERT) {
@@ -2311,18 +3171,22 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     /* The radio menu reads the keys itself while it is open. */
     if (radio.pid > 0)
         return;
-    /* Left and Right together open the radio menu. Both presses already went
-     * to the guest, so it gets their releases now and nothing more. */
-    if (event->code == KEY_LEFT || event->code == KEY_RIGHT) {
-        if (iridium_overlay_chord_event(hal.held, event->code == KEY_LEFT,
-                                        event->code == KEY_RIGHT, event->value,
-                                        &radio.chord.left_down,
-                                        &radio.chord.right_down)) {
-            runner_key(runtime, 'b');
-            runner_key(runtime, 'f');
-            radio.requested = 1;
+    /* Left+Right opens the Quick Menu; adding Play/Pause toggles guest
+     * upscaling. Keys already sent to the guest get their releases when the
+     * gesture resolves, and keys inside a pending chord are swallowed. */
+    if (event->code == KEY_LEFT || event->code == KEY_RIGHT ||
+        event->code == KEY_PLAYPAUSE) {
+        int action = iridium_overlay_chord_event(
+            hal.held, event->code == KEY_LEFT, event->code == KEY_RIGHT,
+            event->code == KEY_PLAYPAUSE, event->value, now_ms(),
+            &radio.chord);
+        if (action != IRIDIUM_OVERLAY_NONE) {
+            overlay_chord_action(runtime, action);
             return;
         }
+        /* Do not swallow a pending chord: Left, Right and Play/Pause go to
+         * the guest at once. If the chord completes, overlay_chord_action()
+         * releases the keys the guest already saw before opening the menu. */
     }
 
     /* PODIUM_KEY_TRACE=1 logs every key this program receives. Off by
@@ -2437,17 +3301,18 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
           event->code != KEY_PAGEUP && event->code != KEY_PAGEDOWN)))
         click();
 
-    /* Hardware volume buttons act as click-wheel steps in vPod mode so users
-     * can adjust guest volume from the Now Playing screen or scroll menus.
-     * Default polarity: Vol+ -> clockwise ('e', volume up / list down) and
-     * Vol- -> anticlockwise ('q', volume down / list up); vol-invert swaps. */
+    /* Hardware volume buttons are the iPod inline remote's volume keys: send
+     * them to the guest as Mikey remote events so they work on every screen,
+     * not only on Now Playing. V/v = vol+ press/release, N/n = vol- press/
+     * release. vol-invert still swaps the two buttons. */
     if (event->code == KEY_VOLUMEUP || event->code == KEY_VOLUMEDOWN) {
-        if (event->value == 0)
-            return;
         int up = (event->code == KEY_VOLUMEUP);
         if (vol_wheel_inverted())
             up = !up;
-        runner_key(runtime, up ? 'e' : 'q');
+        if (event->value == 1)
+            runner_key(runtime, up ? 'V' : 'N');
+        else if (event->value == 0)
+            runner_key(runtime, up ? 'v' : 'n');
         return;
     }
 
@@ -2562,6 +3427,8 @@ static int test_keys_open(void)
 
 static void test_keys_poll(struct runtime *runtime)
 {
+    static char frame;
+    static int frame_need;
     int fd = test_keys_open();
     char buf[64];
     ssize_t n;
@@ -2569,9 +3436,40 @@ static void test_keys_poll(struct runtime *runtime)
     if (fd < 0)
         return;
     while ((n = read(fd, buf, sizeof(buf))) > 0)
-        for (ssize_t i = 0; i < n; i++)
-            if (buf[i] == '\n' || (strchr("MBPFCmbpfcqeLU", buf[i]) && buf[i]))
-                runner_key(runtime, buf[i]);
+        for (ssize_t i = 0; i < n; i++) {
+            char c = buf[i];
+            /* Touch and control frames must reach the runner as raw bytes.
+             * Consuming them here dropped '@xx' touches and '&' lifts, so a
+             * light finger produced no packet at all. */
+            if (frame) {
+                int hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                          (c >= 'A' && c <= 'F');
+                if (frame == '@' && !hex) {
+                    frame = 0;
+                    frame_need = 0;
+                } else {
+                    runner_write(runtime, &c, 1);
+                    if (--frame_need <= 0) frame = 0;
+                    continue;
+                }
+            }
+            if (c == '@' || c == '~' || c == '%') {
+                runner_write(runtime, &c, 1);
+                frame = c;
+                frame_need = c == '@' ? 2 : c == '%' ? 4 : 1;
+                continue;
+            }
+            if (c == '&') {
+                runner_write(runtime, &c, 1);
+                continue;
+            }
+            /* The documented Center press/release pair is "C" then "c";
+             * '\n' and NUL are the same press and release. NUL must pass:
+             * a press without its release leaves Select held in the guest. */
+            char k = c == 'C' ? '\n' : c == 'c' ? 0 : c;
+            if (k == '\n' || k == 0 || (strchr("MBPFCmbpfcqeLU", k) && k))
+                runner_key(runtime, k);
+        }
 }
 
 /* Close every input node. */
@@ -2596,9 +3494,13 @@ static void inputs_close(struct inputs *inputs)
 static int platform_battery(int *percent, char *state)
 {
     char text[4096];
-    int fd = open(POWER_STATE_PATH, O_RDONLY | O_CLOEXEC);
+    const char *path = getenv("PODIUM_POWER_JSON");
+    int fd;
     ssize_t n;
 
+    if (!path || !*path)
+        path = POWER_STATE_PATH;
+    fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return -1;
     n = read(fd, text, sizeof(text) - 1);
@@ -2616,16 +3518,10 @@ static int platform_battery(int *percent, char *state)
     *state = 'u';
     if (strstr(battery, "\"full_latched\":true") || strstr(battery, "\"status\":\"Full\""))
         *state = 'f';
-    else if (strstr(battery, "\"charging\":true")) {
+    else if (strstr(battery, "\"charging\":true") || strstr(battery, "\"status\":\"Charging\""))
         *state = 'c';
-        /* The platform gauge can report Charging at 100 % before it latches
-         * full. A real iPod shows "Charged" once the cell is full, so the
-         * guest must see full power too, or it charges forever. The gauge
-         * reports whole percent, so 99 is the first reading at or above the
-         * owner's 99.1 % threshold. */
-        if (*percent >= 99)
-            *state = 'f';
-    }
+    else if (strstr(battery, "\"status\":\"Not charging\""))
+        *state = 'r';
     return 0;
 }
 
@@ -2668,8 +3564,14 @@ static int keep_awake_force_present(void)
 }
 static void keep_awake_key(char ch)
 {
-    if (g_keep_awake_rt)
+    if (g_keep_awake_rt) {
+        /* The nudge must not look like a person's key to the wedge guard:
+         * otherwise it resets the "key drew nothing" timer every period and
+         * a frozen guest is never restarted. */
+        g_key_synthetic = 1;
         runner_key(g_keep_awake_rt, ch);
+        g_key_synthetic = 0;
+    }
 }
 static void keep_awake_poll(struct runtime *runtime, char power_state, long *next)
 {
@@ -2681,8 +3583,8 @@ static void keep_awake_poll(struct runtime *runtime, char power_state, long *nex
 }
 
 /* Forward the Y2 battery state as the guest's power message: '%', three digits
- * of charge, and u (no external power), c (charging) or f (powered, not
- * charging). Missing sysfs entries are ignored. */
+ * of charge, and u (no external power), c (charging), f (full) or r (external
+ * power, not charging). Missing sysfs entries are ignored. */
 static void battery_poll(struct runtime *runtime, int *last_percent,
                          char *last_state, time_t *next)
 {
@@ -2736,6 +3638,8 @@ static void battery_poll(struct runtime *runtime, int *last_percent,
                     state = 'c';
                 else if (strncmp(buf, "Full", 4) == 0)
                     state = 'f';
+                else if (strncmp(buf, "Not charging", 12) == 0)
+                    state = 'r';
             }
         }
         break;
@@ -2852,6 +3756,9 @@ static int fifo_message(struct panel *panel, struct surface *surface,
         logline("frame: unknown message %08x", magic);
         return -1;
     }
+    g_frames_read++;
+    g_last_frame_ms = now_ms();
+    memcpy(&g_last_seq, header + 8, 4);
     /* Any 4:3 frame 240-360 lines tall is a guest frame, as on hardware
      * (packages take a 240p-360p splash and scale it): it is scaled to the
      * panel here. Requiring exactly 480x360 ignored a live guest's screen, so
@@ -2860,6 +3767,7 @@ static int fifo_message(struct panel *panel, struct surface *surface,
      * appearing over the firmware. */
     if (width < 240 || height < 240 || width > SOURCE_WIDTH || height > SOURCE_HEIGHT ||
         (unsigned)width * 3 != (unsigned)height * 4) {
+        g_frames_dropped++; g_drop_why = "geometry";
         if (!reported_geometry) {
             logline("frame: unsupported %ux%u (want 4:3, 240-360p, up to %dx%d)",
                     width, height, SOURCE_WIDTH, SOURCE_HEIGHT);
@@ -2894,6 +3802,13 @@ static int fifo_message(struct panel *panel, struct surface *surface,
                 rgb[(size_t)y * SOURCE_WIDTH + x] = row[x * width / SOURCE_WIDTH];
         }
     }
+    {
+        unsigned int h = 2166136261u;
+        const unsigned char *pb = (const unsigned char *)rgb;
+        for (size_t i = 0; i < (size_t)SOURCE_WIDTH * SOURCE_HEIGHT * 2u; i++)
+            h = (h ^ pb[i]) * 16777619u;
+        g_frame_hash = h;
+    }
     runtime->frame_seen = 1;
     runtime->keep_last_frame = 0;
     runtime->last_frame_ms = now_ms();
@@ -2916,6 +3831,7 @@ static int fifo_message(struct panel *panel, struct surface *surface,
                     time(NULL) - runtime->first_frame_at >= BOOT_DARK_GRACE_S;
         runtime->visible_frames = content ? runtime->visible_frames + 1 : 0;
         if (runtime->visible_frames < BOOT_VISIBLE_FRAMES && !grace) {
+            g_frames_dropped++; g_drop_why = "hidden";
             if (!runtime->blank_logged) {
                 logline("frame: guest frame has no content yet (%zu lit pixels); keeping the boot screen",
                         lit);
@@ -2924,12 +3840,15 @@ static int fifo_message(struct panel *panel, struct surface *surface,
             return 1;
         }
     }
-    if (hal_panel_dark())       /* the backlight is off: skip the scaling work */
+    if (hal_panel_dark()) {     /* the backlight is off: skip the scaling work */
+        g_frames_dropped++; g_drop_why = "dark";
         return 1;
+    }
     /* Accepted for the panel: the branches below either present it now or
      * hand it to the presenter/radio, so the boot screen is done. */
     runtime->visible_seen = 1;
     if (radio.pid > 0) {        /* the menu owns the panel; keep latest source for restore on close */
+        g_frames_dropped++; g_drop_why = "radio";
         expand_565_to_xrgb(surface->source, rgb, SOURCE_WIDTH * SOURCE_HEIGHT);
         return 1;
     }
@@ -3668,6 +4587,18 @@ static int release_drive_share(void)
 /* Start the guest runtime with a pipe on stdin and its stdout feeding the
  * audio sink (or discarded when there is none). The runtime's stderr goes to
  * its own log so its status lines stay inspectable. */
+/* Reset the brightness-session state when a guest starts or restarts. */
+static void hal_guest_session_start(void)
+{
+    hal.bl_session = 0;
+    hal.bl_user_set = 0;
+    hal.bl_base = 0;
+    hal.bl_cand = 0;
+    hal.bl_pending = 0;
+    hal.guest_lit = 0;
+    hal.guest_level = 0;
+}
+
 static int runner_start(struct runtime *runtime)
 {
     int pipefd[2];
@@ -4023,6 +4954,7 @@ static int runner_start(struct runtime *runtime)
     runtime->pid = pid;
     runtime->in_fd = pipefd[1];
     runtime->started = 1;
+    hal_guest_session_start();
     activity_lease_take();
     runner_key(runtime, hal_hold_reset());  /* a resumed guest may have saved hold on */
     logline("runner: started pid %d", (int)pid);
@@ -4087,6 +5019,11 @@ static int runner_exit_early(struct runtime *runtime)
 #define WEDGE_PERIOD_S 2
 #define WEDGE_TREND_CPU 80          /* per cent of one core over the period */
 #define WEDGE_IDLE_S 10
+/* The USB bridge appends one line per host SCSI command to this log. A fresh
+ * mtime means the host is actively syncing, so a busy guest that has not drawn
+ * is serving the transfer, not wedged. */
+#define USB_BRIDGE_LOG "/data/podium/logs/usb-bridge.log"
+#define USB_BRIDGE_FRESH_S 20
 #define WEDGE_SAMPLES 3
 #define WEDGE_STATUS_STALE_S 6      /* three status periods without a write */
 #define WEDGE_INPUT_SILENT_S 20     /* a press this long unanswered is a stall */
@@ -4095,6 +5032,13 @@ static int runner_exit_early(struct runtime *runtime)
  * PODIUM_WEDGE_INPUT_SILENT_S=<seconds>. A run sets it low to prove the
  * restart-and-recover path without waiting for a real wedge; production
  * leaves it unset and gets WEDGE_INPUT_SILENT_S. */
+static int usb_bridge_active(time_t now)
+{
+    struct stat st;
+    return stat(USB_BRIDGE_LOG, &st) == 0 &&
+           wedge_usb_active(st.st_mtime, now, USB_BRIDGE_FRESH_S);
+}
+
 static int wedge_silent_s(void)
 {
     static int cached;
@@ -4338,6 +5282,137 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
     }
 }
 
+/* Run iridium-games --process after the guest stopped and draw its progress
+ * on the panel. Returns 1 when the installer exited successfully; otherwise
+ * fills err with the last error line. */
+static int run_game_installer(struct panel *panel, char *err, size_t err_sz)
+{
+    static const char *const tool = "/usr/bin/iridium-games";
+    int fds[2], status = 0;
+    char line[256], chunk[256], msg[96] = "Preparing";
+    char last_err[160] = "", shown[96] = "";
+    size_t used = 0;
+    int progress = 0, last_progress = -1, eof = 0;
+    uint64_t started_ms = now_ms(), last_draw_ms = started_ms;
+
+    err[0] = 0;
+    if (access(tool, X_OK) != 0) {
+        snprintf(err, err_sz, "The game installer is not installed");
+        return 0;
+    }
+    if (pipe(fds) != 0) {
+        snprintf(err, err_sz, "Cannot start the game installer");
+        return 0;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        snprintf(err, err_sz, "Cannot start the game installer");
+        return 0;
+    }
+    if (pid == 0) {
+        close(fds[0]);
+        dup2(fds[1], STDOUT_FILENO);
+        dup2(fds[1], STDERR_FILENO);
+        if (fds[1] != STDOUT_FILENO && fds[1] != STDERR_FILENO)
+            close(fds[1]);
+        setenv("IRIDIUM_GAMES_GUEST_STOPPED", "1", 1);
+        setenv("IRIDIUM_GAMES_PROGRESS", "1", 1);
+        execl(tool, "iridium-games", "--process", (char *)NULL);
+        _exit(127);
+    }
+    close(fds[1]);
+    fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL) | O_NONBLOCK);
+    splash_render_ex(panel, "Installing game", msg, "The player restarts when done",
+                     0, "Please wait");
+
+    while (!eof) {
+        struct pollfd pfd = { .fd = fds[0], .events = POLLIN };
+        if (poll(&pfd, 1, 250) > 0) {
+            for (;;) {
+                ssize_t n = read(fds[0], chunk, sizeof chunk);
+                if (n > 0) {
+                    for (ssize_t i = 0; i < n; i++) {
+                        char ch = chunk[i];
+                        if (ch == '\n') {
+                            line[used] = 0;
+                            used = 0;
+                            if (!line[0])
+                                continue;
+                            if (strncmp(line, "@progress ", 10) == 0) {
+                                int p = atoi(line + 10);
+                                char *text = strchr(line + 10, ' ');
+                                if (p < 0) p = 0;
+                                if (p > 100) p = 100;
+                                progress = p;
+                                if (text) {
+                                    while (*text == ' ')
+                                        text++;
+                                    if (*text)
+                                        snprintf(msg, sizeof msg, "%s", text);
+                                }
+                                logline("games: %d%% %s", progress, msg);
+                            } else {
+                                logline("games: %s", line);
+                                if (strncmp(line, "error:", 6) == 0) {
+                                    const char *m = line + 6;
+                                    while (*m == ' ')
+                                        m++;
+                                    snprintf(last_err, sizeof last_err, "%s", m);
+                                }
+                            }
+                        } else if (used + 1 < sizeof line) {
+                            line[used++] = ch;
+                        }
+                    }
+                } else if (n == 0) {
+                    eof = 1;
+                    break;
+                } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    break;
+                } else {
+                    eof = 1;
+                    break;
+                }
+            }
+        }
+        uint64_t now = now_ms();
+        if (!eof && (progress != last_progress || strcmp(msg, shown) != 0 ||
+                     now - last_draw_ms >= 800)) {
+            char hint[64];
+            static const char dot_text[] = "....";
+            int dots = (int)(((now - started_ms) / 350) & 3);
+            if (now - last_draw_ms >= 800 && progress > 0 && progress < 100)
+                snprintf(hint, sizeof hint, "Working%.*s", dots, dot_text);
+            else
+                snprintf(hint, sizeof hint, "Do not turn off the player");
+            splash_render_ex(panel, "Installing game", msg,
+                             "The player restarts when done", progress, hint);
+            snprintf(shown, sizeof shown, "%s", msg);
+            last_progress = progress;
+            last_draw_ms = now;
+        }
+    }
+    close(fds[0]);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        ;
+    if (used > 0) {
+        line[used] = 0;
+        logline("games: %s", line);
+    }
+    if (!(WIFEXITED(status) && WEXITSTATUS(status) == 0)) {
+        if (last_err[0])
+            snprintf(err, err_sz, "%s", last_err);
+        else if (WIFSIGNALED(status))
+            snprintf(err, err_sz, "The installer stopped (%d)", WTERMSIG(status));
+        else
+            snprintf(err, err_sz, "Check Wi-Fi and try again");
+        return 0;
+    }
+    return 1;
+}
+
 /* The guest is an RTOS: its audio buffer, USB bridge and firmware timers all
  * run on guest deadlines, and every other job on the handheld (an SSH
  * session, a test suite, a Bluetooth encode, a library scan) competes for the
@@ -4478,6 +5553,7 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, on_stop);
     signal(SIGINT, on_stop);
+    signal(SIGUSR1, on_restart);
     mkdir("/data/podium", 0700);
     mkdir("/data/podium/logs", 0700);
     mkdir("/data/podium/run", 0700);
@@ -4565,6 +5641,10 @@ int main(int argc, char **argv)
         panel_close(&panel);
         return 1;
     }
+    g_guest_upscale = upscale_read_setting();
+    logline("panel: upscale %s (%s); Prev+Next+Play/Pause toggles",
+            g_guest_upscale ? "on" : "off",
+            g_guest_upscale ? "480x360 bilinear" : "320x240 native centred");
 
     /* The CPU scaler is the default because it measured lower on this
      * hardware: 12,614 us CPU and 21,592 us latency per frame against 14,540
@@ -4597,8 +5677,8 @@ int main(int argc, char **argv)
         panel_close(&panel);
         return 1;
     }
-    build_taps(surface->x_taps, panel.width, SOURCE_WIDTH);
-    build_taps(surface->y_taps, panel.height, SOURCE_HEIGHT);
+    build_cubic_taps(surface->x_ctaps, panel.width, SOURCE_WIDTH);
+    build_cubic_taps(surface->y_ctaps, panel.height, SOURCE_HEIGHT);
     presenter_start(&panel, surface);
 
     inputs_open(&inputs);
@@ -4685,6 +5765,12 @@ int main(int argc, char **argv)
 
     int test_fd = test_keys_open();
     while (!stop_requested) {
+        {
+            int action = iridium_overlay_chord_tick(hal.held, now_ms(),
+                                                    &radio.chord);
+            if (action != IRIDIUM_OVERLAY_NONE)
+                overlay_chord_action(&runtime, action);
+        }
         struct pollfd pfds[MAX_INPUTS + 2];
         nfds_t nfds = 0;
         int test_idx = -1, fifo_idx = -1;
@@ -4845,9 +5931,15 @@ int main(int argc, char **argv)
                  * see it. Three samples after WEDGE_INPUT_SILENT_S is about
                  * 26 s of silence; a live screen redraws on the next press. */
                 int usb_disk_ready = access("/run/podium/guest-usb-disk", F_OK) == 0;
+                /* The Connected screen ignores keys for the whole USB session,
+                 * which can sit idle for minutes before or during a sync. The
+                 * bridge's disk flag (or a live transfer) stands the deaf rule
+                 * down so a key can never restart the guest and drop the host's
+                 * mount. Once USB ends a silent key is still caught. */
+                int usb_grace = usb_disk_ready || usb_bridge_active(wedge_now);
                 int deaf = awake && idle_ms >= WEDGE_IDLE_S * 1000 &&
                     wedge_input_ignored(runtime.last_input_ms, runtime.last_frame_ms,
-                                        now_ms(), wedge_silent_s() * 1000, usb_disk_ready);
+                                        now_ms(), wedge_silent_s() * 1000, usb_grace);
                 if (deaf)
                     wedge_deaf_hits++;
                 else
@@ -5023,10 +6115,105 @@ int main(int argc, char **argv)
         test_keys_poll(&runtime);
         wheel_pad_poll(&runtime);
         radio_poll(&runtime, &panel, surface);
+        if (game.requested && radio.pid <= 0) {
+            game.requested = 0;
+            if (runtime.started && guest_running && iridium_overlay_allowed(hal.held)) {
+                logline("games: install requested by the guest");
+                backlight_write(32);
+                splash_render_ex(&panel, "Installing game", "Stopping the player",
+                                 "Do not turn off the player", 0, "Please wait");
+                runner_stop(&runtime);
+                guest_running = 0;
+                char install_err[160] = "";
+                int installed = run_game_installer(&panel, install_err,
+                                                   sizeof install_err);
+                if (installed) {
+                    logline("games: install finished; restarting the guest");
+                    splash_render_ex(&panel, "Installing game", "Installed",
+                                     "The player restarts when done", 100, "Done");
+                    usleep(600000);
+                } else {
+                    logline("games: install failed: %s",
+                            install_err[0] ? install_err : "unknown error");
+                    splash_render_ex(&panel, "Game install failed",
+                                     install_err[0] ? install_err : "Check Wi-Fi and try again",
+                                     "Restarting the player", -1, NULL);
+                    for (int w = 0; w < 30 && !stop_requested; w++)
+                        usleep(100000);
+                }
+                if (!stop_requested) {
+                    runtime.frame_seen = 0;
+                    runtime.visible_seen = 0;
+                    runtime.visible_frames = 0;
+                    runtime.first_frame_at = 0;
+                    runtime.last_frame_ms = 0;
+                    runtime.last_input_ms = 0;
+                    runtime.blank_logged = 0;
+                    clear_runner_snapshots(runtime.tmp);
+                    progress = 0;
+                    progress_dir = 1;
+                    last_percent = -1;
+                    last_state = 0;
+                    snprintf(boot_heading, sizeof(boot_heading), "Restarting %s", g_os_name);
+                    splash_render(&panel, boot_heading, g_os_detail,
+                                  "Hold Menu to return to Iridium", 0);
+                    if (runner_start(&runtime) == 0) {
+                        guest_running = 1;
+                        guest_started = time(NULL);
+                    } else {
+                        stop_requested = 1;
+                    }
+                }
+            }
+        }
         if (runtime.started)
             audio_route_apply(&runtime, 0);
         leave_poll(&inputs, &panel);
+        if (restart_requested) {
+            restart_requested = 0;
+            if (radio.pid > 0) {             /* the Quick Menu asked for this */
+                kill(radio.pid, SIGTERM);
+                waitpid(radio.pid, NULL, 0);
+                radio.pid = 0;
+                wheel_pad_start();
+            }
+            if (runtime.started) {
+                logline("runner: restart requested from the Quick Menu");
+                backlight_write(32);
+                snprintf(boot_heading, sizeof(boot_heading), "Restarting %s", g_os_name);
+                splash_render(&panel, boot_heading, g_os_detail,
+                              "Hold Menu to return to Iridium", 0);
+                runner_stop(&runtime);
+                runtime.frame_seen = 0;
+                runtime.visible_seen = 0;
+                runtime.visible_frames = 0;
+                runtime.first_frame_at = 0;
+                runtime.last_frame_ms = 0;
+                runtime.last_input_ms = 0;
+                runtime.blank_logged = 0;
+                progress = 0;
+                progress_dir = 1;
+                last_percent = -1;
+                last_state = 0;
+                if (runner_start(&runtime) == 0) {
+                    guest_running = 1;
+                    guest_started = time(NULL);
+                } else {
+                    stop_requested = 1;
+                }
+            }
+        }
         hal_poll(&runtime);
+        {
+            static long long state_next_ms;
+            if (now_ms() >= state_next_ms) {
+                state_next_ms = now_ms() + 500;
+                int file_upscale = upscale_read_setting();
+                if (file_upscale != g_guest_upscale)
+                    upscale_apply(file_upscale, 0);
+                panel_state_write(&panel, &runtime);
+            }
+        }
         battery_poll(&runtime, &last_percent, &last_state, &battery_next);
         keep_awake_poll(&runtime, last_state, &keep_awake_next);
 

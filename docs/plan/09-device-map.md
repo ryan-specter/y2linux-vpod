@@ -219,18 +219,31 @@ display) showing the host's date, not by a register dump.
 
 | Item | Address | Contract |
 |---|---|---|
-| Battery mux | PMU `0x10` -> channel 1 | `mv = raw*2000/1023 + 2250` |
-| Charger present | GPIO group 11 PDAT bit 4 | low while a cable is in and charging |
+| Battery mux | PMU `0x10` -> channel 1 | `mv = raw*2000/1023 + 2250`; the cell curve follows the guest gauge table from 3500 mV at 0 % to 4011 mV at 100 %, on and off a cable |
+| Charger present | GPIO group 11 PDAT bit 4 | low while the modeled battery is charging (`c`), high when full (`f`), external resting (`r`) or on battery |
+| Charger state | PMU `0x4c` MBCS2 | `0x23` USB fast charge, `0x2a` battery full, `0x00` playing, `0x2b` powered but resting; bits 5:4 carry the USB source |
+| Charger limit | PMU `0x4d` MBCS3 | `0xd0` charging (VBATSTAT|ILIM), `0xe0` full (VBATSTAT|VLIM), `0xc0` on battery or external resting |
 | USB insert | GPIO group 12 PDAT bit 3 | follows the live cable, not a boot constant |
 | Charge current | PMU `0xB6`, `0xC0` | reported, not forced |
 | Charge disable | PMU `0xC1`, `0xC2` | honoured (suspend, full) |
 | Suspend | PMU `0xB7` | guest sleep path |
-| Accessory power | PMU channel 7 | 30-pin accessory supply |
+| Accessory power | PMU channel 7 | open line reads 1023 (`15` in bits 7:4, nothing attached); a dock contact pulls it to 860 |
 
 The pack model is the source of truth: percentage, voltage and the charge state
 must agree, so the AOD, the status bar and the charger screen cannot disagree.
-The 2026-12-14 capture of an 80 % pack next to a "Connect to Power" AOD is the
-regression this row exists to prevent.
+The PMU's INT3 register (`0x04`) latches BATFULL bit 0 when charging reaches
+full and CHGHALT bit 1 when charging stops with external power present; the
+shared PMU interrupt pin (EIC group 3 bit 3) is asserted while an INT2, INT3 or
+hold latch is pending, and each interrupt register is clear-on-read.
+The guest firmware derives the battery icon, charging state and full state from
+the ADC, MBCS2/3 and the charger-status pin; the host passes the platform gauge
+through unchanged and does not force 100 % or full at 99 %. Full comes from
+`full_latched`/`Full` (or a 100 % sysfs capacity with no status) or a `%NNNf`
+fallback frame; external resting (`Not charging`) reports state `r`, MBCS2 HALT
+(`0x2b`) and a high charger-status pin, and the guest decides what to show. No
+RepriseOS extension supplies battery or charge status. The 2026-12-14 capture of
+an 80 % pack next to a "Connect to Power" AOD is the regression this row exists
+to prevent.
 
 ## 10. Dock, accessory and FM radio
 

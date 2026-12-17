@@ -83,7 +83,8 @@ def main() -> int:
         tool.VERSION = tmp / "REPRISE-VERSION"          # never the player's file
         out = tmp / "state"
 
-        data = {"homebrew": b"H" * 200, "eu_volume_limit": b"E" * 100}
+        data = {"homebrew": b"H" * 200, "eu_volume_limit": b"E" * 100,
+                "battery_percentage": b"B" * 50}
         count = tool.install_bundle(bundle(tmp, data), out, "v9.9.9")
         if count != 2:
             fail(f"a good bundle installed {count} extensions, expected 2")
@@ -93,6 +94,10 @@ def main() -> int:
         record = json.loads(tool.VERSION.read_text())
         if record.get("tag") != "v9.9.9":
             fail("the version marker does not name the release")
+        if (out / "battery-percentage.rvx").exists():
+            fail("the excluded battery percentage extension was written")
+        if "battery-percentage" in record.get("extensions", {}):
+            fail("the excluded battery percentage extension was recorded")
 
         bad = tmp / "bad"
         try:
@@ -109,6 +114,7 @@ def main() -> int:
         (volume / "Reprise" / "Extensions").mkdir(parents=True)
         (volume / "Reprise" / "Extensions" / "previous.rvx").write_bytes(b"OLD")
         (volume / "Reprise" / "Extensions" / "vendor.rvx").write_bytes(b"VENDOR")
+        (volume / "Reprise" / "Extensions" / "battery-percentage.rvx").write_bytes(b"PCT")
         installed = tool.install(volume, out, "v9.9.9")
         if installed != 2:
             fail(f"install wrote {installed} extensions, expected 2")
@@ -129,6 +135,8 @@ def main() -> int:
             fail(f"after rollback the live set is {live}, expected the previous two")
         if (volume / "Reprise" / "reprise-version").exists():
             fail("the release tag survived a rollback to a set that had none")
+        if (volume / "Reprise" / "Extensions" / "battery-percentage.rvx").exists():
+            fail("the excluded battery percentage extension came back on rollback")
 
         # The RepriseOS row asks for an update by writing this file into its own
         # extension folder; the Iridium side reads it on the next start.

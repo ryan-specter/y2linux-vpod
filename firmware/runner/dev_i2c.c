@@ -99,15 +99,17 @@ static struct {
 
 /* Open-circuit voltage of an iPod Video Li-ion cell at 0, 10, ... 100 %
  * state of charge (millivolts). This is the cell's measured discharge
- * curve; charging uses the same curve on this hardware. */
+ * curve; charging uses the same curve on this hardware. The 0 % point is
+ * below the guest's low-battery threshold, with a steep knee below 10 %, so
+ * 0-1 % reads as empty without a separate forced ADC value. */
 static const uint16_t cell_mv_by_decile[11] = {
-    3600, 3720, 3750, 3780, 3810, 3840, 3880, 3950, 4020, 4100, 4180,
+    3200, 3720, 3750, 3780, 3810, 3840, 3880, 3950, 4020, 4100, 4180,
 };
 
 /* Channel 3 reading at a state of charge, calibrated to match a linear Li-ion
  * gauge curve across retailOS and Rockbox. */
 static const struct { uint8_t percent; uint16_t raw; } subtractive_table[] = {
-    { 0, 285 }, { 10, 315 }, { 25, 355 }, { 50, 410 }, { 75, 460 }, { 90, 490 }, { 100, 510 },
+    { 0, 260 }, { 10, 315 }, { 25, 355 }, { 50, 410 }, { 75, 460 }, { 90, 490 }, { 100, 510 },
 };
 
 /* The cell voltage at a state of charge (0-100), interpolated linearly
@@ -141,25 +143,8 @@ static uint16_t subtractive_raw(unsigned percent) {
     return (uint16_t)(r0 + (percent - p0) * (r1 - r0) / (p1 - p0));
 }
 
-/* The host's gauge can sit at 0-1 % while it is discharging. A real iPod then
- * shows its low-battery blocker, so the guest must read a cell below that
- * threshold. The normal 0 % point is 3600 mV, which the retail gauge still
- * treats as usable; this forced reading is below the lowest point of both ADC
- * tables. The threshold excludes 1.99 % itself, as on the hardware. */
-#define LOW_BATTERY_FORCE_PERCENT 2
-#define LOW_BATTERY_FORCE_MV    3200u
-#define LOW_BATTERY_FORCE_SUBTR 260u   /* below the 0 % subtractive point (285) */
-
-static int force_low_battery;
-
 /* What the ADC converts on a mux channel for the current battery state. */
 static uint16_t pmu_adc_sample(unsigned mux) {
-    if (force_low_battery) {
-        if (mux == PMU_MUX_ADCIN1_RES)
-            return (uint16_t)(LOW_BATTERY_FORCE_MV * 1024u / PMU_DIVIDER_FULL_MV);
-        if (mux == PMU_MUX_ADCIN1_SUBTR)
-            return LOW_BATTERY_FORCE_SUBTR;
-    }
     switch (mux) {
     case PMU_MUX_ADCIN1_RES:
         return (uint16_t)(cell_mv(pmu.percent) * 1024u / PMU_DIVIDER_FULL_MV);
@@ -254,7 +239,6 @@ void power_set(unsigned percent, char state) {
      * session; only a cable that is really out clears the charge state. */
     if (!cable)
         state = 'u';
-    force_low_battery = pmu.percent < LOW_BATTERY_FORCE_PERCENT && state == 'u' && !cable;
     /* Keep PCF50605 OOCS (0x08) synchronized with the cable alongside GPIO
      * L4/L5 so PMU-polling firmwares reflect live power state. Bit 2 is USB
      * power present: set while the cable is in ('c' or 'f') and clear when
@@ -346,7 +330,7 @@ static const char *json_battery_field(const char *json, const char *key) {
     return b ? b + strlen(pattern) : NULL;
 }
 
-/* The platform's battery state: percent and 'u'/'c'/'f'. Returns 0 on
+/* The platform's battery state: percent and 'u'/'c'/'f'/'r'. Returns 0 on
  * success, -1 when neither source can be read. */
 static int host_battery(int *percent, char *state) {
     static char json[4096];
@@ -380,25 +364,25 @@ static int host_battery(int *percent, char *state) {
         else if ((v = json_battery_field(json, "status"))) {
             if (!strncmp(v, "\"Charging\"", 10)) *state = 'c';
             else if (!strncmp(v, "\"Full\"", 6)) *state = 'f';
+            /* Plugged in with the charger resting is still external power,
+             * not the on-battery gauge. */
+            else if (!strncmp(v, "\"Not charging\"", 14)) *state = 'r';
         }
         if (*state == 'u' && (v = json_battery_field(json, "charging")) && !strncmp(v, "true", 4))
             *state = 'c';
-        /* The platform can report Charging at 100 % before it latches full;
-         * the guest must still see the full state and draw Charged. The gauge
-         * reports whole percent, so 99 is the first reading at or above the
-         * owner's 99.1 % threshold. */
-        if (*state == 'c' && *percent >= 99) *state = 'f';
+        /* full_latched and status are the platform's truth; the guest derives
+         * Charging, Charged or on battery from the PMU and pins. */
         return 0;
     }
     if (read_small(HOST_BATTERY_DIR "/voltage_now", buf, sizeof buf) <= 0 || atoi(buf) <= 0)
         return -1;
     *percent = (int)cell_percent((unsigned)(atoi(buf) / 1000));
-    *state = 'u';
+    *state = usb_bridge_cable() ? 'r' : 'u';
     if (read_small(HOST_BATTERY_DIR "/status", buf, sizeof buf) > 0) {
         if (!strncmp(buf, "Charging", 8)) *state = 'c';
         else if (!strncmp(buf, "Full", 4)) *state = 'f';
+        else if (!strncmp(buf, "Not charging", 12)) *state = 'r';
     }
-    if (*state == 'c' && *percent >= 99) *state = 'f';
     return 0;
 }
 
@@ -420,7 +404,8 @@ void power_tick(uint64_t now_us) {
     power_last_state = state;
     power_set((unsigned)percent, state);
     fprintf(stderr, "power: host battery %d %%, %s -> cell %u mV\n", percent,
-            state == 'c' ? "charging" : state == 'f' ? "full" : "on battery", cell_mv((unsigned)percent));
+            state == 'c' ? "charging" : state == 'f' ? "full" :
+            state == 'r' ? "external, not charging" : "on battery", cell_mv((unsigned)percent));
 }
 
 /* the conversion is complete when the write returns */

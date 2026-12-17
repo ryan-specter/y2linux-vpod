@@ -1,0 +1,31 @@
+Proof email for power
+
+claim      the guest derives battery and charge state from modeled PMU and GPIO signals, with no RepriseOS extension supplying or overriding battery status
+date       2026-12-16 (UTC)
+agent      ryan@MacBookAir.lan
+evidence   /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/2026-12-16-battery-signals
+
+build
+  runner-y2=c76816d34c25db64ca989dc67223523a
+  podium-emulator=81a0188512bb786f4fb3b696e46f9e91
+  prior post-audit runner-y2=3cf79ffed5f6adc9c49babdb940f169c
+  prior post-audit podium-emulator=7889d3f830fcb0fa32d7f2ef737b1256
+
+commands
+  tools/panel-shot --host y2pod --width 480 --height 360 --bpp 32 --format bgra OUT.png
+
+observed
+  - Native Classic status-bar battery icon (no numeric percentage): charging bolt at 99 % Charging, plug mark during a temporary Not charging override after redraw; runner log transitions charging / external, not charging / on battery; guest gauge word 0x089d8478 tracks host percentage; battery-percentage.rvx quarantined/removed and excluded by repo sync/update/fetch tools.
+  - Follow-up binaries (runner c76816dd, emulator 81a01885) resumed at 99 % Charging with native charging-bolt frame 6b8e4172; keep_awake and dev_soc accept 'r'.
+  - Earlier pass (old build, old curve): 1 % charging drove guest gauge to level 0; full_latched showed Charged.
+
+not observed
+  - camera frame (Mac camera black), paired real Classic observation, separate Please Charge title, real platform full-latch, automatic redraw timing for external resting
+
+attachments (the proof; open these)
+  native-connected-charging.png
+  native-menu-charging-bolt.png
+  native-menu-not-charging-plug.png
+  live-tail-post-audit.txt
+
+Next: pair the real Classic and camera for T0.21, then continue Notes/Legal scrolling and menu latency

@@ -46,6 +46,9 @@ API = f"https://api.github.com/repos/{REPO}/releases/latest"
 ALLOWED_HOSTS = {"github.com", "api.github.com", "objects.githubusercontent.com",
                  "codeload.github.com"}
 SHA_NAME = re.compile(r"^[0-9a-f]{64}$")
+# Battery and charge status come from the guest firmware on modeled hardware;
+# this display extension must never be seeded or installed.
+EXCLUDED_EXTENSIONS = {"battery-percentage"}
 
 
 def sha256(data: bytes) -> str:
@@ -100,6 +103,8 @@ def install_bundle(zip_bytes: bytes, sums_text: str, out: Path, tag: str) -> dic
         # blobs it names are checked against their own digests below.
         manifest = json.loads(archive.read("manifest.json"))
         wanted = manifest.get("components", {}).get("extensions", {}).get("files", {})
+        wanted = {k: v for k, v in wanted.items()
+                  if k.replace("_", "-") not in EXCLUDED_EXTENSIONS}
         # An empty set is not a release with nothing to ship: it is a manifest
         # this tool does not understand (the layout changed once already).
         # Installing it would leave the guest with no extensions and rewrite
@@ -112,6 +117,8 @@ def install_bundle(zip_bytes: bytes, sums_text: str, out: Path, tag: str) -> dic
             raise SystemExit("bundle is missing extension blobs: " + ", ".join(missing))
 
         out.mkdir(parents=True, exist_ok=True)
+        for ext_id in EXCLUDED_EXTENSIONS:
+            (out / f"{ext_id}.rvx").unlink(missing_ok=True)
         written = {}
         for ext_sha in wanted.values():
             name = f"{ext_sha}.blob"

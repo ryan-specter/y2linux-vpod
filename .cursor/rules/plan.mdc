@@ -33,3 +33,55 @@ as what you did.
 - No reference-project name outside `docs/plan/`.
 - A claim about a shipped binary needs a file/offset, a call path or a trace, not
   a memory.
+
+## Skills and prompt protocol
+
+Every task follows `.agents/skills/vpod-mission/SKILL.md` and the full chain:
+mission -> goal -> ponytail -> ponytail-review -> ponytail-audit -> deep-research
+-> reverse-engineer-anything -> embedded-systems -> impeccable, with
+ipod-hardware always active for hardware facts and `hardware/ipod-map.tsv`.
+The six named skills are `reverse-engineer-anything`, `ponytail`,
+`ponytail-review`, `ponytail-audit`, `embedded-systems` and `impeccable`; all
+live in `.agents/skills/` (mirrored in `.claude/skills/`). Every prompt to
+another agent starts with the preamble in that skill.
+
+- **Install skills as you go (all agents):** this Mac is dedicated to agentic
+  development; install and run the tools and skills a task needs without
+  asking. When a task exposes a capability gap, find a skill (`find-skills`,
+  `npx -y skills find <topic>`, or a known source repository) and install it
+  once for every agent: `.agents/skills/<name>/` with its licence,
+  `.claude/skills/<name>` symlink, and mirrors in `~/.agents/skills/`,
+  `~/.claude/skills/` and `~/.gemini/config/skills/`. Record the source, commit
+  and reason in the journal. Cloning public repos into
+  `/Users/ryan/Documents/GitHub/` to analyse their source is allowed.
+- **Chronology (hard rule):** read the newest `journal/<UTC date>.md` entries,
+  the newest-first handoff log and `comms/` notes before acting. A later dated
+  insight wins over an earlier one; never regress working syncing, scroll-wheel
+  mapping, GUI or audio when a prompt re-enters older ground; re-run the check
+  for that behaviour first.
+- **On-demand interface and copy skills:** the current list and the install
+  layout are in `.agents/skills/vpod-mission/SKILL.md`.
+- **Self-direction (all agents):** use installed skills unprompted, formulate
+  your own research prompts, and install missing skills, tools, debuggers or
+  analysers as the work needs them. Record new skill sources and commits in the
+  journal.
+- **Chronology and prior conversations:** review earlier owner prompts, agent
+  conversations, journal entries, the handoff log, `comms/` notes and
+  `docs/plan/` before acting; sanity-check feature readiness and set your own
+  missions from the gap. A later dated insight beats a re-entered prompt.
+- **Interface craft and guest extensions:** every Iridium interface and guest
+  extension (YouTube Music, RepriseOS extensions/apps, Rockbox plugins) uses
+  the installed UX/GUI/copy skills and the design references in
+  `docs/plan/16-owner-missions-2026-12-16.md`. Scroll/click-wheel gestures must
+  match the real iPod Classic, including finger placement and non-press
+  capacitive touch detection. New RepriseOS extensions carry maintainer docs:
+  how iPod Classic firmware runs on Y2, how they control Wi-Fi and Bluetooth,
+  and how YouTube Music and other network services work.
+- **Performance, upscaling and debug defaults:** measure GUI performance with
+  and without upscaling; upscaling must resemble the sharp, non-antialiased
+  native 240p dot grid. Prev + Next + Play/Pause toggles upscaling; performance
+  enhancements live in Iridium's Advanced Settings > Dev/Debug menu. The
+  default profile keeps SSH and debug/access tools off until the owner enables
+  them. Treat guest and runner as realtime priority, optimise aggressively,
+  keep the HAL firmware-neutral, and test Rockbox audio, video, plugins, games,
+  rendering and expanded memory on the player with capture and Mac recordings.

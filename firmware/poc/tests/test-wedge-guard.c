@@ -54,6 +54,13 @@ int main(void)
     assert(!wedge_input_ignored(9000, 4000, 26000, 20000, 0));  /* 17 s since the key */
     assert(!wedge_input_ignored(5000, 4000, 30000, 20000, 1));  /* USB Connected ignores keys */
 
+    /* Live bridge traffic keeps the USB grace alive through a long sync. */
+    assert(wedge_usb_active(1000, 1000, 20));
+    assert(wedge_usb_active(1000, 1020, 20));
+    assert(!wedge_usb_active(1000, 1021, 20));
+    assert(!wedge_usb_active(0, 1000, 20));
+    assert(!wedge_usb_active(2000, 1000, 20));
+
     /* Four warm restarts in the window earn one boot from reset; a stalled
      * guest after that is stopped, not restarted again. */
     assert(!wedge_needs_cold_boot(1, 0));

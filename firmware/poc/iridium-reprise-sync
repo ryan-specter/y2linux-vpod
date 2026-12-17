@@ -1,0 +1,97 @@
+#!/bin/sh
+# iridium-reprise-sync: keep the Classic guest volume's /Reprise/Extensions
+# equal to the extension set seeded with the installed guest body.
+#
+# The body and its extension set are one release. A body replaced without its
+# extensions (0.5.5 on 2026-12-14 kept the older set) left mismatched UI
+# extensions in the guest; the UI task then deadlocked (Cover Flow, or a
+# selection after playing to the end of the queue). The existing updater
+# iridium-reprise-update is python3 and this image has no python3, so the
+# host-side sync is a shell tool.
+#
+# Usage: iridium-reprise-sync ensure   sync only when the volume differs
+#        iridium-reprise-sync apply    always install the seeded set
+# The Classic runner must be stopped: one writer per FAT volume. Extensions
+# the seed does not ship stay installed, as in iridium-reprise-extensions,
+# except battery-percentage: battery and charge status must come from the
+# guest firmware on modeled hardware, never from a RepriseOS extension.
+set -u
+MODE=${1:-ensure}
+VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
+SEED=${IRIDIUM_REPRISE_SEED:-/data/podium/guest/classic/extensions}
+EXCLUDE=battery-percentage.rvx
+MNT=
+
+cleanup() {
+    [ -n "$MNT" ] || return 0
+    "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1
+    rmdir "$MNT" 2>/dev/null
+}
+trap cleanup EXIT INT TERM
+
+[ -x "$VPOD" ] || { echo "error: iridium-vpod is missing" >&2; exit 1; }
+[ -d "$SEED" ] || { echo "error: no seeded extensions in $SEED" >&2; exit 1; }
+if pidof runner-y2 >/dev/null 2>&1 || pidof podium-emulator >/dev/null 2>&1; then
+    echo "skip: the Classic guest is running"
+    exit 0
+fi
+MNT=$(mktemp -d /tmp/reprise-sync.XXXXXX) || exit 1
+"$VPOD" mount "$MNT" rw >/dev/null 2>&1 || { echo "error: the vPod volume is busy" >&2; exit 1; }
+R="$MNT/Reprise/Extensions"
+mkdir -p "$R" || { echo "error: the guest volume has no Reprise folder" >&2; exit 1; }
+
+n=0
+need=0
+for f in "$SEED"/*.rvx; do
+    [ -e "$f" ] || continue
+    b=$(basename "$f")
+    [ "$b" = "$EXCLUDE" ] && continue
+    n=$((n + 1))
+    if [ "$MODE" = "apply" ] || [ ! -f "$R/$b" ] || ! cmp -s "$f" "$R/$b"; then
+        need=1
+    fi
+done
+[ "$n" -gt 0 ] || { echo "error: the seed has no .rvx files" >&2; exit 1; }
+[ -e "$R/$EXCLUDE" ] && need=1
+if [ "$need" -eq 0 ]; then
+    echo "ok: $n seeded extensions match the volume"
+    exit 0
+fi
+
+STAGE="$R.new"
+rm -rf "$STAGE"
+mkdir -p "$STAGE" || { echo "error: cannot write to the guest volume" >&2; exit 1; }
+for f in "$SEED"/*.rvx; do
+    [ -e "$f" ] || continue
+    b=$(basename "$f")
+    [ "$b" = "$EXCLUDE" ] && continue
+    cp "$f" "$STAGE/" || { echo "error: cannot copy $b" >&2; exit 1; }
+    cmp -s "$f" "$STAGE/$b" || { echo "error: $b did not copy" >&2; exit 1; }
+done
+# Extensions the seed does not ship stay installed: they may belong to the
+# device or to Iridium; the release set must not delete them. The excluded
+# battery display extension is removed instead of carried forward.
+for f in "$R"/*.rvx; do
+    [ -e "$f" ] || continue
+    b=$(basename "$f")
+    [ "$b" = "$EXCLUDE" ] && continue
+    [ -e "$STAGE/$b" ] || cp "$f" "$STAGE/$b" || { echo "error: cannot keep $b" >&2; exit 1; }
+done
+rm -rf "$MNT/Reprise/Extensions.old"
+mv "$R" "$MNT/Reprise/Extensions.old" || { echo "error: cannot move the old set" >&2; exit 1; }
+mv "$STAGE" "$R" || { echo "error: cannot switch to the new set" >&2; exit 1; }
+
+# The Extras > Extensions app reads these two files as its list and answer.
+D="$MNT/Reprise/Data/Extensions/extension-manager"
+if [ -d "$D" ]; then
+    : > "$D/installed.txt"
+    for f in "$R"/*.rvx; do
+        [ -e "$f" ] && printf 'ext:%s\n' "$(basename "$f")" >> "$D/installed.txt"
+    done
+    for g in "$MNT/Reprise/Games"/*; do
+        [ -d "$g" ] && printf 'game:%s\n' "$(basename "$g")" >> "$D/installed.txt"
+    done
+    printf '%s\n%s\n' "$n extensions installed" "Start the Classic guest" > "$D/result.txt"
+fi
+sync
+echo "updated: $n seeded extensions installed"

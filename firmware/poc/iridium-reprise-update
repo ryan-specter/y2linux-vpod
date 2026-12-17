@@ -64,6 +64,10 @@ API = os.environ.get("IRIDIUM_REPRISE_API",
                      "https://api.github.com/repos/RepriseOS/repriseos/releases/latest")
 ASSET = "repriseos-classic.zip"
 SUMS = "SHA256SUMS"
+# Battery and charge status come from the guest firmware on modeled hardware;
+# this display extension is never installed or carried forward.
+EXCLUDED_IDS = {"battery-percentage"}
+EXCLUDED_FILES = {f"{ext_id}.rvx" for ext_id in EXCLUDED_IDS}
 
 
 def die(message: str) -> None:
@@ -217,7 +221,8 @@ def image_install(image: Path, rvx_dir: Path, tag: str | None) -> int:
     are copied in and every one is read back and hashed. A file that does not
     match removes the new set and puts the previous one back.
     """
-    files = sorted(rvx_dir.glob("*.rvx"))
+    files = sorted(p for p in rvx_dir.glob("*.rvx")
+                   if p.name not in EXCLUDED_FILES)
     if not files:
         die(f"{rvx_dir} holds no .rvx")
     failed = "::/Reprise/Extensions.failed"
@@ -245,7 +250,7 @@ def image_install(image: Path, rvx_dir: Path, tag: str | None) -> int:
         # rollback folder that was just taken from them.
         shipped = {rvx.name for rvx in files}
         for name in image_entries(image, "/Reprise/Extensions.old"):
-            if name in shipped or name == "reprise-version":
+            if name in shipped or name in EXCLUDED_FILES or name == "reprise-version":
                 continue
             image_copy_within(image, "/Reprise/Extensions.old", "/Reprise/Extensions", name)
             if image_hash(image, "/Reprise/Extensions", name) != \
@@ -275,6 +280,8 @@ def image_rollback(image: Path) -> int:
         image_copy_within(image, "/Reprise/Extensions", "/Reprise/Extensions.failed", name)
     image_clear(image, "/Reprise/Extensions")
     for name in old:
+        if name in EXCLUDED_FILES:
+            continue
         image_copy_within(image, "/Reprise/Extensions.old", "/Reprise/Extensions", name)
     image_clear(image, "/Reprise/Extensions.failed")
     base = f"{image}@@{fat_offset(image)}"
@@ -286,7 +293,7 @@ def image_rollback(image: Path) -> int:
     else:
         mtools("mdel", "-i", base, "::/Reprise/reprise-version", want=False)
     return len([name for name in image_entries(image, "/Reprise/Extensions")
-                if name.endswith(".rvx")])
+                if name.endswith(".rvx") and name not in EXCLUDED_FILES])
 
 
 def mounted(image: Path):
@@ -369,6 +376,8 @@ def install(volume: Path, rvx_dir: Path, tag: str | None) -> int:
     count = 0
     try:
         for rvx in sorted(rvx_dir.glob("*.rvx")):
+            if rvx.name in EXCLUDED_FILES:
+                continue
             copy = stage / rvx.name
             shutil.copyfile(rvx, copy)
             want, got = sha256(rvx.read_bytes()), sha256(copy.read_bytes())
@@ -381,6 +390,8 @@ def install(volume: Path, rvx_dir: Path, tag: str | None) -> int:
             # An extension the release does not ship belongs to the device or to
             # another module; an update must not delete it.
             for extra in sorted(target.glob("*.rvx")):
+                if extra.name in EXCLUDED_FILES:
+                    continue
                 if not (stage / extra.name).exists():
                     shutil.copyfile(extra, stage / extra.name)
             target.rename(old)
@@ -408,6 +419,8 @@ def rollback(volume: Path) -> int:
         target.rename(spare)
     old.rename(target)
     shutil.rmtree(spare, ignore_errors=True)
+    for name in EXCLUDED_FILES:
+        (target / name).unlink(missing_ok=True)
     # The tag describes the set, so rolling the set back rolls the tag back too.
     marker = root / "reprise-version"
     if (target / "reprise-version").is_file():
@@ -436,7 +449,11 @@ def install_bundle(zip_bytes: bytes, out: Path, tag: str) -> int:
             if sha256(blob) != digest:
                 die(f"{name} is corrupt")
             data[key.replace("_", "-")] = blob
+    data = {ext_id: blob for ext_id, blob in data.items()
+            if ext_id not in EXCLUDED_IDS}
     out.mkdir(parents=True, exist_ok=True)
+    for name in EXCLUDED_FILES:
+        (out / name).unlink(missing_ok=True)
     for ext_id, blob in data.items():
         (out / f"{ext_id}.rvx").write_bytes(blob)
     VERSION.write_text(json.dumps({

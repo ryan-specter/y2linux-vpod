@@ -1,0 +1,24 @@
+#!/bin/sh
+# mac-sync-keepawake: keep macOS awake while an iPod sync runs.
+#
+# macOS ejects removable disks when the screen locks. A sync that is running
+# then stops at an arbitrary file, and the guest shows Folder Sync after the
+# eject. Run this in a terminal, leave it open, and start the iTunes/Music sync.
+# It does not unlock a locked screen; unlock first.
+#
+# Usage: tools/mac-sync-keepawake
+set -u
+
+[ "$(uname -s)" = Darwin ] || {
+    echo "mac-sync-keepawake: this helper is for macOS" >&2
+    exit 2
+}
+
+if ioreg -n Root -d1 2>/dev/null | grep -q 'CGSSessionScreenIsLocked"=Yes'; then
+    echo "mac-sync-keepawake: the screen is locked; unlock it first" >&2
+    exit 1
+fi
+
+echo "mac-sync-keepawake: keeping the Mac awake; start the sync now"
+echo "mac-sync-keepawake: leave this terminal open; press Ctrl-C when done"
+exec caffeinate -dimsu

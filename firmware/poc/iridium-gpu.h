@@ -23,8 +23,17 @@ struct iridium_gpu *iridium_gpu_open(int width, int height,
  * the caller must fall back to the CPU scaler. */
 int iridium_gpu_present_565(struct iridium_gpu *gpu, const uint16_t *pixels,
                             int width, int height);
+/* Present the same guest frame 1:1 in the centre of the output with black
+ * borders and nearest-neighbour sampling (guest upscaling off). */
+int iridium_gpu_present_565_native(struct iridium_gpu *gpu,
+                                   const uint16_t *pixels,
+                                   int width, int height);
 int iridium_gpu_present_xrgb(struct iridium_gpu *gpu, const uint32_t *pixels,
                              int width, int height);
+/* Native-size, centred, nearest-neighbour XRGB presentation (upscaling off). */
+int iridium_gpu_present_xrgb_native(struct iridium_gpu *gpu,
+                                    const uint32_t *pixels,
+                                    int width, int height);
 
 /* Restore the original CRTC and release every GPU/KMS resource.  Safe on a
  * partially initialised presenter and on NULL. */

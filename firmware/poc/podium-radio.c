@@ -1398,8 +1398,70 @@ static void present_page(void)
     }
 }
 
-/* The top page: the Quick Menu over the radios, audio output, the USB
- * connection and the accessories the layer presents to the guest. */
+/* Set when "Stop guest" ran: the Quick Menu closes so the selector that the
+ * emulator opens after it stops is the only owner of the panel. */
+static int menu_leave;
+
+/* A two-row Yes/Cancel question; Cancel is selected first. */
+static int ask_yes_no(const char *title, const char *yes, const char *no)
+{
+    struct item it[2];
+    int n = 0, sel = 1;
+    add(it, &n, 1, 1, NULL, "%s", yes);
+    add(it, &n, 1, 0, NULL, "%s", no);
+    int k = choose(title, it, n, &sel);
+    return k >= 0 && it[k].tag == 1;
+}
+
+/* Rare and destructive actions: wiring USB as an iPod, the port's other
+ * roles, and stopping, restarting or powering off the player itself. Kept off
+ * the top page so one wrong step there cannot cut the owner off from Iridium. */
+static void advanced_page(void)
+{
+    int sel = 0;
+    for (;;) {
+        struct item it[8];
+        int n = 0;
+        add(it, &n, 1, 'C', NULL, "Connect to computer");
+        add(it, &n, 1, 'u', NULL, "USB settings");
+        add(it, &n, 1, 'R', "Guest restarts now", "Restart iPod");
+        add(it, &n, 1, 'S', "Back to Iridium", "Stop guest");
+        add(it, &n, 1, 'P', "Whole player", "Power off");
+        add(it, &n, 1, 'q', NULL, "Done");
+        int k = choose("Advanced", it, n, &sel);
+        if (k < 0 || it[k].tag == 'q')
+            return;
+        if (it[k].tag == 'C') {
+            if (act("Connect to computer", "Making the player appear as an iPod...",
+                    NULL, "connect-computer", NULL, NULL))
+                message("Connect to computer",
+                        "Plug the cable in now. The computer sees an iPod and "
+                        "the player shows Do not disconnect; eject it before "
+                        "unplugging.", 4000);
+        } else if (it[k].tag == 'u') {
+            usb_page();
+        } else if (it[k].tag == 'R') {
+            if (ask_yes_no("Restart iPod", "Restart", "Cancel") &&
+                act("Restart iPod", "Restarting the iPod...", NULL,
+                    "guest-restart", NULL, NULL))
+                message("Restart iPod", "The iPod is restarting.", 1200);
+        } else if (it[k].tag == 'S') {
+            if (ask_yes_no("Stop guest", "Stop guest", "Cancel") &&
+                act("Stop guest", "Stopping the iPod...", NULL,
+                    "guest-stop", NULL, NULL)) {
+                menu_leave = 1;
+                return;
+            }
+        } else if (it[k].tag == 'P') {
+            if (ask_yes_no("Power off", "Power off", "Cancel"))
+                act("Power off", "Powering off...", NULL,
+                    "system-poweroff", NULL, NULL);
+        }
+    }
+}
+
+/* The top page: the Quick Menu over the radios, audio output and the
+ * accessories the layer presents to the guest. */
 static void top_page(void)
 {
     int sel = 0;
@@ -1429,8 +1491,7 @@ static void top_page(void)
          * is the single page about the port (2026-12-06: three rows here -
          * USB roles, Connect to computer, USB & Sync - were three doors into
          * the same subject, and the owner could not tell which one to use). */
-        add(it, &n, 1, 'C', NULL, "Connect to computer");
-        add(it, &n, 1, 'u', NULL, "USB settings");
+        add(it, &n, 1, 'x', "USB, stop, restart", "Advanced");
         add(it, &n, 1, 'b', NULL, "Bluetooth");
         add(it, &n, 1, 'w', NULL, "Wi-Fi");
         add(it, &n, 1, 's', NULL, "Wireless audio");
@@ -1453,13 +1514,10 @@ static void top_page(void)
                                 "iPod menus; this menu hands the radio over to it.",
                         2500);
         }
-        if (it[k].tag == 'C') {
-            if (act("Connect to computer", "Making the player appear as an iPod...",
-                    NULL, "connect-computer", NULL, NULL))
-                message("Connect to computer",
-                        "Plug the cable in now. The computer sees an iPod and "
-                        "the player shows Do not disconnect; eject it before "
-                        "unplugging.", 4000);
+        if (it[k].tag == 'x') {
+            advanced_page();
+            if (menu_leave)
+                return;
         }
         if (it[k].tag == 'c')
             present_page();
@@ -1469,8 +1527,6 @@ static void top_page(void)
             wifi_page();
         if (it[k].tag == 's')
             wireless_page();
-        if (it[k].tag == 'u')
-            usb_page();
         if (it[k].tag == 'y')
             youtube_page();
         if (it[k].tag == 'a')

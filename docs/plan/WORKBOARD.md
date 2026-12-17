@@ -19,6 +19,17 @@ holds the sequence; this page holds what is moving now.
 6. **The oracle is read-only.** No `WRITE32` on the desk Classic without a named
    scratch address and the owner's approval.
 
+## Missions (2026-12-16)
+
+The owner directive is broken into M1–M9 in
+`16-owner-missions-2026-12-16.md`: upscaling toggle and native 240p look,
+Dev/Debug settings with default-off SSH/debug, realtime guest priority and
+power, expanded guest memory pool, Iridium/guest-extension interface craft,
+RepriseOS maintainer documentation, and Rockbox full-feature testing.
+This pass lands M1 and the Dev/Debug tab in the working tree only (host test
+and headless render; not deployed or verified on the player); M9 rules are
+updated in the working tree. M2–M8 remain open.
+
 ## Now
 
 | ID | Outcome | Lead | State | Gate | Evidence |
@@ -31,7 +42,7 @@ holds the sequence; this page holds what is moving now.
 | T0.22 | Boot to first frame has a measured baseline | Freebuff | open | seconds for retail and Rockbox, cold and warm | — |
 | T0.20 | Host driver for the Classic USB-debug extension | Freebuff | partial | INFO, touch and a framebuffer read | real unit: INFO, 31-extension walk, screen text, Center input; guest USB unobserved | `docs/evidence/2026-12-14-reprise-debug/` |
 | T0.24 | RepriseOS extensions and games install from the device | Freebuff | partial | 37 RVX + 7 games on the guest; seed and manifest at 20 files, `tools/classic-inputs` green; manager app and Iridium rows built | crash was `appearance.rvx` (excluded from the seed too); lock-screen clock not drawn; guest USB Debug not yet seen | `docs/evidence/2026-12-14-reprise-debug/`, `docs/plan/PRODUCTION-READINESS-2026-12-14.md` |
-| T0.21 | 0-2 % on cable shows the guest's Please Charge | Freebuff | open | camera frame at 1 % | clamp at 3600 mV, `s5l8702.c` |
+| T0.21 | 0-2 % on cable shows the guest's Please Charge | Freebuff | partial | camera frame at 1 % | 3600 mV clamp removed; 1 % charging drove guest gauge to level 0 and the Charging screen; camera black, Classic not paired, no separate Please Charge title | `docs/evidence/2026-12-16-battery-signals/` |
 | A1.1 | Music is audible from library to speaker, 10 min | Claude | open | mic + spectrum, no underrun | bytes reach ALSA only |
 | A1.5 | Volume moves 1 px per step, slow and fast | Freebuff | open | slow sweep on camera | host tests only |
 | A1.10 | Wheel counts match a real Classic sweep | Claude | open | differential counts via the oracle | — |

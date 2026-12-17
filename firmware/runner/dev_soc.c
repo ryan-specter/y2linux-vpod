@@ -718,7 +718,7 @@ static int input_msg(char c) {
         return 1;
     }
     if (m[1] < '0' || m[1] > '9' || m[2] < '0' || m[2] > '9' || m[3] < '0' || m[3] > '9') return 1;
-    if (m[4] != 'u' && m[4] != 'c' && m[4] != 'f') return 1;
+    if (m[4] != 'u' && m[4] != 'c' && m[4] != 'f' && m[4] != 'r') return 1;
     power_set((unsigned)((m[1] - '0') * 100 + (m[2] - '0') * 10 + (m[3] - '0')), m[4]);
     return 1;
 }

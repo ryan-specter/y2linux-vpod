@@ -188,7 +188,13 @@ static uint32_t h_read(struct arm_cpu *c, uint32_t addr, uint32_t kind) {
     if (g_rp_on < 0) g_rp_on = getenv("VPOD_READ_PROF") != NULL;
     if (g_rp_on) g_rp[(addr >> 4) & 511]++;
     g_ctx.flags |= JF_SLOW;
-    g_env->bus->read(g_env->bus->ctx, addr, (int)size, &val);
+    if (g_env->bus->read(g_env->bus->ctx, addr, (int)size, &val) != 0) {
+        /* A refused access is the guest's data abort; stop before the
+         * instruction writes a register or changes write-back state. */
+        g_ctx.flags |= JF_RC;
+        g_rc = INTERP_ERROR;
+        return 0;
+    }
     if (size == 1) val = (kind & 0x10) ? (uint32_t)(int32_t)(int8_t)val : val & 0xff;
     else if (size == 2) val = (kind & 0x10) ? (uint32_t)(int32_t)(int16_t)val : val & 0xffff;
     return val;
@@ -199,7 +205,11 @@ static uint32_t h_write(struct arm_cpu *c, uint32_t addr, uint32_t size, uint32_
     (void)c;
     jit_n_write++;
     g_ctx.flags |= JF_SLOW;
-    g_env->bus->write(g_env->bus->ctx, addr, (int)size, size == 4 ? val : val & ((1u << (8 * size)) - 1));
+    if (g_env->bus->write(g_env->bus->ctx, addr, (int)size, size == 4 ? val : val & ((1u << (8 * size)) - 1)) != 0) {
+        g_ctx.flags |= JF_RC;
+        g_rc = INTERP_ERROR;
+        return 1;
+    }
     if (g_env->need_stop && !g_env->need_stop(g_env->ctx)) return 0;
     g_ctx.flags |= JF_STOP;
     return 1;
@@ -481,6 +491,18 @@ static void emit_exit_stop(struct tr *t, uint32_t next_pc, uint32_t count) {
     emit_const(t, R0, count);
     emit_b(t, 0xe, g_epilogue);
     t->flags_live = 0;
+}
+
+/* After a slow-path helper: if it refused the access (JF_RC), leave the
+ * block with c->r[15] at the faulting instruction so cpu.c takes the guest's
+ * data abort. The normal path falls through with the helper's result intact. */
+static void emit_fault_guard(struct tr *t, uint32_t pc, uint32_t count) {
+    struct fixups ok = { { 0 }, 0 };
+    emit(t, 0xe59ac01cu);                               /* ldr r12, [r10, #28]: flags */
+    emit(t, 0xe31c0004u);                               /* tst r12, #4 (JF_RC) */
+    emit_fwd(t, &ok, 0x0);                              /* beq ok */
+    emit_exit_stop(t, pc, count);
+    fix_here(t, &ok);
 }
 
 /* Exit to the pc in host register r0, after count more instructions,
@@ -884,11 +906,13 @@ static int t_single(struct tr *t, uint32_t insn, uint32_t pc, int extra) {
         emit_mov(t, R0, R11);
         emit_const(t, R2, kind);
         emit_call(t, (const void *)h_read);
+        emit_fault_guard(t, pc, (uint32_t)t->idx);
     } else {
         emit_mov(t, R3, R0);
         emit_mov(t, R0, R11);
         emit_const(t, R2, size);
         emit_call(t, (const void *)h_write);
+        emit_fault_guard(t, pc, (uint32_t)t->idx);
         emit(t, 0xe3500000u);                           /* cmp r0, #0 */
         emit_fwd(t, &done, 0x0);                        /* beq: continue */
         if (wback) emit_put(t, R5, rn);
@@ -1372,6 +1396,7 @@ static int translate_one_thumb(struct tr *t, uint16_t op, uint32_t pc) {
             emit_mov(t, R0, R11);
             emit_const(t, R2, 4u);
             emit_call(t, (const void *)h_read);
+            emit_fault_guard(t, pc, (uint32_t)t->idx);
             emit_put(t, R0, rd8);
             return 0;
         }
@@ -1699,6 +1724,12 @@ int jit_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, str
     run->last_slow = 0;
     while (n < run->budget) {
         int was_thumb = (c->cpsr & ARM_CPSR_T) != 0;
+        /* A trap in ARM code can enter a stretch that crosses into Thumb code
+         * (OSOS runs its UI in Thumb). The JIT runs Thumb blocks through the
+         * ISA-switch veneers one exit at a time; returning to native code at
+         * the first Thumb block is much faster. At least one instruction must
+         * run here: n > 0. */
+        if (run->native_thumb && was_thumb && n > 0) break;
         uint32_t key = was_thumb ? (c->r[15] | 1u) : c->r[15];
         struct block *b = (was_thumb && c->r[15] == 0u) ? NULL : lookup(key, env->direct);
         if (!b) {                    /* no JIT block here: single-step unmapped/page 0 */
