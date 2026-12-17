@@ -489,6 +489,15 @@ int main(void) {
     assert(g_last_px[0] == 0x1111u && g_last_px[1] == 0x2222u &&
            g_last_px[2] == 0x3333u && g_last_px[3] == 0x4444u);
 
+    /* 4b. The display sleep path writes the second LCD window at 0x39300280.
+     * It must be served, not refused: a data abort there ends in the RepriseOS
+     * crash screen. */
+    {
+        uint32_t win = 0xffffffffu;
+        assert(s5l8702_mem_write(0x39300280u, 4, 1u) == 0);
+        assert(s5l8702_mem_read(0x39300280u, 4, &win) == 0 && win == 0);
+    }
+
     /* 5. ClickWheel IRQ 23, hold/click separation, scroll spacing, and TX decoding */
     s5l8702_mem_write(0x38e00010u, 4, 1u << 23);
     s5l8702_wheel_key('M');
@@ -1438,10 +1447,10 @@ int main(void) {
     s5l8702_mem_write(0x38900008u, 4, 0u);             /* restore DISP off */
     s5l8702_mem_write(0x38900024u, 4, 0x00ff8000u);    /* orange BG for the video section */
 
-    /* 9a2. Pane deferral: a full-screen frame whose body is still the black
-     * placeholder under a drawn header must not replace the last clean frame
-     * (the Clocks world map is the measured case). Once the body is painted,
-     * the held frame is released through the slide. */
+    /* 9a2. A full-screen black-body frame is the guest's own staged draw,
+     * not a multi-second freeze: it must reach the panel immediately. Holding
+     * it for 500 ms (or deferring it for 1.2 s and replaying a slide) made
+     * every menu and the About backplane appear late. */
     {
         const uint32_t STRIDE = 320u * 4u;
         uint8_t *l0 = s5l8702_ram_ptr(0x08550000u, STRIDE * 240u);
@@ -1468,26 +1477,18 @@ int main(void) {
         uint64_t p0 = s5l8702_presents();
         assert(p0 > 0);
 
-        /* Frame B: pushed with a drawn header over a black body. Held. */
+        /* Frame B: full-screen header over a black body: shown at once. */
         for (uint32_t y = 96u; y < 240u; y++)
             for (uint32_t x = 0; x < 320u; x++)
                 px[y * 320u + x] = 0x00000000u;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
-        assert(s5l8702_presents() == p0);                  /* black body not shown */
+        assert(s5l8702_presents() == p0 + 1);
 
-        /* Frame C: the map painted under a new red header. The hold releases
-         * into a slide, so the first present is still the old frame. */
+        /* Frame C: the painted body arrives at once, with no replay slide. */
         for (uint32_t y = 0; y < 240u; y++)
             for (uint32_t x = 0; x < 320u; x++)
                 px[y * 320u + x] = (y < 96u) ? 0x00ff0000u : 0x00123456u;
-        g_test_us += 20000ull;
-        s5l8702_frame_poll(g_test_us);
-        assert(s5l8702_presents() == p0 + 1);
-        assert(g_last_px[0] == 0xe71cu);                   /* still the old grey header */
-
-        /* The slide ends after DISP_DEFER_SLIDE_US and shows the new frame. */
-        wheel_wait_us(200000u);
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
         assert(s5l8702_presents() == p0 + 2);
@@ -1496,9 +1497,9 @@ int main(void) {
         s5l8702_mem_write(0x38900024u, 4, 0x00ff8000u);
     }
 
-    /* 9a3. A layer 1 left enabled off-screen after a push must not stop the
-     * full-screen layer 0 black-body hold. The Clocks transition leaves the
-     * outgoing layer at x=320, and treating that as visible skipped the hold. */
+    /* 9a3. A real push whose incoming layer is still a black body under a
+     * drawn header is held while the push runs; once the body is painted the
+     * guest's frame is shown at once, with no extra replay slide. */
     {
         const uint32_t STRIDE = 320u * 4u;
         uint8_t *l0 = s5l8702_ram_ptr(0x08550000u, STRIDE * 240u);
@@ -1514,41 +1515,94 @@ int main(void) {
         s5l8702_mem_write(0x38900060u, 4, 0x08550000u);
         s5l8702_mem_write(0x38900064u, 4, (320u << 16) | 240u);
         s5l8702_mem_write(0x3890006cu, 4, 0u);
-        /* Layer 1: same source, parked one screen to the right. */
-        s5l8702_mem_write(0x38900070u, 4, STRIDE);
-        s5l8702_mem_write(0x38900074u, 4, 6u << 8);
-        s5l8702_mem_write(0x38900078u, 4, 0x08550000u);
-        s5l8702_mem_write(0x3890007cu, 4, (320u << 16) | 240u);
-        s5l8702_mem_write(0x38900084u, 4, (320u << 16) | 0u);
-        s5l8702_mem_write(0x38900008u, 4, (1u << 6) | (1u << 5));
-
         for (uint32_t y = 0; y < 240u; y++)
             for (uint32_t x = 0; x < 320u; x++)
-                px[y * 320u + x] = (y < 96u) ? 0x00102040u : 0x00336699u;
-        px[0] = 0x00ffffffu;                              /* white title text */
+                px[y * 320u + x] = (y < 96u) ? 0x00e0e0e0u : 0x00336699u;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
         uint64_t p0 = s5l8702_presents();
         assert(p0 > 0);
 
+        /* Push geometry: L0 enters from the right (x=160, w=160), L1 leaves
+         * left (x=0, w=160); both read the same source buffer. */
+        s5l8702_mem_write(0x38900064u, 4, (160u << 16) | 240u);
+        s5l8702_mem_write(0x3890006cu, 4, (160u << 16) | 0u);
+        s5l8702_mem_write(0x38900070u, 4, STRIDE);
+        s5l8702_mem_write(0x38900074u, 4, 6u << 8);
+        s5l8702_mem_write(0x38900078u, 4, 0x08550000u);
+        s5l8702_mem_write(0x3890007cu, 4, (160u << 16) | 240u);
+        s5l8702_mem_write(0x38900084u, 4, 0u);
+        s5l8702_mem_write(0x38900008u, 4, (1u << 6) | (1u << 5));
         for (uint32_t y = 96u; y < 240u; y++)
             for (uint32_t x = 0; x < 320u; x++)
                 px[y * 320u + x] = 0x00000000u;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
-        assert(s5l8702_presents() == p0);                  /* black body not shown */
+        assert(s5l8702_presents() == p0);                  /* black push held */
 
-        s5l8702_mem_write(0x38900008u, 4, 1u << 6);        /* layer 1 gone */
+        /* Painted body: show at once, no 180 ms replay. */
         for (uint32_t y = 0; y < 240u; y++)
             for (uint32_t x = 0; x < 320u; x++)
-                px[y * 320u + x] = (y < 96u) ? 0x00ff0000u : 0x00123456u;
+                px[y * 320u + x] = (y < 96u) ? 0x00e0e0e0u : 0x00123456u;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
         assert(s5l8702_presents() == p0 + 1);
-        wheel_wait_us(200000u);
+        assert(g_last_fb[100 * 320 + 200] == 0x11aau);
+        s5l8702_mem_write(0x38900008u, 4, 0u);
+        s5l8702_mem_write(0x38900024u, 4, 0x00ff8000u);
+    }
+
+    /* 9a4. ARGB8888 placeholder: the About/Legal backdrop has not arrived,
+     * so the body is mostly transparent (alpha 0) with a drawn header and a
+     * few opaque glyphs. The old RGB-black test saw those glyphs plus the
+     * transparent black pixels as a finished dark body and let the dark
+     * background show through. Hold the last frame until the alpha paints. */
+    {
+        const uint32_t STRIDE = 320u * 4u;
+        uint8_t *l0 = s5l8702_ram_ptr(0x08550000u, STRIDE * 240u);
+        assert(l0 != NULL);
+        uint32_t *px = (uint32_t *)l0;
+        s5l8702_mem_write(0x38900024u, 4, 0u);
+        s5l8702_mem_write(0x389000d4u, 4, 0u);
+        s5l8702_mem_write(0x389000d8u, 4, 0u);
+        s5l8702_mem_write(0x389000e0u, 4, 0u);
+        s5l8702_mem_write(0x389000e8u, 4, 0u);
+        s5l8702_mem_write(0x38900058u, 4, STRIDE);
+        s5l8702_mem_write(0x3890005cu, 4, 7u << 8);        /* ARGB8888 */
+        s5l8702_mem_write(0x38900060u, 4, 0x08550000u);
+        s5l8702_mem_write(0x38900064u, 4, (320u << 16) | 240u);
+        s5l8702_mem_write(0x3890006cu, 4, 0u);
+        s5l8702_mem_write(0x38900008u, 4, 1u << 6);
+        for (uint32_t y = 0; y < 240u; y++)
+            for (uint32_t x = 0; x < 320u; x++)
+                px[y * 320u + x] = (y < 96u) ? 0xffe0e0e0u :
+                                   (x % 40u < 4u ? 0xff202020u : 0x00000000u);
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
-        assert(s5l8702_presents() == p0 + 2);
+        uint64_t p0 = s5l8702_presents();
+        assert(p0 > 0);
+
+        /* Push: L0 enters from the right, L1 leaves left. */
+        s5l8702_mem_write(0x38900064u, 4, (160u << 16) | 240u);
+        s5l8702_mem_write(0x3890006cu, 4, (160u << 16) | 0u);
+        s5l8702_mem_write(0x38900070u, 4, STRIDE);
+        s5l8702_mem_write(0x38900074u, 4, 6u << 8);
+        s5l8702_mem_write(0x38900078u, 4, 0x08550000u);
+        s5l8702_mem_write(0x3890007cu, 4, (160u << 16) | 240u);
+        s5l8702_mem_write(0x38900084u, 4, 0u);
+        s5l8702_mem_write(0x38900008u, 4, (1u << 6) | (1u << 5));
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(s5l8702_presents() == p0);                  /* transparent push held */
+
+        /* Opaque dark backdrop painted: show at once, even though it is dark. */
+        for (uint32_t y = 0; y < 240u; y++)
+            for (uint32_t x = 0; x < 320u; x++)
+                px[y * 320u + x] = (y < 96u) ? 0xffe0e0e0u : 0xff282c30u;
+        g_test_us += 20000ull;
+        s5l8702_frame_poll(g_test_us);
+        assert(s5l8702_presents() == p0 + 1);
+        assert(g_last_fb[150 * 320 + 200] == 0x2966u);     /* #282c30 in RGB565 */
         s5l8702_mem_write(0x38900008u, 4, 0u);
         s5l8702_mem_write(0x38900024u, 4, 0x00ff8000u);
     }
@@ -2102,37 +2156,29 @@ int main(void) {
         s5l8702_frame_poll(g_test_us);
         assert(g_last_fb[0] == 0x07e0u);
 
-        /* 11c. Blank-backplane pop-in prevention: clearing L0 to all-white 0xFFFF
-         * holds the previous clean frame up to 500 ms, then shows drawn UI immediately,
-         * and releases genuine persistent all-white after > 500 ms. */
+        /* 11c. Blank-backplane clears are shown at once. The old 500 ms hold
+         * froze every menu transition; the guest's own clear must reach the
+         * panel in the next present. */
         for (uint32_t i = 0; i < 320u * 240u; i++) l0[i] = 0xffffu;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
-        assert(g_last_fb[0] == 0x07e0u); /* white clear suppressed */
+        assert(g_last_fb[0] == 0xffffu); /* white clear shown at once */
 
-        /* Paint a 20-row dark title bar over the white buffer -> presents immediately. */
+        /* Paint a 20-row dark title bar over the white buffer -> also immediate. */
         for (uint32_t i = 0; i < 320u * 20u; i++) l0[i] = 0x2966u;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
         assert(g_last_fb[0] == 0x2966u && g_last_fb[30u * 320u] == 0xffffu);
 
-        /* Persistent all-white exceeding the 500 ms hold eventually presents. */
-        for (uint32_t i = 0; i < 320u * 240u; i++) l0[i] = 0xffffu;
-        for (int step = 0; step < 30; step++) {
-            g_test_us += 20000ull;
-            s5l8702_frame_poll(g_test_us);
-        }
-        assert(g_last_fb[0] == 0xffffu);
-
-        /* A black or grey clear is the same placeholder and must be held too. */
+        /* A black or grey clear passes straight through as well. */
         for (uint32_t i = 0; i < 320u * 240u; i++) l0[i] = 0x0000u;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
-        assert(g_last_fb[0] == 0xffffu); /* black clear suppressed */
+        assert(g_last_fb[0] == 0x0000u);
         for (uint32_t i = 0; i < 320u * 240u; i++) l0[i] = 0x8410u; /* grey */
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);
-        assert(g_last_fb[0] == 0xffffu); /* grey clear suppressed */
+        assert(g_last_fb[0] == 0x8410u);
         l0[0] = 0x07e0u;
         g_test_us += 20000ull;
         s5l8702_frame_poll(g_test_us);

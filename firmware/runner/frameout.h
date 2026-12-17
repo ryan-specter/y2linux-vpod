@@ -30,6 +30,7 @@ void frameout_poll(void);
 #define FRAMEOUT_EVENT_BACKLIGHT 3          /* value: 0 = dark, 1-32 = the brightness level */
 #define FRAMEOUT_EVENT_RADIO 4              /* value: the radio menu page the guest asked for (pv call 0x100) */
 #define FRAMEOUT_EVENT_AUDIO_RATE 5         /* value: the I2S sample rate in Hz (8000..96000) */
+#define FRAMEOUT_EVENT_GAME 6               /* value: 0; the guest asked Iridium to install the requested games */
 void frameout_event(uint32_t kind, uint32_t value);
 
 /* A state for the app (volume, backlight): an event now, and the last

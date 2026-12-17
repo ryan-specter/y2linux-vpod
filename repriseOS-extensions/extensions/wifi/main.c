@@ -127,30 +127,46 @@ static int join_chosen(const struct rv_context *ctx, uint32_t button)
     return 1;
 }
 
-static const char *const saved_buttons[] = {"Connect", "Forget", "Cancel"};
-static const char *const join_buttons[] = {"Join", "Cancel"};
+static const char *dlg_message_text(const struct rv_context *ctx)
+{
+    (void)ctx;
+    return dlg_message;
+}
+
+static const char *dlg_detail_text(const struct rv_context *ctx)
+{
+    (void)ctx;
+    return dlg_detail;
+}
+
+static const rv_text_id saved_buttons[] = {RV_TEXT(connect), RV_TEXT(forget), RV_TEXT_STOCK(cancel)};
+static const rv_text_id join_buttons[] = {RV_TEXT(join), RV_TEXT_STOCK(cancel)};
 
 static const struct rv_context_row list_menu[] = {
-    RV_CONTEXT_ROW(RV_ROW_ACTION("Scan Networks", ctx_scan)),
-    RV_CONTEXT_ROW(RV_ROW_ACTION("Toggle Wi-Fi", ctx_toggle)),
+    RV_CONTEXT_ROW(RV_ROW_ACTION(RV_TEXT(scan_networks), ctx_scan)),
+    RV_CONTEXT_ROW(RV_ROW_ACTION(RV_TEXT(toggle_wifi), ctx_toggle)),
 };
 
 static const struct rv_screen screens[] = {
-    RV_SCREEN_DYNAMIC_LIST("wifi", "Wi-Fi", list_count, list_row,
+    RV_SCREEN_DYNAMIC_LIST("wifi", RV_TEXT(wifi), list_count, list_row,
                            .dynamic.select = list_select,
                            .dynamic.detail = RV_DETAIL_BESIDE,
                            .layout = RV_LAYOUT_FULL,
                            RV_SCREEN_CONTEXT(list_menu),
                            .opened = screen_opened),
-    RV_SCREEN_DIALOG("wifi-saved", "Wi-Fi", dlg_message, dlg_detail,
-                     saved_buttons, saved_chosen, .dialog.initial = 0),
-    RV_SCREEN_DIALOG("wifi-join", "Wi-Fi", dlg_message, dlg_detail,
-                     join_buttons, join_chosen, .dialog.initial = 0),
+    RV_SCREEN_DIALOG("wifi-saved", RV_TEXT(wifi), 0, 0,
+                     saved_buttons, saved_chosen, .dialog.initial = 0,
+                     .dialog.message_text = dlg_message_text,
+                     .dialog.detail_text = dlg_detail_text),
+    RV_SCREEN_DIALOG("wifi-join", RV_TEXT(wifi), 0, 0,
+                     join_buttons, join_chosen, .dialog.initial = 0,
+                     .dialog.message_text = dlg_message_text,
+                     .dialog.detail_text = dlg_detail_text),
 };
 
 static const struct rv_menu_entry entries[] = {
     RV_MENU_ENTRY(RV_MENU_SETTINGS, RV_SETTINGS_BRIGHTNESS,
-                  RV_ROW_PUSH("Wi-Fi", "wifi"),
+                  RV_ROW_PUSH(RV_TEXT(wifi), "wifi"),
                   .pane = RV_PANE(.caption_text = pane_caption,
                                   .bitmap = RV_BITMAP("settings-wifi"))),
 };

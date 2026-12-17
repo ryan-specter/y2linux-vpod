@@ -19,6 +19,17 @@ holds the sequence; this page holds what is moving now.
 6. **The oracle is read-only.** No `WRITE32` on the desk Classic without a named
    scratch address and the owner's approval.
 
+## Missions (2026-12-16)
+
+The owner directive is broken into M1–M9 in
+`16-owner-missions-2026-12-16.md`: upscaling toggle and native 240p look,
+Dev/Debug settings with default-off SSH/debug, realtime guest priority and
+power, expanded guest memory pool, Iridium/guest-extension interface craft,
+RepriseOS maintainer documentation, and Rockbox full-feature testing.
+This pass lands M1 and the Dev/Debug tab in the working tree only (host test
+and headless render; not deployed or verified on the player); M9 rules are
+updated in the working tree. M2–M8 remain open.
+
 ## Now
 
 | ID | Outcome | Lead | State | Gate | Evidence |

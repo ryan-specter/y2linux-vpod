@@ -23,6 +23,16 @@ In this order, and only what your task needs:
 If the plan and the code disagree, the code wins; fix the plan in the same
 change.
 
+**Chronology first.** Prompts are often re-entered with additions, and an
+earlier instruction can regress a later insight or fix (syncing, scroll-wheel
+mapping, GUI, audio). Before acting, review earlier owner messages and
+conversations with agentic tools, the newest journal entries, the handoff log,
+`comms/` notes, `docs/plan/` and the current code/build hashes. A later dated
+insight wins over an earlier one; when a prompt re-enters older ground, re-run
+its check before changing behaviour. Sanity-check reported state against the
+code and evidence, judge feature-readiness, and set your own missions from the
+gap: `16-owner-missions-2026-12-16.md`.
+
 ---
 
 ## 2. The chain
@@ -30,19 +40,65 @@ change.
 Every task, every prompt:
 
 ```
-mission -> goal -> ponytail -> deep research -> REA -> impeccable -> dogfood
+mission -> goal -> ponytail -> ponytail-review -> ponytail-audit -> deep research
+-> REA -> embedded-systems -> impeccable -> dogfood
 ```
 
 1. **Mission.** Which workstream (T/A/S/F/B/E/P/R) and what it unblocks.
 2. **Goal.** One sentence, written before any edit: what will be true, and how it
    will be observed.
 3. **Ponytail.** The smallest complete change. Name what you skipped and the risk.
-4. **Deep research.** External facts with sources and dates.
-5. **REA.** Any claim about a shipped binary, firmware, host agent or format
+4. **Ponytail-review.** Review a change for correctness, safety, load, tests,
+   speed and leanness before calling it done.
+5. **Ponytail-audit.** Audit an area or repo for bugs, risk, scale, missing
+   tests, slow paths and bloat when asked or when a change touches shared code.
+6. **Deep research.** External facts with sources and dates.
+7. **REA.** Any claim about a shipped binary, firmware, host agent or format
    carries a file/offset, a call path or a trace.
-6. **Impeccable.** Anything a person sees meets the interface floor, checked in
+8. **Embedded-systems.** Firmware, power, timing, register and interrupt work
+   respects hardware constraints and is measured where it matters.
+9. **Impeccable.** Anything a person sees meets the interface floor, checked in
    the rendered result.
-7. **Dogfood.** Prove it the way an owner would. See §5.
+10. **Dogfood.** Prove it the way an owner would. See §5.
+
+`ipod-hardware` is always active: every hardware fact lands in
+`hardware/ipod-map.tsv` with its evidence and `tools/hwmap check` passes.
+
+### Skills and reference clones
+
+This Mac is dedicated to agentic development: the owner authorises installing
+and running the tools a task needs without asking. When a task exposes a
+capability gap, find a skill (`find-skills`, `npx -y skills find <topic>`, or a
+known source repository) and install it for every agent: `.agents/skills/<name>/`
+with its licence, the `.claude/skills/<name>` symlink, and mirrors in
+`~/.agents/skills/`, `~/.claude/skills/` and `~/.gemini/config/skills/`. Record
+the source, commit and reason in the journal. Cloning public repositories into
+`/Users/ryan/Documents/GitHub/` to analyse source is allowed; cite the repo and
+commit where provenance belongs (`comms/`, `docs/plan/`, evidence), never in
+product docs, code, comments, commit messages or UI strings. The current
+on-demand interface, UX and copy skills are listed in
+`.agents/skills/vpod-mission/SKILL.md`.
+
+**Self-direction (all agents).** Use the installed skills that apply without
+waiting to be asked; formulate your own research prompts when the work needs
+more understanding; and install missing skills, tools, debuggers or analysers
+as the work requires. Do not wait for the owner or a preamble to name a skill.
+
+**Interface craft and performance defaults.** Every Iridium screen and guest
+extension (YouTube Music, RepriseOS extensions/apps, Rockbox plugins) uses the
+installed UX/GUI/copy skills and the design references in
+`16-owner-missions-2026-12-16.md`; scroll/click-wheel gestures must match the
+real iPod Classic, including finger placement and non-press capacitive touch
+detection, and RepriseOS extensions carry documentation for their maintainers
+(how the firmware runs on Y2, Wi-Fi/Bluetooth control, YouTube Music). Measure
+GUI performance with and without upscaling; upscaling must resemble the sharp,
+non-antialiased native 240p dot grid. Prev + Next + Play/Pause toggles
+upscaling; performance enhancements live in Advanced Settings > Dev/Debug.
+SSH and debug/access tools stay off in the default profile until the owner
+enables them. Treat guest and runner as realtime priority, keep the HAL
+firmware-neutral (unmodified firmwares and expanded guest memory included),
+and test Rockbox audio, video, plugins, games, rendering and memory use on the
+player with debugging, capture and Mac camera/microphone recordings.
 
 Higher entries win a disagreement.
 
@@ -199,9 +255,17 @@ two writers make a plan that nobody trusts.
 
 Suggested prompt preamble for another agent:
 
-> Read `vpod-linux/docs/plan/README.md`, `00-mental-model.md`, and the plan file
-> for your area. Follow `08-agent-protocol.md`: mission, goal, smallest change,
-> REA for any shipped-binary claim, and dogfood on the player with camera/mic
+> Apply `.agents/skills/vpod-mission/SKILL.md` (chain: mission, goal, ponytail,
+> ponytail-review, ponytail-audit, deep-research, reverse-engineer-anything,
+> embedded-systems, impeccable; hardware facts via ipod-hardware). Check
+> chronology first (newest journal, handoff log and comms beat a re-entered
+> prompt; never regress working syncing, scroll-wheel mapping, GUI or audio),
+> use the skills that apply without waiting to be asked, install a skill or
+> tool for every agent when the work needs one, and clone public repos into
+> /Users/ryan/Documents/GitHub/ when source analysis needs them. Read
+> `vpod-linux/docs/plan/README.md`, `00-mental-model.md`, and the plan file for
+> your area. Follow `08-agent-protocol.md`: mission, goal, smallest change, REA
+> for any shipped-binary claim, and dogfood on the player with camera/mic
 > evidence. Do not claim a fix you did not see; name what you did not check.
 
 ---
@@ -216,4 +280,13 @@ Suggested prompt preamble for another agent:
 - [ ] The regression row for every shared firmware passes.
 - [ ] Evidence README has build hashes, commands, numbers, and the not-checked list.
 - [ ] The plan tables and handoff log are updated with a date.
+- [ ] Chronology checked: the newest journal/handoff/comms entry agrees with
+      this change, and no earlier fix regressed.
+- [ ] Any new skill is installed for every agent and recorded in the journal.
+- [ ] Applicable skills were used unprompted, and prior conversations/agent
+      messages were reviewed to sanity-check state and set the mission.
+- [ ] Every changed interface/extension was rendered and checked against the
+      UX skills; wheel gestures match the real Classic feel.
+- [ ] GUI performance was measured with and without upscaling; native 240p
+      sharpness and Dev/Debug defaults (SSH/debug off) were verified.
 - [ ] No debug state, no credential, no two-writer risk left behind.

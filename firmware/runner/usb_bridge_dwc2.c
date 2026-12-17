@@ -37,6 +37,12 @@
 /* One computer transfer on an OUT endpoint, not yet all in guest memory. */
 struct out_unit { uint8_t *data; uint32_t len, off; };
 
+static int in_trace_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("USB_IN_TRACE") != NULL;
+    return on;
+}
+
 static struct {
     int attached;          /* the bridge holds the port: connect(1) until disconnect() */
     int run;               /* the pull-up state last told to the bridge */
@@ -302,6 +308,9 @@ static void in_flush(unsigned ep)
                 return;                      /* hold the tail for the next transfer */
         }
     }
+    if (in_trace_on())
+        usb_bridge_log("in flush ep=%u len=%u seq=%u sent=%u inlen=%u short=%d want=%u closes=%d",
+                       ep, len, seq, b.in_sent[ep], b.inlen[ep], b.in_short[ep], want, closes);
     {
         uint8_t *p = malloc(want);
         uint32_t chunk = want;
@@ -349,6 +358,8 @@ static int guest_event(int ev, unsigned ep, uint32_t arg)
                                    "its IN data cannot reach the computer");
                 return 0;
             }
+            if (in_trace_on())
+                usb_bridge_log("in arm ep=%u n=%d", ep, n);
             if (n > 0) {
                 in_append(ep, p, (uint32_t)n);
                 if ((uint32_t)n % IN_GUEST_MPS)
@@ -473,6 +484,8 @@ static void op_ep_done(int ep, int in, const uint8_t *data, uint32_t len)
     if (ep <= 0 || ep >= DWC2_EP_MAX)
         return;
     if (in) {
+        if (in_trace_on())
+            usb_bridge_log("in done ep=%d busy=%d", ep, b.in_busy[ep]);
         if (b.in_busy[ep]) {
             b.in_busy[ep] = 0;
             in_flush((unsigned)ep);

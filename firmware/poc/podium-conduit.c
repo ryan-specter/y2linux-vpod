@@ -1085,7 +1085,7 @@ enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_PACKAGES, SCREEN_TWEAKS, SCRE
 enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_QUICK, TOOL_USB, TOOL_YOUTUBE,
                TOOL_SSH_SHOW, TOOL_SSH_NEW,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_UPDATE, TOOL_REPRISE_UPDATE,
-               TOOL_REPRISE_EXTENSIONS, TOOL_REPRISE_GAMES,
+               TOOL_REPRISE_EXTENSIONS, TOOL_REPRISE_GAMES, TOOL_GAMES,
                TOOL_BRIGHTNESS, TOOL_THEME, TOOL_TIMEZONE, TOOL_CLICK, TOOL_SSH_TOGGLE,
                TOOL_WIFI_GUEST, TOOL_KEEP_AWAKE,
                TOOL_VNC, TOOL_VNC_MODE, TOOL_VNC_SHOW, TOOL_DESKTOP_PASSWORD,
@@ -1412,6 +1412,9 @@ static void menu_build(struct menu *m, int id, int mac)
             menu_add(m, "RepriseOS extensions", "Install/remove", ROW_TOOL, TOOL_REPRISE_EXTENSIONS);
             menu_add(m, "RepriseOS games", "Homebrew", ROW_TOOL, TOOL_REPRISE_GAMES);
         }
+        if (access("/usr/bin/iridium-games", X_OK) == 0 &&
+            access("/data/podium/guest/classic/reprise.bin", R_OK) == 0)
+            menu_add(m, "Get Games", "Click-wheel/Homebrew", ROW_TOOL, TOOL_GAMES);
         if (access(DESKTOP_TOOL, X_OK) == 0)
             menu_add(m, "Install Firefox", access(IRIDIUM_STATE "/firefox-installed", F_OK) == 0
                      ? "Installed" : "Wi-Fi", ROW_TOOL, TOOL_FIREFOX);
@@ -3250,6 +3253,26 @@ static void reprise_extensions_page(struct panel *p, struct inputs *in, int game
     page_wait(in);
 }
 
+/* Apps & Software > Get Games: the host side of the guest's Extras > Games >
+ * Get Games extension. The extension lists the catalog and writes the chosen
+ * game to its data folder; this page runs the installer, which downloads the
+ * zip, verifies its SHA-256 and installs it on the shared volume. */
+static void games_page(struct panel *p, struct inputs *in)
+{
+    char out[1024] = "";
+
+    message_render(p, "Get Games",
+        "Install the game requested in Extras > Games > Get Games? Stop the guest first. Center: install. Menu: cancel.");
+    if (page_wait(in) != KEY_ENTER)
+        return;
+    message_render(p, "Get Games", "Downloading and installing...");
+    int rc = run_capture("/usr/bin/iridium-games --process 2>&1", out, sizeof(out));
+    message_render(p, "Get Games", out[0] ? last_line(out)
+        : (rc == 0 ? "Finished. Start the Classic guest."
+                   : "The tool did not finish."));
+    page_wait(in);
+}
+
 /* Tools > System self-repair: verifies modular overlay and repairs OTA drift. */
 static void repair_page(struct panel *p, struct inputs *in)
 {
@@ -4072,6 +4095,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
                     reprise_extensions_page(p, in, 0);
                 else if (r->arg == TOOL_REPRISE_GAMES)
                     reprise_extensions_page(p, in, 1);
+                else if (r->arg == TOOL_GAMES)
+                    games_page(p, in);
                 else if (r->arg == TOOL_REPAIR)
                     repair_page(p, in);
                 else if (r->arg == TOOL_ABOUT)

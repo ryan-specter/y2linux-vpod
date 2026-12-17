@@ -8,7 +8,7 @@
  * a strictly allowlisted tab-delimited verb protocol (no shell invocation;
  * arguments validated and passed via fork/execvp) to query and control:
  *   status | ping | volume ... | brightness ... | audio ... | bt ... |
- *   wifi ... | usb ... | vnc-mode ... | library-sync | yt ...
+ *   wifi ... | usb ... | vnc-mode ... | upscale on|off | library-sync | yt ...
  */
 #define _GNU_SOURCE
 #include <ctype.h>
@@ -324,6 +324,11 @@ static void handle_status(int cfd)
     read_first_line(rb_path, rb_fork, sizeof(rb_fork));
     snprintf(vnc_path, sizeof(vnc_path), "%s/vnc-mode", g_state);
     read_first_line(vnc_path, vnc_mode, sizeof(vnc_mode));
+    char upscale[16] = "1", upscale_path[512];
+    snprintf(upscale_path, sizeof(upscale_path), "%s/upscale", g_state);
+    read_first_line(upscale_path, upscale, sizeof(upscale));
+    int upscale_on = !(upscale[0] == '0' ||
+                       (upscale[0] == 'o' && upscale[1] == 'f'));
     // The port's mode is asked of the tool that owns the port, so the panel
     // cannot report a mode the computer cannot see. It used to be derived here
     // from a disk marker and defaulted to "mtp", which went on claiming MTP
@@ -340,10 +345,11 @@ static void handle_status(int cfd)
 
     dprintf_err(cfd,
                 "volume\t%d\nmuted\t%d\nbrightness\t%d\nbrightness_max\t%d\n"
-                "audio\t%s\nbt\t%s\nwifi\t%s\nusb_rb\t%s\nusb_mode\t%s\nvnc_mode\t%s\n",
+                "audio\t%s\nbt\t%s\nwifi\t%s\nusb_rb\t%s\nusb_mode\t%s\nvnc_mode\t%s\n"
+                "upscale\t%d\n",
                 vol, muted, bcur, bmax, route, bt_state, wifi_state,
                 rb_fork[0] ? rb_fork : "default", usb_mode,
-                vnc_mode[0] ? vnc_mode : "mirror");
+                vnc_mode[0] ? vnc_mode : "mirror", upscale_on);
 }
 
 static void handle_volume(int cfd, int ntok, char **tok)
@@ -466,6 +472,17 @@ static void dispatch_request(int cfd, char *line)
         snprintf(mline, sizeof(mline), "%s\n", tok[1]);
         if (write_text_file(pbuf, mline) != 0)
             dprintf_err(cfd, "error\tfailed to write vnc-mode\n");
+        else
+            dprintf_err(cfd, "ok\t%s\n", tok[1]);
+    } else if (!strcmp(v, "upscale")) {
+        if (ntok < 2 || (strcmp(tok[1], "on") && strcmp(tok[1], "off"))) {
+            dprintf_err(cfd, "error\tusage: upscale on|off\n");
+            return;
+        }
+        char pbuf[512];
+        snprintf(pbuf, sizeof(pbuf), "%s/upscale", g_state);
+        if (write_text_file(pbuf, !strcmp(tok[1], "on") ? "1\n" : "0\n") != 0)
+            dprintf_err(cfd, "error\tfailed to write upscale\n");
         else
             dprintf_err(cfd, "ok\t%s\n", tok[1]);
     } else if (!strcmp(v, "audio") && ntok >= 2) {

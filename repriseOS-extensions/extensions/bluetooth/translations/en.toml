@@ -1,0 +1,6 @@
+bluetooth = "Bluetooth"
+scan_devices = "Scan for Devices"
+toggle_bluetooth = "Toggle Bluetooth"
+connect = "Connect"
+disconnect = "Disconnect"
+forget = "Forget"

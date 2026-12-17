@@ -768,7 +768,8 @@ fail:
  * on screen. The flip itself is not waited for here: the next present does it,
  * which lets a frame at the guest's rate go out at the next vblank. */
 static int present_direct(struct iridium_gpu *g, const void *pixels,
-                          int width, int height, GLenum format, GLenum type)
+                          int width, int height, GLenum format, GLenum type,
+                          int native)
 {
     int b;
     GLint internal = format == GL_RGBA ? GL_RGBA : GL_RGB;
@@ -779,10 +780,24 @@ static int present_direct(struct iridium_gpu *g, const void *pixels,
     }
     b = g->scan_back;
     glBindFramebuffer(GL_FRAMEBUFFER, g->scan[b].fbo);
-    glViewport(0, 0, g->width, g->height);
+    if (native) {
+        int ox = (g->width - width) / 2, oy = (g->height - height) / 2;
+        if (ox < 0) ox = 0;
+        if (oy < 0) oy = 0;
+        glViewport(0, 0, g->width, g->height);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glViewport(ox, oy, width, height);
+    } else {
+        glViewport(0, 0, g->width, g->height);
+    }
     glUseProgram(g->program);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, g->guest_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                    native ? GL_NEAREST : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
+                    native ? GL_NEAREST : GL_LINEAR);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     if (g->guest_w != width || g->guest_h != height ||
         g->guest_internal != internal || g->guest_format != format ||
@@ -829,12 +844,13 @@ static int present_direct(struct iridium_gpu *g, const void *pixels,
 }
 
 static int present(struct iridium_gpu *g, const void *pixels,
-                   int width, int height, GLenum format, GLenum type)
+                   int width, int height, GLenum format, GLenum type,
+                   int native)
 {
     if (!g || !pixels)
         return -1;
     if (g->direct)
-        return present_direct(g, pixels, width, height, format, type);
+        return present_direct(g, pixels, width, height, format, type, native);
     if (width != 320 || height != 240)
         return -1;
     if (g->flip_pending && wait_flip(g) != 0)
@@ -845,9 +861,19 @@ static int present(struct iridium_gpu *g, const void *pixels,
     glViewport(0, 0, g->width, g->height);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
+    if (native) {
+        int ox = (g->width - width) / 2, oy = (g->height - height) / 2;
+        if (ox < 0) ox = 0;
+        if (oy < 0) oy = 0;
+        glViewport(ox, oy, width, height);
+    }
     glUseProgram(g->program);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, g->guest_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                    native ? GL_NEAREST : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
+                    native ? GL_NEAREST : GL_LINEAR);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glTexImage2D(GL_TEXTURE_2D, 0, format == GL_RGBA ? GL_RGBA : GL_RGB,
                  width, height, 0, format, type, pixels);
@@ -989,13 +1015,28 @@ int iridium_gpu_present_565(struct iridium_gpu *gpu, const uint16_t *pixels,
                             int width, int height)
 {
     return present(gpu, pixels, width, height, GL_RGB,
-                   GL_UNSIGNED_SHORT_5_6_5);
+                   GL_UNSIGNED_SHORT_5_6_5, 0);
+}
+
+int iridium_gpu_present_565_native(struct iridium_gpu *gpu,
+                                   const uint16_t *pixels,
+                                   int width, int height)
+{
+    return present(gpu, pixels, width, height, GL_RGB,
+                   GL_UNSIGNED_SHORT_5_6_5, 1);
 }
 
 int iridium_gpu_present_xrgb(struct iridium_gpu *gpu, const uint32_t *pixels,
                              int width, int height)
 {
-    return present(gpu, pixels, width, height, GL_RGBA, GL_UNSIGNED_BYTE);
+    return present(gpu, pixels, width, height, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+}
+
+int iridium_gpu_present_xrgb_native(struct iridium_gpu *gpu,
+                                    const uint32_t *pixels,
+                                    int width, int height)
+{
+    return present(gpu, pixels, width, height, GL_RGBA, GL_UNSIGNED_BYTE, 1);
 }
 
 void iridium_gpu_close(struct iridium_gpu *gpu)

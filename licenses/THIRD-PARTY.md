@@ -20,7 +20,36 @@ and stays with the file.
 | `firmware/guest/classic-2.0.5/osos.bin` | iPod classic OS 2.0.5, Copyright Apple Inc. | Apple's |
 | `games/reprise/*.zip` | RepriseOS homebrew releases; each package carries its own licence files (Doom includes the Freedoom campaigns) | As stated in each package |
 | `games/clickwheel/` | iPod click wheel game executables, Copyright Apple Inc. and each game's original developer and publisher | Theirs. No licence to redistribute them is recorded here. |
-| `.agents/skills/ponytail*` and their mirrors | ponytail, Copyright (c) 2026 DietrichGebert (`licenses/ponytail-MIT.txt`) | MIT |
+| `.agents/skills/ponytail/`, `.agents/skills/ponytail-audit/`, `.agents/skills/ponytail-debt/`, `.agents/skills/ponytail-gain/`, `.agents/skills/ponytail-help/`, `.agents/skills/ponytail-review/` | ponytail skill set, Copyright (c) 2026 DietrichGebert; `github.com/DietrichGebert/ponytail` @ `ca88b4f377fd94f780ac9035808dc4dc54e7a9cf` (installed before the `ponytail-task-to-pr` release); `LICENSE` copied from `licenses/ponytail-MIT.txt` into each folder | MIT |
+| `.agents/skills/embedded-systems/` | Embedded Systems skill, Copyright (c) 2025 Jeffallan; `github.com/Jeffallan/claude-skills`, path `plugin/skills/embedded-systems`, commit `06f89ecb6b66044e720cc2d8c082546ee1c1e038`; `LICENSE` copied into the folder | MIT |
+| `.agents/skills/impeccable/` | Impeccable, Copyright (c) Paul Bakaus and contributors; `github.com/pbakaus/impeccable`, path `.agents/skills/impeccable`, tag `skill-v4.13.8`, commit `246123e2cff965b81ae1faafcacd793fb3fea470`; `LICENSE` and `NOTICE.md` copied into the folder; two comment lines in `scripts/engine-checksums.txt` reworded because the upstream release scripts are outside the skill folder | Apache-2.0 (`LICENSE` in the folder) |
+| `.agents/skills/reverse-engineer-anything/` | REA (Reverse Engineer Anything) skill, version 63, Copyright (c) 2026 morluto; `github.com/morluto/rea`, path `.agents/skills/reverse-engineer-anything`; installed from an earlier upstream version (the repository's current tree is version 64); `LICENSE` copied into the folder | MIT |
+| `.agents/skills/hallmark/` | Hallmark, Copyright (c) 2026 Hallmark contributors; `github.com/nutlope/hallmark`, path `skills/hallmark`, commit `04977e15f3dfd6ee4b74c887dac3eb52665d6c92`; upstream `scripts/*.test.mjs` and `scripts/fixtures/` dropped; `LICENSE` in the folder | MIT |
+| `.agents/skills/ui-ux-pro-max/` | UI UX Pro Max, Copyright (c) 2024 Next Level Builder; `github.com/nextlevelbuilder/ui-ux-pro-max-skill`, path `.claude/skills/ui-ux-pro-max`, commit `9488abeb7a5cb1c24b645e9bb1bc7a6c5cc59ac1`; upstream `scripts/tests/` dropped; `LICENSE` copied into the folder | MIT |
+| `.agents/skills/make-interfaces-feel-better/` | Make Interfaces Feel Better, Copyright (c) 2026 Jakub Krehel; `github.com/jakubkrehel/make-interfaces-feel-better`, path `skills/make-interfaces-feel-better`, commit `10f53d8368fdb7c28c3116ce33dc337d29a3e034`; `LICENSE` copied into the folder | MIT |
+| `.agents/skills/apple-design/` | Apple Design skill, Copyright (c) 2026 Emil Kowalski; `github.com/emilkowalski/skills`, path `skills/apple-design`, commit `2f93ed7588b98677c9c7906ff60f9691dc4dd50a`; `LICENSE` copied into the folder | MIT |
+| `.agents/skills/emil-design-eng/` | Design engineering skill, Copyright (c) 2026 Emil Kowalski; `github.com/emilkowalski/skills`, path `skills/emil-design-eng`, commit `2f93ed7588b98677c9c7906ff60f9691dc4dd50a`; `LICENSE` copied into the folder | MIT |
+| `.agents/skills/animation-performance/` | Animation performance skill, Copyright (c) 2026 Emil Kowalski; `github.com/emilkowalski/skills`, path `skills/animation-performance`, commit `2f93ed7588b98677c9c7906ff60f9691dc4dd50a`; `LICENSE` copied into the folder | MIT |
+| `.agents/skills/review-animations/` | Review animations skill, Copyright (c) 2026 Emil Kowalski; `github.com/emilkowalski/skills`, path `skills/review-animations`, commit `2f93ed7588b98677c9c7906ff60f9691dc4dd50a`; `LICENSE` copied into the folder | MIT |
+| `.agents/skills/improve-animations/` | Improve animations skill, Copyright (c) 2026 Emil Kowalski; `github.com/emilkowalski/skills`, path `skills/improve-animations`, commit `2f93ed7588b98677c9c7906ff60f9691dc4dd50a`; `LICENSE` copied into the folder | MIT |
+| `.agents/skills/gestures/` | Gestures skill, Copyright (c) 2026 Emil Kowalski; `github.com/emilkowalski/skills`, path `skills/gestures`, commit `2f93ed7588b98677c9c7906ff60f9691dc4dd50a`; `LICENSE` copied into the folder | MIT |
+| `.agents/skills/animate/` | Animate skill, Copyright (c) 2026 Emil Kowalski; `github.com/emilkowalski/skills`, path `skills/animate`, commit `2f93ed7588b98677c9c7906ff60f9691dc4dd50a`; `LICENSE` copied into the folder | MIT |
+| `.agents/skills/choreograph/` | Choreograph skill, Copyright (c) 2026 Emil Kowalski; `github.com/emilkowalski/skills`, path `skills/choreograph`, commit `2f93ed7588b98677c9c7906ff60f9691dc4dd50a`; `LICENSE` copied into the folder | MIT |
+| `.agents/skills/pick-ui-library/` | Pick UI library skill, Copyright (c) 2026 Emil Kowalski; `github.com/emilkowalski/skills`, path `skills/pick-ui-library`, commit `2f93ed7588b98677c9c7906ff60f9691dc4dd50a`; `LICENSE` copied into the folder | MIT |
+| `.agents/skills/deslopify/` | Deslopify, Copyright (c) 2026 Axel Sooriah; `github.com/axel-pm/deslopify`, path `skills/deslopify`, commit `9b6892240ef4278d4668e8fbc38a2f9f932f17c8`; `LICENSE` copied into the folder | MIT |
+| `.agents/skills/antislop/` | Anti Slop core skill, Copyright (c) 2026 Miqdad Badjuber; `github.com/miqdadbadjuber/anti-slop`, path `skills/antislop`, commit `823aa67efe896817bc6699769dd778f0dea04059`; `LICENSE` copied into the folder; one reference to the uninstalled optional copywriting skill reworded | MIT |
+| `.agents/skills/antislop-ui/` | Anti Slop UI skill, Copyright (c) 2026 Miqdad Badjuber; `github.com/miqdadbadjuber/anti-slop`, path `skills/antislop-ui` plus the root `antislop.md` copied into the folder, commit `823aa67efe896817bc6699769dd778f0dea04059`; `references/` and `LICENSE-web-quality-skills` include material derived from web-quality-skills, Copyright (c) 2026 Addy Osmani; `LICENSE` copied into the folder; references to optional uninstalled sibling skills reworded | MIT |
+| `.agents/skills/humanizer/` | Humanizer, Copyright (c) 2025 Siqi Chen; `github.com/blader/humanizer`, path `skills/humanizer`, commit `a7d8ee075f06e624024beac0d4485b179a5e16ab`; `LICENSE` copied into the folder | MIT |
+| `.agents/skills/i-have-adhd/` | i-have-adhd, Copyright (c) 2026 Ayoub Ghriss; `github.com/ayghri/i-have-adhd`, path `skills/i-have-adhd`, commit `658a9d0ff51e087300d864d8fa3569426337f997`; `LICENSE` copied into the folder | MIT |
+
+`.agents/skills/vpod-mission/` and `.agents/skills/ipod-hardware/` are this
+project's own work; each carries a copy of `licenses/GPL-2.0.txt`.
+Third-party skills installed only in the user-level mirrors and not in this
+repository: `~/.agents/skills/find-skills` from `github.com/vercel-labs/skills`
+(MIT) and the six REA companion skills (`rea-analysis-optimization`,
+`rea-artifact-format`, `rea-bug-fix`, `rea-changelog-update`,
+`rea-ci-tests-audit`, `rea-tool-design`) from `github.com/morluto/rea` @
+`55cb9c0754c6847b8d9aa288ef7737d5c4a881e4` (MIT); each carries a `LICENSE` copy.
 
 The release package (`rom_y2.zip`) additionally contains, unmodified except
 for unpacking:

@@ -1724,6 +1724,12 @@ int jit_run(struct vcpu *v, struct arm_cpu *c, const struct interp_env *env, str
     run->last_slow = 0;
     while (n < run->budget) {
         int was_thumb = (c->cpsr & ARM_CPSR_T) != 0;
+        /* A trap in ARM code can enter a stretch that crosses into Thumb code
+         * (OSOS runs its UI in Thumb). The JIT runs Thumb blocks through the
+         * ISA-switch veneers one exit at a time; returning to native code at
+         * the first Thumb block is much faster. At least one instruction must
+         * run here: n > 0. */
+        if (run->native_thumb && was_thumb && n > 0) break;
         uint32_t key = was_thumb ? (c->r[15] | 1u) : c->r[15];
         struct block *b = (was_thumb && c->r[15] == 0u) ? NULL : lookup(key, env->direct);
         if (!b) {                    /* no JIT block here: single-step unmapped/page 0 */

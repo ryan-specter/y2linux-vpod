@@ -50,7 +50,20 @@ done
 
 # The paste prompt is built from the brief, so the preamble has one source.
 make_prompt() {
-    awk 'NR >= 3 && NR <= 6' "$BRIEF"
+    cat <<'EOF'
+Apply .agents/skills/vpod-mission/SKILL.md (chain: mission, goal, ponytail,
+ponytail-review, ponytail-audit, deep-research, reverse-engineer-anything,
+embedded-systems, impeccable; hardware facts via ipod-hardware). Check
+chronology first (newest journal, handoff log and comms beat a re-entered
+prompt; never regress working syncing, scroll-wheel mapping, GUI or audio),
+use the skills that apply without waiting to be asked, install a skill or tool
+for every agent when the work needs one, and clone public repos
+into /Users/ryan/Documents/GitHub/ when source analysis needs them. State the
+done-criterion before editing, keep the diff the smallest complete one, and
+evidence every claim with a file/offset, a trace or a command output.
+EOF
+    printf '\n'
+    awk 'NR >= 3 { if ($0 ~ /^Apply \.agents\/skills\/vpod-mission\/SKILL\.md/) { skip = 1; next } if (skip && $0 == "") { skip = 0; next } if (!skip) print }' "$BRIEF"
     printf '\n'
     printf '21:40 owner directive: take the lead on the full vPod implementation, not only the survey. Work in %s. Read %s for the full brief, switch to Build mode, and start with the RepriseOS USB Debug failure byte (+88) on the Y2. The owner wants camera and microphone proof, not log-only claims. The Mac has the real iPod 000A2700137F2820 and the Y2 000A27DEADBEEF01; the Y2 USB Debug row is still missing. Report the measured result and the next command.\n' "$ROOT" "$BRIEF"
 }

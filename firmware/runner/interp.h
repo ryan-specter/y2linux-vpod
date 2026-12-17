@@ -66,6 +66,8 @@ struct interp_run {
                            * irq_ready). The caller must then check the core sleep
                            * and the IRQs. */
     int last_slow;        /* out: internal flags of the last instruction */
+    int native_thumb;     /* in: stop the batch when the guest runs Thumb code:
+                           * native execution is faster than the JIT */
 };
 
 /* Execute instructions from c->r[15]. A "slow" instruction is one that

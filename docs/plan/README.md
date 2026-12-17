@@ -31,6 +31,14 @@ except where we are deliberately better.
 
 ## The truth, as of 2026-12-14
 
+**2026-12-16 update (repo working tree only, nothing deployed):** the owner
+mission list is `16-owner-missions-2026-12-16.md`. Self-direction, chronology
+review, interface craft and performance/debug-default rules were made binding
+for every agent; the upscaling toggle chord (Prev+Next+Play/Pause), persisted
+`/data/iridium/upscale` setting and a Dev/Debug tab in the Y2 Control Center
+(`upscale on|off` via `iridium-ctld`) were implemented and host-tested. They
+are not yet verified on the player.
+
 This is the honest snapshot. It is deliberately shorter than the handoff log and
 it is expected to be corrected downward when evidence disagrees.
 
@@ -158,6 +166,7 @@ ledger with a date and an evidence path (`00-mental-model.md` §10).
 | `12-coverage.md` | The six ledgers that prove every access is accounted for |
 | `13-delivery.md` | What ships, install and recovery, media, sync, release gates |
 | `14-storage-model.md` | One ATA bridge, the volume and partition layout, no NAND |
+| `16-owner-missions-2026-12-16.md` | Owner missions M1–M9, design reference survey, gates |
 | `../RE-MAP.md` | The address and function index behind the RE work |
 
 ## How the plan is used

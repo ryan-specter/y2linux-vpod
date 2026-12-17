@@ -4,6 +4,9 @@
 
 #include "radio.h"
 #include <stddef.h>
+#ifndef RADIO_HOST_TEST
+#include "rv_api.h"
+#endif
 
 /* The parameter block the host reads at the trap: operation, request text,
  * its length, the reply buffer, its size, and the ticket the asynchronous
@@ -32,7 +35,7 @@ struct radio_block {
 int radio_trap(uintptr_t block);
 int radio_menu_trap(uint32_t page);
 #else
-static int radio_menu_trap(uint32_t page)
+static RV_ARM int radio_menu_trap(uint32_t page)
 {
     register uint32_t r0 __asm__("r0") = 0x100u;
     register uint32_t r1 __asm__("r1") = page;
@@ -48,7 +51,7 @@ int radio_menu(uint32_t page)
 }
 
 #ifndef RADIO_HOST_TEST
-static int radio_trap(uint32_t block)
+static RV_ARM int radio_trap(uint32_t block)
 {
     register uint32_t r0 __asm__("r0") = 0x101u;
     register uint32_t r1 __asm__("r1") = block;

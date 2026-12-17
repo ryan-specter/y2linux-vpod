@@ -75,32 +75,63 @@ unmodified iPod firmware on native Linux services. Skills, in order:
 - mission: say which workstream this session advances and what it unblocks.
 - goal: write the done-criterion before any edit, and check it at the end.
 - ponytail: the smallest complete change; name what you skipped and the risk.
+- ponytail-review: review a change for correctness, safety, load, tests, speed
+  and leanness before calling it done.
+- ponytail-audit: audit an area or repo for bugs, risk, scale, missing tests,
+  slow paths and bloat.
 - deep-research: external facts need a dated source.
 - reverse-engineer-anything: claims about the device or a shipped binary need a
-  file/offset, call path or trace, and hardware/memory/IRQ facts go in
-  hardware/ipod-map.tsv with the evidence that proves them.
+  file/offset, call path or trace.
+- embedded-systems: firmware, power, timing, register and interrupt work
+  respects hardware constraints and is measured where it matters.
 - impeccable: anything a person sees is checked in its rendered result.
+- ipod-hardware: hardware/memory/IRQ facts go in hardware/ipod-map.tsv with the
+  evidence that proves them.
+- chronology: read the newest journal, handoff log and comms entries first; a
+  later dated insight beats a re-entered prompt, and working syncing,
+  scroll-wheel mapping, GUI or audio must not regress.
+- self-direction: use applicable installed skills without waiting to be asked,
+  and install a skill or tool for every agent when the work exposes a
+  capability gap (find-skills, then .agents/skills plus mirrors and a journal
+  entry); cloning public repos into /Users/ryan/Documents/GitHub/ is allowed.
 Chain and delegation preamble: .agents/skills/vpod-mission/SKILL.md.
 EOF
 		;;
 	1) cat <<'EOF'
-Follow .agents/skills/vpod-mission/SKILL.md for this whole session. The six
-steps, all of them, every time: mission (which workstream and what it unblocks),
-goal (done-criterion written before editing), ponytail (smallest complete diff,
-skipped parts and risks named), deep-research (dated source for an outside
-fact), reverse-engineer-anything (file/offset, trace or call path for anything
-claimed about the device; new addresses and bits become checked rows in
-hardware/ipod-map.tsv), impeccable (the rendered result meets the interface
-floor). Evidence over assertion: quote the command output or line you relied on.
+Follow .agents/skills/vpod-mission/SKILL.md for this whole session. The chain,
+all of it, every time: mission (which workstream and what it unblocks), goal
+(done-criterion written before editing), ponytail (smallest complete diff,
+skipped parts and risks named), ponytail-review (review the change for
+correctness, safety, load, tests, speed and leanness), ponytail-audit (audit
+shared code for bugs, risk, scale, missing tests, slow paths and bloat),
+deep-research (dated source for an outside fact), reverse-engineer-anything
+(file/offset, trace or call path for anything claimed about the device),
+embedded-systems (firmware, power, timing, registers and interrupts respect
+hardware constraints), impeccable (the rendered result meets the interface
+floor), and ipod-hardware (new addresses and bits become checked rows in
+hardware/ipod-map.tsv). Check chronology first (newest journal, handoff log and
+comms beat a re-entered prompt; never regress working syncing, scroll-wheel
+mapping, GUI or audio), use applicable installed skills unprompted, install a
+skill or tool for every agent when the work exposes a capability gap, and
+clone public repos into /Users/ryan/Documents/GitHub/ when source analysis
+needs them. Evidence over assertion: quote the command output
+or line you relied on.
 EOF
 		;;
 	*) cat <<'EOF'
 Protocol for every prompt on every machine: .agents/skills/vpod-mission/SKILL.md
-- mission -> goal -> ponytail -> deep-research -> reverse-engineer-anything ->
-impeccable. Done-criterion first, smallest diff, no claim without evidence, and
-the hardware map (hardware/ipod-map.tsv, tools/hwmap) grows with every function
-perfected. Iridium is a compatibility layer, never an emulator; the firmware is
-not patched to make our side easier (docs/COMPATIBILITY-LAYER.md).
+- mission -> goal -> ponytail -> ponytail-review -> ponytail-audit ->
+deep-research -> reverse-engineer-anything -> embedded-systems -> impeccable,
+with ipod-hardware always active. Done-criterion first, smallest diff, no claim
+without evidence, and the hardware map (hardware/ipod-map.tsv, tools/hwmap)
+grows with every function perfected. Iridium is a compatibility layer, never an
+emulator; the firmware is not patched to make our side easier
+(docs/COMPATIBILITY-LAYER.md). Check chronology first (newest journal, handoff
+log and comms beat a re-entered prompt; never regress working syncing,
+scroll-wheel mapping, GUI or audio), use applicable installed skills
+unprompted, install a skill or tool for every agent when the work needs one,
+and clone public repos into /Users/ryan/Documents/GitHub/ when source
+analysis needs them.
 EOF
 		;;
 	esac

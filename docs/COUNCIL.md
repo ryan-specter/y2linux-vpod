@@ -27,9 +27,15 @@ Each machine's agent prompt starts with this, then the specific task:
 
 ```
 Apply .agents/skills/vpod-mission/SKILL.md (chain: mission, goal, ponytail,
-deep-research, reverse-engineer-anything, impeccable). State the done-criterion
-before editing, keep the diff the smallest complete one, and evidence every
-claim with a file/offset, a trace or a command output.
+ponytail-review, ponytail-audit, deep-research, reverse-engineer-anything,
+embedded-systems, impeccable; hardware facts via ipod-hardware). Check
+chronology first (newest journal, handoff log and comms beat a re-entered
+prompt; never regress working syncing, scroll-wheel mapping, GUI or audio),
+use the skills that apply without waiting to be asked, install a skill or tool
+for every agent when the work needs one, and clone public repos
+into /Users/ryan/Documents/GitHub/ when source analysis needs them. State the
+done-criterion before editing, keep the diff the smallest complete one, and
+evidence every claim with a file/offset, a trace or a command output.
 
 This repository is a compatibility layer for iPod firmware, not an emulator
 (docs/COMPATIBILITY-LAYER.md): unmodified firmware runs on native services,

@@ -1,12 +1,12 @@
 /* Host test for the simulated piezo clicker (dev_i2s.c).
  *
- * A click is a 2.5 ms decaying 3 kHz tick at 0.024% of full scale (8 of
- * 32767). With music playing it is mixed into the next PCM, additively, and
- * the music level is unchanged after it. A host-generated click and the
+ * A click is a 2.5 ms decaying 3 kHz tick capped at 8% of full scale (2621
+ * of 32767). With music playing it is mixed into the next PCM, additively,
+ * and the music level is unchanged after it. A host-generated click and the
  * guest's report of the same press produce one tick, not two. The tick keeps
- * its level while the music moves, and the firmware's clicker preference is
- * the only thing that silences it: Off everywhere, Speaker-only on the
- * speaker, Headphones-only in headphones.
+ * its level while the music moves. The firmware's clicker preference is the
+ * only gate: Off is silent everywhere, and Speaker, Headphones and Both all
+ * click on the Y2's one output path whatever route the front end reports.
  */
 #include "dev.h"
 #include <assert.h>
@@ -33,6 +33,7 @@ int acc_capture_frame(int16_t frame[2])
 }
 
 #define CLICK 110u                       /* the tick's length in frames */
+#define CLICK_PEAK 2621                  /* 8% of 32767 */
 
 static int16_t file_frames[8192][2];
 static unsigned file_n;
@@ -67,6 +68,7 @@ int main(void)
     unsetenv("CLICKER");
     unsetenv("CLICKER_LEVEL");
     i2s_set_route('s');                  /* speaker, full guest volume */
+    i2s_set_clicker_route(CLICKER_SPEAKER);
     i2s_set_volume(0, 0);
 
     /* Idle: the host's click alone, and the guest's duplicate is dropped. */
@@ -74,7 +76,7 @@ int main(void)
     i2s_click();
     read_frames(path);
     assert(file_n == CLICK);
-    assert(peak_between(0, CLICK) >= 6 && peak_between(0, CLICK) <= 10);
+    assert(peak_between(0, CLICK) == CLICK_PEAK);
 
     /* With music: 64 quiet frames, then a host click, then the tick. The
      * click adds to the music and is not a duck. */
@@ -89,12 +91,11 @@ int main(void)
     read_frames(path);
     assert(file_n == CLICK + 64 + 502 + 10);
     assert(peak_between(CLICK, CLICK + 64) == 1000);     /* music unchanged */
-    assert(peak_between(CLICK + 64, CLICK + 64 + CLICK) >= 1004 &&
-           peak_between(CLICK + 64, CLICK + 64 + CLICK) <= 1012); /* 1000 + 8 */
+    assert(peak_between(CLICK + 64, CLICK + 64 + CLICK) == 1000 + CLICK_PEAK);
     assert(peak_between(CLICK + 64 + CLICK, CLICK + 64 + 502) == 1000); /* no duck */
 
     /* Guest volume moves the music, never the click: at -20 dB the music is
-     * about a tenth, while the tick keeps its 8 peak. */
+     * about a tenth, while the tick keeps its 8% peak. */
     unsigned at = file_n;
     i2s_set_volume(2000, 2000);
     i2s_out(music, 64 * 4);
@@ -103,10 +104,9 @@ int main(void)
     i2s_out(music, 502 * 4);
     read_frames(path);
     assert(peak_between(at, at + 64) >= 96 && peak_between(at, at + 64) <= 104);
-    assert(peak_between(at + 64, at + 64 + CLICK) >= 104 &&
-           peak_between(at + 64, at + 64 + CLICK) <= 112);  /* 100 + 8 */
+    assert(peak_between(at + 64, at + 64 + CLICK) == 100 + CLICK_PEAK);
 
-    /* Headphones get a quiet tick when the listener chose it. */
+    /* Headphones get the same tick when the listener chose it. */
     i2s_set_volume(0, 0);
     i2s_set_clicker_route(CLICKER_BOTH);
     i2s_set_route('h');
@@ -114,30 +114,32 @@ int main(void)
     i2s_click_host();
     read_frames(path);
     at = file_n - CLICK;
-    assert(peak_between(at, at + CLICK) >= 6 && peak_between(at, at + CLICK) <= 10);
+    assert(peak_between(at, at + CLICK) == CLICK_PEAK);
 
-    /* Bluetooth is the output in use, so it carries the same quiet tick, and
-     * the guest volume does not change it. */
+    /* Bluetooth is the output in use, so it carries the same tick, and the
+     * guest volume does not change it. */
     at = file_n;
     i2s_set_route('b');
     usleep(60000);
     i2s_click_host();
     read_frames(path);
     assert(file_n == at + CLICK);
-    assert(peak_between(at, at + CLICK) >= 6 && peak_between(at, at + CLICK) <= 10);
+    assert(peak_between(at, at + CLICK) == CLICK_PEAK);
     at = file_n;
-    i2s_set_volume(2000, 2000);          /* Bluetooth: the runtime scales too */
+    i2s_set_volume(2000, 2000);
     i2s_out(music, 64 * 4);
     usleep(30000);
     i2s_click_host();
     i2s_out(music, 502 * 4);
     read_frames(path);
     assert(peak_between(at, at + 64) >= 96 && peak_between(at, at + 64) <= 104);
-    assert(peak_between(at + 64, at + 64 + CLICK) >= 104 &&
-           peak_between(at + 64, at + 64 + CLICK) <= 112);
+    assert(peak_between(at + 64, at + 64 + CLICK) == 100 + CLICK_PEAK);
 
-    /* The firmware's own clicker preference gates the output. */
+    /* The firmware's own clicker preference gates the output. Off is silent
+     * on every route; Speaker, Headphones and Both all click, because the Y2
+     * routes its speaker and headphones through the same path. */
     at = file_n;
+    i2s_set_volume(0, 0);
     i2s_set_route('s');
     i2s_set_clicker_route(CLICKER_OFF);
     usleep(60000);
@@ -149,24 +151,35 @@ int main(void)
     usleep(60000);
     i2s_click_host();
     read_frames(path);
-    assert(file_n == at);                /* a headphone-only click stays off the speaker */
+    assert(file_n == at + CLICK);
+    assert(peak_between(at, at + CLICK) == CLICK_PEAK);
 
+    at = file_n;
+    i2s_set_route('h');
+    i2s_set_clicker_route(CLICKER_SPEAKER);
+    usleep(60000);
+    i2s_click_host();
+    read_frames(path);
+    assert(file_n == at + CLICK);       /* Speaker-only clicks on the Y2 path */
+    assert(peak_between(at, at + CLICK) == CLICK_PEAK);
+
+    at = file_n;
     i2s_set_clicker_route(CLICKER_BOTH);
     usleep(60000);
     i2s_click_host();
     read_frames(path);
     assert(file_n == at + CLICK);
-    assert(peak_between(at, at + CLICK) >= 6 && peak_between(at, at + CLICK) <= 10);
+    assert(peak_between(at, at + CLICK) == CLICK_PEAK);
 
     at = file_n;
-    i2s_set_route('h');
+    i2s_set_clicker_route(CLICKER_OFF);
     usleep(60000);
     i2s_click_host();
     read_frames(path);
-    assert(file_n == at + CLICK);
-    assert(peak_between(at, at + CLICK) >= 6 && peak_between(at, at + CLICK) <= 10);
+    assert(file_n == at);
 
     /* A burst of same-source pulses is one tick, not a tazer buzz. */
+    i2s_set_clicker_route(CLICKER_BOTH);
     unsigned before = file_n;
     usleep(130000);                     /* past the cross-source dedupe */
     for (int i = 0; i < 20; i++) i2s_click();

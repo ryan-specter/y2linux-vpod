@@ -6,7 +6,7 @@
  * sends allowlisted requests to root iridium-ctld via /usr/bin/iridium-ctl
  * (/run/iridium/ctl.sock).
  *
- * Usage: iridium-y2-settings [audio|bluetooth|wifi|usb] [--render-ppm FILE]
+ * Usage: iridium-y2-settings [audio|bluetooth|wifi|usb|dev] [--render-ppm FILE]
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -23,7 +23,7 @@
 #define MAX_LIST 24
 #define MAX_ACTS 32
 
-enum tab_id { TAB_AUDIO = 0, TAB_BT = 1, TAB_WIFI = 2, TAB_USB = 3 };
+enum tab_id { TAB_AUDIO = 0, TAB_BT = 1, TAB_WIFI = 2, TAB_USB = 3, TAB_DEV = 4 };
 
 struct bt_entry { char addr[24], flags[16], name[96]; };
 struct wifi_entry { char sig[16], sec[8], ssid[96]; };
@@ -43,7 +43,7 @@ enum {
     ACT_BT_PWR, ACT_BT_SCAN, ACT_BT_CONN, ACT_BT_DISC, ACT_BT_FORGET,
     ACT_WIFI_PWR, ACT_WIFI_SCAN, ACT_WIFI_CONN, ACT_WIFI_BOX,
     ACT_BRI_DN, ACT_BRI_UP, ACT_USB_MTP, ACT_USB_IPOD, ACT_USB_DISK,
-    ACT_RB_SELECT, ACT_LIB_SYNC, ACT_VNC_MODE
+    ACT_RB_SELECT, ACT_LIB_SYNC, ACT_VNC_MODE, ACT_UPSCALE
 };
 
 static struct {
@@ -58,6 +58,7 @@ static struct {
     char rb_active[64];
     char usb_mode[24];
     char vnc_mode[24];
+    int upscale;
     char status_msg[160];
 
     struct bt_entry bts[MAX_LIST];
@@ -147,6 +148,7 @@ static void refresh_status(void)
             } else if (!strcmp(f[0], "usb_rb")) snprintf(st.rb_active, sizeof(st.rb_active), "%.63s", f[1]);
             else if (!strcmp(f[0], "usb_mode")) snprintf(st.usb_mode, sizeof(st.usb_mode), "%.23s", f[1]);
             else if (!strcmp(f[0], "vnc_mode")) snprintf(st.vnc_mode, sizeof(st.vnc_mode), "%.23s", f[1]);
+            else if (!strcmp(f[0], "upscale")) st.upscale = atoi(f[1]) ? 1 : 0;
         }
         p = nl;
     }
@@ -227,13 +229,20 @@ static void render_ui(struct ix_app *a)
     st.n_acts = 0;
     ix_fill(a, 0, 0, a->w, a->h, IX_BG);
 
-    /* Top tab bar */
-    static const char *const tabs[] = { "Audio", "Bluetooth", "Wi-Fi", "Y2 & USB" };
-    int tw = (a->w - 24) / 4;
-    for (int i = 0; i < 4; i++) {
-        struct ix_rect r = { 12 + i * tw, 10, tw - 4, 28 };
+    /* Top tab bar: size each tab to its label so all five fit without
+     * truncating the existing labels or the new Dev/Debug tab. */
+    static const char *const tabs[] = { "Audio", "Bluetooth", "Wi-Fi", "Y2 & USB", "Dev/Debug" };
+    int tab_w[5], tab_total = 0;
+    for (int i = 0; i < 5; i++) {
+        tab_w[i] = ix_text_w(&UI_SMALL, tabs[i]) + 14;
+        tab_total += tab_w[i];
+    }
+    int tx = 12 + (a->w - 24 - (tab_total + 4 * 5)) / 2;
+    for (int i = 0; i < 5; i++) {
+        struct ix_rect r = { tx, 10, tab_w[i], 28 };
         ix_btn(a, r, tabs[i], 0, (int)st.tab == i);
         add_act(r.x, r.y, r.w, r.h, ACT_TAB, i);
+        tx += tab_w[i] + 5;
     }
 
     int cy = 48;
@@ -340,7 +349,7 @@ static void render_ui(struct ix_app *a)
         }
         if (st.n_wifi == 0)
             ix_text(a, &UI_SMALL, 24, cy + 36, "Click Scan to list Wi-Fi networks.", IX_DIM, a->w - 48);
-    } else {
+    } else if (st.tab == TAB_USB) {
         /* Y2 & USB tab */
         cy = 46;
         ix_box(a, 12, cy, a->w - 24, 44, IX_CARD, IX_BORDER);
@@ -395,6 +404,23 @@ static void render_ui(struct ix_app *a)
         snprintf(vl, sizeof(vl), "VNC: %s", !strcmp(st.vnc_mode, "remote") ? "Remote Resizable" : "On-device 360p");
         ix_btn(a, bsy, "Sync Music Library", 1, 0); add_act(bsy.x, bsy.y, bsy.w, bsy.h, ACT_LIB_SYNC, 0);
         ix_btn(a, bvnc, vl, 0, !strcmp(st.vnc_mode, "remote")); add_act(bvnc.x, bvnc.y, bvnc.w, bvnc.h, ACT_VNC_MODE, 0);
+    } else if (st.tab == TAB_DEV) {
+        /* Dev / Debug: performance switches that apply live. */
+        ix_box(a, 12, cy, a->w - 24, 100, IX_CARD, IX_BORDER);
+        char ul[96];
+        snprintf(ul, sizeof(ul), "Upscaling: %s",
+                 st.upscale ? "On (480x360, 1.5x)" : "Off (native 320x240)");
+        ix_text(a, &UI_SMALL, 24, cy + 24, ul, IX_TEXT, a->w - 140);
+        struct ix_rect ut = { 306, cy + 12, 110, 32 };
+        ix_btn(a, ut, st.upscale ? "Turn Off" : "Turn On", 0, st.upscale);
+        add_act(ut.x, ut.y, ut.w, ut.h, ACT_UPSCALE, 0);
+        ix_text(a, &UI_SMALL, 24, cy + 64, "Native 320x240 is sharp and uses less CPU.", IX_DIM, a->w - 48);
+        ix_text(a, &UI_SMALL, 24, cy + 82, "Shortcut: Prev + Next + Play/Pause", IX_DIM, a->w - 48);
+
+        cy += 108;
+        ix_box(a, 12, cy, a->w - 24, 62, IX_CARD, IX_BORDER);
+        ix_text(a, &UI_SMALL, 24, cy + 22, "Default profile: SSH and debug access are off", IX_TEXT, a->w - 48);
+        ix_text(a, &UI_SMALL, 24, cy + 42, "until enabled for development.", IX_DIM, a->w - 48);
     }
 
     /* Footer status line */
@@ -520,6 +546,11 @@ static void handle_click(struct ix_app *a, int x, int y)
             run_ctl(out, sizeof(out), "vnc-mode", nxt, NULL, NULL, NULL);
             refresh_status();
             snprintf(st.status_msg, sizeof(st.status_msg), "VNC mode saved (takes effect next desktop start)");
+        } else if (k == ACT_UPSCALE) {
+            const char *nxt = st.upscale ? "off" : "on";
+            int rc = run_ctl(out, sizeof(out), "upscale", nxt, NULL, NULL, NULL);
+            refresh_status();
+            snprintf(st.status_msg, sizeof(st.status_msg), rc == 0 ? "Upscaling updated" : "Upscaling update failed");
         }
         render_ui(a);
         return;
@@ -537,12 +568,14 @@ int main(int argc, char **argv)
     // rather than from MTP, which it never is unless the owner opted in.
     snprintf(st.usb_mode, sizeof(st.usb_mode), "none");
     snprintf(st.vnc_mode, sizeof(st.vnc_mode), "mirror");
+    st.upscale = 1;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "audio")) st.tab = TAB_AUDIO;
         else if (!strcmp(argv[i], "bluetooth")) st.tab = TAB_BT;
         else if (!strcmp(argv[i], "wifi")) st.tab = TAB_WIFI;
         else if (!strcmp(argv[i], "usb")) st.tab = TAB_USB;
+        else if (!strcmp(argv[i], "dev") || !strcmp(argv[i], "debug")) st.tab = TAB_DEV;
         else if (!strcmp(argv[i], "--render-ppm") && i + 1 < argc) render_ppm = argv[++i];
     }
 

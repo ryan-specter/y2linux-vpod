@@ -218,23 +218,98 @@ that applies to humans, AI CLIs on any of our machines, and subagents alike. It
 is not advisory: it decides the order of work and what "done" means.
 
 - **The chain:** mission (which workstream and what it unblocks) -> goal (the
-done-criterion, written before any edit) -> ponytail (the smallest complete
-  change, skipped parts and risks named) -> deep-research (external facts from
-  sources, dated) -> reverse-engineer-anything (claims about shipped binaries,
-  firmware or host agents carry a file/offset, call path or trace) ->
-  impeccable (anything a person sees meets the interface floor, checked in the
-  rendered result). Higher entries win a disagreement.
+  done-criterion, written before any edit) -> ponytail (the smallest complete
+  change, skipped parts and risks named) -> ponytail-review (review a change
+  for correctness, safety, load, tests, speed and leanness) -> ponytail-audit
+  (audit an area or repo for bugs, risk, scale, missing tests, slow paths and
+  bloat) -> deep-research (external facts from sources, dated) ->
+  reverse-engineer-anything (claims about shipped binaries, firmware or host
+  agents carry a file/offset, call path or trace) -> embedded-systems
+  (firmware, power, timing, registers and interrupts respect hardware
+  constraints) -> impeccable (anything a person sees meets the interface
+  floor, checked in the rendered result). `ipod-hardware` is always active for
+  hardware facts and the map. Higher entries win a disagreement.
+- **Inheritance:** all six named skills (`reverse-engineer-anything`,
+  `ponytail`, `ponytail-review`, `ponytail-audit`, `embedded-systems`,
+  `impeccable`) plus `vpod-mission` and `ipod-hardware` live in
+  `.agents/skills/` and are mirrored in `.claude/skills/`. Antigravity reads
+  workspace `.agents/skills/` and `.agents/rules/`; Freebuff reads `AGENTS.md`
+  and `.agents/skills/`; Claude Code reads `CLAUDE.md` (`@AGENTS.md`) and
+  `.claude/skills/`. The same skills are linked from `~/.agents/skills/`,
+  `~/.claude/skills/` and `~/.gemini/config/skills/` for new sessions. Every
+  prompt to another agent starts with the preamble in
+  `.agents/skills/vpod-mission/SKILL.md`, naming this full chain.
 - **Delegation:** a prompt to another agent or developer starts with the two-line
   preamble in that skill. An agent that receives a prompt without it applies the
   protocol anyway and says what the prompt omitted, so compliance does not depend
   on the sender.
 - **Installing tools:** the owner has authorised installing whatever a task needs
   to analyse or verify (skills, disassemblers, USB and SCSI tooling, research
-  sources). Prefer the existing install, record what was added and why, and keep
-  large assets out of git: the repository carries the protocol and the ponytail
-  set, the user-level `~/.agents/skills/` carries the big ones (`impeccable`,
-  `reverse-engineer-anything`, `find-skills`). A missing skill is reported, never
-  silently skipped.
+  sources). This Mac is dedicated to agentic development: install and run the
+  tools a task needs without asking first. Prefer the existing install, record
+  what was added and why in the journal, and keep large assets out of git (the
+  installed skills' test and fixture folders are dropped): the
+  repository carries the protocol, `ipod-hardware` and the named skills under
+  `.agents/skills/`; the user-level `~/.agents/skills/`, `~/.claude/skills/`
+  and `~/.gemini/config/skills/` mirror them for new sessions. A missing skill
+  is reported, never silently skipped.
+- **Skills grow with the work (rule):** when a task exposes a capability gap,
+  find a skill that covers it (`find-skills`, `npx -y skills find <topic>`, or a
+  known source repository) and install it as part of the work, for every agent,
+  not only the one that found it. Put it in `.agents/skills/<name>/` with its
+  licence, add the `.claude/skills/<name>` symlink, mirror it into
+  `~/.agents/skills/`, `~/.claude/skills/` and `~/.gemini/config/skills/`, and
+  record the source, commit and reason in the journal. Name an applicable skill
+  in the next prompt preamble. Never keep a useful skill only in one agent's
+  user directory. The one canonical list of on-demand interface, UX and copy
+  skills installed today is in `.agents/skills/vpod-mission/SKILL.md`; every
+  other file points there so the list cannot drift.
+- **Cloning reference repos (rule):** cloning public repositories into
+  `/Users/ryan/Documents/GitHub/` to read and analyse their source is allowed;
+  use a shallow clone when possible. Record the repo and commit in `comms/`,
+  `docs/plan/` or the evidence notes. Section 1 still applies: no such name
+  goes into product docs, code, comments, commit messages or UI strings, and
+  cloned trees stay outside the `vpod-linux` repository.
+- **Chronology of insights and prompts (rule):** prompts are often re-entered
+  with additions, and a later prompt can undo a later insight or a working fix.
+  Before acting, check the chronology: the newest `journal/<UTC date>.md`
+  entries, the newest-first handoff log, `comms/` notes, and the current code
+  and build hashes. A later dated insight wins over an earlier one; if a
+  re-entered prompt conflicts with a later insight, keep the later behaviour
+  unless a fresh check on the player shows it is wrong. Never regress working
+  syncing, scroll-wheel mapping, GUI or audio while applying a repeated prompt;
+  re-run the check for that behaviour when a prompt re-enters older ground.
+- **Self-direction (rule, all agents):** use the installed skills that apply
+  without waiting to be asked, formulate your own research prompts when the
+  work needs more understanding, and install missing skills, tools, debuggers
+  or analysis tools as part of the work (see above and `SKILL.md`). Do not wait
+  for the owner or a preamble to name an applicable skill.
+- **Review prior conversations and set missions (rule):** before acting, review
+  earlier owner prompts, conversations with agentic tools on any machine,
+  journal entries, the handoff log, `comms/` notes and `docs/plan/`;
+  sanity-check the reported state against the code and build hashes, decide
+  what is feature-ready, and set your own missions from the gap. The mission
+  list is `docs/plan/16-owner-missions-2026-12-16.md`.
+- **Interface craft for Iridium and guest extensions (rule):** every Iridium
+  screen and every guest extension we build (YouTube Music, RepriseOS
+  extensions/apps, Rockbox plugins) uses the installed UX, GUI and copy skills
+  and the design references surveyed in
+  `docs/plan/16-owner-missions-2026-12-16.md` (reference names stay inside
+  `docs/plan/`). Scroll/click-wheel gestures must reproduce real iPod Classic
+  feel, including finger placement and non-press capacitive touch detection.
+  New RepriseOS extensions carry maintainer documentation: how iPod Classic
+  firmware runs on the Y2, how they control Wi-Fi and Bluetooth, and how
+  network services such as YouTube Music work.
+- **Performance, upscaling and debug defaults (rule):** measure GUI performance
+  with and without upscaling on the Y2, and make upscaling resemble the sharp,
+  non-antialiased native 240p dot grid rather than smoothed 360p. Prev + Next +
+  Play/Pause toggles upscaling; performance enhancements live in Iridium's
+  Advanced Settings > Dev/Debug menu. The default profile keeps SSH and other
+  debug/access tools off until the owner enables them; the guest and runner get
+  realtime priority, and the HAL stays firmware-neutral so unmodified firmwares
+  (including Rockbox audio, video, plugins, games and expanded memory) still
+  run. Test Rockbox with the same rigour as the Apple firmwares, using
+  on-player debugging, capture and Mac camera/microphone recordings.
 - **The hardware map:** `hardware/ipod-map.tsv` holds every address, register
   bit, IRQ, USB/SCSI encoding and dock contact the project relies on, each
   citing the file and the literal text that proves it; `tools/hwmap check`
@@ -326,6 +401,10 @@ the end of a session: a later agent must be able to see what ran, when, and
 what it measured.
 
 ### Handoff log (newest first; one line per change that is live on the player)
+
+- 2026-12-16 21:25Z (upscaling chord + Dev/Debug tab + self-direction/chronology/interface/perf rules + missions M1-M9; **repo only, nothing deployed**) Buffy on the Mac. Prev+Next+Play/Pause toggles guest upscaling (persisted `/data/iridium/upscale`, CPU+GPU native 1:1 centred path, Quick Menu restore follows the mode); Y2 Control Center has a Dev/Debug tab calling `iridium-ctl upscale on|off` through `iridium-ctld`; Left+Right Quick Menu now waits 220 ms for Play/Pause or opens on release; rules updated in `AGENTS.md`, `SKILL.md`, `08-agent-protocol.md`, six mirrors and preambles for self-directed skill use, chronology/prior-conversation review, interface craft/scroll-wheel/RepriseOS maintainer docs, upscaling/Rockbox testing, default-off SSH/debug and realtime guest; mission plan `docs/plan/16-owner-missions-2026-12-16.md`; evidence `docs/evidence/2026-12-16-upscale-dev-settings/`. Checks: `test-overlay-gate.sh` ok; host `iridium-y2-settings.c` compile + headless Dev/Debug on/off PNG renders; ARM cross builds of settings, ctld, emulator exit 0; skills/mirrors/licence scan ok (28 repo skills, mirrors 28/35/35/35 no broken links); `sh -n tools/council tools/antigravity-prompt`, `tools/test-council-mail` ok. Released stale `/data/podium/LOCK` (`buffy audio-trace 1797431164`, age 6.9 h, no process); running guest untouched. **Not verified:** nothing deployed or run on Y2, no physical chord/camera/mic/paired Classic, GPU native path compiled only, fresh flash SSH-off profile not rebuilt.
+
+- 2026-12-16 20:44Z (agent rules + design/UX/copy skills; **repo only, nothing deployed**) Buffy on the Mac. Added to `AGENTS.md`, `.agents/skills/vpod-mission/SKILL.md`, `docs/plan/08-agent-protocol.md` and the six rule mirrors: skills are installed as the work needs them, for every agent (`.agents/skills/<name>/` + `.claude/skills/<name>` + user-level `~/.agents/skills/`, `~/.claude/skills/`, `~/.gemini/config/skills/`), with source and commit in the journal; this Mac is dedicated to agentic development, so install tools freely; public repos may be cloned into `/Users/ryan/Documents/GitHub/` for source analysis; chronology is checked before acting (a later dated insight beats a re-entered prompt; never regress working syncing, scroll-wheel mapping, GUI or audio). The installed UX, GUI and copy skill list is kept only in `.agents/skills/vpod-mission/SKILL.md` (source commits, licences and repairs in `licenses/THIRD-PARTY.md` and the journal). Checks: symlinks resolve from all three user dirs and every `SKILL.md` has a matching `name:`; `licenses/THIRD-PARTY.md` updated.
 
 - 2026-12-16 08:55Z (battery/charger model audit follow-up; durable no-battery-extension guard; lock released) Buffy on the Mac. Made the no-battery-extension rule durable in `iridium-reprise-sync`, `iridium-reprise-extensions`, `iridium-reprise-update` and `tools/fetch-reprise` (skip/remove `battery-percentage.rvx` on seed, install, carry-forward and rollback); fixed `keep_awake.c` to treat external-resting `r` as a cable, `dev_soc.c` to accept `%NNNr`, and `podium-emulator.c` low-battery fill for `r`; corrected hardware-map MBCS3/GPIO/INT wording and the device-map MBCS3 row. Added tests in `test-keep-awake.c`, `test-iridium-reprise-update.py` and `tools/test-fetch-reprise`; all pass (update test on macOS uses a stub `pidof`; image round trip skipped without mkfs.vfat/mtools); stub-volume sync check passed. Rebuilt ARM runner `c76816d34c25db64ca989dc67223523a` and emulator `81a0188512bb786f4fb3b696e46f9e91`; deployed under lock with backups in `/data/podium/backups/battery-model-20261216b/followup/`, restarted guest (runner pid 15205, emulator pid 14909), refreshed `iridium-repair snapshot`; live log `power: host battery 99 %, charging`, panel frame hash `6b8e4172` (native charging bolt), seed only has `battery-percentage.rvx.quarantine`. Also deployed updated `/usr/bin/iridium-reprise-sync` `3742d9dfbfbd4f196fa694fe36a339b7`, `iridium-reprise-extensions` `630b2568311a2057e44bf3e0c1fff126`, `iridium-reprise-update` `7ae95056d157099c4b11a5cce17e7231` (previous scripts in `followup/`). Evidence README/proof and `comms/20261216T0855Z-buffy-battery-model-audit-followup-released.md` updated. Lock released; `/data/podium/usb-present=computer`, no cable-sim or temp files.
 
@@ -6644,7 +6723,10 @@ This workspace runs Ponytail for every agent. The skill is
 `.agents/skills/ponytail/SKILL.md` (Claude Code and other skill hosts load it
 through `.claude/skills/`), the command skills are `ponytail-review`,
 `ponytail-audit`, `ponytail-debt`, `ponytail-gain` and `ponytail-help`, and
-`/ponytail lite|full|ultra|off` sets the level (default: full).
+`/ponytail lite|full|ultra|off` sets the level (default: full). The full
+inherited set is `reverse-engineer-anything`, `ponytail`, `ponytail-review`,
+`ponytail-audit`, `embedded-systems`, `impeccable`, `vpod-mission` and
+`ipod-hardware` under `.agents/skills/`, mirrored in `.claude/skills/`.
 
 Where this section and sections 1-7 disagree, sections 1-7 win: the doc-comment
 rule above beats "comment only the why", and the device-safety rules beat any
