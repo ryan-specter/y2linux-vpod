@@ -2039,9 +2039,6 @@ static struct {
     int requested;
 } game;
 
-/* A rising backlight change must stay unchanged this long before it is
- * applied, so a firmware control loop cannot strobe the panel. */
-#define BL_ON_SETTLE_MS 250
 /* A guest brightness change must stay this long before it is saved as the
  * owner's brightness setting. Covers a wake's fade-in steps and a slider drag. */
 #define BL_SETTLE_MS 700
@@ -2051,8 +2048,8 @@ static struct {
 
 static struct {
     int held;                /* the guest's hold switch is on (toggled by Power) */
-    int dark;                /* held and the wake period is over: backlight off */
-    long long wake_until_ms; /* while held, light the panel until this time */
+    int dark;                /* the panel backlight is off */
+    long long wake_until_ms; /* a host wake lights the panel until this time */
     unsigned guest_level;    /* the guest's last backlight level (0-32) */
     int headphones;          /* 1 if a plug is in the headphone jack */
     int force_route;         /* Music plays on: 0 the jack decides, 1 speaker, 2 headphones */
@@ -2060,8 +2057,6 @@ static struct {
     uint32_t attenuation;    /* the guest's codec attenuation in cB, or HAL_MUTE */
     int volume_dirty;        /* Master must be rewritten */
     long long volume_at_ms;  /* when Master was last written */
-    unsigned bl_pending;     /* a rising level waiting to settle, 0 if none */
-    long long bl_since_ms;   /* when that level arrived */
     int guest_lit;           /* the guest has asked for a lit panel once */
     long long bl_lit_ms;     /* when the guest first lit this session */
     unsigned bl_base;        /* first settled guest level of the session (boot default) */
@@ -2069,7 +2064,11 @@ static struct {
     long long bl_cand_ms;    /* when the candidate arrived */
     int bl_session;          /* the boot level of this session has been recorded */
     int bl_user_set;         /* the guest's slider was changed this session */
-} hal = { 0, 0, 0, 32, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    unsigned last_level;     /* last nonzero guest level, for a host wake */
+    long long guest_lit_at_ms; /* when the guest last turned its light on */
+    long long guest_timeout_ms; /* learned guest backlight timeout, 0 if unknown */
+    int wake_pending;        /* a host wake waits for hal_poll to write it */
+} hal = { 0, 0, 0, 32, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0 };
 
 /* The ALSA PCM the sink plays to now (audio_route_apply keeps it current).
  * A BlueALSA route plays through a separate PCM, so the guest's volume has to
@@ -2093,18 +2092,34 @@ static int hal_bt_route(void)
     return !strncmp(hal_sink, AMIXER_BT ":", strlen(AMIXER_BT) + 1);
 }
 
-/* How long the panel stays lit after Power toggles hold on, or after Center
- * is pressed while held, before the backlight turns off to save power. */
+/* How long a host wake lights the panel when the guest's own backlight
+ * timeout has not been learned yet. */
 #define HOLD_WAKE_MS 5000
-/* A button on a dark guest lights the real panel just long enough to read the
- * guest's screen or the always-on display, then it goes out again. */
-#define SCREEN_WAKE_MS 2000
+/* The runner exports guest-power once a second. Do not let a stale "screen
+ * off" turn a panel dark just after the guest has lit it. */
+#define GUEST_POWER_GRACE_MS 1500
 
 /* 1 when the music goes to the headphone pin: the choice in Music plays on
  * when one was made, else the jack. */
 static int hal_on_headphones(void)
 {
     return hal.force_route ? hal.force_route == 2 : hal.headphones;
+}
+
+/* The guest's brightness for a host wake, before the guest has spoken again. */
+static unsigned hal_wake_level(void)
+{
+    if (hal.guest_level > 0)
+        return hal.guest_level;
+    return hal.last_level > 0 ? hal.last_level : 32u;
+}
+
+/* The guest's own backlight timeout for a locked wake, or the default. */
+static long long hal_wake_ms(void)
+{
+    if (hal.guest_timeout_ms >= 2000 && hal.guest_timeout_ms <= 30000)
+        return hal.guest_timeout_ms;
+    return HOLD_WAKE_MS;
 }
 
 /* Write a backlight level (0 = off, 1-32) to the panel. */
@@ -2330,13 +2345,10 @@ static void hal_poll(struct runtime *runtime)
     hal_send_route(runtime);
     if (radio.pid > 0)                   /* the radio menu keeps the panel lit */
         goto audio;
-    if (hal.bl_pending && now_ms() - hal.bl_since_ms >= BL_ON_SETTLE_MS) {
-        uint32_t level = hal.bl_pending;
-        hal.bl_pending = 0;
-        if (!hal.dark && level != hal.guest_level) {
-            hal.guest_level = level;
-            backlight_write(level);
-        }
+    if (hal.wake_pending) {
+        hal.wake_pending = 0;
+        if (!hal.dark)
+            backlight_write(hal_wake_level());
     }
     /* A guest starts each session at its own default brightness. Remember
      * that settled level as the baseline, and save only a later settled
@@ -2391,7 +2403,10 @@ static void hal_poll(struct runtime *runtime)
         hal.wake_until_ms = 0;
         backlight_write(32);
     }
-    if (!hal.dark && !hal.wake_until_ms && !keep_awake_forced() && guest_screen_off()) {
+    if (!hal.dark && !hal.wake_until_ms && !keep_awake_forced() &&
+        guest_screen_off() &&
+        (!hal.guest_lit_at_ms ||
+         now_ms() - hal.guest_lit_at_ms >= GUEST_POWER_GRACE_MS)) {
         hal.dark = 1;
         backlight_write(0);
         logline("screen: guest display off");
@@ -2509,57 +2524,51 @@ static void hal_event(uint16_t kind, uint32_t value)
          * wake (the keys go to the menu). Remember the level, apply nothing;
          * radio_poll() lights the panel for the menu. */
         if (radio.pid > 0) {
-            hal.bl_pending = 0;
             hal.guest_level = level;
             return;
         }
         /* A guest that asks for light is awake: the panel is not dark any
-         * more, even if an earlier idle timeout set the flag. Without this the
-         * settle step below refuses every rising level and a screen could
-         * never come back after its first sleep - and the guest owns the
-         * light again, so any wake window still open ends here. */
+         * more, and the guest owns the light again, so any host wake window
+         * ends here. */
         int was_lit = hal.guest_lit;
+        int was_dark = hal.dark;
         if (level > 0) {
             if (!was_lit)
                 hal.bl_lit_ms = now_ms();
             hal.guest_lit = 1;
             hal.dark = 0;
             hal.wake_until_ms = 0;
+            hal.wake_pending = 0;
         } else if (!hal.guest_lit) {
             /* A firmware can write 0 before its UI lights the panel. The
              * panel is showing the boot screen; a zero here is not a request
              * to go dark yet. */
-            hal.bl_pending = 0;
             hal.guest_level = 0;
             return;
         }
-        /* A wake from the power button lights the panel while the guest still
+        /* A wake from a host press lights the panel while the guest still
          * believes its screen is off, so the guest's next backlight message is
          * 0; obeying it flashed the panel off in the same second (Rockbox,
          * 2026-12-04: "flickers on and off"). Remember the guest's wish and
          * let the wake window finish; hal_poll() applies it at the end. */
         if (level == 0 && now_ms() < hal.wake_until_ms) {
-            hal.bl_pending = 0;
             hal.guest_level = 0;
             return;
         }
         /* Turning the light off is immediate: a locked or timed-out screen
-         * must never stay lit. Turning it on must be settled first. Firmware
-         * that toggles its own backlight faster than the eye can follow (a
-         * control loop fighting the hold switch) would otherwise strobe the
-         * panel, so a rising change is held back for BL_ON_SETTLE_MS and only
-         * applied if no newer change replaced it. */
+         * must never stay lit. Turning it on is immediate too, so a wake is
+         * not held back behind a settle delay. */
         if (level == 0 || hal.dark) {
-            hal.bl_pending = 0;
+            if (level == 0 && !hal.held && !was_dark &&
+                hal.guest_level > 0 && hal.guest_lit_at_ms) {
+                long long dur = now_ms() - hal.guest_lit_at_ms;
+                if (dur >= 2000 && dur <= 30000)
+                    hal.guest_timeout_ms = dur;
+            }
             hal.bl_cand = 0;
             hal.guest_level = level;
             if (!hal.dark) {
                 backlight_write(0);
-                /* The guest turned its own light off, so the panel is dark
-                 * from now on. Without this the front end still believed a
-                 * screen the guest had put to sleep was lit, and the next
-                 * power press unlocked a device the owner could not see
-                 * instead of waking it. */
                 hal.dark = 1;
             }
             return;
@@ -2570,18 +2579,13 @@ static void hal_event(uint16_t kind, uint32_t value)
             hal.bl_cand = level;
             hal.bl_cand_ms = now_ms();
         }
-        if (level == hal.guest_level && !hal.bl_pending)
+        if (level == hal.guest_level && !was_dark)
             return;
-        /* A brightness step on a lit screen must show at once. Only the first
-         * light from a dark screen waits for the settle window. */
-        if (hal.guest_level > 0) {
-            hal.bl_pending = 0;
-            hal.guest_level = level;
-            backlight_write(level);
-            return;
-        }
-        hal.bl_pending = level;
-        hal.bl_since_ms = now_ms();
+        if (was_dark || hal.guest_level == 0)
+            hal.guest_lit_at_ms = now_ms();
+        hal.last_level = level;
+        hal.guest_level = level;
+        backlight_write(level);
     }
 }
 
@@ -2608,14 +2612,12 @@ static int guest_screen_off(void)
  * and accidental double taps would otherwise toggle hold twice). */
 #define POWER_DEBOUNCE_MS 300
 
-/* Power was pressed. Three cases, so that a dark device is never unlocked by
- * accident:
- *   - locked and dark: light the panel for HOLD_WAKE_MS, stay locked;
- *   - locked and lit: unlock at once;
- *   - unlocked: lock; the panel stays lit for HOLD_WAKE_MS, then goes dark.
+/* Power was pressed. It is the Y2's Hold switch: every press toggles the
+ * guest's hold state and nothing else. It never changes the backlight, so a
+ * lit screen stays lit and the guest's own timeout decides when it goes dark.
  * Returns the byte to send to the guest: 'L' (hold on) or 'U' (hold off) set
  * the switch absolutely, so the front end and the guest cannot drift apart;
- * 0 when the guest is not told anything (a wake, or a bounced press). */
+ * 0 for a bounced press. */
 static char hal_power_pressed(void)
 {
     static long long last_ms;
@@ -2624,42 +2626,11 @@ static char hal_power_pressed(void)
     if (now - last_ms < POWER_DEBOUNCE_MS)
         return 0;
     last_ms = now;
-    if (!hal.held && guest_screen_off()) {  /* guest display timed out */
-        hal.dark = 0;
-        hal.wake_until_ms = now + SCREEN_WAKE_MS;
-        backlight_write(hal.guest_level ? hal.guest_level : 32);
-        logline("screen: power wake");
-        /* Menu is a no-op on the guest's dark screen and wakes its UI. Send
-         * the release too, or the guest sees Menu held down. */
-        return 'M';
-    }
-    if (hal.held) {                      /* held: one press wakes and unlocks */
-        iridium_overlay_chord_reset(&radio.chord);
-        hal.held = 0;
-        hal.dark = 0;
-        hal.wake_until_ms = now + HOLD_WAKE_MS;
-        backlight_write(hal.guest_level ? hal.guest_level : 32);
-        logline("hold: off (power)");
-        return 'U';
-    }
-    /* Not locked, but the guest turned its own display off while playing.
-     * Power is a wake key here, not a lock: locking would leave the owner on
-     * a dark screen with the music still playing. */
-    if (!hal.held && hal.dark) {
-        hal.dark = 0;
-        hal.wake_until_ms = now + SCREEN_WAKE_MS;
-        backlight_write(hal.guest_level ? hal.guest_level : 32);
-        logline("screen: power wake");
-        return 0;
-    }
     hal.held = !hal.held;
     /* A key can be down before the switch changes. Throw away any partial
      * chord now so the next press after unlocking cannot complete one that
      * began in a pocket. */
     iridium_overlay_chord_reset(&radio.chord);
-    hal.dark = 0;
-    hal.wake_until_ms = now_ms() + HOLD_WAKE_MS;
-    backlight_write(hal.guest_level ? hal.guest_level : 32);
     logline("hold: %s", hal.held ? "on" : "off");
     return hal.held ? 'L' : 'U';
 }
@@ -2671,7 +2642,10 @@ static char hal_hold_reset(void)
     iridium_overlay_chord_reset(&radio.chord);
     hal.dark = 0;
     hal.guest_lit = 0;
-    hal.bl_pending = 0;
+    hal.guest_lit_at_ms = 0;
+    hal.guest_timeout_ms = 0;
+    hal.last_level = 32;
+    hal.wake_pending = 0;
     hal.wake_until_ms = 0;
     backlight_write(32);             /* the guest's boot screen must be visible */
     logline("screen: guest start");
@@ -2681,20 +2655,32 @@ static char hal_hold_reset(void)
 /* An allowed button on a dark screen lights the real panel for a glance. The
  * guest keeps its own screen-off state, so its next backlight request is 0;
  * hal_poll applies that when the wake window ends. This covers both a held
- * guest (its lock screen) and a guest that timed its own display out while
- * playing. The wheel is deliberately not an allowed button. The panel holds
- * the guest's own last frame (a real Classic's transflective LCD needs no
- * separate image). A locked device only lights it; an unlocked device also
- * gets the press, so Select works from a dark screen. Returns 1 when the
- * press must not reach the guest. */
+ * guest (its lock screen or screensaver) and a guest that timed its own
+ * display out while playing. A locked press only lights the panel and is
+ * swallowed; an unlocked press also goes to the guest, so Select works from a
+ * dark screen. The panel holds the guest's own last frame (a real Classic's
+ * transflective LCD needs no separate image). Returns 1 when the press must
+ * not reach the guest. */
 static int hal_screen_wake_key(void)
 {
     if (!hal.dark)
         return 0;
     hal.dark = 0;
-    hal.wake_until_ms = now_ms() + SCREEN_WAKE_MS;
-    backlight_write(hal.guest_level ? hal.guest_level : 32);
+    hal.wake_until_ms = now_ms() + hal_wake_ms();
+    hal.wake_pending = 1;
     return hal.held;
+}
+
+/* A wheel touch on an unlocked, dark guest wakes the panel at once. The guest
+ * also gets the touch, so its own backlight and timeout take over. A locked
+ * guest ignores the wheel and stays dark. */
+static void hal_screen_wake_wheel(void)
+{
+    if (!hal.dark || hal.held)
+        return;
+    hal.dark = 0;
+    hal.wake_until_ms = now_ms() + hal_wake_ms();
+    hal.wake_pending = 1;
 }
 
 /* Write the presenter path's live state for tests and logs. The handshake is:
@@ -2787,9 +2773,10 @@ static int leave_armed;
 static int menu_is_down;         /* the last Menu event was a press */
 static int key_trace = -1;       /* PODIUM_KEY_TRACE: log every key event */
 static int vol_invert = -1;      /* /data/podium/vol-invert or PODIUM_VOL_INVERT=1 */
-/* A locked wake press was not sent to the guest; drop its release as well so
- * the guest does not see a key-up without a key-down. */
+/* A locked wake press was not sent to the guest; drop its repeats and release
+ * as well so the guest does not see a key-up without a key-down. */
 static int swallow_wake_release;
+static unsigned swallow_wake_code;
 /* A finger is on the ring (set by wheel_pad_poll). The nav zones are under
  * the same touch surface, so a Menu report made while the wheel is touched
  * is not a deliberate hold. */
@@ -3051,11 +3038,10 @@ static void wheel_pad_poll(struct runtime *runtime)
     iwp_read(&wheel_follow, iwp_position(mask), now, &ev);
     if (ev.down || ev.rows || ev.lift || ev.pos != IWP_NONE)
         wheel_pad_last_ms = now;
-    /* The key path swallows every button while the switch is on; the pad path
-     * sends its own touch packets and must do the same, or a finger on the
-     * ring still reaches a locked guest. Release a finger that was down when
-     * the switch moved so the guest does not keep it held. */
-    if (hal.held) {
+    /* A locked, dark guest must not see the wheel: the touch does not wake
+     * the panel and does not reach the guest. Release a finger that was down
+     * when the switch moved so the guest does not keep it held. */
+    if (hal.held && hal.dark) {
         if (touch_pos != IWP_NONE) {
             runner_key(runtime, '&');
             touch_pos = touch_target = IWP_NONE;
@@ -3070,6 +3056,8 @@ static void wheel_pad_poll(struct runtime *runtime)
     if (ev.pos != IWP_NONE || ev.rows) {
         g_last_input_s = (long)time(NULL);
     }
+    if (hal.dark && (ev.down || ev.rows || ev.pos != IWP_NONE))
+        hal_screen_wake_wheel();
     /* A new touch always starts from a released ring. Without the lift first,
      * a touch that lands while a step gesture still owns the wheel is read as
      * a moved finger, not a touch-down, and a game never sees the finger. */
@@ -3120,7 +3108,8 @@ static void wheel_pad_poll(struct runtime *runtime)
          * accelerates it. Sending 'e'/'q' as well moved two rows per touch
          * and made the volume bar jump two pixels a detent. Keep the piezo
          * click and the keep-awake stamp, not the duplicate key. */
-        click();
+        if (!hal.held)
+            click();
     }
     if (ev.lift) {
         touch_pos = touch_target = IWP_NONE;
@@ -3199,6 +3188,11 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     /* A locked, dark screen lights its last frame and swallows the press. On
      * an unlocked device the press also goes to the guest, so one Select or
      * Menu both wakes the screen and acts. */
+    if (swallow_wake_release && event->code == swallow_wake_code) {
+        if (event->value == 0)
+            swallow_wake_release = 0;
+        return;
+    }
     if (event->value == 1 &&
         (event->code == KEY_ENTER || is_menu_key(event->code) ||
          event->code == KEY_LEFT || event->code == KEY_RIGHT ||
@@ -3206,11 +3200,9 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
          event->code == KEY_VOLUMEDOWN)) {
         if (hal_screen_wake_key()) {
             swallow_wake_release = 1;
+            swallow_wake_code = event->code;
             return;
         }
-    } else if (event->value == 0 && swallow_wake_release) {
-        swallow_wake_release = 0;
-        return;
     }
 
     /* Menu doubling as "leave this system": remember when it went down so
@@ -3248,26 +3240,16 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     if (event->code == KEY_POWER) {
         if (event->value == 1) {
             char cmd = hal_power_pressed();
-            if (cmd == 'M') {
-                runner_key(runtime, 'M');
-                runner_key(runtime, 'm');
-            } else if (cmd == 'U' && guest_screen_off()) {
-                runner_key(runtime, 'U');
-                runner_key(runtime, 'M');
-                runner_key(runtime, 'm');
-            } else if (cmd) {
+            if (cmd)
                 runner_key(runtime, cmd);
-            }
         }
         return;
     }
-    /* Hold on means every button is ignored: the switch is the only control.
-     * The front end has already used the press to light the panel, but the
-     * guest must not see it - a firmware that does not mask its own input
-     * would act on a locked device. The platform's own gestures (the Menu
-     * hold that leaves the guest) are driven by menu_down_ms above and stay
-     * available, so Hold can never trap the owner in a guest. */
-    if (hal.held)
+    /* A locked, dark guest must not see a button press: the press only lights
+     * the panel so the owner can view the guest's screensaver. Once the panel
+     * is lit, or when the guest is unlocked, input goes to the guest and its
+     * own hold switch decides what to do with it. */
+    if (hal.held && hal.dark)
         return;
 
     /* Page-up/down are the wheel's accelerated detents; one page is one row. */
@@ -3287,6 +3269,8 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     if (wheel_key && wheel_pad_on && wheel_pad_live &&
         now_ms() - wheel_pad_live_ms < 500)
         return;
+    if (wheel_key)
+        hal_screen_wake_wheel();
     if (wheel_key)
         g_last_input_s = (long)time(NULL);
 
@@ -4594,9 +4578,12 @@ static void hal_guest_session_start(void)
     hal.bl_user_set = 0;
     hal.bl_base = 0;
     hal.bl_cand = 0;
-    hal.bl_pending = 0;
     hal.guest_lit = 0;
     hal.guest_level = 0;
+    hal.guest_lit_at_ms = 0;
+    hal.guest_timeout_ms = 0;
+    hal.last_level = 32;
+    hal.wake_pending = 0;
 }
 
 static int runner_start(struct runtime *runtime)
@@ -5238,8 +5225,8 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
         /* Back to the guest with the panel lit, whatever the guest asked for
          * while the menu was open: the owner is looking at the screen. The
          * guest's next request (its next key or timeout) takes over again. */
-        hal.wake_until_ms = now_ms() + HOLD_WAKE_MS;
-        backlight_write(hal.guest_level ? hal.guest_level : 32);
+        hal.wake_until_ms = now_ms() + hal_wake_ms();
+        backlight_write(hal_wake_level());
         if (runtime->frame_seen && !hal_panel_dark())
             panel_present_surface(panel, surface);
         audio_route_apply(runtime, 1);
@@ -5276,7 +5263,7 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
     if (pid > 0) {
         radio.pid = pid;
         hal.dark = 0;                    /* the menu needs a lit panel, held or not */
-        hal.bl_pending = 0;
+        hal.wake_pending = 0;
         backlight_write(32);
         logline("radio: menu open (page %d)", page);
     }
@@ -6085,8 +6072,10 @@ int main(int argc, char **argv)
             nfds++;
         }
         /* Single unified poll ensures hardware wheel/button events wake us at
-         * zero latency instead of waiting up to 50 ms behind frame intervals. */
-        ready = poll(pfds, nfds, 5);
+         * zero latency instead of waiting up to 50 ms behind frame intervals.
+         * With the pad source open, wake every millisecond so its 4 ms frame
+         * is read without an extra poll timeout of delay. */
+        ready = poll(pfds, nfds, wheel_pad_on ? 1 : 5);
 
         if (ready > 0) {
             for (int i = 0; i < inputs.count; i++) {

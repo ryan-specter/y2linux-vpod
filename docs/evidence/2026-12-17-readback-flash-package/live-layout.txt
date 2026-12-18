@@ -1,0 +1,194 @@
+$ ssh y2pod 'uname -a'
+Linux y2linux 6.18.56-y2linux-1.0.0-beta.9.3.53 #1 SMP @1791725172 armv7l GNU/Linux
+
+
+$ ssh y2pod 'cat /proc/cmdline'
+rdinit=/init earlycon console=ttyS0,921600n8 console=tty0 loglevel=3 panic=0 log_buf_len=1M user_debug=31
+
+
+$ ssh y2pod 'hostname'
+y2linux
+
+
+$ ssh y2pod 'date -u +%Y-%m-%dT%H:%M:%SZ'
+2026-12-17T12:31:10Z
+
+
+$ ssh y2pod 'cat /proc/partitions'
+major minor  #blocks  name
+
+ 179        0    7601664 mmcblk0
+ 179        1          1 mmcblk0p1
+ 179        2      10240 mmcblk0p2
+ 179        3      10240 mmcblk0p3
+ 179        4       6144 mmcblk0p4
+ 179        5     839680 mmcblk0p5
+ 179        6     129024 mmcblk0p6
+ 179        7     819200 mmcblk0p7
+ 259        0    5730304 mmcblk0p8
+ 179        8  122138624 mmcblk1
+ 179        9   20971520 mmcblk1p1
+ 179       10  101166080 mmcblk1p2
+
+
+$ ssh y2pod 'cat /proc/mounts'
+proc /proc proc rw,relatime 0 0
+sysfs /sys sysfs rw,relatime 0 0
+devtmpfs /dev devtmpfs rw,relatime,size=406964k,nr_inodes=101741,mode=755 0 0
+devpts /dev/pts devpts rw,relatime,gid=5,mode=620,ptmxmode=666 0 0
+tmpfs /run tmpfs rw,nosuid,nodev,relatime,mode=755 0 0
+tmpfs /tmp tmpfs rw,nosuid,nodev,relatime 0 0
+debugfs /sys/kernel/debug debugfs rw,relatime 0 0
+/dev/mmcblk0p5 / ext4 rw,relatime 0 0
+/dev/mmcblk0p7 /data ext4 rw,nosuid,nodev,relatime 0 0
+tmpfs /lib/modules tmpfs rw,nosuid,nodev,relatime,mode=755 0 0
+proc /proc proc rw,relatime 0 0
+tmpfs /dev/shm tmpfs rw,relatime 0 0
+none /sys/fs/pstore pstore rw,nosuid,nodev,noexec,relatime 0 0
+/dev/mmcblk0p7 /var/lib/bluetooth ext4 rw,nosuid,nodev,relatime 0 0
+/dev/mmcblk0p7 /var/lib/bluealsa ext4 rw,nosuid,nodev,relatime 0 0
+/dev/mmcblk0p7 /tmp/dbus ext4 rw,nosuid,nodev,relatime 0 0
+/dev/mmcblk0p8 /run/y2/old-storage vfat ro,nosuid,nodev,noexec,relatime,fmask=0177,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,utf8,errors=remount-ro 0 0
+none /sys/kernel/config configfs rw,relatime 0 0
+mtp /dev/ffs-mtp functionfs rw,relatime 0 0
+/dev/mmcblk1p1 /media/sd vfat rw,nosuid,nodev,noexec,noatime,fmask=0177,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,utf8,errors=remount-ro 0 0
+
+
+$ ssh y2pod 'blkid || true'
+/dev/mmcblk1p1: LABEL_FATBOOT="Y2" LABEL="Y2" UUID="6B08-BA78" BLOCK_SIZE="512" TYPE="vfat" PARTUUID="a4bfccf6-01"
+/dev/mmcblk0p2: UUID="57f8f4bc-abf4-655f-bf67-946fc0f9f25b" BLOCK_SIZE="4096" TYPE="ext4"
+/dev/mmcblk0p7: LABEL="Y2DATA" UUID="79324c69-6e75-4801-8000-000000000102" BLOCK_SIZE="4096" TYPE="ext4"
+/dev/mmcblk0p5: LABEL="Y2ROOT" UUID="79324c69-6e75-4801-8000-000000000101" BLOCK_SIZE="4096" TYPE="ext4"
+/dev/mmcblk0p3: UUID="57f8f4bc-abf4-655f-bf67-946fc0f9f25b" BLOCK_SIZE="4096" TYPE="ext4"
+/dev/mmcblk0p8: UUID="6791-07E7" BLOCK_SIZE="512" TYPE="vfat"
+/dev/mmcblk0p6: UUID="57f8f4bc-abf4-655f-bf67-946fc0f9f25b" BLOCK_SIZE="4096" TYPE="ext4"
+/dev/mmcblk1p2: PTTYPE="dos" PARTUUID="a4bfccf6-02"
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/size'
+15203328
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/device/cid 2>/dev/null || true'
+150100464e58324d420695a2f0c34453
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/device/csd 2>/dev/null || true'
+d02701320f5903fff6dbffef8e40400d
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/device/name 2>/dev/null || true'
+FNX2MB
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/device/serial 2>/dev/null || true'
+0x95a2f0c3
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/device/fwrev 2>/dev/null || true'
+0x0600000000000000
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/device/date 2>/dev/null || true'
+04/2017
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/device/manfid 2>/dev/null || true'
+0x000015
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/device/oemid 2>/dev/null || true'
+0x0100
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/mmcblk0p1/start'
+1024
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/mmcblk0p1/size'
+2
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/mmcblk0p2/start'
+18432
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/mmcblk0p2/size'
+20480
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/mmcblk0p3/start'
+38912
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/mmcblk0p3/size'
+20480
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/mmcblk0p4/start'
+125952
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/mmcblk0p4/size'
+12288
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/mmcblk0p5/start'
+166912
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/mmcblk0p5/size'
+1679360
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/mmcblk0p6/start'
+1846272
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/mmcblk0p6/size'
+258048
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/mmcblk0p7/start'
+2104320
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/mmcblk0p7/size'
+1638400
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/mmcblk0p8/start'
+3742720
+
+
+$ ssh y2pod 'cat /sys/block/mmcblk0/mmcblk0p8/size'
+11460608
+
+
+$ ssh y2pod 'dd if=/dev/mmcblk0 bs=512 count=1 2>/dev/null | sha256sum | cut -d" " -f1'
+4be9c92be18ba4169d4b050e18811c6650eab27a487f1c67f4a49efa01cd32a1
+
+
+$ ssh y2pod 'dd if=/dev/mmcblk0 iflag=skip_bytes,count_bytes skip=524288 count=512 2>/dev/null | sha256sum | cut -d" " -f1'
+0eca0f26847ffd17426ffd7c9e976a7e28017cf6bc454d6478c68d3b2c52a64e
+
+
+$ ssh y2pod 'dd if=/dev/mmcblk0 iflag=skip_bytes,count_bytes skip=$((0x4700000)) count=512 2>/dev/null | sha256sum | cut -d" " -f1'
+699e1e33054e944e7b1776a539cd41551f4a066abc51535ccfc3d50b44c4ffc7
+
+
+$ ssh y2pod 'dd if=/dev/mmcblk0 iflag=skip_bytes,count_bytes skip=$((0x72380000)) count=96 2>/dev/null | sha256sum | cut -d" " -f1'
+617e0f247c0bd7ce0baa0541f19c2c21a9c99a513b75df6cb4888c249470ec8b
+
+
+$ ssh y2pod 'dd if=/dev/mmcblk0 iflag=skip_bytes,count_bytes skip=$((0x3d80000)) count=16 2>/dev/null | xxd -p'
+414e445f41435f524547494f4e000000
+
+
+$ ssh y2pod 'dd if=/dev/mmcblk0 iflag=skip_bytes,count_bytes skip=$((0x5180000+1024)) count=2048 2>/dev/null | sha256sum | cut -d" " -f1'
+5d39fa222b4faddd6a75b941ddabd312ab39fe1776f94a8df60658ee066710c3
+
+
+$ ssh y2pod 'dd if=/dev/mmcblk0 iflag=skip_bytes,count_bytes skip=$((0x40380000+1024)) count=2048 2>/dev/null | sha256sum | cut -d" " -f1'
+4fe88a14a3762cc4a6d8d746ded32e9f86f501f5ac9b87a87a709ef30da9c4f9
+

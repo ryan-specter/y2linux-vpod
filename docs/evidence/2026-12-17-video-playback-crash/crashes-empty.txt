@@ -1,0 +1,50 @@
+Read-only check of the guest FAT32 data volume (no guest write, no lock needed).
+Volume: /dev/mmcblk1p2, data offset 16777216 bytes (sector 32768; extent map
+sector 186992..202486383). Filesystem: 4096-byte sectors, 4 KiB FAT32,
+label IPOD, total sectors 25287424.
+
+Command run on Y2 with BusyBox sh:
+  d=/tmp/vpod-crash-ro.$$
+  lp=$(busybox losetup -f)
+  busybox losetup -r -o 16777216 "$lp" /dev/mmcblk1p2
+  mount -t vfat -o ro "$lp" "$d"
+  ls -la --full-time "$d/Reprise/Crashes"
+  find "$d/Reprise/Crashes" -type f | wc -l
+  umount "$d"; busybox losetup -d "$lp"; rmdir "$d"
+
+Summary of checks (all: 0 files; directory mtime 2000-01-09 23:36:18Z):
+
+| UTC | Runner | Result |
+| --- | --- | --- |
+| 14:24:22Z | crash run pid 18003 / restart | only . and ..; raw stdout not retained |
+| ~14:26Z | pid 20030 | only . and ..; raw stdout not retained |
+| 14:28:34Z | pid 20030 | raw output below |
+| 14:37:41Z | pid 20030 | raw output below |
+| 14:38:53Z | pid 20030 | raw output below |
+
+Raw output, 2026-12-17T14:28:34Z:
+--- /Reprise/Crashes ---
+total 64
+drwxr-xr-x    2 root     root         32768 2000-01-09 23:36:18 +0000 .
+drwxr-xr-x   14 root     root         32768 2026-12-15 23:03:20 +0000 ..
+
+Raw output, 2026-12-17T14:37:41Z:
+volume offset: 16777216 bytes (sector 32768) into /dev/mmcblk1p2
+total 64
+drwxr-xr-x    2 root     root         32768 2000-01-09 23:36:18 +0000 .
+drwxr-xr-x   14 root     root         32768 2026-12-15 23:03:20 +0000 ..
+files count: 0
+
+Raw output, 2026-12-17T14:38:53Z:
+--- crash dir ---
+total 64
+drwxr-xr-x    2 root     root         32768 Jan  9  2000 .
+drwxr-xr-x   14 root     root         32768 Dec 15 23:03 ..
+--- files under Crashes ---
+--- any .txt under Reprise ---
+/tmp/vpod-crash-ro.8742/Reprise/Games/bounce/midlet.txt
+/tmp/vpod-crash-ro.8742/Reprise/Games/bounce/heap.txt
+/tmp/vpod-crash-ro.8742/Reprise/Games/gravity-defied/midlet.txt
+/tmp/vpod-crash-ro.8742/Reprise/Games/gravity-defied/heap.txt
+--- count ---
+0

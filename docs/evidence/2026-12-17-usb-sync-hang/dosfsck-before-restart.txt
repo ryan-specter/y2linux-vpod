@@ -1,0 +1,44 @@
++ losetup -r -o 16777216 /dev/loop0 /dev/mmcblk1p2
+rc=0
++ echo 'rc=0'
++ blockdev --getsize64 /dev/loop0
+103577288704
++ timeout 120 dosfsck -n -v /dev/loop0
+Cannot initialize conversion from codepage 850 to ANSI_X3.4-1968: Invalid argument
+Cannot initialize conversion from ANSI_X3.4-1968 to codepage 850: Invalid argument
+Using internal CP850 conversion table
+fsck.fat 4.2 (2021-01-31)
+Checking we can access the last sector of the filesystem
+Boot sector contents:
+System ID "mkfs.fat"
+Media byte 0xf8 (hard disk)
+      4096 bytes per logical sector
+     32768 bytes per cluster
+         8 reserved sectors
+First FAT starts at byte 32768 (sector 8)
+         2 FATs, 32 bit entries
+  12648448 bytes per FAT (= 3088 sectors)
+Root directory start at cluster 2 (arbitrary size)
+Data area starts at byte 25329664 (sector 6184)
+   3160155 data clusters (103551959040 bytes)
+63 sectors/track, 255 heads
+         0 hidden sectors
+  25287424 sectors total
+/iPod_Control/Music/F20/EE81DFFF-3.mp3
+  File size is 104857600 bytes, cluster chain length is > 104857600 bytes.
+  Truncating file to 104857600 bytes.
+Checking for unused clusters.
+Reclaimed 32 unused clusters (1048576 bytes).
+Dirty bit is set. Fs was not properly unmounted and some data may be corrupt.
+ Automatically removing dirty bit.
+Checking free cluster summary.
+Free cluster summary wrong (3015694 vs. really 3013166)
+  Auto-correcting.
+
+Leaving filesystem unchanged.
+/dev/loop0: 5896 files, 146989/3160155 clusters
+fsck_rc=1
++ echo 'fsck_rc=1'
++ losetup -d /dev/loop0
+detached
++ echo detached

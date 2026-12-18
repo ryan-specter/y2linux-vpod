@@ -77,11 +77,13 @@ cable_switch_hint
 BRIDGE=$tmp/bridge
 : > "$BRIDGE"
 vbus() { return 0; }          # a computer stays on the cable
+usb_host_attached() { return 0; }   # and its port is a data host
 bridge_up() { return 1; }     # its stack never reaches RUN in this test
 retired() { return 1; }
 since_enter() { :; }          # no bridge log lines
 still_linux_disk() { echo "$1" >> "$tmp/fallback"; }
-enter_guest() { return 0; }
+enters=0
+enter_guest() { enters=$((enters + 1)); return 0; }
 leave_guest() { :; }
 want_guest_bridge() { return 0; }   # the owner has not handed the port to Linux
 log() { echo "$*" >> "$tmp/log"; }  # the daemon's log file is not this test's
@@ -137,14 +139,25 @@ grep -q "keeps the port until it exits" "$tmp/log" ||
 # used to end with the bridge, and a cable plugged in later then had to pass
 # the whole main-loop gauntlet again - the 2026-12-04 report that a guest
 # booted without a cable was never picked up.
-: > "$tmp/log"; : > "$BRIDGE"
+: > "$tmp/log"; : > "$BRIDGE"; : > "$tmp/charge_error"; enters=0
 hp=0
-vbus() { [ "$hp" -ge 4 ]; }     # nothing on the cable for the first seconds
+vbus() { return 0; }             # power stays on the cable throughout
+usb_host_attached() { [ "$hp" -ge 8 ]; }  # charge-only until the data host returns
 sleep() { :; }
-guest_running() { hp=$((hp + 1)); [ "$hp" = 2 ] && rm -f "$BRIDGE"; [ "$hp" -lt 20 ]; }
+guest_running() {
+    hp=$((hp + 1))
+    [ "$hp" = 2 ] && rm -f "$BRIDGE"
+    if [ "$hp" -ge 3 ] && [ "$hp" -lt 8 ] && [ -e "$BRIDGE" ]; then
+        echo "request while charge-only at hp=$hp" >> "$tmp/charge_error"
+    fi
+    [ "$hp" -lt 30 ]
+}
 count=0
 guest_session ipod || fail "the session returned nonzero across a replug"
+[ ! -s "$tmp/charge_error" ] ||
+    fail "a charge-only cable created a bridge request: $(cat "$tmp/charge_error")"
 [ -e "$BRIDGE" ] || fail "the session did not offer the port again after a replug"
+[ "$enters" = 1 ] || fail "the guest restarted across the runtime USB transition ($enters)"
 grep -q "the computer left; the guest keeps the port" "$tmp/log" ||
     fail "the computer's departure was not reported"
 grep -q "a computer is back" "$tmp/log" ||

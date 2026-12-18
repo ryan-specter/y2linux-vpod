@@ -108,6 +108,7 @@ BUILT = [
     (POC / "podium-youtube", "usr/bin/podium-youtube", 0o755),
     (POC / "podium-ytauth", "usr/bin/podium-ytauth", 0o755),
     (POC / "podium-games", "usr/bin/podium-games", 0o755),
+    (POC / "iridium-games", "usr/bin/iridium-games", 0o755),
     (POC / "podium-wireless", "usr/bin/podium-wireless", 0o755),
     (POC / "podium-wireless-tap.so", "usr/lib/podium-wireless-tap.so", 0o755),
     (POC / "podium-drive", "usr/bin/podium-drive", 0o755),

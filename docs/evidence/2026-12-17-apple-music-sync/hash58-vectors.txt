@@ -1,0 +1,11 @@
+# sign-db.py (fixed) vs known hash58 vectors, 2026-12-17T23:56:16Z
+## Apple Finder/Music DB, auto GUID from Device/SysInfo
+3be0dbe70fb528d7ac72ae74ef5bb0d5e2b88bb2247b5ab9a504d824bcf2e544  /tmp/signtest/iPod_Control/iTunes/iTunesDB
+hash58 f97973c9a4d56f4b7a4d8878a4c31b5e06e489b9 written
+3be0dbe70fb528d7ac72ae74ef5bb0d5e2b88bb2247b5ab9a504d824bcf2e544  /tmp/signtest/iPod_Control/iTunes/iTunesDB
+## libgpod 0.8.3 written DB (vpod3 scratch), --guid=000A2700137F2820
+hash58 b788e534ac6a2cd8c40d267b2f8c0c3bdc02eb4d written
+## iTunesDB.itunes-before-wheel-test, real GUID (matches recorded guest trace 31eafa7c...)
+hash58 31eafa7c4761a6933a68b455fbfd4f1b4dc73e9a written
+## iTunesDB.fake.bak, old fake GUID 000A27DEADBEEF01
+hash58 a2973bb44acb716ff48e377bbf90e8c32da4e02f written

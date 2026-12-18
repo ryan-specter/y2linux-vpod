@@ -18,6 +18,8 @@
  */
 #define _GNU_SOURCE
 #include "usb_bridge.h"
+#include "cable.h"
+#include "usb_role.h"
 #include "dev.h"
 #include "raw_gadget.h"
 #include <dirent.h>
@@ -1567,11 +1569,12 @@ static void bridge_start(void) {
      * the guest spun at 58k interrupts/s and the panel froze on its USB
      * screen). The request stays until the cable returns; the poll starts
      * the session on the tick after usb_bridge_cable() reads power again. */
-    if (!usb_bridge_cable()) {
+    if (!usb_bridge_role_start_allowed(usb_bridge_cable(),
+                                       cable_usb_insert_allowed())) {
         static time_t said;
         if (time(NULL) != said) {
             said = time(NULL);
-            usb_bridge_log("the cable is out; not starting the guest's USB");
+            usb_bridge_log("the USB role is not ready (power, data host, or accessory withdrawal); not starting the guest's USB");
         }
         return;
     }
@@ -1688,11 +1691,11 @@ static void bridge_retake(void) {
  * only repeat the same error. */
 static void bridge_connect(void) {
     if (g_fd < 0 || g_bus) return;
-    /* The guest can raise RUN while the cable is out (it starts its USB task
-     * from its own sense lines). Connecting then would present a session the
-     * computer cannot answer; the attach poll calls this again once power is
-     * back. */
-    if (!usb_bridge_cable()) return;
+    /* The guest can raise RUN while the cable is out or while a charge-only
+     * source is on the port. Connecting then would present a session no data
+     * host can answer; the attach poll calls this again once a data host is
+     * back and the accessory has withdrawn. */
+    if (!usb_bridge_cable() || !usb_bridge_host_attached()) return;
     if (ioctl(g_fd, USB_RAW_IOCTL_RUN, 0) < 0) {
         int err = errno;
         static time_t said;
@@ -1875,14 +1878,18 @@ void usb_bridge_poll(void) {
             bridge_stop();
             return;
         }
-        /* Only start on power at the port, never on the request alone: a
-         * request that outlives the cable (the daemon re-creates it while
-         * the platform's presence supply still says in) would otherwise
-         * start, connect and stop in a loop that wedges the guest's USB
-         * task. bridge_start() checks the same condition for its other
-         * callers; this keeps the 250 ms tick from even opening the
-         * controller then. */
-        if (want && g_fd < 0 && usb_bridge_cable() &&
+        if (g_fd >= 0 && !usb_bridge_host_attached()) {
+            usb_bridge_log("the USB source is charge-only or unknown; disconnecting the guest's USB");
+            g_ctl->disconnect();
+            bridge_stop();
+            return;
+        }
+        /* Only start on power at the port with a classified data host and
+         * after the connector role machine has withdrawn the accessory and
+         * left its link idle; a request alone never takes the controller. */
+        if (want && g_fd < 0 &&
+            usb_bridge_role_start_allowed(usb_bridge_cable(),
+                                          cable_usb_insert_allowed()) &&
             time(NULL) >= g_start_retry_at) {
             bridge_start();
             g_opened_ms = now;

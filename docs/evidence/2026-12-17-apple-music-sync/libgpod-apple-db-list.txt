@@ -1,0 +1,7 @@
+# libgpod 0.8.3 (Debian bookworm) on the Apple Finder/Music-written database (read-only list)
+version=117 tracks=5 playlists=1
+id=34 title=Touched by the BBC artist=Crewkerne Gazette path=:iPod_Control:Music:F33:SZXC.m4a size=5303733
+id=37 title=Nicole Kidman artist=ADÉLA path=:iPod_Control:Music:F17:NUBC.m4a size=6801107
+id=39 title=Nightshift artist=The Commodores path=:iPod_Control:Music:F28:WXHB.m4a size=11299721
+id=41 title=Money For Nothing (Remastered 1996) artist=Dire Straits path=:iPod_Control:Music:F20:HPGM.m4a size=17320704
+id=43 title=file_example_MP4_1280_10MG-2 2 artist= path=:iPod_Control:Music:F21:DDBN.mp4 size=3432139

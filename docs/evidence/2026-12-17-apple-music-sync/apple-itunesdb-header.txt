@@ -1,0 +1,9 @@
+file: /tmp/synctest/iTunesDB.partial-1920
+size: 26244
+magic: mhbd
+header_version: 0x75
+db_id_0x18: f47b0a696833ea34
+field_0x20: 01006302245f7122
+hashing_scheme_0x30: 1
+unk_0x32: 0000000000000000000000000000000000000000
+hash58_0x58: f97973c9a4d56f4b7a4d8878a4c31b5e06e489b9

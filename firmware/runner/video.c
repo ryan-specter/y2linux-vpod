@@ -56,6 +56,10 @@ static int g_plane_seen;            /* this video-plane epoch already started */
 static long long g_plane_lost_at;   /* when an inactive plane stops the decoder */
 static int g_no_plane;              /* Classic frames dropped: no active plane */
 static int (*g_sink)(const uint8_t *, int, int); /* Classic plane sink, if any */
+static uint64_t g_dsp_jobs;         /* guest audio jobs seen on the last tick */
+static long long g_dsp_job_at;      /* when that count last advanced (0: not yet) */
+static int g_audio_rate;            /* the movie's audio rate, from the meta file */
+static int g_plane_active;          /* Classic video plane active on this tick */
 
 static long long now_ms(void) {
     struct timespec ts;
@@ -108,6 +112,13 @@ static void read_meta(void) {
         int d = atoi(p + 12);
         if (d > 0) g_duration = d;
     }
+    /* The guest sends the movie's AAC frames to its DSP without changing its
+     * codec clock; the file's audio rate is what those frames carry. */
+    const char *q = strstr(buf, "audio_rate=");
+    if (q) {
+        int r = atoi(q + 11);
+        if (r >= 8000 && r <= 96000) g_audio_rate = r;
+    }
 }
 
 /* Start the decoder on the file the media named. */
@@ -129,8 +140,11 @@ static int decode_start(void) {
     g_in_len = 0;
     g_frames = g_seq = 0;
     g_duration = 0;
+    g_audio_rate = 0;
     g_eof = g_paused = 0;
     g_paused_total = 0;
+    g_dsp_jobs = 0;
+    g_dsp_job_at = 0;
     g_started = now_ms();
 
     g_pid = fork();
@@ -193,6 +207,7 @@ void video_stop(void) {
     if (g_fifo[0]) unlink(g_fifo);
     if (g_meta[0]) unlink(g_meta);
     g_active = g_paused = g_eof = 0;
+    g_audio_rate = 0;
     g_in_len = 0;
 }
 
@@ -211,6 +226,7 @@ void video_pause(int on) {
 
 int video_paused(void) { return g_paused; }
 int video_active(void) { return g_active; }
+int video_audio_rate(void) { return g_active ? g_audio_rate : 0; }
 void video_set_sink(int (*sink)(const uint8_t *, int, int)) { g_sink = sink; }
 unsigned video_frames(void) { return (unsigned)g_frames; }
 
@@ -260,24 +276,26 @@ static int take_frame(void) {
     return (int)g_frames;
 }
 
-/* Start on the movie the guest named, or on the first movie on the media tree.
- * Classic opens a movie from its database, so its disk read may name nothing;
- * the plane is then the only signal, and the library's one movie is the film. */
+/* Start on the movie the guest's disk read named. The plane is raised by
+ * boot art and by the movie player alike, so the read is what names a film. */
 static void classic_start(void) {
     video_stop();
-    if (media_current(g_file, sizeof g_file) < 0 &&
-        media_file(g_file, sizeof g_file) < 0)
+    if (media_current(g_file, sizeof g_file) < 0)
         return;
     decode_start();
 }
 
-void video_classic_tick(int plane_active) {
+void video_classic_tick(int plane_active, uint64_t dsp_jobs) {
     int serial = media_serial();
+    g_plane_active = plane_active;
     if (serial != g_classic_serial) {
         g_classic_serial = serial;
         /* A movie-file read names the picture on a guest that reads its
-         * folder table (Rockbox, a FAT VideoCore library). */
-        if (serial > 0) classic_start();
+         * folder table (Rockbox, a FAT VideoCore library). Only start while
+         * the guest's video plane is up: library scans and menu thumbnails
+         * read the movie file too. The guest re-reads the file several times
+         * as it opens the player, so do not restart a running decoder. */
+        if (serial > 0 && g_plane_active && !g_active) classic_start();
     }
 
     /* The guest's own video plane is the firmware-neutral start signal: it is
@@ -287,6 +305,8 @@ void video_classic_tick(int plane_active) {
         g_plane_seen = 1;
         g_plane_lost_at = 0;
         if (!g_active) classic_start();
+        g_dsp_jobs = dsp_jobs;
+        g_dsp_job_at = now_ms();
     } else if (!plane_active && g_plane_seen) {
         /* A screen transition can drop the plane for a frame; stop only after
          * a second without it, when the guest has really left the player. */
@@ -296,6 +316,24 @@ void video_classic_tick(int plane_active) {
             g_plane_lost_at = 0;
             video_stop();
         }
+    }
+
+    /* The guest pauses a film by stopping its audio DSP jobs (Play/Pause key)
+     * and resumes them on the second press. Freeze the host picture with the
+     * guest's pause, so the frames do not run on while the clock stands. */
+    if (g_active && g_pid > 0 && plane_active) {
+        long long now = now_ms();
+        if (!g_dsp_job_at) {
+            g_dsp_jobs = dsp_jobs;
+            g_dsp_job_at = now;
+        } else if (dsp_jobs != g_dsp_jobs) {
+            g_dsp_jobs = dsp_jobs;
+            g_dsp_job_at = now;
+        }
+        if (now - g_started >= 1500 && now - g_dsp_job_at >= 300)
+            video_pause(1);
+        else if (now - g_dsp_job_at < 300)
+            video_pause(0);
     }
     video_poll();
 }

@@ -1,0 +1,11 @@
+$ python3 firmware/poc/tests/test-classic-patch.py
+PASS: reprise.bin: 10 words apply; sync bl -> 0x080f1720
+PASS: osos.bin: 10 words apply; sync bl -> 0x080f1720
+PASS: reprise-0.5.5.bin: 10 words apply; sync bl -> 0x080f1720
+
+$ sh firmware/poc/tests/test-patches.sh
+PASS: patch sets are all-or-nothing and never touch another build
+PASS: test-patches
+
+$ python3 -m py_compile firmware/make-flash-package.py
+(exit 0)

@@ -1,0 +1,79 @@
++ losetup -r -o 16777216 /dev/loop0 /dev/mmcblk1p2
+loop_rc=0
++ echo 'loop_rc=0'
++ losetup -d /dev/loop0
++ losetup -o 16777216 /dev/loop0 /dev/mmcblk1p2
++ timeout 120 dosfsck -a -v /dev/loop0
+Cannot initialize conversion from codepage 850 to ANSI_X3.4-1968: Invalid argument
+Cannot initialize conversion from ANSI_X3.4-1968 to codepage 850: Invalid argument
+Using internal CP850 conversion table
+fsck.fat 4.2 (2021-01-31)
+Checking we can access the last sector of the filesystem
+Boot sector contents:
+System ID "mkfs.fat"
+Media byte 0xf8 (hard disk)
+      4096 bytes per logical sector
+     32768 bytes per cluster
+         8 reserved sectors
+First FAT starts at byte 32768 (sector 8)
+         2 FATs, 32 bit entries
+  12648448 bytes per FAT (= 3088 sectors)
+Root directory start at cluster 2 (arbitrary size)
+Data area starts at byte 25329664 (sector 6184)
+   3160155 data clusters (103551959040 bytes)
+63 sectors/track, 255 heads
+         0 hidden sectors
+  25287424 sectors total
+/iPod_Control/Music/F20/EE81DFFF-3.mp3
+  File size is 104857600 bytes, cluster chain length is > 104857600 bytes.
+  Truncating file to 104857600 bytes.
+Reclaiming unconnected clusters.
+Reclaimed 32 unused clusters (1048576 bytes) in 1 chain.
+Dirty bit is set. Fs was not properly unmounted and some data may be corrupt.
+ Automatically removing dirty bit.
+Checking free cluster summary.
+Free cluster summary wrong (3015694 vs. really 3013134)
+  Auto-correcting.
+
+*** Filesystem was changed ***
+Writing changes.
+/dev/loop0: 5897 files, 147021/3160155 clusters
+repair_rc=1
++ echo 'repair_rc=1'
++ losetup -d /dev/loop0
++ losetup -r -o 16777216 /dev/loop1 /dev/mmcblk1p2
++ losetup -a
++ grep mmcblk1p2
++ cut -d: -f1
+lp=/dev/loop1
+Cannot initialize conversion from codepage 850 to ANSI_X3.4-1968: Invalid argument
+Cannot initialize conversion from ANSI_X3.4-1968 to codepage 850: Invalid argument
+Using internal CP850 conversion table
++ lp=/dev/loop1
++ echo 'lp=/dev/loop1'
++ timeout 120 dosfsck -n -v /dev/loop1
+fsck.fat 4.2 (2021-01-31)
+Checking we can access the last sector of the filesystem
+Boot sector contents:
+System ID "mkfs.fat"
+Media byte 0xf8 (hard disk)
+      4096 bytes per logical sector
+     32768 bytes per cluster
+         8 reserved sectors
+First FAT starts at byte 32768 (sector 8)
+         2 FATs, 32 bit entries
+  12648448 bytes per FAT (= 3088 sectors)
+Root directory start at cluster 2 (arbitrary size)
+Data area starts at byte 25329664 (sector 6184)
+   3160155 data clusters (103551959040 bytes)
+63 sectors/track, 255 heads
+         0 hidden sectors
+  25287424 sectors total
+Checking for unused clusters.
+Checking free cluster summary.
+/dev/loop1: 5897 files, 147021/3160155 clusters
+check_rc=0
++ echo 'check_rc=0'
++ losetup -d /dev/loop1
+done
++ echo 'done'

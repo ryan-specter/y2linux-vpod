@@ -626,6 +626,21 @@ static void env_semihost(void *ctx, struct arm_cpu *c) {
         if (ch != '\n' && n < sizeof line - 1) { line[n++] = (char)ch; continue; }
         line[n] = 0;
         fprintf(stderr, "guest: %s\n", line);
+        if (getenv("VPOD_GUEST_FAULT_DUMP") &&
+            (strstr(line, "Arithmetic exception") || strstr(line, "Divide By Zero") ||
+             strstr(line, "PANIC"))) {
+            fprintf(stderr, "guest fault: pc=%08x cpsr=%08x lr=%08x sp=%08x"
+                    " r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x"
+                    " r8=%08x r9=%08x r10=%08x r11=%08x r12=%08x\n",
+                    c->r[15], c->cpsr, c->r[14], c->r[13], c->r[0], c->r[1],
+                    c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7],
+                    c->r[8], c->r[9], c->r[10], c->r[11], c->r[12]);
+            for (uint32_t off = 0; off < 512u; off += 4u) {
+                uint32_t w;
+                if (mach_mem_read(c->r[13] + off, 4, &w) == 0)
+                    fprintf(stderr, "guest fault stack %08x: %08x\n", c->r[13] + off, w);
+            }
+        }
         n = 0;
     }
     c->r[0] = result;

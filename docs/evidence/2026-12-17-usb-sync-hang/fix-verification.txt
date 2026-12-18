@@ -1,0 +1,31 @@
+Thu Dec 17 23:04:21 UTC 2026
+runner_pid=19920
+59b6f5d945071328a76f99a5f287f2db  /data/podium/guest/runner-y2
+arithmetic_count=0
+write10_count=1108
+3198f000-37fff000 rw-p 00000000 00:00 0          [heap]
+38000000-40000000 ---p 00000000 00:00 0 
+st pc=220026a8 cpsr=40000193 traps=648080 guest=123754295 interp=39 jit=123754256 blocks=2549313/72374/272/0/0 p0=0 thumb=0 exec=381 stop=0 irq=157579 sleep=81400 gt=144435ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118141 l0=09fe7668 frgo=1 ata=2129/4189 blr=06/01 usb=228279/116880 audio 1416 KB (0 KB lost, gap 0 ms)
+time: handlers 6206 (1886 ms, of it asleep 1063 ms, COP 0 ms, caught up 406 ms) jit: step 39 read 2678881 write 774620 link 56609 validate 0 priv 1139496 stepcls 33/0/0/6 cop 0 at 00000000 (asleep) native 0 presents 138
+irqs: L8=1923 L21=30  vic0 en 21af010f raw 00000000 vic1 en 00000002 raw 00000000
+st pc=22002718 cpsr=40000193 traps=653981 guest=124868953 interp=39 jit=124868914 blocks=2570640/72374/272/0/0 p0=0 thumb=0 exec=381 stop=0 irq=159524 sleep=83072 gt=146432ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118141 l0=09fe7668 frgo=1 ata=2129/4189 blr=06/01 usb=228473/116882 audio 1416 KB (0 KB lost, gap 0 ms)
+time: handlers 6216 (1886 ms, of it asleep 1074 ms, COP 0 ms, caught up 388 ms) jit: step 39 read 2709122 write 780613 link 56609 validate 0 priv 1150828 stepcls 33/0/0/6 cop 0 at 00000000 (asleep) native 0 presents 138
+irqs: L8=1905 L21=40  vic0 en 21af010f raw 00000000 vic1 en 00000002 raw 00000000
+logbytes=241520
+a626d17da2e502f5b4b8e3ebd23f0bf9daef6255688d8e0bb482b3ae3794a682  /Volumes/IPOD/.vpod-usb-test8
+
+host write test (from the Mac to /Volumes/IPOD while runner 59b6f5d9 ran):
+  python3 write of .vpod-usb-test8, 128 MiB in 1 MiB chunks with fsync every 16 MiB
+  16 MiB t=3.5s
+  32 MiB t=7.3s
+  48 MiB t=11.2s
+  64 MiB t=15.1s
+  80 MiB t=18.9s
+  96 MiB t=23.5s
+  112 MiB t=28.0s
+  128 MiB t=43.4s
+  write_ok size=134217728 write_s=43.4 sha=a626d17da2e502f5 readback_match=True total_s=43.5
+  host shasum -a 256:
+  a626d17da2e502f5b4b8e3ebd23f0bf9daef6255688d8e0bb482b3ae3794a682  /Volumes/IPOD/.vpod-usb-test8
+  cleanup: removed .vpod-usb-test4..8 and their ._ AppleDouble files; sync returned; runner still alive,
+  arithmetic_count=0, runner log shows 1108 WRITE(10) CBWs, heap 3198f000-37fff000, reservation 38000000-40000000 ---p.

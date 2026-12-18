@@ -1,0 +1,45 @@
+Captured over SSH on Y2 at 17:11:16Z and 17:11:42Z on 2026-12-17.
+
+$ date -u
+Thu Dec 17 17:11:42 UTC 2026
+
+$ ls -la /sys/class/udc/
+total 0
+drwxr-xr-x    2 root     root             0 Dec 17 17:04 .
+drwxr-xr-x   36 root     root             0 Dec 17 16:05 ..
+lrwxrwxrwx    1 root     root             0 Dec 17 17:04 usbip-vudc.0 -> ../../devices/platform/usbip-vudc.0/udc/usbip-vudc.0
+
+$ ls -la /sys/class/udc/musb-hdrc.4.auto
+ls: /sys/class/udc/musb-hdrc.4.auto: No such file or directory
+
+$ ls -la /sys/bus/platform/drivers/musb-hdrc
+bind
+uevent
+unbind
+
+$ cat /sys/class/udc/usbip-vudc.0/state
+default
+
+$ cat /run/podium-usb.owner
+owner=guest
+mode=ipod
+pid=12814
+since=1797527464
+
+dmesg excerpt (UDC and raw-gadget lines):
+UDC core: USB Raw Gadget: couldn't find an available UDC or it's busy
+misc raw-gadget: fail, usb_gadget_register_driver returned -16
+UDC core: USB Raw Gadget: couldn't find an available UDC or it's busy
+misc raw-gadget: fail, usb_gadget_register_driver returned -16
+udc usbip-vudc.0: failed to start y2: -19
+UDC core: y2: couldn't find an available UDC or it's busy
+read descriptors
+read strings
+
+Processes at 17:11:16Z: podium-usbd pid 12814, podium-conduit pid 12847,
+podium-emulator pid 14143, runner-y2 pid 14439, usbipd pid 3185.
+md5sum /usr/bin/podium-usbd = 0a78c65b59d6b8c487f5bca81d9e0032
+md5sum /data/podium/guest/runner-y2 = b769fc65955b37ba5c24fc38835c7387
+
+After 17:12Z ping to 192.168.1.248 had 100% loss and SSH returned
+"Host is down" and then "No route to host".

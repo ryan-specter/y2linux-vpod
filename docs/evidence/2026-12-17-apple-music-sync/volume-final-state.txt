@@ -1,0 +1,6 @@
+# Final vPod volume state after restore (2026-12-17T23:58:53Z)
+iTunesDB sha256: 3be0dbe70fb528d7ac72ae74ef5bb0d5e2b88bb2247b5ab9a504d824bcf2e544
+matches Apple Finder-written backup: 3be0dbe70fb528d7ac72ae74ef5bb0d5e2b88bb2247b5ab9a504d824bcf2e544
+SysInfoExtended DBVersion: 3 (was 48 before this session)
+test track removed: absent
+volume mounted: 1

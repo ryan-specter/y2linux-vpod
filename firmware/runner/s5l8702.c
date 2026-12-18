@@ -79,6 +79,8 @@ void frameout_event(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 #define AES_SIZE        0x00001000u
 #define MIU_BASE        0x38100000u
 #define MIU_SIZE        0x00001000u
+#define VPU_BASE        0x39800000u
+#define VPU_SIZE        0x00001000u
 #define DMAC0_BASE      0x38200000u
 #define DMAC1_BASE      0x39900000u
 #define DMAC_SIZE       0x00001000u
@@ -151,6 +153,7 @@ void frameout_event(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 #define IRQ_UART0       24u
 #define IRQ_ATA         29u
 #define IRQ_VIC1_DAISY  31u
+#define IRQ_VPU         3u   /* VIC1 bit 3 = IRQ 35 (EDGEIC source 3) */
 
 /* ARM926EJ-S identification registers returned by CP15 c0 */
 #define ARM926_MAIN_ID     0x41069265u
@@ -371,7 +374,8 @@ static struct {
 
     /* SPI0/1/2 + SHA1 + Crypto + Misc register banks */
     struct s5l_spi spi[3];
-    uint32_t miu[64];
+    uint32_t miu[0x400 / 4];
+    uint32_t vpu[0x140 / 4];
     uint32_t sm1[0x2000 / 4];
     uint32_t sha[0x100 / 4];
     uint32_t sha_h[5];
@@ -409,6 +413,20 @@ static struct {
      * runner. Zero when no refusal is pending. */
     uint32_t abort_pc;
 } s5l;
+
+/* VPOD_VIDEO_TRACE=1: a compact trace around VPU-B triggers: the DISP video
+ * registers at each trigger, the DISP writes since the last trigger, VIC
+ * enable changes and the ATA reads in the seconds after a trigger. Stays
+ * silent unless set, and is capped so a long film cannot flood the log. */
+static int vtrace_on = -1;
+static int vtrace_enabled(void) {
+    if (vtrace_on < 0) vtrace_on = getenv("VPOD_VIDEO_TRACE") != NULL;
+    return vtrace_on;
+}
+struct vt_disp_wr { uint16_t off; uint32_t val, pc; uint64_t us; };
+static struct vt_disp_wr vt_ring[64];
+static unsigned vt_ring_n, vt_ring_shown, vt_triggers, vt_ata_n, vt_frgo_n;
+static uint64_t vt_last_us;
 
 /* ---------- Helpers & Identity ---------- */
 
@@ -668,7 +686,30 @@ static int map_fixed(uint32_t va, uint32_t size, int fd, off_t off, const char *
     return 0;
 }
 
+/* Keep the guest's peripheral window empty in this process. Native guest code
+ * loads and stores a device register (0x38000000..0x3fffffff) and reaches the
+ * device models only because the page is unmapped and the fault handler runs
+ * the access. The heap grows up from just above the runner binary linked at
+ * 0x30000000: after about 90 MB of malloc during a Finder sync it reached
+ * 0x38400000, so a native DOEPCTL load read heap bytes instead of the DWC2
+ * register and the guest divided by the zero MPS it saw. Reserve the whole
+ * window PROT_NONE; the heap stops below it, and malloc's larger requests
+ * fall back to mmap, which the kernel places outside the guest window. */
+int s5l8702_reserve_peripherals(void) {
+#if defined(__linux__)
+    void *p = mmap((void *)(uintptr_t)0x38000000u, 0x08000000u, PROT_NONE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) {
+        fprintf(stderr, "s5l8702: cannot reserve peripheral window 0x38000000..0x40000000: %s\n",
+                strerror(errno));
+        return -1;
+    }
+#endif
+    return 0;
+}
+
 int s5l8702_init_memory(int *page0_mapped) {
+    if (s5l8702_reserve_peripherals() != 0) return -1;
     s5l.dram_size = s5l8702_dram_bytes();
     uint32_t ram_mb = s5l.dram_size >> 20;      /* the two log lines below name it */
     s5l.dram_fd = create_mem_fd("s5l_dram", s5l.dram_size);
@@ -1795,6 +1836,13 @@ int s5l8702_audio_active(void) {
     return cpu_guest_time_us() < s5l.audio_active_until_us;
 }
 
+/* Count of jobs the guest has posted to the audio DSP; the movie player
+ * stops posting while its Play/Pause key has paused the film. */
+static uint64_t g_dsp_jobs;
+uint64_t s5l8702_dsp_jobs(void) {
+    return g_dsp_jobs;
+}
+
 void s5l8702_set_hold(int on) {
     /* Hold switch state is exposed via PCF50635 GPIOSTAT (0x87 bit 1, active
      * low) and GPIO +0x1c4 bit 7, while transitions latch PMU INT6 (0x85 bit 1)
@@ -1822,6 +1870,7 @@ void s5l8702_irq_report(void) {
             s5l.irq_counts[i] = 0;
         }
     }
+    fprintf(stderr, " dspjobs=%llu", (unsigned long long)g_dsp_jobs);
     /* What the guest enables is the fact a pending line cannot show: a source
      * the machine raises but the guest never unmasks is serviced zero times
      * for a reason that lives in the guest, not in the model. */
@@ -1859,6 +1908,8 @@ static uint32_t vic_read(int w, uint32_t off) {
 
 static void vic_write(int w, uint32_t off, uint32_t val) {
     struct pl192_vic *v = &s5l.vic[w];
+    uint32_t vt_old = (off == 0x010 || off == 0x014) ? v->intenable
+                      : (off == 0x018 || off == 0x01c) ? v->softint : 0;
     switch (off) {
     case 0x00c: v->intselect = val; break;
     case 0x010: v->intenable |= val; break;
@@ -1876,6 +1927,13 @@ static void vic_write(int w, uint32_t off, uint32_t val) {
         if (off >= 0x100 && off < 0x180) v->vectaddr[(off - 0x100) / 4] = val;
         else if (off >= 0x200 && off < 0x280) v->vectprio[(off - 0x200) / 4] = val;
         break;
+    }
+    if (vtrace_enabled() && (off == 0x010 || off == 0x014 || off == 0x018 || off == 0x01c)) {
+        uint32_t vt_new = (off == 0x010 || off == 0x014) ? v->intenable : v->softint;
+        if (vt_new != vt_old)
+            fprintf(stderr, "vt: vic%d %s %08x -> %08x pc %08x t_us %llu\n", w,
+                    (off == 0x010 || off == 0x014) ? "inten" : "softint", vt_old, vt_new,
+                    dev_access_pc(), (unsigned long long)cpu_guest_time_us());
     }
     vic_update_levels();
 }
@@ -3259,6 +3317,19 @@ static void lcd_wdata_word(uint32_t val, int size) {
 
 static void lcd_write(uint32_t off, uint32_t val, int size) {
     if (off < sizeof s5l.lcd_reg) s5l.lcd_reg[off / 4u] = val;
+    if (off == 0x70u && (val & 1u) && vtrace_enabled() && vt_last_us) {
+        uint64_t vt_now = cpu_guest_time_us();
+        if (vt_now <= vt_last_us + 3000000ull && (vt_frgo_n++ % 15u) == 0u) {
+            struct disp_video vid;
+            int have = disp_video_find(&vid);
+            fprintf(stderr, "vt: frgo %u t_us=%llu ctl=%08x video=%d%s y=%08x u=%08x v=%08x sw=%d sh=%d dw=%d dh=%d dx=%d dy=%d fmt=%d\n",
+                    s5l.lcd_frgo_count, (unsigned long long)vt_now, s5l.disp_reg[0x008 / 4u], have,
+                    have ? "" : "-", have ? vid.y : 0u, have ? vid.u : 0u, have ? vid.v : 0u,
+                    have ? vid.sw : 0, have ? vid.sh : 0,
+                    have ? vid.dw : 0, have ? vid.dh : 0, have ? vid.dx : 0, have ? vid.dy : 0,
+                    have ? vid.fmt : 0);
+        }
+    }
     if (off == 0x04u) {
         s5l.lcd_cmd = val & 0xffffu;
         s5l.lcd_par_n = 0;
@@ -3311,6 +3382,12 @@ static struct {
     unsigned wait;              /* polls spent waiting for the last one */
     unsigned reenum;            /* times the guest left the bus and came back */
     uint8_t  last[8];           /* the SETUP of the request in flight */
+    uint32_t last_lba;          /* READ CAPACITY last LBA, from the guest */
+    uint32_t in_need, in_got;   /* READ(10) data stage left and taken */
+    uint8_t  in_first[16];      /* first bytes of the block, for the log */
+    int      write_blocks;      /* VPOD_USB_HOST_WRITE: blocks to write, 0 = off */
+    uint32_t wr_total, wr_sent, wr_lba;
+    uint8_t *wr_buf;
 } hst;
 
 /* READ CAPACITY(10), the first command block a host sends: lun 0, 8 bytes. */
@@ -3388,6 +3465,7 @@ static void usb_host_poll(void)
     if (!inited) {
         inited = 1;
         hst.on = read_env_u32("VPOD_USB_HOST", 0u) != 0u;
+        hst.write_blocks = (int)read_env_u32("VPOD_USB_HOST_WRITE", 0u);
     }
     if (!hst.on)
         return;
@@ -3499,9 +3577,26 @@ static void usb_host_poll(void)
         fprintf(stderr, "\n");
         dwc2_host_send_status();
         hst_send(0x00, 9, 1, 0, 0);              /* SET_CONFIGURATION(1) */
-        hst.step = 5;
+        hst.step = 50;
         return;
     }
+    case 50:
+        /* A computer asks the mass-storage function for its LUN count before
+         * it sends the first command block. */
+        hst_send(0xa1, 0xfe, 0, 0, 1);           /* GET_MAX_LUN */
+        hst.step = 51;
+        return;
+    case 51:
+        if (!hst_wait_in(0x80))
+            return;
+        hst.got = 0;
+        dwc2_host_in_take(0x80, hst.buf, sizeof hst.buf, &hst.got);
+        hst.answered++;
+        fprintf(stderr, "usb host: GET_MAX_LUN %u byte: %u\n", hst.got, hst.got ? hst.buf[0] : 0);
+        dwc2_host_send_status();
+        hst.got = 0;
+        hst.step = 5;
+        return;
     case 5:
         /* SET_CONFIGURATION ends with a zero-length IN on endpoint 0, and the
          * guest arms its bulk endpoints from its own task right after it. The
@@ -3513,68 +3608,170 @@ static void usb_host_poll(void)
         hst_cbw(hst_cap, 8, 1);
         hst.step = 6;
         return;
-    case 6: {
-        static unsigned polls;
-
-        if (!dwc2_host_in_pending(0x81)) {
-            if (++polls > 24u && polls < 24u * 13u) {
-                hst_cbw(hst_cap, 8, 1);
-                fprintf(stderr, "usb host: READ CAPACITY block re-sent "
-                                "(the endpoint NAKed it, %u)\n", polls / 24u);
-            }
+    case 6:
+        /* The guest processes the first command block at its own pace; a host
+         * waits for the data stage instead of sending a second CBW that the
+         * guest would also take once its read loop re-arms. */
+        if (!dwc2_host_in_pending(0x83))
             return;
-        }
-        polls = 0;
-    }
         hst.got = 0;
-        dwc2_host_in_take(0x81, hst.buf, sizeof hst.buf, &hst.got);
+        dwc2_host_bulk_in(0x83, hst.buf, sizeof hst.buf, &hst.got);
         if (hst.got >= 8) {
             hst.block = (uint16_t)(((hst.buf[4] << 24) | (hst.buf[5] << 16) |
                                     (hst.buf[6] << 8) | hst.buf[7]) & 0xffffu);
+            hst.last_lba = ((uint32_t)hst.buf[0] << 24) | ((uint32_t)hst.buf[1] << 16) |
+                           ((uint32_t)hst.buf[2] << 8) | hst.buf[3];
             fprintf(stderr, "usb host: READ CAPACITY block length %u, last LBA %02x%02x%02x%02x\n",
                     hst.block, hst.buf[0], hst.buf[1], hst.buf[2], hst.buf[3]);
         }
         hst.step = 7;   /* its CSW follows on the same endpoint */
         return;
     case 7:
-        if (!dwc2_host_in_pending(0x81))
+        if (!dwc2_host_in_pending(0x83))
             return;
         hst.got = 0;
-        dwc2_host_in_take(0x81, hst.buf, sizeof hst.buf, &hst.got);
+        dwc2_host_bulk_in(0x83, hst.buf, sizeof hst.buf, &hst.got);
         fprintf(stderr, "usb host: CSW %u bytes\n", hst.got);
+        hst.step = 70;
+        return;
+    case 70:
+        /* The guest re-arms OUT 2 for the next command block after its status
+         * block is taken; a CBW sent before that is NAKed and dropped. */
+        if (dwc2_bridge_out_room(2) < 31u)
+            return;
         {
             uint8_t rd[10];
             memset(rd, 0, sizeof rd);
             rd[0] = 0x28;                            /* READ(10) */
             rd[7] = 0; rd[8] = 1;                    /* one block, LBA 0 */
-            hst_cbw(rd, hst.block ? hst.block : 512u, 1);
+            hst.in_need = hst.block ? hst.block : 512u;
+            hst.in_got = 0;
+            hst_cbw(rd, hst.in_need, 1);
         }
         hst.step = 8;
         return;
     case 8:
-        if (!dwc2_host_in_pending(0x81))
-            return;
-        hst.got = 0;
-        dwc2_host_in_take(0x81, hst.buf, sizeof hst.buf, &hst.got);
-        if (!hst.got)
-            return;
+        while (hst.in_need) {
+            uint32_t i, n, got = 0;
+
+            if (!dwc2_host_in_pending(0x83))
+                return;
+            n = hst.in_need < 512u ? hst.in_need : 512u;
+            dwc2_host_bulk_in(0x83, hst.buf, n, &got);
+            if (!got)
+                return;
+            for (i = 0; i < got && hst.in_got + i < sizeof hst.in_first; i++)
+                hst.in_first[hst.in_got + i] = hst.buf[i];
+            hst.in_got += got;
+            hst.in_need -= got;
+        }
         fprintf(stderr, "usb host: READ(10) block 0, %u bytes, first 16: "
                 "%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
-                hst.got, hst.buf[0], hst.buf[1], hst.buf[2], hst.buf[3], hst.buf[4],
-                hst.buf[5], hst.buf[6], hst.buf[7], hst.buf[8], hst.buf[9], hst.buf[10],
-                hst.buf[11], hst.buf[12], hst.buf[13], hst.buf[14], hst.buf[15]);
+                hst.in_got, hst.in_first[0], hst.in_first[1], hst.in_first[2], hst.in_first[3],
+                hst.in_first[4], hst.in_first[5], hst.in_first[6], hst.in_first[7],
+                hst.in_first[8], hst.in_first[9], hst.in_first[10], hst.in_first[11],
+                hst.in_first[12], hst.in_first[13], hst.in_first[14], hst.in_first[15]);
         hst.step = 9;
         return;
     case 9:
         /* Take the command status block the guest queued behind the data, then
          * say what the session did. A host that stops here without a line
          * leaves the next reader unable to tell a refusal from a silence. */
-        if (dwc2_host_in_pending(0x81)) {
+        if (hst.write_blocks > 0 && !hst.wr_buf) {
+            uint32_t bs, blocks, i;
+            uint8_t wr[10];
+
+            if (!dwc2_host_in_pending(0x83))
+                return;
             hst.got = 0;
-            dwc2_host_in_take(0x81, hst.buf, sizeof hst.buf, &hst.got);
+            dwc2_host_bulk_in(0x83, hst.buf, sizeof hst.buf, &hst.got);
+            bs = hst.block ? hst.block : 512u;
+            blocks = (uint32_t)hst.write_blocks;
+            if (blocks > 64u)
+                blocks = 64u;
+            hst.wr_total = blocks * bs;
+            hst.wr_buf = malloc(hst.wr_total);
+            if (!hst.wr_buf) {
+                fprintf(stderr, "usb host: no memory for WRITE(10) data\n");
+                hst.step = 99;
+                return;
+            }
+            for (i = 0; i < hst.wr_total; i++)
+                hst.wr_buf[i] = (uint8_t)(i * 7u + 3u);
+            hst.wr_lba = hst.last_lba > blocks ? hst.last_lba - blocks : 0u;
+            hst.wr_sent = 0;
+            memset(wr, 0, sizeof wr);
+            wr[0] = 0x2a;                            /* WRITE(10) */
+            wr[2] = (uint8_t)(hst.wr_lba >> 24); wr[3] = (uint8_t)(hst.wr_lba >> 16);
+            wr[4] = (uint8_t)(hst.wr_lba >> 8);  wr[5] = (uint8_t)hst.wr_lba;
+            wr[7] = (uint8_t)(blocks >> 8);      wr[8] = (uint8_t)blocks;
+            fprintf(stderr, "usb host: WRITE(10) lba %u blocks %u (%u bytes)\n",
+                    hst.wr_lba, blocks, hst.wr_total);
+            hst.step = 90;
+            return;
+        }
+        if (dwc2_host_in_pending(0x83)) {
+            hst.got = 0;
+            dwc2_host_bulk_in(0x83, hst.buf, sizeof hst.buf, &hst.got);
         }
         fprintf(stderr, "usb host: session summary: %u requests issued, %u answered, "
                 "%u retried\n", hst.requests, hst.answered, hst.retries);
+        hst.step = 99;
+        return;
+    case 90: {
+        uint8_t wr[10];
+        uint32_t blocks = (uint32_t)hst.write_blocks > 64u ? 64u : (uint32_t)hst.write_blocks;
+
+        if (dwc2_bridge_out_room(2) < 31u)
+            return;
+        memset(wr, 0, sizeof wr);
+        wr[0] = 0x2a;                                /* WRITE(10) */
+        wr[2] = (uint8_t)(hst.wr_lba >> 24); wr[3] = (uint8_t)(hst.wr_lba >> 16);
+        wr[4] = (uint8_t)(hst.wr_lba >> 8);  wr[5] = (uint8_t)hst.wr_lba;
+        wr[7] = (uint8_t)(blocks >> 8);      wr[8] = (uint8_t)blocks;
+        hst_cbw(wr, hst.wr_total, 0);
+        hst.step = 20;
+        return;
+    }
+    case 20: {
+        /* The guest's read loop arms OUT 2 for the data stage; fill whatever
+         * room it offers, then let it run and arm the next buffer. */
+        uint32_t room = dwc2_bridge_out_room(2);
+        uint32_t rem, n;
+
+        if (!room) {
+            if (++hst.wait > 4000u) {
+                fprintf(stderr, "usb host: WRITE(10) timed out waiting for OUT 2 room\n");
+                hst.step = 99;
+            }
+            return;
+        }
+        hst.wait = 0;
+        rem = hst.wr_total - hst.wr_sent;
+        n = room < rem ? room : rem;
+        dwc2_host_send_out(0x02, hst.wr_buf + hst.wr_sent, n);
+        hst.wr_sent += n;
+        if (hst.wr_sent >= hst.wr_total) {
+            fprintf(stderr, "usb host: WRITE(10) data sent, %u bytes\n", hst.wr_sent);
+            hst.step = 21;
+        }
+        return;
+    }
+    case 21:
+        if (!dwc2_host_in_pending(0x83)) {
+            if (++hst.wait > 8000u) {
+                fprintf(stderr, "usb host: WRITE(10) timed out waiting for CSW\n");
+                hst.step = 99;
+            }
+            return;
+        }
+        hst.wait = 0;
+        hst.got = 0;
+        dwc2_host_bulk_in(0x83, hst.buf, sizeof hst.buf, &hst.got);
+        fprintf(stderr, "usb host: WRITE(10) CSW %u bytes: %02x %02x %02x %02x status %02x\n",
+                hst.got, hst.got > 0 ? hst.buf[0] : 0, hst.got > 1 ? hst.buf[1] : 0,
+                hst.got > 2 ? hst.buf[2] : 0, hst.got > 3 ? hst.buf[3] : 0,
+                hst.got > 12 ? hst.buf[12] : 0xff);
         hst.step = 99;
         return;
     default:
@@ -4870,6 +5067,22 @@ static uint32_t codec_rate(uint8_t v) {
     }
 }
 
+/* The movie player sends its AAC frames to the DSP without changing CLKCTL2,
+ * so while a host movie runs, pace the I2S/DMA and decode at the film's own
+ * audio rate; back to the codec's rate when the movie stops. */
+void s5l8702_set_movie_audio_rate(unsigned rate) {
+    static unsigned applied;
+    if (rate == applied) return;
+    applied = rate;
+    uint32_t fs = rate;
+    if (!fs) fs = codec_rate(s5l.codec[0x05u]);
+    if (fs < 8000u || fs > 96000u) fs = 44100u;
+    if (fs == s5l.i2s_bytes_per_sec / 4u) return;
+    fprintf(stderr, "audio: output rate %u Hz%s\n", fs, rate ? " (movie)" : "");
+    s5l.i2s_bytes_per_sec = fs * 4u;
+    frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, fs);
+}
+
 static void codec_write(uint8_t reg, uint8_t val) {
     uint8_t r = reg & 0x7fu;
     static int trace = -1;
@@ -4881,6 +5094,9 @@ static void codec_write(uint8_t reg, uint8_t val) {
     if (r == 0x05u) {                     /* CLKCTL2: the codec's sample rate */
         uint32_t rate = codec_rate(val);
         if (rate) {
+            if (rate != s5l.i2s_bytes_per_sec / 4u)
+                fprintf(stderr, "codec: rate %u -> %u Hz (CLKCTL2 0x%02x)\n",
+                        s5l.i2s_bytes_per_sec / 4u, rate, val);
             s5l.codec_rate_set = 1;
             s5l.i2s_bytes_per_sec = rate * 4u;
             frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, rate);
@@ -5115,6 +5331,14 @@ static int ata_trace_on = -1, ata_trace_n;
 
 static void ata_trace(const char *how, uint64_t lba, uint32_t n) {
     if (ata_trace_on < 0) ata_trace_on = getenv("VPOD_ATA_TRACE") != NULL;
+    if (vtrace_enabled() && vt_last_us && vt_ata_n < 80u) {
+        uint64_t vt_now = cpu_guest_time_us();
+        if (vt_now <= vt_last_us + 10000000ull) {
+            vt_ata_n++;
+            fprintf(stderr, "vt: ata %s lba %llu count %u t_us %llu\n", how,
+                    (unsigned long long)lba, (unsigned)n, (unsigned long long)vt_now);
+        }
+    }
     if (!ata_trace_on || ata_trace_n++ > 4000) return;
     fprintf(stderr, "ata: %s lba %llu count %u last %llu pc %08x lr %08x calls", how,
             (unsigned long long)lba, (unsigned)n,
@@ -6049,6 +6273,11 @@ static int dev_read32_hw(uint32_t a, uint32_t *out) {
         *out = (o < sizeof s5l.miu / 4u) ? s5l.miu[o] : 0;
         return 0;
     }
+    if (a - VPU_BASE < VPU_SIZE) {
+        uint32_t o = (a - VPU_BASE) / 4u;
+        *out = (o < sizeof s5l.vpu / 4u) ? s5l.vpu[o] : 0;
+        return 0;
+    }
     if (a - SM1_BASE < SM1_SIZE) {
         uint32_t o = (a - SM1_BASE) / 4u;
         *out = (o < sizeof s5l.sm1 / 4u) ? s5l.sm1[o] : 0;
@@ -6742,6 +6971,7 @@ static int aac_decode(const uint8_t *in, uint32_t n, int16_t *pcm,
  * descriptor list (bit 0 of each link marks SDRAM, 0x080CD0F0), decode it and
  * fill the next slot. Returns the stereo frames written, 0 for none. */
 static unsigned dsp_job(uint32_t posted) {
+    g_dsp_jobs++;
     uint32_t n = 0, d = posted & ~3u;
     for (int k = 0; k < 8 && (posted & 1u) && d; k++) {
         uint32_t ctl = ram_word(d + 4u), len = ctl >> 16, nx = ram_word(d);
@@ -6860,6 +7090,9 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
         uint32_t o = (a - DISP_BASE) / 4u;
         if (o < sizeof s5l.disp_reg / 4u) {
             s5l.disp_reg[o] = val;
+            if (vtrace_enabled() && vt_ring_n - vt_ring_shown < 64u)
+                vt_ring[vt_ring_n++ % 64u] = (struct vt_disp_wr){ (uint16_t)(o * 4u), val,
+                                                               dev_access_pc(), cpu_guest_time_us() };
             if (disp_wlog_n - disp_wlog_shown < 512u)
                 disp_wlog[disp_wlog_n++ % 512u] = (struct disp_wlog_ent){ (uint16_t)(o * 4u), val, dev_access_pc() };
             s5l.disp_dirty = 1;   /* compose on the next settled panel frame */
@@ -6935,7 +7168,7 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
         if (o / 4u < sizeof s5l.i2s_reg / 4u) s5l.i2s_reg[o / 4u] = val;
         if (o == 0x10u) {
             i2s_out(&val, (uint32_t)orig_size);
-        } else if (o == 0x40u && val > 0 && !s5l.codec_rate_set) {
+        } else if (o == 0x40u && val > 0) {
             /* I2SCLKDIV = MCLK / rate. It is only a fallback: the 32 kHz
              * path runs the codec at 48 kHz with an 8 MHz MCLK, so CLKCTL2
              * names the real rate and stays authoritative once written. */
@@ -6952,9 +7185,13 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
                     fs = std_rates[i];
                     break;
                 }
-            if (fs >= 8000u && fs <= 96000u) {
-                s5l.i2s_bytes_per_sec = fs * 4u;
-                frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, fs);
+            if (fs >= 8000u && fs <= 96000u && fs != s5l.i2s_bytes_per_sec / 4u) {
+                fprintf(stderr, "i2s: CLKDIV 0x%08x gives %u Hz%s\n", val, fs,
+                        s5l.codec_rate_set ? " (CLKCTL2 owns the rate; ignored)" : "");
+                if (!s5l.codec_rate_set) {
+                    s5l.i2s_bytes_per_sec = fs * 4u;
+                    frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, fs);
+                }
             }
         }
         return 0;
@@ -6971,6 +7208,67 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
     if (a - MIU_BASE < MIU_SIZE) {
         uint32_t o = (a - MIU_BASE) / 4u;
         if (o < sizeof s5l.miu / 4u) s5l.miu[o] = val;
+        return 0;
+    }
+    if (a - VPU_BASE < VPU_SIZE) {
+        uint32_t o = a - VPU_BASE;
+        uint32_t i = o / 4u;
+        uint32_t old = i < sizeof s5l.vpu / 4u ? s5l.vpu[i] : 0u;
+        if (i < sizeof s5l.vpu / 4u) s5l.vpu[i] = val;
+        static int trace = -1;
+        static int triggers;
+        if (trace < 0) trace = getenv("VPU_TRACE") != NULL;
+        if (trace) fprintf(stderr, "vpu wr 0x%03x <= 0x%08x pc 0x%08x\n", o, val, dev_access_pc());
+        if (o == 0xe8u && (val & 0x88000000u) && !(old & 0x88000000u)) {
+            triggers++;
+            if (vtrace_enabled()) {
+                uint64_t vt_now = cpu_guest_time_us();
+                struct s5l_video_plane vp;
+                int pa;
+                vt_triggers++;
+                vt_last_us = vt_now;
+                vt_ata_n = 0;
+                vt_frgo_n = 0;
+                pa = s5l8702_video_plane(&vp);
+                fprintf(stderr, "vt: trigger %u t_us=%llu disp ctl=%08x bg=%06x mode=%08x strides=%08x p0=%08x p1=%08x p2=%08x p3=%08x pos=%08x size=%08x scale=%08x d8=%08x e0=%08x e8=%08x\n",
+                        vt_triggers, (unsigned long long)vt_now, s5l.disp_reg[0x008 / 4u],
+                        s5l.disp_reg[0x024 / 4u] & 0xffffffu, s5l.disp_reg[0x028 / 4u],
+                        s5l.disp_reg[0x02c / 4u], s5l.disp_reg[0x038 / 4u], s5l.disp_reg[0x03c / 4u],
+                        s5l.disp_reg[0x040 / 4u], s5l.disp_reg[0x044 / 4u], s5l.disp_reg[0x050 / 4u],
+                        s5l.disp_reg[0x054 / 4u], s5l.disp_reg[0x04c / 4u], s5l.disp_reg[0x0d8 / 4u],
+                        s5l.disp_reg[0x0e0 / 4u], s5l.disp_reg[0x0e8 / 4u]);
+                fprintf(stderr, "vt: plane=%d%s %dx%d ys=%d uvs=%d sub=%d fmt=%d vic0 en=%08x raw=%08x lcd_frgo=%u\n",
+                        pa, pa ? "" : "-", pa ? vp.width : 0, pa ? vp.height : 0,
+                        pa ? vp.y_stride : 0, pa ? vp.uv_stride : 0, pa ? vp.subsample : 0,
+                        pa ? vp.format : 0, s5l.vic[0].intenable, s5l.vic_raw[0], s5l.lcd_frgo_count);
+                while (vt_ring_shown != vt_ring_n) {
+                    const struct vt_disp_wr *e = &vt_ring[vt_ring_shown++ % 64u];
+                    fprintf(stderr, "vt: disp +0x%03x <= %08x pc %08x since %llu us\n",
+                            e->off, e->val, e->pc, (unsigned long long)(vt_now - e->us));
+                }
+            }
+            uint32_t desc = s5l.vpu[0xdc / 4u];
+            const uint8_t *dp = s5l8702_ram_ptr(desc & 0x0fffffffu, 32u);
+            if (trace || triggers <= 8) {
+                fprintf(stderr, "vpu trigger %d ctrl=%08x dims=%08x strides=%08x cfg=%08x y=%08x cb=%08x cr=%08x desc=%08x edge=%08x vic1=%08x/%08x slices=%u\n",
+                        triggers, val, s5l.vpu[0xe0 / 4u], s5l.vpu[0xe4 / 4u], s5l.vpu[0x118 / 4u],
+                        s5l.vpu[0xcc / 4u], s5l.vpu[0xd0 / 4u], s5l.vpu[0xd4 / 4u], desc,
+                        s5l.edgeic[1], s5l.vic[1].intenable, s5l.vic_raw[1], (val >> 16) & 0x7ffu);
+            }
+            if ((trace || triggers <= 4) && dp) {
+                uint32_t w[8];
+                memcpy(w, dp, sizeof w);
+                fprintf(stderr, "vpu slice0 %08x %08x %08x %08x %08x %08x %08x %08x\n",
+                        w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+                const uint8_t *bs = s5l8702_ram_ptr(w[5] & 0x0fffffffu, w[6] > 16u ? 16u : w[6]);
+                if (bs) fprintf(stderr, "vpu bs %02x %02x %02x %02x %02x %02x %02x %02x (len %u)\n",
+                               bs[0], bs[1], bs[2], bs[3], bs[4], bs[5], bs[6], bs[7], w[6]);
+            }
+            s5l.vpu[0xf0 / 4u] = 0u;
+            s5l.vpu[0xf4 / 4u] = 0u;
+            if (s5l.edgeic[1] & (1u << IRQ_VPU)) s5l.vic_raw[1] |= 1u << IRQ_VPU;
+            vic_update_levels();
+        }
         return 0;
     }
     if (a - SM1_BASE < SM1_SIZE) {

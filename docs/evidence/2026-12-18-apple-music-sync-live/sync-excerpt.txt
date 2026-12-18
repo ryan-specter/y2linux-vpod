@@ -1,0 +1,50 @@
+2026-12-18 00:32:26.715 Df AMPDevicesAgent[2012:133f4a] [com.apple.AMPDevicesAgent:device] sync> writing "iTunesPrefs", size = 1232
+2026-12-18 00:32:26.717 I  AMPDevicesAgent[2012:133e88] [com.apple.AMPDevicesAgent:device] stats> totalAudioTracks = 4, totalAudioSeconds = 1133, totalAudioBytes = 41738304
+2026-12-18 00:32:26.717 I  AMPDevicesAgent[2012:133e88] [com.apple.AMPDevicesAgent:device] totals> totalAudioTracks = 4, totalAudioBytes = 41738304 (0.04 GB)
+2026-12-18 00:32:26.717 I  AMPDevicesAgent[2012:133e88] [com.apple.AMPDevicesAgent:device] stats> totalAudioTracks = 4, totalAudioSeconds = 1133, totalAudioBytes = 41738304
+2026-12-18 00:32:26.717 I  AMPDevicesAgent[2012:133e88] [com.apple.AMPDevicesAgent:device] totals> totalAudioTracks = 4, totalAudioBytes = 41738304 (0.04 GB)
+2026-12-18 00:32:26.718 I  AMPDevicesAgent[2012:133e88] [com.apple.AMPDevicesAgent:device] stats> totalAudioTracks = 4, totalAudioSeconds = 1133, totalAudioBytes = 41738304
+2026-12-18 00:32:26.718 I  AMPDevicesAgent[2012:133e88] [com.apple.AMPDevicesAgent:device] totals> totalAudioTracks = 4, totalAudioBytes = 41738304 (0.04 GB)
+2026-12-18 00:32:26.986 Df AMPDevicesAgent[2012:133f4a] [com.apple.AMPDevicesAgent:device] sync> writing "iTunesPrefs.plist", size = 8262
+2026-12-18 00:32:27.069 I  com.apple.amp.devicesui[924:113d08] [com.apple.amp.devices:devicesclient] AMPDevicesAgent -> com.apple.amp.devicesui [924]: { sel = didStartSyncForDeviceWithIdentifier:, id = 000A2700137F2820 }
+2026-12-18 00:32:27.070 I  AMPDeviceDiscoveryAgent[572:133e6a] [com.apple.amp.devices:devicesclient] AMPDevicesAgent -> AMPDeviceDiscoveryAgent [572]: { sel = didStartSyncForDeviceWithIdentifier:, id = 000A2700137F2820 }
+2026-12-18 00:32:27.189 Df AMPDevicesAgent[2012:133f56] [com.apple.AMPDevicesAgent:device] sync> writing "iTunesPrefs", size = 1232
+2026-12-18 00:32:27.323 I  AMPDevicesAgent[2012:133e88] [com.apple.AMPDevicesAgent:device] stats> totalAudioTracks = 4, totalAudioSeconds = 1133, totalAudioBytes = 41738304
+2026-12-18 00:32:27.323 I  AMPDevicesAgent[2012:133e88] [com.apple.AMPDevicesAgent:device] totals> totalAudioTracks = 4, totalAudioBytes = 41738304 (0.04 GB)
+2026-12-18 00:32:27.632 Df AMPDevicesAgent[2012:133f56] [com.apple.AMPDevicesAgent:device] sync> writing "iTunesPrefs.plist", size = 8262
+2026-12-18 00:32:27.830 I  AMPDevicesAgent[2012:133e88] [com.apple.AMPDevicesAgent:device] stats> totalAudioTracks = 4, totalAudioSeconds = 1133, totalAudioBytes = 41738304
+2026-12-18 00:32:27.830 I  AMPDevicesAgent[2012:133e88] [com.apple.AMPDevicesAgent:device] totals> totalAudioTracks = 4, totalAudioBytes = 41738304 (0.04 GB)
+2026-12-18 00:32:27.831 Df AMPDevicesAgent[2012:133f54] [com.apple.AMPDevicesAgent:device] sync> copying playlists from device
+2026-12-18 00:32:27.854 Df AMPDevicesAgent[2012:133f54] [com.apple.AMPDevicesAgent:device] sync> required music bytes = 53745744, required podcast bytes = 122388480, required speech bytes = 0
+2026-12-18 00:32:27.854 Df AMPDevicesAgent[2012:133f54] [com.apple.AMPDevicesAgent:device] sync> existing music bytes = 44204032, existing podcast bytes = 0, existing speech bytes = 0
+2026-12-18 00:32:27.855 Df AMPDevicesAgent[2012:133f54] [com.apple.AMPDevicesAgent:device] sync> required free bytes = 132978768, available free bytes = 98790834176
+2026-12-18 00:32:27.857 Df AMPDevicesAgent[2012:133f54] [com.apple.AMPDevicesAgent:device] sync> copying track "Financial Audit’s Most Toxic Wife", size = 122388480
+2026-12-18 00:32:27.857 Df AMPDevicesAgent[2012:133f54] [com.apple.AMPDevicesAgent:device] sync> copying track "Intergalactic Underground", size = 2031616
+2026-12-18 00:32:27.858 Df AMPDevicesAgent[2012:133f54] [com.apple.AMPDevicesAgent:device] sync> copying track "Funk Dust Soul (Original Mix)", size = 3276800
+2026-12-18 00:32:27.858 Df AMPDevicesAgent[2012:133f54] [com.apple.AMPDevicesAgent:device] sync> copying track "Beat Keep Rockin_", size = 2981888
+2026-12-18 00:32:27.858 Df AMPDevicesAgent[2012:133f54] [com.apple.AMPDevicesAgent:device] sync> copying playlist "Podcasts", media kinds = { Podcast }
+2026-12-18 00:32:27.907 I  AMPDevicesAgent[2012:133e88] [com.apple.AMPDevicesAgent:device] stats> totalAudioTracks = 4, totalAudioSeconds = 1133, totalAudioBytes = 41738304
+2026-12-18 00:32:27.907 I  AMPDevicesAgent[2012:133e88] [com.apple.AMPDevicesAgent:device] totals> totalAudioTracks = 4, totalAudioBytes = 41738304 (0.04 GB)
+2026-12-18 00:32:28.520 I  AMPDevicesAgent[2012:133f68] [com.apple.amp.library:trackdata] copy> completed track 0xd903dc22034aed19 ''
+2026-12-18 00:32:28.529 I  AMPDevicesAgent[2012:133e88] [com.apple.AMPDevicesAgent:device] stats> totalAudioTracks = 5, totalAudioSeconds = 1259, totalAudioBytes = 45768768
+2026-12-18 00:32:28.529 I  AMPDevicesAgent[2012:133e88] [com.apple.AMPDevicesAgent:device] stats> totalAudioTracks = 5, totalAudioSeconds = 1259, totalAudioBytes = 45768768
+2026-12-18 00:32:29.319 I  AMPDevicesAgent[2012:133f68] [com.apple.amp.library:trackdata] copy> completed track 0x6ba4dba0c5ae24ac ''
+2026-12-18 00:32:29.327 I  AMPDevicesAgent[2012:133e88] [com.apple.AMPDevicesAgent:device] stats> totalAudioTracks = 6, totalAudioSeconds = 1463, totalAudioBytes = 50290752
+2026-12-18 00:32:29.328 I  AMPDevicesAgent[2012:133e88] [com.apple.AMPDevicesAgent:device] stats> totalAudioTracks = 6, totalAudioSeconds = 1463, totalAudioBytes = 50290752
+2026-12-18 00:32:30.046 I  AMPDevicesAgent[2012:133f68] [com.apple.amp.library:trackdata] copy> completed track 0xdadc93ff7f5f31df ''
+2026-12-18 00:33:05.233 I  AMPDevicesAgent[2012:133f68] [com.apple.amp.library:trackdata] copy> completed track 0x1844fa0ba76c699e ''
+2026-12-18 00:33:05.283 Df AMPDevicesAgent[2012:133f68] [com.apple.AMPDevicesAgent:device] sync> device is synchronized
+2026-12-18 00:33:05.283 Df AMPDevicesAgent[2012:133f68] [com.apple.AMPDevicesAgent:device] sync> done updating device
+2026-12-18 00:33:05.776 Df AMPDevicesAgent[2012:1340fe] [com.apple.AMPDevicesAgent:device] sync> writing "iTunesDB", size = 45151
+2026-12-18 00:33:06.011 Df AMPDevicesAgent[2012:1340fe] [com.apple.AMPDevicesAgent:device] sync> writing "iTunesPrefs", size = 1232
+2026-12-18 00:33:06.917 Df AMPDevicesAgent[2012:1340fe] [com.apple.AMPDevicesAgent:device] sync> writing "iTunesPrefs.plist", size = 8262
+2026-12-18 00:33:07.171 Df AMPDevicesAgent[2012:1340fe] [com.apple.AMPDevicesAgent:device] sync> writing "Rentals.plist", size = 236
+2026-12-18 00:33:07.429 Df AMPDevicesAgent[2012:1340fe] [com.apple.AMPDevicesAgent:device] sync> writing "ArtworkDB", size = 5176
+2026-12-18 00:33:07.717 Df AMPDevicesAgent[2012:133f54] [com.apple.AMPDevicesAgent:device] sync> done updating device
+2026-12-18 00:33:07.720 I  AMPDeviceDiscoveryAgent[572:1936] [com.apple.amp.devices:discoveryagent] received sync completed notification for device 000A2700137F2820
+2026-12-18 00:33:07.720 I  AMPDeviceDiscoveryAgent[572:1936] [com.apple.amp.devices:discoveryclient] Notifying clients: completedOperationForDeviceWithIdentifier:, progress type (1)
+2026-12-18 00:33:07.820 I  Finder[550:187e] [com.apple.amp.devices:discoveryclient] AMPDeviceDiscoveryAgent [572] -> Finder [550:1]: { sel = completedOperationForDeviceWithIdentifier:, id = 000A2700137F2820 }
+2026-12-18 00:33:07.820 I  Finder[550:187e] [com.apple.amp.devices:discoveryclient] Finder [550:1]: Device completed operation: 0x78e1401d40, id = 000A2700137F2820
+2026-12-18 00:33:07.820 Df Finder[550:187e] [com.apple.DesktopServices:iTunes] completedOperationForDevice 000A2700137F2820
+2026-12-18 00:33:08.516 Df AMPDevicesAgent[2012:134139] [com.apple.AMPDevicesAgent:device] sync> writing "iTunesPrefs", size = 1232
+2026-12-18 00:33:08.650 Df AMPDevicesAgent[2012:134139] [com.apple.AMPDevicesAgent:device] sync> writing "iTunesPrefs.plist", size = 8262

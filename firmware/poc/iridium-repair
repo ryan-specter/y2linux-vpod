@@ -64,6 +64,7 @@ usr/bin/iridium-split
 usr/bin/iridium-testkeys
 usr/bin/iridium-splash
 usr/bin/iridium-repair
+usr/bin/iridium-games
 usr/libexec/reborn-splash
 etc/y2linux/update-channel.json
 usr/share/podium/iridium-release.pub

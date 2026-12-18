@@ -1,0 +1,40 @@
+5360:games: 66% Checking Ms. PAC-MAN Demo
+5361:games: 70% Installing Ms. PAC-MAN Demo
+5362:games: ok: installed Ms. PAC-MAN Demo into Reprise/Games/14005
+5363:games: 94% Installed Ms. PAC-MAN Demo
+5364:games: 100% Installed
+5365:games: ok: 1 game(s) installed
+5366:games: install finished; restarting the guest
+5639:games: install requested by the guest
+5641:games: 0% Preparing
+5642:games: downloading Ms. PAC-MAN Demo 1.0 (2950333 bytes)...
+5643:games: 2% Downloading Ms. PAC-MAN Demo
+5644:games: 4% Downloading Ms. PAC-MAN Demo
+5645:games: 9% Downloading Ms. PAC-MAN Demo
+5646:games: 39% Downloading Ms. PAC-MAN Demo
+5647:games: 64% Downloading Ms. PAC-MAN Demo
+5648:games: 66% Checking Ms. PAC-MAN Demo
+5649:games: 70% Installing Ms. PAC-MAN Demo
+5650:games: ok: installed Ms. PAC-MAN Demo into Reprise/Games/14005
+5651:games: 94% Installed Ms. PAC-MAN Demo
+5652:games: 100% Installed
+5653:games: ok: 1 game(s) installed
+5654:games: install finished; restarting the guest
+5750:games: install requested by the guest
+5752:games: 0% Preparing
+5753:games: downloading PAC-MAN 1.1 (9405988 bytes)...
+5754:games: 2% Downloading PAC-MAN
+5755:games: 4% Downloading PAC-MAN
+5756:games: 7% Downloading PAC-MAN
+5757:games: 16% Downloading PAC-MAN
+5758:games: 27% Downloading PAC-MAN
+5759:games: 42% Downloading PAC-MAN
+5760:games: 58% Downloading PAC-MAN
+5761:games: 64% Downloading PAC-MAN
+5762:games: 66% Checking PAC-MAN
+5763:games: 70% Installing PAC-MAN
+5764:games: ok: installed PAC-MAN into Reprise/Games/14020
+5765:games: 94% Installed PAC-MAN
+5766:games: 100% Installed
+5767:games: ok: 1 game(s) installed
+5768:games: install finished; restarting the guest

@@ -228,6 +228,7 @@ void image_patches_apply_path(uint32_t *image, size_t bytes, const char *path)
 static int g_test_cable = 1;
 int usb_bridge_cable(void) { return g_test_cable; }
 int usb_bridge_vbus(void) { return g_test_cable; }
+int usb_bridge_host_attached(void) { return g_test_cable; }
 
 uint64_t cpu_guest_time_us(void) { return g_test_us; }
 void cpu_clock_poll(void) {}
@@ -326,6 +327,25 @@ int main(void) {
     int p0 = 0;
     (void)s5l8702_init_memory(&p0);
     assert(s5l8702_ram_ptr(0x08400000u, 512u) != NULL);
+    /* The peripheral window must be reserved PROT_NONE: native guest code
+     * reaches a device model only through the fault on an unmapped page. A
+     * host mapping here (the heap reached 0x38400000 after ~90 MB of malloc)
+     * turns a guest register read into a silent host-memory read. */
+    {
+        FILE *fm = fopen("/proc/self/maps", "r");
+        if (fm) {
+            char line[256], perm[8];
+            unsigned long a, b;
+            int reserved = 0;
+            while (fgets(line, sizeof line, fm)) {
+                if (sscanf(line, "%lx-%lx %7s", &a, &b, perm) != 3) continue;
+                assert(!(a < 0x40000000ul && b > 0x38000000ul) || perm[0] == '-');
+                if (a <= 0x38000000ul && b >= 0x40000000ul && perm[0] == '-') reserved = 1;
+            }
+            fclose(fm);
+            assert(reserved);
+        }
+    }
     struct arm_cpu cpu;
     memset(&cpu, 0, sizeof cpu);
     assert(s5l8702_cp15_op(NULL, &cpu, 0xee100f10u) == 1 && cpu.r[0] == 0x41069265u);

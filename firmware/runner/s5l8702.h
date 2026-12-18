@@ -48,8 +48,16 @@ void s5l8702_guest_ranges(const uint32_t **starts, const uint32_t **ends, size_t
  * that runs early reads the configured size and not a constant. */
 uint32_t s5l8702_dram_bytes(void);
 
+/* Reserve the peripheral window 0x38000000..0x40000000 with PROT_NONE so a
+ * host mapping (in practice the upward-growing heap) can never make a native
+ * guest MMIO access read or write host memory. Idempotent. Returns 0 on
+ * success; on non-Linux host builds there is no native guest code, so it is a
+ * no-op that returns 0. */
+int  s5l8702_reserve_peripherals(void);
+
 /* Allocate backing memfds and mmap all S5L8702 DRAM + IRAM + alias regions.
- * Sets *page0_mapped to 1 if VA 0..0x2000 was mappable, else 0. Returns 0 on success. */
+ * Reserves the peripheral window first. Sets *page0_mapped to 1 if VA
+ * 0..0x2000 was mappable, else 0. Returns 0 on success. */
 int  s5l8702_init_memory(int *page0_mapped);
 
 /* The volume behind the drive, in the logical block the ATA model derives from
@@ -125,6 +133,8 @@ int  s5l8702_sleeping(void);
 void s5l8702_wake(void);
 int  s5l8702_backlight_level(void);
 int  s5l8702_audio_active(void);
+uint64_t s5l8702_dsp_jobs(void);
+void s5l8702_set_movie_audio_rate(unsigned rate);
 
 void s5l8702_tick(uint64_t now_us);
 uint64_t s5l8702_next_deadline_us(void);

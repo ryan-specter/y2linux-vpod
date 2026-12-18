@@ -360,6 +360,30 @@ vbus() {
     [ "$(cat "$VBUS" 2>/dev/null)" = 1 ]
 }
 
+# 1 when the kernel's BC1.1 classification names a data host on the port.
+# The power_supply usb_type file prints the active type in brackets and then
+# the supported list, for example "[SDP] SDP DCP CDP BrickID".  Only the
+# bracketed active value (or a bare SDP/CDP from a simple test fixture)
+# counts; DCP and APPLE_BRICK_ID (BrickID) are charge-only sources; UNKNOWN
+# (detecting, or no source) and a missing file are not data hosts.  Only this
+# signal may create the guest's USB bridge request or claim the port for a
+# host; vbus() alone is power and a charger raises it too.
+# PODIUM_USB_TYPE_FILE lets a test point at a file.
+usb_host_attached() {
+    online=$(cat "$POWER_SUPPLY/y2-usb-presence/online" 2>/dev/null | tr -d ' \t\r\n')
+    [ -z "$online" ] || [ "$online" = 1 ] || return 1
+    f=${PODIUM_USB_TYPE_FILE:-$POWER_SUPPLY/y2-usb-presence/usb_type}
+    type=$(cat "$f" 2>/dev/null | tr -d '\r\n')
+    case "$type" in
+    *"[SDP]"*|*"[CDP]"*) return 0 ;;
+    esac
+    type=$(printf '%s' "$type" | tr -d ' \t')
+    case "$type" in
+    SDP|CDP) return 0 ;;
+    *) return 1 ;;
+    esac
+}
+
 # The running guest as this daemon's session kind, from the front end's mode
 # file: the Rockbox mode as written (rockbox, rockbox:<target>), or ipod for the
 # iPod software - the Video's retail OS (ipod) and the Classic's, which the
@@ -788,8 +812,11 @@ guest_session() {
             left=1
             # Re-request inside the session, where the port is already claimed
             # and the platform's gadget is already unbound, so the runtime's
-            # bridge can take the controller back the moment vbus returns.
-            if vbus && [ ! -e "$BRIDGE" ]; then
+            # bridge can take the controller back the moment a data host
+            # (SDP/CDP) returns.  A charge-only source has power but no host,
+            # so it must not create the request and take the port from the
+            # accessory.
+            if usb_host_attached && [ ! -e "$BRIDGE" ]; then
                 : > "$BRIDGE"
                 log "a computer is back; offering it the guest's USB"
             fi
@@ -1128,7 +1155,8 @@ while :; do
             continue
         fi
         net_said=0
-        if guest_running && want_guest_bridge && vbus && [ ! -e "$BRIDGE" ] &&
+        if guest_running && want_guest_bridge && usb_host_attached &&
+           [ ! -e "$BRIDGE" ] &&
            [ "$present" != charge ] && [ "$present" != audio ]; then
             mode=$(guest_kind)
             case "$present:$mode" in
@@ -1193,6 +1221,7 @@ while :; do
             fi
             continue
         fi
+        usb_host_attached || continue
         guest_session "$mode" && continue
         # The bridge could not start. A running guest owns the port until it
         # exits, so it is never stopped to make room for Linux's disk: that

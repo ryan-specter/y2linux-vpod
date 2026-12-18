@@ -1,0 +1,97 @@
+Finder-synced movie in Videos > Movies: mechanism, experiment, blocker
+=====================================================================
+
+What the supported sync path does (RepriseOS Folder Sync)
+----------------------------------------------------------
+Device extension: /data/podium/guest/classic/extensions/folder-sync.rvx
+(manifest version 0.1.1). Upstream reference fetched for inspection:
+https://github.com/RepriseOS/repriseos-extensions (folder-sync manifest
+version 0.1.6, libsync.c/main.c; see folder-sync-scan.txt).
+
+- Folder Sync scans only three roots: /Music (g_video = 0), /TV Shows
+  (g_video = 1) and /Playlists. There is no /Movies root.
+- Every video under /TV Shows goes through make_video():
+    p32(h + 0xd0, MT_TVSHOW);   /* MT_TVSHOW = 0x40 */
+  with filetype 'M4V ', TV-show album/episode mhods (19/20) and
+  h[0xb1] = 1, h[0xb2] = 2.
+- No code path in Folder Sync writes media type 2 (Movies). A Finder drop
+  in /Music is audio; a Finder drop in /TV Shows is a TV episode. So the
+  stock Finder -> Folder Sync path cannot produce a Movies entry.
+
+Live experiment: guest honours media type 2 in a signed 0x75 database
+---------------------------------------------------------------------
+Clip: /tmp/vpod-movie/sync-movie-test.mp4, 103,465 B, H.264 baseline
+320x240 @ 30 fps, 6.0 s, AAC 48 kHz stereo, sha256
+9cf5610799cc3eeda07494692d8625e42095147de85e89c46c11696260daa6af.
+
+1. With the guest stopped (lock held), the volume was mounted rw and the
+   clip was copied with Finder to /Volumes/IPOD/TV Shows/sync-movie-test.mp4
+   (Finder also wrote ._sync-movie-test.mp4). Volume ejected.
+2. The guest's Folder Sync rewrote iPod_Control/iTunes/iTunesDB (mhbd 0x75,
+   46,757 B, sha256 d7575e19c8866c1e6cda02dfbfd79895679964ff71105f37508d2e380d4b78fd,
+   hash58 3fa736b49ed73d6a5e9e79939057fc9da374caf4, 10 tracks). New track:
+     id 1502, title "sync-movie-test", path ":TV Shows:sync-movie-test.mp4",
+     filetype "M4V " (stored reversed), media type 0x40 (TV show).
+3. Only media type at mhit+0xd0 was changed 0x40 -> 0x02; the file bytes,
+   path, mhods, playlists and all other tracks were unchanged. The database
+   was re-signed with firmware/poc/sign-db.py --guid=000A2700137F2820:
+     46,757 B, sha256 5e3f9563bce8905368c568f51014af1d73005c9bd61a90a4a6762442a2284aba,
+     scheme 1, hash58 938a8387d43537c38ebd745d4d726c6426c7d415.
+4. Guest stopped, volume mounted rw, that DB copied into place, volume
+   unmounted, read-only /mnt/ipod refreshed, guest started, then volume
+   ejected on the Mac. Folder Sync showed "Folder Sync - Library up to date"
+   (panel-synced-db-folder-sync-up-to-date.png) and left the DB sha256
+   5e3f9563... unchanged: its own RFS1 record was still present, and it did
+   not reset the changed media type on a later eject.
+5. Guest UI: Videos > Movies listed row 1
+   "file_example_MP4_1280_10M / 30 Seconds" and row 2
+   "sync-movie-test / 6 Seconds" (panel-synced-db-movie-movies-list.png,
+   panel-synced-db-movie-selected.png). Selecting row 2 played the clip
+   (panels panel-synced-db-movie-playing.png at ~1 s and ~3 s, blue
+   320x240 video) and returned to the Movies list with sync-movie-test
+   still selected (panel-synced-db-movie-end-list.png).
+6. Runner/emulator log (synced-movie-runner-excerpt.txt, runner.log
+   lines 2640-2752): media re-read path /mnt/ipod/TV Shows/sync-movie-test.mp4
+   (the physical file stayed where Finder put it); podium-video reported
+   h264 320x240, 6000 ms, 30.00 fps, audio 48000 Hz; audio output rate
+   48000 Hz (movie); frames 1..165+ printed every 15 with real-time pacing;
+   dspjobs 30 -> 127 -> 221 -> 282 (282 = ceil(6 s * 48000 / 1024) AAC
+   frames); "audio: guest playback stopped after silence"; audio output
+   rate restored to 44100 Hz; helper gone; emulator sink pid 32224 at
+   48000 Hz -> pid 32682 at 44100 Hz; clean return to Movies list.
+
+Conclusion: blocker and required maintainer change
+--------------------------------------------------
+- The guest's own Classic video UI reads media type at mhit+0xd0 from the
+  signed mhbd 0x75 database (scheme 1, valid hash58). Media type 2 displays
+  and plays under Videos > Movies; the database format and guest are not
+  the blocker.
+- The blocker is RepriseOS Folder Sync: it has no /Movies scan root and
+  hardcodes media type 64 (MT_TVSHOW) for /TV Shows; /Music is audio only.
+  No vPod-side file placement can make the stock Finder -> Folder Sync path
+  emit media type 2.
+- The vPod library layer cannot do it automatically today: podium-library
+  writes a bare mhbd 0x0d database (which RepriseOS rejects) and now
+  preserves signed databases instead of editing them; it has no native
+  Apple DB editor or hash58 signer on the device. To promote records in
+  place it would need to parse the native DB, update mhit/mhip + indexes,
+  implement the GUID-derived hash58 signing in C (device has openssl and
+  sha1sum but no python3), and run after Folder Sync or on a /Movies drop.
+- Recommended maintainer change (RepriseOS folder-sync extension): add a
+  /Movies scan root (or a per-folder media-type rule) so video files under
+  /Movies become mhit records with media type 2 and movie-appropriate
+  fields, while keeping /TV Shows at media type 64. Alternative: define a
+  post-sync hook/signing API so a device library layer can change a
+  synced video record to media type 2 and re-sign the DB without breaking
+  Apple/Finder sync. The live test above shows only the media type word
+  needs to change for an already-synced video record; the record path can
+  remain ":TV Shows:...".
+
+Cleanup
+-------
+After this experiment the clip, ._sync-movie-test.mp4 and the TV Shows
+folder were removed, and the clean signed 9-track database (45,365 B,
+sha256 c0c477db372fddb4413b768b39c9b48126ceb309899e4a10977dfbafc5432afa,
+hash58 48f41a2f7c4a57abca576688723b02a6565f0258) was restored. The final
+booted guest lists DDBN only under Videos > Movies and "No TV Shows"
+(panel-final-movies-list.png, panel-final-tv-shows-empty.png).

@@ -1359,7 +1359,8 @@ void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
     overlay_checkpoint();       /* the disk edits, saved while the guest runs */
     if (s5l8702_enabled()) {
         struct s5l_video_plane vp;
-        video_classic_tick(s5l8702_video_plane(&vp)); /* host movie -> guest plane */
+        video_classic_tick(s5l8702_video_plane(&vp), s5l8702_dsp_jobs()); /* host movie -> guest plane */
+        s5l8702_set_movie_audio_rate((unsigned)video_audio_rate());
         s5l8702_frame_poll(cpu_guest_time_us());
         s5l8702_wheel_poll(host_ns() / 1000u);
         s5l8702_volume_poll(host_ns() / 1000u);

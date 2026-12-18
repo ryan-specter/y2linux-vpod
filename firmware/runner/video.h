@@ -45,11 +45,14 @@ void video_set_sink(int (*sink)(const uint8_t *, int, int));
 
 /* Classic/Rockbox have no VideoCore select command. The guest programming its
  * own planar video plane is the start signal; a movie-file read is the second
- * one. `plane_active` is s5l8702_video_plane()'s result for this tick. Starts
- * or restarts the decoder, then polls it. Called from housekeeping. */
-void video_classic_tick(int plane_active);
+ * one. `plane_active` is s5l8702_video_plane()'s result for this tick;
+ * `dsp_jobs` is the guest's audio DSP job count, which stops while the
+ * guest's Play/Pause key has the film paused. Starts or restarts the decoder,
+ * follows the guest's pause, then polls it. Called from housekeeping. */
+void video_classic_tick(int plane_active, uint64_t dsp_jobs);
 
 unsigned video_frames(void);        /* frames put on the panel */
+int video_audio_rate(void);         /* the movie's audio rate in Hz, 0 when idle */
 int video_duration_ms(void);
 int video_elapsed_ms(void);
 const char *video_state(void);      /* playing, suspended, eof, idle */

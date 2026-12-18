@@ -1,0 +1,56 @@
+# Mock MTKClient host check (2026-12-17T12:55:04Z)
+# Simulated preloader/DA in /tmp using the raw readback as the untouched device; no USB or real device access.
+
+## check-only
+profile: primary (BOOTIMG, RECOVERY, MISC, LOGO, EXPDB, ANDROID, CACHE, USRDATA, FAT)
+checksums: ok
+waiting for the Y2: connect it switched off
+BOOTIMG at 0x2900000 native: ok an Android boot image
+RECOVERY at 0x3900000 native: ok an Android boot image
+MISC at 0x4f00000 native: ok the image's first 512 bytes
+LOGO at 0x4f80000 native: ok the image's first 512 bytes
+EXPDB at 0x5300000 native: ok the image's first 512 bytes
+ANDROID at 0x5d00000 native: ok ext4 labelled b'Y2ROOT' (found b'Y2ROOT')
+CACHE at 0x39100000 native: ok ext4 labelled b'' (found b'')
+USRDATA at 0x40f00000 native: ok ext4 labelled b'Y2DATA' (found b'Y2DATA')
+FAT at 0x72f00000 native: ok the image's first 512 bytes
+check only: nothing written
+check_only_rc=0
+
+## keep-data write
+keep_data_rc=0
+profile: preserve-data (BOOTIMG, ANDROID)
+checksums: ok
+BOOTIMG at 0x2900000 native: ok an Android boot image
+ANDROID at 0x5d00000 native: ok ext4 labelled b'Y2ROOT' (found b'Y2ROOT')
+writing BOOTIMG.img to BOOTIMG (0x2900000 native, 16777216 bytes)
+writing Y2ROOT.img to ANDROID (0x5d00000 native, 859832320 bytes)
+ANDROID: written and first 4194304 bytes verified
+done: unplug the Y2 and press Power
+
+## primary write (including FAT)
+primary_rc=0
+profile: primary (BOOTIMG, RECOVERY, MISC, LOGO, EXPDB, ANDROID, CACHE, USRDATA, FAT)
+checksums: ok
+writing BOOTIMG.img to BOOTIMG (0x2900000 native, 16777216 bytes)
+BOOTIMG: written and first 4194304 bytes verified
+writing RECOVERY.img to RECOVERY (0x3900000 native, 16777216 bytes)
+RECOVERY: written and first 4194304 bytes verified
+writing MISC.img to MISC (0x4f00000 native, 524288 bytes)
+MISC: written and first 524288 bytes verified
+writing LOGO.img to LOGO (0x4f80000 native, 3145728 bytes)
+LOGO: written and first 3145728 bytes verified
+writing EXPDB.img to EXPDB (0x5300000 native, 10485760 bytes)
+EXPDB: written and first 4194304 bytes verified
+writing Y2ROOT.img to ANDROID (0x5d00000 native, 859832320 bytes)
+ANDROID: written and first 4194304 bytes verified
+writing CACHE.img to CACHE (0x39100000 native, 132120576 bytes)
+CACHE: written and first 4194304 bytes verified
+writing Y2DATA.img to USRDATA (0x40f00000 native, 838860800 bytes)
+USRDATA: written and first 4194304 bytes verified
+writing FAT.img to FAT (0x72f00000 native, 5867831296 bytes)
+FAT: written and first 4194304 bytes verified
+done: unplug the Y2 and press Power
+total 50-MiB segment lines across large partitions: 148
+
+no_temp_readback_file=yes

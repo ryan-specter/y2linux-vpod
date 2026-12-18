@@ -1,0 +1,98 @@
+{
+  "captured_at_utc": "2026-12-17T12:31:10Z",
+  "transport": "ssh y2pod (Wi-Fi, read-only)",
+  "hostname": "y2linux",
+  "uname": "Linux y2linux 6.18.56-y2linux-1.0.0-beta.9.3.53 #1 SMP @1791725172 armv7l GNU/Linux",
+  "kernel_cmdline": "rdinit=/init earlycon console=ttyS0,921600n8 console=tty0 loglevel=3 panic=0 log_buf_len=1M user_debug=31",
+  "disk": {
+    "cid": "150100464e58324d420695a2f0c34453",
+    "csd": "d02701320f5903fff6dbffef8e40400d",
+    "name": "FNX2MB",
+    "serial": "0x95a2f0c3",
+    "fwrev": "0x0600000000000000",
+    "date": "04/2017",
+    "manfid": "0x000015",
+    "oemid": "0x0100",
+    "path": "/dev/mmcblk0",
+    "size_sectors": 15203328,
+    "size_bytes": 7784103936
+  },
+  "proc_partitions": "major minor  #blocks  name\n\n 179        0    7601664 mmcblk0\n 179        1          1 mmcblk0p1\n 179        2      10240 mmcblk0p2\n 179        3      10240 mmcblk0p3\n 179        4       6144 mmcblk0p4\n 179        5     839680 mmcblk0p5\n 179        6     129024 mmcblk0p6\n 179        7     819200 mmcblk0p7\n 259        0    5730304 mmcblk0p8\n 179        8  122138624 mmcblk1\n 179        9   20971520 mmcblk1p1\n 179       10  101166080 mmcblk1p2",
+  "partitions": [
+    {
+      "node": "/dev/mmcblk0p1",
+      "name": "mmcblk0p1",
+      "start_sector": 1024,
+      "size_sectors": 2,
+      "start_bytes": 524288,
+      "size_bytes": 1024
+    },
+    {
+      "node": "/dev/mmcblk0p2",
+      "name": "mmcblk0p2",
+      "start_sector": 18432,
+      "size_sectors": 20480,
+      "start_bytes": 9437184,
+      "size_bytes": 10485760
+    },
+    {
+      "node": "/dev/mmcblk0p3",
+      "name": "mmcblk0p3",
+      "start_sector": 38912,
+      "size_sectors": 20480,
+      "start_bytes": 19922944,
+      "size_bytes": 10485760
+    },
+    {
+      "node": "/dev/mmcblk0p4",
+      "name": "mmcblk0p4",
+      "start_sector": 125952,
+      "size_sectors": 12288,
+      "start_bytes": 64487424,
+      "size_bytes": 6291456
+    },
+    {
+      "node": "/dev/mmcblk0p5",
+      "name": "mmcblk0p5",
+      "start_sector": 166912,
+      "size_sectors": 1679360,
+      "start_bytes": 85458944,
+      "size_bytes": 859832320
+    },
+    {
+      "node": "/dev/mmcblk0p6",
+      "name": "mmcblk0p6",
+      "start_sector": 1846272,
+      "size_sectors": 258048,
+      "start_bytes": 945291264,
+      "size_bytes": 132120576
+    },
+    {
+      "node": "/dev/mmcblk0p7",
+      "name": "mmcblk0p7",
+      "start_sector": 2104320,
+      "size_sectors": 1638400,
+      "start_bytes": 1077411840,
+      "size_bytes": 838860800
+    },
+    {
+      "node": "/dev/mmcblk0p8",
+      "name": "mmcblk0p8",
+      "start_sector": 3742720,
+      "size_sectors": 11460608,
+      "start_bytes": 1916272640,
+      "size_bytes": 5867831296
+    }
+  ],
+  "blkid": "/dev/mmcblk1p1: LABEL_FATBOOT=\"Y2\" LABEL=\"Y2\" UUID=\"6B08-BA78\" BLOCK_SIZE=\"512\" TYPE=\"vfat\" PARTUUID=\"a4bfccf6-01\"\n/dev/mmcblk0p2: UUID=\"57f8f4bc-abf4-655f-bf67-946fc0f9f25b\" BLOCK_SIZE=\"4096\" TYPE=\"ext4\"\n/dev/mmcblk0p7: LABEL=\"Y2DATA\" UUID=\"79324c69-6e75-4801-8000-000000000102\" BLOCK_SIZE=\"4096\" TYPE=\"ext4\"\n/dev/mmcblk0p5: LABEL=\"Y2ROOT\" UUID=\"79324c69-6e75-4801-8000-000000000101\" BLOCK_SIZE=\"4096\" TYPE=\"ext4\"\n/dev/mmcblk0p3: UUID=\"57f8f4bc-abf4-655f-bf67-946fc0f9f25b\" BLOCK_SIZE=\"4096\" TYPE=\"ext4\"\n/dev/mmcblk0p8: UUID=\"6791-07E7\" BLOCK_SIZE=\"512\" TYPE=\"vfat\"\n/dev/mmcblk0p6: UUID=\"57f8f4bc-abf4-655f-bf67-946fc0f9f25b\" BLOCK_SIZE=\"4096\" TYPE=\"ext4\"\n/dev/mmcblk1p2: PTTYPE=\"dos\" PARTUUID=\"a4bfccf6-02\"",
+  "mounts": "proc /proc proc rw,relatime 0 0\nsysfs /sys sysfs rw,relatime 0 0\ndevtmpfs /dev devtmpfs rw,relatime,size=406964k,nr_inodes=101741,mode=755 0 0\ndevpts /dev/pts devpts rw,relatime,gid=5,mode=620,ptmxmode=666 0 0\ntmpfs /run tmpfs rw,nosuid,nodev,relatime,mode=755 0 0\ntmpfs /tmp tmpfs rw,nosuid,nodev,relatime 0 0\ndebugfs /sys/kernel/debug debugfs rw,relatime 0 0\n/dev/mmcblk0p5 / ext4 rw,relatime 0 0\n/dev/mmcblk0p7 /data ext4 rw,nosuid,nodev,relatime 0 0\ntmpfs /lib/modules tmpfs rw,nosuid,nodev,relatime,mode=755 0 0\nproc /proc proc rw,relatime 0 0\ntmpfs /dev/shm tmpfs rw,relatime 0 0\nnone /sys/fs/pstore pstore rw,nosuid,nodev,noexec,relatime 0 0\n/dev/mmcblk0p7 /var/lib/bluetooth ext4 rw,nosuid,nodev,relatime 0 0\n/dev/mmcblk0p7 /var/lib/bluealsa ext4 rw,nosuid,nodev,relatime 0 0\n/dev/mmcblk0p7 /tmp/dbus ext4 rw,nosuid,nodev,relatime 0 0\n/dev/mmcblk0p8 /run/y2/old-storage vfat ro,nosuid,nodev,noexec,relatime,fmask=0177,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,utf8,errors=remount-ro 0 0\nnone /sys/kernel/config configfs rw,relatime 0 0\nmtp /dev/ffs-mtp functionfs rw,relatime 0 0\n/dev/mmcblk1p1 /media/sd vfat rw,nosuid,nodev,noexec,noatime,fmask=0177,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,utf8,errors=remount-ro 0 0",
+  "samples": {
+    "mbr_sector0_sha256": "4be9c92be18ba4169d4b050e18811c6650eab27a487f1c67f4a49efa01cd32a1",
+    "ebr1_sector0_sha256": "0eca0f26847ffd17426ffd7c9e976a7e28017cf6bc454d6478c68d3b2c52a64e",
+    "ebr2_sector0_sha256": "699e1e33054e944e7b1776a539cd41551f4a066abc51535ccfc3d50b44c4ffc7",
+    "fat_vbr_96_sha256": "617e0f247c0bd7ce0baa0541f19c2c21a9c99a513b75df6cb4888c249470ec8b",
+    "sec_ro_head16_hex": "414e445f41435f524547494f4e000000",
+    "y2root_superblock_2k_sha256": "5d39fa222b4faddd6a75b941ddabd312ab39fe1776f94a8df60658ee066710c3",
+    "y2data_superblock_2k_sha256": "4fe88a14a3762cc4a6d8d746ded32e9f86f501f5ac9b87a87a709ef30da9c4f9"
+  }
+}

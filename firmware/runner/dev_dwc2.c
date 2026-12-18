@@ -165,6 +165,20 @@ static uint32_t gintsts_value(void);
 static unsigned long long tr_daint_all, tr_daint_nz, tr_clr[8], tr_set[8],
     tr_arm[8], tr_arm0[8], tr_set0[8];
 
+/* DAINT is computed from the endpoint blocks, not stored. */
+static uint32_t daint_value(void)
+{
+    uint32_t v = 0;
+    unsigned ep;
+    for (ep = 0; ep < DWC2_EP_MAX; ep++) {
+        if (d.iep[ep][EPI_INT] & d.core[R_DIEPMSK / 4])
+            v |= 1u << ep;
+        if (d.oep[ep][EPI_INT] & d.core[R_DOEPMSK / 4])
+            v |= 1u << (16 + ep);
+    }
+    return v;
+}
+
 /* VPOD_USB_IRQ_TRACE=1 prints the live interrupt state twice a second while
  * the core's line is asserting. The guest's handler only looks at bits 6 and
  * 13 of GINTSTS, so an endpoint interrupt it cannot clear keeps the line high
@@ -193,10 +207,10 @@ static void irq_trace(uint32_t pending)
         fprintf(stderr, "otg irq: calls=%u pend=%08x gint=%08x gmask=%08x "
                 "daint=%08x dmask=%08x imsk=%08x omsk=%08x pc=%08x",
                 calls - last_calls, pending, gintsts_value(),
-                d.core[R_GINTMSK / 4], d.core[R_DAINT / 4],
+                d.core[R_GINTMSK / 4], daint_value(),
                 d.core[R_DAINTMSK / 4], d.core[R_DIEPMSK / 4],
                 d.core[R_DOEPMSK / 4], dev_access_pc());
-        for (e = 0; e < 4; e++)
+        for (e = 0; e < DWC2_EP_MAX; e++)
             fprintf(stderr, " | %u: i%d/%08x/%x o%d/%08x/%x", e,
                     d.iep[e][EPI_INT], d.iep[e][EPI_CTL], d.iep[e][EPI_TSIZ],
                     d.oep[e][EPI_INT], d.oep[e][EPI_CTL], d.oep[e][EPI_TSIZ]);
@@ -367,13 +381,7 @@ static int mem_read(uint32_t off, uint32_t *out)
         *out = 0x00000002u;
         return 1;
     case R_DAINT: {
-        uint32_t v = 0;
-        for (ep = 0; ep < DWC2_EP_MAX; ep++) {
-            if (d.iep[ep][EPI_INT] & d.core[R_DIEPMSK / 4])
-                v |= 1u << ep;
-            if (d.oep[ep][EPI_INT] & d.core[R_DOEPMSK / 4])
-                v |= 1u << (16 + ep);
-        }
+        uint32_t v = daint_value();
         tr_daint_all++;
         if (v) tr_daint_nz++;
         *out = v;
@@ -1317,12 +1325,16 @@ int dwc2_host_bulk_in(uint8_t ep, uint8_t *buf, uint32_t cap, uint32_t *got)
 
         left = left > n ? left - n : 0;
         d.tx_off[ep] += n;
-        d.iep[ep][EPI_TSIZ] = (tsiz & ~0x7ffffu) | left;
         if (left == 0) {
+            /* Packet count and transfer size are one status word: a driver
+             * that reads PKTCNT still set after the last byte treats the
+             * transfer as unfinished and arms the same buffer again. */
+            d.iep[ep][EPI_TSIZ] = tsiz & ~(0x7ffffu | (0x3ffu << 19));
             d.iep[ep][EPI_INT] |= EPINT_XFERCOMP;
             d.iep[ep][EPI_CTL] &= ~EPCTL_EPENA;
             d.tx_off[ep] = 0;
         } else {
+            d.iep[ep][EPI_TSIZ] = (tsiz & ~0x7ffffu) | left;
             /* The IN token pulls the next packet out of guest memory, as the
              * core does, instead of leaving the rest of the transfer unread. */
             dma_fill_in(ep);

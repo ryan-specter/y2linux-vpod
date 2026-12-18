@@ -63,6 +63,7 @@ void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf) {
     (void)lba; (void)n; (void)buf;
 }
 int usb_bridge_vbus(void) { return 1; }
+int usb_bridge_host_attached(void) { return 1; }
 uint64_t mach_disk_sectors(void) { return VOL_BYTES / 512ull; }
 void mach_disk_read(uint64_t lba, uint32_t n, uint8_t *buf) {
     memset(buf, 0, n * 512u);
@@ -171,6 +172,14 @@ static void expect_csw_ex(uint32_t tag, uint8_t want_status, uint32_t want_resid
               ((uint32_t)csw[10] << 16) | ((uint32_t)csw[11] << 24);
     assert(residue == want_residue);
     assert(csw[12] == want_status);
+    /* The last packet of the status block clears both the transfer size and
+     * the packet count; a driver reads that one word to decide whether the
+     * transfer is over (see the guest's IN completion path at 0x080fcafc). */
+    {
+        uint32_t tsiz = 0;
+        assert(s5l8702_mem_read(0x38400970u, 4, &tsiz) == 0);
+        assert((tsiz & ((0x3ffu << 19) | 0x7ffffu)) == 0);
+    }
 }
 
 static void expect_csw(uint32_t tag) {

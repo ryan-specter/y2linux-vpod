@@ -1,0 +1,7 @@
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+audio: guest now playing (first non-silent samples)
+st pc=22000668 cpsr=80000013 traps=10196332 guest=1964484832 interp=167 jit=1964484665 blocks=38557269/121940/277/0/14 p0=0 thumb=0 exec=578 stop=0 irq=2912284 sleep=2376341 gt=2878678ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118161 l0=08a828cc frgo=1 ata=3879/4944 blr=06/01 usb=644955/200103 audio 107301 KB (100 KB lost, gap 37 ms)
+time: handlers 18706 (1671 ms, of it asleep 278 ms, COP 0 ms, caught up 629 ms) jit: step 167 read 45510662 write 9601227 link 97479 validate 0 priv 18746944 stepcls 149/0/0/18 cop 0 at 00000000 (asleep) native 0 presents 1942
+irqs: L8=1932 L16=266 L18=64 L19=10 L21=152 L23=2 L29=214  vic0 en 21af010f raw 00000000 vic1 en 00000002 raw 00000000
+usb bridge: CBW op 0x00 (0 bytes); tag 84130000

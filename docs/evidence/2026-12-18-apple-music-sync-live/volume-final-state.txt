@@ -1,0 +1,14 @@
+captured_utc: 2026-12-18T00:51:44Z
+host: MacBookAir.lan
+mount: /dev/disk4 on /Volumes/IPOD (msdos, local, nodev, nosuid, noowners, noatime, fskit)
+iTunesDB: -rwx------  1 ryan  staff  45151 Dec 18 00:33 /Volumes/IPOD/iPod_Control/iTunes/iTunesDB
+iTunesDB_sha256: 244179f249add0fb44c95e78ccca3ad1cb6e2ed7979303b3efbe8ddc4e97ed44
+Finder_copy_sha256: aed91ba79431942d993e3bababfecd6573a270f65a1aca3312afdebcb34b05ed (source and /Volumes/IPOD/finder-verify-20261218.bin matched; test file and AppleDouble removed)
+new_tracks:
+-rwx------  1 ryan  staff  122377269 Dec 18 00:33 /Volumes/IPOD/iPod_Control/Music/F16/ZFES.mp3
+-rwx------  1 ryan  staff    2953153 Dec 18 00:32 /Volumes/IPOD/iPod_Control/Music/F27/LMRR.mp3
+-rwx------  1 ryan  staff    3275400 Dec 18 00:32 /Volumes/IPOD/iPod_Control/Music/F32/AQTV.mp3
+-rwx------  1 ryan  staff    2021522 Dec 18 00:32 /Volumes/IPOD/iPod_Control/Music/F47/VYXJ.mp3
+test_leftovers: none
+guest_procs: 7831 8174 8173
+lock: buffy apple-sync-live 1797554889

@@ -17,6 +17,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 cc -O2 -Wall -Wextra -I"$root/firmware/runner" \
     "$here/test-usb-remap.c" "$root/firmware/runner/usb_bridge.c" "$root/firmware/runner/dev_arc.c" \
+    "$root/firmware/runner/cable.c" "$root/firmware/runner/usb_role.c" \
     -Wl,--wrap=usb_bridge_ep_write \
     -o "$tmp/test-usb-remap"
 "$tmp/test-usb-remap"

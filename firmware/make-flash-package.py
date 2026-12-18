@@ -250,6 +250,7 @@ CLASSIC_ROCKBOX_ID = "ipod6g"
 # body and the RVX extension set. They live in the tree, so a package that runs
 # the Classic guest needs no extra download or unpacked IPSW.
 CLASSIC_INPUTS = HERE / "guest" / "classic-2.0.5"
+CLASSIC_PATCH = HERE / "patches" / "classic" / "read10-direct-055.patch"
 
 
 def install_classic_guest(image: Path, installer, reprise: Path | None,
@@ -287,7 +288,8 @@ def install_classic_guest(image: Path, installer, reprise: Path | None,
         cmds.extend([f'write "{src}" "{dest}"', f'sif "{dest}" mode 0{mode:o}',
                      f'sif "{dest}" uid 0', f'sif "{dest}" gid 0'])
 
-    for d in ("/podium", "/podium/guest", f"/{CLASSIC_DIR}", "/podium/rb",
+    for d in ("/podium", "/podium/guest", f"/{CLASSIC_DIR}",
+              f"/{CLASSIC_DIR}/image-patches", "/podium/rb",
               f"/podium/rb/{CLASSIC_ROCKBOX_ID}", "/podium/disk"):
         mkdir(d)
 
@@ -303,6 +305,10 @@ def install_classic_guest(image: Path, installer, reprise: Path | None,
         if osos:
             put(osos, f"/{CLASSIC_DIR}/osos-2.0.5.body")
             done.append(f"{osos.name} at /{CLASSIC_DIR}/osos-2.0.5.body")
+
+        if CLASSIC_PATCH.is_file():
+            put(CLASSIC_PATCH, f"/{CLASSIC_DIR}/image-patches/{CLASSIC_PATCH.name}")
+            done.append(f"{CLASSIC_PATCH.name} at /{CLASSIC_DIR}/image-patches")
 
         if rvx and rvx.is_dir():
             mkdir(f"/{CLASSIC_DIR}/extensions")

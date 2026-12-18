@@ -1,0 +1,2 @@
+176:usb bridge: CBW INQUIRY evpd 0 page 0x00 alloc 38 (38 bytes); tag 18000000
+2394:s5l8702: guest section 0x18000000 -> DRAM 0x0bf00000 (native)

@@ -455,31 +455,58 @@ off) to the runtime, which drives the modelled switch line (port A bit 5, low
 up with the switch in the other position from the one the front end shows. A
 long press never reaches this path: that is the platform's hardware reset.
 
-A press is three cases, chosen so a dark device is never unlocked by accident:
-
-| Panel | Switch | A press does |
-|---|---|---|
-| dark | hold on | lights the panel only; stays locked |
-| lit | hold on | unlocks (switch off) |
-| lit | hold off | locks (switch on) |
-
-A locked guest still receives keys only as "the user touched the device": any
-button lights a dark panel for the wake window and nothing else, which is what
-the iPod's hold screen shows, and the wheel's click is silenced while the
-switch is on.
+Power only toggles hold. It never changes the backlight and never sends a
+guest key of its own: a lit screen stays lit, and the guest's own backlight
+timeout decides when it goes dark. Unlocking therefore leaves the guest's hold
+screensaver to transition on its own.
 
 **The light has two owners and they must not fight.** The guest firmware owns
-the backlight (it writes the level, and its own screen timeout turns it off);
-the front end has to light the panel for a press, because the press is the
-switch and no keypress reaches the guest. When a press lit the panel while the
-guest still believed its screen was off, the guest's next backlight message was
-0 and obeying it turned the panel off in the same second - a flash. So a
-request to darken that arrives inside a wake window is remembered and not
-applied; at the window's end the front end applies the guest's wish. If the
-guest asked for 0 the panel goes dark; if the guest is lit, the panel is left
-to the guest and its own timeout takes over. That is the rule the owner asked
-for: a lock or unlock keeps the screen on for the platform's wake period, and
-after that the system decides.
+the backlight (it writes the level, and its own screen timeout turns it off).
+The front end lights the panel only when the guest cannot: a button press on a
+locked, dark screen lights the guest's last frame so the owner can see the
+screensaver, and the press is swallowed (with its repeats and release) so the
+guest does not dismiss it. The wheel never wakes a locked screen. The wake uses
+the guest's last nonzero brightness and the guest's own backlight timeout once
+learned (5 s until then).
+
+On an unlocked guest, any button or wheel input wakes the panel at once and
+also goes to the guest, as on a real iPod. The guest's rising backlight level
+is applied immediately, with no settle delay. A request to darken that arrives
+inside a host wake window is remembered and applied when the window ends; if
+the guest is lit, the panel is left to the guest and its own timeout takes
+over. Input is blocked by the front end only when the panel is dark and hold is
+on; once the panel is lit, or when the guest is unlocked, the guest's own hold
+switch decides what to do with it.
+
+**Real iPod Classic check.** The Classic user guide says "Turn on the
+backlight: Press any button or use the Click Wheel." It also says the Hold
+switch disables the controls. The guest-side rules match that model: with
+hold off, a button or wheel press wakes the backlight and reaches the
+firmware; with hold on, the firmware ignores input and its own timeout turns
+the backlight off. The host adds two deliberate divergences. First, on a real
+Classic the transflective LCD stays readable with hold on and the backlight
+off, so a locked press does nothing; on the Y2 the panel needs the backlight,
+so a face-button press on a locked dark screen lights the guest's locked
+frame and is swallowed, while the wheel never wakes it. Second, the Y2 power
+button acting as the Hold switch is a host mapping, not a Classic control.
+
+**Verification.** Host: `sh firmware/poc/tests/test-emulator-hal.sh` compiles
+the real `firmware/poc/podium-emulator.c` with `main` renamed, redirects the
+backlight, guest-power, brightness and click paths to temp files, fakes
+`CLOCK_MONOTONIC`, and drives synthetic evdev events and a fake I2C wheel
+controller through `handle_event()`, `wheel_pad_poll()`, `hal_event()` and
+`hal_poll()`. It passes these checks: Power only toggles hold and never
+changes the panel or sends Menu; a locked dark button wake uses the last
+nonzero brightness and the learned timeout (5 s fallback), applies on the
+first `hal_poll` with no settle delay, swallows press/repeat/release, and
+darkens on the timeout; locked dark wheel input (step keys and pad touch)
+never wakes or reaches the guest; unlocked dark button and wheel input wakes
+immediately and reaches the guest; input is suppressed only for hold on plus
+dark; stale guest-power does not darken a just-lit panel; rising guest
+backlight levels apply immediately; and a later button press views the locked
+screensaver again. Device: not verified. The Y2 at 192.168.1.248 did not
+answer SSH at 2026-12-17T15:33Z, so this build was not deployed or tested on
+the player. The ARM cross-compile of the emulator passed on the host.
 
 ## 6. Open questions
 

@@ -34,7 +34,7 @@
 #define PANEL_H 240
 #define FRAME_MAGIC 0x31565049u             /* "IPV1" */
 #define FRAME_HDR 16u
-#define FRAME_MS 66                         /* about 15 frames a second */
+#define DEFAULT_FRAME_US 66667              /* when the file names no frame rate */
 
 static volatile sig_atomic_t g_stop;
 
@@ -44,6 +44,12 @@ static long long now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static long long now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
 }
 
 static void put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
@@ -63,10 +69,10 @@ static int write_all(int fd, const void *data, size_t len) {
 }
 
 /* Duration for the runner. Written once, before the first frame. */
-static void write_meta(const char *path, long long duration_ms) {
-    char buf[128];
-    int n = snprintf(buf, sizeof buf, "duration_ms=%lld\nwidth=%d\nheight=%d\n",
-                     duration_ms, PANEL_W, PANEL_H);
+static void write_meta(const char *path, long long duration_ms, int audio_rate) {
+    char buf[160];
+    int n = snprintf(buf, sizeof buf, "duration_ms=%lld\nwidth=%d\nheight=%d\naudio_rate=%d\n",
+                     duration_ms, PANEL_W, PANEL_H, audio_rate);
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) return;
     (void)write_all(fd, buf, (size_t)n);
@@ -76,7 +82,7 @@ static void write_meta(const char *path, long long duration_ms) {
 /* Decode the file once, from start to EOF. Returns 0, or -1 when the file
  * cannot be opened or has no video stream. */
 static int play_once(const char *path, int out, const char *meta, int first,
-                     long long *duration_ms) {
+                     long long *duration_ms, int *audio_rate) {
     AVFormatContext *fmt = NULL;
     AVCodecContext *codec = NULL;
     struct SwsContext *sws = NULL;
@@ -110,12 +116,27 @@ static int play_once(const char *path, int out, const char *meta, int first,
                          SWS_BILINEAR, NULL, NULL, NULL);
     if (!sws) goto out;
     *duration_ms = fmt->duration > 0 ? fmt->duration / (AV_TIME_BASE / 1000) : 0;
-    if (first && meta) write_meta(meta, *duration_ms);
-    fprintf(stderr, "podium-video: %s: %s %dx%d, duration %lld ms\n", path,
-            dec->name, codec->width, codec->height, *duration_ms);
+    *audio_rate = 0;
+    for (unsigned i = 0; i < fmt->nb_streams; i++) {
+        AVCodecParameters *par = fmt->streams[i]->codecpar;
+        if (par->codec_type == AVMEDIA_TYPE_AUDIO && par->sample_rate > 0) {
+            *audio_rate = par->sample_rate;
+            break;
+        }
+    }
+    if (first && meta) write_meta(meta, *duration_ms, *audio_rate);
+    /* Pace each frame at the file's own frame rate, so the host picture runs
+     * on the same clock as the guest's HUD and audio. */
+    AVRational fr = av_guess_frame_rate(fmt, fmt->streams[stream], NULL);
+    long long frame_us = DEFAULT_FRAME_US;
+    if (fr.num > 0 && fr.den > 0 && fr.num <= 240 * fr.den)
+        frame_us = (1000000LL * fr.den + fr.num / 2) / fr.num;
+    if (frame_us < 1000) frame_us = 1000;
+    fprintf(stderr, "podium-video: %s: %s %dx%d, duration %lld ms, %.2f fps, audio %d Hz\n", path,
+            dec->name, codec->width, codec->height, *duration_ms, 1000000.0 / (double)frame_us, *audio_rate);
 
     uint32_t seq = 0;
-    long long next = now_ms();
+    long long next = now_us();
     ret = 0;
     for (;;) {
         if (g_stop) break;
@@ -137,10 +158,10 @@ static int play_once(const char *path, int out, const char *meta, int first,
                     write_all(out, rgb, sizeof rgb) < 0)
                     { ret = -1; av_frame_unref(frame); goto out; }
                 av_frame_unref(frame);
-                next += FRAME_MS;
-                long long wait = next - now_ms();
-                if (wait > 0) usleep((useconds_t)(wait * 1000));
-                else next = now_ms();
+                next += frame_us;
+                long long wait = next - now_us();
+                if (wait > 0) usleep((useconds_t)wait);
+                else next = now_us();
             }
             av_packet_unref(pkt);
         } else {
@@ -176,7 +197,8 @@ int main(int argc, char **argv) {
         return 1;
     }
     long long duration = 0;
-    if (play_once(path, out, meta, 1, &duration) < 0) {
+    int audio_rate = 0;
+    if (play_once(path, out, meta, 1, &duration, &audio_rate) < 0) {
         fprintf(stderr, "podium-video: %s did not decode\n", path);
         close(out);
         return 1;

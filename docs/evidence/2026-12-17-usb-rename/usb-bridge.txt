@@ -1,0 +1,34 @@
+Excerpts captured over SSH from /data/podium/logs/usbd.log,
+/data/podium/logs/usb-bridge.log and /data/podium/run/runner.log
+between 17:09Z and 17:11Z on 2026-12-17.
+
+usbd.log:
+2026-12-17 17:09:55 the guest's USB ended; Linux has the controller again
+2026-12-17 17:09:57 a newer podium-usbd took the conduit; exiting
+podium-usb: storage is off the USB port; the network link stays
+2026-12-17 17:09:57 storage is off the port; the USB network stays
+2026-12-17 17:09:59 computer connected: the guest's own USB (ipod)
+2026-12-17 17:11:02 the bridge did not start; Linux takes the controller back
+2026-12-17 17:11:03 the guest's USB ended; Linux has the controller again
+2026-12-17 17:11:04 computer connected: the guest's own USB (ipod)
+
+usb-bridge.log:
+1797527400 the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver
+1797527408 guest: USBCMD.RUN 1 (7483 ms after the cable)
+1797527408 cannot connect musb-hdrc.4.auto: Device or resource busy (retrying in 1s)
+1797527409 cannot connect musb-hdrc.4.auto: Invalid argument (retrying in 1s)
+1797527409 the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver
+1797527411 cannot connect musb-hdrc.4.auto: Invalid argument (retrying in 2s)
+-- enter 1797527464
+1797527466 the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver
+1797527486 no USBCMD.RUN from the guest 20 s after the cable; the computer cannot enumerate
+
+runner.log USB lines (17:10-17:11Z, trimmed):
+usb bridge: guest: USBCMD.RUN 1 (7483 ms after the cable)
+usb bridge: cannot connect musb-hdrc.4.auto: Device or resource busy (retrying in 1s)
+usb bridge: cannot connect musb-hdrc.4.auto: Invalid argument (retrying in 1s)
+usb bridge: the guest's USB controller is on musb-hdrc.4.auto (high speed); cable in, waiting for the guest's driver
+usb bridge: cannot connect musb-hdrc.4.auto: Invalid argument (retrying in 8s)
+usb bridge: stopped
+usb bridge: guest: USBCMD.RUN 0
+usb bridge: no USBCMD.RUN from the guest 20 s after the cable; the computer cannot enumerate
