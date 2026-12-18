@@ -1,0 +1,146 @@
+Excerpts from /data/podium/run/runner.log (line numbers are the log's).
+Clip: sync-test-clip.mp4 (Finder/Folder Sync), line 2796; DDBN run 1: line 5320;
+DDBN run 2: line 6375.
+
+2796: vpu trigger 8 ctrl=88013259 dims=00000f14 strides=00a00140 cfg=82625a00 y=0b6e7dc0 cb=0b6e32a0 cr=0b6de780 desc=89c96b00 edge=00000008 vic1=0000000a/00000000 slices=1
+2797: st pc=22000704 cpsr=80000013 traps=526059 guest=104338896 interp=105 jit=104338791 blocks=2182037/92386/274/0/0 p0=0 thumb=0 exec=185 stop=0 irq=130651 sleep=79758 gt=113964ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=411180c1 l0=08a828cc frgo=1 ata=2641/120 blr=06/01 usb=108481/53443 audio 10003 KB (0 KB lost, gap 241 ms)
+2798: time: handlers 10630 (1796 ms, of it asleep 775 ms, COP 0 ms, caught up 395 ms) jit: step 105 read 2090005 write 564215 link 73069 validate 0 priv 970198 stepcls 87/0/0/18 cop 0 at 00000000 (asleep) native 0 presents 155
+2799: irqs: L8=1809 L16=200 L18=31 L19=10 L21=132 L23=2 L29=85 L35=8 dspjobs=31  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+2800: [swscaler @ 0x12864e0] No accelerated colorspace conversion found from yuv420p to rgb565le.
+2801: podium-video: /mnt/ipod/TV Shows/sync-test-clip.mp4: h264 320x240, duration 6000 ms, 30.00 fps, audio 48000 Hz
+2802: audio: output rate 48000 Hz (movie)
+2803: video: frame 1 on the panel (320x240, seq 1)
+2804: audio: guest now playing (first non-silent samples)
+2805: usb bridge: CBW op 0x00 (0 bytes); tag 04060000
+2806: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+...
+2860: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+2861: usb bridge: SCSI sense key 2 asc 3a ascq 00
+2862: audio: guest playback stopped after silence
+2863: usb bridge: CBW op 0x00 (0 bytes); tag 12060000
+2864: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+2865: usb bridge: CBW op 0x03 (18 bytes); tag 13060000
+2866: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+2867: usb bridge: SCSI sense key 2 asc 3a ascq 00
+2868: st pc=22002718 cpsr=40000193 traps=563972 guest=111956100 interp=115 jit=111955985 blocks=2335474/93153/274/0/0 p0=0 thumb=0 exec=187 stop=0 irq=138665 sleep=85146 gt=122027ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=411180c1 l0=08a828cc frgo=1 ata=2641/120 blr=06/01 usb=110038/53907 audio 11515 KB (16 KB lost, gap 28 ms)
+2869: time: handlers 8020 (1913 ms, of it asleep 772 ms, COP 0 ms, caught up 760 ms) jit: step 115 read 2211668 write 591585 link 73742 validate 0 priv 1034996 stepcls 97/0/0/18 cop 0 at 00000000 (asleep) native 0 presents 308
+2870: irqs: L8=1852 L16=94 L19=10 L21=10 dspjobs=282  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+2871: usb bridge: CBW op 0x00 (0 bytes); tag 14060000
+2872: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+2873: usb bridge: CBW op 0x03 (18 bytes); tag 15060000
+2874: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+2875: usb bridge: SCSI sense key 2 asc 3a ascq 00
+2876: usb bridge: CBW op 0x00 (0 bytes); tag 16060000
+2877: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+2878: usb bridge: CBW op 0x03 (18 bytes); tag 17060000
+2879: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+2880: usb bridge: SCSI sense key 2 asc 3a ascq 00
+2881: st pc=22003b70 cpsr=60000013 traps=573402 guest=113822149 interp=128 jit=113822021 blocks=2371631/93493/274/0/0 p0=0 thumb=0 exec=187 stop=0 irq=140811 sleep=86987 gt=124033ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=1 sctlr=1005 ttb=2200c000 dctl=41118061 l0=0a0585d0 frgo=1 ata=2641/120 blr=06/01 usb=110436/54023 audio 11891 KB (16 KB lost, gap 29 ms)
+2882: time: handlers 9792 (1859 ms, of it asleep 707 ms, COP 0 ms, caught up 739 ms) jit: step 128 read 2243666 write 599142 link 74036 validate 0 priv 1051386 stepcls 110/0/0/18 cop 0 at 00000000 (asleep) native 0 presents 312
+2883: irqs: L8=1871 L16=94 L19=10 L21=170 L35=1 dspjobs=282  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+2884: usb bridge: CBW op 0x00 (0 bytes); tag 18060000
+2885: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+2886: usb bridge: CBW op 0x03 (18 bytes); tag 19060000
+2887: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+2888: usb bridge: SCSI sense key 2 asc 3a ascq 00
+2889: audio: output rate 44100 Hz
+2890: usb bridge: scsi timing: 10 commands in 5044 ms; avg ms: to first data 1.8, data 0.6, between commands 502.0
+...
+5320: media: the guest re-read iPod_Control/Music/F21/DDBN.mp4 -> /mnt/ipod/iPod_Control/Music/F21/DDBN.mp4
+5321: media: the guest re-read iPod_Control/Music/F21/DDBN.mp4 -> /mnt/ipod/iPod_Control/Music/F21/DDBN.mp4
+5322: dsp: AAC frame -> 1024 frames, 2 channel(s), 44100 Hz
+5323: video: decoding /mnt/ipod/iPod_Control/Music/F21/DDBN.mp4 (pid 17328)
+5324: [swscaler @ 0x1bbdd70] No accelerated colorspace conversion found from yuv420p to rgb565le.
+5325: podium-video: /mnt/ipod/iPod_Control/Music/F21/DDBN.mp4: h264 320x240, duration 30528 ms, 30.00 fps, audio 48000 Hz
+5326: audio: output rate 48000 Hz (movie)
+5327: video: frame 1 on the panel (320x240, seq 1)
+5328: audio: guest now playing (first non-silent samples)
+5329: video: frame 15 on the panel (320x240, seq 15)
+5330: usb bridge: CBW op 0x00 (0 bytes); tag 7a080000
+5331: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+5332: usb bridge: CBW op 0x03 (18 bytes); tag 7b080000
+5333: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+5334: usb bridge: SCSI sense key 2 asc 3a ascq 00
+5335: st pc=082dd604 cpsr=60000113 traps=2232639 guest=451159906 interp=231 jit=451159675 blocks=9307708/123985/277/0/4 p0=0 thumb=0 exec=376 stop=0 irq=468444 sleep=338620 gt=431799ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=411180c1 l0=08a828cc frgo=1 ata=3765/135 blr=06/01 usb=172779/71771 audio 64947 KB (332 KB lost, gap 303 ms)
+5336: time: handlers 12418 (1752 ms, of it asleep 4 ms, COP 0 ms, caught up 507 ms) jit: step 231 read 7285482 write 1708663 link 99238 validate 0 priv 3857710 stepcls 199/0/0/32 cop 0 at 00000000 (asleep) native 0 presents 1782
+5337: irqs: L8=1243 L16=106 L18=59 L19=10 L21=124 L29=451 L35=8 dspjobs=1790  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+5338: video: frame 30 on the panel (320x240, seq 30)
+5339: audio: guest playback stopped after silence
+5340: video: frame 45 on the panel (320x240, seq 45)
+...
+5446: usb bridge: CBW op 0x00 (0 bytes); tag 94080000
+5447: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+5448: usb bridge: CBW op 0x03 (18 bytes); tag 95080000
+5449: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+5450: usb bridge: SCSI sense key 2 asc 3a ascq 00
+5451: video: frame 420 on the panel (320x240, seq 420)
+5452: st pc=22001cb0 cpsr=60000093 traps=2298758 guest=464310691 interp=236 jit=464310455 blocks=9574796/124401/277/0/4 p0=0 thumb=0 exec=376 stop=0 irq=482232 sleep=347313 gt=446095ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=411180c1 l0=0a0585d0 frgo=1 ata=3765/135 blr=06/01 usb=175356/72525 audio 67627 KB (344 KB lost, gap 56 ms)
+5453: time: handlers 10606 (1815 ms, of it asleep 209 ms, COP 0 ms, caught up 1005 ms) jit: step 236 read 7496338 write 1757177 link 99621 validate 0 priv 3968302 stepcls 204/0/0/32 cop 0 at 00000000 (asleep) native 0 presents 2145
+5454: irqs: L8=1752 L16=94 L18=47 L19=10 L21=48 L23=3 dspjobs=2413  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+5455: usb bridge: CBW op 0x00 (0 bytes); tag 96080000
+5456: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+...
+5568: usb bridge: SCSI sense key 2 asc 3a ascq 00
+5569: video: frame 435 on the panel (320x240, seq 435)
+5570: usb bridge: scsi timing: 10 commands in 5052 ms; avg ms: to first data 1.9, data 0.5, between commands 502.8
+5571: usb bridge: CBW op 0x00 (0 bytes); tag b8080000
+5572: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+5573: usb bridge: CBW op 0x03 (18 bytes); tag b9080000
+5574: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+5575: usb bridge: SCSI sense key 2 asc 3a ascq 00
+5576: video: frame 450 on the panel (320x240, seq 450)
+5577: video: frame 465 on the panel (320x240, seq 465)
+5578: st pc=22001cb0 cpsr=60000093 traps=2387432 guest=482215522 interp=252 jit=482215270 blocks=9954220/124782/277/0/4 p0=0 thumb=0 exec=378 stop=0 irq=500209 sleep=360517 gt=463980ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=411180c1 l0=08a828cc frgo=1 ata=3765/135 blr=06/01 usb=178916/73569 audio 70979 KB (344 KB lost, gap 56 ms)
+5579: time: handlers 10301 (1772 ms, of it asleep 188 ms, COP 0 ms, caught up 959 ms) jit: step 252 read 7773804 write 1817070 link 99932 validate 0 priv 4116814 stepcls 219/0/0/33 cop 0 at 00000000 (asleep) native 0 presents 2420
+5580: irqs: L8=1700 L16=88 L18=59 L19=10 L21=48 L23=2 dspjobs=2472  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+5581: usb bridge: CBW op 0x00 (0 bytes); tag ba080000
+5582: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+5583: usb bridge: CBW op 0x03 (18 bytes); tag bb080000
+5584: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+...
+5695: usb bridge: CBW op 0x03 (18 bytes); tag d5080000
+5696: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+5697: usb bridge: SCSI sense key 2 asc 3a ascq 00
+5698: video: frame 885 on the panel (320x240, seq 885)
+5699: st pc=080d6e9c cpsr=60000013 traps=2454963 guest=495973702 interp=272 jit=495973430 blocks=10240650/128236/278/0/4 p0=0 thumb=0 exec=379 stop=0 irq=514175 sleep=368833 gt=478119ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=411180c1 l0=0a0585d0 frgo=1 ata=3765/135 blr=06/01 usb=181616/74381 audio 73631 KB (344 KB lost, gap 40 ms)
+5700: time: handlers 9041 (1833 ms, of it asleep 148 ms, COP 0 ms, caught up 965 ms) jit: step 272 read 7988164 write 1866447 link 102776 validate 0 priv 4231936 stepcls 239/0/0/33 cop 0 at 00000000 (asleep) native 0 presents 2806
+5701: irqs: L8=1579 L16=94 L18=93 L19=10 L21=30 dspjobs=3134  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+5702: video: frame 900 on the panel (320x240, seq 900)
+5703: usb bridge: scsi timing: 10 commands in 5114 ms; avg ms: to first data 4.7, data 1.4, between commands 505.3
+5704: usb bridge: CBW op 0x00 (0 bytes); tag d6080000
+5705: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+5706: usb bridge: CBW op 0x03 (18 bytes); tag d7080000
+5707: video: decoder ended after 901 frames
+5708: audio: output rate 44100 Hz
+5709: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+5710: usb bridge: SCSI sense key 2 asc 3a ascq 00
+5711: usb bridge: CBW op 0x00 (0 bytes); tag d8080000
+5712: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+...
+6375: media: the guest re-read iPod_Control/Music/F21/DDBN.mp4 -> /mnt/ipod/iPod_Control/Music/F21/DDBN.mp4
+6376: dsp: AAC frame -> 1024 frames, 2 channel(s), 44100 Hz
+6377: video: decoding /mnt/ipod/iPod_Control/Music/F21/DDBN.mp4 (pid 22185)
+6378: [swscaler @ 0x1fa8d70] No accelerated colorspace conversion found from yuv420p to rgb565le.
+6379: podium-video: /mnt/ipod/iPod_Control/Music/F21/DDBN.mp4: h264 320x240, duration 30528 ms, 30.00 fps, audio 48000 Hz
+6380: audio: output rate 48000 Hz (movie)
+6381: video: frame 1 on the panel (320x240, seq 1)
+6382: st pc=220026a8 cpsr=40000193 traps=2821099 guest=569625173 interp=292 jit=569624881 blocks=11810304/134298/278/0/6 p0=0 thumb=0 exec=400 stop=0 irq=588566 sleep=426145 gt=550004ms pcwatch=0 | s5l8702 vic0=20000000/21af010f vic1=00000000 bl=3 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=411180c1 l0=08a828cc frgo=1 ata=3850/135 blr=06/01 usb=196018/78499 audio 86023 KB (392 KB lost, gap 57 ms)
+6383: time: handlers 12502 (1735 ms, of it asleep 384 ms, COP 0 ms, caught up 469 ms) jit: step 292 read 9136946 write 2117749 link 107644 validate 0 priv 4846914 stepcls 258/0/0/34 cop 0 at 00000000 (asleep) native 0 presents 4086
+6384: irqs: L8=1607 L16=115 L18=39 L19=10 L21=148 L23=2 L29=183 L35=8 dspjobs=3201  vic0 en 21af010f raw 20000000 vic1 en 0000000a raw 00000000
+6385: usb bridge: CBW op 0x00 (0 bytes); tag 64090000
+6386: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+...
+6650: codec: volume 65535/65535 cB
+6651: video: frame 885 on the panel (320x240, seq 885)
+6652: usb bridge: scsi timing: 10 commands in 5083 ms; avg ms: to first data 3.8, data 0.8, between commands 503.7
+6653: usb bridge: CBW op 0x00 (0 bytes); tag 9e090000
+6654: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+6655: usb bridge: CBW op 0x03 (18 bytes); tag 9f090000
+6656: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+6657: usb bridge: SCSI sense key 2 asc 3a ascq 00
+6658: video: frame 900 on the panel (320x240, seq 900)
+6659: video: decoder ended after 901 frames
+6660: audio: output rate 44100 Hz
+6661: st pc=220026a8 cpsr=40000193 traps=2969312 guest=600207275 interp=322 jit=600206953 blocks=12448977/135113/278/0/10 p0=0 thumb=0 exec=408 stop=0 irq=619297 sleep=443114 gt=580016ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=411180c1 l0=0a0585d0 frgo=1 ata=3876/136 blr=06/01 usb=201855/80239 audio 91647 KB (428 KB lost, gap 42 ms)
+6662: time: handlers 11397 (1698 ms, of it asleep 0 ms, COP 0 ms, caught up 1351 ms) jit: step 322 read 9611555 write 2228674 link 108322 validate 0 priv 5098992 stepcls 288/0/0/34 cop 0 at 00000000 (asleep) native 0 presents 4919
+...

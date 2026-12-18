@@ -1,0 +1,50 @@
+Music regression after the movie (Beat Keep Rockin_, F27/LMRR.mp3)
+runner.log line 4161: audio: guest now playing (first non-silent samples)
+emulator.log line 3634: audio: sink pid 11755 on default at 44100 Hz
+aplay: 11755 aplay -q -t raw -f S16_LE -r 44100 -c 2 -B 120000 -D default
+
+== runner.log 4155-4166 ==
+4155: irqs: L8=1980 L16=87 L19=10 L21=40 dspjobs=282  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+4156: usb bridge: CBW op 0x00 (0 bytes); tag 86070000
+4157: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+4158: usb bridge: CBW op 0x03 (18 bytes); tag 87070000
+4159: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+4160: usb bridge: SCSI sense key 2 asc 3a ascq 00
+4161: audio: guest now playing (first non-silent samples)
+4162: usb bridge: CBW op 0x00 (0 bytes); tag 88070000
+4163: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+4164: usb bridge: CBW op 0x03 (18 bytes); tag 89070000
+4165: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+4166: usb bridge: SCSI sense key 2 asc 3a ascq 00
+
+== dspjobs status lines 4169-4423 (MP3 1152-sample jobs) ==
+4169: dspjobs=322
+4184: dspjobs=399
+4197: dspjobs=475
+4210: dspjobs=552
+4224: dspjobs=628
+4237: dspjobs=706
+4252: dspjobs=782
+4265: dspjobs=859
+4278: dspjobs=935
+4287: dspjobs=1011
+4300: dspjobs=1088
+4313: dspjobs=1165
+4327: dspjobs=1242
+4340: dspjobs=1318
+4354: dspjobs=1395
+4367: dspjobs=1471
+4381: dspjobs=1547
+4395: dspjobs=1625
+4408: dspjobs=1701
+4423: dspjobs=1731
+
+== pause of the music player (runner.log 4418-4425) ==
+4418: usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+4419: usb bridge: SCSI sense key 2 asc 3a ascq 00
+4420: audio: guest playback stopped after silence
+4421: st pc=08b3f570 cpsr=20000033 traps=1777078 guest=358489236 interp=200 jit=358489036 blocks=7368050/112248/276/0/4 p0=0 thumb=0 exec=331 stop=0 irq=380016 sleep=270443 gt=348050ms pcwatch=0 | s5l8702 vic0=00000000/21af010f vic1=00000000 bl=3 hold=0 wfi=0 sctlr=1005 ttb=2200c000 dctl=41118161 l0=0a0585d0 frgo=1 ata=3536/135 blr=06/01 usb=155756/66899 audio 50503 KB (220 KB lost, gap 30 ms)
+4422: time: handlers 12174 (1808 ms, of it asleep 883 ms, COP 0 ms, caught up 471 ms) jit: step 200 read 5915097 write 1411621 link 89495 validate 0 priv 3087826 stepcls 174/0/0/26 cop 0 at 00000000 (asleep) native 0 presents 1244
+4423: irqs: L8=1941 L16=85 L18=30 L19=10 L21=78 L23=4 dspjobs=1731  vic0 en 21af010f raw 00000000 vic1 en 0000000a raw 00000000
+4424: usb bridge: CBW op 0x00 (0 bytes); tag d4070000
+4425: usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00

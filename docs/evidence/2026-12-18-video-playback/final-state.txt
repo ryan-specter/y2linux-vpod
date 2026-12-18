@@ -1,0 +1,19 @@
+Final state on Y2 (2026-12-18 05:09Z):
+- /Volumes/IPOD mounted on the Mac: /dev/disk4 96Gi 3.2Gi 93Gi /Volumes/IPOD
+- Import/ and Music/ empty; TV Shows folder removed; no sync-test/ytest/freebuff
+  files (only pre-existing Reprise/Extensions.prev-freebuff from an earlier fix).
+- iTunesDB: 45,365 bytes, mhbd 0x75, sha256
+  c0c477db372fddb4413b768b39c9b48126ceb309899e4a10977dfbafc5432afa,
+  9 tracks (4 existing + 4 Apple-synced + DDBN.mp4), hash58 48f41a2f...; libgpod
+  parses version=117 tracks=9 playlists=2; guest Movies list shows only
+  file_example_MP4_1280_10M (30 Seconds) and TV Shows shows "No TV Shows"
+  (panel-final-movies-list.png, panel-final-tv-shows-empty.png).
+- Processes: 10547 /usr/bin/podium-emulator /dev/fb0; 10876 runner-y2 ...
+  reprise.bin ...; 10875 aplay -q -t raw -f S16_LE -r 44100 -c 2 -B 120000 -D default.
+  No podium-video helper.
+- /data/podium/LOCK removed; /data/podium/keep-awake and
+  /data/podium/flags/manual/keep_awake_usb absent; /data/podium/run/audio.tee absent;
+  /run/podium/usb-cable-sim and /run/podium-usb.disk absent (cable live: the sim
+  file set to 0 keeps the guest's USB down and would unmount /Volumes/IPOD).
+- /mnt/ipod is a read-only loop mount of /dev/mmcblk1p2 offset 16777216, refreshed
+  after the last volume change.
