@@ -119,7 +119,12 @@ build "$root/firmware/poc/iridium-splash.c" "$root/firmware/poc/iridium-splash" 
 build "$root/firmware/poc/iridium-testkeys.c" "$root/firmware/poc/iridium-testkeys"
 build "$root/firmware/poc/iridium-ipsw.c" "$root/firmware/poc/iridium-ipsw"
 build "$root/firmware/poc/iridium-fatmove.c" "$root/firmware/poc/iridium-fatmove"
+build "$root/firmware/poc/iridium-fatlabel.c" "$root/firmware/poc/iridium-fatlabel"
 build "$root/firmware/poc/iridium-panel.c" "$root/firmware/poc/iridium-panel" -lm
+build "$root/firmware/poc/iridium-screenshot.c" "$root/firmware/poc/iridium-screenshot"
+build "$root/firmware/poc/iridium-ctld.c" "$root/firmware/poc/iridium-ctld"
+build "$root/firmware/poc/iridium-y2-settings.c" \
+    "$root/firmware/poc/desktop-overlay/usr/bin/iridium-y2-settings"
 
 # YouTube Music: the 480x360 screen and the helper that performs OAuth,
 # search, playlists and downloads. install-vpod.py ships both, so they are

@@ -1950,7 +1950,9 @@ static void stop_other_players(void)
     usleep(300000);
 }
 
-/* Locate or mount <vPod>/Import for writing the downloaded track. */
+/* Locate or mount <vPod>/Music/YTMusic for writing the downloaded track.
+ * RepriseOS Folder Sync scans /Music without modification, and Rockbox's
+ * database walks the same folder. */
 static int find_import_dir(char *dst, size_t sz)
 {
     const char *over = getenv("IRIDIUM_YT_OUTDIR");
@@ -1970,7 +1972,7 @@ static int find_import_dir(char *dst, size_t sz)
         char check[512];
         snprintf(check, sizeof(check), "%s/iPod_Control", candidates[i]);
         if (access(check, F_OK) == 0) {
-            snprintf(dst, sz, "%s/Import", candidates[i]);
+            snprintf(dst, sz, "%s/Music/YTMusic", candidates[i]);
             mkdir_p(dst);
             return 0;
         }

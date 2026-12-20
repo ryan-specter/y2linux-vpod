@@ -64,6 +64,15 @@ mission -> goal -> ponytail -> ponytail-review -> ponytail-audit -> deep researc
 `ipod-hardware` is always active: every hardware fact lands in
 `hardware/ipod-map.tsv` with its evidence and `tools/hwmap check` passes.
 
+**Product aims.** Every design choice serves `AGENTS.md` section 2b: one
+firmware-agnostic runner; Accurate and Enhanced modes, Enhanced by default for a
+new setup where the firmware, its extensions and its patch set allow it;
+flashable packages with the owner's firmware preinstalled; firmware management
+on the player through Iridium, with osos 2.0.5 always present; the guest owning
+the Y2's USB port unless the cable is charge-only; GUI performance measured on
+the Y2, not the Mac. REA and embedded-systems apply to every task, named in the
+prompt or not.
+
 ### Skills and reference clones
 
 This Mac is dedicated to agentic development: the owner authorises installing

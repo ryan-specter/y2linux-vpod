@@ -284,6 +284,44 @@ static void inputs_drain(void)
     }
 }
 
+/* Both volume buttons together take a screenshot, even while this menu owns
+ * the panel. The helper reads /dev/fb0 and queues the copy into Photos. */
+static int radio_vol_up, radio_vol_down, radio_vol_fired;
+static void radio_screenshot(void)
+{
+    pid_t pid = fork();
+    if (pid == 0) {
+        pid_t g = fork();
+        if (g == 0) {
+            execl("/usr/bin/iridium-screenshot", "iridium-screenshot", (char *)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    }
+    if (pid > 0)
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) { }
+}
+static void radio_vol_event(const struct input_event *ev)
+{
+    if (ev->type != EV_KEY)
+        return;
+    if (ev->code == KEY_VOLUMEUP)
+        radio_vol_up = ev->value != 0;
+    else if (ev->code == KEY_VOLUMEDOWN)
+        radio_vol_down = ev->value != 0;
+    else
+        return;
+    if (ev->value == 0) {
+        if (!radio_vol_up || !radio_vol_down)
+            radio_vol_fired = 0;
+        return;
+    }
+    if (ev->value == 1 && radio_vol_up && radio_vol_down && !radio_vol_fired) {
+        radio_vol_fired = 1;
+        radio_screenshot();
+    }
+}
+
 /* Translate one evdev event into a menu key. The wheel's detents arrive as
  * up/down (and page up/down for a fast turn); buttons act on the press. */
 static enum key translate(const struct input_event *ev)
@@ -354,6 +392,7 @@ static enum key key_wait(int timeout_ms)
                 continue;
             n = read(input_fd[i], ev, sizeof(ev));
             for (ssize_t k = 0; k + (ssize_t)sizeof(*ev) <= n; k += (ssize_t)sizeof(*ev)) {
+                radio_vol_event(&ev[k / (ssize_t)sizeof(*ev)]);
                 enum key key = translate(&ev[k / (ssize_t)sizeof(*ev)]);
                 if (key != K_NONE && now_ms() - menu_opened_ms >= SETTLE_MS)
                     return key;
@@ -470,6 +509,7 @@ static int ctl_run(char *out, size_t size, const char *stdin_text, const char *a
                 continue;
             kn = read(fds[i].fd, ev, sizeof(ev));
             for (ssize_t k = 0; k + (ssize_t)sizeof(*ev) <= kn; k += (ssize_t)sizeof(*ev)) {
+                radio_vol_event(&ev[k / (ssize_t)sizeof(*ev)]);
                 enum key key = translate(&ev[k / (ssize_t)sizeof(*ev)]);
                 if (key == K_BACK && now_ms() - menu_opened_ms >= SETTLE_MS) {
                     cancelled = 1;
@@ -1192,12 +1232,63 @@ static void usb_identity_page(void)
  * connection-type page is the one that owns the roles; each opens the other. */
 static void present_page(void);
 
+/* Quick Menu > USB: the two choices an owner makes about a computer, and
+ * nothing else. Connect now presents the player to the computer on the cable
+ * (after an eject, or a plug-in the port missed); Mode picks who answers it.
+ * Default: the iPod software's own USB, while it keeps running. Alternative:
+ * the iPod stops and Iridium presents the same iPod (serial, iTunesDB and
+ * disk), its disk mounted whatever iTunes' Disk Use says. The port's readouts,
+ * the accessory roles, the model identity and the raw disk exports are for
+ * developers and live in Advanced > Development > USB details. */
 static void usb_page(void)
 {
     int sel = 0;
     for (;;) {
         char out[1024], *f[5] = { "", "", "", "", "" };
-        struct item it[12];
+        struct item it[4];
+        int n = 0;
+
+        out[0] = 0;
+        ctl(out, sizeof(out), NULL, "usb-state", NULL, NULL);
+        fields(out, f, 5);
+        int alt = strcmp(f[2], "linux") == 0;
+
+        add(it, &n, 1, 'c', NULL, "Connect now");
+        add(it, &n, 1, 'm', alt ? "Alternative" : "Default", "Mode");
+        add(it, &n, 1, 'q', NULL, "Done");
+
+        int k = choose("USB", it, n, &sel);
+        if (k < 0 || it[k].tag == 'q')
+            return;
+        if (it[k].tag == 'c') {
+            if (act("Connect now", "Presenting the player to the computer...",
+                    NULL, "usb-connect-now", NULL, NULL))
+                message("Connect now",
+                        "A computer on the cable sees the iPod in a few "
+                        "seconds. Eject it there before unplugging.", 3000);
+        } else if (it[k].tag == 'm') {
+            if (act("USB Mode", "Switching mode...", NULL, "usb-prefer",
+                    alt ? "guest" : "linux", NULL))
+                message(alt ? "Default mode" : "Alternative mode",
+                        alt ? "The iPod keeps running and talks to the "
+                              "computer itself."
+                            : "The iPod stops while a computer is connected; "
+                              "Iridium presents the same iPod and its disk.",
+                        3000);
+        }
+    }
+}
+
+/* Advanced > Development > USB details: what the port is doing (owner,
+ * Apple serial), the accessory role a cable presents (Connection type), the
+ * iPod model the guest is told it is, and the raw disk exports. None of these
+ * is needed to sync; each is a way to test or diagnose a host. */
+static void usb_details_page(void)
+{
+    int sel = 0;
+    for (;;) {
+        char out[1024], *f[5] = { "", "", "", "", "" };
+        struct item it[10];
         int n = 0;
 
         out[0] = 0;
@@ -1205,20 +1296,12 @@ static void usb_page(void)
         fields(out, f, 5);
         const char *port = f[0][0] ? f[0] : "Linux (MTP/SSH)";
         const char *disk = f[1][0] ? f[1] : "off";
-        const char *pref = f[2][0] ? f[2] : "guest";
         const char *ident = f[3][0] ? f[3] : "video";
         const char *serial = f[4][0] ? f[4] : "-";
 
         add(it, &n, 0, 0, port, "USB port");
         add(it, &n, 0, 0, serial, "Apple serial");
-        /* What the port does with a cable is a setting, not a top-level
-         * choice: it lives here with the rest of the port's page. */
         add(it, &n, 1, 'r', NULL, "Connection type");
-        /* Rebuilding the library is one job with one door: Iridium > vPod
-         * Drive > Rebuild music library. A second row here was a second
-         * answer to the same question, and the two drifted apart before. */
-        add(it, &n, 1, 'm', strcmp(pref, "linux") == 0 ? "Linux Disk" : "Native iPod",
-            "On connect, use");
         add(it, &n, 1, 'i', ident, "iPod model");
         if (strcmp(disk, "off") == 0) {
             add(it, &n, 1, 'p', NULL, "Export iPod Sync disk");
@@ -1228,14 +1311,11 @@ static void usb_page(void)
         }
         add(it, &n, 1, 'q', NULL, "Done");
 
-        int k = choose("USB settings", it, n, &sel);
+        int k = choose("USB details", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
             return;
         if (it[k].tag == 'r')
             present_page();
-        else if (it[k].tag == 'm')
-            act("USB Mode", "Switching preference...", NULL, "usb-prefer",
-                strcmp(pref, "linux") == 0 ? "guest" : "linux", NULL);
         else if (it[k].tag == 'i')
             usb_identity_page();
         else if (it[k].tag == 'p')
@@ -1282,6 +1362,15 @@ static void youtube_page(void)
         message("YouTube Music", "The YouTube Music screen closed unexpectedly.", 3500);
 }
 
+/* A setting verb prints on/off (or 1/0): true when on. */
+static int setting_is_on(const char *s)
+{
+    while (*s == ' ' || *s == '\t')
+        s++;
+    return *s == '1' ||
+           ((*s == 'o' || *s == 'O') && (s[1] == 'n' || s[1] == 'N'));
+}
+
 /* The value of one "name<TAB>value" line in a verb's output, or def. The
  * value runs to the end of its line, so the caller copies it with a width. */
 static const char *ctl_field(const char *out, const char *name, const char *def)
@@ -1315,17 +1404,17 @@ static void present_page(void)
     static const struct { const char *id; const char *label; const char *note; } modes[] = {
         { "computer", "Computer",    "disk or sync" },
         { "charge",   "Charger",     "power only" },
-        { "dock",     "iAP dock",    "guest USB 1:1" },
+        { "dock",     "iAP dock",    "iPod USB 1:1" },
         { "serial",   "iAP cable",   "adapted serial" },
         { "audio",    "USB audio",   "sound card" },
     };
     int sel = 0;
 
     for (;;) {
-        char out[256], acc[256], label[32];
+        char out[256], acc[256];
         char *f[3];
         struct item it[12];
-        int n = 0, k, mic_on, fm_on, freq, mic_ok, fm_ok;
+        int n = 0, k, mic_on, fm_on, fm_ok;
         const char *mode, *guest;
         int ipod;
 
@@ -1343,19 +1432,15 @@ static void present_page(void)
         ctl(acc, sizeof(acc), NULL, "acc-state", NULL, NULL);
         mic_on = !strncmp(ctl_field(acc, "mic", "off"), "on", 2);
         fm_on = !strncmp(ctl_field(acc, "fm", "off"), "on", 2);
-        mic_ok = !strncmp(ctl_field(acc, "mic_available", "0"), "1", 1);
         fm_ok = !strncmp(ctl_field(acc, "fm_available", "0"), "1", 1);
-        freq = atoi(ctl_field(acc, "freq", "98500"));
-        snprintf(label, sizeof(label), "%.1f MHz", freq / 1000.0);
 
         for (int i = 0; i < 5; i++)
             add(it, &n, 1, i, !strcmp(modes[i].id, mode) ? "Active" : modes[i].note,
                 "%s", modes[i].label);
-        add(it, &n, 1, 100, mic_on ? "On" : mic_ok ? "Off" : "No mic path",
+        add(it, &n, 1, 100, mic_on ? "On" : "Off",
             "Microphone accessory");
         add(it, &n, 1, 101, fm_on ? "On" : fm_ok ? "Off" : "No tuner",
             "FM radio accessory");
-        add(it, &n, 1, 102, label, "FM frequency");
         add(it, &n, 1, 103, NULL, "Done");
 
         k = choose("USB connection", it, n, &sel);
@@ -1382,23 +1467,11 @@ static void present_page(void)
         } else if (tag == 101) {
             act("FM radio", fm_on ? "Withdrawing the radio..." : "Presenting the radio...",
                 NULL, "acc-fm", fm_on ? "off" : "on", NULL);
-        } else if (tag == 102) {
-            char text[16], khz[16];
-            if (!enter_text("FM frequency (MHz)", text, sizeof(text), 0))
-                continue;
-            int want = (int)(atof(text) * 1000.0 + 0.5);
-            if (want < 87500 || want > 108000) {
-                message("FM frequency", "Enter a station between 87.5 and 108.0 MHz.", 5000);
-                continue;
-            }
-            snprintf(khz, sizeof(khz), "%d", want);
-            if (act("FM radio", "Tuning...", NULL, "acc-fm", "on", khz))
-                message("FM radio", "The radio accessory is on.", 1500);
         }
     }
 }
 
-/* Set when "Stop guest" ran: the Quick Menu closes so the selector that the
+/* Set when "Shut down iPod" ran: the Quick Menu closes so the selector that the
  * emulator opens after it stops is the only owner of the panel. */
 static int menu_leave;
 
@@ -1413,49 +1486,146 @@ static int ask_yes_no(const char *title, const char *yes, const char *no)
     return k >= 0 && it[k].tag == 1;
 }
 
+/* Read the login or make a new password through the same tool the desktop
+ * Settings page uses, and show its output on the panel. */
+static void ssh_details(int rotate)
+{
+    char text[512] = "";
+    FILE *tool = NULL;
+
+    if (access("/usr/bin/podium-ssh", X_OK) != 0) {
+        message("SSH", "The SSH tool is not installed on this player.", 4500);
+        return;
+    }
+    tool = popen(rotate ? "/usr/bin/podium-ssh randomise 2>&1"
+                        : "/usr/bin/podium-ssh menu 2>&1", "r");
+    if (tool) {
+        size_t n = fread(text, 1, sizeof(text) - 1, tool);
+        text[n] = 0;
+        pclose(tool);
+    }
+    if (text[0] == 0)
+        snprintf(text, sizeof(text),
+                 "The SSH tool did not answer. See /data/podium/logs/ssh.log.");
+    message(rotate ? "New SSH password" : "SSH login", text, 8000);
+}
+
 /* Rare and destructive actions: wiring USB as an iPod, the port's other
  * roles, and stopping, restarting or powering off the player itself. Kept off
  * the top page so one wrong step there cannot cut the owner off from Iridium. */
+static int ssh_menu_available(void)
+{
+    return access("/usr/bin/podium-ssh", X_OK) == 0;
+}
+
+/* Choose whether the guest microphone comes from the Y2's internal
+ * microphone or a connected Bluetooth headset. Either setting falls back to
+ * the other source when the preferred one is unavailable. */
+static void mic_source_page(void)
+{
+    int sel = 0;
+    for (;;) {
+        char acc[256] = "";
+        ctl(acc, sizeof(acc), NULL, "acc-state", NULL, NULL);
+        int bt = strcmp(ctl_field(acc, "mic_source", "internal"), "bluetooth") == 0;
+        struct item it[3];
+        int n = 0;
+        add(it, &n, 1, 0, bt ? NULL : "Active", "Internal microphone");
+        add(it, &n, 1, 1, bt ? "Active" : NULL, "Bluetooth microphone");
+        add(it, &n, 1, 2, NULL, "Done");
+        int k = choose("Microphone", it, n, &sel);
+        if (k < 0 || it[k].tag == 2)
+            return;
+        int want_bt = it[k].tag == 1;
+        if (want_bt != bt &&
+            act("Microphone", "Saving microphone choice...", NULL,
+                "mic-source", want_bt ? "bluetooth" : "internal", NULL))
+            message("Microphone", want_bt ?
+                    "Bluetooth microphone chosen. The internal microphone is the fallback." :
+                    "Internal microphone chosen. Bluetooth is the fallback.", 2200);
+    }
+}
+
+/* Developer tools: the microphone source and, when the SSH tool is installed,
+ * the login details and password reset. Kept in one page so Advanced stays a
+ * short list of the actions that can affect the whole player. */
+static void development_page(void)
+{
+    int sel = 0;
+    int ssh_ok = ssh_menu_available();
+    for (;;) {
+        char acc[256] = "";
+        ctl(acc, sizeof(acc), NULL, "acc-state", NULL, NULL);
+        int bt = strcmp(ctl_field(acc, "mic_source", "internal"), "bluetooth") == 0;
+        struct item it[8];
+        int n = 0;
+        add(it, &n, 1, 'm', bt ? "Bluetooth" : "Internal", "Microphone source");
+        add(it, &n, 1, 'u', "Port, roles, model", "USB details");
+        if (ssh_ok) {
+            add(it, &n, 1, 'h', "User, password, address", "SSH login");
+            add(it, &n, 1, 'p', "Make a new password", "New SSH password");
+        }
+        add(it, &n, 1, 'q', NULL, "Done");
+        int k = choose("Development", it, n, &sel);
+        if (k < 0 || it[k].tag == 'q')
+            return;
+        if (it[k].tag == 'm') {
+            mic_source_page();
+        } else if (it[k].tag == 'u') {
+            usb_details_page();
+        } else if (it[k].tag == 'h') {
+            ssh_details(0);
+        } else if (it[k].tag == 'p') {
+            ssh_details(1);
+        }
+    }
+}
+
 static void advanced_page(void)
 {
     int sel = 0;
     for (;;) {
-        struct item it[8];
+        char up[32], enh[32];
+        struct item it[12];
         int n = 0;
-        add(it, &n, 1, 'C', NULL, "Connect to computer");
-        add(it, &n, 1, 'u', NULL, "USB settings");
-        add(it, &n, 1, 'R', "Guest restarts now", "Restart iPod");
-        add(it, &n, 1, 'S', "Back to Iridium", "Stop guest");
-        add(it, &n, 1, 'P', "Whole player", "Power off");
+        ctl(up, sizeof(up), NULL, "upscale", NULL, NULL);
+        ctl(enh, sizeof(enh), NULL, "enhance", NULL, NULL);
+        int up_on = setting_is_on(up), enh_on = setting_is_on(enh);
+        add(it, &n, 1, 'd', "Microphone, USB, SSH", "Development");
+        add(it, &n, 1, 'R', "iPod restarts now", "Restart iPod");
+        add(it, &n, 1, 'S', "Back to Iridium", "Shut down iPod");
+        add(it, &n, 1, 'P', "Y2", "Power Off Y2");
+        add(it, &n, 1, 'U', up_on ? "On" : "Off", "Upscaling");
+        add(it, &n, 1, 'E', enh_on ? "On" : "Off", "Image enhancement");
         add(it, &n, 1, 'q', NULL, "Done");
         int k = choose("Advanced", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
             return;
-        if (it[k].tag == 'C') {
-            if (act("Connect to computer", "Making the player appear as an iPod...",
-                    NULL, "connect-computer", NULL, NULL))
-                message("Connect to computer",
-                        "Plug the cable in now. The computer sees an iPod and "
-                        "the player shows Do not disconnect; eject it before "
-                        "unplugging.", 4000);
-        } else if (it[k].tag == 'u') {
-            usb_page();
+        if (it[k].tag == 'd') {
+            development_page();
         } else if (it[k].tag == 'R') {
             if (ask_yes_no("Restart iPod", "Restart", "Cancel") &&
                 act("Restart iPod", "Restarting the iPod...", NULL,
                     "guest-restart", NULL, NULL))
                 message("Restart iPod", "The iPod is restarting.", 1200);
         } else if (it[k].tag == 'S') {
-            if (ask_yes_no("Stop guest", "Stop guest", "Cancel") &&
-                act("Stop guest", "Stopping the iPod...", NULL,
+            if (ask_yes_no("Shut down iPod", "Shut down", "Cancel") &&
+                act("Shut down iPod", "Shutting down the iPod...", NULL,
                     "guest-stop", NULL, NULL)) {
                 menu_leave = 1;
                 return;
             }
         } else if (it[k].tag == 'P') {
-            if (ask_yes_no("Power off", "Power off", "Cancel"))
-                act("Power off", "Powering off...", NULL,
+            if (ask_yes_no("Power Off Y2", "Power Off Y2", "Cancel"))
+                act("Power Off Y2", "Powering off the Y2...", NULL,
                     "system-poweroff", NULL, NULL);
+        } else if (it[k].tag == 'U') {
+            act("Upscaling", up_on ? "Turning upscaling off..." : "Turning upscaling on...",
+                NULL, "upscale", up_on ? "off" : "on", NULL);
+        } else if (it[k].tag == 'E') {
+            act("Image enhancement",
+                enh_on ? "Turning enhancement off..." : "Turning enhancement on...",
+                NULL, "enhance", enh_on ? "off" : "on", NULL);
         }
     }
 }
@@ -1490,8 +1660,15 @@ static void top_page(void)
          * other roles and the disk exports live behind "USB settings", which
          * is the single page about the port (2026-12-06: three rows here -
          * USB roles, Connect to computer, USB & Sync - were three doors into
-         * the same subject, and the owner could not tell which one to use). */
-        add(it, &n, 1, 'x', "USB, stop, restart", "Advanced");
+         * the same subject, and the owner could not tell which one to use).
+         * 2026-12-20: the owner asked for that one page at the top, named
+         * USB, showing the mode it is in; Advanced keeps the rest. */
+        char usb[1024], *uf[5] = { "", "", "", "", "" };
+        usb[0] = 0;
+        ctl(usb, sizeof(usb), NULL, "usb-state", NULL, NULL);
+        fields(usb, uf, 5);
+        add(it, &n, 1, 'U', strcmp(uf[2], "linux") == 0 ? "Alternative" : "Default", "USB");
+        add(it, &n, 1, 'x', "Stop, restart, display", "Advanced");
         add(it, &n, 1, 'b', NULL, "Bluetooth");
         add(it, &n, 1, 'w', NULL, "Wi-Fi");
         add(it, &n, 1, 's', NULL, "Wireless audio");
@@ -1514,6 +1691,8 @@ static void top_page(void)
                                 "iPod menus; this menu hands the radio over to it.",
                         2500);
         }
+        if (it[k].tag == 'U')
+            usb_page();
         if (it[k].tag == 'x') {
             advanced_page();
             if (menu_leave)

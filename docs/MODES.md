@@ -255,7 +255,7 @@ The iPod software has no radios, so these are Linux functions with a Linux
 menu, `podium-radio`, drawn on the panel over the guest while the guest keeps
 running (music goes on playing). It opens:
 
-- from any screen of either system: hold **Left and Right** together;
+- from any screen of either system: press **Menu and Select** together;
 - from Rockbox: Plugins ▸ Applications ▸ `wireless`, `bluetooth` or `wi-fi`;
 - from the iPod software: a Settings row is planned (see RUNTIME-HAL.md §4.1;
   the row-select hook still needs tracing on the device).
@@ -270,21 +270,28 @@ the front end as frame-stream event 4, and the front end starts the menu,
 stops drawing guest frames and forwarding keys, and redraws the guest when
 the menu closes.
 
-The host overlay is subordinate to the guest's hold switch. A padlock on the
-firmware's screen means the Quick Menu chord, the Menu-hold exit and a menu
-request from an injected hook are all refused; button events still reach the
-guest unchanged, so retailOS, Rockbox and their forks keep their own hold
-behavior (including any controls a Rockbox setting deliberately leaves
-enabled). The chord state is cleared while held, so unlocking with a finger
-still on the wheel cannot complete a gesture started in a pocket.
+The host overlay is subordinate to the guest's hold switch. While the
+firmware's hold switch is on, the front end drops every other guest key and
+wheel input, lit or dark, and refuses the Quick Menu chord (Menu + Select),
+the upscale chord (Left + Right + Play/Pause) and a menu request from an
+injected hook. Power still toggles hold, and the volume screenshot chord
+still works. The chord state is cleared while held, so unlocking with a
+finger still on the wheel cannot complete a gesture started in a pocket.
+Outside the chords, button presses and holds, Menu included, go to the guest;
+the host does not take a held Menu to return to the selector. The Quick
+Menu's **Advanced > Shut down iPod** row stops the guest and returns to the
+selector, and Menu + Select opens the Quick Menu on the boot, restart, stopped
+and error screens as well. While no running guest owns the panel, a Power
+press that would turn hold on is ignored, so a lock pressed while the guest
+boots cannot trap the boot screen.
 
 **A paired audio device's keys are not the player's.** BlueZ publishes an
 AVRCP node for a connected speaker or headset, and it carries that device's
 media keys - including Back, which an iPod reads as Menu. The front ends open
 the player's controls once, at start, and used to take *every* evdev node: a
-Soundbox connecting its audio mid-song sent a Back, the front end read it as
-the Menu hold that leaves a guest, and the vPod dropped to the selector; the
-same node's Power could flick the hold switch and leave the wheel inert. Both
+Soundbox connecting its audio mid-song sent a Back, which the front end could
+read as a host Menu gesture; the same node's Power could flick the hold
+switch and leave the wheel inert. Both
 `podium-emulator` and `podium-conduit` now skip a node on the Bluetooth bus
 (or one named `(AVRCP)`, for a stack that reports it on a virtual bus) and log
 that they did, so the speaker's buttons never reach the iPod

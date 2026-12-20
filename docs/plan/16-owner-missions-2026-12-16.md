@@ -84,7 +84,7 @@ Reference projects may be named here only (Rule 1). Cloned trees are in
 
 | ID | Mission | State after this pass | Gate / evidence |
 |---|---|---|---|
-| **M1** | **Upscaling toggle.** Prev + Next + Play/Pause toggles live between upscaled 480x360 and native 320x240 (centred 1:1 with black borders); setting persists in `/data/iridium/upscale`; CPU and GPU presenters both honour it; Quick Menu chord still opens on Left+Right. | Implemented in the working tree. Host chord test passes; Control Center Dev/Debug tab renders headlessly. Not deployed, not tested on the player. | On-player test with the chord, camera frame of both modes, `/run/podium/panel-state` shows `upscale=0/1`, paired real-Classic frame. |
+| **M1** | **Upscaling toggle.** Prev + Next + Play/Pause toggles live between upscaled 480x360 and native 320x240 (centred 1:1 with black borders); setting persists in `/data/iridium/upscale`; CPU and GPU presenters both honour it; Quick Menu opens on Menu+Select. | Implemented in the working tree. Host chord test passes; Control Center Dev/Debug tab renders headlessly. Not deployed, not tested on the player. | On-player test with the chord, camera frame of both modes, `/run/podium/panel-state` shows `upscale=0/1`, paired real-Classic frame. |
 | **M2** | **Sharp 240p look and A/B performance.** Replace or complement bilinear smoothing with a presentation that resembles the Classic's sharp, non-antialiased 240p dot grid on the 360p panel (nearest/integer-style scaling or dot-grid shader); measure CPU, latency, present rate and temperature with upscaling on and off on the Y2. | Open. Current upscaled default is bilinear 1.5x; off mode is native 1:1. | Paired panel+camera captures at both settings, `present: avg_latency_us/avg_cpu_us` and temperature samples, Classic comparison. |
 | **M3** | **Advanced Settings > Dev/Debug and default-off debug profile.** Dev/Debug tab exposes performance enhancements (starting with upscaling) live via `iridium-ctld`; add SSH/debug-access and other verified switches; confirm a fresh flash has SSH/debug off until enabled. | Dev/Debug tab and `upscale on|off` verb implemented in repo. SSH toggle not yet added; `ssh_no` default already exists in the flash package. | Headless render, on-device click-through, fresh-image `podium-flags status` shows `ssh_no`, camera proof. |
 | **M4** | **Realtime guest/runner and power.** Treat the guest/runner as an RTOS-like realtime workload: verify scheduling priority and affinity, cut idle burn (~one core, warm player), remove avoidable timers/wakeups, and make debug tools opt-in. | Open. | `ps`/`chrt`/scheduler trace, idle CPU and temperature before/after, no audio underruns, regression rows. |
@@ -97,7 +97,7 @@ Reference projects may be named here only (Rule 1). Cloned trees are in
 ## Order of attack
 
 1. Verify M1 on the player with the chord and camera/panel evidence; fix any
-   interaction between the new 220 ms Left+Right hold and existing input.
+   interaction between the chords and existing input.
 2. Start M2 measurement on the same run (upscaling on vs off) so M1 doubles as
    the performance A/B baseline.
 3. Land M3's remaining toggles and audit the default profile/M4 realtime

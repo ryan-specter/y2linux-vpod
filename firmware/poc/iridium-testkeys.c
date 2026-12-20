@@ -10,7 +10,7 @@
  *
  * Usage: iridium-testkeys [FIFO]     (default /run/iridium/keys)
  * Then write words to the FIFO, separated by spaces or new lines:
- *   up down pageup pagedown enter menu left right play power
+ *   up down pageup pagedown enter menu left right play power volup voldown
  *   NAME*N          press it N times (e.g. down*3)
  *   hold:NAME:MS    hold it for MS milliseconds (e.g. hold:menu:2500)
  *   down:NAME       press and keep it down (pair with up:NAME)
@@ -40,7 +40,7 @@ static const struct { const char *name; int code; } KEYS[] = {
     { "up", KEY_UP }, { "down", KEY_DOWN }, { "pageup", KEY_PAGEUP },
     { "pagedown", KEY_PAGEDOWN }, { "enter", KEY_ENTER }, { "menu", KEY_BACK },
     { "left", KEY_LEFT }, { "right", KEY_RIGHT }, { "play", KEY_PLAYPAUSE },
-    { "power", KEY_POWER },
+    { "power", KEY_POWER }, { "volup", KEY_VOLUMEUP }, { "voldown", KEY_VOLUMEDOWN },
 };
 #define N_KEYS (int)(sizeof KEYS / sizeof KEYS[0])
 

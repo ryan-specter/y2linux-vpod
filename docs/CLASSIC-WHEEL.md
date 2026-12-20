@@ -50,12 +50,18 @@ into two levels (`0x081ed7a4: lsl r4, r1, #1`), so one detent jumped 16 levels.
 four packets of two counts, 4 ms apart, inside one touch. A two-count packet
 moves the volume 4 levels, close to the finger's own feed. The first movement
 is a four-count settle packet inside the 6-count dead zone, so the OS discards
-it and the detent's own eight counts all count. List and Cover Flow screens
-still move one item: the wheel-detent hook keeps the remainder and moves one
-item per `WHEEL_UNITS` counts. `test-s5l8702` models this and reports `2 counts`
-per packet and `4 levels` per volume step. The defaults are `WHEEL_PACKET=2`,
-`WHEEL_SETTLE=4`, `WHEEL_UNITS=8`; Rockbox overrides them (4 units, one packet,
-no settle) because its driver reads one count per detent.
+it and the detent's own eight counts all count. `test-s5l8702` models this and
+reports `2 counts` per packet and `4 levels` per volume step. The defaults are
+`WHEEL_PACKET=2`, `WHEEL_SETTLE=4`, `WHEEL_UNITS=8`; Rockbox overrides them
+(4 units, one packet, no settle) because its driver reads one count per detent.
+
+**Changed on 2026-12-18:** the `wheel-detent` HLE override is gone. The stock
+OS `WheelAccumulator` (`0x081b0d4c`) now runs natively, so fast wheel events
+raise its multiplier on its own 350 ms interval up to the screen's maximum
+(lists use 32). On long lists its returned move count reaches QuickScroll's
+gate (`0x0827d958`: `abs(moves) >= 16` and `IsFastTurn`) and the alphabet
+letters appear, as on a real Classic. The old hook capped moves at one per
+call, so the list never accelerated and QuickScroll could never arm.
 
 `SetVolume` is `0x08155d00` (level in r1, capped at 168 when the limit applies,
 stored at `[this+0x58]`, sent to the output setter `0x081a66c0`).
@@ -70,8 +76,8 @@ ring must set the touch flag without a click. The acceptance is not "feels
 right": it is the same unit count as a recorded sweep on a real Classic
 (`docs/plan/09-device-map.md` §5, `docs/plan/13-delivery.md` §7).
 
-**Open:** the player still has to confirm the volume direction on a view with a
-track and the Spore character on a build with the game. The wheel-direction
+**Open:** a live list scroll on the player still has to confirm that one pad
+change moves one row at every speed. The wheel-direction
 test now proves the four zones and the menu row on the player; it prints SKIP
 for the volume when the view has no track.
 
@@ -127,6 +133,18 @@ unchanged and scales it to the guest's 96-count ring (raw 22, 73, 0 and 48).
 asserts those guest values, the menu row, and the volume when a track is
 present. If a game reads the wrong side, this offset is the thing to check
 first.
+
+## Packet cadence on the Y2 (2026-12-19)
+
+The pad path sends **one `@` packet per physical position change**. Earlier
+front ends kept a target and sent one packet every 4 ms until the finger's
+position caught up; a single pad crossing therefore became a burst of packets
+whose timing the stock wheel decoder read as a fast turn, and its acceleration
+stepped across several list rows. The front end now sends the current target
+immediately on each changed poll, keeps a stationary touch alive with a 100 ms
+refresh, and has no catch-up queue. Touch-down sends `&` and one `@`; lift sends
+`&` without a touch. `test-emulator-hal` checks that a large pad jump produces
+exactly one `@` and that the next poll sends nothing.
 
 The `clicker-route` HLE hook at file offset `0x51594` reports the guest's own
 routing when a firmware calls it; bare firmware still gets the host route. The

@@ -1,6 +1,6 @@
 /*
  * iridium-y2-settings - desktop Y2 Control Center for Audio, Bluetooth, Wi-Fi,
- * Brightness, Rockbox USB fork selection, VNC mode, and Music Library sync.
+ * USB, Rockbox fork selection, VNC mode, Music Library sync and Dev switches.
  *
  * Runs unprivileged in LXDE/X11 over iridium-x11.h (zero GTK/Python deps) and
  * sends allowlisted requests to root iridium-ctld via /usr/bin/iridium-ctl
@@ -42,8 +42,8 @@ enum {
     ACT_WL_SCAN, ACT_WL_STOP, ACT_WL_START,
     ACT_BT_PWR, ACT_BT_SCAN, ACT_BT_CONN, ACT_BT_DISC, ACT_BT_FORGET,
     ACT_WIFI_PWR, ACT_WIFI_SCAN, ACT_WIFI_CONN, ACT_WIFI_BOX,
-    ACT_BRI_DN, ACT_BRI_UP, ACT_USB_MTP, ACT_USB_IPOD, ACT_USB_DISK,
-    ACT_RB_SELECT, ACT_LIB_SYNC, ACT_VNC_MODE, ACT_UPSCALE
+    ACT_USB_MTP, ACT_USB_IPOD, ACT_USB_DISK,
+    ACT_RB_SELECT, ACT_LIB_SYNC, ACT_VNC_MODE, ACT_UPSCALE, ACT_GPU, ACT_RAM
 };
 
 static struct {
@@ -58,7 +58,7 @@ static struct {
     char rb_active[64];
     char usb_mode[24];
     char vnc_mode[24];
-    int upscale;
+    int upscale, gpu, ram;
     char status_msg[160];
 
     struct bt_entry bts[MAX_LIST];
@@ -149,6 +149,8 @@ static void refresh_status(void)
             else if (!strcmp(f[0], "usb_mode")) snprintf(st.usb_mode, sizeof(st.usb_mode), "%.23s", f[1]);
             else if (!strcmp(f[0], "vnc_mode")) snprintf(st.vnc_mode, sizeof(st.vnc_mode), "%.23s", f[1]);
             else if (!strcmp(f[0], "upscale")) st.upscale = atoi(f[1]) ? 1 : 0;
+            else if (!strcmp(f[0], "gpu")) st.gpu = atoi(f[1]) ? 1 : 0;
+            else if (!strcmp(f[0], "ram")) st.ram = atoi(f[1]) ? 1 : 0;
         }
         p = nl;
     }
@@ -353,16 +355,8 @@ static void render_ui(struct ix_app *a)
         /* Y2 & USB tab */
         cy = 46;
         ix_box(a, 12, cy, a->w - 24, 44, IX_CARD, IX_BORDER);
-        int bmax = st.bri_max > 0 ? st.bri_max : 255;
-        int bpct = (st.bri * 100) / bmax;
-        char bl[48];
-        snprintf(bl, sizeof(bl), "Brightness: %d%% (%d/%d)", bpct, st.bri, bmax);
-        ix_text(a, &UI_SMALL, 24, cy + 18, bl, IX_TEXT, 220);
-        ix_fill(a, 24, cy + 28, 220, 8, IX_BTN);
-        ix_fill(a, 24, cy + 28, (bpct * 220) / 100, 8, IX_ACCENT);
-        struct ix_rect bdn = { 290, cy + 8, 58, 28 }, bup = { 354, cy + 8, 58, 28 };
-        ix_btn(a, bdn, "-10%", 0, 0); add_act(bdn.x, bdn.y, bdn.w, bdn.h, ACT_BRI_DN, 0);
-        ix_btn(a, bup, "+10%", 0, 0); add_act(bup.x, bup.y, bup.w, bup.h, ACT_BRI_UP, 0);
+        ix_text(a, &UI_SMALL, 24, cy + 18, "Brightness is set in your vPod.", IX_TEXT, a->w - 48);
+        ix_text(a, &UI_SMALL, 24, cy + 36, "The host follows the guest's backlight level.", IX_DIM, a->w - 48);
 
         cy += 50;
         ix_box(a, 12, cy, a->w - 24, 54, IX_CARD, IX_BORDER);
@@ -373,7 +367,7 @@ static void render_ui(struct ix_app *a)
         // owns it, and ipod/disk for Linux's exported disk.
         const char *um_lbl = !strcmp(st.usb_mode, "ipod") ? "iPod Sync"
                            : !strcmp(st.usb_mode, "disk") ? "USB Disk"
-                           : !strcmp(st.usb_mode, "guest") ? "iPod (guest USB)"
+                           : !strcmp(st.usb_mode, "guest") ? "iPod (USB)"
                            : !strcmp(st.usb_mode, "none") ? "USB network only"
                            : "MTP";
         char uml[64];
@@ -405,7 +399,7 @@ static void render_ui(struct ix_app *a)
         ix_btn(a, bsy, "Sync Music Library", 1, 0); add_act(bsy.x, bsy.y, bsy.w, bsy.h, ACT_LIB_SYNC, 0);
         ix_btn(a, bvnc, vl, 0, !strcmp(st.vnc_mode, "remote")); add_act(bvnc.x, bvnc.y, bvnc.w, bvnc.h, ACT_VNC_MODE, 0);
     } else if (st.tab == TAB_DEV) {
-        /* Dev / Debug: performance switches that apply live. */
+        /* Dev / Debug: performance switches; upscale is live, GPU/RAM apply at restart. */
         ix_box(a, 12, cy, a->w - 24, 100, IX_CARD, IX_BORDER);
         char ul[96];
         snprintf(ul, sizeof(ul), "Upscaling: %s",
@@ -418,9 +412,20 @@ static void render_ui(struct ix_app *a)
         ix_text(a, &UI_SMALL, 24, cy + 82, "Shortcut: Prev + Next + Play/Pause", IX_DIM, a->w - 48);
 
         cy += 108;
-        ix_box(a, 12, cy, a->w - 24, 62, IX_CARD, IX_BORDER);
-        ix_text(a, &UI_SMALL, 24, cy + 22, "Default profile: SSH and debug access are off", IX_TEXT, a->w - 48);
-        ix_text(a, &UI_SMALL, 24, cy + 42, "until enabled for development.", IX_DIM, a->w - 48);
+        ix_box(a, 12, cy, a->w - 24, 108, IX_CARD, IX_BORDER);
+        char gl[64], rl[64];
+        snprintf(gl, sizeof(gl), "GPU presenter: %s", st.gpu ? "On" : "Off (CPU scaler)");
+        ix_text(a, &UI_SMALL, 24, cy + 22, gl, IX_TEXT, a->w - 150);
+        struct ix_rect gt = { 306, cy + 8, 110, 28 };
+        ix_btn(a, gt, st.gpu ? "Turn Off" : "Turn On", 0, st.gpu);
+        add_act(gt.x, gt.y, gt.w, gt.h, ACT_GPU, 0);
+        ix_text(a, &UI_SMALL, 24, cy + 44, "Applies after the player restarts.", IX_DIM, a->w - 48);
+        snprintf(rl, sizeof(rl), "Extra Classic RAM: %s", st.ram ? "On (96 MB)" : "Off (64 MB)");
+        ix_text(a, &UI_SMALL, 24, cy + 72, rl, IX_TEXT, a->w - 150);
+        struct ix_rect rt = { 306, cy + 58, 110, 28 };
+        ix_btn(a, rt, st.ram ? "Turn Off" : "Turn On", 0, st.ram);
+        add_act(rt.x, rt.y, rt.w, rt.h, ACT_RAM, 0);
+        ix_text(a, &UI_SMALL, 24, cy + 94, "Applies when the guest next starts.", IX_DIM, a->w - 48);
     }
 
     /* Footer status line */
@@ -518,13 +523,16 @@ static void handle_click(struct ix_app *a, int x, int y)
             int rc = run_ctl(out, sizeof(out), "wifi", "join", st.wifis[idx].ssid, st.wifi_pass, NULL);
             refresh_status();
             snprintf(st.status_msg, sizeof(st.status_msg), rc == 0 ? "Connected to Wi-Fi" : "Could not join network");
-        } else if (k == ACT_BRI_DN || k == ACT_BRI_UP) {
-            int step = (st.bri_max > 0 ? st.bri_max : 255) / 10;
-            if (step < 5) step = 5;
-            char arg[16];
-            snprintf(arg, sizeof(arg), "%c%d", k == ACT_BRI_UP ? '+' : '-', step);
-            run_ctl(out, sizeof(out), "brightness", arg, NULL, NULL, NULL);
+        } else if (k == ACT_GPU || k == ACT_RAM) {
+            const char *cmd = k == ACT_GPU ? "gpu" : "ram";
+            int on = k == ACT_GPU ? st.gpu : st.ram;
+            int rc = run_ctl(out, sizeof(out), cmd, on ? "off" : "on", NULL, NULL, NULL);
             refresh_status();
+            snprintf(st.status_msg, sizeof(st.status_msg), "%s %s - applies after restart",
+                     k == ACT_GPU ? "GPU presenter" : "Extra RAM",
+                     on ? "off" : "on");
+            if (rc != 0)
+                snprintf(st.status_msg, sizeof(st.status_msg), "Could not save the setting");
         } else if (k == ACT_USB_MTP || k == ACT_USB_IPOD || k == ACT_USB_DISK) {
             const char *m = k == ACT_USB_IPOD ? "ipod" : k == ACT_USB_DISK ? "disk" : "mtp";
             snprintf(st.status_msg, sizeof(st.status_msg), "Switching USB mode to %s...", m);

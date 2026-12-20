@@ -42,6 +42,14 @@ PODIUM_LIBRARY_BIN="$tmp/podium-library" \
     sh "$here/../iridium-library" sync || fail "the service sync failed"
 
 [ -s "$tmp/mnt/iPod_Control/iTunes/iTunesDB" ] || fail "no iTunesDB was written"
+# RepriseOS Folder Sync rejects an mhbd header shorter than 0x6c.
+python3 - "$tmp/mnt/iPod_Control/iTunes/iTunesDB" <<'PY'
+import struct, sys
+b = open(sys.argv[1], "rb").read()
+assert b[:4] == b"mhbd" and struct.unpack_from("<I", b, 4)[0] >= 0x6c, "mhbd header too short"
+assert struct.unpack_from("<I", b, 8)[0] == len(b), "mhbd total size wrong"
+assert b[0x58:0x6c] == b"\0" * 20, "builder DB must be unsigned"
+PY
 [ -f "$tmp/sync.stamp" ] || fail "the database write did not advance the snapshot marker"
 [ "$(wc -l < "$tmp/manifest" | tr -d ' ')" = 2 ] || fail "the manifest is not two lines"
 [ -n "$(find "$tmp/views/Synced from iTunes" -type l 2>/dev/null | head -n 1)" ] \

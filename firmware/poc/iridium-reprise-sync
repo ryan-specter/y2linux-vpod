@@ -35,6 +35,7 @@ if pidof runner-y2 >/dev/null 2>&1 || pidof podium-emulator >/dev/null 2>&1; the
     echo "skip: the Classic guest is running"
     exit 0
 fi
+printf '@progress 0 Checking RepriseOS extensions\n'
 MNT=$(mktemp -d /tmp/reprise-sync.XXXXXX) || exit 1
 "$VPOD" mount "$MNT" rw >/dev/null 2>&1 || { echo "error: the vPod volume is busy" >&2; exit 1; }
 R="$MNT/Reprise/Extensions"
@@ -54,17 +55,22 @@ done
 [ "$n" -gt 0 ] || { echo "error: the seed has no .rvx files" >&2; exit 1; }
 [ -e "$R/$EXCLUDE" ] && need=1
 if [ "$need" -eq 0 ]; then
+    printf '@progress 100 Extensions already up to date\n'
     echo "ok: $n seeded extensions match the volume"
     exit 0
 fi
 
+printf '@progress 35 Copying RepriseOS extensions\n'
 STAGE="$R.new"
 rm -rf "$STAGE"
 mkdir -p "$STAGE" || { echo "error: cannot write to the guest volume" >&2; exit 1; }
+i=0
 for f in "$SEED"/*.rvx; do
     [ -e "$f" ] || continue
     b=$(basename "$f")
     [ "$b" = "$EXCLUDE" ] && continue
+    i=$((i + 1))
+    printf '@progress %s Copying RepriseOS extensions\n' "$((35 + i * 35 / n))"
     cp "$f" "$STAGE/" || { echo "error: cannot copy $b" >&2; exit 1; }
     cmp -s "$f" "$STAGE/$b" || { echo "error: $b did not copy" >&2; exit 1; }
 done
@@ -77,6 +83,7 @@ for f in "$R"/*.rvx; do
     [ "$b" = "$EXCLUDE" ] && continue
     [ -e "$STAGE/$b" ] || cp "$f" "$STAGE/$b" || { echo "error: cannot keep $b" >&2; exit 1; }
 done
+printf '@progress 75 Switching to the new extension set\n'
 rm -rf "$MNT/Reprise/Extensions.old"
 mv "$R" "$MNT/Reprise/Extensions.old" || { echo "error: cannot move the old set" >&2; exit 1; }
 mv "$STAGE" "$R" || { echo "error: cannot switch to the new set" >&2; exit 1; }
@@ -94,4 +101,5 @@ if [ -d "$D" ]; then
     printf '%s\n%s\n' "$n extensions installed" "Start the Classic guest" > "$D/result.txt"
 fi
 sync
+printf '@progress 100 RepriseOS extensions installed\n'
 echo "updated: $n seeded extensions installed"

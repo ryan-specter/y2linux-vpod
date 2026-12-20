@@ -34,25 +34,9 @@ int mach_mem_write(uint32_t addr, int size, uint32_t val) {
     return 0;
 }
 
-/* The wheel model's counts per detent, as the 6G machine reports them. */
-uint32_t s5l8702_wheel_detent_counts(void) { return 8u; }
-
 /* This host test runs with no machine selected; only an explicit hook name
  * installs one, as the unset-HLE cases below check. */
 int s5l8702_enabled(void) { return 0; }
-
-/* Run the installed wheel-detent hook once: one delta into one object, the
- * item count it returns. The trap address is the one hle_patch planted. */
-static int32_t step(uint32_t trap, int32_t delta) {
-    struct arm_cpu c;
-    memset(&c, 0, sizeof c);
-    c.r[0] = OBJ_BASE;
-    c.r[1] = (uint32_t)delta;
-    c.r[14] = 0x08001234u;
-    assert(hle_run(trap, &c) == 1);
-    assert(c.r[15] == 0x08001234u);                 /* back to the caller */
-    return (int32_t)c.r[0];
-}
 
 /* hle_copy reads guest memory through this, but this test never runs a hook. */
 uint8_t *mach_ram_ptr(uint32_t addr, uint32_t len) {
@@ -111,38 +95,13 @@ int main(void) {
     assert(g_image[0x07cb94u / 4] == memmove0);       /* unnamed: untouched */
     assert(g_installs == 1);
 
-    /* The Classic scroll step: a slow detent (8 counts) is one item whatever
-     * the screen's own step and acceleration were; a split detent carries its
-     * remainder; a fast detent adds the curve; a reversal and a pause are
-     * slow again. */
+    /* The Classic scroll step is left to the stock guest WheelAccumulator,
+     * which accelerates and arms QuickScroll's alphabet; the old wheel-detent
+     * name must not install anything or patch the function. */
     prologue(0x1bbce4u, 0xe92d41f0u, 0xe1a06002u, 0xe1a05001u);
     setenv("HLE", "wheel-detent", 1);
-    assert(hle_patch(g_image, IMAGE_WORDS) == 1);
-    assert(g_image[0x1bbce4u / 4] == 0xe51ff004u);
-    uint32_t trap = g_image[0x1bbce4u / 4 + 1];
-    g_obj[3] = 8;                                   /* the OS had doubled its factor three times */
-    g_obj[6] = 3;                                   /* a Cover Flow-like 3 counts per item */
-    usleep(150000);
-    assert(step(trap, 8) == 1);                     /* a slow detent: one item */
-    assert(g_obj[3] == 1 && g_obj[4] == 8 && g_obj[5] == 0);
-    /* The screen takes one item per call. A merged two-detent delta returns
-     * one now and one on the next delta-0 call, so the second detent is not
-     * lost. A spin leaves extra items pending for the same drain. */
-    assert(step(trap, 16) == 1);
-    assert(step(trap, 0) == 1);
-    assert(step(trap, 0) == 0);
-    assert(step(trap, 8) == 1);
-    assert(step(trap, 8) == 1);
-    assert(step(trap, 8) == 1);
-    assert(step(trap, 8) == 1);                     /* the fourth fast detent starts a tail */
-    assert(step(trap, 0) == 1);
-    g_obj[5] = 0;
-    usleep(150000);
-    assert(step(trap, 5) == 0 && g_obj[5] == 5);    /* half a detent waits */
-    assert(step(trap, 3) == 1 && g_obj[5] == 0);    /* and the rest completes it */
-    usleep(150000);
-    assert(step(trap, -8) == -1);                   /* a reversal is one item */
-    assert(step(trap, 0) == 0);
+    assert(hle_patch(g_image, IMAGE_WORDS) == 0);
+    assert(g_image[0x1bbce4u / 4] == 0xe92d41f0u);
 
     /* The Classic output stage: SetVolume sends channel 0 (the listener's
      * level after the limit) and then channel 1 (the fade stage, 256). Only
@@ -175,6 +134,6 @@ int main(void) {
     assert(c.r[15] == 0x08001234u);
     assert(g_clicker_route == CLICKER_BOTH);
 
-    puts("test-hle-default: PASS (one item per call, merged detents drain, reversal, volume channel 0 only)");
+    puts("test-hle-default: PASS (wheel left native, volume channel 0 only)");
     return 0;
 }

@@ -247,16 +247,15 @@ static void source_path(int kind, char *out, size_t len) {
         return;
     }
     /* The radio menu records the ALSA capture the kernel exposes for the
-     * MT6627. A player with no such file falls back to fm.pcm, which a test
-     * or a demo can fill. */
-    if (kind == ACC_FM) {
-        snprintf(path, sizeof path, "%s/fm-device", acc_dir());
-        if (read_text(path, device, sizeof device) > 0) {
-            device[strcspn(device, "\r\n")] = 0;
-            if (device[0]) {
-                snprintf(out, len, "%s", device);
-                return;
-            }
+     * MT6627 or the MT6323 microphone. A player with no such file falls back
+     * to fm.pcm/mic.pcm, which a test or a demo can fill. */
+    snprintf(path, sizeof path, "%s/%s-device", acc_dir(),
+             kind == ACC_FM ? "fm" : "mic");
+    if (read_text(path, device, sizeof device) > 0) {
+        device[strcspn(device, "\r\n")] = 0;
+        if (device[0]) {
+            snprintf(out, len, "%s", device);
+            return;
         }
     }
     snprintf(out, len, "%s/%s.pcm", acc_dir(), kind == ACC_FM ? "fm" : "mic");

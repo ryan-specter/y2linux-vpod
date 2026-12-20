@@ -79,9 +79,9 @@ tools/e2e-guest.sh --no-restart --keys "MeeqB"        # the guest already up
 ```
 
 Every capital letter is sent as a press *and* a release. That is not a detail:
-a press with no release is a key held down, and the front end has its own
-gestures on held keys (hold Menu to leave a guest), so a script that sends one
-byte per button would end the guest it is testing.
+a press with no release is a key held down, and the guest firmware acts on
+held buttons, so a script that sends one byte per button would leave the guest
+with a stuck key.
 
 The script takes the device lock itself, refuses a lock that another job still
 holds, and leaves a guest running when it finishes. The USB check can only

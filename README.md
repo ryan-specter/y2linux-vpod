@@ -29,15 +29,16 @@ Only one experience runs at a time, so each one has the whole player.
 
 | Row | What it does |
 |---|---|
-| iPod, Rockbox, PodBox, RockPod | start that system; hold Menu 2 s inside it to come back |
+| iPod, Rockbox, PodBox, RockPod | start that system |
 | Reborn | the Y2's own player |
 | Desktop | asks for the account and password, then starts the desktop |
 | Tools | Wi-Fi, Bluetooth, Wireless audio (AirPlay, DLNA, Cast), System self-repair (`iridium-repair`) |
 | Settings | Brightness, Click, start the last system at power-on, SSH on/off and login, Gemini AI, remote desktop (VNC), desktop password, About |
 | Help | buttons, rescue, what each system is |
 
-Left and Right held together inside an iPod system open the Wi-Fi, Bluetooth
-and audio menu over it. In **Desktop** and the Iridium menu, Volume+/Volume-
+Menu and Select pressed together inside an iPod system open the Iridium Quick
+Menu over it (Wi-Fi, Bluetooth, USB, audio and Advanced). In **Desktop** and
+the Iridium menu, Volume+/Volume-
 adjust ALSA `Master` volume cleanly; inside **iPod / Rockbox (vPod)** mode,
 Volume+/Volume- act as click-wheel steps so Now Playing volume and menus work
 directly from the side buttons. The guest's own volume is the player's volume:

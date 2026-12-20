@@ -133,6 +133,41 @@ firmware actually does, including workarounds for its real behaviour.
 - A test that only passes for one guest is incomplete: exercise the shared path
   with a synthetic host or a second firmware.
 
+## 2b. Product aims (every design choice serves these)
+
+Every design decision, by any agent, is checked against these aims before it
+is made. A change that serves one aim by breaking another is not done.
+
+- **One firmware-agnostic runner.** The runner and its HAL model the iPod
+  hardware on the Y2, never a firmware. There is no firmware-specific runner
+  build: firmware differences live in that firmware's own image, extensions and
+  patch set, chosen at the presentation edge (rule 2a).
+- **Accurate and Enhanced.** Every guest runs in Accurate mode (the device as
+  shipped: stock timing, stock memory, no patches) or Enhanced mode (the
+  firmware's patch set, a larger memory pool, host-side acceleration and other
+  performance work). A new setup defaults to Enhanced wherever the firmware,
+  its extensions and its patch set allow it. Accurate stays one switch away in
+  Iridium (Advanced > Developer) and is the reference a regression is judged
+  against. An Enhanced behaviour is additive and can be switched off.
+- **Flashable with the firmware inside.** A release is a flashable package
+  with the owner's firmware preinstalled, and the same partition set flashes
+  with SP Flash Tool, MTKclient and Innioasis Updater (rule 4 still applies).
+- **Firmware management on the player.** Known firmwares are installed,
+  managed and updated on the Y2 through Iridium. Every vPod build carries the
+  osos 2.0.5 base, so RepriseOS can always be installed on the player itself.
+- **The guest owns the USB port.** While a guest runs, the Y2's USB port
+  carries only the guest's USB traffic, unless the cable is charge-only. Linux
+  functions on the port (USB SSH, MTP, disk mode) step aside for the guest;
+  Wi-Fi SSH is the development channel.
+- **Measured on the Y2, not the Mac.** GUI speed, input latency, CPU load and
+  temperature are measured on the player. A host build that runs smoothly on
+  the Mac says nothing about the Y2.
+- **Reverse engineering and embedded discipline, always.** Every task applies
+  `reverse-engineer-anything` and `embedded-systems`, whether or not the prompt
+  names them, and weighs the inner workings of every related project and
+  firmware (the guest OS and its extensions, Rockbox, the Y2 platform daemons,
+  the host's sync agents) before a design is chosen.
+
 ## 3. Commenting standard (new code)
 
 We are writing this codebase to be read and overseen by humans.
@@ -7737,3 +7772,5 @@ to be written after the guest has booted or it reconnects.
 2026-12-15 23:25Z Buffy: commit pending; Y2 has podium-conduit e91a2fdcda253125b40f291230eb74bc and /usr/bin/iridium-reprise-sync 7e98cfdcfaef629293ad409302c4bab9 (syncs volume extensions to the 0.5.5 seed at conduit start; Setup reset no longer needs python3). Matched extension set: 10/10 stress passes clean 22:37-22:50Z, wedges 68->68. Old set negative control 4/4 clean; wedge remains intermittent and a fresh panel-freeze instance with frames draining but not presented is still open. See docs/evidence/2026-12-15-reprise-ext-sync/README.md and comms/20261215T2325Z-buffy-reprise-ext-sync-and-wedge.md. Lock released.
 
 2026-12-17 23:07Z Buffy: **USB sync hang fixed (Y2 live).** Root cause: guest code runs natively, so a device register access is trapped only by SIGSEGV from an unmapped page; the runner's heap grew from above its 0x30000000 binary into the DWC2 OTG window at 0x38400000 during a 128 MiB host write, so the guest's native DOEPCTL read (0x080fcd2c) read zeroed heap instead of the register and divided by MPS=0 at 0x080fcd9c. Fix: `s5l8702_reserve_peripherals()` in `firmware/runner/s5l8702.c` maps 0x38000000..0x40000000 PROT_NONE, called from `main.c` after S5L8702 detection and from `s5l8702_init_memory`; `test-s5l8702.c` asserts the reservation and no host mapping in the window. Deployed `runner-y2` md5 59b6f5d945071328a76f99a5f287f2db (backup of debug runner: `/data/podium/backups/runner-y2.3e14c6b9`), guest restarted via S90conduit. Verified live: Mac wrote 128 MiB to `/Volumes/IPOD`, fsync every 16 MiB, 43.4 s, readback and host shasum matched, 1108 WRITE(10) CBWs, zero arithmetic exceptions, runner heap 3198f000-37fff000, reservation 38000000-40000000 ---p, guest alive; `.vpod-usb-test4..8` removed and synced. Not verified: no camera/paired Classic (not a GUI change), no full iTunes/Finder sync/eject/cable pull/power loss. `test-s5l8702.sh` still exits 1 at a pre-existing `VIDEO-PLANE FAIL: decoder seam returned no buffers` (also on macOS without this change). Evidence `docs/evidence/2026-12-17-usb-sync-hang/`. Lock `buffy usb-sync-hang` still held at time of writing; release after any continued device work.
+
+2026-12-20 23:48Z Buffy: took over Claude's USB work under lock `buffy usb-takeover` (22:42Z), integration commit pending. Deployed under lock: podium-conduit b7aa88fe706fb4e1f9ac2b579083162f, podium-radio f3ccbebb8088370cb842e922556f8fde, podium-radio-ctl 6d56eaba0d72361445e29c0c7501c210, podium-usbd f17cef87294ffd1ac51b88c59f38d146 (final), podium-drive 4a7f45139a569784655458056325cda2, iridium-split d69f6d4db492736e4ad84b5e8037e094, S02iridium-split eecb9f02025a5a03a069a52e9809dd51, runner-y2 fe34af71a7192abbdb34814a8d5b4eae; backups in /data/podium/backup-20261220-buffy-usb/; iridium-repair snapshots done. ARM/host tests pass (test-usbd-guest, test-present, test-split-factory, test-split-result, test-drive-path). Live Y2: Default guest passthrough mounts the Mac volume and readback SHA-256 matches; eject rc=0 leaves the guest running; Mode -> Alternative enters Linux disk mode as iPod Classic (Mac sees FDisk + DOS_FAT_32 RYAN'S Y2, but FSKit mount fails EINVAL; likely 4 KiB-sector FAT32 BPB vs podium-msc 512-byte sectors); Mode -> Default restores the guest USB and Mac mount/readback. podium-usbd fixes: removed re-announcement after 2/04/01 (fired on normal Mac mount and wedged the bridge), Connect now withdraws the bridge request for one poll tick, Alternative switch enters disk mode directly, host-edge/startup handling stops eject re-entry loop, Mode-back clears eject wait. Open: Connect now after eject does not re-arm the guest's USBCMD.RUN (bridge times out 20 s); raw-gadget reconnect after bridge stop fails EINVAL (`the control thread did not stop in time`); Alternative Mac mount EINVAL. Not tested: physical cable replug (used usb-cable-sim 0/1), real iPod Classic hardware, novice pass. `usb-cable-sim` restored to 0; lock released; see comms/20261220T2348Z-buffy-to-claude-status.md and docs/evidence/2026-12-20-usb-y2-live/.

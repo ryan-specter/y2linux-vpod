@@ -55,6 +55,13 @@
 #                                  and keep the firmware entry at sector 63.
 #                                  Refuses a layout that puts HFS+ where the
 #                                  firmware must live; never moves a volume.
+#   podium-drive classic-view [FIRMWARE [OUT]]
+#                                  rebuild the Classic 6G 4 KiB-block view from
+#                                  the current drive's MBR and FAT32 volume, so
+#                                  a card inserted after install shows its own
+#                                  library. Writes classic-view.img,
+#                                  classic.extents and classic-view.size to OUT
+#                                  (default /data/podium/classic-view/real).
 #   podium-drive firmware-map [OUT]
 #                                  write the runtime's extent map [OUT, default
 #                                  /run/podium/disk-extents]: sector 63 to the
@@ -73,6 +80,8 @@ DRIVE=${PODIUM_DRIVE_IMG:-$CARD/.vpod/iPod.img}
 SCRATCH=${PODIUM_DRIVE_SCRATCH:-/data/podium/drive-scratch}   # optional test drive
 PARTITION=${PODIUM_PARTITION:-auto}            # the card's vPod partition
 FIRMWARE=${PODIUM_FIRMWARE:-/data/podium/guest/firmware.bin}
+CLASSIC_FIRMWARE=${PODIUM_CLASSIC_FIRMWARE:-/data/podium/fw-38.9.0.5}
+CLASSIC_VIEW=${PODIUM_CLASSIC_VIEW_DIR:-/data/podium/classic-view/real}
 ROCKBOX_SRC=/data/podium/disk/.rockbox
 MKFS=${IRIDIUM_MKFS_FAT:-/usr/bin/mkfs.fat}
 FW_LBA=63
@@ -165,6 +174,14 @@ le32_at() {
     od -An -tu1 -j "$2" -N 4 "$1" 2>/dev/null |
         awk '{print $1 + $2 * 256 + $3 * 65536 + $4 * 16777216}'
 }
+# Write VALUE as a 4-byte little-endian integer at byte OFFSET of FILE.
+le32_write() {
+    _lw_v=$3
+    _lw_s=$(printf '\\%03o\\%03o\\%03o\\%03o' \
+        $((_lw_v & 255)) $(((_lw_v >> 8) & 255)) \
+        $(((_lw_v >> 16) & 255)) $(((_lw_v >> 24) & 255)))
+    printf "$_lw_s" | dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+}
 le64_at() {
     od -An -tu1 -j "$2" -N 8 "$1" 2>/dev/null |
         awk '{print $1 + $2*256 + $3*65536 + $4*16777216 + $5*4294967296 + $6*1099511627776 + $7*281474976710656 + $8*72057594037927936}'
@@ -195,7 +212,7 @@ hfs_volume_bytes() {
     if [ -b "$_hv_dev" ]; then
         _hv_end=$(blockdev --getsize64 "$_hv_dev" 2>/dev/null || :)
     else
-        _hv_end=$(wc -c < "$_hv_dev" 2>/dev/null || :)
+        _hv_end=$(file_bytes "$_hv_dev" 2>/dev/null || :)
     fi
     if [ -n "$_hv_end" ] && [ "$_hv_size" -gt "$_hv_end" ]; then
         _hv_size=$_hv_end
@@ -345,10 +362,17 @@ drive_path() {
     fi
 }
 
+# Bytes in a file, without reading its contents. BusyBox wc reads a whole
+# stream even with -c, so a large image or card takes minutes; stat answers
+# from the inode. Falls back to wc where stat is not available.
+file_bytes() {
+    stat -c %s "$1" 2>/dev/null || wc -c < "$1"
+}
+
 # Bytes in a drive path. A partition is read through blockdev: wc would read
 # the whole device to count it.
 size_bytes() {
-    if [ -b "$1" ]; then blockdev --getsize64 "$1"; else wc -c < "$1"; fi
+    if [ -b "$1" ]; then blockdev --getsize64 "$1"; else file_bytes "$1"; fi
 }
 
 # Attach $1 from byte offset $2 to a free loop device and print it (BusyBox
@@ -527,7 +551,7 @@ apm_prepare() {
         # repair must not leave a half-corrected map when the image is larger
         # than the partition it is about to restore.
         if [ -s "$_ap_fw" ]; then
-            _ap_fw_bytes=$(wc -c < "$_ap_fw")
+            _ap_fw_bytes=$(file_bytes "$_ap_fw")
             _ap_fw_sectors=$(( (_ap_fw_bytes + 511) / 512 ))
             [ "$_ap_fw_count" -ge "$_ap_fw_sectors" ] ||
                 die "the firmware partition has $_ap_fw_count sectors; the image needs $_ap_fw_sectors"
@@ -537,7 +561,7 @@ apm_prepare() {
         return 0
     fi
     [ -s "$_ap_fw" ] || die "no firmware image at $_ap_fw"
-    _ap_fw_bytes=$(wc -c < "$_ap_fw")
+    _ap_fw_bytes=$(file_bytes "$_ap_fw")
     _ap_fw_sectors=$(( (_ap_fw_bytes + 511) / 512 ))
     _ap_gap=$(( _ap_hfs - FW_LBA ))
     [ "$_ap_gap" -ge "$_ap_fw_sectors" ] ||
@@ -600,7 +624,7 @@ host_format_repair() {
         die "host format left $_hfr_fs, not HFS+; firmware repair needs the Mac map"
     _hfr_base=$(volume_base "$_hfr_dev") || die "no HFS+ volume"
     [ -s "$_hfr_fw" ] || die "no firmware image at $_hfr_fw"
-    _hfr_secs=$(( ($(wc -c < "$_hfr_fw") + 511) / 512 ))
+    _hfr_secs=$(( ($(file_bytes "$_hfr_fw") + 511) / 512 ))
     _hfr_base_secs=$(( _hfr_base / 512 ))
     # A whole-disk erase puts HFS+ at sector 64. Even a one-sector firmware
     # image must not make that layout look safe: keep a free sector between
@@ -614,6 +638,161 @@ host_format_repair() {
         die "restoring the firmware bytes failed"
     sync
     echo "podium-drive: host format accepted; firmware restored at sector $FW_LBA"
+}
+
+# Install the three view files from $_cv_tmp into $_cv_out (shared by both
+# view builders).
+classic_view_install() {
+    mkdir -p "$_cv_out" || die "cannot create $_cv_out"
+    mv -f "$_cv_tmp/classic-view.img" "$_cv_out/classic-view.img" &&
+    mv -f "$_cv_tmp/classic.extents" "$_cv_out/classic.extents" &&
+    mv -f "$_cv_tmp/classic-view.size" "$_cv_out/classic-view.size" ||
+        die "cannot install the Classic view"
+    sync
+}
+
+# The Classic view of a Mac-formatted vPod: HFS+ at the start of the drive's
+# data partition, as Iridium's Erase for Mac leaves it and as the Mac's Disk
+# Utility leaves it after erasing the IPOD volume through the guest's USB
+# disk (that disk is the data partition alone). The 2.0.5 OS reads block 0
+# and takes 0xAA55 at +0x1FE as an MBR or "ER" as an Apple Partition Map
+# (0x082B3AF0); its map reader (0x080BDA74) reads one entry per disk block
+# from block 1 and keeps APPLE_MDFW as the firmware and APPLE_HFS as the data
+# volume, which is how a Mac-formatted iPod ships. So this view is block 0
+# "ER" with 4096-byte blocks, the map in blocks 1-3, the firmware from block
+# 4 and the volume after it, served sector for sector from the card; nothing
+# on the card is rewritten. A whole-device erase (a GUID or APM map inside
+# the data partition) is refused, not guessed at. Reads classic_view's _cv_*
+# values and writes the same three files.
+classic_view_hfs() {
+    _cv_vbytes=$(hfs_volume_bytes "$_cv_drv" $((_cv_start * 512))) ||
+        die "could not read the HFS+ volume size"
+    [ $((_cv_vbytes % 4096)) -eq 0 ] ||
+        die "the HFS+ volume ($_cv_vbytes bytes) is not whole 4 KiB blocks"
+    [ "$_cv_vbytes" -le $((_cv_count * 512)) ] ||
+        die "the HFS+ volume ($_cv_vbytes bytes) does not fit its $_cv_count-sector entry"
+    _cv_vblocks=$((_cv_vbytes / 4096))
+    _cv_fw_block=4                      # blocks 0 (ER) and 1-3 (the map)
+    _cv_data_block=$((_cv_fw_block + _cv_fw_blocks))
+    _cv_img="$_cv_tmp/classic-view.img"
+    dd if=/dev/zero of="$_cv_img" bs=4096 count="$_cv_fw_block" 2>/dev/null ||
+        die "cannot make the view map"
+    # Driver Descriptor Map: "ER", block size 4096 (big-endian), block count.
+    printf 'ER\020\000' | dd of="$_cv_img" bs=1 seek=0 conv=notrunc 2>/dev/null &&
+    be32_put "$_cv_img" 4 $((_cv_data_block + _cv_vblocks)) || die "map write failed"
+    _cv_i=1
+    for _cv_e in "1 3 Apple Apple_partition_map" \
+                 "$_cv_fw_block $_cv_fw_blocks firmware Apple_MDFW" \
+                 "$_cv_data_block $_cv_vblocks disk Apple_HFS"; do
+        set -- $_cv_e
+        apm_entry "$_cv_tmp/entry" 3 "$1" "$2" "$3" "$4" &&
+        dd if="$_cv_tmp/entry" of="$_cv_img" bs=4096 seek="$_cv_i" conv=notrunc 2>/dev/null ||
+            die "map write failed"
+        _cv_i=$((_cv_i + 1))
+    done
+    _cv_view_bytes=$(( _cv_data_block * 4096 + _cv_vbytes ))
+    {
+        printf '# Classic 6G 4 KiB-block view of %s (made by podium-drive classic-view, HFS+).\n' "$_cv_drv"
+        printf '# guest_sector count store store_sector [w]; the data volume is served whole.\n'
+        printf '0 %d %s/classic-view.img 0 w\n' $((_cv_fw_block * 8)) "$_cv_out"
+        printf '%d %d %s 0 w\n' $((_cv_fw_block * 8)) $((_cv_fw_bytes / 512)) "$_cv_fw"
+        printf '%d %d %s %d w\n' $((_cv_data_block * 8)) $((_cv_vbytes / 512)) "$_cv_drv" "$_cv_start"
+    } > "$_cv_tmp/classic.extents" || die "cannot write the view extents"
+    printf '%d\n' "$_cv_view_bytes" > "$_cv_tmp/classic-view.size" ||
+        die "cannot write the view size"
+    classic_view_install
+    echo "podium-drive: Classic view (HFS+) for $_cv_drv: firmware $_cv_fw_blocks blocks at block $_cv_fw_block; volume $_cv_vblocks blocks from sector $_cv_start at block $_cv_data_block; $_cv_view_bytes bytes"
+}
+
+# Rebuild the Classic 6G 4 KiB-block view (see tools/classic-real-view) from
+# the drive the card holds now. The guest's view is its own disk: a 4 KiB MBR,
+# the firmware image, and the real FAT32 data partition sector for sector (or,
+# for an HFS+ volume, the Mac layout from classic_view_hfs).
+# A view made for another card names the wrong partition size or offset, so
+# the guest shows no music; rebuilding it before every Classic start keeps
+# the view tied to the card that is actually inserted.
+classic_view() {
+    _cv_fw=${1:-$CLASSIC_FIRMWARE}
+    _cv_out=${2:-$CLASSIC_VIEW}
+    _cv_drv=$(drive_path) || die "no drive"
+    [ -f "$_cv_drv" ] || [ -b "$_cv_drv" ] || die "no drive at $_cv_drv"
+    [ -f "$_cv_fw" ] || die "no Classic firmware at $_cv_fw"
+    _cv_tmp=$(mktemp -d) || die "no temporary directory"
+    trap 'rm -rf "$_cv_tmp"' EXIT HUP INT TERM
+    dd if="$_cv_drv" of="$_cv_tmp/mbr" bs=512 count=1 2>/dev/null ||
+        die "cannot read the partition table of $_cv_drv"
+    [ "$(wc -c < "$_cv_tmp/mbr")" -eq 512 ] || die "short read of $_cv_drv partition table"
+    [ "$(od -An -tx1 -j 510 -N 2 "$_cv_tmp/mbr" | tr -d ' \n')" = 55aa ] ||
+        die "partition sector 0 has no 0xAA55 signature"
+    _cv_found=0
+    _cv_start=
+    _cv_count=
+    _cv_i=0
+    while [ "$_cv_i" -lt 4 ]; do
+        _cv_off=$((446 + _cv_i * 16))
+        _cv_type=$(od -An -tu1 -j $((_cv_off + 4)) -N 1 "$_cv_tmp/mbr" | tr -d ' ')
+        case "$_cv_type" in
+        11|12|175)  # FAT32 (CHS/LBA), or 0xAF as Iridium's Erase for Mac writes
+            _cv_found=$((_cv_found + 1))
+            _cv_start=$(le32_at "$_cv_tmp/mbr" $((_cv_off + 8)))
+            _cv_count=$(le32_at "$_cv_tmp/mbr" $((_cv_off + 12)));;
+        esac
+        _cv_i=$((_cv_i + 1))
+    done
+    [ "$_cv_found" -eq 1 ] ||
+        die "expected one data entry in the drive MBR, found $_cv_found"
+    [ -n "$_cv_start" ] && [ -n "$_cv_count" ] || die "bad data entry"
+    [ "$_cv_count" -gt 0 ] && [ $((_cv_count % 8)) -eq 0 ] ||
+        die "the data partition ($_cv_count sectors) is not whole 4 KiB blocks"
+    _cv_fw_bytes=$(file_bytes "$_cv_fw")
+    [ "$_cv_fw_bytes" -gt 0 ] && [ $((_cv_fw_bytes % 512)) -eq 0 ] ||
+        die "$_cv_fw is not a firmware image"
+    [ "$(od -An -tx1 -j 256 -N 4 "$_cv_fw" | tr -d ' \n')" = 5d69685b ] ||
+        die "$_cv_fw is not a firmware image (no ]ih[ at 0x100)"
+    _cv_fw_blocks=$(( (_cv_fw_bytes + 4095) / 4096 ))
+    if has_hfs_at "$_cv_drv" $((_cv_start * 512)); then
+        classic_view_hfs
+        return
+    fi
+    dd if="$_cv_drv" of="$_cv_tmp/boot" bs=512 skip="$_cv_start" count=1 2>/dev/null ||
+        die "cannot read the data boot sector"
+    [ "$(wc -c < "$_cv_tmp/boot")" -eq 512 ] || die "short read of the data boot sector"
+    [ "$(od -An -tx1 -j 510 -N 2 "$_cv_tmp/boot" | tr -d ' \n')" = 55aa ] &&
+    [ "$(od -An -tx1 -j 82 -N 5 "$_cv_tmp/boot" | tr -d ' \n')" = 4641543332 ] ||
+        die "the data entry does not start with a FAT32 boot sector"
+    _cv_bps=$(le16_at "$_cv_tmp/boot" 11)
+    _cv_total=$(le32_at "$_cv_tmp/boot" 32)
+    case "$_cv_bps" in 512|4096) ;; *) die "the volume has $_cv_bps-byte sectors; expected 512 or 4096";; esac
+    [ "$(od -An -tx1 -j 52 -N 3 "$_cv_tmp/boot" | tr -d ' \n')" = 464154 ] ||
+        die "the volume's boot sector has no \"FAT\" at 0x34; run `podium-drive mark` first"
+    [ "$_cv_total" -gt 0 ] && [ $((_cv_total * _cv_bps)) -le $((_cv_count * 512)) ] ||
+        die "the volume's $_cv_total sectors of $_cv_bps bytes do not fit its $_cv_count-sector entry"
+    _cv_data_block=$((1 + _cv_fw_blocks))
+    _cv_img="$_cv_tmp/classic-view.img"
+    dd if=/dev/zero of="$_cv_img" bs=4096 count=1 2>/dev/null || die "cannot make the view MBR"
+    # Two entries: Apple firmware (type 0) at block 1, FAT32 data after it.
+    printf '\000\376\377\377\000\376\377\377' |
+        dd of="$_cv_img" bs=1 seek=446 conv=notrunc 2>/dev/null || die "MBR write failed"
+    le32_write "$_cv_img" 454 1 || die "MBR write failed"
+    le32_write "$_cv_img" 458 "$_cv_fw_blocks" || die "MBR write failed"
+    printf '\000\376\377\377\013\376\377\377' |
+        dd of="$_cv_img" bs=1 seek=462 conv=notrunc 2>/dev/null || die "MBR write failed"
+    le32_write "$_cv_img" 470 "$_cv_data_block" || die "MBR write failed"
+    le32_write "$_cv_img" 474 $((_cv_count / 8)) || die "MBR write failed"
+    printf '\125\252' | dd of="$_cv_img" bs=1 seek=510 conv=notrunc 2>/dev/null ||
+        die "MBR write failed"
+    _cv_view_bytes=$(( (_cv_data_block * 8 + _cv_count) * 512 ))
+    {
+        printf '# Classic 6G 4 KiB-block view of %s (made by podium-drive classic-view).\n' "$_cv_drv"
+        printf '# guest_sector count store store_sector [w]; the data partition is served whole.\n'
+        printf '0 8 %s/classic-view.img 0 w\n' "$_cv_out"
+        printf '8 %d %s 0 w\n' $((_cv_fw_bytes / 512)) "$_cv_fw"
+        printf '%d %d %s %d w\n' $((_cv_data_block * 8)) "$_cv_count" "$_cv_drv" "$_cv_start"
+    } > "$_cv_tmp/classic.extents" || die "cannot write the view extents"
+    printf '%d\n' "$_cv_view_bytes" > "$_cv_tmp/classic-view.size" ||
+        die "cannot write the view size"
+    classic_view_install
+    echo "podium-drive: Classic view for $_cv_drv: firmware $_cv_fw_blocks blocks at block 1; data $_cv_count sectors from sector $_cv_start at block $_cv_data_block; $_cv_view_bytes bytes"
 }
 
 case "${1:-}" in
@@ -675,7 +854,7 @@ format)
         exit 0
     fi
     [ -s "$FIRMWARE" ] || die "no firmware partition at $FIRMWARE"
-    fw_sectors=$(( ($(wc -c < "$FIRMWARE") + 511) / 512 ))
+    fw_sectors=$(( ($(file_bytes "$FIRMWARE") + 511) / 512 ))
     [ $((FW_LBA + fw_sectors)) -le $PART_LBA ] || die "the firmware does not fit before sector $PART_LBA"
     total=$(( $(size_bytes "$f") / 512 ))
     vol=$((total - PART_LBA))
@@ -859,7 +1038,7 @@ firmware-map)
         echo "$_fm_out"
         exit 0
     fi
-    set -- $(wc -c < "$FIRMWARE") || die "cannot size $FIRMWARE"
+    set -- $(file_bytes "$FIRMWARE") || die "cannot size $FIRMWARE"
     _fm_sectors=$(( ($1 + 511) / 512 ))
     [ "$_fm_sectors" -gt $((PART_LBA - FW_LBA)) ] && \
         die "the firmware does not fit before the data volume"
@@ -869,6 +1048,9 @@ firmware-map)
         echo "$FW_LBA $_fm_sectors $FIRMWARE 0"
     } >> "$_fm_out" || die "cannot write $_fm_out"
     echo "$_fm_out"
+    ;;
+classic-view)
+    classic_view "${2:-}" "${3:-}"
     ;;
 *)
     sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'

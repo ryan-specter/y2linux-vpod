@@ -75,12 +75,17 @@ cable_switch_hint
 
 # ---- the policy, with the runtime and bridge stubbed ----
 BRIDGE=$tmp/bridge
+CONNECT_NOW=$tmp/connect-now
+LINUX_DISK=$tmp/linux-disk
+present_mode() { echo computer; }
+enter() { echo "$1" >> "$tmp/enter"; return 0; }
 : > "$BRIDGE"
 vbus() { return 0; }          # a computer stays on the cable
 usb_host_attached() { return 0; }   # and its port is a data host
 bridge_up() { return 1; }     # its stack never reaches RUN in this test
 retired() { return 1; }
 since_enter() { :; }          # no bridge log lines
+recent_enter() { :; }         # and no recent refusal lines
 still_linux_disk() { echo "$1" >> "$tmp/fallback"; }
 enters=0
 enter_guest() { enters=$((enters + 1)); return 0; }
@@ -162,5 +167,190 @@ grep -q "the computer left; the guest keeps the port" "$tmp/log" ||
     fail "the computer's departure was not reported"
 grep -q "a computer is back" "$tmp/log" ||
     fail "the return of a computer was not offered to the guest"
+
+# ---- the recent-session window ----
+# Only bridge-log lines with a timestamp inside the window count. Old reset
+# and sense lines from a mount that finished minutes ago must not trigger a
+# refusal when the cable is pulled.
+sed -n '/^# >>> recent/,/^# <<< recent/p' "$src" > "$tmp/recent.sh"
+[ -s "$tmp/recent.sh" ] || fail "the recent-session window is not marked in podium-usbd"
+since_enter() {
+    echo "$(( $(date +%s) - 600 )) bridge: bus reset"
+    echo "sense key 2 asc 04 ascq 01"
+}
+# shellcheck disable=SC1090
+. "$tmp/recent.sh"
+recent_enter 15 | grep -q "bus reset" && fail "an old reset line stayed in the recent window"
+recent_enter 15 | grep -q "ascq" && fail "an untimestamped sense line stayed in the recent window"
+now=$(date +%s)
+since_enter() {
+    echo "$now bridge: bus reset"
+    echo "$((now - 600)) bridge: bus reset"
+}
+[ "$(recent_enter 15 | wc -l | tr -d ' ')" = 1 ] || fail "the recent window did not keep only the new line"
+
+# ---- refusal gating ----
+# Recent reset and sense lines with no data host on the port must not fire the
+# refusal rule: on 2026-12-20 the unplug itself added resets and re-created
+# the bridge request while the cable was out.
+: > "$tmp/log"; : > "$BRIDGE"; frames 100; enters=0
+recent_enter() {
+    for _ in 1 2 3 4; do echo "$now bridge: bus reset"; done
+    echo "$now SCSI sense key 2 asc 04 ascq 01"
+}
+usb_host_attached() { return 1; }
+sleep() { :; }
+count=0
+guest_running() { count=$((count + 1)); [ "$count" = 2 ] && rm -f "$BRIDGE"; [ "$count" -lt 60 ]; }
+guest_session ipod || fail "the session returned nonzero with no data host"
+[ ! -e "$BRIDGE" ] || fail "a refusal re-created the bridge request with no data host"
+grep -q "re-announcing" "$tmp/log" && fail "a refusal fired with no data host"
+
+# With a data host and recent lines the refusal is logged once, the guest
+# keeps the port and the bridge request is left alone: recreating it wedged
+# the guest bridge on the Y2 (RUN EINVAL until the guest restarted).
+: > "$tmp/log"; : > "$BRIDGE"; count=0
+usb_host_attached() { return 0; }
+guest_running() { count=$((count + 1)); [ "$count" -lt 60 ]; }
+guest_session ipod || fail "the session returned nonzero on a real refusal"
+[ -e "$BRIDGE" ] || fail "the refusal removed the bridge request"
+grep -q "the guest's USB refused the computer's disk commands" "$tmp/log" ||
+    fail "the real refusal was not logged"
+grep -q "re-announcing" "$tmp/log" && fail "the refusal re-announced the guest's USB"
+
+# ---- host eject waits for a replug ----
+# The guest clears USBCMD.RUN on a host eject; the computer still classifies
+# as a data host. The daemon must not offer the port again until the cable
+# has come out and a data host returns.
+: > "$tmp/log"; : > "$BRIDGE"; : > "$tmp/eject_error"; enters=0
+frames 100
+since_enter() { echo "guest cleared USBCMD.RUN (eject); stopping bridge"; }
+recent_enter() { echo "guest cleared USBCMD.RUN (eject); stopping bridge"; }
+hp=0
+usb_host_attached() { [ "$hp" -lt 3 ] || [ "$hp" -ge 6 ]; }
+guest_running() {
+    hp=$((hp + 1))
+    [ "$hp" = 2 ] && rm -f "$BRIDGE"
+    if [ "$hp" -ge 3 ] && [ "$hp" -lt 6 ] && [ -e "$BRIDGE" ]; then
+        echo "request before replug at hp=$hp" >> "$tmp/eject_error"
+    fi
+    [ "$hp" -lt 12 ]
+}
+count=0
+guest_session ipod || fail "the session returned nonzero across an eject"
+[ ! -s "$tmp/eject_error" ] || fail "the bridge was offered before a replug: $(cat "$tmp/eject_error")"
+[ -e "$BRIDGE" ] || fail "the bridge was not offered after the replug"
+grep -q "computer ejected the disk" "$tmp/log" || fail "the host eject was not reported"
+
+# ---- Connect now ----
+# Quick Menu > USB > Connect now writes $CONNECT_NOW. After an eject the
+# disk waits for the cable to come out; Connect now must forget that wait
+# and offer the guest's USB again with the cable still in place.
+: > "$tmp/log"; : > "$BRIDGE"; rm -f "$CONNECT_NOW"; : > "$tmp/cn_error"; enters=0
+frames 100
+since_enter() { :; }
+recent_enter() { echo "guest cleared USBCMD.RUN (eject); stopping bridge"; }
+usb_host_attached() { return 0; }
+hp=0
+guest_running() {
+    hp=$((hp + 1))
+    [ "$hp" = 2 ] && rm -f "$BRIDGE"
+    [ "$hp" = 6 ] && : > "$CONNECT_NOW"
+    if [ "$hp" -ge 3 ] && [ "$hp" -lt 6 ] && [ -e "$BRIDGE" ]; then
+        echo "request during the eject wait at hp=$hp" >> "$tmp/cn_error"
+    fi
+    [ "$hp" -lt 12 ]
+}
+count=0
+guest_session ipod || fail "the session returned nonzero across Connect now"
+[ ! -s "$tmp/cn_error" ] || fail "the bridge was offered before Connect now: $(cat "$tmp/cn_error")"
+grep -q "computer ejected the disk" "$tmp/log" ||
+    fail "the eject before Connect now was not reported"
+[ -e "$BRIDGE" ] || fail "Connect now did not offer the guest's USB after an eject"
+grep -q "Connect now: presenting the guest's USB to the computer again" "$tmp/log" ||
+    fail "Connect now was not reported"
+[ ! -e "$CONNECT_NOW" ] || fail "the Connect now request was not consumed"
+
+# With no data host on the cable, Connect now says so and keeps the bridge.
+: > "$tmp/log"; : > "$BRIDGE"; rm -f "$CONNECT_NOW"
+usb_host_attached() { return 1; }
+hp=0
+guest_running() {
+    hp=$((hp + 1))
+    [ "$hp" = 2 ] && : > "$CONNECT_NOW"
+    [ "$hp" -lt 5 ]
+}
+count=0
+guest_session ipod || fail "the session returned nonzero with a charger on the cable"
+grep -q "Connect now: no computer on the cable" "$tmp/log" ||
+    fail "Connect now with a charger was not reported"
+[ -e "$BRIDGE" ] || fail "Connect now with a charger dropped the bridge"
+
+# With the bridge already up, Connect now must withdraw the request for at
+# least one poll tick before offering it again; removed and re-created in
+# the same pass, the bridge never disconnects the old session.
+: > "$tmp/log"; : > "$BRIDGE"; rm -f "$CONNECT_NOW" "$tmp/gap"
+usb_host_attached() { return 0; }
+hp=0
+guest_running() {
+    hp=$((hp + 1))
+    [ "$hp" = 2 ] && : > "$CONNECT_NOW"
+    [ "$hp" = 3 ] && [ ! -e "$BRIDGE" ] && echo gap > "$tmp/gap"
+    [ "$hp" -lt 8 ]
+}
+count=0
+guest_session ipod || fail "the session returned nonzero across Connect now on a live bridge"
+[ -s "$tmp/gap" ] || fail "Connect now did not withdraw the bridge request"
+[ -e "$BRIDGE" ] || fail "Connect now did not offer the guest's USB again"
+
+# ---- Alternative USB mode selected during a session ----
+# Quick Menu > USB > Mode writes $LINUX_DISK. An active session must end,
+# stop the guest and enter Linux disk mode at once, not wait for a replug.
+: > "$tmp/log"; : > "$BRIDGE"; : > "$tmp/enter"; rm -f "$LINUX_DISK" "$CONNECT_NOW"
+frames 100
+since_enter() { :; }
+recent_enter() { :; }
+usb_host_attached() { return 0; }
+want_guest_bridge() { [ ! -e "$LINUX_DISK" ]; }
+leave_guest() { rm -f "$BRIDGE"; }
+enter() { echo "$1" >> "$tmp/enter"; return 0; }
+hp=0
+guest_running() {
+    hp=$((hp + 1))
+    [ "$hp" = 2 ] && : > "$LINUX_DISK"
+    [ "$hp" -lt 6 ]
+}
+count=0
+in_disk=0
+guest_session ipod || fail "the session returned nonzero on the mode switch"
+[ "$(cat "$tmp/enter")" = ipod ] ||
+    fail "Alternative mode did not enter disk mode: $(cat "$tmp/enter")"
+[ "$in_disk" = 1 ] || fail "disk mode was not recorded after Alternative mode"
+[ ! -e "$BRIDGE" ] || fail "the guest bridge request stayed after entering disk mode"
+rm -f "$LINUX_DISK"
+want_guest_bridge() { return 0; }
+leave_guest() { :; }
+
+# ---- bridge start wait ----
+[ "$(grep -c 'for _ in $(seq 1 180)' "$src")" = 1 ] || fail "the bridge start wait is not 180 s"
+
+# ---- loop with a data host that leaves and comes back ----
+: > "$tmp/log"; : > "$BRIDGE"; : > "$tmp/charge_error"
+since_enter() { :; }
+recent_enter() { :; }
+usb_host_attached() { [ "$hp" -ge 8 ]; }
+hp=0
+guest_running() {
+    hp=$((hp + 1))
+    [ "$hp" = 2 ] && rm -f "$BRIDGE"
+    if [ "$hp" -ge 3 ] && [ "$hp" -lt 8 ] && [ -e "$BRIDGE" ]; then
+        echo "request while charge-only at hp=$hp" >> "$tmp/charge_error"
+    fi
+    [ "$hp" -lt 30 ]
+}
+count=0
+guest_session ipod || fail "the session returned nonzero on the second replug"
+[ ! -s "$tmp/charge_error" ] || fail "a charge-only cable created a bridge request after the eject test: $(cat "$tmp/charge_error")"
+[ -e "$BRIDGE" ] || fail "the session did not offer the port again after the second replug"
 
 echo "test-usbd-guest: ok"

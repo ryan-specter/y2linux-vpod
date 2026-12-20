@@ -131,6 +131,10 @@ BUILT = [
     (POC / "iridium-splash", "usr/bin/iridium-splash", 0o755),
     (POC / "iridium-repair", "usr/bin/iridium-repair", 0o755),
     (POC / "iridium-testkeys", "usr/bin/iridium-testkeys", 0o755),
+    (POC / "iridium-screenshot", "usr/bin/iridium-screenshot", 0o755),
+    (POC / "iridium-keychain", "usr/bin/iridium-keychain", 0o755),
+    (POC / "iridium-profile", "usr/bin/iridium-profile", 0o755),
+    (POC / "iridium-time-sync", "usr/bin/iridium-time-sync", 0o755),
     (POC / "iridium-ctld", "usr/bin/iridium-ctld", 0o755),
     (POC / "iridium-vncd", "usr/bin/iridium-vncd", 0o755),
     (POC / "iridium-youtube", "usr/bin/iridium-youtube", 0o755),
@@ -139,6 +143,7 @@ BUILT = [
     (POC / "iridium-rbroot", "usr/bin/iridium-rbroot", 0o755),
     (POC / "iridium-rbupdate", "usr/bin/iridium-rbupdate", 0o755),
     (POC / "iridium-reprise-update", "usr/bin/iridium-reprise-update", 0o755),
+    (POC / "iridium-reprise-update.sh", "usr/bin/iridium-reprise-update.sh", 0o755),
     (POC / "iridium-reprise-sync", "usr/bin/iridium-reprise-sync", 0o755),
     (POC / "iridium-format-vpod", "usr/bin/iridium-format-vpod", 0o755),
     (POC / "mkfs.fat", "usr/bin/mkfs.fat", 0o755),
@@ -146,6 +151,8 @@ BUILT = [
     (POC / "iridium-ipsw", "usr/bin/iridium-ipsw", 0o755),
     (POC / "iridium-ipsw-install", "usr/bin/iridium-ipsw-install", 0o755),
     (POC / "iridium-fatmove", "usr/bin/iridium-fatmove", 0o755),
+    (POC / "iridium-fatlabel", "usr/bin/iridium-fatlabel", 0o755),
+    (POC / "iridium-sd-readme", "usr/bin/iridium-sd-readme", 0o755),
     (POC / "iridium-split", "usr/bin/iridium-split", 0o755),
     (POC / "bridge-session.sh", "usr/share/podium/bridge-session.sh", 0o755),
     (POC / "S02iridium-split", "etc/init.d/S02iridium-split", 0o755),
@@ -182,12 +189,23 @@ OPTIONAL = [
     # data/podium so the flash seed installs it on first boot;
     # podium-youtube also checks /data/bin for a hand-installed copy.
     (CACHE / "media-tools" / "yt-dlp", "data/podium/bin/yt-dlp", 0o755),
+    # The host video decoder helper the Classic guest's Videos menu runs
+    # (firmware/poc/podium-video.c, built against the device's FFmpeg libs).
+    # It lives under data/podium so the flash seed installs it on first boot.
+    (CACHE / "video" / "podium-video", "data/podium/bin/podium-video", 0o755),
 ]
 
 
 def staged_files() -> list[tuple[Path, str, int]]:
     """Every file to stage: BUILT, plus each OPTIONAL entry that exists."""
-    return BUILT + [entry for entry in OPTIONAL if entry[0].exists()]
+    files = BUILT + [entry for entry in OPTIONAL if entry[0].exists()]
+    ident = HERE / "guest" / "classic-2.0.5" / "identity"
+    for name, rel in (("real-identity.env", "data/podium/real-identity"),
+                      ("SysInfo", "data/podium/real/SysInfo"),
+                      ("SysInfoExtended", "data/podium/real/SysInfoExtended")):
+        if (ident / name).is_file():
+            files.append((ident / name, rel, 0o644))
+    return files
 
 
 def detect_ipsw_identity(part: bytes | bytearray) -> str:
@@ -339,7 +357,7 @@ def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox",
         # Plugins that open the Linux radio menus (Plugins > Applications),
         # with the header of a plugin of this same build.
         # A build without plugins (some forks have none) gets none of
-        # these; its owner reaches the radio menu with Left + Right.
+        # these; its owner reaches the Quick Menu with Menu + Select.
         reference = next((z.read(i) for i in z.infolist()
                           if i.filename.startswith(".rockbox/rocks/apps/") and i.filename.endswith(".rock")), None)
         for name, page in (rockbox_plugins.PLUGINS.items() if reference else ()):

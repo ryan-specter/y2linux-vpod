@@ -10,13 +10,21 @@
 # never stays loaded and writes nothing unless both functions agree on the
 # address and it holds the expected value (see its source).
 #
-# Installed as /etc/init.d/S85user-debug; the module lives in /data/podium.
+# Installed as /etc/init.d/S85user-debug.  The module lives in /data/podium
+# after the seed has been installed. On the first boot after a first-flash,
+# S90conduit has not copied the seed into /data yet, so fall back to the
+# image's seed copy; otherwise the first boot runs with user_debug=31 and
+# every guest trap costs about 40 times the normal price.
 # Failure is harmless: the runtime works, only slower.
 MODULE=/data/podium/y2_udebug.ko
+[ -r "$MODULE" ] || MODULE=/usr/share/podium/seed/podium/y2_udebug.ko
 
 case "$1" in
 start)
-    [ -r "$MODULE" ] || exit 0
+    [ -r "$MODULE" ] || {
+        echo "user-debug: module not found; leaving user_debug unchanged"
+        exit 0
+    }
     # Addresses of two kernel functions that test user_debug.
     a=$(grep ' __do_user_fault$' /proc/kallsyms | cut -d' ' -f1)
     b=$(grep ' do_undefinstr$' /proc/kallsyms | cut -d' ' -f1)
@@ -24,7 +32,10 @@ start)
     # The module reports its result in the kernel log and always declines to
     # stay loaded, so insmod's "Operation canceled" is the normal outcome.
     insmod "$MODULE" fn_a=0x"$a" fn_b=0x"$b" apply=1 level=0 2>/dev/null
-    dmesg | grep 'y2_udebug:' | tail -1
+    # dmesg is not called here: under the slow trap path the kernel log is
+    # flooded, and reading it at boot could block. The module's own line in
+    # the kernel log records the result.
+    echo "user-debug: applied level 0 via $MODULE"
     ;;
 stop|restart)
     ;;

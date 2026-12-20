@@ -35,6 +35,8 @@ firmware/poc/iridium-testkeys
 firmware/poc/iridium-ipsw
 firmware/poc/iridium-fatmove
 firmware/poc/iridium-rbroot
+firmware/poc/iridium-fatlabel
+firmware/poc/iridium-screenshot
 # Desktop overlay ELFs and additional built tools
 firmware/poc/iridium-ctld
 firmware/poc/iridium-vncd

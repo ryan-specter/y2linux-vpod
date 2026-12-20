@@ -232,6 +232,23 @@ def _metadata(member: Member) -> tuple[int, int, int, int, int]:
     return member.mode, member.uid, member.gid, member.nlink, member.mtime
 
 
+USER_DEBUG_SLOW = b"user_debug=31"
+USER_DEBUG_FAST = b"user_debug=0 "
+
+
+def kernel_cmdline_fix(source: bytes, built: bytes) -> bool:
+    """True when built is source with exactly the user_debug token lowered.
+
+    The token sits in the appended device tree's /chosen/bootargs. Swapping
+    it for an equal-length token keeps every offset and the FDT size intact;
+    no other kernel byte may differ. This is the only kernel change the
+    package builder is allowed to make.
+    """
+    if source.count(USER_DEBUG_SLOW) != 1:
+        return False
+    return built == source.replace(USER_DEBUG_SLOW, USER_DEBUG_FAST, 1)
+
+
 def _compare(source: BootImage, built: BootImage, label: str) -> list[str]:
     """Compare source and repacked bytes at every layer and return failures."""
     errors: list[str] = []
@@ -241,7 +258,8 @@ def _compare(source: BootImage, built: BootImage, label: str) -> list[str]:
         if getattr(source, field) != getattr(built, field):
             errors.append(f"{label}: {field} changed")
     if source.kernel != built.kernel:
-        errors.append(f"{label}: kernel payload changed")
+        if not kernel_cmdline_fix(source.kernel, built.kernel):
+            errors.append(f"{label}: kernel payload changed (only the user_debug token may be lowered)")
     if source.second != built.second:
         errors.append(f"{label}: second payload changed")
     if source.tail != built.tail:

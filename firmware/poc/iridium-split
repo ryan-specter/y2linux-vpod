@@ -62,12 +62,14 @@ MIN_SIDE=${IRIDIUM_SPLIT_MIN_SIDE:-1048576}  # 512 MB default (sectors)
 die() { echo "iridium-split: $*" >&2; exit 1; }
 say() { echo "$*"; { echo "iridium-split: $*" > /dev/kmsg; } 2>/dev/null; return 0; }
 
-# The card's size in sectors.
+# The card's size in sectors. A test image is sized from its inode: BusyBox
+# wc reads the whole stream even with -c, which takes minutes on a sparse card.
 card_sectors() {
     if [ -b "$CARD" ]; then
         cat "/sys/block/$(basename "$CARD")/size"
     else
-        echo $(( $(wc -c < "$CARD") / 512 ))
+        _cs_bytes=$(stat -c %s "$CARD" 2>/dev/null || wc -c < "$CARD")
+        echo $(( _cs_bytes / 512 ))
     fi
 }
 
@@ -242,7 +244,9 @@ factory)
         rm -f "$tmpx"
         truncate -s $((size * 512)) "$tmpx" || die "truncate failed"
         "$MKEXFAT" "$tmpx" >/dev/null 2>&1 || { rm -f "$tmpx"; die "mkfs.exfat failed"; }
-        dd if="$tmpx" of="$CARD" bs=4194304 seek=1 conv=notrunc,sparse 2>/dev/null ||
+        # No conv=sparse: the player's BusyBox dd rejects it. Writing the
+        # whole sparse image is quick and keeps this branch portable.
+        dd if="$tmpx" of="$CARD" bs=4194304 seek=1 conv=notrunc 2>/dev/null ||
             { rm -f "$tmpx"; die "write failed"; }
         rm -f "$tmpx"
     fi

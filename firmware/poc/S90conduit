@@ -50,6 +50,11 @@ start)
 
     mkdir -p /data/podium/logs
     chmod 700 /data/podium /data/podium/logs || exit 1
+    # The boot command line sets user_debug=31, which makes every guest trap
+    # about 40 times slower. Apply the trap fix again here, after /data and
+    # kallsyms are ready, so a boot script that missed it cannot slow the guest.
+    [ -x /etc/init.d/S85user-debug ] &&
+        /etc/init.d/S85user-debug start >> /data/podium/logs/user-debug.log 2>&1 || :
 
     # A flashed or updated system image carries the vPod's files in
     # /usr/share/podium/seed (make-flash-package.py), because /data is not
@@ -243,6 +248,12 @@ start)
         n=$((n+1))
         sleep 1
     done
+    # Put a README.txt on the visible Y2Linux partition once /media/sd is
+    # mounted. It explains the hidden vPod partition and is never overwritten
+    # when the owner edits it.
+    if [ -x /usr/bin/iridium-sd-readme ]; then
+        /usr/bin/iridium-sd-readme >/dev/null 2>&1 || :
+    fi
     if [ -f /media/sd/vpod-update.tar ] && [ -z "${PODIUM_UPDATED:-}" ]; then
         /usr/bin/podium-update && PODIUM_UPDATED=1 exec /etc/init.d/S90conduit start
     fi
@@ -407,6 +418,11 @@ start)
         echo "podium-conduit already running"
         exit 0
     fi
+    # The microphone accessory is on by default (the seed file) so Voice
+    # Memos is always available to the guest. Pick the capture device for
+    # the saved source preference and start its Bluetooth watcher if needed.
+    [ -x /usr/bin/podium-radio-ctl ] &&
+        /usr/bin/podium-radio-ctl mic-refresh >/dev/null 2>&1 || :
     start-stop-daemon -S -b -m -p /run/podium-conduit.pid \
         -x /usr/bin/podium-conduit || exit 1
     ;;

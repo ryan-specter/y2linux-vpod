@@ -855,7 +855,6 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
                     (unsigned long long)(g_pv_ticks ? g_pv_ns[PV_TOTAL] / g_pv_ticks / 1000u : 0),
                     (unsigned long long)(g_ns_handler / 1000000u), (unsigned long long)STATUS_PERIOD_US / 1000u);
             memset(g_pv_ns, 0, sizeof g_pv_ns);
-            g_pv_ticks = g_pv_faults = 0;
         }
         if (tick_prof_on()) {
             fprintf(stderr, "chk: %llu | clock %llu us timers %llu cop %llu irq %llu | per check %llu ns | clock source %s, %llu reads\n",
@@ -875,6 +874,7 @@ static void periodic(const struct arm_cpu *native, uint64_t now_ns) {
                     (unsigned long long)(g_pv_fns[PV_EXIT] / 1000u),
                     (unsigned long long)(g_pv_faults ? g_pv_fns[PV_TOTAL] / g_pv_faults / 1000u : 0));
             memset(g_pv_fns, 0, sizeof g_pv_fns);
+            g_pv_ticks = g_pv_faults = 0;
         }
         g_ns_handler = g_ns_sleep = g_n_handler = g_ns_catchup = g_ns_cop = 0;
         if (g_cop_live) {                               /* debug: where the COP is */
@@ -1014,14 +1014,30 @@ static int sleep_until_irq(const struct arm_cpu *c) {
         if (wait < SLEEP_MIN_US) wait = SLEEP_MIN_US;     /* guest time jumped: check the timers again */
         struct timespec ts = { 0, (long)wait * 1000 };
         uint64_t t0 = host_now_ns();
-        /* Wait on the USB bridge's eventfd so a command from the computer
-         * reaches the guest at once instead of after this timeout. */
+        /* Wait on stdin (the front end's key stream) and the USB bridge's
+         * eventfd so a key or computer command reaches the guest at once
+         * instead of after this sleep timeout. */
+        struct pollfd pfd[2];
+        int nfds = 0, stdin_i = -1, usb_i = -1;
+        pfd[nfds].fd = 0;
+        pfd[nfds].events = POLLIN;
+        pfd[nfds].revents = 0;
+        stdin_i = nfds++;
         int wfd = usb_bridge_wake_fd();
-        if (wfd >= 0) {
-            struct pollfd pfd = { .fd = wfd, .events = POLLIN };
-            if (ppoll(&pfd, 1, &ts, NULL) > 0) { uint64_t v; ssize_t r = read(wfd, &v, sizeof v); (void)r; }
-        } else {
-            nanosleep(&ts, NULL);
+        if (wfd >= 0 && wfd != 0) {
+            pfd[nfds].fd = wfd;
+            pfd[nfds].events = POLLIN;
+            pfd[nfds].revents = 0;
+            usb_i = nfds++;
+        }
+        if (ppoll(pfd, (nfds_t)nfds, &ts, NULL) > 0) {
+            if (usb_i >= 0 && (pfd[usb_i].revents & POLLIN)) {
+                uint64_t v;
+                ssize_t r = read(wfd, &v, sizeof v);
+                (void)r;
+            }
+            if (stdin_i >= 0 && (pfd[stdin_i].revents & (POLLIN | POLLHUP)))
+                mach_housekeeping(c, &g_vcpu);
         }
         uint64_t t1 = host_now_ns(), slept = t1 - t0;
         guest_time_advance(slept);              /* the wait is guest time */
@@ -1450,6 +1466,35 @@ static int fast_guest_fix(struct arm_cpu *c) {
     uint32_t pc = c->r[15], insn = 0, next = 0;
     if (c->cpsr & ARM_CPSR_T) return 0;
     if (!mach_fetch(pc, &insn)) return 0;
+    if (!mach_fetch(pc + 4u, &next)) return 0;
+
+    /* RepriseOS Classic syscall entry: the hot trap pair at 0x0802dca8 is
+     * mrs r2, CPSR; msr CPSR_c, #0x93, and 0x0802dcd0 is msr CPSR_c, #0x13
+     * followed by bl 0x0802cf08. It runs about 5,000 times per second during
+     * a menu scroll, and each trap costs a signal and a JIT stretch. Replace
+     * the pair and the interrupt-enable trap with native stubs in the PV page,
+     * then emulate this first pair in place. Only the exact words of that
+     * build are patched, and only while the guest runs in SVC mode. */
+    if (pc == 0x0802dca8u && pv_active() && insn == 0xe7f200f2u && next == 0xe7f819f3u &&
+        (native_vcpu()->mode & VCPU_MODE_MASK) == VCPU_SVC) {
+        uint32_t w28 = 0, w2c = 0;
+        if (mach_fetch(pc + 0x28u, &w28) && mach_fetch(pc + 0x2cu, &w2c) &&
+            w28 == 0xe7f811f3u && w2c == 0xebfffc8bu) {
+            mach_mem_write(pc, 4, 0xe51ff004u);
+            mach_mem_write(pc + 4u, 4, PV_SYS_ENTER);
+            mach_mem_write(pc + 0x28u, 4, 0xe51ff004u);
+            mach_mem_write(pc + 0x2cu, 4, PV_SYS_ENABLE);
+            __builtin___clear_cache((char *)(uintptr_t)pc, (char *)(uintptr_t)(pc + 8u));
+            __builtin___clear_cache((char *)(uintptr_t)(pc + 0x28u), (char *)(uintptr_t)(pc + 0x30u));
+            c->r[2] = vcpu_cpsr(native_vcpu(), c);
+            c->r[15] = pc + 4u;
+            if (vcpu_emu_priv(native_vcpu(), c, 0xe321f093u, &g_bus) != ARM_EMU_OK) {
+                c->r[15] = pc;
+                return 0;
+            }
+            return 1;
+        }
+    }
 
     /* Harmless CP15 c7 MCR (DCache clean/invalidate, drain write buffer).
      * Not WFI (crm 0, op2 4) and not ICache invalidation (crm 5 or 7), which

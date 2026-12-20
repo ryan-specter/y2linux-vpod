@@ -54,6 +54,7 @@
 #define MSR_CPSR_R0     0xe12ff000u     /* msr CPSR_fsxc, r0 */
 #define MSR_CPSR_C_R0   0xe121f000u     /* msr CPSR_c, r0 */
 #define MSR_CPSR_C_93   0xe321f093u     /* msr CPSR_c, #0x93: SVC mode, I set, F clear */
+#define MSR_CPSR_C_13   0xe321f013u     /* msr CPSR_c, #0x13: SVC mode, I and F clear */
 #define MRS_R0_CPSR     0xe10f0000u     /* mrs r0, CPSR */
 #define MOV_PC_LR       0xe1a0f00eu     /* mov pc, lr */
 #define LDR_PC_NEXT     0xe51ff004u     /* ldr pc, [pc, #-4] */
@@ -333,6 +334,33 @@ static const uint32_t stub_cl_disable[] = {
     TRAP_CL_DELIVER,                    /* 23 */
 };
 
+/* RepriseOS Classic syscall entry, the hottest guest path during a scroll:
+ * the trap pair at 0x0802dca8 is `mrs r2, CPSR; msr CPSR_c, #0x93`, and
+ * 0x0802dcd0 is `msr CPSR_c, #0x13; bl 0x0802cf08`. The guest runs these in
+ * SVC mode, so the mode does not change and the shadow V is enough. These
+ * stubs use only r2 and r12 (scratch) and preserve the flags. */
+static const uint32_t stub_sys_enter[] = {
+    0xe51f2988u,                        /* ldr r2, [pc, #-0x988]: V */
+    0xe10fc000u,                        /* mrs r12, apsr */
+    0xe182200cu,                        /* orr r2, r2, r12: old CPSR */
+    0xe202cc01u,                        /* and r12, r2, #0x100: keep A */
+    0xe38cc093u,                        /* orr r12, r12, #0x93: SVC, I set, F clear */
+    0xe50fc99cu,                        /* str r12, [pc, #-0x99c]: V */
+    0xe51ff004u,                        /* ldr pc, [pc, #-4] */
+    0x0802dcb0u,                        /* back after the pair */
+};
+
+static const uint32_t stub_sys_enable[] = {
+    0xe51fc9a8u,                        /* ldr r12, [pc, #-0x9a8]: V */
+    0xe3ccc0ffu,                        /* bic r12, r12, #0xff */
+    0xe38cc013u,                        /* orr r12, r12, #0x13: SVC, I and F clear */
+    0xe50fc9b4u,                        /* str r12, [pc, #-0x9b4]: V */
+    0xe59fe000u,                        /* ldr lr, [pc]: 0x0802dcd8 */
+    0xe59ff000u,                        /* ldr pc, [pc]: 0x0802cf08 */
+    0x0802dcd8u,                        /* return address of the bl */
+    0x0802cf08u,                        /* dispatcher veneer */
+};
+
 static volatile uint32_t *g_page;
 
 int pv_init(void) {
@@ -357,6 +385,8 @@ int pv_init(void) {
     memcpy((uint8_t *)p + (PV_RB_IRQ_ON - PV_BASE), stub_rb_irq_on, sizeof stub_rb_irq_on);
     memcpy((uint8_t *)p + (PV_CL_RESTORE - PV_BASE), stub_cl_restore, sizeof stub_cl_restore);
     memcpy((uint8_t *)p + (PV_CL_DISABLE - PV_BASE), stub_cl_disable, sizeof stub_cl_disable);
+    memcpy((uint8_t *)p + (PV_SYS_ENTER - PV_BASE), stub_sys_enter, sizeof stub_sys_enter);
+    memcpy((uint8_t *)p + (PV_SYS_ENABLE - PV_BASE), stub_sys_enable, sizeof stub_sys_enable);
     __builtin___clear_cache((char *)p, (char *)p + PV_SIZE);
     g_page = p;
     return 0;
@@ -501,6 +531,8 @@ int pv_is_entry(uint32_t pc) {
     case PV_RB_IRQ_ON:
     case PV_CL_RESTORE:
     case PV_CL_DISABLE:
+    case PV_SYS_ENTER:
+    case PV_SYS_ENABLE:
         return 1;
     default:
         return 0;
@@ -633,6 +665,16 @@ int pv_emulate(struct vcpu *v, struct arm_cpu *c, const struct arm_bus *bus) {
         c->r[0] = vcpu_cpsr(v, c);                      /* mrs r0, CPSR */
         vcpu_emu_priv(v, c, MSR_CPSR_C_93, bus);        /* mode, I and F together */
         bx_lr(c);
+        return 1;
+    case PV_SYS_ENTER:
+        c->r[2] = vcpu_cpsr(v, c);                      /* mrs r2, CPSR */
+        if (vcpu_emu_priv(v, c, MSR_CPSR_C_93, bus) != ARM_EMU_OK) return 0;
+        c->r[15] = 0x0802dcb0u;
+        return 1;
+    case PV_SYS_ENABLE:
+        if (vcpu_emu_priv(v, c, MSR_CPSR_C_13, bus) != ARM_EMU_OK) return 0;
+        c->r[14] = 0x0802dcd8u;
+        c->r[15] = 0x0802cf08u;
         return 1;
     default:
         return 0;

@@ -157,22 +157,24 @@ remembered system, auto-start switch, desktop and VNC settings.
 ### What single mode looks like
 
 At power-on the chosen system starts without the selector. Inside the guest
-the player's own gestures stay available: **holding Back** (the Menu key,
-`KEY_BACK`/`KEY_MENU`/`KEY_ESC`) for 1.5 s returns to the Iridium menu, and
-**Left + Right together** opens the Quick Menu over the guest, which is where
-USB connection, microphone, FM radio and the wireless tools live. On the Y2's
-wheel these are the same buttons the guest sees as previous/next, and the guest
-is sent their releases when the chord opens the menu, so it does not see a
+the player's own gestures stay available: **Menu + Select together** opens the
+Quick Menu over the guest, which is where USB connection, microphone, FM
+radio, the wireless tools and **Advanced > Shut down iPod** (back to the
+Iridium menu) live. Button presses and holds, Menu included, go to the guest,
+so the firmware sees its own long presses. On the Y2's wheel the chords use
+the same keys the guest sees as Back, Center, previous/next and Play; the
+guest is sent their releases when a chord resolves, so it does not see a
 stuck key.
 
-Both host gestures obey the guest's hold switch. While the firmware shows its
-padlock, Left + Right and the 1.5 s Menu hold do nothing in the host, and a
-menu request from a firmware hook is refused. Every key is still delivered to
-the guest, so its own hold policy remains exactly 1:1: retailOS ignores what it
-normally ignores, while Rockbox or a fork keeps whichever controls its settings
-allow. Clearing the lock does not complete a chord that began under it; both
-keys must be pressed again. This is what stops a pocketed player from opening
-Bluetooth settings or leaving the guest.
+The host gestures obey the guest's hold switch. While the firmware shows its
+padlock, the front end drops every other guest key and wheel input, lit or
+dark: Menu + Select does nothing, Left + Right + Play/Pause does nothing and
+a menu request from a firmware hook is refused. Power still toggles hold, and
+the volume screenshot chord still works. Clearing the lock does not complete a
+chord that began under it; the keys must be pressed again. While no running
+guest owns the panel, a Power press that would turn hold on is ignored, so a
+lock cannot trap the boot screen. This is what stops a pocketed player from
+opening Bluetooth settings or changing the guest's state.
 
 The menu now has one system row reading **Restart <label>**, plus Tools,
 Settings and Help. Tools still has Quick Access, USB settings, YouTube Music,
@@ -310,8 +312,8 @@ firmware files is all it takes.
 - A targeted build is still a whole Y2Linux image. "iPod only" means the menu
   hides the other systems and the desktop tree is not staged; it does not
   shrink the kernel or remove every unused binary from the release.
-- The menu's Quick Access page opens over a guest with Left+Right held
-  together. The gesture is the player's, not the firmware's, and it works the
-  same in every experience.
+- The Quick Menu opens over a guest with Menu and Select pressed together
+  (and on the boot, restart, stopped and error screens too). The gesture is
+  the player's, not the firmware's, and it works the same in every experience.
 - The experience file is a default, not a lock: an owner with SSH can edit it.
   A package for a locked-down device needs its own policy above this layer.

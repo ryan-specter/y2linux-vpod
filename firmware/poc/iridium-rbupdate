@@ -18,7 +18,7 @@ RB_DIR=${IRIDIUM_RB_DIR:-/data/podium/rb}
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 LIB=${IRIDIUM_LIBRARY:-/usr/bin/iridium-library}
 
-die() { echo "error	$*" >&2; exit 1; }
+die() { echo "error: $*" >&2; exit 1; }
 
 case "$FORK" in
 default|.rockbox)
@@ -26,6 +26,15 @@ default|.rockbox)
     BIN_DIR=$RB_DIR
     RB_FOLDER=.rockbox
     [ -n "$URL" ] || URL="https://download.rockbox.org/daily/ipodvideo/rockbox-ipodvideo.zip"
+    ;;
+ipod6g)
+    # iPod Classic 6G build: the Y2 runs it as the Classic guest's Rockbox.
+    # It lives in its own folder (rb/ipod6g) and on the drive as
+    # /.rockbox-ipod6g so the Video build and the 6G build do not mix.
+    FORK=ipod6g
+    BIN_DIR=$RB_DIR/ipod6g
+    RB_FOLDER=.rockbox-ipod6g
+    [ -n "$URL" ] || URL="https://download.rockbox.org/daily/ipod6g/rockbox-ipod6g.zip"
     ;;
 *[!a-z0-9-]*|"")
     die "invalid fork id: $FORK"
@@ -57,13 +66,34 @@ cleanup() {
 }
 trap cleanup EXIT
 
-curl -fsSL --connect-timeout 10 --max-time 180 -o "$ZIP" "$URL" ||
-    die "download failed from $URL (check Wi-Fi)"
+printf '@progress 0 Downloading Rockbox\n'
+total=$(curl -sIL --connect-timeout 10 --max-time 30 "$URL" 2>/dev/null | tr -d '\r' |
+    awk 'tolower($1)=="content-length:" { n=$2 } END { print n+0 }')
+[ "$total" -gt 0 ] 2>/dev/null || total=0
+curl -fsSL --connect-timeout 10 --max-time 180 -o "$ZIP" "$URL" 2>/dev/null &
+pid=$!
+while kill -0 "$pid" 2>/dev/null; do
+    size=$(wc -c < "$ZIP" 2>/dev/null || echo 0)
+    if [ "$total" -gt 0 ]; then
+        pct=$((size * 100 / total))
+        [ "$pct" -gt 69 ] && pct=69
+    else
+        pct=10
+    fi
+    printf '@progress %s Downloading Rockbox\n' "$pct"
+    sleep 1
+done
+wait "$pid" || die "download failed from $URL (check Wi-Fi)"
+printf '@progress 72 Verifying Rockbox\n'
 unzip -tqq "$ZIP" >/dev/null 2>&1 || die "downloaded archive is corrupt"
 
+printf '@progress 78 Unpacking Rockbox\n'
 mkdir -p "$STAGE"
 unzip -q "$ZIP" -d "$STAGE" || die "failed to unpack archive"
 [ -s "$STAGE/.rockbox/rockbox.ipod" ] || die "archive does not contain .rockbox/rockbox.ipod"
+# Classify a 6G build the same way as the stock build; both archives use
+# .rockbox/rockbox.ipod inside the zip.
+[ -d "$STAGE/.rockbox" ] || die "unexpected archive layout"
 
 mkdir -p "$BIN_DIR"
 # Strip the 8-byte Rockbox checksum/model header before writing rockbox.bin.
@@ -72,6 +102,7 @@ dd if="$STAGE/.rockbox/rockbox.ipod" of="$BIN_DIR/rockbox.bin.new" bs=1 skip=8 2
 chmod 0644 "$BIN_DIR/rockbox.bin.new"
 mv "$BIN_DIR/rockbox.bin.new" "$BIN_DIR/rockbox.bin"
 
+printf '@progress 86 Installing Rockbox on the vPod drive\n'
 if [ -z "${IRIDIUM_RB_MOUNT:-}" ]; then
     mkdir -p "$MNT"
     "$VPOD" mount "$MNT" rw 0 0 || die "could not mount vPod drive"
@@ -79,6 +110,7 @@ if [ -z "${IRIDIUM_RB_MOUNT:-}" ]; then
 fi
 [ -d "$MNT" ] || die "mount directory $MNT missing"
 
+printf '@progress 90 Copying Rockbox files\n'
 TARGET="$MNT/$RB_FOLDER"
 BAK="$MNT/${RB_FOLDER}.bak.$$"
 rm -rf "$BAK"
@@ -91,4 +123,5 @@ else
     die "failed to copy updated $RB_FOLDER onto vPod drive"
 fi
 sync
+printf '@progress 100 Rockbox updated\n'
 echo "ok	updated $FORK"

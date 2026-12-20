@@ -23,6 +23,7 @@
  */
 #include "acc.h"
 #include "dev.h"
+#include "host_clock.h"
 #include "usb_bridge.h"
 #include <fcntl.h>
 #include <stdio.h>
@@ -442,8 +443,18 @@ static int64_t utc_seconds(const struct tm *tm) {
     return ((days * 24 + tm->tm_hour) * 60 + tm->tm_min) * 60 + tm->tm_sec;
 }
 
+static long long rtc_last_host, rtc_last_mono = -1;
+
 static void pmu_now(struct tm *tm) {
-    time_t t = time(NULL) + (time_t)pmu.rtc_offset;
+    struct timespec m;
+    clock_gettime(CLOCK_MONOTONIC, &m);
+    time_t host = time(NULL);
+    /* The host clock is the authority (iTunes sync, NTP step). When it jumps,
+     * drop a guest-set RTC offset so this RTC also follows the new time. */
+    if (host_clock_stepped((long long)host, (long long)m.tv_sec,
+                           &rtc_last_host, &rtc_last_mono, 2))
+        pmu.rtc_offset = 0;
+    time_t t = host + (time_t)pmu.rtc_offset;
     gmtime_r(&t, tm);
 }
 

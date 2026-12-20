@@ -37,6 +37,9 @@ path, off = sys.argv[1], int(sys.argv[2])
 with open(path, "r+b") as f:
     f.seek(off)
     boot = bytearray(512)
+    boot[11:13] = (512).to_bytes(2, "little")
+    boot[32:36] = (202299392).to_bytes(4, "little")
+    boot[52:55] = b"FAT"
     boot[82:90] = b"FAT32   "
     boot[510:512] = b"\x55\xaa"
     f.write(boot)
@@ -88,6 +91,34 @@ mbr_entry "$card/.vpod/iPod.img" 32768 11 $((202332160 - 32768))
 [ "$(dd if="$("$tool" path)" bs=512 skip=32768 count=1 2>/dev/null | od -An -c -j 82 -N 5 | tr -d ' ')" = "FAT32" ] \
     || fail "the reported drive does not start with its volume"
 
+# The Classic view is rebuilt from the drive that is inserted now: its MBR
+# names the firmware and the card's FAT32 partition at the card's own offset
+# and size, and its extents point at the current drive path.
+cvfw=$tmp/cv-fw.bin
+cvdir=$tmp/cv-view
+python3 - "$cvfw" <<'PY'
+import sys
+with open(sys.argv[1], "wb") as f:
+    f.write(bytearray(8192))
+    f.seek(0x100)
+    f.write(b"]ih[")
+PY
+PODIUM_CLASSIC_FIRMWARE="$cvfw" PODIUM_CLASSIC_VIEW_DIR="$cvdir" \
+    "$tool" classic-view > /dev/null || fail "classic-view failed"
+[ "$(wc -c < "$cvdir/classic-view.img")" -eq 4096 ] || fail "view MBR is not 4096 bytes"
+[ "$(od -An -tx1 -j 446 -N 16 "$cvdir/classic-view.img" | tr -d ' \n')" = "00feffff00feffff0100000002000000" ] \
+    || fail "view MBR firmware entry is wrong"
+[ "$(od -An -tx1 -j 462 -N 16 "$cvdir/classic-view.img" | tr -d ' \n')" = "00feffff0bfeffff0300000000db8101" ] \
+    || fail "view MBR data entry is wrong: $(od -An -tx1 -j 462 -N 16 "$cvdir/classic-view.img" | tr -d ' \n')"
+[ "$(od -An -tx1 -j 510 -N 2 "$cvdir/classic-view.img" | tr -d ' \n')" = 55aa ] \
+    || fail "view MBR has no signature"
+[ "$(sed -n '/^[^#]/p' "$cvdir/classic.extents")" = "0 8 $cvdir/classic-view.img 0 w
+8 16 $cvfw 0 w
+24 202299392 $card/.vpod/iPod.img 32768 w" ] \
+    || fail "classic-view extents do not name the current drive: $(cat "$cvdir/classic.extents")"
+[ "$(cat "$cvdir/classic-view.size")" = $(( (24 + 202299392) * 512 )) ] \
+    || fail "classic-view size is wrong"
+
 # A Mac-formatted volume inside the same drive must be reported too, with its
 # type and base offset. Rockbox cannot mount it, but Linux and the iPod
 # software can, so drive_path must not call the drive absent.
@@ -103,6 +134,43 @@ PY
 mbr_entry "$card/.vpod/iPod.img" 32768 175 $((202332160 - 32768))
 [ "$("$tool" path)" = "$card/.vpod/iPod.img" ] || fail "path did not report the HFS+ drive"
 [ "$("$tool" fs)" = "hfsplus 16777216" ] || fail "fs did not report HFS+ and its base"
+
+# The Classic guest gets a Mac-formatted volume in the Mac layout its OS
+# reads (block 0 "ER" -> map reader): the map in blocks 1-3 (the map,
+# Apple_MDFW, Apple_HFS), the firmware from block 4 and the volume after it,
+# served from the card at its own sector. No 0xAA55 in block 0, or the OS
+# would read it as an MBR first.
+python3 - "$card/.vpod/iPod.img" <<'PY'
+import sys
+with open(sys.argv[1], "r+b") as f:
+    f.seek(32768 * 512 + 1024 + 40)      # an 8 MiB volume: 2048 4 KiB blocks
+    f.write((4096).to_bytes(4, "big") + (2048).to_bytes(4, "big"))
+    f.truncate(32768 * 512 + 2048 * 4096)
+PY
+PODIUM_CLASSIC_FIRMWARE="$cvfw" PODIUM_CLASSIC_VIEW_DIR="$cvdir" \
+    "$tool" classic-view > /dev/null || fail "classic-view refused the HFS+ drive"
+python3 - "$cvdir/classic-view.img" <<'PY' || fail "the HFS+ view map is wrong"
+import sys
+v = open(sys.argv[1], "rb").read()
+assert len(v) == 4 * 4096, len(v)
+assert v[0:4] == b"ER\x10\x00", v[0:4]
+assert int.from_bytes(v[4:8], "big") == 6 + 2048
+want = [(1, 3, b"Apple_partition_map"), (4, 2, b"Apple_MDFW"),
+        (6, 2048, b"Apple_HFS")]
+for i, (start, count, kind) in enumerate(want, 1):
+    e = v[i * 4096:i * 4096 + 512]
+    assert e[0:2] == b"PM" and int.from_bytes(e[4:8], "big") == 3, (i, e[:8])
+    assert int.from_bytes(e[8:12], "big") == start, (i, e[8:12])
+    assert int.from_bytes(e[12:16], "big") == count, (i, e[12:16])
+    assert e[48:48 + len(kind)] == kind and e[48 + len(kind)] == 0, (i, e[48:80])
+assert v[0x1fe:0x200] != b"\x55\xaa"
+PY
+[ "$(sed -n '/^[^#]/p' "$cvdir/classic.extents")" = "0 32 $cvdir/classic-view.img 0 w
+32 16 $cvfw 0 w
+48 16384 $card/.vpod/iPod.img 32768 w" ] \
+    || fail "HFS+ view extents are wrong: $(cat "$cvdir/classic.extents")"
+[ "$(cat "$cvdir/classic-view.size")" = $(( (48 + 16384) * 512 )) ] \
+    || fail "HFS+ view size is wrong"
 
 # A Mac-formatted iPod can use an Apple Partition Map instead of an MBR. The
 # data volume begins at the block named by the map entry, not at a fixed

@@ -267,8 +267,9 @@ static uint32_t h_priv(struct arm_cpu *c, uint32_t flags, uint32_t idx, uint32_t
         return idx | EXIT_MARK;
     }
     int stop = !g_env->irq_ready || g_env->irq_ready(g_env->ctx);
-    if (stop) g_ctx.flags |= JF_STOP;
-    if (stop || c->r[15] != pc + 4 || (c->cpsr & ARM_CPSR_T)) return (idx + 1) | EXIT_MARK;
+    int exc_return = c->r[15] != pc + 4;
+    if (stop || exc_return) g_ctx.flags |= JF_STOP;
+    if (stop || exc_return || (c->cpsr & ARM_CPSR_T)) return (idx + 1) | EXIT_MARK;
     return 0;
 }
 

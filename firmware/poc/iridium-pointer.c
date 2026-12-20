@@ -906,8 +906,18 @@ int main(int argc, char **argv)
     int fds[MAX_INPUTS], n, mfd, kfd;
     char mnode[300], knode[300];
 
-    for (int i = 1; i < argc; i++)
-        if (!strcmp(argv[i], "--x-socket") && i + 1 < argc) g_socket = argv[++i];
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
+            printf("Usage: iridium-pointer [--x-socket PATH]\n");
+            return 0;
+        }
+        if (!strcmp(argv[i], "--x-socket") && i + 1 < argc) {
+            g_socket = argv[++i];
+            continue;
+        }
+        fprintf(stderr, "iridium-pointer: usage: iridium-pointer [--x-socket PATH]\n");
+        return 2;
+    }
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
     signal(SIGPIPE, SIG_IGN);
