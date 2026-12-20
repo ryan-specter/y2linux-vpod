@@ -1,0 +1,44 @@
+# Mac-style HFS+ erase through the guest's USB disk, runner WITH the LBA 0 restore rule (21:11Z)
+Sun Dec 20 21:11:30 UTC 2026
+attach1: dev=sda after 34s
+format1: hfs+ ok
+mount1: ok
+write1: ok
+umount1: ok
+eject: /dev/sda: not found mountpoint or device with the given name
+eject1: FAILED
+cable: out
+cable: in (bridge offered again, as podium-usbd does)
+attach2: dev=sda after 33s
+mount2: ok
+rig-write-test.txt
+readback2: 
+umount2: ok
+eject: /dev/sda: not found mountpoint or device with the given name
+eject2: FAILED
+===
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 88060000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag b9060000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag c1060000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag c4060000
+usb bridge: CBW op 0x2a lba 0 blocks 1 (4096 bytes); tag d0060000
+usb bridge: apple request: restore (/run/podium/usb-restore-request)
+usb bridge: host WRITE(10) to LBA 0: kept off the vPod disk
+usb bridge: stopped
+s5l8702: software reset requested (watchdog cleared, 0x3c500050 <= 0xAA5) pc=0835e948 lr=0810b60c sp=0dede258
+runner exit 75
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 0b000000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 11000000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 15000000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 1d000000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 5c000000
+usb bridge: CBW op 0x2a lba 0 blocks 1 (4096 bytes); tag 62000000
+usb bridge: apple request: restore (/run/podium/usb-restore-request)
+usb bridge: host WRITE(10) to LBA 0: kept off the vPod disk
+usb bridge: stopped
+runner exit 0
+===
+
+Sun Dec 20 21:13:23 UTC 2026
+
+[exited with code 0]

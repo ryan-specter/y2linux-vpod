@@ -1,0 +1,716 @@
+runner: core 1
+runner: nice -10
+s5l8702: page 0 IRAM mapped natively (96 MB DRAM)
+pmu edge in: 4b=03 12=e5 03=00
+s5l8702: pmu trace off (PMU_TRACE) build unknown
+pmu reset: 4b=03 12=e5 03=10
+s5l8702: identity MB565 serial=8M8371TA2C7 guid=000A2700137F2820 HwVr=0x00130300 (SCfg 0x00130100)
+patches: 10 applied from /Users/ryan/Documents/GitHub/vpod-linux/firmware/patches/classic/read10-direct-055.patch
+s5l8702: placed 86596 CFW payload bytes at 0x08b3c000
+s5l8702: 8 interrupt mask functions paravirtual
+hooks: classic-output at 001b165c reports the guest volume
+hooks: clicker-route at 00051594 runs natively
+s5l8702: hooks installed
+s5l8702: loaded flat S5L8702 body (10632448 B main, 86596 B cfw, 224 trap words)
+runner: S5L8702 cold boot at 08000000 (sp 00000000)
+cpu: host interpreter, pc=08000000 cpsr=000000d3 sp=00000000
+usb bridge: the guest's USB controller is on dummy_udc.0 (high speed); cable in, waiting for the guest's driver
+classic: output level 128/256 -> host 602 cB
+codec: volume 602/602 cB
+usb bridge: no USBCMD.RUN from the guest 20 s after the cable; the computer cannot enumerate
+usb bridge: classic: guest armed OUT 0
+usb bridge: guest: USBCMD.RUN 1 (27850 ms after the cable)
+usb bridge: udc ep[0] ep1in-bulk addr=01 bulk=1 int=0 in=1 out=0 max=65535
+usb bridge: udc ep[1] ep2out-bulk addr=02 bulk=1 int=0 in=0 out=1 max=65535
+usb bridge: udc ep[2] ep5in-int addr=05 bulk=0 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[3] ep6in-bulk addr=06 bulk=1 int=0 in=1 out=0 max=65535
+usb bridge: udc ep[4] ep7out-bulk addr=07 bulk=1 int=0 in=0 out=1 max=65535
+usb bridge: udc ep[5] ep10in-int addr=0a bulk=0 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[6] ep11in-bulk addr=0b bulk=1 int=0 in=1 out=0 max=65535
+usb bridge: udc ep[7] ep12out-bulk addr=0c bulk=1 int=0 in=0 out=1 max=65535
+usb bridge: udc ep[8] ep15in-int addr=0f bulk=0 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[9] ep1out-bulk addr=01 bulk=1 int=0 in=0 out=1 max=65535
+usb bridge: udc ep[10] ep2in-bulk addr=02 bulk=1 int=0 in=1 out=0 max=65535
+usb bridge: udc ep[11] ep-aout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[12] ep-bin addr=ff bulk=1 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[13] ep-cout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[14] ep-dout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[15] ep-ein addr=ff bulk=1 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[16] ep-fout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[17] ep-gin addr=ff bulk=1 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[18] ep-hout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[19] ep-iout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[20] ep-jin addr=ff bulk=1 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[21] ep-kout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[22] ep-lin addr=ff bulk=1 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[23] ep-mout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: the guest's driver runs: on the bus
+usb bridge: computer connected
+usb bridge: to guest: connect
+usb bridge: bridge: bus reset
+usb bridge: to guest: bus reset
+usb bridge: to guest: setup 00 05 (own SET_ADDRESS)
+usb bridge: request 80 06 0100 0000 64
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 18
+usb bridge: guest device descriptor 05ac:1261 bcd 0001 configs 2; presented as the guest gave it, but the identity files name 1209: descriptor, Checkpoint and SysInfo disagree
+usb bridge: bridge: bus reset
+usb bridge: to guest: bus reset
+usb bridge: to guest: setup 00 05 (own SET_ADDRESS)
+usb bridge: request 80 06 0100 0000 18
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 18
+usb bridge: guest device descriptor 05ac:1261 bcd 0001 configs 2; presented as the guest gave it, but the identity files name 1209: descriptor, Checkpoint and SysInfo disagree
+usb bridge: request 80 06 0200 0000 9
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 9
+usb bridge: request 80 06 0200 0000 32
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 32
+usb bridge: cfg 1: iface 0 alt 0 class 08/06/50, 2 endpoints
+usb bridge: cfg 1:   ep 83 in bulk maxp 512 interval 0
+usb bridge: cfg 1:   ep 02 out bulk maxp 512 interval 0
+usb bridge: request 80 06 0201 0000 9
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 9
+usb bridge: request 80 06 0201 0000 149
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 149
+usb bridge: cfg 2: iface 0 alt 0 class 01/01/00, 0 endpoints
+usb bridge: cfg 2: iface 1 alt 0 class 01/02/00, 0 endpoints
+usb bridge: cfg 2: iface 1 alt 1 class 01/02/00, 1 endpoints
+usb bridge: cfg 2:   ep 81 in iso maxp 192 interval 1
+usb bridge: cfg 2: iface 2 alt 0 class 03/00/00, 1 endpoints
+usb bridge: cfg 2:   ep 83 in int maxp 64 interval 1
+usb bridge: request 80 06 0300 0000 255
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 4
+usb bridge: request 80 06 0302 0409 255
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 10
+usb bridge: request 80 06 0301 0409 255
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 22
+usb bridge: request 80 06 0303 0409 255
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 34
+usb bridge: request 00 09 0001 0000 0
+usb bridge: configure: cfg 1 (32 bytes, 2 endpoints)
+usb bridge: cfg 1 endpoint 0x83 (guest 0x83) enabled (12) maxp=512
+usb bridge: cfg 1 endpoint 0x02 (guest 0x02) enabled (1) maxp=512
+usb bridge: to guest: setup 00 09
+usb bridge:   guest: ack 0
+usb bridge: classic: guest armed OUT 2
+usb bridge: request a1 fe 0000 0000 1
+usb bridge: to guest: setup a1 fe
+usb bridge:   bridge: GET_MAX_LUN -> 0
+usb bridge: CBW INQUIRY evpd 0 page 0x00 alloc 36 (36 bytes); tag 01000000
+usb bridge: classic: host OUT 2: 31 bytes (55 53 42 43)
+usb bridge: classic: feed OUT 2: 31 bytes -> 31, done 1
+usb bridge: CBW op 0x00 (0 bytes); tag 02000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (18 bytes); tag 03000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x04, ASCQ 0x01
+usb bridge: SCSI sense key 2 asc 04 ascq 01
+usb bridge: CBW op 0x00 (0 bytes); tag 04000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag 05000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x04, ASCQ 0x01
+usb bridge: SCSI sense key 2 asc 04 ascq 01
+usb bridge: CBW op 0x00 (0 bytes); tag 06000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag 07000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x04, ASCQ 0x01
+usb bridge: SCSI sense key 2 asc 04 ascq 01
+usb bridge: CBW op 0x1b (0 bytes); tag 08000000
+usb bridge: CBW op 0x00 (0 bytes); tag 09000000
+usb bridge: CBW op 0x25 (8 bytes); tag 0a000000
+usb bridge: READ CAPACITY: last block 65535, 4096-byte blocks (268 MB)
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 0b000000
+usb bridge: CBW op 0x1a (192 bytes); tag 0c000000
+usb bridge: CBW op 0x1a (192 bytes); tag 0d000000
+usb bridge: CBW op 0x00 (0 bytes); tag 0e000000
+usb bridge: CBW op 0x00 (0 bytes); tag 0f000000
+usb bridge: CBW op 0x25 (8 bytes); tag 10000000
+usb bridge: READ CAPACITY: last block 65535, 4096-byte blocks (268 MB)
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 11000000
+usb bridge: CBW op 0x1a (192 bytes); tag 12000000
+usb bridge: CBW op 0x1a (192 bytes); tag 13000000
+usb bridge: CBW op 0x1e (0 bytes); tag 14000000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 15000000
+usb bridge: CBW op 0x1e (0 bytes); tag 16000000
+usb bridge: CBW op 0x00 (0 bytes); tag 17000000
+usb bridge: CBW op 0x00 (0 bytes); tag 18000000
+usb bridge: CBW op 0x1e (0 bytes); tag 19000000
+usb bridge: CBW op 0x00 (0 bytes); tag 1a000000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 1b000000
+usb bridge: CBW op 0x28 lba 4 blocks 1 (4096 bytes); tag 1c000000
+usb bridge: CBW op 0x28 lba 8 blocks 1 (4096 bytes); tag 1d000000
+usb bridge: CBW op 0x28 lba 16 blocks 1 (4096 bytes); tag 1e000000
+usb bridge: CBW op 0x28 lba 32 blocks 1 (4096 bytes); tag 1f000000
+usb bridge: CBW op 0x28 lba 64 blocks 1 (4096 bytes); tag 20000000
+usb bridge: CBW op 0x28 lba 128 blocks 1 (4096 bytes); tag 21000000
+usb bridge: CBW op 0x28 lba 256 blocks 1 (4096 bytes); tag 22000000
+usb bridge: CBW op 0x28 lba 512 blocks 1 (4096 bytes); tag 23000000
+usb bridge: CBW op 0x28 lba 1024 blocks 1 (4096 bytes); tag 24000000
+usb bridge: CBW op 0x28 lba 65520 blocks 1 (4096 bytes); tag 25000000
+usb bridge: CBW op 0x28 lba 65534 blocks 1 (4096 bytes); tag 26000000
+usb bridge: CBW op 0x28 lba 1 blocks 1 (4096 bytes); tag 27000000
+usb bridge: CBW op 0x28 lba 65535 blocks 1 (4096 bytes); tag 28000000
+usb bridge: CBW op 0x28 lba 65503 blocks 1 (4096 bytes); tag 29000000
+usb bridge: CBW op 0x28 lba 65528 blocks 1 (4096 bytes); tag 2a000000
+usb bridge: CBW op 0x28 lba 65504 blocks 1 (4096 bytes); tag 2b000000
+usb bridge: CBW op 0x28 lba 65486 blocks 1 (4096 bytes); tag 2c000000
+usb bridge: CBW op 0x28 lba 65462 blocks 1 (4096 bytes); tag 2d000000
+usb bridge: CBW op 0x28 lba 65451 blocks 1 (4096 bytes); tag 2e000000
+usb bridge: CBW op 0x28 lba 65444 blocks 1 (4096 bytes); tag 2f000000
+usb bridge: CBW op 0x28 lba 65422 blocks 1 (4096 bytes); tag 30000000
+usb bridge: CBW op 0x28 lba 65414 blocks 1 (4096 bytes); tag 31000000
+usb bridge: CBW op 0x28 lba 65412 blocks 1 (4096 bytes); tag 32000000
+usb bridge: CBW op 0x28 lba 65417 blocks 1 (4096 bytes); tag 33000000
+usb bridge: CBW op 0x28 lba 65150 blocks 1 (4096 bytes); tag 34000000
+usb bridge: CBW op 0x28 lba 160 blocks 1 (4096 bytes); tag 35000000
+usb bridge: CBW op 0x28 lba 3 blocks 1 (4096 bytes); tag 36000000
+usb bridge: CBW op 0x28 lba 7 blocks 1 (4096 bytes); tag 37000000
+usb bridge: CBW op 0x28 lba 15 blocks 1 (4096 bytes); tag 38000000
+usb bridge: CBW op 0x28 lba 2 blocks 1 (4096 bytes); tag 39000000
+usb bridge: CBW op 0x28 lba 5 blocks 2 (8192 bytes); tag 3a000000
+usb bridge: CBW op 0x28 lba 9 blocks 6 (24576 bytes); tag 3b000000
+usb bridge: CBW op 0x28 lba 17 blocks 15 (61440 bytes); tag 3c000000
+usb bridge: CBW op 0x28 lba 33 blocks 1 (4096 bytes); tag 3d000000
+usb bridge: CBW op 0x28 lba 34 blocks 30 (122880 bytes); tag 3e000000
+usb bridge: CBW op 0x28 lba 65 blocks 30 (122880 bytes); tag 3f000000
+usb bridge: CBW op 0x28 lba 95 blocks 2 (8192 bytes); tag 40000000
+usb bridge: CBW op 0x28 lba 97 blocks 30 (122880 bytes); tag 41000000
+usb bridge: CBW op 0x28 lba 127 blocks 1 (4096 bytes); tag 42000000
+usb bridge: CBW op 0x28 lba 65408 blocks 4 (16384 bytes); tag 43000000
+usb bridge: CBW op 0x28 lba 65413 blocks 1 (4096 bytes); tag 44000000
+usb bridge: CBW op 0x28 lba 65415 blocks 2 (8192 bytes); tag 45000000
+usb bridge: CBW op 0x28 lba 65418 blocks 4 (16384 bytes); tag 46000000
+usb bridge: CBW op 0x28 lba 65423 blocks 17 (69632 bytes); tag 47000000
+usb bridge: CBW op 0x28 lba 65440 blocks 4 (16384 bytes); tag 48000000
+usb bridge: CBW op 0x28 lba 65445 blocks 6 (24576 bytes); tag 49000000
+usb bridge: CBW op 0x28 lba 65452 blocks 10 (40960 bytes); tag 4a000000
+usb bridge: CBW op 0x28 lba 65463 blocks 9 (36864 bytes); tag 4b000000
+usb bridge: CBW op 0x28 lba 65472 blocks 14 (57344 bytes); tag 4c000000
+usb bridge: CBW op 0x28 lba 65487 blocks 16 (65536 bytes); tag 4d000000
+usb bridge: CBW op 0x28 lba 65505 blocks 15 (61440 bytes); tag 4e000000
+usb bridge: CBW op 0x28 lba 65521 blocks 7 (28672 bytes); tag 4f000000
+usb bridge: CBW op 0x28 lba 65529 blocks 1 (4096 bytes); tag 50000000
+usb bridge: CBW op 0x28 lba 65530 blocks 1 (4096 bytes); tag 51000000
+usb bridge: CBW op 0x28 lba 65531 blocks 1 (4096 bytes); tag 52000000
+usb bridge: CBW op 0x28 lba 65532 blocks 1 (4096 bytes); tag 53000000
+usb bridge: CBW op 0x28 lba 65533 blocks 1 (4096 bytes); tag 54000000
+usb bridge: CBW op 0x00 (0 bytes); tag 55000000
+usb bridge: CBW op 0x00 (0 bytes); tag 56000000
+usb bridge: CBW op 0x1e (0 bytes); tag 57000000
+usb bridge: scsi timing: 87 commands in 5121 ms; avg ms: to first data 16.7, data 2.0, between commands 40.1
+usb bridge: CBW op 0x00 (0 bytes); tag 58000000
+usb bridge: CBW op 0x00 (0 bytes); tag 59000000
+usb bridge: CBW op 0x1e (0 bytes); tag 5a000000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 5b000000
+usb bridge: CBW op 0x28 lba 4 blocks 1 (4096 bytes); tag 5c000000
+usb bridge: CBW op 0x28 lba 8 blocks 1 (4096 bytes); tag 5d000000
+usb bridge: CBW op 0x28 lba 16 blocks 1 (4096 bytes); tag 5e000000
+usb bridge: CBW op 0x28 lba 32 blocks 1 (4096 bytes); tag 5f000000
+usb bridge: CBW op 0x28 lba 64 blocks 1 (4096 bytes); tag 60000000
+usb bridge: CBW op 0x28 lba 128 blocks 1 (4096 bytes); tag 61000000
+usb bridge: CBW op 0x28 lba 256 blocks 1 (4096 bytes); tag 62000000
+usb bridge: CBW op 0x28 lba 512 blocks 1 (4096 bytes); tag 63000000
+usb bridge: CBW op 0x28 lba 1024 blocks 1 (4096 bytes); tag 64000000
+usb bridge: CBW op 0x28 lba 65520 blocks 1 (4096 bytes); tag 65000000
+usb bridge: CBW op 0x28 lba 65534 blocks 1 (4096 bytes); tag 66000000
+usb bridge: CBW op 0x28 lba 1 blocks 1 (4096 bytes); tag 67000000
+usb bridge: CBW op 0x28 lba 65535 blocks 1 (4096 bytes); tag 68000000
+usb bridge: CBW op 0x28 lba 65503 blocks 1 (4096 bytes); tag 69000000
+usb bridge: CBW op 0x28 lba 65528 blocks 1 (4096 bytes); tag 6a000000
+usb bridge: CBW op 0x28 lba 65504 blocks 1 (4096 bytes); tag 6b000000
+usb bridge: CBW op 0x28 lba 65486 blocks 1 (4096 bytes); tag 6c000000
+usb bridge: CBW op 0x28 lba 65462 blocks 1 (4096 bytes); tag 6d000000
+usb bridge: CBW op 0x28 lba 65451 blocks 1 (4096 bytes); tag 6e000000
+usb bridge: CBW op 0x28 lba 65444 blocks 1 (4096 bytes); tag 6f000000
+usb bridge: CBW op 0x28 lba 65422 blocks 1 (4096 bytes); tag 70000000
+usb bridge: CBW op 0x28 lba 65414 blocks 1 (4096 bytes); tag 71000000
+usb bridge: CBW op 0x28 lba 65412 blocks 1 (4096 bytes); tag 72000000
+usb bridge: CBW op 0x28 lba 65417 blocks 1 (4096 bytes); tag 73000000
+usb bridge: CBW op 0x28 lba 65150 blocks 1 (4096 bytes); tag 74000000
+usb bridge: CBW op 0x28 lba 160 blocks 1 (4096 bytes); tag 75000000
+usb bridge: CBW op 0x28 lba 3 blocks 1 (4096 bytes); tag 76000000
+usb bridge: CBW op 0x28 lba 7 blocks 1 (4096 bytes); tag 77000000
+usb bridge: CBW op 0x28 lba 15 blocks 1 (4096 bytes); tag 78000000
+usb bridge: CBW op 0x28 lba 2 blocks 1 (4096 bytes); tag 79000000
+usb bridge: CBW op 0x28 lba 5 blocks 2 (8192 bytes); tag 7a000000
+usb bridge: CBW op 0x28 lba 9 blocks 6 (24576 bytes); tag 7b000000
+usb bridge: CBW op 0x28 lba 17 blocks 15 (61440 bytes); tag 7c000000
+usb bridge: CBW op 0x28 lba 33 blocks 1 (4096 bytes); tag 7d000000
+usb bridge: CBW op 0x28 lba 34 blocks 30 (122880 bytes); tag 7e000000
+usb bridge: CBW op 0x28 lba 65 blocks 30 (122880 bytes); tag 7f000000
+usb bridge: CBW op 0x28 lba 95 blocks 2 (8192 bytes); tag 80000000
+usb bridge: CBW op 0x28 lba 97 blocks 30 (122880 bytes); tag 81000000
+usb bridge: CBW op 0x28 lba 127 blocks 1 (4096 bytes); tag 82000000
+usb bridge: CBW op 0x28 lba 65408 blocks 4 (16384 bytes); tag 83000000
+usb bridge: CBW op 0x28 lba 65413 blocks 1 (4096 bytes); tag 84000000
+usb bridge: CBW op 0x28 lba 65415 blocks 2 (8192 bytes); tag 85000000
+usb bridge: CBW op 0x28 lba 65418 blocks 4 (16384 bytes); tag 86000000
+usb bridge: CBW op 0x28 lba 65423 blocks 17 (69632 bytes); tag 87000000
+usb bridge: CBW op 0x28 lba 65440 blocks 4 (16384 bytes); tag 88000000
+usb bridge: CBW op 0x28 lba 65445 blocks 6 (24576 bytes); tag 89000000
+usb bridge: CBW op 0x28 lba 65452 blocks 10 (40960 bytes); tag 8a000000
+usb bridge: CBW op 0x28 lba 65463 blocks 9 (36864 bytes); tag 8b000000
+usb bridge: CBW op 0x28 lba 65472 blocks 14 (57344 bytes); tag 8c000000
+usb bridge: CBW op 0x28 lba 65487 blocks 16 (65536 bytes); tag 8d000000
+usb bridge: CBW op 0x28 lba 65505 blocks 15 (61440 bytes); tag 8e000000
+usb bridge: CBW op 0x28 lba 65521 blocks 7 (28672 bytes); tag 8f000000
+usb bridge: CBW op 0x28 lba 65529 blocks 1 (4096 bytes); tag 90000000
+usb bridge: CBW op 0x28 lba 65530 blocks 1 (4096 bytes); tag 91000000
+usb bridge: CBW op 0x28 lba 65531 blocks 1 (4096 bytes); tag 92000000
+usb bridge: CBW op 0x28 lba 65532 blocks 1 (4096 bytes); tag 93000000
+usb bridge: CBW op 0x28 lba 65533 blocks 1 (4096 bytes); tag 94000000
+usb bridge: CBW op 0x1e (0 bytes); tag 95000000
+usb bridge: CBW op 0x00 (0 bytes); tag 96000000
+usb bridge: CBW op 0x00 (0 bytes); tag 97000000
+usb bridge: CBW op 0x1e (0 bytes); tag 98000000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 99000000
+usb bridge: CBW op 0x28 lba 1 blocks 1 (4096 bytes); tag 9a000000
+usb bridge: CBW op 0x28 lba 32 blocks 1 (4096 bytes); tag 9b000000
+usb bridge: CBW op 0x28 lba 160 blocks 1 (4096 bytes); tag 9c000000
+usb bridge: CBW op 0x2a lba 0 blocks 1 (4096 bytes); tag 9d000000
+usb bridge: CBW op 0x2a lba 228 blocks 1 (4096 bytes); tag 9e000000
+usb bridge: CBW op 0x2a lba 1 blocks 1 (4096 bytes); tag 9f000000
+usb bridge: CBW op 0x2a lba 32 blocks 1 (4096 bytes); tag a0000000
+usb bridge: CBW op 0x2a lba 96 blocks 1 (4096 bytes); tag a1000000
+usb bridge: CBW op 0x2a lba 160 blocks 1 (4096 bytes); tag a2000000
+usb bridge: CBW op 0x28 lba 33 blocks 30 (122880 bytes); tag a3000000
+usb bridge: CBW op 0x28 lba 63 blocks 29 (118784 bytes); tag a4000000
+usb bridge: CBW op 0x28 lba 92 blocks 4 (16384 bytes); tag a5000000
+usb bridge: CBW op 0x2a lba 1 blocks 1 (4096 bytes); tag a6000000
+usb bridge: CBW op 0x2a lba 0 blocks 1 (4096 bytes); tag a7000000
+usb bridge: CBW op 0x00 (0 bytes); tag a8000000
+usb bridge: CBW op 0x1e (0 bytes); tag a9000000
+usb bridge: CBW op 0x00 (0 bytes); tag aa000000
+usb bridge: CBW op 0x1e (0 bytes); tag ab000000
+usb bridge: CBW op 0x1e (0 bytes); tag ac000000
+usb bridge: CBW op 0x1b (0 bytes); tag ad000000
+usb bridge: CBW op 0x1b (0 bytes); tag ae000000
+usb bridge: computer ejected the disk (START STOP UNIT)
+usb bridge: CBW op 0x00 (0 bytes); tag af000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag b0000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x00 (0 bytes); tag b1000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag b2000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x00 (0 bytes); tag b3000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag b4000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x00 (0 bytes); tag b5000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag b6000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x00 (0 bytes); tag b7000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag b8000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x00 (0 bytes); tag b9000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag ba000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x00 (0 bytes); tag bb000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag bc000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x1e (0 bytes); tag bd000000
+usb bridge: CBW op 0x00 (0 bytes); tag be000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag bf000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x1e (0 bytes); tag c0000000
+usb bridge: CBW op 0x00 (0 bytes); tag c1000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag c2000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x00 (0 bytes); tag c3000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag c4000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x00 (0 bytes); tag c5000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag c6000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x1e (0 bytes); tag c7000000
+usb bridge: endpoint 0x02 (0x02): Interrupted system call; transfer kept
+usb bridge: stopped
+usb bridge: guest: USBCMD.RUN 0
+pmu edge out: 4b=00 12=e1 03=20
+s5l8702: software reset requested (watchdog cleared, 0x3c500050 <= 0xAA5) pc=0835e948 lr=0810b60c sp=0dede258
+runner: guest requested reboot
+runner exit 75
+runner: core 1
+runner: nice -10
+s5l8702: page 0 IRAM mapped natively (96 MB DRAM)
+pmu edge out: 4b=00 12=e1 03=00
+s5l8702: pmu trace off (PMU_TRACE) build unknown
+pmu reset: 4b=00 12=e1 03=00
+s5l8702: identity MB565 serial=8M8371TA2C7 guid=000A2700137F2820 HwVr=0x00130300 (SCfg 0x00130100)
+patches: 10 applied from /Users/ryan/Documents/GitHub/vpod-linux/firmware/patches/classic/read10-direct-055.patch
+s5l8702: placed 86596 CFW payload bytes at 0x08b3c000
+s5l8702: 8 interrupt mask functions paravirtual
+hooks: classic-output at 001b165c reports the guest volume
+hooks: clicker-route at 00051594 runs natively
+s5l8702: hooks installed
+s5l8702: loaded flat S5L8702 body (10632448 B main, 86596 B cfw, 224 trap words)
+runner: S5L8702 cold boot at 08000000 (sp 00000000)
+cpu: host interpreter, pc=08000000 cpsr=000000d3 sp=00000000
+classic: output level 128/256 -> host 602 cB
+codec: volume 602/602 cB
+usb bridge: the guest's USB controller is on dummy_udc.0 (high speed); cable in, waiting for the guest's driver
+pmu edge in: 4b=03 12=e5 03=10
+usb bridge: no USBCMD.RUN from the guest 20 s after the cable; the computer cannot enumerate
+usb bridge: classic: guest armed OUT 0
+usb bridge: guest: USBCMD.RUN 1 (24554 ms after the cable)
+usb bridge: udc ep[0] ep1in-bulk addr=01 bulk=1 int=0 in=1 out=0 max=65535
+usb bridge: udc ep[1] ep2out-bulk addr=02 bulk=1 int=0 in=0 out=1 max=65535
+usb bridge: udc ep[2] ep5in-int addr=05 bulk=0 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[3] ep6in-bulk addr=06 bulk=1 int=0 in=1 out=0 max=65535
+usb bridge: udc ep[4] ep7out-bulk addr=07 bulk=1 int=0 in=0 out=1 max=65535
+usb bridge: udc ep[5] ep10in-int addr=0a bulk=0 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[6] ep11in-bulk addr=0b bulk=1 int=0 in=1 out=0 max=65535
+usb bridge: udc ep[7] ep12out-bulk addr=0c bulk=1 int=0 in=0 out=1 max=65535
+usb bridge: udc ep[8] ep15in-int addr=0f bulk=0 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[9] ep1out-bulk addr=01 bulk=1 int=0 in=0 out=1 max=65535
+usb bridge: udc ep[10] ep2in-bulk addr=02 bulk=1 int=0 in=1 out=0 max=65535
+usb bridge: udc ep[11] ep-aout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[12] ep-bin addr=ff bulk=1 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[13] ep-cout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[14] ep-dout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[15] ep-ein addr=ff bulk=1 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[16] ep-fout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[17] ep-gin addr=ff bulk=1 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[18] ep-hout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[19] ep-iout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[20] ep-jin addr=ff bulk=1 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[21] ep-kout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: udc ep[22] ep-lin addr=ff bulk=1 int=1 in=1 out=0 max=65535
+usb bridge: udc ep[23] ep-mout addr=ff bulk=1 int=1 in=0 out=1 max=65535
+usb bridge: the guest's driver runs: on the bus
+usb bridge: computer connected
+usb bridge: to guest: connect
+usb bridge: bridge: bus reset
+usb bridge: to guest: bus reset
+usb bridge: to guest: setup 00 05 (own SET_ADDRESS)
+usb bridge: request 80 06 0100 0000 64
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 18
+usb bridge: guest device descriptor 05ac:1261 bcd 0001 configs 2; presented as the guest gave it, but the identity files name 1209: descriptor, Checkpoint and SysInfo disagree
+usb bridge: bridge: bus reset
+usb bridge: to guest: bus reset
+usb bridge: to guest: setup 00 05 (own SET_ADDRESS)
+usb bridge: request 80 06 0100 0000 18
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 18
+usb bridge: guest device descriptor 05ac:1261 bcd 0001 configs 2; presented as the guest gave it, but the identity files name 1209: descriptor, Checkpoint and SysInfo disagree
+usb bridge: request 80 06 0200 0000 9
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 9
+usb bridge: request 80 06 0200 0000 32
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 32
+usb bridge: cfg 1: iface 0 alt 0 class 08/06/50, 2 endpoints
+usb bridge: cfg 1:   ep 83 in bulk maxp 512 interval 0
+usb bridge: cfg 1:   ep 02 out bulk maxp 512 interval 0
+usb bridge: request 80 06 0201 0000 9
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 9
+usb bridge: request 80 06 0201 0000 149
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 149
+usb bridge: cfg 2: iface 0 alt 0 class 01/01/00, 0 endpoints
+usb bridge: cfg 2: iface 1 alt 0 class 01/02/00, 0 endpoints
+usb bridge: cfg 2: iface 1 alt 1 class 01/02/00, 1 endpoints
+usb bridge: cfg 2:   ep 81 in iso maxp 192 interval 1
+usb bridge: cfg 2: iface 2 alt 0 class 03/00/00, 1 endpoints
+usb bridge: cfg 2:   ep 83 in int maxp 64 interval 1
+usb bridge: request 80 06 0300 0000 255
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 4
+usb bridge: request 80 06 0302 0409 255
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 10
+usb bridge: request 80 06 0301 0409 255
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 22
+usb bridge: request 80 06 0303 0409 255
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 34
+usb bridge: request 00 09 0001 0000 0
+usb bridge: configure: cfg 1 (32 bytes, 2 endpoints)
+usb bridge: cfg 1 endpoint 0x83 (guest 0x83) enabled (12) maxp=512
+usb bridge: cfg 1 endpoint 0x02 (guest 0x02) enabled (1) maxp=512
+usb bridge: to guest: setup 00 09
+usb bridge:   guest: ack 0
+usb bridge: classic: guest armed OUT 2
+usb bridge: request a1 fe 0000 0000 1
+usb bridge: to guest: setup a1 fe
+usb bridge:   bridge: GET_MAX_LUN -> 0
+usb bridge: CBW INQUIRY evpd 0 page 0x00 alloc 36 (36 bytes); tag 01000000
+usb bridge: classic: host OUT 2: 31 bytes (55 53 42 43)
+usb bridge: classic: feed OUT 2: 31 bytes -> 31, done 1
+usb bridge: CBW op 0x00 (0 bytes); tag 02000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (18 bytes); tag 03000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x04, ASCQ 0x01
+usb bridge: SCSI sense key 2 asc 04 ascq 01
+usb bridge: CBW op 0x00 (0 bytes); tag 04000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag 05000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x04, ASCQ 0x01
+usb bridge: SCSI sense key 2 asc 04 ascq 01
+usb bridge: CBW op 0x00 (0 bytes); tag 06000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag 07000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x04, ASCQ 0x01
+usb bridge: SCSI sense key 2 asc 04 ascq 01
+usb bridge: CBW op 0x1b (0 bytes); tag 08000000
+usb bridge: CBW op 0x00 (0 bytes); tag 09000000
+usb bridge: CBW op 0x25 (8 bytes); tag 0a000000
+usb bridge: READ CAPACITY: last block 65535, 4096-byte blocks (268 MB)
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 0b000000
+usb bridge: CBW op 0x1a (192 bytes); tag 0c000000
+usb bridge: CBW op 0x1a (192 bytes); tag 0d000000
+usb bridge: CBW op 0x00 (0 bytes); tag 0e000000
+usb bridge: CBW op 0x00 (0 bytes); tag 0f000000
+usb bridge: CBW op 0x25 (8 bytes); tag 10000000
+usb bridge: READ CAPACITY: last block 65535, 4096-byte blocks (268 MB)
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 11000000
+usb bridge: CBW op 0x1a (192 bytes); tag 12000000
+usb bridge: CBW op 0x1a (192 bytes); tag 13000000
+usb bridge: CBW op 0x1e (0 bytes); tag 14000000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 15000000
+usb bridge: CBW op 0x1e (0 bytes); tag 16000000
+usb bridge: CBW op 0x00 (0 bytes); tag 17000000
+usb bridge: CBW op 0x00 (0 bytes); tag 18000000
+usb bridge: CBW op 0x1e (0 bytes); tag 19000000
+usb bridge: CBW op 0x00 (0 bytes); tag 1a000000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 1b000000
+usb bridge: CBW op 0x28 lba 4 blocks 1 (4096 bytes); tag 1c000000
+usb bridge: CBW op 0x28 lba 8 blocks 1 (4096 bytes); tag 1d000000
+usb bridge: CBW op 0x28 lba 16 blocks 1 (4096 bytes); tag 1e000000
+usb bridge: CBW op 0x28 lba 32 blocks 1 (4096 bytes); tag 1f000000
+usb bridge: CBW op 0x28 lba 64 blocks 1 (4096 bytes); tag 20000000
+usb bridge: CBW op 0x28 lba 128 blocks 1 (4096 bytes); tag 21000000
+usb bridge: CBW op 0x28 lba 256 blocks 1 (4096 bytes); tag 22000000
+usb bridge: CBW op 0x28 lba 512 blocks 1 (4096 bytes); tag 23000000
+usb bridge: CBW op 0x28 lba 1024 blocks 1 (4096 bytes); tag 24000000
+usb bridge: CBW op 0x28 lba 65520 blocks 1 (4096 bytes); tag 25000000
+usb bridge: CBW op 0x28 lba 65534 blocks 1 (4096 bytes); tag 26000000
+usb bridge: CBW op 0x28 lba 1 blocks 1 (4096 bytes); tag 27000000
+usb bridge: CBW op 0x28 lba 65535 blocks 1 (4096 bytes); tag 28000000
+usb bridge: CBW op 0x28 lba 65503 blocks 1 (4096 bytes); tag 29000000
+usb bridge: CBW op 0x28 lba 65528 blocks 1 (4096 bytes); tag 2a000000
+usb bridge: CBW op 0x28 lba 65504 blocks 1 (4096 bytes); tag 2b000000
+usb bridge: CBW op 0x28 lba 65486 blocks 1 (4096 bytes); tag 2c000000
+usb bridge: CBW op 0x28 lba 65462 blocks 1 (4096 bytes); tag 2d000000
+usb bridge: CBW op 0x28 lba 65451 blocks 1 (4096 bytes); tag 2e000000
+usb bridge: CBW op 0x28 lba 65444 blocks 1 (4096 bytes); tag 2f000000
+usb bridge: CBW op 0x28 lba 65422 blocks 1 (4096 bytes); tag 30000000
+usb bridge: CBW op 0x28 lba 65414 blocks 1 (4096 bytes); tag 31000000
+usb bridge: CBW op 0x28 lba 65412 blocks 1 (4096 bytes); tag 32000000
+usb bridge: CBW op 0x28 lba 65417 blocks 1 (4096 bytes); tag 33000000
+usb bridge: CBW op 0x28 lba 65150 blocks 1 (4096 bytes); tag 34000000
+usb bridge: CBW op 0x28 lba 160 blocks 1 (4096 bytes); tag 35000000
+usb bridge: CBW op 0x28 lba 3 blocks 1 (4096 bytes); tag 36000000
+usb bridge: CBW op 0x28 lba 7 blocks 1 (4096 bytes); tag 37000000
+usb bridge: CBW op 0x28 lba 15 blocks 1 (4096 bytes); tag 38000000
+usb bridge: CBW op 0x28 lba 2 blocks 1 (4096 bytes); tag 39000000
+usb bridge: CBW op 0x28 lba 5 blocks 2 (8192 bytes); tag 3a000000
+usb bridge: CBW op 0x28 lba 9 blocks 6 (24576 bytes); tag 3b000000
+usb bridge: CBW op 0x28 lba 17 blocks 15 (61440 bytes); tag 3c000000
+usb bridge: CBW op 0x28 lba 33 blocks 1 (4096 bytes); tag 3d000000
+usb bridge: CBW op 0x28 lba 34 blocks 30 (122880 bytes); tag 3e000000
+usb bridge: CBW op 0x28 lba 65 blocks 30 (122880 bytes); tag 3f000000
+usb bridge: CBW op 0x28 lba 95 blocks 2 (8192 bytes); tag 40000000
+usb bridge: CBW op 0x28 lba 97 blocks 30 (122880 bytes); tag 41000000
+usb bridge: CBW op 0x28 lba 127 blocks 1 (4096 bytes); tag 42000000
+usb bridge: CBW op 0x28 lba 65408 blocks 4 (16384 bytes); tag 43000000
+usb bridge: CBW op 0x28 lba 65413 blocks 1 (4096 bytes); tag 44000000
+usb bridge: CBW op 0x28 lba 65415 blocks 2 (8192 bytes); tag 45000000
+usb bridge: CBW op 0x28 lba 65418 blocks 4 (16384 bytes); tag 46000000
+usb bridge: CBW op 0x28 lba 65423 blocks 17 (69632 bytes); tag 47000000
+usb bridge: CBW op 0x28 lba 65440 blocks 4 (16384 bytes); tag 48000000
+usb bridge: CBW op 0x28 lba 65445 blocks 6 (24576 bytes); tag 49000000
+usb bridge: CBW op 0x28 lba 65452 blocks 10 (40960 bytes); tag 4a000000
+usb bridge: CBW op 0x28 lba 65463 blocks 9 (36864 bytes); tag 4b000000
+usb bridge: CBW op 0x28 lba 65472 blocks 14 (57344 bytes); tag 4c000000
+usb bridge: CBW op 0x28 lba 65487 blocks 16 (65536 bytes); tag 4d000000
+usb bridge: CBW op 0x28 lba 65505 blocks 15 (61440 bytes); tag 4e000000
+usb bridge: CBW op 0x28 lba 65521 blocks 7 (28672 bytes); tag 4f000000
+usb bridge: CBW op 0x28 lba 65529 blocks 1 (4096 bytes); tag 50000000
+usb bridge: CBW op 0x28 lba 65530 blocks 1 (4096 bytes); tag 51000000
+usb bridge: CBW op 0x28 lba 65531 blocks 1 (4096 bytes); tag 52000000
+usb bridge: CBW op 0x28 lba 65532 blocks 1 (4096 bytes); tag 53000000
+usb bridge: CBW op 0x28 lba 65533 blocks 1 (4096 bytes); tag 54000000
+usb bridge: CBW op 0x00 (0 bytes); tag 55000000
+usb bridge: CBW op 0x00 (0 bytes); tag 56000000
+usb bridge: CBW op 0x1e (0 bytes); tag 57000000
+usb bridge: scsi timing: 87 commands in 5117 ms; avg ms: to first data 16.6, data 2.2, between commands 40.0
+usb bridge: CBW op 0x00 (0 bytes); tag 58000000
+usb bridge: CBW op 0x00 (0 bytes); tag 59000000
+usb bridge: CBW op 0x1e (0 bytes); tag 5a000000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 5b000000
+usb bridge: CBW op 0x28 lba 4 blocks 1 (4096 bytes); tag 5c000000
+usb bridge: CBW op 0x28 lba 8 blocks 1 (4096 bytes); tag 5d000000
+usb bridge: CBW op 0x28 lba 16 blocks 1 (4096 bytes); tag 5e000000
+usb bridge: CBW op 0x28 lba 32 blocks 1 (4096 bytes); tag 5f000000
+usb bridge: CBW op 0x28 lba 64 blocks 1 (4096 bytes); tag 60000000
+usb bridge: CBW op 0x28 lba 128 blocks 1 (4096 bytes); tag 61000000
+usb bridge: CBW op 0x28 lba 256 blocks 1 (4096 bytes); tag 62000000
+usb bridge: CBW op 0x28 lba 512 blocks 1 (4096 bytes); tag 63000000
+usb bridge: CBW op 0x28 lba 1024 blocks 1 (4096 bytes); tag 64000000
+usb bridge: CBW op 0x28 lba 65520 blocks 1 (4096 bytes); tag 65000000
+usb bridge: CBW op 0x28 lba 65534 blocks 1 (4096 bytes); tag 66000000
+usb bridge: CBW op 0x28 lba 1 blocks 1 (4096 bytes); tag 67000000
+usb bridge: CBW op 0x28 lba 65535 blocks 1 (4096 bytes); tag 68000000
+usb bridge: CBW op 0x28 lba 65503 blocks 1 (4096 bytes); tag 69000000
+usb bridge: CBW op 0x28 lba 65528 blocks 1 (4096 bytes); tag 6a000000
+usb bridge: CBW op 0x28 lba 65504 blocks 1 (4096 bytes); tag 6b000000
+usb bridge: CBW op 0x28 lba 65486 blocks 1 (4096 bytes); tag 6c000000
+usb bridge: CBW op 0x28 lba 65462 blocks 1 (4096 bytes); tag 6d000000
+usb bridge: CBW op 0x28 lba 65451 blocks 1 (4096 bytes); tag 6e000000
+usb bridge: CBW op 0x28 lba 65444 blocks 1 (4096 bytes); tag 6f000000
+usb bridge: CBW op 0x28 lba 65422 blocks 1 (4096 bytes); tag 70000000
+usb bridge: CBW op 0x28 lba 65414 blocks 1 (4096 bytes); tag 71000000
+usb bridge: CBW op 0x28 lba 65412 blocks 1 (4096 bytes); tag 72000000
+usb bridge: CBW op 0x28 lba 65417 blocks 1 (4096 bytes); tag 73000000
+usb bridge: CBW op 0x28 lba 65150 blocks 1 (4096 bytes); tag 74000000
+usb bridge: CBW op 0x28 lba 160 blocks 1 (4096 bytes); tag 75000000
+usb bridge: CBW op 0x28 lba 3 blocks 1 (4096 bytes); tag 76000000
+usb bridge: CBW op 0x28 lba 7 blocks 1 (4096 bytes); tag 77000000
+usb bridge: CBW op 0x28 lba 15 blocks 1 (4096 bytes); tag 78000000
+usb bridge: CBW op 0x28 lba 2 blocks 1 (4096 bytes); tag 79000000
+usb bridge: CBW op 0x28 lba 5 blocks 2 (8192 bytes); tag 7a000000
+usb bridge: CBW op 0x28 lba 9 blocks 6 (24576 bytes); tag 7b000000
+usb bridge: CBW op 0x28 lba 17 blocks 15 (61440 bytes); tag 7c000000
+usb bridge: CBW op 0x28 lba 33 blocks 1 (4096 bytes); tag 7d000000
+usb bridge: CBW op 0x28 lba 34 blocks 30 (122880 bytes); tag 7e000000
+usb bridge: CBW op 0x28 lba 65 blocks 30 (122880 bytes); tag 7f000000
+usb bridge: CBW op 0x28 lba 95 blocks 2 (8192 bytes); tag 80000000
+usb bridge: CBW op 0x28 lba 97 blocks 30 (122880 bytes); tag 81000000
+usb bridge: CBW op 0x28 lba 127 blocks 1 (4096 bytes); tag 82000000
+usb bridge: CBW op 0x28 lba 65408 blocks 4 (16384 bytes); tag 83000000
+usb bridge: CBW op 0x28 lba 65413 blocks 1 (4096 bytes); tag 84000000
+usb bridge: CBW op 0x28 lba 65415 blocks 2 (8192 bytes); tag 85000000
+usb bridge: CBW op 0x28 lba 65418 blocks 4 (16384 bytes); tag 86000000
+usb bridge: CBW op 0x28 lba 65423 blocks 17 (69632 bytes); tag 87000000
+usb bridge: CBW op 0x28 lba 65440 blocks 4 (16384 bytes); tag 88000000
+usb bridge: CBW op 0x28 lba 65445 blocks 6 (24576 bytes); tag 89000000
+usb bridge: CBW op 0x28 lba 65452 blocks 10 (40960 bytes); tag 8a000000
+usb bridge: CBW op 0x28 lba 65463 blocks 9 (36864 bytes); tag 8b000000
+usb bridge: CBW op 0x28 lba 65472 blocks 14 (57344 bytes); tag 8c000000
+usb bridge: CBW op 0x28 lba 65487 blocks 16 (65536 bytes); tag 8d000000
+usb bridge: CBW op 0x28 lba 65505 blocks 15 (61440 bytes); tag 8e000000
+usb bridge: CBW op 0x28 lba 65521 blocks 7 (28672 bytes); tag 8f000000
+usb bridge: CBW op 0x28 lba 65529 blocks 1 (4096 bytes); tag 90000000
+usb bridge: CBW op 0x28 lba 65530 blocks 1 (4096 bytes); tag 91000000
+usb bridge: CBW op 0x28 lba 65531 blocks 1 (4096 bytes); tag 92000000
+usb bridge: CBW op 0x28 lba 65532 blocks 1 (4096 bytes); tag 93000000
+usb bridge: CBW op 0x28 lba 65533 blocks 1 (4096 bytes); tag 94000000
+usb bridge: CBW op 0x00 (0 bytes); tag 95000000
+usb bridge: CBW op 0x1e (0 bytes); tag 96000000
+usb bridge: CBW op 0x00 (0 bytes); tag 97000000
+usb bridge: CBW op 0x1e (0 bytes); tag 98000000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 99000000
+usb bridge: CBW op 0x28 lba 1 blocks 1 (4096 bytes); tag 9a000000
+usb bridge: CBW op 0x28 lba 32 blocks 1 (4096 bytes); tag 9b000000
+usb bridge: CBW op 0x28 lba 160 blocks 1 (4096 bytes); tag 9c000000
+usb bridge: CBW op 0x2a lba 0 blocks 1 (4096 bytes); tag 9d000000
+usb bridge: CBW op 0x28 lba 228 blocks 1 (4096 bytes); tag 9e000000
+usb bridge: CBW op 0x28 lba 33 blocks 30 (122880 bytes); tag 9f000000
+usb bridge: CBW op 0x28 lba 63 blocks 29 (118784 bytes); tag a0000000
+usb bridge: CBW op 0x28 lba 92 blocks 4 (16384 bytes); tag a1000000
+usb bridge: CBW op 0x2a lba 1 blocks 1 (4096 bytes); tag a2000000
+usb bridge: CBW op 0x2a lba 160 blocks 1 (4096 bytes); tag a3000000
+usb bridge: CBW op 0x2a lba 0 blocks 1 (4096 bytes); tag a4000000
+usb bridge: CBW op 0x1e (0 bytes); tag a5000000
+usb bridge: CBW op 0x00 (0 bytes); tag a6000000
+usb bridge: CBW op 0x00 (0 bytes); tag a7000000
+usb bridge: CBW op 0x1e (0 bytes); tag a8000000
+usb bridge: CBW op 0x1e (0 bytes); tag a9000000
+usb bridge: CBW op 0x1b (0 bytes); tag aa000000
+usb bridge: CBW op 0x1b (0 bytes); tag ab000000
+usb bridge: computer ejected the disk (START STOP UNIT)
+usb bridge: CBW op 0x00 (0 bytes); tag ac000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag ad000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x00 (0 bytes); tag ae000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag af000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x00 (0 bytes); tag b0000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag b1000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x00 (0 bytes); tag b2000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag b3000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x00 (0 bytes); tag b4000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag b5000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x00 (0 bytes); tag b6000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag b7000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x00 (0 bytes); tag b8000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag b9000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x1e (0 bytes); tag ba000000
+usb bridge: CBW op 0x00 (0 bytes); tag bb000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag bc000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x1e (0 bytes); tag bd000000
+usb bridge: CBW op 0x00 (0 bytes); tag be000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag bf000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x00 (0 bytes); tag c0000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag c1000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x00 (0 bytes); tag c2000000
+usb bridge: SCSI CSW status 1, residue 0: the guest refused command 0x00
+usb bridge: CBW op 0x03 (96 bytes); tag c3000000
+usb bridge: REQUEST SENSE: key 0x2, ASC 0x3a, ASCQ 0x00
+usb bridge: SCSI sense key 2 asc 3a ascq 00
+usb bridge: CBW op 0x1e (0 bytes); tag c4000000
+usb bridge: endpoint 0x02 (0x02): Interrupted system call; transfer kept
+usb bridge: stopped
+usb bridge: guest: USBCMD.RUN 0
+stop: hibernated (input asked for it)
+runner exit 0

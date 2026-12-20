@@ -1,0 +1,50 @@
+[23110.269038] usb 3-1: new high-speed USB device number 11 using dummy_hcd
+[23110.440980] usb 3-1: New USB device found, idVendor=05ac, idProduct=1261, bcdDevice= 0.01
+[23110.440991] usb 3-1: New USB device strings: Mfr=1, Product=2, SerialNumber=3
+[23110.440992] usb 3-1: Product: iPod
+[23110.440993] usb 3-1: Manufacturer: Apple Inc.
+[23110.440994] usb 3-1: SerialNumber: 000A2700137F2820
+[23110.453172] usb-storage 3-1:1.0: USB Mass Storage device detected
+[23110.455540] scsi host0: usb-storage 3-1:1.0
+[23111.518601] scsi 0:0:0:0: Direct-Access     Apple    iPod             1.62 PQ: 0 ANSI: 0
+[23111.521561] sd 0:0:0:0: Attached scsi generic sg0 type 0
+[23111.553721] sd 0:0:0:0: [sda] Spinning up disk...
+[23113.935852] .ready
+[23113.952453] sd 0:0:0:0: [sda] 65536 4096-byte logical blocks: (268 MB/256 MiB)
+[23113.958041] sd 0:0:0:0: [sda] Write Protect is off
+[23113.958120] sd 0:0:0:0: [sda] Mode Sense: 68 00 00 08
+[23113.964064] sd 0:0:0:0: [sda] Write cache: disabled, read cache: enabled, doesn't support DPO or FUA
+[23114.009565]  sda:
+[23114.013338] sd 0:0:0:0: [sda] Attached SCSI removable disk
+[23129.118374] sd 0:0:0:0: [sda] tag#0 FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK cmd_age=0s
+[23129.118389] sd 0:0:0:0: [sda] tag#0 Sense Key : Not Ready [current] 
+[23129.118400] sd 0:0:0:0: [sda] tag#0 Add. Sense: Medium not present
+[23129.118419] sd 0:0:0:0: [sda] tag#0 CDB: Read(10) 28 00 00 00 ff a4 00 00 01 00
+[23129.118430] I/O error, dev sda, sector 523552 op 0x0:(READ) flags 0x80700 phys_seg 1 prio class 2
+[23129.144464] sd 0:0:0:0: [sda] tag#0 FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK cmd_age=0s
+[23129.144474] sd 0:0:0:0: [sda] tag#0 Sense Key : Not Ready [current] 
+[23129.144479] sd 0:0:0:0: [sda] tag#0 Add. Sense: Medium not present
+[23129.144481] sd 0:0:0:0: [sda] tag#0 CDB: Read(10) 28 00 00 00 ff a4 00 00 01 00
+[23129.144482] I/O error, dev sda, sector 523552 op 0x0:(READ) flags 0x0 phys_seg 1 prio class 2
+[23129.144504] Buffer I/O error on dev sda, logical block 65444, async page read
+[23129.154598] sda: detected capacity change from 524288 to 0
+[23129.509469] apple-mfi-fastcharge 3-1: USB disconnect, device number 11
+[23174.856967] usb 3-1: new high-speed USB device number 12 using dummy_hcd
+[23175.028884] usb 3-1: New USB device found, idVendor=05ac, idProduct=1261, bcdDevice= 0.01
+[23175.028904] usb 3-1: New USB device strings: Mfr=1, Product=2, SerialNumber=3
+[23175.028905] usb 3-1: Product: iPod
+[23175.028906] usb 3-1: Manufacturer: Apple Inc.
+[23175.028907] usb 3-1: SerialNumber: 000A2700137F2820
+[23175.041316] usb-storage 3-1:1.0: USB Mass Storage device detected
+[23175.043410] scsi host0: usb-storage 3-1:1.0
+[23176.089369] scsi 0:0:0:0: Direct-Access     Apple    iPod             1.62 PQ: 0 ANSI: 0
+[23176.090474] sd 0:0:0:0: Attached scsi generic sg0 type 0
+[23176.123573] sd 0:0:0:0: [sda] Spinning up disk...
+[23178.822679] .ready
+[23178.839275] sd 0:0:0:0: [sda] 65536 4096-byte logical blocks: (268 MB/256 MiB)
+[23178.844923] sd 0:0:0:0: [sda] Write Protect is off
+[23178.845023] sd 0:0:0:0: [sda] Mode Sense: 68 00 00 08
+[23178.851130] sd 0:0:0:0: [sda] Write cache: disabled, read cache: enabled, doesn't support DPO or FUA
+[23178.912095] sd 0:0:0:0: [sda] Attached SCSI removable disk
+[23183.205185] sda: detected capacity change from 524288 to 0
+[23183.681887] apple-mfi-fastcharge 3-1: USB disconnect, device number 12
