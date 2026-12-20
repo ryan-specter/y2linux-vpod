@@ -49,16 +49,25 @@ start)
     # The tool's status, not a pipe's: a setup that formatted the card but
     # failed to write its iPod files must not be reported as ready.
     if out=$(case "$pct" in
-                 stage\ *) "$SPLIT" $pct 2>&1 ;;
-                 *) "$SPLIT" apply "$pct" 2>&1 ;;
+                 (stage\ *|factory) "$SPLIT" $pct 2>&1 ;;
+                 (*) "$SPLIT" apply "$pct" 2>&1 ;;
              esac); then
         printf '%s\n' "$out" | tee -a "$LOG"
-        echo "The microSD card is ready." > "$RESULT"
+        # Erase microSD card (vPod Drive) ends here; Iridium offers the
+        # erased card's set-up next, as for a new card.
+        if [ "$pct" = factory ]; then
+            echo "The microSD card is erased. Set it up to use it with the vPod again." > "$RESULT"
+        else
+            echo "The microSD card is ready." > "$RESULT"
+        fi
     else
         printf '%s\n' "$out" | tee -a "$LOG"
         why=$(printf '%s\n' "$out" | tail -n 1 | sed 's/^iridium-split: //')
         [ -n "$why" ] || why="see $LOG"
         case "$pct" in
+        factory)
+            echo "Erasing the card did not finish: $why. Run Erase microSD card again." > "$RESULT"
+            ;;
         stage\ *)
             # A stage formats before it mounts; there is no undo for the
             # format, so say what happened without claiming the card is intact.

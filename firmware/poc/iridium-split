@@ -16,6 +16,10 @@
 #                                   many files must move
 #   iridium-split undo              put the card back as it was before the
 #                                   last apply (after a failure)
+#   iridium-split factory           erase the whole card as a new card comes:
+#                                   one exFAT partition, 4 MiB aligned. Every
+#                                   file on both sides is lost; Iridium then
+#                                   offers the card's set-up as for a new card
 #
 # Order (vPod grows): 1. Y2Linux's volume ends earlier; 2. the iPod disk's
 # first 16 MB (partition table, firmware) is copied to the new boundary;
@@ -40,6 +44,7 @@ fi
 FATMOVE=${IRIDIUM_FATMOVE:-/usr/bin/iridium-fatmove}
 STATE=${IRIDIUM_SPLIT_STATE:-/data/podium/split}
 MKFS=${IRIDIUM_MKFS_FAT:-/usr/bin/mkfs.fat}
+MKEXFAT=${IRIDIUM_MKFS_EXFAT:-/usr/sbin/mkfs.exfat}
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 # The two tools the volume's first files come from; the overrides let the
 # stage be exercised on a scratch image with a fake volume.
@@ -194,7 +199,58 @@ not_mounted() {
     return 0
 }
 
+# Stop unless $CARD is the removable card (or a test image): the player's
+# internal storage is an MMC device and carries the system itself.
+refuse_internal() {
+    [ -e "$CARD" ] || die "no microSD card inserted"
+    _c_base=${CARD#/dev/}
+    _c_base=${_c_base%%p[0-9]*}
+    if [ -r "/sys/block/$_c_base/device/type" ]; then
+        [ "$(cat "/sys/block/$_c_base/device/type" 2>/dev/null)" = "MMC" ] &&
+            die "refusing to partition internal storage $CARD"
+    else
+        case "$CARD" in /dev/mmcblk0*) die "refusing to partition internal storage $CARD";; esac
+    fi
+}
+
 case "${1:-}" in
+factory)
+    # Settings > vPod Drive > Erase microSD card: the start of a full reset.
+    # Afterwards card-info says "single", so Iridium offers this card's
+    # set-up again (space for the vPod, then naming and Wi-Fi).
+    refuse_internal
+    [ -x "$MKEXFAT" ] || die "mkfs.exfat is missing ($MKEXFAT)"
+    not_mounted
+    END=$(( ($(card_sectors) / ALIGN) * ALIGN ))
+    [ "$END" -gt $((ALIGN * 2)) ] || die "card is too small"
+    size=$((END - ALIGN))
+    printf 'label: dos\nstart=%d, size=%d, type=7\n' "$ALIGN" "$size" |
+        sfdisk -q "$CARD" || die "partitioning failed"
+    if [ -b "$CARD" ]; then
+        blockdev --rereadpt "$CARD" 2>/dev/null || partx -u "$CARD" 2>/dev/null || :
+        waited=0
+        while [ ! -b "${CARD}p1" ] && [ "$waited" -lt 20 ]; do
+            sleep 0.1
+            waited=$((waited + 1))
+        done
+        [ -b "${CARD}p1" ] || die "the card's new partition did not appear"
+        "$MKEXFAT" "${CARD}p1" >/dev/null 2>&1 || die "mkfs.exfat failed"
+    else
+        # A test image: format a sparse file the partition's size and copy it
+        # in at the 4 MiB boundary (ALIGN sectors are exactly one 4 MiB block).
+        tmpx="/tmp/iridium-exfat.$$.tmp"
+        rm -f "$tmpx"
+        truncate -s $((size * 512)) "$tmpx" || die "truncate failed"
+        "$MKEXFAT" "$tmpx" >/dev/null 2>&1 || { rm -f "$tmpx"; die "mkfs.exfat failed"; }
+        dd if="$tmpx" of="$CARD" bs=4194304 seek=1 conv=notrunc,sparse 2>/dev/null ||
+            { rm -f "$tmpx"; die "write failed"; }
+        rm -f "$tmpx"
+    fi
+    # The undo record describes a split that no longer exists.
+    rm -rf "$STATE"
+    sync
+    say "erased the card: one exFAT partition of $((size / 2048)) MB"
+    ;;
 card-info)
     [ -e "$CARD" ] || { echo "missing"; exit 0; }
     secs=$(card_sectors 2>/dev/null || echo 0)
@@ -216,15 +272,7 @@ card-info)
     fi
     ;;
 stage)
-    [ -e "$CARD" ] || die "no microSD card inserted"
-    _c_base=${CARD#/dev/}
-    _c_base=${_c_base%%p[0-9]*}
-    if [ -r "/sys/block/$_c_base/device/type" ]; then
-        [ "$(cat "/sys/block/$_c_base/device/type" 2>/dev/null)" = "MMC" ] &&
-            die "refusing to partition internal storage $CARD"
-    else
-        case "$CARD" in /dev/mmcblk0*) die "refusing to partition internal storage $CARD";; esac
-    fi
+    refuse_internal
     [ -x "$MKFS" ] || die "mkfs.fat is missing ($MKFS)"
     pct=${2:-80}
     not_mounted

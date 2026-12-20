@@ -177,10 +177,14 @@ def minimal_volume():
     with tempfile.TemporaryDirectory(prefix="classic-vol-") as directory:
         path = Path(directory) / "volume.img"
         # -C makes the file; the size is in 1024-byte blocks. -i fixes the
-        # volume serial so the image is reproducible.
+        # volume serial so the image is reproducible. -S BLOCK: the partition
+        # table counts 4096-byte blocks, so the guest's USB disk reports
+        # 4096-byte logical blocks, and a host refuses a FAT whose sector is
+        # smaller than that (Linux: "logical sector size too small for
+        # device"). The Y2's own formatter writes the same 4096-byte sectors.
         subprocess.run(
-            ["mkfs.fat", "-F", "32", "-i", "1D0D0D0C", "-n", "IPOD",
-             "-C", str(path), str(DATA_SEC * SEC // 1024)],
+            ["mkfs.fat", "-F", "32", "-S", str(BLOCK), "-i", "1D0D0D0C",
+             "-n", "IPOD", "-C", str(path), str(DATA_SEC * SEC // 1024)],
             check=True, capture_output=True)
         volume = path.read_bytes()
     if len(volume) != DATA_SEC * SEC:

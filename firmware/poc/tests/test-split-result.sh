@@ -47,4 +47,22 @@ case "$out" in
 *) fail "an ordinary stage failure does not say what to do: $out" ;;
 esac
 
+# Erase microSD card: the request "factory" reaches the tool as its verb, and
+# the result tells the owner what comes next (set-up) or what to retry.
+printf '#!/bin/sh\necho "$*" > "%s/verb"\n' "$tmp" > "$fake"; chmod 755 "$fake"
+printf 'factory\n' > "$tmp/request"
+IRIDIUM_SPLIT_REQUEST="$tmp/request" IRIDIUM_SPLIT_RESULT="$tmp/result" \
+IRIDIUM_SPLIT_LOG="$tmp/log/split.log" IRIDIUM_SPLIT_TOOL="$fake" \
+    sh "$poc/S02iridium-split" start
+[ "$(cat "$tmp/verb")" = factory ] || fail "the factory request ran '$(cat "$tmp/verb")'"
+grep -q "Set it up to use it with the vPod again" "$tmp/result" ||
+    fail "a finished erase does not point to the set-up: $(cat "$tmp/result")"
+make_fake "mkfs.exfat failed"
+printf 'factory\n' > "$tmp/request"
+IRIDIUM_SPLIT_REQUEST="$tmp/request" IRIDIUM_SPLIT_RESULT="$tmp/result" \
+IRIDIUM_SPLIT_LOG="$tmp/log/split.log" IRIDIUM_SPLIT_TOOL="$fake" \
+    sh "$poc/S02iridium-split" start
+grep -q "Run Erase microSD card again" "$tmp/result" ||
+    fail "a failed erase does not say what to do: $(cat "$tmp/result")"
+
 echo "test-split-result: ok"
