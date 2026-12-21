@@ -1934,6 +1934,7 @@ static void host_clock_save_rtc(void) {
         setsid();
         pid_t q = fork();
         if (q == 0) {
+            close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);   /* see host_time_sync_request */
             execl("/sbin/hwclock", "hwclock", "-w", "-u", (char *)NULL);
             execl("/usr/sbin/hwclock", "hwclock", "-w", "-u", (char *)NULL);
             _exit(0);
@@ -1957,6 +1958,13 @@ static void host_time_sync_request(void) {
         setsid();
         pid_t q = fork();
         if (q == 0) {
+            /* The helper restarts ntpd, a daemon that outlives the runner.
+             * Every descriptor the runner holds (disk, frame FIFO, raw
+             * gadget) would otherwise pass into it and stay open after the
+             * runner exits: on 2026-12-21 an ntpd started this way kept a
+             * bound raw gadget and blocked the guest's USB for over an hour.
+             * Mark everything above stderr close-on-exec in each child. */
+            close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);
             execl("/usr/bin/iridium-time-sync", "iridium-time-sync", (char *)NULL);
             execl("/bin/sh", "sh", "/usr/bin/iridium-time-sync", (char *)NULL);
             _exit(0);
@@ -7374,8 +7382,10 @@ static unsigned mpeg_frame_samples(const uint8_t *h, uint32_t len) {
 
 /* AAC-LC is the other codec the Classic sends to its DSP. FAAD2 is linked from
  * firmware/runner/faad (ARM, no runtime decoder library). The guest sends raw
- * access units; the decoder is configured from the I2S rate and stereo. */
-#ifdef __arm__
+ * access units; the decoder is configured from the I2S rate and stereo.
+ * The unit test takes the seam below on any host, ARM included, because it
+ * links without the FAAD objects. */
+#if defined(__arm__) && !defined(S5L8702_TEST_AAC)
 typedef void *aac_handle;
 typedef struct {
     unsigned long bytesconsumed, samples;
@@ -8043,6 +8053,7 @@ static int run_radio_ctl(const char *env, const char *fallback, char *const argv
         return -1;
     }
     if (pid == 0) {
+        close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);   /* see host_time_sync_request */
         setpgid(0, 0);
         close(fds[0]);
         dup2(fds[1], 1);
@@ -8156,6 +8167,7 @@ static int yt_download_async(const char *req, uint32_t reply_ptr, uint32_t reply
             pid_t worker = fork();
             if (worker != 0) _exit(0);       /* the runner reaps this first child */
             setsid();
+            close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);   /* see host_time_sync_request */
             fd = open("/dev/null", O_RDWR);
             if (fd >= 0) {
                 dup2(fd, 0); dup2(fd, 1); dup2(fd, 2);

@@ -153,6 +153,8 @@ static int decode_start(void) {
 
     g_pid = fork();
     if (g_pid == 0) {
+        /* The helper gets only stdio: no runner descriptor outlives it. */
+        close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);
         const char *helper = getenv("PODIUM_VIDEO");
         if (!helper || !*helper) helper = "/data/podium/bin/podium-video";
         execl(helper, "podium-video", g_file, g_fifo, g_meta, (char *)NULL);
