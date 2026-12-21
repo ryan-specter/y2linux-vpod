@@ -93,6 +93,11 @@ run_case() {
         echo "FAIL[$bps]: the pending export swap did not move the drive's /.rockbox" >&2
         exit 1
     }
+    # The same volume behind a table that counts 4 KiB blocks (a real Classic's
+    # layout, and the view a computer is shown): the build still gets its folder.
+    disk4k="$tmp/disk4k-$bps.img"
+    MBR_4K=1 "$tmp/test-rbroot-guest" --make-disk "$disk4k" "$fs"
+    "$tmp/test-rbroot-guest" "$disk4k" .rockbox-alpha fork
     echo "test-rbroot-guest: bps=$bps ok"
 }
 

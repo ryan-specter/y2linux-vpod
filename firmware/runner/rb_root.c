@@ -217,13 +217,23 @@ int rb_root_init(void) {
         fprintf(stderr, "rockbox root: %s: partition 2 is not FAT32; the stock folder is used\n", g_want);
         return RB_ROOT_MISSING;
     }
+    /* A vPod drive's own table counts 512-byte sectors; a real Classic's (and
+     * the view a computer sees) counts 4 KiB blocks, as the 2.0.5 OS and
+     * Rockbox both read it. Take whichever start holds a FAT32 boot sector,
+     * the way Rockbox's own mount retries the start times 1..8. */
     uint64_t base = le32(p + 8);
-    if (mach_disk_read_raw(base, 1, s)) {
-        fprintf(stderr, "rockbox root: %s: the FAT32 boot sector is unreadable\n", g_want);
-        return RB_ROOT_MISSING;
+    uint32_t bps = 0;
+    for (int unit = 1; unit <= 8; unit *= 8) {
+        if (mach_disk_read_raw(base * unit, 1, s) || le16(s + 510) != 0xaa55)
+            continue;
+        bps = le16(s + 11);
+        if ((bps == 512 || bps == 4096) && s[13] && le32(s + 36)) {
+            base *= unit;
+            break;
+        }
+        bps = 0;
     }
-    uint32_t bps = le16(s + 11);
-    if ((bps != 512 && bps != 4096) || !s[13] || !le32(s + 36)) {
+    if (!bps) {
         fprintf(stderr, "rockbox root: %s: the FAT32 boot sector is unreadable\n", g_want);
         return RB_ROOT_MISSING;
     }
