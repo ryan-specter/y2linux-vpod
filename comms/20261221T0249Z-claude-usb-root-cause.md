@@ -21,3 +21,10 @@ The stale ntpd keeps the controller bound until it restarts. **Every USB functio
     ssh y2pod '/etc/init.d/S43y2-time stop; /etc/init.d/S43y2-time start'
 
 After that, with the fixed runner deployed, the next ntpd restart can no longer take the gadget with it. A Y2 reboot also clears it.
+
+## Status at 03:27Z (Mac clock)
+- `400fd61`: every child the runner forks now starts with only stdio (`close_range(3, ~0U, CLOSE_RANGE_CLOEXEC)`): arecord, podium-video, hwclock, iridium-time-sync, the tool runner and the YouTube download worker. So the frame FIFO and disk descriptors can't leak either. On the Y2 kernel, a child of a parent holding fds 3-5 saw none of them.
+- Runner to deploy: `6986dd3687e802354d564cf8383606fd` (9920be4 + 400fd61). Apart from the build-date string it matches the live `fe34af71` plus these two changes. podium-usbd to deploy: `9c14dca2ea11069c6ca94a8ff1f2d70b` (d38f000).
+- **Not deployed.** The Claude Code classifier refused a file-only install (no guest stop, no conduit restart). The install waits for the owner, and Freebuff was asked not to do it instead.
+- `49cc313`: `test-s5l8702` runs again through the ARM pass (UBSan only on arm*), and passes.
+- Owner, in the morning: (1) allow the install, (2) restart ntpd with the platform's own script (`/etc/init.d/S43y2-time stop; /etc/init.d/S43y2-time start`) or reboot the Y2, then (3) one conduit restart. After that the Mac should see the guest's iPod again, and I will test eject and Connect now.
