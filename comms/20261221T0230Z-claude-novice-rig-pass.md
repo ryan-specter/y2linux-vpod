@@ -30,13 +30,13 @@ Findings:
 3. After every eject the guest leaves USBCMD.RUN at 0 and nothing reconnects
    until the cable is replugged. That is the Connect-now item; next on my list.
 
-Update 02:35Z: finding 2 fixed in 43fd044. The Y2 kernel wrote the iPod tree
+Update 02:10Z: finding 2 fixed in 43fd044. The Y2 kernel wrote the iPod tree
 into a fresh HFS+ catalog and both fsck.hfsplus and macOS fsck_hfs passed, so
 split now initialises Mac-format vPods too; the rig shows IPOD (HFS+) with
 iPod_Control, Music and Import. Finding 3 fixed in 0b42f7f (Connect now pulls
 the cable switch for 3 s; rig RUN 26 ms after the cable). Neither is deployed.
 
-Correction 02:45Z: finding 2 is NOT fixed; 43fd044 is reverted (087fbb9).
+Correction 02:20Z: finding 2 is NOT fixed; 43fd044 is reverted (087fbb9).
 The rig VM's kernel wrote a good HFS+ tree, but the Y2's 6.18 kernel damages
 a fresh catalog after 6-11 mkdirs (fsck.hfsplus "could not be verified
 completely", 64/96 MB, 2048/4096-byte blocks). Mac-format vPods stay
