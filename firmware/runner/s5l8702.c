@@ -3278,14 +3278,24 @@ static uint64_t disp_ui_hash(void) {
             if (!row) continue;
             size_t n = (size_t)span * (size_t)bpp;
 #ifdef __ARM_NEON
-            uint32x4_t acc = vdupq_n_u32((uint32_t)h ^ (uint32_t)(h >> 32));
+            /* Every step below is a bijection of the 128-bit state (xor, odd
+             * multiply, xorshift, lane rotation), so a block can never erase
+             * what came before it. The old mix xored each lane with its
+             * neighbour, which zeroes a state whose four lanes are equal: a
+             * row of one solid colour then hashed the same whatever the
+             * colour, and the 16 ms poll kept a stale frame when the guest
+             * repainted a flat body in place (s5l8702 host test 9a2). */
+            static const uint32_t lane_salt[4] = { 0u, 0x9e3779b9u, 0x3c6ef372u, 0xdaa66d2bu };
+            uint32x4_t acc = vaddq_u32(vdupq_n_u32((uint32_t)h ^ (uint32_t)(h >> 32)),
+                                       vld1q_u32(lane_salt));
             const uint32x4_t prime = vdupq_n_u32(0x01000193u);
             size_t i = 0;
             for (; i + 16 <= n; i += 16) {
                 uint32x4_t v = vreinterpretq_u32_u8(vld1q_u8(row + i));
                 acc = veorq_u32(acc, v);
                 acc = vmulq_u32(acc, prime);
-                acc = veorq_u32(acc, vextq_u32(acc, acc, 1));
+                acc = veorq_u32(acc, vshrq_n_u32(acc, 15));
+                acc = vextq_u32(acc, acc, 1);
             }
             uint32_t lane[4];
             vst1q_u32(lane, acc);
