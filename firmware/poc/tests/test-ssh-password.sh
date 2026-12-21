@@ -72,3 +72,18 @@ pw=$(sed -n 's/^password=//p' "$tmp/data/podium-credentials")
 [ "$(hashes | sort -u)" = "\$6\$test\$$pw" ] || fail "new password not applied to both accounts"
 run_ssh menu | grep -q "^Password: $pw\$" || fail "menu does not show the password"
 pass "ensure and menu always provide a password login"
+
+# The page says why the login cannot be used now: SSH switched off, or held
+# down while a firmware runs; it says nothing when SSH is reachable.
+flags_status() {
+    printf '#!/bin/sh\n[ "$1" = status ] && printf "%%s\\n" %s\nexit 0\n' "$*" > "$tmp/bin/flags"
+}
+flags_status ssh_on=no ssh_no=yes guest=stopped wifi_ssh_guest=no
+run_ssh menu | grep -q "^SSH is off. Turn it on in Settings > SSH.$" || fail "menu hides that SSH is off"
+flags_status ssh_on=no ssh_no=no guest=running wifi_ssh_guest=no
+run_ssh menu | grep -q "^Off while the iPod runs: Settings > Wi-Fi SSH in iPod.$" || fail "menu hides the guest hold"
+flags_status ssh_on=no ssh_no=no guest=running wifi_ssh_guest=yes
+[ "$(run_ssh menu | grep -c "^SSH is off\|^Off while")" = 0 ] || fail "menu warns while SSH is reachable"
+flags_status ssh_on=yes ssh_no=yes guest=running wifi_ssh_guest=no
+[ "$(run_ssh menu | grep -c "^SSH is off\|^Off while")" = 0 ] || fail "menu warns under the ssh_on override"
+pass "menu names the switch when SSH is not reachable"

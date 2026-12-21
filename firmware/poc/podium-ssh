@@ -244,6 +244,26 @@ menu()
         printf 'Wi-Fi: %s\n' "$ip"
     fi
     printf 'USB: 10.42.0.1\n'
+    reach_note
+}
+
+# One line saying why the login above cannot be used right now, or nothing
+# when SSH is reachable. A login page shown while the listener is down reads
+# as "SSH works" (owner, 2026-12-21: the Quick Menu showed it while port 22
+# refused), so the page names the switch that brings the listener up.
+# Reads podium-flags status; prints nothing when that tool is absent.
+reach_note()
+{
+    [ -f "$FLAGS" ] || return 0
+    st=$(/bin/sh "$FLAGS" status 2>/dev/null) || return 0
+    field() { printf '%s\n' "$st" | sed -n "s/^$1=//p" | head -n1; }
+    [ "$(field ssh_on)" = yes ] && return 0
+    if [ "$(field ssh_no)" = yes ]; then
+        echo "SSH is off. Turn it on in Settings > SSH."
+    elif [ "$(field guest)" = running ]; then
+        [ "$(field wifi_ssh_guest)" = yes ] ||
+            echo "Off while the iPod runs: Settings > Wi-Fi SSH in iPod."
+    fi
 }
 
 status()
