@@ -1002,6 +1002,109 @@ static void wifi_page(void)
     }
 }
 
+/* Read the Wi-Fi state. Returns 1 when the radio is on; *joined is set when
+ * the player holds a connection, and ssid (when not NULL) gets its name. */
+static int wifi_setup_state(int *joined, char *ssid, size_t size)
+{
+    char state[256], *f[3] = { "", "", "" };
+    state[0] = 0;
+    ctl(state, sizeof(state), NULL, "wifi-state", NULL, NULL);
+    fields(state, f, 3);
+    *joined = !strcmp(f[0], "COMPLETED");
+    if (ssid)
+        snprintf(ssid, size, "%s", f[1]);
+    return f[0][0] && strcmp(f[0], "OFF") != 0 && strcmp(f[0], "INTERFACE_DISABLED") != 0;
+}
+
+/* Onboarding's Wi-Fi step. The owner pressed OK to set up Wi-Fi, so the radio
+ * is switched on without asking, the networks are listed at once, and the page
+ * ends by itself as soon as a network connects: setup then moves to its next
+ * step. A saved network that rejoins on its own also ends it. Returns 0 when
+ * the player is connected, 1 when the owner chose to set it up later (Menu or
+ * the "Set up later" row). The full Wi-Fi page (saved networks, the switch)
+ * stays in Settings; this page never turns the radio off. */
+static int wifi_setup_page(void)
+{
+    static char ssids[MAX_ITEMS][96];
+    static int secure[MAX_ITEMS];
+    char found[8192] = "", name[96] = "", text[160];
+    int sel = 0, joined = 0;
+
+    if (!wifi_setup_state(&joined, name, sizeof(name))) {
+        message("Wi-Fi", "Turning on Wi-Fi...", 0);      /* not cancellable: no hint */
+        char out[256];
+        ctl(out, sizeof(out), NULL, "wifi-power", "on", NULL);
+        /* The supplicant needs a moment after power-on before it accepts a
+         * scan; 16 polls of 500 ms is the wait before the scan is tried. */
+        for (int i = 0; i < 16 && !wifi_setup_state(&joined, name, sizeof(name)); i++)
+            usleep(500000);
+        /* A network saved earlier (a reset player keeps none, a restored card
+         * profile may) rejoins within a few seconds: give it 6 s. */
+        char saved[1024] = "";
+        ctl(saved, sizeof(saved), NULL, "wifi-saved", NULL, NULL);
+        for (int i = 0; saved[0] && !joined && i < 12; i++) {
+            usleep(500000);
+            wifi_setup_state(&joined, name, sizeof(name));
+        }
+    }
+    for (;;) {
+        if (wifi_setup_state(&joined, name, sizeof(name)) && joined) {
+            snprintf(text, sizeof(text), "Connected to %s.", name[0] ? name : "Wi-Fi");
+            message("Wi-Fi", text, 1500);
+            return 0;
+        }
+        if (!found[0]) {
+            busy_message("Wi-Fi", "Looking for networks...");
+            int rc = ctl_run(found, sizeof(found), NULL, "wifi-scan", NULL, NULL, 1);
+            if (rc == -2)
+                return 1;
+            if (rc != 0) {
+                /* The interface came up late: one more try after 2 s. */
+                found[0] = 0;
+                usleep(2000000);
+                ctl_run(found, sizeof(found), NULL, "wifi-scan", NULL, NULL, 1);
+            }
+        }
+        struct item it[MAX_ITEMS];
+        int n = 0;
+        for (char *line = found; *line; line += strcspn(line, "\n") + (line[strcspn(line, "\n")] != 0)) {
+            char buf[160], *g[4];
+            snprintf(buf, sizeof(buf), "%.*s", (int)strcspn(line, "\n"), line);
+            if (fields(buf, g, 4) != 4)
+                continue;
+            int i = add(it, &n, 1, n, g[2][0] == '1' ? "Locked" : "Open", "%s", g[3]);
+            if (i < 0)
+                break;
+            snprintf(ssids[i], sizeof(ssids[i]), "%s", g[3]);
+            secure[i] = g[2][0] == '1';
+        }
+        if (!n)
+            add(it, &n, 0, 0, NULL, "No networks found");
+        add(it, &n, 1, -2, NULL, "Search again");
+        add(it, &n, 1, -3, NULL, "Set up later");
+        int k = choose("Choose a network", it, n, &sel);
+        if (k < 0 || it[k].tag == -3)
+            return 1;
+        if (it[k].tag == -2) {
+            found[0] = 0;
+            sel = 0;
+            continue;
+        }
+        if (it[k].tag < 0 || !it[k].selectable)
+            continue;
+        char pass[64] = "";
+        if (secure[k] && !enter_text("Password", pass, sizeof(pass), 1))
+            continue;
+        int ok = act("Joining", ssids[k], pass, "wifi-join", ssids[k], NULL);
+        memset(pass, 0, sizeof(pass));
+        if (ok) {
+            snprintf(text, sizeof(text), "Connected to %s.", ssids[k]);
+            message("Wi-Fi", text, 1500);
+            return 0;
+        }
+    }
+}
+
 /* Network audio receivers: pick one discovered AirPlay, DLNA or Cast
  * renderer and stream the player's PCM to it. The sender keeps running after
  * this menu closes, so the guest or Reborn can keep playing unchanged. */
@@ -1752,6 +1855,8 @@ int main(int argc, char **argv)
     inputs_open();
     if (argc > 1 && !strcmp(argv[1], "bluetooth"))
         bluetooth_page();
+    else if (argc > 1 && !strcmp(argv[1], "wifi-setup"))
+        return wifi_setup_page();
     else if (argc > 1 && !strcmp(argv[1], "wifi"))
         wifi_page();
     else if (argc > 1 && !strcmp(argv[1], "wireless"))

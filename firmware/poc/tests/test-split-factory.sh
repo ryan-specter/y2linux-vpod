@@ -68,4 +68,42 @@ grep -q "refusing to partition internal storage\|no microSD card" "$tmp/int" ||
     fail "internal storage was refused for the wrong reason: $(cat "$tmp/int")"
 pass "factory refuses internal storage"
 
+# The player name saved by onboarding names the new vPod volume: HFS+ gets
+# the full sanitized name, FAT32 gets the label derived for FAT.
+printf '#!/bin/sh\nprintf "%%s\\n" "$2" > "%s/hfs-label"\n' "$tmp" > "$tmp/fake-hfs"
+chmod 755 "$tmp/fake-hfs"
+printf '#!/bin/sh\necho RYANS-Y2\n' > "$tmp/fake-fatlabel"
+chmod 755 "$tmp/fake-fatlabel"
+real_fat=$(command -v mkfs.fat)
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/fat-args"\nexec "%s" "$@"\n' "$tmp" "$real_fat" > "$tmp/fat-log"
+chmod 755 "$tmp/fat-log"
+printf "user=Ryan\nplayer=Ryan's Y2\nhost=mac\npct=50\nfirmware=reprise\n" > "$tmp/onboarding"
+env IRIDIUM_SPLIT_CARD="$img" IRIDIUM_SPLIT_STATE="$tmp/state" \
+    IRIDIUM_ONBOARDING_FILE="$tmp/onboarding" \
+    IRIDIUM_MKFS_FAT="$(command -v mkfs.fat)" \
+    IRIDIUM_MKFS_HFS="$tmp/fake-hfs" \
+    IRIDIUM_VPOD=/nonexistent IRIDIUM_PODIUM_USB=/nonexistent \
+    IRIDIUM_PODIUM_LIBRARY=/nonexistent IRIDIUM_SPLIT_MIN_SIDE=262144 \
+    sh "$poc/iridium-split" stage 90 mac > "$tmp/stage-mac" 2>&1 ||
+    { cat "$tmp/stage-mac" >&2; fail "HFS+ stage failed"; }
+[ "$(cat "$tmp/hfs-label")" = "Ryan's Y2" ] ||
+    fail "HFS+ volume label is '$(cat "$tmp/hfs-label" 2>/dev/null)', not the player name"
+pass "HFS+ stage labels the volume from onboarding"
+
+env IRIDIUM_SPLIT_CARD="$img" IRIDIUM_SPLIT_STATE="$tmp/state" \
+    IRIDIUM_ONBOARDING_FILE="$tmp/onboarding" \
+    IRIDIUM_MKFS_FAT="$tmp/fat-log" IRIDIUM_FATLABEL="$tmp/fake-fatlabel" \
+    IRIDIUM_VPOD=/nonexistent IRIDIUM_PODIUM_USB=/nonexistent \
+    IRIDIUM_PODIUM_LIBRARY=/nonexistent IRIDIUM_SPLIT_MIN_SIDE=262144 \
+    sh "$poc/iridium-split" stage 50 windows > "$tmp/stage-win" 2>&1 ||
+    { cat "$tmp/stage-win" >&2; fail "FAT32 stage failed"; }
+grep -q -- "-n RYANS-Y2 " "$tmp/fat-args" ||
+    fail "FAT32 stage did not use the derived label: $(cat "$tmp/fat-args")"
+pass "FAT32 stage labels the vPod from onboarding"
+
+# Without a card the tool finds nothing instead of guessing /dev/mmcblk1.
+[ "$(IRIDIUM_SPLIT_CARD=auto IRIDIUM_SPLIT_WAIT=0 sh "$poc/iridium-split" card-info)" = "missing" ] ||
+    fail "auto card detection did not report missing on a host without a card"
+pass "missing card is reported as missing"
+
 echo "test-split-factory: ok"
