@@ -123,6 +123,8 @@ build "$root/firmware/poc/iridium-fatlabel.c" "$root/firmware/poc/iridium-fatlab
 build "$root/firmware/poc/iridium-panel.c" "$root/firmware/poc/iridium-panel" -lm
 build "$root/firmware/poc/iridium-screenshot.c" "$root/firmware/poc/iridium-screenshot"
 build "$root/firmware/poc/iridium-ctld.c" "$root/firmware/poc/iridium-ctld"
+# The VNC bridge the Iridium menus switch on for remote viewing.
+build "$root/firmware/poc/iridium-vncd.c" "$root/firmware/poc/iridium-vncd"
 build "$root/firmware/poc/iridium-y2-settings.c" \
     "$root/firmware/poc/desktop-overlay/usr/bin/iridium-y2-settings"
 

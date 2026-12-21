@@ -1,0 +1,53 @@
+#!/bin/sh
+# make-sysroot: copy the Y2 libraries the dynamic programs link against out of
+# a Y2Linux release's root image, without mounting it.
+#
+# Usage: tools/make-sysroot RELEASE_DIR [OUT]
+#   RELEASE_DIR  an unpacked Y2Linux first-install folder (holds Y2ROOT.img)
+#   OUT          where the sysroot goes (default firmware/.cache/sysroot, the
+#                path tools/build-poc.sh reads)
+#
+# tools/build-poc.sh links podium-emulator (GBM, DRM, EGL, GLES) and
+# podium-wireless and podium-ytauth (OpenSSL) against the player's own
+# libraries, so they load on the player whatever the build machine has. Only
+# the shared objects are copied: the headers come from the build container.
+# A symlink is copied as the file it names, so the sysroot has no dangling
+# links. Reads the image with debugfs (e2fsprogs); writes only under OUT.
+set -eu
+
+die() { echo "make-sysroot: $*" >&2; exit 1; }
+[ $# -ge 1 ] || die "usage: tools/make-sysroot RELEASE_DIR [OUT]"
+img=$1/Y2ROOT.img
+out=${2:-firmware/.cache/sysroot}
+[ -f "$img" ] || die "no Y2ROOT.img in $1"
+command -v debugfs >/dev/null 2>&1 || die "debugfs (e2fsprogs) is required"
+
+# ls_dir DIR: the names in one image directory, one per line.
+ls_dir() { debugfs -R "ls -p $1" "$img" 2>/dev/null | awk -F/ 'NF > 6 {print $6}'; }
+
+# copy DIR NAME: copy one file, following up to eight symlinks inside the image.
+copy() {
+    dir=$1 name=$2 path=$1/$2 n=0
+    while [ $n -lt 8 ]; do
+        link=$(debugfs -R "stat $path" "$img" 2>/dev/null |
+               sed -n 's/^Fast link dest: "\(.*\)"$/\1/p')
+        [ -n "$link" ] || break
+        case $link in /*) path=$link ;; *) path=$(dirname "$path")/$link ;; esac
+        n=$((n + 1))
+    done
+    mkdir -p "$out$dir"
+    debugfs -R "dump $path $out$dir/$name" "$img" >/dev/null 2>&1
+    [ -s "$out$dir/$name" ] || die "could not copy $dir/$name from $img"
+}
+
+count=0
+for name in $(ls_dir /usr/lib | grep -E '^lib(EGL|GLESv1_CM|GLESv2|crypto|drm|expat|gbm|ssl|z)\.so(\.[0-9.]+)?$'); do
+    copy /usr/lib "$name"; count=$((count + 1))
+done
+for name in ld-linux-armhf.so.3 libc.so.6 libdl.so.2 libm.so.6 libpthread.so.0 librt.so.1; do
+    copy /lib "$name"; count=$((count + 1))
+done
+for need in libgbm.so libdrm.so libEGL.so libGLESv2.so libssl.so libcrypto.so; do
+    [ -s "$out/usr/lib/$need" ] || die "$need is not in $img"
+done
+echo "make-sysroot: $count libraries from $img in $out"

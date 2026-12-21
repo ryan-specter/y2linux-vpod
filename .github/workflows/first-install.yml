@@ -1,0 +1,143 @@
+# First-install packages: one flashable package per firmware option.
+#
+# Each matrix entry is one `make-flash-package.py --experience` preset; each
+# per-firmware preset boots straight into its own iPod Classic firmware and
+# stages no other system. Every job builds the vPod's armhf binaries from this
+# commit (tools/build-poc.sh, in its Debian cross container, against the
+# release's own libraries from tools/make-sysroot), fetches and
+# verifies the inputs that are not in git (tools/fetch-first-install-inputs),
+# and builds the package with no owner key. The zip and its SHA-256 are kept as
+# a workflow artifact and, for a tag, attached to that tag's release.
+#
+# Needs the radio firmware published once as the `radiofw.tar.gz` asset of the
+# `build-inputs` release (see tools/fetch-first-install-inputs); without it the
+# fetch step fails, because a package without Wi-Fi/Bluetooth/FM firmware is not
+# a release. Nothing here flashes a player.
+name: First-install packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      y2linux_tag:
+        description: Y2Linux release tag the packages are built on
+        default: baseline-324
+  push:
+    tags: ["iridium-*"]
+
+permissions:
+  contents: write   # gh release upload on a tag
+
+concurrency:
+  group: first-install-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: ${{ matrix.experience }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        experience: [iridium, vpod-reprise, vpod-rockbox, vpod-classic]
+    env:
+      Y2LINUX_TAG: ${{ inputs.y2linux_tag || 'baseline-324' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install image and kernel-module tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends e2fsprogs unzip \
+            gcc libc6-dev make bc flex bison patch xz-utils autoconf automake libtool pkg-config file curl \
+            clang
+
+      - name: Fetch and verify inputs
+        run: tools/fetch-first-install-inputs "$Y2LINUX_TAG" firmware/.cache/ci-inputs >> "$GITHUB_ENV"
+
+      # The front end, the wireless sender and the OAuth helper link against
+      # the player's own GBM/DRM/EGL/GLES and OpenSSL, taken from this
+      # release's root image so they load on the player it ships with.
+      - name: Make the sysroot from the release
+        run: tools/make-sysroot "$RELEASE_DIR"
+
+      # No ARM compiler is on PATH here, so build-poc builds in its Debian
+      # container, which brings the armhf headers the dynamic programs need.
+      - name: Build the vPod binaries
+        run: tools/build-poc.sh
+
+      # The pinned Arm GNU toolchain (hard-float, VFP) the module, USB/IP and
+      # HFS+ builds take from firmware/.cache/tools. The hash is the one Arm
+      # publishes beside the file. It is not put on PATH, so build-poc above
+      # stays on its container.
+      - name: Fetch the Arm toolchain
+        run: |
+          tc=arm-gnu-toolchain-13.3.rel1-x86_64-arm-none-linux-gnueabihf
+          mkdir -p firmware/.cache/tools && cd firmware/.cache/tools
+          curl -fsSL --retry 3 -o "$tc.tar.xz" \
+            "https://developer.arm.com/-/media/Files/downloads/gnu/13.3.rel1/binrel/$tc.tar.xz"
+          echo "560267bdecf966b7a48467d0af6c81a85b906ef7b0a9b9dd91f506184b940281  $tc.tar.xz" | sha256sum -c
+          tar -xJf "$tc.tar.xz"
+
+      # The modules' version magic must match this release's kernel, so they
+      # are built from its own kernel.config every time (the builder refuses
+      # stale ones). The script fetches the pinned kernel source itself, and
+      # the USB/IP tools build against the same tree.
+      - name: Build the kernel modules and USB/IP tools for this release
+        run: |
+          firmware/poc/kmod/kernel/build-modules.sh "$RELEASE_DIR" "" firmware/.cache/kmod-build
+          mkdir -p firmware/.cache/kmod
+          cp firmware/.cache/kmod-build/out/*.ko firmware/.cache/kmod/
+          firmware/poc/kmod/usbip/build-usbip.sh
+
+      # The HFS+ sources use C blocks, which only clang compiles; it targets
+      # ARM through the pinned toolchain's sysroot and linker.
+      - name: Build the HFS+ tools
+        run: firmware/poc/hfsprogs/build-fsck-hfsplus.sh
+
+      # The FAT32 formatter the player uses to set up and reset the microSD card.
+      - name: Build mkfs.fat
+        run: firmware/poc/dosfstools/build-mkfs-fat.sh
+
+      # yt-dlp's own ARMv7 release, checked against the digest its release
+      # publishes. The video decoder helper (podium-video) is not built here: it
+      # links against the player's FFmpeg libraries, so CI packages ship without
+      # it and the guest's Videos menu has no host decoder.
+      - name: Fetch yt-dlp
+        run: firmware/poc/fetch-youtube-tools.sh
+
+      - name: Build the ${{ matrix.experience }} package
+        run: |
+          set -- --experience "${{ matrix.experience }}" --release "$RELEASE_DIR" \
+                 --radio-firmware "$RADIOFW_DIR" --classic-rockbox "$ROCKBOX_ZIP" \
+                 --no-owner-key --out firmware/out
+          # Without a published desktop root a full build must not offer a
+          # Linux desktop it cannot install.
+          if [ -n "${DESKTOP_ROOT:-}" ]; then set -- "$@" --desktop-root "$DESKTOP_ROOT"
+          else set -- "$@" --no-desktop; fi
+          python3 firmware/make-flash-package.py "$@"
+
+      - name: Checksum
+        working-directory: firmware/out
+        run: sha256sum ./*.zip | tee "SHA256SUMS-${{ matrix.experience }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: first-install-${{ matrix.experience }}
+          path: |
+            firmware/out/*.zip
+            firmware/out/SHA256SUMS-*
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The four jobs race to create the release; a loser's create fails
+          # harmlessly because the release then exists.
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
+              --title "$GITHUB_REF_NAME" --notes "First-install packages, one per firmware." ||
+            gh release view "$GITHUB_REF_NAME" >/dev/null
+          gh release upload "$GITHUB_REF_NAME" firmware/out/*.zip firmware/out/SHA256SUMS-* --clobber
