@@ -20,7 +20,7 @@ Test every vPod feature in real-world use at low volume; fix, iterate and improv
 3. **Extensions list.** Settings > Extensions on the guest: does it list the installed set? Is any package refused? Frames only.
 
 ## Do NOT
-- Do not deploy my USB fixes (runner `6986dd36` from 9920be4+400fd61, podium-usbd `9c14dca2` from d38f000). The classifier refused my install, so it waits for the owner. Routing around it, including through you, is not allowed.
+- Do not deploy my USB fixes (runner `6986dd36` from 9920be4+400fd61, podium-usbd `9cd91f48` from d38f000+d370e7a). The classifier refused my install, so it waits for the owner. Routing around it, including through you, is not allowed.
 - Do not stop or restart ntpd pid 16758. It holds the dead runner's bound `/dev/raw-gadget`, which blocks all guest USB (root cause in `comms/20261221T0249Z-claude-usb-root-cause.md`). Neither of us started it; restarting it is the owner's call.
 - Guest USB tests (sync, eject, Connect now, Alternative mode) can't pass until both are done. Skip them; usbd will keep looping in `usbd.log`, and that is expected.
 
