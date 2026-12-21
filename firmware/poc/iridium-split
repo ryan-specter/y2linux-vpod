@@ -363,7 +363,9 @@ stage)
             rm -f "$vp_hfs"
             truncate -s $((vp_vol * 512)) "$vp_hfs" || die "truncate p2 hfs failed"
             "$MKFS_HFS" -v IPOD "$vp_hfs" >/dev/null || { rm -f "$vp_hfs"; die "mkfs.hfsplus failed"; }
-            dd if="$vp_hfs" of="$CARD" bs=1M seek=$(((nb + HEAD) / 2048)) conv=sparse,notrunc,fsync 2>/dev/null ||
+            # BusyBox dd has no conv=sparse; the plain copy is the fallback.
+            { dd if="$vp_hfs" of="$CARD" bs=1M seek=$(((nb + HEAD) / 2048)) conv=sparse,notrunc,fsync 2>/dev/null ||
+              dd if="$vp_hfs" of="$CARD" bs=1M seek=$(((nb + HEAD) / 2048)) conv=notrunc,fsync 2>/dev/null; } ||
                 { rm -f "$vp_hfs"; die "write p2 hfs failed"; }
             rm -f "$vp_hfs"
         fi

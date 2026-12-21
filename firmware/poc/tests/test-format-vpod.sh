@@ -137,7 +137,7 @@ PY
     echo "split stage 4096 check: ok"
     # The setup page can choose Mac for the vPod side: the vPod partition
     # carries an HFS+ volume (MBR type 0xAF) while Y2Linux stays 512-byte FAT32.
-    mkfs_hfs="$root/firmware/.cache/hfsprogs-build/out-host/mkfs.hfsplus"
+    mkfs_hfs=${IRIDIUM_MKFS_HFS:-"$root/firmware/.cache/hfsprogs-build/out-host/mkfs.hfsplus"}
     if [ -x "$mkfs_hfs" ]; then
         mcard="$tmp/card-mac.img"
         truncate -s 900M "$mcard"

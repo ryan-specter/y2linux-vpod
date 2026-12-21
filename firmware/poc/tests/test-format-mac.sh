@@ -25,7 +25,9 @@ trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
 
-mkfs="$root/firmware/.cache/hfsprogs-build/out-host/mkfs.hfsplus"
+# IRIDIUM_MKFS_HFS picks another build (the 32-bit ARM pass uses the
+# player's static one); the default is the host build.
+mkfs=${IRIDIUM_MKFS_HFS:-"$root/firmware/.cache/hfsprogs-build/out-host/mkfs.hfsplus"}
 if [ ! -x "$mkfs" ]; then
     echo "skip: no host mkfs.hfsplus (run firmware/poc/hfsprogs/build-fsck-hfsplus.sh --host)"
     exit 0

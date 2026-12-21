@@ -202,7 +202,8 @@ if [ "$MAC" = 1 ]; then
     # device at the partition's offset: mkfs.hfsplus writes only metadata, so
     # the card is not rewritten with a volume of zeros. The player's BusyBox
     # dd has no conv=sparse, so the old sparse-file copy could not run there.
-    # The scratch copy stays for the host slice test (no loop device).
+    # The scratch copy stays for the host slice test (no loop device), and
+    # falls back to a plain copy where dd has no conv=sparse.
     if [ -z "${IRIDIUM_FORMAT_SLICE_TEST:-}" ] && [ "$(id -u)" = 0 ] &&
        { [ -e /dev/loop-control ] || insmod "$KMOD/loop.ko" max_loop=8 2>/dev/null; }; then
         hloop=$(losetup -f) || die "no free loop device"
@@ -218,10 +219,12 @@ if [ "$MAC" = 1 ]; then
         truncate -s $((part_secs * 512)) "$tmp_hfs" || die "truncate scratch failed"
         "$MKFS_HFS" -v IPOD "$tmp_hfs" >/dev/null || die "mkfs.hfsplus failed"
         if [ $((part_lba % 2048)) -eq 0 ]; then
-            dd if="$tmp_hfs" of="$DEV" bs=1M seek=$((part_lba / 2048)) conv=sparse,notrunc,fsync 2>/dev/null ||
+            { dd if="$tmp_hfs" of="$DEV" bs=1M seek=$((part_lba / 2048)) conv=sparse,notrunc,fsync 2>/dev/null ||
+              dd if="$tmp_hfs" of="$DEV" bs=1M seek=$((part_lba / 2048)) conv=notrunc,fsync 2>/dev/null; } ||
                 die "writing the HFS+ volume failed"
         else
-            dd if="$tmp_hfs" of="$DEV" bs=512 seek="$part_lba" conv=sparse,notrunc,fsync 2>/dev/null ||
+            { dd if="$tmp_hfs" of="$DEV" bs=512 seek="$part_lba" conv=sparse,notrunc,fsync 2>/dev/null ||
+              dd if="$tmp_hfs" of="$DEV" bs=512 seek="$part_lba" conv=notrunc,fsync 2>/dev/null; } ||
                 die "writing the HFS+ volume failed"
         fi
         rm -f "$tmp_hfs"

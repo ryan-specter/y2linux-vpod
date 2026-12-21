@@ -1176,7 +1176,7 @@ enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_QUICK, TOOL_USB, T
                TOOL_RB_USB, TOOL_REPAIR, TOOL_ABOUT, TOOL_IPSW, TOOL_STORAGE, TOOL_LIBRARY,
                TOOL_FIREFOX, TOOL_PKG_BROWSE, TOOL_PKG_SEARCH, TOOL_PKG_INSTALLED,
                TOOL_PKG_UPDATE, TOOL_PKG_UPGRADE, TOOL_TWEAKS_INSTALL, TOOL_TWEAKS_APPLY,
-               TOOL_SETUP_RESET, TOOL_NAME, TOOL_LABEL, TOOL_GPU, TOOL_RAM };
+               TOOL_SETUP_RESET, TOOL_NAME, TOOL_LABEL, TOOL_RAM };
 
 struct row {
     char label[40];
@@ -1609,8 +1609,10 @@ static void menu_build(struct menu *m, int id, int mac)
         menu_add(m, "Keep screen on (USB)", keep_awake_on() ? "On" : "Off",
                  ROW_TOOL, TOOL_KEEP_AWAKE);
         menu_add(m, "Brightness", "Set in your vPod", ROW_NOTE, 0);
-        menu_add(m, "GPU presenter", file_flag_on(IRIDIUM_STATE "/gpu-presenter", 0) ? "On" : "Off",
-                 ROW_TOOL, TOOL_GPU);
+        /* No GPU presenter row: on the Y2 it drew 430-600 ms frames, lost
+         * quality against the CPU scaler and hid the Quick Menu (owner,
+         * 2026-12-21). The emulator keeps it for developers through
+         * PODIUM_GPU=1 or /data/iridium/gpu-presenter. */
         menu_add(m, "Extra Classic RAM", file_flag_on(IRIDIUM_STATE "/extra-ram", 1) ? "On" : "Off",
                  ROW_TOOL, TOOL_RAM);
         if (xp_remote) {
@@ -4978,10 +4980,7 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
                     wifi_guest_toggle(p, in);
                 else if (r->arg == TOOL_KEEP_AWAKE)
                     keep_awake_toggle(p, in);
-                else if (r->arg == TOOL_GPU) {
-                    write_setting(IRIDIUM_STATE "/gpu-presenter",
-                                  file_flag_on(IRIDIUM_STATE "/gpu-presenter", 0) ? "0\n" : "1\n");
-                } else if (r->arg == TOOL_RAM) {
+                else if (r->arg == TOOL_RAM) {
                     write_setting(IRIDIUM_STATE "/extra-ram",
                                   file_flag_on(IRIDIUM_STATE "/extra-ram", 1) ? "0\n" : "1\n");
                 }
