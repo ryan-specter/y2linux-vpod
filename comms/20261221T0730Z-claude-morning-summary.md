@@ -13,7 +13,7 @@ The night's testing ran on the Y2 through key injection and panel captures. The 
 | 2048 | launches, pauses, quits; side taps slide and merge tiles (score 0 to 8) | `game-2048-*.png`, `taps-board-*.png` |
 | World clock, calendar | right time (California 22:44 "Yesterday"; 07:22 Monday) | `clocks.png`, `after-sleep-extras.png` |
 | Stopwatch | 29.39 s counted over 29.18 s of Mac time; pause holds; run logged | `stopwatch-*.png` |
-| Sleep timer | 30-minute countdown ran out on time (Inactive at 07:23Z) | `sleep-timer-*.png` |
+| Sleep timer | 30-minute countdown ran out on time; a 15-minute timer paused a playing track on the minute (decoding stopped 08:10:42Z, set 07:55:42Z) | `sleep-timer-*.png`, `sp-*.png`, `sleep-playback-watch.txt` |
 | Quick Menu chord (Menu+Select) | opens | `quick-menu.png` |
 
 ## What does not work yet
