@@ -1,0 +1,8 @@
+# Buffy media row 03:35Z (Mac clock)
+
+Rows: **Video frames and audio — frames PASS, audible audio unproven (fixture silent); Photo slideshows and transitions — FAIL (slideshow black), full-screen photo PASS.**
+Evidence: `docs/evidence/2026-12-21-buffy-night/README-media.md`.
+
+- Video: Movies lists one 30 s clip; Enter plays it: runner `audio: output rate 48000 Hz (movie)`, `video: frame 1 .. frame 900 on the panel (320x240)`, then back to 44100 Hz and Movies. Two shots 2 s apart show different frames (`panel-video-play1.png`, `panel-video-play2.png`), 900/30.03 s = 29.97 fps. The only movie (`/mnt/ipod/iPod_Control/Music/F09/QEVL.mp4`) has an AAC 48 kHz track that is digital silence (ffmpeg mean/max -91.0 dBFS), and the runner logged `audio: guest playback stopped after silence`; audible movie audio/lip-sync could not be tested.
+- Photos: Photos > All Photos shows `1 Photo` and opens full-screen (`panel-photo-open.png`); Enter (Select) starts slideshow and the panel is black while lit (`panel-photo-slide-a/b.png`, panel-state `dark=0 lit=1 level=23 frame_hash=485915c5`); `menu` returns to Photos menu. Root cause: retail slideshow is the `ss_*`/`slideshow.vll` VideoCore app, not implemented in the host model (`firmware/runner/dev_bcm.c:207-216`, `test-vc-blank.c:140-146`, `docs/plan/02-firmware-matrix.md:184`). Library also has only 1 indexed photo (`Photo Database` 2,828 B) while 36 PNGs (18 unique) sit unindexed in `Photos/` and no `Full Resolution/` exists; transitions need both a slideshow implementation and a multi-photo sync.
+- No code change for these rows this pass. Guest volume returned to 78/256 low; music paused. Lock released after committing evidence.
