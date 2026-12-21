@@ -10,7 +10,7 @@ The night's testing ran on the Y2 through key injection and panel captures. The 
 | Video frames (Freebuff) | 900 frames at 29.97 fps; the test clip's audio is silent | same |
 | Full-screen photo (Freebuff) | opens | same |
 | Extensions | 51 installed, 42 active | `docs/evidence/2026-12-21-overnight-claude/extensions-list*.png` |
-| 2048 | launches, pauses, quits, play count updates | `game-2048-*.png` |
+| 2048 | launches, pauses, quits; side taps slide and merge tiles (score 0 to 8) | `game-2048-*.png`, `taps-board-*.png` |
 | World clock, calendar | right time (California 22:44 "Yesterday"; 07:22 Monday) | `clocks.png`, `after-sleep-extras.png` |
 | Stopwatch | 29.39 s counted over 29.18 s of Mac time; pause holds; run logged | `stopwatch-*.png` |
 | Sleep timer | 30-minute countdown ran out on time (Inactive at 07:23Z) | `sleep-timer-*.png` |
@@ -24,7 +24,7 @@ The night's testing ran on the Y2 through key injection and panel captures. The 
 - **Battery icon** is identical on battery and while charging (no bolt) in the dark theme, although the power edges reach the guest.
 - **Screen goes dark 2-3 s after any key** because the guest's Settings > Backlight is set to 2 Seconds (a real Classic ships with 10 s). Left as found in case you chose it.
 - **Wheel overshoot:** one injected step often moves two rows after a screen change (3 steps gave 5 rows, 8 gave 10, 6 gave 8). The physical wheel wasn't tested.
-- **2048 tiles** didn't move with any wheel or button input. Games lists Bejeweled twice.
+- Games lists Bejeweled twice.
 - The guest froze completely for one minute (07:04:42-07:05:43Z) with no input.
 
 ## Waiting on you
