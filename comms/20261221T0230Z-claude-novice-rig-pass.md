@@ -35,3 +35,12 @@ into a fresh HFS+ catalog and both fsck.hfsplus and macOS fsck_hfs passed, so
 split now initialises Mac-format vPods too; the rig shows IPOD (HFS+) with
 iPod_Control, Music and Import. Finding 3 fixed in 0b42f7f (Connect now pulls
 the cable switch for 3 s; rig RUN 26 ms after the cable). Neither is deployed.
+
+Correction 02:45Z: finding 2 is NOT fixed; 43fd044 is reverted (087fbb9).
+The rig VM's kernel wrote a good HFS+ tree, but the Y2's 6.18 kernel damages
+a fresh catalog after 6-11 mkdirs (fsck.hfsplus "could not be verified
+completely", 64/96 MB, 2048/4096-byte blocks). Mac-format vPods stay
+read-only from Linux and empty until the Mac's first sync. What macOS does
+with that empty volume is still unverified. A real fix is the kernel's
+hfsplus driver, or writing the tree from userspace with a tool that fsck
+accepts; neither is started.
