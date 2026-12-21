@@ -155,6 +155,27 @@ rerun_stuck_guest() {
 	log "the guest's USB waits for a cable edge; pulling the cable switch for 3 s"
 	cable_pulse
 }
+
+# Print one line per process, other than the runner and its children, that
+# holds /dev/raw-gadget open: "command line (pid N, parent P)". The kernel keeps a
+# bound raw gadget on the controller until its last descriptor closes, so
+# such a process makes every later bridge fail with EBUSY. On 2026-12-21 an
+# ntpd restarted through the runner kept one for over an hour. Reads only;
+# PROC_ROOT stands in for /proc in tests.
+raw_gadget_strays() {
+	_rg_runner=" $(pidof runner-y2 2>/dev/null | tr '\n' ' ') "
+	for _rg_dir in "${PROC_ROOT:-/proc}"/[0-9]*; do
+		_rg_pid=${_rg_dir##*/}
+		case $_rg_runner in *" $_rg_pid "*) continue ;; esac
+		ls -l "$_rg_dir/fd" 2>/dev/null | grep -q -- '-> /dev/raw-gadget$' || continue
+		_rg_ppid=$(sed -n 's/^PPid:[[:space:]]*//p' "$_rg_dir/status" 2>/dev/null)
+		case $_rg_runner in *" $_rg_ppid "*) continue ;; esac
+		# The command line, not comm: a BusyBox applet's comm is "busybox".
+		_rg_cmd=$(tr '\0' ' ' < "$_rg_dir/cmdline" 2>/dev/null | cut -c1-48 | sed 's/ *$//')
+		[ -n "$_rg_cmd" ] || _rg_cmd=$(cat "$_rg_dir/comm" 2>/dev/null)
+		echo "$_rg_cmd (pid $_rg_pid, parent $_rg_ppid)"
+	done
+}
 # <<< cable-switch
 
 # The USB controller's state: "configured" when a computer uses the device,
@@ -649,6 +670,8 @@ enter_guest() {
         rerun_stuck_guest || :
     done
 	cable_switch_hint
+	_strays=$(raw_gadget_strays | tr '\n' ';')
+	[ -z "$_strays" ] || log "these keep a USB gadget bound until they exit, so the bridge cannot start: ${_strays%;}"
 	log "the bridge did not start; Linux takes the controller back"
 	leave_guest
 	return 1

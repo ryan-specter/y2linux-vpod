@@ -94,6 +94,22 @@ rerun_stuck_guest && fail "a second pulse in the same bridge session"
 rm -f "$tmp/sim"
 printf '%s\n' "-- enter 30" "52 no USBCMD.RUN from the guest 20 s after the cable" > "$BRIDGE_LOG"
 rerun_stuck_guest || fail "a new bridge session got no pulse"
+
+# A process outside the runner that still holds /dev/raw-gadget is named; the
+# runner and its children are not, and other descriptors are ignored.
+proc=$tmp/proc
+mkproc() { mkdir -p "$proc/$1/fd"; echo "$2" > "$proc/$1/comm"; printf '%s\0' "$2" -n > "$proc/$1/cmdline"; printf 'Name:\t%s\nPPid:\t%s\n' "$2" "$3" > "$proc/$1/status"; ln -s "$4" "$proc/$1/fd/12"; }
+mkproc 10989 runner-y2 1 /dev/raw-gadget
+mkproc 11390 arecord 10989 /dev/raw-gadget
+mkproc 16758 ntpd 1 /dev/raw-gadget
+mkproc 200 sh 1 /dev/null
+pidof() { [ "$1" = runner-y2 ] && echo 10989; }
+strays=$(PROC_ROOT=$proc raw_gadget_strays)
+[ "$strays" = "ntpd -n (pid 16758, parent 1)" ] || fail "raw-gadget holders: got '$strays'"
+pidof() { return 1; }
+strays=$(PROC_ROOT=$proc raw_gadget_strays | wc -l | tr -d ' ')
+[ "$strays" = 3 ] || fail "with no runner, every holder is a stray: got $strays"
+unset -f pidof
 [ ! -e "$tmp/sim" ] || fail "the pulse left a cable switch where there was none"
 sleep() { :; }
 
