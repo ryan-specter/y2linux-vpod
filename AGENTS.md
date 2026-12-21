@@ -132,6 +132,19 @@ firmware actually does, including workarounds for its real behaviour.
   firmware as another to pass a host.
 - A test that only passes for one guest is incomplete: exercise the shared path
   with a synthetic host or a second firmware.
+- **Every firmware that shares the path is tested again (rule, 2026-12-21).**
+  Work that makes one firmware run better in the runner (the HAL, the USB
+  bridge, the disk, display, audio, input, power) is not done until every
+  other firmware on that path has run the same check and been compared with
+  its last good result: for the Classic, RepriseOS (or osos 2.0.5) and
+  Rockbox; for the Video, its retail OS and Rockbox; both machines when the
+  change is in shared runner code. USB in Passthrough (Default) mode is the
+  standing example: RepriseOS and Rockbox must each enumerate, mount, take a
+  write, eject and come back after a replug without the guest restarting.
+  Record each firmware's result (or which one could not run, and why) in the
+  journal entry and the handoff log. A regression in another firmware blocks
+  the change: fix it or revert, never leave it for later. Rows R0 and the
+  shared USB rows in `docs/plan/10-regression-matrix.md` are the list.
 
 ## 2b. Product aims (every design choice serves these)
 

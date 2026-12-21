@@ -1,0 +1,26 @@
+4:pmu edge in: 4b=03 12=e5 03=00
+8:patches: 10 applied from /Users/ryan/Documents/GitHub/vpod-linux/firmware/patches/classic/read10-direct-055.patch
+52:usb bridge: guest: USBCMD.RUN 1 (19457 ms after the cable)
+150:usb bridge: READ CAPACITY: last block 65535, 4096-byte blocks (268 MB)
+157:usb bridge: READ CAPACITY: last block 65535, 4096-byte blocks (268 MB)
+305:usb bridge: CBW op 0x2a lba 1 blocks 1 (4096 bytes); tag 99000000
+312:usb bridge: CBW op 0x2a lba 1 blocks 1 (4096 bytes); tag a0000000
+322:usb bridge: CBW op 0x2a lba 0 blocks 1 (4096 bytes); tag aa000000
+327:usb bridge: READ CAPACITY: last block 65535, 4096-byte blocks (268 MB)
+341:usb bridge: computer ejected the disk (START STOP UNIT)
+428:usb bridge: stopped
+432:usb bridge: guest: USBCMD.RUN 0
+454:pmu edge out: 4b=00 12=e1 03=20
+464:s5l8702: software reset requested (watchdog cleared, 0x3c500050 <= 0xAA5) pc=0835e948 lr=0810b60c sp=0dede258
+466:runner exit 75
+470:pmu edge out: 4b=00 12=e1 03=00
+474:patches: 10 applied from /Users/ryan/Documents/GitHub/vpod-linux/firmware/patches/classic/read10-direct-055.patch
+497:pmu edge in: 4b=03 12=e5 03=10
+528:usb bridge: guest: USBCMD.RUN 1 (17340 ms after the cable)
+640:usb bridge: READ CAPACITY: last block 65535, 4096-byte blocks (268 MB)
+647:usb bridge: READ CAPACITY: last block 65535, 4096-byte blocks (268 MB)
+796:usb bridge: CBW op 0x2a lba 1 blocks 1 (4096 bytes); tag a1000000
+805:usb bridge: computer ejected the disk (START STOP UNIT)
+865:usb bridge: stopped
+868:usb bridge: guest: USBCMD.RUN 0
+891:runner exit 0

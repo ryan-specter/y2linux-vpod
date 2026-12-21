@@ -1,0 +1,19 @@
+attach1: dev=sda after 23s
+mount1: ok
+Reprise
+iPod_Control
+rig-write-test.txt
+write1: ok
+umount1: ok
+lba01: rewritten unchanged
+eject1: sent
+cable: out
+cable: in (bridge offered again, as podium-usbd does)
+attach2: dev=sda after 14s
+mount2: ok
+Reprise
+iPod_Control
+rig-write-test.txt
+readback2: Mon Dec 21 20:22:52 GMT 2026
+umount2: ok
+eject2: sent

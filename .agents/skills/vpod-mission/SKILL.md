@@ -52,6 +52,16 @@ presentation and must describe what it declares, never disguise one firmware as
 another to satisfy a host. A fix proven for only one guest is not done: add a
 synthetic-host or second-firmware case that exercises the same path.
 
+Work that improves one firmware in the runner is finished only when every other
+firmware on the same path has been run again and compared with its last good
+result (Classic: RepriseOS or osos 2.0.5 and Rockbox; Video: retail and
+Rockbox; both when the runner's shared code changed). USB in Passthrough
+(Default) mode is the standing case: each firmware enumerates, mounts, takes a
+write, ejects and comes back after a replug without the guest restarting. A
+regression in another firmware blocks the change until it is fixed or
+reverted; the journal and handoff log name each firmware's result or why it
+could not run.
+
 ## Product aims (hard rule)
 
 `AGENTS.md` section 2b is the test every design choice passes: one

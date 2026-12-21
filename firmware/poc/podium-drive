@@ -352,10 +352,12 @@ volume_type() {
     fi
 }
 
-# Print "BASE SIZE SECTOR" for the drive's data volume: the bare volume the
-# guest's own USB asks a computer to mount. The Linux disk export uses it so
-# Alternative mode gives the host the same FAT32 or HFS+ volume as Default
-# mode, not the whole disk with its partition table and firmware partition.
+# Print "BASE SIZE SECTOR" for the drive's data volume, the volume the guest's
+# own USB asks a computer to mount (in Default mode inside a one-entry
+# partition table, see classic_view). The Linux disk export uses it so
+# Alternative mode gives the host the same FAT32 or HFS+ volume, not the whole
+# disk with its firmware partition. Alternative mode stops the guest, so a
+# host write to this volume's block 0 there restarts nothing.
 # The logical sector size is 4096 bytes, matching the guest's USB LUN.
 export_spec() {
     _es_dev=${1:-$(drive_path)} || die "no drive"
@@ -702,11 +704,17 @@ host_format_repair() {
 
 # Install the three view files from $_cv_tmp into $_cv_out (shared by both
 # view builders).
+# A classic.extents.w left beside the view (a package staged one, or an older
+# session wrote one) is preferred by the front end over classic.extents, so it
+# would keep serving the old card's or the old layout's offsets under the MBR
+# just built: the guest then finds no volume and shows 0 KB. The map written
+# here is writable already, so the stale one is removed.
 classic_view_install() {
     mkdir -p "$_cv_out" || die "cannot create $_cv_out"
     mv -f "$_cv_tmp/classic-view.img" "$_cv_out/classic-view.img" &&
     mv -f "$_cv_tmp/classic.extents" "$_cv_out/classic.extents" &&
-    mv -f "$_cv_tmp/classic-view.size" "$_cv_out/classic-view.size" ||
+    mv -f "$_cv_tmp/classic-view.size" "$_cv_out/classic-view.size" &&
+    rm -f "$_cv_out/classic.extents.w" ||
         die "cannot install the Classic view"
     sync
 }
@@ -766,8 +774,24 @@ classic_view_hfs() {
 
 # Rebuild the Classic 6G 4 KiB-block view (see tools/classic-real-view) from
 # the drive the card holds now. The guest's view is its own disk: a 4 KiB MBR,
-# the firmware image, and the real FAT32 data partition sector for sector (or,
-# for an HFS+ volume, the Mac layout from classic_view_hfs).
+# the firmware image, a second MBR, and the real FAT32 data partition sector
+# for sector (or, for an HFS+ volume, the Mac layout from classic_view_hfs).
+#
+# The second MBR is the start of the disk the guest's own USB presents to a
+# computer. The 2.0.5 OS presents the blocks from the end of the firmware
+# partition to the end of the disk (READ CAPACITY grew by one block when the
+# firmware entry ended one block earlier, rig 2026-12-21), and a real Classic
+# has a partition table there: a Mac lists it as FDisk_partition_scheme with
+# the FAT32 volume as s1 (docs/evidence/2026-12-15-usb-mount). With the volume
+# placed straight after the firmware, the presented disk was the bare volume,
+# so its block 0 was the FAT boot sector, which hosts write in ordinary use.
+# Every rig session whose host wrote that block, even unchanged, ended in the
+# OS's own software reset (0x0835E934) once the cable left, and no session
+# without such a write did (seven sessions, 2026-12-20/21). With this block in
+# place, a host write to the volume's boot sector or to the table itself,
+# unchanged, ended in no restart (five sessions). The guest finds its volume
+# either way: entry 1 of the first MBR and entry 0 of this one name the same
+# block.
 # A view made for another card names the wrong partition size or offset, so
 # the guest shows no music; rebuilding it before every Classic start keeps
 # the view tied to the card that is actually inserted.
@@ -824,13 +848,15 @@ classic_view() {
     _cv_total=$(le32_at "$_cv_tmp/boot" 32)
     case "$_cv_bps" in 512|4096) ;; *) die "the volume has $_cv_bps-byte sectors; expected 512 or 4096";; esac
     [ "$(od -An -tx1 -j 52 -N 3 "$_cv_tmp/boot" | tr -d ' \n')" = 464154 ] ||
-        die "the volume's boot sector has no \"FAT\" at 0x34; run `podium-drive mark` first"
+        die "the volume's boot sector has no \"FAT\" at 0x34; run podium-drive mark first"
     [ "$_cv_total" -gt 0 ] && [ $((_cv_total * _cv_bps)) -le $((_cv_count * 512)) ] ||
         die "the volume's $_cv_total sectors of $_cv_bps bytes do not fit its $_cv_count-sector entry"
-    _cv_data_block=$((1 + _cv_fw_blocks))
+    _cv_usb_block=$((1 + _cv_fw_blocks))   # block 0 of the disk the guest presents over USB
+    _cv_data_block=$((_cv_usb_block + 1))
     _cv_img="$_cv_tmp/classic-view.img"
-    dd if=/dev/zero of="$_cv_img" bs=4096 count=1 2>/dev/null || die "cannot make the view MBR"
-    # Two entries: Apple firmware (type 0) at block 1, FAT32 data after it.
+    dd if=/dev/zero of="$_cv_img" bs=4096 count=2 2>/dev/null || die "cannot make the view MBR"
+    # Two entries: Apple firmware (type 0) at block 1, FAT32 data after the
+    # presented disk's own table.
     printf '\000\376\377\377\000\376\377\377' |
         dd of="$_cv_img" bs=1 seek=446 conv=notrunc 2>/dev/null || die "MBR write failed"
     le32_write "$_cv_img" 454 1 || die "MBR write failed"
@@ -841,12 +867,21 @@ classic_view() {
     le32_write "$_cv_img" 474 $((_cv_count / 8)) || die "MBR write failed"
     printf '\125\252' | dd of="$_cv_img" bs=1 seek=510 conv=notrunc 2>/dev/null ||
         die "MBR write failed"
+    # Image block 1, served at view block _cv_usb_block: one FAT32 entry that
+    # starts at the presented disk's block 1, as a computer sees a real Classic.
+    printf '\000\376\377\377\013\376\377\377' |
+        dd of="$_cv_img" bs=1 seek=$((4096 + 446)) conv=notrunc 2>/dev/null || die "MBR write failed"
+    le32_write "$_cv_img" $((4096 + 454)) 1 || die "MBR write failed"
+    le32_write "$_cv_img" $((4096 + 458)) $((_cv_count / 8)) || die "MBR write failed"
+    printf '\125\252' | dd of="$_cv_img" bs=1 seek=$((4096 + 510)) conv=notrunc 2>/dev/null ||
+        die "MBR write failed"
     _cv_view_bytes=$(( (_cv_data_block * 8 + _cv_count) * 512 ))
     {
         printf '# Classic 6G 4 KiB-block view of %s (made by podium-drive classic-view).\n' "$_cv_drv"
         printf '# guest_sector count store store_sector [w]; the data partition is served whole.\n'
         printf '0 8 %s/classic-view.img 0 w\n' "$_cv_out"
         printf '8 %d %s 0 w\n' $((_cv_fw_bytes / 512)) "$_cv_fw"
+        printf '%d 8 %s/classic-view.img 8 w\n' $((_cv_usb_block * 8)) "$_cv_out"
         printf '%d %d %s %d w\n' $((_cv_data_block * 8)) "$_cv_count" "$_cv_drv" "$_cv_start"
     } > "$_cv_tmp/classic.extents" || die "cannot write the view extents"
     printf '%d\n' "$_cv_view_bytes" > "$_cv_tmp/classic-view.size" ||

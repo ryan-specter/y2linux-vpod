@@ -1,0 +1,8 @@
+podium-drive: the volume's boot sector has no "FAT" at 0x34; run podium-drive mark first
+podium-drive: marked /home/ryan.guest/usbrig/view-fat/drive.img at sector 32768 (previous sectors in /data/podium/bootsectors-before-mark.bin)
+podium-drive: Classic view for /home/ryan.guest/usbrig/view-fat/drive.img: firmware 23373 blocks at block 1; data 524288 sectors from sector 32768 at block 23375; 364179456 bytes
+0 8 /home/ryan.guest/usbrig/view-fat/view/classic-view.img 0 w
+8 186984 /home/ryan.guest/usbrig/view-fat/fw.bin 0 w
+186992 8 /home/ryan.guest/usbrig/view-fat/view/classic-view.img 8 w
+187000 524288 /home/ryan.guest/usbrig/view-fat/drive.img 32768 w
+364179456

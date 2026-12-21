@@ -201,7 +201,14 @@ for. The per-area commands and the current gate list are in
    capture, the claim says `terminal only: <reason>`.
 4. The numbers that decided it (fps, latency, level, response time) are in the
    evidence README with raw samples.
-5. Every firmware on the path still passes its regression row.
+5. Every firmware on the path still passes its regression row (rule,
+   2026-12-21): work that makes one firmware run better in the runner is
+   re-run on every other firmware that shares the path (Classic: RepriseOS or
+   osos 2.0.5 and Rockbox; Video: retail and Rockbox; both machines for shared
+   runner code) and compared with its last good result. USB in Passthrough
+   (Default) mode is the standing case, row R0.24. A regression in another
+   firmware blocks the change until it is fixed or reverted; the journal and
+   the handoff log name each firmware's result or why it could not run.
 6. No debug hack is left on the device; settings changed for the test are
    restored, and the restore is shown.
 7. "Not verified" items are listed, with the command that would verify them.

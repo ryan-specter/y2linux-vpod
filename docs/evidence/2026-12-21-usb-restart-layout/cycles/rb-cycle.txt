@@ -1,0 +1,16 @@
+attach1: dev=sda after 3s
+lsblk1: NAME     SIZE TYPE
+lsblk1: sda      272M disk
+lsblk1: ├─sda1 127.8M part
+lsblk1: └─sda2   144M part
+fdisk1: Device     Boot Start    End Sectors   Size Id Type
+fdisk1: /dev/sda1          63  32767   32705 127.8M  0 Empty
+fdisk1: /dev/sda2       32768 557055  524288     2G  b W95 FAT32
+part1: /dev/sda
+mount: /mnt/vpod: wrong fs type, bad option, bad superblock on /dev/sda, missing codepage or helper program, or other error.
+       dmesg(1) may have more information after failed mount system call.
+mount1: FAILED
+eject1: sent
+cable: out
+cable: in (bridge offered again, as podium-usbd does)
+attach2: dev= after 240s

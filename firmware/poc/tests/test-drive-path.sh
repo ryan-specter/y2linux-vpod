@@ -103,20 +103,34 @@ with open(sys.argv[1], "wb") as f:
     f.seek(0x100)
     f.write(b"]ih[")
 PY
+# A writable map left from an older layout is preferred by the front end, so
+# the rebuild must not leave one behind.
+mkdir -p "$cvdir"
+echo "0 8 $cvdir/classic-view.img 0 w" > "$cvdir/classic.extents.w"
 PODIUM_CLASSIC_FIRMWARE="$cvfw" PODIUM_CLASSIC_VIEW_DIR="$cvdir" \
     "$tool" classic-view > /dev/null || fail "classic-view failed"
-[ "$(wc -c < "$cvdir/classic-view.img")" -eq 4096 ] || fail "view MBR is not 4096 bytes"
+[ ! -e "$cvdir/classic.extents.w" ] || fail "classic-view left a stale classic.extents.w"
+[ "$(wc -c < "$cvdir/classic-view.img")" -eq 8192 ] || fail "view image is not two 4096-byte blocks"
 [ "$(od -An -tx1 -j 446 -N 16 "$cvdir/classic-view.img" | tr -d ' \n')" = "00feffff00feffff0100000002000000" ] \
     || fail "view MBR firmware entry is wrong"
-[ "$(od -An -tx1 -j 462 -N 16 "$cvdir/classic-view.img" | tr -d ' \n')" = "00feffff0bfeffff0300000000db8101" ] \
+[ "$(od -An -tx1 -j 462 -N 16 "$cvdir/classic-view.img" | tr -d ' \n')" = "00feffff0bfeffff0400000000db8101" ] \
     || fail "view MBR data entry is wrong: $(od -An -tx1 -j 462 -N 16 "$cvdir/classic-view.img" | tr -d ' \n')"
 [ "$(od -An -tx1 -j 510 -N 2 "$cvdir/classic-view.img" | tr -d ' \n')" = 55aa ] \
     || fail "view MBR has no signature"
+# The disk the guest presents over USB starts after the firmware partition
+# (view block 3) and, as on a real Classic, holds a table whose one FAT32
+# entry starts at its block 1 (view block 4, the data entry above).
+[ "$(od -An -tx1 -j $((4096 + 446)) -N 32 "$cvdir/classic-view.img" | tr -d ' \n')" = \
+    "00feffff0bfeffff0100000000db810100000000000000000000000000000000" ] \
+    || fail "presented-disk MBR entry is wrong: $(od -An -tx1 -j $((4096 + 446)) -N 16 "$cvdir/classic-view.img" | tr -d ' \n')"
+[ "$(od -An -tx1 -j $((4096 + 510)) -N 2 "$cvdir/classic-view.img" | tr -d ' \n')" = 55aa ] \
+    || fail "presented-disk MBR has no signature"
 [ "$(sed -n '/^[^#]/p' "$cvdir/classic.extents")" = "0 8 $cvdir/classic-view.img 0 w
 8 16 $cvfw 0 w
-24 202299392 $card/.vpod/iPod.img 32768 w" ] \
+24 8 $cvdir/classic-view.img 8 w
+32 202299392 $card/.vpod/iPod.img 32768 w" ] \
     || fail "classic-view extents do not name the current drive: $(cat "$cvdir/classic.extents")"
-[ "$(cat "$cvdir/classic-view.size")" = $(( (24 + 202299392) * 512 )) ] \
+[ "$(cat "$cvdir/classic-view.size")" = $(( (32 + 202299392) * 512 )) ] \
     || fail "classic-view size is wrong"
 
 # A Mac-formatted volume inside the same drive must be reported too, with its

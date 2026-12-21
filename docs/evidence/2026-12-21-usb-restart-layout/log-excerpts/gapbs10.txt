@@ -1,0 +1,18 @@
+4:pmu edge in: 4b=03 12=e5 03=00
+8:patches: 10 applied from /Users/ryan/Documents/GitHub/vpod-linux/firmware/.cache/usbrig-exp/patch10.patch
+44:usb bridge: guest: USBCMD.RUN 1 (14708 ms after the cable)
+137:usb bridge: READ CAPACITY: last block 65536, 4096-byte blocks (268 MB)
+144:usb bridge: READ CAPACITY: last block 65536, 4096-byte blocks (268 MB)
+329:usb bridge: CBW op 0x2a lba 1 blocks 1 (4096 bytes); tag bc000000
+343:usb bridge: computer ejected the disk (START STOP UNIT)
+429:usb bridge: stopped
+433:usb bridge: guest: USBCMD.RUN 0
+447:pmu edge out: 4b=00 12=e1 03=20
+461:pmu edge in: 4b=03 12=e5 03=10
+463:usb bridge: guest: USBCMD.RUN 1 (8 ms after the cable)
+554:usb bridge: READ CAPACITY: last block 65536, 4096-byte blocks (268 MB)
+561:usb bridge: READ CAPACITY: last block 65536, 4096-byte blocks (268 MB)
+739:usb bridge: computer ejected the disk (START STOP UNIT)
+799:usb bridge: stopped
+803:usb bridge: guest: USBCMD.RUN 0
+818:runner exit 0

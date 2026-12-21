@@ -38,6 +38,7 @@ however green the last session felt.
 | R0.21 | Time after cold boot / resume / network loss | Clock and AOD show host local time | FAIL (Nov 2053) |
 | R0.22 | Charger screen vs battery gauge | bolt, percentage and AOD agree with the pack | PARTIAL (80 % pack, AOD full) |
 | R0.23 | Coverage gate on a reference run | six ledgers complete, verdict pass | TODO |
+| R0.24 | USB Passthrough (Default): attach, mount, write, eject, replug, mount again; run for RepriseOS **and** Rockbox | host reads the write back; no `guest requested reboot` and no "Restarting" screen in the cycle | RepriseOS: PASS on the USB rig with the view's presented-disk partition table, no restart after Linux wrote block 0 or 1 (2026-12-21, `docs/evidence/2026-12-21-usb-restart-layout/`); not yet on the player. Rockbox 6G: FAIL on the rig, already failing before this change: the drive's 512-byte-sector partition table is presented in 4096-byte blocks, so the mount fails, and there is no USBCMD.RUN after a replug |
 
 ---
 

@@ -1,0 +1,26 @@
+3:disk extent: sectors 0..7 from /home/ryan.guest/usbrig/view-fat/view/classic-view.img+0 (read-write, in RAM)
+4:disk extent: sectors 8..186991 from /home/ryan.guest/usbrig/view-fat/fw.bin+0 (read-write, in RAM)
+5:disk extent: sectors 186992..186999 from /home/ryan.guest/usbrig/view-fat/view/classic-view.img+8 (read-write, in RAM)
+6:disk extent: sectors 187000..711287 from /home/ryan.guest/usbrig/view-fat/drive.img+32768 (read-write)
+8:pmu edge in: 4b=03 12=e5 03=00
+12:patches: 10 applied from /Users/ryan/Documents/GitHub/vpod-linux/firmware/.cache/usbrig-exp/patch10.patch
+778:usb bridge: guest: USBCMD.RUN 1 (15062 ms after the cable)
+1146:usb bridge: READ CAPACITY: last block 65536, 4096-byte blocks (268 MB)
+1154:usb bridge: READ CAPACITY: last block 65536, 4096-byte blocks (268 MB)
+1492:usb bridge: CBW op 0x2a lba 1 blocks 1 (4096 bytes); tag aa000000
+1518:usb bridge: CBW op 0x2a lba 1 blocks 1 (4096 bytes); tag b4000000
+1530:usb bridge: CBW op 0x2a lba 1 blocks 1 (4096 bytes); tag be000000
+1547:usb bridge: computer ejected the disk (START STOP UNIT)
+1647:usb bridge: stopped
+1650:usb bridge: guest: USBCMD.RUN 0
+1763:pmu edge out: 4b=00 12=e1 03=20
+1784:pmu edge in: 4b=03 12=e5 03=10
+1785:usb bridge: guest: USBCMD.RUN 1 (247 ms after the cable)
+1876:usb bridge: READ CAPACITY: last block 65536, 4096-byte blocks (268 MB)
+1884:usb bridge: READ CAPACITY: last block 65536, 4096-byte blocks (268 MB)
+2224:usb bridge: CBW op 0x2a lba 1 blocks 1 (4096 bytes); tag a9000000
+2244:usb bridge: CBW op 0x2a lba 1 blocks 1 (4096 bytes); tag b0000000
+2253:usb bridge: computer ejected the disk (START STOP UNIT)
+2314:usb bridge: stopped
+2331:usb bridge: guest: USBCMD.RUN 0
+2435:runner exit 0

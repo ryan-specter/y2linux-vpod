@@ -1,0 +1,23 @@
+3:disk extent: sectors 0..7 from /home/ryan.guest/usbrig/view-fat/view/classic-view.img+0 (read-write, in RAM)
+4:disk extent: sectors 8..186991 from /home/ryan.guest/usbrig/view-fat/fw.bin+0 (read-write, in RAM)
+5:disk extent: sectors 186992..186999 from /home/ryan.guest/usbrig/view-fat/view/classic-view.img+8 (read-write, in RAM)
+6:disk extent: sectors 187000..711287 from /home/ryan.guest/usbrig/view-fat/drive.img+32768 (read-write)
+8:pmu edge in: 4b=03 12=e5 03=00
+12:patches: 10 applied from /Users/ryan/Documents/GitHub/vpod-linux/firmware/.cache/usbrig-exp/patch10.patch
+414:usb bridge: no USBCMD.RUN from the guest 20 s after the cable; the computer cannot enumerate
+833:usb bridge: guest: USBCMD.RUN 1 (50390 ms after the cable)
+1221:usb bridge: READ CAPACITY: last block 65536, 4096-byte blocks (268 MB)
+1229:usb bridge: READ CAPACITY: last block 65536, 4096-byte blocks (268 MB)
+1602:usb bridge: CBW op 0x2a lba 0 blocks 1 (4096 bytes); tag c3000000
+1614:usb bridge: computer ejected the disk (START STOP UNIT)
+1723:usb bridge: stopped
+1739:usb bridge: guest: USBCMD.RUN 0
+1752:pmu edge out: 4b=00 12=e1 03=20
+1824:pmu edge in: 4b=03 12=e5 03=10
+1825:usb bridge: guest: USBCMD.RUN 1 (285 ms after the cable)
+1935:usb bridge: READ CAPACITY: last block 65536, 4096-byte blocks (268 MB)
+1943:usb bridge: READ CAPACITY: last block 65536, 4096-byte blocks (268 MB)
+2308:usb bridge: computer ejected the disk (START STOP UNIT)
+2349:usb bridge: stopped
+2366:usb bridge: guest: USBCMD.RUN 0
+2380:runner exit 0

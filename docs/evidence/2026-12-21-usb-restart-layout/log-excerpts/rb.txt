@@ -1,0 +1,12 @@
+3:rockbox root: .rockbox-ipod6g is this build's .rockbox (cluster 70; stock at 4967)
+6:pmu edge in: 4b=03 12=e5 03=00
+16:usb bridge: guest: USBCMD.RUN 1
+129:usb bridge: READ CAPACITY: last block 69631, 4096-byte blocks (285 MB)
+136:usb bridge: READ CAPACITY: last block 69631, 4096-byte blocks (285 MB)
+572:usb bridge: computer ejected the disk (START STOP UNIT)
+610:usb bridge: stopped
+626:pmu edge out: 4b=00 12=e1 03=20
+627:usb bridge: guest: USBCMD.RUN 0
+640:pmu edge in: 4b=03 12=e5 03=10
+672:usb bridge: no USBCMD.RUN from the guest 20 s after the cable; the computer cannot enumerate
+1016:runner exit 0
