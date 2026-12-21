@@ -1211,7 +1211,7 @@ static void scale_postprocess(struct panel *panel, struct surface *surface)
  * row and writes the panel with one vst4_u8. This is the sharp Catmull-Rom
  * look with the per-channel 0.3 definition, contrast and black level. */
 struct xblk {
-    uint8_t base;            /* first source column in the 16-byte table */
+    uint16_t base;           /* first source column in the 16-byte table */
     uint8_t validmask;       /* bit i set if output pixel i has valid taps */
     uint8_t idx[4][8];       /* table offsets, one row per tap */
     int8_t w[4][8];          /* Q7 weights, sum 128 per valid pixel */
@@ -1272,7 +1272,7 @@ static void build_scale_tables(const struct ctap *xtaps, const struct ctap *ytap
             base = max_idx - 15;
         if (base < 0)
             base = 0;
-        blk->base = (uint8_t)base;
+        blk->base = (uint16_t)base;
         blk->validmask = mask;
         for (int i = 0; i < 8; i++) {
             const struct ctap *t = &xtaps[b * 8 + i];
