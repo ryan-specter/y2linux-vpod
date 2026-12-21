@@ -191,12 +191,14 @@ done
 [ -s "$tmp/wifi/000.ppm" ] || fail "no Wi-Fi frame"
 [ -s "$tmp/bluetooth/001.ppm" ] || fail "no Bluetooth list frame"
 [ -s "$tmp/youtube/000.ppm" ] || fail "no YouTube Music home frame"
-for i in 001 002 003 004; do
+# Frames: 000-001 YouTube Music list (selection move), 002 abc, 003 ABC,
+# 004 123, 005 symbols, 006 list after cancel.
+for i in 002 003 004 005; do
     [ -s "$tmp/youtube/$i.ppm" ] || fail "no character-set frame $i"
 done
 # Every character set (abc, ABC, 123, symbols) must redraw differently.
-python3 - "$tmp/youtube/001.ppm" "$tmp/youtube/002.ppm" \
-         "$tmp/youtube/003.ppm" "$tmp/youtube/004.ppm" <<'PY' || fail "character sets do not differ"
+python3 - "$tmp/youtube/002.ppm" "$tmp/youtube/003.ppm" \
+         "$tmp/youtube/004.ppm" "$tmp/youtube/005.ppm" <<'PY' || fail "character sets do not differ"
 import sys
 seen = set()
 for path in sys.argv[1:]:
