@@ -213,65 +213,6 @@ hfs_volume_bytes() {
     echo "$_hv_size"
 }
 
-# How Linux may write the HFS+ volume whose header is at $2 + 1024. Prints
-# "rw" for a clean volume without a journal, "force" for a clean journaled
-# volume whose journal holds nothing to replay, and otherwise prints why the
-# volume stays read-only and returns 1.
-#
-# The kernel's driver writes HFS+ without journaling, and only mounts a
-# journaled volume writable with "force". That is safe when the journal is
-# empty: the Mac finds a last-mounted version other than its own journaled
-# one, takes its late journal-init path, and has no transaction to lose
-# either way. A journal with entries (start != end) holds changes Linux
-# would write past, so it stays read-only until the Mac mounts it once.
-#
-# Volume header (big-endian): attributes at +4 (bit 7 hardware lock, bit 8
-# cleanly unmounted, bit 11 inconsistent, bit 13 journaled, bit 15 software
-# lock), journal info block number at +12, block size at +40. Journal info
-# block: flags at +0 (bit 1 external device, bit 2 needs init), journal byte
-# offset from the volume start at +36 (64-bit). Journal header: magic "JNLx"
-# in the writer's byte order, start at +8 and end at +16 (64-bit).
-hfs_write_mode() {
-    _hw_dev=$1 _hw_base=$2 _hw_tmp=$RUN/hfs-write.$$
-    dd if="$_hw_dev" bs=512 skip=$((_hw_base / 512 + 2)) count=1 of="$_hw_tmp" 2>/dev/null
-    _hw_attr=$(be32_at "$_hw_tmp" 4)
-    _hw_jib=$(be32_at "$_hw_tmp" 12)
-    _hw_bs=$(be32_at "$_hw_tmp" 40)
-    rm -f "$_hw_tmp"
-    [ -n "$_hw_attr" ] && [ -n "$_hw_bs" ] || { echo "unreadable volume header"; return 1; }
-    [ $((_hw_attr & 0x8080)) = 0 ] || { echo "the volume is locked"; return 1; }
-    [ $((_hw_attr & 0x0800)) = 0 ] || { echo "the volume is marked inconsistent"; return 1; }
-    [ $((_hw_attr & 0x0100)) != 0 ] || { echo "the volume was not unmounted cleanly"; return 1; }
-    if [ $((_hw_attr & 0x2000)) = 0 ]; then
-        echo rw
-        return 0
-    fi
-    _hw_at=$((_hw_base + _hw_jib * _hw_bs))
-    dd if="$_hw_dev" bs=512 skip=$((_hw_at / 512)) count=1 of="$_hw_tmp" 2>/dev/null
-    _hw_flags=$(be32_at "$_hw_tmp" 0)
-    _hw_joff=$(( $(be32_at "$_hw_tmp" 36) * 4294967296 + $(be32_at "$_hw_tmp" 40) ))
-    rm -f "$_hw_tmp"
-    [ -n "$_hw_flags" ] || { echo "unreadable journal info block"; return 1; }
-    [ $((_hw_flags & 2)) = 0 ] || { echo "the journal is on another device"; return 1; }
-    # A journal that still needs initialising has never held a transaction.
-    if [ $((_hw_flags & 4)) != 0 ]; then
-        echo force
-        return 0
-    fi
-    _hw_at=$((_hw_base + _hw_joff))
-    dd if="$_hw_dev" bs=512 skip=$((_hw_at / 512)) count=1 of="$_hw_tmp" 2>/dev/null
-    _hw_rel=$((_hw_at % 512))
-    case $(od -An -tx1 -j "$_hw_rel" -N 4 "$_hw_tmp" 2>/dev/null | tr -d ' \n') in
-    784c4e4a) _hw_start=$(le64_at "$_hw_tmp" $((_hw_rel + 8))) _hw_end=$(le64_at "$_hw_tmp" $((_hw_rel + 16))) ;;
-    4a4e4c78) _hw_start=$(( $(be32_at "$_hw_tmp" $((_hw_rel + 8))) * 4294967296 + $(be32_at "$_hw_tmp" $((_hw_rel + 12))) ))
-              _hw_end=$(( $(be32_at "$_hw_tmp" $((_hw_rel + 16))) * 4294967296 + $(be32_at "$_hw_tmp" $((_hw_rel + 20))) )) ;;
-    *) rm -f "$_hw_tmp"; echo "unrecognised journal header"; return 1 ;;
-    esac
-    rm -f "$_hw_tmp"
-    [ "$_hw_start" = "$_hw_end" ] || { echo "the journal holds changes the Mac has not replayed"; return 1; }
-    echo force
-}
-
 # The byte offset of the data volume inside a whole iPod disk. Mac-formatted
 # iPods use an Apple Partition Map or a GPT; Windows-formatted iPods use an
 # MBR with FAT32. HFS+ is preferred over FAT32 so a firmware or free
@@ -398,20 +339,18 @@ do_mount() {
     fs=$(volume_fs "$off") || { log "no FAT or HFS+ volume at offset $off"; return 1; }
     mkdir -p "$RUN" "$dir"
     if [ "$fs" = hfsplus ]; then
-        # Linux writes a Mac-formatted volume only when hfs_write_mode says
-        # it is clean and has no journal to replay (extensions, games, the
-        # name). Anything else is mounted read-only and left to the Mac or
-        # the guest's own HFS+ driver.
+        # The kernel's HFS+ driver refuses writes to a journaled volume (the
+        # format Disk Utility makes by default), and its write path is not a
+        # safe place to put a music library: on the Y2's 6.18 kernel, folders
+        # made in a fresh mkfs.hfsplus volume (4096- or 2048-byte blocks)
+        # left a catalog fsck.hfsplus could not verify after 6-11 mkdirs
+        # (2026-12-21). A Mac-formatted volume is read by Linux, Reborn, the
+        # desktop and Rockbox; only the guest or the Mac writes it. Request
+        # ro deliberately instead of asking for a write that the kernel would
+        # turn into a read-only mount.
+        [ "$mode" = rw ] && log "HFS+ is mounted read-only from Linux"
+        mode=ro
         opts="ro,noatime"
-        if [ "$mode" = rw ]; then
-            if why=$(hfs_write_mode "$DEV" "$off"); then
-                opts="rw,noatime"
-                [ "$why" = force ] && opts="$opts,force"
-            else
-                log "HFS+ stays read-only: $why"
-                mode=ro
-            fi
-        fi
         # util-linux's mount loop setup supports a byte sizelimit; BusyBox
         # losetup on this player does not. The HFS+ alternate volume header
         # is at the volume's end, which can be a few sectors before the APM
