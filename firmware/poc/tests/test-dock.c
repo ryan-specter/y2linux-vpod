@@ -103,6 +103,15 @@ static void bridge_step(void) {
         fail("the connector ordering law was broken");
 }
 
+/* One housekeeping tick, spaced as the runtime spaces them: dock_poll()
+ * re-reads the USB supply and drives the role machine at most every 50 ms
+ * (DOCK_ROLE_POLL_MS in dock.c), so calls made back to back would never see
+ * the supply change. Used by the role tests, which change the supply. */
+static void role_tick(void) {
+    usleep(55000);
+    dock_poll();
+}
+
 static void digest(const char *text, unsigned v) {
     fprintf(stderr, "test-dock: %s (%u) ok\n", text, v);
 }
@@ -363,7 +372,7 @@ static void test_usb_roles_and_transitions(void) {
     set_usb_source("0", "[Unknown] SDP DCP CDP BrickID");
     bridge_claimed = 0;
     dock_reset();
-    dock_poll();
+    role_tick();
     bridge_step();
     if (!dock_presented() || !cable_accessory_present())
         fail("no host: the radio remote is not presented");
@@ -375,7 +384,7 @@ static void test_usb_roles_and_transitions(void) {
 
     /* Charge-only DCP: the live accessory stays; the port stays free. */
     set_usb_source("1", "[DCP] SDP DCP CDP BrickID");
-    dock_poll();
+    role_tick();
     bridge_step();
     if (!dock_presented() || !cable_accessory_present())
         fail("DCP charge-only withdrew the radio remote");
@@ -386,7 +395,7 @@ static void test_usb_roles_and_transitions(void) {
     expect_tuner_caps("DCP live radio caps");
 
     set_usb_source("1", "[BrickID] SDP DCP CDP BrickID");
-    dock_poll();
+    role_tick();
     bridge_step();
     if (!dock_presented() || !cable_accessory_present())
         fail("APPLE_BRICK_ID withdrew the radio remote");
@@ -395,14 +404,14 @@ static void test_usb_roles_and_transitions(void) {
     expect_tuner_caps("APPLE_BRICK_ID live radio caps");
 
     set_usb_source("1", "[Unknown] SDP DCP CDP BrickID");
-    dock_poll();
+    role_tick();
     bridge_step();
     if (!dock_presented() || !cable_accessory_present() || bridge_claimed)
         fail("UNKNOWN source did not keep the accessory and free port");
 
     /* Data host SDP: withdrawn first, no stale byte, then port after quiet polls. */
     set_usb_source("1", "[SDP] SDP DCP CDP BrickID");
-    dock_poll();
+    role_tick();
     bridge_step();
     expect_withdrawn("SDP data host did not withdraw the radio remote");
     if (bridge_claimed || usb_bridge_role_start_allowed(1, cable_usb_insert_allowed()))
@@ -412,7 +421,7 @@ static void test_usb_roles_and_transitions(void) {
     if (dock_guest_available() || dock_guest_read(&data[0]))
         fail("the withdrawn remote answered a command");
     for (i = 0; i < 4 && !bridge_claimed; i++) {
-        dock_poll();
+        role_tick();
         bridge_step();
     }
     if (!bridge_claimed)
@@ -424,7 +433,7 @@ static void test_usb_roles_and_transitions(void) {
 
     /* CDP is also a data host: the port stays claimed and the remote stays out. */
     set_usb_source("1", "[CDP] SDP DCP CDP BrickID");
-    dock_poll();
+    role_tick();
     bridge_step();
     if (!bridge_claimed || usb_bridge_host_attached() != 1)
         fail("CDP did not keep the data-host role");
@@ -432,14 +441,14 @@ static void test_usb_roles_and_transitions(void) {
 
     /* Data host -> charge-only: the bridge stops first, then the remote returns. */
     set_usb_source("1", "[DCP] SDP DCP CDP BrickID");
-    dock_poll();  /* bridge still open: the remote must not return yet */
+    role_tick();  /* bridge still open: the remote must not return yet */
     if (dock_presented() || cable_accessory_present())
         fail("the remote returned before the bridge stopped");
     bridge_step();
     if (bridge_claimed)
         fail("the bridge stayed claimed on DCP");
     for (i = 0; i < 6 && !cable_accessory_present(); i++) {
-        dock_poll();
+        role_tick();
         bridge_step();
     }
     if (!dock_presented() || !cable_accessory_present())
@@ -454,17 +463,17 @@ static void test_usb_roles_and_transitions(void) {
      * no half-identified link, no stale bytes, fresh StartIDPS on return. */
     set_usb_source("1", "[SDP] SDP DCP CDP BrickID");
     for (i = 0; i < 6 && !bridge_claimed; i++) {
-        dock_poll();
+        role_tick();
         bridge_step();
     }
     if (!bridge_claimed)
         fail("second SDP attach did not claim the port");
     expect_withdrawn("second SDP attach left the remote advertised");
     set_usb_source("1", "[DCP] SDP DCP CDP BrickID");
-    dock_poll();
+    role_tick();
     bridge_step();
     for (i = 0; i < 6 && !cable_accessory_present(); i++) {
-        dock_poll();
+        role_tick();
         bridge_step();
     }
     if (!dock_presented() || !cable_accessory_present())
@@ -477,20 +486,20 @@ static void test_usb_roles_and_transitions(void) {
     dock_guest_byte(0x55);
     dock_guest_byte(0x04);
     set_usb_source("1", "[SDP] SDP DCP CDP BrickID");
-    dock_poll();
+    role_tick();
     bridge_step();
     expect_withdrawn("mid-identification host left the accessory or a partial frame");
     for (i = 0; i < 6 && !bridge_claimed; i++) {
-        dock_poll();
+        role_tick();
         bridge_step();
     }
     if (!bridge_claimed)
         fail("mid-identification SDP attach did not claim the port");
     set_usb_source("1", "[DCP] SDP DCP CDP BrickID");
-    dock_poll();
+    role_tick();
     bridge_step();
     for (i = 0; i < 6 && !cable_accessory_present(); i++) {
-        dock_poll();
+        role_tick();
         bridge_step();
     }
     if (!dock_presented() || !cable_accessory_present())
@@ -499,7 +508,7 @@ static void test_usb_roles_and_transitions(void) {
 
     /* Charge-only -> no host: the live accessory continues; the port stays free. */
     set_usb_source("0", "[Unknown] SDP DCP CDP BrickID");
-    dock_poll();
+    role_tick();
     bridge_step();
     if (!dock_presented() || !cable_accessory_present())
         fail("charge-only to no-host removed the radio remote");
