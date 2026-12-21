@@ -22,3 +22,8 @@ Freebuff's lock `buffy overnight-clocks 1797823910` (03:31:50Z) was about 3 h ol
 
 ## Still blocked on the owner
 USB install (runner `6986dd36`, usbd `9cd91f48`, refused by the classifier), restarting ntpd 16758 or rebooting the Y2, and unlocking the Mac for camera frames.
+
+## Addendum (06:52Z)
+- Settings > Backlight not read. Three attempts landed one row off (Sound, Appearance) after menu transitions, so its value is still unknown; the row shows no inline value. Settings order: About, Folder Sync, Shuffle (Songs), Repeat (Off), Main Menu, Music Menu, Sorting, Sound, Backlight, Brightness, Appearance, ... Clicker (Off), Date & Time, Sort By (Last), Language, Legal, CFW Info, Extensions, USB Debug, Reset Settings.
+- Injected navigation is unreliable: after a dark-panel wake or a menu slide, wheel steps land one row off, and in 2048's menu five quick steps moved three rows. Partly the injector's timing; needs checking by hand on the real wheel alongside the real Classic.
+- Left the guest at Settings/main menu, removed `/tmp/claude-keys`, no cable-sim file, lock released.
