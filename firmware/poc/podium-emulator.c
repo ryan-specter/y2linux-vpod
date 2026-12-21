@@ -105,6 +105,11 @@
 #define CLASSIC_VIEW_IMAGE   "/data/podium/classic-view/real/classic-view.img"
 #define CLASSIC_VIEW_SIZE    "/data/podium/classic-view/real/classic-view.size"
 #define CLASSIC_VIEW_EXTENTS "/data/podium/classic-view/real/classic.extents"
+/* The Rockbox view (podium-drive rockbox-view): the drive with block 0 a table
+ * counting 4 KiB blocks, for a Classic Rockbox guest. */
+#define ROCKBOX_VIEW_IMAGE   "/data/podium/rockbox-view/rockbox-view.img"
+#define ROCKBOX_VIEW_SIZE    "/data/podium/rockbox-view/rockbox-view.size"
+#define ROCKBOX_VIEW_EXTENTS "/data/podium/rockbox-view/rockbox.extents"
 /* Settings > Advanced > USB over network: present the guest's USB on the
  * usbip-vudc virtual controller instead of the cabled one, so a computer can
  * attach it with `usbip` while the cable stays Linux's. */
@@ -5275,6 +5280,44 @@ static const char *classic_library_view(int *writable)
     return CLASSIC_VIEW_IMAGE;
 }
 
+/* Give a Classic Rockbox guest the drive with a 4 KiB-block partition table,
+ * in the guest child before it execs the runner.
+ *
+ * Rockbox on the Classic presents its disk over USB in 4096-byte blocks, and a
+ * computer reads the partition table in the device's block unit. The drive's
+ * own table counts 512-byte sectors, so the computer looked for the volume at
+ * eight times its offset and could not mount it. podium-drive rockbox-view
+ * builds the same drive with only block 0 replaced by a table in 4 KiB blocks;
+ * every other sector, and every write, is the drive's own. Rockbox finds its
+ * volume through either table.
+ *
+ * Returns the view's image path after setting PODIUM_DISK_VIEW,
+ * PODIUM_DISK_BYTES and DISK_EXTENTS, or NULL with nothing changed when the
+ * view cannot be built (no FAT32 entry on a 4 KiB boundary, no podium-drive),
+ * so the caller keeps the drive with its own table. Rebuilt at every start,
+ * because a view made for another card names the wrong offsets. */
+static const char *rockbox_view(void)
+{
+    char size[32] = "";
+    FILE *f;
+    size_t n;
+    if (access("/usr/bin/podium-drive", X_OK) != 0 ||
+        system("/usr/bin/podium-drive rockbox-view >>/data/podium/logs/vpod-mount.log 2>&1") != 0 ||
+        !(f = fopen(ROCKBOX_VIEW_SIZE, "r")))
+        return NULL;
+    n = fread(size, 1, sizeof(size) - 1, f);
+    fclose(f);
+    size[n] = 0;
+    size[strcspn(size, " \t\r\n")] = 0;
+    if (!size[0] || strspn(size, "0123456789") != strlen(size) ||
+        access(ROCKBOX_VIEW_IMAGE, R_OK | W_OK) != 0 || access(ROCKBOX_VIEW_EXTENTS, R_OK) != 0)
+        return NULL;
+    setenv("PODIUM_DISK_VIEW", "1", 1);
+    setenv("PODIUM_DISK_BYTES", size, 1);
+    setenv("DISK_EXTENTS", ROCKBOX_VIEW_EXTENTS, 1);
+    return ROCKBOX_VIEW_IMAGE;
+}
+
 /* Release the Linux-side MTP view of the shared vPod drive before a guest
  * writes it. The conduit normally does this too; doing it here covers a
  * direct emulator start and a stale mount left by an interrupted selector.
@@ -5606,11 +5649,18 @@ static int runner_start(struct runtime *runtime)
                 logline("runner: no readable Classic disk; not starting on the shared vPod drive");
                 _exit(1);
             } else {
+                const char *rv = NULL;
                 image = drive;
-                /* Sector 63..N of the drive answer from the internal MMC; every
-                 * other sector is the card's own. The guest parses one disk. */
-                if (!g_classic || g_mode != MODE_IPOD)
+                if (g_classic && g_mode == MODE_ROCKBOX && (rv = rockbox_view()) != NULL) {
+                    image = rv;
+                    logline("rockbox: the drive with a 4 KiB-block table, so a computer "
+                            "mounts it over USB (%s)", rv);
+                } else if (!g_classic || g_mode != MODE_IPOD) {
+                    /* Sector 63..N of the drive answer from the internal MMC;
+                     * every other sector is the card's own. The guest parses
+                     * one disk. */
                     setenv("DISK_EXTENTS", "/run/podium/disk-extents", 1);
+                }
             }
         }
         if (!image && g_classic && g_mode == MODE_IPOD && !getenv("PODIUM_DISK") &&

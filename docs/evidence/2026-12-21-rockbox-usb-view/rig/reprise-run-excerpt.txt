@@ -1,0 +1,10 @@
+pmu edge in: 4b=03 12=e5 03=00
+usb bridge: guest: USBCMD.RUN 1 (17620 ms after the cable)
+usb bridge: computer ejected the disk (START STOP UNIT)
+usb bridge: guest: USBCMD.RUN 0
+pmu edge out: 4b=00 12=e1 03=20
+pmu edge in: 4b=03 12=e5 03=10
+usb bridge: guest: USBCMD.RUN 1 (102 ms after the cable)
+usb bridge: computer ejected the disk (START STOP UNIT)
+usb bridge: guest: USBCMD.RUN 0
+runner exit 0
