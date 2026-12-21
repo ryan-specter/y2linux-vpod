@@ -1314,91 +1314,11 @@ static __attribute__((noinline)) void fast_vertical_row(const uint32_t *r0, cons
     }
 }
 
-/* Detail comes from the green channel's 4-neighbour blur: green carries most
- * of the luma detail, so one blur per pixel and one delta for R, G and B
- * keeps text and edges crisp for ~2.7 ms per frame instead of ~5.9 ms for a
- * separate blur on each channel. The 5% contrast around 128 and the two-level
- * black point fold into one 5.83% gain (1910/32768) and an offset of 8. */
-static inline int detail_pixel(const uint16_t *cur_g, const uint16_t *up_g,
-                               const uint16_t *dn_g, int x, int w)
-{
-    int xl = x > 0 ? x - 1 : 0, xr = x + 1 < w ? x + 1 : w - 1;
-    int c = cur_g[x];
-    int blur = ((c + cur_g[xl] + cur_g[xr] + up_g[x] + dn_g[x] + SCALE_BLACK_LEVEL) *
-                6554 + 16384) >> 15;
-    return ((c - blur) * 9830 + 16384) >> 15;
-}
-
-static inline int apply_detail(int c, int delta)
-{
-    int a = c + delta;
-    a = a + ((a * 1910 + 16384) >> 15) - 8;
-    return clamp255(a);
-}
-
-static inline uint32_t planar_pixel_green(const uint16_t *cur_r, const uint16_t *cur_g,
-                                          const uint16_t *cur_b, const uint16_t *up_g,
-                                          const uint16_t *dn_g, int x, int w)
-{
-    int d = detail_pixel(cur_g, up_g, dn_g, x, w);
-    int r = apply_detail(cur_r[x], d);
-    int g = apply_detail(cur_g[x], d);
-    int b = apply_detail(cur_b[x], d);
-    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
-}
-
-static inline int16x8_t detail_delta8(const uint16_t *cur_g, const uint16_t *up_g,
-                                      const uint16_t *dn_g, int x, int16x8_t blur_k,
-                                      int16x8_t sharpen_k, int16x8_t two)
-{
-    uint16x8_t c = vld1q_u16(cur_g + x);
-    uint16x8_t sum = vaddq_u16(vld1q_u16(cur_g + x - 1), vld1q_u16(cur_g + x + 1));
-    sum = vaddq_u16(sum, vld1q_u16(up_g + x));
-    sum = vaddq_u16(sum, vld1q_u16(dn_g + x));
-    sum = vaddq_u16(sum, c);
-    sum = vaddq_u16(sum, vreinterpretq_u16_s16(two));
-    int16x8_t blur = vqrdmulhq_s16(vreinterpretq_s16_u16(sum), blur_k);
-    return vqrdmulhq_s16(vsubq_s16(vreinterpretq_s16_u16(c), blur), sharpen_k);
-}
-
-static inline uint8x8_t postchan8_g(uint16x8_t c, int16x8_t delta, int16x8_t gain_k,
-                                    int16x8_t eight)
-{
-    int16x8_t a = vaddq_s16(vreinterpretq_s16_u16(c), delta);
-    a = vaddq_s16(a, vqrdmulhq_s16(a, gain_k));
-    a = vsubq_s16(a, eight);
-    return vqmovun_s16(a);
-}
-
-static __attribute__((noinline)) void fast_postprocess_row(uint32_t *out,
-                                 const uint16_t *cur_r, const uint16_t *cur_g, const uint16_t *cur_b,
-                                 const uint16_t *up_g, const uint16_t *dn_g, int w)
-{
-    const int16x8_t blur_k = vdupq_n_s16(6554);
-    const int16x8_t sharpen_k = vdupq_n_s16(9830);
-    const int16x8_t gain_k = vdupq_n_s16(1910);
-    const int16x8_t two = vdupq_n_s16(SCALE_BLACK_LEVEL);
-    const int16x8_t eight = vdupq_n_s16(8);
-    const uint8x8_t z8 = vdup_n_u8(0);
-    int x = 0;
-    for (; x < 8 && x < w; x++)
-        out[x] = planar_pixel_green(cur_r, cur_g, cur_b, up_g, dn_g, x, w);
-    for (; x + 8 < w; x += 8) {
-        int16x8_t delta = detail_delta8(cur_g, up_g, dn_g, x, blur_k, sharpen_k, two);
-        uint8x8x4_t pix;
-        pix.val[0] = postchan8_g(vld1q_u16(cur_b + x), delta, gain_k, eight);
-        pix.val[1] = postchan8_g(vld1q_u16(cur_g + x), delta, gain_k, eight);
-        pix.val[2] = postchan8_g(vld1q_u16(cur_r + x), delta, gain_k, eight);
-        pix.val[3] = z8;
-        vst4_u8((uint8_t *)(out + x), pix);
-    }
-    for (; x < w; x++)
-        out[x] = planar_pixel_green(cur_r, cur_g, cur_b, up_g, dn_g, x, w);
-}
-
-/* LEGACY_SCALER=1 keeps the original Catmull-Rom + per-channel sharpen
- * (0.3), 5% contrast and black-point 2 look, so this path still processes R,
- * G and B separately. */
+/* The scale post-process (shared by the enhanced bilinear path and the
+ * LEGACY_SCALER=1 Catmull-Rom path) sharpens R, G and B separately with a 0.3
+ * unsharp mask, 5% contrast around 128 and a two-level black point. The
+ * green-only detail pass that briefly replaced it on the bilinear path looked
+ * softer than the earlier build, so both paths use the per-channel pass. */
 static inline uint16_t legacy_chan_pixel(int c, int l, int r, int u, int d)
 {
     int blur = (c + l + r + u + d + 2) / 5;
@@ -1536,7 +1456,7 @@ static __attribute__((noinline)) void fast_scale_frame(struct panel *panel, stru
  * + unsharp + contrast path cost ~22 ms of CPU per frame on the A7, which
  * capped the panel at ~36 fps before the guest's own pacing even mattered.
  * The unrolled bilinear path is about 4.3 ms per frame and the enhanced
- * green-detail path about 6.4 ms, both inside the 60 fps budget;
+ * per-channel sharpened path stays inside the 60 fps budget;
  * LEGACY_SCALER=1 selects the old Catmull-Rom filter for comparison. */
 struct btap {
     uint16_t i0, i1, f;   /* source indices and Q8 fraction (0..256) */
@@ -1698,10 +1618,9 @@ static __attribute__((noinline)) void bilinear_vertical_planar(
     }
 }
 
-/* Sharp bilinear: the cheap 1.5x bilinear scale followed by a mild 0.3
- * green-channel unsharp mask, 5% contrast and two-level black point (the
- * fast_postprocess_row pass above). It costs 6.4 ms per frame against 4.3 ms
- * for plain bilinear, so both stay inside the 16.7 ms 60 fps budget. */
+/* Sharp bilinear: the cheap 1.5x bilinear scale followed by the per-channel
+ * 0.3 unsharp mask, 5% contrast and two-level black point (the same look as
+ * the earlier Catmull-Rom build). It stays inside the 16.7 ms 60 fps budget. */
 static __attribute__((noinline)) void scale_frame_enhanced(struct panel *panel,
                                                            struct surface *surface)
 {
@@ -1729,8 +1648,9 @@ static __attribute__((noinline)) void scale_frame_enhanced(struct panel *panel,
             int up = (y >= 2) ? (y - 2) % 3 : cur;
             uint32_t *out = (uint32_t *)((uint8_t *)panel->pixels +
                                          (size_t)(y - 1) * (size_t)panel->stride);
-            fast_postprocess_row(out, ring_r[cur], ring_g[cur], ring_b[cur],
-                                 ring_g[up], ring_g[slot], w);
+            legacy_postprocess_row(out, ring_r[cur], ring_g[cur], ring_b[cur],
+                                   ring_r[up], ring_g[up], ring_b[up],
+                                   ring_r[slot], ring_g[slot], ring_b[slot], w);
         }
     }
     int ly = h - 1;
@@ -1738,8 +1658,9 @@ static __attribute__((noinline)) void scale_frame_enhanced(struct panel *panel,
     int up = ly >= 1 ? (ly - 1) % 3 : cur;
     uint32_t *out = (uint32_t *)((uint8_t *)panel->pixels +
                                  (size_t)ly * (size_t)panel->stride);
-    fast_postprocess_row(out, ring_r[cur], ring_g[cur], ring_b[cur],
-                         ring_g[up], ring_g[cur], w);
+    legacy_postprocess_row(out, ring_r[cur], ring_g[cur], ring_b[cur],
+                           ring_r[up], ring_g[up], ring_b[up],
+                           ring_r[cur], ring_g[cur], ring_b[cur], w);
 }
 #endif
 
