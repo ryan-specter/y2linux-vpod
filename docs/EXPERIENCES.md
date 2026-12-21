@@ -5,10 +5,19 @@ and nothing else. The package builder decides which:
 
 | Experience | Boots into | The Iridium menu is for |
 | --- | --- | --- |
-| `iridium` | the selector: iPod software, Rockbox builds, Reborn, Desktop | choosing a system and every tool |
+| `iridium` | the selector: RepriseOS, Rockbox 6G and iPod Classic 2.0.5 (plus Desktop when staged) | choosing a Classic system and every tool |
+| `vpod-reprise` | RepriseOS, straight away | radio, networking, USB, SSH, Restart RepriseOS |
+| `vpod-rockbox` | Rockbox 6G, straight away | the same, and Restart Rockbox 6G |
+| `vpod-classic` | stock iPod Classic 2.0.5, straight away | the same, and Restart iPod Classic |
 | `ipod` | the iPod software, straight away | radio, networking, USB, SSH, Restart iPod |
 | `rockbox` | Rockbox (or one named build), straight away | the same, and Restart Rockbox |
 | `desktop` | the Linux desktop, straight away | the same, and Restart Desktop |
+
+The `iridium` build carries only the iPod Classic firmwares (Video OS and
+Video Rockbox inputs are ignored). The `vpod-*` release spins carry one
+firmware each and stage no desktop, no Firefox and no package keeper, so the
+whole player is left to the target firmware; SSH ships off and is turned on
+from Settings > SSH.
 
 The point of the narrower ones is a firmware package that behaves like a
 dedicated device: someone porting an iPod firmware gets a Y2 image that starts
@@ -21,14 +30,17 @@ the player's own tools. No desktop, no Reborn, no picker.
 `firmware/iridium-build.py` is the desktop builder. It chooses the experience,
 checks the inputs, and calls `firmware/make-flash-package.py`; the package
 format, image checks and partition set are the same as the full Iridium build.
+The desktop front end offers `iridium`, `ipod`, `rockbox` and `desktop`; the
+`vpod-*` release spins are called through `firmware/make-flash-package.py`
+(as the CI first-install workflow does).
 
 ```sh
-# The full selector (the release image)
-python3 firmware/iridium-build.py --experience iridium \
+# The full selector (the release image): Classic firmwares only
+python3 firmware/make-flash-package.py --experience iridium \
     --release firmware/.cache/rel/Y2Linux-1.0.0-beta.9.3.53-first-install \
-    --ipsw firmware/.cache/ipod/iPod_25.1.3.ipsw \
-    --rockbox firmware/.cache/rockbox/rockbox-ipodvideo-4.0.zip \
-    --rockbox-build "podbox=firmware/.cache/rockbox/podbox-ipodvideo-5g.zip=PodBox" \
+    --classic-reprise firmware/.cache/reprise-0.5.5.bin \
+    --classic-osos firmware/.cache/classic/qemu/osos-2.0.5.body \
+    --classic-rockbox firmware/.cache/rockbox/ipod6g/rockbox-ipod6g-4.0.zip \
     --desktop-root firmware/.cache/iridium/desktop-root.tar \
     --out firmware/out/iridium
 

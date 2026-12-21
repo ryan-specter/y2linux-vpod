@@ -4,8 +4,9 @@
 This is the supported front end to `make-flash-package.py`. It picks what the
 player is for, then calls that script with the flags its presets need:
 
-    iridium    the full selector: iPod software, Rockbox builds, Reborn, the
-               Linux desktop, every tool (the release build)
+    iridium    the full selector: RepriseOS, Rockbox 6G and iPod Classic
+               2.0.5, plus the Linux desktop when staged, every tool
+               (Video OS/Rockbox inputs are ignored)
     ipod       boots straight into the iPod software; the Iridium menu stays
                available for radio, networking and USB, and offers only
                "Restart iPod". Sealed by default: no SSH or VNC, ever
@@ -38,11 +39,11 @@ Examples (paths are examples; nothing here is downloaded):
         --release ... --unpacked osos.bin firmware.bin --identity 2.0.5 \\
         --out firmware/out/revision-205
 
-    # The full Iridium build
-    python3 firmware/iridium-build.py --experience iridium \\
-        --release ... --ipsw ... --rockbox ... \\
-        --desktop-root firmware/.cache/iridium/desktop-root.tar \\
-        --out firmware/out/iridium
+    # The full Iridium build (Classic firmwares only; --classic-* flags go
+    # straight to make-flash-package.py)
+    python3 firmware/make-flash-package.py --experience iridium \\
+        --release ... --classic-reprise ... --classic-osos ... \\
+        --classic-rockbox ... --desktop-root ... --out firmware/out/iridium
 
 The GUI (`firmware/iridium-build-gui.py`) asks for the same fields and runs
 this program, so a build started from either place is identical.

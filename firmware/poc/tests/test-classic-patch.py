@@ -67,7 +67,6 @@ def main():
         target = (pc + (off24 << 2)) & 0xFFFFFFFF
         if bl >> 24 != 0xEB or target != 0x080F1720:
             fail(f"{path.name}: sync bl targets {target:08x}, expected 080f1720")
-
         checked += 1
         print(f"PASS: {path.name}: {len(patches)} words apply; sync bl -> 0x{target:08x}")
 

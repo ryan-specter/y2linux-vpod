@@ -43,6 +43,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -70,12 +71,15 @@ def stage_wifi_guest(ssh_on: bool, explicit: bool) -> bool:
     return bool(explicit or ssh_on)
 
 
-# What a package is for. "iridium" is the full selector (every system, the
-# desktop and Reborn). A preset only fills defaults: the explicit flags below
-# still decide, so a firmware porter can combine a single system with their own
-# splash and still add another Rockbox build.
+# What a package is for. "iridium" is the full selector; its firmware list is
+# the iPod Classic set (RepriseOS, Rockbox 6G and stock iPod Classic 2.0.5).
+# The vpod-* presets are single-firmware release spins: one Classic firmware
+# only, no desktop, no Reborn, no package keeper and SSH off by default (the
+# SSH switch and login view stay in Settings). A preset only fills defaults:
+# explicit flags below still decide, except that the Classic-only full build
+# and the single-firmware spins ignore inputs for systems they do not carry.
 EXPERIENCE_PRESETS = {
-    "iridium": {},
+    "iridium": {"systems": "reprise,rockbox,classic,desktop", "no_reborn": True},
     # The iPod experience is the Classic 6G/7G guest: one row, the reprise
     # image, and no Video OS or Video Rockbox builds staged beside it.
     "ipod": {"single": "reprise", "systems": "reprise", "no_desktop": True, "no_reborn": True,
@@ -83,19 +87,20 @@ EXPERIENCE_PRESETS = {
     "rockbox": {"single": "rockbox", "systems": "rockbox", "no_desktop": True, "no_reborn": True,
                 "no_remote": True, "no_packages": True},
     "desktop": {"single": "desktop", "systems": "desktop", "no_reborn": True},
-    # vPod triple-boot images: RepriseOS, Rockbox 6G and unmodified iPod
-    # Classic in one selector. `default_mode` seeds /data/podium/mode and
-    # /data/podium/autoboot, so the first start uses that guest and later
-    # starts use the last guest the owner ran. SSH stays on for development.
-    "vpod-reprise": {"systems": "reprise,rockbox,classic", "default_mode": "reprise",
-                     "no_desktop": True, "no_reborn": True, "no_packages": True,
-                     "no_youtube": True, "ssh_on": True},
-    "vpod-rockbox": {"systems": "reprise,rockbox,classic", "default_mode": "rockbox:ipod6g",
-                     "no_desktop": True, "no_reborn": True, "no_packages": True,
-                     "no_youtube": True, "ssh_on": True},
-    "vpod-classic": {"systems": "reprise,rockbox,classic", "default_mode": "classic",
-                     "no_desktop": True, "no_reborn": True, "no_packages": True,
-                     "no_youtube": True, "ssh_on": True},
+    # First-install packages, one firmware each. They boot straight into the
+    # target Classic firmware; no other system is staged and the Iridium menu
+    # has no desktop, Firefox or package rows, to keep resources for it.
+    "vpod-reprise": {"single": "reprise", "systems": "reprise",
+                     "no_desktop": True, "no_reborn": True, "no_packages": True},
+    "vpod-rockbox": {"single": "rockbox:ipod6g", "systems": "rockbox:ipod6g",
+                     "no_desktop": True, "no_reborn": True, "no_packages": True},
+    "vpod-classic": {"single": "classic", "systems": "classic",
+                     "no_desktop": True, "no_reborn": True, "no_packages": True},
+}
+FIRMWARE_PRESET_SLUGS = {
+    "vpod-reprise": "RepriseOS",
+    "vpod-rockbox": "Rockbox-6G",
+    "vpod-classic": "iPod-Classic",
 }
 # The panel's native frame, and the contract file the selector reads at boot.
 PANEL_WIDTH = 480
@@ -150,7 +155,8 @@ def package_files(release: Path, output: Path) -> list[Path]:
              if p.is_file() and output not in p.parents
              and "__pycache__" not in p.parts
              and p.suffix != ".pyc" and p.name not in {".DS_Store", "SHA256SUMS"}}
-    names.update({Path("install.md"), Path("VPOD-FLASH.md"), Path("flash-mtkclient.py")})
+    names.update({Path("install.md"), Path("VPOD-FLASH.md"), Path("flash-mtkclient.py"),
+                  Path("fw_package.ini"), Path("updater.png")})
     return [output / name for name in sorted(names, key=lambda p: p.as_posix())]
 
 
@@ -264,6 +270,8 @@ CLASSIC_ROCKBOX_ID = "ipod6g"
 # the Classic guest needs no extra download or unpacked IPSW.
 CLASSIC_INPUTS = HERE / "guest" / "classic-2.0.5"
 CLASSIC_PATCH = HERE / "patches" / "classic" / "read10-direct-055.patch"
+UPDATE_ICON_IRIDIUM = HERE / "branding" / "updater-iridium.png"
+UPDATE_ICON_REPRISEOS = HERE / "branding" / "updater-repriseos.png"
 
 
 def install_classic_guest(image: Path, installer, reprise: Path | None,
@@ -307,9 +315,7 @@ def install_classic_guest(image: Path, installer, reprise: Path | None,
                      f'sif "{dest}" uid 0', f'sif "{dest}" gid 0'])
 
     for d in ("/podium", "/podium/guest", "/podium/real", f"/{CLASSIC_DIR}",
-              f"/{CLASSIC_DIR}/image-patches", "/podium/rb",
-              f"/podium/rb/{CLASSIC_ROCKBOX_ID}", "/podium/disk",
-              "/podium/classic-view", "/podium/classic-view/real"):
+              "/podium/rb", "/podium/disk", "/podium/classic-view", "/podium/classic-view/real"):
         mkdir(d)
 
     # The staging tree must outlive the debugfs run: debugfs reads every source
@@ -334,8 +340,7 @@ def install_classic_guest(image: Path, installer, reprise: Path | None,
             done.append(f"{firmware.name} at /podium/fw-38.9.0.5")
 
         if view and view.is_dir():
-            view_files = ("classic-view.img", "classic-view.size",
-                          "classic.extents", "classic.extents.w")
+            view_files = ("classic-view.img", "classic-view.size", "classic.extents")
             missing = [name for name in view_files if not (view / name).is_file()]
             if missing:
                 raise SystemExit(f"classic view {view} is missing: {', '.join(missing)}")
@@ -343,7 +348,8 @@ def install_classic_guest(image: Path, installer, reprise: Path | None,
                 put(view / name, f"/podium/classic-view/real/{name}")
             done.append("Classic library view at /podium/classic-view/real")
 
-        if CLASSIC_PATCH.is_file():
+        if (reprise or osos) and CLASSIC_PATCH.is_file():
+            mkdir(f"/{CLASSIC_DIR}/image-patches")
             put(CLASSIC_PATCH, f"/{CLASSIC_DIR}/image-patches/{CLASSIC_PATCH.name}")
             done.append(f"{CLASSIC_PATCH.name} at /{CLASSIC_DIR}/image-patches")
 
@@ -377,6 +383,7 @@ def install_classic_guest(image: Path, installer, reprise: Path | None,
             stage = tmp / "stage"
             # The Classic 6G build carries the 'ip6g' model tag; asking for it
             # here keeps a Video build from being installed as the 6G guest.
+            mkdir(f"/podium/rb/{CLASSIC_ROCKBOX_ID}")
             binary = installer.from_rockbox(rockbox_zip, stage,
                                             f".rockbox-{CLASSIC_ROCKBOX_ID}", b"ip6g")
             (tmp / "rockbox.bin").write_bytes(binary)
@@ -525,8 +532,11 @@ def inject(image: Path, stage: Path, stamp: str) -> int:
         cmds += ['ln /etc/init.d/S90reborn /etc/init.d/reborn.disabled',
                  'unlink /etc/init.d/S90reborn']
     # Preserve upstream /usr/libexec/reborn-splash before replacing with Iridium splash.
-    # Copy via host temp file rather than debugfs "ln" because debugfs "rm" frees the inode.
-    if (stage / "usr/libexec/reborn-splash").is_file() and exists("/usr/libexec/reborn-splash") and not exists("/usr/libexec/reborn-splash.y2linux"):
+    # The rootfs stage is a directory of metadata, not a tree with libexec files,
+    # so test the image's own paths. Copy via a host temp file rather than debugfs "ln"
+    # because debugfs "rm" frees the inode. Always patch the root image: leaving the
+    # stock binary here showed the upstream Y2LINUX - REBORN wordmark at boot.
+    if exists("/usr/libexec/reborn-splash") or exists("/usr/libexec/reborn-splash.y2linux"):
         orig_splash = stage.parent / "reborn-splash.y2linux"
         patched_splash = stage.parent / "reborn-splash.iridium"
         src_path = "/usr/libexec/reborn-splash.y2linux" if exists("/usr/libexec/reborn-splash.y2linux") else "/usr/libexec/reborn-splash"
@@ -706,9 +716,9 @@ if __name__ == "__main__":
     sys.exit(main())
 '''
 
-GUIDE = """# Iridium for Innioasis Y2 ({platform}): first install
+GUIDE = """# {fw_name} for Innioasis Y2 ({platform}): first install
 
-This folder is an Iridium first-install image built on Y2Linux {version}{reborn_phrase},
+This folder is the {fw_name} first-install image built on Y2Linux {version}{reborn_phrase},
 with credits in Settings -> About this player. It {experience}. It contains
 {contents}. {owner_key_sentence}{classic_sentence}
 
@@ -737,7 +747,9 @@ Download, then connect the switched-off Y2.
 
 ## Innioasis Updater CE
 
-Use the zip next to this folder the way you would use a Y2Linux release zip.
+Drag the zip beside this folder into Innioasis Updater CE's Install Software
+screen. The package carries `fw_package.ini` and `updater.png`, so Updater
+shows its name, version and icon and checks the scatter and image files.
 
 ## mtkclient
 
@@ -756,8 +768,8 @@ what that partition holds; every write is read back and compared.
 
 ## First start
 
-{first_start} The first start copies the seed to
-`/data/podium` and snapshots Iridium's modular overlay into
+{first_start} The seed is copied to
+`/data/podium` and Iridium's modular overlay is snapshotted into
 `/data/iridium/overlay` via `iridium-repair`.
 
 {radio_paragraph}
@@ -775,9 +787,9 @@ hardware checks; the image does not depend on a later `system.img` transfer.
 ## Updates
 
 From now on, use the updater in the Iridium menu. A root-only update keeps
-/data, including the installed radio files. If an upstream Y2Linux/Reborn OTA
-replaces rootfs components, `iridium-repair` restores Iridium's layer without
-deleting upstream Reborn tools or new trust keys.
+/data, including the installed radio files. If an upstream Y2Linux OTA replaces
+rootfs components, `iridium-repair` restores Iridium's layer without deleting
+upstream tools or new trust keys.
 
 ## Recovery
 
@@ -787,6 +799,69 @@ Format All + Download, Firmware Upgrade or Write Memory. The recovery image and
 `recovery.md` in this folder are the way back without touching the preloader,
 NVRAM or calibration.
 """
+
+
+def png_size(path: Path) -> tuple[int, int]:
+    """Read a PNG's width and height from its IHDR header."""
+    with open(path, "rb") as f:
+        head = f.read(24)
+    if len(head) != 24 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+        raise SystemExit(f"{path}: not a PNG image")
+    return struct.unpack(">II", head[16:24])
+
+
+def firmware_name(explicit: str | None, label: str | None, single: str,
+                  experience: str) -> str:
+    """Normalise the Updater software name, defaulting to the package flavour."""
+    source = explicit or label or (
+        {"reprise": "RepriseOS", "rockbox:ipod6g": "Rockbox 6G", "rockbox": "Rockbox",
+         "classic": "iPod Classic", "desktop": "Desktop"}
+        .get(single, {"reprise": "RepriseOS", "rockbox": "Rockbox",
+                     "classic": "iPod Classic", "desktop": "Desktop"}
+             .get(single.split(":", 1)[0], single)) if single else
+        ("Iridium" if experience == "iridium" else experience))
+    name = " ".join(str(source).split())
+    if not name:
+        raise SystemExit("--fw-name has no letters or digits")
+    return name
+
+
+def sanitize_recovery_doc(out: Path) -> None:
+    """Remove upstream interface names from the recovery guide."""
+    path = out / "recovery.md"
+    if not path.is_file():
+        return
+    text = path.read_text()
+    text = text.replace("root filesystem and the Reborn\nplayer",
+                        "root filesystem and the Iridium\ninterface")
+    text = text.replace("(Y2Reborn #192)", "(upstream issue #192)")
+    text = text.replace("(Reborn draws frames and answers",
+                        "(the player interface draws frames and answers")
+    if "reborn" in text.lower():
+        text = text.replace("Y2Reborn", "Y2Linux").replace("Reborn", "Iridium")
+    path.write_text(text)
+
+
+def write_fw_package(out: Path, *, name: str, version: str, description: str,
+                     icon: Path, package_type: str = "Stock", model: str = "Y2") -> None:
+    """Write the Updater CE metadata and icon beside the scatter and images."""
+    def one_line(text: str) -> str:
+        return " ".join(str(text).split())
+
+    values = {"name": one_line(name), "version": one_line(version),
+              "model": one_line(model), "type": one_line(package_type),
+              "description": one_line(description)}
+    empty = [key for key, value in values.items() if not value]
+    if empty:
+        raise SystemExit("fw_package.ini is missing: " + ", ".join(empty))
+    if not icon.is_file():
+        raise SystemExit(f"updater icon {icon} is missing")
+    width, height = png_size(icon)
+    if width != height or width < 256:
+        raise SystemExit(f"updater icon {icon} is {width}x{height}, expected a square PNG")
+    (out / "fw_package.ini").write_text(
+        "[fw_package]\n" + "".join(f"{key} = {value}\n" for key, value in values.items()))
+    shutil.copyfile(icon, out / "updater.png")
 
 
 def write_splash(stage: Path, source: Path) -> None:
@@ -945,6 +1020,8 @@ def main() -> int:
                     default=CLASSIC_INPUTS / "osos.bin",
                     help="Apple's decrypted 2.0.5 OS image: staged beside the CFW body so "
                          "the runtime can run retail OS too (default: the tracked image)")
+    ap.add_argument("--no-classic-osos", action="store_true",
+                    help="do not stage Apple's stock Classic 2.0.5 body (single-firmware RepriseOS images)")
     ap.add_argument("--classic-rvx", type=Path, default=None, metavar="DIR",
                     help="RepriseOS .rvx extensions to seed for the Classic guest "
                          "(default: the tracked release set)")
@@ -954,7 +1031,7 @@ def main() -> int:
                          "/data/podium/guest/classic/REPRISE-VERSION (default: the tracked marker)")
     ap.add_argument("--classic-view", type=Path, metavar="DIR",
                     help="the owner's Classic library view directory (classic-view.img, "
-                         "classic-view.size, classic.extents, classic.extents.w) staged at "
+                         "classic-view.size, classic.extents) staged at "
                          "/data/podium/classic-view/real/ so the guest boots the microSD vPod drive")
     ap.add_argument("--classic-fw", type=Path, metavar="FILE",
                     help="the Classic 6G firmware partition image staged at "
@@ -965,25 +1042,71 @@ def main() -> int:
     ap.add_argument("--package-name", metavar="NAME",
                     help="folder and zip name (default: derived from the release); useful for a "
                          "firmware package that is not called Iridium")
+    ap.add_argument("--fw-name", metavar="TEXT",
+                    help="software name shown by Innioasis Updater CE (default: --label, the "
+                         "single system, or Iridium)")
+    ap.add_argument("--fw-description", default="", metavar="TEXT",
+                    help="description shown by Innioasis Updater CE (default: from the package contents)")
+    ap.add_argument("--fw-type", default="Stock", metavar="TEXT",
+                    help="hardware type shown by Innioasis Updater CE (default: Stock)")
+    ap.add_argument("--updater-icon", type=Path, metavar="PNG",
+                    help="square PNG copied to updater.png (default: the built-in icon for this flavour)")
     args = ap.parse_args()
     if args.classic_view and not args.classic_view.is_dir():
         ap.error(f"--classic-view {args.classic_view} is not a directory")
     if args.classic_fw and not args.classic_fw.is_file():
         ap.error(f"--classic-fw {args.classic_fw} is not a file")
+    if args.updater_icon and not args.updater_icon.is_file():
+        ap.error(f"--updater-icon {args.updater_icon} is not a file")
     preset = EXPERIENCE_PRESETS[args.experience]
     single = args.single or preset.get("single", "")
     systems = args.systems or preset.get("systems", "")
     default_mode = args.default_mode or preset.get("default_mode", "")
     if single and not systems:
         systems = single
-    # A preset hides the desktop for a firmware-only image, but an explicit
-    # --desktop-root is the stronger statement: the caller staged one on
-    # purpose, so include it unless --no-desktop says otherwise.
-    desktop = not (args.no_desktop or
-                   (preset.get("no_desktop", False) and not args.desktop_root))
+    # The full build and the single-firmware spins carry the Classic firmware
+    # set only. Ignore Video inputs and, for a spin, every input for another
+    # firmware (CI passes the shared Rockbox zip to every preset). A spin also
+    # ignores --desktop-root: it never stages a Linux desktop.
+    classic_only = args.experience == "iridium" or args.experience in FIRMWARE_PRESET_SLUGS
+    if classic_only:
+        args.ipsw = None
+        args.rockbox = None
+        args.rockbox_build = []
+        args.osos = None
+        args.firmware = None
+        if args.seed_dir:
+            ap.error(f"--experience {args.experience} stages Classic firmwares only: "
+                     "use --classic-* inputs, not --seed-dir")
+    if args.experience == "vpod-reprise":
+        args.classic_osos = None
+        args.classic_rockbox = None
+        args.desktop_root = None
+    elif args.experience == "vpod-rockbox":
+        args.classic_reprise = None
+        args.classic_osos = None
+        args.classic_rvx = None
+        args.classic_version = None
+        args.classic_view = None
+        args.classic_fw = None
+        args.desktop_root = None
+    elif args.experience == "vpod-classic":
+        args.classic_reprise = None
+        args.classic_rockbox = None
+        args.classic_rvx = None
+        args.classic_version = None
+        args.desktop_root = None
+    if args.no_classic_osos:
+        args.classic_osos = None
+    # The desktop exists in a build only when its root tar is staged. With no
+    # --desktop-root the contract says desktop=no/packages=no, so the menus
+    # never offer Firefox, VNC or package rows for a tree the image lacks.
+    # --no-desktop overrides a root; the vpod-* spins clear desktop_root above.
+    desktop_root = None if args.no_desktop else args.desktop_root
+    desktop = desktop_root is not None
+    if not desktop and systems:
+        systems = ",".join(m.strip() for m in systems.split(",") if m.strip() != "desktop")
     reborn = not (args.no_reborn or preset.get("no_reborn", False))
-    # A firmware-only package carries no desktop, so its root is not staged.
-    desktop_root = args.desktop_root if desktop else None
     remote_ok = args.remote or not (args.no_remote or preset.get("no_remote", False))
     features = {
         "remote": remote_ok,
@@ -1007,12 +1130,18 @@ def main() -> int:
     unpacked = bool(args.osos or args.firmware)
     if unpacked != bool(args.osos and args.firmware):
         ap.error("--osos and --firmware go together")
-    if not args.seed_dir and not args.ipsw and not unpacked and not args.rockbox:
+    has_classic_reprise = bool(args.classic_reprise and args.classic_reprise.is_file())
+    has_classic_osos = bool(args.classic_osos and args.classic_osos.is_file())
+    has_classic_rockbox = bool(args.classic_rockbox and args.classic_rockbox.is_file())
+    has_classic = has_classic_reprise or has_classic_osos or has_classic_rockbox
+    if not args.seed_dir and not args.ipsw and not unpacked and not args.rockbox and not has_classic:
         ap.error("pass --seed-dir, or an iPod image (--ipsw, or --osos with --firmware), "
-                 "or --rockbox, or both")
-    if not args.seed_dir and not args.ipsw and not unpacked and single in ("ipod", "reprise"):
+                 "or --rockbox, or a Classic firmware (--classic-reprise, --classic-osos or "
+                 "--classic-rockbox), or both")
+    if not args.seed_dir and not args.ipsw and not unpacked and single in ("ipod", "reprise") and not has_classic_reprise:
         ap.error("an ipod-only experience needs --ipsw or --osos/--firmware "
-                 "(or a --seed-dir that carries guest/classic/reprise.bin)")
+                 "(or a --seed-dir that carries guest/classic/reprise.bin, or --classic-reprise)")
+    fw_name = firmware_name(args.fw_name, args.label, single, args.experience)
 
     release = args.release.resolve()
     # Iridium-<version>-first-flash: handle both Y2Linux-*-first-install and
@@ -1028,6 +1157,11 @@ def main() -> int:
         name = re.sub(r"[^A-Za-z0-9._-]+", "-", args.package_name).strip("-.")
         if not name:
             raise SystemExit("--package-name has no letters or digits")
+    elif args.experience in FIRMWARE_PRESET_SLUGS:
+        # One firmware per first-install package: name the folder and zip after
+        # the firmware it boots, not after the shared Y2Linux release.
+        suffix = name.split("-", 1)[1] if "-" in name else name
+        name = f"{FIRMWARE_PRESET_SLUGS[args.experience]}-{suffix}"
     out_root = args.out.resolve()
     out_root.mkdir(parents=True, exist_ok=True)
     final_out = out_root / name
@@ -1067,6 +1201,7 @@ def main() -> int:
                          "(poc/kmod/kernel/build-modules.sh): " + ", ".join(stale))
 
     shutil.copytree(release, out)
+    sanitize_recovery_doc(out)
     # The Y2 kernel's command line ships user_debug=31, which makes every
     # guest trap (the runtime's normal entry path) print a full kernel report
     # and costs about 155 us instead of 4 us. New images must carry
@@ -1153,7 +1288,7 @@ def main() -> int:
         # A guest owns the USB port, so its session has no USB SSH. Wi-Fi SSH
         # during a guest is a developer aid (watching a sync or debugging a
         # firmware that holds the port); a regular player leaves it off and
-        # can turn it on in Settings > Wi-Fi SSH in guest.
+        # can turn it on in Settings > Wi-Fi SSH in iPod.
         wifi_guest_path = stage / "data/podium/flags/manual/wifi_ssh_guest"
         if wifi_ssh_guest:
             inst.put(stage, "data/podium/flags/manual/wifi_ssh_guest", b"", 0o644)
@@ -1258,7 +1393,7 @@ def main() -> int:
     classic_view = args.classic_view.resolve() if args.classic_view else None
     classic_fw = args.classic_fw.resolve() if args.classic_fw else None
     # One owner for the tracked extension set: the disk tool's DEFAULT_RVX.
-    if args.classic_rvx is None:
+    if args.classic_rvx is None and args.experience not in ("vpod-rockbox", "vpod-classic"):
         spec = importlib.util.spec_from_file_location(
             "make_firmware_disk", HERE.parent / "tools" / "make-firmware-disk.py")
         mkdisk = importlib.util.module_from_spec(spec)
@@ -1308,9 +1443,13 @@ def main() -> int:
     (out / "flash-mtkclient.py").write_text(MTKCLIENT.replace("%ROWS%", "\n".join(rows)))
     platform = "built on Y2Linux & Reborn" if reborn else "built on Y2Linux"
     reborn_phrase = " and including Reborn" if reborn else ""
+    classic_staged = bool(classic_reprise or classic_osos or args.classic_rockbox or
+                          classic_view or classic_fw)
     contents_parts = []
     if has_video_guest or has_rockbox:
         contents_parts.append("the vPod compatibility layer (the 5.5G iPod software and Rockbox)")
+    elif classic_staged:
+        contents_parts.append("the vPod compatibility layer")
     if desktop:
         contents_parts.append("the Iridium desktop")
     if reborn:
@@ -1327,17 +1466,25 @@ def main() -> int:
         contents = "the vPod components"
     owner_key_sentence = ("It contains the owner's SSH public key. " if owner_key_staged
                           else "It contains no owner SSH key. ")
-    classic_staged = bool(classic_reprise or classic_osos or args.classic_rockbox or
-                          classic_view or classic_fw)
     if classic_staged:
-        if classic_reprise or classic_osos:
-            classic_sentence = "The iPod Classic 2.0.5 guest is included and boots on the Classic machine"
-            classic_sentence += ("; the selector also offers the Rockbox 4.0 build for the iPod Classic 6G."
-                                if args.classic_rockbox else ".")
+        if classic_reprise and classic_osos:
+            classic_sentence = ("RepriseOS and the stock iPod Classic 2.0.5 guest are included "
+                                "and boot on the Classic machine")
+        elif classic_reprise:
+            classic_sentence = ("RepriseOS (built on iPod Classic 2.0.5) is included and boots "
+                                "on the Classic machine")
+        elif classic_osos:
+            classic_sentence = ("The stock iPod Classic 2.0.5 guest is included and boots on "
+                                "the Classic machine")
         elif args.classic_rockbox:
             classic_sentence = "The Rockbox 4.0 build for the iPod Classic 6G is included."
         else:
             classic_sentence = ""
+        if (classic_reprise or classic_osos) and args.classic_rockbox:
+            classic_sentence += ("; the selector also offers the Rockbox 4.0 build for the "
+                                 "iPod Classic 6G.")
+        elif classic_reprise or classic_osos:
+            classic_sentence += "."
         if classic_view:
             classic_sentence += (" The owner's Classic library view is staged at "
                                  "`/data/podium/classic-view/real/` so the guest boots the "
@@ -1349,8 +1496,8 @@ def main() -> int:
     selector_items = []
     if systems:
         labels = {"reprise": "RepriseOS", "classic": "iPod Classic", "ipod": "iPod",
-                  "rockbox": "Rockbox", "desktop": "Desktop", "linux": "Linux",
-                  "reborn": "Reborn"}
+                  "rockbox": "Rockbox 6G" if args.classic_rockbox else "Rockbox",
+                  "desktop": "Desktop", "linux": "Linux", "reborn": "Reborn"}
         for mode in systems.split(","):
             base = mode.strip().split(":", 1)[0]
             if not base or (base == "desktop" and not desktop) or (base == "reborn" and not reborn):
@@ -1366,7 +1513,7 @@ def main() -> int:
         if reborn:
             selector_items.append("Reborn")
     if single:
-        first_start = f"The first start boots straight into {args.label or single}."
+        first_start = f"The first start boots straight into {fw_name}."
     elif default_mode:
         default_label = {"reprise": "RepriseOS", "classic": "iPod Classic",
                          "rockbox:ipod6g": "Rockbox 6G", "rockbox": "Rockbox"}.get(default_mode, default_mode)
@@ -1418,27 +1565,29 @@ def main() -> int:
                               "guest owns the USB port (the listener is independent of the gadget).")
         else:
             ssh_paragraph += (" Wi-Fi SSH during a guest is off by default; Settings > "
-                              "**Wi-Fi SSH in guest** toggles it.")
+                              "**Wi-Fi SSH in iPod** toggles it.")
         ssh_paragraph += " Remove the `ssh_on` flag or add `ssh_no` to turn SSH off."
     else:
-        ssh_paragraph = ("SSH is off by default. Remove the `ssh_no` flag from the card or "
-                         "`/data/podium/flags/manual` to enable the Wi-Fi listener.")
+        ssh_paragraph = ("SSH is off by default. In the Iridium menu, open Settings > SSH to "
+                         "turn it on; Settings > SSH login shows the address, user and password, "
+                         "and New SSH password rotates it. Removing the `ssh_no` flag from the "
+                         "card or `/data/podium/flags/manual` also enables SSH.")
         if wifi_ssh_guest:
             ssh_paragraph += (" The in-guest Wi-Fi SSH switch is pre-staged; it takes effect once the "
                               "owner enables SSH (removing `ssh_no`), and Settings > "
-                              "**Wi-Fi SSH in guest** toggles it.")
+                              "**Wi-Fi SSH in iPod** toggles it.")
         else:
-            ssh_paragraph += (" Settings > **Wi-Fi SSH in guest** can pre-stage the guest switch for "
+            ssh_paragraph += (" Settings > **Wi-Fi SSH in iPod** can pre-stage the guest switch for "
                               "when SSH is enabled.")
         if owner_key_staged:
             ssh_paragraph += " The owner's public key is staged and installed when SSH is enabled."
         else:
             ssh_paragraph += " No owner key is included."
-    guide = GUIDE.format(version=version, platform=platform, reborn_phrase=reborn_phrase,
-                         experience=(f"boots straight into {single}. Press Menu and Select "
+    guide = GUIDE.format(fw_name=fw_name, version=version, platform=platform, reborn_phrase=reborn_phrase,
+                         experience=(f"boots straight into {fw_name}. Press Menu and Select "
                                      f"together for the Quick Menu; Advanced > Shut down iPod "
                                      f"reaches the Iridium menu, which offers Restart "
-                                     f"{args.label or single}, radio, networking, USB and SSH"
+                                     f"{fw_name}, radio, networking, USB and SSH"
                                      if single else
                                      "starts the Iridium selector, where a system is chosen"),
                          contents=contents, owner_key_sentence=owner_key_sentence,
@@ -1452,6 +1601,18 @@ def main() -> int:
     # instructions in the same folder.
     (out / "install.md").write_text(guide)
     (out / "VPOD-FLASH.md").write_text(guide)
+
+    fw_description = args.fw_description or (
+        f"{fw_name} for the Innioasis Y2 ({iversion}). First install writes BOOTIMG, "
+        "RECOVERY, ANDROID and USRDATA; the microSD card is left alone.")
+    if args.updater_icon:
+        fw_icon = args.updater_icon
+    elif single == "reprise" or "reprise" in fw_name.lower() or "reprise" in name.lower():
+        fw_icon = UPDATE_ICON_REPRISEOS
+    else:
+        fw_icon = UPDATE_ICON_IRIDIUM
+    write_fw_package(out, name=fw_name, version=iversion, description=fw_description,
+                     icon=fw_icon.resolve(), package_type=args.fw_type)
 
     files = package_files(release, out)
     (out / "SHA256SUMS").write_text("".join(f"{sha256(p)}  {p.relative_to(out).as_posix()}\n" for p in files))
