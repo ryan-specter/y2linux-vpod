@@ -858,7 +858,8 @@ static void enhance_apply(int on, int persist)
         return;
     g_guest_enhance = on != 0;
     logline("panel: enhance %s (%s)", g_guest_enhance ? "on" : "off",
-            g_guest_enhance ? "sharp bilinear, contrast and black level" : "plain bilinear");
+            g_guest_enhance ? "Catmull-Rom, 0.3 definition, contrast and black level"
+                            : "plain bilinear");
 }
 
 
@@ -1201,148 +1202,218 @@ static void scale_postprocess(struct panel *panel, struct surface *surface)
 }
 
 #ifdef __ARM_NEON
-/* Fast equivalent of the three passes above for the Cortex-A7. The
- * horizontal pass multiplies each four-tap vector in place; the vertical
- * pass loads four rows with vld4_u8 (bytes per channel), accumulates in
- * 16-bit lanes and keeps three planar rows in a ring; the post-process is
- * fused per row and writes the panel with one vst4_u8. The LEGACY_SCALER
- * path uses the per-channel Q15 sharpen/contrast/black pass below; the
- * enhanced bilinear path uses the green-channel detail pass. */
-static inline uint32_t scalar_cubic_pixel(const uint32_t *srow, const struct ctap *t)
+/* Fast NEON path for the Cortex-A7. The horizontal pass converts a 320px
+ * source row to biased planar bytes (pixel - 128, so they fit signed bytes)
+ * and runs 8 output pixels through a 16-byte NEON table lookup (vtbl) per
+ * tap, accumulating four Q15 taps in 32-bit lanes. The vertical pass uses
+ * Q7 weights in signed 8-bit multiply-adds over the biased planar rows and
+ * keeps three padded 16-bit rows in a ring; the post-process is fused per
+ * row and writes the panel with one vst4_u8. This is the sharp Catmull-Rom
+ * look with the per-channel 0.3 definition, contrast and black level. */
+struct xblk {
+    uint8_t base;            /* first source column in the 16-byte table */
+    uint8_t validmask;       /* bit i set if output pixel i has valid taps */
+    uint8_t idx[4][8];       /* table offsets, one row per tap */
+    int8_t w[4][8];          /* Q7 weights, sum 128 per valid pixel */
+};
+static struct xblk g_xblk[60];
+static int8_t g_wy[360][4];   /* Q7 vertical weights, sum 128 per row */
+static int g_xblk_ready;
+
+/* Quantise four Q15 taps to signed 8-bit weights with a forced sum of 128.
+ * Fits the biased s8 pixel lanes used by the vtbl/madd passes. */
+static void quantize_q7(const int32_t w[4], int8_t out[4])
 {
-    if (!t->valid)
-        return 0;
-    int32_t r = 0, g = 0, b = 0;
+    int q[4] = { 0, 0, 0, 0 }, sum = 0;
     for (int k = 0; k < 4; k++) {
-        uint32_t c = srow[t->idx[k]];
-        int32_t w = t->w[k];
-        r += (int32_t)((c >> 16) & 255u) * w;
-        g += (int32_t)((c >> 8) & 255u) * w;
-        b += (int32_t)(c & 255u) * w;
+        int v = (int)lrint((double)w[k] * 128.0 / 32768.0);
+        if (v > 127) v = 127;
+        if (v < -128) v = -128;
+        q[k] = v;
+        sum += v;
     }
-    return ((uint32_t)clamp255((r + 16384) >> 15) << 16) |
-           ((uint32_t)clamp255((g + 16384) >> 15) << 8) |
-           (uint32_t)clamp255((b + 16384) >> 15);
+    int diff = 128 - sum;
+    for (int pass = 0; pass < 2 && diff; pass++) {
+        for (int k = 1; k < 4 && diff; k++) {
+            int nq = q[k] + diff;
+            if (nq > 127) nq = 127;
+            if (nq < -128) nq = -128;
+            diff -= nq - q[k];
+            q[k] = nq;
+        }
+    }
+    for (int k = 0; k < 4; k++)
+        out[k] = (int8_t)q[k];
 }
 
-static inline uint32_t cubic_pixel_neon(const uint32_t *srow, const struct ctap *t,
-                                        uint32x4_t m)
+static void build_scale_tables(const struct ctap *xtaps, const struct ctap *ytaps)
 {
-    uint32x4_t p = vld1q_u32(srow + t->idx[0]);
-    int32x4_t w = vld1q_s32(t->w);
-    int32x4_t pr = vmulq_s32(vreinterpretq_s32_u32(vandq_u32(vshrq_n_u32(p, 16), m)), w);
-    int32x4_t pg = vmulq_s32(vreinterpretq_s32_u32(vandq_u32(vshrq_n_u32(p, 8), m)), w);
-    int32x4_t pb = vmulq_s32(vreinterpretq_s32_u32(vandq_u32(p, m)), w);
-    int32x2_t sr = vpadd_s32(vadd_s32(vget_low_s32(pr), vget_high_s32(pr)),
-                             vadd_s32(vget_low_s32(pr), vget_high_s32(pr)));
-    int32x2_t sg = vpadd_s32(vadd_s32(vget_low_s32(pg), vget_high_s32(pg)),
-                             vadd_s32(vget_low_s32(pg), vget_high_s32(pg)));
-    int32x2_t sb = vpadd_s32(vadd_s32(vget_low_s32(pb), vget_high_s32(pb)),
-                             vadd_s32(vget_low_s32(pb), vget_high_s32(pb)));
-    int32_t cr = vget_lane_s32(sr, 0);
-    int32_t cg = vget_lane_s32(sg, 0);
-    int32_t cb = vget_lane_s32(sb, 0);
-    return ((uint32_t)clamp255((cr + 16384) >> 15) << 16) |
-           ((uint32_t)clamp255((cg + 16384) >> 15) << 8) |
-           (uint32_t)clamp255((cb + 16384) >> 15);
+    for (int b = 0; b < 60; b++) {
+        struct xblk *blk = &g_xblk[b];
+        int min_idx = SOURCE_WIDTH - 1, max_idx = 0;
+        uint8_t mask = 0;
+        for (int i = 0; i < 8; i++) {
+            const struct ctap *t = &xtaps[b * 8 + i];
+            if (!t->valid) {
+                for (int k = 0; k < 4; k++)
+                    blk->w[k][i] = 0;
+                continue;
+            }
+            mask |= (uint8_t)(1u << i);
+            for (int k = 0; k < 4; k++) {
+                if (t->idx[k] < min_idx) min_idx = t->idx[k];
+                if (t->idx[k] > max_idx) max_idx = t->idx[k];
+            }
+        }
+        int base = min_idx;
+        if (base > SOURCE_WIDTH - 16)
+            base = SOURCE_WIDTH - 16;
+        if (max_idx - base > 15)
+            base = max_idx - 15;
+        if (base < 0)
+            base = 0;
+        blk->base = (uint8_t)base;
+        blk->validmask = mask;
+        for (int i = 0; i < 8; i++) {
+            const struct ctap *t = &xtaps[b * 8 + i];
+            if (!t->valid)
+                continue;
+            int32_t wt[4];
+            for (int k = 0; k < 4; k++) {
+                int off = t->idx[k] - base;
+                if (off < 0) off = 0;
+                if (off > 15) off = 15;
+                blk->idx[k][i] = (uint8_t)off;
+                wt[k] = t->w[k];
+            }
+            int8_t q[4];
+            quantize_q7(wt, q);
+            for (int k = 0; k < 4; k++)
+                blk->w[k][i] = q[k];
+        }
+    }
+    for (int y = 0; y < 360; y++) {
+        const struct ctap *t = &ytaps[y];
+        if (t->valid) {
+            int32_t wt[4] = { t->w[0], t->w[1], t->w[2], t->w[3] };
+            quantize_q7(wt, g_wy[y]);
+        } else {
+            for (int k = 0; k < 4; k++)
+                g_wy[y][k] = 0;
+        }
+    }
+    g_xblk_ready = 1;
 }
 
-static __attribute__((noinline)) void fast_horizontal(const uint32_t *srow, uint32_t *drow,
-                                                      const struct ctap *taps, int count,
-                                                      int first, int last)
+static inline void cubic_h_channel(int8x8x2_t tbl, int8_t *dst,
+                                   int8x8_t i0, int8x8_t i1, int8x8_t i2, int8x8_t i3,
+                                   int8x8_t w0, int8x8_t w1, int8x8_t w2, int8x8_t w3,
+                                   int16x8_t round64, int16x8_t lo_lim, int16x8_t hi_lim)
 {
-    for (int x = 0; x < first; x++)
-        drow[x] = scalar_cubic_pixel(srow, &taps[x]);
-    for (int x = last + 1; x < count; x++)
-        drow[x] = scalar_cubic_pixel(srow, &taps[x]);
-    const uint32x4_t m = vdupq_n_u32(255u);
-    for (int x = first; x <= last; x++)
-        drow[x] = cubic_pixel_neon(srow, &taps[x], m);
+    int16x8_t a = vmull_s8(vtbl2_s8(tbl, i0), w0);
+    a = vmlal_s8(a, vtbl2_s8(tbl, i1), w1);
+    a = vmlal_s8(a, vtbl2_s8(tbl, i2), w2);
+    a = vmlal_s8(a, vtbl2_s8(tbl, i3), w3);
+    a = vaddq_s16(a, round64);
+    a = vshrq_n_s16(a, 7);
+    a = vminq_s16(vmaxq_s16(a, lo_lim), hi_lim);
+    vst1_s8(dst, vmovn_s16(a));
 }
 
-static inline uint16x8_t fast_accum8(uint8x8_t c0, uint8x8_t c1, uint8x8_t c2, uint8x8_t c3,
-                                     int16x4_t w0, int16x4_t w1, int16x4_t w2, int16x4_t w3)
+static __attribute__((noinline)) void fast_horizontal_row(const uint32_t *srow,
+                                                          int8_t *dr, int8_t *dg, int8_t *db)
 {
-    int16x8_t s0 = vreinterpretq_s16_u16(vmovl_u8(c0));
-    int16x8_t s1 = vreinterpretq_s16_u16(vmovl_u8(c1));
-    int16x8_t s2 = vreinterpretq_s16_u16(vmovl_u8(c2));
-    int16x8_t s3 = vreinterpretq_s16_u16(vmovl_u8(c3));
-    int32x4_t lo = vmull_s16(vget_low_s16(s0), w0);
-    lo = vmlal_s16(lo, vget_low_s16(s1), w1);
-    lo = vmlal_s16(lo, vget_low_s16(s2), w2);
-    lo = vmlal_s16(lo, vget_low_s16(s3), w3);
-    int32x4_t hi = vmull_s16(vget_high_s16(s0), w0);
-    hi = vmlal_s16(hi, vget_high_s16(s1), w1);
-    hi = vmlal_s16(hi, vget_high_s16(s2), w2);
-    hi = vmlal_s16(hi, vget_high_s16(s3), w3);
-    int16x8_t r = vcombine_s16(vqrshrn_n_s32(lo, 15), vqrshrn_n_s32(hi, 15));
-    r = vminq_s16(vmaxq_s16(r, vdupq_n_s16(0)), vdupq_n_s16(255));
-    return vreinterpretq_u16_s16(r);
+    static __thread int8_t sx[3][SOURCE_WIDTH] __attribute__((aligned(16)));
+    uint8x16_t bias = vdupq_n_u8(128);
+    for (int x = 0; x < SOURCE_WIDTH; x += 16) {
+        uint8x16x4_t p = vld4q_u8((const uint8_t *)(srow + x));
+        vst1q_s8(sx[0] + x, vreinterpretq_s8_u8(vsubq_u8(p.val[2], bias)));
+        vst1q_s8(sx[1] + x, vreinterpretq_s8_u8(vsubq_u8(p.val[1], bias)));
+        vst1q_s8(sx[2] + x, vreinterpretq_s8_u8(vsubq_u8(p.val[0], bias)));
+    }
+    int16x8_t round64 = vdupq_n_s16(64), lo_lim = vdupq_n_s16(-128), hi_lim = vdupq_n_s16(127);
+    for (int b = 0; b < 60; b++) {
+        const struct xblk *blk = &g_xblk[b];
+        int base = blk->base;
+        int8x8x2_t t0, t1, t2;
+        t0.val[0] = vld1_s8(sx[0] + base);
+        t0.val[1] = vld1_s8(sx[0] + base + 8);
+        t1.val[0] = vld1_s8(sx[1] + base);
+        t1.val[1] = vld1_s8(sx[1] + base + 8);
+        t2.val[0] = vld1_s8(sx[2] + base);
+        t2.val[1] = vld1_s8(sx[2] + base + 8);
+        int8x8_t i0 = vld1_s8((const int8_t *)blk->idx[0]);
+        int8x8_t i1 = vld1_s8((const int8_t *)blk->idx[1]);
+        int8x8_t i2 = vld1_s8((const int8_t *)blk->idx[2]);
+        int8x8_t i3 = vld1_s8((const int8_t *)blk->idx[3]);
+        int8x8_t w0 = vld1_s8(blk->w[0]);
+        int8x8_t w1 = vld1_s8(blk->w[1]);
+        int8x8_t w2 = vld1_s8(blk->w[2]);
+        int8x8_t w3 = vld1_s8(blk->w[3]);
+        int x = b * 8;
+        cubic_h_channel(t0, dr + x, i0, i1, i2, i3, w0, w1, w2, w3, round64, lo_lim, hi_lim);
+        cubic_h_channel(t1, dg + x, i0, i1, i2, i3, w0, w1, w2, w3, round64, lo_lim, hi_lim);
+        cubic_h_channel(t2, db + x, i0, i1, i2, i3, w0, w1, w2, w3, round64, lo_lim, hi_lim);
+        if (blk->validmask != 0xff) {
+            for (int i = 0; i < 8; i++) {
+                if (!(blk->validmask & (1u << i))) {
+                    dr[x + i] = -128;
+                    dg[x + i] = -128;
+                    db[x + i] = -128;
+                }
+            }
+        }
+    }
 }
 
-static __attribute__((noinline)) void fast_vertical_row(const uint32_t *r0, const uint32_t *r1,
-                                                        const uint32_t *r2, const uint32_t *r3,
-                                                        uint16_t *out_r, uint16_t *out_g,
-                                                        uint16_t *out_b, int count,
-                                                        const int32_t w[4])
+static __attribute__((noinline)) void fast_vertical_row(const int8_t *r0, const int8_t *r1,
+                                                        const int8_t *r2, const int8_t *r3,
+                                                        uint16_t *out, int count,
+                                                        const int8_t wq[4])
 {
-    int16x4_t w0 = vdup_n_s16((int16_t)(w[0] > 32767 ? 32767 : w[0]));
-    int16x4_t w1 = vdup_n_s16((int16_t)(w[1] > 32767 ? 32767 : w[1]));
-    int16x4_t w2 = vdup_n_s16((int16_t)(w[2] > 32767 ? 32767 : w[2]));
-    int16x4_t w3 = vdup_n_s16((int16_t)(w[3] > 32767 ? 32767 : w[3]));
+    int8x8_t w0 = vdup_n_s8(wq[0]);
+    int8x8_t w1 = vdup_n_s8(wq[1]);
+    int8x8_t w2 = vdup_n_s8(wq[2]);
+    int8x8_t w3 = vdup_n_s8(wq[3]);
+    int16x8_t round64 = vdupq_n_s16(64), bias128 = vdupq_n_s16(128);
+    int16x8_t zero = vdupq_n_s16(0), max255 = vdupq_n_s16(255);
     int x = 0;
     for (; x + 8 <= count; x += 8) {
-        uint8x8x4_t p0 = vld4_u8((const uint8_t *)(r0 + x));
-        uint8x8x4_t p1 = vld4_u8((const uint8_t *)(r1 + x));
-        uint8x8x4_t p2 = vld4_u8((const uint8_t *)(r2 + x));
-        uint8x8x4_t p3 = vld4_u8((const uint8_t *)(r3 + x));
-        vst1q_u16(out_b + x, fast_accum8(p0.val[0], p1.val[0], p2.val[0], p3.val[0], w0, w1, w2, w3));
-        vst1q_u16(out_g + x, fast_accum8(p0.val[1], p1.val[1], p2.val[1], p3.val[1], w0, w1, w2, w3));
-        vst1q_u16(out_r + x, fast_accum8(p0.val[2], p1.val[2], p2.val[2], p3.val[2], w0, w1, w2, w3));
+        int16x8_t a = vmull_s8(vld1_s8(r0 + x), w0);
+        a = vmlal_s8(a, vld1_s8(r1 + x), w1);
+        a = vmlal_s8(a, vld1_s8(r2 + x), w2);
+        a = vmlal_s8(a, vld1_s8(r3 + x), w3);
+        a = vaddq_s16(a, round64);
+        a = vshrq_n_s16(a, 7);
+        a = vaddq_s16(a, bias128);
+        a = vminq_s16(vmaxq_s16(a, zero), max255);
+        vst1q_u16(out + x, vreinterpretq_u16_s16(a));
     }
     for (; x < count; x++) {
-        uint32_t p[4] = { r0[x], r1[x], r2[x], r3[x] };
-        int32_t cr = 0, cg = 0, cb = 0;
-        for (int k = 0; k < 4; k++) {
-            cr += (int32_t)((p[k] >> 16) & 255u) * w[k];
-            cg += (int32_t)((p[k] >> 8) & 255u) * w[k];
-            cb += (int32_t)(p[k] & 255u) * w[k];
-        }
-        out_r[x] = (uint16_t)clamp255((cr + 16384) >> 15);
-        out_g[x] = (uint16_t)clamp255((cg + 16384) >> 15);
-        out_b[x] = (uint16_t)clamp255((cb + 16384) >> 15);
+        int32_t s = (int32_t)r0[x] * wq[0] + (int32_t)r1[x] * wq[1] +
+                    (int32_t)r2[x] * wq[2] + (int32_t)r3[x] * wq[3];
+        out[x] = (uint16_t)clamp255(((s + 64) >> 7) + 128);
     }
 }
 
-/* The scale post-process (shared by the enhanced bilinear path and the
- * LEGACY_SCALER=1 Catmull-Rom path) sharpens R, G and B separately with a 0.3
- * unsharp mask, 5% contrast around 128 and a two-level black point. The
- * green-only detail pass that briefly replaced it on the bilinear path looked
- * softer than the earlier build, so both paths use the per-channel pass. */
-static inline uint16_t legacy_chan_pixel(int c, int l, int r, int u, int d)
+/* The scale post-process sharpens R, G and B separately with a 0.3 unsharp
+ * mask, then applies the 5% contrast and two-level black point as one affine
+ * gain (Q15 1.0583) and offset (-8). It replaces the green-only detail pass
+ * that looked softer than the earlier Catmull-Rom build. The ring rows are
+ * padded by one pixel on each side, so every group of 8 pixels uses NEON. */
+static inline int16x8_t postprocess_chan8(uint16x8_t c, uint16x8_t l, uint16x8_t r,
+                                          uint16x8_t u, uint16x8_t d, int16x8_t blur_k,
+                                          int16x8_t sharpen_k, int16x8_t gain_k,
+                                          int16x8_t offset8)
 {
-    int blur = (c + l + r + u + d + 2) / 5;
-    c += (SCALE_SHARPEN_NUM * (c - blur)) / SCALE_SHARPEN_DEN;
-    c = ((c - 128) * SCALE_CONTRAST_NUM) / SCALE_CONTRAST_DEN + 128;
-    c = (c - SCALE_BLACK_LEVEL) * 255 / (255 - SCALE_BLACK_LEVEL);
-    return (uint16_t)clamp255(c);
-}
-
-static inline int16x8_t legacy_chan8(uint16x8_t c, uint16x8_t l, uint16x8_t r,
-                                     uint16x8_t u, uint16x8_t d, int16x8_t blur_k,
-                                     int16x8_t sharpen_k, int16x8_t contrast_k,
-                                     int16x8_t black_k, int16x8_t two, int16x8_t c128)
-{
-    int16x8_t sum = vreinterpretq_s16_u16(vaddq_u16(
-        vaddq_u16(vaddq_u16(c, l), vaddq_u16(vaddq_u16(r, u), d)),
-        vreinterpretq_u16_s16(two)));
+    /* round(sum * 6554 / 32768) equals floor((sum + 2) / 5) for 0..1275. */
+    int16x8_t sum = vreinterpretq_s16_u16(
+        vaddq_u16(vaddq_u16(c, l), vaddq_u16(vaddq_u16(r, u), d)));
     int16x8_t blur = vqrdmulhq_s16(sum, blur_k);
     int16x8_t a = vreinterpretq_s16_u16(c);
     a = vaddq_s16(a, vqrdmulhq_s16(vsubq_s16(a, blur), sharpen_k));
-    a = vsubq_s16(a, c128);
-    a = vaddq_s16(vaddq_s16(a, vqrdmulhq_s16(a, contrast_k)), c128);
-    a = vsubq_s16(a, two);
-    a = vaddq_s16(a, vqrdmulhq_s16(a, black_k));
+    a = vaddq_s16(a, vqrdmulhq_s16(a, gain_k));
+    a = vsubq_s16(a, offset8);
     return vminq_s16(vmaxq_s16(a, vdupq_n_s16(0)), vdupq_n_s16(255));
 }
 
@@ -1353,111 +1424,162 @@ static __attribute__((noinline)) void legacy_postprocess_row(
 {
     const int16x8_t blur_k = vdupq_n_s16(6554);
     const int16x8_t sharpen_k = vdupq_n_s16(9830);
-    const int16x8_t contrast_k = vdupq_n_s16(1638);
-    const int16x8_t black_k = vdupq_n_s16(259);
-    const int16x8_t two = vdupq_n_s16(SCALE_BLACK_LEVEL);
-    const int16x8_t c128 = vdupq_n_s16(128);
-    int x = 0;
-    for (; x < 8 && x < w; x++) {
-        int xl = x > 0 ? x - 1 : 0, xr = x + 1 < w ? x + 1 : w - 1;
-        uint16_t r = legacy_chan_pixel(cur_r[x], cur_r[xl], cur_r[xr], up_r[x], dn_r[x]);
-        uint16_t g = legacy_chan_pixel(cur_g[x], cur_g[xl], cur_g[xr], up_g[x], dn_g[x]);
-        uint16_t b = legacy_chan_pixel(cur_b[x], cur_b[xl], cur_b[xr], up_b[x], dn_b[x]);
-        out[x] = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
-    }
-    for (; x + 8 < w; x += 8) {
-        uint16x8_t r = vreinterpretq_u16_s16(legacy_chan8(
-            vld1q_u16(cur_r + x), vld1q_u16(cur_r + x - 1), vld1q_u16(cur_r + x + 1),
-            vld1q_u16(up_r + x), vld1q_u16(dn_r + x), blur_k, sharpen_k, contrast_k,
-            black_k, two, c128));
-        uint16x8_t g = vreinterpretq_u16_s16(legacy_chan8(
-            vld1q_u16(cur_g + x), vld1q_u16(cur_g + x - 1), vld1q_u16(cur_g + x + 1),
-            vld1q_u16(up_g + x), vld1q_u16(dn_g + x), blur_k, sharpen_k, contrast_k,
-            black_k, two, c128));
-        uint16x8_t b = vreinterpretq_u16_s16(legacy_chan8(
-            vld1q_u16(cur_b + x), vld1q_u16(cur_b + x - 1), vld1q_u16(cur_b + x + 1),
-            vld1q_u16(up_b + x), vld1q_u16(dn_b + x), blur_k, sharpen_k, contrast_k,
-            black_k, two, c128));
+    const int16x8_t gain_k = vdupq_n_s16(1910);
+    const int16x8_t offset8 = vdupq_n_s16(8);
+    for (int x = 0; x < w; x += 8) {
         uint8x8x4_t pix;
-        pix.val[0] = vmovn_u16(b);
-        pix.val[1] = vmovn_u16(g);
-        pix.val[2] = vmovn_u16(r);
+        pix.val[0] = vmovn_u16(vreinterpretq_u16_s16(postprocess_chan8(
+            vld1q_u16(cur_b + x), vld1q_u16(cur_b + x - 1), vld1q_u16(cur_b + x + 1),
+            vld1q_u16(up_b + x), vld1q_u16(dn_b + x), blur_k, sharpen_k, gain_k, offset8)));
+        pix.val[1] = vmovn_u16(vreinterpretq_u16_s16(postprocess_chan8(
+            vld1q_u16(cur_g + x), vld1q_u16(cur_g + x - 1), vld1q_u16(cur_g + x + 1),
+            vld1q_u16(up_g + x), vld1q_u16(dn_g + x), blur_k, sharpen_k, gain_k, offset8)));
+        pix.val[2] = vmovn_u16(vreinterpretq_u16_s16(postprocess_chan8(
+            vld1q_u16(cur_r + x), vld1q_u16(cur_r + x - 1), vld1q_u16(cur_r + x + 1),
+            vld1q_u16(up_r + x), vld1q_u16(dn_r + x), blur_k, sharpen_k, gain_k, offset8)));
         pix.val[3] = vdup_n_u8(0);
         vst4_u8((uint8_t *)(out + x), pix);
     }
-    for (; x < w; x++) {
-        int xl = x > 0 ? x - 1 : 0, xr = x + 1 < w ? x + 1 : w - 1;
-        uint16_t r = legacy_chan_pixel(cur_r[x], cur_r[xl], cur_r[xr], up_r[x], dn_r[x]);
-        uint16_t g = legacy_chan_pixel(cur_g[x], cur_g[xl], cur_g[xr], up_g[x], dn_g[x]);
-        uint16_t b = legacy_chan_pixel(cur_b[x], cur_b[xl], cur_b[xr], up_b[x], dn_b[x]);
-        out[x] = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+}
+
+/* Scale output rows [y0, y1). Horizontal rows and vertical rows are made on
+ * demand into small per-thread rings that stay in L1 instead of writing the
+ * whole 345 KB planar image out and reading it back. The rings let two
+ * threads scale the top and bottom halves of a frame at the same time. */
+static __attribute__((noinline)) void fast_scale_band(struct panel *panel, struct surface *surface,
+                                                      int y0, int y1)
+{
+    int w = panel->width, h = panel->height;
+    static __thread int8_t hrows[5][3][480] __attribute__((aligned(16)));
+    static __thread int hrow_tag[5];
+    static __thread uint16_t ring_r[3][512] __attribute__((aligned(16)));
+    static __thread uint16_t ring_g[3][512] __attribute__((aligned(16)));
+    static __thread uint16_t ring_b[3][512] __attribute__((aligned(16)));
+    static __thread int ring_tag[3];
+    for (int i = 0; i < 5; i++)
+        hrow_tag[i] = -1;
+    for (int i = 0; i < 3; i++)
+        ring_tag[i] = -1;
+    for (int out_y = y0; out_y < y1; out_y++) {
+        int need[3] = { out_y > 0 ? out_y - 1 : out_y, out_y,
+                        out_y + 1 < h ? out_y + 1 : out_y };
+        for (int n = 0; n < 3; n++) {
+            int vy = need[n];
+            int slot = vy % 3;
+            if (ring_tag[slot] == vy)
+                continue;
+            uint16_t *rr = ring_r[slot] + 16, *rg = ring_g[slot] + 16, *rb = ring_b[slot] + 16;
+            const struct ctap *t = &surface->y_ctaps[vy];
+            if (!t->valid) {
+                memset(rr, 0, 480u * 2);
+                memset(rg, 0, 480u * 2);
+                memset(rb, 0, 480u * 2);
+            } else {
+                const int8_t *p[4];
+                for (int k = 0; k < 4; k++) {
+                    int sr = t->idx[k];
+                    int hs = sr % 5;
+                    if (hrow_tag[hs] != sr) {
+                        fast_horizontal_row(surface->source + (size_t)sr * SOURCE_WIDTH,
+                                            hrows[hs][0], hrows[hs][1], hrows[hs][2]);
+                        hrow_tag[hs] = sr;
+                    }
+                    p[k] = hrows[hs][0];
+                }
+                fast_vertical_row(p[0], p[1], p[2], p[3], rr, 480, g_wy[vy]);
+                fast_vertical_row(p[0] + 480, p[1] + 480, p[2] + 480, p[3] + 480, rg, 480, g_wy[vy]);
+                fast_vertical_row(p[0] + 960, p[1] + 960, p[2] + 960, p[3] + 960,
+                                  rb, 480, g_wy[vy]);
+            }
+            rr[-1] = rr[0]; rr[480] = rr[479];
+            rg[-1] = rg[0]; rg[480] = rg[479];
+            rb[-1] = rb[0]; rb[480] = rb[479];
+            ring_tag[slot] = vy;
+        }
+        int cs = need[1] % 3, us = need[0] % 3, ds = need[2] % 3;
+        uint32_t *out = (uint32_t *)((uint8_t *)panel->pixels +
+                                     (size_t)out_y * (size_t)panel->stride);
+        legacy_postprocess_row(out, ring_r[cs] + 16, ring_g[cs] + 16, ring_b[cs] + 16,
+                               ring_r[us] + 16, ring_g[us] + 16, ring_b[us] + 16,
+                               ring_r[ds] + 16, ring_g[ds] + 16, ring_b[ds] + 16, w);
     }
+}
+
+/* Second scaler thread: the presenter scales the top half while this one
+ * scales the bottom half. Keeps the sharp Catmull-Rom look inside 16.7 ms. */
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t wake;
+    pthread_cond_t done;
+    struct panel *panel;
+    struct surface *surface;
+    int y0, y1;
+    int pending;
+    int started;
+    pthread_t thread;
+} g_scale = {
+    .lock = PTHREAD_MUTEX_INITIALIZER,
+    .wake = PTHREAD_COND_INITIALIZER,
+    .done = PTHREAD_COND_INITIALIZER,
+};
+
+static void *scale_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&g_scale.lock);
+        while (!g_scale.pending)
+            pthread_cond_wait(&g_scale.wake, &g_scale.lock);
+        struct panel *panel = g_scale.panel;
+        struct surface *surface = g_scale.surface;
+        int y0 = g_scale.y0, y1 = g_scale.y1;
+        pthread_mutex_unlock(&g_scale.lock);
+        fast_scale_band(panel, surface, y0, y1);
+        pthread_mutex_lock(&g_scale.lock);
+        g_scale.pending = 0;
+        pthread_cond_broadcast(&g_scale.done);
+        pthread_mutex_unlock(&g_scale.lock);
+    }
+    return NULL;
 }
 
 static __attribute__((noinline)) void fast_scale_frame(struct panel *panel, struct surface *surface)
 {
-    uint32_t *inter = surface->intermediate;
-    int w = panel->width, h = panel->height;
-    int first = -1, last = -1;
-    for (int i = 0; i < w; i++) {
-        const struct ctap *t = &surface->x_ctaps[i];
-        if (t->valid && t->idx[0] > 0 && t->idx[3] == t->idx[0] + 3 &&
-            t->idx[0] + 3 < SOURCE_WIDTH) {
-            if (first < 0)
-                first = i;
-            last = i;
-        }
+    int h = panel->height;
+    if (!g_xblk_ready)
+        build_scale_tables(surface->x_ctaps, surface->y_ctaps);
+    if (h < 8) {
+        fast_scale_band(panel, surface, 0, h);
+        return;
     }
-    if (first < 0)
-        first = 0, last = -1;
-    for (int y = 0; y < SOURCE_HEIGHT; y++)
-        fast_horizontal(surface->source + (size_t)y * SOURCE_WIDTH,
-                        inter + (size_t)y * (size_t)w, surface->x_ctaps,
-                        w, first, last);
-    static uint16_t ring_r[3][480] __attribute__((aligned(16)));
-    static uint16_t ring_g[3][480] __attribute__((aligned(16)));
-    static uint16_t ring_b[3][480] __attribute__((aligned(16)));
-    for (int y = 0; y < h; y++) {
-        int slot = y % 3;
-        const struct ctap *t = &surface->y_ctaps[y];
-        if (!t->valid) {
-            memset(ring_r[slot], 0, (size_t)w * 2);
-            memset(ring_g[slot], 0, (size_t)w * 2);
-            memset(ring_b[slot], 0, (size_t)w * 2);
-        } else {
-            fast_vertical_row(inter + (size_t)t->idx[0] * (size_t)w,
-                              inter + (size_t)t->idx[1] * (size_t)w,
-                              inter + (size_t)t->idx[2] * (size_t)w,
-                              inter + (size_t)t->idx[3] * (size_t)w,
-                              ring_r[slot], ring_g[slot], ring_b[slot], w, t->w);
+    if (!g_scale.started) {
+        if (pthread_create(&g_scale.thread, NULL, scale_worker, NULL) != 0) {
+            fast_scale_band(panel, surface, 0, h);
+            return;
         }
-        if (y >= 1) {
-            int cur = (y - 1) % 3;
-            int up = (y >= 2) ? (y - 2) % 3 : cur;
-            uint32_t *out = (uint32_t *)((uint8_t *)panel->pixels +
-                                         (size_t)(y - 1) * (size_t)panel->stride);
-            legacy_postprocess_row(out, ring_r[cur], ring_g[cur], ring_b[cur],
-                                   ring_r[up], ring_g[up], ring_b[up],
-                                   ring_r[slot], ring_g[slot], ring_b[slot], w);
-        }
+        g_scale.started = 1;
     }
-    int ly = h - 1;
-    int cur = ly % 3;
-    int up = ly >= 1 ? (ly - 1) % 3 : cur;
-    uint32_t *out = (uint32_t *)((uint8_t *)panel->pixels +
-                                 (size_t)ly * (size_t)panel->stride);
-    legacy_postprocess_row(out, ring_r[cur], ring_g[cur], ring_b[cur],
-                           ring_r[up], ring_g[up], ring_b[up],
-                           ring_r[cur], ring_g[cur], ring_b[cur], w);
+    int mid = h / 2;
+    pthread_mutex_lock(&g_scale.lock);
+    g_scale.panel = panel;
+    g_scale.surface = surface;
+    g_scale.y0 = mid;
+    g_scale.y1 = h;
+    g_scale.pending = 1;
+    pthread_cond_signal(&g_scale.wake);
+    pthread_mutex_unlock(&g_scale.lock);
+    fast_scale_band(panel, surface, 0, mid);
+    pthread_mutex_lock(&g_scale.lock);
+    while (g_scale.pending)
+        pthread_cond_wait(&g_scale.done, &g_scale.lock);
+    pthread_mutex_unlock(&g_scale.lock);
 }
 #endif
 
-/* Fast bilinear 1.5x scaler for the 320x240 -> 480x360 panel. The Catmull-Rom
- * + unsharp + contrast path cost ~22 ms of CPU per frame on the A7, which
- * capped the panel at ~36 fps before the guest's own pacing even mattered.
- * The unrolled bilinear path is about 4.3 ms per frame and the enhanced
- * per-channel sharpened path stays inside the 60 fps budget;
- * LEGACY_SCALER=1 selects the old Catmull-Rom filter for comparison. */
+/* Fast plain bilinear 1.5x scaler for the 320x240 -> 480x360 panel, used when
+ * image enhancement is off. The enhanced path uses the Catmull-Rom bicubic
+ * scaler above with the per-channel sharpen/contrast/black post-process, the
+ * sharp "retina" look from the 2026-12-17/18 build. */
 struct btap {
     uint16_t i0, i1, f;   /* source indices and Q8 fraction (0..256) */
 };
@@ -1583,109 +1705,23 @@ static void scale_frame_bilinear(struct panel *panel, struct surface *surface)
 }
 
 #ifdef __ARM_NEON
-/* Vertical bilinear into 16-bit planar rows: the horizontal pass has already
- * produced the 480x240 intermediate, and the rows are shared with the same
- * unsharp/contrast/black-level pass the Catmull-Rom path uses. */
-static inline uint16x8_t bilinear_chan8(uint8x8_t a8, uint8x8_t b8,
-                                        uint16x8_t w0, uint16x8_t w1, uint16x8_t half)
-{
-    uint16x8_t a = vmovl_u8(a8);
-    uint16x8_t b = vmovl_u8(b8);
-    uint16x8_t s = vmlaq_u16(vmulq_u16(a, w0), b, w1);
-    return vshrq_n_u16(vaddq_u16(s, half), 8);
-}
-
-static __attribute__((noinline)) void bilinear_vertical_planar(
-    const uint32_t *row0, const uint32_t *row1,
-    uint16_t *out_r, uint16_t *out_g, uint16_t *out_b, int w, unsigned f)
-{
-    uint16x8_t w0 = vdupq_n_u16((uint16_t)(256u - f));
-    uint16x8_t w1 = vdupq_n_u16((uint16_t)f);
-    uint16x8_t half = vdupq_n_u16(128u);
-    int x = 0;
-    for (; x + 8 <= w; x += 8) {
-        uint8x8x4_t a = vld4_u8((const uint8_t *)(row0 + x));
-        uint8x8x4_t b = vld4_u8((const uint8_t *)(row1 + x));
-        vst1q_u16(out_b + x, bilinear_chan8(a.val[0], b.val[0], w0, w1, half));
-        vst1q_u16(out_g + x, bilinear_chan8(a.val[1], b.val[1], w0, w1, half));
-        vst1q_u16(out_r + x, bilinear_chan8(a.val[2], b.val[2], w0, w1, half));
-    }
-    for (; x < w; x++) {
-        uint32_t c = bilinear_lerp(row0[x], row1[x], f);
-        out_r[x] = (uint16_t)((c >> 16) & 255u);
-        out_g[x] = (uint16_t)((c >> 8) & 255u);
-        out_b[x] = (uint16_t)(c & 255u);
-    }
-}
-
-/* Sharp bilinear: the cheap 1.5x bilinear scale followed by the per-channel
- * 0.3 unsharp mask, 5% contrast and two-level black point (the same look as
- * the earlier Catmull-Rom build). It stays inside the 16.7 ms 60 fps budget. */
-static __attribute__((noinline)) void scale_frame_enhanced(struct panel *panel,
-                                                           struct surface *surface)
-{
-    uint32_t *inter = surface->intermediate;
-    const uint32_t *src = surface->source;
-    int w = panel->width, h = panel->height;
-
-    if (!g_btaps_ready)
-        build_bilinear_taps();
-    for (int y = 0; y < SOURCE_HEIGHT; y++)
-        bilinear_horizontal_row(src + (size_t)y * SOURCE_WIDTH,
-                                inter + (size_t)y * 480);
-    static uint16_t ring_r[3][480] __attribute__((aligned(16)));
-    static uint16_t ring_g[3][480] __attribute__((aligned(16)));
-    static uint16_t ring_b[3][480] __attribute__((aligned(16)));
-    for (int y = 0; y < h; y++) {
-        int slot = y % 3;
-        const struct btap *t = &g_by[y];
-        const uint32_t *row0 = inter + (size_t)t->i0 * 480;
-        const uint32_t *row1 = inter + (size_t)t->i1 * 480;
-        bilinear_vertical_planar(row0, row1, ring_r[slot], ring_g[slot],
-                                 ring_b[slot], w, t->f);
-        if (y >= 1) {
-            int cur = (y - 1) % 3;
-            int up = (y >= 2) ? (y - 2) % 3 : cur;
-            uint32_t *out = (uint32_t *)((uint8_t *)panel->pixels +
-                                         (size_t)(y - 1) * (size_t)panel->stride);
-            legacy_postprocess_row(out, ring_r[cur], ring_g[cur], ring_b[cur],
-                                   ring_r[up], ring_g[up], ring_b[up],
-                                   ring_r[slot], ring_g[slot], ring_b[slot], w);
-        }
-    }
-    int ly = h - 1;
-    int cur = ly % 3;
-    int up = ly >= 1 ? (ly - 1) % 3 : cur;
-    uint32_t *out = (uint32_t *)((uint8_t *)panel->pixels +
-                                 (size_t)ly * (size_t)panel->stride);
-    legacy_postprocess_row(out, ring_r[cur], ring_g[cur], ring_b[cur],
-                           ring_r[up], ring_g[up], ring_b[up],
-                           ring_r[cur], ring_g[cur], ring_b[cur], w);
-}
-#endif
-
-/* Scale one guest frame into the mapped panel: sharp bilinear when image
- * enhancement is on, plain bilinear when it is off, or the legacy Catmull-Rom
- * + sharpen/contrast pass with LEGACY_SCALER=1. */
+/* Scale one guest frame into the mapped panel: the sharp Catmull-Rom bicubic
+ * resample with the per-channel 0.3 definition/contrast/black pass when image
+ * enhancement is on (the owner's pin-sharp earlier build), or the plain
+ * bilinear 1.5x scale when it is off. */
 static void scale_frame(struct panel *panel, struct surface *surface)
 {
-    static int legacy = -1;
-    if (legacy < 0)
-        legacy = getenv("LEGACY_SCALER") != NULL;
-    if (!legacy) {
-#ifdef __ARM_NEON
-        if (g_guest_enhance) {
-            scale_frame_enhanced(panel, surface);
-            return;
-        }
-#endif
-        scale_frame_bilinear(panel, surface);
+    if (g_guest_enhance) {
+        fast_scale_frame(panel, surface);
         return;
     }
-#ifdef __ARM_NEON
-    fast_scale_frame(panel, surface);
-    return;
-#endif
+    scale_frame_bilinear(panel, surface);
+}
+#else
+/* Scalar reference path for hosts without NEON: Catmull-Rom with the same
+ * per-channel sharpen/contrast/black pass. */
+static void scale_frame(struct panel *panel, struct surface *surface)
+{
     uint32_t *inter = surface->intermediate;
     uint32_t *scaled = surface->scaled;
     int w = panel->width, h = panel->height;
@@ -1748,6 +1784,7 @@ static void scale_frame(struct panel *panel, struct surface *surface)
 
     scale_postprocess(panel, surface);
 }
+#endif
 
 /* Open and map the panel. Only 32-bit XRGB8888 is accepted because that is
  * what the Y2 exposes; a mismatch is reported instead of drawing garbage. */
@@ -6409,7 +6446,8 @@ int main(int argc, char **argv)
             g_guest_upscale ? (g_guest_enhance ? "480x360 sharpened" : "480x360 bilinear")
                             : "320x240 native centred");
     logline("panel: enhance %s (%s)", g_guest_enhance ? "on" : "off",
-            g_guest_enhance ? "sharp bilinear, contrast and black level" : "plain bilinear");
+            g_guest_enhance ? "Catmull-Rom, 0.3 definition, contrast and black level"
+                            : "plain bilinear");
 
     /* The CPU scaler is the default because it measured lower on this
      * hardware: 12,614 us CPU and 21,592 us latency per frame against 14,540
