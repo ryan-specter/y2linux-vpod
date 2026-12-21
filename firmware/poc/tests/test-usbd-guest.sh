@@ -262,7 +262,14 @@ guest_running() {
     [ "$hp" -lt 12 ]
 }
 count=0
+# Record the cable switch each time the session waits: the guest must see the
+# cable go out (0) during Connect now, and the switch must be gone afterwards.
+rm -f "$CABLE_SWITCH"; : > "$tmp/pulse"
+sleep() { cat "$CABLE_SWITCH" >> "$tmp/pulse" 2>/dev/null || :; }
 guest_session ipod || fail "the session returned nonzero across Connect now"
+sleep() { :; }
+grep -qx 0 "$tmp/pulse" || fail "Connect now did not pull the guest's cable (an ejected guest needs a cable edge)"
+[ ! -e "$CABLE_SWITCH" ] || fail "Connect now left the cable switch behind: $(cat "$CABLE_SWITCH")"
 [ ! -s "$tmp/cn_error" ] || fail "the bridge was offered before Connect now: $(cat "$tmp/cn_error")"
 grep -q "computer ejected the disk" "$tmp/log" ||
     fail "the eject before Connect now was not reported"
