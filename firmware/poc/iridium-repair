@@ -65,6 +65,8 @@ usr/bin/iridium-testkeys
 usr/bin/iridium-splash
 usr/bin/iridium-repair
 usr/bin/iridium-games
+usr/share/iridium/games/catalog-clickwheel.tsv
+usr/share/iridium/games/catalog-reprise.tsv
 usr/libexec/reborn-splash
 etc/y2linux/update-channel.json
 usr/share/podium/iridium-release.pub

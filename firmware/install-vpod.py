@@ -109,6 +109,10 @@ BUILT = [
     (POC / "podium-ytauth", "usr/bin/podium-ytauth", 0o755),
     (POC / "podium-games", "usr/bin/podium-games", 0o755),
     (POC / "iridium-games", "usr/bin/iridium-games", 0o755),
+    # The Get Games catalogs: without them the guest's Get Games page reads
+    # "No catalog" (seen on the Y2 2026-12-21, /usr/share/iridium absent).
+    (POC / "games" / "catalog-clickwheel.tsv", "usr/share/iridium/games/catalog-clickwheel.tsv", 0o644),
+    (POC / "games" / "catalog-reprise.tsv", "usr/share/iridium/games/catalog-reprise.tsv", 0o644),
     (POC / "podium-wireless", "usr/bin/podium-wireless", 0o755),
     (POC / "podium-wireless-tap.so", "usr/lib/podium-wireless-tap.so", 0o755),
     (POC / "podium-drive", "usr/bin/podium-drive", 0o755),

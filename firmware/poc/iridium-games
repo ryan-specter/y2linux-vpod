@@ -300,6 +300,8 @@ status() {
 }
 
 update_catalog() {
+    # A player that never got the shipped catalogs has no folder for them.
+    mkdir -p "$GAMES" || fail "cannot create $GAMES"
     for pair in "clickwheel-games/catalog.tsv:$CAT_CLICK" "reprise/catalog.tsv:$CAT_REPRISE"; do
         src=${pair%%:*}
         dst=${pair#*:}
