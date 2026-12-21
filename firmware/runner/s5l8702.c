@@ -4601,26 +4601,29 @@ static uint32_t wheel_click_bit(char ch) {
     }
 }
 
-/* Button-only packet: the position field stays zero. Carrying the live ring
- * scan made Select after a scroll read as wheel movement (the same packet that
- * advanced at boot, with scan 0, scrolled ten rows after a ten-detent burst).
- * The guest parses button edges from this mask and reads a zero position as
- * "the ring did not move". */
+/* Button packet: carry the button edge without inventing a ring movement.
+ * When the ring is touched, keep the touch bit and repeat the last emitted
+ * ring position (wheel_scan), so the guest sees the button change on the
+ * same touch instead of a lift and a fresh touch-down. Without a touch,
+ * repeat the position the guest last read and leave the touch bit clear;
+ * zero (or the live scan) made the stock parser see a jump and scroll the
+ * list on every Select. */
 static uint32_t wheel_btn_pkt_val(void) {
     uint32_t btn5 = (s5l.wheel_btns >> 8) & 0x1fu;
-    /* Repeat the position the guest last read, so a button packet reads as
-     * "the ring did not move". Zero (or the live scan) made the stock parser
-     * see a jump and scroll the list on every Select. */
-    return ((s5l.wheel_read_pos & 0x3ffu) << 16) | (btn5 << 8) | 0x8000001au;
+    uint32_t touch = s5l.wheel_touching ? 0x40000000u : 0u;
+    uint32_t pos = s5l.wheel_touching ? (uint32_t)(s5l.wheel_scan & 0x3ffu)
+                                      : (s5l.wheel_read_pos & 0x3ffu);
+    return (pos << 16) | (btn5 << 8) | touch | 0x8000001au;
 }
 
-/* A button packet is also a lift packet (touch clear), so an unread
- * stationary lift before it carries nothing the button packet does not carry.
- * The stock wheel thread takes one packet per interrupt: a stale lift at the
- * head swallowed the press interrupt, and the press then waited for the next
- * packet (the release) before the guest read it. A single click therefore
- * arrived as two reads 250 ms apart. Measured on the player: press emitted,
- * lift read, release emitted, press read 250 ms later. */
+/* A button packet while the ring is untouched is also a lift packet (touch
+ * clear), so an unread stationary lift before it carries nothing the button
+ * packet does not carry. The stock wheel thread takes one packet per
+ * interrupt: a stale lift at the head swallowed the press interrupt, and the
+ * press then waited for the next packet (the release) before the guest read
+ * it. A single click therefore arrived as two reads 250 ms apart. Measured on
+ * the player: press emitted, lift read, release emitted, press read 250 ms
+ * later. */
 static void wheel_drop_stale_lifts(void) {
     while (s5l.wheel_fhead != s5l.wheel_ftail) {
         uint32_t pkt = s5l.wheel_fifo[s5l.wheel_fhead];
@@ -4632,12 +4635,18 @@ static void wheel_drop_stale_lifts(void) {
 static void wheel_sync_buttons(void) {
     uint32_t merged = s5l.wheel_held | s5l.wheel_clicks;
     if (merged == s5l.wheel_btns) return;
-    if (s5l.wheel_touching) return;   /* deferred to the lift; keeps the detent clean */
+    /* Send button edges immediately, even while the ring is touched. The
+     * button packet keeps the touch state and ring position, so it does not
+     * split a gesture. Deferring until the lift kept a released button down
+     * for as long as the finger stayed on the wheel. */
     if (wheel_unread() >= 15) return; /* the poll retries when there is room */
     uint32_t prev = s5l.wheel_btns;
     uint64_t host_now = wheel_host_us();
     s5l.wheel_btns = merged;
-    wheel_drop_stale_lifts();
+    /* While touched, an earlier lift may still be queued ahead of the new
+     * touch packet; keep it so the guest starts the new touch cleanly. */
+    if (!s5l.wheel_touching)
+        wheel_drop_stale_lifts();
     wheel_emit(wheel_btn_pkt_val());
     /* A hold button must stay down MIN_WHEEL_PRESS_US from the moment the
      * guest actually gets the press, not from when the key arrived while the
@@ -4747,6 +4756,12 @@ static void wheel_touch_at(unsigned pos) {
      * leaving it at 0..119 made a finger at the top read as another zone and
      * reversed the scroll. */
     unsigned raw = (pos % 120u) * 96u / 120u;
+    if (s5l.wheel_touching) {
+        /* A pad movement feeds the guest's own dead zone; no settle owed. */
+        if (raw != (s5l.wheel_scan & 0x3ffu)) s5l.wheel_settle = 0;
+    } else {
+        s5l.wheel_settle = s5l.wheel_cfg_settle;
+    }
     if (wheel_trace_on()) {
         fprintf(stderr, "wheel: touch wire %u raw %u\n", pos % 120u, raw);
         fflush(stderr);   /* the check reads the trace while the runner runs */
@@ -4884,18 +4899,18 @@ void s5l8702_wheel_key(char ch) {
         wheel_wake_standby();
         return;
     }
-    /* A deliberate button press takes priority over a wheel gesture. If the
-     * touch sensor is still latched (or a detent is queued), wheel_sync_buttons
-     * waits for a lift that may never come, which made Select do nothing until
-     * the wheel was touched again. The button packet carries the last ring
-     * position, so dropping the pending detent cannot look like movement. */
+    /* A deliberate button press takes priority over a wheel detent still in
+     * flight, but leaves the ring touch itself alone: the button packet
+     * carries the touched position, so the finger stays down until its own
+     * lift. Dropping the pending detent cannot look like movement. Keep a
+     * settle packet this touch still owes: the guest's dead zone is armed
+     * until that movement arrives, so the next detent must send it first. */
     if ((hbit && !rel) || wheel_click_bit(ch)) {
-        s5l.wheel_quiet_until_us = 0;
-        s5l.wheel_touching = 0;
         s5l.wheel_move = 0;
         s5l.wheel_queue = 0;
     }
     if (ch == 'T') {
+        if (!s5l.wheel_touching) s5l.wheel_settle = s5l.wheel_cfg_settle;
         s5l.wheel_touching = 1;
         s5l.wheel_move = 0;
         s5l.wheel_next_us = now + s5l.wheel_cfg_lift_us;
@@ -4968,7 +4983,7 @@ void s5l8702_wheel_poll(uint64_t now_us) {
     (void)now_us;
     uint64_t host_now = wheel_host_us();
     if (s5l.hold_on) {
-        if (!s5l.wheel_touching && wheel_unread() < 15)
+        if (wheel_unread() < 15)
             wheel_sync_buttons();
         return;
     }
@@ -4982,7 +4997,7 @@ void s5l8702_wheel_poll(uint64_t now_us) {
     }
     /* A button pressed while the FIFO was full waits here, not in a lost
      * packet: the Select press must never be overwritten. */
-    if (!s5l.wheel_touching && wheel_unread() < 15)
+    if (wheel_unread() < 15)
         wheel_sync_buttons();
     /* The wire contract is 4 ms between step packets in real time. The guest
      * clock is neither wall time nor steady (it stops in wfi and runs slower
@@ -5072,8 +5087,7 @@ void s5l8702_wheel_poll(uint64_t now_us) {
              * lift: the guest needs the lift-to-touch gap to end the gesture
              * and start a new one. */
             if (s5l.wheel_queue) s5l.wheel_host_gate_us = host_now + s5l.wheel_cfg_lift_us;
-            /* A button pressed during the gesture rides after its lift, never
-             * between the anchor and the steps. */
+            /* Send any button edge that was waiting for FIFO room now. */
             wheel_sync_buttons();
         }
     }

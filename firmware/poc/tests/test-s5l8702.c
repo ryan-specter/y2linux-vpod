@@ -48,6 +48,15 @@ static uint64_t host_now_us(void) {
     return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
 }
 
+/* Send one pad touch position (0..119 wire scan) as the front end's @xx. */
+static void wheel_pad_at(unsigned pos) {
+    static const char hex[] = "0123456789abcdef";
+    pos %= 120u;
+    s5l8702_wheel_key('@');
+    s5l8702_wheel_key(hex[pos >> 4]);
+    s5l8702_wheel_key(hex[pos & 15u]);
+}
+
 /* The 2.0.5 OS's own wheel path, copied from the shipped body for the scroll
  * checks: the interrupt handler (0x0805f688) re-arms a 6-count dead zone on
  * every packet without the finger and keeps (pos & 0x3ff) | touch otherwise;
@@ -750,15 +759,15 @@ int main(void) {
         s5l8702_mem_read(0x3c200018u, 4, &wpkt);
         assert(((wpkt >> 16) & 0x7fu) == (uint32_t)(16 - i * 8) && (wpkt & 0x40000000u) != 0);
     }
-    /* A Select pressed while the finger rests ends the rest at once: the lift
-     * goes out on the next poll and the press right behind it. */
+    /* A Select pressed while the finger rests keeps the touch down and sends
+     * the press at once: the finger is still on the ring, so the packet keeps
+     * the touch bit and the ring position instead of lifting. */
     s5l8702_wheel_key('\n');
     wheel_wait_us(8500u); g_test_us += 8500ull;
     s5l8702_wheel_poll(g_test_us);
     s5l8702_mem_read(0x3c200018u, 4, &wpkt);
-    assert(((wpkt >> 16) & 0x7fu) == 8u && (wpkt & 0x40000000u) == 0u);
-    s5l8702_mem_read(0x3c200018u, 4, &wpkt);
-    assert(((wpkt >> 8) & 0x1fu) == 0x01u);           /* Select down after the lift */
+    assert(((wpkt >> 8) & 0x1fu) == 0x01u);
+    assert((wpkt & 0x40000000u) != 0u && ((wpkt >> 16) & 0x7fu) == 8u);
     s5l8702_wheel_key(0);
     for (int i = 0; i < 40; i++) {                     /* Select released after its 250 ms pulse */
         struct timespec mono;                          /* the pulse is timed on the host clock, */
@@ -805,12 +814,16 @@ int main(void) {
         wheel_wait_us(10000u);
         s5l8702_wheel_poll(host_now_us());                     /* press is queued now */
         int saw_press = 0, saw_release = 0;
+        uint32_t release_pkt = 0;
         for (int i = 0; i < 40 && !(saw_press && saw_release); i++) {
             while (s5l8702_irq_pending()) {
                 s5l8702_mem_read(0x3c200018u, 4, &wpkt);
                 uint32_t btn = (wpkt >> 8) & 0x1fu;
                 if (btn == 0x10u) saw_press = 1;
-                else if (!btn && (wpkt & 0x40000000u) == 0u && saw_press) saw_release = 1;
+                else if (!btn && saw_press && !saw_release) {
+                    saw_release = 1;
+                    release_pkt = wpkt;
+                }
             }
             if (saw_press && !saw_release) {
                 wheel_wait_us(70000u);
@@ -821,6 +834,144 @@ int main(void) {
             }
         }
         assert(saw_press == 1 && saw_release == 1);
+        /* The finger never left, so the release keeps the touch bit. */
+        assert((release_pkt & 0x40000000u) != 0u);
+        while (s5l8702_irq_pending()) s5l8702_mem_read(0x3c200018u, 4, &wpkt);
+    }
+
+    /* A physical button pressed and released while a finger rests on the pad
+     * must reach the guest at once. Before this, wheel_sync_buttons deferred
+     * every change while touched, so a released Menu/Right stayed down until
+     * the finger lifted: Menu went back a second time in Cover Flow and
+     * fast-forward kept running after Right was released. The button packet
+     * keeps the touch bit and repeats the last ring position, so it is not a
+     * spurious lift or touch-down either. */
+    {
+        const uint32_t W = 0x3c200018u;
+        s5l8702_wheel_key('&');                       /* clear any earlier touch */
+        while (s5l8702_irq_pending()) s5l8702_mem_read(W, 4, &wpkt);
+
+        /* Finger rests at pad position 10 -> guest raw 8. */
+        wheel_pad_at(10);
+        assert(s5l8702_irq_pending());
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert((wpkt & 0x40000000u) != 0u && ((wpkt >> 16) & 0x7fu) == 8u);
+
+        /* Menu pressed and held while the pad keeps reporting the finger. */
+        s5l8702_wheel_key('M');
+        assert(s5l8702_irq_pending());
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0x10u);       /* Menu down */
+        assert((wpkt & 0x40000000u) != 0u && ((wpkt >> 16) & 0x7fu) == 8u);
+        for (int i = 0; i < 3; i++) {                 /* stationary pad frames */
+            wheel_pad_at(10);
+            assert(s5l8702_irq_pending());
+            s5l8702_mem_read(W, 4, &wpkt);
+            assert(((wpkt >> 8) & 0x1fu) == 0x10u);
+            assert((wpkt & 0x40000000u) != 0u && ((wpkt >> 16) & 0x7fu) == 8u);
+        }
+        wheel_wait_us(70000u); g_test_us += 70000ull;
+        s5l8702_wheel_key('m');
+        assert(s5l8702_irq_pending());                /* release is not deferred */
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0u);          /* Menu released now */
+        assert((wpkt & 0x40000000u) != 0u && ((wpkt >> 16) & 0x7fu) == 8u);
+        assert(s5l8702_irq_pending() == 0);           /* no duplicate edge/lift */
+
+        /* The later lift is quiet: no second button edge. */
+        s5l8702_wheel_key('&');
+        assert(s5l8702_irq_pending());
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert((wpkt & 0x40000000u) == 0u && ((wpkt >> 8) & 0x1fu) == 0u);
+        assert(s5l8702_irq_pending() == 0);
+
+        /* Right (fast-forward): press, pad frames, release before lift. */
+        wheel_pad_at(10);
+        assert(s5l8702_irq_pending());
+        s5l8702_mem_read(W, 4, &wpkt);
+        s5l8702_wheel_key('F');
+        assert(s5l8702_irq_pending());
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0x02u);       /* Right down */
+        assert((wpkt & 0x40000000u) != 0u && ((wpkt >> 16) & 0x7fu) == 8u);
+        wheel_pad_at(30);                             /* moved 8 -> 24, unread */
+        wheel_wait_us(70000u); g_test_us += 70000ull;
+        s5l8702_wheel_key('f');
+        assert(s5l8702_irq_pending());                /* normal speed at once */
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0x02u && (wpkt & 0x40000000u) != 0u);
+        assert(((wpkt >> 16) & 0x7fu) == 24u);        /* the queued pad frame */
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0u);          /* Right released */
+        assert((wpkt & 0x40000000u) != 0u);           /* finger still down */
+        assert(((wpkt >> 16) & 0x7fu) == 24u);        /* same ring position */
+        assert(s5l8702_irq_pending() == 0);
+        s5l8702_wheel_key('&');
+        while (s5l8702_irq_pending()) s5l8702_mem_read(W, 4, &wpkt);
+        assert(s5l8702_irq_pending() == 0);
+
+        /* A quick Menu tap (< 60 ms) while the pad is held waits for the
+         * guard, then releases while the finger is still down. */
+        wheel_pad_at(10);
+        s5l8702_mem_read(W, 4, &wpkt);
+        s5l8702_wheel_key('M');
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0x10u);
+        wheel_wait_us(10000u); g_test_us += 10000ull;
+        s5l8702_wheel_key('m');
+        s5l8702_wheel_poll(host_now_us());
+        assert(s5l8702_irq_pending() == 0);           /* still inside the guard */
+        wheel_pad_at(10);
+        s5l8702_mem_read(W, 4, &wpkt);                /* held pad frame */
+        assert(((wpkt >> 8) & 0x1fu) == 0x10u);
+        wheel_wait_us(60000u); g_test_us += 60000ull;
+        s5l8702_wheel_poll(host_now_us());
+        assert(s5l8702_irq_pending());
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0u && (wpkt & 0x40000000u) != 0u);
+        assert(s5l8702_irq_pending() == 0);
+        s5l8702_wheel_key('&');
+        while (s5l8702_irq_pending()) s5l8702_mem_read(W, 4, &wpkt);
+
+        /* Select click pulse ends while the pad touch is still held. */
+        wheel_pad_at(10);
+        s5l8702_mem_read(W, 4, &wpkt);
+        s5l8702_wheel_key('\n');
+        assert(s5l8702_irq_pending());
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0x01u && (wpkt & 0x40000000u) != 0u);
+        s5l8702_wheel_key(0);
+        assert(s5l8702_irq_pending() == 0);
+        wheel_wait_us(270000u); g_test_us += 270000ull;
+        s5l8702_wheel_poll(host_now_us());
+        assert(s5l8702_irq_pending());
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0u && (wpkt & 0x40000000u) != 0u);
+        assert(((wpkt >> 16) & 0x7fu) == 8u);
+        assert(s5l8702_irq_pending() == 0);
+        s5l8702_wheel_key('&');
+        while (s5l8702_irq_pending()) s5l8702_mem_read(W, 4, &wpkt);
+        assert(s5l8702_irq_pending() == 0);
+
+        /* An unread lift before a new touch must stay in order when a button
+         * edge arrives; dropping it would merge the two touches. */
+        wheel_pad_at(10);
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert((wpkt & 0x40000000u) != 0u);
+        s5l8702_wheel_key('&');                      /* lift stays unread */
+        wheel_pad_at(20);
+        s5l8702_wheel_key('M');                      /* button edge behind them */
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert((wpkt & 0x40000000u) == 0u && ((wpkt >> 8) & 0x1fu) == 0u);
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert((wpkt & 0x40000000u) != 0u && ((wpkt >> 16) & 0x7fu) == 16u);
+        s5l8702_mem_read(W, 4, &wpkt);
+        assert(((wpkt >> 8) & 0x1fu) == 0x10u && (wpkt & 0x40000000u) != 0u);
+        wheel_wait_us(70000u); g_test_us += 70000ull;
+        s5l8702_wheel_key('m');
+        s5l8702_wheel_key('&');
+        while (s5l8702_irq_pending()) s5l8702_mem_read(W, 4, &wpkt);
+        assert(s5l8702_irq_pending() == 0);
     }
 
     /* The Keep screen on (USB) nudge is 'e' then 'q': one packet of one click
@@ -889,6 +1040,50 @@ int main(void) {
         fprintf(stderr, "s5l8702: 4 keys at once: OS counts %d in %d events, largest %d\n",
                 w.total, w.events, w.biggest);
         assert(!(w.prev & 0x40000000u) && w.total == 32 && w.biggest <= 8);
+    }
+    /* Select pressed while a finger rests on the ring keeps the touch (and
+     * the button packet carries its position). The next detent must still
+     * fill the guest's 6-count dead zone once before its own 8 counts, or the
+     * OS eats half the detent and the list does not move one row. */
+    {
+        s5l8702_wheel_key('&');
+        while (s5l8702_irq_pending()) {
+            uint32_t junk;
+            s5l8702_mem_read(0x3c200018u, 4, &junk);
+        }
+        setenv("WHEEL_UNITS", "8", 1);
+        setenv("WHEEL_PACKET", "2", 1);
+        setenv("WHEEL_SETTLE", "4", 1);
+        setenv("WHEEL_STEP_US", "8500", 1);
+        setenv("WHEEL_ANCHOR_US", "0", 1);
+        s5l8702_wheel_config();
+        struct os_wheel w = { 0, 6, 0, 0, 0, 0 };
+        wheel_pad_at(10);                       /* finger down at raw 8 */
+        os_wheel_take(&w);
+        assert((w.prev & 0x40000000u) != 0u);
+        s5l8702_wheel_key('\n');                /* Select press */
+        os_wheel_take(&w);
+        s5l8702_wheel_key(0);
+        for (int i = 0; i < 30; i++) {          /* release after the 250 ms pulse */
+            wheel_wait_us(10000u); g_test_us += 10000ull;
+            s5l8702_wheel_poll(host_now_us());
+            os_wheel_take(&w);
+        }
+        assert((w.prev & 0x40000000u) != 0u);   /* touch did not lift */
+        s5l8702_wheel_key('e');                 /* one detent, same touch */
+        for (int i = 0; i < 20; i++) {
+            wheel_wait_us(8500u); g_test_us += 8500ull;
+            s5l8702_wheel_poll(host_now_us());
+            os_wheel_take(&w);
+        }
+        fprintf(stderr, "s5l8702: Select then detent in one touch: OS counts %d in %d events\n",
+                w.total, w.events);
+        assert(w.total == 8 && w.biggest <= 2); /* one row: 8 counted units */
+        s5l8702_wheel_key('&');
+        while (s5l8702_irq_pending()) {
+            uint32_t junk;
+            s5l8702_mem_read(0x3c200018u, 4, &junk);
+        }
     }
     setenv("WHEEL_PACKET", "8", 1);
     setenv("WHEEL_SETTLE", "0", 1);
