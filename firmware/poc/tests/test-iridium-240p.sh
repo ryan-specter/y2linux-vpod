@@ -36,29 +36,50 @@ static void dump(struct panel *p, const char *dir, const char *name)
     fclose(f);
 }
 
-/* The art tile is composited through its alpha mask: the source's stray
- * white pixels under alpha 0 (top corners) and grey pixels under alpha 0
- * (left edge, row 78) must leave the sky unchanged, while opaque tile
- * pixels change it. */
-static int check_tile_alpha(void)
+/* The art tile is composited through its alpha mask on the production
+ * two-pane layout (320x240, pane x=213..319, y=20..239): alpha 0 pixels
+ * (stray white at tile (1,1)/(76,1) and grey at left edge row 78) leave the
+ * sky unchanged, opaque pixels cover it, and partial alpha blends in both
+ * the Light and Dark themes. */
+static int pane_check(int dark)
 {
-    static uint32_t sky[160 * 220], tile[160 * 220];
+    static uint32_t sky[320 * 240], tile[320 * 240];
+    const int x0 = 213, y0 = 20, pw = 107, ph = 220;
     memset(sky, 0, sizeof sky);
     memset(tile, 0, sizeof tile);
-    ir_osos_pane(sky, 160, 220, 0, 0, 160, 220, IR_ICON_NONE, 0);
-    ir_osos_pane(tile, 160, 220, 0, 0, 160, 220, IR_ICON_RADIO, 0);
-    int ix0 = (160 - IR_OSOS_ICON_W) / 2, iy0 = 220 / 5;
-    if (iy0 + IR_OSOS_ICON_H > 220 - 46)
-        iy0 = 220 - 46 - IR_OSOS_ICON_H;
-    if (iy0 < 8)
-        iy0 = 8;
+    ir_osos_pane(sky, 320, 240, x0, y0, pw, ph, IR_ICON_NONE, dark);
+    ir_osos_pane(tile, 320, 240, x0, y0, pw, ph, IR_ICON_RADIO, dark);
+    int ix0 = x0 + (pw - IR_OSOS_ICON_W) / 2, iy0 = y0 + ph / 5;
+    if (iy0 + IR_OSOS_ICON_H > y0 + ph - 46)
+        iy0 = y0 + ph - 46 - IR_OSOS_ICON_H;
+    if (iy0 < y0 + 8)
+        iy0 = y0 + 8;
     static const int zero[][2] = {{1, 1}, {76, 1}, {0, 78}, {1, 78}, {2, 78}};
     for (unsigned k = 0; k < sizeof zero / sizeof zero[0]; k++) {
         int x = ix0 + zero[k][0], y = iy0 + zero[k][1];
-        if (sky[y * 160 + x] != tile[y * 160 + x])
+        if (sky[y * 320 + x] != tile[y * 320 + x])
             return 0;
     }
-    return sky[(iy0 + 15) * 160 + ix0 + 10] != tile[(iy0 + 15) * 160 + ix0 + 10];
+    if (sky[(iy0 + 15) * 320 + ix0 + 10] == tile[(iy0 + 15) * 320 + ix0 + 10])
+        return 0;
+    /* Tile (3,0) has alpha 21: straight alpha blend of its RGB over the sky. */
+    int i = 3;
+    uint32_t rgb = ir_osos_rgb565(IR_OSOS_PANEL[i]);
+    if (dark) {
+        unsigned r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
+        rgb = ((r * 45 / 100) << 16) | ((g * 45 / 100) << 8) | (b * 45 / 100);
+    }
+    uint32_t s = sky[iy0 * 320 + ix0 + 3], got = tile[iy0 * 320 + ix0 + 3], want = 0;
+    for (int sh = 0; sh <= 16; sh += 8) {
+        unsigned da = (s >> sh) & 255, sb = (rgb >> sh) & 255;
+        want |= ((da * (255 - IR_OSOS_PANEL_A[i]) + sb * IR_OSOS_PANEL_A[i] + 127) / 255) << sh;
+    }
+    return got == want && got != s;
+}
+
+static int check_tile_alpha(void)
+{
+    return pane_check(0) && pane_check(1);
 }
 
 /* The selector's chevron: 9 rows, two pixels wide, one pixel right each row.
@@ -322,7 +343,7 @@ PY
 # Row chevrons are the selector's clean glyph: 9 rows, 2 px wide, one pixel
 # right per row (rendered 1.5x -> about 9 px wide). A two-pixel step renders
 # about 15 px wide and reads as a stippled diagonal.
-python3 -          "$tmp/quick/000.ppm" "$tmp/conduit/conduit-home.ppm" <<'PY' || fail "row chevron is not the clean selector glyph"
+python3 - "$tmp/quick/000.ppm" "$tmp/conduit/conduit-home.ppm" <<'PY' || fail "row chevron is not the clean selector glyph"
 import sys
 def chevron(path, x0, y0, x1, y1):
     raw = open(path, 'rb').read().split(b'\n', 1)[1]
