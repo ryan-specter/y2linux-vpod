@@ -1514,7 +1514,7 @@ static void menu_build(struct menu *m, int id, int mac)
         if (access("/usr/bin/iridium-library", X_OK) == 0)
             menu_add(m, "Rebuild music library", "iTunesDB", ROW_TOOL, TOOL_LIBRARY);
         if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/bin/mkfs.fat", X_OK) == 0)
-            menu_add(m, "Erase for Windows", "FAT32", ROW_TOOL, TOOL_FORMAT_WIN);
+            menu_add(m, "Erase for Windows/Linux", "FAT32", ROW_TOOL, TOOL_FORMAT_WIN);
         /* The Mac volume is made on the player, so a Mac is not needed to set
          * the card up; the row appears only when the formatter is installed. */
         if (access("/usr/bin/iridium-format-vpod", X_OK) == 0 && access("/usr/sbin/mkfs.hfsplus", X_OK) == 0)
@@ -3511,17 +3511,17 @@ static void rb_usb_page(struct panel *p, struct inputs *in)
  * Apple's hosts treat the formatted volume as an uninitialized disk. */
 static void format_win_page(struct panel *p, struct inputs *in)
 {
-    message_render(p, "Format drive for Windows",
+    message_render(p, "Format drive for Windows/Linux",
                    "Erase all music and data on the vPod drive and format as FAT32? "
                    "Internal Y2Linux storage stays untouched. Center: erase & format. Menu: cancel.");
     if (page_wait(in) != KEY_ENTER)
         return;
-    message_render(p, "Format drive for Windows", "Formatting vPod partition as FAT32...");
+    message_render(p, "Format drive for Windows/Linux", "Formatting vPod partition as FAT32...");
     char out[512] = "";
     int rc = run_capture("/usr/bin/iridium-format-vpod --yes 2>&1", out, sizeof(out));
     if (rc == 0)
         profile_forget_guest();
-    message_render(p, "Format drive for Windows",
+    message_render(p, "Format drive for Windows/Linux",
                    rc == 0 ? "vPod drive is ready as a FAT32 iPod (IPOD)." : (out[0] ? last_line(out) : "Format failed."));
     page_wait(in);
 }
@@ -3823,6 +3823,34 @@ static void keep_awake_toggle(struct panel *p, struct inputs *in)
     page_wait(in);
 }
 
+/* Ask which computer the vPod drive is for: Mac uses HFS+, Windows and
+ * Linux use FAT32. Returns 1 with fmt set to "mac", "windows" or "linux",
+ * 0 on Back/stop. */
+static int ask_host_fmt(struct panel *p, struct inputs *in, char *fmt, size_t cap)
+{
+    struct menu m;
+    m.n = 0;
+    m.title = "Which computer?";
+    menu_add(&m, "Mac", "HFS+", ROW_TOOL, 0);
+    menu_add(&m, "Windows", "FAT32", ROW_TOOL, 1);
+    menu_add(&m, "Linux", "FAT32", ROW_TOOL, 2);
+    int sel = 0;
+    for (;;) {
+        menu_render(p, &m, sel, -1, 0);
+        int key = key_press(in, 1000);
+        if (key < 0 || key == KEY_BACK)
+            return 0;
+        if (key == KEY_UP || key == KEY_PAGEUP)
+            sel = menu_step(&m, sel, -1);
+        else if (key == KEY_DOWN || key == KEY_PAGEDOWN)
+            sel = menu_step(&m, sel, 1);
+        else if (key == KEY_ENTER)
+            break;
+    }
+    snprintf(fmt, cap, "%s", sel == 0 ? "mac" : (sel == 1 ? "windows" : "linux"));
+    return 1;
+}
+
 /* Settings > Storage: how the microSD card is shared between Y2Linux (its
  * files, Reborn's music, the desktop's apps) and the vPod drive. Two bars
  * show each side's size and use; the wheel moves the vPod share in 5% steps;
@@ -3845,6 +3873,9 @@ static void storage_page(struct panel *p, struct inputs *in)
     }
     if ((!strncmp(info, "single ", 7) || !strncmp(info, "unpartitioned ", 14)) &&
         sscanf(strchr(info, ' ') + 1, "%ld", &card_mb) == 1 && card_mb > 0) {
+        char host[16] = "windows";
+        if (!ask_host_fmt(p, in, host, sizeof host))
+            return;
         int want = 80;
         for (;;) {
             char line[96];
@@ -3874,13 +3905,14 @@ static void storage_page(struct panel *p, struct inputs *in)
         }
         char text[512], cmd[64];
         snprintf(text, sizeof(text),
-                 "Format the microSD card only (internal storage is untouched): %.1f GB for Y2Linux apps/docs "
+                 "Format the microSD card only (internal storage is untouched) for %s: %.1f GB for Y2Linux apps/docs "
                  "and %.1f GB for vPod/Music. Center: restart & prepare card. Menu: cancel.",
+                 !strcmp(host, "mac") ? "Mac (HFS+)" : (!strcmp(host, "windows") ? "Windows (FAT32)" : "Linux (FAT32)"),
                  (card_mb - card_mb * want / 100) / 1024.0, (card_mb * want / 100) / 1024.0);
         message_render(p, "Prepare microSD?", text);
         if (page_wait(in) != KEY_ENTER) return;
         int fd = open(SPLIT_REQUEST, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-        int n = snprintf(cmd, sizeof(cmd), "stage %d\n", want);
+        int n = snprintf(cmd, sizeof(cmd), "stage %d %s\n", want, host);
         if (fd < 0 || write(fd, cmd, (size_t)n) != n) {
             if (fd >= 0) close(fd);
             message_render(p, "Storage", "Could not save card request.");
@@ -3888,6 +3920,7 @@ static void storage_page(struct panel *p, struct inputs *in)
             return;
         }
         fsync(fd); close(fd);
+        logline("conduit: storage stage %d%% for %s requested; restarting", want, host);
         message_render(p, "Storage", "Restarting to stage microSD card...");
         sync();
         if (system("/sbin/reboot") != 0) logline("conduit: reboot failed");

@@ -201,8 +201,9 @@ be32_at() {
 # to callers that mount or check the volume.
 hfs_volume_bytes() {
     _hv_dev=$1 _hv_base=$2
-    _hv_hdr=$(dd if="$_hv_dev" bs=1 skip=$((_hv_base + 1024 + 40)) count=8 2>/dev/null |
-        od -An -tx1 | tr -d ' \n')
+    _hv_sec=$(( _hv_base / 512 + 2 ))   # the volume header sits 1 KiB into the volume
+    _hv_hdr=$(dd if="$_hv_dev" bs=512 skip="$_hv_sec" count=1 2>/dev/null |
+        od -An -tx1 -j 40 -N 8 | tr -d ' \n')
     [ "${#_hv_hdr}" = 16 ] || return 1
     case "$_hv_hdr" in *[!0-9a-f]*) return 1 ;; esac
     _hv_bs=$(printf '%s' "$_hv_hdr" | cut -c1-8)
@@ -223,8 +224,12 @@ hfs_volume_bytes() {
 # The byte offset of the data volume inside a whole iPod disk. A Mac may
 # leave the disk in an Apple Partition Map, a GPT, or an MBR whose data
 # partition is HFS+ (0xAF); Windows leaves an MBR with FAT32 (0x0B/0x0C).
-# Look for HFS+ first, then FAT32, so a firmware or free partition is never
-# mistaken for the music volume. Returns 1 when no data partition is found.
+# The signature at each candidate start decides the file system, not only
+# the partition type: a host reformat in place (Disk Utility, Windows Disk
+# Management, GParted) can leave a stale type byte, and that must not hide
+# the new volume. HFS+ is preferred over FAT32 so a firmware or free
+# partition is never mistaken for the music volume. Returns 1 when no data
+# partition is found.
 partition_base() {
     _pb_dev=$1
     [ -b "$_pb_dev" ] || [ -f "$_pb_dev" ] || return 1
@@ -234,6 +239,7 @@ partition_base() {
     _pb_sig=$(od -An -tx1 -j 510 -N 2 "$_pb_tmp" 2>/dev/null | tr -d ' \n')
     _pb_hfs=
     _pb_fat=
+    _pb_other=
     # A GPT has a protective MBR entry (0xEE); follow the header instead of
     # treating the protective entry as the data. The header is at LBA 1 and
     # its entries normally start at LBA 2.
@@ -251,8 +257,10 @@ partition_base() {
                 _pb_type=$(od -An -tx1 -j 0 -N 16 "$_pb_e" 2>/dev/null | tr -d ' \n')
                 _pb_start=$(le64_at "$_pb_e" 32)
                 case "$_pb_type" in
-                005346480000aa11aa1100306543ecac) _pb_hfs=$((_pb_start * 512)) ;;
-                ebd0a0a2b9e5443387c068b6b72699c7) [ -n "$_pb_fat" ] || _pb_fat=$((_pb_start * 512)) ;;
+                005346480000aa11aa1100306543ecac) _pb_hfs="$_pb_hfs $((_pb_start * 512))" ;;
+                ebd0a0a2b9e5443387c068b6b72699c7) _pb_fat="$_pb_fat $((_pb_start * 512))" ;;
+                00000000000000000000000000000000) ;;
+                *) [ "$_pb_start" -gt 0 ] && _pb_other="$_pb_other $((_pb_start * 512))" ;;
                 esac
                 rm -f "$_pb_e"
                 _pb_i=$((_pb_i + 1))
@@ -276,7 +284,9 @@ partition_base() {
                 _pb_type=$(dd if="$_pb_e" bs=1 skip=48 count=32 2>/dev/null | tr -d '\000\n\r')
                 _pb_start=$(be32_at "$_pb_e" 8)
                 case "$_pb_type" in
-                Apple_HFS|Apple_HFSX) _pb_hfs=$((_pb_start * _pb_bs)) ;;
+                Apple_HFS|Apple_HFSX) _pb_hfs="$_pb_hfs $((_pb_start * _pb_bs))" ;;
+                Apple_partition_map|Apple_MDFW|Apple_Free|'') ;;
+                *) [ "$_pb_start" -gt 0 ] && _pb_other="$_pb_other $((_pb_start * _pb_bs))" ;;
                 esac
                 rm -f "$_pb_e"
                 _pb_i=$((_pb_i + 1))
@@ -291,22 +301,28 @@ partition_base() {
             _pb_type=$(od -An -tu1 -j $((446 + _pb_i * 16 + 4)) -N 1 "$_pb_tmp" 2>/dev/null | tr -d ' ')
             _pb_start=$(le32_at "$_pb_tmp" $((446 + _pb_i * 16 + 8)))
             case "$_pb_type" in
-            175) _pb_hfs=$((_pb_start * 512)) ;;
-            11|12) [ -n "$_pb_fat" ] || _pb_fat=$((_pb_start * 512)) ;;
+            175) _pb_hfs="$_pb_hfs $((_pb_start * 512))" ;;
+            11|12|6|14) _pb_fat="$_pb_fat $((_pb_start * 512))" ;;
+            0|238|'') ;;
+            *) [ "$_pb_start" -gt 0 ] && _pb_other="$_pb_other $((_pb_start * 512))" ;;
             esac
             _pb_i=$((_pb_i + 1))
         done
     fi
     rm -f "$_pb_tmp"
     trap - EXIT HUP INT TERM
-    if [ -n "$_pb_hfs" ] && has_hfs_at "$_pb_dev" "$_pb_hfs"; then
-        echo "$_pb_hfs"
-        return 0
-    fi
-    if [ -n "$_pb_fat" ] && has_fat_at "$_pb_dev" "$_pb_fat"; then
-        echo "$_pb_fat"
-        return 0
-    fi
+    for _pb_off in $_pb_hfs $_pb_fat $_pb_other; do
+        if has_hfs_at "$_pb_dev" "$_pb_off"; then
+            echo "$_pb_off"
+            return 0
+        fi
+    done
+    for _pb_off in $_pb_fat $_pb_hfs $_pb_other; do
+        if has_fat_at "$_pb_dev" "$_pb_off"; then
+            echo "$_pb_off"
+            return 0
+        fi
+    done
     return 1
 }
 
@@ -334,6 +350,38 @@ volume_type() {
     else
         return 1
     fi
+}
+
+# Print "BASE SIZE SECTOR" for the drive's data volume: the bare volume the
+# guest's own USB asks a computer to mount. The Linux disk export uses it so
+# Alternative mode gives the host the same FAT32 or HFS+ volume as Default
+# mode, not the whole disk with its partition table and firmware partition.
+# The logical sector size is 4096 bytes, matching the guest's USB LUN.
+export_spec() {
+    _es_dev=${1:-$(drive_path)} || die "no drive"
+    [ -b "$_es_dev" ] || [ -f "$_es_dev" ] || die "no drive at $_es_dev"
+    _es_base=$(volume_base "$_es_dev") || die "no data volume in $_es_dev"
+    _es_total=$(size_bytes "$_es_dev")
+    if has_hfs_at "$_es_dev" "$_es_base"; then
+        _es_size=$(hfs_volume_bytes "$_es_dev" "$_es_base") || die "could not read the HFS+ volume size"
+    else
+        _es_tmp=$(mktemp) || die "no temporary file"
+        dd if="$_es_dev" of="$_es_tmp" bs=512 skip=$((_es_base / 512)) count=1 2>/dev/null ||
+            { rm -f "$_es_tmp"; die "cannot read the volume boot sector"; }
+        _es_bps=$(le16_at "$_es_tmp" 11)
+        _es_total32=$(le32_at "$_es_tmp" 32)
+        _es_total16=$(le16_at "$_es_tmp" 19)
+        rm -f "$_es_tmp"
+        [ "${_es_total32:-0}" -gt 0 ] || _es_total32=${_es_total16:-0}
+        case "$_es_bps" in 512|4096) ;; *) die "unexpected FAT sector size ${_es_bps:-unknown}";; esac
+        _es_size=$((_es_total32 * _es_bps))
+        [ "$_es_size" -gt 0 ] || die "the FAT volume has no size"
+    fi
+    [ $((_es_base % 4096)) -eq 0 ] || die "the volume base is not 4 KiB aligned"
+    _es_size=$(( (_es_size / 4096) * 4096 ))
+    [ "$_es_size" -gt 0 ] || die "the volume is empty"
+    [ $((_es_base + _es_size)) -le "$_es_total" ] || die "the volume runs past the drive"
+    echo "$_es_base $_es_size 4096"
 }
 
 # The drive's path: the card's vPod partition when the card is laid out that
@@ -631,6 +679,18 @@ host_format_repair() {
     # the firmware and the volume so the host's map cannot place media there.
     [ $((FW_LBA + _hfr_secs)) -lt "$_hfr_base_secs" ] ||
         die "the HFS+ volume starts at sector $_hfr_base_secs; the firmware needs sectors $FW_LBA-$((FW_LBA + _hfr_secs)) before it"
+    # The card's own vPod disk is an MBR (firmware entry type 0 at sector 63,
+    # the data volume at 16 MiB). The host only ever sees the data volume, so
+    # that entry and the firmware bytes are untouched; only an Apple Partition
+    # Map (a Mac-created whole disk) needs the firmware entry added.
+    if [ "$(dd if="$_hfr_dev" bs=1 count=2 2>/dev/null)" != ER ]; then
+        _hfr_type=$(od -An -tu1 -j $((446 + 4)) -N 1 "$_hfr_dev" 2>/dev/null | tr -d ' ')
+        _hfr_start=$(le32_at "$_hfr_dev" $((446 + 8)))
+        [ "$_hfr_type" = 0 ] && [ "$_hfr_start" = "$FW_LBA" ] ||
+            die "the host left a non-Apple map with no firmware entry at sector $FW_LBA"
+        echo "podium-drive: host format accepted; MBR firmware entry and bytes untouched"
+        return 0
+    fi
     apm_prepare "$_hfr_dev" "$_hfr_fw" || die "the host left an APM with no firmware room"
     [ "${_ap_fw_count:-0}" -ge "$_hfr_secs" ] ||
         die "the firmware partition has ${_ap_fw_count:-0} sectors; the image needs $_hfr_secs"
@@ -992,6 +1052,9 @@ umount)
     ;;
 path)
     drive_path || die "no drive"
+    ;;
+export-spec)
+    export_spec "${2:-}"
     ;;
 prepare-apm)
     apm_prepare "${2:-}" "${3:-}"

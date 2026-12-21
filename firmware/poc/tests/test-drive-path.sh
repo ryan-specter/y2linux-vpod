@@ -447,4 +447,57 @@ PY
 [ "$("$tool" path)" = "$gpt" ] || fail "path did not report the GPT drive"
 [ "$("$tool" fs)" = "hfsplus 4096" ] || fail "fs did not report GPT HFS+"
 
+# The filesystem signature, not only the partition type, decides what volume
+# the drive carries: a host reformat in place (Disk Utility, Windows Disk
+# Management, GParted) can leave the old type byte behind. export-spec names
+# the bare data volume and its 4 KiB logical blocks for the USB export.
+stale="$card/.vpod/iPod.img"
+rm -f "$stale"
+python3 - "$stale" <<'PY'
+import sys
+path = sys.argv[1]
+base = 32768 * 512
+with open(path, "wb") as f:
+    f.truncate(base + 8 * 1024 * 1024)
+    mbr = bytearray(512)
+    mbr[446 + 4] = 0x0B
+    mbr[446 + 8:446 + 12] = (32768).to_bytes(4, "little")
+    mbr[446 + 12:446 + 16] = (16384).to_bytes(4, "little")
+    mbr[510:512] = b"\x55\xaa"
+    f.seek(0); f.write(mbr)
+    f.seek(base + 1024)
+    f.write(b"H+")
+    import struct
+    f.seek(base + 1024 + 40)
+    f.write(struct.pack(">II", 4096, 2048))
+PY
+[ "$("$tool" fs)" = "hfsplus 16777216" ] || fail "a stale MBR type hid the HFS+ volume"
+[ "$("$tool" export-spec)" = "16777216 8388608 4096" ] \
+    || fail "export-spec did not name the HFS+ data volume: $("$tool" export-spec)"
+# And a FAT32 volume behind a stale HFS+ type byte is still found.
+rm -f "$stale"
+python3 - "$stale" <<'PY'
+import sys
+path = sys.argv[1]
+base = 32768 * 512
+with open(path, "wb") as f:
+    f.truncate(base + 8 * 1024 * 1024)
+    mbr = bytearray(512)
+    mbr[446 + 4] = 0xAF
+    mbr[446 + 8:446 + 12] = (32768).to_bytes(4, "little")
+    mbr[446 + 12:446 + 16] = (16384).to_bytes(4, "little")
+    mbr[510:512] = b"\x55\xaa"
+    f.seek(0); f.write(mbr)
+    boot = bytearray(512)
+    boot[11:13] = (4096).to_bytes(2, "little")
+    boot[32:36] = (2048).to_bytes(4, "little")
+    boot[52:55] = b"FAT"
+    boot[82:87] = b"FAT32"
+    boot[510:512] = b"\x55\xaa"
+    f.seek(base); f.write(boot)
+PY
+[ "$("$tool" fs)" = "vfat 16777216" ] || fail "a stale MBR type hid the FAT32 volume"
+[ "$("$tool" export-spec)" = "16777216 8388608 4096" ] \
+    || fail "export-spec did not name the FAT32 data volume: $("$tool" export-spec)"
+
 echo "test-drive-path: ok"

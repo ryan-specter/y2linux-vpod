@@ -74,6 +74,7 @@ FFS_FUNC=$GADGET/functions/ffs.ipod
 FFS_MNT=${PODIUM_FFS_MNT:-/dev/ffs-ipod}
 MSC_BIN=${PODIUM_MSC_BIN:-/usr/bin/podium-msc}
 MSC_STATE=${PODIUM_MSC_STATE:-/run/podium-msc}
+DRIVE_BIN=${PODIUM_DRIVE_BIN:-/usr/bin/podium-drive}
 CHECKPOINT_FILE=${PODIUM_CHECKPOINT_FILE:-/data/podium/checkpoint.xml}
 GUEST_IDENTITY_FILE=${PODIUM_GUEST_IDENTITY_FILE:-/data/podium/guest/identity}
 if [ -n "${PODIUM_SD_DEV:-}" ]; then
@@ -521,6 +522,33 @@ mode() {
     esac
 }
 
+# The userspace LUN spec for IMAGE. For the vPod drive (or any whole iPod disk)
+# podium-drive's export-spec names the data volume inside it; exporting that
+# range with 4096-byte logical blocks makes Alternative mode show the host
+# the same FAT32 or HFS+ volume Default mode (the guest's own USB) shows,
+# instead of the whole disk with its partition table and firmware partition.
+msc_lun_spec() {
+    _ml_img=$1 _ml_mode=$2 _ml_ro=$3
+    if [ "$_ml_mode" = ipod ]; then
+        _ml_tail="$_ml_ro:ipod"
+    else
+        _ml_tail="$_ml_ro:disk:label=vPod Media"
+    fi
+    if [ -n "$_ml_img" ] && [ -x "$DRIVE_BIN" ]; then
+        _ml_spec=$("$DRIVE_BIN" export-spec "$_ml_img" 2>/dev/null) || _ml_spec=
+        if [ -n "$_ml_spec" ]; then
+            # shellcheck disable=SC2086
+            set -- $_ml_spec
+            if [ "$#" = 3 ]; then
+                printf '%s:offset=%s:size=%s:sector=%s%s\n' \
+                    "$_ml_img" "$1" "$2" "$3" "$_ml_tail"
+                return 0
+            fi
+        fi
+    fi
+    printf '%s%s\n' "${_ml_img:-none}" "$_ml_tail"
+}
+
 # Add the mass-storage function for $1 (and optional dual LUN mode $2) to the configuration.
 attach() {
     img=$1
@@ -536,12 +564,12 @@ attach() {
         [ "${PODIUM_USB_RO:-0}" = 1 ] && ro_tag=:ro
         if [ "$mode" = ipod ]; then
             if [ -n "$img" ]; then
-                start_msc --lun "$img$ro_tag:ipod" || return 1
+                start_msc --lun "$(msc_lun_spec "$img" ipod "$ro_tag")" || return 1
             else
                 start_msc --lun "none$ro_tag:ipod" || return 1
             fi
         else
-            lun0=${img:-none}$ro_tag:disk:label="vPod Media"
+            lun0=$(msc_lun_spec "$img" disk "$ro_tag")
             if [ -n "$img" ] && prepare_sd_lun1; then
                 start_msc --lun "$lun0" --lun "$SD_DEV$ro_tag:disk:label=Y2Linux" || return 1
             else
@@ -1064,8 +1092,8 @@ image_volume_format() {
     [ -n "$img" ] || return 0
     # The player's own drive is already identified by podium-drive, which
     # knows the partition offset; do not guess it from the boot sector.
-    if [ "$img" = "$(/usr/bin/podium-drive path 2>/dev/null)" ]; then
-        t=$(/usr/bin/podium-drive fs 2>/dev/null | awk '{print $1}')
+    if [ "$img" = "$("$DRIVE_BIN" path 2>/dev/null)" ]; then
+        t=$("$DRIVE_BIN" fs 2>/dev/null | awk '{print $1}')
         case "$t" in
         vfat|msdos|fat) echo "FAT32"; return 0 ;;
         hfs|hfsplus) echo "HFS+"; return 0 ;;

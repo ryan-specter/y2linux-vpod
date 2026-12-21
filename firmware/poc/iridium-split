@@ -44,6 +44,7 @@ fi
 FATMOVE=${IRIDIUM_FATMOVE:-/usr/bin/iridium-fatmove}
 STATE=${IRIDIUM_SPLIT_STATE:-/data/podium/split}
 MKFS=${IRIDIUM_MKFS_FAT:-/usr/bin/mkfs.fat}
+MKFS_HFS=${IRIDIUM_MKFS_HFS:-/usr/sbin/mkfs.hfsplus}
 MKEXFAT=${IRIDIUM_MKFS_EXFAT:-/usr/sbin/mkfs.exfat}
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 # The two tools the volume's first files come from; the overrides let the
@@ -252,6 +253,7 @@ factory)
     fi
     # The undo record describes a split that no longer exists.
     rm -rf "$STATE"
+    rm -f /data/podium/vpod-host 2>/dev/null || :
     sync
     say "erased the card: one exFAT partition of $((size / 2048)) MB"
     ;;
@@ -279,6 +281,12 @@ stage)
     refuse_internal
     [ -x "$MKFS" ] || die "mkfs.fat is missing ($MKFS)"
     pct=${2:-80}
+    fmt=${3:-windows}
+    case "$fmt" in
+    mac|windows|linux) ;;
+    *) die "unknown computer format: $fmt (expected mac, windows or linux)" ;;
+    esac
+    [ "$fmt" = mac ] && { [ -x "$MKFS_HFS" ] || die "mkfs.hfsplus is missing ($MKFS_HFS)"; }
     not_mounted
     L_START=$ALIGN
     END=$(( ($(card_sectors) / ALIGN) * ALIGN ))
@@ -313,32 +321,69 @@ stage)
         rm -f "$tmp1"
     fi
 
-    # 2. Initialize Partition 2 (vPod MBR + optional firmware + FAT32 IPOD volume).
+    # 2. Initialize Partition 2 (vPod MBR + optional firmware + IPOD volume).
+    # The format the owner chose on the setup page: Mac -> HFS+ (partition
+    # type 0xAF), Windows/Linux -> FAT32 (type 0x0B).
     vp_vol=$((v_sz - HEAD))
     vp_hdr="/tmp/iridium-vphdr.$$.tmp"
     vp_fat="/tmp/iridium-vpfat.$$.tmp"
     rm -f "$vp_hdr" "$vp_fat"
     truncate -s $((v_sz * 512)) "$vp_hdr" || die "truncate p2 mbr failed"
-    printf 'label: dos\nstart=63, size=%d, type=0\nstart=%d, size=%d, type=b\n' \
-        $((HEAD - 63)) "$HEAD" "$vp_vol" | sfdisk -q "$vp_hdr" || { rm -f "$vp_hdr"; die "sfdisk p2 failed"; }
+    p2_type=b
+    [ "$fmt" = mac ] && p2_type=af
+    printf 'label: dos\nstart=63, size=%d, type=0\nstart=%d, size=%d, type=%s\n' \
+        $((HEAD - 63)) "$HEAD" "$vp_vol" "$p2_type" | sfdisk -q "$vp_hdr" || { rm -f "$vp_hdr"; die "sfdisk p2 failed"; }
     if [ -s /data/podium/guest/firmware.bin ]; then
         dd if=/data/podium/guest/firmware.bin of="$vp_hdr" bs=512 seek=63 conv=notrunc 2>/dev/null || :
     fi
     dd if="$vp_hdr" of="$CARD" bs=512 count="$HEAD" seek="$nb" conv=notrunc,fsync 2>/dev/null || { rm -f "$vp_hdr"; die "write p2 mbr failed"; }
     rm -f "$vp_hdr"
+    if [ -b "$CARD" ]; then
+        waited=0
+        while [ ! -b "${CARD}p2" ] && [ "$waited" -lt 20 ]; do
+            sleep 0.1
+            waited=$((waited + 1))
+        done
+    fi
 
-    truncate -s $((vp_vol * 512)) "$vp_fat" || die "truncate p2 fat failed"
-    "$MKFS" -F 32 -S "$VPOD_FAT_BYTES" -h $((HEAD * 512 / VPOD_FAT_BYTES)) -n IPOD "$vp_fat" >/dev/null || { rm -f "$vp_fat"; die "mkfs.fat p2 failed"; }
-    # The iPod Classic OS accepts the volume only with "FAT" at boot-sector
-    # offset 0x34 (FAT32 reserved; ignored by computers): see podium-drive's
-    # mark_volume. Written into the boot sector and its backup (sector 6,
-    # one VPOD_FAT_BYTES sector each).
-    printf FAT | dd of="$vp_fat" bs=1 seek=52 conv=notrunc 2>/dev/null
-    printf FAT | dd of="$vp_fat" bs=1 seek=$((6 * VPOD_FAT_BYTES + 52)) conv=notrunc 2>/dev/null
-    bpb2() { od -An -tu"$2" -j "$1" -N "$2" "$vp_fat" | tr -d ' \n'; }
-    m2=$(( $(bpb2 14 2) + $(bpb2 16 1) * $(bpb2 36 4) + $(bpb2 13 1) ))
-    dd if="$vp_fat" of="$CARD" bs=512 count=$((m2 * VPOD_FAT_BYTES / 512)) seek=$((nb + HEAD)) conv=notrunc,fsync 2>/dev/null || { rm -f "$vp_fat"; die "write p2 fat failed"; }
-    rm -f "$vp_fat"
+    if [ "$fmt" = mac ]; then
+        # Make the HFS+ volume in place on a loop device at its offset (only
+        # metadata is written). A test image without loop support gets the
+        # sparse scratch copy, as on the host slice tests.
+        if [ -b "$CARD" ] && [ -b "${CARD}p2" ] && [ -e /dev/loop-control ] &&
+           [ "$(id -u)" = 0 ] && [ -z "${IRIDIUM_SPLIT_SLICE_TEST:-}" ]; then
+            hloop=$(losetup -f) || die "no free loop device"
+            trap 'losetup -d "$hloop" 2>/dev/null || :' EXIT
+            losetup -o $((HEAD * 512)) "$hloop" "${CARD}p2" || die "losetup failed"
+            "$MKFS_HFS" -v IPOD "$hloop" >/dev/null || die "mkfs.hfsplus failed"
+            losetup -d "$hloop"
+            trap - EXIT
+        else
+            vp_hfs="/tmp/iridium-vphfs.$$.tmp"
+            rm -f "$vp_hfs"
+            truncate -s $((vp_vol * 512)) "$vp_hfs" || die "truncate p2 hfs failed"
+            "$MKFS_HFS" -v IPOD "$vp_hfs" >/dev/null || { rm -f "$vp_hfs"; die "mkfs.hfsplus failed"; }
+            dd if="$vp_hfs" of="$CARD" bs=1M seek=$(((nb + HEAD) / 2048)) conv=sparse,notrunc,fsync 2>/dev/null ||
+                { rm -f "$vp_hfs"; die "write p2 hfs failed"; }
+            rm -f "$vp_hfs"
+        fi
+    else
+        truncate -s $((vp_vol * 512)) "$vp_fat" || die "truncate p2 fat failed"
+        "$MKFS" -F 32 -S "$VPOD_FAT_BYTES" -h $((HEAD * 512 / VPOD_FAT_BYTES)) -n IPOD "$vp_fat" >/dev/null || { rm -f "$vp_fat"; die "mkfs.fat p2 failed"; }
+        # The iPod Classic OS accepts the volume only with "FAT" at boot-sector
+        # offset 0x34 (FAT32 reserved; ignored by computers): see podium-drive's
+        # mark_volume. Written into the boot sector and its backup (sector 6,
+        # one VPOD_FAT_BYTES sector each).
+        printf FAT | dd of="$vp_fat" bs=1 seek=52 conv=notrunc 2>/dev/null
+        printf FAT | dd of="$vp_fat" bs=1 seek=$((6 * VPOD_FAT_BYTES + 52)) conv=notrunc 2>/dev/null
+        bpb2() { od -An -tu"$2" -j "$1" -N "$2" "$vp_fat" | tr -d ' \n'; }
+        m2=$(( $(bpb2 14 2) + $(bpb2 16 1) * $(bpb2 36 4) + $(bpb2 13 1) ))
+        dd if="$vp_fat" of="$CARD" bs=512 count=$((m2 * VPOD_FAT_BYTES / 512)) seek=$((nb + HEAD)) conv=notrunc,fsync 2>/dev/null || { rm -f "$vp_fat"; die "write p2 fat failed"; }
+        rm -f "$vp_fat"
+    fi
+    if [ -d /data/podium ] && [ -w /data/podium ]; then
+        printf '%s\n' "$fmt" > /data/podium/vpod-host 2>/dev/null || :
+    fi
 
     # The kernel can publish the new partition node a moment after the table
     # is written; a stage that formatted the card must not then claim the
@@ -352,7 +397,11 @@ stage)
     init_failed=0
     umount_failed=0
     stage_why=
-    if [ -b "${CARD}p2" ] && [ -x "$VPOD" ]; then
+    if [ "$fmt" = mac ]; then
+        # The Mac creates iPod_Control, SysInfo and iTunesDB on its first
+        # connection; this kernel's HFS+ writer would corrupt a fresh catalog.
+        :
+    elif [ -b "${CARD}p2" ] && [ -x "$VPOD" ]; then
         _mnt=/tmp/iridium-stage-mnt.$$
         mkdir -p "$_mnt"
         if IRIDIUM_VPOD_DEV="${CARD}p2" "$VPOD" mount "$_mnt" rw 0 0; then
@@ -404,7 +453,7 @@ stage)
             init_failed=1
         fi
         rmdir "$_mnt" 2>/dev/null || :
-    elif [ -b "$CARD" ]; then
+    elif [ "$fmt" != mac ] && [ -b "$CARD" ]; then
         if [ -x "$VPOD" ]; then
             say "the vPod partition did not appear; reinsert the card or rerun the setup"
             stage_why="the vPod partition did not appear"
