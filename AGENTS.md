@@ -256,8 +256,12 @@ session never stalls on a login prompt.
   diagnostics only, and council/mailbox delivery must not depend on it. The
   direction is recorded in `docs/REMOTE-LAB.md`.
 - `Reality Check*` and `*.credentials.md` are git-ignored. The Reality Check
-  notes are a 1.3 MB working document with credentials in it; it has never been
-  committed (0 commits, absent from `origin/main`), and it must stay that way.
+  notes are a 1.3 MB working document with credentials in it. Its name ends in a
+  space, and commit e405be1 (2026-12-05) added it anyway, so it reached the
+  public `origin/main`; it was untracked again on 2026-12-21. Never `git add`
+  it: an ignore rule does not stop a forced or whole-tree add. Check with
+  `git ls-files | grep -i reality` (empty) before any commit that adds many
+  files.
 
 ### Skills and prompt protocol (every agent, every prompt)
 
