@@ -2040,8 +2040,9 @@ static int key_press(struct inputs *in, int timeout_ms)
 }
 
 /* Show the SSH login in a message page; rotate makes a new password first.
- * The tool's lines are joined for the wrapper, and the panel's font is
- * upper-case, which is why the default password is upper-case too. */
+ * The tool prints one item per line (user, password, each address, then why
+ * SSH cannot be reached, if it cannot), and the page keeps those lines: run
+ * together, the password was hard to pick out of the paragraph. */
 static void ssh_page(struct panel *p, struct inputs *in, int rotate)
 {
     char text[640] = {0};
@@ -2060,9 +2061,6 @@ static void ssh_page(struct panel *p, struct inputs *in, int rotate)
         if (text[0] == 0)
             snprintf(text, sizeof(text),
                      "The SSH tool did not answer. See /data/podium/logs/ssh.log.");
-        for (char *c = text; *c; c++)
-            if (*c == '\n')
-                *c = ' ';
     }
     message_render(p, rotate ? "New SSH password" : "SSH access", text);
     for (;;) {

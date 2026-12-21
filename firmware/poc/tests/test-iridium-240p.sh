@@ -69,6 +69,12 @@ int main(int argc, char **argv)
         "Mac or Windows/Linux format, how much space the vPod gets, then a restart "
         "to prepare the card and Wi-Fi setup.", hints, 2);
     dump(&p, dir, "conduit-onboarding");
+    /* The SSH login page in the tool's own format (one item per line), with a
+     * made-up password. */
+    message_render(&p, "SSH access",
+        "User: root\nPassword: SAMPLE7PASS\nWi-Fi: 192.168.1.197\nUSB: 10.42.0.1\n"
+        "Off while the iPod runs: Settings > Wi-Fi SSH in iPod.\n");
+    dump(&p, dir, "conduit-ssh");
     progress_render(&p, "Preparing card", "Formatting the card...", 45, 0);
     dump(&p, dir, "conduit-progress");
     setenv("IRIDIUM_UPSCALE", "0", 1);
