@@ -399,11 +399,12 @@ stage)
     init_failed=0
     umount_failed=0
     stage_why=
-    if [ "$fmt" = mac ]; then
-        # The Mac creates iPod_Control, SysInfo and iTunesDB on its first
-        # connection; this kernel's HFS+ writer would corrupt a fresh catalog.
-        :
-    elif [ -b "${CARD}p2" ] && [ -x "$VPOD" ]; then
+    # Both formats get iPod_Control, SysInfo and an empty iTunesDB here, so a
+    # host sees an iPod rather than a blank disk. An HFS+ volume is written by
+    # the kernel's hfsplus driver: on the Y2 (6.18) the whole tree written into
+    # a fresh mkfs.hfsplus catalog passed fsck.hfsplus -f -n and macOS fsck_hfs,
+    # and macOS mounted and read it (2026-12-21).
+    if [ -b "${CARD}p2" ] && [ -x "$VPOD" ]; then
         _mnt=/tmp/iridium-stage-mnt.$$
         mkdir -p "$_mnt"
         if IRIDIUM_VPOD_DEV="${CARD}p2" "$VPOD" mount "$_mnt" rw 0 0; then
@@ -455,7 +456,7 @@ stage)
             init_failed=1
         fi
         rmdir "$_mnt" 2>/dev/null || :
-    elif [ "$fmt" != mac ] && [ -b "$CARD" ]; then
+    elif [ -b "$CARD" ]; then
         if [ -x "$VPOD" ]; then
             say "the vPod partition did not appear; reinsert the card or rerun the setup"
             stage_why="the vPod partition did not appear"
