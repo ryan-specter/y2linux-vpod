@@ -301,6 +301,18 @@ static __attribute__((unused)) int ir_osos_pill_in(int c, int r, int w, int h)
     return 1;
 }
 
+/* iPod Classic row chevron at 240p: a 5 px tall chevron pointing right. */
+static __attribute__((unused)) void ir_osos_chevron(uint32_t *px, int w, int h, int x, int cy,
+                                                     uint32_t rgb)
+{
+    for (int i = 0; i <= 4; i++) {
+        ir_osos_put(px, w, h, x + i * 2, cy - 4 + i, rgb);
+        ir_osos_put(px, w, h, x + i * 2 + 1, cy - 4 + i, rgb);
+        ir_osos_put(px, w, h, x + i * 2, cy + 4 - i, rgb);
+        ir_osos_put(px, w, h, x + i * 2 + 1, cy + 4 - i, rgb);
+    }
+}
+
 /* OSOS-style glossy toggle switch at 240p: grey bevel pill (or blue when on)
  * with a dark outline so it stays visible on the blue selection row, and a
  * white knob on the right when on. */

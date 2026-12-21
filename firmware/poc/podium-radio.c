@@ -780,6 +780,12 @@ static int choose_pane(const char *title, const struct item *items, int n, int *
                 int w = text_width(&UI_SMALL, items[i].note);
                 text_f(&UI_SMALL, right - w, y + 18, items[i].note, sel ? C_ONSEL : C_ACCENT, w + 1);
                 right -= w + 10;
+            } else if (items[i].selectable && strcmp(items[i].label, "Done") != 0 &&
+                       strcmp(items[i].label, "Set up later") != 0 &&
+                       strcmp(items[i].label, "Search again") != 0) {
+                ir_osos_chevron(panel.back, panel.width, panel.height, right - 10,
+                                y + ROW_H / 2, sel ? C_ONSEL : C_DIM);
+                right -= 18;
             }
             uint32_t ink = sel ? C_ONSEL : items[i].selectable ? C_TEXT : C_DIM;
             if (items[i].selectable)

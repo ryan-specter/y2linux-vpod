@@ -1647,7 +1647,7 @@ static const struct help_line HELP[] = {
     { "In a system, press Menu and Select for", HELP_ALWAYS },
     { "the Quick Menu. Then choose Advanced >", HELP_ALWAYS },
     { "Shut down iPod.", HELP_ALWAYS },
-    { "Reborn is the Y2's own music player.", HELP_REBORN },
+    { "Y2 Linux is the Y2's own music player.", HELP_REBORN },
     { "Desktop: Leave desktop, or hold Menu", HELP_DESKTOP },
     { "and Play together for 2 s.", HELP_DESKTOP },
     { "#Desktop", HELP_DESKTOP },
@@ -3519,7 +3519,7 @@ static void about_page(struct panel *p, struct inputs *in)
              "retailos-y1 by spirk0 (GPL-2.0); RepriseOS by lgreitis and contributors "
              "(GPL-3.0); Rockbox by its contributors (GPL-2.0+). Licences and credits: "
              "/usr/share/podium/licenses. Addresses: %s. Systems: %d%s.",
-             kernel, xp_reborn ? ", includes Reborn" : "",
+             kernel, xp_reborn ? ", includes Y2 Linux" : "",
              ip[0] ? ip : "none", N_SYSTEMS, desktop);
     message_render(p, "About this player", text);
     page_wait(in);

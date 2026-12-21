@@ -660,6 +660,10 @@ static int choose(const char *title, const struct item *items, int n, int *selec
                 int w = text_width(&UI_SMALL, items[i].note);
                 text_f(&UI_SMALL, right - w, y + 18, items[i].note, sel ? C_ONSEL : C_ACCENT, w + 1);
                 right -= w + 10;
+            } else if (items[i].selectable && strcmp(items[i].label, "Done") != 0) {
+                ir_osos_chevron(panel.back, panel.width, panel.height, right - 10,
+                                y + ROW_H / 2, sel ? C_ONSEL : C_DIM);
+                right -= 18;
             }
             uint32_t ink = sel ? C_ONSEL : items[i].selectable ? C_TEXT : C_DIM;
             if (items[i].selectable)
@@ -813,7 +817,7 @@ static void track_list_page(const char *heading, char *raw)
             continue;
         if (rc == 0 && strstr(out, "ok\t")) {
             message("Added to library",
-                    "Ready to play in iPod software, Rockbox, Reborn, and Desktop.", 2500);
+                    "Ready to play in iPod software, Rockbox, and Desktop.", 2500);
         } else {
             const char *why = ctl_error(out);
             message("Download failed", why ? why : "Could not download this song.", 5000);

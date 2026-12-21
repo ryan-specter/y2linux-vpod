@@ -989,18 +989,8 @@ static void panel_present_surface(struct panel *panel, struct surface *surface)
  * panel, with black borders. No interpolation and no scaler work. */
 static void present_native_240p(struct panel *panel, struct surface *surface)
 {
-    int x0 = (panel->width - SOURCE_WIDTH) / 2;
-    int y0 = (panel->height - SOURCE_HEIGHT) / 2;
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    int copy_w = panel->width < SOURCE_WIDTH ? panel->width : SOURCE_WIDTH;
-    int copy_h = panel->height < SOURCE_HEIGHT ? panel->height : SOURCE_HEIGHT;
-    memset(panel->pixels, 0, (size_t)panel->stride * (size_t)panel->height);
-    for (int y = 0; y < copy_h; y++) {
-        uint32_t *dst = (uint32_t *)((uint8_t *)panel->pixels +
-                                     (size_t)(y0 + y) * (size_t)panel->stride) + x0;
-        memcpy(dst, surface->source + y * SOURCE_WIDTH, (size_t)copy_w * 4u);
-    }
+    struct ir_scale_out o = { panel->pixels, panel->width, panel->height, panel->stride };
+    ir_present_native_240p(&o, surface->source);
     panel_present(panel);
 }
 
@@ -1266,7 +1256,7 @@ static void presenter_stop(void)
     g_pres.active = 0;
 }
 
-/* ---- Native 480x360 Iridium UI splash renderer ---- */
+/* ---- Native 320x240 Iridium UI splash renderer ---- */
 
 #define UI_W       320
 #define UI_H       240
@@ -1282,7 +1272,7 @@ static struct surface ui_surface;
 /* The package's own splash, as the builder wrote it: 480x360 little-endian
  * BGRA, the panel's byte order. Kept file-scope because it is read once and
  * is too large for the stack. */
-static unsigned char ui_splash[UI_W * UI_H * 4];
+static unsigned char ui_splash[480 * 360 * 4];
 
 /* Draw the package's splash behind the loading screen when it has one.
  * Reads /data/podium/splash.fb once (docs/EXPERIENCES.md): a firmware-only
@@ -1430,28 +1420,12 @@ static int ui_text(const struct ui_font *f, int x, int y, const char *text,
     return x;
 }
 
-/* Draw the 26x13 px battery icon matching the Iridium home title bar. */
-static void ui_battery(int x, int y, int pct, char state, uint32_t ink)
-{
-    const int w = 26, h = 13;
-    ui_fill(x, y, w, 1, ink);
-    ui_fill(x, y + h - 1, w, 1, ink);
-    ui_fill(x, y, 1, h, ink);
-    ui_fill(x + w - 1, y, 1, h, ink);
-    ui_fill(x + w, y + 4, 2, h - 8, ink);
-    if (pct < 0)
-        return;
-    int fill = (w - 4) * (pct > 100 ? 100 : pct) / 100;
-    uint32_t colour = (pct <= 15 && state != 'c' && state != 'r') ? 0xD93A2Bu
-                      : (state == 'c') ? 0x2E9D4Bu : ink;
-    ui_fill(x + 2, y + 2, fill, h - 4, colour);
-}
-
 /* Present the 320x240 Iridium screen through the guest's own presenter path:
  * panel_present_surface() honours the same upscale toggle, enhance setting,
  * Catmull-Rom/0.3 sharpening and contrast as guest frames. */
 static void panel_present_ui(struct panel *panel)
 {
+    ir_prepare_surface(&ui_surface);
     panel_present_surface(panel, &ui_surface);
 }
 
@@ -1474,7 +1448,7 @@ static void splash_copy(char *dst, size_t size, const char *src)
     snprintf(dst, size, "%s", src ? src : "");
 }
 
-/* Render a native 480x360 status screen matching Iridium's Light / Dark
+/* Render a native 320x240 status screen matching Iridium's Light / Dark
  * menu palette, Source Sans 3 typography, title bar, and footer strip. */
 static void splash_render_ex(struct panel *panel, const char *heading,
                              const char *subtitle, const char *footer,

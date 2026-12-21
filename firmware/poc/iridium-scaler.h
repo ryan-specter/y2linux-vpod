@@ -65,6 +65,7 @@ struct surface {
     uint32_t scaled[480 * 360];
     struct ctap x_ctaps[480];
     struct ctap y_ctaps[360];
+    int taps_ready;
 };
 
 /* Minimal panel view the scaler writes to. */
@@ -144,6 +145,18 @@ static void build_cubic_taps(struct ctap *taps, int destination, int source)
             taps[i].w[k] = wi[k];
         }
     }
+}
+
+/* Build the 480x360 Catmull-Rom taps once per surface. Every presentation
+ * path calls this before scaling so a surface can never reach the NEON or
+ * scalar scaler with zeroed tables. */
+static void ir_prepare_surface(struct surface *surface)
+{
+    if (surface->taps_ready)
+        return;
+    build_cubic_taps(surface->x_ctaps, 480, SOURCE_WIDTH);
+    build_cubic_taps(surface->y_ctaps, 360, SOURCE_HEIGHT);
+    surface->taps_ready = 1;
 }
 
 #ifdef __ARM_NEON
@@ -758,6 +771,7 @@ static void *scale_worker(void *arg)
 static __attribute__((noinline)) void ir_fast_scale_frame(struct ir_scale_out *panel, struct surface *surface)
 {
     int h = panel->height;
+    ir_prepare_surface(surface);
     if (!g_xblk_ready)
         build_scale_tables(surface->x_ctaps, surface->y_ctaps);
     if (h < 8) {
@@ -869,7 +883,7 @@ static void bilinear_horizontal_row(const uint32_t *srow, uint32_t *drow)
     }
 }
 
-static __attribute__((unused)) void scale_frame_bilinear(struct ir_scale_out *panel, struct surface *surface)
+static void scale_frame_bilinear(struct ir_scale_out *panel, struct surface *surface)
 {
     uint32_t *inter = surface->intermediate;
     const uint32_t *src = surface->source;
@@ -923,14 +937,14 @@ static __attribute__((unused)) void scale_frame_bilinear(struct ir_scale_out *pa
  * the vPod guest and every Iridium screen. */
 static void ir_scale_frame(struct ir_scale_out *panel, struct surface *surface, int enhance)
 {
-#ifdef __ARM_NEON
-    if (enhance) {
-        ir_fast_scale_frame(panel, surface);
+    ir_prepare_surface(surface);
+    if (!enhance) {
+        scale_frame_bilinear(panel, surface);
         return;
     }
-    scale_frame_bilinear(panel, surface);
+#ifdef __ARM_NEON
+    ir_fast_scale_frame(panel, surface);
 #else
-    (void)enhance;
     uint32_t *inter = surface->intermediate;
     uint32_t *scaled = surface->scaled;
     int w = panel->width, h = panel->height;
@@ -1060,14 +1074,9 @@ static int ir_present_240p(struct ir_scale_out *out, const uint32_t *src,
         ir_present_native_240p(out, src);
         return 0;
     }
-    static int taps_ready;
     if (surface->source != src)
         memcpy(surface->source, src, sizeof(surface->source));
-    if (!taps_ready) {
-        build_cubic_taps(surface->x_ctaps, 480, SOURCE_WIDTH);
-        build_cubic_taps(surface->y_ctaps, 360, SOURCE_HEIGHT);
-        taps_ready = 1;
-    }
+    ir_prepare_surface(surface);
     ir_scale_frame(out, surface, enhance);
     return 1;
 }

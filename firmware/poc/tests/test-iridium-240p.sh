@@ -166,7 +166,7 @@ esac
 STUB
 chmod 755 "$tmp/ytctl"
 mkdir -p "$tmp/youtube"
-IRIDIUM_YT_TEST="$tmp/youtube" IRIDIUM_YT_KEYS="dspb" \
+IRIDIUM_YT_TEST="$tmp/youtube" IRIDIUM_YT_KEYS="dspppb" \
 IRIDIUM_YT_CTL="$tmp/ytctl" IRIDIUM_STATE_DIR="$tmp/state" \
 IRIDIUM_UPSCALE=1 IRIDIUM_ENHANCE=1 IRIDIUM_THEME=light \
     "$tmp/iridium-youtube" >/dev/null 2>&1 || fail "iridium-youtube render failed"
@@ -191,8 +191,20 @@ done
 [ -s "$tmp/wifi/000.ppm" ] || fail "no Wi-Fi frame"
 [ -s "$tmp/bluetooth/001.ppm" ] || fail "no Bluetooth list frame"
 [ -s "$tmp/youtube/000.ppm" ] || fail "no YouTube Music home frame"
-[ -s "$tmp/youtube/001.ppm" ] || fail "no character-row frame"
-[ -s "$tmp/youtube/002.ppm" ] || fail "no second character-set frame"
+for i in 001 002 003 004; do
+    [ -s "$tmp/youtube/$i.ppm" ] || fail "no character-set frame $i"
+done
+# Every character set (abc, ABC, 123, symbols) must redraw differently.
+python3 - "$tmp/youtube/001.ppm" "$tmp/youtube/002.ppm" \
+         "$tmp/youtube/003.ppm" "$tmp/youtube/004.ppm" <<'PY' || fail "character sets do not differ"
+import sys
+seen = set()
+for path in sys.argv[1:]:
+    raw = open(path, 'rb').read()
+    if raw in seen:
+        sys.exit('duplicate character-set frame: ' + path)
+    seen.add(raw)
+PY
 
 # 240p native (upscale off) must keep a 320x240 centre and black borders.
 python3 - "$tmp/conduit/conduit-home-upscale-off.ppm" <<'PY' || fail "upscale-off frame is not native 320x240 centred"

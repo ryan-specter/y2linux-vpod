@@ -44,6 +44,7 @@
 
 #include "iridium-splash-art.h"
 #include "iridium-boot-render.h"
+#include "iridium-scaler.h"
 
 #define DEFAULT_SPLASH_DIR   "/run/reborn-splash"
 #define BOOT_META_PATH       "/sys/firmware/y2_boot/metadata"
@@ -470,16 +471,16 @@ static void fill_rect(SplashCtx *ctx, int x, int y, int w, int h, uint32_t rgb)
     }
 }
 
-/* Decode one RLE-packed RGB888 image (count, r, g, b tuples) onto the centered
- * 480x360 artwork canvas inside ctx->pixels. */
-static void draw_rle_image(SplashCtx *ctx, const ir_image *img, int ox, int oy)
+/* Decode one RLE-packed failure label onto the 320x240 boot canvas. The RLE
+ * artwork coordinates are authored for 480x360, so positions and pixels map
+ * by 2/3 to the 240p buffer before the shared presenter scales it. */
+static void draw_rle_image_240p(uint32_t *dst, const ir_image *img)
 {
-    if (!ctx->pixels || !img || img->length == 0) return;
+    if (!dst || !img || img->length == 0) return;
     const unsigned char *p = ir_art_rle + img->offset;
     const unsigned char *end = p + img->length;
-    int stride = (int)(ctx->pitch / 4u);
-    int dst_x0 = ox + (int)img->x;
-    int dst_y0 = oy + (int)img->y;
+    int dst_x0 = (int)img->x * 2 / 3;
+    int dst_y0 = (int)img->y * 2 / 3;
     int total = (int)img->w * (int)img->h;
     int pos = 0;
 
@@ -490,34 +491,39 @@ static void draw_rle_image(SplashCtx *ctx, const ir_image *img, int ox, int oy)
         while (cnt-- && pos < total) {
             int lx = pos % (int)img->w;
             int ly = pos / (int)img->w;
-            int dx = dst_x0 + lx;
-            int dy = dst_y0 + ly;
-            if (dx >= 0 && dx < (int)ctx->width && dy >= 0 && dy < (int)ctx->height)
-                ctx->pixels[dy * stride + dx] = col;
+            int dx = dst_x0 + lx * 2 / 3;
+            int dy = dst_y0 + ly * 2 / 3;
+            if (dx >= 0 && dx < IR_BOOT_SRC_W && dy >= 0 && dy < IR_BOOT_SRC_H)
+                dst[dy * IR_BOOT_SRC_W + dx] = col;
             pos++;
         }
     }
 }
 
-/* Render the Apple-logo boot screen and, on failure, the two status lines.
- * Performs the initial CRTC modeset if needed. */
+/* Render the Apple-logo boot screen at 320x240 and present it through the
+ * same scaler, sharpening, contrast and upscale setting as every Iridium
+ * screen and guest frame. Performs the initial CRTC modeset if needed. */
+static struct surface splash_surface;
+static uint32_t splash_src[IR_BOOT_SRC_W * IR_BOOT_SRC_H];
+
 static void render_frame(SplashCtx *ctx)
 {
     if (!ctx->pixels) return;
-    int ox = ((int)ctx->width - 480) / 2;
-    int oy = ((int)ctx->height - 360) / 2;
-
-    fill_rect(ctx, 0, 0, (int)ctx->width, (int)ctx->height, IR_BG);
-    ir_boot_render(ctx->pixels, (int)ctx->width, (int)ctx->height,
-                   (int)(ctx->pitch / 4u), ox, oy);
+    ir_boot_render_240p(splash_src, IR_BOOT_SRC_W, IR_BOOT_SRC_H, IR_BOOT_SRC_W);
 
     if (ctx->failed) {
         for (size_t i = 0; i < IR_FAILURE_LABEL_COUNT; i++) {
             unsigned idx = ir_failure_labels[i];
             if (idx < sizeof(ir_images) / sizeof(ir_images[0]))
-                draw_rle_image(ctx, &ir_images[idx], ox, oy);
+                draw_rle_image_240p(splash_src, &ir_images[idx]);
         }
     }
+    struct ir_scale_out out = {
+        ctx->pixels, (int)ctx->width, (int)ctx->height, (int)ctx->pitch
+    };
+    int upscale = ir_upscale_setting();
+    int enhance = ir_enhance_setting();
+    ir_present_240p(&out, splash_src, &splash_surface, upscale, enhance);
 
     if (!ctx->test_mode && ctx->drm_fd >= 0 && !ctx->crtc_set) {
         /* Blank panel power briefly around initial SETCRTC + vblank sync so the
