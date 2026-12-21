@@ -66,6 +66,7 @@ void frameout_event(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "fd_cloexec.h"
 #ifdef __ARM_NEON
 #include <arm_neon.h>
 #endif
@@ -1934,7 +1935,7 @@ static void host_clock_save_rtc(void) {
         setsid();
         pid_t q = fork();
         if (q == 0) {
-            close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);   /* see host_time_sync_request */
+            cloexec_from(3);   /* see host_time_sync_request */
             execl("/sbin/hwclock", "hwclock", "-w", "-u", (char *)NULL);
             execl("/usr/sbin/hwclock", "hwclock", "-w", "-u", (char *)NULL);
             _exit(0);
@@ -1964,7 +1965,7 @@ static void host_time_sync_request(void) {
              * runner exits: on 2026-12-21 an ntpd started this way kept a
              * bound raw gadget and blocked the guest's USB for over an hour.
              * Mark everything above stderr close-on-exec in each child. */
-            close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);
+            cloexec_from(3);
             execl("/usr/bin/iridium-time-sync", "iridium-time-sync", (char *)NULL);
             execl("/bin/sh", "sh", "/usr/bin/iridium-time-sync", (char *)NULL);
             _exit(0);
@@ -8053,7 +8054,7 @@ static int run_radio_ctl(const char *env, const char *fallback, char *const argv
         return -1;
     }
     if (pid == 0) {
-        close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);   /* see host_time_sync_request */
+        cloexec_from(3);   /* see host_time_sync_request */
         setpgid(0, 0);
         close(fds[0]);
         dup2(fds[1], 1);
@@ -8167,7 +8168,7 @@ static int yt_download_async(const char *req, uint32_t reply_ptr, uint32_t reply
             pid_t worker = fork();
             if (worker != 0) _exit(0);       /* the runner reaps this first child */
             setsid();
-            close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);   /* see host_time_sync_request */
+            cloexec_from(3);   /* see host_time_sync_request */
             fd = open("/dev/null", O_RDWR);
             if (fd >= 0) {
                 dup2(fd, 0); dup2(fd, 1); dup2(fd, 2);

@@ -64,6 +64,26 @@ int usb_role_host_from_type(const char *type)
     return strcmp(buf, "SDP") == 0 || strcmp(buf, "CDP") == 0;
 }
 
+/* Whether a test has unplugged the cable without a hand on it:
+ * PODIUM_USB_CABLE=0, or "0" in /run/podium/usb-cable-sim (the run-time
+ * switch usb_bridge_cable() also honours). Returns 1 only for an explicit
+ * "cable out"; a missing file or "1" leaves the real supply to decide. */
+static int usb_cable_simulated_out(void)
+{
+    const char *sim = getenv("PODIUM_USB_CABLE");
+    FILE *f;
+    int c;
+
+    if (sim && sim[0] == '0' && !sim[1])
+        return 1;
+    f = fopen("/run/podium/usb-cable-sim", "r");
+    if (!f)
+        return 0;
+    c = fgetc(f);
+    fclose(f);
+    return c == '0';
+}
+
 int usb_bridge_host_attached(void)
 {
     const char *sim = getenv("PODIUM_USB_HOST");
@@ -73,6 +93,11 @@ int usb_bridge_host_attached(void)
 
     if (sim && (sim[0] == '0' || sim[0] == '1') && !sim[1])
         return sim[0] == '1';
+    /* A simulated unplug (the same switches usb_bridge_cable() reads) takes
+     * the computer away with the supply. Without this the accessory stayed
+     * withdrawn for a host the guest's power chip already said was gone. */
+    if (usb_cable_simulated_out())
+        return 0;
     /* A zero online bit means the cable is out, even if a stale type remained.
      * A missing online file leaves usb_type as the source of truth. */
     snprintf(path, sizeof path, "%s/y2-usb-presence/online", power_supply_dir());

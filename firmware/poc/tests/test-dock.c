@@ -336,6 +336,12 @@ static void test_usb_role_classifier(void) {
     if (!usb_bridge_host_attached()) fail("bare SDP was not classified as a data host");
     set_usb_source("1", "[CDP] SDP DCP CDP BrickID");
     if (!usb_bridge_host_attached()) fail("bare CDP was not classified as a data host");
+    /* A simulated unplug withdraws the computer too, even with a real data
+     * host still on the supply; otherwise the remote never returns. */
+    setenv("PODIUM_USB_CABLE", "0", 1);
+    if (usb_bridge_host_attached()) fail("a simulated unplug left a data host attached");
+    unsetenv("PODIUM_USB_CABLE");
+    if (!usb_bridge_host_attached()) fail("clearing the simulated unplug did not bring the host back");
     set_usb_source("0", "[Unknown] SDP DCP CDP BrickID");
     bridge_claimed = 0;
     digest("USB role classification", 1);
