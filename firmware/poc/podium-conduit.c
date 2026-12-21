@@ -50,6 +50,8 @@
 #include "iridium-volume.h"
 #include "iridium-theme.h"
 #include "iridium-osos.h"
+#include "iridium-scaler.h"
+#include "iridium-overlay.h"
 
 #define PANEL_PATH "/dev/fb0"
 #define EMULATOR_PATH "/usr/bin/podium-emulator"
@@ -955,24 +957,31 @@ static void autoboot_toggle(void)
 #define UI_ACCENT        (iridium_theme_current()->accent)
 #define UI_BAR_INK       (iridium_theme_is_dark() ? 0xE8E8E8u : 0x000000u)
 
-#define UI_TITLE_H       40             /* title bar height, px */
-#define UI_ROW_H         42             /* list row height */
-#define UI_PAD           18             /* left and right text inset */
-#define UI_FOOT_H        34             /* the countdown strip */
+#define UI_TITLE_H       20             /* OSOS 320x20 title bar */
+#define UI_ROW_H         28             /* Classic list row at 240p */
+#define UI_PAD           12             /* left and right text inset */
+#define UI_FOOT_H        24             /* footer / hint strip */
+#define UI_TITLE_BASE    14             /* title baseline inside the 20 px bar */
+#define UI_ROW_BASE      20             /* row text baseline inside a 28 px row */
+#define UI_SMALL_BASE    18             /* small right-hand value baseline in a row */
 
 static struct {
-    uint32_t *back;                     /* width x height, 0xRRGGBB */
+    uint32_t *back;                     /* 320x240, 0xRRGGBB */
     int w, h;
 } ui;
 
-/* Make the off-screen picture for panel p. 0 on success. */
+static struct surface ui_scale_surface;
+static uint32_t ui_scale_out[480 * 360];
+
+/* Every Iridium screen is drawn at 320x240 and presented through the guest's
+ * own scaler/sharpening/contrast path with the shared upscale toggle. */
 static int ui_open(const struct panel *p)
 {
-    if (ui.back && ui.w == p->width && ui.h == p->height)
+    (void)p;
+    if (ui.back)
         return 0;
-    free(ui.back);
-    ui.w = p->width;
-    ui.h = p->height;
+    ui.w = IR_UI_W;
+    ui.h = IR_UI_H;
     ui.back = calloc((size_t)ui.w * (size_t)ui.h, sizeof(uint32_t));
     return ui.back ? 0 : -1;
 }
@@ -980,14 +989,27 @@ static int ui_open(const struct panel *p)
 /* Copy the picture to the panel (32 or 16 bits per pixel). */
 static void ui_present(const struct panel *p)
 {
-    for (int y = 0; y < ui.h; y++) {
-        const uint32_t *src = ui.back + (size_t)y * ui.w;
-        if (p->bpp == 32) {
-            memcpy(p->mem + (size_t)y * p->stride, src, (size_t)ui.w * 4);
-        } else if (p->bpp == 16) {
-            uint16_t *row = (uint16_t *)(p->mem + (size_t)y * p->stride);
-            for (int x = 0; x < ui.w; x++)
-                row[x] = (uint16_t)pixel_value(p, src[x]);
+    if (!ui.back)
+        return;
+    int upscale = ir_upscale_setting();
+    int enhance = ir_enhance_setting();
+    if (p->bpp == 32 && p->mem) {
+        struct ir_scale_out o = { (uint32_t *)p->mem, p->width, p->height, p->stride };
+        ir_present_240p(&o, ui.back, &ui_scale_surface, upscale, enhance);
+    } else if (p->mem) {
+        struct ir_scale_out o = { ui_scale_out, 480, 360, 480 * 4 };
+        ir_present_240p(&o, ui.back, &ui_scale_surface, upscale, enhance);
+        int w = p->width < 480 ? p->width : 480;
+        int h = p->height < 360 ? p->height : 360;
+        for (int y = 0; y < h; y++) {
+            if (p->bpp == 32) {
+                memcpy(p->mem + (size_t)y * p->stride, ui_scale_out + (size_t)y * 480,
+                       (size_t)w * 4);
+            } else if (p->bpp == 16) {
+                uint16_t *row = (uint16_t *)(p->mem + (size_t)y * p->stride);
+                for (int x = 0; x < w; x++)
+                    row[x] = (uint16_t)pixel_value(p, ui_scale_out[(size_t)y * 480 + x]);
+            }
         }
     }
     struct fb_var_screeninfo var;
@@ -1095,7 +1117,7 @@ static void ui_hint_row(const struct ui_hint *h, int n, int y_top, uint32_t rgb)
                 ui_blend(x + c, y_top + r, rgb, g->data[r * g->w + c]);
         x += g->w + 5;
         int tw = ui_text_width(&UI_SMALL, h[i].label);
-        ui_text(&UI_SMALL, x, y_top + 17, h[i].label, rgb, tw + 1);
+        ui_text(&UI_SMALL, x, y_top + 13, h[i].label, rgb, tw + 1);
         x += tw + gap;
     }
 }
@@ -1104,9 +1126,9 @@ static void ui_hint_row(const struct ui_hint *h, int n, int y_top, uint32_t rgb)
  * screen: two 2 px strokes meeting at the right. */
 static void ui_chevron(int x, int cy, uint32_t rgb)
 {
-    for (int i = 0; i <= 6; i++) {
-        ui_fill(x + i, cy - 6 + i, 2, 2, rgb);
-        ui_fill(x + i, cy + 6 - i, 2, 2, rgb);
+    for (int i = 0; i <= 4; i++) {
+        ui_fill(x + i, cy - 4 + i, 2, 1, rgb);
+        ui_fill(x + i, cy + 4 - i, 2, 1, rgb);
     }
 }
 
@@ -1116,10 +1138,9 @@ static void ui_title_bar(const char *title)
 {
     int pct, charging;
     ir_osos_battery_state(&pct, &charging);
-    ir_osos_titlebar(ui.back, ui.w, UI_TITLE_H - 1, iridium_theme_is_dark());
-    ui_fill(0, UI_TITLE_H - 1, ui.w, 1, UI_BAR_RULE);
-    ui_text(&UI_TITLE, UI_PAD, 27, title, UI_BAR_INK, ui.w - 90);
-    ir_osos_battery(ui.back, ui.w, UI_TITLE_H - 1, ui.w - UI_PAD,
+    ir_osos_titlebar(ui.back, ui.w, UI_TITLE_H, iridium_theme_is_dark());
+    ui_text(&UI_TITLE, UI_PAD, UI_TITLE_BASE, title, UI_BAR_INK, ui.w - 60);
+    ir_osos_battery(ui.back, ui.w, UI_TITLE_H, ui.w - UI_PAD,
                     iridium_theme_is_dark(), pct, charging);
 }
 
@@ -1693,17 +1714,17 @@ static void help_render(struct panel *p, int first)
     static const struct ui_hint hints[] = {{UG_WHEEL, "Scroll"}, {UG_BACK, "Back"}};
     ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
     ui_title_bar("Help");
-    int y = UI_TITLE_H + 26;
+    int y = UI_TITLE_H + 18;
     for (int i = first; i < N_HELP_VISIBLE && y < ui.h - UI_FOOT_H - 6; i++) {
         const char *text = HELP_VISIBLE[i]->text;
         if (text[0] == '#') {
             if (i != first)
-                y += 8;                                 /* more space above a heading than below */
+                y += 5;
             ui_text(&UI_ROW, UI_PAD, y, text + 1, UI_INK, ui.w - 2 * UI_PAD);
-            y += 28;
+            y += 20;
         } else {
             ui_text(&UI_SMALL, UI_PAD, y, text, UI_INK_SOFT, ui.w - 2 * UI_PAD);
-            y += 24;
+            y += 16;
         }
     }
     ui_fill(0, ui.h - UI_FOOT_H, ui.w, UI_FOOT_H, UI_FOOT);
@@ -1721,11 +1742,11 @@ static void message_render_hints(struct panel *p, const char *title, const char 
     char line[96];
     ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
     ui_title_bar(title);
-    int y = UI_TITLE_H + 34, max = ui.w - 2 * UI_PAD;
+    int y = UI_TITLE_H + 24, max = ui.w - 2 * UI_PAD;
     const char *t = text;
     while (*t && y < ui.h - UI_FOOT_H - 4) {
         if (*t == '\n') {
-            y += 12;
+            y += 8;
             t++;
             continue;
         }
@@ -1748,7 +1769,7 @@ static void message_render_hints(struct panel *p, const char *title, const char 
         memcpy(line, t, (size_t)len);
         line[len] = 0;
         ui_text(&UI_ROW, UI_PAD, y, line, UI_INK, max);
-        y += 32;
+        y += 21;
         t += len;
         while (*t == ' ')
             t++;
@@ -1790,18 +1811,22 @@ static void menu_render(struct panel *p, const struct menu *m, int sel, int coun
             ui_chevron(right - 8, y + UI_ROW_H / 2, on ? UI_ON_SEL : UI_INK_SOFT);
             right -= 20;
         }
-        if (r->value[0]) {
+        if (r->value[0] && (!strcmp(r->value, "On") || !strcmp(r->value, "Off"))) {
+            ir_osos_toggle(ui.back, ui.w, ui.h, right - 30, y + (UI_ROW_H - 16) / 2,
+                           !strcmp(r->value, "On"), iridium_theme_is_dark());
+            right -= 40;
+        } else if (r->value[0]) {
             int vw = ui_text_width(&UI_SMALL, r->value);
-            ui_text(&UI_SMALL, right - vw, y + 27, r->value, on ? UI_ON_SEL : UI_ACCENT, vw + 1);
+            ui_text(&UI_SMALL, right - vw, y + UI_SMALL_BASE, r->value, on ? UI_ON_SEL : UI_ACCENT, vw + 1);
             right -= vw + 14;
         }
         const struct ui_font *f = r->kind == ROW_NOTE ? &UI_SMALL : &UI_ROW;
-        ui_text(f, UI_PAD, y + 29, r->label, r->kind == ROW_NOTE ? UI_INK_SOFT : ink, right - UI_PAD);
+        ui_text(f, UI_PAD, y + UI_ROW_BASE, r->label, r->kind == ROW_NOTE ? UI_INK_SOFT : ink, right - UI_PAD);
     }
     if (first + rows < m->n)                    /* more below: a fade at the list's foot */
-        for (int k = 0; k < 10; k++)
+        for (int k = 0; k < 6; k++)
             for (int x = 0; x < ui.w; x++)
-                ui_blend(x, UI_TITLE_H + rows * UI_ROW_H - 10 + k, UI_GROUND, (unsigned)(k * 22));
+                ui_blend(x, UI_TITLE_H + rows * UI_ROW_H - 6 + k, UI_GROUND, (unsigned)(k * 30));
     int top = ui.h - UI_FOOT_H;
     ui_fill(0, top, ui.w, UI_FOOT_H, UI_FOOT);
     if (countdown >= 0) {
@@ -1809,7 +1834,7 @@ static void menu_render(struct panel *p, const struct menu *m, int sel, int coun
         const struct row *r = &m->rows[sel];
         ui_fill(0, top, ui.w * frac / 1000, 3, UI_SEL_BOTTOM);     /* the time left */
         snprintf(line, sizeof(line), "Starting %s in %d s. Any button stays here.", r->label, countdown);
-        ui_text(&UI_SMALL, UI_PAD, top + 24, line, UI_INK_SOFT, ui.w - 2 * UI_PAD);
+        ui_text(&UI_SMALL, UI_PAD, top + 15, line, UI_INK_SOFT, ui.w - 2 * UI_PAD);
     } else {
         static const struct ui_hint nav[] = {
             {UG_WHEEL, "Scroll"}, {UG_OK, "Select"}, {UG_BACK, "Back"},
@@ -1952,6 +1977,23 @@ static int key_press(struct inputs *in, int timeout_ms)
             int take = 0;
             if (e->type != EV_KEY || e->code >= KEY_MAX)
                 continue;
+            /* Prev+Next+Play/Pause toggles the shared upscale setting from any
+             * Iridium screen, the same chord as inside a guest. */
+            {
+                static struct iridium_overlay_chord ui_chord;
+                int ck = e->code == KEY_LEFT || e->code == KEY_RIGHT || e->code == KEY_PLAYPAUSE;
+                if (ck) {
+                    int act = iridium_overlay_chord_event(
+                        0, 0, 0, e->code == KEY_LEFT, e->code == KEY_RIGHT,
+                        e->code == KEY_PLAYPAUSE, e->value, &ui_chord);
+                    if (act == IRIDIUM_OVERLAY_UPSCALE) {
+                        ir_upscale_save(!ir_upscale_setting());
+                        return 0;       /* redraw the current screen */
+                    }
+                    if (ui_chord.fired)
+                        continue;       /* swallow the rest of the chord */
+                }
+            }
             if (e->code == KEY_VOLUMEUP || e->code == KEY_VOLUMEDOWN)
                 vol_chord_event(e->code, e->value);
             if (e->value == 0) {
@@ -2266,8 +2308,8 @@ static void progress_render(struct panel *p, const char *title, const char *msg,
     ui_title_bar(title);
     int max = ui.w - 2 * UI_PAD;
     if (msg && msg[0])
-        ui_text(&UI_ROW, UI_PAD, UI_TITLE_H + 48, msg, UI_INK, max);
-    int bw = 300, bh = 24;
+        ui_text(&UI_ROW, UI_PAD, UI_TITLE_H + 30, msg, UI_INK, max);
+    int bw = 200, bh = 18;
     int bx = (ui.w - bw) / 2, by = ui.h / 2 - 6;
     ir_osos_bar(ui.back, ui.w, ui.h, bx, by, bw, bh,
                 pct >= 0 ? pct : (phase % 100));
@@ -2277,8 +2319,8 @@ static void progress_render(struct panel *p, const char *title, const char *msg,
     else
         snprintf(line, sizeof line, "Working...");
     int lw = ui_text_width(&UI_SMALL, line);
-    ui_text(&UI_SMALL, (ui.w - lw) / 2, by + 26, line, UI_INK_SOFT, max);
-    ui_text(&UI_SMALL, UI_PAD, ui.h - 16, "Please keep the player on", UI_INK_SOFT, max);
+    ui_text(&UI_SMALL, (ui.w - lw) / 2, by + 24, line, UI_INK_SOFT, max);
+    ui_text(&UI_SMALL, UI_PAD, ui.h - 10, "Please keep the player on", UI_INK_SOFT, max);
     ui_present(p);
 }
 
@@ -2473,9 +2515,9 @@ static int text_entry_ex(struct panel *p, struct inputs *in, const char *title, 
         ui_title_bar(title);
 
         /* the field */
-        int fy = UI_TITLE_H + 22;
-        ui_fill(UI_PAD, fy, ui.w - 2 * UI_PAD, 44, UI_BAR_RULE);
-        ui_fill(UI_PAD + 1, fy + 1, ui.w - 2 * UI_PAD - 2, 42, UI_FIELD);
+        int fy = UI_TITLE_H + 12;
+        ui_fill(UI_PAD, fy, ui.w - 2 * UI_PAD, 28, UI_BAR_RULE);
+        ui_fill(UI_PAD + 1, fy + 1, ui.w - 2 * UI_PAD - 2, 26, UI_FIELD);
         size_t k;
         for (k = 0; k < n && k < sizeof(shown) - 1; k++)
             shown[k] = secret ? '*' : out[k];
@@ -2485,20 +2527,20 @@ static int text_entry_ex(struct panel *p, struct inputs *in, const char *title, 
         const char *visible = shown;
         while (tw > maxw && *visible)                      /* keep the end in view */
             tw = ui_text_width(&UI_ROW, ++visible);
-        ui_text(&UI_ROW, UI_PAD + 12, fy + 31, visible, UI_INK, maxw);
-        ui_fill(UI_PAD + 13 + tw, fy + 10, 2, 26, UI_SEL_BOTTOM);   /* the caret */
+        ui_text(&UI_ROW, UI_PAD + 8, fy + 20, visible, UI_INK, maxw);
+        ui_fill(UI_PAD + 9 + tw, fy + 6, 2, 17, UI_SEL_BOTTOM);   /* the caret */
         if (hint)
-            ui_text(&UI_SMALL, UI_PAD, fy + 68, hint, UI_INK_SOFT, ui.w - 2 * UI_PAD);
+            ui_text(&UI_SMALL, UI_PAD, fy + 44, hint, UI_INK_SOFT, ui.w - 2 * UI_PAD);
 
-        /* the strip: the chosen character large in the middle */
-        int sy = fy + 86, cell = 40;
-        ui_vgrad(ui.w / 2 - cell / 2, sy, cell, 52, UI_SEL_TOP, UI_SEL_BOTTOM);
+        /* the strip: the chosen character in the middle, 240p cell */
+        int sy = fy + 52, cell = 28;
+        ui_vgrad(ui.w / 2 - cell / 2, sy, cell, 36, UI_SEL_TOP, UI_SEL_BOTTOM);
         for (int d = -5; d <= 5; d++) {
             int idx = ((pos + d) % choices + choices) % choices;
             uint32_t ink = d == 0 ? UI_ON_SEL : (d == -1 || d == 1) ? UI_INK : UI_INK_SOFT;
             if (idx == count) {
                 int gx = ui.w / 2 + d * cell - IR_ENTER_GLYPH_W / 2;
-                int gy = sy + (52 - IR_ENTER_GLYPH_H) / 2;
+                int gy = sy + (36 - IR_ENTER_GLYPH_H) / 2;
                 for (int r = 0; r < IR_ENTER_GLYPH_H; r++)
                     for (int c = 0; c < IR_ENTER_GLYPH_W; c++)
                         ui_blend(gx + c, gy + r, ink, IR_ENTER_GLYPH[r * IR_ENTER_GLYPH_W + c]);
@@ -2506,19 +2548,19 @@ static int text_entry_ex(struct panel *p, struct inputs *in, const char *title, 
                 char c[2] = { chars[idx], 0 };
                 const char *label = c[0] == ' ' ? "_" : c;
                 int cw = ui_text_width(&UI_ROW, label);
-                ui_text(&UI_ROW, ui.w / 2 + d * cell - cw / 2, sy + 35, label, ink, cell);
+                ui_text(&UI_ROW, ui.w / 2 + d * cell - cw / 2, sy + 24, label, ink, cell);
             }
         }
-        ui_fill(0, ui.h - 62, ui.w, 62, UI_FOOT);
+        ui_fill(0, ui.h - 42, ui.w, 42, UI_FOOT);
         static const struct ui_hint keys[] = {
             {UG_WHEEL, "Choose"}, {UG_OK, "Add"},
             {UG_PREV, "Delete"}, {UG_NEXT, "Enter"},
         };
-        ui_hint_row(keys, 4, ui.h - 56, UI_INK_SOFT);
+        ui_hint_row(keys, 4, ui.h - 39, UI_INK_SOFT);
         char setlabel[24];
         snprintf(setlabel, sizeof setlabel, "Set: %s", IR_CHARSET_NAMES[set]);
         const struct ui_hint row2[2] = {{UG_PLAY, setlabel}, {UG_BACK, "Back"}};
-        ui_hint_row(row2, 2, ui.h - 30, UI_INK_SOFT);
+        ui_hint_row(row2, 2, ui.h - 19, UI_INK_SOFT);
         ui_present(p);
 
         int key = key_press(in, 1000);
@@ -2718,14 +2760,14 @@ static void pkg_busy_render(struct panel *p, const char *title, const char *out,
     snprintf(dots, sizeof(dots), "%.*s", n, "...");
     ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
     ui_title_bar(title);
-    ui_text(&UI_ROW, UI_PAD, UI_TITLE_H + 54, "Working", UI_INK, ui.w - 2 * UI_PAD);
-    ui_text(&UI_ROW, UI_PAD + ui_text_width(&UI_ROW, "Working"), UI_TITLE_H + 54,
+    ui_text(&UI_ROW, UI_PAD, UI_TITLE_H + 34, "Working", UI_INK, ui.w - 2 * UI_PAD);
+    ui_text(&UI_ROW, UI_PAD + ui_text_width(&UI_ROW, "Working"), UI_TITLE_H + 34,
             dots, UI_SEL_BOTTOM, 40);
-    ui_text(&UI_SMALL, UI_PAD, UI_TITLE_H + 84,
+    ui_text(&UI_SMALL, UI_PAD, UI_TITLE_H + 58,
             "Keep the player on. Wi-Fi may be needed.", UI_INK_SOFT, ui.w - 2 * UI_PAD);
     if (tail[0])
-        ui_text(&UI_SMALL, UI_PAD, UI_TITLE_H + 116, tail, UI_INK, ui.w - 2 * UI_PAD);
-    ui_text(&UI_SMALL, UI_PAD, ui.h - 16, "This can take a minute.", UI_INK_SOFT,
+        ui_text(&UI_SMALL, UI_PAD, UI_TITLE_H + 82, tail, UI_INK, ui.w - 2 * UI_PAD);
+    ui_text(&UI_SMALL, UI_PAD, ui.h - 8, "This can take a minute.", UI_INK_SOFT,
             ui.w - 2 * UI_PAD);
     ui_present(p);
 }
@@ -2998,30 +3040,30 @@ static void pkg_list_render(struct panel *p, const struct pkg_entry *list, const
         int on = i == sel;
         if (on) {
             ui_vgrad(0, y, ui.w, UI_ROW_H, UI_SEL_TOP, UI_SEL_BOTTOM);
-            ui_fill(6, y + 19, 4, 7, UI_ON_SEL);
+            ui_fill(4, y + 10, 3, 6, UI_ON_SEL);
         } else if (e->installed) {
-            ui_fill(6, y + 19, 4, 7, UI_SEL_BOTTOM);
+            ui_fill(4, y + 10, 3, 6, UI_SEL_BOTTOM);
         }
         int right = ui.w - UI_PAD;
         int vw = ui_text_width(&UI_SMALL, e->version);
         if (vw > ui.w / 2)
             vw = ui.w / 2;
-        ui_text(&UI_SMALL, right - vw, y + 27, e->version,
+        ui_text(&UI_SMALL, right - vw, y + UI_SMALL_BASE, e->version,
                 on ? UI_ON_SEL : UI_INK_SOFT, vw + 1);
         int maxw = right - vw - 14 - UI_PAD;
-        ui_text(&UI_ROW, UI_PAD, y + 29, e->name, on ? UI_ON_SEL : UI_INK, maxw);
+        ui_text(&UI_ROW, UI_PAD, y + UI_ROW_BASE, e->name, on ? UI_ON_SEL : UI_INK, maxw);
     }
     if (first + rows < n)
-        for (int k = 0; k < 10; k++)
+        for (int k = 0; k < 6; k++)
             for (int x = 0; x < ui.w; x++)
-                ui_blend(x, UI_TITLE_H + rows * UI_ROW_H - 10 + k, UI_GROUND, (unsigned)(k * 22));
+                ui_blend(x, UI_TITLE_H + rows * UI_ROW_H - 6 + k, UI_GROUND, (unsigned)(k * 30));
     char line[96];
     snprintf(line, sizeof(line), "%d-%d of %d", first + 1,
              first + rows < n ? first + rows : n, n);
-    ui_text(&UI_SMALL, UI_PAD, ui.h - 16, line, UI_INK_SOFT, ui.w / 2);
+    ui_text(&UI_SMALL, UI_PAD, ui.h - 8, line, UI_INK_SOFT, ui.w / 2);
     int mw = ui_text_width(&UI_SMALL, "Open: Center. Back: Menu.");
     if (mw < ui.w - 2 * UI_PAD)
-        ui_text(&UI_SMALL, ui.w - UI_PAD - mw, ui.h - 16, "Open: Center. Back: Menu.",
+        ui_text(&UI_SMALL, ui.w - UI_PAD - mw, ui.h - 8, "Open: Center. Back: Menu.",
                 UI_INK_SOFT, mw + 1);
     ui_present(p);
 }
@@ -3173,16 +3215,16 @@ static void pkg_action_page(struct panel *p, struct inputs *in, const struct pkg
                 ui_vgrad(0, y, ui.w, UI_ROW_H, UI_SEL_TOP, UI_SEL_BOTTOM);
             int right = ui.w - UI_PAD;
             int vw = ui_text_width(&UI_SMALL, values[i]);
-            ui_text(&UI_SMALL, right - vw, y + 27, values[i],
+            ui_text(&UI_SMALL, right - vw, y + UI_SMALL_BASE, values[i],
                     on ? UI_ON_SEL : UI_INK_SOFT, vw + 1);
-            ui_text(&UI_ROW, UI_PAD, y + 29, labels[i], ink, right - vw - 14 - UI_PAD);
+            ui_text(&UI_ROW, UI_PAD, y + UI_ROW_BASE, labels[i], ink, right - vw - 14 - UI_PAD);
         }
         char info[128];
         snprintf(info, sizeof(info), "Installed: %s (%s)", installed,
                  core ? "core package protected" : "removable");
-        ui_text(&UI_SMALL, UI_PAD, UI_TITLE_H + 2 * UI_ROW_H + 22, info,
+        ui_text(&UI_SMALL, UI_PAD, UI_TITLE_H + 2 * UI_ROW_H + 18, info,
                 UI_INK_SOFT, ui.w - 2 * UI_PAD);
-        ui_text(&UI_SMALL, UI_PAD, ui.h - 16,
+        ui_text(&UI_SMALL, UI_PAD, ui.h - 8,
                 "Wheel: choose. Center: open. Menu: back.", UI_INK_SOFT, ui.w - 2 * UI_PAD);
         ui_present(p);
         int key = key_press(in, 1000);
@@ -4086,15 +4128,15 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb)
             long nvp = card_mb * want / 100, nlin = card_mb - nvp;
             ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
             ui_title_bar("Prepare microSD card");
-            int x = UI_PAD, w = ui.w - 2 * UI_PAD, y = UI_TITLE_H + 52, h = 30;
+            int x = UI_PAD, w = ui.w - 2 * UI_PAD, y = UI_TITLE_H + 36, h = 20;
             ir_osos_bar(ui.back, ui.w, ui.h, x, y, w, h, 100 - want);
             snprintf(title, sizeof title, "Media / vPod share: %d%% of %.1f GB card", want, card_mb / 1024.0);
-            ui_text(&UI_ROW, x, y - 14, title, UI_INK, w);
+            ui_text(&UI_ROW, x, y - 10, title, UI_INK, w);
             snprintf(line, sizeof line, "Y2Linux apps & docs:  %.1f GB", nlin / 1024.0);
-            ui_text(&UI_SMALL, x, y + h + 26, line, UI_INK, w);
+            ui_text(&UI_SMALL, x, y + h + 18, line, UI_INK, w);
             snprintf(line, sizeof line, "vPod / Music pool:    %.1f GB", nvp / 1024.0);
-            ui_text(&UI_SMALL, x, y + h + 50, line, UI_INK, w);
-            ui_text(&UI_SMALL, UI_PAD, ui.h - 16, "Wheel: adjust. Center: next. Menu: back.",
+            ui_text(&UI_SMALL, x, y + h + 34, line, UI_INK, w);
+            ui_text(&UI_SMALL, UI_PAD, ui.h - 8, "Wheel: adjust. Center: next. Menu: back.",
                     UI_INK_SOFT, ui.w - 2 * UI_PAD);
             ui_present(p);
             int key = key_press(in, 1000);
@@ -4216,17 +4258,17 @@ static void storage_page(struct panel *p, struct inputs *in)
         ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
         ui_title_bar("Storage");
         /* the card as one bar: Y2Linux's part plain, the vPod's selected */
-        int x = UI_PAD, w = ui.w - 2 * UI_PAD, y = UI_TITLE_H + 52, h = 30;
+        int x = UI_PAD, w = ui.w - 2 * UI_PAD, y = UI_TITLE_H + 36, h = 20;
         ir_osos_bar(ui.back, ui.w, ui.h, x, y, w, h, want);
         snprintf(line, sizeof(line), "vPod drive: %d%% of the card", want);
-        ui_text(&UI_ROW, x, y - 14, line, UI_INK, w);
+        ui_text(&UI_ROW, x, y - 10, line, UI_INK, w);
         snprintf(line, sizeof(line), "Y2Linux  %.1f GB  (now %.1f GB, %.1f GB used)",
                  nlin / 1024.0, lin / 1024.0, lin_used / 1024.0);
-        ui_text(&UI_SMALL, x, y + h + 26, line, UI_INK, w);
+        ui_text(&UI_SMALL, x, y + h + 18, line, UI_INK, w);
         snprintf(line, sizeof(line), "vPod  %.1f GB  (now %.1f GB, %.1f GB used)",
                  nvp / 1024.0, vp / 1024.0, vp_used / 1024.0);
-        ui_text(&UI_SMALL, x, y + h + 50, line, UI_INK, w);
-        ui_text(&UI_SMALL, UI_PAD, ui.h - 16, "Wheel: change. Center: apply. Menu: back.",
+        ui_text(&UI_SMALL, x, y + h + 34, line, UI_INK, w);
+        ui_text(&UI_SMALL, UI_PAD, ui.h - 8, "Wheel: change. Center: apply. Menu: back.",
                 UI_INK_SOFT, ui.w - 2 * UI_PAD);
         ui_present(p);
         int key = key_press(in, 1000);
@@ -5263,11 +5305,11 @@ static void timezone_page(struct panel *p, struct inputs *in)
             const char *tag = (i == current) ? "Current" : "";
             int vw = tag[0] ? ui_text_width(&UI_SMALL, tag) : 0;
             if (vw > 0) {
-                ui_text(&UI_SMALL, right - vw, y + 27, tag,
+                ui_text(&UI_SMALL, right - vw, y + UI_SMALL_BASE, tag,
                         on ? UI_ON_SEL : UI_INK_SOFT, vw + 1);
                 right -= vw + 14;
             }
-            ui_text(&UI_ROW, UI_PAD, y + 29, IRIDIUM_TZ_PRESETS[i].label,
+            ui_text(&UI_ROW, UI_PAD, y + UI_ROW_BASE, IRIDIUM_TZ_PRESETS[i].label,
                     on ? UI_ON_SEL : UI_INK, right - UI_PAD);
         }
         time_t now = time(NULL);
@@ -5277,7 +5319,7 @@ static void timezone_page(struct panel *p, struct inputs *in)
         localtime_r(&now, &tm);
         snprintf(foot, sizeof(foot), "Local %02d:%02d  Center: set. Menu: back.",
                  tm.tm_hour, tm.tm_min);
-        ui_text(&UI_SMALL, UI_PAD, ui.h - 16, foot, UI_INK_SOFT, ui.w - 2 * UI_PAD);
+        ui_text(&UI_SMALL, UI_PAD, ui.h - 8, foot, UI_INK_SOFT, ui.w - 2 * UI_PAD);
         ui_present(p);
         int key = key_press(in, 1000);
         if (key < 0 || key == KEY_BACK)

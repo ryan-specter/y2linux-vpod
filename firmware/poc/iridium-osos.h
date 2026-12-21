@@ -111,8 +111,14 @@ static __attribute__((unused)) void ir_osos_battery(uint32_t *px, int w, int bar
         tp = IR_OSOS_BATT_LEVELS + (size_t)lvl * IR_OSOS_BATT_W * IR_OSOS_BATT_H;
         ta = IR_OSOS_BATT_LEVELS_A + (size_t)lvl * IR_OSOS_BATT_W * IR_OSOS_BATT_H;
     }
-    int dw = IR_OSOS_BATT_W * bar_h * 3 / (IR_OSOS_BATT_H * 4);
-    int dh = bar_h * 3 / 4;
+    int dw, dh;
+    if (bar_h <= 24) {              /* 240p: real 26x13 OSOS battery */
+        dw = IR_OSOS_BATT_W;
+        dh = IR_OSOS_BATT_H;
+    } else {                        /* legacy 480x360 splash sizing */
+        dw = IR_OSOS_BATT_W * bar_h * 3 / (IR_OSOS_BATT_H * 4);
+        dh = bar_h * 3 / 4;
+    }
     if (dw < 8)
         dw = 8;
     if (dh < 4)
@@ -276,6 +282,64 @@ static __attribute__((unused)) void ir_osos_bar(uint32_t *px, int w, int h, int 
             }
         }
     }
+}
+
+/* Return 1 inside a rounded pill (w x h) at (c,r): full-height rounded ends. */
+static __attribute__((unused)) int ir_osos_pill_in(int c, int r, int w, int h)
+{
+    if (c < 0 || r < 0 || c >= w || r >= h)
+        return 0;
+    int rad = h / 2;
+    if (c < rad || c >= w - rad) {
+        int cx = c < rad ? rad - 1 : w - rad;
+        int cy = r < rad ? rad - 1 : r >= h - rad ? h - rad : r;
+        if (r < rad || r >= h - rad) {
+            int dx = c - cx, dy = r - cy;
+            return dx * dx + dy * dy <= (rad - 1) * (rad - 1);
+        }
+    }
+    return 1;
+}
+
+/* OSOS-style glossy toggle switch at 240p: grey bevel pill (or blue when on)
+ * with a dark outline so it stays visible on the blue selection row, and a
+ * white knob on the right when on. */
+static __attribute__((unused)) void ir_osos_toggle(uint32_t *px, int w, int h, int x, int y,
+                                                    int on, int dark)
+{
+    const int tw = 30, th = 16;
+    unsigned outline = on ? 0x004C99u : (dark ? 0x171717u : 0x6D747Cu);
+    unsigned top = dark ? 0x4A4A4Au : 0xB8BDC4u;
+    unsigned bot = dark ? 0x262626u : 0x8C9199u;
+    if (on) {
+        top = dark ? 0x35B5F5u : 0x18ABF2u;
+        bot = dark ? 0x0060D0u : 0x0064DCu;
+    }
+    for (int r = 0; r < th; r++)
+        for (int c = 0; c < tw; c++)
+            if (ir_osos_pill_in(c, r, tw, th))
+                ir_osos_put(px, w, h, x + c, y + r, outline);
+    for (int r = 1; r < th - 1; r++) {
+        uint32_t fill = 0;
+        for (int sh = 0; sh <= 16; sh += 8) {
+            unsigned a = (top >> sh) & 255u, b = (bot >> sh) & 255u;
+            fill |= (((a * (th - 2 - r) + b * (r - 1) + (th - 3) / 2) / (th - 3)) << sh);
+        }
+        for (int c = 1; c < tw - 1; c++)
+            if (ir_osos_pill_in(c - 1, r - 1, tw - 2, th - 2))
+                ir_osos_put(px, w, h, x + c, y + r, fill);
+    }
+    int kx = (on ? tw - 14 : 1) + 1;
+    for (int r = 0; r < 12; r++)
+        for (int c = 0; c < 12; c++) {
+            int dx = c * 2 - 11, dy = r * 2 - 11;
+            int d = dx * dx + dy * dy;
+            if (d <= 120) {
+                uint32_t k = d >= 88 ? (dark ? 0x8C929Au : 0x9AA1AAu)
+                                     : (r < 5 ? 0xFFFFFFu : 0xE7EBEFu);
+                ir_osos_put(px, w, h, x + kx + c, y + 2 + r, k);
+            }
+        }
 }
 
 #endif

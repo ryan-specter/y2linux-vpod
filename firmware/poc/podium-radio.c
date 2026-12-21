@@ -41,6 +41,8 @@
 #include "iridium-charset.h"
 #include "iridium-theme.h"
 #include "iridium-osos.h"
+#include "iridium-scaler.h"
+#include "iridium-overlay.h"
 #include "podium-ui-font.h"
 
 #define PANEL_PATH "/dev/fb0"
@@ -51,9 +53,9 @@
 #define CTL_TIMEOUT_MS 30000            /* bounded wait; Menu cancels anytime */
 #define MAX_INPUTS 32
 #define MAX_ITEMS 64
-#define TITLE_H 40                      /* the Iridium menu's title bar, px */
-#define ROW_H 42                        /* its list rows */
-#define MARGIN 18                       /* its left and right text inset */
+#define TITLE_H 20                      /* the Iridium menu's title bar, px (240p) */
+#define ROW_H 28                        /* its list rows */
+#define MARGIN 12                       /* its left and right text inset */
 #define SETTLE_MS 400                   /* keys still down from the press that opened the menu */
 
 /* Colours (XRGB8888) from the active Light or Dark theme (iridium-theme.h),
@@ -71,12 +73,13 @@
 #define C_FIELD     (iridium_theme_current()->field)
 #define C_ACCENT    (iridium_theme_current()->accent)
 #define C_BAR_INK   (iridium_theme_is_dark() ? 0xE8E8E8u : 0x000000u)
-#define PANE_X      320          /* two-pane split: left 2/3, right OSOS sky */
+#define PANE_X      213          /* two-pane split: left 2/3, right OSOS sky */
 
 /* The panel: the mapped framebuffer and an off-screen copy that is drawn
  * into and copied over in one go, so a menu never flickers. */
 static struct {
-    int fd, width, height, stride;
+    int fd, width, height;          /* logical 320x240 Iridium UI */
+    int out_w, out_h, stride;       /* real / test output panel */
     uint8_t *mem;
     size_t size;
     uint32_t *back;
@@ -108,11 +111,13 @@ static int panel_open(void)
     struct fb_var_screeninfo var;
     struct fb_fix_screeninfo fix;
 
-    if (test_dir) {                     /* the Y2's panel size */
-        panel.width = 480;
-        panel.height = 360;
-        panel.stride = panel.width * 4;
-        panel.size = (size_t)panel.stride * panel.height;
+    if (test_dir) {                     /* 320x240 UI presented to a 480x360 test frame */
+        panel.width = IR_UI_W;
+        panel.height = IR_UI_H;
+        panel.out_w = 480;
+        panel.out_h = 360;
+        panel.stride = panel.out_w * 4;
+        panel.size = (size_t)panel.stride * panel.out_h;
         panel.mem = malloc(panel.size);
         panel.back = calloc((size_t)panel.width * panel.height, 4);
         return panel.mem && panel.back ? 0 : -1;
@@ -123,10 +128,12 @@ static int panel_open(void)
     if (ioctl(panel.fd, FBIOGET_VSCREENINFO, &var) < 0 ||
         ioctl(panel.fd, FBIOGET_FSCREENINFO, &fix) < 0 || var.bits_per_pixel != 32)
         return -1;
-    panel.width = (int)var.xres;
-    panel.height = (int)var.yres;
+    panel.out_w = (int)var.xres;
+    panel.out_h = (int)var.yres;
     panel.stride = (int)fix.line_length;
-    panel.size = (size_t)panel.stride * panel.height;
+    panel.size = (size_t)panel.stride * panel.out_h;
+    panel.width = IR_UI_W;
+    panel.height = IR_UI_H;
     panel.mem = mmap(NULL, panel.size, PROT_READ | PROT_WRITE, MAP_SHARED, panel.fd, 0);
     if (panel.mem == MAP_FAILED)
         return -1;
@@ -135,10 +142,18 @@ static int panel_open(void)
 }
 
 /* Copy the off-screen picture to the panel and ask fbdev to show it. */
+static struct surface radio_scale_surface;
+static uint32_t radio_scale_out[480 * 360];
+
+/* Present the 320x240 Iridium screen through the guest's own scaler,
+ * sharpening, contrast and upscale setting. */
 static void panel_present(void)
 {
     struct fb_var_screeninfo var;
+    int up = ir_upscale_setting(), enhance = ir_enhance_setting();
+    struct ir_scale_out o = { radio_scale_out, 480, 360, 480 * 4 };
 
+    ir_present_240p(&o, panel.back, &radio_scale_surface, up, enhance);
     if (test_dir) {
         static int seq;
         char path[512];
@@ -146,9 +161,9 @@ static void panel_present(void)
         FILE *f = fopen(path, "wb");
         if (!f)
             return;
-        fprintf(f, "P6 %d %d 255\n", panel.width, panel.height);
-        for (int i = 0; i < panel.width * panel.height; i++) {
-            uint32_t v = panel.back[i];
+        fprintf(f, "P6 %d %d 255\n", 480, 360);
+        for (int i = 0; i < 480 * 360; i++) {
+            uint32_t v = radio_scale_out[i];
             fputc((int)(v >> 16 & 0xff), f);
             fputc((int)(v >> 8 & 0xff), f);
             fputc((int)(v & 0xff), f);
@@ -156,9 +171,11 @@ static void panel_present(void)
         fclose(f);
         return;
     }
-    for (int y = 0; y < panel.height; y++)
-        memcpy(panel.mem + (size_t)y * panel.stride, panel.back + (size_t)y * panel.width,
-               (size_t)panel.width * 4);
+    int cw = panel.out_w < 480 ? panel.out_w : 480;
+    int ch = panel.out_h < 360 ? panel.out_h : 360;
+    for (int y = 0; y < ch; y++)
+        memcpy(panel.mem + (size_t)y * panel.stride, radio_scale_out + (size_t)y * 480,
+               (size_t)cw * 4);
     if (ioctl(panel.fd, FBIOGET_VSCREENINFO, &var) == 0) {
         var.activate = FB_ACTIVATE_NOW;
         ioctl(panel.fd, FBIOPAN_DISPLAY, &var);
@@ -259,12 +276,11 @@ static int text(int x, int y, const char *s, int max_w, uint32_t rgb)
 static void frame(const char *title)
 {
     fill(0, 0, panel.width, panel.height, C_BACK);
-    ir_osos_titlebar(panel.back, panel.width, TITLE_H - 1, iridium_theme_is_dark());
-    fill(0, TITLE_H - 1, panel.width, 1, C_BAR_RULE);
-    text_f(&UI_TITLE, MARGIN, 27, title, C_BAR_INK, panel.width - 2 * MARGIN - 60);
+    ir_osos_titlebar(panel.back, panel.width, TITLE_H, iridium_theme_is_dark());
+    text_f(&UI_TITLE, MARGIN, 14, title, C_BAR_INK, panel.width - 2 * MARGIN - 40);
     int pct, charging;
     ir_osos_battery_state(&pct, &charging);
-    ir_osos_battery(panel.back, panel.width, TITLE_H - 1, panel.width - MARGIN,
+    ir_osos_battery(panel.back, panel.width, TITLE_H, panel.width - MARGIN,
                     iridium_theme_is_dark(), pct, charging);
 }
 
@@ -336,7 +352,22 @@ static void radio_vol_event(const struct input_event *ev)
 static enum key translate(const struct input_event *ev)
 {
     enum key key;
+    static struct iridium_overlay_chord chord;
 
+    if (ev->type == EV_KEY) {
+        int ck = ev->code == KEY_LEFT || ev->code == KEY_RIGHT || ev->code == KEY_PLAYPAUSE;
+        if (ck) {
+            int act = iridium_overlay_chord_event(
+                0, 0, 0, ev->code == KEY_LEFT, ev->code == KEY_RIGHT,
+                ev->code == KEY_PLAYPAUSE, ev->value, &chord);
+            if (act == IRIDIUM_OVERLAY_UPSCALE) {
+                ir_upscale_save(!ir_upscale_setting());
+                return K_NONE;
+            }
+            if (chord.fired)
+                return K_NONE;
+        }
+    }
     if (ev->type != EV_KEY || ev->value == 0)
         return K_NONE;
     switch (ev->code) {
@@ -583,11 +614,11 @@ static const char *ctl_error(char *out)
  * it waits that long or for a key; 0 only draws (a "please wait" screen). */
 static void message(const char *title, const char *body, int wait_ms)
 {
-    int max = panel.width - 2 * MARGIN, y = TITLE_H + 34;
+    int max = panel.width - 2 * MARGIN, y = TITLE_H + 22;
     const char *p = body;
 
     frame(title);
-    while (*p && y < panel.height - 30) {
+    while (*p && y < panel.height - 24) {
         /* take whole words while they fit; a new line always breaks */
         char line[160];
         int len = 0, last_space = 0;
@@ -613,9 +644,9 @@ static void message(const char *title, const char *body, int wait_ms)
             p++;
     }
     if (wait_ms > 0)
-        text_f(&UI_SMALL, MARGIN, panel.height - 16, "Menu: back", C_DIM, max);
+        text_f(&UI_SMALL, MARGIN, panel.height - 8, "Menu: back", C_DIM, max);
     else if (wait_ms < 0)
-        text_f(&UI_SMALL, MARGIN, panel.height - 16, "Menu: cancel", C_DIM, max);
+        text_f(&UI_SMALL, MARGIN, panel.height - 8, "Menu: cancel", C_DIM, max);
     panel_present();
     if (wait_ms > 0)
         key_wait(wait_ms);
@@ -704,26 +735,33 @@ static int choose_pane(const char *title, const struct item *items, int n, int *
         if (top < 0)
             top = 0;
         frame(title);
-        int left_w = pane && panel.width >= PANE_X + 120 ? PANE_X : panel.width;
+        int wifi_title = !strcmp(title, "Wi-Fi") || !strcmp(title, "Choose a network");
+        int bt_title = !strcmp(title, "Bluetooth");
+        int left_w = pane && panel.width >= PANE_X + 60 ? PANE_X : panel.width;
         if (left_w < panel.width) {
             int pw = panel.width - left_w;
             int cur = (n > 0 && *selected >= 0 && *selected < n) ? *selected : 0;
-            int icon = n > 0 ? pane_icon_for(items[cur].tag) : IR_ICON_RADIO;
+            int icon = n > 0 ? (wifi_title ? IR_ICON_WIFI
+                             : bt_title ? IR_ICON_BT : pane_icon_for(items[cur].tag))
+                            : IR_ICON_RADIO;
             ir_osos_pane(panel.back, panel.width, panel.height, left_w, TITLE_H, pw,
                          panel.height - TITLE_H, icon, iridium_theme_is_dark());
             if (n > 0) {
                 const char *head = items[cur].label[0] ? items[cur].label : title;
-                const char *sub = items[cur].note[0] ? items[cur].note
-                                                      : pane_hint_for(items[cur].tag);
+                int toggle_note = !strcmp(items[cur].note, "On") || !strcmp(items[cur].note, "Off");
+                const char *sub = items[cur].note[0] && !toggle_note ? items[cur].note
+                                 : wifi_title ? "Wi-Fi networks"
+                                 : bt_title ? "Bluetooth audio"
+                                 : pane_hint_for(items[cur].tag);
                 int hw = text_width(&UI_SMALL, head);
                 if (hw > pw - 16)
                     hw = pw - 16;
-                text_f(&UI_SMALL, left_w + (pw - hw) / 2, TITLE_H + 240, head,
+                text_f(&UI_SMALL, left_w + (pw - hw) / 2, TITLE_H + 184, head,
                        0xFFFFFFu, pw - 16);
                 int sw = text_width(&UI_SMALL, sub);
                 if (sw > pw - 16)
                     sw = pw - 16;
-                text_f(&UI_SMALL, left_w + (pw - sw) / 2, TITLE_H + 266, sub,
+                text_f(&UI_SMALL, left_w + (pw - sw) / 2, TITLE_H + 200, sub,
                        0xE4ECF3u, pw - 16);
             }
         }
@@ -733,21 +771,26 @@ static int choose_pane(const char *title, const struct item *items, int n, int *
             int right = left_w - MARGIN;
             if (sel)
                 vgrad(0, y, left_w, ROW_H, C_SEL_TOP, C_SEL_BOT);
-            if (items[i].note[0]) {
+            if (items[i].note[0] && (!strcmp(items[i].note, "On") || !strcmp(items[i].note, "Off"))) {
+                ir_osos_toggle(panel.back, panel.width, panel.height, right - 30,
+                               y + (ROW_H - 16) / 2, !strcmp(items[i].note, "On"),
+                               iridium_theme_is_dark());
+                right -= 40;
+            } else if (items[i].note[0]) {
                 int w = text_width(&UI_SMALL, items[i].note);
-                text_f(&UI_SMALL, right - w, y + 27, items[i].note, sel ? C_ONSEL : C_ACCENT, w + 1);
-                right -= w + 14;
+                text_f(&UI_SMALL, right - w, y + 18, items[i].note, sel ? C_ONSEL : C_ACCENT, w + 1);
+                right -= w + 10;
             }
             uint32_t ink = sel ? C_ONSEL : items[i].selectable ? C_TEXT : C_DIM;
             if (items[i].selectable)
-                text(MARGIN, y + 29, items[i].label, right - MARGIN, ink);
+                text(MARGIN, y + 20, items[i].label, right - MARGIN, ink);
             else                        /* an information row: small print */
-                text_f(&UI_SMALL, MARGIN, y + 27, items[i].label, ink, right - MARGIN);
+                text_f(&UI_SMALL, MARGIN, y + 18, items[i].label, ink, right - MARGIN);
         }
         if (top + visible < n)          /* more below: a fade at the list's foot */
-            for (int k = 0; k < 10; k++)
+            for (int k = 0; k < 6; k++)
                 for (int x = 0; x < left_w; x++)
-                    blend(x, TITLE_H + visible * ROW_H - 10 + k, C_BACK, (unsigned)(k * 22));
+                    blend(x, TITLE_H + visible * ROW_H - 6 + k, C_BACK, (unsigned)(k * 34));
         panel_present();
         switch (key_wait(-1)) {
         case K_UP:
@@ -809,9 +852,9 @@ static int enter_text(const char *title, char *out, size_t size, int secret)
         int n = (int)strlen(chars), choices = ir_charset_choices(set);
         frame(title);
         /* the field, its end in view, with a caret */
-        int fy = TITLE_H + 22;
-        fill(MARGIN, fy, max, 44, C_BAR_RULE);
-        fill(MARGIN + 1, fy + 1, max - 2, 42, C_FIELD);
+        int fy = TITLE_H + 14;
+        fill(MARGIN, fy, max, 28, C_BAR_RULE);
+        fill(MARGIN + 1, fy + 1, max - 2, 26, C_FIELD);
         char mask[256];
         if (secret) {
             size_t m = strlen(out);
@@ -823,17 +866,17 @@ static int enter_text(const char *title, char *out, size_t size, int secret)
         const char *shown = secret ? mask : out;
         while (text_width(&UI_ROW, shown) > max - 30 && *shown)
             shown++;
-        int x = text(MARGIN + 12, fy + 31, shown, max - 30, C_TEXT);
-        fill(x + 1, fy + 10, 2, 26, C_SEL_BOT);
+        int x = text(MARGIN + 10, fy + 20, shown, max - 30, C_TEXT);
+        fill(x + 1, fy + 6, 2, 16, C_SEL_BOT);
         /* the strip: the picked character large in the middle */
-        int sy = fy + 86, cell = 40;
-        vgrad(panel.width / 2 - cell / 2, sy, cell, 52, C_SEL_TOP, C_SEL_BOT);
+        int sy = fy + 56, cell = 28;
+        vgrad(panel.width / 2 - cell / 2, sy, cell, 36, C_SEL_TOP, C_SEL_BOT);
         for (int d = -5; d <= 5; d++) {
             int idx = ((pick + d) % choices + choices) % choices;
             uint32_t ink = d == 0 ? C_ONSEL : (d == -1 || d == 1) ? C_TEXT : C_DIM;
             if (idx == n) {
                 int gx = panel.width / 2 + d * cell - IR_ENTER_GLYPH_W / 2;
-                int gy = sy + (52 - IR_ENTER_GLYPH_H) / 2;
+                int gy = sy + (36 - IR_ENTER_GLYPH_H) / 2;
                 for (int r = 0; r < IR_ENTER_GLYPH_H; r++)
                     for (int k = 0; k < IR_ENTER_GLYPH_W; k++)
                         blend(gx + k, gy + r, ink, IR_ENTER_GLYPH[r * IR_ENTER_GLYPH_W + k]);
@@ -841,12 +884,12 @@ static int enter_text(const char *title, char *out, size_t size, int secret)
                 char ch[2] = { chars[idx], 0 };
                 const char *label = ch[0] == ' ' ? "_" : ch;
                 int w = text_width(&UI_ROW, label);
-                text(panel.width / 2 + d * cell - w / 2, sy + 35, label, cell, ink);
+                text(panel.width / 2 + d * cell - w / 2, sy + 25, label, cell, ink);
             }
         }
         char hint[32];
         snprintf(hint, sizeof(hint), "Play: %s", IR_CHARSET_NAMES[(set + 1) % IR_CHARSET_COUNT]);
-        text_f(&UI_SMALL, MARGIN, panel.height - 40, "Select: add   Prev: delete   Enter: confirm", C_DIM, max);
+        text_f(&UI_SMALL, MARGIN, panel.height - 34, "Select: add   Prev: delete   Enter: confirm", C_DIM, max);
         text_f(&UI_SMALL, MARGIN, panel.height - 14, hint, C_DIM, max / 2);
         int mw = text_width(&UI_SMALL, "Menu: cancel");
         text_f(&UI_SMALL, panel.width - MARGIN - mw, panel.height - 14, "Menu: cancel", C_DIM, mw + 1);
@@ -958,7 +1001,7 @@ static void bluetooth_page(void)
                 }
             }
         }
-        int k = choose("Bluetooth", it, n, &sel);
+        int k = choose_pane("Bluetooth", it, n, &sel, 1);
         if (k < 0)
             return;
         if (it[k].tag == -1)
@@ -1044,7 +1087,7 @@ static void wifi_page(void)
                 secure[i] = g[2][0] == '1';
             }
         }
-        int k = choose("Wi-Fi", it, n, &sel);
+        int k = choose_pane("Wi-Fi", it, n, &sel, 1);
         if (k < 0)
             return;
         if (it[k].tag == -1) {
@@ -1154,7 +1197,7 @@ static int wifi_setup_page(void)
             add(it, &n, 0, 0, NULL, "No networks found");
         add(it, &n, 1, -2, NULL, "Search again");
         add(it, &n, 1, -3, NULL, "Set up later");
-        int k = choose("Choose a network", it, n, &sel);
+        int k = choose_pane("Choose a network", it, n, &sel, 1);
         if (k < 0 || it[k].tag == -3)
             return 1;
         if (it[k].tag == -2) {
@@ -1843,7 +1886,7 @@ static void top_page(void)
         ctl(usb, sizeof(usb), NULL, "usb-state", NULL, NULL);
         fields(usb, uf, 5);
         add(it, &n, 1, 'U', strcmp(uf[2], "linux") == 0 ? "Alternative" : "Default", "USB");
-        add(it, &n, 1, 'x', "Stop, restart, display", "Advanced");
+        add(it, &n, 1, 'x', "Stop, display", "Advanced");
         add(it, &n, 1, 'b', NULL, "Bluetooth");
         add(it, &n, 1, 'w', NULL, "Wi-Fi");
         add(it, &n, 1, 's', NULL, "Wireless audio");
@@ -1900,7 +1943,7 @@ static void usb_screen(const char *guest)
     int w = text_width(&UI_ROW, big);
     text((panel.width - w) / 2, panel.height / 2, big, panel.width, C_TEXT);
     w = text_width(&UI_SMALL, hint);
-    text_f(&UI_SMALL, (panel.width - w) / 2, panel.height / 2 + 34, hint, C_DIM, panel.width);
+    text_f(&UI_SMALL, (panel.width - w) / 2, panel.height / 2 + 24, hint, C_DIM, panel.width);
     panel_present();
     if (!test_dir)
         for (;;)

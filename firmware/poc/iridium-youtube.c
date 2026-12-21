@@ -40,6 +40,8 @@
 #include "iridium-charset.h"
 #include "iridium-theme.h"
 #include "iridium-osos.h"
+#include "iridium-scaler.h"
+#include "iridium-overlay.h"
 #include "iridium-volume.h"
 #include "podium-ui-font.h"
 
@@ -49,9 +51,9 @@
 #define CTL_TIMEOUT_MS  90000           /* bounded wait; Menu cancels immediately */
 #define MAX_INPUTS      32
 #define MAX_ITEMS       64
-#define TITLE_H         40
-#define ROW_H           42
-#define MARGIN          18
+#define TITLE_H         20
+#define ROW_H           28
+#define MARGIN          12
 #define SETTLE_MS       400             /* skip key release/bounce right on launch */
 
 #define C_BACK          (iridium_theme_current()->ground)
@@ -67,10 +69,11 @@
 #define C_FIELD         (iridium_theme_current()->field)
 #define C_ACCENT        (iridium_theme_current()->accent)
 #define C_BAR_INK       (iridium_theme_is_dark() ? 0xE8E8E8u : 0x000000u)
-#define PANE_X          320
+#define PANE_X          213
 
 static struct {
-    int fd, width, height, stride;
+    int fd, width, height;          /* logical 320x240 Iridium UI */
+    int out_w, out_h, stride;       /* real / test output panel */
     uint8_t *mem;
     size_t size;
     uint32_t *back;
@@ -97,11 +100,13 @@ static int panel_open(void)
     struct fb_var_screeninfo var;
     struct fb_fix_screeninfo fix;
 
-    if (test_dir) {
-        panel.width = 480;
-        panel.height = 360;
-        panel.stride = panel.width * 4;
-        panel.size = (size_t)panel.stride * panel.height;
+    if (test_dir) {                     /* 320x240 UI presented to a 480x360 test frame */
+        panel.width = IR_UI_W;
+        panel.height = IR_UI_H;
+        panel.out_w = 480;
+        panel.out_h = 360;
+        panel.stride = panel.out_w * 4;
+        panel.size = (size_t)panel.stride * panel.out_h;
         panel.mem = malloc(panel.size);
         panel.back = calloc((size_t)panel.width * panel.height, 4);
         return panel.mem && panel.back ? 0 : -1;
@@ -112,10 +117,12 @@ static int panel_open(void)
     if (ioctl(panel.fd, FBIOGET_VSCREENINFO, &var) < 0 ||
         ioctl(panel.fd, FBIOGET_FSCREENINFO, &fix) < 0 || var.bits_per_pixel != 32)
         return -1;
-    panel.width = (int)var.xres;
-    panel.height = (int)var.yres;
+    panel.out_w = (int)var.xres;
+    panel.out_h = (int)var.yres;
     panel.stride = (int)fix.line_length;
-    panel.size = (size_t)panel.stride * panel.height;
+    panel.size = (size_t)panel.stride * panel.out_h;
+    panel.width = IR_UI_W;
+    panel.height = IR_UI_H;
     panel.mem = mmap(NULL, panel.size, PROT_READ | PROT_WRITE, MAP_SHARED, panel.fd, 0);
     if (panel.mem == MAP_FAILED)
         return -1;
@@ -124,10 +131,18 @@ static int panel_open(void)
 }
 
 /* Copy off-screen buffer to /dev/fb0 or emit sequential NNN.ppm in test mode. */
+static struct surface youtube_scale_surface;
+static uint32_t youtube_scale_out[480 * 360];
+
+/* Present the 320x240 Iridium screen through the guest's own scaler,
+ * sharpening, contrast and upscale setting. */
 static void panel_present(void)
 {
     struct fb_var_screeninfo var;
+    int up = ir_upscale_setting(), enhance = ir_enhance_setting();
+    struct ir_scale_out o = { youtube_scale_out, 480, 360, 480 * 4 };
 
+    ir_present_240p(&o, panel.back, &youtube_scale_surface, up, enhance);
     if (test_dir) {
         static int seq;
         char path[512];
@@ -135,19 +150,21 @@ static void panel_present(void)
         FILE *f = fopen(path, "wb");
         if (!f)
             return;
-        fprintf(f, "P6 %d %d 255\n", panel.width, panel.height);
-        for (int i = 0; i < panel.width * panel.height; i++) {
-            uint32_t v = panel.back[i];
-            fputc((int)((v >> 16) & 0xff), f);
-            fputc((int)((v >> 8) & 0xff), f);
+        fprintf(f, "P6 %d %d 255\n", 480, 360);
+        for (int i = 0; i < 480 * 360; i++) {
+            uint32_t v = youtube_scale_out[i];
+            fputc((int)(v >> 16 & 0xff), f);
+            fputc((int)(v >> 8 & 0xff), f);
             fputc((int)(v & 0xff), f);
         }
         fclose(f);
         return;
     }
-    for (int y = 0; y < panel.height; y++)
-        memcpy(panel.mem + (size_t)y * panel.stride, panel.back + (size_t)y * panel.width,
-               (size_t)panel.width * 4);
+    int cw = panel.out_w < 480 ? panel.out_w : 480;
+    int ch = panel.out_h < 360 ? panel.out_h : 360;
+    for (int y = 0; y < ch; y++)
+        memcpy(panel.mem + (size_t)y * panel.stride, youtube_scale_out + (size_t)y * 480,
+               (size_t)cw * 4);
     if (ioctl(panel.fd, FBIOGET_VSCREENINFO, &var) == 0) {
         var.activate = FB_ACTIVATE_NOW;
         ioctl(panel.fd, FBIOPAN_DISPLAY, &var);
@@ -246,12 +263,11 @@ static int text(int x, int y, const char *s, int max_w, uint32_t rgb)
 static void frame(const char *title)
 {
     fill(0, 0, panel.width, panel.height, C_BACK);
-    ir_osos_titlebar(panel.back, panel.width, TITLE_H - 1, iridium_theme_is_dark());
-    fill(0, TITLE_H - 1, panel.width, 1, C_BAR_RULE);
-    text_f(&UI_TITLE, MARGIN, 27, title, C_BAR_INK, panel.width - 2 * MARGIN - 60);
+    ir_osos_titlebar(panel.back, panel.width, TITLE_H, iridium_theme_is_dark());
+    text_f(&UI_TITLE, MARGIN, 14, title, C_BAR_INK, panel.width - 2 * MARGIN - 40);
     int pct, charging;
     ir_osos_battery_state(&pct, &charging);
-    ir_osos_battery(panel.back, panel.width, TITLE_H - 1, panel.width - MARGIN,
+    ir_osos_battery(panel.back, panel.width, TITLE_H, panel.width - MARGIN,
                     iridium_theme_is_dark(), pct, charging);
 }
 
@@ -295,6 +311,21 @@ static enum key translate(const struct input_event *ev)
     if (ev->type == EV_SW && ev->code == SW_HEADPHONE_INSERT) {
         headphones_cached = ev->value ? 1 : 0;
         return K_NONE;
+    }
+    if (ev->type == EV_KEY) {
+        static struct iridium_overlay_chord chord;
+        int ck = ev->code == KEY_LEFT || ev->code == KEY_RIGHT || ev->code == KEY_PLAYPAUSE;
+        if (ck) {
+            int act = iridium_overlay_chord_event(
+                0, 0, 0, ev->code == KEY_LEFT, ev->code == KEY_RIGHT,
+                ev->code == KEY_PLAYPAUSE, ev->value, &chord);
+            if (act == IRIDIUM_OVERLAY_UPSCALE) {
+                ir_upscale_save(!ir_upscale_setting());
+                return K_NONE;
+            }
+            if (chord.fired)
+                return K_NONE;
+        }
     }
     if (ev->type != EV_KEY || ev->value == 0)
         return K_NONE;
@@ -507,11 +538,11 @@ static const char *ctl_error(char *out)
 /* Word-wrapped message card; wait_ms < 0 draws "Menu: cancel", > 0 waits for key/timeout. */
 static void message(const char *title, const char *body, int wait_ms)
 {
-    int max = panel.width - 2 * MARGIN, y = TITLE_H + 34;
+    int max = panel.width - 2 * MARGIN, y = TITLE_H + 22;
     const char *p = body;
 
     frame(title);
-    while (*p && y < panel.height - 34) {
+    while (*p && y < panel.height - 24) {
         char line[160];
         int len = 0, last_space = 0;
         while (p[len] && p[len] != '\n' && len < (int)sizeof(line) - 1) {
@@ -542,9 +573,9 @@ static void message(const char *title, const char *body, int wait_ms)
         }
     }
     if (wait_ms > 0)
-        text_f(&UI_SMALL, MARGIN, panel.height - 16, "Menu: back", C_DIM, max);
+        text_f(&UI_SMALL, MARGIN, panel.height - 8, "Menu: back", C_DIM, max);
     else if (wait_ms < 0)
-        text_f(&UI_SMALL, MARGIN, panel.height - 16, "Menu: cancel", C_DIM, max);
+        text_f(&UI_SMALL, MARGIN, panel.height - 8, "Menu: cancel", C_DIM, max);
     panel_present();
     if (wait_ms > 0)
         key_wait(wait_ms);
@@ -605,7 +636,7 @@ static int choose(const char *title, const struct item *items, int n, int *selec
         if (top > n - visible) top = n - visible;
         if (top < 0) top = 0;
         frame(title);
-        int home = !strcmp(title, "YouTube Music") && panel.width >= PANE_X + 120;
+        int home = !strcmp(title, "YouTube Music") && panel.width >= PANE_X + 60;
         int left_w = home ? PANE_X : panel.width;
         if (home) {
             int pw = panel.width - left_w;
@@ -616,8 +647,8 @@ static int choose(const char *title, const struct item *items, int n, int *selec
             int hw = text_width(&UI_SMALL, head), sw = text_width(&UI_SMALL, sub);
             if (hw > pw - 16) hw = pw - 16;
             if (sw > pw - 16) sw = pw - 16;
-            text_f(&UI_SMALL, left_w + (pw - hw) / 2, TITLE_H + 240, head, 0xFFFFFFu, pw - 16);
-            text_f(&UI_SMALL, left_w + (pw - sw) / 2, TITLE_H + 266, sub, 0xE4ECF3u, pw - 16);
+            text_f(&UI_SMALL, left_w + (pw - hw) / 2, TITLE_H + 184, head, 0xFFFFFFu, pw - 16);
+            text_f(&UI_SMALL, left_w + (pw - sw) / 2, TITLE_H + 200, sub, 0xE4ECF3u, pw - 16);
         }
         for (int i = top; i < n && i < top + visible; i++) {
             int y = TITLE_H + (i - top) * ROW_H;
@@ -627,19 +658,19 @@ static int choose(const char *title, const struct item *items, int n, int *selec
                 vgrad(0, y, left_w, ROW_H, C_SEL_TOP, C_SEL_BOT);
             if (items[i].note[0]) {
                 int w = text_width(&UI_SMALL, items[i].note);
-                text_f(&UI_SMALL, right - w, y + 27, items[i].note, sel ? C_ONSEL : C_ACCENT, w + 1);
-                right -= w + 14;
+                text_f(&UI_SMALL, right - w, y + 18, items[i].note, sel ? C_ONSEL : C_ACCENT, w + 1);
+                right -= w + 10;
             }
             uint32_t ink = sel ? C_ONSEL : items[i].selectable ? C_TEXT : C_DIM;
             if (items[i].selectable)
-                text(MARGIN, y + 29, items[i].label, right - MARGIN, ink);
+                text(MARGIN, y + 20, items[i].label, right - MARGIN, ink);
             else
-                text_f(&UI_SMALL, MARGIN, y + 27, items[i].label, ink, right - MARGIN);
+                text_f(&UI_SMALL, MARGIN, y + 18, items[i].label, ink, right - MARGIN);
         }
         if (top + visible < n)
-            for (int k = 0; k < 10; k++)
+            for (int k = 0; k < 6; k++)
                 for (int x = 0; x < left_w; x++)
-                    blend(x, TITLE_H + visible * ROW_H - 10 + k, C_BACK, (unsigned)(k * 22));
+                    blend(x, TITLE_H + visible * ROW_H - 6 + k, C_BACK, (unsigned)(k * 34));
         panel_present();
         switch (key_wait(-1)) {
         case K_UP:
@@ -671,23 +702,23 @@ static int enter_text(const char *title, char *out, size_t size)
         const char *chars = IR_CHARSET_SETS[set];
         int n = (int)strlen(chars), choices = ir_charset_choices(set);
         frame(title);
-        int fy = TITLE_H + 22;
-        fill(MARGIN, fy, max, 44, C_BAR_RULE);
-        fill(MARGIN + 1, fy + 1, max - 2, 42, C_FIELD);
+        int fy = TITLE_H + 14;
+        fill(MARGIN, fy, max, 28, C_BAR_RULE);
+        fill(MARGIN + 1, fy + 1, max - 2, 26, C_FIELD);
         const char *shown = out;
         while (text_width(&UI_ROW, shown) > max - 30 && *shown)
             shown++;
-        int x = text(MARGIN + 12, fy + 31, shown, max - 30, C_TEXT);
-        fill(x + 1, fy + 10, 2, 26, C_SEL_BOT);
+        int x = text(MARGIN + 10, fy + 20, shown, max - 30, C_TEXT);
+        fill(x + 1, fy + 6, 2, 16, C_SEL_BOT);
 
-        int sy = fy + 86, cell = 40;
-        vgrad(panel.width / 2 - cell / 2, sy, cell, 52, C_SEL_TOP, C_SEL_BOT);
+        int sy = fy + 56, cell = 28;
+        vgrad(panel.width / 2 - cell / 2, sy, cell, 36, C_SEL_TOP, C_SEL_BOT);
         for (int d = -5; d <= 5; d++) {
             int idx = ((pick + d) % choices + choices) % choices;
             uint32_t ink = d == 0 ? C_ONSEL : (d == -1 || d == 1) ? C_TEXT : C_DIM;
             if (idx == n) {
                 int gx = panel.width / 2 + d * cell - IR_ENTER_GLYPH_W / 2;
-                int gy = sy + (52 - IR_ENTER_GLYPH_H) / 2;
+                int gy = sy + (36 - IR_ENTER_GLYPH_H) / 2;
                 for (int r = 0; r < IR_ENTER_GLYPH_H; r++)
                     for (int k = 0; k < IR_ENTER_GLYPH_W; k++)
                         blend(gx + k, gy + r, ink, IR_ENTER_GLYPH[r * IR_ENTER_GLYPH_W + k]);
@@ -695,12 +726,12 @@ static int enter_text(const char *title, char *out, size_t size)
                 char ch[2] = { chars[idx], 0 };
                 const char *label = ch[0] == ' ' ? "_" : ch;
                 int w = text_width(&UI_ROW, label);
-                text(panel.width / 2 + d * cell - w / 2, sy + 35, label, cell, ink);
+                text(panel.width / 2 + d * cell - w / 2, sy + 25, label, cell, ink);
             }
         }
         char hint[32];
         snprintf(hint, sizeof(hint), "Play: %s", IR_CHARSET_NAMES[(set + 1) % IR_CHARSET_COUNT]);
-        text_f(&UI_SMALL, MARGIN, panel.height - 40, "Select: add   Prev: delete   Enter: confirm", C_DIM, max);
+        text_f(&UI_SMALL, MARGIN, panel.height - 34, "Select: add   Prev: delete   Enter: confirm", C_DIM, max);
         text_f(&UI_SMALL, MARGIN, panel.height - 14, hint, C_DIM, max / 2);
         int mw = text_width(&UI_SMALL, "Menu: cancel");
         text_f(&UI_SMALL, panel.width - MARGIN - mw, panel.height - 14, "Menu: cancel", C_DIM, mw + 1);
@@ -832,19 +863,19 @@ static void sign_in_page(void)
     for (int attempt = 0; attempt < 180; attempt++) {
         frame("Sign in with Google");
         int max = panel.width - 2 * MARGIN;
-        text_f(&UI_SMALL, MARGIN, TITLE_H + 34, "On a phone or computer, visit:", C_DIM, max);
+        text_f(&UI_SMALL, MARGIN, TITLE_H + 24, "On a phone or computer, visit:", C_DIM, max);
         int uw = text_width(&UI_ROW, verify_url);
-        text((panel.width - uw) / 2, TITLE_H + 70, verify_url, max, C_TEXT);
+        text((panel.width - uw) / 2, TITLE_H + 50, verify_url, max, C_TEXT);
 
         int box_w = 290, box_h = 64;
-        int bx = (panel.width - box_w) / 2, by = TITLE_H + 100;
+        int bx = (panel.width - box_w) / 2, by = TITLE_H + 70;
         fill(bx, by, box_w, box_h, C_SEL_BOT);
         fill(bx + 2, by + 2, box_w - 4, box_h - 4, C_FIELD);
         int cw = text_width(&UI_TITLE, user_code);
-        text_f(&UI_TITLE, (panel.width - cw) / 2, by + 40, user_code, C_SEL_BOT, box_w - 16);
+        text_f(&UI_TITLE, (panel.width - cw) / 2, by + 28, user_code, C_SEL_BOT, box_w - 16);
 
-        text_f(&UI_SMALL, MARGIN, panel.height - 44, "Waiting for approval in browser...", C_DIM, max);
-        text_f(&UI_SMALL, MARGIN, panel.height - 18, "Menu: cancel", C_DIM, max);
+        text_f(&UI_SMALL, MARGIN, panel.height - 32, "Waiting for approval in browser...", C_DIM, max);
+        text_f(&UI_SMALL, MARGIN, panel.height - 10, "Menu: cancel", C_DIM, max);
         panel_present();
 
         enum key k = key_wait(interval_s * 1000);

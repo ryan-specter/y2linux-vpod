@@ -17,8 +17,8 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 # (C name, pixel size, weight on the font's wght axis). The sizes are those
-# of the 480x360 home screen: the title bar, the list rows, small print.
-SIZES = [("UI_TITLE", 21, 700), ("UI_ROW", 25, 600), ("UI_SMALL", 18, 500)]
+# of the 320x240 Iridium screens: the title bar, the list rows, small print.
+SIZES = [("UI_TITLE", 14, 700), ("UI_ROW", 17, 600), ("UI_SMALL", 12, 500)]
 FIRST, LAST = 32, 126
 
 
