@@ -36,6 +36,63 @@ static void dump(struct panel *p, const char *dir, const char *name)
     fclose(f);
 }
 
+/* The art tile is composited through its alpha mask: the source's stray
+ * white pixels under alpha 0 (top corners) and grey pixels under alpha 0
+ * (left edge, row 78) must leave the sky unchanged, while opaque tile
+ * pixels change it. */
+static int check_tile_alpha(void)
+{
+    static uint32_t sky[160 * 220], tile[160 * 220];
+    memset(sky, 0, sizeof sky);
+    memset(tile, 0, sizeof tile);
+    ir_osos_pane(sky, 160, 220, 0, 0, 160, 220, IR_ICON_NONE, 0);
+    ir_osos_pane(tile, 160, 220, 0, 0, 160, 220, IR_ICON_RADIO, 0);
+    int ix0 = (160 - IR_OSOS_ICON_W) / 2, iy0 = 220 / 5;
+    if (iy0 + IR_OSOS_ICON_H > 220 - 46)
+        iy0 = 220 - 46 - IR_OSOS_ICON_H;
+    if (iy0 < 8)
+        iy0 = 8;
+    static const int zero[][2] = {{1, 1}, {76, 1}, {0, 78}, {1, 78}, {2, 78}};
+    for (unsigned k = 0; k < sizeof zero / sizeof zero[0]; k++) {
+        int x = ix0 + zero[k][0], y = iy0 + zero[k][1];
+        if (sky[y * 160 + x] != tile[y * 160 + x])
+            return 0;
+    }
+    return sky[(iy0 + 15) * 160 + ix0 + 10] != tile[(iy0 + 15) * 160 + ix0 + 10];
+}
+
+/* The selector's chevron: 9 rows, two pixels wide, one pixel right each row.
+ * The picked row is "vPod Drive" (4th row, unselected in this frame). */
+static int check_selector_chevron(void)
+{
+    int x0 = 300, cy = 146;
+    for (int y = 139; y <= 153; y++) {
+        for (int x = 296; x <= 308; x++) {
+            int want = 0;
+            for (int i = 0; i <= 4; i++)
+                if ((y == cy - 4 + i || y == cy + 4 - i) &&
+                    (x == x0 + i || x == x0 + i + 1))
+                    want = 1;
+            uint32_t c = ui.back[y * ui.w + x];
+            if (want ? c != UI_INK_SOFT : c != UI_GROUND)
+                return 0;
+        }
+    }
+    return 1;
+}
+
+/* First-use copy: a short purpose line and short step lines, not a paragraph. */
+static int check_setup_copy(void)
+{
+    int words = 0, lines = 1, inword = 0;
+    for (const char *p = CARD_SETUP_TEXT; *p; p++) {
+        if (*p == '\n') { lines++; inword = 0; }
+        else if (*p == ' ' || *p == '-') inword = 0;
+        else if (!inword) { words++; inword = 1; }
+    }
+    return words <= 30 && lines >= 5;
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argv[1];
@@ -49,6 +106,14 @@ int main(int argc, char **argv)
         return 1;
     setenv("IRIDIUM_UPSCALE", "1", 1);
     setenv("IRIDIUM_ENHANCE", "1", 1);
+    if (!check_tile_alpha()) {
+        fprintf(stderr, "FAIL: art tile is drawn without its alpha mask\n");
+        return 1;
+    }
+    if (!check_setup_copy()) {
+        fprintf(stderr, "FAIL: onboarding copy is not short lines\n");
+        return 1;
+    }
     system_add("iPod", "Classic", "ipod");
     system_add("Rockbox", "Player", "rockbox");
     system_add("Linux", "Desktop", "linux");
@@ -56,6 +121,10 @@ int main(int argc, char **argv)
     struct menu m;
     menu_build(&m, SCREEN_HOME, 0);
     menu_render(&p, &m, 0, -1, 0);
+    if (!check_selector_chevron()) {
+        fprintf(stderr, "FAIL: selector chevron is not the clean 9-row glyph\n");
+        return 1;
+    }
     dump(&p, dir, "conduit-home");
     menu_build(&m, SCREEN_SETTINGS, 0);
     menu_render(&p, &m, 5, -1, 0);
@@ -64,10 +133,7 @@ int main(int argc, char **argv)
     menu_render(&p, &m, 1, -1, 0);
     dump(&p, dir, "conduit-drive");
     static const struct ui_hint hints[] = {{UG_OK, "Set up"}, {UG_BACK, "Not now"}};
-    message_render_hints(&p, "Set up microSD card",
-        "Set up this card for your iPod and music. Next: your name, the player name, "
-        "Mac or Windows/Linux format, how much space the vPod gets, then a restart "
-        "to prepare the card and Wi-Fi setup.", hints, 2);
+    message_render_hints(&p, "Set up microSD card", CARD_SETUP_TEXT, hints, 2);
     dump(&p, dir, "conduit-onboarding");
     /* The SSH login page in the tool's own format (one item per line), with a
      * made-up password. */
@@ -227,6 +293,58 @@ for x, y in ((10, 10), (470, 10), (10, 350), (470, 350), (100, 180), (420, 180))
         sys.exit(f'border pixel {x},{y} is not black: {px(x,y)}')
 if px(240, 180) == (0, 0, 0):
     sys.exit('centre pixel is black')
+PY
+
+# Art tiles (Quick Menu, Wi-Fi, Bluetooth, YouTube Music): the tile's alpha 0
+# pixels hold stray white (top corners) and grey (left edge, row 78) in the
+# OSOS asset; composited through the mask they leave the sky untouched.
+python3 - "$tmp/quick/000.ppm" "$tmp/wifi/000.ppm" \
+         "$tmp/bluetooth/001.ppm" "$tmp/youtube/000.ppm" <<'PY' || fail "art tile alpha edge is visible"
+import sys
+for path in sys.argv[1:]:
+    raw = open(path, 'rb').read().split(b'\n', 1)[1]
+    def px(x, y):
+        i = (y * 480 + x) * 3
+        return raw[i], raw[i + 1], raw[i + 2]
+    # Top corners of the 78x121 tile: no near-white speck.
+    for x0, y0 in ((336, 94), (447, 94)):
+        for y in range(y0, y0 + 11):
+            for x in range(x0, x0 + 11):
+                if max(px(x, y)) > 210:
+                    sys.exit(f'{path}: bright tile corner at {x},{y}: {px(x,y)}')
+    # Left edge at the tile's score line: matches the sky beside it.
+    sky = px(336, 213)
+    for x in (340, 341, 342):
+        if max(abs(a - b) for a, b in zip(px(x, 213), sky)) > 6:
+            sys.exit(f'{path}: grey sliver on the tile edge at {x},213: {px(x,213)} vs {sky}')
+PY
+
+# Row chevrons are the selector's clean glyph: 9 rows, 2 px wide, one pixel
+# right per row (rendered 1.5x -> about 9 px wide). A two-pixel step renders
+# about 15 px wide and reads as a stippled diagonal.
+python3 -          "$tmp/quick/000.ppm" "$tmp/conduit/conduit-home.ppm" <<'PY' || fail "row chevron is not the clean selector glyph"
+import sys
+def chevron(path, x0, y0, x1, y1):
+    raw = open(path, 'rb').read().split(b'\n', 1)[1]
+    pts = []
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            i = (y * 480 + x) * 3
+            if raw[i] + raw[i + 1] + raw[i + 2] < 450:
+                pts.append((x, y))
+    if not pts:
+        raise SystemExit(f'{path}: no chevron found in crop')
+    w = max(p[0] for p in pts) - min(p[0] for p in pts) + 1
+    h = max(p[1] for p in pts) - min(p[1] for p in pts) + 1
+    return w, h
+qw, qh = chevron(sys.argv[1], 282, 160, 306, 200)      # Quick Menu, Bluetooth row
+sw, sh = chevron(sys.argv[2], 444, 205, 466, 232)      # selector, vPod Drive row
+if not 6 <= qw <= 11 or not 12 <= qh <= 16:
+    raise SystemExit(f'Quick Menu chevron is {qw}x{qh}, not the clean 9 px glyph')
+if not 6 <= sw <= 11 or not 12 <= sh <= 16:
+    raise SystemExit(f'selector chevron is {sw}x{sh}, not the clean 9 px glyph')
+if abs(qw - sw) > 2:
+    raise SystemExit(f'Quick Menu chevron width {qw} differs from selector {sw}')
 PY
 
 if [ -n "${RENDER_OUT:-}" ]; then

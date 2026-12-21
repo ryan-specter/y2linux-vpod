@@ -107,7 +107,11 @@ def main() -> int:
 
     info, prgba = load_osos(cat, fw_bytes, "Settings_BasePanel_Image")
     assert (info["width"], info["height"]) == (ICON_W, ICON_H)
+    # Keep the tile's coverage mask: its rounded corners, score line and faded
+    # reflection are alpha edges, and the RGB under alpha 0 holds stray white
+    # and grey pixels (source assets) that must not be drawn.
     panel = [rgb565(*prgba[i : i + 3]) for i in range(0, len(prgba), 4)]
+    panel_a = [prgba[i + 3] for i in range(0, len(prgba), 4)]
 
     wifi = png_luma(EXT / "wifi/assets/settings-wifi.png", ICON_W, ICON_H)
     bt = png_luma(EXT / "bluetooth/assets/settings-bluetooth.png", ICON_W, ICON_H)
@@ -169,6 +173,7 @@ def main() -> int:
         f"#define IR_OSOS_ICON_W {ICON_W}",
         f"#define IR_OSOS_ICON_H {ICON_H}",
         arr_u16("IR_OSOS_PANEL", panel),
+        arr_u8("IR_OSOS_PANEL_A", panel_a),
         arr_u8("IR_OSOS_WIFI", wifi),
         arr_u8("IR_OSOS_BT", bt),
         arr_u8("IR_OSOS_RADIO", radio),

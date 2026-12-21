@@ -142,8 +142,11 @@ static __attribute__((unused)) void ir_osos_battery(uint32_t *px, int w, int bar
 }
 
 /* RepriseOS right pane: the OSOS sky gradient with a real settings icon tile
- * and its coverage mask. Draws only the backdrop and icon; the caller puts its
- * heading and subtitle below the icon. */
+ * and its coverage mask. The tile is composited through its own alpha mask so
+ * its rounded corners and faded reflection blend into the sky instead of
+ * showing the asset's unused RGB (stray white specks and a grey edge pixel).
+ * Draws only the backdrop and icon; the caller puts its heading and subtitle
+ * below the icon. */
 static __attribute__((unused)) void ir_osos_pane(uint32_t *px, int w, int h, int x0, int y0, int pw, int ph,
                          int icon, int dark)
 {
@@ -197,12 +200,13 @@ static __attribute__((unused)) void ir_osos_pane(uint32_t *px, int w, int h, int
         iy0 = y0 + 8;
     for (int y = 0; y < dh; y++) {
         for (int x = 0; x < dw; x++) {
-            uint32_t rgb = ir_osos_rgb565(IR_OSOS_PANEL[y * IR_OSOS_ICON_W + x]);
+            int i = y * IR_OSOS_ICON_W + x;
+            uint32_t rgb = ir_osos_rgb565(IR_OSOS_PANEL[i]);
             if (dark) {
                 unsigned r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
                 rgb = ((r * 45 / 100) << 16) | ((g * 45 / 100) << 8) | (b * 45 / 100);
             }
-            ir_osos_put(px, w, h, ix0 + x, iy0 + y, rgb);
+            ir_osos_blend(px, w, h, ix0 + x, iy0 + y, rgb, IR_OSOS_PANEL_A[i]);
         }
     }
     if (icon == IR_ICON_YTM) {
@@ -301,15 +305,17 @@ static __attribute__((unused)) int ir_osos_pill_in(int c, int r, int w, int h)
     return 1;
 }
 
-/* iPod Classic row chevron at 240p: a 5 px tall chevron pointing right. */
+/* iPod Classic row chevron at 240p: a clean 9 px tall chevron pointing right,
+ * two pixels wide per row and one pixel further right each row (the selector's
+ * glyph). A two-pixel step leaves a stippled diagonal at this size. */
 static __attribute__((unused)) void ir_osos_chevron(uint32_t *px, int w, int h, int x, int cy,
                                                      uint32_t rgb)
 {
     for (int i = 0; i <= 4; i++) {
-        ir_osos_put(px, w, h, x + i * 2, cy - 4 + i, rgb);
-        ir_osos_put(px, w, h, x + i * 2 + 1, cy - 4 + i, rgb);
-        ir_osos_put(px, w, h, x + i * 2, cy + 4 - i, rgb);
-        ir_osos_put(px, w, h, x + i * 2 + 1, cy + 4 - i, rgb);
+        ir_osos_put(px, w, h, x + i, cy - 4 + i, rgb);
+        ir_osos_put(px, w, h, x + i + 1, cy - 4 + i, rgb);
+        ir_osos_put(px, w, h, x + i, cy + 4 - i, rgb);
+        ir_osos_put(px, w, h, x + i + 1, cy + 4 - i, rgb);
     }
 }
 

@@ -1123,13 +1123,11 @@ static void ui_hint_row(const struct ui_hint *h, int n, int y_top, uint32_t rgb)
 }
 
 /* A chevron (">") centred on (x, cy), the sign of a row that opens a
- * screen: two 2 px strokes meeting at the right. */
+ * screen: two 2 px strokes meeting at the right. Shared with the Quick Menu
+ * and YouTube Music rows so every Iridium list draws the same glyph. */
 static void ui_chevron(int x, int cy, uint32_t rgb)
 {
-    for (int i = 0; i <= 4; i++) {
-        ui_fill(x + i, cy - 4 + i, 2, 1, rgb);
-        ui_fill(x + i, cy + 4 - i, 2, 1, rgb);
-    }
+    ir_osos_chevron(ui.back, ui.w, ui.h, x, cy, rgb);
 }
 
 /* The title bar: real OSOS StatusBarWhite gradient, title left aligned like
@@ -4425,6 +4423,17 @@ static int card_profile_changed(void)
  * flow stays in vPod Drive > Set up microSD card. */
 #define CARDS_SEEN "/data/podium/cards-seen"
 
+/* The first-use set-up prompt: one line of purpose, then the short steps
+ * and what the restart does. Kept as a macro so the render test shows the
+ * same text. */
+#define CARD_SETUP_TEXT \
+    "Get this card ready for your iPod.\n" \
+    "Next:\n" \
+    "- Your name and iPod name\n" \
+    "- Mac or Windows/Linux\n" \
+    "- Space for the vPod\n" \
+    "The player restarts, then sets up Wi-Fi."
+
 /* vPod Drive > Erase microSD card: reset the vPod by erasing the whole card
  * (music, videos, games, the iPod's settings and Y2Linux's files on it) and
  * setting it up again. Two confirmations, then the card's "seen" mark, the
@@ -4544,11 +4553,7 @@ static void card_onboarding(struct panel *p, struct inputs *in)
     }
     static const struct ui_hint hints[] = {{UG_OK, "Set up"}, {UG_BACK, "Not now"}};
     logline("conduit: new microSD card %s (%s): offering set-up", cid, info);
-    message_render_hints(p, "Set up microSD card",
-                         "Set up this card for your iPod and music. Next: your name, the player name, "
-                         "Mac or Windows/Linux format, how much space the vPod gets, then a restart "
-                         "to prepare the card and Wi-Fi setup.",
-                         hints, 2);
+    message_render_hints(p, "Set up microSD card", CARD_SETUP_TEXT, hints, 2);
     if (page_wait(in) == KEY_ENTER)
         storage_page(p, in);
 }

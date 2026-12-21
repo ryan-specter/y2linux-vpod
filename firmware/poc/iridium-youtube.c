@@ -661,9 +661,9 @@ static int choose(const char *title, const struct item *items, int n, int *selec
                 text_f(&UI_SMALL, right - w, y + 18, items[i].note, sel ? C_ONSEL : C_ACCENT, w + 1);
                 right -= w + 10;
             } else if (items[i].selectable && strcmp(items[i].label, "Done") != 0) {
-                ir_osos_chevron(panel.back, panel.width, panel.height, right - 10,
+                ir_osos_chevron(panel.back, panel.width, panel.height, right - 8,
                                 y + ROW_H / 2, sel ? C_ONSEL : C_DIM);
-                right -= 18;
+                right -= 20;
             }
             uint32_t ink = sel ? C_ONSEL : items[i].selectable ? C_TEXT : C_DIM;
             if (items[i].selectable)
