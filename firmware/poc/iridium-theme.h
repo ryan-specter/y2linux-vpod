@@ -3,8 +3,10 @@
  * for every Iridium handheld screen (podium-conduit, podium-radio,
  * iridium-youtube).
  *
- * Dark mode matches the Remote VNC hardware panel palette (#0E1117 ground,
- * #E6EDF3 ink, #1B222E/#131820 title gradient, #4C95FF/#1764DC selection bar).
+ * Colours follow OSOS 2.0.5 / RepriseOS Classic: white ground, black ink,
+ * #3185D0 accent values, the real StatusBarWhite gradient (drawn from the
+ * bitmap by iridium-osos.h), and the Classic glossy blue selection bar.
+ * Dark mode is Classic Dark (#181818 ground, #E8E8E8 ink, #00A1FF accent).
  *
  * Mode setting (/data/iridium/theme, overridden by IRIDIUM_THEME env):
  *   "auto" (default when absent)  Light during local daylight, Dark after sunset
@@ -50,6 +52,7 @@ struct iridium_palette {
     unsigned int foot;
     unsigned int field;
     unsigned int row_div;
+    unsigned int accent;
 };
 
 /* Preset timezone + representative latitude for sundown calculation. */
@@ -74,36 +77,38 @@ static const struct iridium_tz_preset IRIDIUM_TZ_PRESETS[] = {
 #define IRIDIUM_TZ_COUNT (int)(sizeof(IRIDIUM_TZ_PRESETS) / sizeof(IRIDIUM_TZ_PRESETS[0]))
 
 static const struct iridium_palette IRIDIUM_LIGHT_PALETTE = {
-    0xF4F5F7u, /* ground */
-    0x16181Cu, /* ink */
-    0x5D636Cu, /* ink_soft */
-    0xA3A8B0u, /* ink_off */
-    0xF1F2F4u, /* bar_top */
-    0xD6D9DEu, /* bar_bottom */
-    0x9EA3AAu, /* bar_rule */
-    0x4C95FFu, /* sel_top */
-    0x1764DCu, /* sel_bottom */
+    0xFFFFFFu, /* ground */
+    0x000000u, /* ink */
+    0x3F3F3Fu, /* ink_soft */
+    0x8A8A8Au, /* ink_off */
+    0xF7F3F7u, /* bar_top (StatusBarWhite bitmap is drawn over this) */
+    0x8F8F8Fu, /* bar_bottom */
+    0x6E6E6Eu, /* bar_rule */
+    0x08A2E7u, /* sel_top */
+    0x0065D6u, /* sel_bottom */
     0xFFFFFFu, /* on_sel */
-    0xE6E8EBu, /* foot */
+    0xF2F2F2u, /* foot */
     0xFFFFFFu, /* field */
-    0xD8DCE2u, /* row_div */
+    0xC8C8C8u, /* row_div */
+    0x3185D0u, /* accent */
 };
 
-/* Dark palette aligned with Remote VNC controls screen (#0E1117 base). */
+/* OSOS / RepriseOS Classic Dark. */
 static const struct iridium_palette IRIDIUM_DARK_PALETTE = {
-    0x0E1117u, /* ground */
-    0xE6EDF3u, /* ink */
-    0x9AA4B2u, /* ink_soft */
-    0x555E6Bu, /* ink_off */
-    0x1B222Eu, /* bar_top */
-    0x131820u, /* bar_bottom */
-    0x2A313Du, /* bar_rule */
-    0x4C95FFu, /* sel_top */
-    0x1764DCu, /* sel_bottom */
+    0x181818u, /* ground */
+    0xE8E8E8u, /* ink */
+    0xB0B0B0u, /* ink_soft */
+    0x707070u, /* ink_off */
+    0x3A3A3Au, /* bar_top */
+    0x151515u, /* bar_bottom */
+    0x000000u, /* bar_rule */
+    0x22AAFFu, /* sel_top */
+    0x0070E0u, /* sel_bottom */
     0xFFFFFFu, /* on_sel */
-    0x161B24u, /* foot */
-    0x161B24u, /* field */
-    0x1C222Eu, /* row_div */
+    0x202020u, /* foot */
+    0x202020u, /* field */
+    0x303030u, /* row_div */
+    0x00A1FFu, /* accent */
 };
 
 static struct {

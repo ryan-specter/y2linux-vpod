@@ -44,10 +44,12 @@
 
 #include "podium-ui-font.h"
 #include "podium-button-glyphs.h"
+#include "iridium-charset.h"
 #include "iridium-click.h"
 #include "iridium-inputs.h"
 #include "iridium-volume.h"
 #include "iridium-theme.h"
+#include "iridium-osos.h"
 
 #define PANEL_PATH "/dev/fb0"
 #define EMULATOR_PATH "/usr/bin/podium-emulator"
@@ -861,24 +863,6 @@ static void mode_store(int index)
 
 /* The battery line from the platform's power service, e.g. "BATTERY 91% CHARGING".
  * Empty when the service has not published a state yet. */
-static void battery_text(char *out, size_t len)
-{
-    char text[4096];
-    int fd = open(POWER_STATE_PATH, O_RDONLY | O_CLOEXEC);
-    ssize_t n = fd >= 0 ? read(fd, text, sizeof(text) - 1) : -1;
-    out[0] = 0;
-    if (fd >= 0)
-        close(fd);
-    if (n <= 0)
-        return;
-    text[n] = 0;
-    char *b = strstr(text, "\"battery\":{");
-    char *pct = b ? strstr(b, "\"percent\":") : NULL;
-    if (!pct)
-        return;
-    snprintf(out, len, "BATTERY %d%%%s", atoi(pct + strlen("\"percent\":")),
-             strstr(b, "\"charging\":true") ? " CHARGING" : "");
-}
 
 /* Discard queued events: keys pressed in a guest must not drive the selector. */
 static void inputs_drain(struct inputs *in)
@@ -968,6 +952,8 @@ static void autoboot_toggle(void)
 #define UI_FOOT          (iridium_theme_current()->foot)
 #define UI_FIELD         (iridium_theme_current()->field)
 #define UI_ROW_DIV       (iridium_theme_current()->row_div)
+#define UI_ACCENT        (iridium_theme_current()->accent)
+#define UI_BAR_INK       (iridium_theme_is_dark() ? 0xE8E8E8u : 0x000000u)
 
 #define UI_TITLE_H       40             /* title bar height, px */
 #define UI_ROW_H         42             /* list row height */
@@ -1124,48 +1110,17 @@ static void ui_chevron(int x, int cy, uint32_t rgb)
     }
 }
 
-/* The battery in the title bar: an outlined cell with its charge filled,
- * and a small bolt shape (a filled tip) while charging. pct < 0: unknown. */
-static void ui_battery(int x, int y, int pct, int charging)
-{
-    const int w = 26, h = 13;
-    ui_fill(x, y, w, 1, UI_INK);
-    ui_fill(x, y + h - 1, w, 1, UI_INK);
-    ui_fill(x, y, 1, h, UI_INK);
-    ui_fill(x + w - 1, y, 1, h, UI_INK);
-    ui_fill(x + w, y + 4, 2, h - 8, UI_INK);                     /* the terminal */
-    if (pct < 0)
-        return;
-    int fill = (w - 4) * (pct > 100 ? 100 : pct) / 100;
-    uint32_t colour = pct <= 15 && !charging ? 0xD93A2Bu : charging ? 0x2E9D4Bu : UI_INK;
-    ui_fill(x + 2, y + 2, fill, h - 4, colour);
-}
-
-/* The battery state from the platform's power service: percent (-1 when
- * not known yet) and charging. */
-static void battery_state(int *pct, int *charging)
-{
-    char line[64];
-    battery_text(line, sizeof(line));
-    *pct = -1;
-    *charging = 0;
-    const char *n = strpbrk(line, "0123456789");
-    if (n) {
-        *pct = atoi(n);
-        *charging = strstr(line, "CHARGING") != NULL;
-    }
-}
-
-/* The title bar: title centred, battery at the right. */
+/* The title bar: real OSOS StatusBarWhite gradient, title left aligned like
+ * an iPod Classic, and the OSOS battery gauge at the right. */
 static void ui_title_bar(const char *title)
 {
     int pct, charging;
-    ui_vgrad(0, 0, ui.w, UI_TITLE_H - 1, UI_BAR_TOP, UI_BAR_BOTTOM);
+    ir_osos_battery_state(&pct, &charging);
+    ir_osos_titlebar(ui.back, ui.w, UI_TITLE_H - 1, iridium_theme_is_dark());
     ui_fill(0, UI_TITLE_H - 1, ui.w, 1, UI_BAR_RULE);
-    int tw = ui_text_width(&UI_TITLE, title);
-    ui_text(&UI_TITLE, (ui.w - tw) / 2, 27, title, UI_INK, ui.w - 120);
-    battery_state(&pct, &charging);
-    ui_battery(ui.w - UI_PAD - 28, 14, pct, charging);
+    ui_text(&UI_TITLE, UI_PAD, 27, title, UI_BAR_INK, ui.w - 90);
+    ir_osos_battery(ui.back, ui.w, UI_TITLE_H - 1, ui.w - UI_PAD,
+                    iridium_theme_is_dark(), pct, charging);
 }
 
 /* ---- the menu model ---- */
@@ -1837,7 +1792,7 @@ static void menu_render(struct panel *p, const struct menu *m, int sel, int coun
         }
         if (r->value[0]) {
             int vw = ui_text_width(&UI_SMALL, r->value);
-            ui_text(&UI_SMALL, right - vw, y + 27, r->value, on ? UI_ON_SEL : UI_INK_SOFT, vw + 1);
+            ui_text(&UI_SMALL, right - vw, y + 27, r->value, on ? UI_ON_SEL : UI_ACCENT, vw + 1);
             right -= vw + 14;
         }
         const struct ui_font *f = r->kind == ROW_NOTE ? &UI_SMALL : &UI_ROW;
@@ -2312,20 +2267,10 @@ static void progress_render(struct panel *p, const char *title, const char *msg,
     int max = ui.w - 2 * UI_PAD;
     if (msg && msg[0])
         ui_text(&UI_ROW, UI_PAD, UI_TITLE_H + 48, msg, UI_INK, max);
-    int bw = 300, bh = 8;
-    int bx = (ui.w - bw) / 2, by = ui.h / 2 + 4;
-    ui_fill(bx, by, bw, bh, UI_BAR_RULE);
-    ui_fill(bx + 1, by + 1, bw - 2, bh - 2, UI_FOOT);
-    if (pct >= 0) {
-        int fw = (bw - 4) * pct / 100;
-        if (fw < 4)
-            fw = 4;
-        ui_vgrad(bx + 2, by + 2, fw, bh - 4, UI_SEL_TOP, UI_SEL_BOTTOM);
-    } else {
-        int seg = 64;
-        int pos = phase % (bw - seg - 4);
-        ui_vgrad(bx + 2 + pos, by + 2, seg, bh - 4, UI_SEL_TOP, UI_SEL_BOTTOM);
-    }
+    int bw = 300, bh = 24;
+    int bx = (ui.w - bw) / 2, by = ui.h / 2 - 6;
+    ir_osos_bar(ui.back, ui.w, ui.h, bx, by, bw, bh,
+                pct >= 0 ? pct : (phase % 100));
     char line[32];
     if (pct >= 0)
         snprintf(line, sizeof line, "%d%%", pct);
@@ -2503,19 +2448,11 @@ static int run_vpod_name_set(const char *name)
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
-/* The character sets of the text entry, switched with Play. */
-static const char *const ENTRY_SETS[] = {
-    "abcdefghijklmnopqrstuvwxyz",
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-    "0123456789",
-    "!@#$%^&*()-_=+.,:;?/'\"[]{}<>|\\`~ ",
-};
-static const char *const ENTRY_SET_NAMES[] = { "abc", "ABC", "123", "#+=" };
-
 /* Type a line of text with the wheel. The wheel picks a character from the
- * strip, Center adds it, Left removes the last one, Play changes the set
- * (abc, ABC, 123, symbols), Right accepts and Menu cancels. secret: show
- * dots instead of the text (the character being chosen is always shown).
+ * strip (ending in the Return/Enter glyph), Center adds it or accepts on the
+ * glyph, Left removes the last one, Play changes the set (abc, ABC, 123,
+ * symbols), Next-track (Enter) accepts and Menu cancels. secret: show dots
+ * instead of the text (the character being chosen is always shown).
  * hint: one line of small print under the field, may be NULL.
  * Returns 1 when accepted (out holds the text), 0 when cancelled, -1 on stop. */
 static int text_entry_ex(struct panel *p, struct inputs *in, const char *title, const char *hint,
@@ -2528,8 +2465,9 @@ static int text_entry_ex(struct panel *p, struct inputs *in, const char *title, 
         out[0] = 0;
     size_t n = strlen(out);
     for (;;) {
-        const char *chars = ENTRY_SETS[set];
+        const char *chars = IR_CHARSET_SETS[set];
         int count = (int)strlen(chars);
+        int choices = ir_charset_choices(set);
         char shown[80];
         ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
         ui_title_bar(title);
@@ -2556,20 +2494,29 @@ static int text_entry_ex(struct panel *p, struct inputs *in, const char *title, 
         int sy = fy + 86, cell = 40;
         ui_vgrad(ui.w / 2 - cell / 2, sy, cell, 52, UI_SEL_TOP, UI_SEL_BOTTOM);
         for (int d = -5; d <= 5; d++) {
-            char c[2] = { chars[((pos + d) % count + count) % count], 0 };
-            const char *label = c[0] == ' ' ? "_" : c;
-            int cw = ui_text_width(&UI_ROW, label);
+            int idx = ((pos + d) % choices + choices) % choices;
             uint32_t ink = d == 0 ? UI_ON_SEL : (d == -1 || d == 1) ? UI_INK : UI_INK_SOFT;
-            ui_text(&UI_ROW, ui.w / 2 + d * cell - cw / 2, sy + 35, label, ink, cell);
+            if (idx == count) {
+                int gx = ui.w / 2 + d * cell - IR_ENTER_GLYPH_W / 2;
+                int gy = sy + (52 - IR_ENTER_GLYPH_H) / 2;
+                for (int r = 0; r < IR_ENTER_GLYPH_H; r++)
+                    for (int c = 0; c < IR_ENTER_GLYPH_W; c++)
+                        ui_blend(gx + c, gy + r, ink, IR_ENTER_GLYPH[r * IR_ENTER_GLYPH_W + c]);
+            } else {
+                char c[2] = { chars[idx], 0 };
+                const char *label = c[0] == ' ' ? "_" : c;
+                int cw = ui_text_width(&UI_ROW, label);
+                ui_text(&UI_ROW, ui.w / 2 + d * cell - cw / 2, sy + 35, label, ink, cell);
+            }
         }
         ui_fill(0, ui.h - 62, ui.w, 62, UI_FOOT);
         static const struct ui_hint keys[] = {
             {UG_WHEEL, "Choose"}, {UG_OK, "Add"},
-            {UG_PREV, "Delete"}, {UG_NEXT, "Done"},
+            {UG_PREV, "Delete"}, {UG_NEXT, "Enter"},
         };
         ui_hint_row(keys, 4, ui.h - 56, UI_INK_SOFT);
         char setlabel[24];
-        snprintf(setlabel, sizeof setlabel, "Set: %s", ENTRY_SET_NAMES[set]);
+        snprintf(setlabel, sizeof setlabel, "Set: %s", IR_CHARSET_NAMES[set]);
         const struct ui_hint row2[2] = {{UG_PLAY, setlabel}, {UG_BACK, "Back"}};
         ui_hint_row(row2, 2, ui.h - 30, UI_INK_SOFT);
         ui_present(p);
@@ -2578,22 +2525,26 @@ static int text_entry_ex(struct panel *p, struct inputs *in, const char *title, 
         if (key < 0)
             return -1;
         if (key == KEY_UP)
-            pos = (pos - 1 + count) % count;
+            pos = (pos - 1 + choices) % choices;
         else if (key == KEY_DOWN)
-            pos = (pos + 1) % count;
+            pos = (pos + 1) % choices;
         else if (key == KEY_PAGEUP)
-            pos = (pos - 4 + count * 4) % count;
+            pos = (pos - 4 + choices * 4) % choices;
         else if (key == KEY_PAGEDOWN)
-            pos = (pos + 4) % count;
-        else if (key == KEY_ENTER && n + 1 < len) {
-            out[n++] = chars[pos];
-            out[n] = 0;
+            pos = (pos + 4) % choices;
+        else if (key == KEY_ENTER) {
+            if (pos == count)
+                return 1;
+            if (n + 1 < len) {
+                out[n++] = chars[pos];
+                out[n] = 0;
+            }
         } else if (key == KEY_LEFT && n) {
             out[--n] = 0;
         } else if (key == KEY_PLAYPAUSE) {
-            set = (set + 1) % 4;
+            set = (set + 1) % IR_CHARSET_COUNT;
             pos = 0;
-        } else if (key == KEY_RIGHT) {
+        } else if (key == KEY_RIGHT || key == KEY_NEXTSONG) {
             return 1;
         } else if (key == KEY_BACK) {
             return 0;                   /* keep typed text for the caller */
@@ -4136,10 +4087,7 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb)
             ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
             ui_title_bar("Prepare microSD card");
             int x = UI_PAD, w = ui.w - 2 * UI_PAD, y = UI_TITLE_H + 52, h = 30;
-            int split = w * (100 - want) / 100;
-            ui_fill(x, y, w, h, UI_BAR_RULE);
-            ui_fill(x + 1, y + 1, split - 1, h - 2, UI_FOOT);
-            ui_vgrad(x + split, y + 1, w - split - 1, h - 2, UI_SEL_TOP, UI_SEL_BOTTOM);
+            ir_osos_bar(ui.back, ui.w, ui.h, x, y, w, h, 100 - want);
             snprintf(title, sizeof title, "Media / vPod share: %d%% of %.1f GB card", want, card_mb / 1024.0);
             ui_text(&UI_ROW, x, y - 14, title, UI_INK, w);
             snprintf(line, sizeof line, "Y2Linux apps & docs:  %.1f GB", nlin / 1024.0);
@@ -4269,10 +4217,7 @@ static void storage_page(struct panel *p, struct inputs *in)
         ui_title_bar("Storage");
         /* the card as one bar: Y2Linux's part plain, the vPod's selected */
         int x = UI_PAD, w = ui.w - 2 * UI_PAD, y = UI_TITLE_H + 52, h = 30;
-        int split = w * (100 - want) / 100;
-        ui_fill(x, y, w, h, UI_BAR_RULE);
-        ui_fill(x + 1, y + 1, split - 1, h - 2, UI_FOOT);
-        ui_vgrad(x + split, y + 1, w - split - 1, h - 2, UI_SEL_TOP, UI_SEL_BOTTOM);
+        ir_osos_bar(ui.back, ui.w, ui.h, x, y, w, h, want);
         snprintf(line, sizeof(line), "vPod drive: %d%% of the card", want);
         ui_text(&UI_ROW, x, y - 14, line, UI_INK, w);
         snprintf(line, sizeof(line), "Y2Linux  %.1f GB  (now %.1f GB, %.1f GB used)",
@@ -4826,6 +4771,48 @@ static void onboarding_ask_name_and_finish(struct panel *p, struct inputs *in)
  * its restart; a new or erased card asks for name, player name, computer,
  * space and reboot; a missing card gives guidance instead of a dead end; a
  * ready card with a name skips every question. */
+/* The card this player last showed "Setup found" for, or finished setting up,
+ * by its SD CID. The notice is news only for a card the player has not met: a
+ * new or swapped card, or the first start after a fresh install (no file).
+ * Shown on every start it only repeated the iPod's name, so a known card
+ * starts straight into the iPod. A card without a CID (a reader that hides
+ * it) is treated as known, which keeps the old card quiet rather than nagging. */
+#define CARD_ANNOUNCED "/data/podium/card-announced"
+
+/* True when CID is the card recorded in CARD_ANNOUNCED. Reads only. */
+static int card_announced(const char *cid)
+{
+    char line[80] = "";
+    FILE *f = fopen(CARD_ANNOUNCED, "re");
+    if (!f)
+        return 0;
+    if (!fgets(line, sizeof line, f))
+        line[0] = 0;
+    fclose(f);
+    line[strcspn(line, "\r\n")] = 0;
+    return line[0] && !strcmp(line, cid);
+}
+
+/* Record the inserted card in CARD_ANNOUNCED (write and rename, so a power
+ * cut leaves the old record or the new one, never half of one). No card or
+ * no CID records nothing. */
+static void card_mark_announced(void)
+{
+    char cid[80];
+    card_cid(cid, sizeof cid);
+    if (!cid[0])
+        return;
+    FILE *f = fopen(CARD_ANNOUNCED ".new", "we");
+    if (!f)
+        return;
+    int ok = fprintf(f, "%s\n", cid) > 0;
+    ok = (fclose(f) == 0) && ok;
+    if (ok && rename(CARD_ANNOUNCED ".new", CARD_ANNOUNCED) == 0)
+        logline("conduit: microSD %s recorded as known", cid);
+    else
+        unlink(CARD_ANNOUNCED ".new");
+}
+
 static void onboarding_run(struct panel *p, struct inputs *in)
 {
     static const struct ui_hint ok_cont[] = {{UG_OK, "Continue"}};
@@ -4846,6 +4833,7 @@ static void onboarding_run(struct panel *p, struct inputs *in)
     if (pending_exists()) {
         if (split && vpod_drive_ready()) {
             onboarding_complete_pending(p, in);
+            card_mark_announced();      /* set up here: not news next start */
         } else {
             logline("conduit: card setup pending; card not ready");
             if (has_guest_system()) {
@@ -4889,11 +4877,22 @@ static void onboarding_run(struct panel *p, struct inputs *in)
     }
     if (!vpod_name_known || onboarding_force) {
         onboarding_ask_name_and_finish(p, in);
+        card_mark_announced();
+        return;
+    }
+    char cid[80];
+    card_cid(cid, sizeof cid);
+    if (!cid[0] || card_announced(cid)) {
+        /* A known card: no "Setup found" and no Wi-Fi offer on every start
+         * (Settings > Wi-Fi stays one press away). */
+        logline("conduit: microSD %s known; no setup notice", cid[0] ? cid : "(no CID)");
+        card_setup_announced = 1;
         return;
     }
     if (!card_setup_announced) {
         char text[320];
         card_setup_announced = 1;
+        card_mark_announced();
         if (profile)
             snprintf(text, sizeof text,
                      "microSD setup found: \"%s\"\n\nYour name, Wi-Fi, Bluetooth and settings came from the card.",

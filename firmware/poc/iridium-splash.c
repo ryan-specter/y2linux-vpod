@@ -4,10 +4,11 @@
  *
  * Uses direct kernel DRM/KMS ioctls (<drm/drm.h>, <drm/drm_mode.h>) so it runs
  * in early initramfs and on the root filesystem with zero shared-library
- * dependencies. Displays Iridium branding while crediting Y2Linux and Reborn,
- * advances a progress bar as boot phase tokens arrive over /run/reborn-splash,
- * and hands display mastership cleanly to the UI service on READY 1 / RELEASED 1
- * / PRESENTED 1.
+ * dependencies. Shows the OSOS Apple-logo boot screen from iridium-boot-render.h
+ * (actual OSOS 2.0.5 background and logo, 240p then upscaled like the guest),
+ * tracks boot phase tokens over /run/reborn-splash and shows text only on a
+ * failed boot. Hands display mastership cleanly to the UI service on READY 1 /
+ * RELEASED 1 / PRESENTED 1.
  *
  * Does not touch panel hardware clocks or power regulators beyond blanking
  * /sys/class/backlight/x/bl_power ("4\n" -> SETCRTC+VBLANK -> "0\n") during
@@ -42,6 +43,7 @@
 #include <unistd.h>
 
 #include "iridium-splash-art.h"
+#include "iridium-boot-render.h"
 
 #define DEFAULT_SPLASH_DIR   "/run/reborn-splash"
 #define BOOT_META_PATH       "/sys/firmware/y2_boot/metadata"
@@ -497,8 +499,8 @@ static void draw_rle_image(SplashCtx *ctx, const ir_image *img, int ox, int oy)
     }
 }
 
-/* Render the full splash canvas (wordmark, progress track/fill, phase label,
- * and Y2Linux/Reborn credit line) and perform initial CRTC modeset if needed. */
+/* Render the Apple-logo boot screen and, on failure, the two status lines.
+ * Performs the initial CRTC modeset if needed. */
 static void render_frame(SplashCtx *ctx)
 {
     if (!ctx->pixels) return;
@@ -506,8 +508,8 @@ static void render_frame(SplashCtx *ctx)
     int oy = ((int)ctx->height - 360) / 2;
 
     fill_rect(ctx, 0, 0, (int)ctx->width, (int)ctx->height, IR_BG);
-    draw_rle_image(ctx, &ir_mark, ox, oy);
-    draw_rle_image(ctx, &ir_credit, ox, oy);
+    ir_boot_render(ctx->pixels, (int)ctx->width, (int)ctx->height,
+                   (int)(ctx->pitch / 4u), ox, oy);
 
     if (ctx->failed) {
         for (size_t i = 0; i < IR_FAILURE_LABEL_COUNT; i++) {
@@ -515,21 +517,6 @@ static void render_frame(SplashCtx *ctx)
             if (idx < sizeof(ir_images) / sizeof(ir_images[0]))
                 draw_rle_image(ctx, &ir_images[idx], ox, oy);
         }
-    } else {
-        /* 3 px rounded track feel: track background + filled bar + bright leading dot. */
-        fill_rect(ctx, ox + (int)IR_BAR_X, oy + (int)IR_BAR_Y,
-                  (int)IR_BAR_W, (int)IR_BAR_H, IR_BAR_TRACK);
-        uint32_t fill_w = ((uint32_t)ctx->fill_px * IR_BAR_W) / 1000u;
-        if (fill_w > IR_BAR_W) fill_w = IR_BAR_W;
-        if (fill_w > 0) {
-            fill_rect(ctx, ox + (int)IR_BAR_X, oy + (int)IR_BAR_Y,
-                      (int)fill_w, (int)IR_BAR_H, IR_BAR_FILL);
-            uint32_t dot_w = fill_w >= 3u ? 3u : fill_w;
-            fill_rect(ctx, ox + (int)IR_BAR_X + (int)(fill_w - dot_w),
-                      oy + (int)IR_BAR_Y, (int)dot_w, (int)IR_BAR_H, IR_BAR_DOT);
-        }
-        if ((size_t)ctx->label_idx < sizeof(ir_images) / sizeof(ir_images[0]))
-            draw_rle_image(ctx, &ir_images[ctx->label_idx], ox, oy);
     }
 
     if (!ctx->test_mode && ctx->drm_fd >= 0 && !ctx->crtc_set) {

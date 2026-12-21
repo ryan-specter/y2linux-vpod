@@ -37,7 +37,9 @@
 #include <unistd.h>
 
 #include "iridium-click.h"
+#include "iridium-charset.h"
 #include "iridium-theme.h"
+#include "iridium-osos.h"
 #include "iridium-volume.h"
 #include "podium-ui-font.h"
 
@@ -63,6 +65,9 @@
 #define C_SEL_BOT       (iridium_theme_current()->sel_bottom)
 #define C_ONSEL         (iridium_theme_current()->on_sel)
 #define C_FIELD         (iridium_theme_current()->field)
+#define C_ACCENT        (iridium_theme_current()->accent)
+#define C_BAR_INK       (iridium_theme_is_dark() ? 0xE8E8E8u : 0x000000u)
+#define PANE_X          320
 
 static struct {
     int fd, width, height, stride;
@@ -236,14 +241,18 @@ static int text(int x, int y, const char *s, int max_w, uint32_t rgb)
     return text_f(&UI_ROW, x, y, s, rgb, max_w);
 }
 
-/* Clear backbuffer and paint the shared Iridium header bar. */
+/* Clear backbuffer and paint the shared OSOS title bar (real
+ * StatusBarWhite gradient, left title, battery gauge). */
 static void frame(const char *title)
 {
     fill(0, 0, panel.width, panel.height, C_BACK);
-    vgrad(0, 0, panel.width, TITLE_H - 1, C_BAR_TOP, C_BAR_BOT);
+    ir_osos_titlebar(panel.back, panel.width, TITLE_H - 1, iridium_theme_is_dark());
     fill(0, TITLE_H - 1, panel.width, 1, C_BAR_RULE);
-    int w = text_width(&UI_TITLE, title), max = panel.width - 2 * MARGIN;
-    text_f(&UI_TITLE, (panel.width - (w < max ? w : max)) / 2, 27, title, C_TEXT, max);
+    text_f(&UI_TITLE, MARGIN, 27, title, C_BAR_INK, panel.width - 2 * MARGIN - 60);
+    int pct, charging;
+    ir_osos_battery_state(&pct, &charging);
+    ir_osos_battery(panel.back, panel.width, TITLE_H - 1, panel.width - MARGIN,
+                    iridium_theme_is_dark(), pct, charging);
 }
 
 /* Open evdev input devices and sample headphone jack state for hardware volume buttons. */
@@ -300,7 +309,7 @@ static enum key translate(const struct input_event *ev)
     case KEY_ENTER: key = ev->value == 1 ? K_SELECT : K_NONE; break;
     case KEY_BACK: key = ev->value == 1 ? K_BACK : K_NONE; break;
     case KEY_LEFT: key = K_LEFT; break;
-    case KEY_RIGHT: key = K_RIGHT; break;
+    case KEY_RIGHT: case KEY_NEXTSONG: key = K_RIGHT; break;
     case KEY_PLAYPAUSE: key = ev->value == 1 ? K_PLAY : K_NONE; break;
     default: key = K_NONE; break;
     }
@@ -596,15 +605,29 @@ static int choose(const char *title, const struct item *items, int n, int *selec
         if (top > n - visible) top = n - visible;
         if (top < 0) top = 0;
         frame(title);
+        int home = !strcmp(title, "YouTube Music") && panel.width >= PANE_X + 120;
+        int left_w = home ? PANE_X : panel.width;
+        if (home) {
+            int pw = panel.width - left_w;
+            ir_osos_pane(panel.back, panel.width, panel.height, left_w, TITLE_H, pw,
+                         panel.height - TITLE_H, IR_ICON_YTM, iridium_theme_is_dark());
+            const char *head = "YouTube Music";
+            const char *sub = "Search & sync";
+            int hw = text_width(&UI_SMALL, head), sw = text_width(&UI_SMALL, sub);
+            if (hw > pw - 16) hw = pw - 16;
+            if (sw > pw - 16) sw = pw - 16;
+            text_f(&UI_SMALL, left_w + (pw - hw) / 2, TITLE_H + 240, head, 0xFFFFFFu, pw - 16);
+            text_f(&UI_SMALL, left_w + (pw - sw) / 2, TITLE_H + 266, sub, 0xE4ECF3u, pw - 16);
+        }
         for (int i = top; i < n && i < top + visible; i++) {
             int y = TITLE_H + (i - top) * ROW_H;
             int sel = i == *selected && items[i].selectable;
-            int right = panel.width - MARGIN;
+            int right = left_w - MARGIN;
             if (sel)
-                vgrad(0, y, panel.width, ROW_H, C_SEL_TOP, C_SEL_BOT);
+                vgrad(0, y, left_w, ROW_H, C_SEL_TOP, C_SEL_BOT);
             if (items[i].note[0]) {
                 int w = text_width(&UI_SMALL, items[i].note);
-                text_f(&UI_SMALL, right - w, y + 27, items[i].note, sel ? C_ONSEL : C_DIM, w + 1);
+                text_f(&UI_SMALL, right - w, y + 27, items[i].note, sel ? C_ONSEL : C_ACCENT, w + 1);
                 right -= w + 14;
             }
             uint32_t ink = sel ? C_ONSEL : items[i].selectable ? C_TEXT : C_DIM;
@@ -615,7 +638,7 @@ static int choose(const char *title, const struct item *items, int n, int *selec
         }
         if (top + visible < n)
             for (int k = 0; k < 10; k++)
-                for (int x = 0; x < panel.width; x++)
+                for (int x = 0; x < left_w; x++)
                     blend(x, TITLE_H + visible * ROW_H - 10 + k, C_BACK, (unsigned)(k * 22));
         panel_present();
         switch (key_wait(-1)) {
@@ -641,17 +664,12 @@ static int choose(const char *title, const struct item *items, int n, int *selec
 /* Clickwheel text picker (abc / ABC / 123 / symbols). Returns 1 when submitted. */
 static int enter_text(const char *title, char *out, size_t size)
 {
-    static const char *const sets[] = {
-        "abcdefghijklmnopqrstuvwxyz ", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789",
-        "!@#$%^&*()-_=+.,:;?/'\"[]{}",
-    };
-    static const char *const names[] = { "abc", "ABC", "123", "#+=" };
     int set = 0, pick = 0, max = panel.width - 2 * MARGIN;
     size_t len = strlen(out);
 
     for (;;) {
-        const char *chars = sets[set];
-        int n = (int)strlen(chars);
+        const char *chars = IR_CHARSET_SETS[set];
+        int n = (int)strlen(chars), choices = ir_charset_choices(set);
         frame(title);
         int fy = TITLE_H + 22;
         fill(MARGIN, fy, max, 44, C_BAR_RULE);
@@ -665,29 +683,39 @@ static int enter_text(const char *title, char *out, size_t size)
         int sy = fy + 86, cell = 40;
         vgrad(panel.width / 2 - cell / 2, sy, cell, 52, C_SEL_TOP, C_SEL_BOT);
         for (int d = -5; d <= 5; d++) {
-            char ch[2] = { chars[((pick + d) % n + n) % n], 0 };
-            const char *label = ch[0] == ' ' ? "_" : ch;
-            int w = text_width(&UI_ROW, label);
+            int idx = ((pick + d) % choices + choices) % choices;
             uint32_t ink = d == 0 ? C_ONSEL : (d == -1 || d == 1) ? C_TEXT : C_DIM;
-            text(panel.width / 2 + d * cell - w / 2, sy + 35, label, cell, ink);
+            if (idx == n) {
+                int gx = panel.width / 2 + d * cell - IR_ENTER_GLYPH_W / 2;
+                int gy = sy + (52 - IR_ENTER_GLYPH_H) / 2;
+                for (int r = 0; r < IR_ENTER_GLYPH_H; r++)
+                    for (int k = 0; k < IR_ENTER_GLYPH_W; k++)
+                        blend(gx + k, gy + r, ink, IR_ENTER_GLYPH[r * IR_ENTER_GLYPH_W + k]);
+            } else {
+                char ch[2] = { chars[idx], 0 };
+                const char *label = ch[0] == ' ' ? "_" : ch;
+                int w = text_width(&UI_ROW, label);
+                text(panel.width / 2 + d * cell - w / 2, sy + 35, label, cell, ink);
+            }
         }
         char hint[32];
-        snprintf(hint, sizeof(hint), "Play: %s", names[(set + 1) % 4]);
-        text_f(&UI_SMALL, MARGIN, panel.height - 40, "Select: add   Left: delete   Right: done", C_DIM, max);
+        snprintf(hint, sizeof(hint), "Play: %s", IR_CHARSET_NAMES[(set + 1) % IR_CHARSET_COUNT]);
+        text_f(&UI_SMALL, MARGIN, panel.height - 40, "Select: add   Prev: delete   Enter: confirm", C_DIM, max);
         text_f(&UI_SMALL, MARGIN, panel.height - 14, hint, C_DIM, max / 2);
         int mw = text_width(&UI_SMALL, "Menu: cancel");
         text_f(&UI_SMALL, panel.width - MARGIN - mw, panel.height - 14, "Menu: cancel", C_DIM, mw + 1);
         panel_present();
         switch (key_wait(-1)) {
-        case K_UP: pick = (pick + n - 1) % n; break;
-        case K_DOWN: pick = (pick + 1) % n; break;
+        case K_UP: pick = (pick + choices - 1) % choices; break;
+        case K_DOWN: pick = (pick + 1) % choices; break;
         case K_SELECT:
+            if (pick == n) return 1;
             if (len + 1 < size) { out[len++] = chars[pick]; out[len] = 0; }
             break;
         case K_LEFT:
             if (len) out[--len] = 0;
             break;
-        case K_PLAY: set = (set + 1) % 4; pick = 0; break;
+        case K_PLAY: set = (set + 1) % IR_CHARSET_COUNT; pick = 0; break;
         case K_RIGHT: return 1;
         case K_BACK: return 0;
         default: break;

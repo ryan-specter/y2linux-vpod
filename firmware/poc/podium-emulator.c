@@ -61,6 +61,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "iridium-boot-render.h"
 #include "iridium-brightness.h"
 #include "iridium-click.h"
 #include "iridium-inputs.h"
@@ -2251,6 +2252,13 @@ static int splash_backdrop(void)
 
 static int platform_battery(int *percent, char *state);
 
+/* OSOS 2.0.5 Apple logo on the stock grey-blue gradient, built at 240p then
+ * upscaled with the guest's Catmull-Rom/0.3 unsharp pipeline. */
+static void splash_apple_boot(void)
+{
+    ir_boot_render(ui_back, UI_W, UI_H, UI_W, 0, 0);
+}
+
 /* Fill a clipped rectangle in ui_back with a 0xRRGGBB pixel colour. */
 static void ui_fill(int x, int y, int w, int h, uint32_t rgb)
 {
@@ -2401,9 +2409,19 @@ static void splash_render_ex(struct panel *panel, const char *heading,
     const struct iridium_palette *pal = iridium_theme_current();
     int pct = -1;
     char state = 'u';
+    int pkg_backdrop = splash_backdrop();
+    /* Normal guest start/restart shows only the OSOS Apple-logo screen when
+     * no package artwork overrides it, like a real iPod looking for firmware. */
+    int apple_boot = !pkg_backdrop && progress >= 0 && heading &&
+        (strncmp(heading, "Starting ", 9) == 0 || strncmp(heading, "Restarting ", 11) == 0);
+    if (apple_boot) {
+        splash_apple_boot();
+        panel_present_ui(panel);
+        return;
+    }
 
     platform_battery(&pct, &state);
-    if (!splash_backdrop())
+    if (!pkg_backdrop)
         ui_fill(0, 0, UI_W, UI_H, pal->ground);
 
     /* Title bar (40 px): shared Iridium chrome + right-aligned battery cell. */
@@ -5226,18 +5244,17 @@ static void classic_media_mount(const char *ext)
  * NULL with nothing changed when the view is incomplete or its size file does
  * not hold a byte count, so the caller falls back to CLASSIC_DISK_IMAGE.
  *
- * classic.extents.w (the writable map) is preferred when present: the runner
- * keeps guest writes in its RAM write-back cache and mirrors them to the MBR
- * image, the firmware file on internal storage and the SD data partition. A
- * map with no writable store sets *writable to 0 so the caller keeps the
+ * Always reads classic.extents, which podium-drive classic-view rewrites for
+ * the card inserted now and marks writable. A staged classic.extents.w from
+ * an older layout is never preferred: after a card/layout change it pointed
+ * at the old offsets and the guest showed an empty volume with 0 KB free.
+ * A map with no writable store sets *writable to 0 so the caller keeps the
  * read-only RAM overlay. */
 static const char *classic_library_view(int *writable)
 {
     char size[32] = "";
     FILE *f;
     size_t n;
-    const char *ext = CLASSIC_VIEW_EXTENTS;
-
     if (writable)
         *writable = 0;
     if (!classic_view_ready() || !(f = fopen(CLASSIC_VIEW_SIZE, "r")))
@@ -5248,15 +5265,13 @@ static const char *classic_library_view(int *writable)
     size[strcspn(size, " \t\r\n")] = 0;
     if (!size[0] || strspn(size, "0123456789") != strlen(size))
         return NULL;
-    if (access(CLASSIC_VIEW_EXTENTS ".w", R_OK) == 0)
-        ext = CLASSIC_VIEW_EXTENTS ".w";
-    sync_classic_extents_sd(ext);
+    sync_classic_extents_sd(CLASSIC_VIEW_EXTENTS);
     if (writable)
-        *writable = classic_view_map_writable(ext);
+        *writable = classic_view_map_writable(CLASSIC_VIEW_EXTENTS);
     setenv("PODIUM_DISK_VIEW", "1", 1);
     setenv("PODIUM_DISK_BYTES", size, 1);
-    setenv("DISK_EXTENTS", ext, 1);
-    classic_media_mount(ext);
+    setenv("DISK_EXTENTS", CLASSIC_VIEW_EXTENTS, 1);
+    classic_media_mount(CLASSIC_VIEW_EXTENTS);
     return CLASSIC_VIEW_IMAGE;
 }
 
@@ -6556,8 +6571,13 @@ int main(int argc, char **argv)
     if (guest_running) {
         runtime.keep_last_frame = 1;
         last_splash.valid = 0;
-        ui_fill(0, 0, UI_W, UI_H, 0x000000);
-        panel_present_ui(&panel);
+        if (splash_backdrop())
+            splash_render_ex(&panel, boot_heading, g_os_detail, "", 0,
+                             "Loading system...");
+        else {
+            splash_apple_boot();
+            panel_present_ui(&panel);
+        }
     } else if (storage_heading)
         splash_render(&panel, storage_heading, storage_line,
                       "Put the card in, then restart", -1);
@@ -6601,8 +6621,13 @@ int main(int argc, char **argv)
                         guest_started = time(NULL);
                         runtime.keep_last_frame = 1;
                         last_splash.valid = 0;
-                        ui_fill(0, 0, UI_W, UI_H, 0x000000);
-                        panel_present_ui(&panel);
+                        if (splash_backdrop())
+                            splash_render_ex(&panel, boot_heading, g_os_detail, "", 0,
+                                             "Loading system...");
+                        else {
+                            splash_apple_boot();
+                            panel_present_ui(&panel);
+                        }
                     }
                 }
             }
