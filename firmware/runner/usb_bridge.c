@@ -1631,7 +1631,13 @@ static void bridge_start(void) {
         }
         return;
     }
-    g_fd = open(RAW_DEVICE, O_RDWR);
+    /* Close-on-exec: the runner execs long-lived helpers (arecord for the
+     * accessory input, podium-video). The kernel releases a raw gadget only
+     * when its last descriptor closes, so a helper holding a copy keeps a
+     * bound gadget on the controller after the bridge closes its own, and
+     * the next RUN cannot bind. Seen on the Y2 on 2026-12-21: the runner's
+     * arecord held /dev/raw-gadget as its fd 11. */
+    g_fd = open(RAW_DEVICE, O_RDWR | O_CLOEXEC);
     if (g_fd < 0) {
         usb_bridge_log("%s: %s", RAW_DEVICE, strerror(errno));
         start_backoff();
@@ -1660,7 +1666,7 @@ static void bridge_start(void) {
             return;
         }
         usb_bridge_log("high-speed USB init failed: %s; retrying full speed", strerror(high_err));
-        g_fd = open(RAW_DEVICE, O_RDWR);
+        g_fd = open(RAW_DEVICE, O_RDWR | O_CLOEXEC);      /* see above */
         if (g_fd < 0) { usb_bridge_log("%s: %s", RAW_DEVICE, strerror(errno)); start_backoff(); return; }
         init.speed = USB_SPEED_FULL;
         if (ioctl(g_fd, USB_RAW_IOCTL_INIT, &init) < 0) {
