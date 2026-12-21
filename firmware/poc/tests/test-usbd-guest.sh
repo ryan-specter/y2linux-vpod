@@ -73,6 +73,30 @@ cable_switch_hint
 cable_switch_hint
 [ ! -s "$tmp/log" ] || fail "a missing cable switch was reported as the cause"
 
+# A guest waiting on a cable edge (the bridge logged no RUN after the cable)
+# gets one 3 s pull of the switch per bridge session, and the switch comes
+# back as it was; before that line, and a second time, nothing is pulled.
+BRIDGE_LOG=$tmp/bridge.log
+since_enter() { cat "$BRIDGE_LOG"; }
+sleep() { cat "$CABLE_SWITCH" >> "$tmp/pulse" 2>/dev/null || echo gone >> "$tmp/pulse"; }
+printf '%s\n' "-- enter 1" "2 the guest's USB controller is on musb (high speed); cable in" > "$BRIDGE_LOG"
+: > "$tmp/pulse"; printf 1 > "$tmp/sim"
+rerun_stuck_guest && fail "a guest still inside its 20 s window got a cable pulse"
+[ ! -s "$tmp/pulse" ] || fail "the switch moved before the bridge reported no RUN"
+echo "22 no USBCMD.RUN from the guest 20 s after the cable; the computer cannot enumerate" >> "$BRIDGE_LOG"
+rerun_stuck_guest || fail "a guest waiting on a cable edge got no pulse"
+grep -qx 0 "$tmp/pulse" || fail "the pulse did not pull the cable switch"
+[ "$(cat "$tmp/sim")" = 1 ] || fail "the pulse did not put the cable switch back"
+grep -q "pulling the cable switch" "$tmp/log" || fail "the pulse was not logged"
+: > "$tmp/pulse"
+rerun_stuck_guest && fail "a second pulse in the same bridge session"
+[ ! -s "$tmp/pulse" ] || fail "the switch moved twice in one bridge session"
+rm -f "$tmp/sim"
+printf '%s\n' "-- enter 30" "52 no USBCMD.RUN from the guest 20 s after the cable" > "$BRIDGE_LOG"
+rerun_stuck_guest || fail "a new bridge session got no pulse"
+[ ! -e "$tmp/sim" ] || fail "the pulse left a cable switch where there was none"
+sleep() { :; }
+
 # ---- the policy, with the runtime and bridge stubbed ----
 BRIDGE=$tmp/bridge
 CONNECT_NOW=$tmp/connect-now

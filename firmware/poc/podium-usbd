@@ -122,6 +122,39 @@ cable_switch_hint() {
 	[ "$(cat "$CABLE_SWITCH" 2>/dev/null)" = 0 ] || return 0
 	log "the cable switch $CABLE_SWITCH=0 keeps the guest's USB down; remove it"
 }
+
+# Pull the runtime's cable switch for 3 s, then put back what was there. A
+# guest whose USB went down (an eject, or a bridge that stopped under it)
+# raises USBCMD.RUN again only on a cable edge (rig, 2026-12-21: RUN 1 came
+# 24-27 s after a cable in, never without one). The runtime reads the switch
+# every 250 ms; the 3 s also keeps a withdrawn bridge request absent past a
+# bridge poll tick, which re-creating it in the same pass did not
+# (2026-12-20 23:17Z).
+cable_pulse() {
+	_cp_prev=$(cat "$CABLE_SWITCH" 2>/dev/null) || _cp_prev=
+	echo 0 > "$CABLE_SWITCH"
+	sleep 3
+	if [ -n "$_cp_prev" ]; then
+		echo "$_cp_prev" > "$CABLE_SWITCH"
+	else
+		rm -f "$CABLE_SWITCH"
+	fi
+}
+
+# Once per bridge session: when the bridge reports that the guest never raised
+# USBCMD.RUN after the cable, give it the cable edge it waits for. Seen on the
+# Y2 (2026-12-21 01:35-02:30Z, every boot): RUN came 7.6-7.8 s after the
+# cable, the first connect answered EBUSY, usbd took the controller back at
+# 180 s, the guest cleared RUN when its bridge stopped, and every later offer
+# waited the full 180 s because VBUS never changed. Returns 1 when it did
+# nothing. Needs since_enter, BRIDGE_LOG and log.
+rerun_stuck_guest() {
+	since_enter | grep -q "no USBCMD.RUN from the guest" || return 1
+	since_enter | grep -q "usbd: cable pulse" && return 1
+	echo "$(date +%s) usbd: cable pulse for a guest waiting on a cable edge" >> "$BRIDGE_LOG"
+	log "the guest's USB waits for a cable edge; pulling the cable switch for 3 s"
+	cable_pulse
+}
 # <<< cable-switch
 
 # The USB controller's state: "configured" when a computer uses the device,
@@ -613,6 +646,7 @@ enter_guest() {
             return 0
         fi
         retired && break
+        rerun_stuck_guest || :
     done
 	cable_switch_hint
 	log "the bridge did not start; Linux takes the controller back"
@@ -836,22 +870,9 @@ guest_session() {
                 rm -f "$BRIDGE"
                 left=1
                 log "Connect now: presenting the guest's USB to the computer again"
-                # A guest that took an eject has cleared its own run bit and
-                # raises it again only on a cable edge (rig, 2026-12-21: RUN 1
-                # came 24-27 s after a cable in, never without one), so
-                # withdrawing the request alone left it disconnected. Pull the
-                # runtime's cable switch for 3 s (the runtime reads it every
-                # 250 ms), then put back what was there. The 3 s also keeps the
-                # request absent past a bridge poll tick, which re-creating it
-                # in the same pass did not (2026-12-20 23:17Z).
-                _cn_prev=$(cat "$CABLE_SWITCH" 2>/dev/null) || _cn_prev=
-                echo 0 > "$CABLE_SWITCH"
-                sleep 3
-                if [ -n "$_cn_prev" ]; then
-                    echo "$_cn_prev" > "$CABLE_SWITCH"
-                else
-                    rm -f "$CABLE_SWITCH"
-                fi
+                # A guest that took an eject has cleared its own run bit, so
+                # withdrawing the request alone left it disconnected.
+                cable_pulse
                 continue
             else
                 log "Connect now: no computer on the cable (charger or nothing); nothing to present"
