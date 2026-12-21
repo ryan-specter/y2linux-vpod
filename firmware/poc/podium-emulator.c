@@ -4671,21 +4671,23 @@ static void audio_route_wanted(char *out, size_t size)
     FILE *f = fopen(route && *route ? route : AUDIO_ROUTE_FILE, "re");
 
     snprintf(out, size, "%s", env ? env : "default");
+    int force = 0;
     if (f) {
         char line[160];
         if (fgets(line, sizeof(line), f)) {
             line[strcspn(line, "\r\n")] = 0;
             /* "speaker" and "headphones" choose the Y2's own pin (Music
              * plays on); the PCM is still the Y2's output. */
-            int force = !strcmp(line, "speaker") ? 1 : !strcmp(line, "headphones") ? 2 : 0;
-            if (force != hal.force_route) {
-                hal.force_route = force;
-                hal.route_dirty = 1;
-            }
+            force = !strcmp(line, "speaker") ? 1 : !strcmp(line, "headphones") ? 2 : 0;
             if (line[0] && !force)
                 snprintf(out, size, "%s", line);
         }
         fclose(f);
+    }
+    /* An absent or cleared route file goes back to the jack. */
+    if (force != hal.force_route) {
+        hal.force_route = force;
+        hal.route_dirty = 1;
     }
 }
 
