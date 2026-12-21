@@ -62,6 +62,15 @@
 #                                  library. Writes classic-view.img,
 #                                  classic.extents and classic-view.size to OUT
 #                                  (default /data/podium/classic-view/real).
+#   podium-drive rockbox-view [OUT]
+#                                  write the 4 KiB-block view a Rockbox guest
+#                                  boots on a Classic, so its USB disk is one
+#                                  a computer can read: block 0 is a partition
+#                                  table counting 4 KiB blocks with the
+#                                  drive's FAT32 entry, and every other sector
+#                                  is the drive's own. Writes rockbox-view.img,
+#                                  rockbox.extents and rockbox-view.size to OUT
+#                                  (default /data/podium/rockbox-view).
 #   podium-drive firmware-map [OUT]
 #                                  write the runtime's extent map [OUT, default
 #                                  /run/podium/disk-extents]: sector 63 to the
@@ -82,6 +91,7 @@ PARTITION=${PODIUM_PARTITION:-auto}            # the card's vPod partition
 FIRMWARE=${PODIUM_FIRMWARE:-/data/podium/guest/firmware.bin}
 CLASSIC_FIRMWARE=${PODIUM_CLASSIC_FIRMWARE:-/data/podium/fw-38.9.0.5}
 CLASSIC_VIEW=${PODIUM_CLASSIC_VIEW_DIR:-/data/podium/classic-view/real}
+ROCKBOX_VIEW=${PODIUM_ROCKBOX_VIEW_DIR:-/data/podium/rockbox-view}
 ROCKBOX_SRC=/data/podium/disk/.rockbox
 MKFS=${IRIDIUM_MKFS_FAT:-/usr/bin/mkfs.fat}
 FW_LBA=63
@@ -890,6 +900,79 @@ classic_view() {
     echo "podium-drive: Classic view for $_cv_drv: firmware $_cv_fw_blocks blocks at block 1; data $_cv_count sectors from sector $_cv_start at block $_cv_data_block; $_cv_view_bytes bytes"
 }
 
+# The disk a Rockbox guest boots on a Classic. Rockbox's USB storage presents
+# the whole disk in 4096-byte blocks (READ CAPACITY counts 4 KiB blocks), and
+# a computer reads a partition table in the device's own block unit. The vPod
+# drive's table counts 512-byte sectors, so a computer put the data partition
+# at eight times its offset and could not mount it (rig, 2026-12-21). A real
+# Classic's table counts 4 KiB blocks, and Rockbox's own mount and the
+# runtime's folder lookup take a start in either unit. So this view is the
+# drive with block 0 replaced by a 4 KiB-unit table: one FAT32 entry, in the
+# slot a real Classic keeps its data partition, at the drive's own offset.
+# Every other sector is the drive's, one for one, so nothing on the card
+# moves or is rewritten; a host write to block 0 lands in the view's image,
+# which is rebuilt at every start. Needs no firmware image. A drive whose
+# volume is not FAT32 behind a table, or not on 4 KiB boundaries, is refused
+# and the caller keeps the drive as it is.
+rockbox_view() {
+    _rv_out=${1:-$ROCKBOX_VIEW}
+    _rv_drv=$(drive_path) || die "no drive"
+    [ -f "$_rv_drv" ] || [ -b "$_rv_drv" ] || die "no drive at $_rv_drv"
+    _rv_tmp=$(mktemp -d) || die "no temporary directory"
+    trap 'rm -rf "$_rv_tmp"' EXIT HUP INT TERM
+    dd if="$_rv_drv" of="$_rv_tmp/mbr" bs=512 count=1 2>/dev/null ||
+        die "cannot read the partition table of $_rv_drv"
+    [ "$(wc -c < "$_rv_tmp/mbr")" -eq 512 ] &&
+    [ "$(od -An -tx1 -j 510 -N 2 "$_rv_tmp/mbr" | tr -d ' \n')" = 55aa ] ||
+        die "$_rv_drv has no partition table"
+    _rv_start=
+    _rv_i=0
+    while [ "$_rv_i" -lt 4 ]; do
+        _rv_off=$((446 + _rv_i * 16))
+        case "$(od -An -tu1 -j $((_rv_off + 4)) -N 1 "$_rv_tmp/mbr" | tr -d ' ')" in
+        11|12)
+            [ -z "$_rv_start" ] || die "the drive has more than one FAT32 entry"
+            _rv_start=$(le32_at "$_rv_tmp/mbr" $((_rv_off + 8)))
+            _rv_count=$(le32_at "$_rv_tmp/mbr" $((_rv_off + 12)));;
+        esac
+        _rv_i=$((_rv_i + 1))
+    done
+    [ -n "$_rv_start" ] || die "the drive has no FAT32 entry (Rockbox reads FAT32 only)"
+    [ "$_rv_start" -gt 0 ] && [ $((_rv_start % 8)) -eq 0 ] && [ "$_rv_count" -gt 0 ] &&
+    [ $((_rv_count % 8)) -eq 0 ] ||
+        die "the FAT32 entry ($_rv_start + $_rv_count sectors) is not on 4 KiB blocks"
+    has_fat_at "$_rv_drv" $((_rv_start * 512)) ||
+        die "the FAT32 entry does not start with a FAT boot sector"
+    _rv_bytes=$(size_bytes "$_rv_drv") || die "cannot size $_rv_drv"
+    _rv_sectors=$(( _rv_bytes / 4096 * 8 ))
+    [ $((_rv_start + _rv_count)) -le "$_rv_sectors" ] ||
+        die "the FAT32 entry runs past the end of $_rv_drv"
+    _rv_img="$_rv_tmp/rockbox-view.img"
+    dd if=/dev/zero of="$_rv_img" bs=4096 count=1 2>/dev/null || die "cannot make the view table"
+    # Entry 1 (entry 0 is a real Classic's firmware slot, left empty here).
+    printf '\000\376\377\377\013\376\377\377' |
+        dd of="$_rv_img" bs=1 seek=462 conv=notrunc 2>/dev/null &&
+    le32_write "$_rv_img" 470 $((_rv_start / 8)) &&
+    le32_write "$_rv_img" 474 $((_rv_count / 8)) &&
+    printf '\125\252' | dd of="$_rv_img" bs=1 seek=510 conv=notrunc 2>/dev/null ||
+        die "view table write failed"
+    {
+        printf '# Rockbox 4 KiB-block view of %s (made by podium-drive rockbox-view).\n' "$_rv_drv"
+        printf '# guest_sector count store store_sector [w]; every sector after block 0 comes from the drive.\n'
+        printf '0 8 %s/rockbox-view.img 0 w\n' "$_rv_out"
+        printf '8 %d %s 8 w\n' $((_rv_sectors - 8)) "$_rv_drv"
+    } > "$_rv_tmp/rockbox.extents" || die "cannot write the view extents"
+    printf '%d\n' $((_rv_sectors * 512)) > "$_rv_tmp/rockbox-view.size" ||
+        die "cannot write the view size"
+    mkdir -p "$_rv_out" || die "cannot create $_rv_out"
+    mv -f "$_rv_img" "$_rv_out/rockbox-view.img" &&
+    mv -f "$_rv_tmp/rockbox.extents" "$_rv_out/rockbox.extents" &&
+    mv -f "$_rv_tmp/rockbox-view.size" "$_rv_out/rockbox-view.size" ||
+        die "cannot install the Rockbox view"
+    sync
+    echo "podium-drive: Rockbox view for $_rv_drv: FAT32 at block $((_rv_start / 8)), $((_rv_count / 8)) blocks; $((_rv_sectors * 512)) bytes"
+}
+
 case "${1:-}" in
 create)
     "$0" path > /dev/null && die "the vPod has a drive already: $("$0" path)"
@@ -1149,6 +1232,9 @@ firmware-map)
     ;;
 classic-view)
     classic_view "${2:-}" "${3:-}"
+    ;;
+rockbox-view)
+    rockbox_view "${2:-}"
     ;;
 *)
     sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'

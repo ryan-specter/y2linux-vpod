@@ -133,6 +133,42 @@ PODIUM_CLASSIC_FIRMWARE="$cvfw" PODIUM_CLASSIC_VIEW_DIR="$cvdir" \
 [ "$(cat "$cvdir/classic-view.size")" = $(( (32 + 202299392) * 512 )) ] \
     || fail "classic-view size is wrong"
 
+# The Rockbox view is the drive with block 0 a table counting 4 KiB blocks:
+# one FAT32 entry in slot 1 at the drive's own offset (32768 sectors = block
+# 4096), and every other sector from the drive one for one. Its own 64 MiB
+# drive, so the table and the file agree on the size.
+rvdrv=$tmp/rb-drive.img
+truncate -s 64M "$rvdrv"
+fat_boot "$rvdrv" $((32768 * 512))
+mbr_entry "$rvdrv" 32768 11 $((131072 - 32768))
+echo "$rvdrv" > "$tmp/rb.scratch"
+rvdir=$tmp/rb-view
+PODIUM_DRIVE_SCRATCH="$tmp/rb.scratch" PODIUM_CARD=/nonexistent PODIUM_ROCKBOX_VIEW_DIR="$rvdir" \
+    "$tool" rockbox-view > /dev/null || fail "rockbox-view failed"
+[ "$(wc -c < "$rvdir/rockbox-view.img")" -eq 4096 ] || fail "Rockbox view table is not one 4096-byte block"
+[ "$(od -An -tx1 -j 446 -N 32 "$rvdir/rockbox-view.img" | tr -d ' \n')" = \
+    "0000000000000000000000000000000000feffff0bfeffff0010000000300000" ] \
+    || fail "Rockbox view entries are wrong: $(od -An -tx1 -j 446 -N 32 "$rvdir/rockbox-view.img" | tr -d ' \n')"
+[ "$(od -An -tx1 -j 510 -N 2 "$rvdir/rockbox-view.img" | tr -d ' \n')" = 55aa ] \
+    || fail "Rockbox view table has no signature"
+[ "$(sed -n '/^[^#]/p' "$rvdir/rockbox.extents")" = "0 8 $rvdir/rockbox-view.img 0 w
+8 131064 $rvdrv 8 w" ] \
+    || fail "rockbox-view extents are wrong: $(cat "$rvdir/rockbox.extents")"
+[ "$(cat "$rvdir/rockbox-view.size")" = $((131072 * 512)) ] || fail "rockbox-view size is wrong"
+# A FAT32 entry off a 4 KiB block is refused, not rounded, and so is one
+# that runs past the end of the drive.
+mbr_entry "$rvdrv" 32767 11 $((131072 - 32768))
+if PODIUM_DRIVE_SCRATCH="$tmp/rb.scratch" PODIUM_CARD=/nonexistent PODIUM_ROCKBOX_VIEW_DIR="$tmp/rb-odd" \
+    "$tool" rockbox-view > /dev/null 2>&1; then
+    fail "rockbox-view accepted a FAT32 entry off a 4 KiB block"
+fi
+mbr_entry "$rvdrv" 32768 11 131072
+if PODIUM_DRIVE_SCRATCH="$tmp/rb.scratch" PODIUM_CARD=/nonexistent PODIUM_ROCKBOX_VIEW_DIR="$tmp/rb-odd" \
+    "$tool" rockbox-view > /dev/null 2>&1; then
+    fail "rockbox-view accepted a FAT32 entry past the end of the drive"
+fi
+rm -f "$rvdrv"
+
 # A Mac-formatted volume inside the same drive must be reported too, with its
 # type and base offset. Rockbox cannot mount it, but Linux and the iPod
 # software can, so drive_path must not call the drive absent.

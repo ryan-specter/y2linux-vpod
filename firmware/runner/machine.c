@@ -296,7 +296,13 @@ int mach_disk_read_raw(uint64_t lba, uint32_t n, uint8_t *buf) {
     }
     extent_map_once();
     int fd = mach_disk_fd();
-    if (fd < 0 || pread(fd, buf, (size_t)n * 512, (off_t)(lba * 512)) != (ssize_t)n * 512)
+    /* Bounded by the disk, not by the image file: in a view the file is only
+     * the table block and every later sector comes from an extent, so a
+     * short read past the file is zeros that the extents then fill. */
+    if (fd < 0 || lba + n > mach_disk_sectors())
+        return -1;
+    memset(buf, 0, (size_t)n * 512);
+    if (pread(fd, buf, (size_t)n * 512, (off_t)(lba * 512)) < 0)
         return -1;
     disk_extent_apply_read(lba, n, buf);
     return 0;
