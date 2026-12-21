@@ -22,7 +22,7 @@ The night's testing ran on the Y2 through key injection and panel captures. The 
 - **FM radio:** no Radio row in the guest, both with the USB cable in (by design: the 30-pin port carries USB or the remote, not both) and with the cable simulated out (open: the virtual remote never spoke to the guest's UART). The Quick Menu's "Radio: Open it there" is misleading while on a computer cable.
 - **Photo slideshow** is black. Freebuff's root cause (the VideoCore model) doesn't apply to a Classic; the S5L8702 JPEG/VPU/LCD-window models are the candidates.
 - **Battery icon** is identical on battery and while charging (no bolt) in the dark theme, although the power edges reach the guest.
-- **Screen goes dark 2-3 s after any key**, and the next press only wakes it. A real Classic defaults to 10 s; the guest's Backlight setting wasn't read.
+- **Screen goes dark 2-3 s after any key** because the guest's Settings > Backlight is set to 2 Seconds (a real Classic ships with 10 s). Left as found in case you chose it.
 - **Wheel overshoot:** one injected step often moves two rows after a screen change (3 steps gave 5 rows, 8 gave 10, 6 gave 8). The physical wheel wasn't tested.
 - **2048 tiles** didn't move with any wheel or button input. Games lists Bejeweled twice.
 - The guest froze completely for one minute (07:04:42-07:05:43Z) with no input.
