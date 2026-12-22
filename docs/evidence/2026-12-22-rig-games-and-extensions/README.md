@@ -285,3 +285,19 @@ ends, doubling saturation and the sticky Q flag. Run in the Linux VM: PASS on
 this tree, and FAIL on the interpreter from before 13c95bc (`rc 1`, the
 instruction stopped the run). `test-s5l8702.sh` also passes in the VM on this
 tree. Both need Linux, so on this Mac they run through `colima ssh`.
+
+## 07:36Z: iPod Quiz and Klondike on the QADD runner
+
+Same rig, disk and runner (`runner-host.qadd`), driven by wheel and Select
+only. The log has 0 lines matching `FATAL|data abort|cannot interpret`.
+
+| game | what ran | frames |
+| --- | --- | --- |
+| iPod Quiz | name entry on the wheel, menu, New Game, category list, Music Quiz 2: two True/False questions with the countdown, an answer, then the Exit confirmation; about 26 frames per second at the name screen | `builtin-s5.png`, `builtin-s9.png`, `builtin-s10.png`, `builtin-s11.png` |
+| Klondike | Start Game, the deal, the wheel moves the hand from the deck to the third column and Select picks up the 7 of spades | `builtin-s16.png`, `builtin-s19.png` |
+
+Audio on the rig goes to a file: during the quiz it held one quiet burst
+(peak 1337 of 32767), probably a sound effect, and silence otherwise.
+Vortex already played on this rig (Results table above). A static scan of the
+only downloaded game's executables (PAC-MAN, both builds) found no PLD words,
+which the interpreter would also stop on. Terminal only: rig, Y2 offline.
