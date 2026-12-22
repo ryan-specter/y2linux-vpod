@@ -1,0 +1,13 @@
+Image ra-gap-afix.img: 632,864,768 bytes (154,508 x 4096-byte blocks), md5 dd196f42b708b5caa4a13084741b0c3c
+Outer MBR (block 0): signature 55aa; slot 0 type 0x00 start 63 count 23372; slot 1 type 0x0b start 23436 count 131072 (units 4096-byte blocks; ATA LBA = block x 8).
+Gap block 23435 (byte 95,989,760): signature 55aa; entry 0 type 0x0b start 1 count 131072 (from rig/gap-mbr.py).
+Data volume start block 23436 (byte 95,993,856, ATA LBA 187488): mkfs.fat FAT32.
+BPB at 95,993,856: oem mkfs.fat, bytes/sector 4096, sectors/cluster 1, reserved 32, FATs 2, FAT size 128 sectors, total sectors 131072, root cluster 2, backup boot 6, fstype FAT32, signature 55aa, 130,784 clusters; mark at 0x34 = 00 00 00 (not written; mount uses the gap partition table).
+mtools volume listing (ra-gap-afix.img@@95993856):
+  / : iPod_Control
+  /iPod_Control : Music, iTunes, Device
+  /iPod_Control/Device : SysInfo (79 B), SysInfoExtended (3114 B)
+  /iPod_Control/iTunes : iTunesDB (6254 B)
+  /iPod_Control/Music/F00 : libgpod449288.mp3 (1,081,644 B, md5 5805589d5944a102abf74b6e7d8f4f30)
+  /Reprise : not present
+  free space 534,564,864 bytes; fsck.fat -n clean (earlier check).
