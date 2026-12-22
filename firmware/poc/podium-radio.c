@@ -657,7 +657,9 @@ static int pane_icon_for(int tag)
     case 'f': return IR_ICON_RADIO;
     case 'a': case 's': return IR_ICON_SPEAKER;
     case 'x': return IR_ICON_MENU;
-    case 'U': return IR_ICON_IPOD;
+    case 'U': case 'S': return IR_ICON_IPOD;
+    case 'R': return IR_ICON_RESET;
+    case 'P': return IR_ICON_POWER;
     default: return IR_ICON_NONE;
     }
 }
@@ -670,7 +672,7 @@ static const char *pane_hint_for(int tag)
     case 'y': return "Songs and Playlists";
     case 'U': return "Finder and iTunes";
     case 'a': return "Speaker or Headphones";
-    case 'x': return "Restart or Turn Off";
+    case 'x': return "Display and Development";
     case 's': return "AirPlay and DLNA";
     case 'f': return "Plug In the Remote";
     default: return NULL;
@@ -1764,9 +1766,6 @@ static void advanced_page(void)
         ctl(enh, sizeof(enh), NULL, "enhance", NULL, NULL);
         int up_on = setting_is_on(up), enh_on = setting_is_on(enh);
         add(it, &n, 1, 'd', "Microphone, USB, SSH", "Development");
-        add(it, &n, 1, 'R', "iPod restarts now", "Restart iPod");
-        add(it, &n, 1, 'S', "Back to Iridium", "Shut down iPod");
-        add(it, &n, 1, 'P', "Y2", "Power Off Y2");
         add(it, &n, 1, 'U', up_on ? "On" : "Off", "Upscaling");
         add(it, &n, 1, 'E', enh_on ? "On" : "Off", "Image enhancement");
         int k = choose("Advanced", it, n, &sel);
@@ -1774,23 +1773,6 @@ static void advanced_page(void)
             return;
         if (it[k].tag == 'd') {
             development_page();
-        } else if (it[k].tag == 'R') {
-            if (confirm("iPod", "Restart your iPod?\n\nThe music stops. Nothing is erased.", "Restart") &&
-                act("iPod", "Restarting Your iPod", NULL, "guest-restart", NULL, NULL))
-                usleep(1200000);        /* until the front end draws its own screen */
-        } else if (it[k].tag == 'S') {
-            if (confirm("iPod", "Shut down your iPod?\n\nIridium's menu opens.", "Shut down") &&
-                act("iPod", "Shutting Down Your iPod", NULL,
-                    "guest-stop", NULL, NULL)) {
-                menu_leave = 1;
-                return;
-            }
-        } else if (it[k].tag == 'P') {
-            if (confirm("Y2", "Turn off your Y2?", "Turn off") &&
-                act("Y2", "Turning Off Your Y2", NULL, "system-poweroff", NULL, NULL) && !test_dir) {
-                for (int i = 0; i < 120; i++)
-                    usleep(250000);
-            }
         } else if (it[k].tag == 'U') {
             act("Upscaling", up_on ? "Turning Off" : "Turning On",
                 NULL, "upscale", up_on ? "off" : "on", NULL);
@@ -1799,6 +1781,26 @@ static void advanced_page(void)
                 enh_on ? "Turning Off" : "Turning On",
                 NULL, "enhance", enh_on ? "off" : "on", NULL);
         }
+    }
+}
+
+/* The rows of the top page that restart or turn something off. Each asks
+ * first. Shutting the iPod down also closes this menu, so Iridium's own can
+ * take the screen. */
+static void power_row(int tag)
+{
+    if (tag == 'R' &&
+        confirm("iPod", "Restart your iPod?\n\nThe music stops. Nothing is erased.", "Restart") &&
+        act("iPod", "Restarting Your iPod", NULL, "guest-restart", NULL, NULL)) {
+        usleep(1200000);                /* until the front end draws its own screen */
+    } else if (tag == 'S' &&
+               confirm("iPod", "Shut down your iPod?\n\nIridium's menu opens.", "Shut down") &&
+               act("iPod", "Shutting Down Your iPod", NULL, "guest-stop", NULL, NULL)) {
+        menu_leave = 1;
+    } else if (tag == 'P' && confirm("Y2", "Turn off your Y2?", "Turn off") &&
+               act("Y2", "Turning Off Your Y2", NULL, "system-poweroff", NULL, NULL) && !test_dir) {
+        for (int i = 0; i < 120; i++)
+            usleep(250000);
     }
 }
 
@@ -1845,6 +1847,9 @@ static void top_page(void)
         add(it, &n, 1, 'a', route, "Output");
         add(it, &n, 1, 's', NULL, "Wireless Audio");
         add(it, &n, 1, 'y', NULL, "YouTube Music");
+        add(it, &n, 1, 'R', "The Music Stops", "Restart iPod");
+        add(it, &n, 1, 'S', "Back to Iridium", "Shut Down iPod");
+        add(it, &n, 1, 'P', "Turn Everything Off", "Power Off Y2");
         add(it, &n, 1, 'x', NULL, "Advanced");
         int k = choose_pane("Quick Menu", it, n, &sel, IR_ICON_MENU);
         if (k < 0 || it[k].tag == 'q')
@@ -1862,11 +1867,11 @@ static void top_page(void)
         }
         if (it[k].tag == 'U')
             usb_page();
-        if (it[k].tag == 'x') {
+        power_row(it[k].tag);
+        if (menu_leave)
+            return;
+        if (it[k].tag == 'x')
             advanced_page();
-            if (menu_leave)
-                return;
-        }
         if (it[k].tag == 'c')
             present_page();
         if (it[k].tag == 'b')

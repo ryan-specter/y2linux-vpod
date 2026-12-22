@@ -134,6 +134,12 @@ def _info(x: float, y: float) -> bool:
     return 0.36 <= y <= 0.95 and abs(x - 0.5) <= 0.095
 
 
+def _power(x: float, y: float) -> bool:
+    dx, dy = x - 0.5, y - 0.56
+    ring = abs((dx * dx + dy * dy) ** 0.5 - 0.36) <= 0.062
+    return (ring and not (dy < 0 and abs(dx) < 0.17)) or (abs(dx) <= 0.062 and 0.04 <= y <= 0.5)
+
+
 SYMBOLS = (_alert, _card, _check, _wifi, _info)
 SYMBOL_BIG, DISC_SMALL = 64, 64
 
@@ -276,6 +282,20 @@ def main() -> int:
         glyphs.append([grgba[i] * grgba[i + 3] // 255 for i in range(0, len(grgba), 4)])
     glyphs.append(png_luma(EXT / "extension-info/assets/extensions.png", ICON_W, ICON_H))
     glyphs.append(png_luma(ROOT / "repriseos-main/payload/rvx/assets/settings-info.png", ICON_W, ICON_H))
+    # The firmware has no icon for turning off, so the usual sign for it is
+    # drawn on the tile, with the reflection the other glyphs have: each row
+    # below the tile is the mirrored row, weakened as it is in the radio's.
+    radio, power = glyphs[2], [0] * (ICON_W * ICON_H)
+    mark = coverage(_power, 44)
+    for y in range(44):
+        for x in range(44):
+            power[(y + 17) * ICON_W + x + 17] = mark[y * 44 + x] * 224 // 255
+    for k in range(ICON_H - 78):
+        whole = sum(radio[(77 - k) * ICON_W : (78 - k) * ICON_W])
+        part = sum(radio[(78 + k) * ICON_W : (79 + k) * ICON_W]) / whole if whole > 255 else 0
+        for x in range(ICON_W):
+            power[(78 + k) * ICON_W + x] = round(power[(77 - k) * ICON_W + x] * min(part, 0.5))
+    glyphs.append(power)
 
     info, yrgba = load_osos(cat, fw_bytes, "No_Content_Music_Video_Preview_Image")
     ytm_full = [yrgba[i] for i in range(0, len(yrgba), 4)]

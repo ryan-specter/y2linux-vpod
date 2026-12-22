@@ -30,6 +30,7 @@ enum ir_osos_icon {
     IR_ICON_RESET,
     IR_ICON_EXTENSIONS,
     IR_ICON_INFO,
+    IR_ICON_POWER,
     IR_ICON_YTM,
 };
 

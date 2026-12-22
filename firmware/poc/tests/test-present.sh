@@ -191,13 +191,14 @@ menu() {             # menu KEYS LOGFILE UIDIR GUEST [FM]
         fail "podium-radio exited non-zero for keys $1"
 }
 
-# Top page: FM Radio is row 0, USB row 1, Advanced the last, row 7. The USB page holds
+# Top page: FM Radio is row 0, USB row 1, Restart iPod, Shut Down iPod and Power Off Y2
+# rows 7 to 9, Advanced the last, row 10. The USB page holds
 # only Connect now and Mode; the roles page (Connection type) is a developer's
 # page: Advanced > Development (row 0) > USB details (row 1) > Connection type.
 # Down twice there reaches the iAP dock row. The guest is Rockbox, so the page
 # must explain and store nothing.
 : > "$tmp/log1"
-menu "dddddddssdssddsbb" "$tmp/log1" "$tmp/ui1" rockbox
+menu "ddddddddddssdssddsbb" "$tmp/log1" "$tmp/ui1" rockbox
 grep -qx "present" "$tmp/log1" || fail "the page never asked for the connection"
 grep -qx "acc-state" "$tmp/log1" || fail "the page never asked for the accessory state"
 grep -q "^present-set" "$tmp/log1" && fail "the menu stored a choice for Rockbox"
@@ -206,7 +207,7 @@ pass "menu refuses an unsupported accessory"
 
 # One Down reaches Charger, which Rockbox can use: the ctl must be called.
 : > "$tmp/log2"
-menu "dddddddssdssdsbb" "$tmp/log2" "$tmp/ui2" rockbox
+menu "ddddddddddssdssdsbb" "$tmp/log2" "$tmp/ui2" rockbox
 grep -qx "present-set charge" "$tmp/log2" || fail "the charger choice never reached the ctl"
 pass "menu sends a supported connection to the ctl"
 
@@ -214,7 +215,7 @@ pass "menu sends a supported connection to the ctl"
 # the refusal above is the guest check and not a row the keys never reached.
 mkdir -p "$tmp/ui3"
 : > "$tmp/log3"
-menu "dddddddssdssddsbb" "$tmp/log3" "$tmp/ui3" ipod
+menu "ddddddddddssdssddsbb" "$tmp/log3" "$tmp/ui3" ipod
 grep -qx "present-set dock" "$tmp/log3" || fail "the dock row is unreachable for the iPod software"
 pass "menu offers the dock to the iPod software"
 
@@ -223,10 +224,10 @@ pass "menu offers the dock to the iPod software"
 # choose it.
 mkdir -p "$tmp/ui4" "$tmp/ui5"
 : > "$tmp/log4"
-menu "dddddddssdssdddsbb" "$tmp/log4" "$tmp/ui4" rockbox
+menu "ddddddddddssdssdddsbb" "$tmp/log4" "$tmp/ui4" rockbox
 grep -q "^present-set" "$tmp/log4" && fail "the menu stored the iAP cable for Rockbox"
 : > "$tmp/log5"
-menu "dddddddssdssdddsbb" "$tmp/log5" "$tmp/ui5" ipod
+menu "ddddddddddssdssdddsbb" "$tmp/log5" "$tmp/ui5" ipod
 grep -qx "present-set serial" "$tmp/log5" || fail "the cable row is unreachable for the iPod software"
 pass "menu offers the iAP cable to the iPod software only"
 
@@ -256,30 +257,34 @@ mkdir -p "$tmp/ui6" "$tmp/ui7"
 menu "sb" "$tmp/log6" "$tmp/ui6" ipod on
 grep -q "^acc-fm" "$tmp/log6" && fail "the page still offers a radio while the remote is attached"
 : > "$tmp/log7"
-menu "dddddddssdssddsb" "$tmp/log7" "$tmp/ui7" ipod on
+menu "ddddddddddssdssddsb" "$tmp/log7" "$tmp/ui7" ipod on
 grep -qx "present" "$tmp/log7" || fail "the connection page moved when the radio row changed"
 pass "menu hands the radio to the firmware once the remote is attached"
 
-# Advanced holds the actions that change the whole player: Restart iPod and
-# Stop guest both ask first (Cancel is the default), then send their verb.
-# Stop guest also closes the menu so the selector can own the panel.
+# Restart iPod and Shut Down iPod are on the top page. Both ask first, then send
+# their verb. Shutting down also closes the menu so the selector can own the
+# panel; Back at the question sends nothing.
 mkdir -p "$tmp/ui9" "$tmp/ui10"
 : > "$tmp/log9"
-menu "dddddddsdsus" "$tmp/log9" "$tmp/ui9" ipod
+menu "dddddddss" "$tmp/log9" "$tmp/ui9" ipod
 grep -qx "guest-restart" "$tmp/log9" || fail "Restart iPod never reached the ctl"
 grep -q "^present-set" "$tmp/log9" && fail "Restart iPod changed the USB role"
-pass "menu restarts the guest from Advanced"
+pass "menu restarts the guest from its top page"
 : > "$tmp/log10"
-menu "dddddddsddsus" "$tmp/log10" "$tmp/ui10" ipod
+menu "ddddddddss" "$tmp/log10" "$tmp/ui10" ipod
 grep -qx "guest-stop" "$tmp/log10" || fail "Stop guest never reached the ctl"
-pass "menu stops the guest from Advanced"
+pass "menu stops the guest from its top page"
+: > "$tmp/log10b"
+menu "dddddddsb" "$tmp/log10b" "$tmp/ui10" ipod
+grep -q "guest-restart" "$tmp/log10b" && fail "Restart iPod did not wait for an answer"
+pass "restarting waits for an answer"
 
 # Development is nested under Advanced: Quick Menu > Advanced > Development >
 # Microphone source > Bluetooth calls the ctl. There is no duplicate SSH or
 # microphone row on the Advanced page itself.
 mkdir -p "$tmp/ui11"
 : > "$tmp/log11"
-menu "dddddddsssdsbbbb" "$tmp/log11" "$tmp/ui11" ipod
+menu "ddddddddddsssdsbbbb" "$tmp/log11" "$tmp/ui11" ipod
 grep -qx "mic-source bluetooth" "$tmp/log11" ||
     fail "the microphone-source choice never reached the ctl"
 pass "menu nests microphone source under Advanced > Development"
@@ -288,7 +293,7 @@ pass "menu nests microphone source under Advanced > Development"
 # same letter as "on") and one Select toggles each row to on.
 mkdir -p "$tmp/ui12"
 : > "$tmp/log12"
-menu "dddddddsdddddsusddsb" "$tmp/log12" "$tmp/ui12" ipod
+menu "ddddddddddsddsusddsb" "$tmp/log12" "$tmp/ui12" ipod
 grep -qx "enhance on" "$tmp/log12" || fail "Image enhancement did not toggle from off to on"
 grep -qx "upscale on" "$tmp/log12" || fail "Upscaling did not toggle from off to on"
 pass "menu toggles upscaling and image enhancement from off to on"

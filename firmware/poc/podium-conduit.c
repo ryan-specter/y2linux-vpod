@@ -1140,7 +1140,7 @@ enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_QUICK, TOOL_USB, T
                TOOL_THEME, TOOL_TIMEZONE, TOOL_SSH_TOGGLE,
                TOOL_SSH_USB, TOOL_WIFI_GUEST, TOOL_KEEP_AWAKE,
                TOOL_VNC, TOOL_VNC_MODE, TOOL_VNC_SHOW, TOOL_DESKTOP_PASSWORD,
-               TOOL_RB_USB, TOOL_REPAIR, TOOL_ABOUT, TOOL_IPSW, TOOL_STORAGE, TOOL_LIBRARY,
+               TOOL_RB_USB, TOOL_REPAIR, TOOL_ABOUT, TOOL_POWER, TOOL_IPSW, TOOL_STORAGE, TOOL_LIBRARY,
                TOOL_FIREFOX, TOOL_PKG_BROWSE, TOOL_PKG_SEARCH, TOOL_PKG_INSTALLED,
                TOOL_PKG_UPDATE, TOOL_PKG_UPGRADE, TOOL_TWEAKS_INSTALL, TOOL_TWEAKS_APPLY,
                TOOL_SETUP_RESET, TOOL_NAME, TOOL_LABEL, TOOL_RAM, TOOL_RESET, TOOL_IRIDIUM_UPDATE,
@@ -1472,6 +1472,7 @@ static void menu_build(struct menu *m, int id)
         /* The iPod is the product: everything else is one press away, in
          * Settings. */
         menu_add(m, "Settings", "Wi-Fi, Updates and More", ROW_OPEN, SCREEN_SETTINGS);
+        menu_add(m, "Power Off Y2", "Turn Everything Off", ROW_TOOL, TOOL_POWER);
     } else if (id == SCREEN_TOOLS) {
         m->title = "Apps & Extras";
         if (xp_youtube)
@@ -1779,7 +1780,8 @@ static int row_icon(const struct row *r)
         return r->arg == SCREEN_TOOLS ? IR_ICON_EXTENSIONS : r->arg == SCREEN_HELP ? IR_ICON_INFO
              : r->arg == SCREEN_UPDATE ? IR_ICON_RESET : r->arg == SCREEN_DRIVE ? IR_ICON_IPOD
              : r->arg == SCREEN_REMOTE ? IR_ICON_WIFI : IR_ICON_MENU;
-    return r->arg == TOOL_QUICK ? IR_ICON_WIFI : r->arg == TOOL_ABOUT ? IR_ICON_INFO : IR_ICON_RESET;
+    return r->arg == TOOL_QUICK ? IR_ICON_WIFI : r->arg == TOOL_ABOUT ? IR_ICON_INFO
+         : r->arg == TOOL_POWER ? IR_ICON_POWER : IR_ICON_RESET;
 }
 
 /* Draw menu m with row sel selected; countdown (s) when >= 0 shows the
@@ -3858,21 +3860,34 @@ static int pending_read(const char *key, char *out, size_t len)
     return found;
 }
 
-/* Announce the restart and hold the screen locked until init shuts the player
- * down: /sbin/reboot returns immediately, and returning to the menu loop let
- * owners keep navigating until the screen went dark. */
-static void conduit_reboot(struct panel *p, const char *detail)
+/* Say that the player goes down, run cmd (init's reboot or poweroff, which
+ * returns at once) and keep the page up, taking no buttons, until it does:
+ * going back to the menu let owners keep navigating until the screen went
+ * dark. */
+static void go_down(struct panel *p, const char *doing, const char *detail, const char *cmd)
 {
-    busy_render(p, "Y2", "Restarting Your Y2", detail);
+    busy_render(p, "Y2", doing, detail);
     sync();
-    if (system("/sbin/reboot") != 0) {
-        logline("conduit: reboot failed");
+    if (system(cmd) != 0) {
+        logline("conduit: %s failed", cmd);
         return;
     }
     for (int i = 0; i < 250; i++) {
-        busy_render(p, "Y2", "Restarting Your Y2", detail);
+        busy_render(p, "Y2", doing, detail);
         usleep(120000);
     }
+}
+
+static void conduit_reboot(struct panel *p, const char *detail)
+{
+    go_down(p, "Restarting Your Y2", detail, "/sbin/reboot");
+}
+
+/* Home > Power Off Y2. */
+static void power_off_page(struct panel *p, struct inputs *in)
+{
+    if (confirm_page(p, in, IR_SYM_ALERT, "Y2", "Turn off your Y2?", "Turn off"))
+        go_down(p, "Turning Off Your Y2", NULL, "/sbin/poweroff");
 }
 
 /* Save the setup answers before the restart; fsync so a power loss after the
@@ -5487,6 +5502,8 @@ go_back:
                     about_page(p, in, ABOUT_UPDATE);
                 else if (r->arg == TOOL_ABOUT)
                     about_page(p, in, 0);
+                else if (r->arg == TOOL_POWER)
+                    power_off_page(p, in);
                 else if (r->arg == TOOL_RESET) {
                     int start = reset_page(p, in);
                     if (start >= 0)
