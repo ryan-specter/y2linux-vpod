@@ -97,6 +97,7 @@ EXPERIENCE_PRESETS = {
     "vpod-classic": {"single": "classic", "systems": "classic",
                      "no_desktop": True, "no_reborn": True, "no_packages": True},
 }
+ROCKBOX_ADDONS = ("wi-fi.rock", "bluetooth.rock", "youtube_music.rock")
 FIRMWARE_PRESET_SLUGS = {
     "vpod-reprise": "RepriseOS",
     "vpod-rockbox": "Rockbox-6G",
@@ -428,6 +429,13 @@ def install_classic_guest(image: Path, installer, reprise: Path | None,
             (tmp / "label").write_text("Rockbox 6G\nClassic 4.0\n")
             put(tmp / "label", f"/podium/rb/{CLASSIC_ROCKBOX_ID}/label")
             root = stage / "data" / "podium" / "disk" / f".rockbox-{CLASSIC_ROCKBOX_ID}"
+            # The Y2's own menus, as plugins of this Rockbox: Plugins >
+            # Applications. A Rockbox without them has no Wi-Fi or Bluetooth.
+            for name in ROCKBOX_ADDONS:
+                addon = HERE / "rockbox-plugins" / "build" / name
+                if not addon.is_file():
+                    raise SystemExit(f"{addon} is missing; run make -C firmware/rockbox-plugins")
+                shutil.copy2(addon, root / "rocks" / "apps" / name)
             mkdir(f"/podium/disk/.rockbox-{CLASSIC_ROCKBOX_ID}")
             count = 0
             for src in sorted(root.rglob("*")):

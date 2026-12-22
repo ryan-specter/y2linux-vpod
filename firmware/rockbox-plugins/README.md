@@ -1,0 +1,39 @@
+# Native Rockbox plugins for iPod Classic (`ipod6g`)
+
+This directory builds three standalone Rockbox 4.0 plugins for the iPod Classic (`ipod6g`) guest:
+
+| Plugin | Purpose |
+| --- | --- |
+| `wi-fi.rock` | Toggle Wi-Fi, scan networks, join open/saved/WPA networks, forget saved profiles |
+| `bluetooth.rock` | Toggle Bluetooth, scan devices, pair/connect/disconnect/forget devices, switch audio output |
+| `youtube_music.rock` | Sign in with device code (shared with Iridium and RepriseOS via `/data/iridium/youtube-auth.json`), browse Liked Music and playlists, search, and queue downloads |
+
+## Design contract
+
+- **Zero custom drawing.** All three plugins render exclusively through Rockbox's own themed UI API (`gui_synclist_*`, `do_menu`, `kbd_input`, `splash` / `splashf`, `gui_syncyesno_run`), with no custom LCD calls, colours, fonts, or bitmaps, so they match whatever theme the owner selects.
+- **Shared Linux backend.** Every action invokes the runner's `0x101` data hypercall (`UDF 0xe7f600f5`, `docs/GUEST-MENUS.md`), which executes `podium-radio-ctl` or `iridium-youtube-ctl` on the host and returns tab-separated text.
+- **Exact Rockbox 4.0 ABI.** Headers target `ipod6g` (`TARGET_ID = 71`, `PLUGIN_API_VERSION = 273`, load address `0x0bdfc000`, `sizeof(struct plugin_api) = 0x66c`), verified at compile time with `_Static_assert` in `rb_api.h`. Building standalone here matches the shipped Rockbox 4.0 `ipod6g` archive without needing the full firmware build tree.
+
+## Build, test, and verify
+
+Host unit tests (native C compiler, mocked `rb_plugin_api` and `rb_radio_trap`):
+
+```sh
+cd firmware/rockbox-plugins
+make clean && make test
+```
+
+ARM cross-build and header verification (requires `arm-linux-gnueabihf-gcc`, or override `ARM_PREFIX=arm-none-eabi-`):
+
+```sh
+cd firmware/rockbox-plugins
+make rocks verify
+```
+
+Copy the built binaries (`build/wi-fi.rock`, `build/bluetooth.rock`, `build/youtube_music.rock`) into `/.rockbox/rocks/apps/` on the player's vPod drive (or `/.rockbox-ipod6g/rocks/apps/` for the Classic Rockbox profile).
+
+## Notes
+
+- On `iPod Video` (`PP502x`), the runner currently answers hypercall `0x101` with `-1` (`No radio control`); each plugin handles that cleanly without crashing.
+- If the host `podium-radio-ctl` script does not yet implement `audio-routes` / `audio-route`, `bluetooth.rock` shows `"No audio routes"` when **Audio Output** is selected.
+- Large reply buffers live in `.bss` (not on the plugin stack), and code avoids integer `/` and `%` so the binaries link freestanding with zero libgcc helpers.
