@@ -192,11 +192,22 @@ void usb_bridge_log(const char *fmt, ...) {
     }
 }
 
+/* This session's disk state as bridge_disk_state() last set it: 1 while the
+ * guest has its medium ready, 0 when not, -1 before the first change. The
+ * bus-reset decision reads this, not BRIDGE_DISK_STATE: a runner that was
+ * killed (the wedge guard, a forced stop, a crash) leaves the file behind,
+ * and the next runner then ignored the computer's first bus reset, so the
+ * guest's controller never armed its control endpoint and the computer's
+ * GET_DESCRIPTOR timed out until the cable was pulled (USB rig, 2026-12-21,
+ * Rockbox 6G after a killed run). */
+static int g_disk_on = -1;
+
+/* Record whether the guest's disk is ready, in g_disk_on and in
+ * BRIDGE_DISK_STATE for the front end. Repeated values write nothing. */
 static void bridge_disk_state(int on)
 {
-    static int last = -1;
-    if (last == on) return;
-    last = on;
+    if (g_disk_on == on) return;
+    g_disk_on = on;
     if (on) {
         FILE *f = fopen(BRIDGE_DISK_STATE, "w");
         if (f) fclose(f);
@@ -1932,6 +1943,11 @@ void usb_bridge_poll(void) {
     static long long last;
     long long now = bridge_now_ms();
 
+    /* This runner's first poll, cable or not: a disk state file here was
+     * left by a runner that did not stop cleanly, and no session of this
+     * one has started, so the guest's disk is not ready. */
+    if (g_disk_on < 0) bridge_disk_state(0);
+
     /* Four times a second: a cable plugged in during a session is noticed
      * and presented to the guest in at most 250 ms, not up to a second later
      * (the retail firmware's USB task is only started by the OTG session
@@ -2013,7 +2029,7 @@ void usb_bridge_poll(void) {
              * so the sync dies at the first reset.  While the guest's disk is
              * mounted the reset is the host's own retry, not a cable event;
              * keep the guest's session and let the next CBW continue. */
-            if (access(BRIDGE_DISK_STATE, F_OK) == 0) {
+            if (g_disk_on == 1) {
                 usb_bridge_log("bus reset ignored: the guest's disk is mounted");
                 break;
             }
