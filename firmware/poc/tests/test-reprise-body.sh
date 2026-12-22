@@ -8,7 +8,9 @@
 # replacing the tool's temporary mount point with a link to the folder.
 # Checks: the body is copied byte for byte, a second run copies nothing, a run
 # with no body writes nothing, and a failed copy leaves no partial file and
-# fails the tool. Needs only a POSIX shell, cmp and mktemp.
+# fails the tool. The sync also writes the Extras > Extensions list before
+# the guest has made that app's data folder. Needs only a POSIX shell, cmp
+# and mktemp.
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 t=$(mktemp -d "${TMPDIR:-/tmp}/reprise-body.XXXXXX") || exit 1
@@ -56,5 +58,27 @@ check "a failed copy fails the sync" '[ $rc -ne 0 ]'
 sh "$here/iridium-reprise-extensions" --install >/dev/null 2>&1; rc=$?
 check "a failed copy fails the extension install" '[ $rc -ne 0 ]'
 check "no partial body is left behind" '[ ! -e "$fw.new" ]'
+
+# Extras > Extensions reads installed.txt from its data folder, which the guest
+# makes only once the app saves something: the sync writes the list anyway,
+# on an up-to-date set too, and makes no folder when the app is not installed.
+list="$t/vol/Reprise/Data/Extensions/extension-manager/installed.txt"
+rm -rf "$t/vol/Reprise/Firmware" "$t/vol/Reprise/Data"
+printf 'rvx-m' > "$t/seed/extension-manager.rvx"
+cp "$t/seed/extension-manager.rvx" "$t/vol/Reprise/Extensions/"
+sh "$here/iridium-reprise-sync" ensure >/dev/null 2>&1; rc=$?
+check "an up-to-date set still writes the Extensions list" \
+    '[ $rc -eq 0 ] && grep -qx "ext:a.rvx" "$list" && grep -qx "ext:extension-manager.rvx" "$list"'
+mkdir -p "$t/vol/Reprise/Games/doom"
+sh "$here/iridium-reprise-sync" ensure >/dev/null 2>&1
+check "a new game reaches the list on the next run" 'grep -qx "game:doom" "$list"'
+check "no temporary list is left behind" '[ ! -e "$list.new" ]'
+rm -rf "$t/vol/Reprise/Data"
+sh "$here/iridium-reprise-sync" apply >/dev/null 2>&1; rc=$?
+check "a full install writes the list and the answer" \
+    '[ $rc -eq 0 ] && [ -s "$list" ] && grep -qx "2 extensions installed" "${list%/*}/result.txt"'
+rm -rf "$t/vol/Reprise/Data" "$t/seed/extension-manager.rvx" "$t/vol/Reprise/Extensions/extension-manager.rvx"
+sh "$here/iridium-reprise-sync" ensure >/dev/null 2>&1
+check "without the app no data folder is made" '[ ! -e "$t/vol/Reprise/Data" ]'
 
 [ "$fails" -eq 0 ] && echo "test-reprise-body: PASS" || { echo "test-reprise-body: $fails failed"; exit 1; }

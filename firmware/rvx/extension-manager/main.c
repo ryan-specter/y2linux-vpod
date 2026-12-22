@@ -71,6 +71,10 @@ static void load_installed(void)
         while (*end && *end != '\n')
             end++;
         n = (uint32_t)(end - line);
+        /* The removal request names the id, so the file's suffix is not kept. */
+        if (n > 4 && line[n - 4] == '.' && line[n - 3] == 'r' && line[n - 2] == 'v' &&
+            line[n - 1] == 'x')
+            n -= 4;
         if (n) {
             if (n >= ENTRY_CHARS)
                 n = ENTRY_CHARS - 1;
@@ -176,13 +180,22 @@ static uint32_t installed_count(const struct rv_context *ctx)
 static const char *installed_row(const struct rv_context *ctx, uint32_t index,
                                  const char **detail)
 {
+    const char *entry;
+
     (void)ctx;
-    if (index >= entry_count) {
-        *detail = NULL;
-        return "";
-    }
     *detail = NULL;
-    return entries[index];
+    if (index >= entry_count)
+        return "";
+    /* Lines are "ext:<id>" or "game:<folder>": show the name, mark games. */
+    entry = entries[index];
+    if (entry[0] == 'e' && entry[1] == 'x' && entry[2] == 't' && entry[3] == ':')
+        return entry + 4;
+    if (entry[0] == 'g' && entry[1] == 'a' && entry[2] == 'm' && entry[3] == 'e' &&
+        entry[4] == ':') {
+        *detail = "Game";
+        return entry + 5;
+    }
+    return entry;
 }
 
 static int installed_select(const struct rv_context *ctx, uint32_t index)
@@ -259,7 +272,7 @@ static const struct rv_menu_entry menu_entries[] = {
      * extension cannot add a row inside the stock Games screen. */
     RV_MENU_ENTRY(RV_MENU_EXTRAS, RV_EXTRAS_GAMES,
                   RV_ROW_PUSH(RV_TEXT(extensions), "extensions"),
-                  .pane = RV_PANE(.caption = RV_TEXT(install_remove_update))),
+                  .pane = RV_PANE(.caption = RV_TEXT(add_or_remove))),
 };
 
 static const struct rv_descriptor extension = {

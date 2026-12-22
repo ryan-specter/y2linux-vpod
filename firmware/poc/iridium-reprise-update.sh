@@ -299,7 +299,9 @@ install_body || die "the extensions need the RepriseOS body on the volume"
 if [ "$body" = 1 ]; then done_msg="RepriseOS $tag installed"; else done_msg="$count extensions installed"; fi
 rm -f "$MNT/Reprise/Data/Extensions/reprise-update/request"
 D="$MNT/Reprise/Data/Extensions/extension-manager"
-if [ -d "$D" ]; then
+# The guest makes this folder only when the app first saves something, so a
+# fresh volume needs it made here or Extras > Extensions reads "None yet".
+if [ -e "$target/extension-manager.rvx" ] && mkdir -p "$D"; then
     : > "$D/installed.txt"
     for f in "$target"/*.rvx; do
         [ -e "$f" ] && printf 'ext:%s\n' "$(basename "$f")" >> "$D/installed.txt"

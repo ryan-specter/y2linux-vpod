@@ -79,7 +79,33 @@ done
 [ "$n" -gt 0 ] || { echo "error: the seed has no .rvx files" >&2; exit 1; }
 [ -e "$R/$EXCLUDE" ] && need=1
 install_body || exit 1
+
+# Extras > Extensions lists installed.txt from its own data folder. The guest
+# makes that folder only when the extension first saves something (rig
+# 2026-12-22: no extension-manager folder after the app was opened), and an
+# up-to-date set returns below before the list, so a fresh install showed
+# "None yet" with every extension loaded. Made here when the app is
+# installed, refreshed on every run, and rewritten only when it changed.
+D="$MNT/Reprise/Data/Extensions/extension-manager"
+write_manager_list() {
+    [ -e "$R/extension-manager.rvx" ] || return 0
+    mkdir -p "$D" || return 0
+    : > "$D/installed.txt.new" || return 0
+    for f in "$R"/*.rvx; do
+        [ -e "$f" ] && printf 'ext:%s\n' "$(basename "$f")" >> "$D/installed.txt.new"
+    done
+    for g in "$MNT/Reprise/Games"/*; do
+        [ -d "$g" ] && printf 'game:%s\n' "$(basename "$g")" >> "$D/installed.txt.new"
+    done
+    if cmp -s "$D/installed.txt.new" "$D/installed.txt"; then
+        rm -f "$D/installed.txt.new"
+    else
+        mv "$D/installed.txt.new" "$D/installed.txt"
+    fi
+}
+
 if [ "$need" -eq 0 ]; then
+    write_manager_list
     printf '@progress 100 Extensions already up to date\n'
     echo "ok: $n seeded extensions match the volume"
     exit 0
@@ -113,18 +139,8 @@ rm -rf "$MNT/Reprise/Extensions.old"
 mv "$R" "$MNT/Reprise/Extensions.old" || { echo "error: cannot move the old set" >&2; exit 1; }
 mv "$STAGE" "$R" || { echo "error: cannot switch to the new set" >&2; exit 1; }
 
-# The Extras > Extensions app reads these two files as its list and answer.
-D="$MNT/Reprise/Data/Extensions/extension-manager"
-if [ -d "$D" ]; then
-    : > "$D/installed.txt"
-    for f in "$R"/*.rvx; do
-        [ -e "$f" ] && printf 'ext:%s\n' "$(basename "$f")" >> "$D/installed.txt"
-    done
-    for g in "$MNT/Reprise/Games"/*; do
-        [ -d "$g" ] && printf 'game:%s\n' "$(basename "$g")" >> "$D/installed.txt"
-    done
-    printf '%s\n%s\n' "$n extensions installed" "Start the Classic guest" > "$D/result.txt"
-fi
+write_manager_list
+[ -d "$D" ] && printf '%s\n%s\n' "$n extensions installed" "Start the Classic guest" > "$D/result.txt"
 sync
 printf '@progress 100 RepriseOS extensions installed\n'
 echo "updated: $n seeded extensions installed"
