@@ -1,0 +1,125 @@
+# Click-wheel games on the rig, and why RepriseOS extensions do not load there
+
+2026-12-22 05:05-05:50Z, Mac, Colima VM rig (`runner-host.audiofix`, md5
+f0a20e06, commit 4573629). **Terminal and panel captures only:** the Y2 was
+offline the whole time (no ping and port 22 closed on 192.168.1.197,
+192.168.1.248 and 10.42.0.1 at 05:07Z and 05:23Z), so there is no camera
+frame, no paired Classic and no microphone recording. Nothing here ran on the
+player.
+
+## What was tested
+
+The disk is the run 8 library disk (`tools/make-firmware-disk.py
+--minimal-data --rvx`, three songs added with libgpod) with PAC-MAN 1.1
+(`14020`) installed by the product installer, `firmware/poc/iridium-games
+--install clickwheel 14020`, through a loop-mounted stand-in for the vPod.
+The installer wrote `Reprise/Games/14020` (71 files, no `.sinf`, `DRM` false)
+and refused Vortex 1.0 (`12345`) with `has no iPod classic (platform 3)
+executable`. That refusal is correct: the zip's manifest only has PlatformID 1.
+
+Keys go into the runner through a held FIFO (`rig/game-session.sh`,
+`rig/gs-key.sh`); every presented frame is written to disk.
+
+## Results
+
+| Check | Result | Frame |
+| --- | --- | --- |
+| First boot | Language screen; Select on English reaches the main menu with `3 Songs` | gs-0, gs-2 |
+| Guest clock | Extras shows `Dec 22 2026`; Vortex's status bar reads 5:16 AM at Mac 05:17:28Z | gs-4, gs-8 |
+| Extras > Games | iPod Quiz, Klondike, Vortex (the three games built into the OS) | gs-6 |
+| Vortex launch | Title, "Press center button", name entry on the wheel, DONE | gs-7, gs-8 |
+| Vortex menu | The wheel turns the carousel (New Game to Volume and back) | gs-8, gs-9 |
+| Vortex play | Level 1 starts on Select; the wheel steers the paddle both ways; bricks broken, score 000011, lives 5 to 3 | gs-10, gs-11 |
+| Frame rate in play | 24.2 fps over 9.8 s and 26.0 fps over 15.0 s (frame file times). This is the Mac's VM and says nothing about the Y2 | |
+| Saved state | After a reboot Games lists Vortex as `Played Once`, so the guest's writes reached the volume | gs-33 |
+| Faults | 0 `FATAL`, data abort or software reset lines in the run log | |
+| **PAC-MAN** | **Not listed**, although `Reprise/Games/14020` is on the volume | gs-6, gs-43 |
+| **RepriseOS rows** | **Settings ends at Legal, Reset Settings**: no CFW Info, Extensions or Update RepriseOS | gs-23, gs-45 |
+
+Wheel detents 2.5 s apart still drop now and then (four detents moved three
+rows twice). This is reported, not changed: the wheel code needs the owner.
+
+## Why PAC-MAN is missing: the extension loader never opens a package
+
+`homebrew.rvx` is the package that lists `/Reprise/Games` under Extras, and
+neither it nor most other packages loaded. The ATA trace (`boot-reads.txt`,
+150 s boots, no keys) shows every read of the data volume. The packages lie
+at LBA 189824-190447 (`volume-map.txt`). The guest read the `/Reprise`
+directory block with a 64-sector read-ahead (189808-189871, which also covers
+`album-artists.rvx`), then never read another package byte. `homebrew.rvx`
+is at 190240. The core itself runs: it wrote `iPod_Control/Device/CFWPreferences`
+(16 bytes: `CFWP`, version 1, no settings).
+
+What does not change it, each measured with the trace:
+
+| Variant | Package reads |
+| --- | --- |
+| Tracked body, `patch10.patch` | 0 |
+| Tracked body, no image patches (as the player's front end runs a Classic guest) | 0 |
+| Tracked body, `/Reprise/Firmware/{reprise.bin, loader.bin, core-extensions-v1.done}` added as on the owner's iPod | 0 (six more reads: the new folder at 232384 and blocks 253200-253383, probably the start of that `reprise.bin`; the disk copy was not mapped) |
+| RepriseOS 0.5.5 body (the one on the Y2) with the tracked set | no rows, no PAC-MAN (UI only) |
+| RepriseOS 0.5.5 body with the 12-18 seed set (`firmware/.cache/rvx-seed-20261218`, SDK 2.21) | no rows, no PAC-MAN (UI only) |
+
+Also ruled out: the wheel model starts with no button held (the core skips
+extensions when Previous is held at start), and the runner reports the same
+ATA model string on the rig and on the player. `PV=0` is not the switch this
+runner reads, so paravirtual stubs stayed on in every variant.
+
+On the Y2, on 12-18, the 0.5.5 body listed and launched PAC-MAN (which
+package set was on that volume is not recorded there) (`docs/evidence/2026-12-18-get-games-live/`). So the rig does
+something the player does not, and the cause is still open. Until it is
+found, RepriseOS extensions (USB Debug, Wi-Fi, Get Games, homebrew) cannot be
+tested on the rig. The next measurement is to find where the core's RVX
+stage is copied in guest RAM and whether its loader is entered.
+
+## Product finding: CI pairs a RepriseOS body with packages it cannot load
+
+`firmware/make-flash-package.py` defaults to the tracked Classic inputs, and
+`.github/workflows/first-install.yml` passes no `--classic-reprise` or
+`--classic-rvx`, so the `iridium` and `vpod-reprise` CI packages stage:
+
+| Input | Value |
+| --- | --- |
+| `firmware/guest/classic-2.0.5/reprise.bin` (unchanged since 12-10) | `RepriseOS 0.5.1`; its `RepriseRVX1` core stage header reads API `0x00020004` (2.4) |
+| `firmware/guest/classic-2.0.5/REPRISE-VERSION` | `v0.5.3` |
+| `firmware/guest/classic-2.0.5/extensions/` | 13 packages at SDK 2.6, 3 at 2.22, 3 at 2.4 (header word +8) |
+
+The other bodies, read the same way:
+
+| Body | Core API | Matching packages |
+| --- | --- | --- |
+| Owner's iPod (`capture/volume/Reprise/Firmware/reprise.bin`) | 2.4 (0.5.1) | its own 10 packages, all SDK 2.4 |
+| `firmware/.cache/reprise-0.5.5.bin` (on the Y2) | 2.21 (0x15) | `rvx-seed-20261218`: 37 at 2.21 |
+
+`docs/REPRISE-USB-DEBUG.md` §4 lists the core's gates: a 0.5.1 core takes
+manifest version 4 only and refuses a package whose `minimum_api` is newer
+than its own. An SDK 2.6 package carries manifest 5. So in a CI-built
+RepriseOS image only the three SDK 2.4 packages (extension-manager,
+reprise-update, youtube-music) can pass, and homebrew, USB Debug, Wi-Fi,
+Bluetooth and the lock screen cannot. **This is inferred from the headers and
+the documented gates, not observed:** the rig cannot show it because there no
+package loads at all.
+
+The release packages built by hand since 12-18 (r7 to r11) pass the matched
+pair, `--classic-reprise firmware/.cache/reprise-0.5.5.bin --classic-rvx
+firmware/.cache/rvx-seed-20261218 --classic-version
+firmware/.cache/reprise-0.5.5-version.json`, so the flashed Y2 is not affected.
+
+Fix options for the owner: track the 0.5.5 body, its seed set and version file
+as the Classic inputs (a 10.7 MB binary swap in a public repository), or have
+CI fetch the matched pair as release assets. Either way the build should
+refuse a body whose core API does not match the packages it stages.
+
+## Files
+
+- `boot-reads.txt`: volume-area LBAs read during each traced boot.
+- `volume-map.txt`: the disk's `/Reprise` and `iPod_Control/Device` files as
+  LBA ranges, from `rig/fat-map.py`.
+- `rig/game-session.sh`, `rig/gs-key.sh`: interactive rig session and key sender.
+- `rig/ext-trace.sh`: traced boot (`PATCHES=none` leaves `IMAGE_PATCHES` unset).
+- `rig/fat-map.py`: FAT32 file-to-LBA map for a disk image (4096-byte sectors).
+- Frames are panel captures at 2x (nearest neighbour) or crops of the list.
+
+Not done: a video of Vortex play (the frames were overwritten by the next
+session; only stills are kept), the proof email (no mail credential on this
+Mac), any check on the Y2.
