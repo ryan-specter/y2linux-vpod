@@ -81,6 +81,29 @@ rm -rf "$t/vol/Reprise/Data"
 sh "$here/iridium-reprise-sync" apply >/dev/null 2>&1; rc=$?
 check "a full install writes the list and the answer" \
     '[ $rc -eq 0 ] && [ -s "$list" ] && grep -qx "2 extensions installed" "${list%/*}/result.txt"'
+# A click-wheel game's folder is its numeric catalog id: the list carries the
+# catalog title after a tab, the answers name the game by it, and a count of
+# one reads in the singular.
+mkdir -p "$t/games" "$t/vol/Reprise/Games/14020"
+printf '# kind\tid\tname\tversion\n' > "$t/games/catalog-clickwheel.tsv"
+printf 'clickwheel\t14020\tPAC-MAN\t1.1\n' >> "$t/games/catalog-clickwheel.tsv"
+export IRIDIUM_GAMES="$t/games"
+sh "$here/iridium-reprise-sync" ensure >/dev/null 2>&1
+check "a catalog game is listed with its title, homebrew by its folder" \
+    'grep -qx "$(printf "game:14020\tPAC-MAN")" "$list" && grep -qx "game:doom" "$list"'
+rm -rf "$t/vol/Reprise/Games/doom"
+sh "$here/iridium-reprise-extensions" --status >/dev/null 2>&1
+check "one game is counted in the singular" \
+    'grep -qx "2 extensions, 1 game" "${list%/*}/result.txt"'
+printf 'remove-game 14020\n' > "${list%/*}/request"
+sh "$here/iridium-reprise-extensions" --process >/dev/null 2>&1
+check "a removed game is named by its title and leaves the list" \
+    'grep -qx "PAC-MAN removed" "${list%/*}/result.txt" && [ -d "$t/vol/Reprise/Games.removed/14020" ] &&
+     ! grep -q "^game:14020" "$list" && [ ! -e "${list%/*}/request" ]'
+rm -f "$t/seed/a.rvx" "$t/vol/Reprise/Extensions/a.rvx"
+sh "$here/iridium-reprise-sync" apply >/dev/null 2>&1
+check "one extension installed reads in the singular" \
+    'grep -qx "1 extension installed" "${list%/*}/result.txt"'
 rm -rf "$t/vol/Reprise/Data" "$t/seed/extension-manager.rvx" "$t/vol/Reprise/Extensions/extension-manager.rvx"
 sh "$here/iridium-reprise-sync" ensure >/dev/null 2>&1
 check "without the app no data folder is made" '[ ! -e "$t/vol/Reprise/Data" ]'

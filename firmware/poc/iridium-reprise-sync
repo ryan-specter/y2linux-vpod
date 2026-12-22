@@ -95,7 +95,13 @@ write_manager_list() {
         [ -e "$f" ] && printf 'ext:%s\n' "$(basename "$f")" >> "$list"
     done
     for g in "$MNT/Reprise/Games"/*; do
-        [ -d "$g" ] && printf 'game:%s\n' "$(basename "$g")" >> "$list"
+        [ -d "$g" ] || continue
+        # A click-wheel game's folder is its numeric id; the catalog's title
+        # follows a tab so Extras > Extensions shows "PAC-MAN", not "14020".
+        id=$(basename "$g")
+        title=$(awk -F '\t' -v id="$id" '$1 == "clickwheel" && $2 == id { print $3; exit }' \
+            "${IRIDIUM_GAMES:-/usr/share/iridium/games}/catalog-clickwheel.tsv" 2>/dev/null)
+        if [ -n "$title" ]; then printf 'game:%s\t%s\n' "$id" "$title"; else printf 'game:%s\n' "$id"; fi >> "$list"
     done
     if ! cmp -s "$list" "$D/installed.txt" && mkdir -p "$D" &&
         cp "$list" "$D/installed.txt.new"; then
@@ -140,7 +146,8 @@ mv "$R" "$MNT/Reprise/Extensions.old" || { echo "error: cannot move the old set"
 mv "$STAGE" "$R" || { echo "error: cannot switch to the new set" >&2; exit 1; }
 
 write_manager_list
-[ -d "$D" ] && printf '%s\n%s\n' "$n extensions installed" "Start the Classic guest" > "$D/result.txt"
+if [ "$n" = 1 ]; then installed="1 extension installed"; else installed="$n extensions installed"; fi
+[ -d "$D" ] && printf '%s\n%s\n' "$installed" "Start the Classic guest" > "$D/result.txt"
 sync
 printf '@progress 100 RepriseOS extensions installed\n'
 echo "updated: $n seeded extensions installed"

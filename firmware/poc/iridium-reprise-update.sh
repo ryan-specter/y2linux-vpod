@@ -296,7 +296,7 @@ mv "$stage" "$target" || {
 }
 printf '%s\n' "$tag" > "$root/reprise-version" || die "cannot write the release marker"
 install_body || die "the extensions need the RepriseOS body on the volume"
-if [ "$body" = 1 ]; then done_msg="RepriseOS $tag installed"; else done_msg="$count extensions installed"; fi
+if [ "$body" = 1 ]; then done_msg="RepriseOS $tag installed"; elif [ "$count" = 1 ]; then done_msg="1 extension installed"; else done_msg="$count extensions installed"; fi
 rm -f "$MNT/Reprise/Data/Extensions/reprise-update/request"
 D="$MNT/Reprise/Data/Extensions/extension-manager"
 # The guest makes this folder only when the app first saves something, so a
@@ -307,7 +307,13 @@ if [ -e "$target/extension-manager.rvx" ] && mkdir -p "$D"; then
         [ -e "$f" ] && printf 'ext:%s\n' "$(basename "$f")" >> "$D/installed.txt"
     done
     for g in "$MNT/Reprise/Games"/*; do
-        [ -d "$g" ] && printf 'game:%s\n' "$(basename "$g")" >> "$D/installed.txt"
+        [ -d "$g" ] || continue
+        # A click-wheel game's folder is its numeric id; the catalog's title
+        # follows a tab so Extras > Extensions shows "PAC-MAN", not "14020".
+        id=$(basename "$g")
+        title=$(awk -F '\t' -v id="$id" '$1 == "clickwheel" && $2 == id { print $3; exit }' \
+            "${IRIDIUM_GAMES:-/usr/share/iridium/games}/catalog-clickwheel.tsv" 2>/dev/null)
+        if [ -n "$title" ]; then printf 'game:%s\t%s\n' "$id" "$title"; else printf 'game:%s\n' "$id"; fi >> "$D/installed.txt"
     done
     printf '%s\n%s\n' "$done_msg" "Start the iPod" > "$D/result.txt"
 fi

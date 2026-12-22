@@ -138,12 +138,83 @@ row either. The Update RepriseOS request was not tried for that reason: its
 row is two above Reset Settings, and a late Select there is not a risk worth
 taking.
 
+## Fourth pass, 11:20-12:57Z: removing a package, end to end
+
+Terminal only: the Y2 was off the network (no answer on 192.168.1.248,
+192.168.1.83 or 10.42.0.1 at 11:12, 12:31 and 12:57Z) and the camera
+command hung, so there is no camera frame or Classic beside it. Every frame
+here is the runner's own panel output.
+
+**On 0.2.1 (11:20-11:45Z).** One Select on `album-artists` saved
+`remove album-artists` to the app's `request` file with no question asked.
+`iridium-reprise-extensions --process`, run through `vpod-stub.sh` on the
+volume taken from the rig, moved it to `Extensions.removed`, rewrote the list
+(18 lines, without it), answered "album-artists removed / Start the Classic
+guest" and deleted the request. `fsck.fat -n` stayed clean. The next boot
+showed that answer and a list starting at `appearance`. A volume with only
+the app and the PAC-MAN folder showed the game row as "14020" with "Game",
+and the answer "1 extensions, 1 games".
+
+Three faults came out of that pass: a stray click queues a removal; a
+click-wheel game shows its catalog number, not its name; and a count of one
+reads "1 extensions". Fixed in `extension-manager.rvx` 0.3.0 (3204 B, sha256
+`6de14db5`, `-Werror` clean, and the old warning about the `Installed`
+literal is gone because the row text now comes from the app's translations)
+and in `iridium-reprise-sync`, `iridium-reprise-extensions` and
+`iridium-reprise-update.sh`:
+
+- A game's list line carries the title from the click-wheel catalog Iridium
+  already installs, after a tab (`game:14020<TAB>PAC-MAN`). The removal still
+  names the folder. The answer names the game: "PAC-MAN removed".
+- Choosing a row asks "Remove PAC-MAN?" with "Finish in Iridium > Apps &
+  Software." under it, and opens on Cancel. Only Remove writes the request.
+  The row then reads "Queued" until Iridium has run.
+- "Install or update" and "Install games" show the same "Finish in Iridium"
+  line under "Request saved", so the owner knows where the work happens.
+- Counts read "1 extension", "1 game", "1 extension installed".
+
+**On 0.3.0 (12:40-12:57Z)**, volume `ra-gap-v3s.img`: the sync with the
+catalog wrote `game:14020<TAB>PAC-MAN`, then `--status` answered "1 extension,
+1 game".
+
+| Frame | What it shows |
+| --- | --- |
+| `20-extensions-singular-answer.png` | "Last answer: 1 extension, 1 game" |
+| `21-installed-game-title.png` | "PAC-MAN" with "Game", not "14020" |
+| `22-remove-question.png` | "Remove PAC-MAN?", Cancel highlighted; no `request` file on the volume |
+| `23-remove-highlighted.png` | Remove highlighted after Next |
+| `24-removal-queued.png` | after Remove: the row reads "Queued"; `request` holds `remove-game 14020` |
+| `25-answer-pac-man-removed.png` | next boot, after `--process`: "Last answer: PAC-MAN removed" |
+| `26-installed-after-removal.png` | the list without PAC-MAN |
+| `27-final-build-dialog.png` | the final build (core's own "Cancel" string) on the same dialog |
+
+Between frames 22 and 23, Cancel closed the dialog, left "Game" on the row
+and wrote nothing. `--process` moved `Games/14020` to `Games.removed/14020`,
+rewrote the list without it and deleted the request (rc 0). `fsck.fat -n`
+read "53 files, 2997/130784 clusters" before and after. After frame 27,
+Cancel again wrote nothing. Runner log: 0 `FATAL`, data abort or software
+reset across both boots (86 frames in the second).
+
+Host test `firmware/poc/tests/test-reprise-body.sh`: 18 checks pass on macOS
+and under BusyBox 1.35 in the armv7 container. The four new checks (title in
+the list, singular count, game named in the answer, one extension installed)
+fail on the committed scripts. `test-reprise-update-sh.sh` and
+`test-iridium-reprise-update.py` pass on macOS. The ARM run of the first
+needs `zip`, which the container lacks.
+
+**Rig input, again:** the wheel did not move the dialog's highlight. Line 23
+fired 13 times for six notches, and the highlight stayed on Cancel. The Next
+button moved it at once. Select presses were lost twice after the screen
+dimmed (no line 23 interrupts until a Hold wake). On the rig, Next is the
+way across a dialog. Whether the wheel moves the option bar on the Y2 itself
+is not known.
+
 ## Not verified
 
 - On the player, with a camera, or beside the real Classic.
 - The Update RepriseOS request round trip (see the rig input note above).
-- The game row of the installed list on screen, and a removal request end to
-  end.
+- The wheel moving a dialog's highlight (Next was used).
+- A RepriseOS homebrew game row (only a click-wheel game was listed).
 - The YouTube Music pane picture: the `apps` bitmap the entry names may not
   exist in the 0.5.5 core.
 - Audio heard in the air: everything here is the runner's PCM file, at no
