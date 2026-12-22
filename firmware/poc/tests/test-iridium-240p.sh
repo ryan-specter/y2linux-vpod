@@ -225,6 +225,15 @@ int main(int argc, char **argv)
         render_msg_frame(&p, "Switching to local screen");
         dump_rgb(out320, dark ? "msg-dark" : "msg-light", p.back, IR_UI_W, IR_UI_H);
     }
+    /* Long password, full-width IP and the bottom row selected: the text
+     * clipper must cut cleanly and never recurse or hang. */
+    setenv("IRIDIUM_THEME", "light", 1);
+    iridium_theme_invalidate();
+    struct vnc_info wide = vi;
+    snprintf(wide.pass, sizeof wide.pass, "%s", "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW");
+    snprintf(wide.ip, sizeof wide.ip, "%s", "255.255.255.255");
+    render_watch_frame(&p, &wide, 3, 100, 2000, 1000);
+    dump_rgb(out320, "wide", p.back, IR_UI_W, IR_UI_H);
     return 0;
 }
 EOF
@@ -241,6 +250,20 @@ IRIDIUM_STATE_DIR="$tmp/state" IRIDIUM_THEME=light \
     "$tmp/iridium-panel" --preview "$tmp/panel-preview.bin" || fail "iridium-panel --preview failed"
 [ "$(wc -c < "$tmp/panel-preview.bin")" -eq $((480 * 360 * 4)) ] ||
     fail "iridium-panel --preview is not a 480x360 BGRA frame"
+python3 - "$tmp/panel-preview.bin" "$tmp/panel/light.ppm" <<'PY' || fail "iridium-panel --preview differs from the panel_present() Light 480 frame"
+import sys
+prev = open(sys.argv[1], 'rb').read()
+raw = open(sys.argv[2], 'rb').read().split(b'\n', 1)[1]
+want = bytearray()
+for i in range(0, len(raw), 3):        # XRGB word little-endian: B, G, R, 0
+    want += bytes((raw[i + 2], raw[i + 1], raw[i], 0))
+if len(prev) != len(want):
+    sys.exit('size differs')
+if prev != bytes(want):
+    for i in range(0, len(prev), 4):
+        if prev[i:i + 4] != want[i:i + 4]:
+            sys.exit(f'pixel {i // 4} differs: preview {tuple(prev[i:i+4])} frame {tuple(want[i:i+4])}')
+PY
 
 # --- boot splash (Apple logo on grey gradient, 320x240 -> shared scaler) ---
 cat > "$tmp/boot.c" <<'EOF'
@@ -349,7 +372,7 @@ done
 [ -s "$tmp/conduit/conduit-home.ppm" ] || fail "no selector frame"
 [ -s "$tmp/panel/light.ppm" ] || fail "no iridium-panel Light 480 frame"
 [ -s "$tmp/panel/dark.ppm" ] || fail "no iridium-panel Dark 480 frame"
-for f in light dark msg-light msg-dark; do
+for f in light dark msg-light msg-dark wide; do
     [ -s "$tmp/panel-320/$f.ppm" ] || fail "no iridium-panel 320x240 frame $f"
 done
 [ -s "$tmp/quick/000.ppm" ] || fail "no Quick Menu frame"
@@ -446,6 +469,7 @@ PY
 # black inset border).
 python3 - "$tmp/panel-320/light.ppm" "$tmp/panel-320/dark.ppm" \
          "$tmp/panel-320/msg-light.ppm" "$tmp/panel-320/msg-dark.ppm" \
+         "$tmp/panel-320/wide.ppm" \
          "$tmp/panel/light.ppm" "$tmp/panel/dark.ppm" <<'PY' || fail "iridium-panel 240p screen checks failed"
 import sys
 
@@ -462,11 +486,12 @@ def px(body, w, x, y):
     i = (y * w + x) * 3
     return body[i], body[i + 1], body[i + 2]
 
-light, dark, mlight, mdark, s_light, s_dark = sys.argv[1:7]
+light, dark, mlight, mdark, wide, s_light, s_dark = sys.argv[1:8]
 lb = load(light, 320, 240)
 db = load(dark, 320, 240)
 mlb = load(mlight, 320, 240)
 mdb = load(mdark, 320, 240)
+wb = load(wide, 320, 240)
 slb = load(s_light, 480, 360)
 sdb = load(s_dark, 480, 360)
 
@@ -507,6 +532,40 @@ def check_chevron(body, dark):
 
 check_chevron(lb, False)
 check_chevron(db, True)
+
+# Long values: the frame still renders themed, the bottom row 3 (y=62+3*28)
+# is the selected blue row, and the clipped password line keeps its ground.
+if px(wb, 320, 4, 190) != (255, 255, 255):
+    sys.exit(f'wide frame ground is {px(wb, 320, 4, 190)}')
+r, g, b = px(wb, 320, 4, 62 + 3 * 28 + 14)
+if not (b > r + 40 and b > g):
+    sys.exit(f'wide frame row 3 is not selected: {(r, g, b)}')
+for y in range(20, 60):
+    for x in range(0, 12):
+        if px(wb, 320, x, y) != (255, 255, 255):
+            sys.exit(f'wide frame text leaks into the left margin at {x},{y}: {px(wb, 320, x, y)}')
+# The VNC address label on line 1 stays visible beside the clipped password.
+if all(px(wb, 320, x, y) == (255, 255, 255) for y in range(24, 40) for x in range(12, 100)):
+    sys.exit('wide frame: VNC address label is missing')
+# The clipped password ends with an ellipsis inside the right margin.
+if any(px(wb, 320, x, y) != (255, 255, 255) for y in range(24, 40) for x in range(308, 320)):
+    sys.exit('wide frame: password text reaches the right edge')
+
+# Volume bar (x 204..307, y 184..195): Light uses the White OSOS slice on
+# the paper ground; Dark uses the real Black OSOS slice, whose alpha edges
+# have no opaque white matte. The filled part is the blue glossy thumb.
+if min(px(lb, 320, 204, 190)) < 220:
+    sys.exit(f'light bar left cap is {px(lb, 320, 204, 190)}, expected the White bar edge')
+if max(px(db, 320, 204, 190)) > 120:
+    sys.exit(f'dark bar left cap is {px(db, 320, 204, 190)}, expected the Black bar edge on dark ground')
+for body, name in ((lb, 'light'), (db, 'dark')):
+    r, g, b = px(body, 320, 250, 190)
+    if not (b > r + 40 and b > g):
+        sys.exit(f'{name}: bar fill is not blue: {(r, g, b)}')
+for y in range(184, 196):
+    for x in range(204, 308):
+        if min(px(db, 320, x, y)) >= 200:
+            sys.exit(f'dark bar has a bright gap at {x},{y}: {px(db, 320, x, y)}')
 
 # 480x360 frames come from panel_present(): pixel (420,270) maps past the
 # native 320x240 area (white ground in Light, ~17 dark ground in Dark), and

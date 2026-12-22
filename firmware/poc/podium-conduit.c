@@ -2308,14 +2308,14 @@ static void progress_render(struct panel *p, const char *title, const char *msg,
     int bw = 200, bh = 18;
     int bx = (ui.w - bw) / 2, by = ui.h / 2 - 6;
     ir_osos_bar(ui.back, ui.w, ui.h, bx, by, bw, bh,
-                pct >= 0 ? pct : (phase % 100));
+                pct >= 0 ? pct : (phase % 100), iridium_theme_is_dark());
     char line[32];
     if (pct >= 0)
         snprintf(line, sizeof line, "%d%%", pct);
     else
         snprintf(line, sizeof line, "Working...");
     int lw = ui_text_width(&UI_SMALL, line);
-    ui_text(&UI_SMALL, (ui.w - lw) / 2, by + 24, line, UI_INK_SOFT, max);
+    ui_text(&UI_SMALL, (ui.w - lw) / 2, by + 30, line, UI_INK_SOFT, max);
     ui_text(&UI_SMALL, UI_PAD, ui.h - 10, "Please keep the player on", UI_INK_SOFT, max);
     ui_present(p);
 }
@@ -4125,7 +4125,8 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb)
             ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
             ui_title_bar("Prepare microSD card");
             int x = UI_PAD, w = ui.w - 2 * UI_PAD, y = UI_TITLE_H + 36, h = 20;
-            ir_osos_bar(ui.back, ui.w, ui.h, x, y, w, h, 100 - want);
+            ir_osos_bar(ui.back, ui.w, ui.h, x, y, w, h, 100 - want,
+                        iridium_theme_is_dark());
             snprintf(title, sizeof title, "Media / vPod share: %d%% of %.1f GB card", want, card_mb / 1024.0);
             ui_text(&UI_ROW, x, y - 10, title, UI_INK, w);
             snprintf(line, sizeof line, "Y2Linux apps & docs:  %.1f GB", nlin / 1024.0);
@@ -4255,7 +4256,7 @@ static void storage_page(struct panel *p, struct inputs *in)
         ui_title_bar("Storage");
         /* the card as one bar: Y2Linux's part plain, the vPod's selected */
         int x = UI_PAD, w = ui.w - 2 * UI_PAD, y = UI_TITLE_H + 36, h = 20;
-        ir_osos_bar(ui.back, ui.w, ui.h, x, y, w, h, want);
+        ir_osos_bar(ui.back, ui.w, ui.h, x, y, w, h, want, iridium_theme_is_dark());
         snprintf(line, sizeof(line), "vPod drive: %d%% of the card", want);
         ui_text(&UI_ROW, x, y - 10, line, UI_INK, w);
         snprintf(line, sizeof(line), "Y2Linux  %.1f GB  (now %.1f GB, %.1f GB used)",

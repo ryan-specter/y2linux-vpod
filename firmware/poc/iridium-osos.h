@@ -229,63 +229,79 @@ static __attribute__((unused)) void ir_osos_pane(uint32_t *px, int w, int h, int
             ir_osos_blend(px, w, h, ix0 + x, iy0 + y, 0xF4F7FA, mask[y * IR_OSOS_ICON_W + x]);
 }
 
-/* OSOS OptionBar: grey bevel well and blue glossy fill, used for volume and
- * every on-screen bar/slider. fill = 0..100. */
+/* Draw one OSOS 3-slice across width x height at (x, y), alpha-blended over
+ * what is already there. The caps are cap_w wide and the slice is src_h rows
+ * tall (the OSOS slices are 8x29 on the White bar and 6x26 on the Black bar);
+ * caps are stored row by row (index y * cap_w + x) and the right cap already
+ * faces right, so its outer column lands on the slice's last pixel. Caps
+ * shrink with the height and never take more than half the width. */
+static __attribute__((unused)) void ir_osos_slice3(uint32_t *px, int w, int h, int x, int y,
+                                                    int width, int height,
+                                                    int cap_w, int src_h,
+                                                    const uint16_t *l, const uint8_t *la,
+                                                    const uint16_t *m, const uint8_t *ma,
+                                                    const uint16_t *rc, const uint8_t *ra)
+{
+    int cap = height * cap_w / src_h;
+    if (cap > width / 2)
+        cap = width / 2;
+    for (int r = 0; r < height; r++) {
+        int sy = (r * src_h + src_h / 2) / height;
+        if (sy >= src_h)
+            sy = src_h - 1;
+        for (int c = 0; c < width; c++) {
+            const uint16_t *tp = m;
+            const uint8_t *ta = ma;
+            int i = sy;
+            if (c < cap) {
+                tp = l; ta = la; i = sy * cap_w + c * cap_w / cap;
+            } else if (c >= width - cap) {
+                tp = rc; ta = ra; i = sy * cap_w + cap_w - 1 - (width - 1 - c) * cap_w / cap;
+            }
+            ir_osos_blend(px, w, h, x + c, y + r, ir_osos_rgb565(tp[i]), ta[i]);
+        }
+    }
+}
+
+/* OSOS OptionBar, used for volume and every on-screen bar/slider: the bevel
+ * well across the whole width, then the glossy thumb over the filled part as
+ * its own 3-slice, so the fill has a rounded end wherever it stops and the
+ * well shows through the thumb's transparent edge. fill = 0..100; heights
+ * under 12 are drawn 12 tall. dark picks the real OSOS Black bar (alpha
+ * edges for the dark ground) instead of the White slice (light ground). */
 static __attribute__((unused)) void ir_osos_bar(uint32_t *px, int w, int h, int x, int y, int width, int height,
-                        int fill)
+                        int fill, int dark)
 {
     if (height <= 0 || width <= 0)
         return;
     if (height < 12)
         height = 12;
-    int cap = height * 8 / 29;
-    if (cap > width / 2)
-        cap = width / 2;
-    if (cap < 2)
-        cap = 2;
     int fillw = width * (fill < 0 ? 0 : fill > 100 ? 100 : fill) / 100;
-    for (int r = 0; r < height; r++) {
-        int sy = (r * 29 + 14) / height;
-        if (sy > 28)
-            sy = 28;
-        for (int c = 0; c < width; c++) {
-            int filled = c < fillw;
-            int sx, col;
-            if (c < cap) {
-                sx = c * 8 / cap;
-                col = sx * 29 + sy;
-                const uint16_t *tp = filled ? IR_OSOS_BAR_THUMB_LEFTCAP
-                                            : IR_OSOS_BAR_WELL_LEFTCAP;
-                const uint8_t *ta = filled ? IR_OSOS_BAR_THUMB_LEFTCAP_A
-                                           : IR_OSOS_BAR_WELL_LEFTCAP_A;
-                uint32_t bg = 0x8C9199u, rgb = ir_osos_rgb565(tp[col]);
-                ir_osos_blend(px, w, h, x + c, y + r, rgb, ta[col]);
-                if (ta[col] < 255)
-                    ir_osos_blend(px, w, h, x + c, y + r, bg, 255 - ta[col]);
-            } else if (c >= width - cap) {
-                sx = (width - 1 - c) * 8 / cap;
-                col = sx * 29 + sy;
-                const uint16_t *tp = filled ? IR_OSOS_BAR_THUMB_RIGHTCAP
-                                            : IR_OSOS_BAR_WELL_RIGHTCAP;
-                const uint8_t *ta = filled ? IR_OSOS_BAR_THUMB_RIGHTCAP_A
-                                           : IR_OSOS_BAR_WELL_RIGHTCAP_A;
-                uint32_t bg = 0x8C9199u, rgb = ir_osos_rgb565(tp[col]);
-                ir_osos_blend(px, w, h, x + c, y + r, rgb, ta[col]);
-                if (ta[col] < 255)
-                    ir_osos_blend(px, w, h, x + c, y + r, bg, 255 - ta[col]);
-            } else {
-                col = sy;
-                const uint16_t *tp = filled ? IR_OSOS_BAR_THUMB_CENTER
-                                            : IR_OSOS_BAR_WELL_CENTER;
-                const uint8_t *ta = filled ? IR_OSOS_BAR_THUMB_CENTER_A
-                                           : IR_OSOS_BAR_WELL_CENTER_A;
-                uint32_t bg = 0x8C9199u, rgb = ir_osos_rgb565(tp[col]);
-                ir_osos_blend(px, w, h, x + c, y + r, rgb, ta[col]);
-                if (ta[col] < 255)
-                    ir_osos_blend(px, w, h, x + c, y + r, bg, 255 - ta[col]);
-            }
-        }
+    if (dark) {
+        ir_osos_slice3(px, w, h, x, y, width, height,
+                       IR_OSOS_BAR_BLACK_WELL_LEFTCAP_W, IR_OSOS_BAR_BLACK_WELL_LEFTCAP_H,
+                       IR_OSOS_BAR_BLACK_WELL_LEFTCAP, IR_OSOS_BAR_BLACK_WELL_LEFTCAP_A,
+                       IR_OSOS_BAR_BLACK_WELL_CENTER, IR_OSOS_BAR_BLACK_WELL_CENTER_A,
+                       IR_OSOS_BAR_BLACK_WELL_RIGHTCAP, IR_OSOS_BAR_BLACK_WELL_RIGHTCAP_A);
+        if (fillw > 0)
+            ir_osos_slice3(px, w, h, x, y, fillw, height,
+                           IR_OSOS_BAR_BLACK_THUMB_LEFTCAP_W, IR_OSOS_BAR_BLACK_THUMB_LEFTCAP_H,
+                           IR_OSOS_BAR_BLACK_THUMB_LEFTCAP, IR_OSOS_BAR_BLACK_THUMB_LEFTCAP_A,
+                           IR_OSOS_BAR_BLACK_THUMB_CENTER, IR_OSOS_BAR_BLACK_THUMB_CENTER_A,
+                           IR_OSOS_BAR_BLACK_THUMB_RIGHTCAP, IR_OSOS_BAR_BLACK_THUMB_RIGHTCAP_A);
+        return;
     }
+    ir_osos_slice3(px, w, h, x, y, width, height,
+                   IR_OSOS_BAR_WHITE_WELL_LEFTCAP_W, IR_OSOS_BAR_WHITE_WELL_LEFTCAP_H,
+                   IR_OSOS_BAR_WHITE_WELL_LEFTCAP, IR_OSOS_BAR_WHITE_WELL_LEFTCAP_A,
+                   IR_OSOS_BAR_WHITE_WELL_CENTER, IR_OSOS_BAR_WHITE_WELL_CENTER_A,
+                   IR_OSOS_BAR_WHITE_WELL_RIGHTCAP, IR_OSOS_BAR_WHITE_WELL_RIGHTCAP_A);
+    if (fillw > 0)
+        ir_osos_slice3(px, w, h, x, y, fillw, height,
+                       IR_OSOS_BAR_WHITE_THUMB_LEFTCAP_W, IR_OSOS_BAR_WHITE_THUMB_LEFTCAP_H,
+                       IR_OSOS_BAR_WHITE_THUMB_LEFTCAP, IR_OSOS_BAR_WHITE_THUMB_LEFTCAP_A,
+                       IR_OSOS_BAR_WHITE_THUMB_CENTER, IR_OSOS_BAR_WHITE_THUMB_CENTER_A,
+                       IR_OSOS_BAR_WHITE_THUMB_RIGHTCAP, IR_OSOS_BAR_WHITE_THUMB_RIGHTCAP_A);
 }
 
 /* Return 1 inside a rounded pill (w x h) at (c,r): full-height rounded ends. */

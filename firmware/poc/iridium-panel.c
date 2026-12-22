@@ -20,7 +20,7 @@
  *   iridium-panel watch [TEXT]    Interactive panel daemon for remote VNC mode
  *   iridium-panel blank           Blank /dev/fb0
  *   iridium-panel unblank         Unblank /dev/fb0
- *   iridium-panel msg TEXT...     Render one dark notice screen cleanly
+ *   iridium-panel msg TEXT...     Render one themed notice screen cleanly
  *   iridium-panel --preview PATH  Render a 480x360 XRGB8888 frame to PATH (host test)
  *
  * The screen is drawn at 320x240 in the shared OSOS/RepriseOS style
@@ -263,8 +263,16 @@ static int ui_text_width(const struct ui_font *f, const char *s)
 static int ui_text(struct panel *p, const struct ui_font *f, int x, int y,
                    const char *s, uint32_t rgb, int max_w)
 {
+    if (max_w <= 0)
+        return x;
     int end = x + max_w;
-    int cut = ui_text_width(f, s) > max_w ? end - ui_text_width(f, "...") : end;
+    int cut = end;
+    if (ui_text_width(f, s) > max_w) {
+        int ell = ui_text_width(f, "...");
+        if (max_w <= ell)
+            return x;               /* no room for text or an ellipsis */
+        cut = end - ell;
+    }
     for (const unsigned char *c = (const unsigned char *)s; *c; c++) {
         if (*c < 32 || *c > 126) continue;
         const struct ui_glyph *g = &f->glyphs[*c - 32];
@@ -441,6 +449,27 @@ static void panel_frame(struct panel *p, const char *title)
                     iridium_theme_is_dark(), pct, charging);
 }
 
+/* One info line: the left label keeps its space and the value is right-aligned
+ * when it fits, or clipped (with an ellipsis) beside the label when it does
+ * not, so a long password or IP never hides the label. */
+static void ui_pair(struct panel *p, int y, const char *left, const char *right, uint32_t rgb)
+{
+    int max = IR_UI_W - 2 * MARGIN;
+    int lw = ui_text_width(&UI_SMALL, left);
+    if (lw > max)
+        lw = max;
+    ui_text(p, &UI_SMALL, MARGIN, y, left, rgb, lw + 2);
+    int rx = MARGIN + lw + 12;
+    int rw = IR_UI_W - MARGIN - rx;
+    if (rw <= 0)
+        return;
+    int tw = ui_text_width(&UI_SMALL, right);
+    if (tw <= rw)
+        ui_text(p, &UI_SMALL, IR_UI_W - MARGIN - tw, y, right, rgb, tw + 2);
+    else
+        ui_text(p, &UI_SMALL, rx, y, right, rgb, rw);
+}
+
 static void render_watch_frame(struct panel *p, const struct vnc_info *vi,
                                int sel, int vol_pct, long long vol_until, long long now)
 {
@@ -459,9 +488,7 @@ static void render_watch_frame(struct panel *p, const struct vnc_info *vi,
     snprintf(left1, sizeof left1, "VNC  %s:5900", vi->ip);
     snprintf(right1, sizeof right1, "Pass: %s", vi->pass);
     int y1 = INFO_Y + 16;
-    int r1w = ui_text_width(&UI_SMALL, right1);
-    ui_text(p, &UI_SMALL, IR_UI_W - MARGIN - r1w, y1, right1, C_TEXT, r1w + 2);
-    ui_text(p, &UI_SMALL, MARGIN, y1, left1, C_TEXT, IR_UI_W - 2 * MARGIN - r1w - 12);
+    ui_pair(p, y1, left1, right1, C_TEXT);
 
     snprintf(left2, sizeof left2, "Screen: %s", vi->size);
     if (strcmp(vi->ip, "offline") == 0)
@@ -469,11 +496,7 @@ static void render_watch_frame(struct panel *p, const struct vnc_info *vi,
     else
         snprintf(right2, sizeof right2, "AI: http://%s:7420", vi->ip);
     int y2 = INFO_Y + 33;
-    int r2w = ui_text_width(&UI_SMALL, right2);
-    if (r2w > IR_UI_W - 2 * MARGIN)
-        r2w = IR_UI_W - 2 * MARGIN;
-    ui_text(p, &UI_SMALL, IR_UI_W - MARGIN - r2w, y2, right2, C_DIM, r2w + 2);
-    ui_text(p, &UI_SMALL, MARGIN, y2, left2, C_DIM, IR_UI_W - 2 * MARGIN - r2w - 12);
+    ui_pair(p, y2, left2, right2, C_DIM);
     ui_fill(p, 0, INFO_Y + INFO_H - 1, IR_UI_W, 1, C_ROW_DIV);
 
     /* 4 interactive action rows. */
@@ -502,7 +525,8 @@ static void render_watch_frame(struct panel *p, const struct vnc_info *vi,
         snprintf(vbuf, sizeof vbuf, "%s volume  %d%%",
                  g_headphones ? "Headphone" : "Speaker", vol_pct);
         ui_text(p, &UI_SMALL, MARGIN, 196, vbuf, C_TEXT, 180);
-        ir_osos_bar(p->back, IR_UI_W, IR_UI_H, 204, 184, IR_UI_W - MARGIN - 204, 12, vol_pct);
+        ir_osos_bar(p->back, IR_UI_W, IR_UI_H, 204, 184, IR_UI_W - MARGIN - 204, 12,
+                    vol_pct, iridium_theme_is_dark());
     }
 
     /* Footer strip with the shared hardware button glyphs. */
