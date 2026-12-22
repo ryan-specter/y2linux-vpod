@@ -71,3 +71,16 @@ seen running on 0.5.5. Take the packages from the commit that says so.
 `docs/evidence/2026-12-22-extension-walk-055/README.md` holds the 18-row table
 with its frames, labelled "terminal only" (rig, no camera, no real Classic), it
 is committed by name with a journal entry, and a reply note is in `comms/`.
+
+## Update 14:09Z: disk space
+
+The Mac has 1.7 GB free. The owner chose to keep the leftover build files, so
+do not delete:
+
+- the `*.before-repair` disk copies under `~/.colima/_lima/`
+- anything in `firmware/out/`
+- the `vpod-ci-ws` Docker volume
+
+Carry on with `walk055.img` only and make no other images. Run `sudo fstrim /`
+in the VM after each session. This replaces the 4 GB limit above: stop and
+commit what you have if the Mac falls under 1.2 GB free.
