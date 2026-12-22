@@ -1123,7 +1123,7 @@ image_volume_format() {
 write_sysinfo() {
     root=$1
     fmt=${2:-}
-    [ -d "$root" ] || die "not a mounted volume directory: $root"
+    (cd "$root") 2>/dev/null || die "not a mounted volume directory: $root"
     load_identity
     guid=$(firewire_guid | tr -d '\r\n')
     serial=$(apple_serial | tr -d '\r\n')
@@ -1512,7 +1512,7 @@ case "${1:-} ${2:-}" in
     if [ -d "$DROOT/media/iPod" ] && mountpoint -q "$DROOT/proc" 2>/dev/null; then
         uid=$(awk -F: '$3 >= 1000 && $3 < 60000 { print $3; exit }' "$DROOT/etc/passwd" 2>/dev/null || echo 1000)
         gid=$(awk -F: '$3 >= 1000 && $3 < 60000 { print $4; exit }' "$DROOT/etc/passwd" 2>/dev/null || echo 100)
-        if iridium-vpod mount "$DROOT/media/iPod" rw "${uid:-1000}" "${gid:-100}" >/dev/null 2>&1; then
+        if iridium-vpod mount "$DROOT/media/iPod" any "${uid:-1000}" "${gid:-100}" >/dev/null 2>&1; then
             loop=$(awk -v m="$DROOT/media/iPod" '$2 == m { print $1; exit }' /proc/mounts)
             [ -n "$loop" ] && echo "$loop /media/iPod vfat rw,noauto,user 0 0" > "$DROOT/etc/fstab"
             iridium-vpod bind "$DROOT/media/iPod" >/dev/null 2>&1 || :

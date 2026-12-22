@@ -74,6 +74,16 @@ fi
 export PATH="$WORK/bin:$PATH"
 
 cd "$WORK/linux-6.18.56"
+# Iridium's own fixes to the modules built here (never to the player's kernel).
+# A kept work folder may already carry them: apply each one once.
+for p in "$HERE"/patches/*.patch; do
+    if patch -p1 -s -f -R --dry-run < "$p" >/dev/null 2>&1; then
+        echo "already applied: $(basename "$p")"
+    else
+        patch -p1 -s -N < "$p" || { echo "cannot apply $(basename "$p")" >&2; exit 1; }
+        echo "applied: $(basename "$p")"
+    fi
+done
 cp "$RELEASE/metadata/kernel.config" .config
 scripts/config -e BLK_DEV -m BLK_DEV_LOOP --set-val BLK_DEV_LOOP_MIN_COUNT 8 \
                -m HFSPLUS_FS \

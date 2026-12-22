@@ -83,6 +83,19 @@ MIN_SIDE=${IRIDIUM_SPLIT_MIN_SIDE:-1048576}  # 512 MB default (sectors)
 die() { echo "iridium-split: $*" >&2; exit 1; }
 say() { echo "$*"; { echo "iridium-split: $*" > /dev/kmsg; } 2>/dev/null; return 0; }
 
+# Wait until a partition that was just made can be read. The kernel takes the
+# old entries away and makes new ones, so an entry that is there may still be
+# one that is going, and a slow card takes a while.
+part_ready() {
+    _pr=0
+    while [ "$_pr" -lt 100 ]; do
+        [ -b "$1" ] && dd if="$1" of=/dev/null bs=512 count=1 2>/dev/null && return 0
+        sleep 0.1
+        _pr=$((_pr + 1))
+    done
+    return 1
+}
+
 # The loop driver is not loaded at S02. HFS+ is formatted in place through a
 # loop device at the volume offset; without this, an HFS+ set-up used to copy
 # a whole 118 GB scratch file over the card and could run for hours.
@@ -268,6 +281,9 @@ refuse_internal() {
     _c_base=${CARD#/dev/}
     _c_base=${_c_base%%p[0-9]*}
     if [ -b "$CARD" ]; then
+        if [ "${IRIDIUM_SPLIT_ALLOW_LOOP:-0}" = 1 ]; then
+            case "$CARD" in /dev/loop[0-9]*) return 0 ;; esac
+        fi
         [ -r "/sys/block/$_c_base/device/type" ] ||
             die "refusing to partition $CARD: it is not the removable microSD card"
         [ "$(cat "/sys/block/$_c_base/device/type" 2>/dev/null)" = "SD" ] ||
@@ -292,12 +308,7 @@ factory)
         sfdisk -q "$CARD" || die "partitioning failed"
     if [ -b "$CARD" ]; then
         blockdev --rereadpt "$CARD" 2>/dev/null || partx -u "$CARD" 2>/dev/null || :
-        waited=0
-        while [ ! -b "${CARD}p1" ] && [ "$waited" -lt 20 ]; do
-            sleep 0.1
-            waited=$((waited + 1))
-        done
-        [ -b "${CARD}p1" ] || die "the card's new partition did not appear"
+        part_ready "${CARD}p1" || die "the card's new partition did not appear"
         "$MKEXFAT" "${CARD}p1" >/dev/null 2>&1 || die "mkfs.exfat failed"
     else
         # A test image: format a sparse file the partition's size and copy it
@@ -370,12 +381,7 @@ stage)
     # On the card this is direct; test images format a scratch copy and write
     # only the filesystem structures into the image.
     if [ -b "$CARD" ]; then
-        waited=0
-        while [ ! -b "${CARD}p1" ] && [ "$waited" -lt 20 ]; do
-            sleep 0.1
-            waited=$((waited + 1))
-        done
-        [ -b "${CARD}p1" ] || die "the Y2Linux partition ${CARD}p1 did not appear"
+        part_ready "${CARD}p1" || die "the Y2Linux partition ${CARD}p1 did not appear"
         "$MKFS" -F 32 -n Y2LINUX "${CARD}p1" >/dev/null || die "mkfs.fat ${CARD}p1 failed"
         put32 "${CARD}p1" 28 "$L_START"
         put32 "${CARD}p1" $((6 * 512 + 28)) "$L_START"
@@ -412,11 +418,7 @@ stage)
     dd if="$vp_hdr" of="$CARD" bs=512 count="$HEAD" seek="$nb" conv=notrunc,fsync 2>/dev/null || { rm -f "$vp_hdr"; die "write p2 mbr failed"; }
     rm -f "$vp_hdr"
     if [ -b "$CARD" ]; then
-        waited=0
-        while [ ! -b "${CARD}p2" ] && [ "$waited" -lt 20 ]; do
-            sleep 0.1
-            waited=$((waited + 1))
-        done
+        part_ready "${CARD}p2" || die "the vPod partition ${CARD}p2 did not appear"
     fi
 
     if [ "$fmt" = mac ]; then
@@ -427,7 +429,6 @@ stage)
         if [ -b "$CARD" ]; then
             [ "$(id -u)" = 0 ] || die "HFS+ setup needs root to format the card"
             ensure_loop || die "loop module is unavailable; cannot format HFS+ in place"
-            [ -b "${CARD}p2" ] || die "the vPod partition ${CARD}p2 did not appear"
             hloop=$(losetup -f) || die "no free loop device"
             trap 'losetup -d "$hloop" 2>/dev/null || :' EXIT
             losetup -o $((HEAD * 512)) "$hloop" "${CARD}p2" || die "losetup failed"
@@ -476,16 +477,14 @@ stage)
     init_failed=0
     umount_failed=0
     stage_why=
-    if [ "$fmt" = mac ]; then
-        # The Mac creates iPod_Control, SysInfo and iTunesDB on its first
-        # connection. This kernel's HFS+ writer damages a fresh catalog: on
-        # the Y2 (6.18) 6-11 mkdirs in a new mkfs.hfsplus volume left one
-        # fsck.hfsplus could not verify (2026-12-21), so nothing is written.
-        :
-    elif [ -b "${CARD}p2" ] && [ -x "$VPOD" ]; then
+    # Both formats get iPod_Control, SysInfo and an empty iTunesDB here, so a
+    # computer sees an iPod rather than a blank disk.
+    if [ -b "${CARD}p2" ] && [ -x "$VPOD" ]; then
         _mnt=/tmp/iridium-stage-mnt.$$
         mkdir -p "$_mnt"
         if IRIDIUM_VPOD_DEV="${CARD}p2" "$VPOD" mount "$_mnt" rw 0 0; then
+            # mkfs.hfsplus sets root atime to 2040-02-06, which overflows 32-bit stat().
+            touch "$_mnt" 2>/dev/null || :
             mkdir -p "$_mnt/iPod_Control/Device" "$_mnt/iPod_Control/Music" "$_mnt/iPod_Control/iTunes" "$_mnt/Music" "$_mnt/Import"
             if [ -x "$USB" ]; then
                 "$USB" write-sysinfo "$_mnt" >/dev/null 2>&1 || {
@@ -534,7 +533,7 @@ stage)
             init_failed=1
         fi
         rmdir "$_mnt" 2>/dev/null || :
-    elif [ "$fmt" != mac ] && [ -b "$CARD" ]; then
+    elif [ -b "$CARD" ]; then
         if [ -x "$VPOD" ]; then
             say "the vPod partition did not appear; reinsert the card or rerun the setup"
             stage_why="the vPod partition did not appear"
