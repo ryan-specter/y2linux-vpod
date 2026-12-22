@@ -61,4 +61,20 @@ entering Music moved four rows at 0.8 s spacing and five rows at 1.5 s spacing.
 - `rig/reprise-hop.sh` and `rig/frame-outliers.py`: the focus-hop display
   trace for the rainbow transition frames, and its detector (0 of 11 RepriseOS
   and 0 of 146 Rockbox frames flagged; a planted striped frame flagged at noise
-  88.2). Not run yet.
+  88.2).
+
+## Transition-glitch trace on the rig: no garbled frame
+
+`rig/reprise-hop.sh` (same runner, cable out, `DISP_TRACE=1`, `DISP_DUMP`)
+ran 200 s: 7 wheel detents down and 7 up, three enter/back pairs, then two
+more hops with enter/back. The disk was a first-run copy, so the first hops
+scrolled the Language list and the Select chose Čeština; the later ones moved
+the main menu, whose right pane changes icon per row, and slid into and out of
+submenus (`hop-trace-sheet.png`). `frame-outliers.py` over all 279 presented
+frames: **0 flagged**, max adjacent-pixel noise 9.8, max transient ratio 1.7;
+0 faults; 160 composed frames and layer crops kept in the VM
+(`/home/ryan.guest/usbrig/hop-disp`). The rig composes on the CPU with no
+upscaler, so the owner's rainbow first/last frames are not reproduced by the
+guest's layer and blend writes as this model composes them. What is left is
+the Y2's own presentation path (panel presenter, upscaler, its timing), which
+needs the player: terminal only, the Y2 is offline.
