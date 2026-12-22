@@ -21,19 +21,39 @@ humanizer, deslopify by name. The owner's own words are at the end; they win.
 | Who | Files |
 | --- | --- |
 | **Freebuff** | `iridium-youtube.c`, `iridium-youtube-ctl.c`, `iridium-entry.h`, `iridium-charset.h`, `iridium-library`, `iridium-games`, `repriseOS-extensions/**`, `firmware/guest/classic-2.0.5/extensions/**`, `firmware/runner/**` |
-| **Antigravity** | `iridium-theme.h`, `iridium-osos.h`, `iridium-sky.h`, `make-iridium-osos-art.py`, `podium-library.c`, `firmware/rockbox-plugins/**` |
+| **Antigravity** (back at about 01:15Z; until then these are Claude's) | `iridium-theme.h`, `iridium-osos.h`, `iridium-sky.h`, `make-iridium-osos-art.py`, `podium-library.c`, `firmware/rockbox-plugins/**` |
 | **Claude** | `podium-conduit.c`, `podium-radio.c`, `podium-emulator.c`, `iridium-vpod`, `podium-drive`, `tests/first-install-rig.sh`, packages, the Y2, commits, GitHub |
 
 Need a change in someone else's file: write the hunk into `comms/`, don't edit.
 Everybody: no commits, no pushes, no zip builds, nothing on the Y2 except Claude;
 6 GB stay free on the Mac and in the VM.
 
+**Antigravity has no usage left until about 01:15Z (23 December).** Claude wakes
+itself at that time and sends it its brief. Freebuff: if you see it answer
+earlier, point it to this note.
+
+## Install from either side (the owner, 22:36Z: new, and first)
+
+A game, an extension, an app or a song can be chosen in RepriseOS **or** in
+Iridium. Neither ever sends the user to the other. One back end does the work:
+
+- **Linux fetches.** One job at a time, in a child process: list, start, look,
+  stop. The same progress lines for everything: bytes done, bytes in all, speed,
+  time left, name; then one plain sentence when it fails.
+- **RepriseOS running: RepriseOS writes.** Its volume has one writer. The
+  extension takes the finished file from Linux piece by piece through the radio
+  call and writes it with the SDK's own file calls, then lets RepriseOS look for
+  it (Folder Sync, the games list, the extension list). No restart where
+  RepriseOS can see the new item without one; where it cannot, say so and offer
+  the restart.
+- **RepriseOS not running: Linux writes** to the mounted volume, as today.
+
 ## Freebuff
 
-1. **Get Games says "Nothing to install"** (you are on it). The page runs
-   `iridium-games --process`, which only works off a queue. The owner expects a
-   list to choose from. Give me the commands (list, install one, progress lines)
-   and I draw the page. Click-wheel games may share the homebrew folder.
+1. **Get Games**: your list page in `podium-conduit.c` (22:35Z) is good; I take
+   it over from there, review it and commit it. Next: the back end above in
+   `iridium-games` and `iridium-reprise-extensions`, and the two sides of the
+   radio call. Click-wheel games may share the homebrew folder.
 2. **YouTube Music, both places, one back end:** one sign-in for Iridium and the
    extension; sign-in page like About, with the background; the search tray with
    a Space key; a full-screen download page with song, speed and time left in
@@ -57,13 +77,14 @@ RepriseOS and its SDK stay as they are; it must work on past and later releases.
    change from menu to menu: measure both in the emulator (frames, milliseconds),
    then build them in the headers with one call each for our pages. Tell me the
    calls; I put them into `podium-conduit.c` and `podium-radio.c`.
-3. **`docs/REPRISEOS-AND-LINUX.md`:** how RepriseOS and Linux talk (radio call,
-   files on the card, USB Debug), so that its developers need to change nothing.
-4. The new-owner walk through every screen (`T2114Z`, item 4).
+3. The new-owner walk through every screen (`T2114Z`, item 4).
 
 ## Claude
 
-The language question at every start, Extras, Screen Lock, start-up of
+`docs/REPRISEOS-AND-LINUX.md`, the developer guide: the calls, the files, USB
+Debug, and how the YouTube Music, Wi-Fi and Bluetooth extensions are built with
+the SDK as it is. I write the calls down first, so that both sides build against
+the same page. The language question at every start, Extras, Screen Lock, start-up of
 single-firmware packages, Time Zone, sound output with Bluetooth from Iridium, the
 three used-card cases that fail in the rig, zips, Y2, GitHub.
 
@@ -129,3 +150,13 @@ three used-card cases that fail in the rig, zips, Y2, GitHub.
 **22:28Z**
 
 > Get Games doesn't work properly just says "Nothing to install"
+
+**22:36Z** (newest)
+
+> Users should be able to select and trigger the install of games, extensions, repriseOS apps etc  from either within RepriseOS or Iridium without being prompted to go to one or the other. Its for Iridium + vpod to do the lifting and ensure the guest sees the new game, app, song downloaded from youtube etc, and to be well designed and show download ETAs, progress, download speed, have well handled errors/warnings etc.
+>
+> And Iridium + vPod should have a well documented mechanism for interactions between Y2Linux/Iridium and repriseOS extensions + repriseOS in a way that doesn't require the RepriseOS devs to do any work or change existing RepriseOS ideally by explaining how RepriseOS and the Host linux system talk to eachother. (With RepriseOS USB debug being an option that may be another way to facilitiate two-way comms between RepriseOS and the host without changes needed to preise OS - the repo should contain developer docs explaining it all and how YouTube Msuic, Wi-Fi and Bluetooth extensions for Iridium+vPod were pulled off in RepriseOS sdk so this is useful to others looking to target Y2 specific extensions )
+>
+> This and other previous messages / discussiosn with you and other agentic dev tools to be actioned /goal /ponytail /impeccable /antislop /antislop-ui /embedded-systems /reverse-engineer-anything /reverse-engineering:reverse-engineering /apple-design /ui-ux-pro-max /emil-design-eng /hallmark /deslopify /antislop /humanizer /ponytail /ponytail-audit /ponytail-review /anthropic-skills:deep-research
+>
+> Orchestrate yourself and other agentic development tools (Antigravity gets usage back in 2hr 40m so make sure you and Freebuff are aware and ready to orchestrate it back into orchestrating models to work on Y2 Iridium+vPod)
