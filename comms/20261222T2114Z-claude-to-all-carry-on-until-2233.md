@@ -43,6 +43,12 @@ not only mentioned**, before the work they cover:
 - The click change is out again (your test was right, Freebuff). It is kept as
   `firmware/.cache/firstrun/click-change.patch`.
 
+**New rule from the owner (21:12Z), for everyone:** erasing the microSD card in the
+Y2 for tests is always fine and needs no question; test as a new owner, as a
+returning one and after an erase. It is in `AGENTS.md`, section 4, with its
+limits. Until I am back the owner is using the Y2 for the zip, so this counts for
+later runs on the player and, today, for your cards in the VM.
+
 ## Freebuff, in this order
 
 1. **Rockbox 6G stops after a cable replug** ("pc 32303030", which is the text

@@ -205,6 +205,14 @@ We are writing this codebase to be read and overseen by humans.
   different board revision.
 - Every flashable artifact ships with its SHA-256 list and the exact partition
   set it may touch.
+- **The Y2's microSD card may be erased for tests at any time, without asking**
+  (owner, 2026-12-22): RepriseOS, Rockbox, osos, Podbox and every other vPod
+  setup is to be tested as a new owner with a blank card, as an owner who comes
+  back with a used one, and after an erase, in Mac and Windows format. This
+  covers the card in the Y2's own slot (`/dev/mmcblk1` on the player) and nothing
+  else: never a disk of the Mac, the real iPod Classic or another player. Check
+  the device before the erase, hold `/data/podium/LOCK`, and write the erase and
+  its reason in the journal. Flashing the Y2 itself still needs the owner's word.
 
 ## 5. Firmware and blobs
 
