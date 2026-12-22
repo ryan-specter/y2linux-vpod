@@ -1,0 +1,8 @@
+before: /run/podium/guest-usb-disk
+cable out, 12 s after start: ls: cannot access '/run/podium/guest-usb-disk': No such file or directory
+cable in: attach 3-1 05ac:1261 after 2s/sys/bus/usb/devices/3-1
+faults: 0
+usb bridge: guest: USBCMD.RUN 1
+usb bridge: bridge: bus reset
+usb bridge: to guest: bus reset
+usb bridge: bridge: bus reset

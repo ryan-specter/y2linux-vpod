@@ -1,0 +1,30 @@
+hidraw before: hidraw0 hidraw1 
+attach: 3-1 05ac:1261 after 3s
+product: Rockbox media player / Rockbox.org
+interface 3-1:1.0: class 08 sub 06 proto 50 driver usb-storage
+interface 3-1:1.1: class 03 sub 01 proto 01 driver usbhid
+hidraw for the guest: hidraw2
+report descriptor:
+   05 01 09 06 a1 01 85 01 05 07 19 e0 29 e7 15 00
+   25 01 75 01 95 08 81 02 75 01 95 05 05 08 19 01
+   29 05 91 02 75 03 95 01 91 01 75 08 95 06 15 00
+   26 a4 00 05 07 19 00 29 a4 81 00 c0 05 0c 09 01
+   a1 01 85 02 75 10 95 02 15 01 26 8c 02 19 01 2a
+   8c 02 81 60 c0 05 01 09 02 a1 01 85 03 09 01 a1
+   00 05 09 19 01 29 08 15 00 25 01 75 01 95 08 81
+   02 05 01 09 30 09 31 09 38 15 81 25 7f 75 08 95
+   03 81 06 c0 c0 05 06 09 01 a1 01 85 04 09 00 15
+   00 25 ff 75 08 95 01 b1 01 09 20 15 00 25 64 75
+   08 95 01 b1 02 c0
+key: P held 0.1s
+key: P held 0.1s
+key: F held 0.1s
+key: B held 0.1s
+key: M held 0.1s
+reports (50 bytes):
+   02 cd 00 00 00 02 00 00 00 00 02 cd 00 00 00 02
+   00 00 00 00 02 b5 00 00 00 02 00 00 00 00 02 b6
+   00 00 00 02 00 00 00 00 02 b7 00 00 00 02 00 00
+   00 00
+faults: 0
+usb bridge: guest: USBCMD.RUN 1 (1198 ms after the cable)
