@@ -18,6 +18,7 @@ from `iPod_Control/Music/F00`, with a 10,080-byte `iTunesDB` (`mhbd` version
 | 1 | the run as written | `guid=000A27B5FC5117BD` | Music: **No Music**, No Playlists, No Artists, No Albums | 274 s written; only clicker ticks (peak 8) and six 0.1-0.2 s bursts (peak 5722); no track |
 | 2 | `PODIUM_GUID=000A2700137F2820`, detents 1.5 s apart | `guid=000A2700137F2820` | **No Music** | no track |
 | 3 | as 2, on a library volume rebuilt as valid FAT32 | `guid=000A2700137F2820` | **No Music** | no track |
+| 4 | as 3, database written by libgpod 0.8.3, detents 2.5 s apart | `guid=000A2700137F2820` | Songs: **No Songs** | no track |
 
 `run*.png` are the guest's own frames from each run (`tools/frame-capture`).
 
@@ -39,18 +40,25 @@ from `iPod_Control/Music/F00`, with a 10,080-byte `iTunesDB` (`mhbd` version
    `sign-db.py --guid=000A2700137F2820` reproduces the stored hash58
    (`d272098f…`), and the rig's default identity is `000A27B5FC5117BD`. Run 2
    and 3 set `PODIUM_GUID` to match.
-3. **Still open: the guest shows No Music with a valid volume and a matching
-   hash.** The run log carries no database line, so the next step is a
-   database the Classic is known to accept (the libgpod-written 0x30 database
-   listed on the player on 2026-12-18, or Apple's own), not more guesses about
-   this one.
+3. **Still open: the guest loads no library on the rig at all.** Run 4 built
+   the library with libgpod 0.8.3 (`rig/gpod-add.c`, Debian bookworm), the
+   writer whose 0x30 database the guest listed on the player on 2026-12-18:
+   8,776 bytes, version 0x30, hash58 `cce6c8d0…` for `000A2700137F2820`, on a
+   fresh 512 MiB volume, with `PODIUM_GUID` matching. The guest still shows
+   **No Songs** (`run4-libgpod-database.png`). So the database is not the
+   cause; the rig's machine or boot is (candidates: the rig's 96 MB DRAM
+   setting, `patch10.patch`, a first-run disk). Next: an ATA trace of whether
+   the guest reads the `iTunesDB` clusters at all.
 
 Not a finding about audio: none of the three runs reached a track, so this
 says nothing about RepriseOS playback on 4573629. The Rockbox playback fix is
 verified separately in `docs/evidence/2026-12-22-rockbox-audio/`.
 
 Also seen, not changed (the wheel code needs the owner): six `e` detents after
-entering Music moved four rows at 0.8 s spacing and five rows at 1.5 s spacing.
+entering Music moved four rows at 0.8 s spacing, five at 1.5 s, and exactly
+six at 2.5 s (run 4 reached Songs). A person turns the wheel far faster than
+one detent per 0.8 s, so detents closer together being dropped is worth an
+owner-approved look at the wheel model's resting-touch timing.
 
 ## Tools
 
