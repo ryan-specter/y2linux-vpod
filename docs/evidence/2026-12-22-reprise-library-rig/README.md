@@ -46,8 +46,10 @@ from `iPod_Control/Music/F00`, with a 10,080-byte `iTunesDB` (`mhbd` version
    8,776 bytes, version 0x30, hash58 `cce6c8d0…` for `000A2700137F2820`, on a
    fresh 512 MiB volume, with `PODIUM_GUID` matching. The guest still shows
    **No Songs** (`run4-libgpod-database.png`). So the database is not the
-   cause; the rig's machine or boot is (candidates: the rig's 96 MB DRAM
-   setting, `patch10.patch`, a first-run disk). Next: an ATA trace of whether
+   cause; the rig's machine or boot is. Run 5 repeated run 4 at 64 MB
+   (`RAM=64`, log `64 MB DRAM`): still **No Songs** (`run5-libgpod-64mb.png`),
+   so the memory size is ruled out; `patch10.patch` and the first-run disk
+   remain. Next: an ATA trace of whether
    the guest reads the `iTunesDB` clusters at all.
 
 Not a finding about audio: none of the three runs reached a track, so this

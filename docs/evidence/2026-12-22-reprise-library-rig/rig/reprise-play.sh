@@ -20,7 +20,7 @@ mkdir -p $rig/$name-frames $rig/tmp
 keys=$rig/$name-keys.fifo; mkfifo $keys
 sleep 900 > $keys & holder=$!
 sh $x/run-head.sh $src/firmware/guest/classic-2.0.5/reprise.bin ${SECS:-175} \
-    IMAGE_PATCHES=$x/patch10.patch PODIUM_USB_CABLE=0 PODIUM_GUID=${GUID:-000A2700137F2820} AUDIO_OUT=$rig/$name.pcm < $keys &
+    IMAGE_PATCHES=$x/patch10.patch PODIUM_USB_CABLE=0 PODIUM_GUID=${GUID:-000A2700137F2820} VPOD_CLASSIC_RAM_MB=${RAM:-96} AUDIO_OUT=$rig/$name.pcm < $keys &
 for i in $(seq 1 50); do [ -p $rig/tmp/frames.fifo ] && break; sleep 0.2; done
 python3 $src/tools/frame-capture read $rig/tmp/frames.fifo --frames 6000 --timeout $(( ${SECS:-175} - 5 )) \
     --out $rig/$name-frames --json $rig/$name-frames.json > $rig/$name-capture.txt 2>&1 &
