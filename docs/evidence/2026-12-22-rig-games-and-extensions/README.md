@@ -170,3 +170,24 @@ Not covered: `iridium-reprise-update.sh` (its download path needs the
 network; only its syntax was checked), the Y2 itself (offline, nothing
 deployed), and `tools/make-firmware-disk.py --rvx`, the host test-disk
 builder, which still writes no body.
+
+## 06:25Z: the core needs the headed release file, not a bare body
+
+Three more boots of the tracked 0.5.1 body (`firmware/guest/classic-2.0.5/reprise.bin`,
+a bare body) on the session-1 disk with the owner's own 10 SDK 2.4 packages
+(copied read-only from the capture into a scratch image, not committed):
+
+| `/Reprise/Firmware/` on the volume | Settings | Frame |
+| --- | --- | --- |
+| the bare tracked body as `reprise.bin` | ends at Legal, Reset Settings | `hdr-051-bare-body.png` |
+| the owner's folder: headed `reprise.bin` (10,721,092 B), empty `loader.bin`, `core-extensions-v1.done` | Appearance and CFW Info appear | `hdr-051-owner-folder.png` |
+| the headed `reprise.bin` alone | Appearance and CFW Info appear | `hdr-051-headed-only.png` |
+
+The headed file is the bare body behind a 2048-byte header (its bytes from
+0x800 equal the tracked body). So the core needs the release file with its
+header; `loader.bin` and the marker are not needed. The 0.5.5 file the player
+boots is a headed file, which is why the fix works for releases. A bare body
+staged at `/data/podium/guest/classic/reprise.bin`, as the CI default does with
+the tracked body, still loads no extension after the copy; the scripts say so
+in a `shortcut:` comment. For the same reason `tools/make-firmware-disk.py`
+is left unchanged: its disks pair with the bare tracked body.

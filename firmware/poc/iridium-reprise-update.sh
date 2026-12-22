@@ -39,6 +39,9 @@ trap cleanup EXIT INT TERM
 # extension rows; without it, none). The runner boots the body from /data, so
 # the volume gets the same bytes. Copied and compared before it replaces the
 # old copy, so a short write never leaves a truncated body on the volume.
+# shortcut: the core accepts only the release file with its 2048-byte header
+# (measured on 0.5.1 and 0.5.5); a bare body is copied but ignored, so a
+# build that stages a bare body must stage the headed release file instead.
 BODY=${IRIDIUM_REPRISE_BODY:-/data/podium/guest/classic/reprise.bin}
 install_body() {
     fw="$MNT/Reprise/Firmware/reprise.bin"
