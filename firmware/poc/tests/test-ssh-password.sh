@@ -79,9 +79,9 @@ flags_status() {
     printf '#!/bin/sh\n[ "$1" = status ] && printf "%%s\\n" %s\nexit 0\n' "$*" > "$tmp/bin/flags"
 }
 flags_status ssh_on=no ssh_no=yes guest=stopped wifi_ssh_guest=no
-run_ssh menu | grep -q "^SSH is off. Turn it on in Settings > SSH.$" || fail "menu hides that SSH is off"
+run_ssh menu | grep -q "^SSH is off. Turn it on in Settings > Remote Access.$" || fail "menu hides that SSH is off"
 flags_status ssh_on=no ssh_no=no guest=running wifi_ssh_guest=no
-run_ssh menu | grep -q "^Off while the iPod runs: Settings > Wi-Fi SSH in iPod.$" || fail "menu hides the guest hold"
+run_ssh menu | grep -q "^Off while the iPod runs. Change it in Settings > Remote Access.$" || fail "menu hides the guest hold"
 flags_status ssh_on=no ssh_no=no guest=running wifi_ssh_guest=yes
 [ "$(run_ssh menu | grep -c "^SSH is off\|^Off while")" = 0 ] || fail "menu warns while SSH is reachable"
 flags_status ssh_on=yes ssh_no=yes guest=running wifi_ssh_guest=no

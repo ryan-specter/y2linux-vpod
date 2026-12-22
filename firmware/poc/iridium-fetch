@@ -1,0 +1,49 @@
+#!/bin/sh
+# iridium-fetch: download one file and say how far it is.
+#
+# Usage: iridium-fetch OUT SIZE NAME URL [URL...]
+#   SIZE  the file's size in bytes, or 0 to ask the server
+#   NAME  what is being downloaded, as the owner calls it ("RepriseOS 0.5.5")
+#   URL   tried in order until one works (a mirror after the main address)
+#
+# Prints "@download DONE TOTAL NAME" about twice a second. The Iridium screen
+# that runs the tool turns those lines into the bar, the speed and the time
+# left, so every download on the player looks and counts the same. TOTAL is 0
+# when no server says. Exit status 0 with OUT complete, else 1 with OUT gone.
+# The caller checks what was downloaded; this only moves the bytes.
+set -u
+[ $# -ge 4 ] || { echo "usage: iridium-fetch OUT SIZE NAME URL [URL...]" >&2; exit 2; }
+out=${1:?no output file} size=$2 name=$3
+shift 3
+case "$size" in ''|*[!0-9]*) size=0 ;; esac
+pid=
+trap 'if [ -n "$pid" ]; then kill "$pid" 2>/dev/null; fi; rm -f "${out:?}"; exit 1' INT TERM
+
+for url in "$@"; do
+    total=$size
+    if [ "$total" -eq 0 ]; then
+        # The last answer of a redirect chain is the file's own.
+        total=$(curl -sIL --connect-timeout 10 --max-time 30 "$url" 2>/dev/null | tr -d '\r' |
+            awk 'tolower($1) == "content-length:" { n = $2 } END { printf "%d", n }')
+        case "$total" in ''|*[!0-9]*) total=0 ;; esac
+    fi
+    rm -f "${out:?}"
+    printf '@download 0 %s %s\n' "$total" "$name"
+    # No limit on the whole transfer (a slow connection is not a failure), but
+    # give up on one that has moved under 100 bytes a second for 30 seconds.
+    curl -fsSL --retry 2 --connect-timeout 15 --speed-limit 100 --speed-time 30 \
+        -o "$out" "$url" >/dev/null 2>&1 &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 0.5 2>/dev/null || sleep 1
+        done_bytes=0
+        [ -f "$out" ] && done_bytes=$(wc -c < "$out" 2>/dev/null | tr -dc '0-9')
+        printf '@download %s %s %s\n' "${done_bytes:-0}" "$total" "$name"
+    done
+    if wait "$pid" && [ -s "$out" ]; then
+        exit 0
+    fi
+    pid=
+done
+rm -f "${out:?}"
+exit 1

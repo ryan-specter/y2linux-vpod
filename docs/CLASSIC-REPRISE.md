@@ -192,10 +192,14 @@ extension catalog. So:
   `/data/podium/guest/classic/release/`;
 - `iridium-reprise-update.sh --assemble` rebuilds the body from those kept
   files with no network, then installs the seeded set;
-- the **extensions and the release marker** update in place when a release
-  ships an extension set (releases up to 0.5.3); a 0.5.5-style release leaves
-  the seeded extensions as they are. Updating extensions from the catalog on
-  the player is not built.
+- the **extensions** come from RepriseOS's own catalog.
+  `iridium-extension-catalog` reads it on the player, checks each package's
+  size and SHA-256 against the catalog, and installs, updates or lists what is
+  there; Settings > Apps & Extras > RepriseOS Extensions is its page, and
+  Update RepriseOS runs its update after the OS. The catalog itself carries no
+  signature, so what vouches for it is the HTTPS connection to RepriseOS's
+  repository. An extension the owner removed stays removed. A release up to
+  0.5.3 still brings its own set, which is installed from the release.
 
 This is stated plainly rather than hidden: a row that claims to replace the
 whole firmware while only reinstalling extensions would be a lie on the panel.

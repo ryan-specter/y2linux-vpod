@@ -597,6 +597,7 @@ static int http_download_file(const char *url, const char *ua, const char *out_p
  * (&range=START-END) with Accept-Encoding: identity. Newly issued CDN links can
  * return transient 403 immediately after resolve, so each slice retries with
  * short exponential backoff before failing cleanly for a fresh re-resolve. */
+static const char *song_name = "Song";      /* what a download line calls it */
 static int http_download_stream(const char *url, const char *ua, const char *out_path,
                                 long long expected_len)
 {
@@ -676,6 +677,9 @@ static int http_download_stream(const char *url, const char *ua, const char *out
         }
         free(buf);
         off += (long long)got;
+        /* The bar, speed and time left of the screen that runs this. */
+        printf("@download %lld %lld %s\n", off, expected_len > 0 ? expected_len : 0LL, song_name);
+        fflush(stdout);
         if ((size_t)off > MAX_MEDIA_BYTES) {
             free(rurl);
             fclose(out);
@@ -970,7 +974,7 @@ static int cmd_auth_begin(void)
 {
     char cid[256], csec[256];
     if (fetch_tv_client_identity(cid, sizeof(cid), csec, sizeof(csec)) != 0) {
-        printf("error\tCould not reach YouTube sign-in service.\n");
+        printf("error\tCouldn't reach YouTube. Check your Wi-Fi and try again.\n");
         return 1;
     }
     unsigned int r1 = (unsigned int)time(NULL) ^ (unsigned int)getpid();
@@ -1947,14 +1951,20 @@ static void stop_other_players(void)
     int rc = system("for p in podium-emulator runner-y2 podium-reborn; do "
                     "for pid in $(pidof $p 2>/dev/null); do kill \"$pid\" 2>/dev/null; done; done");
     (void)rc;
-    usleep(300000);
+    /* The guest flushes its disk before it exits, which takes a while on a
+     * large card, and the drive stays closed to Linux until it has. */
+    for (int i = 0; i < 50 && system("pidof runner-y2 podium-emulator >/dev/null 2>&1") == 0; i++)
+        usleep(200000);
 }
 
-/* Locate or mount <vPod>/Music/YTMusic for writing the downloaded track.
- * RepriseOS Folder Sync scans /Music without modification, and Rockbox's
- * database walks the same folder. */
-static int find_import_dir(char *dst, size_t sz)
+/* Find the vPod's Music/YTMusic folder, mounting the drive when needed, and
+ * put its path in dst. RepriseOS Folder Sync scans /Music without
+ * modification, and Rockbox's database walks the same folder. A drive that
+ * has no iPod folders yet is a new vPod, not a missing one. Returns 0, or -1
+ * with the reason for the owner in why. */
+static int find_import_dir(char *dst, size_t sz, char *why, size_t why_sz)
 {
+    snprintf(why, why_sz, "Your vPod could not be opened. Restart, then try again.");
     const char *over = getenv("IRIDIUM_YT_OUTDIR");
     if (over && over[0]) {
         mkdir_p(over);
@@ -1962,20 +1972,32 @@ static int find_import_dir(char *dst, size_t sz)
         return 0;
     }
     if (access(VPOD_TOOL, X_OK) == 0) {
-        int rc = system(VPOD_TOOL " share >/dev/null 2>&1 || true");
-        (void)rc;
+        FILE *tool = popen(VPOD_TOOL " share 2>&1", "r");
+        if (tool) {
+            char line[160] = "";
+            if (fgets(line, sizeof(line), tool)) {
+                line[strcspn(line, "\r\n")] = 0;
+                if (line[0])
+                    snprintf(why, why_sz, "%s", line);
+            }
+            pclose(tool);
+        }
     }
     static const char *const candidates[] = {
         "/media/internal/music", "/data/iridium/desktop/media/iPod", "/data/music/iPod", NULL
     };
     for (int i = 0; candidates[i]; i++) {
-        char check[512];
-        snprintf(check, sizeof(check), "%s/iPod_Control", candidates[i]);
-        if (access(check, F_OK) == 0) {
-            snprintf(dst, sz, "%s/Music/YTMusic", candidates[i]);
-            mkdir_p(dst);
+        struct stat here, parent;
+        char up[512];
+        snprintf(up, sizeof(up), "%s/..", candidates[i]);
+        /* a mounted volume is on another device than the folder above it */
+        if (stat(candidates[i], &here) != 0 || stat(up, &parent) != 0 || here.st_dev == parent.st_dev)
+            continue;
+        snprintf(dst, sz, "%s/Music/YTMusic", candidates[i]);
+        mkdir_p(dst);
+        if (access(dst, W_OK) == 0)
             return 0;
-        }
+        snprintf(why, why_sz, "Your vPod is read-only. Connect it to your Mac once, then try again.");
     }
     return -1;
 }
@@ -2082,17 +2104,18 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
     if (in_thumb && in_thumb[0]) snprintf(thumb, sizeof(thumb), "%s", in_thumb);
     else snprintf(thumb, sizeof(thumb), "https://i.ytimg.com/vi/%s/hqdefault.jpg", vid);
 
+    song_name = title;
     char stream_url[8192], stream_ua[320];
     long long content_len = -1;
     if (resolve_audio_stream(vid, stream_url, sizeof(stream_url), stream_ua, sizeof(stream_ua), &content_len) != 0) {
-        printf("error\tNo playable audio stream was returned for this track.\n");
+        printf("error\tThis song isn't available to download.\n");
         return 1;
     }
 
     stop_other_players();
-    char import_dir[512];
-    if (find_import_dir(import_dir, sizeof(import_dir)) != 0) {
-        printf("error\tThe iPod drive is not mounted.\n");
+    char import_dir[512], why[200];
+    if (find_import_dir(import_dir, sizeof(import_dir), why, sizeof(why)) != 0) {
+        printf("error\t%s\n", why);
         return 1;
     }
 
@@ -2104,11 +2127,13 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
         if (resolve_audio_stream(vid, stream_url, sizeof(stream_url),
                                  stream_ua, sizeof(stream_ua), &content_len) != 0 ||
             http_download_stream(stream_url, stream_ua, tmp_audio, content_len) != 0) {
-            printf("error\tAudio download failed.\n");
+            printf("error\tThe song didn't download. Check your Wi-Fi and try again.\n");
             return 1;
         }
     }
 
+    printf("@progress 100 Adding to Your iPod\n");
+    fflush(stdout);
     enrich_itunes_metadata(artist, title, album, sizeof(album), genre, sizeof(genre),
                            year, sizeof(year), art_url, sizeof(art_url));
 
@@ -2125,7 +2150,7 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
     unlink(tmp_img);
     if (!raw) {
         free(img);
-        printf("error\tCould not read downloaded audio.\n");
+        printf("error\tThe song was damaged on the way. Try again.\n");
         return 1;
     }
 
@@ -2137,7 +2162,7 @@ static int cmd_download(const char *vid, const char *in_title, const char *in_ar
     free(raw);
     free(img);
     if (mrc != 0) {
-        printf("error\tCould not build tagged M4A file.\n");
+        printf("error\tYour Y2 is out of space.\n");
         return 1;
     }
 

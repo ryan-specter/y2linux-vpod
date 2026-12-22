@@ -14,6 +14,7 @@
 #   iridium-reprise-extensions --install    install or update the bundled set
 #   iridium-reprise-extensions --games      install the homebrew games
 #   iridium-reprise-extensions --process    honour the app's request, else install
+#   iridium-reprise-extensions --requests   honour the app's request, else nothing
 #   iridium-reprise-extensions --remove ID  move one extension out of the set
 #   iridium-reprise-extensions --remove-game NAME  move one game out of the set
 #
@@ -41,10 +42,10 @@ trap cleanup EXIT INT TERM
 
 [ -x "$VPOD" ] || fail "iridium-vpod is missing"
 if pidof runner-y2 >/dev/null 2>&1 || pidof podium-emulator >/dev/null 2>&1; then
-    fail "stop the Classic guest first"
+    fail "Close your iPod first."
 fi
 MNT=$(mktemp -d /tmp/reprise-ext.XXXXXX) || fail "no temp folder"
-"$VPOD" mount "$MNT" rw >/dev/null 2>&1 || fail "the vPod volume is busy"
+why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || fail "${why:-Your vPod is busy. Try again.}"
 R="$MNT/Reprise"
 DATA="$R/Data/Extensions/extension-manager"
 mkdir -p "$DATA" || fail "the guest volume has no Reprise folder"
@@ -125,7 +126,7 @@ write_result() {
 status() {
     write_list
     summary="$(counted "$(count_ext)" extension extensions), $(counted "$(count_games)" game games)"
-    write_result "$summary" "Iridium > Apps & Software"
+    write_result "$summary" "Settings > Apps & Extras"
     say "ok: $summary"
 }
 
@@ -133,7 +134,7 @@ install_set() {
     [ -d "$BUNDLE" ] || fail "no bundled extensions in $BUNDLE"
     stage="$R/Extensions.new"
     rm -rf "$stage"
-    mkdir -p "$stage" || fail "cannot write to the guest volume"
+    mkdir -p "$stage" || fail "Your iPod is full."
     n=0
     for f in "$BUNDLE"/*.rvx; do
         [ -e "$f" ] || continue
@@ -159,7 +160,7 @@ install_set() {
     mv "$stage" "$R/Extensions" || fail "cannot switch to the new set"
     install_body || fail "the extensions need the RepriseOS body on the volume"
     status >/dev/null
-    write_result "$(counted "$n" extension extensions) installed" "Start the Classic guest"
+    write_result "$(counted "$n" extension extensions) installed" "Start your iPod"
     say "ok: $(counted "$n" extension extensions) installed"
 }
 
@@ -174,7 +175,7 @@ install_games() {
     done
     [ "$n" -gt 0 ] || fail "the games folder holds no .zip"
     status >/dev/null
-    write_result "$(counted "$n" "game package" "game packages") installed" "Start the Classic guest"
+    write_result "$(counted "$n" "game package" "game packages") installed" "Start your iPod"
     say "ok: $(counted "$n" "game package" "game packages") installed"
 }
 
@@ -186,7 +187,7 @@ remove_ext() {
     mkdir -p "$R/Extensions.removed"
     mv "$file" "$R/Extensions.removed/$id.rvx" || fail "cannot remove $id"
     status >/dev/null
-    write_result "$id removed" "Start the Classic guest"
+    write_result "$id removed" "Start your iPod"
     say "ok: $id removed"
 }
 
@@ -199,7 +200,7 @@ remove_game() {
     mv "$dir" "$R/Games.removed/$name" || fail "cannot remove $name"
     status >/dev/null
     shown=$(game_title "$name")
-    write_result "${shown:-$name} removed" "Start the Classic guest"
+    write_result "${shown:-$name} removed" "Start your iPod"
     say "ok: ${shown:-$name} removed"
 }
 
@@ -227,6 +228,8 @@ case "${1:---status}" in
     --install) install_set ;;
     --games) install_games ;;
     --process) process_request ;;
+    # Only what the owner asked for in the guest; nothing asked, nothing done.
+    --requests) if [ -f "$DATA/request" ]; then process_request; else say "ok: nothing to do"; fi ;;
     --remove) [ $# -ge 2 ] || fail "give an extension id"; remove_ext "$2" ;;
     --remove-game) [ $# -ge 2 ] || fail "give a game folder name"; remove_game "$2" ;;
     -h|--help) sed -n '2,26p' "$0" | sed 's/^# \?//' ;;

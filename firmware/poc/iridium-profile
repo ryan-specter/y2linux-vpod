@@ -5,7 +5,7 @@
 # A vPod has two homes for its personal settings: the inserted microSD card
 # (the source the owner carries between players) and the Y2's internal store
 # (/data/podium/profile). The profile holds:
-#   host/   name, click, theme, timezone, tz-lat, volume, upscale,
+#   host/   name, clicker, start-up iPod, theme, timezone, tz-lat, volume, upscale,
 #           Rockbox USB fork, drive label cache, /etc/TZ
 #   guest/  the guest firmware's settings and prefs from the vPod drive:
 #           iPod_Control/Device/CFWPreferences(.bak), Prefs,
@@ -34,12 +34,13 @@ SD_ROOT=${IRIDIUM_PROFILE_SD:-/media/sd}
 INTERNAL=${IRIDIUM_PROFILE_INTERNAL:-/data/podium/profile}
 STATE_DIR=${IRIDIUM_HOST_STATE:-/data/iridium}
 TZ_FILE=${IRIDIUM_TZ_FILE:-/etc/TZ}
+PODIUM_DIR=${IRIDIUM_PODIUM_DIR:-/data/podium}
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 KEYCHAIN=${IRIDIUM_KEYCHAIN_BIN:-/usr/bin/iridium-keychain}
 FATLABEL=${IRIDIUM_FATLABEL_BIN:-/usr/bin/iridium-fatlabel}
 LOG=${IRIDIUM_PROFILE_LOG:-/data/podium/logs/profile.log}
 GUEST_DIR=${IRIDIUM_PROFILE_GUEST_DIR:-}
-HOST_NAMES="vpod-name click theme timezone tz-lat volume upscale rb-usb-fork vpod-label"
+HOST_NAMES="vpod-name vpod-clicker theme timezone tz-lat volume upscale rb-usb-fork vpod-label"
 GUEST_FILES="iPod_Control/Device/CFWPreferences iPod_Control/Device/CFWPreferences.bak iPod_Control/Device/Prefs iPod_Control/iTunes/iTunesPrefs iPod_Control/iTunes/vpod-name"
 CHANGED=""
 
@@ -140,6 +141,9 @@ copy_host_to() {
         cp -a "$STATE_DIR/$n" "$ch_dst/state/$n" 2>/dev/null || :
     done
     [ -e "$TZ_FILE" ] && cp -a "$TZ_FILE" "$ch_dst/TZ" 2>/dev/null || :
+    # The iPod this Y2 starts by itself, for a Y2 whose storage is erased.
+    [ -e "$PODIUM_DIR/autoboot" ] && [ -s "$PODIUM_DIR/mode" ] &&
+        cp "$PODIUM_DIR/mode" "$ch_dst/start-mode" 2>/dev/null || :
     return 0
 }
 apply_host_from() {
@@ -157,6 +161,11 @@ apply_host_from() {
         mkdir -p "${TZ_FILE%/*}" 2>/dev/null || :
         cp -f "$ah_src/TZ" "$TZ_FILE.new" 2>/dev/null &&
             mv -f "$TZ_FILE.new" "$TZ_FILE" 2>/dev/null || :
+    fi
+    # Only on a Y2 that has never started anything: a choice made here wins.
+    # A mode this image does not carry is ignored by the selector.
+    if [ -s "$ah_src/start-mode" ] && [ ! -e "$PODIUM_DIR/mode" ]; then
+        cp "$ah_src/start-mode" "$PODIUM_DIR/mode" 2>/dev/null && : > "$PODIUM_DIR/autoboot"
     fi
     return 0
 }

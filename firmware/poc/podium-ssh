@@ -259,10 +259,10 @@ reach_note()
     field() { printf '%s\n' "$st" | sed -n "s/^$1=//p" | head -n1; }
     [ "$(field ssh_on)" = yes ] && return 0
     if [ "$(field ssh_no)" = yes ]; then
-        echo "SSH is off. Turn it on in Settings > SSH."
+        echo "SSH is off. Turn it on in Settings > Remote Access."
     elif [ "$(field guest)" = running ]; then
         [ "$(field wifi_ssh_guest)" = yes ] ||
-            echo "Off while the iPod runs: Settings > Wi-Fi SSH in iPod."
+            echo "Off while the iPod runs. Change it in Settings > Remote Access."
     fi
 }
 

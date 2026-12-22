@@ -15,7 +15,7 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
 PY
 mkdir -p "$tmp/rb" "$tmp/mnt"
 IRIDIUM_RB_URL="file://$tmp/rb.zip" IRIDIUM_RB_DIR="$tmp/rb" \
-IRIDIUM_RB_MOUNT="$tmp/mnt" sh "$here/../iridium-rbupdate" ipod6g > "$tmp/out" 2>&1 ||
+IRIDIUM_RB_MOUNT="$tmp/mnt" IRIDIUM_FETCH="$here/../iridium-fetch" sh "$here/../iridium-rbupdate" ipod6g > "$tmp/out" 2>&1 ||
     { cat "$tmp/out"; fail "rbupdate ipod6g failed"; }
 grep -q "updated ipod6g" "$tmp/out" || { cat "$tmp/out"; fail "no updated ipod6g line"; }
 [ "$(cat "$tmp/rb/ipod6g/rockbox.bin")" = "PAYLOAD-RB6G" ] || fail "rockbox.bin header not stripped"

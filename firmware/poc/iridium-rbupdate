@@ -17,6 +17,7 @@ URL=${IRIDIUM_RB_URL:-}
 RB_DIR=${IRIDIUM_RB_DIR:-/data/podium/rb}
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
 LIB=${IRIDIUM_LIBRARY:-/usr/bin/iridium-library}
+FETCH=${IRIDIUM_FETCH:-/usr/bin/iridium-fetch}
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -49,6 +50,10 @@ ipod6g)
     ;;
 esac
 
+# The build's own name for the screen: the first line of its label.
+NAME=$(head -n 1 "$BIN_DIR/label" 2>/dev/null) || :
+NAME=${NAME:-Rockbox}
+
 pidof runner-y2 >/dev/null 2>&1 && die "stop the running iPod/Rockbox guest before updating"
 [ -f /run/podium-usb.disk ] && die "disconnect USB disk mode before updating"
 
@@ -66,24 +71,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-printf '@progress 0 Downloading Rockbox\n'
-total=$(curl -sIL --connect-timeout 10 --max-time 30 "$URL" 2>/dev/null | tr -d '\r' |
-    awk 'tolower($1)=="content-length:" { n=$2 } END { print n+0 }')
-[ "$total" -gt 0 ] 2>/dev/null || total=0
-curl -fsSL --connect-timeout 10 --max-time 180 -o "$ZIP" "$URL" 2>/dev/null &
-pid=$!
-while kill -0 "$pid" 2>/dev/null; do
-    size=$(wc -c < "$ZIP" 2>/dev/null || echo 0)
-    if [ "$total" -gt 0 ]; then
-        pct=$((size * 100 / total))
-        [ "$pct" -gt 69 ] && pct=69
-    else
-        pct=10
-    fi
-    printf '@progress %s Downloading Rockbox\n' "$pct"
-    sleep 1
-done
-wait "$pid" || die "download failed from $URL (check Wi-Fi)"
+"$FETCH" "$ZIP" 0 "$NAME" "$URL" || die "$NAME didn't download. Check your Wi-Fi and try again."
 printf '@progress 72 Verifying Rockbox\n'
 unzip -tqq "$ZIP" >/dev/null 2>&1 || die "downloaded archive is corrupt"
 

@@ -32,7 +32,7 @@ Important:
 - If a computer asks to format or repair a partition, cancel.
 
 Changing the drive label:
-- On the player: Settings > Drive label.
+- On the player: Settings > General > Drive Name.
 - On a Mac or PC: rename the iPod drive without formatting it.
 The player supports FAT32 and HFS+ labels, so the other computer does not
 report the drive as corrupted after a label change.

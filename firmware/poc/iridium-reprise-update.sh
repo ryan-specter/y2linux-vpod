@@ -33,6 +33,8 @@ ASSET=repriseos-classic.zip
 EXCLUDE=battery-percentage
 ASSEMBLE=${IRIDIUM_REPRISE_ASSEMBLE:-/usr/bin/reprise-assemble}
 SYNC=${IRIDIUM_REPRISE_SYNC:-/usr/bin/iridium-reprise-sync}
+FETCH=${IRIDIUM_FETCH:-/usr/bin/iridium-fetch}
+CATALOG=${IRIDIUM_EXTENSION_TOOL:-/usr/bin/iridium-extension-catalog}
 OSOS=$GUEST/osos-2.0.5.body
 RELEASE=$GUEST/release
 KEY=${IRIDIUM_REPRISE_KEY:-$GUEST/repriseos-release.pem}
@@ -189,26 +191,8 @@ if [ -z "$tag" ] || [ -z "$url" ]; then
     url="https://github.com/RepriseOS/repriseos/releases/download/$tag/$ASSET"
 fi
 
-# Download with a live percentage. Content-Length is read from the asset URL;
-# when the server does not send one, the bar still advances with the bytes.
-total=$(curl -sIL --connect-timeout 10 --max-time 30 "$url" 2>/dev/null | tr -d '\r' |
-    awk 'tolower($1)=="content-length:" { n=$2 } END { print n+0 }')
-[ "$total" -gt 0 ] 2>/dev/null || total=0
-rm -f "$TMP/bundle.zip"
-curl -fsSL --connect-timeout 10 --max-time 600 -o "$TMP/bundle.zip" "$url" 2>/dev/null &
-pid=$!
-while kill -0 "$pid" 2>/dev/null; do
-    size=$(wc -c < "$TMP/bundle.zip" 2>/dev/null || echo 0)
-    if [ "$total" -gt 0 ]; then
-        pct=$((size * 100 / total))
-        [ "$pct" -gt 99 ] && pct=99
-    else
-        pct=10
-    fi
-    progress "$pct" "Downloading RepriseOS $tag"
-    sleep 1
-done
-wait "$pid" || die "download failed (check Wi-Fi)"
+"$FETCH" "$TMP/bundle.zip" 0 "RepriseOS ${tag#v}" "$url" ||
+    die "RepriseOS didn't download. Check your Wi-Fi and try again."
 progress 70 "Verifying RepriseOS $tag"
 unzip -tqq "$TMP/bundle.zip" >/dev/null 2>&1 || die "the downloaded release is corrupt"
 mkdir -p "$TMP/release" "$TMP/extensions" || die "cannot stage the release"
@@ -239,7 +223,7 @@ fi
 progress 80 "Installing RepriseOS $tag"
 total_files=$(ls "$TMP/extensions"/*.rvx 2>/dev/null | wc -l)
 MNT=$(mktemp -d /tmp/reprise-update-mnt.XXXXXX) || die "cannot create a mount point"
-"$VPOD" mount "$MNT" rw >/dev/null 2>&1 || die "the vPod volume is busy (stop the iPod)"
+why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || die "${why:-Your vPod is busy. Try again.}"
 # The body changes only once the volume it must also reach is writable.
 if [ "$body" = 1 ]; then
     replace_body "$TMP/reprise.bin"
@@ -318,6 +302,15 @@ if [ -e "$target/extension-manager.rvx" ] && mkdir -p "$D"; then
     printf '%s\n%s\n' "$done_msg" "Start the iPod" > "$D/result.txt"
 fi
 sync
+# A release since 0.5.5 ships no extensions: the ones on the iPod come from
+# RepriseOS's own catalog. The new system is already in place and works with
+# the old ones, so a catalog that cannot be reached is not a failed update.
+"$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1 || :
+rmdir "$MNT" 2>/dev/null || :
+MNT=
+if [ "$body" = 1 ] && [ -x "$CATALOG" ]; then
+    "$CATALOG" update 2>&1 | grep '^@' || :
+fi
 progress 100 "RepriseOS $tag installed"
 if [ "$body" = 1 ]; then
     printf 'ok\trepriseOS %s installed (body built on the player, %d extensions from the release)\n' "$tag" "$count"

@@ -38,13 +38,22 @@ else
         *) REPO_MEDIA=$REPO_RAW ;;
     esac
 fi
+# The community copy of the same repository, tried when ours does not answer.
+# A repository given by the environment (a test, a local mirror) has none.
+MIRROR_RAW=
+MIRROR_MEDIA=
+if [ -z "${IRIDIUM_GAMES_REPO:-}${IRIDIUM_GAMES_MEDIA:-}" ]; then
+    MIRROR_RAW=https://raw.githubusercontent.com/y1-community/y2linux-vpod/main
+    MIRROR_MEDIA=https://media.githubusercontent.com/media/y1-community/y2linux-vpod/main
+fi
+FETCH=${IRIDIUM_FETCH:-/usr/bin/iridium-fetch}
 CAT_CLICK="$GAMES/catalog-clickwheel.tsv"
 CAT_REPRISE="$GAMES/catalog-reprise.tsv"
 MNT=
 TMP=
 DATA=
 
-PROGRESS=${IRIDIUM_GAMES_PROGRESS:-0}
+PROGRESS=${IRIDIUM_GAMES_PROGRESS:-1}
 say() { printf '%s\n' "$*"; }
 fail() { say "error: $*" >&2; exit 1; }
 progress() {
@@ -72,7 +81,7 @@ need_volume() {
         fail "stop the Classic guest first"
     fi
     MNT=$(mktemp -d /tmp/iridium-games.XXXXXX) || fail "no temp folder"
-    "$VPOD" mount "$MNT" rw >/dev/null 2>&1 || fail "the vPod volume is busy"
+    why=$("$VPOD" mount "$MNT" rw 2>&1 >/dev/null) || fail "${why:-Your vPod is busy. Try again.}"
     # Invalidate any guest snapshot older than this volume change.
     : > "${IRIDIUM_VPOD_SYNC_STAMP:-/data/podium/vpod-sync.stamp}" 2>/dev/null || :
     TMP=$(mktemp -d /run/iridium-games.XXXXXX 2>/dev/null || mktemp -d /tmp/iridium-games.XXXXXX) ||
@@ -143,39 +152,12 @@ install_one() {
     url_media="$REPO_MEDIA/games/$dir/$file"
     url_raw="$REPO_RAW/games/$dir/$file"
     zip="$TMP/$rfile"
-    say "downloading $rname $rver ($rsize bytes)..."
-    progress 2 "Downloading $rname"
-    rm -f "$zip"
-    # Try the LFS media host first; fall back to raw for a plain blob or a
-    # local mirror.
-    (
-        if [ "$url_media" != "$url_raw" ] &&
-           curl -fsSL --retry 2 --connect-timeout 15 -o "$zip" "$url_media" >/dev/null 2>&1; then
-            exit 0
-        fi
-        curl -fsSL --retry 2 --connect-timeout 15 -o "$zip" "$url_raw" >/dev/null 2>&1
-    ) &
-    cpid=$!
-    total=$rsize
-    case "$total" in ''|*[!0-9]*) total=0 ;; esac
-    last_pct=-1
-    while kill -0 "$cpid" 2>/dev/null; do
-        sleep 0.25 2>/dev/null || sleep 1
-        if [ "$total" -gt 0 ]; then
-            sz=0
-            [ -f "$zip" ] && sz=$(wc -c < "$zip" 2>/dev/null | tr -dc '0-9')
-            sz=${sz:-0}
-            pct=$((sz * 60 / total + 4))
-            [ "$pct" -gt 64 ] && pct=64
-            if [ "$pct" -ne "$last_pct" ]; then
-                last_pct=$pct
-                progress "$pct" "Downloading $rname"
-            fi
-        fi
-    done
-    wait "$cpid"
-    rc=$?
-    [ "$rc" -eq 0 ] || fail "download failed: $rname"
+    # The LFS media host serves the file itself; the plain address is for a
+    # game kept outside LFS or a local mirror. The community copy is last.
+    set -- "$url_media" "$url_raw"
+    [ -z "$MIRROR_MEDIA" ] || set -- "$@" "$MIRROR_MEDIA/games/$dir/$file" "$MIRROR_RAW/games/$dir/$file"
+    "$FETCH" "$zip" "$rsize" "$rname" "$@" ||
+        fail "$rname didn't download. Check your Wi-Fi and try again."
     if head -c 64 "$zip" 2>/dev/null | grep -q '^version https://git-lfs.github.com/spec/v1'; then
         fail "download failed: $rname (Git LFS pointer, not the game file)"
     fi
@@ -306,7 +288,8 @@ update_catalog() {
         src=${pair%%:*}
         dst=${pair#*:}
         tmp="$TMP/$(basename "$dst")"
-        if curl -fsSL --connect-timeout 15 -o "$tmp" "$REPO_RAW/games/$src"; then
+        if curl -fsSL --connect-timeout 15 -o "$tmp" "$REPO_RAW/games/$src" ||
+           { [ -n "$MIRROR_RAW" ] && curl -fsSL --connect-timeout 15 -o "$tmp" "$MIRROR_RAW/games/$src"; }; then
             cp "$tmp" "$dst" || fail "cannot write $dst"
             say "ok: updated $(basename "$dst")"
         else

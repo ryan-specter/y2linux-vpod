@@ -87,7 +87,8 @@ printf 'kept' > "$tmp/vol/Reprise/Extensions/wifi.rvx"
 run() {
     PATH="$tmp/bin:$PATH" IRIDIUM_VPOD="$tmp/bin/iridium-vpod" IRIDIUM_CLASSIC_GUEST="$tmp/guest" \
         IRIDIUM_REPRISE_BODY="$tmp/guest/reprise.bin" IRIDIUM_REPRISE_ASSEMBLE="$tmp/bin/reprise-assemble" \
-        IRIDIUM_REPRISE_SYNC="$tmp/bin/sync-stub" sh "$tool" "$@"
+        IRIDIUM_REPRISE_SYNC="$tmp/bin/sync-stub" IRIDIUM_FETCH="$root/firmware/poc/iridium-fetch" \
+        IRIDIUM_EXTENSION_TOOL="$tmp/bin/none" sh "$tool" "$@"
 }
 fail() { echo "FAIL $*"; exit 1; }
 

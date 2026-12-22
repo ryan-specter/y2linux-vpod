@@ -5,6 +5,7 @@
  *
  *   reprise-assemble RECIPE DATA OSOS OUT
  *   reprise-assemble --files MANIFEST COMPONENT
+ *   reprise-assemble --catalog CATALOG
  *
  * A RepriseOS release does not ship the OS body: it ships a recipe (JSON,
  * format reprise-osos-recipe-v2) and a data blob. The recipe names Apple's
@@ -128,6 +129,7 @@ struct jnode {
 static struct jnode *jn;
 static int jcount, jmax;
 static const char *jp, *jend;
+static int jescapes;            /* accept escapes in strings (the catalog's texts); recipes have none */
 
 static void jskip(void)
 {
@@ -152,7 +154,9 @@ static int jstring(void)
         die("recipe is not valid JSON", "string expected");
     const char *s = ++jp;
     while (jp < jend && *jp != '"') {
-        if (*jp == '\\' || (unsigned char)*jp < 0x20)
+        if (jescapes && *jp == '\\' && jp + 1 < jend)
+            jp++;                       /* kept as written; plain() refuses such a value */
+        else if (*jp == '\\' || (unsigned char)*jp < 0x20)
             die("recipe string uses an escape this tool does not read", NULL);
         jp++;
     }
@@ -235,7 +239,9 @@ static int jvalue(int depth)
         size_t l = strlen(lits[k]);
         if ((size_t)(jend - jp) >= l && memcmp(jp, lits[k], l) == 0) {
             jp += l;
-            return jnew(J_LIT);
+            int i = jnew(J_LIT);
+            jn[i].num = (unsigned)k;    /* 0 true, 1 false, 2 null */
+            return i;
         }
     }
     die("recipe is not valid JSON", "unexpected value");
@@ -369,13 +375,77 @@ static int print_component(const char *manifest, const char *name)
     return 0;
 }
 
+/* The string member `key` of `obj` when it holds only characters from
+ * `allowed`, else "". The values go into shell variables, file names and
+ * addresses, so nothing else is passed on. */
+static const char *plain(int obj, const char *key, const char *allowed, char *out, size_t size)
+{
+    int i = jget(obj, key);
+    out[0] = 0;
+    if (i >= 0 && jn[i].type == J_STR && jn[i].n && jn[i].n < size &&
+        strspn(jn[i].s, allowed) >= jn[i].n) {
+        memcpy(out, jn[i].s, jn[i].n);
+        out[jn[i].n] = 0;
+    }
+    return out;
+}
+
+#define LOWER "abcdefghijklmnopqrstuvwxyz0123456789-"
+#define UPPER "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+/* --catalog: one line per extension of the RepriseOS catalog with its newest
+ * stable release for the 2.0.5 OS: id, name, version, SHA-256, size, address
+ * and the ids it requires, separated by tabs. The catalog lists releases
+ * newest first and holds none that no published RepriseOS can run. An entry
+ * with anything unexpected in it is left out. */
+static int print_catalog(const char *path)
+{
+    jescapes = 1;
+    int top = parse_object(path, "the extension catalog");
+    int list = jget(top, "extensions");
+    if (list < 0 || jn[list].type != J_ARR)
+        die("no extension list in", path);
+    for (int e = jn[list].child; e >= 0; e = jn[e].next) {
+        char id[64], name[64], ver[32], fw[16], sha[72], url[256], req[64];
+        int rels = jn[e].type == J_OBJ ? jget(e, "releases") : -1;
+        if (rels < 0 || jn[rels].type != J_ARR || !plain(e, "id", LOWER, id, sizeof id)[0])
+            continue;
+        if (!plain(e, "name", LOWER UPPER " &+/().,", name, sizeof name)[0])
+            memcpy(name, id, sizeof name);
+        for (int r = jn[rels].child; r >= 0; r = jn[r].next) {
+            if (jn[r].type != J_OBJ)
+                continue;
+            int pre = jget(r, "prerelease"), pkg = jget(r, "package"), needs = jget(r, "requires");
+            if ((pre >= 0 && jn[pre].type == J_LIT && jn[pre].num == 0) ||
+                pkg < 0 || jn[pkg].type != J_OBJ ||
+                strcmp(plain(r, "firmware_id", LOWER, fw, sizeof fw), "660eb6ff") != 0 ||
+                !plain(r, "version", LOWER ".", ver, sizeof ver)[0] ||
+                strlen(plain(pkg, "sha256", "0123456789abcdef", sha, sizeof sha)) != 64 ||
+                !plain(pkg, "url", LOWER UPPER "/._", url, sizeof url)[0] || strstr(url, ".."))
+                continue;
+            printf("%s\t%s\t%s\t%s\t%llu\t%s\t", id, name, ver, sha, jnum(pkg, "size"), url);
+            int comma = 0;
+            for (int q = needs >= 0 && jn[needs].type == J_ARR ? jn[needs].child : -1; q >= 0; q = jn[q].next)
+                if (jn[q].type == J_STR && jn[q].n && jn[q].n < sizeof req &&
+                    strspn(jn[q].s, LOWER) >= jn[q].n)
+                    printf("%s%.*s", comma++ ? "," : "", (int)jn[q].n, jn[q].s);
+            printf("\n");
+            break;
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 4 && strcmp(argv[1], "--files") == 0)
         return print_component(argv[2], argv[3]);
+    if (argc == 3 && strcmp(argv[1], "--catalog") == 0)
+        return print_catalog(argv[2]);
     if (argc != 5) {
         fprintf(stderr, "usage: reprise-assemble RECIPE DATA OSOS OUT\n"
-                        "       reprise-assemble --files MANIFEST COMPONENT\n");
+                        "       reprise-assemble --files MANIFEST COMPONENT\n"
+                        "       reprise-assemble --catalog CATALOG\n");
         return 2;
     }
     size_t dlen, olen;
