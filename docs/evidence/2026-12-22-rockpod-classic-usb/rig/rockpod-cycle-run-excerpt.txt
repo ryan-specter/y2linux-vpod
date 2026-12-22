@@ -1,0 +1,120 @@
+usb bridge: the guest's USB controller is on dummy_udc.0 (high speed); cable in, waiting for the guest's driver
+usb bridge: guest: USBCMD.RUN 1 (998 ms after the cable)
+usb bridge: the guest's driver runs: on the bus
+usb bridge: computer connected
+usb bridge: to guest: connect
+usb bridge: bridge: bus reset
+usb bridge: to guest: bus reset
+usb bridge: to guest: setup 00 05 (own SET_ADDRESS)
+usb bridge: classic: guest armed OUT 0
+usb bridge: request 80 06 0100 0000 64
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 18
+usb bridge: guest device descriptor 05ac:1261 bcd 0310 configs 2; presented as the guest gave it, but the identity files name 1209: descriptor, Checkpoint and SysInfo disagree
+usb bridge: bridge: bus reset
+usb bridge: to guest: bus reset
+usb bridge: to guest: setup 00 05 (own SET_ADDRESS)
+usb bridge: request 80 06 0100 0000 18
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 18
+usb bridge: guest device descriptor 05ac:1261 bcd 0310 configs 2; presented as the guest gave it, but the identity files name 1209: descriptor, Checkpoint and SysInfo disagree
+usb bridge: request 80 06 0200 0000 9
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 9
+usb bridge: request 80 06 0200 0000 57
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 57
+usb bridge: cfg 1: iface 0 alt 0 class 08/06/50, 2 endpoints
+usb bridge: cfg 1:   ep 81 in bulk maxp 512 interval 0
+usb bridge: cfg 1:   ep 01 out bulk maxp 512 interval 0
+usb bridge: cfg 1: iface 1 alt 0 class 03/01/01, 1 endpoints
+usb bridge: cfg 1:   ep 82 in int maxp 8 interval 8
+usb bridge: request 80 06 0201 0000 9
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 9
+usb bridge: request 80 06 0201 0000 149
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 149
+usb bridge: cfg 2: iface 0 alt 0 class 01/01/00, 0 endpoints
+usb bridge: cfg 2: iface 1 alt 0 class 01/02/00, 0 endpoints
+usb bridge: cfg 2: iface 1 alt 1 class 01/02/00, 1 endpoints
+usb bridge: cfg 2:   ep 82 in iso maxp 192 interval 1
+usb bridge: cfg 2: iface 2 alt 0 class 03/00/00, 1 endpoints
+usb bridge: cfg 2:   ep 83 in int maxp 64 interval 1
+usb bridge: request 80 06 0300 0000 255
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 4
+usb bridge: request 80 06 0303 0409 255
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 84
+usb bridge: request 00 09 0001 0000 0
+usb bridge: configure: cfg 1 (57 bytes, 3 endpoints)
+usb bridge: cfg 1 endpoint 0x81 (guest 0x81) enabled (0) maxp=512
+usb bridge: cfg 1 endpoint 0x01 (guest 0x01) enabled (9) maxp=512
+usb bridge: cfg 1 endpoint 0x82 (guest 0x82) enabled (10) maxp=8
+usb bridge: to guest: setup 00 09
+usb bridge: classic: guest armed OUT 1
+usb bridge:   guest: ack 0
+usb bridge: request 80 06 0303 0409 255
+usb bridge: to guest: setup 80 06
+usb bridge:   guest: data 84
+usb bridge: request 21 0a 0000 0001 0
+usb bridge: request 81 06 2200 0001 166
+usb bridge: to guest: setup 81 06
+usb bridge:   guest: data 166
+usb bridge: request 21 09 0201 0001 2
+usb bridge: to guest: setup 21 09
+usb bridge: request a1 01 0304 0001 4
+usb bridge: to guest: setup a1 01
+usb bridge:   guest: data 2
+usb bridge: request a1 01 0304 0001 4
+usb bridge: to guest: setup a1 01
+usb bridge:   guest: data 2
+usb bridge: request a1 01 0304 0001 4
+usb bridge: to guest: setup a1 01
+usb bridge:   guest: data 2
+usb bridge: request a1 01 0304 0001 4
+usb bridge: to guest: setup a1 01
+usb bridge:   guest: data 2
+usb bridge: request a1 01 0304 0001 4
+usb bridge: to guest: setup a1 01
+usb bridge:   guest: data 2
+usb bridge: request a1 01 0304 0001 4
+usb bridge: to guest: setup a1 01
+usb bridge:   guest: data 2
+usb bridge: request a1 01 0304 0001 4
+usb bridge: to guest: setup a1 01
+usb bridge:   guest: data 2
+usb bridge: request a1 fe 0000 0000 1
+usb bridge: to guest: setup a1 fe
+usb bridge:   bridge: GET_MAX_LUN -> 0
+usb bridge: CBW INQUIRY evpd 0 page 0x00 alloc 36 (36 bytes); tag 01000000
+usb bridge: classic: host OUT 1: 31 bytes (55 53 42 43)
+usb bridge: classic: feed OUT 1: 31 bytes -> 31, done 1
+usb bridge: CBW op 0x00 (0 bytes); tag 02000000
+usb bridge: CBW op 0x25 (8 bytes); tag 03000000
+usb bridge: READ CAPACITY: last block 135167, 4096-byte blocks (553 MB)
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 04000000
+usb bridge: CBW op 0x1a (192 bytes); tag 05000000
+usb bridge: CBW op 0x1a (192 bytes); tag 06000000
+usb bridge: CBW op 0x00 (0 bytes); tag 07000000
+usb bridge: CBW op 0x00 (0 bytes); tag 08000000
+usb bridge: CBW op 0x25 (8 bytes); tag 09000000
+usb bridge: READ CAPACITY: last block 135167, 4096-byte blocks (553 MB)
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 0a000000
+usb bridge: CBW op 0x1a (192 bytes); tag 0b000000
+usb bridge: CBW op 0x1a (192 bytes); tag 0c000000
+usb bridge: CBW op 0x1e (0 bytes); tag 0d000000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 0e000000
+usb bridge: CBW op 0x1e (0 bytes); tag 0f000000
+usb bridge: CBW op 0x00 (0 bytes); tag 10000000
+usb bridge: CBW op 0x00 (0 bytes); tag 11000000
+usb bridge: CBW op 0x1e (0 bytes); tag 12000000
+usb bridge: CBW op 0x00 (0 bytes); tag 13000000
+usb bridge: CBW op 0x28 lba 0 blocks 1 (4096 bytes); tag 14000000
+usb bridge: CBW op 0x28 lba 4 blocks 1 (4096 bytes); tag 15000000
+usb bridge: CBW op 0x28 lba 8 blocks 1 (4096 bytes); tag 16000000
+usb bridge: CBW op 0x28 lba 16 blocks 1 (4096 bytes); tag 17000000
+usb bridge: CBW op 0x28 lba 32 blocks 1 (4096 bytes); tag 18000000
+usb bridge: CBW op 0x28 lba 64 blocks 1 (4096 bytes); tag 19000000
+usb bridge: CBW op 0x28 lba 128 blocks 1 (4096 bytes); tag 1a000000

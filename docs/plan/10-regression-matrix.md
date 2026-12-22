@@ -112,10 +112,12 @@ Same rows as R2, on the PP5022 model, plus:
 | # | Path | Observable | Status |
 |---|---|---|---|
 | R4.1 | PodBox `ipod6g` boot | menu | TODO (local builds Video-only) |
-| R4.2 | RockPod `ipod6g` boot | menu | TODO |
+| R4.2 | RockPod `ipod6g` boot | menu | TODO (boots and enumerates on the rig, 2026-12-22; no menu frame captured) |
 | R4.3 | Fork features (its own UI, MFi) | named feature works | TODO |
 | R4.4 | Shared library | same tracks, no duplication | TODO |
 | R4.5 | Settings isolation | fork settings do not leak | TODO |
+| R4.6 | RockPod `ipod6g` USB mass storage | host mounts, file round-trip | PASS on the USB rig through the bridge (built from source for `ipod6g`): attach, mount, write, eject, replug, read back, 0 faults (2026-12-22, `docs/evidence/2026-12-22-rockpod-classic-usb/`). Not yet on the player |
+| R4.7 | RockPod `ipod6g` USB HID | host sees keys | PASS on the USB rig: Play, Next, Previous, Menu reach the computer as consumer-control 0xCD, 0xB5, 0xB6, 0xB7 with releases (2026-12-22, same evidence). Not yet on the player or a Mac |
 
 ---
 

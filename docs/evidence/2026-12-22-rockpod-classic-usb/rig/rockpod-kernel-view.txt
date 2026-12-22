@@ -1,0 +1,12 @@
+[ 2672.703466] usb 3-1: new high-speed USB device number 22 using dummy_hcd
+[ 2672.901857] usb 3-1: New USB device found, idVendor=05ac, idProduct=1261, bcdDevice= 3.10
+[ 2672.901863] usb 3-1: New USB device strings: Mfr=0, Product=0, SerialNumber=3
+[ 2672.901864] usb 3-1: SerialNumber: F0000000000000000000000000000000000000000
+[ 2673.927813] scsi 0:0:0:0: Direct-Access     APPLE HD D HTS541612J9SA0      PQ: 0 ANSI: 4
+[ 2673.943924] sd 0:0:0:0: [sda] 135168 4096-byte logical blocks: (554 MB/528 MiB)
+[ 2673.950108] sd 0:0:0:0: [sda] Write Protect is off
+[ 2673.950159] sd 0:0:0:0: [sda] Mode Sense: 0b 00 00 08
+[ 2673.956538] sd 0:0:0:0: [sda] No Caching mode page found
+[ 2673.956551] sd 0:0:0:0: [sda] Assuming drive cache: write through
+[ 2674.002502]  sda: sda2
+[ 2674.005673] sd 0:0:0:0: [sda] Attached SCSI removable disk

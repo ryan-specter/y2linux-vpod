@@ -1,0 +1,37 @@
+runner d937991a9e37c8340e999db91d25ae15  body 44459f50c2195f6705b4a1470b5dc563
+== cycle
+attach1: dev=sda after 4s
+mount1: ok
+write1: ok
+eject1: sent
+cable: out
+cable: in (bridge offered again, as podium-usbd does)
+attach2: dev=sda after 3s
+mount2: ok
+readback2: Tue Dec 22 00:41:44 GMT 2026
+eject2: sent
+faults: 0
+== hid
+hidraw before: hidraw0 hidraw1 
+attach: 3-1 05ac:1261 after 3s
+product:  / 
+interface 3-1:1.0: class 08 sub 06 proto 50 driver usb-storage
+interface 3-1:1.1: class 03 sub 01 proto 01 driver usbhid
+hidraw for the guest: hidraw2
+report descriptor:
+   08 95 01 b1 02 c0
+key: P held 0.1s
+key: P held 0.1s
+key: F held 0.1s
+key: B held 0.1s
+key: M held 0.1s
+reports (50 bytes):
+   00 00
+faults: 0
+usb bridge: guest: USBCMD.RUN 1 (392 ms after the cable)
+reports (50 bytes):
+   02 cd 00 00 00 02 00 00 00 00 02 cd 00 00 00 02
+   00 00 00 00 02 b5 00 00 00 02 00 00 00 00 02 b6
+   00 00 00 02 00 00 00 00 02 b7 00 00 00 02 00 00
+   00 00
+faults: 0
