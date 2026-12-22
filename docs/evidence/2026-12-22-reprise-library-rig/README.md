@@ -1,0 +1,64 @@
+# RepriseOS on the USB rig: the test library never loads (2026-12-22)
+
+Rig only (Colima VM, cable out). Terminal and panel frames only: the Y2 has
+been off the network since before 00:35Z, so nothing here ran on the player and
+there is no camera frame or microphone recording.
+
+Runner `runner-host.audiofix` md5 `f0a20e06…` (commit 4573629),
+body `firmware/guest/classic-2.0.5/reprise.bin`, `IMAGE_PATCHES=patch10.patch`,
+`PODIUM_USB_CABLE=0`. Library image: `reprise-audio.img` (364,429,312 bytes),
+three songs (`Arpeggio Run`, `Left Right Check`, `Test Tone Waltz`) and a video
+from `iPod_Control/Music/F00`, with a 10,080-byte `iTunesDB` (`mhbd` version
+0x30, hash scheme 1).
+
+## What was measured
+
+| run | change | identity the guest presents | screen | PCM |
+| --- | --- | --- | --- | --- |
+| 1 | the run as written | `guid=000A27B5FC5117BD` | Music: **No Music**, No Playlists, No Artists, No Albums | 274 s written; only clicker ticks (peak 8) and six 0.1-0.2 s bursts (peak 5722); no track |
+| 2 | `PODIUM_GUID=000A2700137F2820`, detents 1.5 s apart | `guid=000A2700137F2820` | **No Music** | no track |
+| 3 | as 2, on a library volume rebuilt as valid FAT32 | `guid=000A2700137F2820` | **No Music** | no track |
+
+`run*.png` are the guest's own frames from each run (`tools/frame-capture`).
+
+## Two faults found, one still open
+
+1. **The volume was not valid FAT32.** The data volume has 4096-byte sectors,
+   one per cluster, and 256 MiB of them leave **65,376 clusters**, under the
+   65,525 FAT32 needs (`fsck.fat -n`: "has only 65376 clusters, less than the
+   required minimum"). A FAT driver that types the volume by its cluster count
+   reads it as FAT16. After run 1 the guest had written to it, and
+   `fsck.fat -n` counted 2,500 files where there had been 30; the guest's new
+   `Reprise/Crashes` folder gives an I/O error when read. mtools refuses the
+   volume too ("Error reading FAT"). The same count is on the R0.24 rig image
+   `exp-nodev.img`, so its USB passes rest on a Linux host trusting the boot
+   sector. `tools/make-firmware-disk.py --minimal-data` now formats 512 MiB
+   (131,072 clusters), commit 1c50620; run 3 used a disk built that way with
+   the same `iPod_Control` tree copied in.
+2. **The database is signed for another GUID than the rig presents.**
+   `sign-db.py --guid=000A2700137F2820` reproduces the stored hash58
+   (`d272098f…`), and the rig's default identity is `000A27B5FC5117BD`. Run 2
+   and 3 set `PODIUM_GUID` to match.
+3. **Still open: the guest shows No Music with a valid volume and a matching
+   hash.** The run log carries no database line, so the next step is a
+   database the Classic is known to accept (the libgpod-written 0x30 database
+   listed on the player on 2026-12-18, or Apple's own), not more guesses about
+   this one.
+
+Not a finding about audio: none of the three runs reached a track, so this
+says nothing about RepriseOS playback on 4573629. The Rockbox playback fix is
+verified separately in `docs/evidence/2026-12-22-rockbox-audio/`.
+
+Also seen, not changed (the wheel code needs the owner): six `e` detents after
+entering Music moved four rows at 0.8 s spacing and five rows at 1.5 s spacing.
+
+## Tools
+
+- `rig/reprise-play.sh`: the run with `PODIUM_GUID` and `DETENT` settable.
+- `pcm-match.py`: names which reference track a guest PCM plays, and the span
+  that matches under 2 LSB. Self-test: a 10 s clip cut from `Arpeggio Run`
+  matched at 1.3-11.2 s with 0.00 LSB residual and gain 1.0000.
+- `rig/reprise-hop.sh` and `rig/frame-outliers.py`: the focus-hop display
+  trace for the rainbow transition frames, and its detector (0 of 11 RepriseOS
+  and 0 of 146 Rockbox frames flagged; a planted striped frame flagged at noise
+  88.2). Not run yet.
