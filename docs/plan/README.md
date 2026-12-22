@@ -137,7 +137,11 @@ it is expected to be corrected downward when evidence disagrees.
   home and Settings screens.
 - Bluetooth and Wi-Fi inside RepriseOS report "radio control isn't available";
   YouTube Music crashes on sign-in and sits in the Music menu, not Apps.
-- Rockbox 6G USB storage is broken through the bridge (setup-packet fault).
+- Rockbox 6G USB storage and HID pass through the bridge on the USB rig
+  (2026-12-22: mount, write, eject, replug, read back; Play/Next/Previous/Stop
+  reach the computer as consumer-control reports,
+  `docs/evidence/2026-12-22-usb-stale-disk-state/`). Not yet on the player or
+  with a Mac.
   Rockbox 5G/5.5G, PodBox and RockPod are not regression-tested on the player.
 - Idle guests burn about a full CPU core and the player runs warm.
 - No claim from the last 30 days has been re-verified in one clean sweep.
