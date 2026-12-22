@@ -43,3 +43,12 @@ c. When the Y2 answers key SSH: lock, deploy 12d4699's three scripts and a
 
 Nothing is pushed. Pushes and the credentials-history purge wait for the owner.
 Use key login only; never an SSH password.
+
+## Update 07:00Z
+
+Item (a) is done: the stop was `tools/frame-capture` exiting on PAC-MAN's one
+black frame, which made the rig script stop the runner. With `--min-colors 1`
+in the rig script, PAC-MAN plays to score 200 through the wheel (d351a38,
+evidence README section 06:55Z). Item (b) is running now: the R0.24 cycle on
+`runner-host.qadd` (`firmware/.cache/usbrig-exp/qadd-r024.sh`); check its
+`qadd-*` outputs before starting another rig session. Item (c) is unchanged.
