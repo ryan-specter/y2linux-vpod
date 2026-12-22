@@ -1,0 +1,28 @@
+Proof email for rockbox-audio
+
+claim      Rockbox plays a whole track in the machine model (rig only, not on the player)
+date       2026-12-22 (UTC)
+agent      ryan@MacBookAir.lan
+evidence   /Users/ryan/Documents/GitHub/vpod-linux/docs/evidence/2026-12-22-rockbox-audio
+
+build
+  runner=4573629
+  runner-host.audiofix=f0a20e06
+
+commands
+  rb-audio.sh with AUDIO_OUT capture; pcm-lag.py against an ffmpeg decode; audiofix-r024.sh
+
+observed
+  - 45 s WAV and MP3 reach I2S0 complete, matching the decoded track 0.1-44.8 s at one lag (residual 0.55-0.58 LSB), -25 dB = Rockbox default volume; before the fix only 0.1-1.0 s matched. R0.24: RepriseOS, Rockbox 6G, RockPod USB cycles PASS, 0 faults
+
+not observed
+  - anything on the Y2 (offline since before 00:35Z); microphone recording (terminal only: the capture is the runner's own I2S output); camera; paired Classic; RepriseOS playing a track on the rig (sent to Freebuff)
+
+attachments (the proof; open these)
+  after-now-playing.png                         27406 B  sha256 9681412b1bb5e18f25427c6ddccfe282981726ff37acb75ea899996422af3910
+  before-now-playing.png                        27217 B  sha256 c5b73b57151135659f8ba677bb4a2c593da7f24cb9ddb83681f9f368b503bcfc
+  lag-old-new.txt                                 736 B  sha256 6fdf9f0c84b1560c26c3b9014e39cc9f1a1ec5ca9f4d6b5893655c38b6b5b168
+  lag-mp3.txt                                     129 B  sha256 d930c1fcabf7c2056e27e4d6c350bf0d22b4ccff3f90206aabe763104e6a65c7
+  r024-on-audiofix.txt                           1626 B  sha256 994c3db12e23739d9b312772f4a3ddd4006ad19d8fd43add4a9d4ec8ed2b88a5
+
+Next: rebuild the four first-install packages from 4573629, then deploy and listen at low volume when the Y2 is back
