@@ -4369,12 +4369,21 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
         case 0x08:
             if (capture_trace_on())
                 fprintf(stderr, "capture: dmac%d ch%d LLI <= 0x%08x (cfg 0x%08x)\n", w, ch, val, c->cfg);
-            /* Rockbox starts every task by writing the LLI register alone and
-             * then setting CONF.E. Load it now; while an audio transfer is in
-             * flight only replace the next link, as the hardware does. */
+            /* The link register names the item the channel fetches when its
+             * current transfer ends; writing it never touches SRC, DST or
+             * CONTROL. A driver starting a task on a stopped channel copies a
+             * whole item over +0x00..+0x0C (measured on the rig: Rockbox's
+             * every non-zero link lands on a stopped channel right after SRC
+             * and DST), so loading the linked item here made every multi-item
+             * task skip its first item, and the screen lost the first 4095
+             * pixels of each frame. A channel enabled with nothing programmed
+             * fetches its link at the start (CONF below). The one load here
+             * is an audio channel the model has already played to its
+             * terminal item while CONF.E stays set: that transfer is over, so
+             * the new link is the item it fetches now. */
             if (val) {
-                if (!(c->cfg & 1u) ||
-                    ((dmac_audio_dest(c) || dmac_audio_src(c)) && !s5l.audio_dma_armed[w][ch])) {
+                if ((c->cfg & 1u) &&
+                    (dmac_audio_dest(c) || dmac_audio_src(c)) && !s5l.audio_dma_armed[w][ch]) {
                     uint64_t now = cpu_guest_time_us();
                     dmac_load_lli(w, ch, val);
                     if ((c->cfg & 1u) && dmac_audio_dest(c) && !s5l.audio_dma_armed[w][ch]) {
@@ -4408,6 +4417,11 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
                  * lock/unlock helpers rewrite CONF with E already set; a
                  * drain on that write would replay the last audio buffer. */
                 s5l.audio_dma_armed[w][ch] = 0;
+                /* A zero transfer count is no current item: the channel goes
+                 * straight to its link, so a driver may start a chain by
+                 * writing only the link register. */
+                if (!(c->ctl & 0xfffu) && c->lli)
+                    dmac_load_lli(w, ch, c->lli);
                 if (dmac_audio_src(c)) {
                     uint64_t now = cpu_guest_time_us();
                     uint32_t count = c->ctl & 0xfffu;

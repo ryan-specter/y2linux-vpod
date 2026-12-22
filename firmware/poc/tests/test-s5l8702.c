@@ -1532,6 +1532,43 @@ int main(void) {
         acc_reset();
     }
 
+    /* 6c. A task started the way a driver copies a whole item over the channel
+     * registers (SRC, DST, link, CONTROL, then CONF.E) runs that first item
+     * before it follows the link. Loading the linked item on the link write
+     * skipped the first item: Rockbox's screen lost its first 4095 pixels. */
+    {
+        const uint32_t base = 0x38200000u + 0x100u + 5u * 0x20u;   /* DMAC0 ch5 */
+        const uint32_t a = 0x08022000u, b = 0x08022100u, cs = 0x08022200u, d = 0x08022300u;
+        const uint32_t item2 = 0x08022400u;
+        /* 4 words, 32-bit source and destination width, both incrementing. */
+        const uint32_t ctl = 4u | (2u << 18) | (2u << 21) | (1u << 26) | (1u << 27);
+        for (uint32_t i = 0; i < 4; i++) {
+            s5l8702_mem_write(a + i * 4u, 4, 0xa0a00000u + i);
+            s5l8702_mem_write(cs + i * 4u, 4, 0xc0c00000u + i);
+            s5l8702_mem_write(b + i * 4u, 4, 0u);
+            s5l8702_mem_write(d + i * 4u, 4, 0u);
+        }
+        s5l8702_mem_write(item2 + 0x0u, 4, cs);
+        s5l8702_mem_write(item2 + 0x4u, 4, d);
+        s5l8702_mem_write(item2 + 0x8u, 4, 0u);
+        s5l8702_mem_write(item2 + 0xcu, 4, ctl);
+        s5l8702_mem_write(base + 0x00u, 4, a);
+        s5l8702_mem_write(base + 0x04u, 4, b);
+        s5l8702_mem_write(base + 0x08u, 4, item2);
+        s5l8702_mem_write(base + 0x0cu, 4, ctl);
+        s5l8702_mem_write(base + 0x10u, 4, 1u);
+        for (uint32_t i = 0; i < 4; i++) {
+            uint32_t v1 = 0, v2 = 0;
+            s5l8702_mem_read(b + i * 4u, 4, &v1);
+            s5l8702_mem_read(d + i * 4u, 4, &v2);
+            assert(v1 == 0xa0a00000u + i);
+            assert(v2 == 0xc0c00000u + i);
+        }
+        uint32_t cfg = 1u;
+        s5l8702_mem_read(base + 0x10u, 4, &cfg);
+        assert(!(cfg & 1u));
+    }
+
     /* 7. CE-ATA CLOCKDOWN, Identify (+0x78 ready bits, +0x54->+0x7c, +0x10 0x05u IRQ), SPI0, CLKCON, RNG */
     uint32_t ata_ctl = 0, pll_lock = 0;
     s5l8702_mem_read(0x38700000u, 4, &ata_ctl);
