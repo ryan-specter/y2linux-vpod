@@ -301,3 +301,18 @@ Audio on the rig goes to a file: during the quiz it held one quiet burst
 Vortex already played on this rig (Results table above). A static scan of the
 only downloaded game's executables (PAC-MAN, both builds) found no PLD words,
 which the interpreter would also stop on. Terminal only: rig, Y2 offline.
+
+## 07:45Z: Music on the QADD runner, and a playlist-advance gap
+
+Music > Songs lists the rig's three test tracks. Arpeggio Run plays: Now
+Playing advances to 0:37 of 0:39, "1 of 3" (`music-m5.png`), and the audio
+file holds a steady signal (RMS about 2427, about 650 zero crossings per
+second, measured over the last 2, 5, 10 and 15 s). Play after a stop restarts
+it with the same level (`music-m7.png`). Log: 0 faults.
+
+**Gap:** when the track ends, with no key pressed, the guest returns to the
+Songs list and the audio goes silent (`music-m8.png`, RMS 0). A Classic plays
+track 2 of 3 next. Next pressed 2 s before the end did the same. Not yet
+known: whether the runner reports the end of the track in a way the OS reads
+as "stopped", or whether this happens on the Y2 and on the previous runner.
+Next step: the same check on `runner-host.audiofix`, then on the Y2.
