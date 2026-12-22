@@ -1813,8 +1813,13 @@ void cpu_run(const struct arm_cpu *start, const struct vcpu *v) {
         g_n_interp += run.n;
         if (rc == INTERP_STOP && pv_emulate(&g_vcpu, &c, &g_bus)) continue;
         if (rc == INTERP_STOP) {
-            fprintf(stderr, "cpu: cannot interpret %08x at pc %08x (%s)\n",
-                    (unsigned)0, c.r[15], (c.cpsr & ARM_CPSR_T) ? "Thumb" : "no model");
+            /* Name the word that stopped the run: printing a constant here
+             * once read as "the code is zero" and sent a search the wrong way. */
+            uint32_t word = 0;
+            char text[12] = "unreadable";
+            if (mach_fetch(c.r[15], &word)) snprintf(text, sizeof text, "%08x", word);
+            fprintf(stderr, "cpu: cannot interpret %s at pc %08x (%s)\n",
+                    text, c.r[15], (c.cpsr & ARM_CPSR_T) ? "Thumb" : "no model");
             failed = 1;
             break;
         }

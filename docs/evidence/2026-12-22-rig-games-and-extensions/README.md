@@ -211,11 +211,32 @@ Both PAC-MAN executables (`Pacman_1_1_3215613.bin` 706,744 B and
 non-zero words at file offset `0x49384` (the larger one has ARM code there),
 so the window should not be empty at `0x18049384`.
 
-The rig is not the player: the Colima VM is aarch64 and the runner is a
-32-bit ARM build under qemu-arm user emulation, while the window is a second
-host mapping of guest DRAM (`MAP_FIXED_NOREPLACE` at the guest address) that
-the translator executes natively (`s5l8702.c` `mmu_section_ptr`). The Y2
-played PAC-MAN to score 30 on 12-18 with a native runner. So this is not a
-product claim yet. Next measurement: the same launch with `NOJIT=1` on the rig
-(no native execution of the window), and the same launch on the Y2 with the
-current runner when it is back.
+**Correction (06:50Z):** the "00000000" in that line is a constant the
+runner printed, not the fetched word, and the rig runner is a native aarch64
+build that interprets every instruction (`cpu: host interpreter`), not an ARM
+build under emulation as first written here. A word watch on the window
+(`VPOD_WORD_WATCH`, eight addresses) shows the game fully loaded: guest DRAM
+`0x0df00000` holds `eapp` and `0x0df49384` holds `e100805c`, the word
+`pacman_7422761.bin` has at that offset. `e100805c` is `QADD r8, r12, r0`,
+and the interpreter had no saturating add or subtract (`interp.c`
+`exec_misc` stopped on it). The Y2's translator runs it natively, which fits
+the game playing there on 12-18. The fix is the next commit.
+
+## 06:50Z: the interpreter gains QADD/QSUB/QDADD/QDSUB
+
+`interp.c` `exec_misc` now executes the ARMv5TE saturating add and subtract
+(sets the sticky Q flag, CPSR bit 27, on saturation; a pc operand stays a
+stop), and the stop message prints the fetched word instead of a constant.
+Rig runner built in the VM from this tree (`runner-host.qadd`, md5 prefix
+`197a5b3b`). Same disk, same launch: the section maps, there is no "cannot
+interpret" line, and the Loading screen draws its spinner
+(`pac-qadd-loading-spinner.png`; `pac-qadd-lines.txt` quotes both runs and
+the word watch that showed the window loaded). About 3.5 minutes later that
+run ended with `stop: hibernated (input asked for it)`, the runner's stop on
+SIGTERM or end of stdin, inside its 900 s limit, so gameplay was not reached.
+Its cause is not known yet.
+
+Not verified: gameplay; a unit test of the saturating forms (the S5L8702 host
+test cannot run on this Mac, so no new test case was added); Rockbox on the
+changed runner (the change adds instructions the interpreter refused before,
+so code that never stopped there is not affected); the Y2.

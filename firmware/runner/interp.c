@@ -656,6 +656,35 @@ static int exec_misc(struct ictx *x, struct vcpu *v, uint32_t insn) {
         c->r[15] = pc + 4;
         return INTERP_OK;
     }
+    /* QADD / QSUB / QDADD / QDSUB: the ARMv5TE saturating add and subtract,
+     * the last of the core's "E" set. Bits 22:21 pick the form (00 QADD,
+     * 01 QSUB, 10 QDADD, 11 QDSUB): Rd = Rm op Rn, where the D forms first
+     * double Rn with saturation. Any saturation sets the sticky Q flag (CPSR
+     * bit 27), which only MSR clears. A click-wheel game's code uses it
+     * (QADD r8, r12, r0 at 0x18049384); without it the run stops there.
+     * A pc operand is unpredictable in the architecture, so it stays a stop. */
+    if ((insn & 0x0f9000f0u) == 0x01000050u) {
+        unsigned op = (insn >> 21) & 3u, rn = (insn >> 16) & 0xf;
+        unsigned rd = (insn >> 12) & 0xf, rm = insn & 0xf;
+        int64_t a, b, r;
+        int sat = 0;
+
+        if (rd == 15 || rn == 15 || rm == 15) return INTERP_STOP;
+        a = (int32_t)c->r[rm];
+        b = (int32_t)c->r[rn];
+        if (op & 2u) {
+            b *= 2;
+            if (b > INT32_MAX) { b = INT32_MAX; sat = 1; }
+            else if (b < INT32_MIN) { b = INT32_MIN; sat = 1; }
+        }
+        r = (op & 1u) ? a - b : a + b;
+        if (r > INT32_MAX) { r = INT32_MAX; sat = 1; }
+        else if (r < INT32_MIN) { r = INT32_MIN; sat = 1; }
+        c->r[rd] = (uint32_t)(int32_t)r;
+        if (sat) c->cpsr |= ARM_CPSR_Q;
+        c->r[15] = pc + 4;
+        return INTERP_OK;
+    }
     if ((insn & 0x0fff0ff0u) == 0x016f0f10u) {              /* CLZ */
         uint32_t m = c->r[insn & 0xf];
         c->r[(insn >> 12) & 0xf] = m ? (uint32_t)__builtin_clz(m) : 32;
