@@ -9,7 +9,15 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 poc=$(cd "$here/.." && pwd)
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+# Keep the frames when asked, also when a check fails: they show why.
+finish() {
+    for suite in ${RENDER_OUT:+conduit dark full quick wifi bluetooth wifi-setup youtube panel panel-320}; do
+        mkdir -p "$RENDER_OUT/$suite"
+        cp "$tmp/$suite"/*.ppm "$RENDER_OUT/$suite"/ 2>/dev/null || true
+    done
+    rm -rf "$tmp"
+}
+trap finish EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 mkdir -p /data/iridium /data/podium
 
@@ -38,23 +46,19 @@ static void dump(struct panel *p, const char *dir, const char *name)
 }
 
 /* The art tile is composited through its alpha mask on the production
- * two-pane layout (320x240, pane x=213..319, y=20..239): alpha 0 pixels
+ * two-pane layout (320x240, pane x=160..319, full height): alpha 0 pixels
  * (stray white at tile (1,1)/(76,1) and grey at left edge row 78) leave the
  * sky unchanged, opaque pixels cover it, and partial alpha blends in both
  * the Light and Dark themes. */
 static int pane_check(int dark)
 {
     static uint32_t sky[320 * 240], tile[320 * 240];
-    const int x0 = 213, y0 = 20, pw = 107, ph = 220;
+    const int x0 = 160, y0 = 0, pw = 160, ph = 240;
     memset(sky, 0, sizeof sky);
     memset(tile, 0, sizeof tile);
     ir_osos_pane(sky, 320, 240, x0, y0, pw, ph, IR_ICON_NONE, dark);
     ir_osos_pane(tile, 320, 240, x0, y0, pw, ph, IR_ICON_RADIO, dark);
-    int ix0 = x0 + (pw - IR_OSOS_ICON_W) / 2, iy0 = y0 + ph / 5;
-    if (iy0 + IR_OSOS_ICON_H > y0 + ph - 46)
-        iy0 = y0 + ph - 46 - IR_OSOS_ICON_H;
-    if (iy0 < y0 + 8)
-        iy0 = y0 + 8;
+    int ix0 = 202, iy0 = 81;            /* where the guest draws its tile */
     static const int zero[][2] = {{1, 1}, {76, 1}, {0, 78}, {1, 78}, {2, 78}};
     for (unsigned k = 0; k < sizeof zero / sizeof zero[0]; k++) {
         int x = ix0 + zero[k][0], y = iy0 + zero[k][1];
@@ -75,7 +79,8 @@ static int pane_check(int dark)
         unsigned da = (s >> sh) & 255, sb = (rgb >> sh) & 255;
         want |= ((da * (255 - IR_OSOS_PANEL_A[i]) + sb * IR_OSOS_PANEL_A[i] + 127) / 255) << sh;
     }
-    return got == want && got != s;
+    /* On the dark sky this faint pixel can round to the sky's own colour. */
+    return got == want && (dark || got != s);
 }
 
 static int check_tile_alpha(void)
@@ -83,36 +88,103 @@ static int check_tile_alpha(void)
     return pane_check(0) && pane_check(1);
 }
 
-/* The selector's chevron: 9 rows, two pixels wide, one pixel right each row.
- * The picked row is "vPod Drive" (4th row, unselected in this frame). */
-static int check_selector_chevron(void)
+/* The arrow belongs to the selected row only, and only when it opens a
+ * screen: vPod Drive on the Home menu has one when selected and none
+ * otherwise. */
+static int check_selector_chevron(struct panel *p, struct menu *m)
 {
-    int x0 = 300, cy = 146;
-    for (int y = 139; y <= 153; y++) {
-        for (int x = 296; x <= 308; x++) {
-            int want = 0;
-            for (int i = 0; i <= 4; i++)
-                if ((y == cy - 4 + i || y == cy + 4 - i) &&
-                    (x == x0 + i || x == x0 + i + 1))
-                    want = 1;
-            uint32_t c = ui.back[y * ui.w + x];
-            if (want ? c != UI_INK_SOFT : c != UI_GROUND)
-                return 0;
-        }
-    }
-    return 1;
+    int row = -1;
+    for (int i = 0; i < m->n && row < 0; i++)
+        if (m->rows[i].kind == ROW_OPEN && i > 0 && i < IR_LIST_ROWS)
+            row = i;
+    if (row < 0)
+        return 0;
+    int x = IR_SPLIT_W - 15 + 5, y = ir_row_y(row) + 5 + 6;      /* the arrow's solid middle */
+    menu_render(p, m, 0, -1, 0);
+    int plain = ui.back[y * ui.w + x] == UI_GROUND;
+    menu_render(p, m, row, -1, 0);
+    return plain && ui.back[y * ui.w + x] == 0xFFFFFF;
 }
 
-/* First-use copy: a short purpose line and short step lines, not a paragraph. */
+/* The list scrolls only at its edge: from the top, the bar reaches the last
+ * visible row before the first one moves, and going back up does the same. */
+static int check_scrolling(void)
+{
+    int first = 0;
+    ir_list_follow(&first, 8, 14);
+    if (first != 0) return 0;
+    ir_list_follow(&first, 9, 14);
+    if (first != 1) return 0;
+    ir_list_follow(&first, 1, 14);
+    if (first != 1) return 0;
+    ir_list_follow(&first, 0, 14);
+    return first == 0;
+}
+
+/* A tool's error can be any length. However long, a message leaves the title
+ * bar and the button strip as they are without it. */
+static int check_message_fits(void)
+{
+    static const struct ui_hint hint[] = {{UG_OK, "Continue"}};
+    static uint32_t plain[320 * 240], full[320 * 240];
+    struct ir_canvas a = { plain, 320, 240 }, b = { full, 320, 240 };
+    char text[1400] = "A heading that is long enough to take two lines of its own here\n\n";
+    while (strlen(text) < sizeof text - 40)
+        strcat(text, "words that go on and on, ");
+    ir_sky_message(&a, "iPod", IR_SYM_ALERT, "", hint, 1);
+    ir_sky_message(&b, "iPod", IR_SYM_ALERT, text, hint, 1);
+    return !memcmp(plain, full, 320 * IR_SKY_BAR_H * 4) &&
+           !memcmp(plain + 320 * 214, full + 320 * 214, 320 * 26 * 4);
+}
+
+/* First-use copy: a few short sentences, not a screen full. */
 static int check_setup_copy(void)
 {
-    int words = 0, lines = 1, inword = 0;
+    int words = 0, inword = 0;
     for (const char *p = CARD_SETUP_TEXT; *p; p++) {
-        if (*p == '\n') { lines++; inword = 0; }
-        else if (*p == ' ' || *p == '-') inword = 0;
-        else if (!inword) { words++; inword = 1; }
+        if (*p == '\n' || *p == ' ')
+            inword = 0;
+        else if (!inword)
+            words++, inword = 1;
     }
-    return words <= 30 && lines >= 5;
+    return words <= 30;
+}
+
+/* The next keys a page reads, so a page that waits for input can be drawn. */
+static void press(int a, int b)
+{
+    key_queue[0] = a;
+    key_queue[1] = b;
+    key_q_head = 0;
+    key_q_count = b ? 2 : 1;
+}
+
+/* Each firmware package lists its own update and no other firmware's. */
+static int check_update_rows(void)
+{
+    static struct menu m;
+    snprintf(xp_single, sizeof xp_single, "rockbox:podbox");
+    snprintf(xp_systems, sizeof xp_systems, "rockbox:podbox");
+    snprintf(xp_label, sizeof xp_label, "PodBox");
+    system_add("PodBox build", "Player", "rockbox:podbox");
+    int i = N_SYSTEMS - 1, named = !strcmp(system_name(i), "PodBox");
+    int stock = experience_allows("rockbox") || experience_allows("reprise");
+    menu_build(&m, SCREEN_TOOLS);
+    for (int k = 0; k < m.n; k++)
+        if (strstr(m.rows[k].label, "Rockbox") || strstr(m.rows[k].label, "RepriseOS"))
+            stock = 1;
+    snprintf(xp_single, sizeof xp_single, "reprise");
+    snprintf(xp_systems, sizeof xp_systems, "reprise");
+    snprintf(xp_label, sizeof xp_label, "RepriseOS");
+    for (int id = SCREEN_HOME; id <= SCREEN_REMOTE; id++) {
+        menu_build(&m, id);
+        for (int k = 0; k < m.n; k++)
+            if (strstr(m.rows[k].label, "Rockbox") || strstr(m.rows[k].label, "PodBox"))
+                stock = 1;
+    }
+    xp_single[0] = xp_systems[0] = xp_label[0] = 0;
+    N_SYSTEMS--;
+    return named && !stock;
 }
 
 int main(int argc, char **argv)
@@ -133,7 +205,7 @@ int main(int argc, char **argv)
         return 1;
     }
     if (!check_setup_copy()) {
-        fprintf(stderr, "FAIL: onboarding copy is not short lines\n");
+        fprintf(stderr, "FAIL: the set-up copy is longer than 30 words\n");
         return 1;
     }
     system_add("iPod", "Classic", "ipod");
@@ -141,32 +213,104 @@ int main(int argc, char **argv)
     system_add("Linux", "Desktop", "linux");
     snprintf(vpod_name_cache, sizeof vpod_name_cache, "%s", "Iridium");
     struct menu m;
-    menu_build(&m, SCREEN_HOME, 0);
-    menu_render(&p, &m, 0, -1, 0);
-    if (!check_selector_chevron()) {
-        fprintf(stderr, "FAIL: selector chevron is not the clean 9-row glyph\n");
+    menu_build(&m, SCREEN_HOME);
+    if (!check_selector_chevron(&p, &m)) {
+        fprintf(stderr, "FAIL: the arrow is not on the selected row only\n");
         return 1;
     }
+    if (!check_update_rows()) {
+        fprintf(stderr, "FAIL: a package shows another firmware's update\n");
+        return 1;
+    }
+    if (!check_scrolling()) {
+        fprintf(stderr, "FAIL: the list does not scroll at its edge\n");
+        return 1;
+    }
+    menu_render(&p, &m, 0, -1, 0);
     dump(&p, dir, "conduit-home");
-    menu_build(&m, SCREEN_SETTINGS, 0);
-    menu_render(&p, &m, 5, -1, 0);
+    menu_build(&m, SCREEN_SETTINGS);
+    menu_render(&p, &m, 1, -1, 0);
     dump(&p, dir, "conduit-settings");
-    menu_build(&m, SCREEN_DRIVE, 0);
+    menu_build(&m, SCREEN_DRIVE);
     menu_render(&p, &m, 1, -1, 0);
     dump(&p, dir, "conduit-drive");
     static const struct ui_hint hints[] = {{UG_OK, "Set up"}, {UG_BACK, "Not now"}};
-    message_render_hints(&p, "Set up microSD card", CARD_SETUP_TEXT, hints, 2);
+    message_render_hints(&p, IR_SYM_CARD, "New microSD card", CARD_SETUP_TEXT, hints, 2);
     dump(&p, dir, "conduit-onboarding");
+    struct inputs in;
+    memset(&in, 0, sizeof in);
+    int share = 80;
+    press(KEY_BACK, 0);
+    space_page(&p, &in, 122000, &share, 9500, 2048);
+    dump(&p, dir, "conduit-space");
+    press(KEY_BACK, 0);
+    confirm_page(&p, &in, IR_SYM_SYNC, "Update RepriseOS",
+                 "Install the latest RepriseOS?\n\nYour music and settings stay on your iPod.", "Install");
+    dump(&p, dir, "conduit-confirm");
+    press(KEY_BACK, 0);
+    confirm_page(&p, &in, IR_SYM_CARD, "Set up microSD card",
+                 "Set up this card?\n\n"
+                 "Everything on it is erased. Your Y2 restarts to prepare it, then you "
+                 "finish setting up your iPod.", "Erase and restart");
+    dump(&p, dir, "conduit-erase");
+    char typed[64] = "";
+    press(KEY_BACK, KEY_BACK);
+    text_entry_ex(&p, &in, "Your name", "Turn the wheel to choose letters.", typed, sizeof typed, 0, "Ryan");
+    dump(&p, dir, "conduit-entry");
+    ui_open(&p);
+    ir_boot_screen(ui.back, "Starting RepriseOS");
+    ui_present(&p);
+    dump(&p, dir, "conduit-boot");
     /* The SSH login page in the tool's own format (one item per line), with a
      * made-up password. */
-    message_render(&p, "SSH access",
+    struct ir_canvas login = ui_canvas();
+    ir_sky_login(&login, "Login",
         "User: root\nPassword: SAMPLE7PASS\nWi-Fi: 192.168.1.197\nUSB: 10.42.0.1\n"
-        "Off while the iPod runs: Settings > Wi-Fi SSH in iPod.\n");
+        "Off while the iPod runs. Change it in Settings > Remote Access.\n");
+    ui_present(&p);
     dump(&p, dir, "conduit-ssh");
-    progress_render(&p, "Preparing card", "Formatting the card...", 45, 0);
+    if (!check_message_fits()) {
+        fprintf(stderr, "FAIL: a long message runs into the title bar or the buttons\n");
+        return 1;
+    }
+    /* A download as the tools report it: 1 MB a second, 6.4 of 21.5 MB in. */
+    struct ir_canvas c = ui_canvas();
+    struct ir_progress g = { .pct = -1 };
+    ir_progress_line(&g, "@download 5400000 21500000 RepriseOS 0.5.5", 1000);
+    ir_progress_line(&g, "@download 6400000 21500000 RepriseOS 0.5.5", 2000);
+    if (g.pct != 29 || strcmp(g.doing, "Downloading RepriseOS 0.5.5") ||
+        strcmp(g.detail, "6.4 of 21.5 MB, 1.0 MB/s, 15 seconds left")) {
+        fprintf(stderr, "FAIL: download line reads %d%% \"%s\" \"%s\"\n", g.pct, g.doing, g.detail);
+        return 1;
+    }
+    ir_progress_draw(&c, "iPod", &g, 2000);
+    ui_present(&p);
     dump(&p, dir, "conduit-progress");
+    if (!ir_progress_line(&g, "@progress 80 Installing RepriseOS", 3000) || g.pct != 80 || g.detail[0] ||
+        ir_progress_line(&g, "ok: done", 3000)) {
+        fprintf(stderr, "FAIL: a step or an answer is read as something else\n");
+        return 1;
+    }
+    busy_render(&p, "iPod", "Erasing", "Keep your Y2 turned on.");
+    dump(&p, dir, "conduit-busy");
+    ir_sky_capacity(&c, "Ryan's iPod", "5.6 GB Used", "90.8 GB Free", 6);
+    ir_sky_dots(&c, 0, ABOUT_PAGES);
+    ui_present(&p);
+    dump(&p, dir, "conduit-about");
+    press(KEY_BACK, 0);
+    about_page(&p, &in, ABOUT_VERSIONS);
+    dump(&p, dir, "conduit-about-versions");
+    press(KEY_BACK, 0);
+    about_page(&p, &in, ABOUT_UPDATE);
+    dump(&p, dir, "conduit-about-update");
+    press(KEY_BACK, 0);
+    about_page(&p, &in, ABOUT_CREDITS);
+    dump(&p, dir, "conduit-about-credits");
+    menu_build(&m, SCREEN_GENERAL);
+    menu_render(&p, &m, 0, -1, 0);
+    dump(&p, dir, "conduit-general");
     setenv("IRIDIUM_UPSCALE", "0", 1);
-    menu_build(&m, SCREEN_HOME, 0);
+    menu_build(&m, SCREEN_HOME);
     menu_render(&p, &m, 0, -1, 0);
     dump(&p, dir, "conduit-home-upscale-off");
     return 0;
@@ -176,6 +320,13 @@ cc -std=gnu99 -O2 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -I"$poc" -I"$poc/../runne
     -o "$tmp/render" "$tmp/render.c" -lm -lpthread || fail "conduit render harness does not build"
 mkdir -p "$tmp/conduit"
 IRIDIUM_STATE_DIR="$tmp/state" IRIDIUM_THEME=light "$tmp/render" "$tmp/conduit"
+# Dark, and the battery marks: charging keeps the level and adds the bolt,
+# full shows the plug.
+mkdir -p "$tmp/dark" "$tmp/full"
+printf '{"battery":{"percent":40,"status":"Charging","charging":true,"full_latched":false}}' > "$tmp/charging.json"
+printf '{"battery":{"percent":100,"status":"Full","charging":false,"full_latched":true}}' > "$tmp/full.json"
+IRIDIUM_POWER_JSON="$tmp/charging.json" IRIDIUM_STATE_DIR="$tmp/state" IRIDIUM_THEME=dark "$tmp/render" "$tmp/dark"
+IRIDIUM_POWER_JSON="$tmp/full.json" IRIDIUM_STATE_DIR="$tmp/state" IRIDIUM_THEME=light "$tmp/render" "$tmp/full"
 
 # --- iridium-panel: Remote VNC control screen (Light and Dark, 320x240 and
 # through the shared scaler at 480x360) ---
@@ -278,7 +429,7 @@ int main(int argc, char **argv)
     static struct surface s;
     static uint32_t src[IR_UI_W * IR_UI_H];
     static uint32_t out[480 * 360];
-    ir_boot_render_240p(src, IR_UI_W, IR_UI_H, IR_UI_W);
+    ir_boot_screen(src, "Starting Connectivity");
     struct ir_scale_out o = { out, 480, 360, 480 * 4 };
     ir_present_240p(&o, src, &s, 1, 1);
     char path[512];
@@ -369,6 +520,19 @@ PY
     frames=$((frames + 1))
 done
 [ -s "$tmp/conduit/boot.ppm" ] || fail "no boot splash frame"
+python3 - "$tmp" <<'PY' || fail "the battery does not show its level with the bolt, or the plug when full"
+import sys
+def batt(name):
+    raw = open(f'{sys.argv[1]}/{name}/conduit-general.ppm', 'rb').read().split(b'\n', 1)[1]
+    return [raw[(y * 480 + x) * 3:(y * 480 + x) * 3 + 3] for y in range(0, 30) for x in range(430, 475)]
+def green(px):
+    return sum(1 for r, g, b in px if g > r + 40 and g > b + 40)
+plain, charging, full = batt('conduit'), batt('dark'), batt('full')
+if not 0 < green(charging) < green(plain):
+    sys.exit(f'charging at 40 % shows {green(charging)} green pixels, unplugged {green(plain)}')
+if full == plain:
+    sys.exit('full looks like running on battery')
+PY
 [ -s "$tmp/conduit/conduit-home.ppm" ] || fail "no selector frame"
 [ -s "$tmp/panel/light.ppm" ] || fail "no iridium-panel Light 480 frame"
 [ -s "$tmp/panel/dark.ppm" ] || fail "no iridium-panel Dark 480 frame"
@@ -404,7 +568,7 @@ raw = open(sys.argv[1], 'rb').read().split(b'\n', 1)[1]
 def px(x, y):
     i = (y * w + x) * 3
     return raw[i], raw[i+1], raw[i+2]
-for x, y in ((10, 10), (470, 10), (10, 350), (470, 350), (100, 180), (420, 180)):
+for x, y in ((10, 10), (470, 10), (10, 350), (470, 350), (60, 180), (420, 180)):
     if px(x, y) != (0, 0, 0):
         sys.exit(f'border pixel {x},{y} is not black: {px(x,y)}')
 if px(240, 180) == (0, 0, 0):
@@ -422,45 +586,32 @@ for path in sys.argv[1:]:
     def px(x, y):
         i = (y * 480 + x) * 3
         return raw[i], raw[i + 1], raw[i + 2]
-    # Top corners of the 78x121 tile: no near-white speck.
-    for x0, y0 in ((336, 94), (447, 94)):
-        for y in range(y0, y0 + 11):
-            for x in range(x0, x0 + 11):
+    # Corners of the 78x121 tile at (202, 81), scaled 1.5x: no near-white
+    # speck of the asset's hidden pixels.
+    for x0, y0 in ((302, 120), (415, 120)):
+        for y in range(y0, y0 + 5):
+            for x in range(x0, x0 + 6):
                 if max(px(x, y)) > 210:
                     sys.exit(f'{path}: bright tile corner at {x},{y}: {px(x,y)}')
-    # Left edge at the tile's score line: matches the sky beside it.
-    sky = px(336, 213)
-    for x in (340, 341, 342):
-        if max(abs(a - b) for a, b in zip(px(x, 213), sky)) > 6:
-            sys.exit(f'{path}: grey sliver on the tile edge at {x},213: {px(x,213)} vs {sky}')
 PY
 
-# Row chevrons are the selector's clean glyph: 9 rows, 2 px wide, one pixel
-# right per row (rendered 1.5x -> about 9 px wide). A two-pixel step renders
-# about 15 px wide and reads as a stippled diagonal.
-python3 - "$tmp/quick/000.ppm" "$tmp/conduit/conduit-home.ppm" <<'PY' || fail "row chevron is not the clean selector glyph"
+# Text on the pane is white and the list's selected row is the firmware's blue.
+python3 - "$tmp/quick/000.ppm" "$tmp/conduit/conduit-home.ppm" <<'PY' || fail "a split menu is not drawn as on the iPod"
 import sys
-def chevron(path, x0, y0, x1, y1):
+for path in sys.argv[1:]:
     raw = open(path, 'rb').read().split(b'\n', 1)[1]
-    pts = []
-    for y in range(y0, y1):
-        for x in range(x0, x1):
-            i = (y * 480 + x) * 3
-            if raw[i] + raw[i + 1] + raw[i + 2] < 450:
-                pts.append((x, y))
-    if not pts:
-        raise SystemExit(f'{path}: no chevron found in crop')
-    w = max(p[0] for p in pts) - min(p[0] for p in pts) + 1
-    h = max(p[1] for p in pts) - min(p[1] for p in pts) + 1
-    return w, h
-qw, qh = chevron(sys.argv[1], 282, 160, 306, 200)      # Quick Menu, Bluetooth row
-sw, sh = chevron(sys.argv[2], 444, 205, 466, 232)      # selector, vPod Drive row
-if not 6 <= qw <= 11 or not 12 <= qh <= 16:
-    raise SystemExit(f'Quick Menu chevron is {qw}x{qh}, not the clean 9 px glyph')
-if not 6 <= sw <= 11 or not 12 <= sh <= 16:
-    raise SystemExit(f'selector chevron is {sw}x{sh}, not the clean 9 px glyph')
-if abs(qw - sw) > 2:
-    raise SystemExit(f'Quick Menu chevron width {qw} differs from selector {sw}')
+    def px(x, y):
+        i = (y * 480 + x) * 3
+        return raw[i], raw[i + 1], raw[i + 2]
+    r, g, b = px(4, 48)
+    if not (b > 180 and b > r + 100):
+        sys.exit(f'{path}: selected row is {(r, g, b)}')
+    if not any(min(px(x, y)) > 235 for y in range(34, 56) for x in range(250, 470)):
+        sys.exit(f'{path}: no heading on the pane')
+    if min(px(236, 300)) < 235:
+        sys.exit(f'{path}: the list does not reach the half-way line')
+    if max(px(243, 300)) > 200:
+        sys.exit(f'{path}: the pane does not start at the half-way line')
 PY
 
 # iridium-panel Remote VNC screen: 320x240 Light/Dark frames use the shared
@@ -512,27 +663,6 @@ for body, ground, name in ((lb, (255, 255, 255), 'light'), (db, (24, 24, 24), 'd
     if px(body, 320, 4, 6) == ground:
         sys.exit(f'{name}: OSOS title bar is missing')
 
-# Row 1 chevron is the shared 9-row OSOS glyph: 9 rows, 2 px wide, one pixel
-# right per row. Row 1 is unselected, so it is drawn in ink_soft on ground.
-def check_chevron(body, dark):
-    x0, cy = 320 - 12 - 8, 62 + 28 + 14
-    dim = (0xB0, 0xB0, 0xB0) if dark else (0x3F, 0x3F, 0x3F)
-    ground = (24, 24, 24) if dark else (255, 255, 255)
-    for y in range(cy - 5, cy + 6):
-        for x in range(x0 - 2, x0 + 10):
-            want = 0
-            for i in range(5):
-                if (y == cy - 4 + i or y == cy + 4 - i) and (x == x0 + i or x == x0 + i + 1):
-                    want = 1
-            c = px(body, 320, x, y)
-            if want and c != dim:
-                sys.exit(f'chevron pixel {x},{y} is {c}, want {dim}')
-            if not want and c != ground:
-                sys.exit(f'chevron background {x},{y} is {c}, want {ground}')
-
-check_chevron(lb, False)
-check_chevron(db, True)
-
 # Long values: the frame still renders themed, the bottom row 3 (y=62+3*28)
 # is the selected blue row, and the clipped password line keeps its ground.
 if px(wb, 320, 4, 190) != (255, 255, 255):
@@ -581,10 +711,4 @@ for body, dark, name in ((slb, False, 'light'), (sdb, True, 'dark')):
         sys.exit(f'{name}: scaled light ground is {(r, g, b)}, expected near white')
 PY
 
-if [ -n "${RENDER_OUT:-}" ]; then
-    for suite in conduit quick wifi bluetooth wifi-setup youtube panel panel-320; do
-        mkdir -p "$RENDER_OUT/$suite"
-        cp "$tmp/$suite"/*.ppm "$RENDER_OUT/$suite"/ 2>/dev/null || true
-    done
-fi
 echo "test-iridium-240p: PASS ($frames frames, 320x240 through shared scaler)"

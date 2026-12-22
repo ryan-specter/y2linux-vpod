@@ -62,12 +62,12 @@ int main(int argc, char **argv)
     struct menu m;
     setenv("IRIDIUM_THEME", "light", 1);
     iridium_theme_invalidate();
-    menu_build(&m, SCREEN_HOME, 0);
+    menu_build(&m, SCREEN_HOME);
     menu_render(&p, &m, 0, -1, 0);
     dump320(dir, "light");
     setenv("IRIDIUM_THEME", "dark", 1);
     iridium_theme_invalidate();
-    menu_build(&m, SCREEN_HOME, 0);
+    menu_build(&m, SCREEN_HOME);
     menu_render(&p, &m, 1, -1, 0);
     dump320(dir, "dark");
     /* Fine-detail frame: 1-pixel strokes, checker strips, a diagonal and small

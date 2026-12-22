@@ -24,6 +24,12 @@ enum ir_osos_icon {
     IR_ICON_WIFI,
     IR_ICON_BT,
     IR_ICON_RADIO,
+    IR_ICON_IPOD,
+    IR_ICON_SPEAKER,
+    IR_ICON_MENU,
+    IR_ICON_RESET,
+    IR_ICON_EXTENSIONS,
+    IR_ICON_INFO,
     IR_ICON_YTM,
 };
 
@@ -72,13 +78,18 @@ static __attribute__((unused)) void ir_osos_titlebar(uint32_t *px, int w, int ba
     }
 }
 
-/* Battery percent and charging flag from the platform power service. */
-static __attribute__((unused)) void ir_osos_battery_state(int *pct, int *charging)
+/* What the battery gauge shows over its level. */
+enum ir_battery_mark { IR_BATT_NONE, IR_BATT_BOLT, IR_BATT_PLUG };
+
+/* Battery percent (-1 when unknown) and mark from the platform power service:
+ * the bolt while it charges, the plug once it is full or rests on the cable. */
+static __attribute__((unused)) void ir_osos_battery_state(int *pct, int *mark)
 {
     char text[4096];
+    const char *path = getenv("IRIDIUM_POWER_JSON");
     *pct = -1;
-    *charging = 0;
-    FILE *f = fopen("/run/y2/power.json", "r");
+    *mark = IR_BATT_NONE;
+    FILE *f = fopen(path && *path ? path : "/run/y2/power.json", "r");
     if (!f)
         return;
     size_t n = fread(text, 1, sizeof(text) - 1, f);
@@ -89,64 +100,55 @@ static __attribute__((unused)) void ir_osos_battery_state(int *pct, int *chargin
     if (!p)
         return;
     *pct = atoi(p + strlen("\"percent\":"));
-    *charging = strstr(b, "\"charging\":true") != NULL;
+    if (strstr(b, "\"full_latched\":true") || strstr(b, "\"status\":\"Full\"") ||
+        strstr(b, "\"status\":\"Not charging\""))
+        *mark = IR_BATT_PLUG;
+    else if (strstr(b, "\"charging\":true") || strstr(b, "\"status\":\"Charging\""))
+        *mark = IR_BATT_BOLT;
 }
 
-/* Draw the real OSOS battery gauge at the right of the title bar. The sprite
- * follows the platform percentage (0..22 levels) and charging state. */
-static __attribute__((unused)) void ir_osos_battery(uint32_t *px, int w, int bar_h, int right,
-                                                    int dark, int pct, int charging)
+/* Draw one 26x13 gauge layer at (x0, y0). */
+static __attribute__((unused)) void ir_osos_battery_layer(uint32_t *px, int w, int h, int x0, int y0,
+                                                          const uint16_t *art, const uint8_t *alpha,
+                                                          int dark)
 {
-    const uint16_t *tp;
-    const uint8_t *ta;
-    if (charging) {
-        tp = IR_OSOS_BATT_CHARGE;
-        ta = IR_OSOS_BATT_CHARGE_A;
-    } else {
-        int lvl = pct < 0 ? 18 : pct * (IR_OSOS_BATT_LEVELS_N - 1) / 100;
-        if (lvl < 0)
-            lvl = 0;
-        if (lvl >= IR_OSOS_BATT_LEVELS_N)
-            lvl = IR_OSOS_BATT_LEVELS_N - 1;
-        tp = IR_OSOS_BATT_LEVELS + (size_t)lvl * IR_OSOS_BATT_W * IR_OSOS_BATT_H;
-        ta = IR_OSOS_BATT_LEVELS_A + (size_t)lvl * IR_OSOS_BATT_W * IR_OSOS_BATT_H;
-    }
-    int dw, dh;
-    if (bar_h <= 24) {              /* 240p: real 26x13 OSOS battery */
-        dw = IR_OSOS_BATT_W;
-        dh = IR_OSOS_BATT_H;
-    } else {                        /* legacy 480x360 splash sizing */
-        dw = IR_OSOS_BATT_W * bar_h * 3 / (IR_OSOS_BATT_H * 4);
-        dh = bar_h * 3 / 4;
-    }
-    if (dw < 8)
-        dw = 8;
-    if (dh < 4)
-        dh = 4;
-    int x0 = right - dw, y0 = (bar_h - dh) / 2;
-    for (int y = 0; y < dh; y++) {
-        int sy = y * IR_OSOS_BATT_H / dh;
-        for (int x = 0; x < dw; x++) {
-            int sx = x * IR_OSOS_BATT_W / dw;
-            int i = sy * IR_OSOS_BATT_W + sx;
-            uint32_t rgb = ir_osos_rgb565(tp[i]);
-            if (dark) {
-                unsigned r = (rgb >> 16) & 0xff, g = (rgb >> 8) & 0xff, b = rgb & 0xff;
-                rgb = (((r + 40 > 255 ? 255 : r + 40) * 80 / 100) << 16) |
-                      (((g + 40 > 255 ? 255 : g + 40) * 80 / 100) << 8) |
-                      ((b + 40 > 255 ? 255 : b + 40) * 80 / 100);
-            }
-            ir_osos_blend(px, w, bar_h, x0 + x, y0 + y, rgb, ta[i]);
+    for (int i = 0; i < IR_OSOS_BATT_W * IR_OSOS_BATT_H; i++) {
+        uint32_t rgb = ir_osos_rgb565(art[i]);
+        if (dark) {
+            unsigned r = (rgb >> 16) & 0xff, g = (rgb >> 8) & 0xff, b = rgb & 0xff;
+            rgb = (((r + 40 > 255 ? 255 : r + 40) * 80 / 100) << 16) |
+                  (((g + 40 > 255 ? 255 : g + 40) * 80 / 100) << 8) |
+                  ((b + 40 > 255 ? 255 : b + 40) * 80 / 100);
         }
+        ir_osos_blend(px, w, h, x0 + i % IR_OSOS_BATT_W, y0 + i / IR_OSOS_BATT_W, rgb, alpha[i]);
     }
+}
+
+/* Draw the OSOS battery gauge ending at x right of a title bar bar_h high:
+ * the level (0..22) and over it, as the guest does, the bolt or the plug. */
+static __attribute__((unused)) void ir_osos_battery(uint32_t *px, int w, int bar_h, int right,
+                                                    int dark, int pct, int mark)
+{
+    int lvl = mark == IR_BATT_PLUG && pct >= 95 ? IR_OSOS_BATT_LEVELS_N - 1
+            : pct < 0 ? 18 : pct * (IR_OSOS_BATT_LEVELS_N - 1) / 100;
+    if (lvl >= IR_OSOS_BATT_LEVELS_N)
+        lvl = IR_OSOS_BATT_LEVELS_N - 1;
+    int x0 = right - IR_OSOS_BATT_W, y0 = (bar_h - IR_OSOS_BATT_H) / 2;
+    size_t at = (size_t)lvl * IR_OSOS_BATT_W * IR_OSOS_BATT_H;
+    ir_osos_battery_layer(px, w, bar_h, x0, y0, IR_OSOS_BATT_LEVELS + at, IR_OSOS_BATT_LEVELS_A + at, dark);
+    if (mark == IR_BATT_BOLT)
+        ir_osos_battery_layer(px, w, bar_h, x0, y0, IR_OSOS_BATT_CHARGE, IR_OSOS_BATT_CHARGE_A, 0);
+    else if (mark == IR_BATT_PLUG)
+        ir_osos_battery_layer(px, w, bar_h, x0, y0, IR_OSOS_BATT_PLUG, IR_OSOS_BATT_PLUG_A, 0);
 }
 
 /* RepriseOS right pane: the OSOS sky gradient with a real settings icon tile
  * and its coverage mask. The tile is composited through its own alpha mask so
  * its rounded corners and faded reflection blend into the sky instead of
  * showing the asset's unused RGB (stray white specks and a grey edge pixel).
- * Draws only the backdrop and icon; the caller puts its heading and subtitle
- * below the icon. */
+ * The list beside the pane casts the guest's own shadow on its left edge.
+ * Draws only the backdrop and icon; ir_pane() in iridium-list.h adds the
+ * heading and the caption. */
 static __attribute__((unused)) void ir_osos_pane(uint32_t *px, int w, int h, int x0, int y0, int pw, int ph,
                          int icon, int dark)
 {
@@ -186,18 +188,19 @@ static __attribute__((unused)) void ir_osos_pane(uint32_t *px, int w, int h, int
                     v = v * 26 / 100;
                 o |= v << sh;
             }
+            if (x < IR_OSOS_SHADOW_W) {
+                unsigned keep = 255u - IR_OSOS_SHADOW[x];
+                o = ((o >> 16 & 255) * keep / 255) << 16 | ((o >> 8 & 255) * keep / 255) << 8 |
+                    (o & 255) * keep / 255;
+            }
             ir_osos_put(px, w, h, x0 + x, y0 + y, o);
         }
     }
     if (icon == IR_ICON_NONE)
         return;
-    /* 240p icon: 52x81 in a 107 wide pane -> 78x121 in the 160 wide pane. */
+    /* The guest draws its 78x121 tile at (202, 81), inside a 160x240 pane. */
     int dw = IR_OSOS_ICON_W, dh = IR_OSOS_ICON_H;
-    int ix0 = x0 + (pw - dw) / 2, iy0 = y0 + ph / 5;
-    if (iy0 + dh > y0 + ph - 46)
-        iy0 = y0 + ph - 46 - dh;
-    if (iy0 < y0 + 8)
-        iy0 = y0 + 8;
+    int ix0 = x0 + (pw - dw) / 2 + 1, iy0 = y0 + ph / 3 + 1;
     for (int y = 0; y < dh; y++) {
         for (int x = 0; x < dw; x++) {
             int i = y * IR_OSOS_ICON_W + x;
@@ -210,7 +213,7 @@ static __attribute__((unused)) void ir_osos_pane(uint32_t *px, int w, int h, int
         }
     }
     if (icon == IR_ICON_YTM) {
-        int ox = ix0 + (dw - IR_OSOS_YTM_W) / 2, oy = iy0 + (dh - IR_OSOS_YTM_H) / 2;
+        int ox = ix0 + (dw - IR_OSOS_YTM_W) / 2, oy = iy0 + (dw - IR_OSOS_YTM_H) / 2;   /* the tile face is square */
         for (int y = 0; y < IR_OSOS_YTM_H; y++)
             for (int x = 0; x < IR_OSOS_YTM_W; x++) {
                 unsigned a = IR_OSOS_YTM[y * IR_OSOS_YTM_W + x];
@@ -222,8 +225,9 @@ static __attribute__((unused)) void ir_osos_pane(uint32_t *px, int w, int h, int
             }
         return;
     }
-    const uint8_t *mask = icon == IR_ICON_WIFI ? IR_OSOS_WIFI :
-                          icon == IR_ICON_BT ? IR_OSOS_BT : IR_OSOS_RADIO;
+    if (icon > IR_OSOS_GLYPHS)
+        return;
+    const uint8_t *mask = IR_OSOS_GLYPH[icon - 1];
     for (int y = 0; y < dh; y++)
         for (int x = 0; x < dw; x++)
             ir_osos_blend(px, w, h, ix0 + x, iy0 + y, 0xF4F7FA, mask[y * IR_OSOS_ICON_W + x]);
@@ -321,59 +325,33 @@ static __attribute__((unused)) int ir_osos_pill_in(int c, int r, int w, int h)
     return 1;
 }
 
-/* iPod Classic row chevron at 240p: a clean 9 px tall chevron pointing right,
- * two pixels wide per row and one pixel further right each row (the selector's
- * glyph). A two-pixel step leaves a stippled diagonal at this size. */
-static __attribute__((unused)) void ir_osos_chevron(uint32_t *px, int w, int h, int x, int cy,
+/* The arrow of a selected row that opens another screen: the guest's own
+ * 9x13 glyph as coverage (0-255), read from its selected row. */
+#define IR_CHEVRON_W 9
+#define IR_CHEVRON_H 13
+static const uint8_t IR_CHEVRON[IR_CHEVRON_W * IR_CHEVRON_H] = {
+     16, 197,   8,   0,   0,   0,   0,   0,   0,
+    255, 255, 222,   8,   0,   0,   0,   0,   0,
+    246, 255, 255, 230,   8,   0,   0,   0,   0,
+     16, 255, 255, 255, 238,   8,   0,   0,   0,
+      0,  16, 255, 255, 255, 238,   8,   0,   0,
+      0,   0,  16, 246, 255, 255, 238,  16,   0,
+      0,   0,   0,  57, 255, 255, 255, 222,   0,
+      0,   0,  16, 230, 255, 255, 246,  16,   0,
+      0,  16, 230, 255, 255, 255,  32,   0,   0,
+      8, 246, 255, 255, 255,  41,   0,   0,   0,
+    246, 255, 255, 255,  49,   0,   0,   0,   0,
+    189, 255, 255,  65,   0,   0,   0,   0,   0,
+      0, 156,  74,   0,   0,   0,   0,   0,   0,
+};
+
+/* Draw the arrow with its top-left at (x, y). */
+static __attribute__((unused)) void ir_osos_chevron(uint32_t *px, int w, int h, int x, int y,
                                                      uint32_t rgb)
 {
-    for (int i = 0; i <= 4; i++) {
-        ir_osos_put(px, w, h, x + i, cy - 4 + i, rgb);
-        ir_osos_put(px, w, h, x + i + 1, cy - 4 + i, rgb);
-        ir_osos_put(px, w, h, x + i, cy + 4 - i, rgb);
-        ir_osos_put(px, w, h, x + i + 1, cy + 4 - i, rgb);
-    }
-}
-
-/* OSOS-style glossy toggle switch at 240p: grey bevel pill (or blue when on)
- * with a dark outline so it stays visible on the blue selection row, and a
- * white knob on the right when on. */
-static __attribute__((unused)) void ir_osos_toggle(uint32_t *px, int w, int h, int x, int y,
-                                                    int on, int dark)
-{
-    const int tw = 30, th = 16;
-    unsigned outline = on ? 0x004C99u : (dark ? 0x171717u : 0x6D747Cu);
-    unsigned top = dark ? 0x4A4A4Au : 0xB8BDC4u;
-    unsigned bot = dark ? 0x262626u : 0x8C9199u;
-    if (on) {
-        top = dark ? 0x35B5F5u : 0x18ABF2u;
-        bot = dark ? 0x0060D0u : 0x0064DCu;
-    }
-    for (int r = 0; r < th; r++)
-        for (int c = 0; c < tw; c++)
-            if (ir_osos_pill_in(c, r, tw, th))
-                ir_osos_put(px, w, h, x + c, y + r, outline);
-    for (int r = 1; r < th - 1; r++) {
-        uint32_t fill = 0;
-        for (int sh = 0; sh <= 16; sh += 8) {
-            unsigned a = (top >> sh) & 255u, b = (bot >> sh) & 255u;
-            fill |= (((a * (th - 2 - r) + b * (r - 1) + (th - 3) / 2) / (th - 3)) << sh);
-        }
-        for (int c = 1; c < tw - 1; c++)
-            if (ir_osos_pill_in(c - 1, r - 1, tw - 2, th - 2))
-                ir_osos_put(px, w, h, x + c, y + r, fill);
-    }
-    int kx = (on ? tw - 14 : 1) + 1;
-    for (int r = 0; r < 12; r++)
-        for (int c = 0; c < 12; c++) {
-            int dx = c * 2 - 11, dy = r * 2 - 11;
-            int d = dx * dx + dy * dy;
-            if (d <= 120) {
-                uint32_t k = d >= 88 ? (dark ? 0x8C929Au : 0x9AA1AAu)
-                                     : (r < 5 ? 0xFFFFFFu : 0xE7EBEFu);
-                ir_osos_put(px, w, h, x + kx + c, y + 2 + r, k);
-            }
-        }
+    for (int r = 0; r < IR_CHEVRON_H; r++)
+        for (int c = 0; c < IR_CHEVRON_W; c++)
+            ir_osos_blend(px, w, h, x + c, y + r, rgb, IR_CHEVRON[r * IR_CHEVRON_W + c]);
 }
 
 #endif

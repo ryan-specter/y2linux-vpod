@@ -443,10 +443,10 @@ static void panel_frame(struct panel *p, const char *title)
     ui_fill(p, 0, 0, IR_UI_W, IR_UI_H, C_BACK);
     ir_osos_titlebar(p->back, IR_UI_W, TITLE_H, iridium_theme_is_dark());
     ui_text(p, &UI_TITLE, MARGIN, 14, title, C_BAR_INK, IR_UI_W - 2 * MARGIN - 60);
-    int pct, charging;
-    ir_osos_battery_state(&pct, &charging);
+    int pct, mark;
+    ir_osos_battery_state(&pct, &mark);
     ir_osos_battery(p->back, IR_UI_W, TITLE_H, IR_UI_W - MARGIN,
-                    iridium_theme_is_dark(), pct, charging);
+                    iridium_theme_is_dark(), pct, mark);
 }
 
 /* One info line: the left label keeps its space and the value is right-aligned
@@ -506,9 +506,9 @@ static void render_watch_frame(struct panel *p, const struct vnc_info *vi,
         if (on)
             ui_vgrad(p, 0, y, IR_UI_W, ROW_H, C_SEL_TOP, C_SEL_BOT);
         int right = IR_UI_W - MARGIN;
-        if (PANEL_ROWS[i].chevron) {
-            ir_osos_chevron(p->back, IR_UI_W, IR_UI_H, right - 8, y + ROW_H / 2,
-                            on ? C_ONSEL : C_DIM);
+        if (PANEL_ROWS[i].chevron && on) {      /* the selected row only, as on the iPod */
+            ir_osos_chevron(p->back, IR_UI_W, IR_UI_H, right - 9, y + (ROW_H - IR_CHEVRON_H) / 2,
+                            C_ONSEL);
             right -= 20;
         }
         int vw = ui_text_width(&UI_SMALL, PANEL_ROWS[i].value);

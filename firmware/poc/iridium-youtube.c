@@ -44,6 +44,9 @@
 #include "iridium-overlay.h"
 #include "iridium-volume.h"
 #include "podium-ui-font.h"
+#include "iridium-list.h"
+#include "iridium-sky.h"
+#include "iridium-entry.h"
 
 #define PANEL_PATH      "/dev/fb0"
 #define CTL             "/usr/bin/iridium-youtube-ctl"
@@ -52,7 +55,6 @@
 #define MAX_INPUTS      32
 #define MAX_ITEMS       64
 #define TITLE_H         20
-#define ROW_H           28
 #define MARGIN          12
 #define SETTLE_MS       400             /* skip key release/bounce right on launch */
 
@@ -69,7 +71,6 @@
 #define C_FIELD         (iridium_theme_current()->field)
 #define C_ACCENT        (iridium_theme_current()->accent)
 #define C_BAR_INK       (iridium_theme_is_dark() ? 0xE8E8E8u : 0x000000u)
-#define PANE_X          213
 
 static struct {
     int fd, width, height;          /* logical 320x240 Iridium UI */
@@ -195,20 +196,6 @@ static void blend(int x, int y, uint32_t rgb, unsigned alpha)
     *p = o;
 }
 
-/* Draw a vertical linear gradient from top to bottom. */
-static void vgrad(int x, int y, int w, int h, uint32_t top, uint32_t bottom)
-{
-    for (int r = 0; r < h; r++) {
-        unsigned t = h > 1 ? (unsigned)(r * 255 / (h - 1)) : 0;
-        uint32_t c = 0;
-        for (int sh = 0; sh <= 16; sh += 8) {
-            unsigned a = (top >> sh) & 0xff, b = (bottom >> sh) & 0xff;
-            c |= ((a * (255 - t) + b * t + 127) / 255) << sh;
-        }
-        fill(x, y + r, w, 1, c);
-    }
-}
-
 /* Compute pixel advance width of ASCII string s in font f. */
 static int text_width(const struct ui_font *f, const char *s)
 {
@@ -251,24 +238,6 @@ static int text_f(const struct ui_font *f, int x, int y, const char *s, uint32_t
         x += g->advance;
     }
     return x;
-}
-
-static int text(int x, int y, const char *s, int max_w, uint32_t rgb)
-{
-    return text_f(&UI_ROW, x, y, s, rgb, max_w);
-}
-
-/* Clear backbuffer and paint the shared OSOS title bar (real
- * StatusBarWhite gradient, left title, battery gauge). */
-static void frame(const char *title)
-{
-    fill(0, 0, panel.width, panel.height, C_BACK);
-    ir_osos_titlebar(panel.back, panel.width, TITLE_H, iridium_theme_is_dark());
-    text_f(&UI_TITLE, MARGIN, 14, title, C_BAR_INK, panel.width - 2 * MARGIN - 40);
-    int pct, charging;
-    ir_osos_battery_state(&pct, &charging);
-    ir_osos_battery(panel.back, panel.width, TITLE_H, panel.width - MARGIN,
-                    iridium_theme_is_dark(), pct, charging);
 }
 
 /* Open evdev input devices and sample headphone jack state for hardware volume buttons. */
@@ -410,6 +379,9 @@ static long elapsed_ms(const struct timespec *start)
            (now.tv_nsec - start->tv_nsec) / 1000000;
 }
 
+/* The download on the screen; doing is empty when there is none. */
+static struct ir_progress song_progress;
+
 /* Execute iridium-youtube-ctl (or override binary tool_path) with up to 5 args,
  * optionally cancellable via Menu/Back (killing its entire process group).
  * Returns exit status, -2 if user cancelled, or -1 on error/timeout. */
@@ -422,6 +394,7 @@ static int ctl_exec(const char *tool_path, char *out, size_t size, int cancellab
     int status, timed_out = 0, cancelled = 0;
     struct timespec start;
     long test_cancel_ms = -1;
+    size_t line_at = 0;             /* where the line being read starts in out */
 
     if (cancellable && test_dir && getenv("IRIDIUM_YT_CANCEL"))
         test_cancel_ms = 150;
@@ -467,11 +440,19 @@ static int ctl_exec(const char *tool_path, char *out, size_t size, int cancellab
                 nfds++;
             }
         }
+        if (song_progress.doing[0]) {           /* a download: turn the arrows */
+            struct ir_canvas c = { panel.back, panel.width, panel.height };
+            ir_progress_draw(&c, "YouTube Music", &song_progress, now_ms());
+            panel_present();
+            if (left > 120)
+                left = 120;
+        }
         int pr = poll(fds, nfds, (int)left);
         if (pr < 0 && errno == EINTR) continue;
         if (pr == 0) {
             if (test_cancel_ms >= 0 && elapsed_ms(&start) >= test_cancel_ms) cancelled = 1;
-            else timed_out = 1;
+            else if (elapsed_ms(&start) >= CTL_TIMEOUT_MS) timed_out = 1;
+            else continue;
             break;
         }
         if (pr < 0) { timed_out = 1; break; }
@@ -492,11 +473,25 @@ static int ctl_exec(const char *tool_path, char *out, size_t size, int cancellab
         if (cancelled) break;
         if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
             char scratch[256];
-            ssize_t n = read(o[0], len + 1 < size ? out + len : scratch,
-                             len + 1 < size ? size - len - 1 : sizeof(scratch));
+            ssize_t n = read(o[0], scratch, sizeof(scratch));
             if (n < 0 && errno == EINTR) continue;
             if (n <= 0) break;
-            if (len + 1 < size) len += (size_t)n;
+            /* Lines about progress move the bar and prove the helper is
+             * working, so they also restart its time limit; the rest is its
+             * answer. */
+            for (ssize_t i = 0; i < n; i++) {
+                if (scratch[i] == '\n' && len > line_at && out[line_at] == '@') {
+                    out[len] = 0;
+                    if (ir_progress_line(&song_progress, out + line_at, now_ms()))
+                        clock_gettime(CLOCK_MONOTONIC, &start);
+                    len = line_at;
+                    continue;
+                }
+                if (len + 1 < size)
+                    out[len++] = scratch[i];
+                if (scratch[i] == '\n')
+                    line_at = len;
+            }
         }
     }
     if (size)
@@ -535,50 +530,25 @@ static const char *ctl_error(char *out)
     return line;
 }
 
-/* Word-wrapped message card; wait_ms < 0 draws "Menu: cancel", > 0 waits for key/timeout. */
-static void message(const char *title, const char *body, int wait_ms)
+/* A full-screen message in the iPod's style: text is a heading and, after an
+ * empty line, what else there is to say. It stays wait_ms or until a key; one
+ * that stays longer also says which button closes it. */
+static void message(int symbol, const char *title, const char *text, int wait_ms)
 {
-    int max = panel.width - 2 * MARGIN, y = TITLE_H + 22;
-    const char *p = body;
-
-    frame(title);
-    while (*p && y < panel.height - 24) {
-        char line[160];
-        int len = 0, last_space = 0;
-        while (p[len] && p[len] != '\n' && len < (int)sizeof(line) - 1) {
-            memcpy(line, p, (size_t)len + 1);
-            line[len + 1] = 0;
-            if (text_width(&UI_ROW, line) > max)
-                break;
-            if (p[len] == ' ')
-                last_space = len;
-            len++;
-        }
-        if (p[len] && p[len] != '\n' && last_space)
-            len = last_space;
-        if (len == 0 && *p && *p != '\n')
-            len = 1;
-        memcpy(line, p, (size_t)len);
-        line[len] = 0;
-        text(MARGIN, y, line, max, C_TEXT);
-        y += 30;
-        p += len;
-        while (*p == ' ' || *p == '\n') {
-            if (*p == '\n') {
-                p++;
-                while (*p == '\n') { y += 16; p++; }
-                break;
-            }
-            p++;
-        }
-    }
-    if (wait_ms > 0)
-        text_f(&UI_SMALL, MARGIN, panel.height - 8, "Menu: back", C_DIM, max);
-    else if (wait_ms < 0)
-        text_f(&UI_SMALL, MARGIN, panel.height - 8, "Menu: cancel", C_DIM, max);
+    static const struct ui_hint back[] = {{UG_BACK, "Back"}};
+    struct ir_canvas c = { panel.back, panel.width, panel.height };
+    ir_sky_message(&c, title, symbol, text, back, wait_ms >= 4000);
     panel_present();
-    if (wait_ms > 0)
-        key_wait(wait_ms);
+    key_wait(wait_ms);
+}
+
+/* The same while something is being done; Menu cancels it. */
+static void busy_message(const char *title, const char *text)
+{
+    static const struct ui_hint stop[] = {{UG_BACK, "Cancel"}};
+    struct ir_canvas c = { panel.back, panel.width, panel.height };
+    ir_sky_message(&c, title, IR_SYM_SYNC, text, stop, 1);
+    panel_present();
 }
 
 /* Split tab-separated line in place into at most max pointers. */
@@ -619,10 +589,23 @@ static int add_item(struct item *items, int *n, int selectable, int tag, const c
     return (*n)++;
 }
 
+/* The caption under the home screen's icon for the selected row. */
+static const char *items_hint(int tag)
+{
+    switch (tag) {
+    case 'i': return "Use Your Google Account";
+    case 's': return "Find a Song";
+    case 'p': return "Your YouTube Playlists";
+    case 'o': return "Remove Your Account";
+    case 'y': return "Add New Songs to iPod";
+    default: return NULL;
+    }
+}
+
 /* Scrollable selector matching the Iridium list rows. Returns chosen index or -1. */
 static int choose(const char *title, const struct item *items, int n, int *selected)
 {
-    int visible = (panel.height - TITLE_H) / ROW_H, top = 0;
+    int top = 0;
 
     if (*selected >= n) *selected = n - 1;
     if (*selected < 0) *selected = 0;
@@ -632,49 +615,23 @@ static int choose(const char *title, const struct item *items, int n, int *selec
         if (items[i].selectable)
             *selected = i;
     for (;;) {
-        top = *selected - visible / 2;
-        if (top > n - visible) top = n - visible;
-        if (top < 0) top = 0;
-        frame(title);
-        int home = !strcmp(title, "YouTube Music") && panel.width >= PANE_X + 60;
-        int left_w = home ? PANE_X : panel.width;
-        if (home) {
-            int pw = panel.width - left_w;
-            ir_osos_pane(panel.back, panel.width, panel.height, left_w, TITLE_H, pw,
-                         panel.height - TITLE_H, IR_ICON_YTM, iridium_theme_is_dark());
-            const char *head = "YouTube Music";
-            const char *sub = "Search & sync";
-            int hw = text_width(&UI_SMALL, head), sw = text_width(&UI_SMALL, sub);
-            if (hw > pw - 16) hw = pw - 16;
-            if (sw > pw - 16) sw = pw - 16;
-            text_f(&UI_SMALL, left_w + (pw - hw) / 2, TITLE_H + 184, head, 0xFFFFFFu, pw - 16);
-            text_f(&UI_SMALL, left_w + (pw - sw) / 2, TITLE_H + 200, sub, 0xE4ECF3u, pw - 16);
-        }
-        for (int i = top; i < n && i < top + visible; i++) {
-            int y = TITLE_H + (i - top) * ROW_H;
-            int sel = i == *selected && items[i].selectable;
-            int right = left_w - MARGIN;
-            if (sel)
-                vgrad(0, y, left_w, ROW_H, C_SEL_TOP, C_SEL_BOT);
-            if (items[i].note[0]) {
-                int w = text_width(&UI_SMALL, items[i].note);
-                text_f(&UI_SMALL, right - w, y + 18, items[i].note, sel ? C_ONSEL : C_ACCENT, w + 1);
-                right -= w + 10;
-            } else if (items[i].selectable && strcmp(items[i].label, "Done") != 0) {
-                ir_osos_chevron(panel.back, panel.width, panel.height, right - 8,
-                                y + ROW_H / 2, sel ? C_ONSEL : C_DIM);
-                right -= 20;
-            }
-            uint32_t ink = sel ? C_ONSEL : items[i].selectable ? C_TEXT : C_DIM;
-            if (items[i].selectable)
-                text(MARGIN, y + 20, items[i].label, right - MARGIN, ink);
+        struct ir_canvas c = { panel.back, panel.width, panel.height };
+        int home = !strcmp(title, "YouTube Music");
+        int list_w = home ? IR_SPLIT_W : panel.width;
+        ir_list_follow(&top, *selected, n);
+        fill(0, 0, panel.width, panel.height, C_BACK);
+        if (home)
+            ir_pane(&c, IR_ICON_YTM, n > 0 ? items[*selected].label : NULL, items_hint(n > 0 ? items[*selected].tag : 0));
+        ir_title_bar(&c, list_w, title);
+        for (int i = top; i < n && i < top + IR_LIST_ROWS; i++) {
+            if (!items[i].selectable)
+                text_f(&UI_SMALL, IR_LIST_INSET, ir_row_base(i - top), items[i].label, C_DIM,
+                       list_w - 2 * IR_LIST_INSET);
             else
-                text_f(&UI_SMALL, MARGIN, y + 18, items[i].label, ink, right - MARGIN);
+                ir_list_row(&c, i - top, list_w, items[i].label, items[i].note,
+                            (i == *selected ? IR_ROW_SELECTED : 0) | IR_ROW_PUSHES);
         }
-        if (top + visible < n)
-            for (int k = 0; k < 6; k++)
-                for (int x = 0; x < left_w; x++)
-                    blend(x, TITLE_H + visible * ROW_H - 6 + k, C_BACK, (unsigned)(k * 34));
+        ir_list_scrollbar(&c, list_w, top, n);
         panel_present();
         switch (key_wait(-1)) {
         case K_UP:
@@ -699,46 +656,14 @@ static int choose(const char *title, const struct item *items, int n, int *selec
 /* Clickwheel text picker (abc / ABC / 123 / symbols). Returns 1 when submitted. */
 static int enter_text(const char *title, char *out, size_t size)
 {
-    int set = 0, pick = 0, max = panel.width - 2 * MARGIN;
+    int set = 0, pick = 0;
     size_t len = strlen(out);
 
     for (;;) {
         const char *chars = IR_CHARSET_SETS[set];
         int n = (int)strlen(chars), choices = ir_charset_choices(set);
-        frame(title);
-        int fy = TITLE_H + 14;
-        fill(MARGIN, fy, max, 28, C_BAR_RULE);
-        fill(MARGIN + 1, fy + 1, max - 2, 26, C_FIELD);
-        const char *shown = out;
-        while (text_width(&UI_ROW, shown) > max - 30 && *shown)
-            shown++;
-        int x = text(MARGIN + 10, fy + 20, shown, max - 30, C_TEXT);
-        fill(x + 1, fy + 6, 2, 16, C_SEL_BOT);
-
-        int sy = fy + 56, cell = 28;
-        vgrad(panel.width / 2 - cell / 2, sy, cell, 36, C_SEL_TOP, C_SEL_BOT);
-        for (int d = -5; d <= 5; d++) {
-            int idx = ((pick + d) % choices + choices) % choices;
-            uint32_t ink = d == 0 ? C_ONSEL : (d == -1 || d == 1) ? C_TEXT : C_DIM;
-            if (idx == n) {
-                int gx = panel.width / 2 + d * cell - IR_ENTER_GLYPH_W / 2;
-                int gy = sy + (36 - IR_ENTER_GLYPH_H) / 2;
-                for (int r = 0; r < IR_ENTER_GLYPH_H; r++)
-                    for (int k = 0; k < IR_ENTER_GLYPH_W; k++)
-                        blend(gx + k, gy + r, ink, IR_ENTER_GLYPH[r * IR_ENTER_GLYPH_W + k]);
-            } else {
-                char ch[2] = { chars[idx], 0 };
-                const char *label = ch[0] == ' ' ? "_" : ch;
-                int w = text_width(&UI_ROW, label);
-                text(panel.width / 2 + d * cell - w / 2, sy + 25, label, cell, ink);
-            }
-        }
-        char hint[32];
-        snprintf(hint, sizeof(hint), "Play: %s", IR_CHARSET_NAMES[(set + 1) % IR_CHARSET_COUNT]);
-        text_f(&UI_SMALL, MARGIN, panel.height - 34, "Select: add   Prev: delete   Enter: confirm", C_DIM, max);
-        text_f(&UI_SMALL, MARGIN, panel.height - 14, hint, C_DIM, max / 2);
-        int mw = text_width(&UI_SMALL, "Menu: cancel");
-        text_f(&UI_SMALL, panel.width - MARGIN - mw, panel.height - 14, "Menu: cancel", C_DIM, mw + 1);
+        struct ir_canvas c = { panel.back, panel.width, panel.height };
+        ir_entry_screen(&c, title, "Search", "Find a song on YouTube Music", out, set, pick, 1);
         panel_present();
         switch (key_wait(-1)) {
         case K_UP: pick = (pick + choices - 1) % choices; break;
@@ -798,7 +723,7 @@ static void track_list_page(const char *heading, char *raw)
     }
 
     if (nt == 0) {
-        message(heading, "No matching songs were returned.", 3500);
+        message(IR_SYM_INFO, heading, "No songs found", 3500);
         return;
     }
 
@@ -806,21 +731,17 @@ static void track_list_page(const char *heading, char *raw)
         int k = choose(heading, items, ni, &sel);
         if (k < 0) return;
         struct track_row *t = &tracks[items[k].tag];
-        char busy[320];
-        snprintf(busy, sizeof(busy), "Downloading:\n%s\n%s\n\nThis fetches artwork and updates the iPod library.",
-                 t->title, t->artist);
-        message("Downloading", busy, -1);
-
+        song_progress = (struct ir_progress){ .pct = -1, .doing = "Getting Ready" };
         char out[2048] = "";
         int rc = yt_ctl(out, sizeof(out), 1, "download", t->id, t->title, t->artist, t->album);
+        song_progress.doing[0] = 0;
         if (rc == -2)
             continue;
         if (rc == 0 && strstr(out, "ok\t")) {
-            message("Added to library",
-                    "Ready to play in iPod software, Rockbox, and Desktop.", 2500);
+            message(IR_SYM_DONE, "YouTube Music", "The song is on your iPod", 2500);
         } else {
             const char *why = ctl_error(out);
-            message("Download failed", why ? why : "Could not download this song.", 5000);
+            message(IR_SYM_ALERT, "YouTube Music", why ? why : "The song didn't download. Try again.", 5000);
         }
     }
 }
@@ -832,14 +753,14 @@ static void search_page(void)
     if (!enter_text("Search YouTube", query, sizeof(query)) || !query[0])
         return;
 
-    message("Searching", "Looking up songs on YouTube Music...", -1);
+    busy_message("YouTube Music", "Searching");
     char out[16384] = "";
     int rc = yt_ctl(out, sizeof(out), 1, "search", query, NULL, NULL, NULL);
     if (rc == -2)
         return;
     if (rc != 0) {
         const char *why = ctl_error(out);
-        message("Search failed", why ? why : "Check the Wi-Fi connection and try again.", 4500);
+        message(IR_SYM_ALERT, "YouTube Music", why ? why : "The search didn't work\n\nCheck your Wi-Fi and try again.", 4500);
         return;
     }
     track_list_page(query, out);
@@ -848,7 +769,7 @@ static void search_page(void)
 /* Device-code sign-in screen: displays URL + user code and polls until approved or Menu. */
 static void sign_in_page(void)
 {
-    message("YouTube Sign-In", "Requesting a Google device sign-in code...", -1);
+    busy_message("Sign In", "Getting Your Code");
     char out[1024] = "";
     int rc = yt_ctl(out, sizeof(out), 1, "auth-begin", NULL, NULL, NULL, NULL);
     if (rc == -2)
@@ -856,7 +777,7 @@ static void sign_in_page(void)
     char *f[6] = { 0 };
     if (rc != 0 || split_tabs(out, f, 6) < 4 || strcmp(f[0], "code") != 0) {
         const char *why = ctl_error(out);
-        message("Sign-In Failed", why ? why : "Could not start Google device sign-in.", 4500);
+        message(IR_SYM_ALERT, "Sign In", why ? why : "Couldn't reach Google. Try again.", 4500);
         return;
     }
     const char *user_code = f[1];
@@ -865,22 +786,10 @@ static void sign_in_page(void)
     if (interval_s < 3) interval_s = 5;
 
     for (int attempt = 0; attempt < 180; attempt++) {
-        frame("Sign in with Google");
-        int max = panel.width - 2 * MARGIN;
-        text_f(&UI_SMALL, MARGIN, TITLE_H + 24, "On a phone or computer, visit:", C_DIM, max);
-        int uw = text_width(&UI_ROW, verify_url);
-        text((panel.width - uw) / 2, TITLE_H + 50, verify_url, max, C_TEXT);
-
-        int box_w = 290, box_h = 64;
-        int bx = (panel.width - box_w) / 2, by = TITLE_H + 70;
-        fill(bx, by, box_w, box_h, C_SEL_BOT);
-        fill(bx + 2, by + 2, box_w - 4, box_h - 4, C_FIELD);
-        int cw = text_width(&UI_TITLE, user_code);
-        text_f(&UI_TITLE, (panel.width - cw) / 2, by + 28, user_code, C_SEL_BOT, box_w - 16);
-
-        text_f(&UI_SMALL, MARGIN, panel.height - 32, "Waiting for approval in browser...", C_DIM, max);
-        text_f(&UI_SMALL, MARGIN, panel.height - 10, "Menu: cancel", C_DIM, max);
-        panel_present();
+        char text[256];
+        snprintf(text, sizeof text, "%s\n\nOn your phone or computer, go to %s and enter this code.",
+                 user_code, verify_url);
+        busy_message("Sign In", text);
 
         enum key k = key_wait(interval_s * 1000);
         if (k == K_BACK || k == K_LEFT)
@@ -892,15 +801,15 @@ static void sign_in_page(void)
             char *pf[3] = { 0 };
             split_tabs(pout, pf, 3);
             char msg[192];
-            snprintf(msg, sizeof(msg), "Account connected: %s", pf[1] && pf[1][0] ? pf[1] : "YouTube");
-            message("Signed in", msg, 2500);
+            snprintf(msg, sizeof(msg), "You're signed in\n\n%s", pf[1] && pf[1][0] ? pf[1] : "YouTube");
+            message(IR_SYM_DONE, "Sign In", msg, 2500);
             return;
         }
         if (strstr(pout, "slow_down"))
             interval_s += 5;
         else if (strstr(pout, "error\t")) {
             const char *why = ctl_error(pout);
-            message("Sign-In Ended", why ? why : "Code expired or was denied.", 4500);
+            message(IR_SYM_ALERT, "Sign In", why ? why : "The code ran out. Try again.", 4500);
             return;
         }
     }
@@ -909,14 +818,14 @@ static void sign_in_page(void)
 /* Playlists list + drilldown into a chosen playlist. */
 static void playlists_page(void)
 {
-    message("Playlists", "Loading your YouTube playlists...", -1);
+    busy_message("Playlists", "Loading Your Playlists");
     char out[16384] = "";
     int rc = yt_ctl(out, sizeof(out), 1, "playlists", NULL, NULL, NULL, NULL);
     if (rc == -2)
         return;
     if (rc != 0) {
         const char *why = ctl_error(out);
-        message("Playlists", why ? why : "Could not load playlists.", 4500);
+        message(IR_SYM_ALERT, "Playlists", why ? why : "Your playlists didn't load. Try again.", 4500);
         return;
     }
 
@@ -938,7 +847,7 @@ static void playlists_page(void)
         p = nl;
     }
     if (n == 0) {
-        message("Playlists", "No saved playlists were found on this account.", 3500);
+        message(IR_SYM_INFO, "Playlists", "No playlists\n\nThis account has none saved.", 3500);
         return;
     }
 
@@ -946,13 +855,13 @@ static void playlists_page(void)
     for (;;) {
         int k = choose("My Playlists", items, n, &sel);
         if (k < 0) return;
-        message(titles[k], "Loading playlist tracks...", -1);
+        busy_message("Playlists", "Loading Songs");
         char tout[16384] = "";
         int trc = yt_ctl(tout, sizeof(tout), 1, "playlist", pids[k], NULL, NULL, NULL);
         if (trc == -2) continue;
         if (trc != 0) {
             const char *why = ctl_error(tout);
-            message("Playlists", why ? why : "Could not read playlist.", 4000);
+            message(IR_SYM_ALERT, "Playlists", why ? why : "The playlist didn't load. Try again.", 4000);
             continue;
         }
         track_list_page(titles[k], tout);
@@ -962,16 +871,16 @@ static void playlists_page(void)
 /* Trigger an immediate library rescan so manual SD edits & new tracks sync cleanly. */
 static void sync_library_page(void)
 {
-    message("Sync Library", "Scanning Music and iPod_Control...", -1);
+    busy_message("iPod Library", "Adding New Songs");
     char out[512] = "";
     const char *lib = getenv("IRIDIUM_YT_LIB");
     int rc = ctl_exec(lib && lib[0] ? lib : LIB_CTL, out, sizeof(out), 1, "sync",
                       NULL, NULL, NULL, NULL);
     if (rc == -2) return;
     if (rc == 0)
-        message("Library Synced", "iTunesDB and album artwork are up to date.", 2200);
+        message(IR_SYM_DONE, "iPod Library", "Your library is up to date", 2200);
     else
-        message("Sync Library", "Could not sync the vPod drive right now.", 3500);
+        message(IR_SYM_ALERT, "iPod Library", "That didn't work. Try again.", 3500);
 }
 
 /* Query current auth status from helper. Returns 1 if signed in. */
@@ -1003,14 +912,12 @@ static void home_page(void)
          * login flow before search/playlists, while public search remains
          * one row below for anyone who does not want an account. */
         if (!signed_in)
-            add_item(it, &n, 1, 'i', "Sign in", "Connect YouTube Music");
-        add_item(it, &n, 1, 's', "Music", "Search music");
-        add_item(it, &n, 1, 'p', signed_in ? "Account" : "My Playlists",
-                 signed_in ? "My Playlists" : "Sign in first");
+            add_item(it, &n, 1, 'i', NULL, "Sign In");
+        add_item(it, &n, 1, 's', NULL, "Search");
+        add_item(it, &n, 1, 'p', NULL, "Playlists");
         if (signed_in)
-            add_item(it, &n, 1, 'o', who, "Sign out");
-        add_item(it, &n, 1, 'y', "iTunesDB", "Sync music library");
-        add_item(it, &n, 1, 'q', NULL, "Done");
+            add_item(it, &n, 1, 'o', NULL, "Sign Out");
+        add_item(it, &n, 1, 'y', NULL, "Update Library");
 
         int k = choose("YouTube Music", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
@@ -1027,7 +934,7 @@ static void home_page(void)
         else if (it[k].tag == 'o') {
             char out[256] = "";
             yt_ctl(out, sizeof(out), 0, "auth-logout", NULL, NULL, NULL, NULL);
-            message("Signed out", "Removed stored YouTube account token.", 1800);
+            message(IR_SYM_DONE, "YouTube Music", "You're signed out", 1800);
         } else if (it[k].tag == 'y')
             sync_library_page();
     }

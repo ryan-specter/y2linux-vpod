@@ -44,6 +44,10 @@
 #include "iridium-scaler.h"
 #include "iridium-overlay.h"
 #include "podium-ui-font.h"
+#include "iridium-list.h"
+#include "iridium-sky.h"
+#include "iridium-net.h"
+#include "iridium-entry.h"
 
 #define PANEL_PATH "/dev/fb0"
 #define CTL "/usr/bin/podium-radio-ctl"
@@ -54,7 +58,6 @@
 #define MAX_INPUTS 32
 #define MAX_ITEMS 64
 #define TITLE_H 20                      /* the Iridium menu's title bar, px (240p) */
-#define ROW_H 28                        /* its list rows */
 #define MARGIN 12                       /* its left and right text inset */
 #define SETTLE_MS 400                   /* keys still down from the press that opened the menu */
 
@@ -73,7 +76,6 @@
 #define C_FIELD     (iridium_theme_current()->field)
 #define C_ACCENT    (iridium_theme_current()->accent)
 #define C_BAR_INK   (iridium_theme_is_dark() ? 0xE8E8E8u : 0x000000u)
-#define PANE_X      213          /* two-pane split: left 2/3, right OSOS sky */
 
 /* The panel: the mapped framebuffer and an off-screen copy that is drawn
  * into and copied over in one go, so a menu never flickers. */
@@ -206,20 +208,6 @@ static void blend(int x, int y, uint32_t rgb, unsigned alpha)
     *p = o;
 }
 
-/* A vertical gradient from top to bottom colour over a rectangle. */
-static void vgrad(int x, int y, int w, int h, uint32_t top, uint32_t bottom)
-{
-    for (int r = 0; r < h; r++) {
-        unsigned t = h > 1 ? (unsigned)(r * 255 / (h - 1)) : 0;
-        uint32_t c = 0;
-        for (int sh = 0; sh <= 16; sh += 8) {
-            unsigned a = (top >> sh) & 0xff, b = (bottom >> sh) & 0xff;
-            c |= ((a * (255 - t) + b * t + 127) / 255) << sh;
-        }
-        fill(x, y + r, w, 1, c);
-    }
-}
-
 /* Width in pixels of s in font f (characters outside ASCII count as '?'). */
 static int text_width(const struct ui_font *f, const char *s)
 {
@@ -271,17 +259,18 @@ static int text(int x, int y, const char *s, int max_w, uint32_t rgb)
     return text_f(&UI_ROW, x, y, s, rgb, max_w);
 }
 
-/* Clear the picture and draw the OSOS title bar: real StatusBarWhite
- * gradient, title left aligned, OSOS battery gauge at the right. */
+/* The picture as a canvas for the shared list code. */
+static struct ir_canvas canvas(void)
+{
+    return (struct ir_canvas){ panel.back, panel.width, panel.height };
+}
+
+/* Clear the picture and draw the iPod's title bar across it. */
 static void frame(const char *title)
 {
+    struct ir_canvas c = canvas();
     fill(0, 0, panel.width, panel.height, C_BACK);
-    ir_osos_titlebar(panel.back, panel.width, TITLE_H, iridium_theme_is_dark());
-    text_f(&UI_TITLE, MARGIN, 14, title, C_BAR_INK, panel.width - 2 * MARGIN - 40);
-    int pct, charging;
-    ir_osos_battery_state(&pct, &charging);
-    ir_osos_battery(panel.back, panel.width, TITLE_H, panel.width - MARGIN,
-                    iridium_theme_is_dark(), pct, charging);
+    ir_title_bar(&c, panel.width, title);
 }
 
 /* Open every evdev node: the wheel and the keys are separate devices. */
@@ -610,52 +599,25 @@ static const char *ctl_error(char *out)
     return line;
 }
 
-/* Show lines of text centred under a title, word-wrapped. With wait_ms > 0
- * it waits that long or for a key; 0 only draws (a "please wait" screen). */
-static void message(const char *title, const char *body, int wait_ms)
+/* A full-screen message in the iPod's style: text is a heading and, after an
+ * empty line, what else there is to say. It stays wait_ms or until a key; one
+ * that stays longer also says which button closes it. */
+static void message(int symbol, const char *title, const char *text, int wait_ms)
 {
-    int max = panel.width - 2 * MARGIN, y = TITLE_H + 22;
-    const char *p = body;
-
-    frame(title);
-    while (*p && y < panel.height - 24) {
-        /* take whole words while they fit; a new line always breaks */
-        char line[160];
-        int len = 0, last_space = 0;
-        while (p[len] && p[len] != '\n' && len < (int)sizeof(line) - 1) {
-            memcpy(line, p, (size_t)len + 1);
-            line[len + 1] = 0;
-            if (text_width(&UI_ROW, line) > max)
-                break;
-            if (p[len] == ' ')
-                last_space = len;
-            len++;
-        }
-        if (p[len] && p[len] != '\n' && last_space)
-            len = last_space;
-        if (len == 0 && *p && *p != '\n')
-            len = 1;
-        memcpy(line, p, (size_t)len);
-        line[len] = 0;
-        text(MARGIN, y, line, max, C_TEXT);
-        y += 32;
-        p += len;
-        while (*p == ' ' || *p == '\n')
-            p++;
-    }
-    if (wait_ms > 0)
-        text_f(&UI_SMALL, MARGIN, panel.height - 8, "Menu: back", C_DIM, max);
-    else if (wait_ms < 0)
-        text_f(&UI_SMALL, MARGIN, panel.height - 8, "Menu: cancel", C_DIM, max);
+    static const struct ui_hint back[] = {{UG_BACK, "Back"}};
+    struct ir_canvas c = canvas();
+    ir_sky_message(&c, title, symbol, text, back, wait_ms >= 4000);
     panel_present();
-    if (wait_ms > 0)
-        key_wait(wait_ms);
+    key_wait(wait_ms);
 }
 
-/* Draw a cancellable "please wait" screen while a background radio action runs. */
-static void busy_message(const char *title, const char *body)
+/* The same while something is being done. With cancel, Menu stops it. */
+static void busy_message(const char *title, const char *text, int cancel)
 {
-    message(title, body, -1);
+    static const struct ui_hint stop[] = {{UG_BACK, "Cancel"}};
+    struct ir_canvas c = canvas();
+    ir_sky_message(&c, title, IR_SYM_SYNC, text, stop, cancel);
+    panel_present();
 }
 
 /* Split a tab-separated line in place into at most max fields (empty fields
@@ -692,32 +654,38 @@ static int pane_icon_for(int tag)
     case 'w': return IR_ICON_WIFI;
     case 'b': return IR_ICON_BT;
     case 'y': return IR_ICON_YTM;
-    default: return IR_ICON_RADIO;
+    case 'f': return IR_ICON_RADIO;
+    case 'a': case 's': return IR_ICON_SPEAKER;
+    case 'x': return IR_ICON_MENU;
+    case 'U': return IR_ICON_IPOD;
+    default: return IR_ICON_NONE;
     }
 }
 
 static const char *pane_hint_for(int tag)
 {
     switch (tag) {
-    case 'w': return "Wi-Fi networks";
-    case 'b': return "Bluetooth audio";
-    case 'y': return "YouTube Music";
-    case 'U': return "Finder, iTunes sync";
-    case 'a': return "Audio output";
-    case 'x': return "Stop & display";
-    case 's': return "Wireless audio";
-    default: return "FM radio";
+    case 'w': return "Choose a Network";
+    case 'b': return "Headphones and Speakers";
+    case 'y': return "Songs and Playlists";
+    case 'U': return "Finder and iTunes";
+    case 'a': return "Speaker or Headphones";
+    case 'x': return "Restart or Turn Off";
+    case 's': return "AirPlay and DLNA";
+    case 'f': return "Plug In the Remote";
+    default: return NULL;
     }
 }
 
 /* Show a list and let the owner choose. Returns the chosen row's index,
- * -1 for Back. *selected keeps the cursor between calls. With pane set the
- * list is the left 2/3 and the right 1/3 is the OSOS sky with the selected
- * row's icon, heading and subtitle (RepriseOS two-pane settings layout). */
+ * -1 for Back. *selected keeps the cursor between calls. With pane set (an
+ * icon id) the list takes the left half and the right half previews the
+ * selected row: its name, its icon or else that one, and a caption, as the
+ * iPod's Settings do. */
 static int choose_pane(const char *title, const struct item *items, int n, int *selected,
                        int pane)
 {
-    int visible = (panel.height - TITLE_H) / ROW_H, top = 0;
+    int top = 0;
 
     if (*selected >= n)
         *selected = n - 1;
@@ -728,75 +696,31 @@ static int choose_pane(const char *title, const struct item *items, int n, int *
         if (items[i].selectable)
             *selected = i;
     for (;;) {
-        /* keep the selection near the middle, as the Iridium menu does */
-        top = *selected - visible / 2;
-        if (top > n - visible)
-            top = n - visible;
-        if (top < 0)
-            top = 0;
-        frame(title);
-        int wifi_title = !strcmp(title, "Wi-Fi") || !strcmp(title, "Choose a network");
-        int bt_title = !strcmp(title, "Bluetooth");
-        int left_w = pane && panel.width >= PANE_X + 60 ? PANE_X : panel.width;
-        if (left_w < panel.width) {
-            int pw = panel.width - left_w;
-            int cur = (n > 0 && *selected >= 0 && *selected < n) ? *selected : 0;
-            int icon = n > 0 ? (wifi_title ? IR_ICON_WIFI
-                             : bt_title ? IR_ICON_BT : pane_icon_for(items[cur].tag))
-                            : IR_ICON_RADIO;
-            ir_osos_pane(panel.back, panel.width, panel.height, left_w, TITLE_H, pw,
-                         panel.height - TITLE_H, icon, iridium_theme_is_dark());
-            if (n > 0) {
-                const char *head = items[cur].label[0] ? items[cur].label : title;
-                int toggle_note = !strcmp(items[cur].note, "On") || !strcmp(items[cur].note, "Off");
-                const char *sub = items[cur].note[0] && !toggle_note ? items[cur].note
-                                 : wifi_title ? "Wi-Fi networks"
-                                 : bt_title ? "Bluetooth audio"
-                                 : pane_hint_for(items[cur].tag);
-                int hw = text_width(&UI_SMALL, head);
-                if (hw > pw - 16)
-                    hw = pw - 16;
-                text_f(&UI_SMALL, left_w + (pw - hw) / 2, TITLE_H + 184, head,
-                       0xFFFFFFu, pw - 16);
-                int sw = text_width(&UI_SMALL, sub);
-                if (sw > pw - 16)
-                    sw = pw - 16;
-                text_f(&UI_SMALL, left_w + (pw - sw) / 2, TITLE_H + 200, sub,
-                       0xE4ECF3u, pw - 16);
-            }
+        struct ir_canvas c = canvas();
+        int list_w = pane ? IR_SPLIT_W : panel.width;
+        ir_list_follow(&top, *selected, n);
+        fill(0, 0, panel.width, panel.height, C_BACK);
+        if (pane && n > 0 && *selected >= 0) {
+            const struct item *it = &items[*selected];
+            int icon = pane_icon_for(it->tag);
+            const char *hint = it->note[0] ? it->note : pane_hint_for(it->tag);
+            ir_pane(&c, icon ? icon : pane, it->label, hint);
+        } else if (pane) {
+            ir_pane(&c, IR_ICON_NONE, NULL, NULL);
         }
-        for (int i = top; i < n && i < top + visible; i++) {
-            int y = TITLE_H + (i - top) * ROW_H;
-            int sel = i == *selected && items[i].selectable;
-            int right = left_w - MARGIN;
-            if (sel)
-                vgrad(0, y, left_w, ROW_H, C_SEL_TOP, C_SEL_BOT);
-            if (items[i].note[0] && (!strcmp(items[i].note, "On") || !strcmp(items[i].note, "Off"))) {
-                ir_osos_toggle(panel.back, panel.width, panel.height, right - 30,
-                               y + (ROW_H - 16) / 2, !strcmp(items[i].note, "On"),
-                               iridium_theme_is_dark());
-                right -= 40;
-            } else if (items[i].note[0]) {
-                int w = text_width(&UI_SMALL, items[i].note);
-                text_f(&UI_SMALL, right - w, y + 18, items[i].note, sel ? C_ONSEL : C_ACCENT, w + 1);
-                right -= w + 10;
-            } else if (items[i].selectable && strcmp(items[i].label, "Done") != 0 &&
-                       strcmp(items[i].label, "Set up later") != 0 &&
-                       strcmp(items[i].label, "Search again") != 0) {
-                ir_osos_chevron(panel.back, panel.width, panel.height, right - 8,
-                                y + ROW_H / 2, sel ? C_ONSEL : C_DIM);
-                right -= 20;
-            }
-            uint32_t ink = sel ? C_ONSEL : items[i].selectable ? C_TEXT : C_DIM;
-            if (items[i].selectable)
-                text(MARGIN, y + 20, items[i].label, right - MARGIN, ink);
-            else                        /* an information row: small print */
-                text_f(&UI_SMALL, MARGIN, y + 18, items[i].label, ink, right - MARGIN);
+        ir_title_bar(&c, list_w, title);
+        for (int i = top; i < n && i < top + IR_LIST_ROWS; i++) {
+            if (!items[i].selectable)           /* an information row: small print */
+                text_f(&UI_SMALL, IR_LIST_INSET, ir_row_base(i - top), items[i].label, C_DIM,
+                       list_w - 2 * IR_LIST_INSET);
+            else
+                /* Beside a pane a row has room for "On" or "Off"; the pane
+                 * says anything longer when the row is chosen. */
+                ir_list_row(&c, i - top, list_w, items[i].label,
+                            pane && strlen(items[i].note) > 3 ? NULL : items[i].note,
+                            (i == *selected ? IR_ROW_SELECTED : 0) | IR_ROW_PUSHES);
         }
-        if (top + visible < n)          /* more below: a fade at the list's foot */
-            for (int k = 0; k < 6; k++)
-                for (int x = 0; x < left_w; x++)
-                    blend(x, TITLE_H + visible * ROW_H - 6 + k, C_BACK, (unsigned)(k * 34));
+        ir_list_scrollbar(&c, list_w, top, n);
         panel_present();
         switch (key_wait(-1)) {
         case K_UP:
@@ -849,56 +773,19 @@ static int add(struct item *items, int *n, int selectable, int tag, const char *
  * the character being chosen stays visible in the strip either way. */
 static int enter_text(const char *title, char *out, size_t size, int secret)
 {
-    int set = 0, pick = 0, max = panel.width - 2 * MARGIN;
+    int set = 0, pick = 0;
     size_t len = 0;
 
     out[0] = 0;
     for (;;) {
         const char *chars = IR_CHARSET_SETS[set];
         int n = (int)strlen(chars), choices = ir_charset_choices(set);
-        frame(title);
-        /* the field, its end in view, with a caret */
-        int fy = TITLE_H + 14;
-        fill(MARGIN, fy, max, 28, C_BAR_RULE);
-        fill(MARGIN + 1, fy + 1, max - 2, 26, C_FIELD);
-        char mask[256];
-        if (secret) {
-            size_t m = strlen(out);
-            if (m >= sizeof(mask))
-                m = sizeof(mask) - 1;
-            memset(mask, '*', m);
-            mask[m] = 0;
-        }
-        const char *shown = secret ? mask : out;
-        while (text_width(&UI_ROW, shown) > max - 30 && *shown)
-            shown++;
-        int x = text(MARGIN + 10, fy + 20, shown, max - 30, C_TEXT);
-        fill(x + 1, fy + 6, 2, 16, C_SEL_BOT);
-        /* the strip: the picked character large in the middle */
-        int sy = fy + 56, cell = 28;
-        vgrad(panel.width / 2 - cell / 2, sy, cell, 36, C_SEL_TOP, C_SEL_BOT);
-        for (int d = -5; d <= 5; d++) {
-            int idx = ((pick + d) % choices + choices) % choices;
-            uint32_t ink = d == 0 ? C_ONSEL : (d == -1 || d == 1) ? C_TEXT : C_DIM;
-            if (idx == n) {
-                int gx = panel.width / 2 + d * cell - IR_ENTER_GLYPH_W / 2;
-                int gy = sy + (36 - IR_ENTER_GLYPH_H) / 2;
-                for (int r = 0; r < IR_ENTER_GLYPH_H; r++)
-                    for (int k = 0; k < IR_ENTER_GLYPH_W; k++)
-                        blend(gx + k, gy + r, ink, IR_ENTER_GLYPH[r * IR_ENTER_GLYPH_W + k]);
-            } else {
-                char ch[2] = { chars[idx], 0 };
-                const char *label = ch[0] == ' ' ? "_" : ch;
-                int w = text_width(&UI_ROW, label);
-                text(panel.width / 2 + d * cell - w / 2, sy + 25, label, cell, ink);
-            }
-        }
-        char hint[32];
-        snprintf(hint, sizeof(hint), "Play: %s", IR_CHARSET_NAMES[(set + 1) % IR_CHARSET_COUNT]);
-        text_f(&UI_SMALL, MARGIN, panel.height - 34, "Select: add   Prev: delete   Enter: confirm", C_DIM, max);
-        text_f(&UI_SMALL, MARGIN, panel.height - 14, hint, C_DIM, max / 2);
-        int mw = text_width(&UI_SMALL, "Menu: cancel");
-        text_f(&UI_SMALL, panel.width - MARGIN - mw, panel.height - 14, "Menu: cancel", C_DIM, mw + 1);
+        char stars[256];
+        size_t m = len < sizeof(stars) - 1 ? len : sizeof(stars) - 1;
+        memset(stars, '*', m);
+        stars[m] = 0;
+        struct ir_canvas c = canvas();
+        ir_entry_screen(&c, title, title, NULL, secret ? stars : out, set, pick, 0);
         panel_present();
         switch (key_wait(-1)) {
         case K_UP: pick = (pick + choices - 1) % choices; break;
@@ -923,21 +810,30 @@ static int enter_text(const char *title, char *out, size_t size, int secret)
     }
 }
 
-/* Run an action with a cancellable "please wait" screen, then show any failure.
- * Returns 1 when it succeeded, 0 when cancelled or failed. */
-static int act(const char *busy_title, const char *busy_text, const char *stdin_text,
+/* Run an action behind a message that says so, then show any failure. text is
+ * a message's (heading, empty line, detail). Returns 1 when it succeeded, 0
+ * when cancelled or failed. */
+static int act(const char *title, const char *text, const char *stdin_text,
                const char *a, const char *b, const char *c)
 {
     char out[2048];
-    busy_message(busy_title, busy_text);
+    busy_message(title, text, 1);
     int rc = ctl_run(out, sizeof(out), stdin_text, a, b, c, 1);
     if (rc == 0)
         return 1;
     if (rc == -2)                       /* user pressed Menu to cancel */
         return 0;
     const char *why = ctl_error(out);
-    message("Not done", why ? why : "The radio service did not answer.", 5000);
+    message(IR_SYM_ALERT, title, why ? why : "That didn't work. Try again.", 5000);
     return 0;
+}
+
+/* Join a network, saying which. Returns 1 when connected. */
+static int wifi_join(const char *ssid, const char *pass)
+{
+    char text[128];
+    snprintf(text, sizeof text, "Connecting\n\n%s", ssid);
+    return act("Wi-Fi", text, pass, "wifi-join", ssid, NULL);
 }
 
 /* The device page of one Bluetooth device: connect, disconnect or forget. */
@@ -956,15 +852,15 @@ static void bt_device(const char *addr, const char *name, const char *flags)
     if (k < 0)
         return;
     if (it[k].tag == 'c' &&
-        act("Connecting",
-            paired ? "Keep the headphones on and near the player. This can take a few seconds."
-                   : "Put the headphones in pairing mode now.",
+        act("Bluetooth",
+            paired ? "Connecting\n\nKeep your headphones on and near your Y2. This can take a few seconds."
+                   : "Connecting\n\nPut your headphones in pairing mode now.",
             NULL, "bt-connect", addr, NULL))
-        message("Connected", "Music now plays through this device.", 2500);
+        message(IR_SYM_DONE, "Bluetooth", "Connected\n\nMusic now plays through this device.", 2500);
     if (it[k].tag == 'd')
-        act("Bluetooth", "Disconnecting...", NULL, "bt-disconnect", addr, NULL);
+        act("Bluetooth", "Disconnecting", NULL, "bt-disconnect", addr, NULL);
     if (it[k].tag == 'f')
-        act("Bluetooth", "Forgetting the device...", NULL, "bt-forget", addr, NULL);
+        act("Bluetooth", "Removing This Device", NULL, "bt-forget", addr, NULL);
 }
 
 /* The Bluetooth page: the switch, a search, and the known and found devices. */
@@ -978,13 +874,13 @@ static void bluetooth_page(void)
         struct item it[MAX_ITEMS];
         int n = 0, on;
 
-        message("Bluetooth", "Looking...", 0);
+        busy_message("Bluetooth", "Looking for Devices", 0);
         ctl(state, sizeof(state), NULL, "bt-state", NULL, NULL);
         on = strstr(state, "\ton") != NULL;
         add(it, &n, 1, -1, on ? "On" : "Off", "Bluetooth");
         if (on) {
             char *f[4];
-            add(it, &n, 1, -2, NULL, "Search for headphones");
+            add(it, &n, 1, -2, NULL, "Find Devices");
             ctl(out, sizeof(out), NULL, "bt-list", NULL, NULL);
             /* Connected first, then paired, then found: one pass per group
              * over the same output (fields() leaves the lines intact). */
@@ -1007,14 +903,14 @@ static void bluetooth_page(void)
                 }
             }
         }
-        int k = choose_pane("Bluetooth", it, n, &sel, 1);
+        int k = choose_pane("Bluetooth", it, n, &sel, IR_ICON_BT);
         if (k < 0)
             return;
         if (it[k].tag == -1)
-            act("Bluetooth", on ? "Turning off..." : "Turning on...", NULL, "bt-power",
+            act("Bluetooth", on ? "Turning Bluetooth Off" : "Turning Bluetooth On", NULL, "bt-power",
                 on ? "off" : "on", NULL);
         else if (it[k].tag == -2)
-            act("Searching", "Searching for 8 seconds. Put the headphones in pairing mode.",
+            act("Bluetooth", "Searching\n\nPut your headphones in pairing mode.",
                 NULL, "bt-scan", "8", NULL);
         else
             bt_device(addrs[k], it[k].label, flags[k]);
@@ -1051,7 +947,7 @@ static void wifi_saved_page(void)
         add(yes, &m, 1, 1, NULL, "Forget %s", it[k].label);
         add(yes, &m, 1, 0, NULL, "Keep it");
         if (choose("Forget?", yes, m, &s) == 0)
-            act("Wi-Fi", "Forgetting...", NULL, "wifi-forget", ids[k], NULL);
+            act("Wi-Fi", "Removing This Network", NULL, "wifi-forget", ids[k], NULL);
     }
 }
 
@@ -1079,8 +975,8 @@ static void wifi_page(void)
                 add(it, &n, 0, 0, ip[0] ? ip : "No address", "%s", ssid);
             else
                 add(it, &n, 0, 0, NULL, "Not connected");
-            add(it, &n, 1, -2, NULL, "Search for networks");
-            add(it, &n, 1, -3, NULL, "Saved networks");
+            add(it, &n, 1, -2, NULL, "Find Networks");
+            add(it, &n, 1, -3, NULL, "Saved Networks");
             for (char *line = found; *line; line += strcspn(line, "\n") + (line[strcspn(line, "\n")] != 0)) {
                 char buf[160], *g[4];
                 snprintf(buf, sizeof(buf), "%.*s", (int)strcspn(line, "\n"), line);
@@ -1093,21 +989,21 @@ static void wifi_page(void)
                 secure[i] = g[2][0] == '1';
             }
         }
-        int k = choose_pane("Wi-Fi", it, n, &sel, 1);
+        int k = choose_pane("Wi-Fi", it, n, &sel, IR_ICON_WIFI);
         if (k < 0)
             return;
         if (it[k].tag == -1) {
-            act("Wi-Fi", on ? "Turning off..." : "Turning on...", NULL, "wifi-power",
+            act("Wi-Fi", on ? "Turning Wi-Fi Off" : "Turning Wi-Fi On", NULL, "wifi-power",
                 on ? "off" : "on", NULL);
             found[0] = 0;
         } else if (it[k].tag == -2) {
-            busy_message("Searching", "Searching for networks...");
+            busy_message("Wi-Fi", "Looking for Networks", 1);
             if (ctl_run(found, sizeof(found), NULL, "wifi-scan", NULL, NULL, 1) == -2) {
                 found[0] = 0;
                 continue;
             }
             if (!found[0])
-                message("Wi-Fi", "No networks found.", 2500);
+                message(IR_SYM_WIFI, "Wi-Fi", "No networks found", 2500);
         } else if (it[k].tag == -3) {
             wifi_saved_page();
         } else if (it[k].tag >= 0 && it[k].selectable) {
@@ -1116,8 +1012,8 @@ static void wifi_page(void)
             snprintf(title, sizeof(title), "Password");
             if (secure[k] && !enter_text(title, pass, sizeof(pass), 1))
                 continue;
-            if (act("Joining", ssids[k], pass, "wifi-join", ssids[k], NULL))
-                message("Wi-Fi", "Connected.", 2000);
+            if (wifi_join(ssids[k], pass))
+                message(IR_SYM_WIFI, "Wi-Fi", "Connected", 2000);
             memset(pass, 0, sizeof(pass));
         }
     }
@@ -1152,7 +1048,7 @@ static int wifi_setup_page(void)
     int sel = 0, joined = 0;
 
     if (!wifi_setup_state(&joined, name, sizeof(name))) {
-        message("Wi-Fi", "Turning on Wi-Fi...", 0);      /* not cancellable: no hint */
+        busy_message("Wi-Fi", "Turning Wi-Fi On", 0);
         char out[256];
         ctl(out, sizeof(out), NULL, "wifi-power", "on", NULL);
         /* The supplicant needs a moment after power-on before it accepts a
@@ -1170,12 +1066,12 @@ static int wifi_setup_page(void)
     }
     for (;;) {
         if (wifi_setup_state(&joined, name, sizeof(name)) && joined) {
-            snprintf(text, sizeof(text), "Connected to %s.", name[0] ? name : "Wi-Fi");
-            message("Wi-Fi", text, 1500);
+            snprintf(text, sizeof(text), "Connected\n\n%s", name[0] ? name : "Your Y2 is on Wi-Fi.");
+            message(IR_SYM_WIFI, "Wi-Fi", text, 1500);
             return 0;
         }
         if (!found[0]) {
-            busy_message("Wi-Fi", "Looking for networks...");
+            busy_message("Wi-Fi", "Looking for Networks", 1);
             int rc = ctl_run(found, sizeof(found), NULL, "wifi-scan", NULL, NULL, 1);
             if (rc == -2)
                 return 1;
@@ -1203,7 +1099,7 @@ static int wifi_setup_page(void)
             add(it, &n, 0, 0, NULL, "No networks found");
         add(it, &n, 1, -2, NULL, "Search again");
         add(it, &n, 1, -3, NULL, "Set up later");
-        int k = choose_pane("Choose a network", it, n, &sel, 1);
+        int k = choose_pane("Choose a Network", it, n, &sel, IR_ICON_WIFI);
         if (k < 0 || it[k].tag == -3)
             return 1;
         if (it[k].tag == -2) {
@@ -1216,11 +1112,11 @@ static int wifi_setup_page(void)
         char pass[64] = "";
         if (secure[k] && !enter_text("Password", pass, sizeof(pass), 1))
             continue;
-        int ok = act("Joining", ssids[k], pass, "wifi-join", ssids[k], NULL);
+        int ok = wifi_join(ssids[k], pass);
         memset(pass, 0, sizeof(pass));
         if (ok) {
-            snprintf(text, sizeof(text), "Connected to %s.", ssids[k]);
-            message("Wi-Fi", text, 1500);
+            snprintf(text, sizeof(text), "Connected\n\n%s", ssids[k]);
+            message(IR_SYM_WIFI, "Wi-Fi", text, 1500);
             return 0;
         }
     }
@@ -1271,30 +1167,29 @@ static void wireless_page(void)
         add(it, &n, 1, -2, NULL, "Search for receivers");
         add(it, &n, 1, -5, NULL, "Add by address");
         add(it, &n, 1, -3, NULL, "Stop sending");
-        add(it, &n, 1, -4, NULL, "Done");
 
         int k = choose("Wireless audio", it, n, &sel);
         if (k < 0 || it[k].tag == -4)
             return;
         if (it[k].tag == -2) {
-            busy_message("Searching", "Looking for AirPlay, DLNA and Cast receivers...");
+            busy_message("Wireless Audio", "Looking for Speakers\n\nAirPlay, DLNA and Cast on your Wi-Fi network.", 1);
             ctl_run(list, sizeof(list), NULL, "wireless-list", NULL, NULL, 1);
             continue;
         }
         if (it[k].tag == -5) {
             char addr[128] = "";
             if (enter_text("Receiver address", addr, sizeof(addr), 0) && addr[0])
-                act("Wireless", "Connecting...", NULL, "wireless-start", addr, NULL);
+                act("Wireless Audio", "Connecting", NULL, "wireless-start", addr, NULL);
             continue;
         }
         if (it[k].tag == -3) {
-            act("Wireless", "Stopping...", NULL, "wireless-stop", NULL, NULL);
+            act("Wireless Audio", "Stopping", NULL, "wireless-stop", NULL, NULL);
             continue;
         }
         if (it[k].tag >= 0) {
-            if (act("Wireless", "Connecting...", NULL, "wireless-start",
+            if (act("Wireless Audio", "Connecting", NULL, "wireless-start",
                     ids[it[k].tag], NULL))
-                message("Wireless", names[it[k].tag], 1500);
+                message(IR_SYM_DONE, "Wireless Audio", names[it[k].tag], 1500);
         }
     }
 }
@@ -1392,33 +1287,32 @@ static void output_page(void)
             snprintf(labels[i], sizeof(labels[i]), "%s", f[2]);
         }
         add(it, &n, 1, 'S', NULL, "Search for receivers");
-        add(it, &n, 1, 'Q', NULL, "Done");
 
         int k = choose("Music plays on", it, n, &sel);
         if (k < 0 || it[k].tag == 'Q')
             return;
         if (it[k].tag == 'S') {
-            busy_message("Searching", "Looking for AirPlay, DLNA and Cast receivers...");
+            busy_message("Wireless Audio", "Looking for Speakers\n\nAirPlay, DLNA and Cast on your Wi-Fi network.", 1);
             ctl_run(net, sizeof(net), NULL, "wireless-list", NULL, NULL, 1);
             continue;
         }
         if (it[k].tag == 'A' || it[k].tag == 'L') {
             if (sending)
                 ctl(kick, sizeof(kick), NULL, "wireless-stop", NULL, NULL);
-            act("Music", "Switching...", NULL, "route", keys[k][0] ? keys[k] : "", NULL);
+            act("Music", "Switching", NULL, "route", keys[k][0] ? keys[k] : "", NULL);
             continue;
         }
         if (it[k].tag == 'B') {
             if (sending)
                 ctl(kick, sizeof(kick), NULL, "wireless-stop", NULL, NULL);
-            if (act("Connecting", "Keep the headphones on and near the player.", NULL,
+            if (act("Bluetooth", "Connecting\n\nKeep your headphones on and near your Y2.", NULL,
                     "bt-connect", keys[k], NULL))
-                message("Music plays on", labels[k], 1500);
+                message(IR_SYM_DONE, "Music plays on", labels[k], 1500);
             continue;
         }
         if (it[k].tag == 'N' &&
-            act("Wireless", "Connecting...", NULL, "wireless-start", keys[k], NULL))
-            message("Music plays on", labels[k], 1500);
+            act("Wireless Audio", "Connecting", NULL, "wireless-start", keys[k], NULL))
+            message(IR_SYM_DONE, "Music plays on", labels[k], 1500);
     }
 }
 
@@ -1443,12 +1337,11 @@ static void usb_identity_page(void)
                 break;
             snprintf(ids[i], sizeof(ids[i]), "%.23s", f[0]);
         }
-        add(it, &n, 1, 'Q', NULL, "Done");
         int k = choose("iPod model identity", it, n, &sel);
         if (k < 0 || it[k].tag == 'Q')
             return;
-        if (act("USB Identity", "Saving model...", NULL, "usb-identity", ids[k], NULL))
-            message("USB Identity", it[k].label, 1500);
+        if (act("USB Identity", "Saving", NULL, "usb-identity", ids[k], NULL))
+            message(IR_SYM_DONE, "USB Identity", it[k].label, 1500);
     }
 }
 
@@ -1479,25 +1372,23 @@ static void usb_page(void)
 
         add(it, &n, 1, 'c', NULL, "Connect now");
         add(it, &n, 1, 'm', alt ? "Alternative" : "Default", "Mode");
-        add(it, &n, 1, 'q', NULL, "Done");
 
         int k = choose("USB", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
             return;
         if (it[k].tag == 'c') {
-            if (act("Connect now", "Presenting the player to the computer...",
-                    NULL, "usb-connect-now", NULL, NULL))
-                message("Connect now",
-                        "A computer on the cable sees the iPod in a few "
-                        "seconds. Eject it there before unplugging.", 3000);
+            if (act("USB", "Connecting", NULL, "usb-connect-now", NULL, NULL))
+                message(IR_SYM_DONE, "USB",
+                        "Your computer sees the iPod in a few seconds\n\n"
+                        "Eject it there before you unplug it.", 3000);
         } else if (it[k].tag == 'm') {
-            if (act("USB Mode", "Switching mode...", NULL, "usb-prefer",
+            if (act("USB", "Switching", NULL, "usb-prefer",
                     alt ? "guest" : "linux", NULL))
-                message(alt ? "Default mode" : "Alternative mode",
-                        alt ? "The iPod keeps running and talks to the "
+                message(IR_SYM_INFO, "USB",
+                        alt ? "Default\n\nYour iPod keeps running and talks to the "
                               "computer itself."
-                            : "The iPod stops while a computer is connected; "
-                              "Iridium presents the same iPod and its disk.",
+                            : "Alternative\n\nYour iPod stops while a computer is "
+                              "connected, and Iridium shows its disk instead.",
                         3000);
         }
     }
@@ -1533,7 +1424,6 @@ static void usb_details_page(void)
         } else {
             add(it, &n, 1, 'e', NULL, "Stop USB disk mode");
         }
-        add(it, &n, 1, 'q', NULL, "Done");
 
         int k = choose("USB details", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
@@ -1543,11 +1433,11 @@ static void usb_details_page(void)
         else if (it[k].tag == 'i')
             usb_identity_page();
         else if (it[k].tag == 'p')
-            act("USB Sync", "Presenting iPod disk...", NULL, "usb-export", "ipod", NULL);
+            act("USB", "Connecting the iPod Disk", NULL, "usb-export", "ipod", NULL);
         else if (it[k].tag == 'd')
-            act("USB Storage", "Presenting mass storage...", NULL, "usb-export", "disk", NULL);
+            act("USB", "Connecting the Disk", NULL, "usb-export", "disk", NULL);
         else if (it[k].tag == 'e')
-            act("USB Disk", "Detaching disk...", NULL, "usb-export", "off", NULL);
+            act("USB", "Disconnecting the Disk", NULL, "usb-export", "off", NULL);
     }
 }
 
@@ -1565,10 +1455,14 @@ static void youtube_page(void)
     if (!bin || !bin[0])
         bin = YOUTUBE_BIN;
     if (access(bin, X_OK) != 0) {
-        message("YouTube Music",
-                "The YouTube Music screen is not installed. Install the player package.",
-                4500);
+        message(IR_SYM_ALERT, "YouTube Music", "YouTube Music isn't on this Y2.", 4500);
         return;
+    }
+    /* Everything on that screen needs the internet. */
+    if (!test_dir && !iridium_online()) {
+        message(IR_SYM_WIFI, "YouTube Music", "Connect to Wi-Fi\n\nYou need it for YouTube Music. Choose a network to continue.", 3500);
+        if (wifi_setup_page() != 0)
+            return;
     }
     pid = fork();
     if (pid == 0) {
@@ -1576,14 +1470,14 @@ static void youtube_page(void)
         _exit(127);
     }
     if (pid < 0) {
-        message("YouTube Music", "Could not start the YouTube Music screen.", 3500);
+        message(IR_SYM_ALERT, "YouTube Music", "YouTube Music didn't open. Try again.", 3500);
         return;
     }
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
         ;
     inputs_drain();
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-        message("YouTube Music", "The YouTube Music screen closed unexpectedly.", 3500);
+        message(IR_SYM_ALERT, "YouTube Music", "YouTube Music closed. Try again.", 3500);
 }
 
 /* A setting verb prints on/off (or 1/0): true when on. */
@@ -1665,7 +1559,6 @@ static void present_page(void)
             "Microphone accessory");
         add(it, &n, 1, 101, fm_on ? "On" : fm_ok ? "Off" : "No tuner",
             "FM radio accessory");
-        add(it, &n, 1, 103, NULL, "Done");
 
         k = choose("USB connection", it, n, &sel);
         if (k < 0 || it[k].tag == 103)
@@ -1676,20 +1569,19 @@ static void present_page(void)
             /* The guest is told why, not just refused: a dimmed row that does
              * nothing looks like a bug on a player. */
             if (!ipod && (strcmp(id, "dock") == 0 || strcmp(id, "serial") == 0)) {
-                message(strcmp(id, "dock") == 0 ? "No iAP dock" : "No iAP cable",
+                message(IR_SYM_ALERT, strcmp(id, "dock") == 0 ? "No iAP dock" : "No iAP cable",
                         "Rockbox has no iAP support. Choose Computer, Charger, "
                         "or run the iPod software for accessories.", 6000);
                 continue;
             }
             if (strcmp(id, mode) == 0)
                 continue;               /* already the active connection */
-            act("USB connection", "Switching the port...", NULL, "present-set", id, NULL);
+            act("USB", "Switching", NULL, "present-set", id, NULL);
         } else if (tag == 100) {
-            act("Microphone", mic_on ? "Withdrawing the microphone..."
-                                     : "Presenting the microphone...",
+            act("Microphone", mic_on ? "Disconnecting" : "Connecting",
                 NULL, "acc-mic", mic_on ? "off" : "on", NULL);
         } else if (tag == 101) {
-            act("FM radio", fm_on ? "Withdrawing the radio..." : "Presenting the radio...",
+            act("FM Radio", fm_on ? "Disconnecting" : "Connecting",
                 NULL, "acc-fm", fm_on ? "off" : "on", NULL);
         }
     }
@@ -1699,15 +1591,22 @@ static void present_page(void)
  * emulator opens after it stops is the only owner of the panel. */
 static int menu_leave;
 
-/* A two-row Yes/Cancel question; Cancel is selected first. */
-static int ask_yes_no(const char *title, const char *yes, const char *no)
+/* Ask before something that stops the music. Returns 1 when the owner agrees. */
+static int confirm(const char *title, const char *text, const char *yes)
 {
-    struct item it[2];
-    int n = 0, sel = 1;
-    add(it, &n, 1, 1, NULL, "%s", yes);
-    add(it, &n, 1, 0, NULL, "%s", no);
-    int k = choose(title, it, n, &sel);
-    return k >= 0 && it[k].tag == 1;
+    const struct ui_hint hints[] = {{UG_OK, yes}, {UG_BACK, "Cancel"}};
+    struct ir_canvas c = canvas();
+    ir_sky_message(&c, title, IR_SYM_ALERT, text, hints, 2);
+    panel_present();
+    long long shown = now_ms();
+    for (;;) {
+        enum key k = key_wait(-1);
+        /* The press that opened this page may have been a double one. */
+        if (k == K_SELECT && (test_dir || now_ms() - shown > 400))
+            return 1;
+        if (k == K_BACK)
+            return 0;
+    }
 }
 
 /* Read the login or make a new password through the same tool the desktop
@@ -1718,7 +1617,7 @@ static void ssh_details(int rotate)
     FILE *tool = NULL;
 
     if (access("/usr/bin/podium-ssh", X_OK) != 0) {
-        message("SSH", "The SSH tool is not installed on this player.", 4500);
+        message(IR_SYM_ALERT, "Remote Access", "Remote Access isn't on this Y2.", 4500);
         return;
     }
     tool = popen(rotate ? "/usr/bin/podium-ssh randomise 2>&1"
@@ -1729,9 +1628,11 @@ static void ssh_details(int rotate)
         pclose(tool);
     }
     if (text[0] == 0)
-        snprintf(text, sizeof(text),
-                 "The SSH tool did not answer. See /data/podium/logs/ssh.log.");
-    message(rotate ? "New SSH password" : "SSH login", text, 8000);
+        snprintf(text, sizeof(text), "That didn't work. Try again.");
+    struct ir_canvas c = canvas();
+    ir_sky_login(&c, rotate ? "New Password" : "Login", text);
+    panel_present();
+    key_wait(30000);
 }
 
 /* The Wi-Fi and USB SSH switches live in podium-flags, which the Iridium
@@ -1751,7 +1652,7 @@ static int flags_run(const char *args, char *out, size_t size)
     buf[n] = 0;
     int st = pclose(tool);
     if (out && size)
-        snprintf(out, size, "%s", buf);
+        snprintf(out, size, "%.*s", (int)size - 1, buf);
     return st != -1 && WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 
@@ -1777,15 +1678,14 @@ static void mic_source_page(void)
         int n = 0;
         add(it, &n, 1, 0, bt ? NULL : "Active", "Internal microphone");
         add(it, &n, 1, 1, bt ? "Active" : NULL, "Bluetooth microphone");
-        add(it, &n, 1, 2, NULL, "Done");
         int k = choose("Microphone", it, n, &sel);
         if (k < 0 || it[k].tag == 2)
             return;
         int want_bt = it[k].tag == 1;
         if (want_bt != bt &&
-            act("Microphone", "Saving microphone choice...", NULL,
+            act("Microphone", "Saving", NULL,
                 "mic-source", want_bt ? "bluetooth" : "internal", NULL))
-            message("Microphone", want_bt ?
+            message(IR_SYM_DONE, "Microphone", want_bt ?
                     "Bluetooth microphone chosen. The internal microphone is the fallback." :
                     "Internal microphone chosen. Bluetooth is the fallback.", 2200);
     }
@@ -1815,14 +1715,13 @@ static void development_page(void)
                 wifi = strstr(sw, "wifi=on") && strstr(sw, "wifi_guest=on");
                 usb = strstr(sw, "usb=on") != NULL;
             }
-            add(it, &n, 1, 'w', wifi ? "On" : "Off", "Wi-Fi SSH");
+            add(it, &n, 1, 'w', wifi ? "On" : "Off", "SSH over Wi-Fi");
             add(it, &n, 1, 's', usb ? "On" : "Off", "USB SSH");
         }
         if (ssh_ok) {
             add(it, &n, 1, 'h', "User, password, address", "SSH login");
             add(it, &n, 1, 'p', "Make a new password", "New SSH password");
         }
-        add(it, &n, 1, 'q', NULL, "Done");
         int k = choose("Development", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
             return;
@@ -1834,18 +1733,18 @@ static void development_page(void)
             int ok = wifi ? flags_run("set wifi off", NULL, 0) == 0
                           : flags_run("set wifi on", NULL, 0) == 0 &&
                             flags_run("set wifi-guest on", NULL, 0) == 0;
-            message("Wi-Fi SSH",
-                    !ok ? "Wi-Fi SSH could not be changed. See /data/podium/logs/flags.log."
-                    : wifi ? "Wi-Fi SSH is off."
-                           : "Wi-Fi SSH is on, also while the iPod runs. SSH login shows "
-                             "the address, user and password.", 4500);
+            message(ok ? IR_SYM_WIFI : IR_SYM_ALERT, "Remote Access",
+                    !ok ? "That didn't work. Try again."
+                    : wifi ? "SSH over Wi-Fi is off"
+                           : "SSH over Wi-Fi is on\n\nIt stays on while your iPod runs. Your address, "
+                             "user name and password are under SSH login.", 4500);
         } else if (it[k].tag == 's') {
             int ok = flags_run(usb ? "set usb off" : "set usb on", NULL, 0) == 0;
-            message("USB SSH",
-                    !ok ? "USB SSH could not be changed. See /data/podium/logs/flags.log."
-                    : usb ? "USB SSH is off."
-                          : "USB SSH is on. It starts when you go back to Iridium: while the "
-                            "iPod runs, the USB port belongs to the iPod.", 4500);
+            message(ok ? IR_SYM_INFO : IR_SYM_ALERT, "Remote Access",
+                    !ok ? "That didn't work. Try again."
+                    : usb ? "SSH over USB is off"
+                          : "SSH over USB is on\n\nIt starts when you go back to Iridium, because "
+                            "your iPod uses the USB port while it runs.", 4500);
         } else if (it[k].tag == 'h') {
             ssh_details(0);
         } else if (it[k].tag == 'p') {
@@ -1870,34 +1769,34 @@ static void advanced_page(void)
         add(it, &n, 1, 'P', "Y2", "Power Off Y2");
         add(it, &n, 1, 'U', up_on ? "On" : "Off", "Upscaling");
         add(it, &n, 1, 'E', enh_on ? "On" : "Off", "Image enhancement");
-        add(it, &n, 1, 'q', NULL, "Done");
         int k = choose("Advanced", it, n, &sel);
         if (k < 0 || it[k].tag == 'q')
             return;
         if (it[k].tag == 'd') {
             development_page();
         } else if (it[k].tag == 'R') {
-            if (ask_yes_no("Restart iPod", "Restart", "Cancel") &&
-                act("Restart iPod", "Restarting the iPod...", NULL,
-                    "guest-restart", NULL, NULL))
-                message("Restart iPod", "The iPod is restarting.", 1200);
+            if (confirm("iPod", "Restart your iPod?\n\nThe music stops. Nothing is erased.", "Restart") &&
+                act("iPod", "Restarting Your iPod", NULL, "guest-restart", NULL, NULL))
+                usleep(1200000);        /* until the front end draws its own screen */
         } else if (it[k].tag == 'S') {
-            if (ask_yes_no("Shut down iPod", "Shut down", "Cancel") &&
-                act("Shut down iPod", "Shutting down the iPod...", NULL,
+            if (confirm("iPod", "Shut down your iPod?\n\nIridium's menu opens.", "Shut down") &&
+                act("iPod", "Shutting Down Your iPod", NULL,
                     "guest-stop", NULL, NULL)) {
                 menu_leave = 1;
                 return;
             }
         } else if (it[k].tag == 'P') {
-            if (ask_yes_no("Power Off Y2", "Power Off Y2", "Cancel"))
-                act("Power Off Y2", "Powering off the Y2...", NULL,
-                    "system-poweroff", NULL, NULL);
+            if (confirm("Y2", "Turn off your Y2?", "Turn off") &&
+                act("Y2", "Turning Off Your Y2", NULL, "system-poweroff", NULL, NULL) && !test_dir) {
+                for (int i = 0; i < 120; i++)
+                    usleep(250000);
+            }
         } else if (it[k].tag == 'U') {
-            act("Upscaling", up_on ? "Turning upscaling off..." : "Turning upscaling on...",
+            act("Upscaling", up_on ? "Turning Off" : "Turning On",
                 NULL, "upscale", up_on ? "off" : "on", NULL);
         } else if (it[k].tag == 'E') {
             act("Image enhancement",
-                enh_on ? "Turning enhancement off..." : "Turning enhancement on...",
+                enh_on ? "Turning Off" : "Turning On",
                 NULL, "enhance", enh_on ? "off" : "on", NULL);
         }
     }
@@ -1927,7 +1826,7 @@ static void top_page(void)
         if (fm_on)
             add(it, &n, 1, 0, "Open it there", "Radio");
         else
-            add(it, &n, 1, 'f', "Off", "Connect FM");
+            add(it, &n, 1, 'f', "Off", "FM Radio");
         /* One press is the sync workflow: a page of choices in front of a
          * cable is what made the old menu feel like a control panel. The
          * other roles and the disk exports live behind "USB settings", which
@@ -1941,27 +1840,24 @@ static void top_page(void)
         ctl(usb, sizeof(usb), NULL, "usb-state", NULL, NULL);
         fields(usb, uf, 5);
         add(it, &n, 1, 'U', strcmp(uf[2], "linux") == 0 ? "Alternative" : "Default", "USB");
-        add(it, &n, 1, 'x', "Stop, display", "Advanced");
-        add(it, &n, 1, 'b', NULL, "Bluetooth");
         add(it, &n, 1, 'w', NULL, "Wi-Fi");
-        add(it, &n, 1, 's', NULL, "Wireless audio");
+        add(it, &n, 1, 'b', NULL, "Bluetooth");
+        add(it, &n, 1, 'a', route, "Output");
+        add(it, &n, 1, 's', NULL, "Wireless Audio");
         add(it, &n, 1, 'y', NULL, "YouTube Music");
-        add(it, &n, 1, 'a', route, "Music plays on");
-        add(it, &n, 1, 'q', NULL, "Done");
-        int k = choose_pane("Quick Menu", it, n, &sel, 1);
+        add(it, &n, 1, 'x', NULL, "Advanced");
+        int k = choose_pane("Quick Menu", it, n, &sel, IR_ICON_MENU);
         if (k < 0 || it[k].tag == 'q')
             return;
         if (it[k].tag == 'f') {
             /* One row for the whole radio-remote experience: the virtual iAP
              * accessory is what makes the retail firmware show its native FM
              * menu, so the action is more than an audio source. */
-            if (act("Connect FM", fm_on ? "Disconnecting the radio remote..."
-                                         : "Attaching the virtual iPod Radio Remote...",
+            if (act("FM Radio", fm_on ? "Disconnecting" : "Connecting",
                     NULL, "acc-fm", fm_on ? "off" : "on", NULL))
-                message(fm_on ? "Disconnect FM" : "Connect FM",
-                        fm_on ? "The radio remote is disconnected."
-                              : "The radio remote is connected. Open Radio in the "
-                                "iPod menus; this menu hands the radio over to it.",
+                message(IR_SYM_DONE, "FM Radio",
+                        fm_on ? "FM Radio is off"
+                              : "FM Radio is on\n\nOpen Radio in your iPod's menu.",
                         2500);
         }
         if (it[k].tag == 'U')

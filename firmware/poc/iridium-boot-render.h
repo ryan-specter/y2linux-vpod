@@ -14,11 +14,16 @@
 #include <string.h>
 
 #include "iridium-boot-art.h"
+#include "podium-ui-font.h"
+#include "iridium-osos.h"
+#include "iridium-theme.h"
+#include "iridium-list.h"
 
 #define IR_BOOT_SRC_W 320
 #define IR_BOOT_SRC_H 240
 #define IR_BOOT_OUT_W 480
 #define IR_BOOT_OUT_H 360
+#define IR_STATUS_BASE 187    /* baseline of "Connected", measured on a guest frame */
 
 static inline uint32_t ir_boot_pack(unsigned r, unsigned g, unsigned b)
 {
@@ -30,10 +35,8 @@ static inline unsigned ir_boot_channel(uint32_t c, int shift)
     return (c >> shift) & 255u;
 }
 
-/* Render the OSOS Apple logo boot screen natively at 320x240 into dst
- * (XRGB8888). The caller presents it through iridium-scaler.h with the
- * guest's own scaler, sharpening and upscale toggle. */
-static void ir_boot_render_240p(uint32_t *dst, int width, int height, int stride)
+/* Fill a 320x240 picture (XRGB8888) with the iPod's sky. */
+static __attribute__((unused)) void ir_boot_sky(uint32_t *dst, int width, int height, int stride)
 {
     /* 20x15 OSOS background grid, bilinear to 320x240. */
     for (int y = 0; y < IR_BOOT_SRC_H && y < height; y++) {
@@ -60,7 +63,12 @@ static void ir_boot_render_240p(uint32_t *dst, int width, int height, int stride
             dst[(size_t)y * stride + x] = ir_boot_pack(rgb[0], rgb[1], rgb[2]);
         }
     }
-    /* OSOS Apple logo, alpha blended at 240p. */
+}
+
+/* Blend the iPod's Apple logo (64x72) over dst with its top left at (lx0, ly0). */
+static __attribute__((unused)) void ir_boot_logo(uint32_t *dst, int width, int height, int stride,
+                                                 int lx0, int ly0)
+{
     const unsigned char *p = ir_boot_logo_rle;
     int pos = 0;
     const int total = IR_BOOT_LOGO_W * IR_BOOT_LOGO_H;
@@ -70,7 +78,7 @@ static void ir_boot_render_240p(uint32_t *dst, int width, int height, int stride
         while (count-- && pos < total) {
             if (a) {
                 int lx = pos % IR_BOOT_LOGO_W, ly = pos / IR_BOOT_LOGO_W;
-                int x = IR_BOOT_LOGO_X + lx, y = IR_BOOT_LOGO_Y + ly;
+                int x = lx0 + lx, y = ly0 + ly;
                 if (x >= 0 && x < IR_BOOT_SRC_W && x < width && y >= 0 && y < IR_BOOT_SRC_H && y < height) {
                     uint32_t bg = dst[(size_t)y * stride + x];
                     uint32_t out = 0;
@@ -85,6 +93,22 @@ static void ir_boot_render_240p(uint32_t *dst, int width, int height, int stride
             pos++;
         }
     }
+}
+
+/* The boot screen: the logo on the sky and, in white under it, a status line
+ * ("Starting Iridium"). The line sits where the iPod puts "Connected", in the
+ * same face and size, and the logo where it puts that screen's icon. status
+ * may be NULL for the logo alone, centred. */
+static __attribute__((unused)) void ir_boot_screen(uint32_t *px, const char *status)
+{
+    struct ir_canvas c = { px, IR_BOOT_SRC_W, IR_BOOT_SRC_H };
+    int caption = status && status[0];
+    ir_boot_sky(px, IR_BOOT_SRC_W, IR_BOOT_SRC_H, IR_BOOT_SRC_W);
+    ir_boot_logo(px, IR_BOOT_SRC_W, IR_BOOT_SRC_H, IR_BOOT_SRC_W, IR_BOOT_LOGO_X,
+                 caption ? 100 - IR_BOOT_LOGO_H / 2 : IR_BOOT_LOGO_Y);
+    if (caption)
+        ir_text_centred(&c, &UI_HEAD, IR_BOOT_SRC_W / 2, IR_STATUS_BASE, status, 0xFFFFFFu,
+                        IR_BOOT_SRC_W - 24);
 }
 
 #endif

@@ -62,7 +62,8 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#include "iridium-boot-render.h"
+#include "iridium-sky.h"
+#include "iridium-net.h"
 #include "iridium-brightness.h"
 #include "iridium-click.h"
 #include "iridium-inputs.h"
@@ -128,10 +129,6 @@
 #define BOOT_VISIBLE_FRAMES    1     /* consecutive frames before handover */
 #define BOOT_DARK_GRACE_S      30    /* then a small icon is enough */
 #define BOOT_DARK_MIN_PIXELS   16
-#define BOOT_HINT_S            45    /* say the guest has not drawn yet */
-#define BOOT_PROGRESS_CREEP_TO  90
-#define BOOT_PROGRESS_MIN       84
-#define BOOT_PROGRESS_MAX       98
 enum guest_mode { MODE_IPOD, MODE_ROCKBOX };
 static enum guest_mode g_mode = MODE_IPOD;
 static int g_classic = 0;
@@ -160,14 +157,13 @@ static time_t drive_checked;
 static time_t temp_checked;
 #define THERMAL_LIMIT_MC 78000  /* 78 C: under the platform's own 80 C cap */
 #define THERMAL_SAMPLES  3      /* three samples five seconds apart: 15 s */
-static char g_os_detail[48] = "Retail OS";
 static void logline(const char *fmt, ...);   /* the front end's log (defined below) */
 static void guest_nice(int value);           /* scheduling weight (defined below) */
 #define FRONT_NICE (-5)                      /* front end, and the sinks it forks */
 
 /* Read the selected guest from PODIUM_MODE or MODE_FILE ("rockbox" selects
  * Rockbox; anything else, or nothing, the iPod software) and resolve the
- * human-readable system name and subtitle for status screens. */
+ * name the screens call it by. */
 static void mode_read(void)
 {
     char text[64] = {0};
@@ -197,7 +193,6 @@ static void mode_read(void)
             g_classic = 1;
             g_classic_retail = strcmp(text, "reprise") != 0;
             snprintf(g_os_name, sizeof(g_os_name), g_classic_retail ? "iPod Classic" : "RepriseOS");
-            snprintf(g_os_detail, sizeof(g_os_detail), g_classic_retail ? "Retail OS 2.0.5" : "OS 2.0.5");
             return;
         }
         /* A plain "ipod" selection is the Classic guest whenever its image is
@@ -207,14 +202,12 @@ static void mode_read(void)
         if (access(CLASSIC_REPRISE, R_OK) == 0) {
             g_classic = 1;
             snprintf(g_os_name, sizeof(g_os_name), "iPod");
-            snprintf(g_os_detail, sizeof(g_os_detail), "Classic 2.0.5");
             return;
         }
         if (access(CLASSIC_OSOS, R_OK) == 0) {
             g_classic = 1;
             g_classic_retail = 1;
             snprintf(g_os_name, sizeof(g_os_name), "iPod Classic");
-            snprintf(g_os_detail, sizeof(g_os_detail), "Retail OS 2.0.5");
             return;
         }
         int idfd = open("/data/podium/guest/identity", O_RDONLY | O_CLOEXEC);
@@ -226,11 +219,9 @@ static void mode_read(void)
                 g_classic = 1;
         }
         snprintf(g_os_name, sizeof(g_os_name), "iPod");
-        snprintf(g_os_detail, sizeof(g_os_detail), g_classic ? "Classic 2.0.5" : "Retail OS");
         return;
     }
     snprintf(g_os_name, sizeof(g_os_name), "Rockbox");
-    snprintf(g_os_detail, sizeof(g_os_detail), "Version 4.0");
     if (text[7] == ':' && text[8]) {
         const char *id = text + 8;
         char image[128], label_path[160], mach_path[160], lbuf[96] = {0}, root[64];
@@ -254,7 +245,6 @@ static void mode_read(void)
         setenv("ROCKBOX_ROOT", root, 1);     /* inherited by the runtime */
 
         snprintf(g_os_name, sizeof(g_os_name), "%s", id);
-        snprintf(g_os_detail, sizeof(g_os_detail), "Rockbox build");
         snprintf(label_path, sizeof(label_path), "/data/podium/rb/%s/label", id);
         int lfd = open(label_path, O_RDONLY | O_CLOEXEC);
         if (lfd >= 0) {
@@ -262,15 +252,7 @@ static void mode_read(void)
             close(lfd);
             if (got > 0) {
                 lbuf[got] = 0;
-                char *nl = strpbrk(lbuf, "\r\n");
-                if (nl) {
-                    *nl++ = 0;
-                    nl += strspn(nl, "\r\n");
-                    nl[strcspn(nl, "\r\n")] = 0;
-                    if (nl[0])
-                        snprintf(g_os_detail, sizeof(g_os_detail), "%s",
-                                 strcmp(nl, "ROCKBOX BUILD") == 0 ? "Rockbox build" : nl);
-                }
+                lbuf[strcspn(lbuf, "\r\n")] = 0;
                 if (lbuf[0])
                     snprintf(g_os_name, sizeof(g_os_name), "%s", lbuf);
             }
@@ -344,31 +326,6 @@ static int flag_enabled(const char *path, int on_by_default)
  * remove the file and return to the stock list. */
 #define DEFAULT_PATCHES "/data/podium/guest/osos.patches"
 #define TWEAK_PATCHES "/data/podium/guest/osos.tweaks.patches"
-/* The iPod model this player presents, for messages about its own hardware:
- * the guest's identity file names the model the firmware wears. Returns a
- * static string; never NULL. */
-static const char *model_name(void)
-{
-    static char name[32] = "iPod";
-    static int read_once;
-    if (!read_once) {
-        read_once = 1;
-        FILE *f = fopen("/data/podium/guest/identity", "re");
-        if (f) {
-            char id[32] = "";
-            if (fgets(id, sizeof id, f)) {
-                id[strcspn(id, "\r\n")] = 0;
-                if (!strcmp(id, "video55")) snprintf(name, sizeof name, "iPod Video 5.5G");
-                else if (!strcmp(id, "classic7")) snprintf(name, sizeof name, "iPod Classic 7G");
-                else if (!strcmp(id, "classic6")) snprintf(name, sizeof name, "iPod Classic 6G");
-                else if (!strcmp(id, "real") || !strcmp(id, "classic65"))
-                    snprintf(name, sizeof name, "iPod Classic");
-            }
-            fclose(f);
-        }
-    }
-    return name;
-}
 
 /* The board's hottest thermal zone in millidegrees, or 0 when no zone can be
  * read. Inputs: none. Side effects: opens and reads each zone's temp file.
@@ -696,9 +653,6 @@ struct runtime {
                               * the wedge guard compares it with last_frame_ms to
                               * find a guest whose UI stopped answering (0 = none) */
     int blank_logged;        /* the suppression line is written once */
-    int keep_last_frame;     /* a guest start or in-place restart keeps the
-                              * panel free of the Iridium boot splash until
-                              * the guest paints; set at every guest start */
     pid_t audio_pid;        /* the ALSA sink process, or 0 when there is none */
     int audio_read_fd;      /* the read end of the guest's PCM pipe, kept for re-routing */
     char audio_device[160]; /* the ALSA PCM the sink plays to now */
@@ -709,6 +663,7 @@ struct runtime {
 
 /* Set by SIGTERM/SIGINT; the main loop checks it at safe points. */
 static volatile sig_atomic_t stop_requested;
+static int retry_requested;             /* the centre button on a message page */
 
 /* Record a stop request without doing work in the signal handler. */
 static void on_stop(int signo)
@@ -1315,109 +1270,20 @@ static int splash_backdrop(void)
             close(fd);
         if (got == sizeof(ui_splash)) {
             logline("splash: drawing %s", path);
-            /* The package artwork contract is 480x360 BGRA; bring it onto
-             * the 320x240 screen so one presentation path scales every IR
-             * screen. */
-            for (int y = 0; y < UI_H; y++) {
-                int sy = y * 3 / 2;
-                for (int x = 0; x < UI_W; x++) {
-                    int sx = x * 3 / 2;
-                    const unsigned char *p = ui_splash + ((size_t)sy * 480 + sx) * 4;
-                    ui_back[(size_t)y * UI_W + x] = (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
-                }
-            }
             drawn = 1;
         } else if (got) {
             logline("splash: /data/podium/splash.fb is not 480x360 BGRA; "
                     "keeping the Iridium background");
         }
     }
-    return drawn;
-}
-
-static int platform_battery(int *percent, char *state);
-
-/* OSOS 2.0.5 Apple logo on the stock grey-blue gradient, built at 240p then
- * upscaled with the guest's Catmull-Rom/0.3 unsharp pipeline. */
-static void splash_apple_boot(void)
-{
-    ir_boot_render_240p(ui_back, UI_W, UI_H, UI_W);
-}
-
-/* Fill a clipped rectangle in ui_back with a 0xRRGGBB pixel colour. */
-static void ui_fill(int x, int y, int w, int h, uint32_t rgb)
-{
-    int x0 = x < 0 ? 0 : x;
-    int y0 = y < 0 ? 0 : y;
-    int x1 = x + w > UI_W ? UI_W : x + w;
-    int y1 = y + h > UI_H ? UI_H : y + h;
-    for (int r = y0; r < y1; r++)
-        for (int c = x0; c < x1; c++)
-            ui_back[r * UI_W + c] = rgb;
-}
-
-/* Blend colour b over a with alpha in [0, 255]. */
-static uint32_t ui_mix(uint32_t a, uint32_t b, unsigned alpha)
-{
-    uint32_t out = 0;
-    for (int shift = 0; shift <= 16; shift += 8) {
-        unsigned ca = (a >> shift) & 0xffu;
-        unsigned cb = (b >> shift) & 0xffu;
-        out |= ((ca * (255u - alpha) + cb * alpha + 127u) / 255u) << shift;
-    }
-    return out;
-}
-
-/* Fill a rectangle with a smooth vertical gradient from top to bottom colour. */
-static void ui_vgrad(int x, int y, int w, int h, uint32_t top, uint32_t bottom)
-{
-    for (int r = 0; r < h; r++) {
-        unsigned a = h > 1 ? (unsigned)(r * 255 / (h - 1)) : 0u;
-        ui_fill(x, y + r, w, 1, ui_mix(top, bottom, a));
-    }
-}
-
-/* Blend one anti-aliased foreground glyph pixel onto ui_back. */
-static void ui_blend(int x, int y, uint32_t rgb, unsigned alpha)
-{
-    if (x < 0 || y < 0 || x >= UI_W || y >= UI_H || !alpha)
-        return;
-    uint32_t *px = &ui_back[y * UI_W + x];
-    *px = ui_mix(*px, rgb, alpha);
-}
-
-/* Return the pixel width of text in the anti-aliased UI font f. */
-static int ui_text_width(const struct ui_font *f, const char *text)
-{
-    int w = 0;
-    for (const unsigned char *c = (const unsigned char *)text; *c; c++)
-        if (*c >= 32 && *c <= 126)
-            w += f->glyphs[*c - 32].advance;
-    return w;
-}
-
-/* Draw anti-aliased text at baseline y with ellipsis clipping at max_w px. */
-static int ui_text(const struct ui_font *f, int x, int y, const char *text,
-                   uint32_t rgb, int max_w)
-{
-    int end = x + max_w;
-    int cut = ui_text_width(f, text) > max_w ? end - ui_text_width(f, "...") : end;
-    for (const unsigned char *c = (const unsigned char *)text; *c; c++) {
-        if (*c < 32 || *c > 126)
-            continue;
-        const struct ui_glyph *g = &f->glyphs[*c - 32];
-        if (x + g->advance > cut) {
-            if (cut < end)
-                return ui_text(f, x, y, "...", rgb, end - x);
-            break;
+    /* The package artwork contract is 480x360 BGRA; bring it onto the 320x240
+     * screen so one presentation path scales every Iridium screen. */
+    for (int y = 0; drawn && y < UI_H; y++)
+        for (int x = 0; x < UI_W; x++) {
+            const unsigned char *p = ui_splash + ((size_t)(y * 3 / 2) * 480 + x * 3 / 2) * 4;
+            ui_back[(size_t)y * UI_W + x] = (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
         }
-        const uint8_t *cov = f->data + g->offset;
-        for (int r = 0; r < g->h; r++)
-            for (int col = 0; col < g->w; col++)
-                ui_blend(x + g->left + col, y + g->top + r, rgb, cov[r * g->w + col]);
-        x += g->advance;
-    }
-    return x;
+    return drawn;
 }
 
 /* Present the 320x240 Iridium screen through the guest's own presenter path:
@@ -1429,130 +1295,73 @@ static void panel_present_ui(struct panel *panel)
     panel_present_surface(panel, &ui_surface);
 }
 
-/* Every non-guest screen names the host chord that opens the Quick Menu,
- * where Advanced > Shut down iPod returns to the selector. */
-#define QUICK_MENU_HINT "Menu + Select: Quick Menu"
+/* The last screen that was not the iPod's, so closing the Quick Menu over it
+ * paints it again: a message (its symbol and text), or, when symbol is -1,
+ * the boot screen with text under the logo. */
+static struct { int valid, symbol; char text[240]; } last_screen;
 
-/* The last non-guest screen, so closing the Quick Menu over a boot, stopped
- * or error screen can paint it again when no guest frame owns the panel. */
-static struct {
-    int valid;
-    char heading[96], subtitle[160], footer[96], hint[64];
-    int progress;
-} last_splash;
+/* Whether a vPod drive answered when the message on the screen was drawn. */
+static int message_had_card;
 
-static void splash_copy(char *dst, size_t size, const char *src)
-{
-    if (src == dst)
-        return;
-    snprintf(dst, size, "%s", src ? src : "");
-}
-
-/* Render a native 320x240 status screen matching Iridium's Light / Dark
- * menu palette, Source Sans 3 typography, title bar, and footer strip. */
-static void splash_render_ex(struct panel *panel, const char *heading,
-                             const char *subtitle, const char *footer,
-                             int progress, const char *hint)
+/* The screen while the iPod starts: its own Apple logo and, in white under it,
+ * what is starting; or a package's own artwork behind the same line. */
+static void splash_render(struct panel *panel, const char *heading)
 {
     presenter_quiesce();
-    last_splash.valid = 1;
-    last_splash.progress = progress;
-    splash_copy(last_splash.heading, sizeof last_splash.heading, heading);
-    splash_copy(last_splash.subtitle, sizeof last_splash.subtitle, subtitle);
-    splash_copy(last_splash.footer, sizeof last_splash.footer, footer);
-    splash_copy(last_splash.hint, sizeof last_splash.hint, hint);
-    const struct iridium_palette *pal = iridium_theme_current();
-    int pct = -1;
-    char state = 'u';
-    int pkg_backdrop = splash_backdrop();
-    /* Normal guest start/restart shows only the OSOS Apple-logo screen when
-     * no package artwork overrides it, like a real iPod looking for firmware. */
-    int apple_boot = !pkg_backdrop && progress >= 0 && heading &&
-        (strncmp(heading, "Starting ", 9) == 0 || strncmp(heading, "Restarting ", 11) == 0);
-    if (apple_boot) {
-        splash_apple_boot();
-        panel_present_ui(panel);
-        return;
-    }
-
-    platform_battery(&pct, &state);
-    if (!pkg_backdrop)
-        ui_fill(0, 0, UI_W, UI_H, pal->ground);
-
-    /* OSOS StatusBarWhite title bar and real battery gauge at 240p. */
-    ir_osos_titlebar(ui_back, UI_W, UI_TITLE_H, iridium_theme_is_dark());
-    {
-        const char *title = "Iridium";
-        int tw = ui_text_width(&UI_TITLE, title);
-        ui_text(&UI_TITLE, (UI_W - tw) / 2, 14, title, pal->ink, UI_W - 90);
-    }
-    {
-        int bpct = pct, charging = state == 'c';
-        if (state == 'u' || state == 'r') {
-            ir_osos_battery_state(&bpct, &charging);
-        }
-        ir_osos_battery(ui_back, UI_W, UI_TITLE_H, UI_W - UI_PAD,
-                        iridium_theme_is_dark(), bpct, charging);
-    }
-
-    /* Primary OS heading + subtitle centered vertically in the main field. */
-    if (heading && heading[0]) {
-        int max_w = UI_W - 2 * UI_PAD;
-        int hw = ui_text_width(&UI_ROW, heading);
-        int hx = hw < max_w ? (UI_W - hw) / 2 : UI_PAD;
-        ui_text(&UI_ROW, hx, 106, heading, pal->ink, max_w);
-    }
-    if (subtitle && subtitle[0]) {
-        int max_w = UI_W - 2 * UI_PAD;
-        int sw = ui_text_width(&UI_SMALL, subtitle);
-        int sx = sw < max_w ? (UI_W - sw) / 2 : UI_PAD;
-        ui_text(&UI_SMALL, sx, 128, subtitle, pal->ink_soft, max_w);
-    }
-
-    /* 200x6 px progress track accented with Iridium's blue selection gradient. */
-    if (progress >= 0) {
-        const int bw = 200, bh = 6;
-        const int bx = (UI_W - bw) / 2, by = 148;
-        int pct_clamped = progress > 100 ? 100 : progress;
-        int fill_w = (bw - 4) * pct_clamped / 100;
-        if (fill_w < 16)
-            fill_w = 16;
-
-        ui_fill(bx, by, bw, bh, pal->row_div);
-        ui_fill(bx + 1, by + 1, bw - 2, bh - 2, pal->foot);
-        /* Trim outer 1 px corners for crisp pill geometry. */
-        ui_fill(bx, by, 1, 1, pal->ground);
-        ui_fill(bx + bw - 1, by, 1, 1, pal->ground);
-        ui_fill(bx, by + bh - 1, 1, 1, pal->ground);
-        ui_fill(bx + bw - 1, by + bh - 1, 1, 1, pal->ground);
-        ui_vgrad(bx + 2, by + 2, fill_w, bh - 4, pal->sel_top, pal->sel_bottom);
-
-        if (!hint || !hint[0])
-            hint = "Loading system...";
-        int lw = ui_text_width(&UI_SMALL, hint);
-        ui_text(&UI_SMALL, (UI_W - lw) / 2, 170, hint, pal->ink_soft, UI_W - 2 * UI_PAD);
-    }
-
-    /* Bottom footer strip (34 px) matching Iridium's status footer rhythm. */
-    if (footer && footer[0]) {
-        int top = UI_H - UI_FOOT_H;
-        ui_fill(0, top, UI_W, 1, pal->row_div);
-        ui_fill(0, top + 1, UI_W, UI_FOOT_H - 1, pal->foot);
-        int max_w = UI_W - 2 * UI_PAD;
-        int fw = ui_text_width(&UI_SMALL, footer);
-        int fx = fw < max_w ? (UI_W - fw) / 2 : UI_PAD;
-        ui_text(&UI_SMALL, fx, top + 15, footer, pal->ink_soft, max_w);
-    }
-
+    last_screen.valid = 1;
+    last_screen.symbol = -1;
+    if (heading != last_screen.text)
+        snprintf(last_screen.text, sizeof last_screen.text, "%s", heading);
+    if (splash_backdrop()) {
+        struct ir_canvas c = { ui_back, UI_W, UI_H };
+        ir_text_centred(&c, &UI_HEAD, UI_W / 2, IR_STATUS_BASE, heading, 0xFFFFFFu, UI_W - 24);
+    } else
+        ir_boot_screen(ui_back, heading);
     panel_present_ui(panel);
 }
 
-static void splash_render(struct panel *panel, const char *heading,
-                          const char *subtitle, const char *footer,
-                          int progress)
+/* A message while no iPod runs, in the look of the iPod's own "Connected"
+ * page: text is a heading and, after an empty line, what to do about it. The
+ * two buttons are handled by handle_event(). */
+static void message_render(struct panel *panel, int symbol, const char *text)
 {
-    splash_render_ex(panel, heading, subtitle, footer, progress,
-                     "Loading system...");
+    static const struct ui_hint hints[] = {{UG_OK, "Try again"}, {UG_BACK, "Iridium"}};
+    struct ir_canvas c = { ui_back, UI_W, UI_H };
+    presenter_quiesce();
+    last_screen.valid = 1;
+    last_screen.symbol = symbol;
+    if (text != last_screen.text)
+        snprintf(last_screen.text, sizeof last_screen.text, "%s", text);
+    ir_sky_message(&c, g_mode == MODE_ROCKBOX ? g_os_name : "iPod", symbol, text, hints, 2);
+    panel_present_ui(panel);
+}
+
+/* The same page with its text put together here. */
+static __attribute__((format(printf, 3, 4)))
+void message_show(struct panel *panel, int symbol, const char *fmt, ...)
+{
+    char text[sizeof last_screen.text];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    message_render(panel, symbol, text);
+}
+
+/* Why the iPod was not started, for that page. Whatever refuses a start says
+ * so here and returns this function's -1. */
+static struct { int symbol; char text[sizeof last_screen.text]; } start_problem;
+
+static __attribute__((format(printf, 2, 3)))
+int start_refuse(int symbol, const char *fmt, ...)
+{
+    va_list ap;
+    start_problem.symbol = symbol;
+    va_start(ap, fmt);
+    vsnprintf(start_problem.text, sizeof start_problem.text, fmt, ap);
+    va_end(ap);
+    logline("runner: not started: %.*s", (int)strcspn(start_problem.text, "\n"), start_problem.text);
+    return -1;
 }
 
 /* ---- Output HAL: routing, volume and backlight for the guest ----
@@ -1602,6 +1411,7 @@ static void splash_render(struct panel *panel, const char *heading,
 #define HAL_VOLUME_FLOOR_CDB 5700u  /* WM8758 OUT1 bottom step, -57 dB */
 #define HAL_VOLUME_PERIOD_MS 60
 #define HAL_MUTE 0xffffu            /* the runtime's "muted" attenuation */
+#define FRAMEOUT_EVENT_CLICK 1       /* the guest pulsed its piezo */
 #define FRAMEOUT_EVENT_VOLUME 2      /* value: left | right << 16, attenuation in cB */
 #define FRAMEOUT_EVENT_BACKLIGHT 3   /* value: 0 = dark, 1-32 = brightness */
 #define FRAMEOUT_EVENT_RADIO 4       /* value: the radio menu page (0 top, 1 Bluetooth, 2 Wi-Fi) */
@@ -1628,6 +1438,7 @@ static struct {
  * iridium-games --process, then start the guest again. */
 static struct {
     int requested;
+    int asked_wifi;     /* the Wi-Fi page was opened for this request */
 } game;
 
 /* A guest brightness change must stay this long before it is saved as the
@@ -2102,10 +1913,34 @@ audio:
     amixer_pump();
 }
 
+/* Wheel rows sent to the guest since its piezo last fired. */
+static int clicker_silent_rows;
+
+/* The guest pulsed its piezo: that is the click, and proof its clicker is on. */
+static void clicker_fired(void)
+{
+    clicker_silent_rows = 0;
+    click_pulse();
+    click_note(1);
+}
+
+/* A wheel row went to the guest. A guest whose clicker is on answers nearly
+ * every row with its piezo; forty rows in silence mean the clicker is off.
+ * shortcut: an owner turning the wheel forty rows at the end of a list also
+ * reads as off, until the next click; read the preference itself when its
+ * address in the Classic OS is known. */
+static void clicker_row(void)
+{
+    if (++clicker_silent_rows == 40)
+        click_note(0);
+}
+
 /* Handle one runtime event from the frame pipe. */
 static void hal_event(uint16_t kind, uint32_t value)
 {
-    if (kind == FRAMEOUT_EVENT_VOLUME) {
+    if (kind == FRAMEOUT_EVENT_CLICK) {
+        clicker_fired();
+    } else if (kind == FRAMEOUT_EVENT_VOLUME) {
         uint32_t left = value & 0xffff, right = value >> 16;
         volume_known = 1;
         /* Both channels move together in the iPod UI; use the quieter one so
@@ -2732,10 +2567,10 @@ static void wheel_pad_poll(struct runtime *runtime)
         /* The touch packets above already carry the finger's movement: the
          * guest's own scroll decoder turns the position delta into rows and
          * accelerates it. Sending 'e'/'q' as well moved two rows per touch
-         * and made the volume bar jump two pixels a detent. Keep the piezo
-         * click and the keep-awake stamp, not the duplicate key. */
+         * and made the volume bar jump two pixels a detent. The guest clicks
+         * its own piezo for the rows it moves (clicker_fired). */
         if (!hal.held)
-            click();
+            clicker_row();
     }
     if (ev.lift) {
         touch_pos = touch_target = IWP_NONE;
@@ -2891,6 +2726,23 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
     if (hal.held)
         return;
 
+    /* No iPod is running: the message on the screen offers two buttons. They
+     * act when released, so Menu and Select together still open the Quick
+     * Menu, and only for a press made here, not the one that started this. */
+    if (!runtime->started) {
+        static int down;
+        if (event->value == 1)
+            down = event->code;
+        else if (event->value == 0 && down == event->code) {
+            down = 0;
+            if (event->code == KEY_ENTER)
+                retry_requested = 1;
+            else if (is_menu_key(event->code))
+                stop_requested = 1;
+        }
+        return;
+    }
+
     /* Page-up/down are the wheel's accelerated detents; one page is one row. */
     /* The driver emits one down/up pulse when its node opens, before the guest
      * has painted anything. On the stock guest that moved the language
@@ -2912,17 +2764,6 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
         hal_screen_wake_wheel();
     if (wheel_key)
         g_last_input_s = (long)time(NULL);
-
-    /* The iPod's piezo click, as a pulse of the Y2's vibration motor
-     * (iridium-click.h): one per row and per button press, never while the
-     * hold switch is on, as on the iPod. The wheel rows click in their own
-     * branches below, so the catch-all excludes the wheel codes. */
-    if (event->value != 0 && !hal.held &&
-        (event->code == KEY_VOLUMEUP || event->code == KEY_VOLUMEDOWN ||
-         (event->value == 1 && event->code != KEY_POWER &&
-          event->code != KEY_UP && event->code != KEY_DOWN &&
-          event->code != KEY_PAGEUP && event->code != KEY_PAGEDOWN)))
-        click();
 
     /* Hardware volume buttons are the iPod inline remote's volume keys: send
      * them to the guest as Mikey remote events so they work on every screen,
@@ -2951,8 +2792,7 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
         page_last_ms = now;
         int up = event->code == KEY_PAGEUP;
         runner_key(runtime, up ? 'q' : 'e');
-        click();
-        logline("haptic: page %s code %u", up ? "up" : "down", event->code);
+        clicker_row();
         return;
     }
 
@@ -2963,8 +2803,7 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
          * runner's gesture queue is the only pacer. */
         int up = event->code == KEY_UP;
         runner_key(runtime, up ? 'q' : 'e');
-        click();
-        logline("haptic: row code %u", event->code);
+        clicker_row();
         return;
     }
 
@@ -3512,7 +3351,7 @@ static int fifo_message(struct panel *panel, struct surface *surface,
     }
     g_frame_hash = frame_hash565(rgb);
     runtime->frame_seen = 1;
-    runtime->keep_last_frame = 0;
+    last_screen.valid = 0;              /* the iPod has the screen now */
     runtime->last_frame_ms = now_ms();
     if (!runtime->first_frame_at)
         runtime->first_frame_at = time(NULL);
@@ -4179,12 +4018,27 @@ static void sync_classic_extents_sd(const char *path)
     }
 }
 
-/* Whether the Classic library view is complete: its view file, size file and
- * extent map are all readable. Reads nothing else and changes nothing. */
+/* Whether the Classic library view can be used: its view file, size file and
+ * extent map are readable, and so is every store the map names. A map left by
+ * a card that is out names a partition that is gone, and an iPod started on it
+ * would find no music and nothing to write to. Changes nothing. */
 static int classic_view_ready(void)
 {
-    return access(CLASSIC_VIEW_IMAGE, R_OK) == 0 && access(CLASSIC_VIEW_SIZE, R_OK) == 0 &&
-           access(CLASSIC_VIEW_EXTENTS, R_OK) == 0;
+    if (access(CLASSIC_VIEW_IMAGE, R_OK) != 0 || access(CLASSIC_VIEW_SIZE, R_OK) != 0)
+        return 0;
+    FILE *f = fopen(CLASSIC_VIEW_EXTENTS, "re");
+    if (!f)
+        return 0;
+    char line[512], store[256];
+    int stores = 0, missing = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#' || sscanf(line, "%*u %*u %255s", store) != 1)
+            continue;
+        stores++;
+        missing += access(store, R_OK) != 0;
+    }
+    fclose(f);
+    return stores > 0 && !missing;
 }
 
 /* 1 when the extent map has at least one writable store (the 'w' flag). */
@@ -4427,37 +4281,82 @@ static void hal_guest_session_start(void)
     swallow_wake_release = 0;
 }
 
-/* The vPod drive can be inserted after the player booted. Refresh its path
- * and, when no guest has indexed it yet, build the library and SysInfo on it
- * before a guest starts. iridium-vpod normally runs this at boot; the
- * ALLOW_EMULATOR switch lets that one startup call pass the front end's own
- * process check (no runner is alive yet). */
-static void prepare_drive_before_guest(void)
+/* Whether a microSD card is in the slot, set up or not. */
+static int card_in_slot(void)
+{
+    for (int i = 0; i < 4; i++) {
+        char path[64], type[8] = "";
+        snprintf(path, sizeof path, "/sys/block/mmcblk%d/device/type", i);
+        FILE *f = fopen(path, "re");
+        if (!f)
+            continue;
+        if (!fgets(type, sizeof type, f))
+            type[0] = 0;
+        fclose(f);
+        if (!strncmp(type, "SD", 2))
+            return 1;
+    }
+    return 0;
+}
+
+/* podium-drive's exit status for "the iPod's own firmware is not here". */
+#define VIEW_NO_FIRMWARE 3
+
+/* Build the Classic guest's view of the card; its reasons go to the log. */
+static int classic_view_build(void)
+{
+    int rc = system("/usr/bin/podium-drive classic-view >>/data/podium/logs/vpod-mount.log 2>&1");
+    return WIFEXITED(rc) ? WEXITSTATUS(rc) : -1;
+}
+
+/* Get the vPod drive ready for the iPod that is about to start, or say what
+ * is wrong with it. The card may have been inserted after the player booted:
+ * refresh its path, build the Classic guest's view of it and, when no guest
+ * has indexed it yet, its library and SysInfo. iridium-vpod normally does the
+ * last part at boot; the ALLOW_EMULATOR switch lets that one startup call
+ * pass the front end's own process check (no runner is alive yet).
+ * Returns 0, or -1 with start_problem set. */
+static int prepare_drive_before_guest(void)
 {
     char drive[128];
 
     if (getenv("PODIUM_DISK_IMAGE") || getenv("PODIUM_DISK"))
-        return;
+        return 0;
+    if (!drive_path(drive, sizeof drive) || !drive_alive(drive)) {
+        /* A complete view can stand on its own (one made from a real unit, or
+         * a card whose layout podium-drive does not know). */
+        if (g_classic && g_mode == MODE_IPOD && classic_view_ready())
+            return 0;
+        if (card_in_slot())
+            return start_refuse(IR_SYM_CARD, "This card isn't set up yet\n\nPress Menu, then choose "
+                                "Settings > vPod Drive > Set Up microSD Card.");
+        return start_refuse(IR_SYM_CARD, "No microSD card\n\nPut your card in and %s starts by itself.",
+                            g_os_name);
+    }
+    /* The Classic guest's disk is a view made of the card's own MBR, firmware
+     * and FAT32 or HFS+ volume. Build it for the card that is in now; a view
+     * made for another card has the wrong partition size or offset, and the
+     * iPod would write to the wrong place. */
+    if (g_classic && g_mode == MODE_IPOD && access("/usr/bin/podium-drive", X_OK) == 0) {
+        int vrc = classic_view_build();
+        if (vrc != 0 && vrc != VIEW_NO_FIRMWARE) {
+            logline("storage: Classic view rebuild failed (%d); marking the volume", vrc);
+            system("/usr/bin/podium-drive mark >>/data/podium/logs/vpod-mount.log 2>&1");
+            vrc = classic_view_build();
+        }
+        logline("storage: Classic view %s", vrc == 0 ? "rebuilt for the current card" : "rebuild failed");
+        if (vrc != 0 && access(CLASSIC_DISK_IMAGE, R_OK) != 0)
+            return vrc == VIEW_NO_FIRMWARE
+                ? start_refuse(IR_SYM_ALERT, "%s can't start\n\nPart of its software is missing from your Y2. "
+                               "Install it again with Innioasis Updater. Your music stays on the card.", g_os_name)
+                : start_refuse(IR_SYM_ALERT, "%s can't use this card\n\nTake it out, put it back in and try "
+                               "again. If that doesn't help, press Menu and set the card up again.", g_os_name);
+    }
     if (access("/usr/bin/iridium-vpod", X_OK) != 0)
-        return;
-    if (!drive_path(drive, sizeof drive) || !drive_alive(drive))
-        return;
+        return 0;
     /* S90conduit starts a detached first scan; let it finish instead of
      * scanning the same library twice. A lock whose holder is gone is stale:
      * break at once and let iridium-vpod's sync clean it. */
-    /* The Classic guest's disk is a view made of the card's own MBR, firmware
-     * and FAT32 volume. Rebuild it for the card that is inserted now; a view
-     * staged for another card has the wrong partition size or offset and
-     * shows no music. */
-    if (g_classic && g_mode == MODE_IPOD && access("/usr/bin/podium-drive", X_OK) == 0) {
-        int vrc = system("/usr/bin/podium-drive classic-view >>/data/podium/logs/vpod-mount.log 2>&1");
-        if (vrc != 0) {
-            logline("storage: Classic view rebuild failed (%d); marking the volume", vrc);
-            system("/usr/bin/podium-drive mark >>/data/podium/logs/vpod-mount.log 2>&1");
-            vrc = system("/usr/bin/podium-drive classic-view >>/data/podium/logs/vpod-mount.log 2>&1");
-        }
-        logline("storage: Classic view %s", vrc == 0 ? "rebuilt for the current card" : "rebuild failed");
-    }
     for (int i = 0; i < 3600 && access(VPOD_SYNC_LOCK, F_OK) == 0; i++) {
         char pidpath[128], line[32] = "";
         snprintf(pidpath, sizeof pidpath, "%s/pid", VPOD_SYNC_LOCK);
@@ -4473,11 +4372,12 @@ static void prepare_drive_before_guest(void)
         usleep(100000);
     }
     if (access(VPOD_DRIVE_IN_USE, F_OK) == 0)
-        return;
+        return 0;
     logline("storage: indexing vPod drive %s before the guest starts", drive);
     int rc = system("IRIDIUM_VPOD_ALLOW_EMULATOR=1 /usr/bin/iridium-vpod sync "
                     ">>/data/podium/logs/vpod-mount.log 2>&1");
     logline("storage: drive sync %s", rc == 0 ? "finished" : "failed");
+    return 0;
 }
 
 static int runner_start(struct runtime *runtime)
@@ -4489,7 +4389,8 @@ static int runner_start(struct runtime *runtime)
     /* Before anything else: no guest may start on a drive an interrupted USB
      * export left pointing at another build's folder. */
     restore_usb_export_swap();
-    prepare_drive_before_guest();
+    if (prepare_drive_before_guest() != 0)
+        return -1;
 
     /* A Mac's Disk Utility writes an Apple Partition Map with the map and
      * HFS+ data volume, but retailOS also looks for the Apple_MDFW firmware
@@ -4531,7 +4432,8 @@ static int runner_start(struct runtime *runtime)
     }
 
     if (release_drive_share() != 0)
-        return -1;
+        return start_refuse(IR_SYM_CARD, "Your card is in use\n\nIf it's open on a computer, eject it "
+                            "there. Then try again.");
     /* A Classic guest boots only its own 4 KiB-block disk. Given the Video
      * drive instead it finds no firmware image header (']ih[' at +0x100),
      * cannot mount its font volume and stops at OS PANIC / DATA ABORT, PC
@@ -4539,9 +4441,9 @@ static int runner_start(struct runtime *runtime)
     if (g_classic && g_mode == MODE_IPOD && !getenv("PODIUM_DISK_IMAGE") &&
         !getenv("PODIUM_DISK") && access(CLASSIC_DISK_IMAGE, R_OK) != 0 &&
         !classic_view_ready()) {
-        logline("runner: %s is not readable; the Classic guest is not started on the Video drive",
-                CLASSIC_DISK_IMAGE);
-        return -1;
+        logline("runner: no Classic view and no %s", CLASSIC_DISK_IMAGE);
+        return start_refuse(IR_SYM_ALERT, "%s can't use this card\n\nTake it out, put it back in and "
+                            "try again.", g_os_name);
     }
     if (pipe2(pipefd, O_CLOEXEC) < 0) {
         logline("runner: pipe failed: %s", strerror(errno));
@@ -5141,7 +5043,7 @@ static int capture_frame(const struct panel *panel, const char *path)
  * screen and the audio route when it closes. */
 static void radio_poll(struct runtime *runtime, struct panel *panel, struct surface *surface)
 {
-    static const char *const pages[] = { "", "bluetooth", "wifi" };
+    static const char *const pages[] = { "", "bluetooth", "wifi", "wifi-setup" };
 
     if (radio.pid > 0) {
         if (waitpid(radio.pid, NULL, WNOHANG) != radio.pid)
@@ -5154,12 +5056,14 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
          * guest's next request (its next key or timeout) takes over again. */
         hal.wake_until_ms = now_ms() + hal_wake_ms();
         backlight_write(hal_wake_level());
-        if ((runtime->frame_seen || runtime->keep_last_frame) && !hal_panel_dark())
+        if (hal_panel_dark())
+            ;
+        else if (runtime->frame_seen || !last_screen.valid)
             panel_present_surface(panel, surface);
-        else if (last_splash.valid && !hal_panel_dark())
-            splash_render_ex(panel, last_splash.heading, last_splash.subtitle,
-                             last_splash.footer, last_splash.progress,
-                             last_splash.hint);
+        else if (last_screen.symbol < 0)
+            splash_render(panel, last_screen.text);
+        else
+            message_render(panel, last_screen.symbol, last_screen.text);
         audio_route_apply(runtime, 1);
         wheel_pad_start();
         return;
@@ -5201,135 +5105,53 @@ static void radio_poll(struct runtime *runtime, struct panel *panel, struct surf
     }
 }
 
-/* Run iridium-games --process after the guest stopped and draw its progress
- * on the panel. Returns 1 when the installer exited successfully; otherwise
- * fills err with the last error line. */
+/* Run iridium-games --process after the guest stopped and show how far it is,
+ * on the iPod's own "Synchronizing" page. Returns 1 when the installer exited
+ * successfully; otherwise fills err with its last line. */
 static int run_game_installer(struct panel *panel, char *err, size_t err_sz)
 {
-    static const char *const tool = "/usr/bin/iridium-games";
-    int fds[2], status = 0;
-    char line[256], chunk[256], msg[96] = "Preparing";
-    char last_err[160] = "", shown[96] = "";
+    struct ir_progress g = { .pct = -1, .doing = "Getting Ready" };
+    struct ir_canvas c = { ui_back, UI_W, UI_H };
+    char line[256], chunk[256];
     size_t used = 0;
-    int progress = 0, last_progress = -1, eof = 0;
-    uint64_t started_ms = now_ms(), last_draw_ms = started_ms;
+    uint64_t drawn = 0;
 
-    err[0] = 0;
-    if (access(tool, X_OK) != 0) {
-        snprintf(err, err_sz, "The game installer is not installed");
+    snprintf(err, err_sz, "The game didn't install. Try again.");
+    FILE *f = popen("IRIDIUM_GAMES_GUEST_STOPPED=1 /usr/bin/iridium-games --process 2>&1", "r");
+    if (!f)
         return 0;
-    }
-    if (pipe(fds) != 0) {
-        snprintf(err, err_sz, "Cannot start the game installer");
-        return 0;
-    }
-    pid_t pid = fork();
-    if (pid < 0) {
-        close(fds[0]);
-        close(fds[1]);
-        snprintf(err, err_sz, "Cannot start the game installer");
-        return 0;
-    }
-    if (pid == 0) {
-        close(fds[0]);
-        dup2(fds[1], STDOUT_FILENO);
-        dup2(fds[1], STDERR_FILENO);
-        if (fds[1] != STDOUT_FILENO && fds[1] != STDERR_FILENO)
-            close(fds[1]);
-        setenv("IRIDIUM_GAMES_GUEST_STOPPED", "1", 1);
-        setenv("IRIDIUM_GAMES_PROGRESS", "1", 1);
-        execl(tool, "iridium-games", "--process", (char *)NULL);
-        _exit(127);
-    }
-    close(fds[1]);
-    fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL) | O_NONBLOCK);
-    splash_render_ex(panel, "Installing game", msg, "The player restarts when done",
-                     0, "Please wait");
-
-    while (!eof) {
-        struct pollfd pfd = { .fd = fds[0], .events = POLLIN };
-        if (poll(&pfd, 1, 250) > 0) {
-            for (;;) {
-                ssize_t n = read(fds[0], chunk, sizeof chunk);
-                if (n > 0) {
-                    for (ssize_t i = 0; i < n; i++) {
-                        char ch = chunk[i];
-                        if (ch == '\n') {
-                            line[used] = 0;
-                            used = 0;
-                            if (!line[0])
-                                continue;
-                            if (strncmp(line, "@progress ", 10) == 0) {
-                                int p = atoi(line + 10);
-                                char *text = strchr(line + 10, ' ');
-                                if (p < 0) p = 0;
-                                if (p > 100) p = 100;
-                                progress = p;
-                                if (text) {
-                                    while (*text == ' ')
-                                        text++;
-                                    if (*text)
-                                        snprintf(msg, sizeof msg, "%s", text);
-                                }
-                                logline("games: %d%% %s", progress, msg);
-                            } else {
-                                logline("games: %s", line);
-                                if (strncmp(line, "error:", 6) == 0) {
-                                    const char *m = line + 6;
-                                    while (*m == ' ')
-                                        m++;
-                                    snprintf(last_err, sizeof last_err, "%s", m);
-                                }
-                            }
-                        } else if (used + 1 < sizeof line) {
-                            line[used++] = ch;
-                        }
-                    }
-                } else if (n == 0) {
-                    eof = 1;
-                    break;
-                } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                    break;
-                } else {
-                    eof = 1;
-                    break;
-                }
-            }
-        }
+    for (;;) {
+        struct pollfd pfd = { .fd = fileno(f), .events = POLLIN };
         uint64_t now = now_ms();
-        if (!eof && (progress != last_progress || strcmp(msg, shown) != 0 ||
-                     now - last_draw_ms >= 800)) {
-            char hint[64];
-            static const char dot_text[] = "....";
-            int dots = (int)(((now - started_ms) / 350) & 3);
-            if (now - last_draw_ms >= 800 && progress > 0 && progress < 100)
-                snprintf(hint, sizeof hint, "Working%.*s", dots, dot_text);
-            else
-                snprintf(hint, sizeof hint, "Do not turn off the player");
-            splash_render_ex(panel, "Installing game", msg,
-                             "The player restarts when done", progress, hint);
-            snprintf(shown, sizeof shown, "%s", msg);
-            last_progress = progress;
-            last_draw_ms = now;
+        if (now - drawn >= 120) {
+            drawn = now;
+            ir_progress_draw(&c, "iPod", &g, (long long)now);
+            panel_present_ui(panel);
+        }
+        int pr = poll(&pfd, 1, 120);
+        if (pr < 0 && errno != EINTR)
+            break;
+        if (pr <= 0)
+            continue;
+        ssize_t n = read(pfd.fd, chunk, sizeof chunk);
+        if (n <= 0)
+            break;
+        for (ssize_t i = 0; i < n; i++) {
+            if (chunk[i] != '\n') {
+                if (used + 1 < sizeof line)
+                    line[used++] = chunk[i];
+                continue;
+            }
+            line[used] = 0;
+            used = 0;
+            if (!line[0] || ir_progress_line(&g, line, (long long)now_ms()))
+                continue;
+            logline("games: %s", line);
+            snprintf(err, err_sz, "%s", strncmp(line, "error: ", 7) == 0 ? line + 7 : line);
         }
     }
-    close(fds[0]);
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
-        ;
-    if (used > 0) {
-        line[used] = 0;
-        logline("games: %s", line);
-    }
-    if (!(WIFEXITED(status) && WEXITSTATUS(status) == 0)) {
-        if (last_err[0])
-            snprintf(err, err_sz, "%s", last_err);
-        else if (WIFSIGNALED(status))
-            snprintf(err, err_sz, "The installer stopped (%d)", WTERMSIG(status));
-        else
-            snprintf(err, err_sz, "Check Wi-Fi and try again");
-        return 0;
-    }
-    return 1;
+    int status = pclose(f);
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
 /* The guest is an RTOS: its audio buffer, USB bridge and firmware timers all
@@ -5433,6 +5255,52 @@ static void usb_bridge_request_cleanup(void)
     unlink("/run/podium-usb-bridge");
 }
 
+/* Forget what the last guest drew, so the next one is judged on its own
+ * frames. */
+static void runtime_fresh(struct runtime *runtime)
+{
+    runtime->frame_seen = 0;
+    runtime->visible_seen = 0;
+    runtime->visible_frames = 0;
+    runtime->first_frame_at = 0;
+    runtime->last_frame_ms = 0;
+    runtime->last_input_ms = 0;
+    runtime->blank_logged = 0;
+}
+
+/* Start the iPod behind its boot screen ("Starting ...", "Restarting ...").
+ * The screen is drawn first, because getting the card ready can take seconds.
+ * When it can't start, the screen says why instead, in words the owner can
+ * act on. Returns 1 when the iPod runs. */
+static int guest_start(struct runtime *runtime, struct panel *panel, const char *doing)
+{
+    char heading[64];
+    const char *runner = getenv("PODIUM_RUNNER") ? getenv("PODIUM_RUNNER") : DEFAULT_RUNNER;
+
+    runtime_fresh(runtime);
+    snprintf(heading, sizeof heading, "%s %s", doing, g_os_name);
+    splash_render(panel, heading);
+    start_problem.text[0] = 0;
+    retry_requested = 0;
+    if (access(runner, X_OK) != 0)
+        start_refuse(IR_SYM_ALERT, "%s can't start\n\nPart of its software is missing from your Y2. "
+                     "Install it again with Innioasis Updater.", g_os_name);
+    else if (runner_start(runtime) == 0)
+        return 1;
+    if (!start_problem.text[0])
+        start_refuse(IR_SYM_ALERT, "%s didn't start\n\nTry again. If it keeps happening, turn your Y2 "
+                     "off and on.", g_os_name);
+    message_render(panel, start_problem.symbol, start_problem.text);
+    return 0;
+}
+
+/* Whether the vPod drive answers now. */
+static int drive_here(void)
+{
+    char drive[128];
+    return drive_path(drive, sizeof drive) && drive_alive(drive);
+}
+
 int main(int argc, char **argv)
 {
     const char *framebuffer = DEFAULT_PANEL;
@@ -5448,8 +5316,6 @@ int main(int argc, char **argv)
     char last_state = 0;
     time_t battery_next = 0;
     long keep_awake_next = 0;
-    int progress = 0;
-    int progress_dir = 1;
     int guest_running = 0;
     int boot_timeout = DEFAULT_BOOT_TIMEOUT;
     time_t guest_started = 0;
@@ -5612,40 +5478,10 @@ int main(int argc, char **argv)
         logline("radio: could not clear old menus");
 
     /* The guest's drive lives on the microSD card. A player whose card is out,
-     * or whose card carries no drive yet, must say so instead of booting an
-     * empty iPod on the folder view: the library, the identity and the guest's
-     * own writes all belong on that drive. An explicit PODIUM_DISK (a test or
-     * a desktop run) or PODIUM_DISK_IMAGE is the one exception, because those
-     * name a drive the caller supplied. */
-    static char storage_line[96];
-    const char *storage_heading = NULL;
-    if (!no_runner && !getenv("PODIUM_DISK_IMAGE") && !getenv("PODIUM_DISK")) {
-        char drive[128];
-        /* A complete Classic view is a drive of its own: it carries the
-         * partition table, the firmware extents and the data volume, even when
-         * podium-drive cannot name a card partition (a changed internal card
-         * layout, or a view made from a real unit). runner_start() selects the
-         * view before it falls back to CLASSIC_DISK_IMAGE, so do not stop the
-         * guest here. */
-        int have_view = g_classic && g_mode == MODE_IPOD && classic_view_ready();
-        if ((!drive_path(drive, sizeof drive) || !drive_alive(drive)) && !have_view) {
-            logline("storage: no usable vPod drive; the guest is not started");
-            snprintf(storage_line, sizeof storage_line,
-                     "The %s keeps its library on it", model_name());
-            storage_heading = "Insert the microSD card";
-            no_runner = 1;
-        } else if (g_classic && g_mode == MODE_IPOD && access(CLASSIC_DISK_IMAGE, R_OK) != 0 &&
-                   !classic_view_ready()) {
-            /* The drive is there but the card's FAT volume, which holds the
-             * Classic disk, is not (a computer holds it, or it is not mounted
-             * yet). runner_start() refuses this too; here it gets a screen. */
-            logline("storage: %s is not readable; the guest is not started", CLASSIC_DISK_IMAGE);
-            snprintf(storage_line, sizeof storage_line, "The iPod Classic disk is on the card");
-            storage_heading = "Classic disk not found";
-            no_runner = 1;
-        }
-    }
-
+     * or whose card carries no drive yet, says so instead of booting an empty
+     * iPod: the library, the identity and the guest's own writes all belong
+     * on that drive (prepare_drive_before_guest). The guest owns the panel
+     * from its first frame; until then its boot screen stays up. */
     if (!no_runner) {
         /* Keep the snapshot across starts so a first boot can resume where it
          * stopped. PODIUM_COLD_BOOT=1 discards it when the disk layout or the
@@ -5655,43 +5491,11 @@ int main(int argc, char **argv)
             snprintf(snap, sizeof(snap), "%ssnap.bin", runtime.tmp);
             unlink(snap);
         }
-        if (access(getenv("PODIUM_RUNNER") ? getenv("PODIUM_RUNNER") : DEFAULT_RUNNER,
-                   X_OK) == 0) {
-            if (runner_start(&runtime) == 0) {
-                guest_running = 1;
-                guest_started = time(NULL);
-            }
-        } else {
-            logline("runner: not installed; showing status only");
-        }
-    }
-
-    /* The guest owns the panel from the moment it starts. Do not paint the
-     * Iridium boot screen over it: a guest that paints black, or whose boot
-     * screen takes a while, is still the guest. Clear once so a menu frame
-     * from the previous front end is not left behind; the guest's first frame
-     * replaces the black. keep_last_frame also stops the progress painter in
-     * the loop below from covering a guest that has not drawn yet. */
-    char boot_heading[64];
-    snprintf(boot_heading, sizeof(boot_heading), "Starting %s", g_os_name);
-    if (guest_running) {
-        runtime.keep_last_frame = 1;
-        last_splash.valid = 0;
-        if (splash_backdrop())
-            splash_render_ex(&panel, boot_heading, g_os_detail, "", 0,
-                             "Loading system...");
-        else {
-            splash_apple_boot();
-            panel_present_ui(&panel);
-        }
-    } else if (storage_heading)
-        splash_render(&panel, storage_heading, storage_line,
-                      "Put the card in, then restart", -1);
-    else
-        splash_render(&panel, no_runner ? boot_heading : "Runtime not installed",
-                      g_os_detail, QUICK_MENU_HINT,
-                      no_runner ? 0 : -1);
-    time_t last_progress_s = time(NULL);
+        guest_running = guest_start(&runtime, &panel, "Starting");
+        guest_started = time(NULL);
+    } else
+        splash_render(&panel, g_os_name);
+    message_had_card = guest_running || no_runner || drive_here();
 
     int test_fd = test_keys_open();
     while (!stop_requested) {
@@ -5707,35 +5511,22 @@ int main(int argc, char **argv)
                 break;
         }
 
-        /* The startup card check refused to start a guest. If the owner
-         * inserts a card while this screen is up, refresh the drive path and
-         * start the guest in place instead of requiring a restart. */
-        if (no_runner && !guest_running && !getenv("PODIUM_DISK_IMAGE") &&
-            !getenv("PODIUM_DISK")) {
-            static long long drive_retry_ms;
-            if (now_ms() >= drive_retry_ms) {
-                char drive[128];
-                drive_retry_ms = now_ms() + 1000;
-                if (drive_path(drive, sizeof drive) && drive_alive(drive) &&
-                    access(getenv("PODIUM_RUNNER") ? getenv("PODIUM_RUNNER") : DEFAULT_RUNNER,
-                           X_OK) == 0) {
+        /* No iPod runs and a message says why. The centre button tries again,
+         * and so does putting a card in. */
+        if (!no_runner && !guest_running && !runtime.started) {
+            static long long look_ms;
+            if (now_ms() >= look_ms) {
+                int here = drive_here();
+                look_ms = now_ms() + 1000;
+                if (here && !message_had_card) {
                     logline("storage: vPod drive appeared; starting the guest");
-                    if (runner_start(&runtime) == 0) {
-                        no_runner = 0;
-                        storage_heading = NULL;
-                        guest_running = 1;
-                        guest_started = time(NULL);
-                        runtime.keep_last_frame = 1;
-                        last_splash.valid = 0;
-                        if (splash_backdrop())
-                            splash_render_ex(&panel, boot_heading, g_os_detail, "", 0,
-                                             "Loading system...");
-                        else {
-                            splash_apple_boot();
-                            panel_present_ui(&panel);
-                        }
-                    }
+                    retry_requested = 1;
                 }
+                message_had_card = here;
+            }
+            if (retry_requested) {
+                guest_running = guest_start(&runtime, &panel, "Starting");
+                guest_started = time(NULL);
             }
         }
 
@@ -5747,20 +5538,15 @@ int main(int argc, char **argv)
             if (code) {
                 guest_running = 0;
                 if (code == 78) {
-                    char heading[64], why[96];
                     const char *root = getenv("ROCKBOX_ROOT");
                     logline("rockbox: %s is not on the vPod drive; not starting %s on the stock folder",
                             root ? root : ".rockbox-<id>", g_os_name);
-                    snprintf(heading, sizeof(heading), "%s has no folder", g_os_name);
-                    snprintf(why, sizeof(why), "Missing /%s on the vPod drive",
-                             root ? root : ".rockbox-<id>");
-                    splash_render(&panel, heading, why, "Reinstall the build, then retry", -1);
+                    message_show(&panel, IR_SYM_ALERT, "%s isn't on this card\n\nPress Menu, then choose "
+                                 "Settings > Software Update to install it.", g_os_name);
                 } else {
-                    char heading[64];
                     logline("runner: exited (%d) before its first frame", code);
-                    snprintf(heading, sizeof(heading), "%s did not start", g_os_name);
-                    splash_render(&panel, heading, "Check the emulator log",
-                                  QUICK_MENU_HINT, -1);
+                    message_show(&panel, IR_SYM_ALERT, "%s didn't start\n\nTry again. If it keeps "
+                                 "happening, turn your Y2 off and on.", g_os_name);
                 }
             }
         }
@@ -5770,13 +5556,11 @@ int main(int argc, char **argv)
          * on the panel and names the runtime log for diagnosis. */
         if (guest_running && !runtime.frame_seen && boot_timeout > 0 &&
             time(NULL) - guest_started >= boot_timeout) {
-            char fail_heading[64];
             logline("runner: no frame after %d s; stopping the guest", boot_timeout);
             runner_stop(&runtime);
             guest_running = 0;
-            snprintf(fail_heading, sizeof(fail_heading), "%s did not start", g_os_name);
-            splash_render(&panel, fail_heading, "Check the emulator log",
-                          QUICK_MENU_HINT, -1);
+            message_show(&panel, IR_SYM_ALERT, "%s didn't start\n\nTry again. If it keeps happening, "
+                         "turn your Y2 off and on.", g_os_name);
         }
 
         /* A guest that has drawn at least one frame and now takes interrupts
@@ -5814,11 +5598,8 @@ int main(int argc, char **argv)
                     guest_running = 0;
                     spin_hits = 0;
                     spin_pid = 0;
-                    char spin_heading[64];
-                    snprintf(spin_heading, sizeof(spin_heading), "%s stopped", g_os_name);
-                    splash_render(&panel, spin_heading,
-                                  "Its CPU was spinning; the iPod was stopped",
-                                  "Restart the iPod to continue", -1);
+                    message_show(&panel, IR_SYM_ALERT, "%s stopped\n\nSomething went wrong and it was "
+                                 "stopped to protect your music.", g_os_name);
                 }
             }
         }
@@ -5937,31 +5718,14 @@ int main(int argc, char **argv)
                     if (wedge_restarts > 3) {
                         runner_stop(&runtime);
                         guest_running = 0;
-                        char wedge_heading[64];
-                        snprintf(wedge_heading, sizeof(wedge_heading), "%s kept stalling", g_os_name);
-                        splash_render(&panel, wedge_heading,
-                                      "See runner-wedge.log; the iPod was stopped",
-                                      QUICK_MENU_HINT, -1);
+                        message_show(&panel, IR_SYM_ALERT, "%s keeps stopping\n\nTry again. If it keeps "
+                                     "happening, turn your Y2 off and on.", g_os_name);
                     } else {
                         /* Warm restart: the snapshots hold the guest's RAM,
                          * so its unsaved settings survive the recovery. */
                         runner_stop(&runtime);
-                        runtime.frame_seen = 0;
-                        runtime.visible_seen = 0;
-                        runtime.visible_frames = 0;
-                        runtime.first_frame_at = 0;
-                        runtime.last_frame_ms = 0;
-                        runtime.last_input_ms = 0;
-                        runtime.blank_logged = 0;
-                        snprintf(boot_heading, sizeof(boot_heading), "Restarting %s", g_os_name);
-                        splash_render(&panel, boot_heading, "Its screen stopped answering",
-                                      QUICK_MENU_HINT, 0);
-                        if (runner_start(&runtime) == 0) {
-                            guest_running = 1;
-                            guest_started = time(NULL);
-                        } else {
-                            stop_requested = 1;
-                        }
+                        guest_running = guest_start(&runtime, &panel, "Restarting");
+                        guest_started = time(NULL);
                         /* The child read the flag at exec; every later start
                          * keeps its snapshot. */
                         if (cold)
@@ -5983,14 +5747,12 @@ int main(int argc, char **argv)
             int mc = board_temp_mc();
             hot_hits = mc >= THERMAL_LIMIT_MC ? hot_hits + 1 : 0;
             if (hot_hits >= THERMAL_SAMPLES) {
-                char line[96];
                 logline("thermal: %d mC for %d samples; stopping the guest", mc, hot_hits);
                 runner_stop(&runtime);
                 guest_running = 0;
                 hot_hits = 0;
-                snprintf(line, sizeof line, "The %s was getting too hot", model_name());
-                splash_render(&panel, "iPod stopped", line,
-                              "Restart it when the player has cooled", -1);
+                message_show(&panel, IR_SYM_ALERT, "Your Y2 is too hot\n\n%s is stopped so it can cool "
+                             "down. Try again in a few minutes.", g_os_name);
             }
         }
 
@@ -6003,7 +5765,6 @@ int main(int argc, char **argv)
         if (guest_running && g_guest_drive[0] && time(NULL) - drive_checked >= 2) {
             drive_checked = time(NULL);
             if (!drive_alive(g_guest_drive)) {
-                char line[96];
                 logline("storage: the vPod drive disappeared; stopping the guest");
                 runner_stop(&runtime);
                 guest_running = 0;
@@ -6011,9 +5772,9 @@ int main(int argc, char **argv)
                 unlink(VPOD_DRIVE_IN_USE);
                 unlink(VPOD_DRIVE_MAC);
                 unlink(VPOD_DRIVE_BOOT);
-                snprintf(line, sizeof line, "The %s keeps its library on it", model_name());
-                splash_render(&panel, "microSD card removed", line,
-                              "Put it back in, then restart", -1);
+                message_show(&panel, IR_SYM_CARD, "Your card is out\n\nPut it back in and %s starts by "
+                             "itself.", g_os_name);
+                message_had_card = 0;
             }
         }
 
@@ -6078,13 +5839,22 @@ int main(int argc, char **argv)
         test_keys_poll(&runtime);
         wheel_pad_poll(&runtime);
         radio_poll(&runtime, &panel, surface);
-        if (game.requested && radio.pid <= 0) {
-            game.requested = 0;
+        /* A game comes over Wi-Fi: offline, the network list opens over the
+         * running iPod first, and the request ends if none is chosen. */
+        int game_ready = game.requested && radio.pid <= 0 && !radio.requested;
+        if (game_ready && !game.asked_wifi && !iridium_online()) {
+            game.asked_wifi = 1;
+            game_ready = 0;
+            radio.requested = 4;                /* pages[3] */
+        } else if (game_ready && game.asked_wifi && !iridium_online()) {
+            logline("games: no network was chosen; request dropped");
+            game.requested = game.asked_wifi = game_ready = 0;
+        }
+        if (game_ready) {
+            game.requested = game.asked_wifi = 0;
             if (runtime.started && guest_running && iridium_overlay_allowed(hal.held)) {
                 logline("games: install requested by the guest");
                 backlight_write(32);
-                splash_render_ex(&panel, "Installing game", "Stopping the player",
-                                 "Do not turn off the player", 0, "Please wait");
                 runner_stop(&runtime);
                 guest_running = 0;
                 char install_err[160] = "";
@@ -6092,40 +5862,21 @@ int main(int argc, char **argv)
                                                    sizeof install_err);
                 if (installed) {
                     logline("games: install finished; restarting the guest");
-                    splash_render_ex(&panel, "Installing game", "Installed",
-                                     "The player restarts when done", 100, "Done");
-                    usleep(600000);
                 } else {
                     logline("games: install failed: %s",
                             install_err[0] ? install_err : "unknown error");
-                    splash_render_ex(&panel, "Game install failed",
-                                     install_err[0] ? install_err : "Check Wi-Fi and try again",
-                                     "Restarting the player", -1, NULL);
+                    struct ir_canvas c = { ui_back, UI_W, UI_H };
+                    ir_sky_message(&c, "iPod", IR_SYM_ALERT, install_err, NULL, 0);
+                    panel_present_ui(&panel);
                     for (int w = 0; w < 30 && !stop_requested; w++)
                         usleep(100000);
                 }
                 if (!stop_requested) {
-                    runtime.frame_seen = 0;
-                    runtime.visible_seen = 0;
-                    runtime.visible_frames = 0;
-                    runtime.first_frame_at = 0;
-                    runtime.last_frame_ms = 0;
-                    runtime.last_input_ms = 0;
-                    runtime.blank_logged = 0;
                     clear_runner_snapshots(runtime.tmp);
-                    progress = 0;
-                    progress_dir = 1;
                     last_percent = -1;
                     last_state = 0;
-                    snprintf(boot_heading, sizeof(boot_heading), "Restarting %s", g_os_name);
-                    splash_render(&panel, boot_heading, g_os_detail,
-                                  QUICK_MENU_HINT, 0);
-                    if (runner_start(&runtime) == 0) {
-                        guest_running = 1;
-                        guest_started = time(NULL);
-                    } else {
-                        stop_requested = 1;
-                    }
+                    guest_running = guest_start(&runtime, &panel, "Restarting");
+                    guest_started = time(NULL);
                 }
             }
         }
@@ -6142,27 +5893,11 @@ int main(int argc, char **argv)
             if (runtime.started) {
                 logline("runner: restart requested from the Quick Menu");
                 backlight_write(32);
-                snprintf(boot_heading, sizeof(boot_heading), "Restarting %s", g_os_name);
-                splash_render(&panel, boot_heading, g_os_detail,
-                              QUICK_MENU_HINT, 0);
                 runner_stop(&runtime);
-                runtime.frame_seen = 0;
-                runtime.visible_seen = 0;
-                runtime.visible_frames = 0;
-                runtime.first_frame_at = 0;
-                runtime.last_frame_ms = 0;
-                runtime.last_input_ms = 0;
-                runtime.blank_logged = 0;
-                progress = 0;
-                progress_dir = 1;
                 last_percent = -1;
                 last_state = 0;
-                if (runner_start(&runtime) == 0) {
-                    guest_running = 1;
-                    guest_started = time(NULL);
-                } else {
-                    stop_requested = 1;
-                }
+                guest_running = guest_start(&runtime, &panel, "Restarting");
+                guest_started = time(NULL);
             }
         }
         hal_poll(&runtime);
@@ -6182,31 +5917,6 @@ int main(int argc, char **argv)
         battery_poll(&runtime, &last_percent, &last_state, &battery_next);
         keep_awake_poll(&runtime, last_state, &keep_awake_next);
 
-        /* Without a guest frame, keep the status screen alive. A progress bar
-         * that creeps forward tells the user the process is running during a
-         * long interpreter boot; it is not a measured percentage. */
-        if (guest_running && !runtime.visible_seen && !runtime.keep_last_frame) {
-            time_t now = time(NULL);
-            if (now != last_progress_s) {
-                last_progress_s = now;
-                if (progress < BOOT_PROGRESS_CREEP_TO) {
-                    progress++;
-                } else {
-                    /* Indeterminate: the bar keeps moving so a slow boot is
-                     * visibly alive, and it is not read as a measured 90%. */
-                    progress += progress_dir;
-                    if (progress >= BOOT_PROGRESS_MAX)
-                        progress_dir = -1;
-                    else if (progress <= BOOT_PROGRESS_MIN)
-                        progress_dir = 1;
-                }
-                const char *hint = time(NULL) - guest_started >= BOOT_HINT_S
-                    ? "No frame yet; Menu + Select: Quick Menu"
-                    : QUICK_MENU_HINT;
-                splash_render(&panel, boot_heading, g_os_detail, hint, progress);
-            }
-        }
-
         int status = 0;
         if (runtime.started && waitpid(runtime.pid, &status, WNOHANG) == runtime.pid) {
             runtime.started = 0;
@@ -6224,24 +5934,10 @@ int main(int argc, char **argv)
             if (WIFEXITED(status) && WEXITSTATUS(status) == 75) {
                 logline("runner: guest requested reboot; restarting");
                 clear_runner_snapshots(runtime.tmp);
-                runtime.frame_seen = 0;
-                runtime.visible_seen = 0;
-                runtime.visible_frames = 0;
-                runtime.first_frame_at = 0;
-                runtime.blank_logged = 0;
-                progress = 0;
-                progress_dir = 1;
                 last_percent = -1;
                 last_state = 0;
-                snprintf(boot_heading, sizeof(boot_heading), "Restarting %s", g_os_name);
-                splash_render(&panel, boot_heading, g_os_detail,
-                              QUICK_MENU_HINT, 0);
-                if (runner_start(&runtime) == 0) {
-                    guest_running = 1;
-                    guest_started = time(NULL);
-                } else {
-                    stop_requested = 1;
-                }
+                guest_running = guest_start(&runtime, &panel, "Restarting");
+                guest_started = time(NULL);
                 continue;
             }
             if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
@@ -6251,19 +5947,16 @@ int main(int argc, char **argv)
             }
             logline("runner: exited (status 0x%x); returning to selector", status);
             if (!runtime.frame_seen) {
-                char stop_heading[64];
                 backlight_write(32);
-                snprintf(stop_heading, sizeof(stop_heading), "%s stopped", g_os_name);
-                splash_render(&panel, stop_heading, "Check the emulator log",
-                              QUICK_MENU_HINT, -1);
+                message_show(&panel, IR_SYM_ALERT, "%s didn't start\n\nTry again. If it keeps happening, "
+                             "turn your Y2 off and on.", g_os_name);
             }
             /* A guest that died before its first frame is a failed start, not
              * a reason to take the panel down. Stopping here left the player
              * dark at 20:07Z: the conduit exits when its emulator does, so a
              * boot-timeout kill ended the whole stack. Keep the error screen
-             * up; Menu + Select opens the Quick Menu, whose Shut down iPod
-             * returns to the selector, and a real wedge is handled by the
-             * clock and input guards above. */
+             * up; its buttons start again or return to the selector, and a real
+             * wedge is handled by the clock and input guards above. */
             if (!no_runner && runtime.frame_seen) {
                 /* The guest owns the panel, including its own lock and idle
                  * screens. An unexpected exit must not replace that with the
@@ -6273,14 +5966,7 @@ int main(int argc, char **argv)
                  * and the Quick Menu's Shut down iPod still return to the
                  * selector. */
                 logline("runner: guest exited; keeping the panel and restarting in place");
-                runtime.keep_last_frame = 1;
-                runtime.frame_seen = 0;
-                runtime.visible_seen = 0;
-                runtime.visible_frames = 0;
-                runtime.first_frame_at = 0;
-                runtime.last_frame_ms = 0;
-                runtime.last_input_ms = 0;
-                runtime.blank_logged = 0;
+                runtime_fresh(&runtime);
                 if (runner_start(&runtime) == 0) {
                     guest_running = 1;
                     guest_started = time(NULL);
