@@ -584,11 +584,11 @@ static void wake_handler_install(void) {
     installed = 1;
 }
 
-static void ep_unblock_all(void) {
+static void ep_unblock(int in_only) {
     wake_handler_install();
     for (int k = 0; k < MAX_EPS; k++) {
         struct ep_thread *t = &g_eps[k];
-        if (!t->used) continue;
+        if (!t->used || (in_only && !t->in)) continue;
         pthread_mutex_lock(&t->lock);
         if (t->in && t->job) {           /* queued for the old enumeration */
             free(t->data); free(t->chunks);
@@ -1213,7 +1213,7 @@ static void configure(uint8_t cfg_val) {
          * when the descriptor is the same: disabling and re-enabling it is
          * what failed for the Mass-Storage bulk-IN endpoint on 2026-12-03 and
          * left the computer with no disk. */
-        /* Since ep_unblock_all() dequeues the transfer that was in flight at
+        /* Since ep_unblock(0) dequeues the transfer that was in flight at
          * the reset, the endpoint can be disabled and enabled again, which
          * reprograms the controller's endpoint registers that a bus reset
          * clears. Reusing the old handle without that left a host that
@@ -1371,7 +1371,7 @@ static void *ctrl_main(void *arg) {
                 t->handle = -1;
                 pthread_mutex_unlock(&t->lock);
             }
-            ep_unblock_all();
+            ep_unblock(0);
             post((struct event){ .type = EV_RESET });
             struct event s = { .type = EV_SETUP, .local = 1 };
             memcpy(s.setup, set_address, 8);
@@ -1444,11 +1444,17 @@ static void *ctrl_main(void *arg) {
             }
             /* Bulk-Only Mass Storage Reset (class 0xff, no data). The guest
              * sees it so its bulk state is reset; the host is acknowledged
-             * even if the guest ignores the request. */
+             * even if the guest ignores the request. What the guest had
+             * queued for the computer answers a command that is over, so it
+             * goes first: a device has nothing left to send after this reset.
+             * Left in place, it answered the next command, every later answer
+             * was one command late and the computer never got a disk (RepriseOS
+             * still starting with a Mac connected, Y2, 2026-12-22). */
             if (r->bRequestType == (USB_DIR_OUT | USB_TYPE_CLASS | USB_RECIP_INTERFACE) &&
                 r->bRequest == 0xff /* BOT reset */ && wlen == 0) {
                 post(s);
                 (void)wait_answer_ms(CLASS_ANSWER_MS);
+                ep_unblock(1);
                 usb_bridge_log("  bridge: bulk-only reset acknowledged");
                 ep_io(USB_RAW_IOCTL_EP0_READ, 0, NULL, 0);
                 break;
@@ -2383,9 +2389,12 @@ void usb_bridge_ep_write(int ep, uint8_t *data, uint32_t len,
         g_eject_wait_csw = 0;
         g_eject_csw_at = bridge_now_ms();
     }
+    /* Only an answer that needs the medium says that it is ready. INQUIRY
+     * (0x12) is answered without one: counting it kept the computer's bus
+     * resets from a guest that was still opening its disk, and those are the
+     * computer's last way to get such a guest back in step. */
     if (is_csw && !data[12] &&
-        (g_cbw_op == 0x00 || g_cbw_op == 0x12 || g_cbw_op == 0x25 ||
-         g_cbw_op == 0x28 || g_cbw_op == 0x2a))
+        (g_cbw_op == 0x00 || g_cbw_op == 0x25 || g_cbw_op == 0x28 || g_cbw_op == 0x2a))
         bridge_disk_state(1);
     if (is_csw && data[12]) {
         uint32_t residue = (uint32_t)data[8] | ((uint32_t)data[9] << 8) |
