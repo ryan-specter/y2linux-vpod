@@ -1,73 +1,98 @@
-# RepriseOS on the USB rig: the test library never loads (2026-12-22)
+# RepriseOS on the USB rig: the library loads and plays once its volume is marked (2026-12-22)
 
-Rig only (Colima VM, cable out). Terminal and panel frames only: the Y2 has
-been off the network since before 00:35Z, so nothing here ran on the player and
-there is no camera frame or microphone recording.
+Rig only (Colima VM, cable out). Terminal, panel frames and the guest's own
+PCM only: the Y2 has been off the network since before 00:35Z, so nothing here
+ran on the player and there is no camera frame or microphone recording.
 
 Runner `runner-host.audiofix` md5 `f0a20e06…` (commit 4573629),
 body `firmware/guest/classic-2.0.5/reprise.bin`, `IMAGE_PATCHES=patch10.patch`,
-`PODIUM_USB_CABLE=0`. Library image: `reprise-audio.img` (364,429,312 bytes),
-three songs (`Arpeggio Run`, `Left Right Check`, `Test Tone Waltz`) and a video
-from `iPod_Control/Music/F00`, with a 10,080-byte `iTunesDB` (`mhbd` version
-0x30, hash scheme 1).
+`PODIUM_USB_CABLE=0`, `PODIUM_GUID=000A2700137F2820` from run 2 on. Songs:
+`Arpeggio Run` (MP3, 40 s), `Left Right Check` (AAC, 30 s), `Test Tone Waltz`
+(MP3, 45 s).
 
-## What was measured
+## Result
 
-| run | change | identity the guest presents | screen | PCM |
+Run 7 (`run7-marked-volume.png`): a disk built by the fixed
+`tools/make-firmware-disk.py --minimal-data`, library written by libgpod 0.8.3
+(`rig/gpod-add.c`). The guest reads the data volume 305 times and writes it 159
+times (`run7-first-disk-reads.txt`: partition table, the volume's first block,
+then its FAT). Songs reads **3 Songs**, Select plays `Arpeggio Run`
+(`1 of 3`, 0:18 / -0:21), and the lock-screen extension draws its clock, so
+the RepriseOS extensions load too. The guest's PCM, compared with ffmpeg
+decodes of the same files (`pcm-match.py`):
+
+| PCM span | track | residual | gain | matching 0.1 s blocks |
 | --- | --- | --- | --- | --- |
-| 1 | the run as written | `guid=000A27B5FC5117BD` | Music: **No Music**, No Playlists, No Artists, No Albums | 274 s written; only clicker ticks (peak 8) and six 0.1-0.2 s bursts (peak 5722); no track |
-| 2 | `PODIUM_GUID=000A2700137F2820`, detents 1.5 s apart | `guid=000A2700137F2820` | **No Music** | no track |
-| 3 | as 2, on a library volume rebuilt as valid FAT32 | `guid=000A2700137F2820` | **No Music** | no track |
-| 4 | as 3, database written by libgpod 0.8.3, detents 2.5 s apart | `guid=000A2700137F2820` | Songs: **No Songs** | no track |
+| 205-238 s | Arpeggio Run | 0.45 LSB | 0.5000 (-6.0 dB) | 329 (5.4-38.3 s of the track) |
+| 240-296 s | Test Tone Waltz | 0.64 LSB | 0.5000 (-6.0 dB) | 183 (26.1-45.0 s) |
 
-`run*.png` are the guest's own frames from each run (`tools/frame-capture`).
+Both MP3 tracks are bit-exact at the guest's own volume (128/256, half
+scale). `Left Right Check` is AAC and is skipped in about 8 s: the runner
+decodes MP3 jobs only (handoff log 2026-12-12), unchanged here. So RepriseOS
+playback works on runner 4573629, the second firmware the audio fix needed
+(Rockbox: `docs/evidence/2026-12-22-rockbox-audio/`).
 
-## Two faults found, one still open
+## Why runs 1-6 showed No Music
 
-1. **The volume was not valid FAT32.** The data volume has 4096-byte sectors,
-   one per cluster, and 256 MiB of them leave **65,376 clusters**, under the
-   65,525 FAT32 needs (`fsck.fat -n`: "has only 65376 clusters, less than the
-   required minimum"). A FAT driver that types the volume by its cluster count
-   reads it as FAT16. After run 1 the guest had written to it, and
-   `fsck.fat -n` counted 2,500 files where there had been 30; the guest's new
-   `Reprise/Crashes` folder gives an I/O error when read. mtools refuses the
-   volume too ("Error reading FAT"). The same count is on the R0.24 rig image
-   `exp-nodev.img`, so its USB passes rest on a Linux host trusting the boot
-   sector. `tools/make-firmware-disk.py --minimal-data` now formats 512 MiB
-   (131,072 clusters), commit 1c50620; run 3 used a disk built that way with
-   the same `iPod_Control` tree copied in.
-2. **The database is signed for another GUID than the rig presents.**
-   `sign-db.py --guid=000A2700137F2820` reproduces the stored hash58
-   (`d272098f…`), and the rig's default identity is `000A27B5FC5117BD`. Run 2
-   and 3 set `PODIUM_GUID` to match.
-3. **Still open: the guest loads no library on the rig at all.** Run 4 built
-   the library with libgpod 0.8.3 (`rig/gpod-add.c`, Debian bookworm), the
-   writer whose 0x30 database the guest listed on the player on 2026-12-18:
-   8,776 bytes, version 0x30, hash58 `cce6c8d0…` for `000A2700137F2820`, on a
-   fresh 512 MiB volume, with `PODIUM_GUID` matching. The guest still shows
-   **No Songs** (`run4-libgpod-database.png`). So the database is not the
-   cause; the rig's machine or boot is. Run 5 repeated run 4 at 64 MB
-   (`RAM=64`, log `64 MB DRAM`): still **No Songs** (`run5-libgpod-64mb.png`),
-   so the memory size is ruled out; `patch10.patch` and the first-run disk
-   remain. Next: an ATA trace of whether
-   the guest reads the `iTunesDB` clusters at all.
+| run | disk | screen | data-volume reads / writes |
+| --- | --- | --- | --- |
+| 1 | Freebuff's 256 MiB image, rig default GUID | No Music | mounted, then damaged |
+| 2 | as 1, `PODIUM_GUID` matching the database | No Music | 600 ATA commands / 133 writes |
+| 3 | 512 MiB volume from the builder, same `iPod_Control` | No Music | not traced |
+| 4 | as 3, libgpod database | No Songs | not traced |
+| 5 | as 4 at 64 MB | No Songs | not traced |
+| 6 | as 4 without `IMAGE_PATCHES` (`run6-no-patches.png`) | No Songs | 451 ATA commands / 0 writes |
+| 7 | builder with the volume mark, libgpod | 3 Songs, plays | 305 / 159 |
 
-Not a finding about audio: none of the three runs reached a track, so this
-says nothing about RepriseOS playback on 4573629. The Rockbox playback fix is
-verified separately in `docs/evidence/2026-12-22-rockbox-audio/`.
+1. **The builder's fresh volume lacked the mark the OS probes for.** The
+   Classic OS opens the data volume at the block right after the firmware
+   partition and probes it like a disk: 0xAA55 plus a partition table at 0x1BE
+   or `FAT` at 0x34 (measured on the player 2026-12-12; `tools/classic-real-view`,
+   `podium-drive mark`). `mkfs.fat` writes neither. With the ATA trace on
+   (`VPOD_ATA_TRACE=1`) the guest read that block once and went on to the
+   firmware partition, never reading a FAT. Freebuff's image happened to carry
+   a one-entry partition table in a spare block before its volume, so it
+   mounted; every disk from the builder did not. The stock path was not
+   affected: the copied stock volume already carries the mark. Layout
+   experiments (`rig/boot-trace.sh`, 60 s boots): only a probed block with a
+   table or the mark mounts; the player's own layout without either, a
+   firmware partition ending at the volume, and gaps of 1, 2 or 7 blocks all
+   read once and stop.
+2. **Freebuff's 256 MiB volume is not valid FAT32**: 65,376 clusters at
+   4096-byte sectors, under 65,525. After run 1, `fsck.fat -n` counted 2,500
+   files where there had been 30. The builder's fresh volume is 512 MiB
+   (131,072 clusters) since commit 1c50620; that size was not the cause of
+   runs 3-6 (a 512 MiB volume behind Freebuff's table mounted: 161 reads, 142
+   writes).
+3. **The database was signed for another GUID than the rig presents**
+   (`sign-db.py --guid=000A2700137F2820` reproduces `d272098f…`; the rig's
+   default is `000A27B5FC5117BD`). Fixed from run 2 on with `PODIUM_GUID`.
+
+The earlier note in this file blamed the rig's machine or boot for runs 4-5.
+That was wrong; the boot traces above replace it.
+
+**Also affected:** the R0.24 USB image `exp-nodev.img` is a builder disk with
+no mark, so in those RepriseOS passes the guest never mounted its own volume
+(no extensions, no library), whatever the host saw over USB.
 
 Also seen, not changed (the wheel code needs the owner): six `e` detents after
 entering Music moved four rows at 0.8 s spacing, five at 1.5 s, and exactly
-six at 2.5 s (run 4 reached Songs). A person turns the wheel far faster than
-one detent per 0.8 s, so detents closer together being dropped is worth an
-owner-approved look at the wheel model's resting-touch timing.
+six at 2.5 s. A person turns the wheel far faster than one detent per 0.8 s,
+so detents closer together being dropped is worth an owner-approved look at
+the wheel model's resting-touch timing.
 
 ## Tools
 
-- `rig/reprise-play.sh`: the run with `PODIUM_GUID` and `DETENT` settable.
+- `rig/reprise-play.sh`: the run; `GUID`, `DETENT`, `RAM`, `PATCHES` and
+  `EXTRA` (more runner settings, such as `VPOD_ATA_TRACE=1`) are settable.
+- `rig/boot-trace.sh`: boots each named disk for 60 s with the ATA trace and
+  prints its data-volume reads and writes.
+- `rig/gpod-add.c`: writes a library onto a mounted volume with libgpod.
 - `pcm-match.py`: names which reference track a guest PCM plays, and the span
   that matches under 2 LSB. Self-test: a 10 s clip cut from `Arpeggio Run`
-  matched at 1.3-11.2 s with 0.00 LSB residual and gain 1.0000.
+  matched at 1.3-11.2 s with 0.00 LSB residual and gain 1.0000. Give it a span
+  that starts after a track's fade-in, because its probe takes the first
+  second of sound.
 - `rig/reprise-hop.sh` and `rig/frame-outliers.py`: the focus-hop display
   trace for the rainbow transition frames, and its detector (0 of 11 RepriseOS
   and 0 of 146 Rockbox frames flagged; a planted striped frame flagged at noise
@@ -82,9 +107,9 @@ scrolled the Language list and the Select chose Čeština; the later ones moved
 the main menu, whose right pane changes icon per row, and slid into and out of
 submenus (`hop-trace-sheet.png`). `frame-outliers.py` over all 279 presented
 frames: **0 flagged**, max adjacent-pixel noise 9.8, max transient ratio 1.7;
-0 faults; 160 composed frames and layer crops kept in the VM
-(`/home/ryan.guest/usbrig/hop-disp`). The rig composes on the CPU with no
-upscaler, so the owner's rainbow first/last frames are not reproduced by the
-guest's layer and blend writes as this model composes them. What is left is
-the Y2's own presentation path (panel presenter, upscaler, its timing), which
-needs the player: terminal only, the Y2 is offline.
+0 faults. The 160 composed frames and layer crops were deleted afterwards to
+free disk space. The rig composes on the CPU with no upscaler, so the owner's
+rainbow first/last frames are not reproduced by the guest's layer and blend
+writes as this model composes them. What is left is the Y2's own presentation
+path (panel presenter, upscaler, its timing), which needs the player: terminal
+only, the Y2 is offline.

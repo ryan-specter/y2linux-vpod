@@ -76,7 +76,11 @@ Layout written (byte offsets are exact; ATA LBA = block x 8):
     block 63       Firmware-38.9.0.5 verbatim, so its own `]ih[` at image
                    offset 0x100 lands at offset 0x100 of this block
     after it       the FAT32 data volume, copied from classic-disk.img at ATA
-                   LBA 187048, on a block boundary so its MBR entry can name it
+                   LBA 187048, on a block boundary so its MBR entry can name it;
+                   it starts at the block right after the firmware partition,
+                   because that block is where the OS opens it, and a fresh
+                   volume (--minimal-data) carries "FAT" at 0x34, the mark the
+                   OS's probe of that block accepts
 
 Usage: python3 tools/make-firmware-disk.py OUT.img [--rvx DIR] [--games DIR]
                                          [--minimal-data]
@@ -196,7 +200,30 @@ def minimal_volume(sectors):
     if len(volume) != sectors * SEC:
         raise SystemExit(
             f"mkfs.fat produced {len(volume)} bytes, expected {sectors * SEC}")
-    return volume
+    return mark_volume(volume)
+
+
+def mark_volume(volume):
+    """Return the FAT32 volume with the iPod OS's volume mark written in.
+
+    The Classic OS opens its data volume at the block right after the firmware
+    partition and probes that block like a disk: it needs 0xAA55 and either a
+    partition table at 0x1BE or the bytes "FAT" at 0x34 (measured on the player
+    2026-12-12; see tools/classic-real-view). mkfs.fat writes neither, and the
+    OS then never mounts the volume: no music, no settings, no RepriseOS
+    extensions (rig trace 2026-12-22: one read of the volume, no FAT read).
+    0x34 is in the 12 bytes FAT32 reserves; computers ignore it. The mark goes
+    into the boot sector and its backup (BPB_BkBootSec logical sectors later),
+    the same two places `podium-drive mark` writes on the player.
+    """
+    out = bytearray(volume)
+    if out[0x52:0x5A] != b"FAT32   " or out[510:512] != b"\x55\xaa":
+        raise SystemExit("mark_volume: not a FAT32 boot sector")
+    sector_bytes = struct.unpack_from("<H", out, 11)[0]
+    backup = struct.unpack_from("<H", out, 50)[0] * sector_bytes
+    for base in (0, backup):
+        out[base + 0x34:base + 0x37] = b"FAT"
+    return bytes(out)
 
 
 def install_rvx(image, offset, directory):

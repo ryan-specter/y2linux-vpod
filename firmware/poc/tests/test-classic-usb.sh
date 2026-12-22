@@ -44,6 +44,22 @@ echo "test-classic-usb: building the firmware disk"
 python3 "$root/tools/make-firmware-disk.py" "$tmp/disk.img" --minimal-data \
     --rvx "$ext" >"$tmp/disk.log" 2>&1 ||
     { cat "$tmp/disk.log"; echo "FAIL: the firmware disk did not build"; exit 1; }
+# The OS mounts the data volume only when the block after the firmware
+# partition carries "FAT" at 0x34 (or a partition table); a fresh mkfs.fat
+# volume has neither, and the guest then loads no library and no extensions.
+python3 - "$tmp/disk.img" <<'EOF' || exit 1
+import struct, sys
+d = open(sys.argv[1], 'rb').read(512)
+fw_start, fw_blocks = struct.unpack_from('<II', d, 446 + 8)
+data_start = struct.unpack_from('<I', d, 462 + 8)[0]
+with open(sys.argv[1], 'rb') as f:
+    f.seek((fw_start + fw_blocks) * 4096)
+    probe = f.read(512)
+if data_start != fw_start + fw_blocks or probe[0x34:0x37] != b'FAT' or probe[510:512] != b'\x55\xaa':
+    sys.exit('FAIL: the volume after the firmware partition lacks the OS mark '
+             f'(data block {data_start}, firmware ends {fw_start + fw_blocks}, 0x34 {probe[0x34:0x37]!r})')
+print('test-classic-usb: the data volume carries the OS mark at 0x34')
+EOF
 
 echo "test-classic-usb: booting with a host on the cable"
 # A host on the cable means the cable is in, whatever this machine's charger says.
