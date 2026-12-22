@@ -714,10 +714,11 @@ static void track_location(int i, const struct track *t, const char *disk,
 }
 
 /* True when the volume already carries an iTunesDB that this builder did
- * not write. iTunes/libgpod write version 0x30 or later with a signature;
- * this builder writes 0x0d. A Classic rejects the bare 0x0d file as "No
- * Music", so a scheduled scan must leave the synced database alone unless
- * the caller passes --force. */
+ * not write, so a scheduled scan must leave it alone unless the caller passes
+ * --force. iTunes and Finder write version 0x30 or later with a longer header
+ * (0xbc or 0xf4 bytes); this builder's is always DB_HEADER bytes, signed or
+ * not. */
+#define DB_HEADER 0x6cu
 static int native_db(const char *disk)
 {
     char path[1200];
@@ -731,7 +732,9 @@ static int native_db(const char *disk)
     if (n < sizeof h || memcmp(h, "mhbd", 4)) return 0;
     uint32_t v = (uint32_t)h[0x10] | (uint32_t)h[0x11] << 8 |
                  (uint32_t)h[0x12] << 16 | (uint32_t)h[0x13] << 24;
-    return v >= 0x30u;
+    uint32_t header = (uint32_t)h[4] | (uint32_t)h[5] << 8 |
+                      (uint32_t)h[6] << 16 | (uint32_t)h[7] << 24;
+    return v >= 0x30u && header != DB_HEADER;
 }
 
 /* ---- hash58 ---------------------------------------------------------
@@ -1391,9 +1394,14 @@ static int load_vpod_name(const char *disk)
     return 0;
 }
 
-/* Write the database and the manifest atomically (temporary file + rename). */
-static int write_outputs(const char *disk, const char *manifest)
+/* Write the database and the manifest atomically (temporary file + rename).
+ * With the iPod's GUID (guid_hex, else the card's SysInfo) the database is
+ * signed for it, as version 0x30: without that a Classic shows "No Music" and
+ * Finder and iTunes say that the iPod's contents could not be read and offer
+ * only Restore (Y2 and macOS, 2026-12-22). */
+static int write_outputs(const char *disk, const char *manifest, const char *guid_hex)
 {
+    uint8_t guid[8];
     uint32_t mac = (uint32_t)time(NULL) + MAC_EPOCH;
     struct buf b = { 0 };
     char colon[1024], slash[1024], path[1200], tmp[1300];
@@ -1402,9 +1410,9 @@ static int write_outputs(const char *disk, const char *manifest)
     while (dlen > 1 && disk[dlen - 1] == '/') dlen--;
     int named = load_vpod_name(disk);
 
-    size_t db = rec_start(&b, "mhbd", 0x6c);
+    size_t db = rec_start(&b, "mhbd", DB_HEADER);
     u32(&b, 1); u32(&b, 0x0d); u32(&b, 2); u64(&b, 0x5eed5eed5eed5eedull); u16(&b, 2);
-    rec_header_end(&b, db, 0x6c);
+    rec_header_end(&b, db, DB_HEADER);
 
     size_t sd = rec_start(&b, "mhsd", 0x60);
     u32(&b, 1);
@@ -1436,6 +1444,11 @@ static int write_outputs(const char *disk, const char *manifest)
     rec_end(&b, pl);
     rec_end(&b, sd);
     rec_end(&b, db);
+    if ((guid_hex && guid_from_text(guid_hex, guid)) || read_device_guid(disk, guid)) {
+        b.p[db + 0x10] = 0x30;
+        hash58_sign(b.p + db, b.n - db, guid);
+    } else
+        fprintf(stderr, "podium-library: no GUID; a computer will not accept this iTunesDB\n");
 
     snprintf(path, sizeof(path), "%s/iPod_Control", disk);
     mkdir(path, 0700);                               /* may already exist */
@@ -1596,7 +1609,7 @@ int main(int argc, char **argv)
         walk(argv[i], media, 0);
     }
     qsort(tracks, (size_t)n_tracks, sizeof(*tracks), by_path);
-    if (write_outputs(disk, manifest)) return 1;
+    if (write_outputs(disk, manifest, name_guid)) return 1;
     if (views) {
         int made = write_views(views);
         if (made < 0) {

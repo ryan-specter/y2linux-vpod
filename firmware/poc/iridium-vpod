@@ -421,7 +421,64 @@ guest_running() { pidof runner-y2 >/dev/null 2>&1; }
 # the log. The words reach the owner, so they name what to do.
 refuse() { log "$*"; echo "$*" >&2; }
 
+# fat_repair OFFSET: correct a FAT32 volume's mistakes, as a computer does when
+# it finds a card that was pulled out. Files are kept; loose ends become
+# FSCK*.REC. Returns 1 when it could not.
+fat_repair() {
+    command -v fsck.vfat >/dev/null 2>&1 || return 1
+    _fr_loop=$(losetup -f) && losetup -o "$1" "$_fr_loop" "$DEV" || return 1
+    fsck.vfat -a "$_fr_loop" >> "$LOG" 2>&1
+    _fr_rc=$?
+    losetup -d "$_fr_loop"
+    log "FAT32 repair finished ($_fr_rc)"
+    [ "$_fr_rc" -le 1 ]
+}
+
+# fat_unclean OFFSET: true when Linux had the volume open for writing and never
+# closed it (the player lost power, or the card was pulled out). Linux keeps
+# that mark in byte 65 of a FAT32 boot sector.
+fat_unclean() {
+    _fu=$(od -An -tu1 -j$(($1 + 65)) -N1 "$DEV" 2>/dev/null | tr -d ' ')
+    [ $((${_fu:-0} & 1)) -ne 0 ]
+}
+
+# One mount or unmount at a time. Two starts at once each found the card free,
+# opened it as two file systems and wrote over each other, and a repair ran
+# under an open one (Y2, 2026-12-22). A caller that holds the lock keeps it.
+vpod_lock() {
+    [ -z "${VPOD_LOCKED:-}" ] || return 1
+    mkdir -p "$RUN"
+    exec 8> "$RUN/vpod-mount.lock"
+    flock 8
+    VPOD_LOCKED=1
+}
+vpod_unlock() { VPOD_LOCKED=; exec 8>&-; }
+
+# open_at DIR: where else this volume is open for writing now, through any loop
+# device of it.
+open_at() {
+    for _oa in "$DEV" $(losetup -a 2>/dev/null | grep -F "$DEV" | cut -d: -f1); do
+        awk -v v="$_oa" -v d="$1" '$1 == v && $2 != d && ("," $4 ",") ~ /,rw,/ { print $2 }' /proc/mounts
+    done | head -n 1
+}
+
+# mount_is_rw DIR: whether what is mounted there takes writes. The kernel turns
+# a FAT32 volume read-only as soon as it meets a mistake in it.
+mount_is_rw() {
+    awk -v d="$1" '$2 == d { o = "," $4 "," } END { exit o !~ /,rw,/ }' /proc/mounts
+}
+
 do_mount() {
+    if vpod_lock; then
+        mount_volume "$@"
+        _dm_rc=$?
+        vpod_unlock
+        return $_dm_rc
+    fi
+    mount_volume "$@"
+}
+
+mount_volume() {
     dir=$1 mode=${2:-ro} uid=${3:-0} gid=${4:-0}
     # Any other user takes the MTP share away first: two mounts of one FAT
     # volume must never both write.
@@ -430,9 +487,27 @@ do_mount() {
     [ -b "$DEV" ] || { refuse "There is no vPod drive. Set up your microSD card first."; return 1; }
     guest_running && { refuse "Your iPod is still running. Stop it, then try again."; return 1; }
     [ -f /run/podium-usb.disk ] && { refuse "Your computer is using the vPod. Eject it, then try again."; return 1; }
-    mountpoint -q "$dir" 2>/dev/null && return 0
+    if mountpoint -q "$dir" 2>/dev/null; then
+        case "$mode" in ro) return 0;; esac
+        mount_is_rw "$dir" && return 0
+        # Asked to write to a folder that has turned read-only: start over.
+        # An HFS+ volume that may only be read ends up here again, unchanged.
+        log "$dir is read-only; mounting it again"
+        do_umount "$dir"
+    fi
     [ -e /dev/loop-control ] || insmod "$KMOD/loop.ko" max_loop=8 2>/dev/null
     [ -e /dev/loop-control ] || { log "no loop support"; return 1; }
+    # Open already: use that one. Only one file system may write to the card,
+    # and only one that nobody uses may be repaired.
+    _dm_at=$(open_at "$dir")
+    if [ -n "$_dm_at" ]; then
+        mkdir -p "$RUN" "$dir"
+        if mount --bind "$_dm_at" "$dir"; then
+            echo shared > "$(state_of "$dir")"
+            log "mounted at $dir (shared with $_dm_at)"
+            return 0
+        fi
+    fi
     off=$(offset)
     [ -n "$off" ] || { log "no data volume on the vPod drive"; return 1; }
     fs=$(volume_fs "$off") || { log "no FAT or HFS+ volume at offset $off"; return 1; }
@@ -468,24 +543,55 @@ do_mount() {
         log "the HFS+ volume did not mount at $dir"
         return 1
     fi
-    loop=$(losetup -f) || return 1
-    [ "$mode" = any ] && mode=rw                # FAT32 is always writable
-    if [ "$mode" = rw ]; then losetup -o "$off" "$loop" "$DEV"; else losetup -r -o "$off" "$loop" "$DEV"; fi || return 1
-    if [ "$fs" = vfat ]; then
-        opts="$mode,noatime,uid=$uid,gid=$gid,fmask=0022,dmask=0022,utf8,shortname=mixed"
-        [ "$mode" = rw ] && opts="$opts,flush"
+    [ "$mode" = any ] && mode=rw                # Linux can always write FAT32
+    opts="$mode,noatime,uid=$uid,gid=$gid,fmask=0022,dmask=0022,utf8,shortname=mixed"
+    [ "$mode" = rw ] && opts="$opts,flush"
+    repaired=
+    if [ "$mode" = rw ]; then
+        if [ "$(blockdev --getro "$DEV" 2>/dev/null)" = 1 ]; then
+            refuse "Your card can't be written to. Put in another card."
+            return 1
+        fi
+        if fat_unclean "$off"; then
+            log "FAT32: the volume was not closed; repairing"
+            fat_repair "$off"
+            repaired=1
+        fi
     fi
-    if mount -t "$fs" -o "$opts" "$loop" "$dir"; then
-        echo "$loop" > "$(state_of "$dir")"
-        log "mounted at $dir ($mode, $loop)"
-        return 0
-    fi
-    losetup -d "$loop"
-    log "the volume did not mount at $dir"
+    # A volume that will not open, or opens but takes no writes, is repaired
+    # once and tried again before anyone hears of it.
+    while :; do
+        loop=$(losetup -f) || return 1
+        if [ "$mode" = rw ]; then losetup -o "$off" "$loop" "$DEV"; else losetup -r -o "$off" "$loop" "$DEV"; fi || return 1
+        if mount -t "$fs" -o "$opts" "$loop" "$dir"; then
+            if [ "$mode" = ro ] || mount_is_rw "$dir"; then
+                echo "$loop" > "$(state_of "$dir")"
+                log "mounted at $dir ($mode, $loop)"
+                return 0
+            fi
+            umount "$dir"
+        fi
+        losetup -d "$loop"
+        [ -z "$repaired" ] && [ "$(blockdev --getro "$DEV" 2>/dev/null)" != 1 ] || break
+        log "the volume did not open; repairing"
+        fat_repair "$off"
+        repaired=1
+    done
+    refuse "Your card can't be used. Take it out, put it back in and try again."
     return 1
 }
 
 do_umount() {
+    if vpod_lock; then
+        umount_volume "$1"
+        vpod_unlock
+    else
+        umount_volume "$1"
+    fi
+    return 0
+}
+
+umount_volume() {
     # Names of its own: a shell function shares its variables with its caller,
     # and do_mount calls this for the MTP share while it holds the folder it
     # was asked to mount in dir. Taking dir over mounted the card back at the
@@ -499,12 +605,16 @@ do_umount() {
     if mountpoint -q "$_um_dir" 2>/dev/null; then
         umount "$_um_dir" 2>/dev/null || umount -l "$_um_dir"
     fi
-    if [ -f "$_um_state" ]; then
+    # A place that shares the volume of another only lets go of itself.
+    if [ -f "$_um_state" ] && [ "$(cat "$_um_state")" != shared ]; then
         _um_loop=$(cat "$_um_state")
         # The mount may have propagated to other places (Reborn's start
         # mirrors /data/music at /media/internal/music): release them all,
         # or the loop device and the volume stay in use.
+        # A place of ours that shares it stays: Linux frees the loop device
+        # when the last one is gone.
         for _um_at in $(awk -v d="$_um_loop" '$1 == d { print $2 }' /proc/mounts); do
+            [ ! -f "$(state_of "$_um_at")" ] || continue
             umount "$_um_at" 2>/dev/null || umount -l "$_um_at"
         done
         losetup -d "$_um_loop" 2>/dev/null
@@ -784,13 +894,13 @@ do_sync() {
             # unmounted immediately after sync; omit views if using temp mount.
             if [ "$mnt" = "$SHARE" ]; then
                 # shellcheck disable=SC2086
-                /usr/bin/podium-library $force --ingest "$mnt/Add-to-iPod" \
+                /usr/bin/podium-library $force ${pguid:+--guid "$pguid"} --ingest "$mnt/Add-to-iPod" \
                     --views /data/podium/library-views \
                     "$mnt" /data/podium/vpod-volume.manifest $roots >> "$LOG" 2>&1 || ok=0
             else
                 log "views skipped: $SHARE unavailable"
                 # shellcheck disable=SC2086
-                /usr/bin/podium-library $force --ingest "$mnt/Add-to-iPod" \
+                /usr/bin/podium-library $force ${pguid:+--guid "$pguid"} --ingest "$mnt/Add-to-iPod" \
                     "$mnt" /data/podium/vpod-volume.manifest $roots >> "$LOG" 2>&1 || ok=0
             fi
             [ "$ok" = 1 ] || log "library build failed; the drive is not marked usable"

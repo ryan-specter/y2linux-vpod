@@ -24,6 +24,15 @@
 #   erase-mac, erase-windows
 #                 vPod Drive > Erase for Mac (or Windows) on the card as it is
 #                 then, with the player's shared folder open as it always is
+#   pulled, pulled-mac
+#                 the windows (or mac) card after a lost battery: marked open,
+#                 with damage in it. The start repairs it and keeps its files
+#   cut           a blank card whose set-up is stopped after 1, 3, 6 and 12 s.
+#                 The next start either finds a complete iPod or offers the
+#                 set-up again, and that second set-up works. Killed processes,
+#                 not a lost supply: what Linux had not written yet is not lost
+#   swap          one player, two cards: the windows card, then the mac one,
+#                 then the windows one again. Each starts as the iPod it is
 #   no-card       no card: nothing is prepared and the player says so
 # The iPod is the package's own RepriseOS in RUNNER on the package's own view
 # of the card. It passes when it draws its interface and names no missing disk.
@@ -33,7 +42,7 @@ zip=${1:?package zip}
 runner=${2:?runner for this machine}
 work=${3:?work directory}
 shift 3
-[ $# -gt 0 ] || set -- mac wiped-mac windows wiped erase-mac erase-windows no-card
+[ $# -gt 0 ] || set -- mac wiped-mac pulled-mac windows wiped pulled swap cut erase-mac erase-windows no-card
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/../../.." && pwd)
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -136,6 +145,17 @@ ip link add usb0 type dummy 2>/dev/null || :
 mkdir -p "$r/data/podium/logs"
 y2() { chroot "$r" /bin/sh -c "$1"; }
 
+case $request in cut*)                      # the battery goes while the card is prepared
+    secs=${request#cut} request=${request#* } secs=${secs%% *}
+    printf "user=Ryan\nplayer=Ryan's Y2\nhost=%s\npct=80\nfirmware=reprise\n" "${request##* }" \
+        > "$r/data/podium/onboarding"
+    echo "$request" > "$r/data/podium/split-request"
+    y2 "/etc/init.d/S02iridium-split start" > "$c/s02.log" 2>&1 &
+    sleep "$secs"
+    kill -9 -1
+    sleep 1
+    exit 0;;
+esac
 case $request in stage\ *)                  # the restart that prepares the card
     printf "user=Ryan\nplayer=Ryan's Y2\nhost=%s\npct=80\nfirmware=reprise\n" "${request##* }" \
         > "$r/data/podium/onboarding"
@@ -191,11 +211,15 @@ cp "$r/data/podium/guest/classic/reprise.bin" "$r/data/podium/guest/classic/imag
 EOF
 
 # --- each case ---------------------------------------------------------------
-player() {          # player CASE CARD REQUEST: one start of a freshly flashed player
-    c=$work/$1
+player() {          # player CASE CARD REQUEST [CASE]: one start of a freshly flashed
+    c=$work/$1      # player, or of the player of that earlier CASE as it was left
     rm -rf "${c:?}"
     mkdir -p "$c/upper" "$c/wk" "$c/root"
-    cp --sparse=always "$work/Y2DATA.img" "$c/data.img"
+    if [ -n "${4:-}" ]; then
+        mv "$work/$4/data.img" "$c/data.img"
+    else
+        cp --sparse=always "$work/Y2DATA.img" "$c/data.img"
+    fi
     unshare -m -p -n -f --kill-child sh "$work/player.sh" "$c" "$2" "$3" > "$c/player.log" 2>&1 ||
         { tail -n 20 "$c/player.log"; fail "$1: the player's own scripts did not run"; }
 }
@@ -253,6 +277,29 @@ checks() {          # checks CASE: what the card must hold before the iPod start
     echo "PASS: $1: $(cat "$c/fs"), an iPod to a computer, $(grep -c 'Extensions/.*rvx' "$c/files") extensions"
 }
 
+damage() {          # damage CARD: what a card pulled out of a running player looks like
+    python3 -I - "$1"p2 <<'PY'
+import struct, sys
+f = open(sys.argv[1], "r+b")
+b = f.read(1536)
+if b[82:87] == b"FAT32":            # still open, and clusters no file owns
+    bps, _, rsv, nfat = struct.unpack_from("<HBHB", b, 11)
+    size, count = struct.unpack_from("<I", b, 36)[0], struct.unpack_from("<I", b, 32)[0]
+    f.seek(65); f.write(b"\x01")
+    at = min(count // b[13], size * bps // 4) - 100
+    for n in range(nfat):
+        f.seek((rsv + n * size) * bps + at * 4)
+        f.write(struct.pack("<III", at + 1, at + 2, 0x0FFFFFFF))
+else:                               # HFS+ in a Mac's map: not unmounted, one free block too many
+    f.seek(0); head = f.read(64 << 20)
+    vh = head.find(b"H+\x00\x04")
+    assert vh > 0, "no HFS+ volume"
+    attr, free = struct.unpack_from(">I", head, vh + 4)[0], struct.unpack_from(">I", head, vh + 48)[0]
+    f.seek(vh + 4); f.write(struct.pack(">I", attr & ~0x100))
+    f.seek(vh + 48); f.write(struct.pack(">I", free + 1))
+PY
+}
+
 for case_ in "$@"; do
     case $case_ in
     mac|windows)
@@ -275,6 +322,58 @@ for case_ in "$@"; do
         grep -qx "Ryan's Y2" "$work/$case_/name" || fail "$case_: set-up would ask for a name: $(cat "$work/$case_/name")"
         echo "PASS: $case_: the card keeps its name"
         boot "$case_" "$card"
+        losetup -d "$card";;
+    pulled|pulled-mac)
+        img=$work/card-windows.img
+        [ "$case_" = pulled ] || img=$work/card-mac.img
+        [ -s "$img" ] || fail "$case_ needs the card of the mac or windows case first"
+        card=$(losetup -f --show -P "$img")
+        damage "$card"
+        player "$case_" "$card" none
+        checks "$case_"
+        grep -rqsi repair "$work/$case_/player-logs" || fail "$case_: nothing repaired the card"
+        echo "PASS: $case_: the card was repaired and its files are there"
+        boot "$case_" "$card"
+        losetup -d "$card";;
+    swap)
+        [ -s "$work/card-windows.img" ] && [ -s "$work/card-mac.img" ] || fail "swap needs the mac and windows cases first"
+        last=
+        for n in 1:windows:vfat 2:mac:hfsplus 3:windows:vfat; do
+            which=${n#*:} kind=${n##*:} which=${which%%:*}
+            card=$(losetup -f --show -P "$work/card-$which.img")
+            player "swap${n%%:*}" "$card" none $last
+            last=swap${n%%:*}
+            checks "$last"
+            grep -q "^$kind " "$work/$last/fs" || fail "$last: the player uses the wrong card: $(cat "$work/$last/fs")"
+            grep -qx "Ryan's Y2" "$work/$last/name" || fail "$last: the card lost its name: $(cat "$work/$last/name")"
+            size=$(cat "$work/$last/out/classic-view.size")
+            grep -q "$(awk 'NR > 1 && !/^#/ { print $1; exit }' "$work/$last/out/classic.extents")" "$work/$last/out/classic.extents" &&
+                [ "${size:-0}" -gt 0 ] || fail "$last: no iPod drive for this card"
+            [ "$last" = swap3 ] || losetup -d "$card"
+        done
+        echo "PASS: swap: each card starts as the iPod it is"
+        boot swap3 "$card"
+        losetup -d "$card";;
+    cut)
+        for secs in 1 3 6 12; do
+            img=$work/card-cut.img
+            rm -f "$img"; truncate -s 4G "$img"
+            card=$(losetup -f --show -P "$img")
+            player cut "$card" "cut$secs stage 80 windows"
+            losetup -d "$card"; card=$(losetup -f --show -P "$img")
+            player cut-next "$card" none
+            if grep -q '^/dev/' "$work/cut-next/path"; then
+                checks cut-next
+                echo "PASS: cut after $secs s: the next start finishes the set-up"
+            else
+                player cut-again "$card" "stage 80 windows"
+                checks cut-again
+                echo "PASS: cut after $secs s: the set-up is offered again and works"
+            fi
+            [ "$secs" = 12 ] || losetup -d "$card"
+        done
+        last=cut-next; [ -s "$work/cut-next/out/classic.extents" ] || last=cut-again
+        boot "$last" "$card"
         losetup -d "$card";;
     erase-*)
         [ -s "$work/card-windows.img" ] || fail "$case_ needs the windows case first"

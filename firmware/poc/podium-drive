@@ -1128,6 +1128,13 @@ check)
     drive=$(drive_path) || die "no drive"
     base=$(volume_base "$drive") || die "no volume in $drive"
     fs=$(volume_type "$drive" "$base") || die "unknown file system in $drive"
+    # A repair changes the file system under whoever has it open for writing.
+    for _ck in "$drive" $(losetup -a 2>/dev/null | grep -F "$drive" | cut -d: -f1); do
+        if awk -v v="$_ck" '$1 == v && ("," $4 ",") ~ /,rw,/ { f = 1 } END { exit !f }' /proc/mounts; then
+            echo "podium-drive: $drive is in use; not checked"
+            exit 0
+        fi
+    done
     if [ "$fs" = hfsplus ]; then
         # Silence here once left every unejected pull dirty: macOS then spent a
         # minute repairing on each attach and Linux mounted the volume read-only.
