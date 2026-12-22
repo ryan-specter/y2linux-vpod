@@ -354,6 +354,7 @@ static struct {
     uint32_t dmac_int_tc[2];
     uint32_t dmac_cfg[2];
     uint64_t audio_dma_due_us[2][8];
+    uint64_t audio_dma_tc_us[2][8];   /* when the tick last raised the channel's terminal count */
     uint8_t  audio_dma_armed[2][8];
     uint32_t i2s_reg[0x100 / 4];
     uint32_t i2s_bytes_per_sec;
@@ -4380,15 +4381,18 @@ static void dmac_write(int w, uint32_t off, uint32_t val) {
              * fetches its link at the start (CONF below). The one load here
              * is an audio channel the model has already played to its
              * terminal item while CONF.E stays set: that transfer is over, so
-             * the new link is the item it fetches now. */
+             * the new link is the item it fetches now, and a playback item goes
+             * out at once. Arming it as already due raised its terminal count
+             * at the next tick and followed its link without sending it, so a
+             * driver that extends a stopped chain (Rockbox, refilling after its
+             * interrupt ran late) lost every item it added that way. */
             if (val) {
                 if ((c->cfg & 1u) &&
                     (dmac_audio_dest(c) || dmac_audio_src(c)) && !s5l.audio_dma_armed[w][ch]) {
                     uint64_t now = cpu_guest_time_us();
                     dmac_load_lli(w, ch, val);
                     if ((c->cfg & 1u) && dmac_audio_dest(c) && !s5l.audio_dma_armed[w][ch]) {
-                        s5l.audio_dma_due_us[w][ch] = now;
-                        s5l.audio_dma_armed[w][ch] = 1;
+                        dmac_drain_channel(w, ch, now);
                     } else if ((c->cfg & 1u) && dmac_audio_src(c) && !s5l.audio_dma_armed[w][ch]) {
                         uint32_t count = c->ctl & 0xfffu;
                         if (!count) count = 1u;
@@ -6291,6 +6295,12 @@ static void spi_write(int port, uint32_t off, uint32_t val) {
 
 /* ---------- Tick, Deadlines & Status ---------- */
 
+/* Longest a finished playback item waits for the driver to acknowledge the
+ * channel's previous terminal count, in microseconds (see s5l8702_tick). Long
+ * enough for a guest interrupt that runs late on a loaded host, short against
+ * any playback buffer a driver keeps queued. */
+#define AUDIO_TC_HOLD_US 20000ull
+
 void s5l8702_tick(uint64_t now_us) {
     s5l.last_tick_us = now_us;
     i2c_deliver(now_us);
@@ -6304,8 +6314,25 @@ void s5l8702_tick(uint64_t now_us) {
         for (int ch = 0; ch < 8; ch++) {
             if (!s5l.audio_dma_armed[w][ch] || now_us < s5l.audio_dma_due_us[w][ch])
                 continue;
-            s5l.audio_dma_armed[w][ch] = 0;
             struct pl080_ch *c = &s5l.dmac[w][ch];
+            /* On the device a playback item takes its whole playing time, so
+             * the driver's interrupt always runs between two terminal counts,
+             * and a driver may count one finished task per interrupt (Rockbox
+             * does). A tick that runs late here would finish the next item
+             * microseconds after the last; both counts then share one
+             * interrupt, the driver counts one, and it waits forever for a
+             * completion the stopped channel never raises. So an item that
+             * raises a count waits while this channel's previous count is
+             * unacknowledged, for at most AUDIO_TC_HOLD_US after that count was
+             * raised, so a driver that never acknowledges still plays. The
+             * hold counts from the count, not from the item's end: after a
+             * long stall every queued item is past its end, and timing from
+             * there let three items finish in one burst. */
+            if (dmac_audio_dest(c) && (c->ctl & (1u << 31)) &&
+                (s5l.dmac_int_tc[w] & (1u << (unsigned)ch)) &&
+                now_us - s5l.audio_dma_tc_us[w][ch] < AUDIO_TC_HOLD_US)
+                continue;
+            s5l.audio_dma_armed[w][ch] = 0;
             if (dmac_audio_src(c)) {
                 uint64_t due = s5l.audio_dma_due_us[w][ch];
                 if (now_us - due > 100000ull) due = now_us;
@@ -6332,6 +6359,7 @@ void s5l8702_tick(uint64_t now_us) {
             }
             if (c->ctl & (1u << 31)) {
                 s5l.dmac_int_tc[w] |= (1u << (unsigned)ch);
+                s5l.audio_dma_tc_us[w][ch] = now_us;
                 vic_raise(0, w ? IRQ_DMAC1 : IRQ_DMAC0, 1);
             }
             if (c->lli) {

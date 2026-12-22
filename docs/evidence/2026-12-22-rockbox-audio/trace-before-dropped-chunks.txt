@@ -1,0 +1,39 @@
+# runner 81154ce + AUDIO_TRACE from the first non-silent buffer; src ...be00/...ba00 are mixer chunks, ...c4c0/...ccc0 the 512-byte copies
+audio dma0 ch2: src 0x0815be00 512 bytes ctl 0xf424a100 lli 0x00000000 t 7063524943
+audio dma0 ch2: src 0x0815c4c0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7063527845
+audio dma0 ch2: src 0x0815be00 512 bytes ctl 0xf424a100 lli 0x0815d5b0 t 7063530747
+audio dma0 ch2: src 0x0815ccc0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7063533649
+audio dma0 ch2: src 0x0815ba00 512 bytes ctl 0xf424a100 lli 0x0815d590 t 7063536551
+audio dma0 ch2: src 0x0815c4c0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7063539453
+audio dma0 ch2: src 0x0815be00 512 bytes ctl 0xf424a100 lli 0x0815d5b0 t 7063542355
+audio dma0 ch2: src 0x0815ccc0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7063545257
+audio dma0 ch2: src 0x0815ba00 512 bytes ctl 0xf424a100 lli 0x0815d590 t 7063548159
+audio dma0 ch2: src 0x0815c4c0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7063551061
+audio dma0 ch2: src 0x0815be00 512 bytes ctl 0xf424a100 lli 0x0815d5b0 t 7063553963
+audio dma0 ch2: src 0x0815ccc0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7063556865
+...
+audio dma0 ch2: src 0x0815ba00 512 bytes ctl 0xf424a100 lli 0x0815d590 t 7064732175
+audio dma0 ch2: src 0x0815c4c0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064735077
+audio dma0 ch2: src 0x0815be00 512 bytes ctl 0xf424a100 lli 0x0815d5b0 t 7064737979
+audio dma0 ch2: src 0x0815ccc0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064740881
+audio dma0 ch2: src 0x0815ba00 512 bytes ctl 0xf424a100 lli 0x0815d590 t 7064743783
+audio dma0 ch2: src 0x0815c4c0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064746685
+audio dma0 ch2: src 0x0815be00 512 bytes ctl 0xf424a100 lli 0x0815d5b0 t 7064749587
+audio dma0 ch2: src 0x0815ccc0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064752489
+audio dma0 ch2: src 0x0815ba00 512 bytes ctl 0xf424a100 lli 0x0815d590 t 7064755391
+audio dma0 ch2: src 0x0815c4c0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064758293
+audio dma0 ch2: src 0x0815ccc0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064762692
+audio dma0 ch2: src 0x0815c4c0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064766934
+audio dma0 ch2: src 0x0815ccc0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064771403
+audio dma0 ch2: src 0x0815c4c0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064775226
+audio dma0 ch2: src 0x0815ccc0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064778323
+audio dma0 ch2: src 0x0815c4c0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064781337
+audio dma0 ch2: src 0x0815ccc0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064784254
+audio dma0 ch2: src 0x0815c4c0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064787813
+audio dma0 ch2: src 0x0815ccc0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064791790
+audio dma0 ch2: src 0x0815c4c0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064796074
+audio dma0 ch2: src 0x0815ccc0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064801203
+audio dma0 ch2: src 0x0815c4c0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064805519
+audio dma0 ch2: src 0x0815ccc0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064809492
+audio dma0 ch2: src 0x0815c4c0 512 bytes ctl 0xf424a100 lli 0x00000000 t 7064813706
+...

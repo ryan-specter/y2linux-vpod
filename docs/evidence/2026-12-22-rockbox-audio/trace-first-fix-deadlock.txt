@@ -1,0 +1,22 @@
+# link-write fix only: two items end 7 us apart, one interrupt, the driver counts one task and the channel stops
+dtr tick end src 0815c6c0 lli 0815d5a0 ctl f424a100 t 10003215418
+audio dma0 ch2: src 0x0815be00 512 bytes ctl 0xf424a100 lli 0x0815d5b0 t 10003215418
+dtr w +008 <= 00000004 | src 0815c000 dst 3ca00010 lli 0815d5b0 ctl f424a100 cfg 0000ca81 armed 1 t 10003215424
+dtr tick end src 0815c000 lli 0815d5b0 ctl f424a100 t 10003219057
+audio dma0 ch2: src 0x0815ccc0 512 bytes ctl 0xf424a100 lli 0x00000000 t 10003218320
+dtr w +008 <= 00000004 | src 0815cec0 dst 3ca00010 lli 00000000 ctl f424a100 cfg 0000ca81 armed 1 t 10003219068
+dtr w +148 <= 0815d580 | src 0815cec0 dst 3ca00010 lli 00000000 ctl f424a100 cfg 0000ca81 armed 1 t 10003219074
+dtr tick end src 0815cec0 lli 0815d580 ctl f424a100 t 10003224547
+audio dma0 ch2: src 0x0815ba00 512 bytes ctl 0xf424a100 lli 0x0815d590 t 10003221222
+dtr tick end src 0815bc00 lli 0815d590 ctl f424a100 t 10003224554
+audio dma0 ch2: src 0x0815c4c0 512 bytes ctl 0xf424a100 lli 0x00000000 t 10003224124
+dtr w +008 <= 00000004 | src 0815c6c0 dst 3ca00010 lli 00000000 ctl f424a100 cfg 0000ca81 armed 1 t 10003224565
+dtr tick end src 0815c6c0 lli 00000000 ctl f424a100 t 10003230730
+dtr w +008 <= 00000004 | src 0815c6c0 dst 3ca00010 lli 00000000 ctl f424a100 cfg 0000ca81 armed 0 t 10003230740
+dtr w +148 <= 0815d5a0 | src 0815c6c0 dst 3ca00010 lli 00000000 ctl f424a100 cfg 0000ca81 armed 0 t 10003230747
+audio dma0 ch2: src 0x0815be00 512 bytes ctl 0xf424a100 lli 0x00000000 t 10003230747
+dtr w +148 <= 0815d5b0 | src 0815c000 dst 3ca00010 lli 00000000 ctl f424a100 cfg 0000ca81 armed 1 t 10003230759
+dtr tick end src 0815c000 lli 0815d5b0 ctl f424a100 t 10003236920
+audio dma0 ch2: src 0x0815ccc0 512 bytes ctl 0xf424a100 lli 0x00000000 t 10003233649
+dtr tick end src 0815cec0 lli 00000000 ctl f424a100 t 10003236925
+dtr w +008 <= 00000004 | src 0815cec0 dst 3ca00010 lli 00000000 ctl f424a100 cfg 0000ca81 armed 0 t 10003236934

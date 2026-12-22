@@ -1569,6 +1569,96 @@ int main(void) {
         assert(!(cfg & 1u));
     }
 
+    /* 6d. An audio channel that has played its terminal item keeps CONF.E
+     * set, and a driver extends it by writing the link register. That item is
+     * the one the channel fetches now, so its samples go out at once and its
+     * terminal count comes only when they have played. The model used to load
+     * it and raise its terminal count at the next tick without sending it:
+     * Rockbox, refilling late, lost the larger part of every audio frame. */
+    {
+        const uint32_t base = 0x38200000u + 0x100u + 2u * 0x20u;   /* DMAC0 ch2 */
+        const uint32_t pcm = 0x08023000u, item2 = 0x08023400u;
+        /* 16-bit source and destination, source incrementing, TC interrupt. */
+        const uint32_t ctl = (1u << 18) | (1u << 21) | (1u << 26) | (1u << 31);
+        for (uint32_t i = 0; i < 256u; i++) s5l8702_mem_write(pcm + i * 4u, 4, 0x01000100u + i);
+        s5l8702_mem_write(item2 + 0x0u, 4, pcm + 0x200u);
+        s5l8702_mem_write(item2 + 0x4u, 4, 0x3ca00010u);
+        s5l8702_mem_write(item2 + 0x8u, 4, 0u);
+        s5l8702_mem_write(item2 + 0xcu, 4, ctl | 64u);          /* 128 bytes */
+        uint32_t before = g_i2s_bytes;
+        s5l8702_mem_write(base + 0x00u, 4, pcm);
+        s5l8702_mem_write(base + 0x04u, 4, 0x3ca00010u);        /* I2S0 TX FIFO */
+        s5l8702_mem_write(base + 0x08u, 4, 0u);
+        s5l8702_mem_write(base + 0x0cu, 4, ctl | 128u);         /* 256 bytes */
+        s5l8702_mem_write(base + 0x10u, 4, 1u);
+        assert(g_i2s_bytes == before + 256u);
+        for (int i = 0; i < 10; i++) { g_test_us += 300ull; s5l8702_tick(g_test_us); }
+        uint32_t tc = 0, cfg = 0;
+        s5l8702_mem_read(0x38200004u, 4, &tc);
+        s5l8702_mem_read(base + 0x10u, 4, &cfg);
+        assert(tc & (1u << 2));                                 /* terminal item done */
+        assert(cfg & 1u);                                       /* E kept for the driver */
+        s5l8702_mem_write(0x38200008u, 4, 1u << 2);             /* acknowledge */
+        s5l8702_mem_write(base + 0x08u, 4, item2);              /* extend the chain */
+        g_test_us += 100ull; s5l8702_tick(g_test_us);
+        s5l8702_mem_read(0x38200004u, 4, &tc);
+        assert(g_i2s_bytes == before + 256u + 128u);            /* the new item played */
+        assert(!(tc & (1u << 2)));                              /* and has not finished yet */
+        for (int i = 0; i < 10; i++) { g_test_us += 300ull; s5l8702_tick(g_test_us); }
+        s5l8702_mem_read(0x38200004u, 4, &tc);
+        assert(tc & (1u << 2));
+        assert(g_i2s_bytes == before + 256u + 128u);
+        s5l8702_mem_write(0x38200008u, 4, 1u << 2);
+        s5l8702_mem_write(base + 0x10u, 4, 0u);
+    }
+
+    /* 6e. A tick that runs late must not finish two playback items inside one
+     * unacknowledged interrupt: the driver counts one task per interrupt.
+     * Chain A -> B -> C; "B finished" shows as C's bytes going out. B waits
+     * for the acknowledgement of A's count; with none it goes 20 ms after
+     * A's count was raised, however long ago B's own end was. */
+    {
+        const uint32_t base = 0x38200000u + 0x100u + 2u * 0x20u;   /* DMAC0 ch2 */
+        const uint32_t pcm = 0x08023000u, itemb = 0x08023400u, itemc = 0x08023410u;
+        const uint32_t ctl = (1u << 18) | (1u << 21) | (1u << 26) | (1u << 31);
+        s5l8702_mem_write(itemb + 0x0u, 4, pcm + 0x200u);
+        s5l8702_mem_write(itemb + 0x4u, 4, 0x3ca00010u);
+        s5l8702_mem_write(itemb + 0x8u, 4, itemc);
+        s5l8702_mem_write(itemb + 0xcu, 4, ctl | 64u);          /* 128 bytes */
+        s5l8702_mem_write(itemc + 0x0u, 4, pcm + 0x300u);
+        s5l8702_mem_write(itemc + 0x4u, 4, 0x3ca00010u);
+        s5l8702_mem_write(itemc + 0x8u, 4, 0u);
+        s5l8702_mem_write(itemc + 0xcu, 4, ctl | 32u);          /* 64 bytes */
+        for (int round = 0; round < 2; round++) {
+            uint32_t tc = 0, before = g_i2s_bytes;
+            s5l8702_mem_write(0x38200008u, 4, 1u << 2);
+            s5l8702_mem_write(base + 0x00u, 4, pcm);
+            s5l8702_mem_write(base + 0x04u, 4, 0x3ca00010u);
+            s5l8702_mem_write(base + 0x08u, 4, itemb);
+            s5l8702_mem_write(base + 0x0cu, 4, ctl | 128u);     /* A: 256 bytes */
+            s5l8702_mem_write(base + 0x10u, 4, 1u);
+            g_test_us += 10000ull; s5l8702_tick(g_test_us);     /* late: A done */
+            const uint64_t a_count = g_test_us;
+            assert(g_i2s_bytes == before + 256u + 128u);        /* B went out */
+            if (round == 0) {
+                g_test_us += 100ull; s5l8702_tick(g_test_us);   /* B due: held */
+                assert(g_i2s_bytes == before + 384u);
+                s5l8702_mem_write(0x38200008u, 4, 1u << 2);     /* driver acknowledges A */
+                g_test_us += 100ull; s5l8702_tick(g_test_us);
+                assert(g_i2s_bytes == before + 384u + 64u);     /* B done, C out */
+                s5l8702_mem_read(0x38200004u, 4, &tc);
+                assert(tc & (1u << 2));                         /* B's own count */
+            } else {
+                g_test_us = a_count + 15000ull; s5l8702_tick(g_test_us);
+                assert(g_i2s_bytes == before + 384u);           /* 15 ms: still held */
+                g_test_us = a_count + 20100ull; s5l8702_tick(g_test_us);
+                assert(g_i2s_bytes == before + 384u + 64u);     /* 20 ms: goes anyway */
+            }
+            s5l8702_mem_write(base + 0x10u, 4, 0u);
+        }
+        s5l8702_mem_write(0x38200008u, 4, 1u << 2);
+    }
+
     /* 7. CE-ATA CLOCKDOWN, Identify (+0x78 ready bits, +0x54->+0x7c, +0x10 0x05u IRQ), SPI0, CLKCON, RNG */
     uint32_t ata_ctl = 0, pll_lock = 0;
     s5l8702_mem_read(0x38700000u, 4, &ata_ctl);
