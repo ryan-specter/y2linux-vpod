@@ -146,3 +146,27 @@ refuse a body whose core API does not match the packages it stages.
 Not done: a video of Vortex play (the frames were overwritten by the next
 session; only stills are kept), the proof email (no mail credential on this
 Mac), any check on the Y2.
+
+## Fix, 06:10Z: the volume tools copy the body there
+
+`iridium-reprise-sync`, `iridium-reprise-extensions` (`--install`, and
+`--process` through it) and `iridium-reprise-update.sh` now copy the installed
+guest body (`/data/podium/guest/classic/reprise.bin`, or
+`IRIDIUM_REPRISE_BODY`) to `/Reprise/Firmware/reprise.bin` whenever the
+volume's copy is missing or different. The copy is compared before it replaces
+the old one, and a failed copy fails the tool. Host test:
+`firmware/poc/tests/test-reprise-body.sh` (8 checks, PASS under macOS sh and
+BusyBox).
+
+Rig check: the session-1 disk with its extensions removed, then the real
+`iridium-reprise-sync apply` run on it in Docker (stub `iridium-vpod` that
+bind-mounts the loop-mounted volume): `updated: 44 seeded extensions
+installed`, and `/Reprise/Firmware/reprise.bin` is 10,733,560 bytes. Booted
+with the 0.5.5 body: the main menu gains Voice Memos and Settings ends with
+CFW Info, Extensions, USB Debug, Reset Settings (`fix-sync-settings.png`,
+main menu left, Settings bottom right).
+
+Not covered: `iridium-reprise-update.sh` (its download path needs the
+network; only its syntax was checked), the Y2 itself (offline, nothing
+deployed), and `tools/make-firmware-disk.py --rvx`, the host test-disk
+builder, which still writes no body.

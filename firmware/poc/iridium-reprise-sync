@@ -22,6 +22,27 @@ SEED=${IRIDIUM_REPRISE_SEED:-/data/podium/guest/classic/extensions}
 EXCLUDE=battery-percentage.rvx
 MNT=
 
+# The RepriseOS core loads no extension unless the body it runs is also at
+# /Reprise/Firmware/reprise.bin, where a RepriseOS install leaves it on an
+# iPod (measured 2026-12-22: with the file, Settings lists CFW Info and the
+# extension rows; without it, none). The runner boots the body from /data, so
+# the volume gets the same bytes. Copied and compared before it replaces the
+# old copy, so a short write never leaves a truncated body on the volume.
+BODY=${IRIDIUM_REPRISE_BODY:-/data/podium/guest/classic/reprise.bin}
+install_body() {
+    fw="$MNT/Reprise/Firmware/reprise.bin"
+    [ -f "$BODY" ] || return 0
+    cmp -s "$BODY" "$fw" && return 0
+    if mkdir -p "$MNT/Reprise/Firmware" && cp "$BODY" "$fw.new" && cmp -s "$BODY" "$fw.new" &&
+        mv "$fw.new" "$fw"; then
+        echo "installed: the RepriseOS body at /Reprise/Firmware/reprise.bin"
+        return 0
+    fi
+    rm -f "$fw.new"
+    echo "error: cannot copy the RepriseOS body to the vPod volume (is it full?)" >&2
+    return 1
+}
+
 cleanup() {
     [ -n "$MNT" ] || return 0
     "$VPOD" umount "$MNT" >/dev/null 2>&1 || umount "$MNT" >/dev/null 2>&1
@@ -54,6 +75,7 @@ for f in "$SEED"/*.rvx; do
 done
 [ "$n" -gt 0 ] || { echo "error: the seed has no .rvx files" >&2; exit 1; }
 [ -e "$R/$EXCLUDE" ] && need=1
+install_body || exit 1
 if [ "$need" -eq 0 ]; then
     printf '@progress 100 Extensions already up to date\n'
     echo "ok: $n seeded extensions match the volume"

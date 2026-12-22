@@ -33,6 +33,27 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+# The RepriseOS core loads no extension unless the body it runs is also at
+# /Reprise/Firmware/reprise.bin, where a RepriseOS install leaves it on an
+# iPod (measured 2026-12-22: with the file, Settings lists CFW Info and the
+# extension rows; without it, none). The runner boots the body from /data, so
+# the volume gets the same bytes. Copied and compared before it replaces the
+# old copy, so a short write never leaves a truncated body on the volume.
+BODY=${IRIDIUM_REPRISE_BODY:-/data/podium/guest/classic/reprise.bin}
+install_body() {
+    fw="$MNT/Reprise/Firmware/reprise.bin"
+    [ -f "$BODY" ] || return 0
+    cmp -s "$BODY" "$fw" && return 0
+    if mkdir -p "$MNT/Reprise/Firmware" && cp "$BODY" "$fw.new" && cmp -s "$BODY" "$fw.new" &&
+        mv "$fw.new" "$fw"; then
+        echo "installed: the RepriseOS body at /Reprise/Firmware/reprise.bin"
+        return 0
+    fi
+    rm -f "$fw.new"
+    echo "error: cannot copy the RepriseOS body to the vPod volume (is it full?)" >&2
+    return 1
+}
+
 [ -x "$VPOD" ] || die "iridium-vpod is missing"
 if pidof runner-y2 >/dev/null 2>&1 || pidof podium-emulator >/dev/null 2>&1; then
     die "stop the iPod before updating"
@@ -193,6 +214,7 @@ mv "$stage" "$target" || {
     die "cannot switch to the new extension set"
 }
 printf '%s\n' "$tag" > "$root/reprise-version" || die "cannot write the release marker"
+install_body || die "the extensions need the RepriseOS body on the volume"
 rm -f "$MNT/Reprise/Data/Extensions/reprise-update/request"
 D="$MNT/Reprise/Data/Extensions/extension-manager"
 if [ -d "$D" ]; then
