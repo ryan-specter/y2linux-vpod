@@ -330,6 +330,19 @@ def install_classic_guest(image: Path, installer, reprise: Path | None,
         if osos:
             put(osos, f"/{CLASSIC_DIR}/osos-2.0.5.body")
             done.append(f"{osos.name} at /{CLASSIC_DIR}/osos-2.0.5.body")
+            # The signed RepriseOS release recipe the body was built from, and
+            # the release key: with the 2.0.5 image above, the player can
+            # rebuild or update RepriseOS by itself (reprise-assemble,
+            # iridium-reprise-update.sh --assemble / --update).
+            release = CLASSIC_INPUTS / "release"
+            if (release / "classic-manifest.json").is_file():
+                mkdir(f"/{CLASSIC_DIR}/release")
+                for src in sorted(release.iterdir()):
+                    if src.name == "release-key.pem":
+                        put(src, f"/{CLASSIC_DIR}/repriseos-release.pem")
+                    elif src.is_file():
+                        put(src, f"/{CLASSIC_DIR}/release/{src.name}")
+                done.append(f"RepriseOS release recipe at /{CLASSIC_DIR}/release")
 
         if version and version.is_file():
             put(version, f"/{CLASSIC_DIR}/REPRISE-VERSION")
@@ -1079,7 +1092,9 @@ def main() -> int:
             ap.error(f"--experience {args.experience} stages Classic firmwares only: "
                      "use --classic-* inputs, not --seed-dir")
     if args.experience == "vpod-reprise":
-        args.classic_osos = None
+        # Apple's 2.0.5 OS stays: it is the input RepriseOS's recipe is applied
+        # to, so the player can install or update RepriseOS by itself. It adds
+        # no boot row, because the selector keeps only `systems` modes.
         args.classic_rockbox = None
         args.desktop_root = None
     elif args.experience == "vpod-rockbox":
@@ -1467,7 +1482,11 @@ def main() -> int:
     owner_key_sentence = ("It contains the owner's SSH public key. " if owner_key_staged
                           else "It contains no owner SSH key. ")
     if classic_staged:
-        if classic_reprise and classic_osos:
+        if classic_reprise and classic_osos and args.experience == "vpod-reprise":
+            classic_sentence = ("RepriseOS (built on iPod Classic 2.0.5) is included and boots "
+                                "on the Classic machine; Apple's 2.0.5 OS is kept beside it as "
+                                "the base RepriseOS is installed and updated from on the player")
+        elif classic_reprise and classic_osos:
             classic_sentence = ("RepriseOS and the stock iPod Classic 2.0.5 guest are included "
                                 "and boot on the Classic machine")
         elif classic_reprise:

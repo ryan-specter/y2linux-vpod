@@ -156,6 +156,7 @@ BUILT = [
     (POC / "iridium-ipsw-install", "usr/bin/iridium-ipsw-install", 0o755),
     (POC / "iridium-fatmove", "usr/bin/iridium-fatmove", 0o755),
     (POC / "iridium-fatlabel", "usr/bin/iridium-fatlabel", 0o755),
+    (POC / "reprise-assemble", "usr/bin/reprise-assemble", 0o755),
     (POC / "iridium-sd-readme", "usr/bin/iridium-sd-readme", 0o755),
     (POC / "iridium-split", "usr/bin/iridium-split", 0o755),
     (POC / "bridge-session.sh", "usr/share/podium/bridge-session.sh", 0o755),

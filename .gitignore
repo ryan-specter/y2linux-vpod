@@ -36,6 +36,7 @@ firmware/poc/iridium-ipsw
 firmware/poc/iridium-fatmove
 firmware/poc/iridium-rbroot
 firmware/poc/iridium-fatlabel
+firmware/poc/reprise-assemble
 firmware/poc/iridium-screenshot
 # Desktop overlay ELFs and additional built tools
 firmware/poc/iridium-ctld
@@ -84,6 +85,8 @@ firmware/poc/desktop-overlay/usr/bin/rofi
 .env
 .env.*
 *.pem
+# RepriseOS's release public key (Ed25519): public, and needed to check releases.
+!firmware/guest/classic-2.0.5/release/release-key.pem
 *.key
 *.p12
 *.pfx

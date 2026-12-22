@@ -1,0 +1,85 @@
+{
+  "schema": 2,
+  "purpose": "release",
+  "version": "0.5.5",
+  "minimum_installer_version": "0.4.0",
+  "compatibility": {
+    "target": "classic",
+    "hardware_versions": [
+      1245184,
+      1245440,
+      1245696,
+      1245952
+    ],
+    "bootrom_sha256": "69c087afc5753d7f0f11f09b141b372af753a854bc526673ea444c486d6003e4"
+  },
+  "components": {
+    "companion": {
+      "format": "reprise-companion-recipe-v2",
+      "files": {
+        "data": "9b4cf388ed1e8055d9dfd0d6207e1512f3eea587b752a0da59e1789d720b5e01",
+        "recipe": "8d795a8ce744c6e9b8b9f87a3c5bdb1d490ede54f19964d44c8f37263a289d52"
+      }
+    },
+    "extension_defaults": {
+      "format": "reprise-extension-defaults-v1",
+      "files": {
+        "policy": "832e639bcf40bca0631f032f480ef1d9c0c36dda8c1e04c1ef7f4cdc391c4f90"
+      }
+    },
+    "nor": {
+      "format": "reprise-nor-template-v1",
+      "files": {
+        "descriptor": "0a390050795d2985138bb3e5349d1b662a503775edf79a3a4d7160faa7133a2d",
+        "image": "2f187e0bab0590916c80c704cb6240fc5fff67aeb1ce6667651ac5430a9ba5ac",
+        "uninstaller": "89e1779a005d848d233507eb0d44ff417732597d3153b19e957d175387b6854d"
+      }
+    },
+    "osos": {
+      "format": "reprise-osos-recipe-v2",
+      "files": {
+        "data": "8e6f224231b57f7af8cc73008f83bc8842b5f631032f7ac478e0f5d513017cb3",
+        "recipe": "a10bc52ea45749825e099f7266f534a43f915a244d320152f5adfaccd48e02a4"
+      }
+    },
+    "usb_helper": {
+      "format": "reprise-upload-v3",
+      "files": {
+        "descriptor": "70f088a92579cfc25f379e11d9090adeafde453e99fd439ebc6a691a9cbb9d8b",
+        "image": "1f158a381bf2812d0227aadd72e60ebc74cbd4322f9a1b6a9cd53edf8ede9bad"
+      }
+    }
+  },
+  "assets": {
+    "0a390050795d2985138bb3e5349d1b662a503775edf79a3a4d7160faa7133a2d": {
+      "bytes": 170
+    },
+    "1f158a381bf2812d0227aadd72e60ebc74cbd4322f9a1b6a9cd53edf8ede9bad": {
+      "bytes": 113504
+    },
+    "2f187e0bab0590916c80c704cb6240fc5fff67aeb1ce6667651ac5430a9ba5ac": {
+      "bytes": 112176
+    },
+    "70f088a92579cfc25f379e11d9090adeafde453e99fd439ebc6a691a9cbb9d8b": {
+      "bytes": 558
+    },
+    "832e639bcf40bca0631f032f480ef1d9c0c36dda8c1e04c1ef7f4cdc391c4f90": {
+      "bytes": 204
+    },
+    "89e1779a005d848d233507eb0d44ff417732597d3153b19e957d175387b6854d": {
+      "bytes": 5808
+    },
+    "8d795a8ce744c6e9b8b9f87a3c5bdb1d490ede54f19964d44c8f37263a289d52": {
+      "bytes": 43364
+    },
+    "8e6f224231b57f7af8cc73008f83bc8842b5f631032f7ac478e0f5d513017cb3": {
+      "bytes": 91742
+    },
+    "9b4cf388ed1e8055d9dfd0d6207e1512f3eea587b752a0da59e1789d720b5e01": {
+      "bytes": 4884
+    },
+    "a10bc52ea45749825e099f7266f534a43f915a244d320152f5adfaccd48e02a4": {
+      "bytes": 17099
+    }
+  }
+}

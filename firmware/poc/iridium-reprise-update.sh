@@ -2,17 +2,26 @@
 # iridium-reprise-update.sh: install the latest RepriseOS release on the Y2
 # without a PC and without python3.
 #
-# The published release is a zip with manifest.json and <sha256>.blob files.
-# This tool downloads it over Wi-Fi, verifies every blob against its digest,
-# and installs the .rvx set into the vPod volume's /Reprise/Extensions with the
-# same staging and rollback rules as iridium-reprise-update (the python3
-# version). It prints "@progress <pct> <message>" lines so the Iridium menu
-# can show a live progress bar.
+# The published release is a zip with manifest.json, its Ed25519 signature
+# manifest.json.sig and <sha256>.blob files. This tool downloads it over Wi-Fi,
+# checks the signature against the RepriseOS release key the image carries and
+# every blob against its digest, then:
+#  - builds the OS body from the release's OS recipe and the iPod Classic
+#    2.0.5 OS image the player keeps (reprise-assemble), and installs it;
+#  - installs the release's .rvx set into the vPod volume's /Reprise/Extensions
+#    when the release ships one (releases up to 0.5.3 did; 0.5.5 ships none,
+#    so the extensions the image seeded stay), with the same staging and
+#    rollback rules as iridium-reprise-update (the python3 version).
+# The release's files are kept in $GUEST/release, so --assemble can rebuild the
+# body later without a network. It prints "@progress <pct> <message>" lines so
+# the Iridium menu can show a live progress bar.
 #
-# Usage: iridium-reprise-update.sh --update   download, verify and install
-#        iridium-reprise-update.sh --status   installed and latest version
-#        iridium-reprise-update.sh --seed     install the seeded set only
-#        iridium-reprise-update.sh            same as --seed
+# Usage: iridium-reprise-update.sh --update    download, verify and install
+#        iridium-reprise-update.sh --assemble  rebuild the body from the kept
+#                                              release, then install the seed
+#        iridium-reprise-update.sh --status    installed and latest version
+#        iridium-reprise-update.sh --seed      install the seeded set only
+#        iridium-reprise-update.sh             same as --seed
 set -u
 MODE=${1:---seed}
 VPOD=${IRIDIUM_VPOD:-/usr/bin/iridium-vpod}
@@ -22,6 +31,11 @@ VERSION=$GUEST/REPRISE-VERSION
 API=${IRIDIUM_REPRISE_API:-https://api.github.com/repos/RepriseOS/repriseos/releases/latest}
 ASSET=repriseos-classic.zip
 EXCLUDE=battery-percentage
+ASSEMBLE=${IRIDIUM_REPRISE_ASSEMBLE:-/usr/bin/reprise-assemble}
+SYNC=${IRIDIUM_REPRISE_SYNC:-/usr/bin/iridium-reprise-sync}
+OSOS=$GUEST/osos-2.0.5.body
+RELEASE=$GUEST/release
+KEY=${IRIDIUM_REPRISE_KEY:-$GUEST/repriseos-release.pem}
 MNT=
 TMP=
 
@@ -57,13 +71,64 @@ install_body() {
     return 1
 }
 
+# verify_release DIR MANIFEST: MANIFEST carries the RepriseOS release
+# signature (MANIFEST.sig, checked with the release key) and every blob in DIR
+# hashes to its own name. The manifest names the blobs by digest, so this
+# chains every file to the signature.
+verify_release() {
+    command -v openssl >/dev/null 2>&1 || die "openssl is missing, so the release signature cannot be checked"
+    [ -s "$KEY" ] || die "the RepriseOS release key is missing ($KEY)"
+    openssl pkeyutl -verify -pubin -inkey "$KEY" -rawin -in "$2" -sigfile "$2.sig" >/dev/null 2>&1 ||
+        die "the release is not signed by RepriseOS"
+    for b in "$1"/*.blob; do
+        [ -e "$b" ] || continue
+        [ "$(sha256sum "$b" | cut -c1-64)" = "$(basename "$b" .blob)" ] || die "$(basename "$b") is corrupt"
+    done
+}
+
+# assemble_body DIR MANIFEST OUT: build the release's OS body from its OS
+# recipe and the kept 2.0.5 image. Returns 1 when the release has no OS
+# recipe; exits on any other failure.
+assemble_body() {
+    "$ASSEMBLE" --files "$2" osos > "$TMP/osos.files" 2>/dev/null || return 1
+    fmt=$(awk '$1 == "format" { print $2 }' "$TMP/osos.files")
+    [ "$fmt" = reprise-osos-recipe-v2 ] || die "this release's OS recipe ($fmt) needs a newer Iridium"
+    rec=$(awk '$1 == "recipe" { print $2 }' "$TMP/osos.files")
+    dat=$(awk '$1 == "data" { print $2 }' "$TMP/osos.files")
+    [ -f "$1/$rec.blob" ] && [ -f "$1/$dat.blob" ] || die "the release is missing its OS recipe"
+    [ -s "$OSOS" ] || die "the iPod Classic 2.0.5 base is missing ($OSOS)"
+    "$ASSEMBLE" "$1/$rec.blob" "$1/$dat.blob" "$OSOS" "$3" >/dev/null 2>"$TMP/assemble.err" ||
+        die "$(sed 's/^reprise-assemble: //' "$TMP/assemble.err")"
+}
+
+# replace_body NEW: make NEW the guest body, keeping the old one as .prev.
+replace_body() {
+    cp "$1" "$BODY.new" && cmp -s "$1" "$BODY.new" || { rm -f "$BODY.new"; die "cannot write the RepriseOS body (is /data full?)"; }
+    [ -f "$BODY" ] && { mv "$BODY" "$BODY.prev" || die "cannot keep the previous RepriseOS body"; }
+    mv "$BODY.new" "$BODY" || { [ -f "$BODY.prev" ] && mv "$BODY.prev" "$BODY"; die "cannot install the RepriseOS body"; }
+}
+
 [ -x "$VPOD" ] || die "iridium-vpod is missing"
 if pidof runner-y2 >/dev/null 2>&1 || pidof podium-emulator >/dev/null 2>&1; then
     die "stop the iPod before updating"
 fi
 
 if [ "$MODE" = "--seed" ] || [ "$MODE" = "" ]; then
-    exec /usr/bin/iridium-reprise-sync apply
+    exec "$SYNC" apply
+fi
+
+if [ "$MODE" = "--assemble" ]; then
+    TMP=$(mktemp -d /tmp/reprise-assemble.XXXXXX) || die "cannot create a temporary folder"
+    progress 10 "Checking the kept RepriseOS release"
+    verify_release "$RELEASE" "$RELEASE/classic-manifest.json"
+    progress 30 "Building RepriseOS"
+    assemble_body "$RELEASE" "$RELEASE/classic-manifest.json" "$TMP/reprise.bin" ||
+        die "the kept release has no OS recipe"
+    replace_body "$TMP/reprise.bin"
+    progress 60 "Installing RepriseOS"
+    rm -rf "$TMP"
+    TMP=
+    exec "$SYNC" apply
 fi
 
 if [ "$MODE" = "--status" ]; then
@@ -146,37 +211,50 @@ done
 wait "$pid" || die "download failed (check Wi-Fi)"
 progress 70 "Verifying RepriseOS $tag"
 unzip -tqq "$TMP/bundle.zip" >/dev/null 2>&1 || die "the downloaded release is corrupt"
+mkdir -p "$TMP/release" "$TMP/extensions" || die "cannot stage the release"
+unzip -qo "$TMP/bundle.zip" -d "$TMP/release" >/dev/null 2>&1 || die "cannot unpack the release"
+M="$TMP/release/manifest.json"
+[ -s "$M" ] || die "the release has no manifest.json"
+verify_release "$TMP/release" "$M"
 
-# Read the manifest's extension map. The manifest is one JSON object; the
-# "files" object maps extension ids to SHA-256 digests.
-unzip -p "$TMP/bundle.zip" manifest.json > "$TMP/manifest.json" 2>/dev/null ||
-    die "the release has no manifest.json"
-files=$(tr -d '\n\r' < "$TMP/manifest.json" |
-    sed -n 's/.*"files"[[:space:]]*:[[:space:]]*{\([^}]*\)}.*/\1/p')
-[ -n "$files" ] || die "the release manifest has no extension list"
-printf '%s\n' "$files" | tr ',' '\n' > "$TMP/pairs"
-mkdir -p "$TMP/extensions" || die "cannot stage the release"
+# The OS body, when the release carries an OS recipe (0.5.5 and later).
+body=0
+progress 74 "Building RepriseOS $tag"
+assemble_body "$TMP/release" "$M" "$TMP/reprise.bin" && body=1
+
+# The extension set, when the release ships one (releases up to 0.5.3).
 count=0
-while IFS= read -r line; do
-    key=$(printf '%s' "$line" | sed -n 's/^[[:space:]]*"\([^"]*\)"[[:space:]]*:.*/\1/p')
-    digest=$(printf '%s' "$line" | sed -n 's/.*:[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p')
-    [ -n "$key" ] && [ -n "$digest" ] || continue
-    ext=$(printf '%s' "$key" | tr '_' '-')
-    [ "$ext" = "$EXCLUDE" ] && continue
-    unzip -p "$TMP/bundle.zip" "$digest.blob" > "$TMP/$digest.blob" 2>/dev/null ||
-        die "the release is missing $key"
-    got=$(sha256sum "$TMP/$digest.blob" | awk '{print $1}')
-    [ "$got" = "$digest" ] || die "the release is corrupt ($key)"
-    cp "$TMP/$digest.blob" "$TMP/extensions/$ext.rvx" || die "cannot stage $ext"
-    count=$((count + 1))
-done < "$TMP/pairs"
-[ "$count" -gt 0 ] || die "the release has no extensions to install"
+if "$ASSEMBLE" --files "$M" extensions > "$TMP/pairs" 2>/dev/null; then
+    while read -r key digest; do
+        [ "$key" = format ] && continue
+        ext=$(printf '%s' "$key" | tr '_' '-')
+        [ "$ext" = "$EXCLUDE" ] && continue
+        [ -f "$TMP/release/$digest.blob" ] || die "the release is missing $key"
+        cp "$TMP/release/$digest.blob" "$TMP/extensions/$ext.rvx" || die "cannot stage $ext"
+        count=$((count + 1))
+    done < "$TMP/pairs"
+fi
+[ "$body" = 1 ] || [ "$count" -gt 0 ] || die "RepriseOS $tag has neither an OS recipe nor extensions"
 
 progress 80 "Installing RepriseOS $tag"
 total_files=$(ls "$TMP/extensions"/*.rvx 2>/dev/null | wc -l)
-[ "$total_files" -gt 0 ] || die "the release has no extensions to install"
 MNT=$(mktemp -d /tmp/reprise-update-mnt.XXXXXX) || die "cannot create a mount point"
 "$VPOD" mount "$MNT" rw >/dev/null 2>&1 || die "the vPod volume is busy (stop the iPod)"
+# The body changes only once the volume it must also reach is writable.
+if [ "$body" = 1 ]; then
+    replace_body "$TMP/reprise.bin"
+    # Keep this release's signed files, so --assemble can rebuild the body.
+    rm -rf "$RELEASE.new"
+    mkdir -p "$RELEASE.new" &&
+        cp "$M" "$RELEASE.new/classic-manifest.json" &&
+        cp "$M.sig" "$RELEASE.new/classic-manifest.json.sig" &&
+        cp "$TMP/release/$rec.blob" "$TMP/release/$dat.blob" "$RELEASE.new/" ||
+        die "cannot keep the release files (is /data full?)"
+    rm -rf "$RELEASE.old"
+    { [ ! -d "$RELEASE" ] || mv "$RELEASE" "$RELEASE.old"; } && mv "$RELEASE.new" "$RELEASE" ||
+        die "cannot keep the release files"
+    rm -rf "$RELEASE.old"
+fi
 root="$MNT/Reprise"
 target="$root/Extensions"
 stage="$root/Extensions.new"
@@ -218,6 +296,7 @@ mv "$stage" "$target" || {
 }
 printf '%s\n' "$tag" > "$root/reprise-version" || die "cannot write the release marker"
 install_body || die "the extensions need the RepriseOS body on the volume"
+if [ "$body" = 1 ]; then done_msg="RepriseOS $tag installed"; else done_msg="$count extensions installed"; fi
 rm -f "$MNT/Reprise/Data/Extensions/reprise-update/request"
 D="$MNT/Reprise/Data/Extensions/extension-manager"
 if [ -d "$D" ]; then
@@ -228,8 +307,12 @@ if [ -d "$D" ]; then
     for g in "$MNT/Reprise/Games"/*; do
         [ -d "$g" ] && printf 'game:%s\n' "$(basename "$g")" >> "$D/installed.txt"
     done
-    printf '%s\n%s\n' "$count extensions installed" "Start the iPod" > "$D/result.txt"
+    printf '%s\n%s\n' "$done_msg" "Start the iPod" > "$D/result.txt"
 fi
 sync
 progress 100 "RepriseOS $tag installed"
-printf 'ok\trepriseOS %s: %d extensions installed\n' "$tag" "$count"
+if [ "$body" = 1 ]; then
+    printf 'ok\trepriseOS %s installed (body built on the player, %d extensions from the release)\n' "$tag" "$count"
+else
+    printf 'ok\trepriseOS %s: %d extensions installed\n' "$tag" "$count"
+fi

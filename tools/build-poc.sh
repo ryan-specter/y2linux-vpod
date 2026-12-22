@@ -120,6 +120,7 @@ build "$root/firmware/poc/iridium-testkeys.c" "$root/firmware/poc/iridium-testke
 build "$root/firmware/poc/iridium-ipsw.c" "$root/firmware/poc/iridium-ipsw"
 build "$root/firmware/poc/iridium-fatmove.c" "$root/firmware/poc/iridium-fatmove"
 build "$root/firmware/poc/iridium-fatlabel.c" "$root/firmware/poc/iridium-fatlabel"
+build "$root/firmware/poc/reprise-assemble.c" "$root/firmware/poc/reprise-assemble"
 build "$root/firmware/poc/iridium-panel.c" "$root/firmware/poc/iridium-panel" -lm
 build "$root/firmware/poc/iridium-screenshot.c" "$root/firmware/poc/iridium-screenshot"
 build "$root/firmware/poc/iridium-ctld.c" "$root/firmware/poc/iridium-ctld"
