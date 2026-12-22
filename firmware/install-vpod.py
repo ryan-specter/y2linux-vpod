@@ -146,6 +146,8 @@ BUILT = [
     (POC / "iridium-tweaks", "usr/bin/iridium-tweaks", 0o755),
     (POC / "iridium-rbroot", "usr/bin/iridium-rbroot", 0o755),
     (POC / "iridium-rbupdate", "usr/bin/iridium-rbupdate", 0o755),
+    (POC / "iridium-fetch", "usr/bin/iridium-fetch", 0o755),
+    (POC / "iridium-extension-catalog", "usr/bin/iridium-extension-catalog", 0o755),
     (POC / "iridium-reprise-update", "usr/bin/iridium-reprise-update", 0o755),
     (POC / "iridium-reprise-update.sh", "usr/bin/iridium-reprise-update.sh", 0o755),
     (POC / "iridium-reprise-sync", "usr/bin/iridium-reprise-sync", 0o755),
@@ -380,16 +382,19 @@ def from_rockbox(path: Path, stage: Path, folder: str = ".rockbox",
 BUILD_ID = re.compile(r"^[a-z0-9-]{1,32}$")
 
 
-def parse_rockbox_build(text: str) -> tuple[str, Path, str]:
-    """Parse --rockbox-build ID=ZIP[=LABEL[|DESCRIPTION]] into (id, zip,
-    label file text). The id names /data/podium/rb/<id>/ and the drive's
+def parse_rockbox_build(text: str) -> tuple[str, Path, str, str]:
+    """Parse --rockbox-build ID=ZIP[=LABEL[|DESCRIPTION[|URL]]] into (id, zip,
+    label file text, URL). The player updates the build from URL (Settings >
+    Software Update); a build without one shows no update row. The id names /data/podium/rb/<id>/ and the drive's
     /.rockbox-<id>, so it is letters, digits and '-' only."""
     parts = text.split("=", 2)
     if len(parts) < 2 or not BUILD_ID.match(parts[0]):
         raise SystemExit(f"--rockbox-build {text}: expected ID=ZIP[=LABEL], ID of a-z 0-9 -")
     label = parts[2] if len(parts) == 3 else parts[0]
-    name, _, detail = label.partition("|")
-    return parts[0], Path(parts[1]), f"{name}\n{detail or 'ROCKBOX BUILD'}\n"
+    name, detail, url = (label.split("|", 2) + ["", ""])[:3]
+    if url and not url.startswith("https://"):
+        raise SystemExit(f"--rockbox-build {text}: the update address must be https")
+    return parts[0], Path(parts[1]), f"{name}\n{detail or 'ROCKBOX BUILD'}\n", url
 
 
 def stage_rockbox_builds(stage: Path, builds: list[str]) -> None:
@@ -397,9 +402,11 @@ def stage_rockbox_builds(stage: Path, builds: list[str]) -> None:
     selector's label in data/podium/rb/<id>/, the build's folder as
     /.rockbox-<id> of the vPod drive."""
     for text in builds or []:
-        ident, zpath, label = parse_rockbox_build(text)
+        ident, zpath, label, url = parse_rockbox_build(text)
         put(stage, f"data/podium/rb/{ident}/rockbox.bin", from_rockbox(zpath, stage, f".rockbox-{ident}"), 0o644)
         put(stage, f"data/podium/rb/{ident}/label", label.encode(), 0o644)
+        if url:
+            put(stage, f"data/podium/rb/{ident}/url", f"{url}\n".encode(), 0o644)
 
 
 def put(stage: Path, rel: str, data: bytes, mode: int) -> None:

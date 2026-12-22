@@ -158,6 +158,8 @@ def main() -> None:
             release, y2root_stub, y2data_stub = make_stub_release(tmp)
             rockbox = tmp / "rockbox-ipod6g-4.0.zip"
             make_rockbox_zip(rockbox)
+            ipod_fw = tmp / "Firmware-38.9.0.5"
+            ipod_fw.write_bytes(b"\0" * 0x100 + b"]ih[" + b"\0" * (1024 - 0x104))
             radio = tmp / "radio"
             radio.mkdir()
             (radio / "dummy").write_bytes(b"x")
@@ -253,6 +255,7 @@ def main() -> None:
                         "--experience", experience, "--radio-firmware", str(radio),
                         "--classic-rockbox", str(rockbox), "--no-owner-key",
                         "--iridium-revision", "14", "--out", str(out_root), "--no-zip",
+                        "--classic-fw", str(ipod_fw),
                         "--ipsw", str(tmp / "missing-video.ipsw"),
                         "--rockbox", str(tmp / "missing-video-rockbox.zip")]
                 if experience != "iridium":
@@ -292,6 +295,11 @@ def main() -> None:
                              "/podium/rb/rockbox.bin"):
                     if debugfs_exists(y2data, path):
                         raise SystemExit(f"{experience}: Video firmware {path} was staged")
+                # RepriseOS and the iPod Classic cannot start without their
+                # firmware partition; Rockbox has no use for its 96 MB.
+                staged = debugfs_exists(y2root, "/usr/share/podium/fw-38.9.0.5")
+                if staged != (experience != "vpod-rockbox"):
+                    raise SystemExit(f"{experience}: iPod firmware partition staged={staged}")
                 # The seed in Y2ROOT.img carries the contract, not firmware images.
                 for path in ("/usr/share/podium/seed/podium/guest/classic/reprise.bin",
                              "/usr/share/podium/seed/podium/guest/classic/osos-2.0.5.body",
@@ -315,6 +323,26 @@ def main() -> None:
                     raise SystemExit(f"{experience}: metadata/icon is missing ({ini!r})")
                 print(f"PASS {experience}: {pkg.name}")
                 shutil.rmtree(out_root)
+
+            # Without that partition an iPod package is refused before it is
+            # built, whether the file is missing or is something else.
+            other = tmp / "not-a-partition"
+            other.write_bytes(b"\0" * 1024)
+            for bad in (tmp / "missing", other):
+                sys.argv = [str(FIRMWARE / "make-flash-package.py"), "--release", str(release),
+                            "--experience", "vpod-reprise", "--radio-firmware", str(radio),
+                            "--no-owner-key", "--out", str(tmp / "refused"), "--no-zip",
+                            "--classic-fw", str(bad)]
+                try:
+                    module.main()
+                except SystemExit as e:
+                    if e.code != 2 or (tmp / "refused").exists():
+                        raise
+                else:
+                    raise SystemExit(f"a package was built with {bad.name}")
+                finally:
+                    sys.argv = old_argv
+            print("PASS refused without the iPod firmware partition")
     finally:
         iridium_channel.patch_boot = original_patch_boot
         module.boot_image_check.verify = original_verify

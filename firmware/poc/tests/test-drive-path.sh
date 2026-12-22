@@ -133,6 +133,31 @@ PODIUM_CLASSIC_FIRMWARE="$cvfw" PODIUM_CLASSIC_VIEW_DIR="$cvdir" \
 [ "$(cat "$cvdir/classic-view.size")" = $(( (32 + 202299392) * 512 )) ] \
     || fail "classic-view size is wrong"
 
+# The iPod's firmware partition comes with the system image, and the iPod gets
+# its own copy in /data. A first install, an erased /data and a copy cut short
+# by a lost battery must all end with an iPod that finds its drive.
+fwimg=$tmp/image-fw
+mkdir -p "$tmp/data"
+cp "$cvfw" "$fwimg"
+fw_view() {         # fw_view COPY IMAGE
+    PODIUM_CLASSIC_FIRMWARE="$1" PODIUM_CLASSIC_FIRMWARE_IMAGE="$2" \
+    PODIUM_CLASSIC_VIEW_DIR="$cvdir" "$tool" classic-view
+}
+fw_view "$tmp/data/fw" "$fwimg" > /dev/null || fail "no view on a first install"
+cmp -s "$fwimg" "$tmp/data/fw" || fail "the iPod did not get its firmware partition"
+grep -qx "8 16 $tmp/data/fw 0 w" "$cvdir/classic.extents" || fail "the view does not use the iPod's own copy"
+dd if="$fwimg" of="$tmp/data/fw" bs=4096 count=1 2>/dev/null
+fw_view "$tmp/data/fw" "$fwimg" > /dev/null || fail "no view after a copy was cut short"
+cmp -s "$fwimg" "$tmp/data/fw" || fail "a copy cut short was kept"
+printf X | dd of="$tmp/data/fw" bs=1 seek=8000 conv=notrunc 2>/dev/null
+fw_view "$tmp/data/fw" "$fwimg" > /dev/null || fail "no view on a later start"
+[ "$(dd if="$tmp/data/fw" bs=1 skip=8000 count=1 2>/dev/null)" = X ] || fail "a later start undid the iPod's own write"
+fw_view "$tmp/no-room/fw" "$fwimg" > /dev/null || fail "no view when /data has no room"
+grep -qx "8 16 $fwimg 0 " "$cvdir/classic.extents" || fail "without a copy the image must be served read-only"
+rc=0
+fw_view "$tmp/no-room/fw" "$tmp/no-image" 2>"$tmp/fw.err" || rc=$?
+[ "$rc" = 3 ] && grep -q "no Classic firmware" "$tmp/fw.err" || fail "missing firmware must end with status 3 (got $rc)"
+
 # The Rockbox view is the drive with block 0 a table counting 4 KiB blocks:
 # one FAT32 entry in slot 1 at the drive's own offset (32768 sectors = block
 # 4096), and every other sector from the drive one for one. Its own 64 MiB

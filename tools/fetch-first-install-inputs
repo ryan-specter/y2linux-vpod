@@ -10,6 +10,8 @@
 #   - the Y2Linux first-install zip, checked against that release's SHA256SUMS,
 #     and unpacked;
 #   - the Rockbox 4.0 build for the iPod Classic 6G, checked against a pinned hash;
+#   - the iPod Classic 2.0.5 firmware partition RepriseOS and the iPod Classic
+#     need to start, from Apple (tools/fetch-classic-firmware, pinned hash);
 #   - the reviewed Wi-Fi/Bluetooth/FM/modem firmware, a tar.gz of the files listed
 #     in firmware/radiofw.SHA256SUMS, checked against that list. It comes from
 #     the owner's stock system image, so it is published as a release asset of
@@ -76,6 +78,9 @@ fetch "$rockbox_url" "$rb"
 got=$(sha256 "$rb" | cut -c1-64)
 [ "$got" = "$rockbox_sha" ] || { rm -f "$rb"; die "$(basename "$rb"): sha256 $got, expected $rockbox_sha"; }
 say "Rockbox 6G verified"
+
+# The iPod Classic firmware partition, kept where make-flash-package.py looks.
+"$root/tools/fetch-classic-firmware" >&2 || die "no iPod Classic firmware partition"
 
 # Radio firmware: every file in the tracked list must match.
 fetch "$radiofw_url" "$out/radiofw.tar.gz"

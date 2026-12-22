@@ -220,16 +220,28 @@ foreign plugin out rather than adding one that will not link.
 
 ## When the card is missing or pulled
 
-- **No usable drive at boot:** the guest does not start. The panel says
-  `Insert the microSD card` and names the model whose library lives on it,
-  instead of quietly booting an empty iPod on a folder view. An explicit
-  `PODIUM_DISK` or `PODIUM_DISK_IMAGE` (a test, a desktop run) is the one
-  exception, because those name a drive the caller supplied.
+- **No usable drive at boot:** the guest does not start, and a page in the
+  iPod's own style says which of these it is and what to do: `No microSD
+  card`, `This card isn't set up yet`, `RepriseOS can't use this card`, or
+  `RepriseOS can't start` when the player's own software is incomplete. The
+  centre button tries again, Menu goes to Iridium, and putting a card in
+  starts the iPod by itself. An explicit `PODIUM_DISK` or `PODIUM_DISK_IMAGE`
+  (a test, a desktop run) is the one exception, because those name a drive the
+  caller supplied.
+- **The iPod's firmware partition** (fonts and resources; the OS cannot draw
+  without it) is part of the drive a Classic guest sees. Every package carries
+  it at `/usr/share/podium/fw-38.9.0.5` in the system image, and
+  `podium-drive classic-view` gives the iPod its own copy in `/data/podium/`,
+  again whenever that copy is missing or incomplete. Packages built before
+  2026-12-22 had no copy at all, and every set-up ended at "Classic disk not
+  found"; the packager now refuses to build one like that, and
+  `firmware/poc/tests/first-install-rig.sh` sets up blank cards with a finished
+  zip's own system image and starts RepriseOS from them.
 - **Card pulled while a guest runs:** the front end tests the drive every two
   seconds with a read of its first sector (the block node often stays behind
   when a card is removed, so its presence proves nothing). The guest is
-  stopped the polite way, settings flushed, and the panel says `microSD card
-  removed` with the model and `Put it back in, then restart`.
+  stopped the polite way, settings flushed, and the panel says `Your card is
+  out`. Putting it back starts the iPod again.
 
 The same supervision stops a guest whose CPU spins (see `docs/RUNTIME-HAL.md`)
 and one that holds the board above 78 C for fifteen seconds, below the

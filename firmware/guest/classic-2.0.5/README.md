@@ -76,8 +76,10 @@ so the player can install them itself after an update.
 
 - The **firmware partition image** (`Firmware-38.9.0.5`, 95.7 MB) that carries
   the OS's fonts and resources. It is extracted from a preserved
-  `iPod_38.2.0.5.ipsw`; a blob that size does not belong in git history, and
-  the flash package already carries it in the release assets.
+  `iPod_38.2.0.5.ipsw`; a blob that size does not belong in git history.
+  `tools/fetch-classic-firmware` gets it from Apple and checks it, and
+  `make-flash-package.py` puts it in every package that starts RepriseOS or
+  the iPod Classic (it refuses to build one without it).
 - The **loader and firmware modules** a RepriseOS installer also writes to a
   real iPod's NOR. The vPod boots the OS body directly, and the OS recipe
   needs only `osos.bin`.

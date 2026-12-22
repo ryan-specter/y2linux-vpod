@@ -293,7 +293,14 @@ def _compare(source: BootImage, built: BootImage, label: str) -> list[str]:
         try:
             sys.path.insert(0, str(Path(__file__).resolve().parent / "poc"))
             import patch_reborn_splash
-            if patch_reborn_splash.patch_bytes(src["sbin/reborn-splash"].data) != splash.data:
+            allowed = [patch_reborn_splash.patch_bytes(src["sbin/reborn-splash"].data)]
+            # Single-firmware packages replace the splash with the built
+            # iridium-splash program (make-flash-package.py), so accept that
+            # exact binary as well when the tree has it.
+            custom = Path(__file__).resolve().parent / "poc" / "iridium-splash"
+            if custom.is_file():
+                allowed.append(custom.read_bytes())
+            if splash.data not in allowed:
                 errors.append(f"{label}: sbin/reborn-splash is not the pipeline's patched source")
         except Exception as exc:
             errors.append(f"{label}: cannot check the splash transform: {exc}")

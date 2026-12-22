@@ -90,6 +90,8 @@ SCRATCH=${PODIUM_DRIVE_SCRATCH:-/data/podium/drive-scratch}   # optional test dr
 PARTITION=${PODIUM_PARTITION:-auto}            # the card's vPod partition
 FIRMWARE=${PODIUM_FIRMWARE:-/data/podium/guest/firmware.bin}
 CLASSIC_FIRMWARE=${PODIUM_CLASSIC_FIRMWARE:-/data/podium/fw-38.9.0.5}
+# The copy every image carries (make-flash-package.py), see classic_firmware.
+CLASSIC_FIRMWARE_IMAGE=${PODIUM_CLASSIC_FIRMWARE_IMAGE:-/usr/share/podium/fw-38.9.0.5}
 CLASSIC_VIEW=${PODIUM_CLASSIC_VIEW_DIR:-/data/podium/classic-view/real}
 ROCKBOX_VIEW=${PODIUM_ROCKBOX_VIEW_DIR:-/data/podium/rockbox-view}
 ROCKBOX_SRC=/data/podium/disk/.rockbox
@@ -423,10 +425,35 @@ drive_path() {
 }
 
 # Bytes in a file, without reading its contents. BusyBox wc reads a whole
-# stream even with -c, so a large image or card takes minutes; stat answers
-# from the inode. Falls back to wc where stat is not available.
+# stream even with -c (96 MB at every Classic start), and the player's
+# BusyBox has no stat, so the size comes from ls.
 file_bytes() {
-    stat -c %s "$1" 2>/dev/null || wc -c < "$1"
+    stat -c %s "$1" 2>/dev/null || ls -lnL "$1" 2>/dev/null | awk '{ print $5; exit }'
+}
+
+# Print the path of the iPod Classic firmware partition (its fonts and
+# resources; the OS cannot start without them). It is the player's own copy in
+# /data, made from the system image's when it is missing or incomplete: an
+# erased data partition, or an install that kept older data, must not leave
+# an iPod that cannot find its drive (every first install did, 2026-12-22).
+# Without room in /data the image's copy is served as it is.
+classic_firmware() {
+    if [ ! -f "$CLASSIC_FIRMWARE_IMAGE" ]; then
+        [ -f "$CLASSIC_FIRMWARE" ] && echo "$CLASSIC_FIRMWARE"
+        return
+    fi
+    _cf_size=$(file_bytes "$CLASSIC_FIRMWARE_IMAGE")
+    if [ -f "$CLASSIC_FIRMWARE" ] && [ "$(file_bytes "$CLASSIC_FIRMWARE")" = "$_cf_size" ]; then
+        echo "$CLASSIC_FIRMWARE"
+        return 0
+    fi
+    if cp "$CLASSIC_FIRMWARE_IMAGE" "$CLASSIC_FIRMWARE.new" 2>/dev/null &&
+       [ "$(file_bytes "$CLASSIC_FIRMWARE.new")" = "$_cf_size" ]; then
+        sync                    # on the flash before it gets its name
+        mv -f "$CLASSIC_FIRMWARE.new" "$CLASSIC_FIRMWARE" && { echo "$CLASSIC_FIRMWARE"; return 0; }
+    fi
+    rm -f "${CLASSIC_FIRMWARE:?}.new"
+    echo "$CLASSIC_FIRMWARE_IMAGE"
 }
 
 # Bytes in a drive path. A partition is read through blockdev: wc would read
@@ -773,7 +800,7 @@ classic_view_hfs() {
         printf '# Classic 6G 4 KiB-block view of %s (made by podium-drive classic-view, HFS+).\n' "$_cv_drv"
         printf '# guest_sector count store store_sector [w]; the data volume is served whole.\n'
         printf '0 %d %s/classic-view.img 0 w\n' $((_cv_fw_block * 8)) "$_cv_out"
-        printf '%d %d %s 0 w\n' $((_cv_fw_block * 8)) $((_cv_fw_bytes / 512)) "$_cv_fw"
+        printf '%d %d %s 0 %s\n' $((_cv_fw_block * 8)) $((_cv_fw_bytes / 512)) "$_cv_fw" "$_cv_fw_w"
         printf '%d %d %s %d w\n' $((_cv_data_block * 8)) $((_cv_vbytes / 512)) "$_cv_drv" "$_cv_start"
     } > "$_cv_tmp/classic.extents" || die "cannot write the view extents"
     printf '%d\n' "$_cv_view_bytes" > "$_cv_tmp/classic-view.size" ||
@@ -806,11 +833,20 @@ classic_view_hfs() {
 # the guest shows no music; rebuilding it before every Classic start keeps
 # the view tied to the card that is actually inserted.
 classic_view() {
-    _cv_fw=${1:-$CLASSIC_FIRMWARE}
     _cv_out=${2:-$CLASSIC_VIEW}
     _cv_drv=$(drive_path) || die "no drive"
     [ -f "$_cv_drv" ] || [ -b "$_cv_drv" ] || die "no drive at $_cv_drv"
-    [ -f "$_cv_fw" ] || die "no Classic firmware at $_cv_fw"
+    _cv_fw=${1:-$(classic_firmware)}
+    # Status 3 tells the front end that the card is fine and the player's own
+    # software is what is incomplete.
+    [ -f "$_cv_fw" ] || {
+        echo "podium-drive: no Classic firmware at ${_cv_fw:-$CLASSIC_FIRMWARE}" >&2
+        exit 3
+    }
+    # A write the iPod makes there goes to the player's copy, never to the
+    # image's (the runner keeps such a write in memory instead).
+    _cv_fw_w=w
+    [ "$_cv_fw" != "$CLASSIC_FIRMWARE_IMAGE" ] || _cv_fw_w=
     _cv_tmp=$(mktemp -d) || die "no temporary directory"
     trap 'rm -rf "$_cv_tmp"' EXIT HUP INT TERM
     dd if="$_cv_drv" of="$_cv_tmp/mbr" bs=512 count=1 2>/dev/null ||
@@ -890,7 +926,7 @@ classic_view() {
         printf '# Classic 6G 4 KiB-block view of %s (made by podium-drive classic-view).\n' "$_cv_drv"
         printf '# guest_sector count store store_sector [w]; the data partition is served whole.\n'
         printf '0 8 %s/classic-view.img 0 w\n' "$_cv_out"
-        printf '8 %d %s 0 w\n' $((_cv_fw_bytes / 512)) "$_cv_fw"
+        printf '8 %d %s 0 %s\n' $((_cv_fw_bytes / 512)) "$_cv_fw" "$_cv_fw_w"
         printf '%d 8 %s/classic-view.img 8 w\n' $((_cv_usb_block * 8)) "$_cv_out"
         printf '%d %d %s %d w\n' $((_cv_data_block * 8)) "$_cv_count" "$_cv_drv" "$_cv_start"
     } > "$_cv_tmp/classic.extents" || die "cannot write the view extents"

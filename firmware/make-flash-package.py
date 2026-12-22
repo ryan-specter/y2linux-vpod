@@ -83,9 +83,9 @@ EXPERIENCE_PRESETS = {
     # The iPod experience is the Classic 6G/7G guest: one row, the reprise
     # image, and no Video OS or Video Rockbox builds staged beside it.
     "ipod": {"single": "reprise", "systems": "reprise", "no_desktop": True, "no_reborn": True,
-             "no_remote": True, "no_packages": True},
+             "no_packages": True},
     "rockbox": {"single": "rockbox", "systems": "rockbox", "no_desktop": True, "no_reborn": True,
-                "no_remote": True, "no_packages": True},
+                "no_packages": True},
     "desktop": {"single": "desktop", "systems": "desktop", "no_reborn": True},
     # First-install packages, one firmware each. They boot straight into the
     # target Classic firmware; no other system is staged and the Iridium menu
@@ -270,6 +270,34 @@ CLASSIC_ROCKBOX_ID = "ipod6g"
 # the Classic guest needs no extra download or unpacked IPSW.
 CLASSIC_INPUTS = HERE / "guest" / "classic-2.0.5"
 CLASSIC_PATCH = HERE / "patches" / "classic" / "read10-direct-055.patch"
+
+# The iPod Classic 2.0.5 firmware partition: the fonts and resources the OS
+# reads before its first screen. RepriseOS and the iPod Classic cannot start
+# without it, and a package that left it out showed "Classic disk not found"
+# after every set-up (all of them did until 2026-12-22, because the option
+# that staged it had no default and nothing said it was missing). So it is
+# checked before the build starts and read back from the finished image.
+# It lives in the system image: erasing the data, or flashing with the data
+# kept, must not lose it. podium-drive gives the iPod its own copy in /data.
+CLASSIC_FW_PATH = "usr/share/podium/fw-38.9.0.5"
+CLASSIC_FW_CACHE = HERE / ".cache" / "classic" / "qemu" / "Firmware-38.9.0.5"
+
+
+def classic_firmware_error(path: Path | None) -> str | None:
+    """Why path is not a usable iPod Classic firmware partition, or None.
+    The mark is the one podium-drive looks for before it starts the iPod;
+    tools/fetch-classic-firmware has already checked the whole file's hash."""
+    fetch = "run tools/fetch-classic-firmware, or pass --classic-fw FILE"
+    if path is None or not path.is_file():
+        return f"no iPod Classic firmware partition at {path}: {fetch}"
+    with path.open("rb") as f:
+        f.seek(0x100)
+        mark = f.read(4)
+    if mark != b"]ih[" or path.stat().st_size % 512:
+        return f"{path} is not an iPod Classic firmware partition: {fetch}"
+    return None
+
+
 UPDATE_ICON_IRIDIUM = HERE / "branding" / "updater-iridium.png"
 UPDATE_ICON_REPRISEOS = HERE / "branding" / "updater-repriseos.png"
 
@@ -277,7 +305,7 @@ UPDATE_ICON_REPRISEOS = HERE / "branding" / "updater-repriseos.png"
 def install_classic_guest(image: Path, installer, reprise: Path | None,
                           rockbox_zip: Path | None, osos: Path | None = None,
                           rvx: Path | None = None, version: Path | None = None,
-                          view: Path | None = None, firmware: Path | None = None) -> list[str]:
+                          view: Path | None = None) -> list[str]:
     """Stage the Classic 2.0.5 guests in the data image, ready at first boot.
 
     Writes the Reprise body the player boots as the Classic guest, Apple's OS
@@ -285,12 +313,12 @@ def install_classic_guest(image: Path, installer, reprise: Path | None,
     the RVX extension set the classic updater installs, its release marker, and
     a Rockbox build (firmware, selector label, and the drive's
     .rockbox-<id> folder) when one is given. The owner's Classic library view
-    (the 4 KiB-block view of the microSD vPod drive) and the Classic firmware
-    partition image go in the same image when given, so the guest boots the
-    owner's library instead of falling back to classic-disk.img. Every file is
-    created root-owned; the data image is the volume the runtime reads, so
-    nothing has to be copied to the player after a flash. Returns a short
-    description of what was staged.
+    (the 4 KiB-block view of the microSD vPod drive) goes in the same image
+    when given. Every file is created root-owned; the data image is the volume
+    the runtime reads, so nothing has to be copied to the player after a flash.
+    The Classic firmware partition is not here but in the system image
+    (CLASSIC_FW_PATH), where erasing the data cannot remove it. Returns a
+    short description of what was staged.
     """
     done: list[str] = []
 
@@ -347,10 +375,6 @@ def install_classic_guest(image: Path, installer, reprise: Path | None,
         if version and version.is_file():
             put(version, f"/{CLASSIC_DIR}/REPRISE-VERSION")
             done.append(f"{version.name} at /{CLASSIC_DIR}/REPRISE-VERSION")
-
-        if firmware and firmware.is_file():
-            put(firmware, "/podium/fw-38.9.0.5")
-            done.append(f"{firmware.name} at /podium/fw-38.9.0.5")
 
         if view and view.is_dir():
             view_files = ("classic-view.img", "classic-view.size", "classic.extents")
@@ -481,8 +505,9 @@ def stage_desktop_ro(stage: Path, desktop_tar: Path) -> int:
     return n
 
 
-def inject(image: Path, stage: Path, stamp: str) -> int:
-    """Put the staged vPod files into the system image. Returns the count."""
+def inject(image: Path, stage: Path, stamp: str, splash: bytes | None = None) -> int:
+    """Put the staged vPod files into the system image. Returns the count.
+    splash: see iridium_channel.patch_boot; both images get the same one."""
     cmds, dirs, n = [], set(), 0
 
     def exists(path: str) -> bool:
@@ -560,9 +585,11 @@ def inject(image: Path, stage: Path, stamp: str) -> int:
                      'sif "/usr/libexec/reborn-splash.y2linux" mode 0100755',
                      'sif "/usr/libexec/reborn-splash.y2linux" uid 0',
                      'sif "/usr/libexec/reborn-splash.y2linux" gid 0']
-        sys.path.insert(0, str(HERE / "poc"))
-        import patch_reborn_splash
-        patched_splash.write_bytes(patch_reborn_splash.patch_bytes(orig_splash.read_bytes()))
+        if splash is None:
+            sys.path.insert(0, str(HERE / "poc"))
+            import patch_reborn_splash
+            splash = patch_reborn_splash.patch_bytes(orig_splash.read_bytes())
+        patched_splash.write_bytes(splash)
         cmds += [f'rm "/usr/libexec/reborn-splash"',
                  f'write "{patched_splash}" "/usr/libexec/reborn-splash"',
                  'sif "/usr/libexec/reborn-splash" mode 0100755',
@@ -1046,9 +1073,11 @@ def main() -> int:
                     help="the owner's Classic library view directory (classic-view.img, "
                          "classic-view.size, classic.extents) staged at "
                          "/data/podium/classic-view/real/ so the guest boots the microSD vPod drive")
-    ap.add_argument("--classic-fw", type=Path, metavar="FILE",
-                    help="the Classic 6G firmware partition image staged at "
-                         "/data/podium/fw-38.9.0.5 for the library view")
+    ap.add_argument("--classic-fw", type=Path, metavar="FILE", default=CLASSIC_FW_CACHE,
+                    help="the iPod Classic 2.0.5 firmware partition (its fonts and resources), "
+                         f"staged at /{CLASSIC_FW_PATH}; required for a package that starts "
+                         "RepriseOS or the iPod Classic (default: the file "
+                         "tools/fetch-classic-firmware keeps)")
     ap.add_argument("--classic-rockbox", type=Path, metavar="ZIP",
                     help="the Rockbox 4.0 build for the iPod Classic 6G: staged as "
                          "/data/podium/rb/ipod6g and the drive's /.rockbox-ipod6g")
@@ -1067,8 +1096,6 @@ def main() -> int:
     args = ap.parse_args()
     if args.classic_view and not args.classic_view.is_dir():
         ap.error(f"--classic-view {args.classic_view} is not a directory")
-    if args.classic_fw and not args.classic_fw.is_file():
-        ap.error(f"--classic-fw {args.classic_fw} is not a file")
     if args.updater_icon and not args.updater_icon.is_file():
         ap.error(f"--updater-icon {args.updater_icon} is not a file")
     preset = EXPERIENCE_PRESETS[args.experience]
@@ -1156,6 +1183,12 @@ def main() -> int:
     if not args.seed_dir and not args.ipsw and not unpacked and single in ("ipod", "reprise") and not has_classic_reprise:
         ap.error("an ipod-only experience needs --ipsw or --osos/--firmware "
                  "(or a --seed-dir that carries guest/classic/reprise.bin, or --classic-reprise)")
+    if has_classic_reprise or has_classic_osos:
+        problem = classic_firmware_error(args.classic_fw)
+        if problem:
+            ap.error(problem)
+    else:
+        args.classic_fw = None   # Rockbox starts without it (podium-drive rockbox-view)
     fw_name = firmware_name(args.fw_name, args.label, single, args.experience)
 
     release = args.release.resolve()
@@ -1351,16 +1384,22 @@ def main() -> int:
         # A Classic-capable image must seed the same captured identity the
         # data image carries, or the first-boot seed copy replaces it again.
         if (args.classic_reprise or args.classic_osos or args.classic_rockbox or
-                args.classic_view or args.classic_fw):
+                args.classic_view):
             ident = HERE / "guest" / "classic-2.0.5" / "identity"
             if (ident / "real-identity.env").is_file():
                 inst.put(stage, "data/podium/guest/identity", b"real\n", 0o644)
+        if args.classic_fw:
+            inst.put(stage, CLASSIC_FW_PATH, args.classic_fw.read_bytes(), 0o644)
         h = hashlib.sha256()
         for p in sorted(stage.rglob("*")):
             if p.is_file():
                 h.update(p.relative_to(stage).as_posix().encode() + p.read_bytes())
         stamp = f"vpod-{h.hexdigest()[:16]}"
-        n = inject(out / "Y2ROOT.img", stage, stamp)
+        # A package with one iPod in it looks like that iPod from the first
+        # frame: the Apple logo and a status line. The full Iridium build
+        # keeps its own wordmark first.
+        splash = (HERE / "poc/iridium-splash").read_bytes() if single else None
+        n = inject(out / "Y2ROOT.img", stage, stamp, splash)
 
     # Iridium's update channel, trust list and sequence, in the system image
     # and in the boot and recovery images' initramfs (iridium_channel.py).
@@ -1372,7 +1411,7 @@ def main() -> int:
     sizes = {r["partition_name"]: int(r["partition_size"], 16)
              for r in scatter_rows(release / "MT6582_Android_scatter.txt")}
     for part in ("BOOTIMG", "RECOVERY"):
-        iridium_channel.patch_boot(out / IMAGES[part], seq, sizes[part])
+        iridium_channel.patch_boot(out / IMAGES[part], seq, sizes[part], splash)
     # The boot image is rebuilt above; refuse to publish it if the slow trap
     # path came back or the fast command line was lost.
     boot_bytes = (out / IMAGES["BOOTIMG"]).read_bytes()
@@ -1383,6 +1422,15 @@ def main() -> int:
     r = subprocess.run(["e2fsck", "-fn", str(out / "Y2ROOT.img")], capture_output=True, text=True)
     if r.returncode != 0:
         raise SystemExit("the system image does not check clean:\n" + r.stdout[-2000:])
+    if args.classic_fw:
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "fw"
+            subprocess.run(["debugfs", "-R", f'dump "/{CLASSIC_FW_PATH}" "{copy}"',
+                            str(out / "Y2ROOT.img")], capture_output=True)
+            if not copy.is_file() or sha256(copy) != sha256(args.classic_fw):
+                raise SystemExit("the system image does not hold the whole iPod Classic firmware "
+                                 "partition; without it no iPod starts")
+        print(f"iPod Classic firmware partition: /{CLASSIC_FW_PATH}, read back whole")
 
     # The desktop goes into the data image, so it is there at the first boot.
     data_note = None
@@ -1406,7 +1454,6 @@ def main() -> int:
     classic_osos = args.classic_osos if args.classic_osos and args.classic_osos.is_file() else None
     classic_version = args.classic_version if args.classic_version and args.classic_version.is_file() else None
     classic_view = args.classic_view.resolve() if args.classic_view else None
-    classic_fw = args.classic_fw.resolve() if args.classic_fw else None
     # One owner for the tracked extension set: the disk tool's DEFAULT_RVX.
     if args.classic_rvx is None and args.experience not in ("vpod-rockbox", "vpod-classic"):
         spec = importlib.util.spec_from_file_location(
@@ -1415,14 +1462,14 @@ def main() -> int:
         spec.loader.exec_module(mkdisk)
         args.classic_rvx = mkdisk.DEFAULT_RVX
     classic_rvx = args.classic_rvx if args.classic_rvx and args.classic_rvx.is_dir() else None
-    if classic_reprise or classic_osos or args.classic_rockbox or classic_view or classic_fw:
+    if classic_reprise or classic_osos or args.classic_rockbox or classic_view:
         staged = install_classic_guest(out / "Y2DATA.img", inst,
                                        classic_reprise.resolve() if classic_reprise else None,
                                        args.classic_rockbox.resolve() if args.classic_rockbox else None,
                                        classic_osos.resolve() if classic_osos else None,
                                        classic_rvx.resolve() if classic_rvx else None,
                                        classic_version.resolve() if classic_version else None,
-                                       classic_view, classic_fw)
+                                       classic_view)
         classic_note = "; ".join(staged)
         print(f"Y2DATA.img: {classic_note}")
         r = subprocess.run(["e2fsck", "-fn", str(out / "Y2DATA.img")], capture_output=True, text=True)
@@ -1459,7 +1506,7 @@ def main() -> int:
     platform = "built on Y2Linux & Reborn" if reborn else "built on Y2Linux"
     reborn_phrase = " and including Reborn" if reborn else ""
     classic_staged = bool(classic_reprise or classic_osos or args.classic_rockbox or
-                          classic_view or classic_fw)
+                          classic_view)
     contents_parts = []
     if has_video_guest or has_rockbox:
         contents_parts.append("the vPod compatibility layer (the 5.5G iPod software and Rockbox)")
@@ -1508,8 +1555,6 @@ def main() -> int:
             classic_sentence += (" The owner's Classic library view is staged at "
                                  "`/data/podium/classic-view/real/` so the guest boots the "
                                  "microSD vPod drive.")
-        elif classic_fw:
-            classic_sentence += " The Classic 6G firmware partition image is included."
     else:
         classic_sentence = ""
     selector_items = []
@@ -1573,38 +1618,14 @@ def main() -> int:
             "Classic guest's Videos menu can play movies.")
     else:
         video_paragraph = "The video decoder helper is not included in this image."
-    if ssh_on:
-        ssh_paragraph = "SSH is on by default."
-        if owner_key_staged:
-            ssh_paragraph += " The owner's public key is installed at `/data/ssh/authorized_keys.d/` on first start."
-        else:
-            ssh_paragraph += " No owner key is included; add one later."
-        if wifi_ssh_guest:
-            ssh_paragraph += (" The in-guest Wi-Fi SSH switch is staged, so Wi-Fi SSH stays up while a "
-                              "guest owns the USB port (the listener is independent of the gadget).")
-        else:
-            ssh_paragraph += (" Wi-Fi SSH during a guest is off by default; Settings > "
-                              "**Wi-Fi SSH in iPod** toggles it.")
-        ssh_paragraph += " Remove the `ssh_on` flag or add `ssh_no` to turn SSH off."
-    else:
-        ssh_paragraph = ("SSH is off by default and logs in with a username and password; no "
-                         "key is needed. Settings > **Wi-Fi SSH** and **USB SSH** in the Iridium "
-                         "menu turn each one on or off, and so do the same rows in the Quick Menu "
-                         "(Advanced > Development), which works while the iPod runs. Settings > "
-                         "SSH login shows the address, user and password, and New SSH password "
-                         "rotates it. Removing the `ssh_no` flag from the card or "
-                         "`/data/podium/flags/manual` also enables both.")
-        if wifi_ssh_guest:
-            ssh_paragraph += (" The in-guest Wi-Fi SSH switch is pre-staged; it takes effect once the "
-                              "owner enables SSH (removing `ssh_no`), and Settings > "
-                              "**Wi-Fi SSH in iPod** toggles it.")
-        else:
-            ssh_paragraph += (" Settings > **Wi-Fi SSH in iPod** can pre-stage the guest switch for "
-                              "when SSH is enabled.")
-        if owner_key_staged:
-            ssh_paragraph += " The owner's public key is staged and installed when SSH is enabled."
-        else:
-            ssh_paragraph += " No owner key is included."
+    ssh_paragraph = (("SSH is on" if ssh_on else "SSH is off until you turn it on") +
+                     ". On the Y2, open Settings > **Remote Access**: SSH over Wi-Fi and SSH over USB "
+                     "each have a switch, and **Show Login** gives the address, user name and "
+                     "password. You don't need a key. ")
+    ssh_paragraph += ("It stays available over Wi-Fi while the iPod runs." if ssh_on or wifi_ssh_guest else
+                      "Turn on **While iPod Runs** to keep it available over Wi-Fi in your iPod.")
+    if owner_key_staged:
+        ssh_paragraph += " This build also accepts the owner's key."
     guide = GUIDE.format(fw_name=fw_name, version=version, platform=platform, reborn_phrase=reborn_phrase,
                          experience=(f"boots straight into {fw_name}. Press Menu and Select "
                                      f"together for the Quick Menu; Advanced > Shut down iPod "
