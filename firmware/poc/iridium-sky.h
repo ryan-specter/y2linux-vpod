@@ -90,42 +90,34 @@ IR_SKY_FN void ir_sky_working(const struct ir_canvas *c, const char *title, cons
     }
 }
 
-/* A button and what it does. */
-struct ui_hint { int glyph; const char *label; };
-
-/* One centred line of button prompts, its top at y. */
-IR_SKY_FN void ir_hint_row(const struct ir_canvas *c, const struct ui_hint *h, int n, int y, uint32_t rgb)
+/* The iPod's page while its disk is on a computer: "Connected", or, once the
+ * computer let go of it, "OK to Disconnect", with the firmware's own pictures.
+ * While the computer writes it is ir_sky_working()'s "Synchronizing". */
+IR_SKY_FN void ir_sky_disk(const struct ir_canvas *c, const char *title, int ejected)
 {
-    int gap = 16, w = 0;
-    for (int i = 0; i < n; i++)
-        w += UI_BTN[h[i].glyph].w + 5 + ir_text_width(&UI_SMALL, h[i].label);
-    if (w + gap * (n - 1) > c->w - 24)
-        gap = 8;
-    int x = (c->w - w - gap * (n - 1)) / 2;
-    if (x < 12)
-        x = 12;
-    for (int i = 0; i < n; i++) {
-        const struct ui_btn_glyph *g = &UI_BTN[h[i].glyph];
-        for (int k = 0; k < g->w * g->h; k++)
-            if (g->data[k])
-                ir_osos_blend(c->px, c->w, c->h, x + k % g->w, y + k / g->w, rgb, g->data[k]);
-        x += g->w + 5;
-        w = ir_text_width(&UI_SMALL, h[i].label);
-        ir_text(c, &UI_SMALL, x, y + 13, h[i].label, rgb, w + 1);
-        x += w + gap;
+    ir_sky_page(c, title);
+    IR_SKY_IMAGE(c, c->w / 2 - IR_SKY_DISC_W / 2, 100 - IR_SKY_DISC_H / 2, DISC);
+    if (ejected)
+        IR_SKY_IMAGE(c, c->w / 2 - IR_SKY_DISCONNECT_W / 2, 100 - IR_SKY_DISCONNECT_H / 2, DISCONNECT);
+    else
+        IR_SKY_IMAGE(c, c->w / 2 - IR_SKY_CONNECTED_W / 2, 100 - IR_SKY_CONNECTED_H / 2, CONNECTED);
+    ir_text_centred(c, &UI_HEAD, c->w / 2, IR_STATUS_BASE, ejected ? "OK to Disconnect" : "Connected",
+                    0xFFFFFFu, c->w - 24);
+    if (!ejected) {
+        ir_text_centred(c, &UI_SMALL, c->w / 2, IR_STATUS_BASE + 19, "Eject before disconnecting.",
+                        0xF0F0F0u, c->w - 16);
+        return;
     }
+    int pct, mark;                      /* how full the battery is */
+    ir_osos_battery_state(&pct, &mark);
+    IR_SKY_BAR3(c, 61, 205, 197, EMPTY);
+    if (pct > 0)
+        IR_SKY_BAR3(c, 61, 205, 197 * (pct > 100 ? 100 : pct) / 100, FULL);
 }
 
-/* The strip at the foot of a page that says what its buttons do: the status
- * bar's black, a little of the sky showing through. */
-#define IR_SKY_FOOT_H 26
-IR_SKY_FN void ir_sky_foot(const struct ir_canvas *c, const struct ui_hint *hints, int n)
-{
-    int y = c->h - IR_SKY_FOOT_H;
-    for (int i = y * c->w; i < c->w * c->h; i++)
-        ir_osos_blend(c->px, c->w, c->h, i % c->w, i / c->w, 0x000000u, 110);
-    ir_hint_row(c, hints, n, y + 4, 0xF0F0F0u);
-}
+/* One choice of a question: the button of the player that also stands for it,
+ * and its name. */
+struct ui_hint { int glyph; const char *label; };
 
 /* What a message shows on the disc; the first is the sync arrows, at rest. */
 enum ir_sky_symbol { IR_SYM_SYNC, IR_SYM_ALERT, IR_SYM_CARD, IR_SYM_DONE, IR_SYM_WIFI, IR_SYM_INFO };
@@ -168,12 +160,18 @@ IR_SKY_FN int ir_wrap(const struct ui_font *f, const char *s, const char *end, i
     return n;
 }
 
-/* A message, or a question with its button prompts (n of them, or none). The
- * first paragraph of text is the heading and the rest goes under it, smaller.
- * What fits the iPod's own "Connected" page is drawn exactly as that is; more
- * text, or prompts, take the smaller disc, and a long text takes its place. */
-IR_SKY_FN void ir_sky_message(const struct ir_canvas *c, const char *title, int symbol, const char *text,
-                              const struct ui_hint *hints, int n)
+/* The last line that fits ends in dots when there is more of it. */
+IR_SKY_FN void ir_wrap_cut(char *last)
+{
+    size_t len = strlen(last);
+    snprintf(last + (len > IR_LINE_MAX - 4 ? IR_LINE_MAX - 4 : len), 4, "...");
+}
+
+/* A message without a choice, as the iPod's own "Connected" page. The first
+ * paragraph of text is the heading and the rest goes under it, smaller. More
+ * than one line of that takes the smaller disc, and a long text takes its
+ * place. */
+IR_SKY_FN void ir_sky_message(const struct ir_canvas *c, const char *title, int symbol, const char *text)
 {
     static char head[2][IR_LINE_MAX], body[11][IR_LINE_MAX];
     const char *end = text + strlen(text), *stop = strchr(text, '\n');
@@ -187,21 +185,17 @@ IR_SKY_FN void ir_sky_message(const struct ir_canvas *c, const char *title, int 
     while (*stop == '\n')
         stop++;
     nb = ir_wrap(&UI_SMALL, stop, end, c->w - 28, body, 11);
-    int room = c->h - (n > 0 ? IR_SKY_FOOT_H : 0) - IR_SKY_BAR_H;
-    int words = nh * 20 + 4, mid = c->w / 2, fits = 0, y;
+    int room = c->h - IR_SKY_BAR_H, words = nh * 20 + 4, mid = c->w / 2, fits = 0, y;
     /* A tool's own words can be any length: show what there is room for. */
     while (fits < nb && fits < 11 && words + h + (body[fits][0] ? 16 : 7) <= room - 8)
         h += body[fits++][0] ? 16 : 7;
-    if (fits < nb && fits > 0) {
-        char *last = body[fits - 1];
-        size_t len = strlen(last);
-        snprintf(last + (len > IR_LINE_MAX - 4 ? IR_LINE_MAX - 4 : len), 4, "...");
-    }
+    if (fits < nb && fits > 0)
+        ir_wrap_cut(body[fits - 1]);
     nb = fits;
     words = nh * 20 + (nh && nb ? 4 : 0) + h;
 
     ir_sky_page(c, title);
-    if (n == 0 && nh == 1 && nb <= 1) {
+    if (nh == 1 && nb <= 1) {
         IR_SKY_IMAGE(c, mid - IR_SKY_DISC_W / 2, 100 - IR_SKY_DISC_H / 2, DISC);
         const uint8_t *a = symbol == IR_SYM_SYNC ? IR_SKY_ARROW[0] : IR_SKY_SYMBOL_BIG[symbol - 1];
         int s = symbol == IR_SYM_SYNC ? IR_SKY_ARROW_W : IR_SKY_BIG;
@@ -214,9 +208,7 @@ IR_SKY_FN void ir_sky_message(const struct ir_canvas *c, const char *title, int 
         return;
     }
     if (IR_SKY_SMALL_H + 12 + words <= room - 14) {
-        /* A question keeps its disc in one place, so a page after another
-         * does not make it jump; a page without prompts is centred. */
-        int top = n > 0 ? IR_SKY_BAR_H + 8 : IR_SKY_BAR_H + (room - IR_SKY_SMALL_H - 12 - words) / 2;
+        int top = IR_SKY_BAR_H + (room - IR_SKY_SMALL_H - 12 - words) / 2;
         const uint8_t *a = symbol == IR_SYM_SYNC ? IR_SKY_ARROW_LITTLE : IR_SKY_SYMBOL_LITTLE[symbol - 1];
         IR_SKY_IMAGE(c, mid - IR_SKY_SMALL_W / 2, top, SMALL);
         for (int i = 0; i < IR_SKY_LITTLE * IR_SKY_LITTLE; i++)
@@ -232,8 +224,78 @@ IR_SKY_FN void ir_sky_message(const struct ir_canvas *c, const char *title, int 
         y += 4;
     for (int i = 0; i < nb; y += body[i++][0] ? 16 : 7)
         ir_text_centred(c, &UI_SMALL, mid, y + 11, body[i], 0xF0F0F0u, c->w - 24);
-    if (n > 0)
-        ir_sky_foot(c, hints, n);
+}
+
+/* The iPod's own question: the first paragraph of text in bold, the rest under
+ * it, and up to three choices in the silver bar with number sel lit in blue.
+ * choice[0] is what the page is for and stands at the right; the last one is
+ * the way out and stands at the left, as the iPod has them. Every place is
+ * measured on a guest frame of a stock question. */
+#define IR_DIALOG_MAX 3
+#define IR_DIALOG_BAR 175       /* the silver bar's top */
+IR_SKY_FN void ir_dialog(const struct ir_canvas *c, const char *title, const char *text,
+                         const struct ui_hint *choice, int n, int sel)
+{
+    static char head[3][IR_LINE_MAX], body[8][IR_LINE_MAX];
+    const struct iridium_palette *pal = iridium_theme_current();
+    const char *end = text + strlen(text), *stop = strchr(text, '\n');
+    int w[IR_DIALOG_MAX], wide = 0, pad = 32, y = 56;
+
+    if (!stop)
+        stop = end;
+    int nh = ir_wrap(&UI_ROW, text, stop, c->w - 44, head, 3);
+    if (nh > 3) {                   /* too long to be a question */
+        nh = 0;
+        stop = text;
+    }
+    while (*stop == '\n')
+        stop++;
+    int nb = ir_wrap(&UI_SMALL, stop, end, c->w - 44, body, 8), fits = 0, h = nh * 20 + 3;
+    while (fits < nb && fits < 8 && y + h <= IR_DIALOG_BAR - 5)
+        h += body[fits++][0] ? 16 : 7;
+    if (fits < nb && fits > 0)
+        ir_wrap_cut(body[fits - 1]);
+
+    for (int i = 0; i < c->w * c->h; i++)
+        c->px[i] = pal->ground;
+    ir_title_bar(c, c->w, title);
+    for (int i = 0; i < nh; i++, y += 20)
+        ir_text(c, &UI_ROW, 22, y, head[i], pal->ink, c->w - 44);
+    y += nh ? 3 : 0;
+    for (int i = 0; i < fits; y += body[i++][0] ? 16 : 7)
+        ir_text(c, &UI_SMALL, 22, y, body[i], pal->ink, c->w - 44);
+
+    IR_SKY_IMAGE(c, 12, IR_DIALOG_BAR, DIALOG_L);
+    for (int i = 12 + IR_SKY_DIALOG_L_W; i < c->w - 12 - IR_SKY_DIALOG_R_W; i++)
+        for (int k = 0; k < IR_SKY_DIALOG_M_H; k++) {
+            int at = k * IR_SKY_DIALOG_M_W + i % IR_SKY_DIALOG_M_W;
+            ir_osos_blend(c->px, c->w, c->h, i, IR_DIALOG_BAR + k, ir_osos_rgb565(IR_SKY_DIALOG_M[at]),
+                          IR_SKY_DIALOG_M_A[at]);
+        }
+    IR_SKY_IMAGE(c, c->w - 12 - IR_SKY_DIALOG_R_W, IR_DIALOG_BAR, DIALOG_R);
+
+    for (int i = 0; i < n; i++)
+        wide += w[i] = ir_text_width(&UI_TITLE, choice[i].label) + pad;
+    if (wide > c->w - 44) {         /* long names: closer together */
+        for (int i = 0; i < n; i++)
+            w[i] -= 18;
+        wide -= 18 * n;
+    }
+    int x = (c->w - wide) / 2;
+    ir_osos_option(c->px, c->w, c->h, x, IR_DIALOG_BAR + 13, wide, 0);
+    for (int i = n - 1; i >= 0; x += w[i--]) {
+        if (i == sel)
+            ir_osos_option(c->px, c->w, c->h, x, IR_DIALOG_BAR + 13, w[i], 1);
+        ir_text_centred(c, &UI_TITLE, x + w[i] / 2, IR_DIALOG_BAR + 32, choice[i].label, 0xFFFFFFu, w[i] - 4);
+    }
+}
+
+/* The choice a turn of the wheel lights next: forward goes to the right, and
+ * the ends stop it. */
+IR_SKY_FN int ir_dialog_turn(int sel, int n, int forward)
+{
+    sel += forward ? -1 : 1;
+    return sel < 0 ? 0 : sel >= n ? n - 1 : sel;
 }
 
 /* The dots that say which page of n is showing. */
@@ -301,7 +363,7 @@ IR_SKY_FN void ir_sky_login(const struct ir_canvas *c, const char *title, const 
         s += len;
     }
     if (!n) {
-        ir_sky_message(c, title, IR_SYM_ALERT, note, NULL, 0);
+        ir_sky_message(c, title, IR_SYM_ALERT, note);
         return;
     }
     ir_sky_facts(c, title, label, value, n);

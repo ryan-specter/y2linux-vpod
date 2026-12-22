@@ -309,6 +309,24 @@ static __attribute__((unused)) void ir_osos_bar(uint32_t *px, int w, int h, int 
                        IR_OSOS_BAR_WHITE_THUMB_RIGHTCAP, IR_OSOS_BAR_WHITE_THUMB_RIGHTCAP_A);
 }
 
+/* One piece of a question's choices at the picture's own height: the dark well
+ * they lie in, or, lit, the blue one that is chosen. */
+static __attribute__((unused)) void ir_osos_option(uint32_t *px, int w, int h, int x, int y, int width, int lit)
+{
+    if (lit)
+        ir_osos_slice3(px, w, h, x, y, width, IR_OSOS_BAR_WHITE_THUMB_LEFTCAP_H,
+                       IR_OSOS_BAR_WHITE_THUMB_LEFTCAP_W, IR_OSOS_BAR_WHITE_THUMB_LEFTCAP_H,
+                       IR_OSOS_BAR_WHITE_THUMB_LEFTCAP, IR_OSOS_BAR_WHITE_THUMB_LEFTCAP_A,
+                       IR_OSOS_BAR_WHITE_THUMB_CENTER, IR_OSOS_BAR_WHITE_THUMB_CENTER_A,
+                       IR_OSOS_BAR_WHITE_THUMB_RIGHTCAP, IR_OSOS_BAR_WHITE_THUMB_RIGHTCAP_A);
+    else
+        ir_osos_slice3(px, w, h, x, y, width, IR_OSOS_BAR_WHITE_WELL_LEFTCAP_H,
+                       IR_OSOS_BAR_WHITE_WELL_LEFTCAP_W, IR_OSOS_BAR_WHITE_WELL_LEFTCAP_H,
+                       IR_OSOS_BAR_WHITE_WELL_LEFTCAP, IR_OSOS_BAR_WHITE_WELL_LEFTCAP_A,
+                       IR_OSOS_BAR_WHITE_WELL_CENTER, IR_OSOS_BAR_WHITE_WELL_CENTER_A,
+                       IR_OSOS_BAR_WHITE_WELL_RIGHTCAP, IR_OSOS_BAR_WHITE_WELL_RIGHTCAP_A);
+}
+
 /* Return 1 inside a rounded pill (w x h) at (c,r): full-height rounded ends. */
 static __attribute__((unused)) int ir_osos_pill_in(int c, int r, int w, int h)
 {

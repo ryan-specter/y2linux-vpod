@@ -1320,19 +1320,24 @@ static void splash_render(struct panel *panel, const char *heading)
     panel_present_ui(panel);
 }
 
-/* A message while no iPod runs, in the look of the iPod's own "Connected"
- * page: text is a heading and, after an empty line, what to do about it. The
- * two buttons are handled by handle_event(). */
+/* The lit choice of the message on the screen, and whether it moved. */
+static int message_sel, message_moved;
+
+/* A message while no iPod runs, as the iPod's own question: text is what
+ * happened and, after an empty line, what to do about it. handle_event() moves
+ * between the two choices and acts on them. */
 static void message_render(struct panel *panel, int symbol, const char *text)
 {
-    static const struct ui_hint hints[] = {{UG_OK, "Try again"}, {UG_BACK, "Iridium"}};
+    static const struct ui_hint choice[] = {{UG_OK, "Try Again"}, {UG_BACK, "Iridium"}};
     struct ir_canvas c = { ui_back, UI_W, UI_H };
     presenter_quiesce();
     last_screen.valid = 1;
     last_screen.symbol = symbol;
-    if (text != last_screen.text)
+    if (text != last_screen.text) {
         snprintf(last_screen.text, sizeof last_screen.text, "%s", text);
-    ir_sky_message(&c, g_mode == MODE_ROCKBOX ? g_os_name : "iPod", symbol, text, hints, 2);
+        message_sel = 0;
+    }
+    ir_dialog(&c, g_mode == MODE_ROCKBOX ? g_os_name : "iPod", text, choice, 2, message_sel);
     panel_present_ui(panel);
 }
 
@@ -1361,6 +1366,22 @@ int start_refuse(int symbol, const char *fmt, ...)
     vsnprintf(start_problem.text, sizeof start_problem.text, fmt, ap);
     va_end(ap);
     logline("runner: not started: %.*s", (int)strcspn(start_problem.text, "\n"), start_problem.text);
+    return -1;
+}
+
+/* The card can't run the iPod as it is. Iridium deals with that: it asks for a
+ * card, repairs it, sets a new one up, and starts this iPod again
+ * (podium-conduit.c, onboarding_run). A page here could only say so. */
+#define SETUP_REQUEST "/run/podium/setup-request"
+static int start_setup(const char *why)
+{
+    FILE *f = fopen(SETUP_REQUEST, "we");
+    logline("storage: %s; Iridium's set-up takes over", why);
+    if (f) {
+        fputs("card\n", f);
+        fclose(f);
+    }
+    stop_requested = 1;
     return -1;
 }
 
@@ -2731,13 +2752,18 @@ static void handle_event(struct runtime *runtime, const struct input_event *even
      * Menu, and only for a press made here, not the one that started this. */
     if (!runtime->started) {
         static int down;
-        if (event->value == 1)
+        int back = event->code == KEY_UP || event->code == KEY_PAGEUP;
+        if (event->value == 1 && (back || event->code == KEY_DOWN || event->code == KEY_PAGEDOWN)) {
+            int sel = ir_dialog_turn(message_sel, 2, !back);
+            message_moved |= sel != message_sel;
+            message_sel = sel;
+        } else if (event->value == 1)
             down = event->code;
         else if (event->value == 0 && down == event->code) {
             down = 0;
-            if (event->code == KEY_ENTER)
+            if (event->code == KEY_ENTER && message_sel == 0)
                 retry_requested = 1;
-            else if (is_menu_key(event->code))
+            else if (event->code == KEY_ENTER || is_menu_key(event->code))
                 stop_requested = 1;
         }
         return;
@@ -4327,11 +4353,7 @@ static int prepare_drive_before_guest(void)
          * a card whose layout podium-drive does not know). */
         if (g_classic && g_mode == MODE_IPOD && classic_view_ready())
             return 0;
-        if (card_in_slot())
-            return start_refuse(IR_SYM_CARD, "This card isn't set up yet\n\nPress Menu, then choose "
-                                "Settings > vPod Drive > Set Up microSD Card.");
-        return start_refuse(IR_SYM_CARD, "No microSD card\n\nPut your card in and %s starts by itself.",
-                            g_os_name);
+        return start_setup(card_in_slot() ? "the card has no vPod drive" : "there is no card");
     }
     /* The Classic guest's disk is a view made of the card's own MBR, firmware
      * and FAT32 or HFS+ volume. Build it for the card that is in now; a view
@@ -4344,13 +4366,19 @@ static int prepare_drive_before_guest(void)
             system("/usr/bin/podium-drive mark >>/data/podium/logs/vpod-mount.log 2>&1");
             vrc = classic_view_build();
         }
+        if (vrc != 0 && vrc != VIEW_NO_FIRMWARE) {
+            /* What a computer would do with it: repair the volume, then look
+             * again. Only a card that is still no use reaches the owner. */
+            logline("storage: checking the vPod drive");
+            system("/usr/bin/podium-drive check >>/data/podium/logs/drive-check.log 2>&1");
+            vrc = classic_view_build();
+        }
         logline("storage: Classic view %s", vrc == 0 ? "rebuilt for the current card" : "rebuild failed");
         if (vrc != 0 && access(CLASSIC_DISK_IMAGE, R_OK) != 0)
             return vrc == VIEW_NO_FIRMWARE
                 ? start_refuse(IR_SYM_ALERT, "%s can't start\n\nPart of its software is missing from your Y2. "
                                "Install it again with Innioasis Updater. Your music stays on the card.", g_os_name)
-                : start_refuse(IR_SYM_ALERT, "%s can't use this card\n\nTake it out, put it back in and try "
-                               "again. If that doesn't help, press Menu and set the card up again.", g_os_name);
+                : start_setup("the card gives no iPod drive");
     }
     if (access("/usr/bin/iridium-vpod", X_OK) != 0)
         return 0;
@@ -4442,8 +4470,7 @@ static int runner_start(struct runtime *runtime)
         !getenv("PODIUM_DISK") && access(CLASSIC_DISK_IMAGE, R_OK) != 0 &&
         !classic_view_ready()) {
         logline("runner: no Classic view and no %s", CLASSIC_DISK_IMAGE);
-        return start_refuse(IR_SYM_ALERT, "%s can't use this card\n\nTake it out, put it back in and "
-                            "try again.", g_os_name);
+        return start_setup("the iPod's drive is not complete");
     }
     if (pipe2(pipefd, O_CLOEXEC) < 0) {
         logline("runner: pipe failed: %s", strerror(errno));
@@ -5287,6 +5314,8 @@ static int guest_start(struct runtime *runtime, struct panel *panel, const char 
                      "Install it again with Innioasis Updater.", g_os_name);
     else if (runner_start(runtime) == 0)
         return 1;
+    if (stop_requested)
+        return 0;                       /* start_setup(): Iridium has it now */
     if (!start_problem.text[0])
         start_refuse(IR_SYM_ALERT, "%s didn't start\n\nTry again. If it keeps happening, turn your Y2 "
                      "off and on.", g_os_name);
@@ -5515,6 +5544,9 @@ int main(int argc, char **argv)
          * and so does putting a card in. */
         if (!no_runner && !guest_running && !runtime.started) {
             static long long look_ms;
+            if (message_moved && last_screen.valid && last_screen.symbol >= 0)
+                message_render(&panel, last_screen.symbol, last_screen.text);
+            message_moved = 0;
             if (now_ms() >= look_ms) {
                 int here = drive_here();
                 look_ms = now_ms() + 1000;
@@ -5772,9 +5804,7 @@ int main(int argc, char **argv)
                 unlink(VPOD_DRIVE_IN_USE);
                 unlink(VPOD_DRIVE_MAC);
                 unlink(VPOD_DRIVE_BOOT);
-                message_show(&panel, IR_SYM_CARD, "Your card is out\n\nPut it back in and %s starts by "
-                             "itself.", g_os_name);
-                message_had_card = 0;
+                start_setup("the card was taken out");
             }
         }
 
@@ -5866,7 +5896,7 @@ int main(int argc, char **argv)
                     logline("games: install failed: %s",
                             install_err[0] ? install_err : "unknown error");
                     struct ir_canvas c = { ui_back, UI_W, UI_H };
-                    ir_sky_message(&c, "iPod", IR_SYM_ALERT, install_err, NULL, 0);
+                    ir_sky_message(&c, "iPod", IR_SYM_ALERT, install_err);
                     panel_present_ui(&panel);
                     for (int w = 0; w < 30 && !stop_requested; w++)
                         usleep(100000);

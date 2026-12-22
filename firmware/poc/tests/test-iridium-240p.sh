@@ -122,19 +122,19 @@ static int check_scrolling(void)
 }
 
 /* A tool's error can be any length. However long, a message leaves the title
- * bar and the button strip as they are without it. */
+ * bar and the bar with the choices as they are without it. */
 static int check_message_fits(void)
 {
-    static const struct ui_hint hint[] = {{UG_OK, "Continue"}};
+    static const struct ui_hint hint[] = {{UG_OK, "OK"}};
     static uint32_t plain[320 * 240], full[320 * 240];
     struct ir_canvas a = { plain, 320, 240 }, b = { full, 320, 240 };
     char text[1400] = "A heading that is long enough to take two lines of its own here\n\n";
     while (strlen(text) < sizeof text - 40)
         strcat(text, "words that go on and on, ");
-    ir_sky_message(&a, "iPod", IR_SYM_ALERT, "", hint, 1);
-    ir_sky_message(&b, "iPod", IR_SYM_ALERT, text, hint, 1);
-    return !memcmp(plain, full, 320 * IR_SKY_BAR_H * 4) &&
-           !memcmp(plain + 320 * 214, full + 320 * 214, 320 * 26 * 4);
+    ir_dialog(&a, "iPod", "", hint, 1, 0);
+    ir_dialog(&b, "iPod", text, hint, 1, 0);
+    return !memcmp(plain, full, 320 * IR_LIST_TOP * 4) &&
+           !memcmp(plain + 320 * IR_DIALOG_BAR, full + 320 * IR_DIALOG_BAR, 320 * (240 - IR_DIALOG_BAR) * 4);
 }
 
 /* First-use copy: a few short sentences, not a screen full. */
@@ -234,8 +234,8 @@ int main(int argc, char **argv)
     menu_build(&m, SCREEN_DRIVE);
     menu_render(&p, &m, 1, -1, 0);
     dump(&p, dir, "conduit-drive");
-    static const struct ui_hint hints[] = {{UG_OK, "Set up"}, {UG_BACK, "Not now"}};
-    message_render_hints(&p, IR_SYM_CARD, "New microSD card", CARD_SETUP_TEXT, hints, 2);
+    static const struct ui_hint hints[] = {{UG_OK, "Set Up"}, {UG_BACK, "Not Now"}};
+    message_render_hints(&p, IR_SYM_CARD, "New microSD Card", CARD_SETUP_TEXT, hints, 2);
     dump(&p, dir, "conduit-onboarding");
     struct inputs in;
     memset(&in, 0, sizeof in);
@@ -248,10 +248,10 @@ int main(int argc, char **argv)
                  "Install the latest RepriseOS?\n\nYour music and settings stay on your iPod.", "Install");
     dump(&p, dir, "conduit-confirm");
     press(KEY_BACK, 0);
-    confirm_page(&p, &in, IR_SYM_CARD, "Set up microSD card",
+    confirm_page(&p, &in, IR_SYM_CARD, "Set Up microSD Card",
                  "Set up this card?\n\n"
                  "Everything on it is erased. Your Y2 restarts to prepare it, then you "
-                 "finish setting up your iPod.", "Erase and restart");
+                 "finish setting up your iPod.", "Erase and Restart");
     dump(&p, dir, "conduit-erase");
     char typed[64] = "";
     press(KEY_BACK, KEY_BACK);

@@ -531,23 +531,29 @@ static const char *ctl_error(char *out)
 }
 
 /* A full-screen message in the iPod's style: text is a heading and, after an
- * empty line, what else there is to say. It stays wait_ms or until a key; one
- * that stays longer also says which button closes it. */
+ * empty line, what else there is to say. A short one goes away by itself after
+ * wait_ms; one that is there to be read is a question with only OK. */
 static void message(int symbol, const char *title, const char *text, int wait_ms)
 {
-    static const struct ui_hint back[] = {{UG_BACK, "Back"}};
+    static const struct ui_hint ok[] = {{UG_OK, "OK"}};
     struct ir_canvas c = { panel.back, panel.width, panel.height };
-    ir_sky_message(&c, title, symbol, text, back, wait_ms >= 4000);
+    if (wait_ms >= 4000)
+        ir_dialog(&c, title, text, ok, 1, 0);
+    else
+        ir_sky_message(&c, title, symbol, text);
     panel_present();
     key_wait(wait_ms);
 }
 
-/* The same while something is being done; Menu cancels it. */
+/* The iPod's "Synchronizing" page while something is being done. Menu cancels
+ * it, and the page says so. */
 static void busy_message(const char *title, const char *text)
 {
-    static const struct ui_hint stop[] = {{UG_BACK, "Cancel"}};
+    char both[256];
     struct ir_canvas c = { panel.back, panel.width, panel.height };
-    ir_sky_message(&c, title, IR_SYM_SYNC, text, stop, 1);
+    snprintf(both, sizeof both, "%s%s", text, strchr(text, '\n') ? "\nPress Menu to cancel."
+                                                                 : "\n\nPress Menu to cancel.");
+    ir_sky_message(&c, title, IR_SYM_SYNC, both);
     panel_present();
 }
 

@@ -991,10 +991,12 @@ static int ui_open(const struct panel *p)
 }
 
 /* Copy the picture to the panel (32 or 16 bits per pixel). */
+static unsigned ui_frames;              /* pages shown so far */
 static void ui_present(const struct panel *p)
 {
     if (!ui.back)
         return;
+    ui_frames++;
     int upscale = ir_upscale_setting();
     int enhance = ir_enhance_setting();
     if (p->bpp == 32 && p->mem) {
@@ -1091,13 +1093,6 @@ static struct ir_canvas ui_canvas(void)
     return (struct ir_canvas){ ui.back, ui.w, ui.h };
 }
 
-/* The button prompts of a page, in the strip at its foot. */
-static void ui_hint_row(const struct ui_hint *h, int n, int y_top, uint32_t rgb)
-{
-    struct ir_canvas c = ui_canvas();
-    ir_hint_row(&c, h, n, y_top, rgb);
-}
-
 /* The iPod's title bar across the screen, with the battery at the right. */
 static void ui_title_bar(const char *title)
 {
@@ -1132,7 +1127,7 @@ enum row_kind {
 };
 enum screen_id { SCREEN_HOME, SCREEN_TOOLS, SCREEN_PACKAGES, SCREEN_TWEAKS, SCREEN_HELP, SCREEN_SETTINGS,
                  SCREEN_DRIVE, SCREEN_SETUP, SCREEN_UPDATE, SCREEN_GENERAL, SCREEN_REMOTE };
-enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_QUICK, TOOL_USB, TOOL_YOUTUBE,
+enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_USB, TOOL_YOUTUBE,
                TOOL_SSH_SHOW, TOOL_SSH_NEW,
                TOOL_AUTOSTART, TOOL_FORMAT_WIN, TOOL_FORMAT_MAC, TOOL_CARD_RESET,
                TOOL_REPRISE_UPDATE,
@@ -1572,7 +1567,8 @@ static void menu_build(struct menu *m, int id)
         }
     } else if (id == SCREEN_SETTINGS) {
         m->title = "Settings";
-        menu_add(m, "Wi-Fi & Bluetooth", "Networks and Devices", ROW_TOOL, TOOL_QUICK);
+        menu_add(m, "Wi-Fi", "Networks", ROW_TOOL, TOOL_WIFI);
+        menu_add(m, "Bluetooth", "Headphones and Speakers", ROW_TOOL, TOOL_BLUETOOTH);
         menu_add(m, "Software Update", "Get the Latest Version", ROW_OPEN, SCREEN_UPDATE);
         menu_add(m, "Apps & Extras", "Music, Games and More", ROW_OPEN, SCREEN_TOOLS);
         menu_add(m, "vPod Drive", "microSD Card", ROW_OPEN, SCREEN_DRIVE);
@@ -1724,11 +1720,10 @@ static void help_prepare(void)
 /* Draw the help page from line first. */
 static void help_render(struct panel *p, int first)
 {
-    static const struct ui_hint hints[] = {{UG_WHEEL, "Scroll"}, {UG_BACK, "Back"}};
     ui_fill(0, 0, ui.w, ui.h, UI_GROUND);
     ui_title_bar("Help");
     int y = UI_TITLE_H + 18;
-    for (int i = first; i < N_HELP_VISIBLE && y < ui.h - UI_FOOT_H - 6; i++) {
+    for (int i = first; i < N_HELP_VISIBLE && y < ui.h - 4; i++) {
         const char *text = HELP_VISIBLE[i]->text;
         if (text[0] == '#') {
             if (i != first)
@@ -1740,21 +1735,45 @@ static void help_render(struct panel *p, int first)
             y += 16;
         }
     }
-    ui_fill(0, ui.h - UI_FOOT_H, ui.w, UI_FOOT_H, UI_FOOT);
-    ui_hint_row(hints, 2, ui.h - UI_FOOT_H + 7, UI_INK_SOFT);
     ui_present(p);
 }
 
-static const struct ui_hint MSG_OK_HINT[] = {{UG_OK, "Continue"}};
+static const struct ui_hint MSG_OK_HINT[] = {{UG_OK, "OK"}};
 
-/* Draw a message page (a reason, a result): title, wrapped text and a
- * bottom strip of button glyph prompts. "\n" starts a new line. */
+/* The question on the screen: page_wait() turns the wheel into the choice that
+ * is lit and the centre button into that choice, for every page that asks. */
+static struct {
+    struct panel *p;
+    unsigned frame;             /* ui_frames when it was drawn */
+    int n, sel;
+    struct ui_hint choice[IR_DIALOG_MAX];
+    char title[64], text[700], label[IR_DIALOG_MAX][48];
+} asked;
+
+static void asked_draw(void)
+{
+    struct ir_canvas c = ui_canvas();
+    ir_dialog(&c, asked.title, asked.text, asked.choice, asked.n, asked.sel);
+    ui_present(asked.p);
+    asked.frame = ui_frames;
+}
+
+/* Ask the owner something, or tell them something that OK closes. choice[0] is
+ * what the page is for. It is lit first, unless symbol is IR_SYM_ALERT: then
+ * something would be lost and the way out is. */
 static void message_render_hints(struct panel *p, int symbol, const char *title, const char *text,
                                  const struct ui_hint *hints, int n)
 {
-    struct ir_canvas c = ui_canvas();
-    ir_sky_message(&c, title, symbol, text, hints, n);
-    ui_present(p);
+    asked.p = p;
+    asked.n = n > IR_DIALOG_MAX ? IR_DIALOG_MAX : n;
+    asked.sel = symbol == IR_SYM_ALERT ? asked.n - 1 : 0;
+    snprintf(asked.title, sizeof asked.title, "%s", title);
+    snprintf(asked.text, sizeof asked.text, "%s", text);
+    for (int i = 0; i < asked.n; i++) {
+        snprintf(asked.label[i], sizeof asked.label[i], "%s", hints[i].label);
+        asked.choice[i] = (struct ui_hint){ hints[i].glyph, asked.label[i] };
+    }
+    asked_draw();
 }
 
 static void message_render(struct panel *p, int symbol, const char *title, const char *text)
@@ -1780,8 +1799,15 @@ static int row_icon(const struct row *r)
         return r->arg == SCREEN_TOOLS ? IR_ICON_EXTENSIONS : r->arg == SCREEN_HELP ? IR_ICON_INFO
              : r->arg == SCREEN_UPDATE ? IR_ICON_RESET : r->arg == SCREEN_DRIVE ? IR_ICON_IPOD
              : r->arg == SCREEN_REMOTE ? IR_ICON_WIFI : IR_ICON_MENU;
-    return r->arg == TOOL_QUICK ? IR_ICON_WIFI : r->arg == TOOL_ABOUT ? IR_ICON_INFO
+    return r->arg == TOOL_WIFI ? IR_ICON_WIFI : r->arg == TOOL_BLUETOOTH ? IR_ICON_BT : r->arg == TOOL_ABOUT ? IR_ICON_INFO
          : r->arg == TOOL_POWER ? IR_ICON_POWER : IR_ICON_RESET;
+}
+
+/* Whether a row opens another page, which the iPod shows with an arrow. */
+static int row_pushes(const struct row *r)
+{
+    return r->kind == ROW_OPEN || (r->kind == ROW_TOOL && (r->arg == TOOL_WIFI || r->arg == TOOL_BLUETOOTH ||
+                                                           r->arg == TOOL_ABOUT));
 }
 
 /* Draw menu m with row sel selected; countdown (s) when >= 0 shows the
@@ -1804,7 +1830,7 @@ static void menu_render(struct panel *p, const struct menu *m, int sel, int coun
         else
             ir_list_row(&c, i - first, list_w, r->label, m->split ? NULL : r->value,
                         (i == sel ? IR_ROW_SELECTED : 0) | (r->enabled ? 0 : IR_ROW_DIMMED) |
-                        (r->kind == ROW_OPEN ? IR_ROW_PUSHES : 0));
+                        (row_pushes(r) ? IR_ROW_PUSHES : 0));
     }
     ir_list_scrollbar(&c, list_w, first, m->n);
     if (countdown >= 0) {
@@ -2092,15 +2118,31 @@ static void backlight_menu(void)
     close(fd);
 }
 
-/* Wait for a key that leaves a page (anything but the wheel); -1 on stop. */
+/* Wait for a key that leaves a page (anything but the wheel); -1 on stop. On a
+ * question the wheel lights another choice, and the centre button returns the
+ * key that the lit one stands for. */
 static int page_wait(struct inputs *in)
 {
     for (;;) {
         int key = key_press(in, 1000);
+        int question = asked.n > 0 && asked.frame == ui_frames;
+        int back = key == KEY_UP || key == KEY_PAGEUP, on = key == KEY_DOWN || key == KEY_PAGEDOWN;
         if (key < 0 || stop_requested)
             return -1;
-        if (key == 0 || key == KEY_UP || key == KEY_DOWN || key == KEY_PAGEUP || key == KEY_PAGEDOWN)
+        if (question && (back || on || key == KEY_LEFT || key == KEY_RIGHT)) {
+            int sel = ir_dialog_turn(asked.sel, asked.n, on || key == KEY_RIGHT);
+            if (sel != asked.sel) {
+                asked.sel = sel;
+                asked_draw();
+            }
             continue;
+        }
+        if (key == 0 || back || on)
+            continue;
+        if (question && key == KEY_ENTER) {
+            int glyph = asked.choice[asked.sel].glyph;
+            return glyph == UG_BACK ? KEY_BACK : glyph == UG_PLAY ? KEY_PLAYPAUSE : KEY_ENTER;
+        }
         return key;
     }
 }
@@ -2222,7 +2264,7 @@ static int prompt_wifi_for_download(struct panel *p, struct inputs *in, const ch
         return 1;
     char text[200];
     snprintf(text, sizeof text, "Connect to Wi-Fi\n\nYou need it to %s.", what);
-    while (confirm_page(p, in, IR_SYM_WIFI, "Wi-Fi", text, "Choose a network")) {
+    while (confirm_page(p, in, IR_SYM_WIFI, "Wi-Fi", text, "Choose a Network")) {
         if (wifi_setup(p, in))
             return 1;
         snprintf(text, sizeof text, "Not connected yet\n\nYou need Wi-Fi to %s.", what);
@@ -3554,7 +3596,7 @@ static void rb_update_page(struct panel *p, struct inputs *in, int i)
  * cannot go online can put back the version its package came with. */
 static void reprise_update_page(struct panel *p, struct inputs *in)
 {
-    static const struct ui_hint offline[] = {{UG_OK, "Choose a network"}, {UG_BACK, "Use included"}};
+    static const struct ui_hint offline[] = {{UG_OK, "Choose a Network"}, {UG_BACK, "Use Included"}};
     const char *title = "Update RepriseOS";
     char out[512] = "";
     int online = reprise_online_update();
@@ -3886,7 +3928,7 @@ static void conduit_reboot(struct panel *p, const char *detail)
 /* Home > Power Off Y2. */
 static void power_off_page(struct panel *p, struct inputs *in)
 {
-    if (confirm_page(p, in, IR_SYM_ALERT, "Y2", "Turn off your Y2?", "Turn off"))
+    if (confirm_page(p, in, IR_SYM_INFO, "Y2", "Turn off your Y2?", "Turn Off"))
         go_down(p, "Turning Off Your Y2", NULL, "/sbin/poweroff");
 }
 
@@ -3981,6 +4023,18 @@ static int vpod_drive_ready(void)
     return out[0] == '/';
 }
 
+/* The same, after one repair: a card that lost power or was pulled out is put
+ * right as a computer would, before its owner hears that it can't be used. */
+static int vpod_drive_heal(struct panel *p)
+{
+    if (vpod_drive_ready())
+        return 1;
+    busy_render(p, "microSD Card", "Checking Your Card", NULL);
+    if (system("/usr/bin/podium-drive check >>/data/podium/logs/drive-check.log 2>&1") != 0)
+        logline("conduit: the card's check found a problem it could not correct");
+    return vpod_drive_ready();
+}
+
 static int has_guest_system(void)
 {
     for (int i = 0; i < N_SYSTEMS; i++)
@@ -4023,7 +4077,6 @@ static int ask_host_fmt(struct panel *p, struct inputs *in, char *fmt, size_t ca
 static int space_page(struct panel *p, struct inputs *in, long total_mb, int *want,
                       long ipod_used, long other_used)
 {
-    static const struct ui_hint hints[] = {{UG_WHEEL, "Change"}, {UG_OK, "Continue"}, {UG_BACK, "Back"}};
     for (;;) {
         char line[96];
         long ipod = total_mb * *want / 100;
@@ -4045,7 +4098,9 @@ static int space_page(struct panel *p, struct inputs *in, long total_mb, int *wa
                 ir_text(&c, &UI_SMALL, 300 - ir_text_width(&UI_SMALL, line), y, line, 0xF0F0F0u, 90);
             }
         }
-        ir_sky_foot(&c, hints, 3);
+        ir_text_centred(&c, &UI_SMALL, ui.w / 2, 208, "Turn the wheel to change it.", 0xF0F0F0u, ui.w - 24);
+        ir_text_centred(&c, &UI_SMALL, ui.w / 2, 224, "Press the centre button to continue.", 0xF0F0F0u,
+                        ui.w - 24);
         ui_present(p);
         int key = key_press(in, 1000);
         if (key < 0)
@@ -4068,7 +4123,7 @@ static int space_page(struct panel *p, struct inputs *in, long total_mb, int *wa
 static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb)
 {
     static const struct ui_hint name_hints[] = {
-        {UG_OK, "Use this name"}, {UG_PLAY, "Edit"}, {UG_BACK, "Back"},
+        {UG_OK, "Use This Name"}, {UG_PLAY, "Edit"}, {UG_BACK, "Back"},
     };
     char name[128] = "", suggestion[160] = "", host[16] = "windows";
     int want = 80;
@@ -4084,7 +4139,15 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb)
                 want = v;
         }
     }
-    int redraw_name = 1;
+    /* A Y2 that has a name gives it to every card, and a set-up that was cut
+     * short keeps its answers. Settings > General > Name changes it. */
+    int ask_name = !suggestion[0];
+    if (ask_name && !onboarding_force && vpod_name_known && vpod_name_cache[0]) {
+        snprintf(name, sizeof name, "%s", vpod_name_cache);
+        snprintf(suggestion, sizeof suggestion, "%s", vpod_name_cache);
+        ask_name = 0;
+    }
+    int redraw_name = ask_name;
     for (;;) {
         if (redraw_name) {
             int got = text_entry_ex(p, in, "Your name", "Turn the wheel to choose letters.",
@@ -4099,12 +4162,12 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb)
             redraw_name = 0;
         }
         int back = 0;
-        for (;;) {
+        while (ask_name) {
             char text[360];
             snprintf(text, sizeof text,
                      "%s\n\nThis is your iPod's name. You can change it later in Settings.",
                      suggestion);
-            message_render_hints(p, IR_SYM_INFO, "Name your iPod", text, name_hints, 3);
+            message_render_hints(p, IR_SYM_INFO, "Name Your iPod", text, name_hints, 3);
             int key = page_wait(in);
             if (key < 0)
                 return;
@@ -4131,24 +4194,27 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb)
             redraw_name = 1;
             continue;
         }
-        if (!ask_host_fmt(p, in, host, sizeof host))
+        if (!ask_host_fmt(p, in, host, sizeof host)) {
+            if (!ask_name)
+                return;
             continue;
+        }
         int go = space_page(p, in, card_mb, &want, -1, -1);
         if (go < 0)
             return;
         if (!go)
             continue;
         char cmd[64];
-        if (!confirm_page(p, in, IR_SYM_CARD, "Set up microSD card",
+        if (!confirm_page(p, in, IR_SYM_ALERT, "Set Up microSD Card",
                           "Set up this card?\n\n"
                           "Everything on it is erased. Your Y2 restarts to prepare it, then you "
                           "finish setting up your iPod.",
-                          "Erase and restart"))
+                          "Erase and Restart"))
             return;
         char fw[48];
         snprintf(fw, sizeof fw, "%s", onboarding_target_firmware());
         if (pending_save(name, suggestion, host, want, fw) != 0) {
-            result_page(p, in, 0, "Set up microSD card", "That didn't work\n\nNothing on the card was changed. Try again.");
+            result_page(p, in, 0, "Set Up microSD Card", "That didn't work\n\nNothing on the card was changed. Try again.");
             return;
         }
         int fd = open(SPLIT_REQUEST, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
@@ -4157,7 +4223,7 @@ static void card_setup_wizard(struct panel *p, struct inputs *in, long card_mb)
             if (fd >= 0)
                 close(fd);
             unlink(ONBOARDING_FILE);
-            result_page(p, in, 0, "Set up microSD card", "That didn't work\n\nNothing on the card was changed. Try again.");
+            result_page(p, in, 0, "Set Up microSD Card", "That didn't work\n\nNothing on the card was changed. Try again.");
             return;
         }
         fsync(fd);
@@ -4240,7 +4306,7 @@ static void storage_page(struct panel *p, struct inputs *in)
              "Change iPod space?\n\n%.1f GB for your iPod, %.1f GB for other files. Your files stay. "
              "Your Y2 restarts to make the change%s. Keep it plugged in.",
              pvp / 1024.0, plin / 1024.0, move > 256 ? ", which can take several minutes" : "");
-    if (!confirm_page(p, in, IR_SYM_CARD, "iPod Space", text, "Change and restart"))
+    if (!confirm_page(p, in, IR_SYM_CARD, "iPod Space", text, "Change and Restart"))
         return;
     int fd = open(SPLIT_REQUEST, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     int n = snprintf(cmd, sizeof(cmd), "%d\n", want);
@@ -4357,7 +4423,7 @@ static int card_profile_changed(void)
 }
 
 /* First use of a card: one that is not yet split for the vPod is offered
- * the set-up once (its CID is remembered, so "Not now" sticks). The same
+ * the set-up once (its CID is remembered, so "Not Now" sticks). The same
  * flow stays in Settings > vPod Drive > Set Up microSD Card. */
 #define CARDS_SEEN "/data/podium/cards-seen"
 
@@ -4383,17 +4449,17 @@ static void card_reset_page(struct panel *p, struct inputs *in)
     char cid_path[128], sd[32], cid[64] = "", line[80];
 
     if (!sd_block_name(sd, sizeof sd)) {
-        message_render(p, IR_SYM_CARD, "Erase microSD card", "There's no card in your Y2.");
+        message_render(p, IR_SYM_CARD, "Erase microSD Card", "There's no card in your Y2.");
         page_wait(in);
         return;
     }
-    message_render_hints(p, IR_SYM_CARD, "Erase microSD card",
+    message_render_hints(p, IR_SYM_CARD, "Erase microSD Card",
                          "Erase this card?\n\nAll its music, videos, games and settings are erased. "
                          "Then you can set up your iPod as new.",
                          go, 2);
     if (page_wait(in) != KEY_ENTER)
         return;
-    message_render_hints(p, IR_SYM_ALERT, "Erase microSD card",
+    message_render_hints(p, IR_SYM_ALERT, "Erase microSD Card",
                          "Erase everything?\n\nYou can't undo this. To get your music back, sync your "
                          "iPod with your computer afterwards.", erase, 2);
     if (page_wait(in) != KEY_ENTER)
@@ -4432,7 +4498,7 @@ static void card_reset_page(struct panel *p, struct inputs *in)
     if (fd < 0 || write(fd, "factory\n", 8) != 8) {
         if (fd >= 0)
             close(fd);
-        message_render(p, IR_SYM_ALERT, "Erase microSD card", "That didn't work, and nothing was erased. Try again.");
+        message_render(p, IR_SYM_ALERT, "Erase microSD Card", "That didn't work, and nothing was erased. Try again.");
         page_wait(in);
         return;
     }
@@ -4476,9 +4542,9 @@ static void card_onboarding(struct panel *p, struct inputs *in)
         fprintf(f, "%s\n", cid);
         fclose(f);
     }
-    static const struct ui_hint hints[] = {{UG_OK, "Set up"}, {UG_BACK, "Not now"}};
+    static const struct ui_hint hints[] = {{UG_OK, "Set Up"}, {UG_BACK, "Not Now"}};
     logline("conduit: new microSD card %s (%s): offering set-up", cid, info);
-    message_render_hints(p, IR_SYM_CARD, "New microSD card", CARD_SETUP_TEXT, hints, 2);
+    message_render_hints(p, IR_SYM_CARD, "New microSD Card", CARD_SETUP_TEXT, hints, 2);
     if (page_wait(in) == KEY_ENTER)
         storage_page(p, in);
 }
@@ -4519,7 +4585,7 @@ static void onboarding_apply_name(const char *player, const char *host)
  * connection moves setup on by itself (wifi_setup). Returns 1 when online. */
 static int onboarding_wifi(struct panel *p, struct inputs *in)
 {
-    static const struct ui_hint wifi_hints[] = {{UG_OK, "Choose a network"}, {UG_BACK, "Skip"}};
+    static const struct ui_hint wifi_hints[] = {{UG_OK, "Choose a Network"}, {UG_BACK, "Skip"}};
     if (iridium_online())
         return 1;
     message_render_hints(p, IR_SYM_WIFI, "Wi-Fi",
@@ -4587,7 +4653,7 @@ static void onboarding_finish(struct panel *p, struct inputs *in, const char *pl
     if (can_start) {
         char ok_label[48];
         snprintf(ok_label, sizeof ok_label, "Start %s", system_name(idx));
-        const struct ui_hint start_hints[] = {{UG_OK, ok_label}, {UG_BACK, "Iridium menu"}};
+        const struct ui_hint start_hints[] = {{UG_OK, ok_label}, {UG_BACK, "Iridium Menu"}};
         snprintf(text, sizeof text,
                  "You're all set\n\n%s is ready. To add music, connect it to your computer.", name);
         message_render_hints(p, IR_SYM_DONE, "iPod", text, start_hints, 2);
@@ -4641,7 +4707,7 @@ static void onboarding_complete_pending(struct panel *p, struct inputs *in)
 static void onboarding_ask_name_and_finish(struct panel *p, struct inputs *in)
 {
     static const struct ui_hint name_hints[] = {
-        {UG_OK, "Use this name"}, {UG_PLAY, "Edit"}, {UG_BACK, "Back"},
+        {UG_OK, "Use This Name"}, {UG_PLAY, "Edit"}, {UG_BACK, "Back"},
     };
     char name[128] = "", suggestion[160] = "";
     int got = text_entry_ex(p, in, "Your name", "Turn the wheel to choose letters.",
@@ -4657,7 +4723,7 @@ static void onboarding_ask_name_and_finish(struct panel *p, struct inputs *in)
         snprintf(text, sizeof text,
                  "%s\n\nThis is your iPod's name. You can change it later in Settings.",
                  suggestion);
-        message_render_hints(p, IR_SYM_INFO, "Name your iPod", text, name_hints, 3);
+        message_render_hints(p, IR_SYM_INFO, "Name Your iPod", text, name_hints, 3);
         int key = page_wait(in);
         if (key < 0)
             return;
@@ -4752,8 +4818,9 @@ static void onboarding_run(struct panel *p, struct inputs *in);
 static int ask_for_card(struct panel *p, struct inputs *in, const char *without)
 {
     const struct ui_hint hints[] = {{UG_BACK, without}};
-    message_render_hints(p, IR_SYM_CARD, "microSD card",
-                         "No microSD card\n\nYour iPod keeps its music on one. Put a card in to set it up.",
+    message_render_hints(p, IR_SYM_CARD, "microSD Card",
+                         "No microSD card\n\nPut one in to use your iPod. A card you have used before "
+                         "starts as you left it, and a new one is set up first.",
                          hints, 1);
     for (;;) {
         int key = key_press(in, 1000);
@@ -4781,7 +4848,8 @@ static void card_make_ready(struct panel *p, struct inputs *in)
 
 static void onboarding_run(struct panel *p, struct inputs *in)
 {
-    static const struct ui_hint ok_cont[] = {{UG_OK, "Continue"}};
+    static const struct ui_hint again[] = {{UG_OK, "Try Again"}, {UG_BACK, "Not Now"}};
+    static const struct ui_hint setup[] = {{UG_OK, "Set Up"}, {UG_BACK, "Not Now"}};
     if (onboarding_offered)
         return;
     onboarding_offered = 1;
@@ -4797,16 +4865,17 @@ static void onboarding_run(struct panel *p, struct inputs *in)
     logline("conduit: onboarding known=%d card=%s pending=%d online=%d profile=%d",
             vpod_name_known, info[0] ? info : "missing", pending_exists(), iridium_online(), profile);
     if (pending_exists()) {
-        if (split && vpod_drive_ready()) {
+        if (split && vpod_drive_heal(p)) {
             onboarding_complete_pending(p, in);
             card_mark_announced();      /* set up here: not news next start */
         } else {
             logline("conduit: card setup pending; card not ready");
             if (has_guest_system()) {
-                message_render_hints(p, IR_SYM_ALERT, "microSD card",
-                                     "Setup didn't finish\n\nTo try again, choose Settings > vPod Drive > Set Up microSD Card.",
-                                     ok_cont, 1);
-                page_wait(in);
+                message_render_hints(p, IR_SYM_CARD, "microSD Card",
+                                     "Setup didn't finish\n\nYour Y2 may have lost power. Your answers are kept, "
+                                     "so you can go straight on.", again, 2);
+                if (page_wait(in) == KEY_ENTER)
+                    card_make_ready(p, in);
             }
         }
         return;
@@ -4826,14 +4895,14 @@ static void onboarding_run(struct panel *p, struct inputs *in)
         card_onboarding(p, in);
         return;
     }
-    if (!vpod_drive_ready()) {
+    if (!vpod_drive_heal(p)) {
         logline("conduit: split card has no readable vPod volume");
         if (has_guest_system()) {
-            message_render_hints(p, IR_SYM_ALERT, "microSD card",
-                                 "Your Y2 can't use this card\n\nTo set it up again, choose Settings > vPod Drive > "
-                                 "Set Up microSD Card.",
-                                 ok_cont, 1);
-            page_wait(in);
+            message_render_hints(p, IR_SYM_CARD, "microSD Card",
+                                 "Your Y2 can't read this card\n\nSet it up again to use it with your iPod. "
+                                 "That erases what is on it.", setup, 2);
+            if (page_wait(in) == KEY_ENTER)
+                card_make_ready(p, in);
         }
         return;
     }
@@ -4867,7 +4936,7 @@ static void onboarding_run(struct panel *p, struct inputs *in)
 /* Settings > Reset: set the player up again at any time. "Set up again"
  * runs onboarding now with every question (name, Wi-Fi, the firmware's setup,
  * then Start) and keeps the card, its music and the saved Wi-Fi networks;
- * backing out of the name question changes nothing. "Erase microSD card" is
+ * backing out of the name question changes nothing. "Erase microSD Card" is
  * the full reset (card_reset_page): it restarts the player, erases the card
  * and sets it up as new. Returns the system the finish page started, or -1. */
 static int reset_page(struct panel *p, struct inputs *in)
@@ -4877,7 +4946,7 @@ static int reset_page(struct panel *p, struct inputs *in)
     m.title = "Reset";
     menu_add(&m, "Set up again", "Keeps music", ROW_TOOL, 0);
     if (access(SPLIT_TOOL, X_OK) == 0 && access("/usr/sbin/mkfs.exfat", X_OK) == 0)
-        menu_add(&m, "Erase microSD card", "Erases music", ROW_TOOL, 1);
+        menu_add(&m, "Erase microSD Card", "Erases music", ROW_TOOL, 1);
     int sel = 0;
     for (;;) {
         menu_render(p, &m, sel, -1, 0);
@@ -5021,7 +5090,7 @@ static void storage_result(struct panel *p, struct inputs *in)
         text[--n] = 0;
     int ready = !strncmp(text, "Your card is ", 13);
     if (n > 0 && !(ready && pending_exists()))
-        result_page(p, in, ready, "microSD card", text);
+        result_page(p, in, ready, "microSD Card", text);
     rename(SPLIT_RESULT, SPLIT_RESULT ".seen");
 }
 
@@ -5257,17 +5326,51 @@ static void wheel_pad_restore_normal(void)
 static void wheel_pad_restore_normal(void) {}
 #endif
 
+/* The front end sent the card here and set-up found nothing to ask. Start the
+ * iPod again: the card may only have needed its repair. When it comes back
+ * within a minute the card itself is the trouble, so offer the one thing that
+ * helps. Returns the system to start, or -1 for the menu. */
+static int card_try_again(struct panel *p, struct inputs *in, int system)
+{
+    static const struct ui_hint setup[] = {{UG_OK, "Set Up"}, {UG_BACK, "Not Now"}};
+    static long long tried;
+    char sd[32], text[200];
+    if (system < 0 || !sd_block_name(sd, sizeof sd) || !vpod_drive_ready())
+        return -1;                      /* the owner chose to go on without */
+    if (!tried || now_ms() - tried > 60000) {
+        tried = now_ms();
+        return system;
+    }
+    tried = 0;
+    snprintf(text, sizeof text, "%s can't use this card\n\nSet it up again to use it with your iPod. "
+             "That erases what is on it.", system_name(system));
+    message_render_hints(p, IR_SYM_CARD, "microSD Card", text, setup, 2);
+    if (page_wait(in) != KEY_ENTER)
+        return -1;
+    card_make_ready(p, in);
+    return onboarding_take();
+}
+
 static int selector(struct panel *p, struct inputs *in, int allow_timeout, int open_packages)
 {
     struct menu m = {0};
     int screen = open_packages ? SCREEN_PACKAGES : SCREEN_HOME;
     struct { int screen, sel; } back[8];    /* where Menu goes, innermost last */
     int depth = 0;
-    /* A setup request opens on vPod Drive (microSD allocation, erase,
-     * software) instead of Home. */
-    if (access("/run/podium/setup-request", F_OK) == 0) {
+    /* The front end could not use the card (start_setup in podium-emulator.c):
+     * look at it afresh. Any other request opens on vPod Drive instead of
+     * Home. */
+    int card_request = 0;
+    FILE *request = fopen("/run/podium/setup-request", "re");
+    if (request) {
+        char what[16] = "";
+        card_request = fgets(what, sizeof what, request) && !strncmp(what, "card", 4);
+        fclose(request);
         unlink("/run/podium/setup-request");
-        screen = SCREEN_SETUP;
+        if (card_request)
+            onboarding_offered = 0;
+        else
+            screen = SCREEN_SETUP;
     }
     int remembered = mode_remembered();
     long long started_ms = now_ms();
@@ -5283,9 +5386,11 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
         card_profile_changed();
         onboarding_run(p, in);
         int ob = onboarding_take();
+        if (card_request && ob == -1)
+            ob = card_try_again(p, in, remembered);
         if (ob >= 0)
             return ob;                      /* setup ended with Start */
-        if (ob == ONBOARDING_MENU)
+        if (ob == ONBOARDING_MENU || card_request)
             allow_timeout = 0;              /* the owner asked for the menu */
     }
     allow_timeout = allow_timeout && access(AUTOBOOT_FILE, F_OK) == 0;
@@ -5434,8 +5539,6 @@ go_back:
                     run_radio_page(in, "bluetooth");
                 else if (r->arg == TOOL_WIRELESS)
                     run_radio_page(in, "wireless");
-                else if (r->arg == TOOL_QUICK)
-                    run_radio_page(in, "top");
                 else if (r->arg == TOOL_USB)
                     run_radio_page(in, "usb");
                 else if (r->arg == TOOL_YOUTUBE)

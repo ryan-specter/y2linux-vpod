@@ -550,7 +550,13 @@ static int http_call(const char *url, const char *post_body, const char *const *
             ;
         if (WIFEXITED(st) && WEXITSTATUS(st) == 0 && out->n >= 4) {
             /* Strip the trailing "\nNNN" status code line written by curl -w. */
-            char *nl = memrchr(out->p, '\n', out->n);
+            char *nl = NULL;
+            for (size_t i = out->n; i > 0; i--) {
+                if (out->p[i - 1] == '\n') {
+                    nl = out->p + i - 1;
+                    break;
+                }
+            }
             int code = nl ? atoi(nl + 1) : 0;
             if (nl) { out->n = (size_t)(nl - out->p); out->p[out->n] = 0; }
             return code;

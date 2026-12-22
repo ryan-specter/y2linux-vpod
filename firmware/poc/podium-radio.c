@@ -600,23 +600,36 @@ static const char *ctl_error(char *out)
 }
 
 /* A full-screen message in the iPod's style: text is a heading and, after an
- * empty line, what else there is to say. It stays wait_ms or until a key; one
- * that stays longer also says which button closes it. */
+ * empty line, what else there is to say. A short one goes away by itself after
+ * wait_ms; one that is there to be read is a question with only OK. */
 static void message(int symbol, const char *title, const char *text, int wait_ms)
 {
-    static const struct ui_hint back[] = {{UG_BACK, "Back"}};
+    static const struct ui_hint ok[] = {{UG_OK, "OK"}};
     struct ir_canvas c = canvas();
-    ir_sky_message(&c, title, symbol, text, back, wait_ms >= 4000);
+    if (wait_ms >= 4000)
+        ir_dialog(&c, title, text, ok, 1, 0);
+    else
+        ir_sky_message(&c, title, symbol, text);
     panel_present();
-    key_wait(wait_ms);
+    if (wait_ms < 4000) {
+        key_wait(wait_ms);
+        return;
+    }
+    enum key k;
+    do
+        k = key_wait(test_dir ? wait_ms : -1);
+    while (!test_dir && k != K_SELECT && k != K_BACK);
 }
 
-/* The same while something is being done. With cancel, Menu stops it. */
+/* The iPod's "Synchronizing" page while something is being done. With cancel,
+ * Menu stops it, and the page says so. */
 static void busy_message(const char *title, const char *text, int cancel)
 {
-    static const struct ui_hint stop[] = {{UG_BACK, "Cancel"}};
+    char both[256];
     struct ir_canvas c = canvas();
-    ir_sky_message(&c, title, IR_SYM_SYNC, text, stop, cancel);
+    snprintf(both, sizeof both, "%s%s", text,
+             !cancel ? "" : strchr(text, '\n') ? "\nPress Menu to cancel." : "\n\nPress Menu to cancel.");
+    ir_sky_message(&c, title, IR_SYM_SYNC, both);
     panel_present();
 }
 
@@ -919,6 +932,8 @@ static void bluetooth_page(void)
     }
 }
 
+static int confirm(const char *title, const char *text, const char *yes);
+
 /* The saved-networks page: choose one to forget it. */
 static void wifi_saved_page(void)
 {
@@ -934,21 +949,19 @@ static void wifi_saved_page(void)
             char *g[3] = { "", "", "" };
             if (fields(line, g, 3) < 2)
                 continue;
-            int i = add(it, &n, 1, 0, strstr(g[2], "CURRENT") ? "In use" : NULL, "%s", g[1]);
+            int i = add(it, &n, 1, 0, strstr(g[2], "CURRENT") ? "In Use" : NULL, "%s", g[1]);
             if (i < 0)
                 break;
             snprintf(ids[i], sizeof(ids[i]), "%.7s", g[0]);
         }
         if (!n)
-            add(it, &n, 0, 0, NULL, "No saved networks");
-        int k = choose("Saved networks", it, n, &sel);
+            add(it, &n, 0, 0, NULL, "No Saved Networks");
+        int k = choose("Saved Networks", it, n, &sel);
         if (k < 0)
             return;
-        struct item yes[2];
-        int m = 0, s = 1;
-        add(yes, &m, 1, 1, NULL, "Forget %s", it[k].label);
-        add(yes, &m, 1, 0, NULL, "Keep it");
-        if (choose("Forget?", yes, m, &s) == 0)
+        char text[160];
+        snprintf(text, sizeof(text), "Forget %.90s?\n\nYou'll need its password to join it again.", it[k].label);
+        if (confirm("Wi-Fi", text, "Forget"))
             act("Wi-Fi", "Removing This Network", NULL, "wifi-forget", ids[k], NULL);
     }
 }
@@ -1593,19 +1606,22 @@ static void present_page(void)
  * emulator opens after it stops is the only owner of the panel. */
 static int menu_leave;
 
-/* Ask before something that stops the music. Returns 1 when the owner agrees. */
+/* Ask before something that stops the music or removes something, with the
+ * iPod's own question. Returns 1 when the owner agrees. */
 static int confirm(const char *title, const char *text, const char *yes)
 {
-    const struct ui_hint hints[] = {{UG_OK, yes}, {UG_BACK, "Cancel"}};
+    const struct ui_hint choice[] = {{UG_OK, yes}, {UG_BACK, "Cancel"}};
     struct ir_canvas c = canvas();
-    ir_sky_message(&c, title, IR_SYM_ALERT, text, hints, 2);
-    panel_present();
     long long shown = now_ms();
-    for (;;) {
+    for (int sel = 0;;) {
+        ir_dialog(&c, title, text, choice, 2, sel);
+        panel_present();
         enum key k = key_wait(-1);
+        if (k == K_UP || k == K_DOWN || k == K_LEFT || k == K_RIGHT)
+            sel = ir_dialog_turn(sel, 2, k == K_DOWN || k == K_RIGHT);
         /* The press that opened this page may have been a double one. */
         if (k == K_SELECT && (test_dir || now_ms() - shown > 400))
-            return 1;
+            return sel == 0;
         if (k == K_BACK)
             return 0;
     }
@@ -1794,10 +1810,10 @@ static void power_row(int tag)
         act("iPod", "Restarting Your iPod", NULL, "guest-restart", NULL, NULL)) {
         usleep(1200000);                /* until the front end draws its own screen */
     } else if (tag == 'S' &&
-               confirm("iPod", "Shut down your iPod?\n\nIridium's menu opens.", "Shut down") &&
+               confirm("iPod", "Shut down your iPod?\n\nIridium's menu opens.", "Shut Down") &&
                act("iPod", "Shutting Down Your iPod", NULL, "guest-stop", NULL, NULL)) {
         menu_leave = 1;
-    } else if (tag == 'P' && confirm("Y2", "Turn off your Y2?", "Turn off") &&
+    } else if (tag == 'P' && confirm("Y2", "Turn off your Y2?", "Turn Off") &&
                act("Y2", "Turning Off Your Y2", NULL, "system-poweroff", NULL, NULL) && !test_dir) {
         for (int i = 0; i < 120; i++)
             usleep(250000);
@@ -1887,23 +1903,60 @@ static void top_page(void)
     }
 }
 
-/* The screen of USB disk mode (podium-usbd starts it and ends it with a
- * signal): what a real iPod shows while a computer has its disk. */
+/* Sectors written to the card since the start, or -1 without one: how the page
+ * below knows that a computer is copying. */
+static long long card_written(void)
+{
+    static const char *const at[] = {"/sys/class/block/mmcblk1/stat", "/sys/class/block/mmcblk2/stat"};
+    long long n = -1;
+    for (int i = 0; i < 2 && n < 0; i++) {
+        FILE *f = fopen(at[i], "re");
+        if (!f)
+            continue;
+        if (fscanf(f, "%*s %*s %*s %*s %*s %*s %lld", &n) != 1)
+            n = -1;
+        fclose(f);
+    }
+    return n;
+}
+
+/* The page while Linux lends the card to a computer (Alternative USB mode):
+ * podium-usbd starts it and ends it with a signal. An iPod's says what the
+ * iPod's own does: "Connected", "Synchronizing" with turning arrows while the
+ * computer writes, and "OK to Disconnect" once it has let go of the disk.
+ * Nothing is drawn while nothing changes. */
 static void usb_screen(const char *guest)
 {
-    int rockbox = guest && !strncmp(guest, "rockbox", 7);
-    const char *title = rockbox ? "USB mode" : "Connected";
-    const char *big = rockbox ? "Drive on computer" : "Do not disconnect.";
-    const char *hint = rockbox ? "Eject it to go back." : "Eject before disconnecting.";
-    frame(title);
-    int w = text_width(&UI_ROW, big);
-    text((panel.width - w) / 2, panel.height / 2, big, panel.width, C_TEXT);
-    w = text_width(&UI_SMALL, hint);
-    text_f(&UI_SMALL, (panel.width - w) / 2, panel.height / 2 + 24, hint, C_DIM, panel.width);
-    panel_present();
-    if (!test_dir)
-        for (;;)
-            pause();                    /* until podium-usbd ends it */
+    enum { NONE, CONNECTED, SYNCING, EJECTED } shown = NONE, now;
+    long long last = card_written(), quiet_at = 0;
+    struct ir_canvas c = canvas();
+
+    if (guest && !strncmp(guest, "rockbox", 7)) {
+        const char *big = "Drive on computer", *hint = "Eject it to go back.";
+        frame("USB mode");
+        text((panel.width - text_width(&UI_ROW, big)) / 2, panel.height / 2, big, panel.width, C_TEXT);
+        text_f(&UI_SMALL, (panel.width - text_width(&UI_SMALL, hint)) / 2, panel.height / 2 + 24, hint, C_DIM,
+               panel.width);
+        panel_present();
+        while (!test_dir)
+            pause();
+        return;
+    }
+    do {
+        long long written = card_written(), t = now_ms();
+        if (written != last)
+            quiet_at = t + 3000;        /* a sync pauses between two songs */
+        last = written;
+        now = access("/run/podium-msc/ejected-lun0", F_OK) == 0 ? EJECTED : t < quiet_at ? SYNCING : CONNECTED;
+        if (now == SYNCING)
+            ir_sky_working(&c, "iPod", "Synchronizing", "Do not disconnect.", -1, (int)(t / 120));
+        else if (now != shown)
+            ir_sky_disk(&c, "iPod", now == EJECTED);
+        if (now == SYNCING || now != shown)
+            panel_present();
+        shown = now;
+        usleep(now == SYNCING ? 120000 : 250000);
+    } while (!test_dir);
 }
 
 /* Open the panel and the keys, show the requested page, and leave. */
