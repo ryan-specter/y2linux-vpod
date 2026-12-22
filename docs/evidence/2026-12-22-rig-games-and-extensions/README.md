@@ -39,6 +39,33 @@ Keys go into the runner through a held FIFO (`rig/game-session.sh`,
 Wheel detents 2.5 s apart still drop now and then (four detents moved three
 rows twice). This is reported, not changed: the wheel code needs the owner.
 
+## Update 06:05Z: the volume lacked `/Reprise/Firmware/reprise.bin`
+
+The one variable that changes the result is a file on the data volume. Same
+disk (`game-after.img`, the session-1 disk), same RepriseOS 0.5.5 body
+(`firmware/.cache/reprise-0.5.5.bin`, md5 prefix b090a433), same 2.21 seed set
+(`firmware/.cache/rvx-seed-20261218`, 44 packages), same `patch10.patch`:
+
+| Volume | Settings | Extras | Games |
+| --- | --- | --- | --- |
+| no `/Reprise/Firmware` (`game-055.img`) | ends at Legal, Reset Settings | no Get Games | no PAC-MAN |
+| `/Reprise/Firmware/reprise.bin` = the same 0.5.5 file the runner boots (`game-055c.img`) | Folder Sync, Sorting, Sound, Appearance, Bluetooth, Wi-Fi, Audiobooks ... CFW Info, Extensions, **USB Debug** | Get Games, Apps, Notes, Screen Lock | iPod Quiz, Klondike, **PAC-MAN**, Vortex (Played Once) |
+
+Frames: `fw-settings-top.png`, `fw-settings-bottom.png`, `fw-extras.png`,
+`fw-games.png`. Select on PAC-MAN opened the game's own Loading screen
+(`fw-pacman-loading.png`); the session's time ran out there, so play was not
+reached. No faults in either boot. One boot of each, at the rig's speed.
+
+No product script writes that file: `firmware/poc/iridium-reprise-sync` fills
+only `/Reprise/Extensions` (and the extension manager's data), and neither
+`tools/make-firmware-disk.py` nor `firmware/make-flash-package.py` puts
+anything under `/Reprise/Firmware`. The Y2's volume had the folder on 12-14
+(`journal/2026-12-14.md`: `loader.bin`, `core-extensions-v1.done`), which is
+why the player listed PAC-MAN on 12-18 while the rig, on a volume the product
+built, did not. A volume set up fresh by the product would therefore be
+expected to boot with no extensions at all; that is inferred from this A/B and
+the scripts, not observed on the player.
+
 ## Why PAC-MAN is missing: the extension loader never opens a package
 
 `homebrew.rvx` is the package that lists `/Reprise/Games` under Extras, and
@@ -66,11 +93,7 @@ ATA model string on the rig and on the player. `PV=0` is not the switch this
 runner reads, so paravirtual stubs stayed on in every variant.
 
 On the Y2, on 12-18, the 0.5.5 body listed and launched PAC-MAN (which
-package set was on that volume is not recorded there) (`docs/evidence/2026-12-18-get-games-live/`). So the rig does
-something the player does not, and the cause is still open. Until it is
-found, RepriseOS extensions (USB Debug, Wi-Fi, Get Games, homebrew) cannot be
-tested on the rig. The next measurement is to find where the core's RVX
-stage is copied in guest RAM and whether its loader is entered.
+package set was on that volume is not recorded there) (`docs/evidence/2026-12-18-get-games-live/`). The 06:05Z update above names the cause: the rig volume had no `/Reprise/Firmware/reprise.bin`.
 
 ## Product finding: CI pairs a RepriseOS body with packages it cannot load
 
