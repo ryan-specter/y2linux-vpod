@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-only
+youtube_music = "YouTube Music"
+sign_in = "Sign in"
+playlists = "Playlists"
+no_playlists = "No playlists"
+search = "Search"
+tracks = "Tracks"
+no_tracks = "No tracks"
+download_queued = "Download queued"
+download_failed = "Download failed"
+check_wifi = "Check Wi-Fi and sign-in"
+ok = "OK"

@@ -1,10 +1,11 @@
 id = "youtube-music"
 name = "YouTube Music"
 description = "Sign in to YouTube Music and send Liked Music or a playlist track to the player's library."
-version = "0.1.0"
+version = "0.2.0"
 author = "vPod contributors"
 license = "GPL-3.0-only"
-api = "2.4"
+repository = "https://github.com/ryan-specter/y2linux-vpod"
+api = "2.12"
 stability = "beta"
 category = "media"
 

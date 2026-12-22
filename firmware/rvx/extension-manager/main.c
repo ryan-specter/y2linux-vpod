@@ -230,29 +230,36 @@ static int dialog_ok(const struct rv_context *ctx, uint32_t button)
     return 1;
 }
 
-static const char *const one_ok[] = { "OK" };
+/* The dialog's detail is the request line just saved, known only at run time. */
+static const char *queued_detail(const struct rv_context *ctx)
+{
+    (void)ctx;
+    return dialog_detail;
+}
+
+static const rv_text_id one_ok[] = {RV_TEXT(ok)};
 
 static const struct rv_screen screens[] = {
-    RV_SCREEN_DYNAMIC_LIST("extensions", "Extensions", main_count, main_row,
+    RV_SCREEN_DYNAMIC_LIST("extensions", RV_TEXT(extensions), main_count, main_row,
                            .dynamic.select = main_select,
                            .dynamic.detail = RV_DETAIL_BESIDE,
                            .layout = RV_LAYOUT_FULL,
                            .opened = opened),
-    RV_SCREEN_DYNAMIC_LIST("ext-installed", "Installed", installed_count, installed_row,
+    RV_SCREEN_DYNAMIC_LIST("ext-installed", RV_TEXT(installed), installed_count, installed_row,
                            .dynamic.select = installed_select,
                            .dynamic.detail = RV_DETAIL_BESIDE,
-                           .dynamic.empty = "Nothing installed",
+                           .dynamic.empty = RV_TEXT(nothing_installed),
                            .opened = opened),
-    RV_SCREEN_DIALOG("ext-queued", "Extensions", "Request saved", dialog_detail,
-                     one_ok, dialog_ok),
+    RV_SCREEN_DIALOG("ext-queued", RV_TEXT(extensions), RV_TEXT(request_saved), 0,
+                     one_ok, dialog_ok, .dialog.detail_text = queued_detail),
 };
 
 static const struct rv_menu_entry menu_entries[] = {
     /* Directly under Games in Extras, the same place YouTube Music uses; an
      * extension cannot add a row inside the stock Games screen. */
     RV_MENU_ENTRY(RV_MENU_EXTRAS, RV_EXTRAS_GAMES,
-                  RV_ROW_PUSH("Extensions", "extensions"),
-                  .pane = RV_PANE(.caption = "Install, remove, update")),
+                  RV_ROW_PUSH(RV_TEXT(extensions), "extensions"),
+                  .pane = RV_PANE(.caption = RV_TEXT(install_remove_update))),
 };
 
 static const struct rv_descriptor extension = {

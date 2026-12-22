@@ -1,10 +1,11 @@
 id = "reprise-update"
 name = "Update RepriseOS"
 description = "Asks the Iridium menu to install the latest RepriseOS from Wi-Fi."
-version = "0.1.0"
+version = "0.2.0"
 author = "Iridium"
 license = "GPL-3.0-only"
-api = "2.4"
+repository = "https://github.com/ryan-specter/y2linux-vpod"
+api = "2.12"
 category = "system"
 
 [[module]]
