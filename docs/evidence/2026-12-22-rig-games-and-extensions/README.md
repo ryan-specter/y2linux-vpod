@@ -240,3 +240,23 @@ Not verified: gameplay; a unit test of the saturating forms (the S5L8702 host
 test cannot run on this Mac, so no new test case was added); Rockbox on the
 changed runner (the change adds instructions the interpreter refused before,
 so code that never stopped there is not affected); the Y2.
+
+## 06:55Z: PAC-MAN plays on the rig (QADD runner)
+
+The 06:50Z "hibernated" stop was the rig's frame reader, not the runner:
+`tools/frame-capture` exits on a blank frame (frame 97, one colour, floor 8),
+and `rig/game-session.sh` then stops the runner, which logs the hibernate line.
+PAC-MAN draws one black frame between loading and its first screen. The rig
+script now passes `--min-colors 1`.
+
+Same disk and runner (`runner-host.qadd`, `197a5b3b`), driven by wheel and
+Select keys only: the game's NEW USER screen (`pac-r7.png`), name "A" entered
+with the wheel, the title menu (`pac-r11.png`), PLAY GAME > START GAME, then
+play (`pac-r18.png`; `pacman-gameplay-rig.mp4`, kept beside this README but not in git because `.gitignore` excludes video, is the last 260 presented frames
+at 20 fps). Score 70 to 200 on stage 1 with pellets eaten and one life lost.
+In the game's menus one wheel detent moved one row. Log: 0 lines matching
+`FATAL|data abort|cannot interpret`.
+
+Terminal only: rig, Y2 offline. No camera, no paired Classic, and no audio
+check (the rig writes audio to a file). The Y2 runner executes this code
+natively, so this run proves the interpreter path, not the player.
