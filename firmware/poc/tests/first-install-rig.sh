@@ -17,8 +17,10 @@
 #   mac, windows  a blank card: the set-up wizard's request, the restart that
 #                 prepares the card (S02iridium-split), the start that installs
 #                 RepriseOS on it (S90conduit), then the iPod
-#   wiped         the windows card again in a player whose data was erased: no
-#                 set-up, the card is used as it is
+#   wiped, wiped-mac
+#                 the windows (or mac) card again, as RepriseOS left it, in a
+#                 player whose data was erased: the card is used as it is, under
+#                 its own name, with no question asked
 #   erase-mac, erase-windows
 #                 vPod Drive > Erase for Mac (or Windows) on the card as it is
 #                 then, with the player's shared folder open as it always is
@@ -31,7 +33,7 @@ zip=${1:?package zip}
 runner=${2:?runner for this machine}
 work=${3:?work directory}
 shift 3
-[ $# -gt 0 ] || set -- mac windows wiped erase-mac erase-windows no-card
+[ $# -gt 0 ] || set -- mac wiped-mac windows wiped erase-mac erase-windows no-card
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/../../.." && pwd)
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -155,6 +157,10 @@ erase\ *)                                   # format_page() of the Iridium menu
     [ "${request#* }" = mac ] && how=--mac || how=
     y2 "iridium-format-vpod $how --yes" > "$c/format.log" 2>&1 || echo "format: status $?" >> "$c/problems"
 esac
+case $request in stage\ *)                  # the wizard's last step
+    y2 "iridium-vpod name \"Ryan's Y2\"; iridium-profile save" > "$c/name-set" 2>&1 || :
+esac
+y2 "iridium-vpod name --card" > "$c/name" 2>&1 || :
 y2 "podium-drive path" > "$c/path" 2>&1 || :
 y2 "podium-drive fs" > "$c/fs" 2>&1 || :
 y2 "iridium-split card-info" > "$c/card-info" 2>&1 || :
@@ -259,12 +265,16 @@ for case_ in "$@"; do
         checks "$case_"
         boot "$case_" "$card"
         losetup -d "$card";;
-    wiped)
-        [ -s "$work/card-windows.img" ] || fail "wiped needs the windows case first"
-        card=$(losetup -f --show -P "$work/card-windows.img")
-        player wiped "$card" none
-        checks wiped
-        boot wiped "$card"
+    wiped|wiped-mac)
+        img=$work/card-windows.img
+        [ "$case_" = wiped ] || img=$work/card-mac.img
+        [ -s "$img" ] || fail "$case_ needs the card of the mac or windows case first"
+        card=$(losetup -f --show -P "$img")
+        player "$case_" "$card" none
+        checks "$case_"
+        grep -qx "Ryan's Y2" "$work/$case_/name" || fail "$case_: set-up would ask for a name: $(cat "$work/$case_/name")"
+        echo "PASS: $case_: the card keeps its name"
+        boot "$case_" "$card"
         losetup -d "$card";;
     erase-*)
         [ -s "$work/card-windows.img" ] || fail "$case_ needs the windows case first"
