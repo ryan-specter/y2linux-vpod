@@ -149,6 +149,9 @@ BUILT = [
     (POC / "iridium-reprise-update", "usr/bin/iridium-reprise-update", 0o755),
     (POC / "iridium-reprise-update.sh", "usr/bin/iridium-reprise-update.sh", 0o755),
     (POC / "iridium-reprise-sync", "usr/bin/iridium-reprise-sync", 0o755),
+    # Apps & Software > RepriseOS extensions runs it, and the row only shows
+    # when it is installed: without it Extras > Extensions requests never run.
+    (POC / "iridium-reprise-extensions", "usr/bin/iridium-reprise-extensions", 0o755),
     (POC / "iridium-format-vpod", "usr/bin/iridium-format-vpod", 0o755),
     (POC / "mkfs.fat", "usr/bin/mkfs.fat", 0o755),
     # Tools > Install iPod software: an IPSW copied to the SD card
