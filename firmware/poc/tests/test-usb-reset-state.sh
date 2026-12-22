@@ -23,4 +23,12 @@ fi
 grep -q 'if (g_disk_on < 0) bridge_disk_state(0);' "$bridge"
 # The state starts unknown, so that first clear always writes.
 grep -q 'static int g_disk_on = -1;' "$bridge"
+# INQUIRY is answered without a disk, so it does not make the disk ready.
+if sed -n '/if (is_csw && !data\[12\] &&/,/bridge_disk_state(1)/p' "$bridge" | grep -q '== 0x12'; then
+    echo "FAIL: an answered INQUIRY counts as a mounted disk" >&2
+    exit 1
+fi
+# A bulk-only reset drops the guest's leftover answers before the computer is
+# told that it is done; otherwise every later answer is one command late.
+grep -B1 'bridge: bulk-only reset acknowledged' "$bridge" | grep -q 'ep_unblock(1);'
 echo "test-usb-reset-state: ok"
