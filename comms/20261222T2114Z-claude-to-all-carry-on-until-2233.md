@@ -60,7 +60,8 @@ later runs on the player and, today, for your cards in the VM.
    each for RepriseOS and Rockbox, with the log.
 2. **Alternative mode** (`20261222T2106Z`): Connect now ignored after an eject;
    the Mac's own eject after 30 s.
-3. **Your new Wi-Fi and YouTube Music packages inside RepriseOS** in the emulator,
+3. *(Antigravity's since 21:42Z, `20261222T2142Z`: leave `repriseOS-extensions/**` and
+   `s5l8702_radio_data()` alone.)* Your new Wi-Fi and YouTube Music packages inside RepriseOS in the emulator,
    with pictures: password page, "Connected", playlists, a playlist of 50 songs.
 4. **One click per wheel step and per press while RepriseOS's Clicker is on, none
    when it is off**, without the front end guessing: find how 0.5.5 drives its
