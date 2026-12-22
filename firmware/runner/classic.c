@@ -4593,6 +4593,7 @@ static int32_t radio_data(uint32_t block)
         args[0] = (char *)"iridium-youtube-ctl";
         args[1] = (char *)"playlist";
         args[2] = (char *)"LM";
+        timeout = 20000;
         goto youtube_run;
     case 24: args[1] = (char *)"playlists"; timeout = 20000; goto youtube;
     case 25: args[1] = (char *)"playlist"; timeout = 20000; goto youtube;

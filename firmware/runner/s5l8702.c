@@ -8297,7 +8297,7 @@ int32_t s5l8702_radio_data(uint32_t block_addr) {
     case 20: cmd = "auth-begin"; timeout_ms = 20000; goto youtube;
     case 21: cmd = "auth-poll"; timeout_ms = 20000; goto youtube;
     case 22: cmd = "auth-logout"; goto youtube;
-    case 23: cmd = "playlist"; req[0] = 0; argv[2] = (char *)"LM"; goto youtube;
+    case 23: cmd = "playlist"; timeout_ms = 20000; req[0] = 0; argv[2] = (char *)"LM"; goto youtube;
     case 24: cmd = "playlists"; timeout_ms = 20000; goto youtube;
     case 25: cmd = "playlist"; timeout_ms = 20000; goto youtube;
     case 26:
