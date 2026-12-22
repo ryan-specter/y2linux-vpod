@@ -33,7 +33,7 @@ int acc_capture_frame(int16_t frame[2])
 }
 
 #define CLICK 110u                       /* the tick's length in frames */
-#define CLICK_PEAK 2621                  /* 8% of 32767 */
+#define CLICK_PEAK 8                     /* dev_i2s.c CLICK_SPEAKER_PEAK: -72 dBFS */
 
 static int16_t file_frames[8192][2];
 static unsigned file_n;
@@ -135,9 +135,10 @@ int main(void)
     assert(peak_between(at, at + 64) >= 96 && peak_between(at, at + 64) <= 104);
     assert(peak_between(at + 64, at + 64 + CLICK) == 100 + CLICK_PEAK);
 
-    /* The firmware's own clicker preference gates the output. Off is silent
-     * on every route; Speaker, Headphones and Both all click, because the Y2
-     * routes its speaker and headphones through the same path. */
+    /* The firmware's own clicker preference gates the output, per
+     * transducer as on the iPod (dev_i2s.c click_gain_now): Off is silent on
+     * every route, Headphones is silent on the speaker and clicks on
+     * headphones, Speaker is silent on headphones, Both clicks on either. */
     at = file_n;
     i2s_set_volume(0, 0);
     i2s_set_route('s');
@@ -151,17 +152,21 @@ int main(void)
     usleep(60000);
     i2s_click_host();
     read_frames(path);
-    assert(file_n == at + CLICK);
+    assert(file_n == at);               /* headphone-only: silent on the speaker */
+
+    i2s_set_route('h');
+    usleep(60000);
+    i2s_click_host();
+    read_frames(path);
+    assert(file_n == at + CLICK);       /* and heard on headphones */
     assert(peak_between(at, at + CLICK) == CLICK_PEAK);
 
     at = file_n;
-    i2s_set_route('h');
     i2s_set_clicker_route(CLICKER_SPEAKER);
     usleep(60000);
     i2s_click_host();
     read_frames(path);
-    assert(file_n == at + CLICK);       /* Speaker-only clicks on the Y2 path */
-    assert(peak_between(at, at + CLICK) == CLICK_PEAK);
+    assert(file_n == at);               /* speaker-only: silent on headphones */
 
     at = file_n;
     i2s_set_clicker_route(CLICKER_BOTH);

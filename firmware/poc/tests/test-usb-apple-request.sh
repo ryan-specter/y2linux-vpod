@@ -12,7 +12,9 @@ grep -q 'sub == 0x92' "$bridge"
 grep -q 'g_apple_upload && !g_apple_restore' "$bridge"
 grep -q 'if (!apple_local)' "$bridge"
 grep -q 'op == 0x04' "$bridge"
-grep -q 'host_lba == 0' "$bridge"
+# A WRITE to LBA 0 is the data volume's boot sector, written by every mount
+# and format, so it must never be taken for a restore request again.
+! grep -q 'host_lba == 0' "$bridge"
 grep -q 'unlink(APPLE_RESTORE_REQUEST)' "$bridge"
 grep -q 'usb_rc = usb_request_install' "$conduit"
 grep -q 'USB_RESTORE_REQ "/run/podium/usb-restore-request"' "$conduit"

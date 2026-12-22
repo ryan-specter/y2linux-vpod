@@ -46,6 +46,12 @@ int pv_patch_scan(uint32_t *image, size_t words) { (void)image; (void)words; ret
  * whole-function hooks to a Classic body. pv_active() is 0 here, so the call
  * is never reached; the stub exists so the link does not depend on that. */
 int hle_patch(uint32_t *image, size_t words) { (void)image; (void)words; return 0; }
+/* The loader applies body patches through machine.c; this host build has no
+ * patch directory (test-patches.sh covers the patch code). */
+void image_patches_apply_path(uint32_t *image, size_t bytes, const char *path)
+{
+    (void)image; (void)bytes; (void)path;
+}
 uint64_t cpu_guest_time_us(void) { return g_test_us; }
 void cpu_clock_poll(void) {}
 void mach_backlight(int level) { (void)level; }
@@ -264,7 +270,7 @@ int main(int argc, char **argv) {
     assert((buf[8] | buf[9] << 8) == 0x05ac);   /* the guest's vendor id */
     assert((buf[10] | buf[11] << 8) == 0x1261); /* the guest's Classic product id */
     assert(buf[14] == 1 && buf[15] == 2 && buf[16] == 3);
-    assert(buf[17] == 1);
+    assert(buf[17] == 2);                       /* storage, and Audio/HID like the real Classic */
 
     assert(dwc2_host_control(0x00, 5, 5, 0, 0, NULL, 0, NULL, 0) == 0);
 
