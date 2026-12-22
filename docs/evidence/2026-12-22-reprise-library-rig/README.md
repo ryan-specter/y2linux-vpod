@@ -1,4 +1,4 @@
-# RepriseOS on the USB rig: the library loads and plays once its volume is marked (2026-12-22)
+# RepriseOS on the USB rig: the library loads and plays once the OS can mount its volume (2026-12-22)
 
 Rig only (Colima VM, cable out). Terminal, panel frames and the guest's own
 PCM only: the Y2 has been off the network since before 00:35Z, so nothing here
@@ -32,6 +32,34 @@ decodes MP3 jobs only (handoff log 2026-12-12), unchanged here. So RepriseOS
 playback works on runner 4573629, the second firmware the audio fix needed
 (Rockbox: `docs/evidence/2026-12-22-rockbox-audio/`).
 
+## Run 8: the player's layout, then a USB session
+
+Run 7's disk put a bare marked volume straight after the firmware. That
+mounts, but it is the layout that restarted the guest after a USB session
+whose host wrote the volume's boot sector
+(`docs/evidence/2026-12-21-usb-restart-layout/`), and it is not what the
+player serves. The builder now writes the player's layout
+(`podium-drive classic-view`): the firmware partition, then one block with a
+one-entry table (FAT32, start 1), then the volume, block 23437.
+
+`rig/table-layout-check.sh` ran both halves on one disk (md5 `0a8d7af4…`),
+same runner (`f0a20e06…`):
+
+- **Library and playback:** 305 data-volume reads and 159 writes, 0 faults;
+  Songs lists the three songs and Select plays `Arpeggio Run`, `1 of 3`
+  (`run8-table-layout.png`). PCM (`pcm-match.py`): 205-238 s is `Arpeggio Run`, 0.45 LSB, gain 0.5000,
+  329 blocks (4.8-37.7 s of the track); 249-290 s is `Test Tone Waltz`,
+  0.60 LSB, gain 0.5000, 322 blocks (11.7-44.9 s). Host tests on this layout:
+  `tools/test-classic-disk` (19 of 19 extensions) and
+  `firmware/poc/tests/test-classic-usb.sh` (presented table at block 23436,
+  volume at 23437, enumeration PASS).
+- **Passthrough cycle on the disk the guest had just used**
+  (`run8-usb-cycle.txt`): attach after 19 s, the host sees the table
+  (`sda1` start 1, 131072 blocks, W95 FAT32), mounts, writes a file, unmounts,
+  rewrites the volume's boot sector unchanged, ejects; cable out 8 s and in;
+  attach after 4 s, mount, the file reads back, eject. `software reset`,
+  `guest requested reboot`, `data abort` and `FATAL`: 0; `runner exit 0`.
+
 ## Why runs 1-6 showed No Music
 
 | run | disk | screen | data-volume reads / writes |
@@ -55,9 +83,11 @@ playback works on runner 4573629, the second firmware the audio fix needed
    mounted; every disk from the builder did not. The stock path was not
    affected: the copied stock volume already carries the mark. Layout
    experiments (`rig/boot-trace.sh`, 60 s boots): only a probed block with a
-   table or the mark mounts; the player's own layout without either, a
-   firmware partition ending at the volume, and gaps of 1, 2 or 7 blocks all
-   read once and stop.
+   table or the mark mounts; the card's raw partition order (volume entry
+   first) without either, a firmware partition ending at the volume, and
+   gaps of 1, 2 or 7 blocks all read once and stop. The builder first fixed
+   this with the mark (commit cc9ef1c, run 7), then moved to the table
+   layout the player uses (run 8).
 2. **Freebuff's 256 MiB volume is not valid FAT32**: 65,376 clusters at
    4096-byte sectors, under 65,525. After run 1, `fsck.fat -n` counted 2,500
    files where there had been 30. The builder's fresh volume is 512 MiB
@@ -71,9 +101,11 @@ playback works on runner 4573629, the second firmware the audio fix needed
 The earlier note in this file blamed the rig's machine or boot for runs 4-5.
 That was wrong; the boot traces above replace it.
 
-**Also affected:** the R0.24 USB image `exp-nodev.img` is a builder disk with
-no mark, so in those RepriseOS passes the guest never mounted its own volume
-(no extensions, no library), whatever the host saw over USB.
+**Not affected:** the R0.24 USB passes. `exp-nodev.img` has no mark, but the
+R0.24 recipe runs `gap-mbr.py` on it first, which ends the firmware partition
+one block early and writes a one-entry partition table into that block, the
+other form the probe accepts (the same layout as Freebuff's image). A plain
+`exp-nodev.img` would not mount; none of the R0.24 runs used it plain.
 
 Also seen, not changed (the wheel code needs the owner): six `e` detents after
 entering Music moved four rows at 0.8 s spacing, five at 1.5 s, and exactly

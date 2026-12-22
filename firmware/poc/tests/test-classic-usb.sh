@@ -44,21 +44,29 @@ echo "test-classic-usb: building the firmware disk"
 python3 "$root/tools/make-firmware-disk.py" "$tmp/disk.img" --minimal-data \
     --rvx "$ext" >"$tmp/disk.log" 2>&1 ||
     { cat "$tmp/disk.log"; echo "FAIL: the firmware disk did not build"; exit 1; }
-# The OS mounts the data volume only when the block after the firmware
-# partition carries "FAT" at 0x34 (or a partition table); a fresh mkfs.fat
-# volume has neither, and the guest then loads no library and no extensions.
+# The OS opens its data volume at the block after the firmware partition and
+# mounts it only when that block has 0xAA55 and a partition table (or "FAT" at
+# 0x34). The disk carries the player's layout: a one-entry table there, the
+# volume at its block 1, so the guest loads its library and extensions and a
+# host writing the presented boot sector does not restart it.
 python3 - "$tmp/disk.img" <<'EOF' || exit 1
 import struct, sys
 d = open(sys.argv[1], 'rb').read(512)
 fw_start, fw_blocks = struct.unpack_from('<II', d, 446 + 8)
-data_start = struct.unpack_from('<I', d, 462 + 8)[0]
+data_start, data_blocks = struct.unpack_from('<II', d, 462 + 8)
+probe_block = fw_start + fw_blocks
 with open(sys.argv[1], 'rb') as f:
-    f.seek((fw_start + fw_blocks) * 4096)
+    f.seek(probe_block * 4096)
     probe = f.read(512)
-if data_start != fw_start + fw_blocks or probe[0x34:0x37] != b'FAT' or probe[510:512] != b'\x55\xaa':
-    sys.exit('FAIL: the volume after the firmware partition lacks the OS mark '
-             f'(data block {data_start}, firmware ends {fw_start + fw_blocks}, 0x34 {probe[0x34:0x37]!r})')
-print('test-classic-usb: the data volume carries the OS mark at 0x34')
+    f.seek(data_start * 4096)
+    boot = f.read(512)
+entry = struct.unpack_from('<II', probe, 446 + 8)
+if probe[510:512] != b'\x55\xaa' or probe[446 + 4] != 0x0B or entry != (1, data_blocks) \
+        or data_start != probe_block + 1 or boot[0x52:0x5A] != b'FAT32   ':
+    sys.exit('FAIL: the block after the firmware partition is not the presented '
+             f'table (block {probe_block}, entry type {probe[450]:#x} {entry}, '
+             f'volume block {data_start})')
+print(f'test-classic-usb: presented table at block {probe_block}, volume at {data_start}')
 EOF
 
 echo "test-classic-usb: booting with a host on the cable"

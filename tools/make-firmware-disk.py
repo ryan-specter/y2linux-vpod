@@ -75,12 +75,16 @@ Layout written (byte offsets are exact; ATA LBA = block x 8):
                    the FAT32 data volume (type 0x0B); signature 0xAA55
     block 63       Firmware-38.9.0.5 verbatim, so its own `]ih[` at image
                    offset 0x100 lands at offset 0x100 of this block
-    after it       the FAT32 data volume, copied from classic-disk.img at ATA
-                   LBA 187048, on a block boundary so its MBR entry can name it;
-                   it starts at the block right after the firmware partition,
-                   because that block is where the OS opens it, and a fresh
-                   volume (--minimal-data) carries "FAT" at 0x34, the mark the
-                   OS's probe of that block accepts
+    after it       one block holding a partition table whose one FAT32 entry
+                   starts at its block 1. The OS opens its data volume at the
+                   block after the firmware partition, probes it like a disk
+                   (0xAA55 plus a table at 0x1BE, or "FAT" at 0x34), and its
+                   USB presents the disk from that block on. This is the
+                   player's layout (podium-drive classic-view); a bare volume
+                   there restarted the guest after a host wrote its boot sector
+    then           the FAT32 data volume, copied from classic-disk.img at ATA
+                   LBA 187048 (or, with --minimal-data, a fresh volume that
+                   also carries "FAT" at 0x34, as the player's volumes do)
 
 Usage: python3 tools/make-firmware-disk.py OUT.img [--rvx DIR] [--games DIR]
                                          [--minimal-data]
@@ -360,7 +364,13 @@ def main(out_path, rvx_dir=None, games_dir=None, minimal_data=False):
         raise SystemExit("the firmware partition must not start at block 0")
 
     fw_blocks = (len(firmware) + BLOCK - 1) // BLOCK
-    data_block = FW_BLOCK + fw_blocks
+    # The block after the firmware partition is where the OS opens its data
+    # volume and the first block its USB presents to a computer, so it holds a
+    # one-entry partition table, as on the player (podium-drive classic-view):
+    # a bare volume there restarted the guest after every USB session whose
+    # host wrote the boot sector (docs/evidence/2026-12-21-usb-restart-layout).
+    table_block = FW_BLOCK + fw_blocks
+    data_block = table_block + 1
     data_sec = MINIMAL_DATA_SEC if minimal_data else DATA_SEC
     total_sectors = (data_block + data_sec // PER_BLOCK) * PER_BLOCK
     out = bytearray(total_sectors * SEC)
@@ -388,6 +398,13 @@ def main(out_path, rvx_dir=None, games_dir=None, minimal_data=False):
     mbr[510:512] = b"\x55\xaa"
     out[0:SEC] = mbr
 
+    # The presented disk's own table: the volume at its block 1, in the
+    # 4096-byte blocks the guest presents.
+    table = bytearray(SEC)
+    table[446:462] = mbr_entry(False, MBR_TYPE_FAT32_LBA, 1, data_sec // PER_BLOCK)
+    table[510:512] = b"\x55\xaa"
+    out[table_block * BLOCK:table_block * BLOCK + SEC] = table
+
     with open(out_path, "wb") as handle:
         handle.write(bytes(out))
 
@@ -408,6 +425,8 @@ def main(out_path, rvx_dir=None, games_dir=None, minimal_data=False):
         f"  image directory     block {directory_block} (ATA LBA "
         f"{directory_block * PER_BLOCK}); header 0x104 = "
         f"0x{directory_offset:x}, image offset 0x{directory_offset + BLOCK:x}\n"
+        f"  presented table     block {table_block} (ATA LBA "
+        f"{table_block * PER_BLOCK}), volume at its block 1\n"
         f"  data volume         block {data_block} (ATA LBA "
         f"{data_block * PER_BLOCK}), {data_sec // PER_BLOCK} blocks"
         + (f"\n  extensions          {written} .rvx in /Reprise/Extensions" if rvx_dir else "")
