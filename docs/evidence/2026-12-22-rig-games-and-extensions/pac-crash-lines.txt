@@ -1,0 +1,8 @@
+pac-crash-run.log:3:s5l8702: page 0 IRAM mapped natively (96 MB DRAM)
+pac-crash-run.log:173:s5l8702: guest section 0x18000000 -> DRAM 0x0df00000 (native)
+pac-crash-run.log:174:cpu: cannot interpret 00000000 at pc 18049384 (no model)
+pac-crash-run.log:175:runner exit 1
+pac-crash-64.log:3:s5l8702: page 0 IRAM mapped natively (64 MB DRAM)
+pac-crash-64.log:218:s5l8702: guest section 0x18000000 -> DRAM 0x0bf00000 (native)
+pac-crash-64.log:222:cpu: cannot interpret 00000000 at pc 18049384 (no model)
+pac-crash-64.log:223:runner exit 1

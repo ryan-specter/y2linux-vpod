@@ -191,3 +191,31 @@ staged at `/data/podium/guest/classic/reprise.bin`, as the CI default does with
 the tracked body, still loads no extension after the copy; the scripts say so
 in a `shortcut:` comment. For the same reason `tools/make-firmware-disk.py`
 is left unchanged: its disks pair with the bare tracked body.
+
+## 06:35Z: PAC-MAN launch stops the rig's runner (rig only, cause open)
+
+On the fixed disk (0.5.5 body, seed set, body installed by
+`iridium-reprise-sync`), Extras > Games > PAC-MAN > Select shows the game's
+Loading screen (`pac-launch-loading.png`), then the runner exits
+(`pac-crash-lines.txt`, quoted from the two run logs):
+
+    s5l8702: guest section 0x18000000 -> DRAM 0x0df00000 (native)   (96 MB)
+    cpu: cannot interpret 00000000 at pc 18049384 (no model)
+    runner exit 1
+
+The same at 64 MB (`RAM=64`, section at `0x0bf00000`), so the memory size is
+not the cause. Between the section mapping and the exit the guest ran about
+57 M instructions with 46 disk interrupts, which looks like the game loading.
+Both PAC-MAN executables (`Pacman_1_1_3215613.bin` 706,744 B and
+`pacman_7422761.bin` 909,024 B) begin with the `eapp` header and hold
+non-zero words at file offset `0x49384` (the larger one has ARM code there),
+so the window should not be empty at `0x18049384`.
+
+The rig is not the player: the Colima VM is aarch64 and the runner is a
+32-bit ARM build under qemu-arm user emulation, while the window is a second
+host mapping of guest DRAM (`MAP_FIXED_NOREPLACE` at the guest address) that
+the translator executes natively (`s5l8702.c` `mmu_section_ptr`). The Y2
+played PAC-MAN to score 30 on 12-18 with a native runner. So this is not a
+product claim yet. Next measurement: the same launch with `NOJIT=1` on the rig
+(no native execution of the window), and the same launch on the Y2 with the
+current runner when it is back.

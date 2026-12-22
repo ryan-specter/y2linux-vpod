@@ -14,7 +14,7 @@ rm -rf $rig/gs-frames $rig/gs-keys.fifo $rig/gs.pcm $rig/tmp/frames.fifo
 mkdir -p $rig/gs-frames $rig/tmp; mkfifo $rig/gs-keys.fifo; chmod 666 $rig/gs-keys.fifo
 sleep $(( $2 + 30 )) > $rig/gs-keys.fifo & holder=$!
 sh $x/run-head.sh ${BODY:-$src/firmware/guest/classic-2.0.5/reprise.bin} $2 \
-    IMAGE_PATCHES=$x/patch10.patch PODIUM_USB_CABLE=0 PODIUM_GUID=000A2700137F2820 VPOD_CLASSIC_RAM_MB=96 AUDIO_OUT=$rig/gs.pcm < $rig/gs-keys.fifo &
+    IMAGE_PATCHES=$x/patch10.patch PODIUM_USB_CABLE=0 PODIUM_GUID=000A2700137F2820 VPOD_CLASSIC_RAM_MB=${RAM:-96} AUDIO_OUT=$rig/gs.pcm < $rig/gs-keys.fifo &
 for i in $(seq 1 50); do [ -p $rig/tmp/frames.fifo ] && break; sleep 0.2; done
 python3 $src/tools/frame-capture read $rig/tmp/frames.fifo --frames 20000 --timeout $(( $2 - 5 )) \
     --out $rig/gs-frames --json $rig/gs-frames.json > $rig/gs-capture.txt 2>&1
