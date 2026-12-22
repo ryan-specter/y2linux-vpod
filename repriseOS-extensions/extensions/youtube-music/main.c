@@ -62,13 +62,15 @@ static const char *main_row(const struct rv_context *ctx, uint32_t index,
         *detail = model.signed_in ? model.who : "Sign in";
         return "Account";
     case 1:
-        *detail = "Liked Music";
+        /* Liked Music is the account's own list, so it needs a sign-in, as
+         * Playlists does; a detail that repeats the label says nothing. */
+        *detail = model.signed_in ? NULL : "Sign in first";
         return "Liked Music";
     case 2:
         *detail = model.signed_in ? NULL : "Sign in first";
         return "Playlists";
     case 3:
-        *detail = "Search";
+        *detail = NULL;
         return "Search";
     default:
         *detail = NULL;
