@@ -89,19 +89,19 @@ install_body || exit 1
 D="$MNT/Reprise/Data/Extensions/extension-manager"
 write_manager_list() {
     [ -e "$R/extension-manager.rvx" ] || return 0
-    mkdir -p "$D" || return 0
-    : > "$D/installed.txt.new" || return 0
+    # Built off the card, so an unchanged list costs the volume no write.
+    list=$(mktemp /tmp/reprise-list.XXXXXX) || return 0
     for f in "$R"/*.rvx; do
-        [ -e "$f" ] && printf 'ext:%s\n' "$(basename "$f")" >> "$D/installed.txt.new"
+        [ -e "$f" ] && printf 'ext:%s\n' "$(basename "$f")" >> "$list"
     done
     for g in "$MNT/Reprise/Games"/*; do
-        [ -d "$g" ] && printf 'game:%s\n' "$(basename "$g")" >> "$D/installed.txt.new"
+        [ -d "$g" ] && printf 'game:%s\n' "$(basename "$g")" >> "$list"
     done
-    if cmp -s "$D/installed.txt.new" "$D/installed.txt"; then
-        rm -f "$D/installed.txt.new"
-    else
+    if ! cmp -s "$list" "$D/installed.txt" && mkdir -p "$D" &&
+        cp "$list" "$D/installed.txt.new"; then
         mv "$D/installed.txt.new" "$D/installed.txt"
     fi
+    rm -f "$list" "$D/installed.txt.new"
 }
 
 if [ "$need" -eq 0 ]; then

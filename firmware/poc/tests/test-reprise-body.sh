@@ -73,6 +73,10 @@ mkdir -p "$t/vol/Reprise/Games/doom"
 sh "$here/iridium-reprise-sync" ensure >/dev/null 2>&1
 check "a new game reaches the list on the next run" 'grep -qx "game:doom" "$list"'
 check "no temporary list is left behind" '[ ! -e "$list.new" ]'
+touch -t 202001010000 "$list" "${list%/*}"
+sh "$here/iridium-reprise-sync" ensure >/dev/null 2>&1
+check "an unchanged list writes nothing to the volume" \
+    '[ -z "$(find "$list" "${list%/*}" -newer "$t/body")" ]'
 rm -rf "$t/vol/Reprise/Data"
 sh "$here/iridium-reprise-sync" apply >/dev/null 2>&1; rc=$?
 check "a full install writes the list and the answer" \
