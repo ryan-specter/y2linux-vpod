@@ -65,8 +65,11 @@ the desktop see the iPod drive's music through Linux.
 
 ## SSH, MacBook / Finder USB Bridge Debugging, and Testing
 
-SSH is off in a fresh install. Turn it on in Settings > SSH, or delete the
-file `ssh_no` from the SD card over MTP (or from the iPod drive in disk mode).
+SSH is off in a fresh install and logs in with a username and password (no
+key needed; Settings > SSH login shows them). Settings > Wi-Fi SSH and USB SSH
+turn each one on or off, and the Quick Menu's Advanced > Development page has
+the same two rows while an iPod system runs. Deleting the file `ssh_no` from the
+SD card over MTP (or from the iPod drive in disk mode) also turns both on.
 Wi-Fi SSH works while an iPod system has the USB port — including when the
 vPod's own USB stack presents the iPod to the computer (retailOS or a Rockbox
 fork): the Wi-Fi listener is separate, so only USB SSH goes away. With SSH

@@ -71,16 +71,13 @@
 #define PKG_INSTALLED_MAX 2048
 #define IRIDIUM_STATE "/data/iridium"               /* Iridium's settings */
 #define BACKLIGHT_PATH "/sys/class/backlight/y2-backlight/brightness"
-/* SSH off on both paths (podium-flags reads both). The menu writes the copy
- * on the SD card, which MTP shows: deleting it from a computer turns SSH on
- * again without the player's buttons. The /data copy is the release
- * default and is removed when SSH is turned on here. */
-#define SSH_OFF_FLAG "/media/sd/ssh_no"
-#define SSH_OFF_FLAG_DATA "/data/podium/flags/manual/ssh_no"
-static int ssh_is_off(void)
-{
-    return access(SSH_OFF_FLAG, F_OK) == 0 || access(SSH_OFF_FLAG_DATA, F_OK) == 0;
-}
+/* The Wi-Fi and USB SSH switches. podium-flags owns the flag files and the
+ * rules between them (ssh_no, ssh_wifi_no, ssh_usb_no and the ssh_on recovery
+ * file), and the Quick Menu changes them through the same commands, so the two
+ * menus cannot disagree. The flags watcher applies a change within two
+ * seconds. Defined beside the toggles, after run_capture(). */
+#define FLAGS_TOOL "/usr/bin/podium-flags"
+static void ssh_switches(int *wifi, int *usb);
 
 /* Wi-Fi SSH while a vPod guest owns the USB port. A guest session has no USB
  * SSH (the guest's own USB stack is on that port), so this is the route a
@@ -1159,7 +1156,7 @@ enum tool_id { TOOL_WIFI, TOOL_BLUETOOTH, TOOL_WIRELESS, TOOL_QUICK, TOOL_USB, T
                TOOL_UPDATE, TOOL_REPRISE_UPDATE,
                TOOL_REPRISE_EXTENSIONS, TOOL_REPRISE_GAMES, TOOL_GAMES,
                TOOL_THEME, TOOL_TIMEZONE, TOOL_CLICK, TOOL_SSH_TOGGLE,
-               TOOL_WIFI_GUEST, TOOL_KEEP_AWAKE,
+               TOOL_SSH_USB, TOOL_WIFI_GUEST, TOOL_KEEP_AWAKE,
                TOOL_VNC, TOOL_VNC_MODE, TOOL_VNC_SHOW, TOOL_DESKTOP_PASSWORD,
                TOOL_RB_USB, TOOL_REPAIR, TOOL_ABOUT, TOOL_IPSW, TOOL_STORAGE, TOOL_LIBRARY,
                TOOL_FIREFOX, TOOL_PKG_BROWSE, TOOL_PKG_SEARCH, TOOL_PKG_INSTALLED,
@@ -1604,7 +1601,10 @@ static void menu_build(struct menu *m, int id, int mac)
         menu_add(m, "Extra Classic RAM", file_flag_on(IRIDIUM_STATE "/extra-ram", 1) ? "On" : "Off",
                  ROW_TOOL, TOOL_RAM);
         if (xp_remote) {
-            menu_add(m, "SSH", ssh_is_off() ? "Off" : "On", ROW_TOOL, TOOL_SSH_TOGGLE);
+            int ssh_wifi, ssh_usb;
+            ssh_switches(&ssh_wifi, &ssh_usb);
+            menu_add(m, "Wi-Fi SSH", ssh_wifi ? "On" : "Off", ROW_TOOL, TOOL_SSH_TOGGLE);
+            menu_add(m, "USB SSH", ssh_usb ? "On" : "Off", ROW_TOOL, TOOL_SSH_USB);
             menu_add(m, "Wi-Fi SSH in iPod", wifi_guest_on() ? "On" : "Off", ROW_TOOL, TOOL_WIFI_GUEST);
             menu_add(m, "SSH login", "Show", ROW_TOOL, TOOL_SSH_SHOW);
             menu_add(m, "New SSH password", NULL, ROW_TOOL, TOOL_SSH_NEW);
@@ -1654,8 +1654,8 @@ static const struct help_line HELP[] = {
     { "Hold Center: right click, keyboard.", HELP_DESKTOP },
     { "#Settings", HELP_ALWAYS },
     { "Time zone, click, and other settings.", HELP_ALWAYS },
-    { "SSH. A file named ssh_no on", HELP_REMOTE },
-    { "the SD card also turns SSH off.", HELP_REMOTE },
+    { "Wi-Fi SSH and USB SSH turn on and", HELP_REMOTE },
+    { "off here or in the Quick Menu.", HELP_REMOTE },
     { "VNC is under Settings when installed.", HELP_DESKTOP | HELP_REMOTE },
     { "#Quick Menu", HELP_ALWAYS },
     { "Press Menu and Select together inside a", HELP_ALWAYS },
@@ -3839,23 +3839,48 @@ static void repair_page(struct panel *p, struct inputs *in)
     page_wait(in);
 }
 
-/* Settings > SSH. Turning it on removes both flags. Turning it off asks
- * first, says how to undo it, and writes the flag on the SD card. */
-static void ssh_toggle(struct panel *p, struct inputs *in)
+/* Read the two switches from `podium-flags switches` ("wifi=on", "usb=off").
+ * A missing or failing tool reads as both off, which is what the player does
+ * without it. */
+static void ssh_switches(int *wifi, int *usb)
 {
-    if (ssh_is_off()) {
-        flag_set(SSH_OFF_FLAG, 0);
-        flag_set(SSH_OFF_FLAG_DATA, 0);
-        logline("conduit: SSH on");
+    char out[96];
+    *wifi = *usb = 0;
+    if (run_capture(FLAGS_TOOL " switches 2>/dev/null", out, sizeof out) != 0)
         return;
+    *wifi = strstr(out, "wifi=on") != NULL;
+    *usb = strstr(out, "usb=on") != NULL;
+}
+
+/* Settings > Wi-Fi SSH and Settings > USB SSH: flip one interface, leave the
+ * other as it was, and say what changed. Logins take the password shown in
+ * Settings > SSH login; no key is needed. */
+static void ssh_switch_toggle(struct panel *p, struct inputs *in, int usb_row)
+{
+    int wifi, usb;
+    ssh_switches(&wifi, &usb);
+    int on = !(usb_row ? usb : wifi);
+    char cmd[96], out[256];
+    snprintf(cmd, sizeof cmd, FLAGS_TOOL " set %s %s 2>&1", usb_row ? "usb" : "wifi",
+             on ? "on" : "off");
+    int rc = run_capture(cmd, out, sizeof out);
+    logline("conduit: %s SSH %s (rc %d)", usb_row ? "USB" : "Wi-Fi", on ? "on" : "off", rc);
+    if (rc != 0) {
+        message_render(p, "SSH", out[0] ? last_line(out)
+                                         : "SSH could not be changed. Menu: back.");
+    } else if (usb_row) {
+        message_render(p, on ? "USB SSH: on" : "USB SSH: off",
+                       on ? "Connect the USB cable and log in at 10.42.0.1 while Iridium is on "
+                            "screen. While the iPod runs, its USB port belongs to the iPod. "
+                            "SSH login shows the user and password. Menu: back."
+                          : "The player no longer accepts SSH over USB. Menu: back.");
+    } else {
+        message_render(p, on ? "Wi-Fi SSH: on" : "Wi-Fi SSH: off",
+                       on ? "Log in at the player's Wi-Fi address. SSH login shows the "
+                            "address, user and password. Menu: back."
+                          : "The player no longer accepts SSH over Wi-Fi. Menu: back.");
     }
-    message_render(p, "Turn SSH off?",
-                   "Center turns SSH off on Wi-Fi and USB. To turn it on again, use this "
-                   "row, or delete the file ssh_no from the SD card over USB. Menu keeps it on.");
-    if (page_wait(in) != KEY_ENTER)
-        return;
-    flag_set(SSH_OFF_FLAG, 1);
-    logline("conduit: SSH off (%s)", SSH_OFF_FLAG);
+    page_wait(in);
 }
 
 /* Settings > Wi-Fi SSH in guest. Off by default. Turning it on keeps the Wi-Fi
@@ -5576,8 +5601,8 @@ static int selector(struct panel *p, struct inputs *in, int allow_timeout, int o
                     timezone_page(p, in);
                 else if (r->arg == TOOL_CLICK)
                     write_setting(CLICK_SETTING, click_enabled() ? "off\n" : "haptic\n");
-                else if (r->arg == TOOL_SSH_TOGGLE)
-                    ssh_toggle(p, in);
+                else if (r->arg == TOOL_SSH_TOGGLE || r->arg == TOOL_SSH_USB)
+                    ssh_switch_toggle(p, in, r->arg == TOOL_SSH_USB);
                 else if (r->arg == TOOL_WIFI_GUEST)
                     wifi_guest_toggle(p, in);
                 else if (r->arg == TOOL_KEEP_AWAKE)

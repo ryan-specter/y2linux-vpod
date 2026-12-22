@@ -16,8 +16,9 @@ and nothing else. The package builder decides which:
 The `iridium` build carries only the iPod Classic firmwares (Video OS and
 Video Rockbox inputs are ignored). The `vpod-*` release spins carry one
 firmware each and stage no desktop, no Firefox and no package keeper, so the
-whole player is left to the target firmware; SSH ships off and is turned on
-from Settings > SSH.
+whole player is left to the target firmware; SSH ships off, logs in with a
+username and password, and every build has the Wi-Fi SSH and USB SSH switches
+in Settings and in the Quick Menu.
 
 The point of the narrower ones is a firmware package that behaves like a
 dedicated device: someone porting an iPod firmware gets a Y2 image that starts

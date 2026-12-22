@@ -1568,10 +1568,13 @@ def main() -> int:
                               "**Wi-Fi SSH in iPod** toggles it.")
         ssh_paragraph += " Remove the `ssh_on` flag or add `ssh_no` to turn SSH off."
     else:
-        ssh_paragraph = ("SSH is off by default. In the Iridium menu, open Settings > SSH to "
-                         "turn it on; Settings > SSH login shows the address, user and password, "
-                         "and New SSH password rotates it. Removing the `ssh_no` flag from the "
-                         "card or `/data/podium/flags/manual` also enables SSH.")
+        ssh_paragraph = ("SSH is off by default and logs in with a username and password; no "
+                         "key is needed. Settings > **Wi-Fi SSH** and **USB SSH** in the Iridium "
+                         "menu turn each one on or off, and so do the same rows in the Quick Menu "
+                         "(Advanced > Development), which works while the iPod runs. Settings > "
+                         "SSH login shows the address, user and password, and New SSH password "
+                         "rotates it. Removing the `ssh_no` flag from the card or "
+                         "`/data/podium/flags/manual` also enables both.")
         if wifi_ssh_guest:
             ssh_paragraph += (" The in-guest Wi-Fi SSH switch is pre-staged; it takes effect once the "
                               "owner enables SSH (removing `ssh_no`), and Settings > "

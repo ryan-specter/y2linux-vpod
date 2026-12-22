@@ -1734,6 +1734,27 @@ static void ssh_details(int rotate)
     message(rotate ? "New SSH password" : "SSH login", text, 8000);
 }
 
+/* The Wi-Fi and USB SSH switches live in podium-flags, which the Iridium
+ * Settings page uses too, so both menus show and change the same state. */
+#define FLAGS_TOOL "/usr/bin/podium-flags"
+
+/* Run `podium-flags ARGS`; out (may be NULL) receives its output. Returns the
+ * exit status, -1 when the tool did not run. */
+static int flags_run(const char *args, char *out, size_t size)
+{
+    char cmd[128], buf[256];
+    snprintf(cmd, sizeof cmd, FLAGS_TOOL " %s 2>&1", args);
+    FILE *tool = popen(cmd, "r");
+    if (!tool)
+        return -1;
+    size_t n = fread(buf, 1, sizeof buf - 1, tool);
+    buf[n] = 0;
+    int st = pclose(tool);
+    if (out && size)
+        snprintf(out, size, "%s", buf);
+    return st != -1 && WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
 /* Rare and destructive actions: wiring USB as an iPod, the port's other
  * roles, and stopping, restarting or powering off the player itself. Kept off
  * the top page so one wrong step there cannot cut the owner off from Iridium. */
@@ -1777,14 +1798,26 @@ static void development_page(void)
 {
     int sel = 0;
     int ssh_ok = ssh_menu_available();
+    int flags_ok = access(FLAGS_TOOL, X_OK) == 0;
     for (;;) {
         char acc[256] = "";
         ctl(acc, sizeof(acc), NULL, "acc-state", NULL, NULL);
         int bt = strcmp(ctl_field(acc, "mic_source", "internal"), "bluetooth") == 0;
         struct item it[8];
-        int n = 0;
+        int n = 0, wifi = 0, usb = 0;
         add(it, &n, 1, 'm', bt ? "Bluetooth" : "Internal", "Microphone source");
         add(it, &n, 1, 'u', "Port, roles, model", "USB details");
+        if (flags_ok) {
+            char sw[96] = "";
+            if (flags_run("switches", sw, sizeof sw) == 0) {
+                /* The iPod is running while this menu shows, so Wi-Fi SSH is
+                 * reachable now only with the keep-during-firmware switch. */
+                wifi = strstr(sw, "wifi=on") && strstr(sw, "wifi_guest=on");
+                usb = strstr(sw, "usb=on") != NULL;
+            }
+            add(it, &n, 1, 'w', wifi ? "On" : "Off", "Wi-Fi SSH");
+            add(it, &n, 1, 's', usb ? "On" : "Off", "USB SSH");
+        }
         if (ssh_ok) {
             add(it, &n, 1, 'h', "User, password, address", "SSH login");
             add(it, &n, 1, 'p', "Make a new password", "New SSH password");
@@ -1797,6 +1830,22 @@ static void development_page(void)
             mic_source_page();
         } else if (it[k].tag == 'u') {
             usb_details_page();
+        } else if (it[k].tag == 'w') {
+            int ok = wifi ? flags_run("set wifi off", NULL, 0) == 0
+                          : flags_run("set wifi on", NULL, 0) == 0 &&
+                            flags_run("set wifi-guest on", NULL, 0) == 0;
+            message("Wi-Fi SSH",
+                    !ok ? "Wi-Fi SSH could not be changed. See /data/podium/logs/flags.log."
+                    : wifi ? "Wi-Fi SSH is off."
+                           : "Wi-Fi SSH is on, also while the iPod runs. SSH login shows "
+                             "the address, user and password.", 4500);
+        } else if (it[k].tag == 's') {
+            int ok = flags_run(usb ? "set usb off" : "set usb on", NULL, 0) == 0;
+            message("USB SSH",
+                    !ok ? "USB SSH could not be changed. See /data/podium/logs/flags.log."
+                    : usb ? "USB SSH is off."
+                          : "USB SSH is on. It starts when you go back to Iridium: while the "
+                            "iPod runs, the USB port belongs to the iPod.", 4500);
         } else if (it[k].tag == 'h') {
             ssh_details(0);
         } else if (it[k].tag == 'p') {
