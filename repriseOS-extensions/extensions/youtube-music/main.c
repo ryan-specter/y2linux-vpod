@@ -20,6 +20,16 @@ static struct kb kb;
 
 static const char *account_label(const struct rv_context *ctx);
 
+/* The account is the player's, not this screen's: a sign-in made in Iridium's
+ * YouTube Music counts here and the other way round. Ask each time the screen
+ * opens, because it may have changed since. */
+static void main_opened(const struct rv_context *ctx)
+{
+    (void)ctx;
+    ytm_refresh_account(&model);
+    rv_ui_refresh(self, NULL);
+}
+
 static void account_opened(const struct rv_context *ctx)
 {
     (void)ctx;
@@ -270,7 +280,8 @@ static const struct rv_screen screens[] = {
     RV_SCREEN_DYNAMIC_LIST("youtube-music", RV_TEXT(youtube_music), main_count, main_row,
                            .dynamic.select = main_select,
                            .dynamic.detail = RV_DETAIL_BESIDE,
-                           .layout = RV_LAYOUT_FULL),
+                           .layout = RV_LAYOUT_FULL,
+                           .opened = main_opened),
     RV_SCREEN_DYNAMIC_LIST("ytm-account", RV_TEXT(youtube_music), account_count, account_row,
                            .dynamic.select = account_select,
                            .dynamic.detail = RV_DETAIL_BESIDE,

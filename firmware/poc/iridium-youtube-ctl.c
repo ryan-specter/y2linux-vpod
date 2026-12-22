@@ -1244,6 +1244,71 @@ static void parse_video_row(const struct jv *r, struct yt_row *out)
         snprintf(out->thumb, sizeof(out->thumb), "https://i.ytimg.com/vi/%s/hqdefault.jpg", out->id);
 }
 
+/* The code sign-in is for YouTube's TV interface, and that answers with tiles:
+ * one for each video or playlist, contentType saying which. These read what
+ * both kinds share: the title, the first line under it (who it is by), and the
+ * text over the picture (a length, or how many videos). */
+static int tile_is(const struct jv *t, const char *kind)
+{
+    return strstr(jstr(jkey(t, "contentType")), kind) != NULL;
+}
+
+static void tile_title(const struct jv *t, char *out, size_t size)
+{
+    jtext(jkey(jkey(jkey(t, "metadata"), "tileMetadataRenderer"), "title"), out, size);
+}
+
+static void tile_line(const struct jv *t, char *out, size_t size)
+{
+    struct jv *lines = jkey(jkey(jkey(t, "metadata"), "tileMetadataRenderer"), "lines");
+    out[0] = 0;
+    if (!lines || lines->type != J_ARR || !lines->len)
+        return;
+    struct jv *items = jkey(jkey(lines->items[0], "lineRenderer"), "items");
+    for (size_t i = 0; items && items->type == J_ARR && i < items->len && !out[0]; i++)
+        jtext(jkey(jkey(items->items[i], "lineItemRenderer"), "text"), out, size);
+}
+
+static void tile_overlay(const struct jv *t, char *out, size_t size)
+{
+    struct jv *all = jkey(jkey(jkey(t, "header"), "tileHeaderRenderer"), "thumbnailOverlays");
+    out[0] = 0;
+    for (size_t i = 0; all && all->type == J_ARR && i < all->len && !out[0]; i++)
+        jtext(jkey(jkey(all->items[i], "thumbnailOverlayTimeStatusRenderer"), "text"), out, size);
+}
+
+static void parse_tile_row(const struct jv *t, struct yt_row *out)
+{
+    memset(out, 0, sizeof(*out));
+    const char *id = jstr(jkey(t, "contentId"));
+    if (!id[0])
+        id = jstr(jkey(jkey(jkey(t, "onSelectCommand"), "watchEndpoint"), "videoId"));
+    if (!id[0] || !tile_is(t, "VIDEO"))
+        return;
+    snprintf(out->id, sizeof(out->id), "%s", id);
+    tile_title(t, out->title, sizeof(out->title));
+    tile_line(t, out->artist, sizeof(out->artist));
+    tile_overlay(t, out->dur, sizeof(out->dur));
+    extract_thumb(jkey(jkey(jkey(t, "header"), "tileHeaderRenderer"), "thumbnail"),
+                  out->thumb, sizeof(out->thumb));
+    if (!out->thumb[0])
+        snprintf(out->thumb, sizeof(out->thumb), "https://i.ytimg.com/vi/%s/hqdefault.jpg", out->id);
+}
+
+/* Where the next page of a list starts, or "". A long playlist comes 15 songs
+ * at a time. */
+static const char *next_page(struct jv *v, int depth)
+{
+    const char *at = "";
+    if (!v || depth > 28)
+        return at;
+    if (v->type == J_OBJ)
+        at = jstr(jkey(jkey(v, "nextContinuationData"), "continuation"));
+    for (size_t i = 0; !at[0] && (v->type == J_OBJ || v->type == J_ARR) && i < v->len; i++)
+        at = next_page(v->items[i], depth + 1);
+    return at;
+}
+
 /* Recursively gather track rows from any InnerTube search or playlist tree. */
 static void collect_tracks(struct jv *v, struct yt_row *rows, int *n, int max, int depth)
 {
@@ -1261,6 +1326,12 @@ static void collect_tracks(struct jv *v, struct yt_row *rows, int *n, int max, i
         if (vr) {
             struct yt_row row;
             parse_video_row(vr, &row);
+            add_row_unique(rows, n, max, &row);
+        }
+        struct jv *tile = jkey(v, "tileRenderer");
+        if (tile) {
+            struct yt_row row;
+            parse_tile_row(tile, &row);
             add_row_unique(rows, n, max, &row);
         }
         for (size_t i = 0; i < v->len && *n < max; i++)
@@ -1339,6 +1410,13 @@ static void collect_playlists(struct jv *v, struct pl_row *pls, int *n, int max,
             if (!cnt[0]) jtext(jkey(gr, "videoCountText"), cnt, sizeof(cnt));
             add_pl_unique(pls, n, max, pid, cnt, title);
         }
+        struct jv *tile = jkey(v, "tileRenderer");
+        if (tile && tile_is(tile, "PLAYLIST")) {
+            char title[160], cnt[32];
+            tile_title(tile, title, sizeof(title));
+            tile_overlay(tile, cnt, sizeof(cnt));
+            add_pl_unique(pls, n, max, jstr(jkey(tile, "contentId")), cnt, title);
+        }
         struct jv *mr = jkey(v, "musicTwoRowItemRenderer");
         if (mr) {
             const char *bid = jstr(jkey(jkey(jkey(mr, "navigationEndpoint"), "browseEndpoint"), "browseId"));
@@ -1357,6 +1435,53 @@ static void collect_playlists(struct jv *v, struct pl_row *pls, int *n, int max,
     }
 }
 
+/* Ask the TV interface for a page of its lists: browse_id, or where the last
+ * page left off. */
+static struct jv *tv_browse(const char *browse_id, const char *from, const char *bearer, int *st)
+{
+    struct sbuf f = { 0 };
+    sb_str(&f, from ? "\"continuation\":" : "\"browseId\":");
+    sb_json_str(&f, from ? from : browse_id);
+    struct jv *doc = innertube_post("www.youtube.com", "TVHTML5", "7.20260707.07.00",
+                                    7, UA_TV, NULL, bearer, "browse", f.p, st);
+    free(f.p);
+    return doc;
+}
+
+/* Read browse_id's list to its end, or for at most pages pages, handing each
+ * page to take. */
+static void tv_list(const char *browse_id, const char *bearer, int pages,
+                    void (*take)(struct jv *page, void *into), void *into)
+{
+    char from[2048] = "";
+    for (int i = 0; i < pages && (i == 0 || from[0]); i++) {
+        int st = 0;
+        struct jv *doc = tv_browse(browse_id, i ? from : NULL, bearer, &st);
+        from[0] = 0;
+        if (doc && st == 200) {
+            const char *next = next_page(doc, 0);
+            if (strlen(next) < sizeof(from))
+                snprintf(from, sizeof(from), "%s", next);
+            take(doc, into);
+        }
+        jv_free(doc);
+    }
+}
+
+struct pl_list { struct pl_row row[40]; int n; };
+static void take_playlists(struct jv *page, void *into)
+{
+    struct pl_list *l = into;
+    collect_playlists(page, l->row, &l->n, 40, 0);
+}
+
+struct track_list { struct yt_row row[50]; int n; };
+static void take_tracks(struct jv *page, void *into)
+{
+    struct track_list *l = into;
+    collect_tracks(page, l->row, &l->n, 50, 0);
+}
+
 static int cmd_playlists(void)
 {
     struct auth_state a;
@@ -1364,18 +1489,11 @@ static int cmd_playlists(void)
         printf("error\tSign in with YouTube code first.\n");
         return 1;
     }
-    struct pl_row pls[40];
-    int n = 0, st = 0;
-    const char *bids[] = { "FEplaylist_aggregation", "FEmusic_liked_playlists", NULL };
-    for (int b = 0; bids[b]; b++) {
-        struct sbuf f = { 0 };
-        sb_str(&f, "\"browseId\":"); sb_json_str(&f, bids[b]);
-        struct jv *doc = innertube_post("www.youtube.com", "TVHTML5", "7.20260707.07.00",
-                                        7, UA_TV, NULL, a.access_token, "browse", f.p, &st);
-        free(f.p);
-        if (doc && st == 200) collect_playlists(doc, pls, &n, 40, 0);
-        jv_free(doc);
-    }
+    /* The owner's playlists, YouTube Music's among them: they are the same. */
+    static struct pl_list l;
+    struct pl_row *pls = l.row;
+    tv_list("FEplaylist_aggregation", a.access_token, 3, take_playlists, &l);
+    int n = l.n;
     /* Always offer Liked Music / Liked Videos shortcut when signed in. */
     add_pl_unique(pls, &n, 40, "LM", "", "Liked Music");
     add_pl_unique(pls, &n, 40, "LL", "", "Liked Videos");
@@ -1395,16 +1513,10 @@ static int cmd_playlist(const char *pid)
     if (!strncmp(pid, "VL", 2)) snprintf(bid, sizeof(bid), "%s", pid);
     else snprintf(bid, sizeof(bid), "VL%s", pid);
 
-    struct sbuf f = { 0 };
-    sb_str(&f, "\"browseId\":"); sb_json_str(&f, bid);
-    int st = 0;
-    struct jv *doc = innertube_post("www.youtube.com", "TVHTML5", "7.20260707.07.00",
-                                    7, UA_TV, NULL, bearer, "browse", f.p, &st);
-    free(f.p);
-    struct yt_row rows[50];
-    int n = 0;
-    if (doc && st == 200) collect_tracks(doc, rows, &n, 50, 0);
-    jv_free(doc);
+    static struct track_list l;
+    struct yt_row *rows = l.row;
+    tv_list(bid, bearer, 4, take_tracks, &l);
+    int n = l.n;
     for (int i = 0; i < n; i++)
         printf("%s\t%s\t%s\t%s\t%s\t%s\n",
                rows[i].id, rows[i].dur[0] ? rows[i].dur : "--:--",
